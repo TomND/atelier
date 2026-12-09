@@ -114,6 +114,7 @@ impl App {
             if let Some(id) = self.focused_term.clone().filter(|id| self.owned_alive(id)) {
                 self.term_select = None;
                 for c in text.chars() {
+                    self.slash_char(&id, c);
                     self.send(ClientMsg::Input { id: id.clone(), input: Input::Key { key: crate::protocol::Key::Char(c), mods: 0 } });
                 }
             }
@@ -510,6 +511,8 @@ impl App {
             // Keys on an exited terminal: Enter restarts it (an explicit
             // start), anything else returns to the canvas.
             if key.code == KeyCode::Enter {
+                // A fresh program: an empty input line.
+                self.slash_reset(&id);
                 self.start_node(&id);
             } else {
                 self.set_focus(Focus::Canvas);
@@ -523,6 +526,8 @@ impl App {
             return;
         }
         if let Some((wire, mods)) = input::to_wire(&key) {
+            // The "/" skill hint follows what is typed (it never takes a key).
+            self.slash_key(&id, &wire, mods);
             // Alt+V pastes an image in agents: a remote one needs this machine's image first.
             if mods & crate::protocol::MOD_ALT != 0 && mods & crate::protocol::MOD_CTRL == 0 && matches!(wire, crate::protocol::Key::Char('v' | 'V')) {
                 return self.paste_key(&id, Input::Key { key: wire, mods });
@@ -657,6 +662,16 @@ impl App {
         // elsewhere) is one undo step from here on.
         self.commit_layout();
         let additive = modifiers.intersects(Modifiers::CONTROL | Modifiers::SHIFT);
+        // The "/" skill hint: a click on a row types its name, a press elsewhere
+        // on it stays there; any other press closes it.
+        if self.slash.open.is_some() {
+            let on = self.layout.hits.iter().find(|(r, h)| matches!(h, Hit::SlashSkill(_) | Hit::SlashHint) && rect_contains(*r, x, y)).map(|(_, h)| h.clone());
+            match on {
+                Some(Hit::SlashSkill(index)) if button == MouseButton::Left => return self.slash_pick(index),
+                Some(_) => return,
+                None => self.slash.open = None,
+            }
+        }
         if button == MouseButton::Left
             && let Some(link) = self.layout.links.iter().find(|l| l.contains(x, y)).cloned()
             && (!link.terminal || modifiers.contains(Modifiers::CONTROL))

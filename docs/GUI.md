@@ -44,7 +44,10 @@ check it). In `RenderMode::Gpu`, `ui::render`:
 - fills the chrome (toolbar, activity bar, sidebar and list views, detail
   panels, tile frames and headers, status bar) into a cell buffer, with the
   canvas region and the terminal grids left blank;
-- draws dialogs and menus into a separate overlay buffer;
+- draws dialogs and menus into a separate overlay buffer, and the `/` skill
+  hint of the terminal with the keyboard there too (above the terminal grid
+  the GUI paints itself; `slash.rs`, drawn after the link scan so its text is
+  not taken for the terminal's);
 - describes the canvas as a `CanvasModel` in world units: groups (rect, title,
   colour, selection, drop target, folder chips, automation family labels),
   boxes (kind, rect with the drag offset, name and prefix, status icon, label

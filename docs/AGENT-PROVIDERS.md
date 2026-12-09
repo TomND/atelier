@@ -207,6 +207,24 @@ the canvas library. Each SKILL.md is read for its front matter (`name`,
 `description`) from its first 8 KB; at most 200 skills a folder and 2,000
 folders looked at a scan.
 
+The `/` skill hint in a session's terminal uses the same listing, cut down to
+what that one session loads (`canvas_model::skills::for_session`): the canvas
+plugin, the skill folders of every session and of its group (a group's
+passive session: its group's), the folders of its own repository (the deepest
+project root at or above its folder) its agent reads from that folder up
+(each agent's reach as in the table: Copilot's `.claude/skills` only in F and
+at the root), its agent's personal ones without those its CLI switched off;
+a canvas-wide agent gets its given library skills and no skill folders, as
+its runs do. One per name. Paths are compared as text, so a client on another
+system than the service tells the same. Names read as the agent calls them:
+Claude Code keeps a plugin's skills under the plugin's name, so the canvas
+plugin's are `atelier:<name>`, a group's folders `canvas-group-skills:<name>`
+and a canvas-wide agent's `canvas-agent-<slug>:<name>`
+(`skills::CANVAS_PLUGIN`, `GROUP_PLUGIN`; a test keeps the plugin manifest's
+name the same); Copilot CLI and OpenCode by the name. The hint only shows and
+types names; the agent's own `/` menu and its rules for invoking a skill are
+unchanged.
+
 ## Group skill folders
 
 A group's skill folders (*Skill folders…* in the group menu, *Edit skill

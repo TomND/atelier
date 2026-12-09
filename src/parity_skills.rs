@@ -7,6 +7,9 @@
 //! CANVAS LIBRARY, are checked there: with every agent the owner's own
 //! personal skills can push them below the first screen); viewing starts
 //! nothing. The row takes the folder off again and removes what it wrote.
+//! Row 64: `/` in the stand-in agent's terminal shows the skill hint, narrowed
+//! as you type; a click types the rest of a name; no hint for a name no
+//! skill has; nothing launches.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -71,6 +74,87 @@ pub(super) fn rows(sb: &Sandbox, gui: &mut Gui, rows: &mut Vec<Row>) {
         "skills_view_projects_and_group_folders",
         || skills(sb, gui),
     );
+    check(
+        rows,
+        "64",
+        "New: / in an agent's terminal lists the skills its session gets, narrowed by name as you type; a click types the rest of a name (no Enter); keys still reach the agent; nothing starts",
+        "slash_skill_hint",
+        || slash_hint(sb, gui),
+    );
+}
+
+/// The stand-in agent's terminal with the keyboard: row 8's "MCP parity",
+/// else (run on its own) a session of this row's.
+fn agent_terminal(gui: &mut Gui) -> Result<()> {
+    if gui.find_box("MCP parity").is_ok() {
+        return gui.open("MCP parity", "Fake Copilot");
+    }
+    gui.canvas_focus()?;
+    gui.send("n")?;
+    gui.wait("the new-session dialog", 20, |t| t.contains("Create & start"))?;
+    gui.send("Slash hint")?;
+    let (x, y) = gui.find("Create & start").ok_or_else(|| anyhow::anyhow!("no create button"))?;
+    gui.click((x + 1.0, y), &[])?;
+    gui.wait("the stand-in agent", 25, |t| t.contains("Fake Copilot"))?;
+    gui.wait_tree("its terminal with the keyboard", 10, |t| t["focus"] == "Terminal").map(|_| ())
+}
+
+fn slash_hint(sb: &Sandbox, gui: &mut Gui) -> Result<String> {
+    agent_terminal(gui)?;
+    let before = launches(sb);
+    let names = |t: &str| hint_rows(t).unwrap_or_default().iter().filter_map(|row| row.split_whitespace().next().map(str::to_owned)).collect::<Vec<_>>();
+    // A space first: whatever earlier rows left on its input line, a word starts here.
+    gui.send(" /canvas-")?;
+    gui.wait("the hint with the canvas plugin's skills", 30, |t| t.contains("✦ /canvas-") && ["canvas-notes", "canvas-todos"].iter().all(|n| names(t).iter().any(|r| r == n)))?;
+    gui.send("n")?;
+    gui.wait("the hint narrowed by the name typed", 10, |t| t.contains("✦ /canvas-n") && names(t).iter().any(|r| r == "canvas-notes") && !names(t).iter().any(|r| r == "canvas-todos"))?;
+    let shot = gui.png(0, "slash-skill-hint")?;
+    // A click on the row types the rest of the name (the stand-in echoes what it gets; no Enter).
+    let at = gui.find("canvas-notes").ok_or_else(|| anyhow::anyhow!("the hint's row"))?;
+    gui.click(at, &[])?;
+    gui.wait("the hint closed", 10, |t| !t.contains("✦ /"))?;
+    // (The stand-in echoes Backspace as it comes: erased or not, both are there.)
+    gui.wait_tile("the typed name and the rest of it", 10, |t| t.contains("/canvas-n") && t.contains("canvas-notes"))?;
+    let prompt = last_prompt(gui)?;
+    anyhow::ensure!(prompt.contains("canvas-notes"), "the name was submitted (Enter): its prompt line is {prompt:?}");
+    anyhow::ensure!(gui.tree()?["focus"] == "Terminal", "the terminal kept the keyboard");
+    // A name no skill has: no hint at all.
+    gui.send(" /zz-none")?;
+    gui.wait_tile("the keys reached the agent", 10, |t| t.contains("/zz-none"))?;
+    anyhow::ensure!(!gui.screen().contains("✦ /"), "a hint for a name no skill has:\n{}", gui.screen());
+    anyhow::ensure!(launches(sb) == before, "the hint started a session");
+    gui.canvas_focus()?;
+    Ok(format!(
+        "canvas-notes and canvas-todos for /canvas-, canvas-notes alone for /canvas-n; a click typed the rest of its name, no Enter; nothing for /zz-none; nothing launched; {}",
+        shot.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    ))
+}
+
+/// The text of the hint's rows on the screen (inside its box, from the line
+/// with `✦ /` down to its bottom border).
+fn hint_rows(screen: &str) -> Option<Vec<String>> {
+    let lines: Vec<Vec<char>> = screen.lines().map(|l| l.chars().collect()).collect();
+    let top = lines.iter().position(|l| l.iter().collect::<String>().contains("✦ /"))?;
+    let star = lines[top].iter().position(|c| *c == '✦')?;
+    let left = lines[top][..star].iter().rposition(|c| *c == '╭')?;
+    let right = lines[top][star..].iter().position(|c| *c == '╮').map(|i| star + i)?;
+    let mut rows = Vec::new();
+    for line in &lines[top + 1..] {
+        if line.get(left) == Some(&'╰') {
+            return Some(rows);
+        }
+        rows.push(line.get(left + 1..right.min(line.len()))?.iter().collect::<String>().trim().to_owned());
+    }
+    None
+}
+
+/// The focused terminal's last prompt line (the stand-in's `❯`).
+fn last_prompt(gui: &Gui) -> Result<String> {
+    let (_, r) = gui.tile()?;
+    let (x, y, w, h) = (r[0] as usize, r[1] as usize, r[2] as usize, r[3] as usize);
+    let screen = gui.screen();
+    let rows: Vec<String> = screen.lines().skip(y).take(h).map(|l| l.chars().skip(x).take(w).collect()).collect();
+    rows.into_iter().rev().find(|row| row.contains('❯')).ok_or_else(|| anyhow::anyhow!("no prompt line in the terminal:\n{screen}"))
 }
 
 fn skills(sb: &Sandbox, gui: &mut Gui) -> Result<String> {
@@ -186,5 +270,23 @@ mod tests {
         assert_eq!(tags(&screen, PROJECT_SKILL).as_deref(), Some("≈ CP OC"));
         assert_eq!(tags(&screen, "missing"), None);
         assert_eq!(sidebar(screen.lines().nth(3).unwrap()).trim(), "PERSONAL");
+    }
+
+    #[test]
+    fn hint_rows_are_read_inside_its_box() {
+        // As the slash-skill-hint snapshot draws it over a terminal (its text around the box).
+        let top = "╭─ ✦ /canvas-n ────────── 2 skills ─╮";
+        let width = top.chars().count() - 4;
+        let row = |text: &str| format!("│ {text:<width$} │");
+        let bottom = format!("╰{}╯", "─".repeat(width + 2));
+        let screen = [
+            format!("┃❯ /canvas-n   {top} ┃"),
+            format!("┃canvas-todos  {} ┃", row("canvas-notes  Write notes…")),
+            format!("┃              {} ┃", row("canvas-nest   Nested")),
+            format!("┃              {bottom} ┃"),
+        ]
+        .join("\n");
+        assert_eq!(hint_rows(&screen).unwrap(), ["canvas-notes  Write notes…", "canvas-nest   Nested"]);
+        assert_eq!(hint_rows("no hint here"), None);
     }
 }

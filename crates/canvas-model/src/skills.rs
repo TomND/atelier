@@ -684,6 +684,118 @@ pub fn for_agent(sources: &[SkillSource], agent: Option<AgentKind>) -> Vec<Skill
         .collect()
 }
 
+/// `dir` and its parents up to `root` as [`crate::doc::dir_key`]s (just `dir`
+/// when `root` is not above it): [`levels`] by text, so a client can tell for
+/// paths of the service's machine whatever its own system.
+fn dir_levels(dir: &str, root: &str) -> Vec<String> {
+    let (dir, root) = (crate::doc::dir_key(dir), crate::doc::dir_key(root));
+    let mut out = Vec::new();
+    let mut at = dir.as_str();
+    for _ in 0..MAX_LEVELS {
+        out.push(at.to_owned());
+        if at == root {
+            return out;
+        }
+        match at.rfind('\\') {
+            Some(i) => at = &at[..i],
+            None => break,
+        }
+    }
+    vec![dir]
+}
+
+/// [`project_skill_dirs`] by text, as [`crate::doc::dir_key`]s.
+fn project_dir_keys(kind: AgentKind, dir: &str, root: &str) -> Vec<String> {
+    let levels = dir_levels(dir, root);
+    let mut out = Vec::new();
+    for (i, level) in levels.iter().enumerate() {
+        let end = i == 0 || i + 1 == levels.len();
+        for (path, reach) in project_folders(kind) {
+            if *reach == Reach::Up || end {
+                out.push(format!("{level}\\{}", path.replace('/', "\\")));
+            }
+        }
+    }
+    out
+}
+
+/// The name the canvas plugin (`<home>/plugin`) has in its manifests.
+pub const CANVAS_PLUGIN: &str = "atelier";
+
+/// One session, for [`for_session`].
+#[derive(Clone, Copy, Debug)]
+pub struct SessionScope<'a> {
+    pub agent: AgentKind,
+    /// Its working folder (on the service's machine; empty: unknown).
+    pub cwd: &'a str,
+    /// The group whose skill folders it gets (its id).
+    pub group: Option<&'a str>,
+    /// A canvas-wide agent: its slug and the library skills given to it
+    /// (it gets no skill folders, as its runs do not).
+    pub canvas_agent: Option<(&'a str, &'a [String])>,
+}
+
+/// A skill of one session, with what its agent is asked for it by.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionSkill {
+    /// What follows `/` in the agent's input: the skill's name, or for
+    /// Claude Code a plugin's skill as `plugin:name` (the canvas plugin, a
+    /// group's folders, a canvas-wide agent's given skills).
+    pub call: String,
+    pub skill: SourceSkill,
+}
+
+/// Whether `root` is `dir` or a folder above it (by text).
+pub fn at_or_above(dir: &str, root: &str) -> bool {
+    dir_levels(dir, root).last().is_some_and(|level| *level == crate::doc::dir_key(root))
+}
+
+/// The skills one session loads, once per name (the first source's): the
+/// canvas plugin, every session's skill folders and its group's, the folders
+/// of its own project (the deepest root at or above its folder) its agent
+/// reads from there up, its agent's personal skills (not those its CLI has
+/// switched off) and, for a canvas-wide agent, the library skills given to it
+/// (but no skill folders). Paths are compared as text.
+pub fn for_session(sources: &[SkillSource], scope: &SessionScope) -> Vec<SessionSkill> {
+    let (agent, cwd) = (scope.agent, scope.cwd);
+    let own_root = sources
+        .iter()
+        .filter_map(|s| match &s.kind {
+            SourceKind::Project { root } if !cwd.trim().is_empty() && at_or_above(cwd, root) => Some(crate::doc::dir_key(root)),
+            _ => None,
+        })
+        .max_by_key(String::len);
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for source in for_agent(sources, Some(agent)) {
+        let (reads, plugin) = match &source.kind {
+            SourceKind::Canvas => (None, Some(CANVAS_PLUGIN.to_owned())),
+            SourceKind::Project { root } if own_root.as_deref() == Some(crate::doc::dir_key(root).as_str()) => (Some(project_dir_keys(agent, cwd, root)), None),
+            SourceKind::Project { .. } => continue,
+            SourceKind::Group { .. } if scope.canvas_agent.is_some() => continue,
+            SourceKind::Group { id, .. } if !id.is_empty() && scope.group != Some(id.as_str()) => continue,
+            SourceKind::Group { .. } => (None, Some(GROUP_PLUGIN.to_owned())),
+            SourceKind::Library => match scope.canvas_agent {
+                Some((slug, _)) => (None, Some(format!("canvas-agent-{slug}"))),
+                None => continue,
+            },
+            SourceKind::Personal { .. } => (None, None),
+        };
+        for skill in source.skills {
+            let read = reads.as_ref().is_none_or(|reads| reads.contains(&crate::doc::dir_key(&skill.folder)));
+            let given = source.kind != SourceKind::Library || scope.canvas_agent.is_some_and(|(_, given)| given.contains(&skill.name));
+            if read && given && skill.enabled != Some(false) && seen.insert(skill.name.to_lowercase()) {
+                let call = match &plugin {
+                    Some(plugin) if agent == AgentKind::Claude => format!("{plugin}:{}", skill.name),
+                    _ => skill.name.clone(),
+                };
+                out.push(SessionSkill { call, skill });
+            }
+        }
+    }
+    out
+}
+
 /// Other skills of the same name that an agent loading `sources[source].skills[skill]`
 /// also loads: (source, skill, the agents loading both). The canvas library
 /// is left out (only canvas-wide agents get its skills).
@@ -1042,6 +1154,76 @@ mod tests {
         assert!(same_name(&sources, 4, 0).is_empty() && same_name(&sources, 9, 0).is_empty());
         assert_eq!((title(&sources[1].kind), title(&SourceKind::Group { id: String::new(), name: String::new() })), ("r".into(), "All sessions".into()));
         assert_eq!(agents_of(&sources[1].skills), [AgentKind::OpenCode, AgentKind::Claude]);
+    }
+
+    #[test]
+    fn for_session_keeps_what_the_sessions_agent_loads() {
+        let (cp, oc, cc) = (AgentKind::Copilot, AgentKind::OpenCode, AgentKind::Claude);
+        let named = |name: &str, folder: &str, agents: &[AgentKind]| SourceSkill { name: name.into(), folder: folder.into(), agents: agents.to_vec(), ..Default::default() };
+        let source = |kind: SourceKind, skills: Vec<SourceSkill>| SkillSource { kind, path: String::new(), agents: ALL.to_vec(), skills, folders: Vec::new(), problem: String::new() };
+        let group = |id: &str| SourceKind::Group { id: id.into(), name: String::new() };
+        let project = |root: &str| SourceKind::Project { root: root.into() };
+        let sources = vec![
+            source(SourceKind::Canvas, vec![named("canvas-notes", r"C:\h\plugin\skills", &ALL)]),
+            source(group(""), vec![named("team", r"C:\s\all", &ALL)]),
+            source(group("g1"), vec![named("pay", r"C:\s\pay", &ALL), named("Canvas-Notes", r"C:\s\pay", &ALL)]),
+            source(group("g2"), vec![named("other-group", r"C:\s\two", &ALL)]),
+            source(
+                project(r"C:\repos\app"),
+                vec![
+                    named("root-skill", r"C:\repos\app\.claude\skills", &[cp, oc, cc]),
+                    named("sub-skill", r"C:/Repos/App/sub/.claude/skills", &[cp, oc, cc]),
+                    named("deep-skill", r"C:\repos\app\sub\deep\.claude\skills", &[cp, oc, cc]),
+                    named("elsewhere", r"C:\repos\app\other\.claude\skills", &[cp, oc, cc]),
+                    named("gh", r"C:\repos\app\.github\skills", &[cp]),
+                ],
+            ),
+            source(project(r"C:\repos\lib"), vec![named("lib-skill", r"C:\repos\lib\.claude\skills", &ALL)]),
+            source(SourceKind::Personal { agent: cc }, vec![named("tidy", r"C:\u\.claude\skills", &[oc, cc]), SourceSkill { name: "off".into(), agents: vec![cc], enabled: Some(false), ..Default::default() }]),
+            source(SourceKind::Personal { agent: cp }, vec![named("mine", r"C:\u\.copilot\skills", &[cp])]),
+            source(SourceKind::Library, vec![named("pr-etiquette", r"C:\h\lib", &ALL), named("not-given", r"C:\h\lib", &ALL)]),
+        ];
+        let names = |agent: AgentKind, cwd: &str, group: Option<&str>, given: Option<&[String]>| {
+            let scope = SessionScope { agent, cwd, group, canvas_agent: given.map(|g| ("watch", g)) };
+            for_session(&sources, &scope).into_iter().map(|s| s.skill.name).collect::<Vec<_>>()
+        };
+        // Claude Code in a subfolder of the project, in group g1: the canvas plugin, every
+        // session's and g1's folders, the project's folders from there up, its personal skills.
+        assert_eq!(names(cc, r"c:\REPOS\app\sub\deep\", Some("g1"), None), ["canvas-notes", "team", "pay", "root-skill", "sub-skill", "deep-skill", "tidy"], "a name given twice is listed once");
+        // Copilot reads `.claude/skills` only where it starts and at the root, `.github/skills` all the way up.
+        assert_eq!(names(cp, r"C:\repos\app\sub\deep", None, None), ["canvas-notes", "team", "root-skill", "deep-skill", "gh", "mine"]);
+        // Outside every project; a canvas-wide agent gets the library skills given to it and no skill folders.
+        let given = ["pr-etiquette".to_owned()];
+        assert_eq!(names(oc, r"D:\elsewhere", Some("g1"), Some(&given)), ["canvas-notes", "pr-etiquette"]);
+        assert_eq!(names(oc, "", Some("g2"), None), ["canvas-notes", "team", "other-group"], "no folder: no project");
+        // Claude Code calls a plugin's skills by `plugin:name`; the others by name.
+        let calls = |agent: AgentKind, given: Option<&[String]>| {
+            let scope = SessionScope { agent, cwd: r"C:\repos\app", group: Some("g1"), canvas_agent: given.map(|g| ("watch", g)) };
+            for_session(&sources, &scope).into_iter().map(|s| s.call).collect::<Vec<_>>()
+        };
+        assert_eq!(calls(cc, None), ["atelier:canvas-notes", "canvas-group-skills:team", "canvas-group-skills:pay", "root-skill", "tidy"]);
+        assert_eq!(calls(cc, Some(&given)), ["atelier:canvas-notes", "root-skill", "tidy", "canvas-agent-watch:pr-etiquette"]);
+        assert_eq!(calls(oc, None), ["canvas-notes", "team", "pay", "root-skill"]);
+        assert_eq!(dir_levels(r"C:\repos\app\sub", r"C:\repos\app"), [r"c:\repos\app\sub", r"c:\repos\app"]);
+        assert_eq!(dir_levels(r"C:\repos\lib", r"C:\repos\app"), [r"c:\repos\lib"], "a root not above the folder: the folder alone");
+        assert_eq!(dir_levels("/home/u/app/src", "/home/u/app"), [r"\home\u\app\src", r"\home\u\app"], "another system's paths compare too");
+    }
+
+    #[test]
+    fn for_session_keeps_to_the_sessions_own_repository() {
+        let all = ALL.to_vec();
+        let named = |name: &str, folder: &str| SourceSkill { name: name.into(), folder: folder.into(), agents: all.clone(), ..Default::default() };
+        let project = |root: &str, skills: Vec<SourceSkill>| SkillSource { kind: SourceKind::Project { root: root.into() }, path: root.into(), agents: ALL.to_vec(), skills, folders: Vec::new(), problem: String::new() };
+        // A worktree inside the main checkout, on a service of another system (Unix paths).
+        let sources = vec![
+            project("/home/u/app", vec![named("outer", "/home/u/app/.claude/skills")]),
+            project("/home/u/app/.worktrees/fix", vec![named("inner", "/home/u/app/.worktrees/fix/.claude/skills"), named("deeper", "/home/u/app/.worktrees/fix/src/.claude/skills")]),
+        ];
+        let scope = |cwd| SessionScope { agent: AgentKind::Claude, cwd, group: None, canvas_agent: None };
+        let names = |cwd| for_session(&sources, &scope(cwd)).into_iter().map(|s| s.skill.name).collect::<Vec<_>>();
+        assert_eq!(names("/home/u/app/.worktrees/fix/src"), ["inner", "deeper"], "the agent stops at its own repository's root");
+        assert_eq!(names("/home/u/app/docs"), ["outer"]);
+        assert!(at_or_above("/home/u/app", "/home/u/app/") && !at_or_above("/home/u/apple", "/home/u/app"));
     }
 
     #[test]

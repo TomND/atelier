@@ -28,6 +28,8 @@ pub struct SkillsState {
     pub filter: Option<AgentKind>,
     /// A source to select once the listing is there (`skills::key`).
     pub focus: Option<String>,
+    /// When the last listing arrived (the "/" hint lists again when it is old).
+    pub listed_at: Option<std::time::Instant>,
 }
 
 /// What the view's rows, panels and menus ask for (`dialogs::Action::Skills`).
@@ -116,6 +118,7 @@ impl App {
     pub fn on_skill_sources(&mut self, result: Result<Vec<SkillSource>, String>) {
         self.skills.loading = false;
         self.skills.sources = Some(result);
+        self.skills.listed_at = Some(std::time::Instant::now());
         if std::mem::take(&mut self.skills.again) {
             self.refresh_skill_sources();
         }

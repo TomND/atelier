@@ -1,0 +1,66 @@
+# slash-skill-hint (150x40 cells)
+## cells (the TUI screen)
+ ◆ Atelier   ◫  ✎  ☑    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   Show all nodes   −   +   ?   ⏻ Quit                        1 sessions
+    SESSIONS                     │                                                    │┏ ● Fix flaky test · running ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[×]┓
+▌▤  / filter…                    │  ┌╌ ▣ Payments · 1 ╌╌╌╌╌ ⟲+ ╌ ✎+ ╌ ☑+ ╌╌┐  ·     · │┃✻ Welcome to Claude Code                                     ┃
+                                 │  ╎┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓      ╎          │┃                                                             ┃
+ ◷  ▾ ▣ Payments               1 │  ╎┃┏ Fix flaky test ━━━━━━━━━━━━┓┃      ╎          │┃> Fix the flaky test in sync.rs                              ┃
+      ◧ Set folder…              │  ╎┃┃ ● running                  ┃┃   ·  ╎  ·     · │┃                                                             ┃
+ ⧉    ⟲ Passive: none · + add…   │  ╎┃┃ canvas                     ┃┃      ╎          │┃● I'll read the test first, then the code it covers.         ┃
+      ● Fix flaky test           │  ╎┃┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛┃      ╎          │┃                                                             ┃
+ ⌁                               │  ╎┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛   ·  ╎  ·     · │┃╭──────────────────────────────────────────────────────────╮ ┃
+                                 │  ╎                                      ╎          │┃│ > /                                                      │ ┃
+ ✦                               │  ╎                                      ╎          │┃╰──────────────────────────────────────────────────────────╯ ┃
+                                 │  └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌◢  ·     · │┃  ? for shortcuts                                            ┃
+ ◈                               │                                                    │┃                                                             ┃
+                                 │                                                    │┃                                                             ┃
+ ⇄                               │  ·     ·     ·     ·     ·     ·     ·     ·     · │┃                                                             ┃
+                                 │                                                    │┃                                                             ┃
+ ≡                               │                                                    │┃                                                             ┃
+                                 │  ·     ·     ·     ·     ·     ·     ·     ·     · │┃                                                             ┃
+ ✉                               │                                                    │┃                                                             ┃
+                                 │                                                    │┃                                                             ┃
+                                 │  ·     ·     ·     ·     ·     ·     ·     ·     · │┃                                                             ┃
+                                 │                                                    │┃                                                             ┃
+                                 │                                                    │┃                                                             ┃
+                                 │  ·     ·     ·     ·     ·     ·     ·     ·     · │┃                                                             ┃
+                                 │                                                    │┃                                                             ┃
+                                 │                                                    │┃                                                             ┃
+                                 │  ·     ·     ·     ·     ·     ·     ·     ·     · │┃                                                             ┃
+                                 │                                                    │┃                                                             ┃
+                                 │                                                    │┃ ╭─ ✦ / ─────────────────────────────────────── 10 skills ─╮ ┃
+                                 │  ·     ·     ·     ·     ·     ·     ·     ·     · │┃ │ atelier:canvas-events           The canvas's events co… │ ┃
+                                 │                                                    │┃ │ atelier:canvas-notes            The canvas's notes com… │ ┃
+                                 │                                                    │┃ │ atelier:canvas-passive          The canvas's passive c… │ ┃
+                                 │  ·     ·     ·     ·     ·     ·     ·     ·     · │┃ │ atelier:canvas-prs              The canvas's prs comma… │ ┃
+                                 │                                                    │┃ │ atelier:canvas-reports          The canvas's reports c… │ ┃
+                                 │                                                    │┃ │ atelier:canvas-review-followup  The canvas's review-fo… │ ┃
+                                 │  ·     ·     ·     ·     ·     ·     ·     ·     · │┃ │ atelier:canvas-todos            The canvas's todos com… │ ┃
+                                 │                                                    │┃ │ +3 more · keep typing                                   │ ┃
+                                 │                                                    │┃ ╰─────────────────────────────────────────────────────────╯ ┃
+                                 │  ·     ·     ·     ·     ·     ·     ·     ·     · │┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+ Typing goes to the terminal · Ctrl+] or F6 back to canvas · Ctrl+F6 / Ctrl+Shift+F6 recent sessions · drag to copy · Ctrl+V paste · Alt+V image · C…
+## gpu view model
+view cursor=none modal=none banner=None
+canvas area=34,1 52x38 origin=-2,-1 scale=1 grid=true tick=0 empty=false
+group g1 "Payments" icon=▣ members=1 rect=0,0 40x10 color=#56b4e9 style=[fg #56b4e9 +DIM] selected=false drop_target=false automations=false folder=false
+  chip " ⟲+ " action=Visual(GroupPassives("g1")) rect=23,0 4x1 fixed=false lit=false
+  chip " ✎+ " action=Notebook(LinkFolder("g1")) rect=28,0 4x1 fixed=false lit=false
+  chip " ☑+ " action=Tasks(LinkBoards("g1")) rect=33,0 4x1 fixed=false lit=false
+box s-fix Session rect=2,2 30x4 prefix="" name="Fix flaky test"
+  status=Running icon="●" label="running" line="● running" subtitle="canvas" elsewhere=false every=None mailbox=0
+  border=Heavy border_style=[fg #f0f6fc +BOLD] fill=#161b22 attention=none name_style=[fg #f0f6fc +BOLD] line_style=[fg #c9d1d9]
+  selected=true focused_term=true active=true
+halo rect=2,2 30x4 typing=true
+tile s-fix outer=87,1 63x38 inner=88,2 61x36 focused=true alive=true cursor=true tint=false title="● Fix flaky test · running"
+## gpu overlay at 89,28
+╭─ ✦ / ─────────────────────────────────────── 10 skills ─╮
+│ atelier:canvas-events           The canvas's events co… │
+│ atelier:canvas-notes            The canvas's notes com… │
+│ atelier:canvas-passive          The canvas's passive c… │
+│ atelier:canvas-prs              The canvas's prs comma… │
+│ atelier:canvas-reports          The canvas's reports c… │
+│ atelier:canvas-review-followup  The canvas's review-fo… │
+│ atelier:canvas-todos            The canvas's todos com… │
+│ +3 more · keep typing                                   │
+╰─────────────────────────────────────────────────────────╯

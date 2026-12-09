@@ -46,6 +46,7 @@ const HELP: &[(&str, &str)] = &[
     ("☁ VMs (top bar, with a VM pack)", "VM sessions: budget, boxes, waiting starts, images"),
     ("F6 · Ctrl+]", "cycle focus · leave a terminal"),
     ("Shift+PgUp/PgDn", "terminal history"),
+    ("/ in an agent's terminal", "its skills by name as you type (a hint)"),
     ("Q / Ctrl+Q", "quit (sessions can keep running)"),
 ];
 

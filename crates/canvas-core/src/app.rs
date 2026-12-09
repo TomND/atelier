@@ -517,6 +517,8 @@ pub struct App {
     pub canvas_skills: Option<Result<Vec<canvas_model::canvas_wide::SkillInfo>, String>>,
     /// The ✦ Skills view: where every session's skills come from (`skills.rs`).
     pub skills: crate::skills::SkillsState,
+    /// The "/" skill hint of agent terminals and what was typed on their input lines (`slash.rs`).
+    pub slash: crate::slash::SlashState,
     /// The Reports inbox and its viewer (`reports.rs`).
     pub reports: crate::reports::ReportsState,
     /// What the main area shows: the session canvas, the notebook or the
@@ -722,6 +724,7 @@ impl App {
             recent: Default::default(),
             canvas_skills: None,
             skills: Default::default(),
+            slash: Default::default(),
             reports: Default::default(),
             space,
             nav: Default::default(),
@@ -1753,6 +1756,8 @@ impl App {
         if self.focus == focus {
             return;
         }
+        // The "/" hint belongs to the terminal that had the keyboard.
+        self.slash.open = None;
         if self.focus == Focus::Terminal
             && let Some(id) = self.focused_term.clone()
             && self.owned_alive(&id)

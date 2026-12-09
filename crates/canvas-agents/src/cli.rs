@@ -700,6 +700,17 @@ mod tests {
     }
 
     #[test]
+    fn the_plugin_has_the_name_the_skill_hint_gives_claude_code() {
+        // Claude Code calls a plugin's skills `<plugin>:<skill>` (the "/" hint types that form).
+        let named = format!(r#""name": "{}""#, canvas_model::skills::CANVAS_PLUGIN);
+        assert!(CLAUDE_PLUGIN.contains(&named), "{CLAUDE_PLUGIN}");
+        let home = std::env::temp_dir().join(format!("cc-cli-{}", uuid::Uuid::new_v4()));
+        write_plugin(&home).unwrap();
+        assert!(std::fs::read_to_string(home.join("plugin").join("plugin.json")).unwrap().contains(&named));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
     fn emit_writes_an_inbox_event_the_service_can_read() {
         let home = std::env::temp_dir().join(format!("cc-cli-{}", uuid::Uuid::new_v4()));
         emit(&home, "pr.merged", Some(r#"{"pr": 5}"#.into()), None, None).unwrap();

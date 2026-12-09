@@ -258,6 +258,7 @@ impl App {
     /// break (the service encodes it so no line break acts as Enter; see
     /// `canvas_host::keys::paste_lines`). Line breaks alone paste nothing.
     pub fn paste_text(&mut self, id: &str, text: &str) {
+        self.slash_unknown(id);
         let text = crate::input::paste_body(text);
         if !text.is_empty() {
             self.send(ClientMsg::Input { id: id.to_owned(), input: crate::protocol::Input::Paste(text.to_owned()) });
@@ -276,6 +277,7 @@ impl App {
         if !self.owned_alive(id) {
             return;
         }
+        self.slash_unknown(id);
         if !self.files_elsewhere() || !self.platform.clipboard_has_image() {
             return self.send(ClientMsg::Input { id: id.to_owned(), input });
         }

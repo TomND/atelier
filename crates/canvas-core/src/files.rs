@@ -55,6 +55,7 @@ impl App {
     pub fn paste_paths(&mut self, id: &str, paths: &[String]) {
         let style = self.info.path_style();
         let text = paths.iter().map(|p| quote_path_for(p, style)).collect::<Vec<_>>().join(" ");
+        self.slash_unknown(id);
         self.send(ClientMsg::Input { id: id.to_owned(), input: Input::Paste(text) });
     }
 

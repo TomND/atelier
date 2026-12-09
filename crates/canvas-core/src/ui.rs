@@ -156,6 +156,12 @@ pub fn render(app: &mut App, buf: &mut Buffer, screen: Rect, overlay: Option<&mu
     app.layout.links = links;
     phase(app, "links");
     draw_status(app, buf, status);
+    // The "/" skill hint over its terminal (the GUI's overlay: above the grid it draws itself).
+    let mut overlay = overlay;
+    match overlay.as_deref_mut() {
+        Some(overlay) if gpu => crate::slash::draw(app, overlay),
+        _ => crate::slash::draw(app, buf),
+    }
     let modal_cursor = match overlay {
         Some(overlay) if gpu => crate::ui_modals::draw_modals(app, overlay, screen),
         _ => crate::ui_modals::draw_modals(app, buf, screen),

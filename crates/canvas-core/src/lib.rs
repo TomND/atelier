@@ -50,6 +50,7 @@ pub mod side;
 pub mod sizes;
 pub mod skill_folders;
 pub mod skills;
+pub mod slash;
 pub mod spaces;
 pub mod status;
 pub mod tasks;

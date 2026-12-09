@@ -629,6 +629,10 @@ pub enum Hit {
     Notebook(crate::notebook::Hit),
     /// A click target of the Tasks space (`tasks::click`).
     Tasks(crate::tasks::Hit),
+    /// A row of the "/" skill hint over a terminal (`slash.rs`).
+    SlashSkill(usize),
+    /// The rest of the "/" skill hint's box (a press there stays there).
+    SlashHint,
 }
 
 #[cfg(test)]

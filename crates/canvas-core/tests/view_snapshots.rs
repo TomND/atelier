@@ -1485,6 +1485,71 @@ fn skills_view_with_every_source() {
     check("skills-view", &mut app, BOTH);
 }
 
+/// Claude Code's terminal after `/` (`query`): the skills its session gets
+/// (the canvas plugin, its group's folder, its project, its personal ones;
+/// not Copilot's), over the agent's text and away from its input box: at the
+/// bottom under a short conversation, else at the top.
+fn slash_hint_app(query: &str, short: bool) -> App {
+    use canvas_core::agents::AgentKind::{Claude, Copilot, OpenCode};
+    use canvas_model::skills::{SkillSource, SourceKind, SourceSkill};
+    let mut doc = Doc::default();
+    let mut session = node("s-fix", "Fix flaky test", 2, 2);
+    session.agent = Some("claude".into());
+    doc.nodes.push(session);
+    let defaults = canvas_core::doc::LaunchDefaults { skill_dirs: vec![r"C:\team\skills".into()], ..Default::default() };
+    doc.groups.push(Group { id: "g1".into(), name: "Payments".into(), x: 0, y: 0, w: 40, h: 10, defaults: Some(defaults), ..Default::default() });
+    let mut app = app(doc, false);
+    let skill = |name: &str, folder: &str, agents: &[canvas_core::agents::AgentKind], about: &str| SourceSkill { name: name.into(), description: about.into(), folder: folder.into(), agents: agents.to_vec(), ..Default::default() };
+    let source = |kind: SourceKind, skills: Vec<SourceSkill>| SkillSource { agents: canvas_model::skills::agents_of(&skills), kind, path: String::new(), folders: Vec::new(), skills, problem: String::new() };
+    let all = [Copilot, OpenCode, Claude];
+    let plugin = r"C:\data\plugin\skills";
+    let canvas = ["canvas-events", "canvas-notes", "canvas-passive", "canvas-prs", "canvas-reports", "canvas-review-followup", "canvas-todos"].map(|name| skill(name, plugin, &all, &format!("The canvas's {} commands.", &name[7..])));
+    app.skills.sources = Some(Ok(vec![
+        source(SourceKind::Canvas, canvas.to_vec()),
+        source(SourceKind::Group { id: "g1".into(), name: "Payments".into() }, vec![skill("payments-review", r"C:\team\skills", &all, "How payments changes are reviewed.")]),
+        source(SourceKind::Project { root: CWD.into() }, vec![skill("review", &format!(r"{CWD}\.claude\skills"), &all, "Review a change against the project's conventions before it is pushed."), skill("ci", &format!(r"{CWD}\.github\skills"), &[Copilot], "Fix the CI.")]),
+        source(SourceKind::Personal { agent: Claude }, vec![skill("tidy", r"C:\Users\me\.claude\skills", &[OpenCode, Claude], "Tidy a\nmessy   change.")]),
+    ]));
+    let run = |text: &str| vec![Run { col: 0, text: text.into(), fg: 0, bg: 0, flags: 0, link: None }];
+    let mut lines = vec![run("✻ Welcome to Claude Code"), run(""), run("> Fix the flaky test in sync.rs"), run(""), run("● I'll read the test first, then the code it covers.")];
+    if !short {
+        lines.extend((1..=27).map(|i| run(&format!("  ⎿ sync.rs:{} checked", i * 10))));
+    }
+    lines.push(run(""));
+    lines.push(run("╭──────────────────────────────────────────────────────────╮"));
+    lines.push(run(&format!("│ > /{query:<53} │")));
+    lines.push(run("╰──────────────────────────────────────────────────────────╯"));
+    lines.push(run("  ? for shortcuts"));
+    let id = "s-fix";
+    app.terms.insert(id.into(), TermInfo { title: "Claude Code".into(), ..term(id, true, None) });
+    let rows = lines.len().max(16) as u16;
+    app.views.insert(id.into(), canvas_core::app::TermView { cols: 60, rows, lines, cursor: None, ..Default::default() });
+    app.selection = vec![id.into()];
+    app.focused_term = Some(id.into());
+    app.focus = Focus::Terminal;
+    // The hint opens where the screen leaves room (the tile is laid out first).
+    let area = Rect::new(0, 0, SCREEN.0, SCREEN.1);
+    canvas_core::ui::render(&mut app, &mut Buffer::empty(area), area, None);
+    app.skills.listed_at = Some(std::time::Instant::now());
+    app.slash_open(id);
+    app.slash.open.as_mut().unwrap().query = query.into();
+    app
+}
+
+/// `/` in a short conversation: every skill of the session (the first ones
+/// and how many more) at the bottom, under the input box.
+#[test]
+fn slash_skill_hint() {
+    check("slash-skill-hint", &mut slash_hint_app("", true), BOTH);
+}
+
+/// `/rev` in a full terminal: at the top; names starting with it first,
+/// then names with a word starting with it.
+#[test]
+fn slash_skill_hint_narrowed() {
+    check("slash-skill-hint-narrowed", &mut slash_hint_app("rev", false), BOTH);
+}
+
 /// The viewer on the morning brief: who and when, the session it came from
 /// (viewed, never started), its pull request and links, the Markdown
 /// formatted (headings, emphasis, a list, a table, code, a quote, a link).

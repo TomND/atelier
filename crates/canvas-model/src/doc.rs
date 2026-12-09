@@ -451,15 +451,19 @@ impl LaunchDefaults {
 /// The same folder written another way (case, separators, a trailing slash,
 /// a verbatim `\\?\` or `\\?\UNC\` prefix).
 pub fn same_dir(a: &str, b: &str) -> bool {
-    let norm = |p: &str| {
-        let p = p.trim().trim_matches('"').replace('/', "\\");
-        let p = match p.get(..8) {
-            Some(head) if head.eq_ignore_ascii_case(r"\\?\UNC\") => format!(r"\\{}", &p[8..]),
-            _ => p.strip_prefix(r"\\?\").map(str::to_owned).unwrap_or(p),
-        };
-        p.trim_end_matches('\\').to_lowercase()
+    dir_key(a) == dir_key(b)
+}
+
+/// A folder written one way, for comparing ([`same_dir`]): `\` separators,
+/// no verbatim prefix or trailing separator, lowercase. Text only, so a
+/// client can compare the service machine's paths whatever its own system.
+pub fn dir_key(p: &str) -> String {
+    let p = p.trim().trim_matches('"').replace('/', "\\");
+    let p = match p.get(..8) {
+        Some(head) if head.eq_ignore_ascii_case(r"\\?\UNC\") => format!(r"\\{}", &p[8..]),
+        _ => p.strip_prefix(r"\\?\").map(str::to_owned).unwrap_or(p),
     };
-    norm(a) == norm(b)
+    p.trim_end_matches('\\').to_lowercase()
 }
 
 /// `first` then the folders of `then` it does not have (blank ones dropped).
