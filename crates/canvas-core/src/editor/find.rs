@@ -72,8 +72,9 @@ impl Editor {
             }
         }
         let mut fresh = Vec::new();
-        for i in first..(first + added).min(self.lines.len()) {
-            line_matches(&self.lines[i], i, &find.lower, &mut fresh);
+        let end = (first + added).min(self.lines.len());
+        for (i, line) in self.lines.iter().enumerate().take(end).skip(first) {
+            line_matches(line, i, &find.lower, &mut fresh);
         }
         find.matches.splice(lo..hi, fresh);
     }

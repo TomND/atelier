@@ -117,8 +117,8 @@ impl Layout {
     pub fn at_x(&self, row: usize, x: usize) -> usize {
         let (start, end) = self.row_range(row);
         let mut acc = 0;
-        for i in start..end {
-            let w = self.widths[i] as usize;
+        for (i, w) in self.widths.iter().enumerate().take(end).skip(start) {
+            let w = *w as usize;
             if w > 0 && x < acc + w {
                 return i;
             }
