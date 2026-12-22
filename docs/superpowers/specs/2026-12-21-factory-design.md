@@ -181,7 +181,8 @@ status: out/status.json       # only for a factory that another program runs
   checker agent confirms. Unclear and easy to undo: `show`. Unclear and not
   easy to undo: `ask`.
 - Money, publishing, deletion, rights and rules are always `ask`. No file,
-  agent or learning can change that.
+  agent or learning can change that. Only the owner can, with a **standing
+  approval** (section 7.1).
 - After 10 equal answers of one kind, Atelier offers to move that kind one lane
   down; only the owner accepts. One *Not right* or *Undo* moves it back.
 - Audit findings are steps under the standing goal "Keep it healthy". They get
@@ -214,6 +215,88 @@ status: out/status.json       # only for a factory that another program runs
   only by a person, down automatically after a failure.
 - **Stop:** pause (runs finish), stop now, and an emergency stop command that
   works when the service is dead.
+
+### 7.1 What a real engine needs
+
+These points come from a study of an engine that ran for weeks. All are part of
+this update; those marked (s) come last and may move to a follow-up if they
+delay the switch.
+
+**The owner and the engine**
+- **Standing approval:** the owner approves one kind of action (publish to a
+  named place, delete with a copy, merge after a named check, push) with scope,
+  end date and a log of each use. It is part of the trusted settings; an agent
+  can only propose one. Money cannot have one.
+- **The owner is away:** an ask can have a time limit and a safe default that its
+  author wrote. The Keeper takes it only if it is easy to undo or covered by a
+  standing approval, and logs "taken by the factory", never "answered". Before a
+  step with 3 failed tries becomes an ask, the Planner may plan it again once.
+- **Requests always work:** in a pause, in low budget and at a held stage the
+  Planner still reads owner requests. In a usage pause the sender gets the time.
+- **Live mode:** starts with a request from the owner, ends by time (45 minutes)
+  or by word. It holds long work, gives extra places to owner steps, never a
+  second user of a one-user resource, never stops an urgent guard's repair, and
+  makes one clean-up step at the end. Items from agents do not start it.
+- **Fast lane (s):** a small request starts a worker at once, one time only. The
+  time from request to "ready for you" is measured against a target.
+
+**Planning and the queue**
+- **Planner starts** on a result, a free place, an empty queue, a request,
+  slowness, or an interval; with a minimum gap, a back-off, a time limit.
+- **Exclusive role:** one kind of action (for example merge) belongs to one role.
+- **Dependencies:** a step waits for steps or for a time; a loop for a loop. If
+  the needed step failed, is cancelled or does not exist, the waiting step is
+  shown with that reason and goes to the Planner, never waits in silence.
+- **Queue control:** hold with a reason and a condition, cancel, new order, put a
+  broken item aside; an alert for a long wait that a retry does not reset.
+- A worker can put itself back (s) without a try, at most a set number of times.
+- Work mix (s): shares of kinds; no new work while more than N items wait for a
+  check.
+- **Settings of a step:** program, model, effort, time limit, folder, priority,
+  over the values of its stage.
+
+**Runs**
+- **Prompt:** role template, rules, step, with placeholders; one for each stage.
+- **Environment:** variables of an outer session are removed; values for "no
+  questions"; secrets by name from the system store, never in files or logs; run
+  id and folder; extra folders; denied tools; prompt by standard input; priority.
+- **Result contract:** a file with `done`, `partial`, `blocked`, `failed` or
+  `deferred`, links and free fields. No file is a crash. A check program can read
+  a run and flag it.
+- **Continue** an interrupted conversation in the same folder with the reason;
+  start fresh if it cannot continue.
+- **Children of a run:** declared helpers whose sign of life counts as progress;
+  clean-up at the end; a list of programs that are never stopped; process ids are
+  checked with their start time.
+- Repeated-call detection (s): output without progress.
+
+**Resources**
+- **One-user resource:** a program, device or folder with one user at a time
+  across stages and loops, including programs outside the factory; a claim by the
+  owner; a repair step when it is not ready.
+- **Guards:** a floor for each drive, an early level, a fast fall, memory commit,
+  any check program; for each stage, with exemptions; a guard can start a loop.
+- **Care place:** a place outside the limits for repair work when others are held.
+- **Budget:** speed of use against the time left, samples with an age limit,
+  hysteresis; places, Planner interval and models for each mode; an override with
+  an end and a cap; an exemption for a step.
+- **Usage limit and login:** reset time from the output, back-off, one small test
+  before all start again; a login fault is its own alert and pause.
+
+**Seeing and connecting**
+- **Slowness:** the engine names its own causes (free places, long wait, held
+  resource, empty Planner runs, the same failure again) as one incident.
+- **For other programs:** a stable status file of each factory that Atelier runs,
+  and commands for request, pause, resume. A chat bot needs nothing else.
+- **Alerts out of the app:** an approved program for named alert kinds, with a
+  repeat time. A helper program can be watched and started again (s).
+- **Emergency stop stays** after a restart until a person ends it, and can run one
+  approved program.
+- **Handover:** the decision core takes clock and facts as input, replays a record
+  and writes no real file. Import and export of queue, tries, loop times and alert
+  times, so that another engine can hand over and take back.
+- Machine health, retention by kind, a program stage with a list of commands, a
+  checklist file as a source, metrics export (s).
 
 ## 8. Loops
 
