@@ -176,6 +176,7 @@ impl PageInput {
             // The service adds them: a source keeps its own.
             source_asks: Vec::new(),
             wrong: wrong(view, &loops),
+            gaps,
             check: check(&handled, &view.reg.key, &view.clock),
             handled,
             stages: match (engine, watched) {
@@ -693,7 +694,9 @@ mod tests {
     use canvas_model::todos::{Actor, Board, Level, LogEntry, LogKind, Status};
     use canvas_model::works::keeper::KEEPER;
     use canvas_model::works::keeper::budget::{HoldRec, HoldWhy};
-    use canvas_model::works::keeper::queue::{HandItem, ItemRec, LaneHint, WorkItem};
+    use canvas_model::works::keeper::queue::{ItemRec, WorkItem};
+    use canvas_model::works::keeper::lanes::LaneHint;
+    use canvas_model::works::keeper::record::HandItem;
     use canvas_model::works::keeper::rounds::Rounds;
     use canvas_model::works::keeper::standing::{Standing, StandingAction};
     use canvas_model::works::keeper::state::{AlertRec, Live};

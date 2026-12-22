@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use super::engine::{Factory, Tick, without_times};
 use super::lock::{Engine, Held, Owner};
 use super::outward::StatusFile;
+use super::person::without_factory;
 use super::world::{Others, Outside, Stamp, Store, World, to_approve};
 use super::{Registration, connected, dir, now_ms, root, set_connected, spawn};
 
@@ -66,6 +67,10 @@ pub trait Service: Send + Sync {
     fn outside(&self, reg: &Registration) -> Arc<dyn Outside>;
     /// The folder and the name of a group of the open canvas.
     fn group(&self, canvas: &str, group: &str) -> Option<(PathBuf, String)>;
+    /// The group of the open canvas that has this key.
+    fn registration(&self, _canvas: &str, _key: &str) -> Option<Registration> {
+        None
+    }
     /// The list of factories changed.
     fn connected(&self);
     fn log(&self, line: &str);
@@ -347,6 +352,14 @@ impl Host {
         if let Op::Tell { kind, text, .. } = op {
             let from = if *via == Via::Window { todos::Via::Window } else { todos::Via::Command { as_me: false } };
             return self.world(&key)?.tell(text, *kind == TellKind::Live, by, from, now_ms());
+        }
+        // A group without a factory has questions and rounds too. One that is
+        // connected and does not run has another owner of them.
+        if !self.factories.contains_key(&key)
+            && self.unlisted.is_none()
+            && let Some(reg) = self.service.registration(canvas, &key)
+        {
+            return without_factory(&self.home, &reg, &*self.service.outside(&reg), op, by, now_ms());
         }
         match self.factories.get(&key) {
             Some((_, One::Watches(_))) if matches!(op, Op::Queue { .. } | Op::Loop { .. } | Op::Offer { .. } | Op::Control { .. }) && !matches!(op, Op::Control { act: ControlAct::Named { .. }, .. }) => {

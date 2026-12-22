@@ -7,10 +7,11 @@ use std::sync::Arc;
 
 use canvas_host::server::Client;
 use canvas_model::todos::TodoBook;
-use canvas_model::works::{Msg, Op};
+use canvas_model::works::{LinkView, Msg, Op};
 
 use super::{Shared, lock, sources, works, works_page};
 use crate::protocol::ServiceMsg;
+use crate::works::host::View;
 use crate::works::input::{Around, PageInput, offer, rounds, there, watch_link};
 use crate::works::{person, watch};
 
@@ -29,17 +30,22 @@ pub(super) fn page_inputs(shared: &Shared, canvas: &str, book: Option<&TodoBook>
         return (Vec::new(), factories.unread.clone());
     }
     let watch = watch_link(watch::last(home), now);
-    let list = here
-        .into_iter()
-        .map(|view| {
-            let folder = Path::new(&view.reg.folder);
-            let offer = view.to_approve.as_ref().map(|_| offer(folder)).unwrap_or_default();
-            let spec = view.facts.as_ref().map(|facts| &facts.file).or(view.file.as_deref());
-            let around = Around { book, person: &person::read(home, &view.reg.key), offer: &offer, there: &there(folder, spec), watch: &watch, now };
-            PageInput::of_factory(view, &around)
-        })
-        .collect();
-    (list, factories.unread.clone())
+    (here.into_iter().map(|view| input(home, view, book, &watch, now)).collect(), factories.unread.clone())
+}
+
+fn input(home: &Path, view: &View, book: Option<&TodoBook>, watch: &LinkView, now: u64) -> PageInput {
+    let folder = Path::new(&view.reg.folder);
+    let offer = view.to_approve.as_ref().map(|_| offer(folder)).unwrap_or_default();
+    let spec = view.facts.as_ref().map(|facts| &facts.file).or(view.file.as_deref());
+    PageInput::of_factory(view, &Around { book, person: &person::read(home, &view.reg.key), offer: &offer, there: &there(folder, spec), watch, now })
+}
+
+/// One factory of any canvas, open or not (`None`: it is not connected).
+pub(super) fn page_input(shared: &Shared, key: &str, book: &TodoBook, now: u64) -> Option<PageInput> {
+    let home = &shared.instance.home;
+    let factories = works::factories(shared);
+    let view = factories.list.iter().find(|view| view.reg.key == key)?;
+    Some(input(home, view, Some(book), &watch_link(watch::last(home), now), now))
 }
 
 /// What a group without a factory keeps too: its questions and its rounds.

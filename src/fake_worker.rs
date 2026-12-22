@@ -43,6 +43,9 @@ struct Worker {
     sleep_ms: u64,
     /// Written to `report.json` of the run folder: an object, or a text as it is.
     report: Option<serde_json::Value>,
+    /// The report of the first, second, … start as `append` counts them; the
+    /// last one is for all the others too.
+    reports: Vec<serde_json::Value>,
     /// Reports "done" with the value of this variable in its line.
     report_env: Option<String>,
     exit: i32,
@@ -104,7 +107,8 @@ pub fn run(text: &str, args: &[String]) -> Result<()> {
         let line = std::env::var(name)?;
         std::fs::write(run_dir()?.join("report.json"), serde_json::json!({"result": "done", "line": line}).to_string())?;
     }
-    match &worker.report {
+    let starts = worker.append.as_ref().map(std::fs::read_to_string).transpose()?.map_or(1, |text| text.lines().count());
+    match worker.reports.get(starts.saturating_sub(1)).or(worker.reports.last()).or(worker.report.as_ref()) {
         None => {}
         Some(serde_json::Value::String(text)) => std::fs::write(run_dir()?.join("report.json"), text)?,
         Some(report) => std::fs::write(run_dir()?.join("report.json"), report.to_string())?,

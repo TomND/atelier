@@ -19,7 +19,7 @@ use canvas_model::bus::{BusState, Local, PassiveSpec, PassiveState, RouteGroup, 
 use canvas_model::reports::clean_line;
 use canvas_model::todos::{Level, RelKind, Status, Todo, TodoBook};
 use canvas_model::works::{
-    Answer, AnsweredView, Ask, AskKind, FactoryPage, Fresh, GoalLine, GoalView, HandledView, Lane, LinkView, LoopKind, LoopSource, LoopState, LoopView, Msg, NeedKind, NeedView, NoteState, PageSource, PageTarget, ReadyView, RequestView,
+    AnsweredView, Ask, AskAnswer, AskKind, FactoryPage, Fresh, GoalLine, GoalView, HandledView, Lane, LinkView, LoopKind, LoopSource, LoopState, LoopView, Msg, NeedKind, NeedView, NoteState, PageSource, PageTarget, ReadyView, RequestView,
     RuleView, RunState, RunView, TileBody, TileKind, TileView, Unconnected, VerdictKind, WorksPage, WrongView, tiles,
 };
 
@@ -593,7 +593,7 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
     let needs: Vec<NeedView> = needs.into_iter().map(|(_, n)| n).collect();
 
     let recent = |a: &Ask| a.answer.clone().filter(|x| now.saturating_sub(x.at_ms) < DAY);
-    let words = |a: &Ask, answer: &Answer| {
+    let words = |a: &Ask, answer: &AskAnswer| {
         let choice = answer.choice.and_then(|c| a.new.choices.get(usize::from(c)).cloned()).unwrap_or_default();
         [choice, answer.text.clone()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(": ")
     };
@@ -1082,7 +1082,7 @@ mod tests {
         let ask = |id: &str, taken: bool| Ask {
             id: id.into(),
             new: NewAsk { title: "Which blue?".into(), choices: vec!["Light".into(), "Dark".into()], undo: true, ..NewAsk::default() },
-            answer: Some(Answer { choice: Some(1), at_ms: 900, taken, ..Answer::default() }),
+            answer: Some(AskAnswer { choice: Some(1), at_ms: 900, taken, ..AskAnswer::default() }),
             ..Ask::default()
         };
         let page = project(&PageInput { asks: vec![ask("a1", true), ask("a2", false)], ..input() }, 1_000);

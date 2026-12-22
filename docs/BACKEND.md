@@ -691,7 +691,7 @@ The contracts of factories (design:
 **Types here, behaviour in the service:** `canvas_model::works` and
 `canvas_model::todos` are pure data with checks and texts, the same for
 every client; what a factory does is in `canvas-agents`. The service sends
-pages; it does not act on requests yet.
+pages and answers each request of a window once.
 
 | Where | Addition | An older peer |
 |---|---|---|
@@ -715,21 +715,37 @@ or one that cannot be read changes nothing.
 
 **The page** (`service/works_page.rs`): the thread `works-page` looks every 2 s
 while a client with `CAP_WORKS` is there (and at once on `wake`). It takes what
-each factory gives (`works::page_inputs`) and, for a group without one, its
+each factory gives (`works_input::page_inputs`) and, for a group without one, its
 sessions, passive agents and automations; cuts every list to its limit with the
 total beside it; reads tiles and rules (only files inside the group's folder,
 again only when size or time changed); and keeps the JSON under 512 KiB. A page
 goes out when something changed, at most every 500 ms, and at most once a minute
 when only times moved. `.canvas/factory.yaml` of a group that is no factory comes
-as `unconnected`. HTML tiles and pictures are read by the client with `ReadBytes`
+as `unconnected`, with all that it asks for and its fingerprint (none while it has
+errors). HTML tiles and pictures are read by the client with `ReadBytes`
 when they are on its screen, once for each version.
+
+`PageInput::of_factory` (`works/input.rs`) makes the page of a factory from the
+engine's view of its last tick (`works::factories`: state, facts, questions, the
+changed file) and what stands beside the engine: `<home>/works/<key>/person.json`
+(`works/person.rs`: rounds, pinned tiles, what was said to loops), the todos, and
+the last check of the watch entry. It has a value for each field, or a sentence in
+`gaps`; nothing unknown gets a good word. A group without a factory has its
+questions and rounds from the same two stores. A choice that the factory made
+because nobody answered stands under `handled` (`ask:<id>`), not `answered`.
+
+**Operations** (`works_input::action`) come only from a window's connection, never
+from the inbox of the bus. The thread `works` does them and answers once for each
+`request` (`answers.json`, the last 500). What a person keeps goes to `person.json`;
+a note of a round is a request in the todo book; `undo` opens the todo or the
+question again and lets the engine do the work anew.
 
 **Questions of sources** stay in their source's store and also stand on the page
 (`works_page::source_needs`): on the page of the first group, connected factories
-first, whose todos have the ask's request; one whose `key` the Keeper has among
-its asks too is not shown twice. `NeedView::choices_only` says that such a
+first, whose todos have the ask's request; a copy of it among the Keeper's asks
+does not show. `NeedView::choices_only` says that such a
 question takes no note and no question back. Its answer is `works` `answer` with
-the ask's key (`source:…`) as `need`: `works_page::action` takes these, refuses
+the ask's key (`source:…`) as `need`: `works_input::action` takes these, refuses
 one for a group of another canvas or for a question that changed (`rev`), and
 settles it as Tasks does (`sources::link::answered`).
 

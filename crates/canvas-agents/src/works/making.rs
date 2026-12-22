@@ -55,7 +55,11 @@ pub fn make(place: Place, dir: &Path, id: &str, state: &KeeperState, facts: &Fac
                 LoopRun::Agent { prompt, .. } => template = Some(prompt.clone()),
                 LoopRun::Unknown => return Err(never("This version does not know what the loop starts.")),
             }
-            WorkItem { id: spec.id.clone(), title: spec.name.clone(), text: format!("Why this task exists: {}", spec.why), ..WorkItem::default() }
+            let mut text = format!("Why this task exists: {}", spec.why);
+            for words in super::person::told(place.home, place.key, &spec.id) {
+                text.push_str(&format!("\nThe owner said about it: {words}"));
+            }
+            WorkItem { id: spec.id.clone(), title: spec.name.clone(), text, ..WorkItem::default() }
         }
         Role::Planner => {
             template = approved.more.planner.prompt.clone();
