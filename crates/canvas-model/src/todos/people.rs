@@ -309,8 +309,8 @@ impl TodoBook {
         for proof in proofs {
             let todo = &mut self.todos[i];
             let text = format!("proof: {} {}{}", proof.kind, proof.target, if proof.checked() { " (checked)" } else { "" });
-            match todo.proof.iter_mut().find(|p| p.same(&proof)) {
-                Some(old) => *old = proof,
+            match todo.proof.iter().position(|p| p.same(&proof)) {
+                Some(old) => todo.proof[old] = proof,
                 None if todo.proof.len() >= MAX_LINKS => return Err(format!("a todo has at most {MAX_LINKS} proofs")),
                 None => todo.proof.push(proof),
             }

@@ -991,6 +991,11 @@ mod tests {
         assert!(again.ends_with("2026-10-31-q3-plan-review-2.md"));
         assert_eq!(canvas_model::notebook::markdown_meta(&std::fs::read_to_string(&again).unwrap()).get("agent"), Some("opencode"));
         assert_eq!(canvas_model::notebook::markdown_meta(&std::fs::read_to_string(&note).unwrap()).get("agent"), None);
+        // What it belongs to is front matter too; without ids no key is written.
+        let work = canvas_model::todos::WorkRefs { goal: "BRD-001".into(), loop_id: "tests".into(), ..Default::default() };
+        let filed = std::fs::read_to_string(file_report(&Report { work, ..report.clone() }, "body", &routing, "2026-10-31").unwrap().unwrap()).unwrap();
+        let meta = canvas_model::notebook::markdown_meta(&filed);
+        assert_eq!((meta.get("goal"), meta.get("round"), meta.get("loop")), (Some("BRD-001"), None, Some("tests")), "{filed}");
         let untitled = Report { title: "???".into(), ..report.clone() };
         assert!(file_report(&untitled, "x", &routing, "2026-10-31").unwrap().unwrap().ends_with("2026-10-31-report.md"));
         assert_eq!(file_report(&Report { format: Format::Message, ..report.clone() }, "x", &routing, "d").unwrap(), None);

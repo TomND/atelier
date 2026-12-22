@@ -98,7 +98,7 @@ fn a_step_needs_a_parent_or_becomes_a_proposal() {
 fn only_a_person_ends_or_changes_the_people_list() {
     for actor in [agent("s1"), bot()] {
         let mut book = book();
-        book.settings.agents_may_close = true; // an old switch: it changes nothing now
+        book.boards[0].policy.agents_may_close = true; // an old switch: it changes nothing now
         add(&mut book, at(Level::Request, "R", None), &you()).unwrap();
         let id = || "DEC-001".to_owned();
         let title = TodoUpdate { id: id(), title: Some("Other".into()), ..Default::default() };
