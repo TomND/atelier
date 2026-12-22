@@ -2425,8 +2425,8 @@ fn trackpad_canvas(gui: &mut Gui) -> Result<String> {
         // (MAC-LINUX-PLAN §6.1): the pan is the row there.
         return Ok("pan 17 × 7.5 cells exact, momentum latched, no glide (pinch, smart zoom, force click: no Linux input in winit 0.30)".into());
     }
-    // Pinch: the world point under the fingers stays put.
-    let p = (at.0 - 10.0, at.1 - 5.0);
+    // Pinch, with the fingers on the box used next: the world point under them stays put.
+    let p = gui.box_center("Idle one")?;
     let world = |o: (f64, f64), s: f64| (o.0 + (p.0 - area[0]) / s, o.1 + (p.1 - area[1]) / s);
     let (o0, s0, _, _) = trackpad_view(gui)?;
     gesture(gui, "pinch", p, json!({ "phase": "began", "delta": 0.2 }))?;
@@ -2436,9 +2436,9 @@ fn trackpad_canvas(gui: &mut Gui) -> Result<String> {
     anyhow::ensure!((s1 / s0 - 1.44).abs() < 0.01, "pinched ×1.44: {s0} → {s1}");
     anyhow::ensure!((w0.0 - w1.0).abs() < 0.05 && (w0.1 - w1.1).abs() < 0.05, "anchored at the pointer: {w0:?} → {w1:?}");
     // A pinch that ends near a level (a power of two) settles on it: aim just
-    // above the level at or below where the row began (never closer in than
-    // that, so the boxes it uses next stay in view), whatever earlier rows left.
-    let near = 2f64.powf(s0.log2().floor() + 0.03);
+    // above the one at or below where the row began, but not below 50 %: at 25 %
+    // the groups are tiles and draw no box (the levels), whatever earlier rows left.
+    let near = 2f64.powf(s0.log2().floor().max(-1.0) + 0.03);
     gesture(gui, "pinch", p, json!({ "phase": "changed", "delta": near / s1 - 1.0 }))?;
     gesture(gui, "pinch", p, json!({ "phase": "ended", "delta": 0.0 }))?;
     let (_, s2, _, _) = trackpad_view(gui)?;

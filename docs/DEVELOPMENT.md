@@ -851,7 +851,8 @@ branches of one part of a large change (`factory-*`): clippy and the tests on
 Windows, and what the commit message asks for: `[mac]` and `[linux]` the same
 there, `[selftest]` a release build and `selftest` on each of these systems (on Linux
 the GUI's `--parity` on X11 too),
-`[gui]` `selftest --client gui` and its `--parity` on Windows.
+`[gui]` `selftest --client gui` and its `--parity` on Windows, with `[mac]` the parity
+suite and `bench --client gui` on macOS, with `[linux]` and `[selftest]` both on X11.
 
 | Job | Runner | Steps |
 |---|---|---|

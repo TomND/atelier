@@ -160,6 +160,17 @@ jobs:
         run: |
           cargo build --release
           target/release/atelier selftest
+      # The rows that count frames need a window that shows.
+      - name: GUI parity suite
+        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[gui]') }}
+        timeout-minutes: 40
+        run: |
+          cargo build --release
+          CANVAS_GUI_TEST_VISIBLE=1 target/release/atelier selftest --client gui --parity
+      - name: GUI bench
+        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[gui]') }}
+        timeout-minutes: 15
+        run: CANVAS_GUI_TEST_VISIBLE=1 target/release/atelier bench --client gui --json "$RUNNER_TEMP/bench-gui-macos.json"
 
   linux:
     if: contains(github.event.head_commit.message, '[linux]')
