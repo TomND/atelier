@@ -695,4 +695,33 @@ mod tests {
         b.b.hit(&Fault::Limit { resets_ms: None }, &at(NOW));
         assert!(matches!(b.places_for(Who::Exempt, NOW), Places::None { .. }));
     }
+
+    #[test]
+    fn a_meter_that_stops_keeps_the_reserve_until_the_reset() {
+        let (spec, more) = (BudgetSpec::default(), BudgetMore::default());
+        let mut b = ProgramBudget::default();
+        b.sample(Sample { at_ms: NOW, used: 0.96, resets_ms: Some(NOW + 3 * HOUR) });
+        let places = |b: &ProgramBudget, after: u64| b.places(4, Who::Other, &spec, &more, &at(NOW + after));
+        for after in [0, 16 * MIN, 2 * HOUR] {
+            assert!(matches!(places(&b, after), Places::None { .. }), "{after}");
+        }
+        assert_eq!(places(&b, 3 * HOUR + 1), Places::Up(4), "after the reset");
+        // Without a reset time the shortest window counts.
+        b.samples = vec![Sample { at_ms: NOW, used: 0.96, resets_ms: None }];
+        assert!(matches!(places(&b, 4 * HOUR), Places::None { .. }));
+        assert_eq!(places(&b, 6 * HOUR), Places::Up(4));
+    }
+
+    #[test]
+    fn slow_ends_at_the_reset_also_without_a_meter() {
+        let (spec, more) = (BudgetSpec::default(), BudgetMore::default());
+        let mut b = ProgramBudget::default();
+        b.sample(Sample { at_ms: NOW, used: 0.6, resets_ms: Some(NOW + 4 * HOUR) });
+        b.pace(&spec, &more, &at(NOW));
+        assert_eq!(b.mode, BudgetMode::Slow);
+        b.pace(&spec, &more, &at(NOW + 3 * HOUR));
+        assert_eq!(b.mode, BudgetMode::Slow);
+        b.pace(&spec, &more, &at(NOW + 4 * HOUR + 1));
+        assert_eq!(b.mode, BudgetMode::Normal);
+    }
 }

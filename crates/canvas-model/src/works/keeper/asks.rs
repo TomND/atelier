@@ -380,4 +380,33 @@ mod tests {
         }
         assert_eq!((asks.list.len(), asks.list[0].id.as_str()), (201, "q1"), "the ask of an ended run stays");
     }
+
+    #[test]
+    fn a_default_of_an_old_text_is_not_taken() {
+        let (taken, _) = ok().run();
+        let mut asks = Asks::default();
+        for title in ["Which one?", "Delete all of them?"] {
+            asks.add(NewAsk { todo: "A".into(), ..new("k", title) }, &Actor::agent("s1", ""), &at(NOW)).unwrap();
+        }
+        // The service fell over before it wrote the default.
+        assert!(!asks.apply(&taken[0], NOW));
+        assert!(is_open(&asks.list[0]));
+    }
+
+    #[test]
+    fn an_asker_adds_a_stake_and_never_takes_one_away() {
+        use crate::works::Stake;
+        let agent = Actor::agent("s1", "");
+        let mut asks = Asks::default();
+        asks.add(NewAsk { stakes: vec![Stake::Money], ..new("k", "Pay?") }, &agent, &at(NOW)).unwrap();
+        asks.add(NewAsk { stakes: vec![Stake::Publish], ..new("k", "Pay?") }, &agent, &at(NOW)).unwrap();
+        asks.add(new("k", "It is nothing"), &agent, &at(NOW)).unwrap();
+        assert_eq!(asks.list[0].new.stakes, [Stake::Money, Stake::Publish]);
+        // Also a store that has a default beside a stake gives none.
+        let mut old = ok().run().1;
+        (old.list[0].answer, old.list[0].new.stakes) = (None, vec![Stake::Unknown]);
+        let away = AwayFacts { hints: [("q1".into(), LaneHint::default())].into(), ..AwayFacts::default() };
+        old.seen.insert("q1".into(), 1);
+        assert_eq!(old.take_defaults(&away, &at(NOW + DAY), DAY), []);
+    }
 }

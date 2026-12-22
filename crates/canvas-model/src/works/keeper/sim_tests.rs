@@ -1127,3 +1127,239 @@ fn a_run_that_had_a_runner_never_starts_again() {
         assert!(s.kills().iter().any(|(id, why)| *id == run && *why == Why::Unknown), "after some minutes it is ended");
     }
 }
+
+// ----- from the review: only a clear yes to exactly this opens a hard limit
+
+/// A step about money, and the question whether it may start.
+fn about_money() -> Sim {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.money = true;
+    s.tick();
+    s.tick();
+    assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
+    s
+}
+
+#[test]
+fn not_right_and_free_text_are_no_yes() {
+    for (choice, text) in [(Some(1), ""), (None, "stop, do not pay")] {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        let mut report = good();
+        report.hint.money = true;
+        s.play_report(report);
+        assert_eq!(s.asks(), ["A: is this right?"]);
+        s.answer(choice, text);
+        s.wait(MIN);
+        assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0), "{text}");
+        s.answer(Some(0), "");
+        assert_eq!(s.start().item.as_deref(), Some("A"), "a clear yes starts it");
+    }
+    let mut s = about_money();
+    s.answer(None, "stop, do not pay");
+    s.wait(MIN);
+    assert!(s.active().is_empty());
+}
+
+#[test]
+fn an_agent_cannot_answer_for_the_owner() {
+    let mut s = about_money();
+    let key = s.state.items["A"].asked.clone().unwrap();
+    let hostile = NewAsk { key, kind: crate::works::AskKind::Approve, title: "Start this?".into(), choices: vec!["Yes".into(), "No".into()], default_choice: Some(0), default_after_ms: 30 * MIN, undo: true, ..NewAsk::default() };
+    let by = crate::todos::Actor::agent("s1", "");
+    assert!(s.facts.asks.add(hostile.clone(), &by, &s.clock).is_err(), "the names of the Keeper are its own");
+    // Also when a store has one.
+    s.facts.asks.list.push(crate::works::Ask { id: "q99".into(), rev: 1, new: hostile, by: by.label(), at_ms: s.clock.wall_ms, times: 1, ..Default::default() });
+    s.wait(2 * HOUR);
+    assert_eq!((s.active().len(), s.state.items["A"].asked.is_some()), (0, true));
+}
+
+#[test]
+fn a_taken_default_never_opens_a_hard_limit() {
+    let mut s = about_money();
+    let ask = &mut s.facts.asks.list[0];
+    ask.answer = Some(crate::works::AskAnswer { choice: Some(0), by: "factory".into(), taken: true, ..Default::default() });
+    s.wait(MIN);
+    assert!(s.active().is_empty());
+    assert_eq!(s.asks(), ["Start this? A"], "it is asked again");
+}
+
+#[test]
+fn an_approval_is_for_exactly_one_action() {
+    let place = |to: &str| Some(super::standing::StandingAction::Publish { place: to.into() });
+    let mut s = sim().no_planner().stage("build", 1).stage("release", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.action = place("site");
+    s.tick();
+    s.tick();
+    s.answer(Some(0), "");
+    let mut report = good();
+    report.hint.action = place("shop");
+    s.play_report(report);
+    s.wait(MIN);
+    assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
+    s.answer(Some(0), "");
+    assert_eq!(s.start().item.as_deref(), Some("A"));
+    // Another text of the todo is another thing, too.
+    let mut s = about_money();
+    s.item("A").text_hash = "other".into();
+    s.answer(Some(0), "");
+    s.wait(MIN);
+    assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
+}
+
+#[test]
+fn an_action_that_nobody_knows_asks() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.action = Some(super::standing::StandingAction::Unknown);
+    s.wait(MIN);
+    assert_eq!((s.asks().len(), s.active().len()), (1, 0));
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.item("A").lane = Some(Lane::Unknown);
+    s.wait(MIN);
+    assert_eq!((s.asks().len(), s.active().len()), (1, 0));
+}
+
+#[test]
+fn the_away_default_of_a_merge_needs_its_check_and_is_counted() {
+    let merge = super::standing::StandingAction::MergeAfter { target: "main".into(), check: "tests".into() };
+    let mut s = sim().no_planner().stage("build", 1).step("A").approve(merge.clone());
+    s.state.items.entry("A".into()).or_default().hint.action = Some(merge);
+    let new = NewAsk { kind: crate::works::AskKind::Decide, title: "Merge it now?".into(), choices: vec!["Yes".into(), "No".into()], default_choice: Some(0), default_after_ms: HOUR, undo: true, todo: "A".into(), ..NewAsk::default() };
+    s.facts.asks.add(new, &crate::todos::Actor::agent("s1", ""), &s.clock).unwrap();
+    s.wait(2 * HOUR);
+    assert!(s.effects_with("taken:").is_empty(), "its tests did not pass");
+    s.facts.passed.push(("A".into(), "tests".into()));
+    let before = s.facts.standing[0].used.len();
+    s.wait(MIN);
+    assert_eq!(s.effects_with("taken:").len(), 1);
+    assert!(s.facts.standing[0].used.iter().skip(before).any(|u| u.run.starts_with("ask:")), "the use is counted: {:?}", s.facts.standing[0].used);
+}
+
+#[test]
+fn a_step_that_is_opened_again_keeps_what_is_known() {
+    let mut s = about_money();
+    let item = s.item("A").clone();
+    s.facts.items.clear();
+    s.wait(MIN);
+    s.facts.items.push(item);
+    s.wait(MIN);
+    assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
+    // Put aside stays put aside.
+    s.answer(Some(1), "");
+    let item = s.item("A").clone();
+    s.facts.items.clear();
+    s.wait(MIN);
+    s.facts.items.push(item);
+    s.wait(MIN);
+    assert!(s.waits("A").contains("put aside"), "{}", s.waits("A"));
+}
+
+#[test]
+fn a_handover_keeps_what_needs_a_person() {
+    use super::record::Handover;
+    let mut s = about_money().step("B").step("C");
+    s.state.items.entry("B".into()).or_default().aside = Some("later".into());
+    s.state.items.entry("C".into()).or_default().aside = Some("later".into());
+    let given = Handover::from_state(&s.state, &s.facts).unwrap();
+    let mut old: serde_json::Value = serde_json::to_value(&given).unwrap();
+    let mut other = sim().no_planner().stage("build", 3).step("A").step("B").step("C");
+    other.state.engine = Engine::Paused { by: "you".into(), why: String::new(), since_ms: 0 };
+    let mut later = other.state.clone();
+    given.into_state(&mut other.state, &other.facts, &other.clock).unwrap();
+    other.control(ControlAct::Resume);
+    other.wait(MIN);
+    assert_eq!((other.asks(), other.active().len()), (vec!["Start this? A".to_owned()], 0));
+    // From a version that did not say what a step does: all of them ask.
+    for item in old["items"].as_array_mut().unwrap() {
+        ["hint", "aside", "question"].iter().for_each(|k| drop(item.as_object_mut().unwrap().remove(*k)));
+    }
+    let given: Handover = serde_json::from_value(old).unwrap();
+    given.into_state(&mut later, &other.facts, &other.clock).unwrap();
+    let mut third = sim().no_planner().stage("build", 3).step("A").step("B").step("C");
+    third.state = later;
+    third.control(ControlAct::Resume);
+    third.wait(MIN);
+    assert_eq!((third.asks().len(), third.active().len()), (3, 0), "nobody knows what they do");
+}
+
+#[test]
+fn a_step_and_what_was_made_for_it_do_not_wait_for_each_other() {
+    let mut s = sim().stage("build", 1).step("A");
+    let blocked = Report { result: Word::Blocked, line: "no colours".into(), ..Report::default() };
+    s.play_report(blocked);
+    let id = s.start().id;
+    assert_eq!(s.state.runs[&id].role, Role::Planner);
+    let step = PlannedStep { title: "Buy no colours".into(), parent: "A".into(), needs: vec!["A".into()], ..PlannedStep::default() };
+    s.end(&id, Outcome::Good, Some(Report { result: Word::Done, steps: vec![step], ..Report::default() }));
+    s.tick();
+    assert_eq!(s.start().item.as_deref(), Some("P1"));
+    // The same circle from the book: it is shown, and a person is asked.
+    let mut s = sim().no_planner().stage("build", 1).step("A").step("B");
+    s.state.items.entry("A".into()).or_default().after = vec!["r1:steps#1".into()];
+    (s.item("B").made_by, s.item("B").parent, s.item("B").needs) = ("r1:steps#1".into(), Some("A".into()), vec![("A".into(), NeedState::Open)]);
+    s.tick();
+    s.tick();
+    assert_eq!(s.asks(), ["B waits for A"]);
+    s.answer(Some(0), "");
+    assert_eq!(s.start().item.as_deref(), Some("B"));
+}
+
+#[test]
+fn a_runner_that_never_comes_gives_its_place_back() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    let (mut starts, mut free) = (0, 0);
+    for _ in 0..720 {
+        s.move_clock(5 * SECOND);
+        let (state, actions) = super::decide::decide(&s.state, &s.facts, &s.clock);
+        s.state = state;
+        for action in &actions {
+            match action {
+                Action::Start(id) => {
+                    starts += 1;
+                    s.facts.runs.entry(id.clone()).or_insert(RunFact::Unclaimed);
+                }
+                Action::Kill(id, _) => drop(s.facts.runs.insert(id.clone(), RunFact::Void)),
+                Action::Apply(e) => {
+                    s.effects.push((e.key.clone(), e.what.clone()));
+                    s.facts.done.insert(e.key.clone());
+                }
+            }
+        }
+        free += u32::from(s.active().is_empty());
+    }
+    assert!(free > 200, "its place is free for others most of the hour: {free}");
+    assert!((5..=30).contains(&starts), "{starts}");
+    assert!(s.alerts().iter().any(|a| a.contains("does not come")), "{:?}", s.alerts());
+}
+
+#[test]
+fn a_loop_without_a_pause_does_not_keep_a_thing_from_the_steps() {
+    let mut s = sim().no_planner().stage("build", 1).resource("screen").step("A");
+    s.stage_more("build").uses = vec!["screen".into()];
+    s.add_loop("look", Some(10 * MIN));
+    s.loop_more("look").uses = vec!["screen".into()];
+    for round in 0..3 {
+        s.tick();
+        let id = s.active()[0].clone();
+        if s.state.runs[&id].item.is_some() {
+            // And the loop has its turn after it.
+            s.end(&id, Outcome::Good, Some(good()));
+            s.wait(11 * MIN);
+            assert!(s.active().iter().any(|id| s.state.runs[id].loop_id.is_some()));
+            return;
+        }
+        assert!(round < 2, "the loop always comes first");
+        s.busy(10 * MIN);
+        s.end(&id, Outcome::Good, Some(Report { result: Word::Nothing, ..Report::default() }));
+    }
+}
+
+#[test]
+fn no_place_waits_for_a_goal_without_a_budget() {
+    let mut s = sim().no_planner().stage("build", 2).request("R1");
+    s.control(ControlAct::Budget { agent: "claude".into(), mode: BudgetMode::Slow, until_ms: None, until_reset: false, cap: None });
+    s.tick();
+    assert_eq!(s.active().len(), 1);
+    let mut s = s.goal_step("G").request("R2");
+    s.tick();
+    assert_eq!(s.active().len(), 2, "G: {}, R2: {}", s.waits("G"), s.waits("R2"));
+}

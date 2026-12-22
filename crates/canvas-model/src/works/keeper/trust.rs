@@ -487,4 +487,62 @@ mod tests {
         let next = old.renew(&file(BOT), &BTreeMap::new(), "you", 5);
         assert_eq!((next.standing.len(), next.fingerprint == print(&file(BOT)), next.at_ms), (1, true, 5));
     }
+
+    /// What runs when the group's folder has these files now.
+    fn runs(live: &EngineFile, approval: &Approval, hashes: &BTreeMap<String, String>) -> Effective {
+        effective(live, Some(approval), &parts(live, hashes))
+    }
+
+    #[test]
+    fn a_command_that_the_file_does_not_name_any_more_is_compared_too() {
+        // Taken out of the live file: the approved one goes on, if it is the same.
+        let text = "name: Todo bot\nagents: { w: { program: claude } }\nstages:\n  - { id: build, agent: w, check: { program: [python, tools/check.py] } }\nresources:\n  - { id: screen, name: Screen, ready: { program: [python, tools/ready.py] } }\nbudget: { programs: { claude: { meter: { program: [python, tools/meter.py] } } } }\nloops:\n  - { id: links, kind: watcher, why: W, every: 1h, run: { program: [python, tools/loop.py] } }\n";
+        let old = file(text);
+        let names = ["check", "ready", "meter", "loop"].map(|n| format!("tools/{n}.py"));
+        let good: BTreeMap<String, String> = names.iter().map(|n| (n.clone(), "aa".to_owned())).collect();
+        let approval = approve_with(&old, &good);
+        let mut live = old.clone();
+        live.more.stages.get_mut("build").unwrap().check = None;
+        live.more.resources.get_mut("screen").unwrap().ready = None;
+        live.more.budget.get_mut("claude").unwrap().meter = None;
+        live.base.loops[0].run = LoopRun::Program(vec!["other".into()]);
+        let all = |file: &EngineFile| commands(file).into_iter().filter(|(what, ..)| !what.starts_with("agent ")).count();
+        assert_eq!(all(&runs(&live, &approval, &good).file), 4, "the approved ones go on");
+        for name in &names {
+            let mut bad = good.clone();
+            bad.insert(name.clone(), "bb".into());
+            let now = runs(&live, &approval, &bad);
+            assert_eq!(all(&now.file), 3, "{name}: {:?}", now.waits);
+            assert!(now.waits.iter().any(|w| w.contains(&format!("{name} changed"))), "{:?}", now.waits);
+        }
+    }
+
+    #[test]
+    fn every_alert_that_runs_has_its_own_approved_part() {
+        let text = "name: Todo bot\nagents: { w: { program: claude } }\nalerts:\n  - { kinds: [wrong], program: [python, tools/ring.py] }\n";
+        let old = file(text);
+        let approval = approve_with(&old, &hashes("tools/ring.py", "aa"));
+        let mut live = old.clone();
+        let mut second = live.more.alerts[0].clone();
+        second.repeat_ms += 1;
+        live.more.alerts.push(second);
+        assert_eq!(runs(&live, &approval, &hashes("tools/ring.py", "aa")).file.more.alerts.len(), 2, "the approved program");
+        let now = runs(&live, &approval, &hashes("tools/ring.py", "bb"));
+        assert!(now.file.more.alerts.is_empty(), "{:?}", now.file.more.alerts);
+        // An approval whose list of parts lost one gives no power.
+        let mut cut = approve(&old);
+        cut.parts.retain(|p| p.what != "alert 1");
+        assert!(runs(&old, &cut, &BTreeMap::new()).file.more.alerts.is_empty());
+    }
+
+    #[test]
+    fn a_script_behind_the_folder_word_is_compared() {
+        for script in ["{folder}/tools/check.py", "--file={folder}/tools/check.py", "python {folder}/tools/check.py", "{folder}\\\\tools\\\\check.py"] {
+            let bot = file(&BOT.replace("tools/check.py", &format!("\"{script}\"")));
+            assert!(named_files(&bot).contains(&"tools/check.py".to_owned()), "{script}: {:?}", named_files(&bot));
+            let approval = approve_with(&bot, &hashes("tools/check.py", "aa"));
+            let now = runs(&bot, &approval, &hashes("tools/check.py", "bb"));
+            assert_eq!(now.file.base.loops.len(), 1, "{script}");
+        }
+    }
 }

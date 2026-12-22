@@ -989,4 +989,24 @@ pub(crate) mod tests {
         assert_eq!(wrong("budget: { programs: { claude: { modes: { slow: { model: opus } } } } }\n"), [3]);
         assert!(parse("name: A\nagents: { w: { program: claude, model: opus, models: [sonnet] } }\n").file.is_none());
     }
+
+    #[test]
+    fn an_empty_guard_or_limit_is_an_error() {
+        for more in [
+            "guards: { disk_free_gb: }\n",
+            "guards:\n  memory_free_gb:\n",
+            "guards:\n  disk_free_gb: \"\"\n",
+            "guards:\n",
+            "limits:\n  tries:\n",
+            "limits:\n",
+            "budget: { reserve: }\n",
+            "budget:\n  programs:\n    claude: { cap: }\n",
+            "stages:\n  - { id: a, agent: w, limit: }\n",
+            "stages:\n  - { id: a, agent: w, run_limit: }\n",
+            "guards:\n  more:\n    - { id: x, memory: true, floor: 5, start: }\n",
+            "guards:\n  more:\n    - { id: x, memory: true, floor: 5, stages: }\n",
+        ] {
+            assert!(!wrong(more).is_empty(), "{more}");
+        }
+    }
 }
