@@ -211,12 +211,14 @@ fn thirty_days() {
             }
         }
         let pid = service_of(&room);
-        let memory = process::process_usage(Some(pid)).private;
+        let usage = process::process_usage(Some(pid));
+        let memory = usage.private;
         if day == 5.min(days - 1) {
             early = memory;
         }
         let stores: Vec<u64> = ALL.iter().map(|name| size(&dir(&room.instance.home, &room.key(name))) / 1024).collect();
-        println!("day {day}: {} s, {} runs, memory {} MB, stores {stores:?} KB, page {} KB, wrong {}", begin.elapsed().as_secs(), room.starts().len(), memory / MB, window.largest.max(largest) / 1024, seen.wrong.len());
+        let rest: Vec<u64> = ["canvas-agents", "bus", "reports"].iter().map(|name| size(&room.instance.home.join(name)) / 1024).collect();
+        println!("day {day}: {} s, {} runs, memory {} MB, CPU {} s since its start, stores {stores:?} KB, todos, bus and reports {rest:?} KB, page {} KB, wrong {}", begin.elapsed().as_secs(), room.starts().len(), memory / MB, usage.cpu_ms / 1000, window.largest.max(largest) / 1024, seen.wrong.len());
         assert!(memory < early + 50 * MB || day <= 5, "the service grew from {} to {} MB", early / MB, memory / MB);
         assert!(stores.iter().all(|kb| *kb < 64 * 1024), "{stores:?}");
         // The night.
@@ -235,8 +237,9 @@ fn thirty_days() {
     while Instant::now() < quiet {
         window.take();
     }
+    // Times alone (when the Keeper looked last) go out once a minute.
     println!("pages in 10 quiet minutes: {}", window.pages - pages);
-    assert!(window.pages - pages <= 2, "{} pages while nothing happened", window.pages - pages);
+    assert!(window.pages - pages <= 11, "{} pages while nothing happened", window.pages - pages);
     assert!(window.largest.max(largest) < 256 * 1024, "the largest page has {} bytes", window.largest.max(largest));
 
     // Each step once at each stage.
