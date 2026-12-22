@@ -11,6 +11,7 @@ use canvas_model::works::{FactoryPage, PageSource};
 
 use crate::app::{App, Drag};
 use crate::doc::Group;
+use crate::status::Status;
 use crate::view::RenderMode;
 
 /// A distance of the canvas.
@@ -156,13 +157,18 @@ impl App {
 
     /// The boxes a tile or frame stands for at this level, each with its
     /// group: from far every box in a group (the innermost one), from the
-    /// middle a factory's boxes. Boxes being dragged stay in the hand, also
+    /// middle a factory's boxes and those of a group that rests, but there not
+    /// a box that needs you or is selected. Boxes being dragged stay in the hand, also
     /// over a tile. The document is never changed.
     pub fn level_conceals(&self) -> HashMap<String, String> {
         let level = self.canvas_level();
+        let resting = if level == Level::Middle { self.resting_groups(self.visual_now()) } else { HashMap::new() };
         let shown_by: HashMap<&str, &str> = match level {
             Level::Near => return HashMap::new(),
-            Level::Middle => self.doc.groups.iter().filter_map(|g| Some((g.id.as_str(), self.factory_around(g)?.id.as_str()))).collect(),
+            Level::Middle => {
+                let frame = |g| self.factory_around(g).or_else(|| resting.contains_key(&g.id).then_some(g));
+                self.doc.groups.iter().filter_map(|g| Some((g.id.as_str(), frame(g)?.id.as_str()))).collect()
+            }
             Level::Far => self.doc.groups.iter().map(|g| (g.id.as_str(), g.id.as_str())).collect(),
         };
         if shown_by.is_empty() {
@@ -177,6 +183,10 @@ impl App {
             .into_iter()
             .filter(|(id, _)| !dragged.contains(*id))
             .filter_map(|(id, group)| Some((id.to_owned(), (*shown_by.get(group.id.as_str())?).to_owned())))
+            .filter(|(id, group)| {
+                let shows = || self.selection.contains(id) || self.doc.node(id).is_some_and(|n| self.node_status(n) == Status::Waiting);
+                !(resting.contains_key(group) && shows())
+            })
             .collect()
     }
 

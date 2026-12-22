@@ -24,6 +24,10 @@ use crate::view::WRect;
 pub const OLD_AFTER_MS: u64 = 15 * 60_000;
 /// Narrower rows show a mark and a number only.
 const NARROW: u16 = 14;
+/// A group nobody used for this long rests: its boxes make room (7 days).
+pub const REST_AFTER_MS: u64 = 604_800_000;
+/// A subagent box that ended this long ago goes on the shelf (a day).
+pub const SHELF_AFTER_MS: u64 = 86_400_000;
 
 /// Runs named in a goal's lane; the others are a number.
 const LANE_RUNS: usize = 4;
@@ -37,6 +41,9 @@ pub enum CardKind {
     Frame,
     /// From far, a group that holds groups: one row about its own boxes.
     Outline,
+    /// From the middle, a group that rests: one quiet row (and the boxes that
+    /// need you, drawn as boxes).
+    Resting,
 }
 
 /// A group's tile or frame, over the group's area.
@@ -107,6 +114,8 @@ pub struct Facts<'a> {
     pub boxes: Vec<BoxFact>,
     pub passive: usize,
     pub shelf: Shelf,
+    /// The group rests: since when ("unused 12d").
+    pub rest: Option<String>,
 }
 
 /// How far the page's facts can be trusted.
@@ -163,6 +172,11 @@ fn count(n: usize, one: &str) -> String {
 /// "3 need you".
 fn need_text(n: usize) -> String {
     if n == 1 { "1 needs you".into() } else { format!("{n} need you") }
+}
+
+/// "6 boxes".
+fn boxes_text(n: usize) -> String {
+    if n == 1 { "1 box".into() } else { format!("{n} boxes") }
 }
 
 /// Parts with ` · ` between them.
@@ -344,6 +358,12 @@ impl Facts<'_> {
         Some(Line { wide: joined(items), short: Some((glyph, String::new(), fg(color))), action: self.open(PageTarget::None) })
     }
 
+    fn rest_line(&self) -> Option<Line> {
+        let since = self.rest.as_ref()?;
+        let text = format!("z resting · {} · {since}", boxes_text(self.boxes.len() + self.shelf.agents));
+        Some(Line { wide: vec![(text, fg(MUTED))], short: Some(("z", String::new(), fg(MUTED))), action: None })
+    }
+
     fn emergency_line(&self) -> Option<Line> {
         self.page.filter(|p| p.emergency)?;
         let style = bold(NEGATIVE);
@@ -363,9 +383,10 @@ impl Facts<'_> {
             let text = format!("◎ {} passive", self.passive);
             out.push(Some(Line { wide: vec![(text, fg(GRAY))], short: Some(("◎", self.passive.to_string(), fg(GRAY))), action: None }));
         }
-        if fresh {
-            out.push(self.state_line());
-        }
+        out.push(match self.rest {
+            Some(_) => self.rest_line(),
+            None => self.state_line().filter(|_| fresh),
+        });
         out.into_iter().flatten().collect()
     }
 }
@@ -585,24 +606,38 @@ pub fn frame_rows(facts: &Facts, cols: u16, rows: u16) -> Vec<CardRow> {
 /// The one row of a group that holds other groups: its own boxes.
 fn outline_rows(facts: &Facts, cols: u16, rows: u16) -> Vec<CardRow> {
     let needs = facts.needs();
-    if needs == 0 && facts.boxes.is_empty() {
+    if needs == 0 && facts.boxes.len() + facts.shelf.agents == 0 {
         return Vec::new();
     }
     let mut wide = Vec::new();
     if needs > 0 {
         wide.push((format!("◆ {}", need_text(needs)), bold(ATTENTION)));
     }
-    let n = facts.boxes.len();
-    wide.push((if n == 1 { "1 box".into() } else { format!("{n} boxes") }, fg(GRAY)));
+    let n = facts.boxes.len() + facts.shelf.agents;
+    wide.push((boxes_text(n), fg(GRAY)));
     let short = if needs > 0 { ("◆", needs.to_string(), bold(ATTENTION)) } else { ("▢", n.to_string(), fg(GRAY)) };
     let line = Line { wide: joined(wide), short: Some(short), action: facts.open(PageTarget::None) };
+    line.row(cols).into_iter().take(rows as usize).collect()
+}
+
+/// The one quiet row of a resting group, after what needs the person.
+fn resting_rows(facts: &Facts, cols: u16, rows: u16) -> Vec<CardRow> {
+    let needs = facts.needs();
+    let Some(mut line) = facts.rest_line() else { return Vec::new() };
+    if needs > 0 {
+        let need = (format!("◆ {}", need_text(needs)), bold(ATTENTION));
+        line.wide.splice(0..0, [need, (" · ".to_owned(), fg(MUTED))]);
+        line.short = Some(("◆", needs.to_string(), bold(ATTENTION)));
+        line.action = facts.open(PageTarget::None);
+    }
     line.row(cols).into_iter().take(rows as usize).collect()
 }
 
 /// Draws a card in the group's cells `(x, y, w, h)` (the border is the
 /// group's), over the dot grid.
 pub fn draw_cells(card: &GroupCard, (x, y, w, h): (i32, i32, i32, i32), buf: &mut Buffer, clip: Rect) {
-    let solid = card.kind != CardKind::Outline;
+    // What may hold groups or boxes of its own is not covered.
+    let solid = matches!(card.kind, CardKind::Tile | CardKind::Frame);
     if solid {
         paint::fill(buf, x + 1, y + 1, w - 2, h - 2, Style::default().bg(PANEL), clip);
     }
@@ -625,6 +660,89 @@ pub struct Shelf {
 }
 
 impl App {
+    /// When a box was used last, as far as anything recorded it.
+    fn last_use(&self, node: &Node) -> Option<u64> {
+        let agent = self.agent_finished(node);
+        let run = self.passive_view(node).map(|v| v.last_run_ms).filter(|ms| *ms > 0);
+        node.last_used_ms.max(agent).max(run)
+    }
+
+    /// When a subagent box's subagent ended.
+    fn agent_finished(&self, node: &Node) -> Option<u64> {
+        if node.kind != NodeKind::Agent {
+            return None;
+        }
+        self.summary(node)?.agents.iter().find(|a| Some(&a.key) == node.agent_key.as_ref())?.finished_ms
+    }
+
+    /// The groups that rest at `now`, with when they were used last: nothing
+    /// in them (the groups in them too) was used, ran or changed for
+    /// [`REST_AFTER_MS`]. A box that needs you does not end the rest; it is
+    /// drawn all the same.
+    pub fn resting_groups(&self, now: u64) -> HashMap<String, u64> {
+        if self.demo || self.doc.groups.is_empty() {
+            return HashMap::new();
+        }
+        // Each group's newest use; a use counts for the groups around it too.
+        let mut used: HashMap<String, u64> = HashMap::new();
+        let mut count = |group: &Group, at: u64| {
+            for g in self.with_groups_around(group) {
+                let last = used.entry(g.id.clone()).or_default();
+                *last = (*last).max(at);
+            }
+        };
+        let by_node = self.doc.groups_by_node();
+        for node in &self.doc.nodes {
+            if let (Some(group), Some(at)) = (by_node.get(node.id.as_str()), self.last_use(node)) {
+                count(group, at);
+            }
+        }
+        for page in self.works.page.iter().flat_map(|p| &p.factories) {
+            if let Some(group) = self.doc.group(&page.group).filter(|_| page.last_activity_ms > 0) {
+                count(group, page.last_activity_ms);
+            }
+        }
+        // A clock that went back is no rest: a use later than now is new.
+        let mut resting: HashMap<String, u64> = used.into_iter().filter(|(_, at)| *at > 0 && now.checked_sub(*at).is_some_and(|ago| ago >= REST_AFTER_MS)).collect();
+        resting.retain(|id, _| self.doc.group(id).is_some_and(|g| !g.is_automations() && !g.is_canvas_agents()));
+        if resting.is_empty() {
+            return resting;
+        }
+        // Whatever works, runs or has an open terminal keeps its groups awake.
+        for node in &self.doc.nodes {
+            let Some(group) = by_node.get(node.id.as_str()) else { continue };
+            let around = self.with_groups_around(group);
+            if around.iter().any(|g| resting.contains_key(&g.id)) && (self.owned_alive(&node.id) || matches!(self.node_status(node), Status::Working | Status::Running | Status::Preparing | Status::Resuming | Status::External)) {
+                for g in around {
+                    resting.remove(&g.id);
+                }
+            }
+        }
+        for page in self.works.page.iter().flat_map(|p| &p.factories).filter(|p| p.runs_total > 0 || !p.runs.is_empty()) {
+            if let Some(group) = self.doc.group(&page.group) {
+                for g in self.with_groups_around(group) {
+                    resting.remove(&g.id);
+                }
+            }
+        }
+        resting
+    }
+
+    /// A group and the groups around it.
+    fn with_groups_around<'a>(&'a self, group: &'a Group) -> Vec<&'a Group> {
+        std::iter::successors(Some(group), |g| self.doc.parent_group(g)).collect()
+    }
+
+    /// When a resting group was used last (`None`: it does not rest).
+    pub fn resting(&self, group: &Group, now: u64) -> Option<u64> {
+        self.resting_groups(now).remove(&group.id)
+    }
+
+    /// The finished work of a group that its card only counts.
+    pub fn shelf(&self, group: &Group, now: u64) -> Shelf {
+        self.group_facts(group, now).shelf
+    }
+
     /// The tiles and frames in view at this level (`now`: the clock ages are
     /// counted with), the largest group first; none when near.
     pub fn cards(&self, now: u64) -> Vec<GroupCard> {
@@ -632,6 +750,7 @@ impl App {
         if level == Level::Near || self.doc.groups.is_empty() {
             return Vec::new();
         }
+        let resting = self.resting_groups(now);
         let framed = self.framed_groups();
         let offset = self.drag_offset();
         let (_, dragged) = crate::ui_canvas::dragged(self);
@@ -657,15 +776,18 @@ impl App {
             let kind = match level {
                 Level::Far if holds() => CardKind::Outline,
                 Level::Far => CardKind::Tile,
+                _ if resting.contains_key(&group.id) => CardKind::Resting,
                 _ if self.is_factory(&group.id) => CardKind::Frame,
                 _ => continue,
             };
-            let facts = self.facts_of(group, boxes.remove(group.id.as_str()).unwrap_or_default().into_iter(), now);
+            let mut facts = self.facts_of(group, boxes.remove(group.id.as_str()).unwrap_or_default().into_iter(), now);
+            facts.rest = resting.get(&group.id).map(|last| canvas_model::visual::unused_text(*last, now));
             let (cols, rows) = ((w - 2 * pad(w)).max(0) as u16, (h - 2).max(0) as u16);
             let rows = match kind {
                 CardKind::Tile => tile_rows(&facts, cols, rows),
                 CardKind::Frame => frame_rows(&facts, cols, rows),
                 CardKind::Outline => outline_rows(&facts, cols, rows),
+                CardKind::Resting => resting_rows(&facts, cols, rows),
             };
             let rect = WRect::from(own);
             out.push(GroupCard { group: group.id.clone(), kind, rect: if dragged.contains(&group.id) { rect.offset(offset) } else { rect }, rows });
@@ -680,7 +802,7 @@ impl App {
         self.facts_of(group, self.doc.nodes.iter().filter(|n| groups.get(n.id.as_str()).is_some_and(|g| g.id == group.id)), now)
     }
 
-    fn facts_of<'a>(&'a self, group: &Group, boxes: impl Iterator<Item = &'a Node>, _now: u64) -> Facts<'a> {
+    fn facts_of<'a>(&'a self, group: &Group, boxes: impl Iterator<Item = &'a Node>, now: u64) -> Facts<'a> {
         let mut facts = Facts {
             page: self.factory_of(&group.id),
             now: self.works.service_now(),
@@ -690,6 +812,11 @@ impl App {
         };
         facts.shelf.runs = facts.page.map_or(0, |p| p.finished_total as usize);
         for node in boxes {
+            // Without a time nobody knows that it ended long ago: it stays a row.
+            if self.agent_finished(node).is_some_and(|at| now.checked_sub(at).is_some_and(|ago| ago >= SHELF_AFTER_MS)) {
+                facts.shelf.agents += 1;
+                continue;
+            }
             facts.passive += usize::from(node.kind == NodeKind::Session && node.passive.is_some());
             facts.boxes.push(BoxFact { id: node.id.clone(), name: node.name.clone(), status: self.node_status(node) });
         }
@@ -914,6 +1041,156 @@ mod tests {
         let page = FactoryPage { runs_total: 0, ..paint_app() };
         let rows = texts(&frame_rows(&facts(&page), 60, 14));
         assert_eq!(rows[1], "○ 3 goals · nothing in work");
+    }
+
+    const WEEKS: u64 = 10 * REST_AFTER_MS;
+
+    /// The fixture's canvas from the middle, every session used `ago` ms before [`WEEKS`].
+    fn used(ago: u64) -> (App, crossbeam_channel::Receiver<crate::protocol::ClientMsg>) {
+        let (mut app, sent) = crate::undo::fixture::app(false);
+        app.demo = false;
+        app.doc.view.zoom = 1;
+        app.visual.clock_ms = Some(WEEKS);
+        for node in app.doc.nodes.iter_mut().filter(|n| n.kind == NodeKind::Session) {
+            node.last_used_ms = Some(WEEKS - ago);
+        }
+        (app, sent)
+    }
+
+    fn rests(app: &App, group: &str) -> Option<u64> {
+        app.resting(app.doc.group(group).unwrap(), WEEKS)
+    }
+
+    fn summary(id: &str) -> crate::protocol::SessionSummary {
+        crate::protocol::SessionSummary { id: id.into(), live: true, ..Default::default() }
+    }
+
+    fn helper(finished_ms: Option<u64>) -> crate::protocol::AgentSummary {
+        crate::protocol::AgentSummary { key: "k".into(), name: "helper".into(), description: String::new(), status: crate::protocol::AgentStatus::Finished, finished_ms }
+    }
+
+    fn drawn(app: &mut App) -> Vec<String> {
+        let area = app.layout.canvas;
+        crate::ui_canvas::canvas_model(app, area).boxes.into_iter().map(|b| b.id).collect()
+    }
+
+    #[test]
+    fn a_group_rests_after_seven_days() {
+        assert_eq!(rests(&used(REST_AFTER_MS - 1).0, "g"), None);
+        let (mut app, _sent) = used(REST_AFTER_MS);
+        assert_eq!((rests(&app, "g"), rests(&app, "g-in")), (Some(WEEKS - REST_AFTER_MS), Some(WEEKS - REST_AFTER_MS)));
+        // A use in the group inside wakes the group around it, not the other way.
+        app.doc.node_mut("c").unwrap().last_used_ms = Some(WEEKS - 5);
+        assert_eq!((rests(&app, "g"), rests(&app, "g-in")), (None, None));
+        app.doc.node_mut("c").unwrap().last_used_ms = Some(WEEKS - REST_AFTER_MS);
+        app.doc.node_mut("o").unwrap().last_used_ms = Some(WEEKS - 5);
+        assert!(rests(&app, "g").is_none() && rests(&app, "g-in").is_some());
+        // A subagent that ended lately, a factory that did something, work, an open terminal.
+        let (mut app, _sent) = used(REST_AFTER_MS);
+        app.sessions.insert("p".into(), crate::protocol::SessionSummary { live: false, agents: vec![helper(Some(WEEKS - 5))], ..summary("p") });
+        assert!(rests(&app, "g").is_none());
+        let (mut app, _sent) = used(REST_AFTER_MS);
+        let page = |last_activity_ms, runs_total| canvas_model::works::WorksPage { factories: vec![FactoryPage { last_activity_ms, runs_total, ..paint_app() }], ..Default::default() };
+        for (page, asleep) in [(page(WEEKS - 5, 0), false), (page(5, 1), false), (page(5, 0), true)] {
+            app.works.page = Some(page);
+            assert_eq!(rests(&app, "g").is_some(), asleep);
+        }
+        let (mut app, _sent) = used(REST_AFTER_MS);
+        app.terms.insert("p".into(), crate::protocol::TermInfo { id: "p".into(), alive: true, ..Default::default() });
+        assert!(rests(&app, "g").is_none());
+        // A demo never rests.
+        let (mut app, _sent) = used(REST_AFTER_MS);
+        app.demo = true;
+        assert!(rests(&app, "g").is_none());
+    }
+
+    #[test]
+    fn a_box_that_needs_you_wakes_the_view() {
+        let (mut app, _sent) = used(REST_AFTER_MS);
+        assert_eq!(drawn(&mut app), ["z"], "the quiet frame stands for the others");
+        app.sessions.insert("o".into(), crate::protocol::SessionSummary { pending: 1, ..summary("o") });
+        assert_eq!(drawn(&mut app), ["o", "z"], "in the next frame, without a click");
+        let (x, y, ..) = app.node_screen(app.doc.node("o").unwrap());
+        assert_eq!(app.canvas_hit(x as u16 + 1, y as u16), crate::app::CanvasHit::Node("o".into()));
+        let cards = app.cards(WEEKS);
+        assert_eq!((cards[0].group.as_str(), cards[0].kind), ("g", CardKind::Resting));
+        assert_eq!(texts(&cards[0].rows), ["◆ 1 needs you · z resting · 3 boxes · unused 7d"]);
+    }
+
+    #[test]
+    fn a_selected_box_shows_in_a_resting_group() {
+        let (mut app, _sent) = used(REST_AFTER_MS);
+        app.selection = vec!["p".into()];
+        assert_eq!(drawn(&mut app), ["z", "p"]);
+        app.doc.view.zoom = 2;
+        assert_eq!(drawn(&mut app), ["z"], "a tile has no boxes");
+        let cards = app.cards(WEEKS);
+        let inner = cards.iter().find(|c| c.group == "g-in").unwrap();
+        assert_eq!(inner.kind, CardKind::Tile);
+        assert!(app.group_facts(app.doc.group("g-in").unwrap(), WEEKS).rest.is_none(), "facts alone do not say it");
+        app.doc.view.zoom = 0;
+        assert_eq!(drawn(&mut app).len(), 6, "near shows every box");
+    }
+
+    #[test]
+    fn a_resting_tile_says_so_in_place_of_its_state() {
+        let page = FactoryPage { runs_total: 0, ..paint_app() };
+        let f = Facts { rest: Some("unused 12d".into()), boxes: vec![boxed("a", Status::Stopped)], ..facts(&page) };
+        assert_eq!(texts(&tile_rows(&f, 40, 9)).last().unwrap(), "z resting · 1 box · unused 12d");
+        assert!(!texts(&tile_rows(&f, 40, 9)).iter().any(|t| t.contains("running")));
+    }
+
+    #[test]
+    fn a_group_without_recorded_use_does_not_rest() {
+        let (mut app, _sent) = used(REST_AFTER_MS);
+        for node in &mut app.doc.nodes {
+            node.last_used_ms = None;
+        }
+        assert_eq!((rests(&app, "g"), rests(&app, "g-in")), (None, None));
+    }
+
+    #[test]
+    fn a_clock_that_goes_back_is_no_rest() {
+        let (mut app, _sent) = used(REST_AFTER_MS);
+        app.doc.node_mut("o").unwrap().last_used_ms = Some(u64::MAX);
+        assert_eq!(rests(&app, "g"), None);
+        assert_eq!(app.resting(app.doc.group("g-in").unwrap(), 0), None);
+    }
+
+    #[test]
+    fn the_shelf_counts_old_work_only() {
+        let (mut app, _sent) = used(0);
+        app.works.page = Some(canvas_model::works::WorksPage { factories: vec![busy()], ..Default::default() });
+        let mut facts = |finished: Option<u64>| {
+            app.sessions.insert("p".into(), crate::protocol::SessionSummary { live: false, agents: vec![helper(finished)], ..summary("p") });
+            let facts = app.group_facts(app.doc.group("g").unwrap(), WEEKS);
+            (facts.shelf, facts.boxes.iter().any(|b| b.id == "p:helper"))
+        };
+        assert_eq!(facts(Some(WEEKS - SHELF_AFTER_MS)), (Shelf { runs: 38, agents: 1 }, false));
+        assert_eq!(facts(Some(5)), (Shelf { runs: 38, agents: 1 }, false));
+        for row in [Some(WEEKS - SHELF_AFTER_MS + 1), Some(WEEKS + 5), None] {
+            assert_eq!(facts(row), (Shelf { runs: 38, agents: 0 }, true), "{row:?}");
+        }
+    }
+
+    #[test]
+    fn rest_and_shelf_do_not_touch_the_document() {
+        for gpu in [false, true] {
+            let (mut app, sent) = used(REST_AFTER_MS);
+            if gpu {
+                app.render_mode = crate::view::RenderMode::Gpu;
+            }
+            while sent.try_recv().is_ok() {}
+            for (zoom, scale) in [(0, 1.0), (1, 0.5), (2, 0.25)] {
+                (app.doc.view.zoom, app.view_scale) = (zoom, scale);
+                let before = serde_json::to_string(&app.doc).unwrap();
+                for _ in 0..10 {
+                    drawn(&mut app);
+                }
+                assert_eq!(serde_json::to_string(&app.doc).unwrap(), before);
+            }
+            assert!(sent.try_recv().is_err(), "nothing is sent");
+        }
     }
 
     #[test]
