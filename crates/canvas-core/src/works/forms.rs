@@ -239,9 +239,9 @@ fn submit(app: &mut App, form: &mut Form) -> Outcome {
         What::TakeOver => false,
         What::NeedNote(need) => {
             if first.trim().is_empty() {
-                app.works.notes.remove(need);
+                app.works.notes.remove(&of(&factory, need));
             } else {
-                app.works.notes.insert(need.clone(), first);
+                app.works.notes.insert(of(&factory, need), first);
             }
             true
         }
@@ -250,7 +250,7 @@ fn submit(app: &mut App, form: &mut Form) -> Outcome {
         What::LoopFeedback(id) => data::send(app, Op::LoopFeedback { factory, id: id.clone(), text: first }),
         What::Note(round) => {
             let build = form.value(2);
-            app.works.builds.insert(round.clone(), build.clone());
+            app.works.builds.insert(of(&factory, round), build.clone());
             data::send(app, Op::RoundNote { factory, round: round.clone(), words: first, picture: form.value(1), build })
         }
         What::Round => data::send(app, Op::RoundStart { factory, title: first, build: form.value(1) }),
@@ -611,3 +611,8 @@ pub(super) fn text(_app: &mut App, dialog: &mut Dialog, text: &str) {
 
 /// Texts by id (notes for answers, the build of a round's last note).
 pub(crate) type Texts = BTreeMap<String, String>;
+
+/// The key of a text for a question or a round: each factory counts its own.
+pub(crate) fn of(factory: &str, id: &str) -> String {
+    format!("{factory}\n{id}")
+}

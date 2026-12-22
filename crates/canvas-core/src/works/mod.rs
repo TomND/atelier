@@ -136,7 +136,7 @@ pub struct State {
     pub(crate) said: Vec<(bool, String)>,
     /// The page changed places under the person's hand, then.
     pub(crate) moved: Option<Instant>,
-    /// Notes that go with the answers to asks (by ask).
+    /// Notes that go with the answers to asks (by [`forms::of`]).
     pub(crate) notes: forms::Texts,
     /// What a person opened last on a screen (its id): when it is not there,
     /// the page says so, and no other line stands in for it.
@@ -145,7 +145,7 @@ pub struct State {
     pub(crate) kept: Vec<forms::Form>,
     /// All of the question on screen was seen.
     pub(crate) confirm_seen: bool,
-    /// The build of the last note of each round.
+    /// The build of the last note of each round (by [`forms::of`]).
     pub(crate) builds: forms::Texts,
     /// The approval on screen: its fingerprint, whether its end was seen,
     /// and the last first line.
@@ -424,7 +424,7 @@ pub fn run(app: &mut App, action: Action) {
             form(app, forms::Form::ask_back(&need, &title));
         }
         Action::NeedNote(need) => {
-            let note = app.works.notes.get(&need).cloned().unwrap_or_default();
+            let note = app.works.notes.get(&forms::of(&factory, &need)).cloned().unwrap_or_default();
             form(app, forms::Form::need_note(&need, &note));
         }
         Action::Reopen(need) => {
@@ -454,7 +454,7 @@ pub fn run(app: &mut App, action: Action) {
         }
         Action::AddNote(round) => {
             let of = data::current(app).and_then(|p| p.rounds.iter().find(|r| r.id == round));
-            let build = app.works.builds.get(&round).cloned().or_else(|| of.map(|r| r.notes.last().map_or(&r.build, |n| &n.build).clone())).unwrap_or_default();
+            let build = app.works.builds.get(&forms::of(&factory, &round)).cloned().or_else(|| of.map(|r| r.notes.last().map_or(&r.build, |n| &n.build).clone())).unwrap_or_default();
             form(app, forms::Form::note(&round, &build));
         }
         Action::EndRound(round) => {

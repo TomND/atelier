@@ -93,9 +93,15 @@ pub(crate) fn subject(op: &Op) -> String {
     }
 }
 
-/// The mark of a line whose request is on its way (empty: none).
+/// The mark of a line of the factory shown whose request is on its way (empty: none).
 pub fn busy(app: &App, subject: &str) -> String {
-    match app.works.pending.values().find(|p| p.subject == subject) {
+    busy_in(app, &data::current(app).map(|f| f.id.clone()).unwrap_or_default(), subject)
+}
+
+/// The same for any factory: each counts its own questions and loops, so the
+/// subject alone does not tell which one is meant.
+fn busy_in(app: &App, factory: &str, subject: &str) -> String {
+    match app.works.pending.values().find(|p| p.subject == subject && p.factory == factory) {
         Some(p) if p.done.is_some() => "sent ✓".into(),
         Some(_) => "sending…".into(),
         None => String::new(),
@@ -121,7 +127,8 @@ pub fn send(app: &mut App, op: Op) -> bool {
         return true;
     }
     let subject = subject(&op);
-    if blocked(app) || !busy(app, &subject).is_empty() {
+    let factory = serde_json::to_value(&op).ok().and_then(|v| v["factory"].as_str().map(str::to_owned)).unwrap_or_default();
+    if blocked(app) || !busy_in(app, &factory, &subject).is_empty() {
         return false;
     }
     // One that got no answer keeps its id: the service does it one time, also
@@ -130,7 +137,6 @@ pub fn send(app: &mut App, op: Op) -> bool {
     let request = app.works.unanswered.iter().find(|(_, of)| **of == asked).map(|(id, _)| id.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     app.works.unanswered.insert(request.clone(), asked);
     app.bus_action(serde_json::json!({ "action": "works", "request": request, "op": op }));
-    let factory = serde_json::to_value(&op).ok().and_then(|v| v["factory"].as_str().map(str::to_owned)).unwrap_or_default();
     app.works.pending.insert(request, Pending { subject, factory, what: What::Works(op), at: Instant::now(), done: None });
     app.needs_draw = true;
     true
@@ -144,7 +150,7 @@ fn asked_as(op: &Op) -> String {
 /// Sends a todo operation about `subject`. The book on screen stays as it is
 /// until the service's comes: only the service gives a verdict its rules.
 pub fn send_todo(app: &mut App, factory: &str, subject: &str, op: TodoOp) -> bool {
-    if blocked(app) || !busy(app, subject).is_empty() {
+    if blocked(app) || !busy_in(app, factory, subject).is_empty() {
         return false;
     }
     let mut value = todos::client_action(&op);
@@ -189,15 +195,22 @@ pub(crate) fn on_answer(app: &mut App, request: &str, ok: bool, message: &str) {
         app.needs_draw = true;
         return;
     }
+    let shown = data::current(app).map(|f| f.id.clone()).unwrap_or_default();
     let Some(pending) = app.works.pending.get_mut(request) else { return };
     app.needs_draw = true;
     let (whole, message) = (message.to_owned(), super::rows::clean(message));
     if ok {
         pending.done = Some(Instant::now());
         match &pending.what {
+            // The words of a factory that is not shown now wait in its draft.
+            What::Works(Op::Tell { text, .. }) if pending.factory != shown => {
+                if app.works.drafts.get(&pending.factory).is_some_and(|draft| draft.trim() == text) {
+                    app.works.drafts.remove(&pending.factory);
+                }
+            }
             What::Works(Op::Tell { text, .. }) if app.works.tell.input.text.trim() == text => app.works.tell.input = Default::default(),
             What::Works(Op::Answer { need, .. }) => {
-                app.works.notes.remove(need);
+                app.works.notes.remove(&forms::of(&pending.factory, need));
             }
             _ => {}
         }
