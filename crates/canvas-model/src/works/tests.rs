@@ -16,7 +16,7 @@ fn unknown_words_load() {
         ($($name:ty),* $(,)?) => { $( assert_eq!(serde_json::from_str::<$name>("\"later\"").unwrap(), <$name>::Unknown, stringify!($name)); )* };
     }
     later!(DoneState, Lane, VerdictKind, TicketState, crate::todos::Level);
-    later!(AskKind, NoteState, LoopKind, LoopState, LoopWord, LoopSource, LoopAct, BudgetMode, SourceState, ControlDoes, FindingLevel);
+    later!(AskKind, Stake, NoteState, LoopKind, LoopState, LoopWord, LoopSource, LoopAct, BudgetMode, SourceState, ControlDoes, FindingLevel);
     later!(PageSource, RunState, NeedKind, TileKind, LineState, LinkState);
     assert_eq!(serde_json::from_str::<PageTarget>(r#"{"to":"later","id":"x"}"#).unwrap(), PageTarget::Unknown);
     assert_eq!(serde_json::from_str::<TileBody>(r#"{"is":"later","values":[1]}"#).unwrap(), TileBody::Unknown);
@@ -99,6 +99,8 @@ fn asks_are_checked() {
         NewAsk { default_choice: Some(2), default_after_ms: 1, ..ask.clone() },
         NewAsk { default_choice: Some(0), ..ask.clone() },
         NewAsk { default_after_ms: 1, ..ask.clone() },
+        NewAsk { stakes: vec![Stake::Unknown], default_choice: Some(0), default_after_ms: 1_800_000, ..ask.clone() },
+        NewAsk { stakes: vec![Stake::Money; 9], ..ask.clone() },
         NewAsk { title: "  ".into(), ..ask.clone() },
         NewAsk { title: "x".repeat(121), ..ask.clone() },
         NewAsk { reason: "x".repeat(601), ..ask.clone() },
