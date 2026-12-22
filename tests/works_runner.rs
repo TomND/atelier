@@ -191,6 +191,22 @@ fn a_worker_survives_its_starter() {
     assert_eq!(t.lines("starts.txt").len(), 1);
 }
 
+/// As in the installed service: cargo's own job, which lets nothing go, is not
+/// around the starter here, because the system's WMI service starts it.
+#[cfg(windows)]
+#[test]
+fn a_worker_leaves_the_job_of_its_starter() {
+    let t = Sandbox::new();
+    let dir = t.prepare(json!({"append": t.file("starts.txt"), "sleep_ms": 1_500}));
+    let line = format!("cmd.exe /d /s /c \"set ATELIER_FAKE_COPILOT=1&& \"{}\" works-start \"{EXE}\" \"{}\"\"", t.claude.display(), dir.display());
+    let script = "$show = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ShowWindow = [uint16]0}; exit (Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine = $env:STARTER_LINE; ProcessStartupInformation = $show}).ReturnValue";
+    let status = std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", script]).env("STARTER_LINE", line).status().unwrap();
+    assert!(status.success(), "{status}");
+    assert!(!t.claim(&dir).contained, "the runner left the starter's job");
+    assert!(good()(&t.wait(&dir)));
+    assert_eq!(t.lines("starts.txt").len(), 1);
+}
+
 #[test]
 fn two_runners_for_one_folder_start_one_agent() {
     let t = Sandbox::new();

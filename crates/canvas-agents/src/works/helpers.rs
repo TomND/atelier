@@ -140,6 +140,6 @@ mod tests {
         let own = run_of(&temp, "own", std::process::id(), now);
         // The number is right, and the process is another one.
         std::fs::write(own.join(FILE), format!("{{\"pid\":{pid},\"identity\":\"1\"}}\n")).unwrap();
-        assert_eq!(live(&own), []);
+        assert!(live(&own).is_empty());
     }
 }

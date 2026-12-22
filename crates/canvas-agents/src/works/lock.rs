@@ -40,10 +40,10 @@ impl Owner {
 #[derive(Debug, PartialEq)]
 pub enum Held {
     /// Another engine runs it now.
-    Busy(Owner),
+    Busy(Box<Owner>),
     /// No engine runs it here, but another machine used the same folder last:
     /// a person must say that it moves.
-    OtherMachine(Owner),
+    OtherMachine(Box<Owner>),
     Io(String),
 }
 
@@ -97,7 +97,7 @@ impl Engine {
         };
         let engine = Engine { locks: [mine, theirs], owner };
         match who(&record) {
-            Some(last) if last.machine != engine.owner.machine && last.path == engine.owner.path && from != Some(&last) => return Err(Held::OtherMachine(last)),
+            Some(last) if last.machine != engine.owner.machine && last.path == engine.owner.path && from != Some(&last) => return Err(Held::OtherMachine(Box::new(last))),
             _ => {}
         }
         let text = serde_json::to_vec(&engine.owner).unwrap_or_default();
@@ -112,12 +112,12 @@ fn who(record: &Path) -> Option<Owner> {
     serde_json::from_slice(&std::fs::read(record).ok()?).ok()
 }
 
-fn hold(path: &Path, record: &PathBuf) -> Result<File, Held> {
+fn hold(path: &Path, record: &Path) -> Result<File, Held> {
     let failed = |e: std::io::Error| Held::Io(format!("{}: {e}", path.display()));
     let file = File::options().create(true).truncate(false).read(true).write(true).open(path).map_err(failed)?;
     match file.try_lock() {
         Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(Held::Busy(who(record).unwrap_or_default())),
+        Err(TryLockError::WouldBlock) => Err(Held::Busy(Box::new(who(record).unwrap_or_default()))),
         Err(TryLockError::Error(e)) => Err(failed(e)),
     }
 }
@@ -182,7 +182,7 @@ mod tests {
     fn a_folder_of_another_machine_asks_first() {
         let t = temp_factory();
         let there = left_by(&t, "laptop", &canonical(&t.folder));
-        assert_eq!(Engine::take(&t.home, &t.folder, &owner("a")).unwrap_err(), Held::OtherMachine(there.clone()));
+        assert_eq!(Engine::take(&t.home, &t.folder, &owner("a")).unwrap_err(), Held::OtherMachine(Box::new(there.clone())));
         let stale = Owner { id: "y".into(), ..there.clone() };
         assert!(Engine::take_over(&t.home, &t.folder, &owner("a"), &stale).is_err(), "the person agreed to another state of things");
         drop(Engine::take_over(&t.home, &t.folder, &owner("a"), &there).unwrap());
