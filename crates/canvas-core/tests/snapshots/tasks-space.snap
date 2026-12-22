@@ -1,7 +1,7 @@
 # tasks-space (150x40 cells)
 ## cells (the TUI screen)
  ◆ Atelier   ◫  ✎  ☑  ◈    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   ?   ⏻ Quit                                              3 sessions
-    ☑ TASKS                      │▌1  2 Agents 4  3  4                     4 ·  Show  │┌─────────────────────────────────────────────────────────────┐
+    ☑ TASKS                      │▌1  2 Agents 4  3  4           4 no parent ·  Show  │┌─────────────────────────────────────────────────────────────┐
 ▌☑  / filter        all types ▾  │                                                    ││ ✚ DEC-031 · feature · step                          ≡   ✕   │
                                  │────────────────────────────────────────────────────││ Write the loader spec                                       │
  ◷  NEEDS YOU 1                  │Todo 1                   │In progress 2            │││                                                             │

@@ -201,15 +201,15 @@ fn tab_bar(app: &mut App, buf: &mut Buffer, bar: Rect, view: View) {
     let open = |people: bool| book.todos.iter().filter(|t| t.archived_ms.is_none() && t.status.open() && matches!(t.level, Level::Goal | Level::Request) == people).count();
     let counts = [open(true), open(false), book.intake(crate::paths::now_ms()).len() + book.candidates().len(), app.bus.sources.as_ref().map_or(0, Vec::len)];
     let (orphans, stuck) = (book.orphans().len(), book.stuck().len());
-    // The steps in review that nothing closes any more, and those that no goal or request explains: long and short words.
+    // The steps in review that nothing closes any more, and those that no goal or request explains: long, short and very short words.
     let noun = |n: usize, one: &str, more: &str| format!("{n} {}", if n == 1 { one } else { more });
     let mut notices = Vec::new();
-    for (count, on, words, short, action) in [
-        (stuck, app.tasks.stuck, noun(stuck, "step in review waits for nobody", "steps in review wait for nobody"), format!("{stuck} stuck"), Action::Stuck(!app.tasks.stuck)),
-        (orphans, app.tasks.orphans, noun(orphans, "step has no parent", "steps have no parent"), format!("{orphans} no parent"), Action::Orphans(!app.tasks.orphans)),
+    for (count, on, words, [short, tiny], action) in [
+        (stuck, app.tasks.stuck, noun(stuck, "step in review waits for nobody", "steps in review wait for nobody"), [format!("{stuck} stuck"), format!("{stuck} stuck")], Action::Stuck(!app.tasks.stuck)),
+        (orphans, app.tasks.orphans, noun(orphans, "step has no parent", "steps have no parent"), [format!("{orphans} no parent"), format!("{orphans}")], Action::Orphans(!app.tasks.orphans)),
     ] {
         if view == View::Agents && (count > 0 || on) {
-            notices.push(([format!("{words} · "), format!("{short} · ")], if on { " All " } else { " Show " }, action));
+            notices.push(([words, short, tiny].map(|w| format!("{w} · ")), if on { " All " } else { " Show " }, action));
         }
     }
     let label = |narrow: bool, i: usize, tab: View| match (narrow && tab != view, counts[i]) {
@@ -222,7 +222,7 @@ fn tab_bar(app: &mut App, buf: &mut Buffer, bar: Rect, view: View) {
     let notices_width = |short: usize| notices.iter().map(|(words, button, _)| text_width(&words[short]) + text_width(button) + 2).sum::<usize>();
     // All in words where that fits; the button's words get short first, then the tabs.
     let room = (bar.width as usize).saturating_sub(2);
-    let (narrow, short) = [(false, 0), (false, 1), (true, 0), (true, 1)].into_iter().find(|(narrow, short)| !(bar.width < 60 && !narrow) && tabs_width(*narrow) + notices_width(*short) <= room).unwrap_or((true, 1));
+    let (narrow, short) = [(false, 0), (false, 1), (true, 0), (true, 1), (true, 2)].into_iter().find(|(narrow, short)| !(bar.width < 60 && !narrow) && tabs_width(*narrow) + notices_width(*short) <= room).unwrap_or((true, 2));
     let mut hits = Vec::new();
     let mut x = bar.x as i32 + 1;
     for (i, tab) in View::ALL.into_iter().enumerate() {

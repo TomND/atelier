@@ -1,7 +1,7 @@
 # tasks-demo-50 (150x40 cells)
 ## cells (the TUI screen)
  ◆ Atelier   ◫  ✎  ☑  ◈   DEMO · native shells   + New   ▢ Single   ?   ⏻ Quit                                                          3 sessions
-    ☑ TASKS                      │▌1  2 Agents 10  3  4                    1 ·  Show  │┌─────────────────────────────────────────────────────────────┐
+    ☑ TASKS                      │▌1  2 Agents 10  3  4          1 no parent ·  Show  │┌─────────────────────────────────────────────────────────────┐
 ▌☑  / filter        all types ▾  │                                                    ││ ▦ Canvas App · WI   ≡                                       │
                                  │  ┌─ Canvas App · WI ─ ◫ Canvas project ─ ✎ + ──────││ 1 of 6 done · ⚑ 1 blocked                                   │
  ◷  NEEDS YOU 3                  │  │ Proposed 1  │Backlog 1   │Todo 2      │In progre││ Groups   Canvas project                                     │

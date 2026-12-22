@@ -1,7 +1,7 @@
 # tasks-details (150x40 cells)
 ## cells (the TUI screen)
  ◆ Atelier   ◫  ✎  ☑  ◈   DEMO · native shells   + New   ▢ Single   ?   ⏻ Quit                                                          3 sessions
-    ☑ TASKS                      │▌1  2 Agents 10  3  4                    1 ·  Show  │┌─────────────────────────────────────────────────────────────┐
+    ☑ TASKS                      │▌1  2 Agents 10  3  4          1 no parent ·  Show  │┌─────────────────────────────────────────────────────────────┐
 ▌☑  / filter        all types ▾  │                                                    ││ ✚ WI-002 · feature · step                           ≡   ✕   │
                                  │────────────────────────────────────────────────────││ Gentle momentum when panning                                │
  ◷  NEEDS YOU 3                  │Todo 2                   │In progress 1/2          │││                                                             │

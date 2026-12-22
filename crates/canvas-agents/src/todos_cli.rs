@@ -1569,7 +1569,7 @@ mod tests {
                 }
             }
         };
-        for words in [&["show", "DEC-4"][..], &["list"], &["ready"], &["prime"]] {
+        for words in [&["show", "DEC-4"][..], &["list"], &["prime"]] {
             let text = run(&home, words, &[], &[], &me).unwrap();
             assert!(text.contains("The owner says"), "{text}");
             quoted(&text);
@@ -1581,7 +1581,8 @@ mod tests {
         assert!(step.starts_with("DEC-005 · Paint it\n") && step.contains("for DEC-004, which is a report from outside"), "{step}");
         quoted(&step);
         assert!(run(&home, &["list"], &[], &[], &me).unwrap().lines().find(|l| l.contains("DEC-005")).unwrap().contains("for DEC-004"));
-        for words in [&["show", "DEC-4"][..], &["list"], &["ready"]] {
+        assert!(run(&home, &["ready"], &[], &[], &me).unwrap().lines().find(|l| l.contains("DEC-005")).unwrap().contains("for DEC-004"));
+        for words in [&["show", "DEC-4"][..], &["list"]] {
             let json = run(&home, words, &[("format", "json")], &[], &me).unwrap();
             let value: serde_json::Value = serde_json::from_str(&json).unwrap();
             let todo = if value["todo"].is_object() { &value["todo"] } else { value["todos"].as_array().unwrap().iter().find(|t| t["id"] == "DEC-004").unwrap() };

@@ -152,7 +152,7 @@ fn the_board_finds_steps_in_review_that_wait_for_nobody() {
     book.todos.iter_mut().find(|t| t.id == ids[0]).unwrap().status = Status::InReview;
     run(&mut rig.app, Action::Show(View::Agents));
     // In words on a wide screen, short on a small one, and never left out.
-    for (width, words) in [(260, "1 step in review waits for nobody"), (200, "1 stuck"), (150, "1 stuck")] {
+    for (width, words) in [(340, "1 step in review waits for nobody"), (260, "1 stuck"), (200, "1 stuck"), (150, "1 stuck")] {
         let shown = text(&render(&mut rig.app, width, 50));
         assert!(shown.contains(words), "{width}: {shown}");
     }
