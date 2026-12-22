@@ -1007,7 +1007,7 @@ fn a_limit_or_a_failure_waits_and_then_goes_on() {
 // ---------- messages of a chat ----------
 
 fn message(id: &str) -> Message {
-    Message { source: "Team chat".into(), id: id.into(), person: "Ana".into(), link: format!("https://chat.example.org/m/{id}"), text: "Please paint the door blue\nIt is still grey.".into() }
+    Message { source: "Team chat".into(), id: id.into(), person: "Ana".into(), link: format!("https://chat.example.org/m/{id}"), text: "Please paint the door blue\nIt is still grey.".into(), ..Default::default() }
 }
 
 fn take_from(stage: &Stage, message: &Message, by: &Deliverer) -> Result<String, String> {

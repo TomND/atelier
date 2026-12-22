@@ -401,7 +401,7 @@ mod tests {
     fn another_text_has_another_hash() {
         let mut book = book();
         let id = add(&mut book, &Actor::human(), new("A"));
-        let hash = |book: &TodoBook| items(book, "g1", NOW)[0].text_hash.clone();
+        let hash = |book: &TodoBook| items(book, "g1", NOW, &Owners::new())[0].text_hash.clone();
         let before = hash(&book);
         todo(&mut book, &id).priority = canvas_model::todos::Priority::High;
         assert_eq!(hash(&book), before);

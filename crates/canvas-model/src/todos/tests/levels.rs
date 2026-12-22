@@ -65,7 +65,7 @@ fn asked() -> RequestedBy {
 fn a_step_names_a_stage_that_its_factory_has() {
     let mut book = book();
     let factory = |group: &str, stages: &[&str], unread: Option<&str>| FactoryStages { group: group.into(), name: "Paint app".into(), stages: stages.iter().map(|s| (*s).to_owned()).collect(), roles: [("bug".to_owned(), "build".to_owned())].into(), unread: unread.map(str::to_owned) };
-    let goal = add(&mut book, at(Level::Goal, "Goal", None), &human()).unwrap().created.unwrap();
+    let goal = add(&mut book, at(Level::Goal, "Goal", None), &you()).unwrap().created.unwrap();
     let board = book.todo(&goal).unwrap().board.clone();
     book.boards.iter_mut().find(|b| b.id == board).unwrap().canvas_groups = vec!["g1".into()];
     let step = |stage: &str, kind: TodoType, level: Level| NewTodo { stage: Some(stage.into()), kind, ..at(level, "Step", (level == Level::Step).then_some(goal.as_str())) };
@@ -90,7 +90,7 @@ fn a_step_names_a_stage_that_its_factory_has() {
 fn only_a_source_says_which_account_wrote_it() {
     let mut book = book();
     let new = || NewTodo { requested_by: Some(RequestedBy { account: "81726354".into(), ..asked() }), ..at(Level::Request, "Blue", None) };
-    for actor in [human(), agent("s1"), bot()] {
+    for actor in [you(), agent("s1"), bot()] {
         assert!(add(&mut book, new(), &actor).unwrap_err().contains("which account"), "{actor:?}");
     }
     let id = book.apply(TodoOp::Add(Box::new(new())), &bot(), &Ctx { via: Via::Service, ..ctx() }).unwrap().created.unwrap();
