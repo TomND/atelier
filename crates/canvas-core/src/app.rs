@@ -1480,10 +1480,16 @@ impl App {
 
     pub fn reveal_node(&mut self, id: &str) {
         let Some(node) = self.doc.node(id) else { return };
-        // A stacked or hidden box: where it shows (its stack or visible ancestor).
+        // A stacked or hidden box, or one in a tile: where it shows (its
+        // stack, visible ancestor or group).
         let (cx, cy) = self.shown_center(id).unwrap_or_else(|| node.rect().center());
         self.center_on(cx, cy);
-        self.flash = Some((id.to_owned(), Instant::now()));
+        self.flash_node(id);
+    }
+
+    /// Flashes a box, or the group whose tile shows it.
+    pub(crate) fn flash_node(&mut self, id: &str) {
+        self.flash = Some((self.tile_of(id).unwrap_or_else(|| id.to_owned()), Instant::now()));
     }
 
     pub fn reveal_group(&mut self, id: &str) {

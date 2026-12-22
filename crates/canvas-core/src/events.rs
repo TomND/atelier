@@ -1255,17 +1255,20 @@ mod selection_tests {
     }
 
     /// The TUI at 100, 50 and 25 %; the GUI at 100, 50, 25 % and a continuous
-    /// 70 % with a fractional origin.
+    /// 70 % with a fractional origin. Locked near: these tests are about the
+    /// boxes, which a tile would stand for from far (`crate::levels`).
     fn every_zoom() -> Vec<(App, crossbeam_channel::Receiver<crate::protocol::ClientMsg>, String)> {
         let mut out = Vec::new();
         for zoom in 0..3u8 {
             let (mut app, sent) = app(false);
             app.doc.view.zoom = zoom;
+            app.doc.ui.level_lock = Some("near".into());
             out.push((app, sent, format!("cells zoom {zoom}")));
         }
         for scale in [1.0, 0.5, 0.25, 0.7] {
             let (mut app, sent) = app(true);
             app.view_scale = scale;
+            app.doc.ui.level_lock = Some("near".into());
             if scale == 0.7 {
                 app.view_frac = (0.25, 0.5);
             }

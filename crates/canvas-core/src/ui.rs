@@ -716,7 +716,7 @@ fn draw_sidebar(app: &mut App, buf: &mut Buffer, area: Rect) {
     app.side_scroll = app.side_scroll.min(total.saturating_sub(visible));
     app.layout.sidebar_rows.clear();
     let width = area.right() as i32;
-    let concealed = app.concealed_now();
+    let hidden_boxes = app.conceal_maps().1;
     for (i, row) in app.side_rows.iter().enumerate().skip(app.side_scroll).take(visible) {
         let y = list_top as i32 + (i - app.side_scroll) as i32;
         app.layout.sidebar_rows.push((y as u16, i));
@@ -842,7 +842,7 @@ fn draw_sidebar(app: &mut App, buf: &mut Buffer, area: Rect) {
                     end = put(buf, end, y, "↗", fg(crate::paint::PURPLE).bg(bg), area) + 1;
                 }
                 // An unused session shows how long ago it was used; a hidden box says so.
-                let hidden = matches!(concealed.get(id.as_str()), Some(crate::visual::Conceal::Hidden(_)));
+                let hidden = hidden_boxes.contains_key(id.as_str());
                 let age = if hidden { Some(" hidden".to_owned()) } else { node.and_then(|n| app.dust_of(n, status)).map(|(_, last)| format!(" {}", crate::paths::format_age(last, app.visual_now()))) };
                 let style = match status.attention() {
                     _ if is_selected => bold(SELECT).bg(bg),

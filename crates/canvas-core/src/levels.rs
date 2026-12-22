@@ -5,7 +5,12 @@
 //! A window can lock its level (`UiPrefs::level_lock`). A level only changes
 //! what is drawn and clicked: it never writes to the document.
 
+use std::collections::{HashMap, HashSet};
+
+use canvas_model::works::{FactoryPage, PageSource};
+
 use crate::app::{App, Drag};
+use crate::doc::Group;
 use crate::view::RenderMode;
 
 /// A distance of the canvas.
@@ -103,6 +108,57 @@ impl App {
         level
     }
 
+    /// The page of the factory that a group is (`None`: a plain group, or a
+    /// service that knows no factories).
+    pub fn factory_of(&self, group: &str) -> Option<&FactoryPage> {
+        let page = self.works.page.as_ref()?;
+        page.factories.iter().find(|f| f.group == group && matches!(f.source, PageSource::Engine | PageSource::Watched))
+    }
+
+    /// The group is a factory: a frame shows it from the middle distance.
+    pub fn is_factory(&self, group: &str) -> bool {
+        self.factory_of(group).is_some()
+    }
+
+    /// The factory that shows a group's boxes in its frame: the group itself,
+    /// else the nearest group around it that is one.
+    fn factory_around<'a>(&'a self, group: &'a Group) -> Option<&'a Group> {
+        let mut at = Some(group);
+        while let Some(group) = at {
+            if self.is_factory(&group.id) {
+                return Some(group);
+            }
+            at = self.doc.parent_group(group);
+        }
+        None
+    }
+
+    /// The boxes a tile or frame stands for at this level, each with its
+    /// group: from far every box in a group (the innermost one), from the
+    /// middle a factory's boxes. Boxes being dragged stay in the hand, also
+    /// over a tile. The document is never changed.
+    pub fn level_conceals(&self) -> HashMap<String, String> {
+        let level = self.canvas_level();
+        let shown_by: HashMap<&str, &str> = match level {
+            Level::Near => return HashMap::new(),
+            Level::Middle => self.doc.groups.iter().filter_map(|g| Some((g.id.as_str(), self.factory_around(g)?.id.as_str()))).collect(),
+            Level::Far => self.doc.groups.iter().map(|g| (g.id.as_str(), g.id.as_str())).collect(),
+        };
+        if shown_by.is_empty() {
+            return HashMap::new();
+        }
+        let dragged: HashSet<String> = match &self.drag {
+            Some(Drag::Nodes { ids, .. }) => self.doc.nodes_moving_with(ids).into_iter().collect(),
+            _ => HashSet::new(),
+        };
+        self.doc
+            .groups_by_node()
+            .into_iter()
+            .filter(|(id, _)| !dragged.contains(*id))
+            .filter_map(|(id, group)| Some((id.to_owned(), (*shown_by.get(group.id.as_str())?).to_owned())))
+            .collect()
+    }
+
     /// Locks the canvas to a level, or lets it follow the zoom again (`None`).
     pub fn lock_level(&mut self, lock: Option<Level>) {
         self.doc.ui.level_lock = lock.map(|l| l.word().to_owned());
@@ -129,8 +185,12 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{KeyCode, Modifiers};
-    use crate::undo::fixture::{app, app_on, doc, key};
+    use crate::app::CanvasHit;
+    use crate::doc::{Doc, Node, NodeKind};
+    use crate::effects::Effect;
+    use crate::input::{KeyCode, Modifiers, MouseButton, MouseEventKind};
+    use crate::undo::fixture::{app, app_on, doc, folded_doc, key, mouse, node};
+    use crate::view::WRect;
 
     #[test]
     fn the_steps_of_the_tui_are_the_levels() {
@@ -258,5 +318,219 @@ mod tests {
         app.run(follow.action);
         assert_eq!((app.level_lock(), app.canvas_level()), (None, Level::Near));
         assert!(!app.canvas_menu(0, 0).1.iter().any(|i| i.label == "Level follows zoom" && i.enabled));
+    }
+
+    /// A window at a level (`zoom` 0, 1, 2), in the TUI or the GUI.
+    fn at_level(doc: Doc, gpu: bool, zoom: u8) -> App {
+        let (mut app, _sent) = app_on(doc, gpu);
+        app.doc.view.zoom = zoom;
+        app.view_scale = [1.0, 0.5, 0.25][zoom as usize];
+        app
+    }
+
+    /// The boxes the canvas model draws.
+    fn boxes(app: &mut App) -> Vec<String> {
+        let area = app.layout.canvas;
+        let mut ids: Vec<String> = crate::ui_canvas::canvas_model(app, area).boxes.into_iter().map(|b| b.id).collect();
+        ids.sort();
+        ids
+    }
+
+    /// The groups that are factories.
+    fn factories(app: &mut App, groups: &[&str]) {
+        let factories = groups.iter().map(|g| FactoryPage { id: format!("f-{g}"), group: g.to_string(), source: PageSource::Engine, ..Default::default() }).collect();
+        app.works.page = Some(canvas_model::works::WorksPage { factories, ..Default::default() });
+    }
+
+    fn sorted(map: HashMap<String, String>) -> Vec<(String, String)> {
+        let mut out: Vec<_> = map.into_iter().collect();
+        out.sort();
+        out
+    }
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
+    #[test]
+    fn far_hides_what_is_in_a_group() {
+        for gpu in [false, true] {
+            assert!(at_level(doc(), gpu, 0).level_conceals().is_empty());
+            let mut app = at_level(doc(), gpu, 2);
+            assert_eq!(sorted(app.level_conceals()), pairs(&[("c", "g-in"), ("c:x", "g-in"), ("o", "g"), ("p", "g"), ("p:helper", "g")]));
+            assert_eq!(boxes(&mut app), ["z"]);
+        }
+    }
+
+    #[test]
+    fn middle_hides_only_a_factorys_boxes() {
+        for gpu in [false, true] {
+            let mut app = at_level(doc(), gpu, 1);
+            assert!(app.level_conceals().is_empty(), "no factory");
+            // A page of a plain group changes nothing.
+            factories(&mut app, &["g"]);
+            app.works.page.as_mut().unwrap().factories[0].source = PageSource::Group;
+            assert!(app.level_conceals().is_empty(), "a plain group's page");
+            factories(&mut app, &["g"]);
+            assert_eq!(sorted(app.level_conceals()), pairs(&[("c", "g"), ("c:x", "g"), ("o", "g"), ("p", "g"), ("p:helper", "g")]));
+            factories(&mut app, &["g-in"]);
+            assert_eq!(sorted(app.level_conceals()), pairs(&[("c", "g-in"), ("c:x", "g-in")]), "a factory in a plain group");
+            factories(&mut app, &["g", "g-in"]);
+            app.doc.view.zoom = 0;
+            app.view_scale = 1.0;
+            assert!(app.level_conceals().is_empty(), "near shows a factory's boxes");
+        }
+    }
+
+    #[test]
+    fn drawing_clicks_and_bands_agree() {
+        let views = [(false, 1.0, 0u8), (false, 0.5, 1), (false, 0.25, 2), (true, 1.0, 0), (true, 0.5, 1), (true, 0.25, 2), (true, 0.7, 0)];
+        for doc in [doc(), folded_doc()] {
+            for factory in [false, true] {
+                for (gpu, scale, zoom) in views {
+                    let (mut app, _sent) = app_on(doc.clone(), gpu);
+                    (app.view_scale, app.doc.view.zoom) = (scale, zoom);
+                    if factory {
+                        factories(&mut app, &["g"]);
+                    }
+                    let drawn = boxes(&mut app);
+                    let (end_x, end_y) = (app.layout.canvas.right() - 1, app.layout.canvas.bottom() - 1);
+                    app.drag_origin = (0.0, 0.0);
+                    app.pointer = (end_x as f32 + 0.9, end_y as f32 + 0.9);
+                    let band = app.area_hits((0, 0), (end_x, end_y));
+                    app.pointer = (0.0, 0.0);
+                    for node in &app.doc.nodes {
+                        let what = format!("{} at {scale} (gpu {gpu}, factory {factory})", node.id);
+                        let (x, y, w, h) = app.node_screen(node);
+                        let hit = app.canvas_hit((x + w / 2) as u16, (y + h / 2) as u16) == CanvasHit::Node(node.id.clone());
+                        // A deck is drawn with its top card's id, but its boxes are not hit or taken.
+                        let shown = drawn.contains(&node.id) && !app.concealed_now().contains_key(&node.id);
+                        assert_eq!(hit, shown, "a hit on {what}");
+                        assert_eq!(band.contains(&node.id), shown, "a band over {what}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn links_need_two_drawn_ends() {
+        let mut doc = doc();
+        doc.nodes.push(node("z2", NodeKind::Session, Some("z"), 130, 12));
+        for gpu in [false, true] {
+            for (zoom, links) in [(0, 4), (2, 1)] {
+                let mut app = at_level(doc.clone(), gpu, zoom);
+                let area = app.layout.canvas;
+                let edges = crate::ui_canvas::canvas_model(&mut app, area).edges;
+                assert_eq!(edges.len(), links, "zoom {zoom}");
+                if zoom == 2 {
+                    assert_eq!(edges[0].from, WRect::from(app.doc.node("z").unwrap().rect()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_deck_in_a_tile_is_not_drawn() {
+        for gpu in [false, true] {
+            assert_eq!(at_level(folded_doc(), gpu, 0).visual_frame().decks.len(), 2);
+            let mut far = at_level(folded_doc(), gpu, 2);
+            let frame = far.visual_frame();
+            assert!(frame.decks.is_empty() && frame.hidden_badges.is_empty());
+            assert_eq!(frame.concealed.get("p:helper"), Some(&crate::visual::Conceal::Group("g".into())), "the level wins over a deck");
+            // Hidden boxes: their markers go with the boxes that carry them.
+            let mut hidden = doc();
+            hidden.ui.hide_subagents = true;
+            assert_eq!(at_level(hidden.clone(), gpu, 0).visual_frame().hidden_badges.len(), 2);
+            let frame = at_level(hidden, gpu, 2).visual_frame();
+            assert!(frame.hidden_badges.is_empty() && frame.hidden.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_deck_outside_the_tiles_keeps_its_boxes() {
+        // z is in no group; its stacked subsession's own place is in "g".
+        let mut doc = folded_doc();
+        doc.nodes.push(node("zs", NodeKind::Session, Some("z"), 40, 20));
+        doc.node_mut("z").unwrap().stacked = true;
+        for gpu in [false, true] {
+            let mut app = at_level(doc.clone(), gpu, 2);
+            let frame = app.visual_frame();
+            assert_eq!(frame.decks.iter().map(|d| d.root.as_str()).collect::<Vec<_>>(), ["z"]);
+            assert_eq!(frame.concealed.get("zs"), Some(&crate::visual::Conceal::Stack("z".into())));
+        }
+    }
+
+    #[test]
+    fn a_level_switches_without_a_transition() {
+        let mut app = at_level(doc(), true, 2);
+        app.visual.motion = Some(crate::view::Motion::On);
+        app.visual_frame();
+        app.toggle_hide_subagents();
+        let frame = app.visual_frame();
+        assert!(frame.moving.is_empty() && frame.skip("p:helper"));
+    }
+
+    #[test]
+    fn an_effect_on_a_box_shows_on_its_tile() {
+        for gpu in [false, true] {
+            let mut app = at_level(doc(), gpu, 2);
+            app.bus.effects.push(Effect { id: "e1".into(), kind: "sparkle".into(), group: "g".into(), target: "o".into(), ms: 1, until_ms: u64::MAX, ..Default::default() });
+            let frame = app.visual_frame();
+            let anchor = app.effect_anchor(&app.bus.effects[0], &frame, &|n: &Node| WRect::from(n.rect()));
+            assert_eq!(anchor, Some((WRect::from(app.doc.group("g").unwrap().rect()), true)));
+        }
+    }
+
+    #[test]
+    fn show_all_does_not_depend_on_the_level() {
+        for gpu in [false, true] {
+            let views = ["near", "middle", "far"].map(|lock| {
+                let mut app = at_level(doc(), gpu, 0);
+                app.doc.ui.level_lock = Some(lock.into());
+                factories(&mut app, &["g"]);
+                app.fit_all();
+                (app.origin_f(), app.scale_f())
+            });
+            assert!(views[0] == views[1] && views[1] == views[2], "{views:?}");
+        }
+    }
+
+    #[test]
+    fn finding_a_box_flashes_its_group() {
+        for gpu in [false, true] {
+            let mut app = at_level(doc(), gpu, 2);
+            app.selection = vec!["z".into()];
+            app.reveal_node("o");
+            assert_eq!(app.flash.as_ref().map(|(id, _)| id.as_str()), Some("g"));
+            assert_eq!((app.selection.as_slice(), app.canvas_level()), (&["z".to_owned()][..], Level::Far));
+            app.reveal_node("z");
+            assert_eq!(app.flash.as_ref().map(|(id, _)| id.as_str()), Some("z"), "it shows itself");
+        }
+    }
+
+    #[test]
+    fn a_box_dragged_over_a_tile_stays_in_the_hand() {
+        for gpu in [false, true] {
+            let mut app = at_level(doc(), gpu, 2);
+            mouse(&mut app, MouseEventKind::Down(MouseButton::Left), (35.5, 0.7), Modifiers::NONE);
+            for x in [25.5, 15.5, 2.5] {
+                mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), (x, 5.7), Modifiers::NONE);
+            }
+            assert_eq!(app.doc.group_of(app.doc.node("z").unwrap()).map(|g| g.id.as_str()), Some("g"));
+            assert_eq!(boxes(&mut app), ["z"], "drawn while it is dragged");
+            mouse(&mut app, MouseEventKind::Up(MouseButton::Left), (2.5, 5.7), Modifiers::NONE);
+            assert!(boxes(&mut app).is_empty(), "dropped: the tile shows it");
+        }
+    }
+
+    #[test]
+    fn unused_sessions_are_the_same_at_each_level() {
+        let mut doc = doc();
+        doc.dust_after_days = 7;
+        doc.node_mut("o").unwrap().last_used_ms = Some(1);
+        for zoom in 0..3 {
+            assert_eq!(at_level(doc.clone(), false, zoom).dusty_sessions(), ["o"], "zoom {zoom}");
+        }
     }
 }
