@@ -21,8 +21,12 @@ pub fn play(log: &Path) -> Result<()> {
     let (factory, role) = (env(ENV_WORKS), run["role"].as_str().unwrap_or_default().to_owned());
     let line = json!({ "factory": factory, "run": run["id"], "dir": dir, "role": role, "stage": run["stage"], "item": env(ENV_STEP), "loop": env(ENV_LOOP), "pid": std::process::id() });
     append(&log.join("starts.jsonl"), &line.to_string())?;
+    let known = log.join(format!("known-{factory}"));
+    if let ("maker", Some(parent)) = (role.as_str(), task["parent"].as_str()) {
+        append(&known, parent)?;
+    }
     let report = match role.as_str() {
-        "planner" => plan(&log.join(format!("planned-{factory}")), task["text"].as_str().unwrap_or_default(), prompt.contains("`merge`"))?,
+        "planner" => plan(&known, task["text"].as_str().unwrap_or_default(), prompt.contains("`merge`"))?,
         "checker" => json!({ "result": "done", "verdict": true, "line": "It does what the step asks.", "proof": [{ "kind": "test", "target": "the stand-in looked at it" }], "hint": { "undo": true } }),
         "loop" if prompt.contains("requests.md") => next_request()?,
         "loop" if prompt.contains("report publish") => digest()?,
@@ -38,15 +42,16 @@ fn append(file: &Path, line: &str) -> Result<()> {
     std::fs::File::options().create(true).append(true).open(file)?.write_all(format!("{line}\n").as_bytes()).with_context(|| file.display().to_string())
 }
 
-/// One step for each goal and request that has none yet, as far as a plan has
+/// One step for each goal and request that has none open and none done, as far as a plan has
 /// room (12 steps); with `merge` a second
-/// one that waits for it and needs a yes. All that is planned is in `known`.
+/// one that waits for it and needs a yes. `known` has each parent that a step was done for: a
+/// plan can be lost with the state, so it is not in there.
 fn plan(known: &Path, text: &str, merge: bool) -> Result<Value> {
     let planned = std::fs::read_to_string(known).unwrap_or_default();
     let mut steps: Vec<Value> = Vec::new();
     for open in text.lines().filter_map(|line| serde_json::from_str::<Value>(line.strip_prefix("- ")?).ok()) {
         let (Some(id), Some(level)) = (open["id"].as_str(), open["level"].as_str()) else { continue };
-        if !matches!(level, "goal" | "request") || open["in_review"] == true || planned.lines().any(|line| line == id) || steps.len() > 10 - usize::from(merge) {
+        if !matches!(level, "goal" | "request") || open["in_review"] == true || open["open_steps"].as_u64().unwrap_or_default() > 0 || planned.lines().any(|line| line == id) || steps.len() > 10 - usize::from(merge) {
             continue;
         }
         let title = open["title"].as_str().unwrap_or_default();
@@ -55,7 +60,6 @@ fn plan(known: &Path, text: &str, merge: bool) -> Result<Value> {
             let last = format!("#{}", steps.len());
             steps.push(json!({ "title": format!("Merge: {title}"), "text": "Merge it.", "parent": id, "kind": "merge", "needs": [last], "hint": { "publishes": true } }));
         }
-        append(known, id)?;
     }
     Ok(json!({ "result": "done", "line": format!("{} steps", steps.len()), "steps": steps }))
 }
