@@ -1427,6 +1427,18 @@ fn runs_that_end_before_anybody_sees_them_do_not_start_without_end() {
 }
 
 #[test]
+fn a_run_that_the_state_does_not_know_and_nobody_claimed_causes_nothing() {
+    // The engine gives a good worker of an older state so, until it ends.
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.facts.runs.insert("r40".into(), RunFact::Unclaimed);
+    let actions = s.tick();
+    assert_eq!(actions, [Action::Start("r41".into())], "no act for r40, and a new number");
+    s.wait(HOUR);
+    assert!(s.kills().iter().all(|(id, _)| id != "r40"));
+    assert!(!s.state.runs.contains_key("r40"));
+}
+
+#[test]
 fn what_a_restart_ends_starts_again_at_once() {
     let mut s = sim().no_planner().stage("build", 1).step("A");
     s.tick();
