@@ -62,6 +62,8 @@ pub(super) struct Sent {
     page: WorksPage,
     /// When it was made (the service's clock, 0: never).
     made_ms: u64,
+    /// Counts the pages that had to go out ([`Told`]).
+    count: u64,
     /// When it went out last, as it was then: whole, and without its times.
     sent_ms: u64,
     whole: String,
@@ -78,6 +80,7 @@ impl Sent {
         let send = self.sent_ms == 0 || still != self.still || (whole != self.whole && now.saturating_sub(self.sent_ms) >= TIMES_MS);
         if send {
             (self.sent_ms, self.whole, self.still) = (now, whole, still);
+            self.count += 1;
         }
         send
     }
@@ -85,6 +88,20 @@ impl Sent {
     fn message(&self) -> ServiceMsg {
         let page = WorksPage { sent_ms: now_ms(), ..self.page.clone() };
         ServiceMsg::Works { json: serde_json::to_string(&Msg::Page(page)).unwrap_or_default() }
+    }
+}
+
+/// The page that each window got last from [`run`]: canvas and count. A window
+/// that connects or changes its canvas while a page is made is not on the list
+/// of that page; it is behind then, and gets it the next time.
+#[derive(Default)]
+struct Told(HashMap<u64, (String, u64)>);
+
+impl Told {
+    /// Whether the window does not have this page yet; it counts as sent then.
+    fn behind(&mut self, client: u64, canvas: &str, count: u64) -> bool {
+        let now = (canvas.to_owned(), count);
+        self.0.insert(client, now.clone()).is_none_or(|before| before != now)
     }
 }
 
@@ -139,6 +156,7 @@ pub(super) fn message(shared: &Shared, client: u64) -> ServiceMsg {
 }
 
 pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
+    let mut told = Told::default();
     loop {
         let _ = wake.recv_timeout(POLL);
         if shared.shutting_down.load(Ordering::Relaxed) {
@@ -146,6 +164,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
         }
         let started = Instant::now();
         let clients: Vec<Arc<Client>> = lock(&shared.clients).values().filter(|c| c.caps() & CAP_WORKS != 0).cloned().collect();
+        told.0.retain(|id, _| clients.iter().any(|c| c.id == *id));
         let mut canvases: BTreeMap<String, (Routing, Vec<Arc<Client>>)> = BTreeMap::new();
         for client in clients {
             let routing = routing_of(&shared, client.id);
@@ -153,9 +172,14 @@ pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
         }
         lock(&shared.works_pages).retain(|canvas, _| canvases.contains_key(canvas));
         for (canvas, (routing, clients)) in canvases {
-            if make(&shared, &routing) {
+            make(&shared, &routing);
+            let count = lock(&shared.works_pages).entry(canvas.clone()).or_default().count;
+            // Not only when this page is new: [`message`] may have made it, and a
+            // window may have come after the last one went out.
+            let behind: Vec<_> = clients.iter().filter(|c| told.behind(c.id, &canvas, count)).collect();
+            if !behind.is_empty() {
                 let message = lock(&shared.works_pages).entry(canvas).or_default().message();
-                clients.iter().for_each(|c| {
+                behind.iter().for_each(|c| {
                     c.send(message.clone());
                 });
             }
@@ -164,14 +188,14 @@ pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
     }
 }
 
-/// Makes the page as it is now: true when it changed enough to go out.
-fn make(shared: &Shared, routing: &Routing) -> bool {
+/// Makes the page as it is now; its count goes up when it has to go out.
+fn make(shared: &Shared, routing: &Routing) {
     let now = now_ms();
     let inputs = inputs(shared, routing, now);
     let mut pages = lock(&shared.works_pages);
     let sent = pages.entry(routing.canvas.clone()).or_default();
     let page = page(&routing.canvas, &inputs, &mut sent.files, now);
-    sent.take(page, now)
+    sent.take(page, now);
 }
 
 /// The page that a factory's brief is written from, also while no window shows
@@ -1022,6 +1046,20 @@ mod tests {
 
     fn whole(input: PageInput) -> WorksPage {
         page("c1", &[input], &mut Files::default(), 1_000)
+    }
+
+    #[test]
+    fn a_window_that_comes_while_a_page_is_made_gets_it_the_next_time() {
+        let (mut sent, mut told) = (Sent::default(), Told::default());
+        assert!(sent.take(whole(input()), 1_000) && told.behind(1, "c1", sent.count));
+        // Window 2 got the page before this one, and was not on its list.
+        let next = PageInput { name: "Paint app 2".into(), ..input() };
+        assert!(sent.take(whole(next.clone()), 2_000) && told.behind(1, "c1", sent.count));
+        // Nothing is new after that: only window 2 is told, and one time.
+        assert!(!sent.take(whole(next), 3_000));
+        assert!(!told.behind(1, "c1", sent.count) && told.behind(2, "c1", sent.count) && !told.behind(2, "c1", sent.count));
+        // A window that opens another canvas and comes back.
+        assert!(told.behind(1, "c2", sent.count) && told.behind(1, "c1", sent.count));
     }
 
     #[test]
