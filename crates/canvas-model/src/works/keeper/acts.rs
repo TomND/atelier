@@ -151,8 +151,22 @@ impl Core<'_> {
         }
     }
 
+    /// The Keeper's open questions that nothing waits for: another engine had
+    /// the factory, or a person took an answer back. They are withdrawn; an
+    /// answer that was taken back is not a yes any more.
+    fn old_questions(&mut self) {
+        let facts = self.f;
+        for ask in facts.asks.old_questions(&self.s.asked) {
+            if let Some(rec) = self.s.items.get_mut(&ask.new.todo) {
+                rec.yes = None;
+            }
+            self.effect(&format!("withdraw:{}:{}", ask.new.key, ask.rev), What::Withdraw(ask.new.key.clone()));
+        }
+    }
+
     /// Answers to the asks that something waits for.
     pub fn answers(&mut self) {
+        self.old_questions();
         let facts = self.f;
         let asked: Vec<(String, AskedRec)> = self.s.asked.iter().map(|(k, a)| (k.clone(), a.clone())).collect();
         for (key, rec) in asked {
@@ -237,7 +251,9 @@ impl Core<'_> {
                 }
             }
             (AskWhy::Finished, Some(0)) => {
-                let key = format!("done:{id}:{seq}");
+                // The todo book takes this key, and `cancel:`, as the
+                // person's own act; every other key is the Keeper's.
+                let key = format!("accepted:{id}:{seq}");
                 (rec.finished, rec.finished_lane) = (Some(key.clone()), Some(Lane::Do));
                 self.effect(&key, What::Todo(vec![TodoOp::Done { id: id.clone(), note: Some(note("Accepted.")), proof: Vec::new() }]));
                 self.learn(&kind, Lane::Ask, true);

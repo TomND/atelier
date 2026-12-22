@@ -104,6 +104,8 @@ pub struct Factory<H> {
     others_mono_ms: Option<u64>,
     /// Runs whose folder comes a little later.
     waiting: BTreeSet<String>,
+    /// The facts of the last decision, with its runs.
+    facts: Option<Arc<Facts>>,
     /// Effects and starts that did not work at the last tick.
     trouble: Vec<String>,
 }
@@ -136,6 +138,7 @@ impl<H: Hands> Factory<H> {
             others: BTreeMap::new(),
             others_mono_ms: None,
             waiting: BTreeSet::new(),
+            facts: None,
             trouble: Vec::new(),
         }
     }
@@ -147,6 +150,11 @@ impl<H: Hands> Factory<H> {
     /// The state on the disk or newer by its times.
     pub fn state(&self) -> &KeeperState {
         &self.state
+    }
+
+    /// The facts of the last decision, with its runs.
+    pub fn facts(&self) -> Option<Arc<Facts>> {
+        self.facts.clone()
     }
 
     /// For the next decision.
@@ -217,6 +225,7 @@ impl<H: Hands> Factory<H> {
         let mut actions = actions;
         actions.extend(std::mem::take(&mut self.waiting).into_iter().filter(|id| !state.emergency && state.runs.get(id).is_some_and(|run| run.phase == Phase::Intended && run.kill.is_none())).map(Action::Start).filter(|start| !actions.contains(start)).collect::<Vec<_>>());
         let trouble = self.play(actions, &facts);
+        self.facts = Some(Arc::new(facts));
         let report = self.report(trouble.clone());
         self.trouble = trouble;
         report
@@ -328,7 +337,7 @@ fn open(fact: &RunFact) -> bool {
 }
 
 /// `state` without what changes in each tick.
-fn without_times(state: &KeeperState) -> KeeperState {
+pub(super) fn without_times(state: &KeeperState) -> KeeperState {
     let mut state = state.clone();
     (state.seq, state.active_ms, state.last_mono_ms) = (0, 0, 0);
     for run in state.runs.values_mut() {

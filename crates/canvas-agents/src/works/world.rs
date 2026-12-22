@@ -179,7 +179,7 @@ pub struct World {
     slow: Arc<Mutex<Slow>>,
     hashed: Mutex<Option<Hashed>>,
     /// What is different from the approved file, readable.
-    different: Mutex<Vec<String>>,
+    different: Mutex<Option<(String, Vec<String>)>>,
     /// What other factories of this service use.
     others: Mutex<Others>,
     /// The looks at the folder before and after the runs of makers.
@@ -249,7 +249,7 @@ impl World {
         let approval = self.trust.get()?;
         let now = effective(&file, approval.as_ref(), &self.hashes(&file, approval.as_ref(), false)?);
         *lock(&self.file) = now.file.clone();
-        *lock(&self.different) = now.difference.map(|(_, lines)| lines).unwrap_or_default();
+        *lock(&self.different) = now.difference;
         let todos = self.outside.book()?;
         let items = book::items(&todos, &self.reg.group, clock.wall_ms);
         self.measure(state, &now.file);
@@ -392,10 +392,16 @@ impl World {
     pub fn health(&self) -> Vec<String> {
         let mut lines = self.older.clone();
         lines.extend(lock(&self.live).broken.clone());
-        lines.extend(lock(&self.different).iter().map(|line| format!("Not approved yet, so the approved version runs: {line}")));
+        lines.extend(lock(&self.different).iter().flat_map(|(_, lines)| lines).map(|line| format!("Not approved yet, so the approved version runs: {line}")));
         lines.extend(lock(&self.looks).failed.values().cloned());
         lines.extend(lock(&self.slow).failed.iter().map(|(what, why)| format!("{what}: {why}")));
         lines
+    }
+
+    /// The fingerprint of the file that waits for a person, and what is
+    /// different from the approved one.
+    pub fn difference(&self) -> Option<(String, Vec<String>)> {
+        lock(&self.different).clone()
     }
 
     /// What the check of the file found.

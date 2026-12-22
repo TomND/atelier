@@ -479,6 +479,22 @@ fn an_ask_that_got_lost_is_asked_again() {
 }
 
 #[test]
+fn only_a_person_who_accepts_closes_work_as_a_person() {
+    // The todo book takes `accepted:` as the person's own act.
+    let mut s = sim().no_planner().stage("build", 1).steps(["A", "B"]);
+    s.play_report(Report { hint: super::lanes::LaneHint { money: true, ..Default::default() }, ..good() });
+    s.tick();
+    assert_eq!(s.asks(), ["A: is this right?"]);
+    assert!(s.effects_with("accepted:").is_empty());
+    s.answer(Some(0), "");
+    s.tick();
+    assert_eq!((s.effects_with("accepted:A").len(), s.has("A")), (1, false));
+    s.play_report(good());
+    s.tick();
+    assert!(s.effects_with("accepted:B").is_empty());
+}
+
+#[test]
 fn a_closed_item_takes_its_ask_back() {
     let mut s = sim().stage("build", 1).step("A");
     s.item("A").lane = Some(Lane::Ask);
@@ -1284,6 +1300,40 @@ fn a_handover_keeps_what_needs_a_person() {
     third.control(ControlAct::Resume);
     third.wait(MIN);
     assert_eq!((third.asks().len(), third.active().len()), (3, 0), "nobody knows what they do");
+}
+
+#[test]
+fn an_old_question_that_is_still_open_never_stands_beside_the_new_one() {
+    // Another engine takes the factory; the list of asks stays.
+    let mut s = about_money();
+    s.wait(MIN);
+    let given = super::record::Handover::from_state(&s.state, &s.facts).unwrap();
+    let engine = Engine::Paused { by: "you".into(), why: String::new(), since_ms: 0 };
+    s.state = super::state::KeeperState { engine, seq: s.state.seq, next_run: s.state.next_run, approved: true, ..super::state::KeeperState::default() };
+    given.into_state(&mut s.state, &s.facts, &s.clock).unwrap();
+    s.control(ControlAct::Resume);
+    for _ in 0..20 {
+        s.tick();
+        assert!(s.asks().len() < 2, "two questions about one step, and two answers: {:?}", s.asks());
+    }
+    assert_eq!(s.asks(), ["Start this? A"]);
+    s.answer(Some(0), "");
+    assert_eq!(s.active().len(), 1);
+}
+
+#[test]
+fn a_yes_that_a_person_takes_back_is_no_yes() {
+    let mut s = about_money();
+    s.wait(MIN);
+    s.control(ControlAct::Pause);
+    s.answer(Some(0), "");
+    s.tick();
+    let id = s.facts.asks.list[0].id.clone();
+    s.facts.asks.reopen(&id, &crate::todos::Actor::human()).unwrap();
+    s.tick();
+    s.control(ControlAct::Resume);
+    s.wait(MIN);
+    assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
 }
 
 #[test]

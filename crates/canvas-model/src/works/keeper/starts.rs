@@ -527,6 +527,10 @@ impl Core<'_> {
             None
         };
         let Some(why) = why else { return wait };
+        if self.f.asks.old_questions(&self.s.asked).iter().any(|a| a.new.todo == item.id) {
+            // First the old question goes: two of them could get two answers.
+            return Waits::NeedsAnswer;
+        }
         let new = NewAsk { kind: AskKind::Approve, title: format!("Start this? {}", super::cut(&item.title, 90)), reason: format!("You decide, because {why}.{}\n\n{}", rec.hint.action.as_ref().map(|a| format!(" It wants to {}.", super::cut(&a.words(), 150))).unwrap_or_default(), super::cut(&item.text, 300)), choices: vec!["Start it".into(), "Not now".into(), "Cancel it".into()], no_answer: "It does not start.".into(), todo: item.id.clone(), ..NewAsk::default() };
         self.ask_item(AskWhy::Start, &item.id, new);
         Waits::NeedsAnswer
