@@ -94,7 +94,7 @@ impl State {
         if scale.is_some() && shown == Some(Level::Middle) && doc.ui.level_lock.is_none() {
             doc.view.zoom = doc.view.zoom.min(1);
         }
-        State { shown, scale }
+        State { shown, scale, resting: None }
     }
 }
 
