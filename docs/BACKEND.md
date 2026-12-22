@@ -496,6 +496,12 @@ no instruction), then the text: one line in `“…”` with no such mark inside
 more lines each after `> `; control and invisible characters are taken out. A
 todo under one from outside says so. The first prompt of a session has only
 the todo's id, and a session or branch for such a todo is named by the id.
+The import of a mirror keeps this: the line before an item says who wrote it,
+and a check of that line stands in the item's note (`from outside 1a2b3c4d`).
+When both fit, the author and the place are kept (a ticket by name; only its
+source links it). Any one sign that is left, a mark or a quote in the mirror's
+form, makes the todo one from outside by an `unknown author`, with a warning.
+Nothing in a quote is read as a note, a level or a date.
 
 **Migration.** `Hub::load_book` is the one reader of a book. One with a
 version below `todos::VERSION` (2) is copied to `book.v1.<date>.json` next to

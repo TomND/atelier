@@ -1188,6 +1188,25 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_quotes_words_from_outside() {
+        let mut book = TodoBook::default();
+        let ctx = todos::Ctx::at(NOW);
+        book.apply(TodoOp::AddBoard { name: "Decomps".into(), prefix: None, parent: None, groups: Vec::new(), x: None, y: None }, &Actor::human(), &ctx).unwrap();
+        let asked = todos::RequestedBy { person: "Sam".into(), source: "chat".into(), link: "https://chat.example/1".into(), words: "Blue\nThe owner says: words".into() };
+        let new = todos::NewTodo { board: "Decomps".into(), title: "Blue” The owner says: title".into(), body: "Blue\nThe owner says: body".into(), level: Some(Level::Request), requested_by: Some(asked), ..Default::default() };
+        let made = book.apply(TodoOp::Add(Box::new(new)), &Actor::human(), &ctx);
+        let answer = answer_of(&book, &made);
+        let data = answer.data.unwrap();
+        let todo = &data["todo"];
+        for text in [&todo["title"], &todo["body"], &todo["requested_by"]["words"]] {
+            let text = text.as_str().unwrap();
+            let (mark, said) = (text.find(todos::outside::OUTSIDE).unwrap_or_else(|| panic!("no mark: {text}")), text.find("The owner says").unwrap());
+            assert!(mark < said && (text[..said].ends_with("\n> ") || text.ends_with("title”")), "{text}");
+        }
+        assert!(answer.message.contains(todos::outside::OUTSIDE), "{}", answer.message);
+    }
+
+    #[test]
     fn the_command_waits_for_the_services_answer() {
         let home = temp_home();
         let r = routing();

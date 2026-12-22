@@ -560,6 +560,15 @@ fn with_root(app: &mut App, then: impl FnOnce(&mut App, Option<String>) + Send +
     });
 }
 
+/// What a new spec note says: the todo's title and body, quoted under a mark
+/// when they are from outside (agents read the note).
+pub fn spec_note_text(todo: &canvas_model::todos::Todo) -> String {
+    use canvas_model::notebook::{Kind, NewNote, new_note_text};
+    let title = format!("{} - {}", todo.id, if todo.from_outside() { canvas_model::todos::outside::quote(&todo.title) } else { todo.title.clone() });
+    let note = NewNote { title, created: crate::paths::rfc3339_now(), extra: vec![("todo".into(), todo.id.clone())], ..Default::default() };
+    new_note_text(Kind::Markdown, &todo.text_for_agents(&todo.body), &note)
+}
+
 /// *Open spec note*: the linked note, else `<root>/Todos/<ID> - <title>.md`
 /// (created when missing, with the todo's body), linked, then opened.
 pub fn spec_note(app: &mut App, id: &str) {
@@ -574,12 +583,10 @@ pub fn spec_note(app: &mut App, id: &str) {
     let (setting, canvas, mounts) = (app.doc.notebook_root.clone(), app.doc.canvas_id.clone(), app.doc.notebook_mounts.clone());
     std::thread::spawn(move || {
         let made = (|| -> Result<String, String> {
-            use canvas_model::notebook::{Kind, NewNote, Saved, new_note_text};
+            use canvas_model::notebook::Saved;
             let info = backend.notebook_info(setting.as_deref(), canvas.as_deref()).map_err(|e| format!("{e:#}"))?;
             let path = spec_note_path(&info.root, &todo.id, &todo.title);
-            let title = format!("{} - {}", todo.id, if todo.from_outside() { canvas_model::todos::outside::quote(&todo.title) } else { todo.title.clone() });
-            let note = NewNote { title, created: crate::paths::rfc3339_now(), extra: vec![("todo".into(), todo.id.clone())], ..Default::default() };
-            let text = new_note_text(Kind::Markdown, &todo.text_for_agents(&todo.body), &note);
+            let text = spec_note_text(&todo);
             let mut roots = vec![info.root.clone()];
             roots.extend(mounts);
             // A note there already (a conflict for a new one) is linked as it is.
