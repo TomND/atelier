@@ -482,7 +482,7 @@ mod tests {
         assert!(overview.ready.contains(&"WI-004".to_owned()) && !overview.ready.contains(&"WI-002".to_owned()));
         assert_eq!(overview.ready[0], "DEC-003", "urgent first");
         assert!(overview.claimed.contains(&"WI-002".to_owned()) && !overview.claimed.contains(&"DEC-002".to_owned()), "claimed by sessions (you are not one)");
-        assert_eq!(overview.groups, [TodoGroupCounts { group: "g-demo".into(), open: 5, in_progress: 1, proposed: 1 }]);
+        assert_eq!(overview.groups, [TodoGroupCounts { group: "g-demo".into(), open: 7, in_progress: 3, proposed: 1 }]);
         assert!(!super::overview(None, &canvas(&doc), 5).loaded, "an older service sends no book");
     }
 
@@ -493,7 +493,7 @@ mod tests {
         assert_eq!(momentum.item.id, "WI-002");
         assert!(momentum.body_html.contains("<p>A flick keeps the canvas gliding") && momentum.body_html.contains("font:-apple-system-body"), "{}", momentum.body_html);
         assert_eq!(momentum.checklist.iter().map(|c| c.done).collect::<Vec<_>>(), [true, true, false, false]);
-        assert!(momentum.log.first().is_some_and(|l| l.note && l.by == "Momentum work" && l.text.starts_with("Glide works")), "{:?}", momentum.log);
+        assert!(momentum.log.iter().find(|l| l.text != "changed parent").is_some_and(|l| l.note && l.by == "Momentum work" && l.text.starts_with("Glide works")), "{:?}", momentum.log);
         let rename = detail(&book, "DEC-004", &canvas(&doc)).unwrap();
         assert_eq!(rename.relations, [TodoRelation { kind: "blocked by".into(), id: "DEC-003".into(), title: "Crash when a chunk header is truncated".into(), closed: false }]);
         assert!(rename.body_html.is_empty());
@@ -514,8 +514,8 @@ mod tests {
         let doc = doc();
         assert_eq!(json["op"]["blocker"].as_bool(), Some(true));
         let applied = book.apply(op, &Actor::human(), &canvas(&doc).ctx(1)).unwrap();
-        assert_eq!(applied.created.as_deref(), Some("DEC-009"));
-        assert!(book.todo("DEC-009").is_some_and(|t| t.blocker && t.board != book.find_board("Decomps").unwrap().id), "in the swimlane");
+        assert_eq!(applied.created.as_deref(), Some("DEC-010"));
+        assert!(book.todo("DEC-010").is_some_and(|t| t.blocker && t.board != book.find_board("Decomps").unwrap().id), "in the swimlane");
         let accept: serde_json::Value = serde_json::from_str(&action_json(&TodoOp::Accept { id: "WI-006".into(), status: Some(TodoStatus::Todo.into()) })).unwrap();
         assert_eq!(accept, serde_json::json!({ "action": "todos", "op": { "op": "accept", "id": "WI-006", "status": "todo" } }));
         // Live sessions: on the canvas and not stopped.

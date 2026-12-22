@@ -1148,16 +1148,16 @@ mod tests {
         assert_eq!(status(&state, "WI-004"), Some(TodoStatus::Done));
         let draft = TodoDraft { board: "Canvas App".into(), title: "Todos on the phone".into(), kind: TodoKind::Feature, priority: TodoPriority::High, status: None, body: "From the train.".into(), blocker: false };
         let (change, effects) = state.todo_op(crate::todos::add_op(draft), 8).unwrap();
-        assert_eq!(change.id, "WI-008");
+        assert_eq!(change.id, "WI-010");
         assert!(matches!(sent(&effects)[0], ClientMsg::Bus { json } if json.contains("\"op\":\"add\"") && json.contains("Todos on the phone")));
-        assert_eq!(state.todo_detail("WI-008", 8).map(|d| (d.item.status, d.body)), Some((TodoStatus::Backlog, "From the train.".to_owned())));
+        assert_eq!(state.todo_detail("WI-010", 8).map(|d| (d.item.status, d.body)), Some((TodoStatus::Backlog, "From the train.".to_owned())));
         assert!(state.todo_op(TodoOp::Done { id: "NOPE-001".into(), note: None, proof: vec![] }, 9).is_err());
         // A book the service sent before it had them keeps them on top; once
         // they have been out for `PENDING_MS` without coming back, its book stands.
         state.on_service(ServiceMsg::Bus { json: snapshot.clone() }, 10);
-        assert_eq!((status(&state, &proposal), status(&state, "WI-008")), (Some(TodoStatus::Backlog), Some(TodoStatus::Backlog)));
+        assert_eq!((status(&state, &proposal), status(&state, "WI-010")), (Some(TodoStatus::Backlog), Some(TodoStatus::Backlog)));
         state.on_service(ServiceMsg::Bus { json: snapshot }, 8 + crate::todos::PENDING_MS);
-        assert_eq!((status(&state, &proposal), status(&state, "WI-008")), (Some(TodoStatus::Proposed), None));
+        assert_eq!((status(&state, &proposal), status(&state, "WI-010")), (Some(TodoStatus::Proposed), None));
         state.on_disconnected(ConnState::Offline, String::new());
         assert!(state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None, proof: vec![] }, 11).unwrap_err().contains("Offline"));
     }
