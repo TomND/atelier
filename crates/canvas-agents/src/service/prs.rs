@@ -595,11 +595,11 @@ fn run_cli(cli: &str, program: &Path, args: &[&str]) -> Result<String, PollError
 }
 
 /// Some fields of a pull request on GitHub, as `gh` gives them (read-only).
-pub(super) fn view(pr: &PrRef, fields: &str) -> Result<String, String> {
+pub(super) fn fields(pr: &PrRef, names: &str) -> Result<String, String> {
     let said = |e: PollError| match e {
         PollError::Unavailable(why) | PollError::Failed(why) => why,
     };
-    run_cli("gh", &super::gh::program()?, &["pr", "view", &pr.url(), "--json", fields]).map_err(said)
+    run_cli("gh", &super::gh::program()?, &["pr", "view", &pr.url(), "--json", names]).map_err(said)
 }
 
 /// Reads a pull request with its host's CLI (read-only).

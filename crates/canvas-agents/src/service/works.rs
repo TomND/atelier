@@ -361,7 +361,7 @@ impl Outside for Desk {
     }
 
     fn pull_request(&self, pr: &canvas_model::prs::PrRef) -> Result<String, String> {
-        super::prs::view(pr, crate::works::passed::FIELDS)
+        super::prs::fields(pr, crate::works::passed::FIELDS)
     }
 
     fn event(&self, kind: &str, data: serde_json::Value) {
