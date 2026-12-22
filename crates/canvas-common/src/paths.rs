@@ -238,10 +238,7 @@ pub fn build_id() -> &'static str {
 }
 
 pub fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    crate::clock::wall_ms()
 }
 
 /// Parses the RFC 3339 timestamps Copilot writes (e.g. `2026-10-20T20:00:00.123Z`).
