@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 
 use canvas_host::server::Client;
 use canvas_model::prs::PrRef;
-use canvas_model::todos::{self, Actor, Applied, Ctx, Facts, Level, SCHEMA_VERSION, Status, TodoBook, TodoOp, Via};
+use canvas_model::todos::{self, Actor, Applied, Ctx, Facts, SCHEMA_VERSION, Status, TodoBook, TodoOp, Via};
 use serde_json::json;
 
 mod migrate;
@@ -1858,7 +1858,7 @@ mod tests {
         let mut upkeep = Upkeep::default();
         let pr = PrRef::parse("https://github.com/o/r/pull/4").unwrap();
         // The monitor saw it closed long ago: not known now, so it is asked about.
-        assert_eq!(upkeep.due(&hub.book, &PrFacts::default(), NOW), [pr.clone()]);
+        assert_eq!(upkeep.due(&hub.book, &PrFacts::default(), NOW), std::slice::from_ref(&pr));
         for (state, stuck) in [(PrState::Closed, 1), (PrState::Closed, 1), (PrState::Active, 0)] {
             upkeep.answered(&pr, &Ok(state), NOW);
             let mut now_known = PrFacts::default();
