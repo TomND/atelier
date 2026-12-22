@@ -27,6 +27,8 @@ pub struct Ctx {
     /// bots assign todos) must name one of them when there are any (else one
     /// of `live` when that is known).
     pub sessions: BTreeMap<String, String>,
+    /// Where the operation comes from.
+    pub via: Via,
 }
 
 impl Ctx {
@@ -1079,6 +1081,17 @@ impl TodoBook {
             (status, None)
         };
         let parent = new.parent.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(|p| self.todo_id(p)).transpose()?;
+        let parent_level = parent.as_deref().and_then(|p| self.todo(p)).map(|p| p.level);
+        let level = new.level.unwrap_or_else(|| default_level(actor, ctx.via, parent_level));
+        if level == Level::Unknown {
+            return Err("a todo is a goal, a request or a step".into());
+        }
+        if let Some(parent) = parent.as_deref() {
+            self.check_parent("", level, parent)?;
+            if let Some(closed) = self.todo(parent).filter(|p| p.status.closed()) {
+                return Err(format!("{} is {}: a new {} needs an open parent", closed.id, closed.status.label().to_lowercase(), level.word()));
+            }
+        }
         let mut relations = Vec::new();
         if let Some(from) = new.discovered_from.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
             relations.push(Relation { kind: RelKind::DiscoveredFrom, id: self.todo_id(from)? });
@@ -1101,6 +1114,7 @@ impl TodoBook {
             rank: self.end_rank(&board, status, ""),
             board: board.clone(),
             parent,
+            level,
             body: clean_body(&new.body)?,
             labels: clean_labels(&new.labels)?,
             checklist,
@@ -1158,6 +1172,7 @@ impl TodoBook {
                 if self.descends_from(&parent, &id) {
                     return Err(format!("{parent} cannot be the parent of {id}: it is {id} or one of its children"));
                 }
+                self.check_parent(&id, self.todos[i].level, &parent)?;
                 Some(Some(parent))
             }
         };

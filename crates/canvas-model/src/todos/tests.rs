@@ -3,6 +3,8 @@
 
 use super::*;
 
+mod levels;
+
 const NOW: u64 = 1_793_000_000_000;
 
 fn you() -> Actor {
@@ -24,7 +26,7 @@ fn add_board(book: &mut TodoBook, name: &str, prefix: Option<&str>, parent: Opti
 }
 
 fn new(board: &str, title: &str) -> NewTodo {
-    NewTodo { board: board.into(), title: title.into(), ..Default::default() }
+    NewTodo { board: board.into(), title: title.into(), level: Some(Level::Step), ..Default::default() }
 }
 
 fn add(book: &mut TodoBook, todo: NewTodo, actor: &Actor) -> Result<Applied, String> {

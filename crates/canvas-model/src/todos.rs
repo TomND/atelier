@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 mod export;
+mod levels;
 mod markdown;
 mod ops;
 #[cfg(test)]
@@ -31,6 +32,7 @@ mod tests;
 mod work;
 
 pub use export::{canvas_summary, client_action, demo_book, group_summary, json_canvas};
+pub use levels::{Via, default_level, parent_allowed};
 pub use markdown::{Imported, import_markdown, mirror_markdown};
 pub use ops::{Applied, Ctx, NewTodo, TodoEvent, TodoOp, TodoUpdate};
 pub use work::{DoneLine, DoneState, Lane, Level, MAX_APPLIED, Migration, Origin, Proof, RequestedBy, Suggestion, TicketState, Verdict, VerdictKind, WorkRefs};
@@ -390,6 +392,12 @@ impl Actor {
 
     pub fn is_agent(&self) -> bool {
         self.kind == ActorKind::Agent
+    }
+
+    /// A person. Every other actor (a session, a bot, an automation) obeys
+    /// the same rules (`rules.rs`).
+    pub fn is_person(&self) -> bool {
+        self.kind == ActorKind::Human
     }
 
     /// Its name for people: the session's name (else its short id), `you`, the bot's name.
