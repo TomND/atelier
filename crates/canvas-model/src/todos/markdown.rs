@@ -14,7 +14,7 @@
 //! and `- [?]` proposals under `## Proposed`, which the importer reads back.
 
 use super::ops::date;
-use super::outside::{one_line, quote};
+use super::outside::{self, OUTSIDE, one_line, own, quote};
 use super::*;
 
 /// What [`import_markdown`] found.
@@ -200,8 +200,32 @@ fn guess_type(title: &str) -> TodoType {
         TodoType::Feature
     }
 }
-/// One `- [ ] …` item.
-fn parse_item(mark: char, rest: &str, default: Option<Status>, board: &str) -> Todo {
+/// What a file says about an item whose words are from outside.
+#[derive(Clone, Debug, Default)]
+struct Outside {
+    /// Any sign of it: the line before the item, its note, or a quote as the
+    /// mirror writes them. One that is left is enough.
+    is: bool,
+    /// The check in the item's note.
+    check: Option<String>,
+}
+
+/// `**ID: [[ID - “title”]]** …` → (id, title, the rest). Nothing in the
+/// quote is read as Markdown or as a note.
+fn quoted_head(rest: &str) -> Option<(String, &str, &str)> {
+    let at = rest.find('“')?;
+    let before = &rest[..at];
+    if !before.contains("[[") || !before.chars().all(|c| c.is_ascii_alphanumeric() || "*[: -—–".contains(c)) {
+        return None;
+    }
+    let (title, after) = outside::take_quote(&rest[at..])?;
+    let id = leading_id(before.trim_start_matches(['*', '[', ' '])).map(|(id, _)| id).unwrap_or_default();
+    Some((id, title, after.strip_prefix("]]")?.trim_start_matches('*')))
+}
+
+/// One `- [ ] …` item; `marked`: the line before it says that it is from outside.
+fn parse_item(mark: char, rest: &str, default: Option<Status>, board: &str, marked: bool) -> (Todo, Outside) {
+    let quoted = quoted_head(rest);
     let (head, tail) = match rest.strip_prefix("**") {
         Some(after) => match after.find("**") {
             Some(end) => (&after[..end], &after[end + 2..]),
@@ -213,12 +237,25 @@ fn parse_item(mark: char, rest: &str, default: Option<Status>, board: &str) -> T
         Some((id, named)) => (id, named),
         None => (String::new(), head),
     };
+    let (id, tail) = quoted.as_ref().map_or((id, tail), |(id, _, tail)| (id.clone(), *tail));
     let named = named.trim().trim_start_matches([':', '-', '—', '–']).trim();
     let mut title = wiki_title(named, &id).unwrap_or_else(|| named.trim_matches(['[', ']']).trim().to_owned());
+    if let Some((_, inner, _)) = &quoted {
+        title = (*inner).to_owned();
+    }
     let tail = tail.trim().trim_start_matches(['-', '—', '–', ':']).trim();
+    let mut outside = Outside { is: marked || quoted.is_some(), check: None };
+    // Notes and dates count only after a quote, never in it.
+    let words = if outside.is { outside::take_quote(tail) } else { outside::quote_block(tail) };
+    outside.is |= words.is_some();
+    let tail = words.map_or(tail, |(_, rest)| rest);
     let (tail, bot) = take_note(tail, "bot:");
     let (tail, canvas) = take_note(&tail, "canvas:");
-    let (tail, ended) = take_ended(&tail);
+    let (mut tail, ended) = take_ended(&tail);
+    if let Some((words, _)) = words {
+        let rest = tail.trim_matches(['.', ' ']);
+        tail = if rest.is_empty() { words.to_owned() } else { format!("{words}\n{rest}") };
+    }
     let mut status = match mark {
         'x' | 'X' => Status::Done,
         '?' => Status::Proposed,
@@ -244,7 +281,12 @@ fn parse_item(mark: char, rest: &str, default: Option<Status>, board: &str) -> T
             None => (note.as_str(), None),
         };
         for part in head.split([';', ',']).map(str::trim).filter(|p| !p.is_empty()) {
-            if let Some(level) = Level::parse(part) {
+            if let Some(check) = part.strip_prefix("from outside") {
+                (outside.is, outside.check) = (true, Some(check.trim().to_owned()));
+            } else if let Some((above, _)) = part.strip_prefix("for ").and_then(leading_id).filter(|(_, rest)| rest.is_empty()) {
+                // The one from outside that it is work for.
+                todo.parent = Some(above);
+            } else if let Some(level) = Level::parse(part) {
                 todo.level = level;
             } else if let Some(s) = Status::parse(part).filter(|s| s.open()) {
                 if status == Status::Todo {
@@ -286,7 +328,43 @@ fn parse_item(mark: char, rest: &str, default: Option<Status>, board: &str) -> T
         todo.done_ms = None;
     }
     todo.status = status;
-    todo
+    (todo, outside)
+}
+
+/// The rest of a body in a mirror: a quote after its mark, or the todo's own
+/// text, which never looks like one.
+fn write_rest(todo: &Todo, rest: &str) -> String {
+    if todo.from_outside() || !quoted_rest(rest) {
+        return todo.text_for_agents(rest);
+    }
+    rest.lines().map(|l| if l.is_empty() { String::new() } else { format!(" {l}") }).collect::<Vec<_>>().join("\n")
+}
+
+/// Whether a details section is a quote as the mirror writes one, or what is left of it.
+fn quoted_rest(text: &str) -> bool {
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty()).peekable();
+    lines.peek().is_some_and(|l| l.starts_with("FROM OUTSIDE")) || (lines.peek().is_some() && lines.all(|l| l.starts_with('>')))
+}
+
+/// Reads [`write_rest`].
+fn read_rest(text: &str, outside: bool) -> String {
+    if outside {
+        let text = if text.starts_with("FROM OUTSIDE") { text.split_once('\n').map_or("", |(_, rest)| rest) } else { text };
+        return text.lines().map(|l| l.strip_prefix("> ").or_else(|| l.strip_prefix('>')).unwrap_or(l)).collect::<Vec<_>>().join("\n");
+    }
+    let inner: Vec<&str> = text.lines().map(|l| l.strip_prefix(' ').unwrap_or(l)).collect();
+    let inner = inner.join("\n");
+    let indented = text.lines().all(|l| l.is_empty() || l.starts_with(' '));
+    if indented && quoted_rest(&inner) { inner } else { text.to_owned() }
+}
+
+/// Who wrote an item, from the line before it (`> ID is FROM OUTSIDE, …`)
+/// when the check in its note fits; else nobody knows.
+fn author(todo: &Todo, found: &Outside, marks: &[(String, String)]) -> Option<RequestedBy> {
+    let mut lines = marks.iter().filter(|(id, _)| !id.is_empty() && *id == todo.id);
+    let (_, line) = lines.next().filter(|_| lines.next().is_none())?;
+    let by = line.strip_prefix(&format!("> {} is FROM OUTSIDE, ", todo.id))?.strip_suffix(&format!(" ({OUTSIDE}):"))?;
+    outside::read_by(by).filter(|_| found.check.as_deref() == Some(outside::check(&todo.id, by).as_str()))
 }
 
 /// Reads the owner's TODOs.md format into todos of `board`: items keep
@@ -294,12 +372,20 @@ fn parse_item(mark: char, rest: &str, default: Option<Status>, board: &str) -> T
 /// become their bodies, `## Relationships` bullets relations (`related`,
 /// or `blocked by` / `duplicate of` / `discovered from` when the line says
 /// so) and a body line. Nested checkboxes become checklist items.
+///
+/// Words from outside stay from outside: an item with any sign of the
+/// mirror's quote keeps its author where the marks are whole, and has an
+/// unknown one where they are not.
 pub fn import_markdown(text: &str, board: &str, prefix: &str) -> Imported {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut out = Imported::default();
     let mut current = Section::Items(None);
     let mut last: Option<usize> = None;
-    let mut details: Vec<(String, Vec<String>)> = Vec::new();
+    let mut details: Vec<(String, bool, Vec<String>)> = Vec::new();
+    // What says that an item is from outside, for each todo; the lines before items, by id.
+    let mut outsides: Vec<Outside> = Vec::new();
+    let mut marks: Vec<(String, String)> = Vec::new();
+    let mut nameless = false;
     let mut relationships: Vec<String> = Vec::new();
     for raw in text.lines() {
         let line = raw.trim_end();
@@ -315,11 +401,14 @@ pub fn import_markdown(text: &str, board: &str, prefix: &str) -> Imported {
         match current {
             Section::Details => match line.strip_prefix("### ") {
                 Some(heading) => match leading_id(heading) {
-                    Some((id, _)) => details.push((id, Vec::new())),
+                    Some((id, title)) => {
+                        let title = title.trim_start_matches([' ', '-', '—', '–', ':']);
+                        details.push((id, outside::take_quote(title).is_some_and(|(_, rest)| rest.is_empty()), Vec::new()));
+                    }
                     None => out.warnings.push(format!("a details section without a todo id: {heading:?}")),
                 },
                 None => {
-                    if let Some((_, lines)) = details.last_mut() {
+                    if let Some((_, _, lines)) = details.last_mut() {
                         lines.push(line.to_owned());
                     }
                 }
@@ -340,6 +429,14 @@ pub fn import_markdown(text: &str, board: &str, prefix: &str) -> Imported {
                     last = None;
                     continue;
                 }
+                if line.starts_with('>') && line.to_lowercase().contains("outside") {
+                    match leading_id(line.trim_start_matches(['>', ' '])) {
+                        Some((id, _)) => marks.push((id, line.to_owned())),
+                        None => nameless = true,
+                    }
+                    last = None;
+                    continue;
+                }
                 if let Some((indent, mark, rest)) = checkbox(line) {
                     if indent >= 2
                         && let Some(i) = last
@@ -347,7 +444,11 @@ pub fn import_markdown(text: &str, board: &str, prefix: &str) -> Imported {
                         out.todos[i].checklist.push(CheckItem { text: rest.trim().to_owned(), done: matches!(mark, 'x' | 'X') });
                         continue;
                     }
-                    out.todos.push(parse_item(mark, rest, default, board));
+                    let id = leading_id(rest.trim_start_matches(['*', '[', ' '])).map(|(id, _)| id);
+                    let marked = std::mem::take(&mut nameless) || marks.iter().any(|(m, _)| id.as_ref().is_some_and(|id| same_id(m, id)));
+                    let (todo, found) = parse_item(mark, rest, default, board, marked);
+                    out.todos.push(todo);
+                    outsides.push(found);
                     last = Some(out.todos.len() - 1);
                 } else if let Some(i) = last.filter(|_| raw.starts_with([' ', '\t']) && !line.trim().is_empty()) {
                     let body = &mut out.todos[i].body;
@@ -361,13 +462,27 @@ pub fn import_markdown(text: &str, board: &str, prefix: &str) -> Imported {
             }
         }
     }
-    for (id, lines) in details {
+    for (id, quoted, lines) in details {
         let text = lines.join("\n").trim_matches('\n').trim_end().to_owned();
-        match out.todos.iter_mut().find(|t| same_id(&t.id, &id)) {
-            Some(todo) if !text.is_empty() => todo.body = if todo.body.is_empty() { text } else { format!("{}\n\n{text}", todo.body) },
-            Some(_) => {}
+        match out.todos.iter_mut().zip(&mut outsides).find(|(t, _)| same_id(&t.id, &id)) {
+            Some((todo, found)) if !text.is_empty() => {
+                found.is |= quoted || quoted_rest(&text);
+                let text = read_rest(&text, found.is);
+                todo.body = if todo.body.is_empty() { text } else { format!("{}\n\n{text}", todo.body) };
+            }
+            Some((_, found)) => found.is |= quoted,
             None => out.warnings.push(format!("details for {id}, which is not in the list")),
         }
+    }
+    for (todo, found) in out.todos.iter_mut().zip(&outsides) {
+        if !found.is && !marks.iter().any(|(id, _)| same_id(id, &todo.id)) {
+            continue;
+        }
+        todo.requested_by = author(todo, found, &marks).or_else(|| {
+            let name = if todo.id.is_empty() { quote(&todo.title) } else { todo.id.clone() };
+            out.warnings.push(format!("{name} has words from outside, but the marks that say who wrote them are not whole: its author is unknown"));
+            Some(RequestedBy { person: outside::UNKNOWN.into(), ..Default::default() })
+        });
     }
     let mut noted: BTreeSet<String> = BTreeSet::new();
     for line in relationships {
@@ -455,27 +570,31 @@ fn split_body(body: &str) -> (String, String) {
 }
 
 /// One todo as a TODOs.md item; one from outside after a line that says so,
-/// with its title and text quoted (the import leaves that line out).
+/// with its title and text quoted, and a check of that line in its note.
 fn item_line(book: &TodoBook, todo: &Todo) -> String {
     let outside = todo.from_outside();
-    let title = if outside { quote(&todo.title) } else { one_line(&todo.title) };
+    let title = one_line(&todo.title).replace(['[', ']', '|'], "");
+    let title = if outside { quote(&title) } else { own(&title) };
     let mark = match todo.status {
         Status::Done => 'x',
         Status::Canceled => '-',
         Status::Proposed => '?',
         _ => ' ',
     };
-    let mut line = format!("- [{mark}] **{id}: [[{id} - {title}]]**", id = todo.id, title = title.replace(['[', ']', '|'], ""));
+    let mut line = format!("- [{mark}] **{id}: [[{id} - {title}]]**", id = todo.id);
     let (mut text, _) = split_body(&todo.body);
     if text.is_empty() && todo.status == Status::Proposed {
         text = todo.proposal.as_ref().map(|p| p.why.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
     }
-    if outside && !text.is_empty() {
-        text = quote(&text);
+    if !text.is_empty() {
+        text = if outside { quote(&text) } else { own(&text) };
     }
     let mut notes: Vec<String> = Vec::new();
     if matches!(todo.level, Level::Goal | Level::Request) {
         notes.push(todo.level.word().to_owned());
+    }
+    if outside {
+        notes.push(format!("from outside {}", outside::check(&todo.id, &todo.outside_by())));
     }
     if matches!(todo.status, Status::Backlog | Status::InProgress | Status::InReview) {
         notes.push(todo.status.label().to_lowercase());
@@ -561,8 +680,9 @@ pub fn mirror_markdown(book: &TodoBook) -> String {
     if !details.is_empty() {
         out.push_str("\n## Detailed requirements\n");
         for (todo, rest) in details {
-            let title = if todo.from_outside() { quote(&todo.title) } else { one_line(&todo.title) };
-            out.push_str(&format!("\n### {} - {title}\n\n{}\n", todo.id, todo.text_for_agents(&rest)));
+            let title = one_line(&todo.title);
+            let title = if todo.from_outside() { quote(&title) } else { own(&title) };
+            out.push_str(&format!("\n### {} - {title}\n\n{}\n", todo.id, write_rest(todo, &rest)));
         }
     }
     let relations: Vec<String> = book.todos.iter().flat_map(|t| t.relations.iter().map(move |r| format!("- {} {} {}", t.id, r.kind.label(), r.id))).collect();

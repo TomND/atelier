@@ -1,0 +1,45 @@
+# tasks-sources-questions (180x40 cells)
+## cells (the TUI screen)
+ ◆ Atelier   ◫ Canvas  ✎ Notebook  ☑ Tasks  ◈ Factory    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   ?   ⏻ Quit                                              3 sessions
+    ☑ TASKS                      │▌1 People 3 · 2 Agents 10 · 3 Intake 2 · 4 Sources 1             │┌──────────────────────────────────────────────────────────────────────────────┐
+▌☑  / filter        all types ▾  │                                                                 ││ ▦ Canvas App · WI   ≡                                                        │
+                                 │  Paint ! failed · github · example/paint                        ││ 1 of 6 done · ⚑ 1 blocked                                                    │
+ ◷  NEEDS YOU 3                  │    2 open · 1 used by requests · 2 for you to answer            ││ Groups   Canvas project                                                      │
+     ◇ WI-006 Show tod… proposed │    ticket 7 is another one now than the one that is known: it   ││ Agents   add todos directly                                                  │
+ ⧉   ◇ DEC-007 Cache d… proposed │    is neither read nor written                                  ││ Proposed 1                                                                   │
+     ◎ WI-003 Todo bo… in review │     Tickets   Check now   Send back: on   Sort: off   Remove…   ││ Backlog  1                                                                   │
+ ⌁                               │    ◆ Post these links in “Paint” when WI-009 is done?           ││ Todo     2                                                                   │
+    READY 3                      │      Done. Result: https://github.com/example/paint/pull/7      ││ In prog… 1/2                                                                 │
+ ✦   ✱ DEC-003 Crash when a… !!! │      https://example.org/long/long/long/long/long/long/long/lon ││ In revi… 1                                                                   │
+     ✚ DEC-005 Parse the com… !! │      g/long/long/long/long/long/long/long/long/long/long/long/l ││ Done     1                                                                   │
+ ◈   ¶ WI-004 Docs for the Ta… ! │      ong/long/long/long/long/long/long/long/long/long/long/long ││  + New todo   + New board                                                    │
+                                 │      /long/long/long/long/long/long/long/long/long/             ││                                                                              │
+ ⇄  CLAIMED BY SESSIONS 2        │      No answer: The comment has no link.                        ││ KEYS                                                                         │
+     ◫ Build session canvas      │       Post this text   No links                                 ││ 1 2 3 4             People · Agents · Intake · Sources                       │
+ ≡     ✚ WI-002 Gen… In progress │    ◆ “Let me see the work of every group in one place” has two  ││ Up · Down · Enter   select · its tickets, or answer                          │
+     ◫ Review implementation     │      states                                                     ││ C · K               connect · check now                                      │
+ ✉     ✚ WI-003 Todo … In review │      WI-009 is done here and declined in “Paint”.               ││ B · S               send back · sort                                         │
+                                 │      No answer: Both sides stay as they are.                    ││ U · N               use a ticket · its new text                              │
+    BOARDS 2                     │       Keep ours   Take theirs                                   ││                                                                              │
+     ▦ Canvas App · WI         7 │    41  → WI-009   ≠ New text…  Paint the door, and the wa… open ││                                                                              │
+     ▦ Decomps · DEC           4 │    42  Use  Paint the roof                                 open ││                                                                              │
+       └ Parser                2 │                                                                 ││                                                                              │
+     + New board                 │   Connect…                                                      ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │  C connect · K check now · B send back · S sort · Enter         ││                                                                              │
+                                 │  tickets, or answer · U use a ticket · N its new text           ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 │└──────────────────────────────────────────────────────────────────────────────┘
+ Ctrl+1 Canvas · Ctrl+2 Notebook · Ctrl+3 Tasks · Ctrl+4 Factory · Alt+, back · Alt+. forward · Ctrl+P go to · F6 focus · Alt+1…9 views · ? help
+## gpu view model
+view cursor=none modal=none banner=None
+canvas none

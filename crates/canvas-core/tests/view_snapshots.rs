@@ -628,6 +628,74 @@ fn tasks_sources_empty() {
     check_sized("tasks-sources-empty", &mut app, Sections { cells: true, painted: false }, (180, 40));
 }
 
+/// Tasks with a request that uses a ticket: the source could not be read, its
+/// two questions wait, and the ticket has a new text.
+fn tasks_linked(view: canvas_core::tasks::View) -> App {
+    use canvas_model::todos::{Level, Origin, RequestedBy, TicketState, demo_book};
+    use canvas_model::works::Ticket;
+    use canvas_model::works::ask::{AskKind, NewAsk};
+    use canvas_model::works::sources::{SourceConfig, SourceState, SourceSummary};
+    let mut app = tasks_list(view);
+    app.demo = false;
+    let mut book = demo_book();
+    let todo = book.todos.iter_mut().find(|t| t.level == Level::Request && t.status.open()).unwrap();
+    todo.origin = Some(Origin { source: "paint-1".into(), key: "41".into(), offered: Some(TicketState::Declined), new_text: true, ..Default::default() });
+    todo.requested_by = Some(RequestedBy { person: "Sam".into(), source: "github".into(), link: "https://github.com/example/paint/issues/41".into(), words: "The door is still grey".into(), via: "session Fixer (s1)".into() });
+    let (id, title) = (todo.id.clone(), todo.title.clone());
+    app.bus.todos = Some(book);
+    let asks = vec![
+        NewAsk {
+            key: "source:comment:paint-1:41:d1".into(),
+            kind: AskKind::Approve,
+            title: format!("Post these links in “Paint” when {id} is done?"),
+            reason: format!("Done. Result: https://github.com/example/paint/pull/7 https://example.org/{}", "long/".repeat(40)),
+            choices: vec!["Post this text".into(), "No links".into()],
+            no_answer: "The comment has no link.".into(),
+            todo: id.clone(),
+            ..Default::default()
+        },
+        NewAsk {
+            key: "source:paint-1:41:open:declined".into(),
+            kind: AskKind::Decide,
+            title: format!("“{title}” has two states"),
+            reason: format!("{id} is done here and declined in “Paint”."),
+            choices: vec!["Keep ours".into(), "Take theirs".into()],
+            no_answer: "Both sides stay as they are.".into(),
+            undo: true,
+            todo: id.clone(),
+            ..Default::default()
+        },
+    ];
+    let config = SourceConfig { id: "paint-1".into(), kind: "github".into(), name: "Paint".into(), target: "example/paint".into(), write_back: true, ..Default::default() };
+    app.bus.sources = Some(vec![SourceSummary { id: "paint-1".into(), name: "Paint".into(), kind: "github".into(), state: SourceState::Failed, items: 2, linked: 1, error: "ticket 7 is another one now than the one that is known: it is neither read nor written".into(), config, asks, ..Default::default() }]);
+    let ticket = |key: &str, title: &str, todo: Option<String>| Ticket { key: key.into(), title: title.into(), todo, ..Default::default() };
+    app.tasks.tickets = Some(("paint-1".into(), canvas_core::tasks::Tickets::Got(vec![ticket("41", "Paint the door, and the wall", Some(id)), ticket("42", "Paint the roof", None)])));
+    app
+}
+
+#[test]
+fn tasks_sources_with_questions() {
+    check_sized("tasks-sources-questions", &mut tasks_linked(canvas_core::tasks::View::Sources), Sections { cells: true, painted: false }, (180, 40));
+}
+
+#[test]
+fn tasks_people_with_a_ticket() {
+    let mut app = tasks_linked(canvas_core::tasks::View::People);
+    let id = app.bus.todos.as_ref().unwrap().todos.iter().find(|t| t.origin.is_some()).unwrap().id.clone();
+    app.run(Action::Tasks(canvas_core::tasks::Action::Select(id)));
+    check_sized("tasks-people-ticket", &mut app, Sections { cells: true, painted: false }, (180, 60));
+}
+
+#[test]
+fn tasks_new_text_of_a_ticket() {
+    use canvas_core::tasks::{Dialog, NewText, TicketText};
+    let mut app = tasks_linked(canvas_core::tasks::View::Sources);
+    let ticket = canvas_model::works::Ticket { key: "41".into(), title: "Paint the door, and the wall".into(), text: "The door is still grey.\n\nThe wall too:\n\n- the left side\n- the right side".into(), author: "sam".into(), words: "d1".into(), ..Default::default() };
+    let form = NewText { ticket: TicketText::Got(Box::new(ticket)), ..NewText::new("paint-1".into(), "41".into()) };
+    app.modals.push(canvas_core::dialogs::Modal::Tasks(Box::new(Dialog::NewText(form))));
+    check_sized("tasks-new-text", &mut app, Sections { cells: true, painted: false }, (120, 40));
+}
+
 #[test]
 fn tasks_demo_boards_at_100_percent() {
     check("tasks-demo-100", &mut tasks_demo(0), BOTH);

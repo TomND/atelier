@@ -76,6 +76,9 @@ pub(super) fn lines(app: &App, width: usize) -> Vec<Line> {
         if let Some(why) = todo.proposal.as_ref().map(|p| p.why.trim()).filter(|w| !w.is_empty()) {
             about.push(why.lines().next().unwrap_or_default().to_owned());
         }
+        if let Some(goal) = todo.suggestion.as_ref().and_then(|s| s.goal.as_deref()) {
+            about.push(format!("maybe for {goal}"));
+        }
         if let Some(same) = todo.suggestion.as_ref().and_then(|s| s.duplicate_of.as_deref()) {
             about.push(format!("maybe the same as {same}"));
         }
@@ -193,10 +196,11 @@ pub(super) fn change_parent(app: &mut App, id: &str) {
     let Some(book) = book::book(app) else { return };
     let Some(todo) = book.todo(id) else { return };
     let set = |parent: &str| Action::Op(Box::new(TodoOp::Update(Box::new(canvas_model::todos::TodoUpdate { id: id.to_owned(), parent: Some(parent.to_owned()), ..Default::default() }))));
+    let suggested = todo.suggestion.as_ref().and_then(|s| s.goal.as_deref());
     let hint = |on: bool, word: &str| if on { "now".to_owned() } else { word.to_owned() };
     let none = if todo.level == Level::Request { "No goal" } else { "No parent" };
     let mut items = vec![(none.to_owned(), hint(todo.parent.is_none(), ""), set(""))];
-    items.extend(aims(book).into_iter().filter(|t| t.id != todo.id && canvas_model::todos::parent_allowed(todo.level, t.level)).map(|t| (format!("{} {}", t.id, t.title), hint(todo.parent.as_deref() == Some(t.id.as_str()), t.level.word()), set(&t.id))));
+    items.extend(aims(book).into_iter().filter(|t| t.id != todo.id && canvas_model::todos::parent_allowed(todo.level, t.level)).map(|t| (format!("{} {}", t.id, t.title), hint(todo.parent.as_deref() == Some(t.id.as_str()), if suggested == Some(t.id.as_str()) { "suggested" } else { t.level.word() }), set(&t.id))));
     let title = if todo.level == Level::Request { format!("Goal of {}", todo.id) } else { format!("What is {} for?", todo.id) };
     flows::push(app, Dialog::Pick(Picker::new(title, items)));
 }
