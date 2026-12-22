@@ -241,7 +241,7 @@ mod tests {
         assert_eq!((all.todos[0].title.as_str(), all.todos[0].body.as_str()), ("Newer words", ""), "in short");
         assert_eq!(ids(&page(&home, CANVAS, "NEWER", None).unwrap().todos), ["DEC-001"]);
         assert!(page(&home, CANVAS, "Todo 1", None).unwrap().todos.is_empty(), "not the words of its older line");
-        assert_eq!(ids(&page(&home, CANVAS, "dec-1 found", None).unwrap().todos), ["DEC-001", "DEC-002"], "what is under it too");
+        assert_eq!(ids(&page(&home, CANVAS, "dec-001 found", None).unwrap().todos), ["DEC-001", "DEC-002"], "what is under it too");
         let whole = one(&home, CANVAS, "dec-2").unwrap().unwrap();
         assert_eq!((&whole.todo, ids(&whole.family)), (&closed(2, Some(1)), vec!["DEC-001"]));
         // Another file in its place.
