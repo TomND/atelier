@@ -153,7 +153,7 @@ impl Room {
         let groups: Vec<Value> = self.names.iter().map(|name| json!({ "id": name, "name": name, "folder": self.folder(name).display().to_string() })).collect();
         let routing = json!({ "canvas": CANVAS, "groups": groups, "members": {}, "names": {}, "no_messages": [], "passive": [] });
         conn.tx.send(ClientMsg::Routing { json: routing.to_string() }).unwrap();
-        Window { conn, page: WorksPage::default(), reports: Snapshot::default(), answers: Vec::new(), requests: 0, pages: 0, largest: 0 }
+        Window { conn, page: WorksPage::default(), reports: Snapshot::default(), answers: Vec::new(), id: uuid::Uuid::new_v4(), requests: 0, pages: 0, largest: 0 }
     }
 
     pub fn starts(&self) -> Vec<Start> {
@@ -191,6 +191,7 @@ pub struct Window {
     pub page: WorksPage,
     pub reports: Snapshot,
     answers: Vec<(String, bool, String)>,
+    id: uuid::Uuid,
     requests: u32,
     /// Messages with a page so far, and the largest one in bytes.
     pub pages: usize,
@@ -243,7 +244,8 @@ impl Window {
     /// One operation of the page, and its one answer.
     pub fn op(&mut self, op: Value) -> (bool, String) {
         self.requests += 1;
-        let request = format!("click-{}", self.requests);
+        // A click with an id that the service knows is not done again.
+        let request = format!("click-{}-{}", self.id, self.requests);
         self.send(json!({ "action": "works", "request": request, "op": op }));
         let end = Instant::now() + Duration::from_secs(30);
         loop {

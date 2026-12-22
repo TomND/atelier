@@ -50,7 +50,12 @@ fn work(window: &mut Window, seen: &mut Seen) {
     }
     let page = window.page.clone();
     for factory in &page.factories {
-        seen.wrong.extend(factory.wrong.iter().map(|one| format!("{}: {}", factory.group, one.text)));
+        for one in &factory.wrong {
+            let text = format!("{}: {}", factory.group, one.text);
+            if seen.wrong.insert(text.clone()) {
+                println!("    wrong: {text}");
+            }
+        }
         for ready in &factory.ready {
             // One verdict for each: the page still shows it until the next one comes.
             if seen.judged.entry(ready.title.clone()).or_default().insert(ready.id.clone()) {
@@ -76,7 +81,7 @@ fn work(window: &mut Window, seen: &mut Seen) {
         }
         if factory.state == RunState::Paused {
             let (ok, message) = window.op(json!({ "op": "control", "factory": factory.id, "act": { "do": "resume" } }));
-            eprintln!("    {} was paused; resume: {ok} {message}", factory.group);
+            eprintln!("    {} was paused ({}); resume: {ok} {message}", factory.group, factory.summary);
         }
     }
 }
