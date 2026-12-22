@@ -1167,6 +1167,11 @@ get the book with the service's bus snapshot.
 - **The archive**: a step in backlog or todo that nobody touched for 14 days,
   and that no open todo waits for, leaves the lists. It stays in the book and in the search, and any change
   brings it back; `todo list --archived` shows them.
+- **What a factory closed** leaves the book: a step that a factory made after 7
+  days, any other closed todo on its board (never a goal) after 30. It goes to
+  `todos/closed.jsonl` beside the book, one JSON todo on each line, and its id is
+  not used again. Under an open request, or while something open waits for it,
+  it stays. A canvas without a factory keeps everything.
 - **An older book** (from before goals and requests) is migrated when the
   service first reads it: first a copy, `book.v1.<date>.json` next to
   `book.json`, read back and compared, and only then the change. Without a

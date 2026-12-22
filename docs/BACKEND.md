@@ -510,7 +510,9 @@ never written over), then migrated, then written at once. When the copy
 fails, the old book is shown, every change is refused with the reason, and
 the copy is tried again after a minute.
 
-**Upkeep** (`service/todos/upkeep.rs`, from the bus loop): the archive once a
+**Upkeep** (`service/todos/upkeep.rs`, from the bus loop): once a day what a
+factory closed long ago goes to `closed.jsonl` (`leave_pass`: the file first,
+then the book); the archive once a
 day, and for steps in review the state of their pull requests, at most five
 a minute, one batch at a time. One pass over the book is one change: one copy
 of the book and one write, however many todos it closes.

@@ -143,6 +143,16 @@ The automated sandboxes go further (`src/selftest.rs:run`,
 `ATELIER_FAKE_COPILOT=1` is set (`src/fake_copilot.rs`). Copy that
 environment when a manual check needs agent boxes.
 
+**A fast clock**, only together with `ATELIER_FAKE_COPILOT=1`:
+`ATELIER_TEST_CLOCK` names a file with four numbers, `real wall awake rate`
+(`canvas-common/src/clock.rs`): at the real time `real` it was `wall`, the
+computer was awake for `awake` ms, and time goes `rate` times as fast. A test
+writes the file again to let the computer sleep. While `<file>.full` exists, no
+file can be written: the disk is full. `tests/works_long.rs` uses it for a month
+of the three example factories (a job of its own in `ci.yml`; `[month]` in a
+commit message runs it for a `factory-*` branch): `LONG_DAYS=2 cargo test --test
+works_long -- --ignored --nocapture` is a short look.
+
 ## 2. Code map by task
 
 Each recipe lists the files in the order you touch them. The checklists in
