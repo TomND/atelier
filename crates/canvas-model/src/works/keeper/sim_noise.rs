@@ -917,8 +917,10 @@ fn a_request_says_one_time_how_much_has_no_proof() {
     for id in ["A0", "A1", "A2"] {
         // A1 forgets nothing.
         let report = if id == "A1" { Report { lane: Some(Lane::Do), ..good() } } else { forgetful(false, true) };
-        while run_of(&s, id).is_some() {
-            ends(&mut s, id, Outcome::Good, Some(report.clone()));
+        for _ in 0..3 {
+            if run_of(&s, id).is_some() {
+                ends(&mut s, id, Outcome::Good, Some(report.clone()));
+            }
         }
         if judged(&s).contains(&id) {
             // The person says that it is good.
@@ -1065,7 +1067,8 @@ fn forgetful_days(forget: u32) -> (usize, usize, usize, usize) {
     }
     let (mut n, mut planned, mut short) = (0u32, std::collections::BTreeSet::new(), 0);
     for _ in 0..2 * 24 * 12 {
-        s.wait(5 * MIN);
+        // One look: the test has two days of them.
+        s.sleep(5 * MIN);
         for id in s.active() {
             let run = s.state.runs[&id].clone();
             if run.role == Role::Planner {
@@ -1117,4 +1120,101 @@ fn a_worker_is_asked_for_words_one_time_in_a_stage() {
         ends(&mut s, "A", Outcome::Good, Some(Report { verdict: Some(false), ..good() }));
     }
     assert_eq!(short, 1);
+}
+
+#[test]
+fn work_whose_conversation_cannot_go_on_is_checked_at_once() {
+    let at_check = |s: &Sim| run_of(s, "A").is_some_and(|r| r.role == Role::Checker);
+    // A conversation failed at its start: the next one is not continued.
+    let mut s = sim().stage("build", 1).check("check", "build").goal_step("A");
+    s.start_with_session("talk");
+    let run = s.active()[0].clone();
+    s.end(&run, Outcome::Interrupted, None);
+    s.tick();
+    s.start_with_session("talk");
+    assert!(run_of(&s, "A").is_some_and(|r| r.resume.is_some()));
+    ends(&mut s, "A", Outcome::Crashed("no such conversation".into()), None);
+    s.start_with_session("talk 2");
+    let run = s.active()[0].clone();
+    s.end(&run, Outcome::Good, Some(forgetful(false, false)));
+    s.tick();
+    assert!(at_check(&s), "in the same look: {}", s.waits("A"));
+    // The person gives the step to another agent before the words came.
+    let mut s = sim().stage("build", 1).check("check", "build").goal_step("A");
+    s.start_with_session("talk");
+    s.state.items.get_mut("A").unwrap().not_before_ms = Some(s.clock.wall_ms + HOUR);
+    let run = s.active()[0].clone();
+    s.end(&run, Outcome::Good, Some(forgetful(false, false)));
+    s.tick();
+    let rec = s.state.items.get_mut("A").unwrap();
+    assert!(matches!(rec.last, Some(Again::Unclear(_))), "{:?}", rec.last);
+    rec.not_before_ms = None;
+    let other = s.facts.file.base.agents["w"].clone();
+    s.facts.file.base.agents.insert("other".into(), other);
+    s.state.items.get_mut("A").unwrap().settings.agent = Some("other".into());
+    s.tick();
+    assert!(at_check(&s), "in the same look: {}", s.waits("A"));
+}
+
+#[test]
+fn words_that_are_put_off_do_not_put_the_work_off() {
+    let mut s = in_work(Level::Request);
+    ends(&mut s, "A0", Outcome::Good, Some(forgetful(false, false)));
+    let until = s.clock.wall_ms + 12 * HOUR;
+    ends(&mut s, "A0", Outcome::Good, Some(Report { result: Word::Deferred, until_ms: Some(until), ..good() }));
+    assert_eq!((s.effects_with("done:A0").len(), s.asks().len()), (1, 0));
+    assert!(run_of(&s, "A1").is_some(), "{}", s.waits("A1"));
+}
+
+#[test]
+fn a_place_is_kept_only_for_a_goal_that_can_use_it() {
+    // MINE needs G, so G has a budget in the slow mode; without that it has none.
+    for needs in [true, false] {
+        let mut s = mode(4, 1);
+        s.facts.file.base.stages[0].limit = 2;
+        week_at(&mut s, 0.8);
+        assert_eq!(s.state.budgets["claude"].mode, BudgetMode::Slow);
+        person(&mut s, "ONE");
+        s.tick();
+        assert!(works(&s, "ONE"));
+        person(&mut s, "NEXT");
+        s.add("G", ItemClass::Goal);
+        person(&mut s, "MINE");
+        s.item("MINE").needs = vec![("G".into(), NeedState::Open)];
+        s.state.items.entry("MINE".into()).or_default().aside = (!needs).then(|| "by you".into());
+        s.restart();
+        assert_eq!((works(&s, "G"), works(&s, "NEXT")), (needs, !needs), "{} / {}", s.waits("G"), s.waits("NEXT"));
+    }
+}
+
+#[test]
+fn a_run_from_before_an_early_reset_does_not_stop_the_program_again() {
+    let mut s = mode(4, 4);
+    let resets = s.clock.wall_ms + 80 * HOUR;
+    for id in ["A", "B", "C"] {
+        s.add(id, ItemClass::Goal);
+    }
+    s.tick();
+    let runs = s.active();
+    assert_eq!(runs.len(), 3);
+    let limit = || Outcome::Fault(super::budget::Fault::Limit { resets_ms: Some(resets) });
+    let see = |s: &mut Sim, used: f32| {
+        s.facts.meters.insert("claude".into(), Sample { at_ms: s.clock.wall_ms, used, resets_ms: Some(resets) });
+        s.wait(MIN);
+    };
+    see(&mut s, 1.0);
+    s.end(&runs[0], limit(), None);
+    s.end(&runs[1], limit(), None);
+    s.wait(MIN);
+    assert_eq!(s.active(), [runs[2].clone()], "nothing starts");
+    // The meter shows the reset; then an old run tells of the old limit.
+    s.facts.meters.insert("claude".into(), Sample { at_ms: s.clock.wall_ms, used: 0.0, resets_ms: Some(resets) });
+    s.end(&runs[2], limit(), None);
+    s.wait(MIN);
+    let probe = s.active();
+    assert_eq!(probe.len(), 1, "one small run tries it: {}", s.waits("A"));
+    assert_eq!(s.state.runs[&probe[0]].role, Role::Probe);
+    s.end(&probe[0], Outcome::Good, None);
+    s.wait(MIN);
+    assert_eq!(s.active().len(), 3, "{}", s.waits("A"));
 }

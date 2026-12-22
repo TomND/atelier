@@ -44,6 +44,7 @@ pub mod prs;
 pub mod recent;
 pub mod remote;
 pub mod remove;
+pub mod replace;
 pub mod reports;
 pub mod resync;
 pub mod review_followups;

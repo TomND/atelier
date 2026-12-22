@@ -161,6 +161,7 @@ fn ops_round_trip() {
     round_trip(Op::TakeOver { factory: f(), handover: serde_json::json!({ "format": 1 }) });
     for op in [
         Op::Answer { factory: f(), need: t("a1"), rev: 2, choice: 1, note: t("n") },
+        Op::AnswerLines { factory: f(), list: t("list:finished"), lines: vec![crate::works::ops::LineAnswer { need: t("a1"), rev: 2, choice: 0, note: t("n") }] },
         Op::AskBack { factory: f(), need: t("a1"), text: t("Why?") },
         Op::Reopen { factory: f(), need: t("a1") },
         Op::RoundStart { factory: f(), title: t("Review 7"), build: t("b1") },

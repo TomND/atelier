@@ -59,7 +59,7 @@ fn line(app: &App, page: &FactoryPage, note: &NoteView, width: u16) -> Item {
         ..Item::default()
     };
     match note.state {
-        NoteState::Question => match page.needs.iter().find(|n| n.id == note.need) {
+        NoteState::Question => match page.need(&note.need) {
             Some(need) => Item { detail: need.title.clone(), tone: Tone::Needs, buttons: needs::line(app, need, width).buttons, busy: data::busy(app, &need.id), ..item },
             None => Item { tone: Tone::Needs, detail: "A question about it is open.".into(), ..item },
         },

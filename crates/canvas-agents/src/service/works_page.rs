@@ -18,6 +18,8 @@ use canvas_common::protocol::{Activity, CAP_WORKS, SessionSummary};
 use canvas_model::bus::{BusState, Local, PassiveSpec, PassiveState, RouteGroup, Routing};
 use canvas_model::reports::{clean_line, show_exact, show_hidden};
 use canvas_model::todos::{Level, LogKind, Proof, RelKind, Status, Todo, TodoBook};
+use canvas_model::works::keeper::asks::{AskList, LIST_LINES};
+use canvas_model::works::keeper::{KEEPER, KEEPER_KEYS};
 use canvas_model::works::{
     AnsweredView, Ask, AskAnswer, AskKind, FactoryPage, Fresh, GoalLine, GoalView, HandledView, Lane, LinkView, LoopKind, LoopSource, LoopState, LoopView, Msg, NeedKind, NeedView, NoteState, PageSource, PageTarget, ProofView, ReadyView, RequestView,
     RuleView, StandingView, RunState, RunView, TileBody, TileKind, TileView, Unconnected, VerdictKind, WorksPage, WrongView, tiles,
@@ -160,17 +162,8 @@ pub(super) fn routing_for(shared: &Shared, canvas: &str) -> Option<Routing> {
     lock(&shared.window_routing).values().find(|r| r.canvas == canvas).cloned()
 }
 
-/// The page for a window that just connected or opened another canvas.
-pub(super) fn message(shared: &Shared, client: &Client) -> ServiceMsg {
-    let routing = routing_of(shared, client.id);
-    let made = lock(&shared.works_pages).get(&routing.canvas).map_or(0, |s| s.made_ms);
-    if now_ms().saturating_sub(made) > POLL.as_millis() as u64 + 1_000 {
-        // Nobody looked at it until now.
-        make(shared, &routing);
-    }
-    lock(&shared.works_pages).entry(routing.canvas).or_default().message(super::who::nameless(client))
-}
-
+/// Makes the pages, and sends each window the one of its canvas: also to a
+/// window that just connected or opened another canvas ([`wake`]).
 pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
     let mut told = Told::default();
     loop {
@@ -619,6 +612,7 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
             (order, need)
         })
         .collect();
+    fold(&mut needs, &open_asks, &input.lists);
     let mut ready = Vec::new();
     for (todo, _, goal) in &places {
         if asked(&todo.id) || todo.later_ms.is_some_and(|l| l > now) {
@@ -671,7 +665,7 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
     for one in &mut ready {
         (one.title, one.try_it, one.said) = (show_hidden(&one.title), show_hidden(&one.try_it), show_hidden(&one.said));
     }
-    needs.sort_by(|(a, x), (b, y)| a.cmp(b).then(x.at_ms.cmp(&y.at_ms)).then_with(|| x.id.cmp(&y.id)));
+    needs.sort_by(|(a, x), (b, y)| y.first.cmp(&x.first).then(a.cmp(b)).then(x.at_ms.cmp(&y.at_ms)).then_with(|| x.id.cmp(&y.id)));
     let needs: Vec<NeedView> = needs.into_iter().map(|(_, n)| n).collect();
 
     let recent = |a: &Ask| a.answer.clone().filter(|x| now.saturating_sub(x.at_ms) < DAY);
@@ -919,6 +913,38 @@ fn ask_need(ask: &Ask) -> (u8, NeedView) {
     (order, need)
 }
 
+/// Many equal questions become one: its lines are the questions themselves,
+/// and none of them stands beside it too.
+fn fold(needs: &mut Vec<(u8, NeedView)>, asks: &[&Ask], lists: &[AskList]) {
+    for list in lists {
+        let kind = |a: &Ask| a.new.key.strip_prefix(KEEPER_KEYS).and_then(|key| key.split(':').next()) == Some(list.kind.as_str());
+        let of: HashSet<&str> = asks.iter().filter(|a| a.by == KEEPER && a.new.stakes.is_empty() && a.new.choices == list.choices && kind(a)).map(|a| a.id.as_str()).collect();
+        let (mut lines, rest): (Vec<_>, Vec<_>) = std::mem::take(needs).into_iter().partition(|(_, need)| of.contains(need.id.as_str()));
+        *needs = rest;
+        // Oldest first, as they were asked.
+        lines.sort_by_key(|(_, need)| asks.iter().position(|a| a.id == need.id));
+        let all = lines.len();
+        let lines: Vec<NeedView> = lines.into_iter().take(LIST_LINES).map(|(_, need)| need).collect();
+        let Some(oldest) = lines.first() else { continue };
+        let one = NeedView {
+            id: format!("list:{}:{}", list.kind, list.choices.join("/")),
+            kind: oldest.kind,
+            title: list.title.clone(),
+            choices: list.choices.clone(),
+            recommended: oldest.recommended.filter(|_| lines.iter().all(|n| n.recommended == oldest.recommended)),
+            undo: lines.iter().all(|n| n.undo),
+            by: oldest.by.clone(),
+            at_ms: oldest.at_ms,
+            holds_up: lines.iter().map(|n| n.holds_up).sum(),
+            more: (all - lines.len()) as u32,
+            first: list.first,
+            lines,
+            ..NeedView::default()
+        };
+        needs.push((0, one));
+    }
+}
+
 /// A proposed standing approval: what the factory wants to do without asking.
 fn standing_need(one: &StandingView) -> NeedView {
     NeedView {
@@ -973,6 +999,7 @@ fn see_through(need: &mut NeedView) {
     for text in [&mut need.title, &mut need.reason, &mut need.no_answer].into_iter().chain(&mut need.choices).chain(&mut need.difference).chain(&mut need.talk) {
         *text = show_hidden(text);
     }
+    need.lines.iter_mut().for_each(see_through);
 }
 
 fn todo_need(todo: &Todo, kind: NeedKind, goal: &str) -> NeedView {
@@ -1016,7 +1043,7 @@ impl Files {
     /// The tiles and rules of a factory.
     fn fill(&mut self, page: &mut FactoryPage, input: &PageInput) {
         let folder = Path::new(&input.folder);
-        for proof in page.needs.iter_mut().flat_map(|need| &mut need.proof).chain(page.ready.iter_mut().flat_map(|one| &mut one.proof)) {
+        for proof in page.needs.iter_mut().flat_map(|need| need.proof.iter_mut().chain(need.lines.iter_mut().flat_map(|line| &mut line.proof))).chain(page.ready.iter_mut().flat_map(|one| &mut one.proof)) {
             proof.open = openable(folder, &proof.open);
         }
         for (spec, id) in input.tiles.iter().zip(tiles::ids(&input.tiles)).take(MAX_TILES) {
@@ -1222,6 +1249,39 @@ mod tests {
         assert_eq!((page.goals[0].steps, page.goals[0].steps_in_work, page.goals[0].rests), (2_000, 2_000, false));
         assert!(json(&whole(input)).len() < MAX_JSON);
         assert!(took < Duration::from_millis(50), "{took:?}");
+    }
+
+    #[test]
+    fn many_equal_questions_are_one_with_lines() {
+        let ask = |n: u64, kind: &str, stakes: Vec<Stake>| Ask {
+            id: format!("q{n}"),
+            rev: 3,
+            at_ms: n,
+            by: KEEPER.into(),
+            new: NewAsk { kind: AskKind::Decide, key: format!("{KEEPER_KEYS}{kind}:P-{n}"), title: format!("Step {n}: is this right?"), reason: "It is blue.".into(), choices: vec!["Accept".into(), "Not right".into()], proof: vec![Proof { kind: "file".into(), target: "a.md".into(), ..Proof::default() }], todo: format!("P-{n}"), undo: true, stakes, ..NewAsk::default() },
+            ..Ask::default()
+        };
+        let made = |asks: Vec<Ask>, first: bool| {
+            let mut lists = canvas_model::works::keeper::asks::Asks { list: asks.clone(), ..Default::default() }.lists();
+            lists.iter_mut().for_each(|l| l.first = first);
+            project(&PageInput { asks, lists, ..input() }, 1_000)
+        };
+        let some = |count: u64| (0..count).map(|n| ask(n, "finished", Vec::new())).collect::<Vec<_>>();
+        assert_eq!(made(some(4), false).needs.len(), 4, "few stand alone");
+        // A hard limit, a start and another kind are never in it.
+        let mut asks = some(6);
+        asks.extend([ask(90, "finished", vec![Stake::Money]), ask(91, "start", Vec::new()), ask(92, "failed", Vec::new())]);
+        let page = made(asks, true);
+        let ids: Vec<&str> = page.needs.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!((ids, page.needs_total), (vec!["list:finished:Accept/Not right", "q90", "q91", "q92"], 4));
+        let list = &page.needs[0];
+        assert!(list.first && list.undo && list.more == 0 && list.title.starts_with("6 finished steps"), "{list:?}");
+        assert_eq!(list.lines.iter().map(|l| (l.id.as_str(), l.rev)).collect::<Vec<_>>(), ["q0", "q1", "q2", "q3", "q4", "q5"].map(|id| (id, 3)));
+        assert_eq!((list.lines[0].reason.as_str(), list.lines[0].proof.len()), ("It is blue.", 1));
+        assert_eq!(page.need("q4").map(|n| n.title.as_str()), Some("Step 4: is this right?"));
+        // Those that it does not show do not stand beside it.
+        let page = made(some(23), false);
+        assert_eq!((page.needs.len(), page.needs[0].lines.len(), page.needs[0].more), (1, 20, 3));
     }
 
     #[test]

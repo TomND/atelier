@@ -1,19 +1,19 @@
  ◆ Atelier   ◫  ✎  ☑  ◈   + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   ?
     FACTORIES          │▌Todo bot                       [ Calm ]  Working view
-▌▤ ▎○ Todo bot         │ Nothing to do. Nothing needs you.
-    ▶ Paint app     ◆1 │ Write a task below, or make a goal.
- ◷  ▶ Weekly digest    │
-    + Add a factory    │ NEEDS YOU
- ⧉                     │ nothing
-    THIS FACTORY       │ WENT WRONG
- ⌁ ▎Overview           │ nothing
-    Feedback round     │ HANDLED WITHOUT YOU
+▌▤ ▎○ Todo bot         │
+    ▶ Paint app     ◆1 │ Nothing to do. Nothing needs you.
+ ◷  ▶ Weekly digest    │ Write a task below, or make a goal.
+    + Add a factory    │
+ ⧉                     │ NEEDS YOU
+    THIS FACTORY       │ nothing
+ ⌁ ▎Overview           │
+    Feedback round     │ WENT WRONG
  ✦  Needs you          │ nothing
-    Goals              │ Goals: No goal is written yet.          Goals · Health
- ◈  Loops              │
-    Rules & skills     │
+    Goals              │
+ ◈  Loops              │ HANDLED WITHOUT YOU
+    Rules & skills     │ nothing
  ⇄  Outbox             │
-    Health             │
+    Health             │ Goals: No goal is written yet.          Goals · Health
  ≡                     │
     MADE FROM          │
  ✉   factory.yaml      │

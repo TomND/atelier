@@ -430,6 +430,37 @@ fn an_exclusive_kind_goes_to_its_stage_only() {
 }
 
 #[test]
+fn a_step_that_names_its_stage_is_done_there_only() {
+    let mut s = sim().stage("draw", 1).stage("polish", 1).stage("ship", 1).check("look", "draw").step("A").step("B").step("C").step("D");
+    s.facts.file.more.roles.insert("merge".into(), "ship".into());
+    s.item("B").stage = Some("polish".into());
+    (s.item("C").stage, s.item("C").kind) = (Some("polish".into()), "merge".into());
+    s.item("D").stage = Some("look".into());
+    s.tick();
+    assert_eq!((s.started_at("draw"), s.started_at("polish")), (vec!["A".to_owned()], vec!["B".to_owned()]));
+    assert_eq!(s.started_at("ship"), ["C"], "the file's stage for a kind comes first");
+    assert!(s.started_at("look").is_empty(), "a check is no place for work");
+    let polish = s.active().into_iter().find(|id| s.state.runs[id].stage == "polish").unwrap();
+    s.end(&polish, Outcome::Good, Some(good()));
+    s.tick();
+    assert!(s.item("B").in_review, "it does not go through the other stages");
+}
+
+#[test]
+fn a_message_of_the_owner_is_no_yes_to_a_new_feature() {
+    let asked = |by_message: bool, owner: bool| {
+        let mut s = sim().stage("build", 1).step("A");
+        (s.item("A").owner, s.item("A").by_message) = (owner, by_message);
+        s.state.items.entry("A".into()).or_default().hint.new_feature = true;
+        s.tick();
+        s.asks()
+    };
+    assert_eq!(asked(true, true), ["Start this? A"]);
+    assert!(asked(false, true).is_empty(), "a request of a window asked for it");
+    assert_eq!(asked(false, false), ["Start this? A"]);
+}
+
+#[test]
 fn what_needs_an_answer_asks_before_it_starts() {
     let mut s = sim().stage("build", 1).step("A");
     s.tick();

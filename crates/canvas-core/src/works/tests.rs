@@ -401,6 +401,107 @@ fn digits_answer_only_on_this_screen() {
 }
 
 #[test]
+fn a_list_answers_exactly_the_lines_on_the_screen() {
+    const LIST: &str = "list:finished:Accept/Not right/Cancel it";
+    let (mut app, sent) = shown(vec![demo::many_questions()]);
+    go(&mut app, Screen::Needs, LIST);
+    let text = screen(&mut app, 120, 50);
+    for part in ["Needs you 2", "6 finished steps: are they right?", "! No other step can go on", "The start is faster", "Holds up 1 step", "1 Accept: all 6", "2 Not right: all 6"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    // Enter goes to the lines. To walk over one keeps the list; to open one
+    // shows it alone.
+    key(&mut app, KeyCode::Enter);
+    screen(&mut app, 120, 50);
+    key(&mut app, KeyCode::Down);
+    assert!(screen(&mut app, 120, 50).contains("1 Accept: all 6"));
+    assert_eq!(app.works.selected[&Screen::Needs], "line:ask-21");
+    key(&mut app, KeyCode::Enter);
+    let text = screen(&mut app, 120, 50);
+    for part in ["One of 6 equal questions", "Back to the list", "Proof: file: results/51.md", "Add a note to your answer", "2 Not right"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    app.works.notes.insert(super::forms::of("paint-app-0123456789ab", "ask-22"), "Very good.".into());
+    key(&mut app, KeyCode::Char('2'));
+    let out = ops(&sent);
+    assert_eq!((out.len(), out[0].0["op"].as_str(), out[0].0["need"].as_str(), out[0].0["choice"].as_u64()), (1, Some("answer"), Some("ask-21"), Some(1)));
+    let text = screen(&mut app, 120, 50);
+    assert!(text.contains("sending…") && text.contains("1 Accept: all 6"), "back to the list: {text}");
+    answer(&mut app, &out[0].1, true, "");
+    // The page without that line; then one more comes, and the text of one changes.
+    let mut page = demo::many_questions();
+    page.needs[0].lines.remove(1);
+    receive(&mut app, demo::of(vec![page.clone()]));
+    app.works.moved = None;
+    screen(&mut app, 120, 50);
+    key(&mut app, KeyCode::Char('1'));
+    let out = ops(&sent);
+    let lines = out.last().unwrap().0["lines"].as_array().unwrap().clone();
+    assert_eq!(lines.iter().map(|l| l["need"].as_str().unwrap()).collect::<Vec<_>>(), ["ask-20", "ask-22", "ask-23", "ask-24", "ask-25"]);
+    assert!(lines.iter().all(|l| l["rev"] == 1 && l["choice"] == 0) && lines[1]["note"] == "Very good.", "{lines:?}");
+    key(&mut app, KeyCode::Char('1'));
+    assert!(ops(&sent).is_empty(), "it goes out one time");
+    answer(&mut app, &out.last().unwrap().1, true, "4 answered. 1 not answered:\n- The wheel zooms slower: is this right?: the ask changed after you saw it: look at it again\n1 more of this kind is open: you did not see it yet.");
+    // As in each pass of a window: an answer of more than one line is a dialog.
+    super::tick(&mut app);
+    let text = screen(&mut app, 120, 50);
+    for part in ["4 answered. 1 not answered:", "The wheel zooms slower", "you did not see it yet"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    app.modals.clear();
+    // The changed line and the one that came later are open; no other one is.
+    let mut left = demo::many_questions();
+    let mut later = left.needs.remove(0).lines.split_off(3);
+    later.truncate(2);
+    later[0].rev = 2;
+    (later[1].id, later[1].title) = ("ask-30".into(), "The window remembers its place: is this right?".into());
+    left.needs.splice(0..0, later);
+    receive(&mut app, demo::of(vec![left]));
+    let text = screen(&mut app, 120, 50);
+    assert!(text.contains("The wheel zooms slower") && text.contains("The window remembers") && !text.contains("The save button is larger"), "{text}");
+}
+
+#[test]
+fn a_press_on_an_old_list_names_the_old_lines() {
+    const LIST: &str = "list:finished:Accept/Not right/Cancel it";
+    let (mut app, sent) = shown(vec![demo::many_questions()]);
+    go(&mut app, Screen::Needs, LIST);
+    screen(&mut app, 120, 50);
+    let mut page = demo::many_questions();
+    page.needs[0].lines[2].rev = 2;
+    receive(&mut app, demo::of(vec![page]));
+    let old = Action::AnswerLines { list: LIST.into(), lines: vec![("ask-20".into(), 1), ("ask-22".into(), 1)], choice: 0, sure: false };
+    run(&mut app, old.clone());
+    assert!(ops(&sent).is_empty(), "it moved a moment ago");
+    app.works.moved = None;
+    run(&mut app, old);
+    let out = ops(&sent);
+    assert_eq!((out.len(), out[0].0["lines"].as_array().unwrap().len(), out[0].0["lines"][1]["rev"].as_u64()), (1, 2, Some(1)));
+}
+
+#[test]
+fn a_long_list_is_read_to_its_end_and_says_what_is_not_in_it() {
+    let mut page = demo::many_questions();
+    page.needs[0].more = 3;
+    page.needs[0].undo = false;
+    let (mut app, sent) = shown(vec![page]);
+    go(&mut app, Screen::Needs, "list:finished:Accept/Not right/Cancel it");
+    screen(&mut app, 80, 24);
+    key(&mut app, KeyCode::Char('1'));
+    assert_eq!(told(&app), "Read it to its end first.");
+    let text = screen(&mut app, 120, 50);
+    assert!(text.contains("and 3 more") && text.contains("1 Accept: these 6"), "{text}");
+    app.works.scroll.clear();
+    screen(&mut app, 120, 50);
+    key(&mut app, KeyCode::Char('1'));
+    let text = screen(&mut app, 120, 50);
+    assert!(text.contains("Your answer for 6 lines: Accept") && ops(&sent).is_empty(), "{text}");
+    // The brief has one line for all of them.
+    let brief = canvas_model::works::calm::brief_markdown(&demo::many_questions(), demo::NOW, 250);
+    assert!(brief.contains("- 6 finished steps: are they right? [1 Accept / 2 Not right / 3 Cancel it]") && !brief.contains("The wheel zooms"), "{brief}");
+}
+
+#[test]
 fn what_cannot_be_undone_asks_first() {
     let mut page = demo::paint_app();
     page.needs[0].undo = false;
@@ -626,6 +727,26 @@ fn health_names_the_broken_link() {
     let text = screen(&mut app, 120, 40);
     assert!(text.contains("The Keeper does not answer. The service starts it again.") && text.contains("! Keeper"), "{text}");
     assert!(text.contains("? Planner") && text.contains("? Workers"), "after a broken link nothing is known: {text}");
+}
+
+#[test]
+fn a_planned_pause_says_until_when_and_what_still_starts() {
+    let mut page = demo::paint_app();
+    (page.state, page.runs, page.runs_total) = (RunState::Idle, Vec::new(), 0);
+    let budget = &mut page.health.budgets[0];
+    (budget.rests, budget.mode, budget.until_ms) = (true, canvas_model::works::BudgetMode::Slow, demo::NOW + 7 * 3_600_000);
+    budget.reason = "it waits for the even use of the week, and goes on at about 04:15".into();
+    let (mut app, _sent) = shown(vec![page]);
+    for working in [false, true] {
+        app.works.working = working;
+        let text = screen(&mut app, 200, 50);
+        assert!(text.contains("goes on at about 04:15.") && text.contains("Your own work and live work still"), "{text}");
+        assert!(!text.contains("Held") && !text.contains("Nothing runs"), "{text}");
+        assert!(!working || text.contains("◌ Waits"), "{text}");
+    }
+    go(&mut app, Screen::Health, "");
+    let text = screen(&mut app, 200, 50);
+    assert!(text.contains("it waits for the even use") && !text.contains("for 7h more"), "{text}");
 }
 
 #[test]

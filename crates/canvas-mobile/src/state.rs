@@ -1172,7 +1172,7 @@ mod tests {
         let mut book = canvas_model::todos::demo_book();
         let plain = book.clone();
         let todo = book.todos.iter_mut().find(|t| t.id == "WI-009").unwrap();
-        todo.requested_by = Some(RequestedBy { person: "Sam".into(), source: "github".into(), link: "https://example.org/41".into(), words: "Words".into(), via: "session Fixer (s1)".into() });
+        todo.requested_by = Some(RequestedBy { person: "Sam".into(), source: "github".into(), link: "https://example.org/41".into(), words: "Words".into(), via: "session Fixer (s1)".into(), ..Default::default() });
         todo.origin = Some(Origin { source: "paint-1".into(), key: "41".into(), base: TicketState::Open, offered: Some(TicketState::Declined), missing: true, not_sent: true, uid: "9".into(), new_text: true, same_id: true });
         todo.suggestion = Some(Suggestion { goal: Some("WI-008".into()), duplicate_of: Some("WI-001".into()) });
         let source = SourceSummary { id: "paint-1".into(), asks: vec![NewAsk { key: "source:same:paint-1:x".into(), title: "?".into(), todo: "WI-009".into(), ..Default::default() }], ..Default::default() };

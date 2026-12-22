@@ -640,7 +640,7 @@ fn tasks_linked(view: canvas_core::tasks::View) -> App {
     let mut book = demo_book();
     let todo = book.todos.iter_mut().find(|t| t.level == Level::Request && t.status.open()).unwrap();
     todo.origin = Some(Origin { source: "paint-1".into(), key: "41".into(), offered: Some(TicketState::Declined), new_text: true, ..Default::default() });
-    todo.requested_by = Some(RequestedBy { person: "Sam".into(), source: "github".into(), link: "https://github.com/example/paint/issues/41".into(), words: "The door is still grey".into(), via: "session Fixer (s1)".into() });
+    todo.requested_by = Some(RequestedBy { person: "Sam".into(), source: "github".into(), link: "https://github.com/example/paint/issues/41".into(), words: "The door is still grey".into(), via: "session Fixer (s1)".into(), ..Default::default() });
     let (id, title) = (todo.id.clone(), todo.title.clone());
     app.bus.todos = Some(book);
     let asks = vec![

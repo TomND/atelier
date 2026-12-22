@@ -663,7 +663,7 @@ impl Host {
         }
         let wanted = data["factory"].as_str().unwrap_or_default().trim();
         let views: Vec<View> = self.views().into_iter().filter(|view| wanted.is_empty() || view.reg.key == wanted || view.reg.name.eq_ignore_ascii_case(wanted)).collect();
-        let lines: Vec<String> = views.iter().map(|view| [vec![format!("{} ({}): {}", view.reg.name, view.reg.key, view.summary)], view.health.iter().map(|line| format!("  {line}")).collect()].concat().join("\n")).collect();
+        let lines: Vec<String> = views.iter().map(|view| [vec![format!("{} ({}): {}", view.reg.name, view.reg.key, super::input::summary(view))], view.health.iter().map(|line| format!("  {line}")).collect()].concat().join("\n")).collect();
         let data = views.iter().map(|view| json!({ "key": view.reg.key, "name": view.reg.name, "state": view.state, "summary": view.summary, "health": view.health })).collect();
         Reply { ok: true, message: if lines.is_empty() { "No factory is connected.".into() } else { lines.join("\n") }, data: Some(Value::Array(data)) }
     }
@@ -800,6 +800,7 @@ impl Factories {
 fn factory_of(op: &Op) -> Option<&str> {
     match op {
         Op::Answer { factory, .. }
+        | Op::AnswerLines { factory, .. }
         | Op::AskBack { factory, .. }
         | Op::Reopen { factory, .. }
         | Op::Tell { factory, .. }

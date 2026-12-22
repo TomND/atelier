@@ -1625,12 +1625,17 @@ pub(crate) fn stop_test_service(instance: &Instance) -> Result<()> {
             let _ = conn.tx.send(crate::protocol::ClientMsg::Shutdown);
             let deadline = Instant::now() + Duration::from_secs(20);
             // The connection stays open until the service closes it, so the request is sent.
-            while Instant::now() < deadline && conn.rx.recv_timeout(Duration::from_millis(200)).is_ok() {}
+            while Instant::now() < deadline && !conn.rx.recv_timeout(Duration::from_millis(200)).is_err_and(|e| e.is_disconnected()) {}
             drop(conn);
             while Instant::now() < deadline && crate::client::conn::service_answers(instance) {
                 std::thread::sleep(Duration::from_millis(200));
             }
-            anyhow::ensure!(!crate::client::conn::service_answers(instance), "the test service of {} did not stop within 20 s", instance.name);
+            anyhow::ensure!(
+                !crate::client::conn::service_answers(instance),
+                "the test service of {} did not stop within 20 s; its log:\n{}",
+                instance.name,
+                std::fs::read_to_string(instance.log_path()).unwrap_or_default()
+            );
         }
         let watch = Instant::now() + Duration::from_secs(3);
         let mut back = false;
@@ -1694,6 +1699,43 @@ pub fn run(remote: Option<&str>, client: Client) -> Result<()> {
         Err(_) => eprintln!("artifacts kept in {}", root.display()),
     }
     result
+}
+
+/// Only the upgrade from the build before the rename, `times` times, each in a
+/// home of its own; how often it failed, and what the old service wrote.
+/// `busy`: all processors have other work.
+pub fn upgrades(client: Client, times: usize, busy: bool) -> Result<()> {
+    let on = Arc::new(std::sync::atomic::AtomicBool::new(busy));
+    for _ in 0..if busy { std::thread::available_parallelism().map_or(4, |n| n.get()) * 3 } else { 0 } {
+        let on = on.clone();
+        std::thread::spawn(move || while on.load(std::sync::atomic::Ordering::Relaxed) { std::hint::spin_loop() });
+    }
+    let mut failed = 0;
+    for n in 1..=times {
+        let root = std::env::temp_dir().join(format!("atelier-upgrade-{}", uuid::Uuid::new_v4()));
+        let (sessions, work) = (root.join("sessions"), root.join("work"));
+        std::fs::create_dir_all(&sessions)?;
+        std::fs::create_dir_all(&work)?;
+        let instance = Instance::new(Some(format!("upgrade{}", std::process::id())), Some(root.join("home")), Some(sessions))?;
+        let copilot_home = root.join("copilot-home");
+        std::fs::create_dir_all(&copilot_home)?;
+        let env = [("COPILOT_HOME", copilot_home.as_path()), ("ATELIER_SELFTEST", Path::new("1")), (crate::fake_copilot::ENV, Path::new("1"))];
+        let began = Instant::now();
+        let result = match client {
+            Client::Tui => legacy_service_steps(&instance, &work, &env, &|args, env| Console::start_with_env(&std::env::current_exe()?, args, env, 170, 46)),
+            Client::Gui => legacy_service_steps(&instance, &work, &env, &|args, env| GuiDriver::start(args, env, (170, 46), &root.join("gui-stderr.log"))),
+        };
+        println!("{n}: {} in {:.1} s", if result.is_ok() { "good" } else { "FAILED" }, began.elapsed().as_secs_f64());
+        if let Err(why) = result {
+            failed += 1;
+            println!("{}", format!("{why:#}").lines().take(30).collect::<Vec<_>>().join("\n"));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    on.store(false, std::sync::atomic::Ordering::Relaxed);
+    println!("{failed} of {times} upgrades failed ({client:?}, busy computer: {busy})");
+    anyhow::ensure!(failed == 0, "{failed} of {times} upgrades failed");
+    Ok(())
 }
 
 /// The 49 steps (the last seven on canvases of their own; the upgrade from the
@@ -2352,6 +2394,9 @@ fn legacy_service_steps<U: Ui>(instance: &Instance, work: &Path, env: &[(&str, &
         anyhow::ensure!(code == 0, "client exited with {code}");
         Ok(())
     })();
+    if result.is_err() {
+        println!("the log of the service:\n{}", std::fs::read_to_string(legacy.log_path()).unwrap_or_default());
+    }
     let stopped = stop_test_service(&legacy);
     result.and(stopped)
 }

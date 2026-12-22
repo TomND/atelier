@@ -115,10 +115,13 @@ The runner reserves 4 KiB for the result when it claims, writes the result over 
 | "A held stage" | a guard, a hold or a resource; the Planner still runs |
 | "Long work" in live mode | stages and loops with `long: true` |
 | "Extra places" in live mode | `live.extra`, default 1, only for owner steps |
+| A step that needs a certain place | `todo add --stage NAME`: only that stage does it (then its check), as with `roles`; the file's `roles` come first. A name that the factory does not have is refused with the list; one that leaves the file later is a wait with its reason |
+| The person in a chat | `owners: { CHAT: [account ids] }`, approved. An accepted request of such an account has the order and place of the person. It is no answer, "Start this? it is a new feature" is still asked, and its words stay marked data |
 | One limit for several stages | `pools`: at most `limit` runs in all its `stages` together, whatever the mix. The budget places cannot say this (they count an agent program with its loops, and give the owner one more), and a resource has one user. Each stage keeps its own `limit`. Care work is outside, live work gets `live.extra`, as for a stage. The places go in the order of work, so a step keeps its turn in every stage. The last place (or each second turn, with one place) stays for a goal when a goal's step in any of the stages waits only for the pool and no goal works in it |
 | Work that must not wait for a budget place | `stages[].places: false`, approved with the stage's limit. Its runs do not count in the `places` of the mode and wait for none. The stage's limit, its resources, its pools, the start limits, the reserve, a hold and a limit message stay; in the slow mode it is counted as other work |
 | A pause for the even use (`slow: { places: 0 }`) | new work of the factory waits "for the even use of the week, and goes on at about" a time. The person's work, live work and steps that ignore the slow mode start; the Planner reads only the person's requests and questions. What the person's work needs, also over several steps, has the order and the place of that work. It is no trouble: no alert for a long wait or for free places |
 | The person's place | one run of the person's work, and `live.extra` runs of live work, need none of the mode's places: they do not wait for runs that began before the mode changed. The stage's limit, pools, resources, start limits, a hold and a limit message stay |
+| A limit that is reset before its time | the meter shows 5 points less use than before: one small run tries the program at once, one time for each fall. A run from before that tells of the old limit does not stop it again. "Until the reset" ends when the use falls by more than half |
 | A silent meter | an estimate takes the place of the samples: the last one, and for each run that worked since then what runs cost by the samples, with 10 % more. Without a measured price a run counts as an expensive one: 1.75 times the even use of the window (1 % of a week in an hour), and it is not cheaper before the measured time says it also with the one percent that a meter hides when it rounds down. For 3 hours of a week a small sample does not make runs expensive. The slow mode begins and ends by the same line; at the cap of the estimate only the person's work starts. After 12 hours the person hears of it, one time |
 | "Early level", "fast fall" of a guard | early: 1.5 × the floor; fast fall: the floor would be reached in 10 minutes at the speed of the last 5 |
 | Return from a guard | above the early level for 2 minutes |
@@ -1364,6 +1367,8 @@ agents:                             # default: none
     priority: low                   # new  low (default) or normal
 folders: ["../paint-assets"]        # P  new  more folders, relative or absolute; default: none
 never_stop: [adb]                   # P  new  names of programs that a clean-up leaves alone; default: none
+owners: { team-chat: ["81726354"] } # P  new  chat (the --source of `intake add`): account ids that are you, never names;
+                                    # their requests get your order and place, and are no answer or yes; default: nobody
 
 planner:                            # new; a text is short for { agent: <text> }
   agent: builder                    # default: the first agent

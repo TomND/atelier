@@ -297,9 +297,36 @@ pub fn connect(name: &str, timeout: Duration) -> io::Result<Pipe> {
     }
 }
 
+/// Whether a server has the pipe `name`, free or busy, without a connection:
+/// one that ends at once still costs the server an instance and a thread.
+pub fn is_there(name: &str) -> bool {
+    let wide_name = wide(name);
+    // SAFETY: a text that ends with 0. It waits 1 ms at most for a free instance.
+    if unsafe { WaitNamedPipeW(wide_name.as_ptr(), 1) } != 0 {
+        return true;
+    }
+    // ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND.
+    !matches!(io::Error::last_os_error().raw_os_error(), Some(2 | 3))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_takes_no_connection() {
+        let name = format!(r"\\.\pipe\atelier-test-{}", uuid::Uuid::new_v4());
+        assert!(!is_there(&name));
+        let mut server = PipeServer::bind(&name).unwrap();
+        assert!(is_there(&name) && is_there(&name));
+        let (_reader, mut writer, _closer) = connect(&name, Duration::ZERO).unwrap().split().unwrap();
+        assert!(is_there(&name), "busy is there too");
+        let (mut reader, _writer, _closer) = server.accept().unwrap().split().unwrap();
+        writer.write_all(b"one").unwrap();
+        let mut got = [0; 3];
+        reader.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"one", "the first connection is the real one");
+    }
 
     #[test]
     fn duplex_reads_and_writes_do_not_block_each_other() {

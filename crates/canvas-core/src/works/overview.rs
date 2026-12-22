@@ -30,6 +30,7 @@ pub(crate) fn calm_head(app: &App, page: &FactoryPage, width: u16) -> Rows {
     space(&mut rows);
     let (headline, mut sub) = data::trouble(app, page).unwrap_or((calm.headline, calm.sub));
     let plain = !headline.starts_with(['!', '?', '◌']);
+    let pause = if plain { calm::untold(page, &headline, &sub) } else { None };
     rows.text(&headline, bold(if plain { TEXT } else { ATTENTION }));
     if sub.is_empty() && plain && page.goals.is_empty() && page.requests.is_empty() && page.runs.is_empty() && page.rounds.is_empty() && page.waits.is_empty() && !page.todos_unknown {
         sub = "Write a task below, or make a goal.".into();
@@ -37,14 +38,15 @@ pub(crate) fn calm_head(app: &App, page: &FactoryPage, width: u16) -> Rows {
     if !sub.is_empty() {
         rows.text(&sub, fg(GRAY));
     }
+    if let Some(pause) = pause {
+        rows.text(&pause, fg(GRAY));
+    }
     rows
 }
 
 /// An empty line where there is room for one.
 fn space(rows: &mut Rows) {
-    if rows.width >= NORMAL {
-        rows.gap();
-    }
+    rows.air();
 }
 
 fn more(rows: &mut Rows, n: u32, screen: Screen) {
@@ -246,7 +248,10 @@ pub(crate) fn state_line(page: &FactoryPage, known: bool) -> String {
     if !known {
         return format!("{} {}", RunState::Unknown.glyph(), RunState::Unknown.word());
     }
-    let mut parts = vec![format!("{} {}", page.state.glyph(), page.state.word())];
+    let mut parts = vec![{
+        let (glyph, word) = calm::state(page);
+        format!("{glyph} {word}")
+    }];
     let runs = (page.runs_total as usize).max(page.runs.len());
     if runs > 0 {
         parts.push(if runs == 1 { "1 agent".into() } else { format!("{runs} agents") });
@@ -292,12 +297,18 @@ pub(crate) fn working_head(app: &App, page: &FactoryPage, width: u16) -> Rows {
         let (headline, sub) = data::trouble(app, page).unwrap_or_else(|| (calm::calm(page, now).headline, String::new()));
         rows.text(&headline, bold(ATTENTION));
         rows.text(&sub, fg(GRAY));
-    } else if let Some(full) = page.stages.iter().find(|s| s.full) {
+    } else if let Some(full) = page.stages.iter().find(|s| s.full).filter(|_| calm::state(page).1 != "Waits") {
         let name = clean(&full.name);
         rows.text(&format!("{name} is full: {} wait and the limit is {}. New work waits for it.", full.waiting, full.limit), fg(TEXT));
     } else {
         let calm = calm::calm(page, now);
         rows.text(&calm.headline, fg(TEXT));
+    }
+    if let Some(pause) = calm::pause(page).filter(|_| known) {
+        if calm::calm(page, now).headline != pause.line {
+            rows.text(&pause.line, fg(TEXT));
+        }
+        rows.text(calm::STILL_STARTS, fg(GRAY));
     }
     rows
 }
@@ -310,14 +321,15 @@ pub(crate) fn run_line(app: &App, run: &canvas_model::works::RunView, narrow: bo
         glyph: "▶",
         tone: Tone::Good,
         text: run.title.clone(),
-        right: if narrow { format!("{stage} · {age}") } else { format!("{stage} · {age}  view") },
+        right: format!("{stage} · {age}"),
+        link: if narrow { "" } else { "view" },
         open: Some(Action::ViewRun(run.id.clone())),
         ..Item::default()
     }
 }
 
-/// "✓ 4 on time · ◔ 1 late · ✗ 1 missed": only what is there.
-pub(crate) fn loop_counts(page: &FactoryPage) -> String {
+/// "✓ 4 on time", "◔ 1 late", "✗ 1 missed": only what is there.
+pub(crate) fn loop_counts(page: &FactoryPage) -> Vec<String> {
     let states = [LoopState::OnTime, LoopState::Late, LoopState::Missed, LoopState::Failed, LoopState::Paused, LoopState::New, LoopState::Unknown];
     let parts: Vec<String> = states
         .into_iter()
@@ -326,7 +338,7 @@ pub(crate) fn loop_counts(page: &FactoryPage) -> String {
             n => Some(format!("{} {n} {}", s.glyph(), s.word())),
         })
         .collect();
-    if parts.is_empty() { "no loops yet".into() } else { parts.join(" · ") }
+    if parts.is_empty() { vec!["no loops yet".into()] } else { parts }
 }
 
 /// The working view below its first lines.
@@ -337,7 +349,7 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
     if !page.stages.is_empty() {
         stages(&mut rows, page);
     }
-    rows.links(&format!("LOOPS  {}", loop_counts(page)), vec![("open", show(Screen::Loops, ""))]);
+    rows.part_links("LOOPS", &loop_counts(page), vec![("open", show(Screen::Loops, ""))]);
     rows.gap();
     let running = |w: u16| {
         let mut out = Rows::new(w);

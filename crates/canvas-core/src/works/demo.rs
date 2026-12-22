@@ -23,13 +23,26 @@ pub fn of(factories: Vec<FactoryPage>) -> WorksPage {
 
 /// An answer in the demo stays in its window. False: not an answer.
 pub(super) fn answer(app: &mut crate::app::App, op: &Op) -> bool {
-    let Op::Answer { factory, need, choice, .. } = op else { return false };
+    let (factory, given) = match op {
+        Op::Answer { factory, need, choice, .. } => (factory, vec![(need, *choice)]),
+        Op::AnswerLines { factory, lines, .. } => (factory, lines.iter().map(|line| (&line.need, line.choice)).collect()),
+        _ => return false,
+    };
     let Some(page) = app.works.page.as_mut().and_then(|p| p.factories.iter_mut().find(|f| f.id == *factory)) else { return false };
-    let Some(at) = page.needs.iter().position(|n| n.id == *need) else { return false };
-    let asked = page.needs.remove(at);
-    page.needs_total = page.needs_total.saturating_sub(1);
-    let answer = asked.choices.get(usize::from(*choice)).cloned().unwrap_or_default();
-    page.answered.insert(0, AnsweredView { id: asked.id, title: asked.title, answer, at_ms: NOW, undo: false });
+    if !given.iter().any(|(need, _)| page.need(need).is_some()) {
+        return false;
+    }
+    for (need, choice) in given {
+        let Some(asked) = page.need(need).cloned() else { continue };
+        for list in &mut page.needs {
+            list.lines.retain(|line| line.id != *need);
+        }
+        let before = page.needs.len();
+        page.needs.retain(|n| n.id != *need && !(n.id.starts_with("list:") && n.lines.is_empty()));
+        page.needs_total = page.needs_total.saturating_sub((before - page.needs.len()) as u32);
+        let answer = asked.choices.get(usize::from(choice)).cloned().unwrap_or_default();
+        page.answered.insert(0, AnsweredView { id: asked.id, title: asked.title, answer, at_ms: NOW, undo: false });
+    }
     app.notify("Answered in the demo: nothing is sent.", false);
     app.side_rows_key = 0;
     true
@@ -343,6 +356,32 @@ pub fn nothing_to_do() -> FactoryPage {
     page
 }
 
+/// "Paint app" with six finished steps that only the person can judge.
+#[cfg(test)]
+pub fn many_questions() -> FactoryPage {
+    let steps = ["The save button is larger", "The grid shows in the dark theme", "The color picker stays open", "The wheel zooms slower", "The export asks for a name", "The start is faster"];
+    let line = |(i, step): (usize, &str)| NeedView {
+        id: format!("ask-{}", 20 + i),
+        rev: 1,
+        kind: NeedKind::Decide,
+        title: format!("{step}: is this right?"),
+        reason: "The worker did not say how to check it.".into(),
+        choices: vec!["Accept".into(), "Not right".into(), "Cancel it".into()],
+        undo: true,
+        by: "factory".into(),
+        at_ms: ago((9 - i as u64) * HOUR),
+        todo: format!("PA-{}", 50 + i),
+        holds_up: u32::from(i == 0),
+        proof: vec![ProofView { text: format!("file: results/{}.md", 50 + i), open: format!(r"C:\work\paint\results\{}.md", 50 + i) }],
+        ..Default::default()
+    };
+    let lines: Vec<NeedView> = steps.into_iter().enumerate().map(line).collect();
+    let mut page = paint_app();
+    page.needs.insert(0, NeedView { id: "list:finished:Accept/Not right/Cancel it".into(), kind: NeedKind::Decide, title: "6 finished steps: are they right?".into(), choices: lines[0].choices.clone(), undo: true, by: "factory".into(), at_ms: ago(9 * HOUR), holds_up: 1, first: true, lines, ..Default::default() });
+    page.needs_total = 2;
+    page
+}
+
 /// "Paint app" when everything goes wrong at one time: the Keeper is silent,
 /// the emergency stop is on, more problems and questions than fit, a broken
 /// file, a tile with a hostile title.
@@ -391,7 +430,7 @@ pub fn everything_wrong() -> FactoryPage {
         }
     }
     page.health.guards[0] = GuardView { name: "disk".into(), ok: false, text: "0 GB free".into() };
-    page.health.budgets[0] = BudgetView { agent: "claude".into(), mode: BudgetMode::Hold, used: Some(1.0), reserve: 0.05, until_ms: NOW + 3 * HOUR, reason: "the limit is reached".into() };
+    page.health.budgets[0] = BudgetView { agent: "claude".into(), mode: BudgetMode::Hold, used: Some(1.0), reserve: 0.05, until_ms: NOW + 3 * HOUR, reason: "the limit is reached".into(), ..Default::default() };
     page.tiles[0].title = "NEEDS YOU 3".into();
     page.tiles[1].body = TileBody::None;
     page.tiles[1].error = "release.json: it is not JSON (line 1)".into();

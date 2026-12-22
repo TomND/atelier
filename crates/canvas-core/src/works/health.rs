@@ -167,7 +167,9 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
             line.push_str(&format!(", {:.0} % kept for you", b.reserve * 100.0));
         }
         right.text(&line, fg(TEXT));
-        if !b.reason.is_empty() || b.until_ms > now {
+        if b.rests {
+            right.text(&format!("{}. {}", clean(&b.reason), calm::STILL_STARTS), fg(GRAY));
+        } else if !b.reason.is_empty() || b.until_ms > now {
             let until = if b.until_ms > now { format!("for {} more", format_age(now, b.until_ms)) } else { String::new() };
             right.text(&[clean(&b.reason), until].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", "), fg(GRAY));
         }

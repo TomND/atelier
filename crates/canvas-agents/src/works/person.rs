@@ -494,7 +494,7 @@ mod tests {
     /// not compile.
     fn owner(op: &Op) -> &'static str {
         match op {
-            Op::Answer { .. } | Op::Reopen { .. } => "asks.json",
+            Op::Answer { .. } | Op::AnswerLines { .. } | Op::Reopen { .. } => "asks.json",
             Op::AskBack { .. } | Op::Tell { .. } => "the todo book",
             Op::RoundStart { .. } | Op::RoundNote { .. } | Op::RoundEnd { .. } | Op::PinTile { .. } | Op::LoopFeedback { .. } => "person.json",
             // The todo book, or asks.json for a choice; then the engine.

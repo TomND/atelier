@@ -1,5 +1,5 @@
 //! `bench --client gui --perf-canvas examples`: the three example factories in
-//! the bench's own service, connected and with requests done, before the
+//! the bench's own service, connected and with a request done, before the
 //! window opens. The worker is the stand-in (`fake_part`): no agent runs.
 
 use std::path::Path;
@@ -15,15 +15,27 @@ use crate::client::doc::Doc;
 use crate::paths::Instance;
 use crate::protocol::{CAP_WORKS, ClientMsg, ServiceMsg};
 
+/// What the page says of each factory, in few lines.
+fn short(page: &WorksPage) -> String {
+    let open = page.unconnected.iter().map(|one| format!("not connected: {} {:?} {:?}", one.group, one.fingerprint, one.findings));
+    let factories = page.factories.iter().filter(|one| one.source == PageSource::Engine).map(|one| {
+        let waits: Vec<_> = one.waits.iter().map(|wait| (&wait.title, &wait.why)).collect();
+        format!("{}: {:?} {:?}, ready {}, runs {}, needs {}, waits {waits:?}, wrong {:?}, gaps {:?}", one.name, one.state, one.summary, one.ready.len(), one.runs.len(), one.needs.len(), one.wrong, one.gaps)
+    });
+    open.chain(factories).collect::<Vec<_>>().join("\n")
+}
+
 /// Reads messages until `done` finds what it looks for.
 fn until<T>(conn: &Conn, page: &mut WorksPage, what: &str, done: impl Fn(&WorksPage, Option<&Msg>) -> Option<T>) -> Result<T> {
-    let end = Instant::now() + Duration::from_secs(90);
+    // The Planner looks at a request again 2 minutes after its last plan
+    // (`min_gap`), and only then the result is ready.
+    let end = Instant::now() + Duration::from_secs(240);
     let mut message = None;
     loop {
         if let Some(found) = done(page, message.as_ref()) {
             return Ok(found);
         }
-        ensure!(Instant::now() < end, "timed out: {what}\n{page:?}");
+        ensure!(Instant::now() < end, "timed out: {what}\n{}", short(page));
         message = match conn.rx.recv_timeout(Duration::from_millis(100)) {
             Ok(ServiceMsg::Works { json }) => Some(serde_json::from_str::<Msg>(&json)?),
             _ => None,
@@ -84,9 +96,8 @@ pub fn connect(instance: &Instance, root: &Path, doc: &Doc) -> Result<()> {
     }
     until(&conn, &mut page, "three factories", |page, _| (page.factories.iter().filter(|one| one.source == PageSource::Engine).count() == groups.len()).then_some(()))?;
     let (bot, _) = groups.iter().find(|(_, name)| name == "todo-bot").context("the todo bot")?;
-    for text in ["Sort the tools", "Water the plants", "Label the boxes"] {
-        op(&conn, &mut page, json!({ "op": "tell", "factory": key(&canvas, bot), "kind": "task", "text": text }))?;
-    }
-    // Their results wait on the page; nothing runs when the window is measured.
-    until(&conn, &mut page, "the results", |page, _| (page.factories.iter().any(|one| one.group == *bot && one.ready.len() >= 3) && page.factories.iter().all(|one| one.runs.is_empty())).then_some(()))
+    // One request: the next plan comes minutes after the first one.
+    op(&conn, &mut page, json!({ "op": "tell", "factory": key(&canvas, bot), "kind": "task", "text": "Sort the tools" }))?;
+    // Its result waits on the page; nothing runs when the window is measured.
+    until(&conn, &mut page, "the results", |page, _| (page.factories.iter().any(|one| one.group == *bot && !one.ready.is_empty()) && page.factories.iter().all(|one| one.runs.is_empty())).then_some(()))
 }

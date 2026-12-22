@@ -42,6 +42,9 @@ data! {
         pub starts: StartLimits,
         /// One limit for several stages.
         pub pools: Vec<PoolSpec>,
+        /// Chat (small letters) → the accounts there that are the person who
+        /// owns the factory: exact ids, never names. Default: nobody.
+        pub owners: BTreeMap<String, Vec<String>>,
     }
 
     /// So many runs at a time in all its stages together, whatever the mix.
@@ -267,6 +270,11 @@ impl EngineFile {
         self.base.stages.iter().find(|s| s.id == id)
     }
 
+    /// The stage of this id, when it makes something (and checks nothing).
+    pub fn work_stage<'a>(&'a self, id: &str) -> Option<&'a str> {
+        self.stage(id).filter(|s| s.checks.is_none()).map(|s| s.id.as_str())
+    }
+
     /// The pools that a stage is in.
     pub fn pools_of<'a, 'b>(&'a self, stage: &'b str) -> impl Iterator<Item = &'a PoolSpec> + use<'a, 'b> {
         self.more.pools.iter().filter(move |p| p.stages.iter().any(|s| s == stage))
@@ -288,6 +296,12 @@ impl EngineFile {
 
     pub fn loop_spec(&self, id: &str) -> Option<&crate::works::LoopSpec> {
         self.base.loops.iter().find(|l| l.id == id)
+    }
+
+    /// A loop that a repair needs: it has a place of its own.
+    pub fn care_loop(&self, id: &str) -> bool {
+        let more = &self.more;
+        more.loops.get(id).is_some_and(|l| l.care) || more.guards.iter().any(|g| g.start.as_deref() == Some(id)) || more.resources.values().any(|r| r.repair.as_deref() == Some(id))
     }
 
     /// No progress for this long stops a run of the stage.

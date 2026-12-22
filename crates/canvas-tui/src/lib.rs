@@ -3,7 +3,7 @@
 mod input;
 mod stable;
 
-use canvas_core::{app, conn, ui};
+use canvas_core::{app, conn, replace, ui};
 use canvas_core::input::InputEvent;
 
 use std::io::Write;
@@ -109,6 +109,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub fn run(options: Options) -> Result<()> {
+    canvas_core::paths::build_ahead();
     let home = options.instance.home.clone();
     let target = conn::ConnTarget::parse(options.remote.as_deref(), &options.instance)?;
     // Remote clients ask the service for everything; local ones run the backend in-process
@@ -130,6 +131,8 @@ pub fn run(options: Options) -> Result<()> {
     let outdated = !target.is_remote() && conn.outdated();
     // Terminals that were running in a replaced service; they are resumed.
     let mut resume = Vec::new();
+    // Why the old service stayed.
+    let mut kept = None;
     if target.is_remote() {
         // Remote clients never restart or upgrade the service.
         if conn.protocol_mismatch {
@@ -141,10 +144,10 @@ pub fn run(options: Options) -> Result<()> {
             );
         }
     } else if conn.protocol_mismatch {
-        (conn, resume) = upgrade_service(&options.instance, conn, true)?;
+        (conn, resume, kept) = upgrade_service(&options.instance, conn, true, || conn::open(&target, &conn_options, &session))?;
     } else if outdated {
         // Same protocol, older build: terminal fixes only apply after a restart.
-        (conn, resume) = upgrade_service(&options.instance, conn, false)?;
+        (conn, resume, kept) = upgrade_service(&options.instance, conn, false, || conn::open(&target, &conn_options, &session))?;
     }
     // Replaced an older service: undo the `mouse: false` it forced on Copilot (when installed).
     let mouse_restored = outdated
@@ -226,6 +229,9 @@ pub fn run(options: Options) -> Result<()> {
         if !resume.is_empty() {
             let count = app.resume_terminals(&resume);
             app.notify(format!("Terminal service updated; resumed {count} session(s)."), false);
+        }
+        if let Some(why) = &kept {
+            app.notify(replace::Replaced::notice(why), true);
         }
         if mouse_restored {
             app.notify("Copilot's mouse setting was off (forced by the old service); it is on again, so the wheel scrolls smoothly.", false);
@@ -420,27 +426,9 @@ pub fn run(options: Options) -> Result<()> {
 
 /// The running service is from another build (`required`: it speaks an older
 /// protocol). Restart it, but never stop running sessions without asking.
-fn upgrade_service(instance: &Instance, conn: conn::Conn, required: bool) -> Result<(conn::Conn, Vec<String>)> {
-    use canvas_core::protocol::{ClientMsg, ServiceMsg};
-    conn.tx.send(ClientMsg::Stats)?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut alive = None;
-    let mut running: Vec<String> = Vec::new();
-    while Instant::now() < deadline && alive.is_none() {
-        match conn.rx.recv_timeout(Duration::from_millis(200)) {
-            Ok(ServiceMsg::Stats(stats)) => alive = Some(stats.alive),
-            Ok(ServiceMsg::Terminals(infos)) => {
-                for info in infos {
-                    running.retain(|id| *id != info.id);
-                    if info.alive {
-                        running.push(info.id);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    let alive = alive.context("the running terminal service did not answer")?;
+/// Answers the sessions to resume, and why the old service stayed, if it did.
+fn upgrade_service(instance: &Instance, conn: conn::Conn, required: bool, open: impl Fn() -> Result<conn::Conn>) -> Result<(conn::Conn, Vec<String>, Option<String>)> {
+    let (alive, running) = replace::sessions(&conn)?;
     if alive > 0 {
         let why = if required {
             "speaks an older protocol and must be restarted"
@@ -463,16 +451,12 @@ fn upgrade_service(instance: &Instance, conn: conn::Conn, required: bool) -> Res
             eprintln!("Kept it. Click ⟳ Update service in the toolbar any time; the sessions resume by themselves.");
             // Fresh connection: the probe above consumed the initial messages.
             drop(conn);
-            return Ok((conn::connect(instance, true)?, Vec::new()));
+            return Ok((open()?, Vec::new(), None));
         }
     }
-    conn::shutdown_for_restart(&conn.tx)?;
-    drop(conn);
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < deadline && conn::try_connect(instance).is_ok() {
-        std::thread::sleep(Duration::from_millis(300));
+    let replaced = replace::replace(instance, Some(conn), alive, open)?;
+    if let Some(why) = replaced.kept.as_ref().filter(|_| replaced.conn.protocol_mismatch) {
+        bail!("the terminal service is still the old version: {why}; run `atelier service stop`, then reopen");
     }
-    let conn = conn::connect(instance, true)?;
-    anyhow::ensure!(!conn.protocol_mismatch, "the terminal service is still the old version");
-    Ok((conn, running))
+    Ok((replaced.conn, running, replaced.kept))
 }

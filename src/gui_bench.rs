@@ -73,6 +73,8 @@ pub fn run(options: Options) -> Result<()> {
     let result = match &options.probe {
         Probe::Standard => measure(&instance, &root, &options),
         Probe::Stress { sessions, agents } => stress(&instance, &root, &options, *sessions, *agents),
+        // Only the starts at the top of the standard probe: many rounds in little time.
+        Probe::PerfCanvas(file) if file == "start" => measure(&instance, &root, &options),
         Probe::PerfCanvas(file) => perf_canvas(&instance, &root, &options, file),
         Probe::Burn(burners) => burn(&instance, &root, &options, *burners),
         Probe::Effects => effects(&instance, &root, &options),
@@ -183,6 +185,15 @@ fn measure(instance: &Instance, root: &Path, options: &Options) -> Result<Value>
     let log = root.join("gui-stderr.log");
     let size = (200, 56);
 
+    // The first start of a build in a home copies its stores and installs the
+    // command: one time. What is measured is the start of each day after it.
+    let first = Instant::now();
+    drop(conn::open(&ConnTarget::Local(instance.clone()), &ConnOptions { start: true, name: "bench".into(), ..Default::default() }, &ClientSession::new())?);
+    let first = first.elapsed();
+    stop_service(instance);
+    // A window does not start a service that was stopped on purpose.
+    let _ = canvas_common::stopped::clear(instance);
+
     eprintln!("first paint: the GUI starts the service…");
     let started = Instant::now();
     let ui = GuiDriver::start(&args(instance, root, &[&["--demo"], remote].concat()), &[], size, &log)?;
@@ -195,6 +206,15 @@ fn measure(instance: &Instance, root: &Path, options: &Options) -> Result<Value>
     drop(ui);
     if std::env::var_os("CANVAS_GUI_TRACE").is_some() {
         eprintln!("{}", std::fs::read_to_string(&log).unwrap_or_default());
+    }
+    let starts = json!({
+        "first_start_of_a_build_ms": first.as_millis() as u64,
+        "cold_service_start_ms": cold["first_paint_ms"],
+        "cold_canvas_text_visible_ms": shown.as_millis() as u64,
+        "cold_service_connected_ms": connected.as_millis() as u64,
+    });
+    if matches!(&options.probe, Probe::PerfCanvas(_)) {
+        return Ok(json!({ "client": "gui", "probe": "start", "first_paint": starts }));
     }
 
     eprintln!("launching an echo and three streaming terminals…");
@@ -299,6 +319,7 @@ fn measure(instance: &Instance, root: &Path, options: &Options) -> Result<Value>
         "present_mode": gpu["present_mode"],
         "dpi_scale": gpu["scale"],
         "first_paint": {
+            "first_start_of_a_build_ms": first.as_millis() as u64,
             "cold_service_start_ms": cold["first_paint_ms"],
             "cold_canvas_text_visible_ms": shown.as_millis() as u64,
             "cold_service_connected_ms": connected.as_millis() as u64,

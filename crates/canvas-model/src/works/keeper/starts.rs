@@ -164,8 +164,7 @@ impl Core<'_> {
 
     /// Loops that a repair needs: they have a place of their own.
     fn care_loop(&self, id: &str) -> bool {
-        let more = &self.file().more;
-        more.loops.get(id).is_some_and(|l| l.care) || more.guards.iter().any(|g| g.start.as_deref() == Some(id)) || more.resources.values().any(|r| r.repair.as_deref() == Some(id))
+        self.file().care_loop(id)
     }
 
     fn care_places(&self) -> u32 {
@@ -622,7 +621,7 @@ impl Core<'_> {
             Some("its lane is \"ask first\"")
         } else if item.lane == Some(Lane::Unknown) {
             Some("this version does not know its lane")
-        } else if rec.hint.new_feature && !item.owner {
+        } else if rec.hint.new_feature && (!item.owner || item.by_message) {
             Some("it is a new feature")
         } else if rec.hint.changes_decision {
             Some("it changes an earlier decision")

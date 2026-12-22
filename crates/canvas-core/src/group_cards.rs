@@ -188,6 +188,9 @@ struct Line {
 /// One line of a text from a file or a program: no control characters, and
 /// never longer than a card can be wide.
 fn clean(text: &str) -> String {
+    if text.len() <= 400 && !text.chars().any(|c| c != ' ' && (c.is_whitespace() || c.is_control())) {
+        return text.trim().to_owned();
+    }
     text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control()).take(400).collect::<String>().trim().to_owned()
 }
 
@@ -301,7 +304,7 @@ impl Facts<'_> {
     /// What needs the person: the factory's list, and boxes that wait and are
     /// not on it.
     pub fn needs(&self) -> usize {
-        let listed: HashSet<&str> = self.pages().flat_map(|p| &p.needs).map(|n| n.node.as_str()).collect();
+        let listed: HashSet<&str> = self.pages().flat_map(|p| &p.needs).flat_map(|n| std::iter::once(n).chain(&n.lines)).map(|n| n.node.as_str()).collect();
         let boxes = self.boxes.iter().filter(|b| b.status == Status::Waiting && !listed.contains(b.id.as_str())).count();
         boxes + self.pages().map(|p| (p.needs_total as usize).max(p.needs.len())).sum::<usize>()
     }
@@ -483,8 +486,23 @@ impl Facts<'_> {
         Some(Line { wide: joined(items), short: Some((first.0, first.3.to_string(), fg(first.2))), action: None })
     }
 
+    /// Nothing runs, for the even use of a budget: until about when (0: not known).
+    fn rests(&self) -> Option<u64> {
+        let page = self.page.filter(|_| self.runs() == 0 && self.page.is_some_and(|p| p.state == RunState::Idle))?;
+        calm::pause(page).map(|p| p.until_ms)
+    }
+
     fn state_line(&self) -> Option<Line> {
         let page = self.page?;
+        if let Some(until_ms) = self.rests() {
+            let when = match until_ms {
+                0 => "time not known".to_owned(),
+                at if at <= self.now => "goes on soon".to_owned(),
+                at => format!("goes on in {}", format_age(self.now, at)),
+            };
+            let glyph = calm::state(page).0;
+            return Some(Line { wide: joined(vec![(format!("{glyph} waits"), fg(TEXT)), (when, fg(GRAY))]), short: Some((glyph, String::new(), fg(GRAY))), action: self.open(PageTarget::None) });
+        }
         let (glyph, word, color) = run_state(page.state);
         let mut items = vec![(format!("{glyph} {word}"), fg(color))];
         if page.last_activity_ms > 0 {
@@ -510,6 +528,11 @@ impl Facts<'_> {
         let news = self.news();
         let fresh = news == News::Fresh;
         let mut out: Vec<Option<Line>> = vec![self.needs_line(&news), self.emergency_line(), self.news_line(&news)];
+        // Why nothing runs says more than empty stages.
+        let rests = fresh && self.rests().is_some();
+        if rests {
+            out.push(self.state_line());
+        }
         if fresh {
             out.extend([self.stages_line(), self.goals_line()]);
         }
@@ -522,7 +545,7 @@ impl Facts<'_> {
         }
         out.push(match self.rest {
             Some(_) => self.rest_line(),
-            None => self.state_line().filter(|_| fresh),
+            None => self.state_line().filter(|_| fresh && !rests),
         });
         out.into_iter().flatten().collect()
     }
@@ -644,7 +667,7 @@ impl Facts<'_> {
     /// known (in the factories in it too), and the stages.
     fn head_row(&self, news: &News, cols: u16) -> Option<CardRow> {
         let stopped = self.page.is_some_and(|p| p.emergency);
-        let state = if *news == News::Fresh && !stopped { self.stages_line().or_else(|| self.state_line()) } else { None };
+        let state = if *news == News::Fresh && !stopped { self.stages_line().filter(|_| self.rests().is_none()).or_else(|| self.state_line()) } else { None };
         self.marks_then(state, cols)
     }
 
@@ -866,7 +889,6 @@ impl App {
         if self.demo || self.doc.groups.is_empty() || !self.any_old_use(now) {
             return HashMap::new();
         }
-        let by_node = self.doc.groups_by_node();
         // Each group's newest use; a use counts for the groups around it too.
         let mut used: HashMap<String, u64> = HashMap::new();
         let mut count = |group: &Group, at: u64| {
@@ -877,8 +899,8 @@ impl App {
         };
         // (First each group's own boxes: there are many, and few groups.)
         let (by_id, mut own) = (self.by_id(), HashMap::<&str, (&Group, u64)>::new());
-        for node in &self.doc.nodes {
-            if let (Some(group), Some(at)) = (by_node.get(node.id.as_str()), self.last_use(node, &by_id)) {
+        for (node, group) in self.boxes_in_groups() {
+            if let Some(at) = self.last_use(node, &by_id) {
                 let last = own.entry(&group.id).or_insert((group, at));
                 last.1 = last.1.max(at);
             }
@@ -898,8 +920,7 @@ impl App {
             return resting;
         }
         // Whatever works, runs or has an open terminal keeps its groups awake.
-        for node in &self.doc.nodes {
-            let Some(group) = by_node.get(node.id.as_str()) else { continue };
+        for (node, group) in self.boxes_in_groups() {
             let around = self.with_groups_around(group);
             if around.iter().any(|g| resting.contains_key(&g.id)) && (self.owned_alive(&node.id) || matches!(self.node_status_by(node, |id| by_id.get(id).copied()), Status::Working | Status::Running | Status::Preparing | Status::Resuming | Status::External)) {
                 for g in around {
@@ -943,17 +964,17 @@ impl App {
         if level == Level::Middle && resting.is_empty() && !self.doc.groups.iter().any(|g| self.is_factory(&g.id)) {
             return Vec::new();
         }
-        let by_node = self.doc.groups_by_node();
         let framed = self.framed_groups();
         let offset = self.drag_offset();
         let (_, dragged) = crate::ui_canvas::dragged(self);
         let area = self.layout.canvas;
+        // One look for each group, not for each box: there are many boxes.
+        let around: HashMap<&str, &Group> = if level == Level::Middle { self.doc.groups.iter().filter_map(|g| Some((g.id.as_str(), self.factory_around(g)?))).collect() } else { HashMap::new() };
         // The boxes each card stands for.
         let mut boxes: HashMap<&str, Vec<&Node>> = HashMap::new();
         let by_id = self.by_id();
-        for node in &self.doc.nodes {
-            let Some(own) = by_node.get(node.id.as_str()) else { continue };
-            let group = if level == Level::Middle { self.factory_around(own).unwrap_or(own) } else { own };
+        for (node, own) in self.boxes_in_groups() {
+            let group = around.get(own.id.as_str()).copied().unwrap_or(own);
             boxes.entry(&group.id).or_default().push(node);
         }
         let mut groups: Vec<&Group> = self.doc.groups.iter().filter(|g| !framed.contains(&g.id)).collect();
@@ -1144,6 +1165,19 @@ mod tests {
                 assert!(i > 0 || row.text().starts_with('◆'), "{cols}: {:?}", row.text());
             }
         }
+    }
+
+    #[test]
+    fn a_planned_pause_is_a_wait_on_the_card() {
+        let budget = |until_ms| canvas_model::works::BudgetView { agent: "claude".into(), rests: true, until_ms, reason: "it waits for the even use of the week".into(), ..Default::default() };
+        let page = |until_ms| FactoryPage { state: RunState::Idle, needs_total: 0, runs_total: 0, health: canvas_model::works::HealthView { budgets: vec![budget(until_ms)], ..Default::default() }, ..paint_app() };
+        let rests = page(NOW + 3 * 3_600_000);
+        assert_eq!(texts(&tile_rows(&facts(&rests), 30, 9))[..2], ["nothing needs you", "◌ waits · goes on in 3h"]);
+        assert!(texts(&frame_rows(&facts(&rests), 60, 9))[0].contains("◌ waits · goes on in 3h"));
+        assert_eq!(texts(&tile_rows(&facts(&page(0)), 30, 9))[1], "◌ waits · time not known");
+        // The person's own work runs: the card says that.
+        let own = FactoryPage { state: RunState::Running, runs_total: 1, ..rests };
+        assert!(!texts(&tile_rows(&facts(&own), 30, 9)).iter().any(|t| t.contains("waits")));
     }
 
     #[test]

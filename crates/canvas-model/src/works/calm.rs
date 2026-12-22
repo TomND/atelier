@@ -168,6 +168,18 @@ const GRAVE: [&str; 24] = [
     "buy", "purchas", "pay", "paid", "money", "cost", "price", "credit", "subscri", "euro", "dollar", "delet", "remov", "eras", "wipe", "discard", "overwrit", "purg", "publish", "releas", "deploy", "upload", "submit", "merge",
 ];
 
+impl FactoryPage {
+    /// An open question, also one that is a line of a list.
+    pub fn need(&self, id: &str) -> Option<&NeedView> {
+        self.needs.iter().flat_map(|n| std::iter::once(n).chain(&n.lines)).find(|n| n.id == id)
+    }
+
+    /// The list that has this question as a line.
+    pub fn list_of(&self, id: &str) -> Option<&NeedView> {
+        self.needs.iter().find(|n| n.lines.iter().any(|line| line.id == id))
+    }
+}
+
 impl NeedView {
     /// A choice that a person may give at a glance. One with anything at
     /// stake (`stakes`, set by the engine), an approval, one with a
@@ -190,6 +202,55 @@ pub fn done_glyph(state: DoneState) -> &'static str {
         DoneState::Open => "○",
         _ => "?",
     }
+}
+
+/// What still starts in a [`pause`].
+pub const STILL_STARTS: &str = "Your own work and live work still start.";
+
+/// New work waits for the even use of a budget, or because the person chose
+/// it: that is the plan, not trouble.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pause {
+    /// "Waits for the even use of the week, and goes on at about 04:15."
+    pub line: String,
+    /// About when it goes on (0: not known).
+    pub until_ms: u64,
+}
+
+/// Something works, so a pause is only about new work.
+fn works(page: &FactoryPage) -> bool {
+    page.state == RunState::Running || !page.runs.is_empty()
+}
+
+pub fn pause(page: &FactoryPage) -> Option<Pause> {
+    if page.emergency || !matches!(page.state, RunState::Idle | RunState::Running) {
+        return None;
+    }
+    let budget = page.health.budgets.iter().find(|b| b.rests)?;
+    let agent = clean_line(&budget.agent, 40);
+    let who = match (page.health.budgets.len() > 1, works(page)) {
+        (false, false) => "Waits".to_owned(),
+        (false, true) => "New work waits".to_owned(),
+        (true, false) => format!("{agent} waits"),
+        (true, true) => format!("New work of {agent} waits"),
+    };
+    let why = clean_line(&budget.reason, 300);
+    let line = match why.strip_prefix("it waits") {
+        Some(rest) => format!("{who}{rest}."),
+        None => format!("{who}: {why}."),
+    };
+    Some(Pause { line, until_ms: budget.until_ms })
+}
+
+/// The pause in full when what is said already does not tell it.
+pub fn untold(page: &FactoryPage, headline: &str, sub: &str) -> Option<String> {
+    let line = pause(page)?.line;
+    (headline != line && !sub.starts_with(&line)).then(|| format!("{line} {STILL_STARTS}"))
+}
+
+/// The mark and the word of the factory's state.
+pub fn state(page: &FactoryPage) -> (&'static str, &'static str) {
+    if !works(page) && pause(page).is_some() { ("◌", "Waits") } else { (page.state.glyph(), page.state.word()) }
 }
 
 /// How late a loop is at `now`: counted here, so the page does not change
@@ -300,7 +361,8 @@ pub fn calm(page: &FactoryPage, now: u64) -> Calm {
     let wrongs = went_wrong(page);
     let wrong = total(page.wrong.len(), page.wrong_total) + (wrongs.len() - page.wrong.len()) as u32;
 
-    let working = page.state == RunState::Running || !page.runs.is_empty();
+    let working = works(page);
+    let pause = pause(page);
     // Cases 4 to 6 of the headline; the first is its text, the next is the second line.
     let mut facts = Vec::new();
     if notes > 0 {
@@ -334,7 +396,9 @@ pub fn calm(page: &FactoryPage, now: u64) -> Calm {
     let mut facts = facts.into_iter();
     let summary = clean_line(&page.summary, 200);
     let headline = fixed.or_else(|| facts.next()).unwrap_or_else(|| {
-        if let Some(stage) = page.stages.iter().find(|s| s.full) {
+        if let Some(pause) = pause.as_ref().filter(|_| !working) {
+            pause.line.clone()
+        } else if let Some(stage) = page.stages.iter().find(|s| s.full) {
             format!("Working, but {} is full.", clean_line(&stage.name, 40))
         } else if page.state == RunState::Held {
             "New work waits.".into()
@@ -351,7 +415,11 @@ pub fn calm(page: &FactoryPage, now: u64) -> Calm {
         News::Fresh => facts.next().unwrap_or(match page.gaps.first() {
             _ if page.todos_unknown => String::new(),
             Some(gap) if page.needs_unknown => clean_line(gap, 200),
-            _ => summary,
+            _ => match &pause {
+                Some(pause) if pause.line == headline => STILL_STARTS.into(),
+                Some(pause) => format!("{} {STILL_STARTS}", pause.line),
+                None => summary,
+            },
         }),
         _ => String::new(),
     };
@@ -419,6 +487,11 @@ fn brief(page: &FactoryPage, calm: &Calm, news: News, cut: Cut) -> String {
     let mut out = vec![format!("**{}**", calm.headline)];
     if !calm.sub.is_empty() {
         out.push(words(&calm.sub, cut.line));
+    }
+    if news == News::Fresh
+        && let Some(line) = untold(page, &calm.headline, &calm.sub)
+    {
+        out.push(line);
     }
     match news {
         News::Fresh => {}
@@ -603,6 +676,41 @@ mod tests {
         // The reason is the factory's own, never a guess.
         let held = calm(&FactoryPage { state: RunState::Held, summary: "Nobody approved this factory yet.".into(), ..quiet }, 0);
         assert_eq!((held.headline.as_str(), held.sub.as_str()), ("New work waits.", "Nobody approved this factory yet."));
+    }
+
+    #[test]
+    fn a_planned_pause_is_a_wait_and_never_trouble() {
+        let budget = crate::works::BudgetView { agent: "claude".into(), rests: true, until_ms: 9, reason: "it waits for the even use of the week, and goes on at about 04:15".into(), ..Default::default() };
+        let quiet = FactoryPage { state: RunState::Idle, stages: Vec::new(), runs: Vec::new(), waits_total: 2, health: crate::works::HealthView { budgets: vec![budget.clone()], ..Default::default() }, ..page() };
+        let head = |p: &FactoryPage| {
+            let c = calm(p, 0);
+            (c.headline, c.sub)
+        };
+        let line = "Waits for the even use of the week, and goes on at about 04:15.";
+        assert_eq!((head(&quiet), state(&quiet)), ((line.into(), STILL_STARTS.into()), ("◌", "Waits")));
+        let text = brief_markdown(&quiet, 0, 150);
+        assert!(text.contains(line) && text.contains(STILL_STARTS) && !text.contains("Nothing runs"), "{text}");
+        // What needs the person comes first, and the pause is still said.
+        assert_eq!(head(&FactoryPage { needs: needs(1), ..quiet.clone() }), ("One thing needs you.".into(), format!("{line} {STILL_STARTS}")));
+        let both = FactoryPage { needs: needs(1), ready: vec![ReadyView::default()], ..quiet.clone() };
+        assert!(brief_markdown(&both, 0, 150).contains(&format!("{line} {STILL_STARTS}")), "two facts before it do not hide it");
+        // The person's own work runs.
+        let own = FactoryPage { state: RunState::Running, ..quiet.clone() };
+        assert_eq!((head(&own), state(&own).1), (("Working. Nothing needs you.".into(), format!("New work w{} {STILL_STARTS}", &line[1..])), "Running"));
+        // Of two programs, it says which one.
+        let mut two = quiet.clone();
+        two.health.budgets.insert(0, crate::works::BudgetView { agent: "opencode".into(), ..Default::default() });
+        assert_eq!(head(&two).0, format!("claude w{}", &line[1..]));
+        // Chosen by the person.
+        let mut chosen = quiet.clone();
+        chosen.health.budgets[0].reason = "you chose the slow mode, which has no places".into();
+        assert_eq!(head(&chosen).0, "Waits: you chose the slow mode, which has no places.");
+        // Trouble and a person's stop stay what they are; an old page says no plan.
+        for p in [FactoryPage { state: RunState::Held, ..quiet.clone() }, FactoryPage { state: RunState::Paused, ..quiet.clone() }, FactoryPage { emergency: true, ..quiet.clone() }] {
+            assert_eq!(pause(&p), None);
+        }
+        let old = calm(&FactoryPage { fresh: Fresh::At { ms: 0, old_after_ms: 900_000 }, ..quiet }, 900_001);
+        assert!(old.headline.starts_with("? Status is old") && old.sub.is_empty(), "{old:?}");
     }
 
     #[test]

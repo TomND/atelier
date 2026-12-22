@@ -142,7 +142,7 @@ fn body(app: &App, page: &FactoryPage, tile: &TileView, rows: &mut Rows) {
             }
         }
         // The words and the buttons are the ask's own, never the file's.
-        TileBody::Ask { id } => match page.needs.iter().find(|n| n.id == *id) {
+        TileBody::Ask { id } => match page.need(id) {
             Some(need) => rows.item(needs::line(app, need, rows.width)),
             None => rows.text("This question is not open.", fg(GRAY)),
         },

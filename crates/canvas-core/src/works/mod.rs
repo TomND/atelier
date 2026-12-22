@@ -245,6 +245,9 @@ pub enum Action {
     /// Answers an ask as it was at `rev`; `sure`: after the question that
     /// comes before an answer that cannot be undone.
     Answer { need: String, rev: u64, choice: u8, sure: bool },
+    /// Answers these lines of a list: (id, revision), as they stood on the
+    /// screen when the button was drawn.
+    AnswerLines { list: String, lines: Vec<(String, u64)>, choice: u8, sure: bool },
     AskBack(String),
     NeedNote(String),
     Reopen(String),
@@ -283,7 +286,7 @@ impl Action {
         use Action::*;
         matches!(
             self,
-            Answer { .. } | AskBack(_) | NeedNote(_) | Reopen(_) | Propose { .. } | Good(_) | NotRight(_) | EndRound(_) | Undo(_) | Loop { .. } | LoopFeedback(_) | PinTile { .. } | Control(_) | StopNow(_) | Send(_) | Grant { .. } | TakeOver | EndStanding(_)
+            Answer { .. } | AnswerLines { .. } | AskBack(_) | NeedNote(_) | Reopen(_) | Propose { .. } | Good(_) | NotRight(_) | EndRound(_) | Undo(_) | Loop { .. } | LoopFeedback(_) | PinTile { .. } | Control(_) | StopNow(_) | Send(_) | Grant { .. } | TakeOver | EndStanding(_)
         )
     }
 }
@@ -304,7 +307,7 @@ fn refused(app: &App, action: &Action) -> bool {
         return false;
     }
     match action {
-        Action::Answer { .. } | Action::Grant { .. } | Action::TakeOver | Action::Connect(_) | Action::Example { .. } | Action::Loop { act: LoopAct::Up, .. } | Action::Control(ControlAct::EndEmergency) => true,
+        Action::Answer { .. } | Action::AnswerLines { .. } | Action::Grant { .. } | Action::TakeOver | Action::Connect(_) | Action::Example { .. } | Action::Loop { act: LoopAct::Up, .. } | Action::Control(ControlAct::EndEmergency) => true,
         // A pause can end from here, a stop cannot.
         Action::Control(ControlAct::Resume) => data::current(app).is_some_and(|page| page.emergency || page.state == RunState::Stopped),
         Action::Send(op) => op.decides(),
@@ -394,7 +397,7 @@ pub fn run(app: &mut App, action: Action) {
         Action::MarkRead(ids) => app.report_action(ReportAction::MarkRead(ids)),
         Action::NoteFacts(id) => note_facts(app, &id),
         Action::Difference(id) => {
-            if let Some(need) = data::current(app).and_then(|p| p.needs.iter().find(|n| n.id == id)) {
+            if let Some(need) = data::current(app).and_then(|p| p.need(&id)) {
                 let lines = need.difference.clone();
                 info(app, "The difference", lines);
             }
@@ -419,8 +422,9 @@ pub fn run(app: &mut App, action: Action) {
         Action::TellKind(None) => tell::turn(app, 1),
         Action::TellSend => tell::submit(app),
         Action::Answer { need, rev, choice, sure } => needs::give(app, &need, rev, choice, sure),
+        Action::AnswerLines { list, lines, choice, sure } => needs::give_lines(app, &list, lines, choice, sure),
         Action::AskBack(need) => {
-            let title = data::current(app).and_then(|p| p.needs.iter().find(|n| n.id == need)).map(|n| n.title.clone()).unwrap_or_default();
+            let title = data::current(app).and_then(|p| p.need(&need)).map(|n| n.title.clone()).unwrap_or_default();
             form(app, forms::Form::ask_back(&need, &title));
         }
         Action::NeedNote(need) => {
@@ -505,7 +509,7 @@ pub fn run(app: &mut App, action: Action) {
 /// A line of a screen's list, whose detail stands beside it.
 fn is_listed(page: &FactoryPage, screen: Screen, id: &str) -> bool {
     match screen {
-        Screen::Needs => page.needs.iter().any(|n| n.id == id) || page.answered.iter().any(|a| id.strip_prefix("answered:") == Some(&a.id)) || page.ready.iter().any(|r| id.strip_prefix("ready:") == Some(&r.id)),
+        Screen::Needs => page.need(id).is_some() || page.answered.iter().any(|a| id.strip_prefix("answered:") == Some(&a.id)) || page.ready.iter().any(|r| id.strip_prefix("ready:") == Some(&r.id)),
         Screen::Goals => page.goals.iter().any(|g| g.id == id),
         Screen::Loops => page.loops.iter().any(|l| l.id == id),
         _ => false,
@@ -514,7 +518,8 @@ fn is_listed(page: &FactoryPage, screen: Screen, id: &str) -> bool {
 
 /// What was opened on this screen is not in its list.
 fn missing(app: &App, page: &FactoryPage, screen: Screen) -> bool {
-    app.works.target.as_ref().is_some_and(|(s, item)| *s == screen && app.works.selected.get(&screen) == Some(item) && !is_listed(page, screen, item))
+    let line = |item: &str| screen == Screen::Needs && item.strip_prefix("line:").is_some_and(|id| page.list_of(id).is_some());
+    app.works.target.as_ref().is_some_and(|(s, item)| *s == screen && app.works.selected.get(&screen) == Some(item) && !is_listed(page, screen, item) && !line(item))
 }
 
 /// Presses the button that `is` names, for a key. Only a button that is on
@@ -691,7 +696,7 @@ pub fn draw_main(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u1
     let page = Rect { height: area.height - tell, ..area };
     let calm = app.works.screen == Screen::Overview && !app.works.working;
     let width = if calm { page.width.min(CALM) } else { page.width };
-    let rows = page_rows(app, width);
+    let rows = page_rows(app, width).fit(page.height as usize);
     let area_of_rows = Rect { x: page.x + (page.width - width) / 2, width, ..page };
     rows::draw(app, buf, area_of_rows, &rows);
     pages::after(app, area_of_rows);
@@ -703,7 +708,8 @@ pub fn draw_main(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u1
 
 /// The page as text, `width` cells wide (`atelier factory preview`, tests).
 pub fn text(app: &App, width: u16) -> Vec<String> {
-    page_rows(app, width).into_lines()
+    let rows = page_rows(app, width);
+    if width < overview::NORMAL { rows.fit(0).into_lines() } else { rows.into_lines() }
 }
 
 /// The screen shown: its first lines, then the rest, dimmed under "what it

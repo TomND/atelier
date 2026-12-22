@@ -264,6 +264,14 @@ pub fn build_id() -> &'static str {
     })
 }
 
+/// Reads and hashes the program on a thread of its own, beside the rest of a start.
+pub fn build_ahead() {
+    // Without the thread the first [`build_id`] does it.
+    let _ = std::thread::Builder::new().name("build".into()).spawn(|| {
+        build_id();
+    });
+}
+
 pub fn now_ms() -> u64 {
     crate::clock::wall_ms()
 }

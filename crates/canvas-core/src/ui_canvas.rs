@@ -846,6 +846,7 @@ pub fn canvas_model(app: &mut App, area: Rect) -> CanvasModel {
     let far = level == crate::levels::Level::Far;
     // Known once a frame: what is folded and the cards both ask for it.
     app.levels.resting = None;
+    app.levels.places = Some(app.doc.group_places());
     app.levels.resting = (level != crate::levels::Level::Near).then(|| app.resting_groups(app.visual_now()));
     let frame = app.visual_frame();
     app.prepare_effects();
@@ -900,7 +901,7 @@ pub fn canvas_model(app: &mut App, area: Rect) -> CanvasModel {
     model.glow = app.working_glow(clock_ms, &frame, &node_rect, visible);
 
     let mut member_counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for group in app.doc.groups_by_node().into_values() {
+    for (_, group) in app.boxes_in_groups() {
         *member_counts.entry(group.id.as_str()).or_default() += 1;
     }
     let mut chip_hits: Vec<(Rect, crate::dialogs::Hit)> = Vec::new();
@@ -1080,6 +1081,7 @@ pub fn canvas_model(app: &mut App, area: Rect) -> CanvasModel {
     }
     model.effects = effects;
     app.layout.hits.extend(chip_hits);
+    app.levels.places = None;
     model
 }
 
