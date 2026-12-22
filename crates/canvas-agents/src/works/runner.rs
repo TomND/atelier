@@ -33,6 +33,9 @@ const TAIL_LINE: usize = 400;
 
 const POLL: Duration = Duration::from_millis(50);
 const LOOK: Duration = Duration::from_secs(1);
+/// So many looks in a row must miss the claim: a program that restores files
+/// can take it away for a moment.
+const MISSED: u32 = 4;
 const TREE: Duration = Duration::from_secs(2);
 const BEAT: Duration = Duration::from_secs(10);
 /// More than this between two looks is sleep of the computer, not work.
@@ -273,10 +276,35 @@ impl Output {
 enum Ending {
     Exit(ExitStatus),
     Stopped,
-    /// The claim of this runner is gone, or another one's is in its place.
+    /// The claim of this runner is gone for good, or another one's is in its place.
     Unclaimed,
     OverTime,
     Lost(String),
+}
+
+/// How often the claim was not there.
+#[derive(Default)]
+struct Missed(u32);
+
+impl Missed {
+    /// Whether the run is lost. While `live/<id>.json` names this runner, no
+    /// second one starts the worker, so there is time for another look.
+    fn lost(&mut self, dir: &Path, own: &Claim) -> bool {
+        let found = match spawn::read::<Claim>(&dir.join(spawn::CLAIM)) {
+            Ok(Some(claim)) if claim == *own => None,
+            // A claim that cannot be read now is still there.
+            Err(_) => None,
+            Ok(found) => Some(found),
+        };
+        let Some(found) = found else {
+            self.0 = 0;
+            return false;
+        };
+        self.0 += 1;
+        let another = found.is_some_and(|claim| !claim.void && process::is(claim.pid, &claim.identity));
+        let guarded = !matches!(spawn::read::<Claim>(&spawn::record_path(dir)), Ok(record) if record.as_ref() != Some(own));
+        another || !guarded || self.0 >= MISSED
+    }
 }
 
 /// Waits for `child`, with signs of life, until it ends, a stop file is
@@ -286,6 +314,7 @@ fn wait(run: &Run, child: &mut Child, limit_ms: u64, tree: &mut Tree, signs: &mu
     let mut active = Duration::ZERO;
     let mut last = Instant::now();
     let mut look = last;
+    let mut missed = Missed::default();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ending::Exit(status),
@@ -303,8 +332,7 @@ fn wait(run: &Run, child: &mut Child, limit_ms: u64, tree: &mut Tree, signs: &mu
             if stopped(run.dir) {
                 return Ending::Stopped;
             }
-            // A claim that cannot be read now is still there.
-            if matches!(spawn::holds(run.dir, run.own), Ok(Hold::Gone | Hold::Other)) {
+            if missed.lost(run.dir, run.own) {
                 return Ending::Unclaimed;
             }
         }
@@ -587,6 +615,46 @@ mod tests {
         assert_eq!(spawn::result_of(&temp).unwrap().tail, "end");
         drop(Room::take(&temp).unwrap());
         assert_eq!(std::fs::read_dir(&*temp).unwrap().count(), 1, "a runner that lost leaves nothing");
+    }
+
+    #[test]
+    fn a_claim_is_lost_after_some_looks_and_at_once_when_another_one_could_start() {
+        let temp = Temp::new("missed");
+        let dir = temp.join("runs").join("r1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid = std::process::id();
+        let own = Claim { v: spawn::VERSION, pid, identity: process::identity(pid).unwrap(), at_ms: 1, ..Claim::default() };
+        assert!(spawn::claim(&dir, &own).unwrap() && spawn::record(&dir, &own).unwrap());
+        let claim = dir.join(spawn::CLAIM);
+        let put = |of: &Claim| std::fs::write(&claim, serde_json::to_vec(of).unwrap()).unwrap();
+        let mut missed = Missed::default();
+        let mut looks = |n: u32| (0..n).filter(|_| missed.lost(&dir, &own)).count();
+        assert_eq!(looks(9), 0);
+        // Away for less than that, and back; then damaged: it is there.
+        std::fs::remove_file(&claim).unwrap();
+        assert_eq!(looks(MISSED - 1), 0);
+        put(&own);
+        assert_eq!(looks(1), 0);
+        std::fs::write(&claim, "{").unwrap();
+        assert_eq!(looks(9), 0);
+        // The claim of a runner that is dead.
+        put(&Claim { identity: "1".into(), ..own.clone() });
+        assert_eq!(looks(MISSED), 1);
+        put(&own);
+        assert_eq!(looks(1), 0);
+        std::fs::remove_file(&claim).unwrap();
+        assert_eq!(looks(MISSED), 1);
+        // Another one lives (a start later of this very process).
+        put(&own);
+        assert_eq!(looks(1), 0);
+        put(&Claim { at_ms: 2, ..own.clone() });
+        assert_eq!(looks(1), 1);
+        // Without the record nothing holds a second runner back.
+        put(&own);
+        assert_eq!(looks(1), 0);
+        std::fs::remove_file(&claim).unwrap();
+        spawn::forget(&dir);
+        assert_eq!(looks(1), 1);
     }
 
     #[test]

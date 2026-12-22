@@ -16,11 +16,11 @@ use canvas_model::works::keeper::trust::Approval;
 use canvas_model::works::keeper::watched;
 use canvas_model::works::keeper::asks::{Asks, is_open};
 use canvas_model::works::keeper::standing::StandingAction;
-use canvas_model::works::keeper::state::{Act, Beat, Engine as Course, Facts, KeeperState, PersonAct, RunFact, RunRec};
+use canvas_model::works::keeper::state::{Act, Engine as Course, Facts, KeeperState, PersonAct, RunFact, RunRec};
 use canvas_model::works::{Ask, ControlAct, Finding, NewAsk, Op, QueueAct, RunState, TellKind, WatchedStatus, key};
 use serde_json::{Value, json};
 
-use super::engine::{Factory, Tick, without_times};
+use super::engine::{Factory, Tick};
 use super::lock::{Engine, Held, Owner};
 use super::outward::StatusFile;
 use super::person::without_factory;
@@ -712,19 +712,58 @@ pub struct View {
 impl View {
     /// Whether a page of `other` would show the same: only times differ.
     pub fn same(&self, other: &View) -> bool {
-        let facts = |view: &View| {
-            view.facts.as_deref().cloned().map(|mut facts| {
-                facts.runs.values_mut().filter(|run| matches!(run, RunFact::Live(_))).for_each(|run| *run = RunFact::Live(Beat::default()));
-                facts
-            })
-        };
-        let keeper = |view: &View| view.keeper.as_deref().map(without_times);
         self.reg == other.reg
             && (self.state, &self.summary, &self.health, &self.unread, &self.findings, &self.asks, &self.to_approve) == (other.state, &other.summary, &other.health, &other.unread, &other.findings, &other.asks, &other.to_approve)
-            && (&self.watched, &self.file) == (&other.watched, &other.file)
-            && keeper(self) == keeper(other)
-            && facts(self) == facts(other)
+            && both(&self.watched, &other.watched, PartialEq::eq)
+            && both(&self.file, &other.file, PartialEq::eq)
+            && both(&self.keeper, &other.keeper, same_state)
+            && both(&self.facts, &other.facts, same_facts)
     }
+}
+
+/// Two that may be the same one, which needs no look.
+fn both<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>, same: impl Fn(&T, &T) -> bool) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || same(a, b),
+        (a, b) => a.is_none() && b.is_none(),
+    }
+}
+
+/// Compares fields without a copy. Each field is named, so that a new one does
+/// not compile until somebody says on which side it is.
+macro_rules! equal {
+    ($of:ident, $a:expr, $b:expr, [$($field:ident)*], not [$($other:ident)*]) => {{
+        let ($of { $($field,)* $($other: _,)* }, b) = ($a, $b);
+        true $(&& *$field == b.$field)*
+    }};
+}
+
+fn same_map<T>(a: &BTreeMap<String, T>, b: &BTreeMap<String, T>, same: impl Fn(&T, &T) -> bool) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|((i, x), (j, y))| i == j && same(x, y))
+}
+
+/// The number of a guard and the beat of a run change at each look: what the
+/// Keeper makes of them is in its state.
+fn same_facts(a: &Facts, b: &Facts) -> bool {
+    equal!(Facts, a, b, [file waits approved items sessions seen resources meters live_request stop acts asks standing passed done refused events], not [runs guards])
+        && same_map(&a.runs, &b.runs, |x, y| matches!((x, y), (RunFact::Live(_), RunFact::Live(_))) || x == y)
+        && same_map(&a.guards, &b.guards, |x, y| x.is_some() == y.is_some())
+}
+
+fn same_state(a: &KeeperState, b: &KeeperState) -> bool {
+    equal!(
+        KeeperState, a, b,
+        [version owner engine emergency emergency_ended approved items loops due retired budgets resources guards planner live live_last learned failures alerts outbox steps asked heard ask_seen acts goal_turn line loop_had closed brief_day next_run slow],
+        not [seq active_ms last_mono_ms runs]
+    ) && same_map(&a.runs, &b.runs, same_run)
+}
+
+fn same_run(a: &RunRec, b: &RunRec) -> bool {
+    equal!(
+        RunRec, a, b,
+        [phase item loop_id role stage agent program model effort folder limit_ms uses care goal finding started_ms started_active asked_active asked_again standing yes kill kill_active resume again whys due seen unknown_since unknown],
+        not [beat beat_active_ms]
+    )
 }
 
 impl Factories {
@@ -861,6 +900,7 @@ mod tests {
     use std::sync::Mutex;
 
     use canvas_model::todos::{Ctx, Level, NewTodo, Status, TodoBook, TodoOp};
+    use canvas_model::works::keeper::state::Beat;
     use canvas_model::works::ops::StandingAct;
     use canvas_model::works::LoopAct;
 
@@ -1026,6 +1066,26 @@ mod tests {
         host.factories.get_mut(&key).unwrap().1 = One::Held { why: "a test".into(), at_ms: 0 };
         host.tick();
         assert_eq!(host.views()[0].state, RunState::Stopped, "{:?}", host.views()[0]);
+    }
+
+    #[test]
+    fn a_number_that_changes_at_each_look_is_no_change() {
+        let facts = |free: Option<f64>, waits: &str, pid: u64| {
+            let mut facts = Facts { waits: vec![waits.into()], ..Facts::default() };
+            facts.guards.insert("memory".into(), free);
+            facts.runs.insert("r1".into(), RunFact::Live(Beat { bytes: pid, ..Beat::default() }));
+            facts
+        };
+        let first = facts(Some(8.5), "", 1);
+        assert!(same_facts(&first, &facts(Some(8.4), "", 2)));
+        assert!(!same_facts(&first, &facts(None, "", 1)) && !same_facts(&first, &facts(Some(8.5), "agent x is new", 1)));
+        let state = |seq: u64, beat: u64, stage: &str| {
+            let mut state = KeeperState { seq, ..KeeperState::default() };
+            state.runs.insert("r1".into(), RunRec { beat_active_ms: beat, stage: stage.into(), ..RunRec::default() });
+            state
+        };
+        assert!(same_state(&state(1, 1, "build"), &state(2, 2, "build")));
+        assert!(!same_state(&state(1, 1, "build"), &state(1, 1, "check")));
     }
 
     #[test]

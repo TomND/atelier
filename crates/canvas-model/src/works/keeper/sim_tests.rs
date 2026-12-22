@@ -1693,6 +1693,28 @@ fn the_last_word_after_the_start_stops_the_run_and_says_what_it_did() {
 }
 
 #[test]
+fn a_late_no_to_the_start_leaves_the_question_about_the_finished_work() {
+    for then in [None, Some(1), Some(2)] {
+        let (mut s, id) = yes_and_running();
+        s.end(&id, Outcome::Good, Some(good()));
+        s.tick();
+        assert_eq!(s.asks(), ["A: is this right?"]);
+        take_back(&mut s, then);
+        s.wait(MIN);
+        if then == Some(2) {
+            assert!(!s.has("A") && s.asks().is_empty(), "cancelled");
+            continue;
+        }
+        s.queue_act("A", QueueAct::Release);
+        s.wait(MIN);
+        assert_eq!(s.asks(), ["A: is this right?"], "{then:?}");
+        s.answer(Some(0), "");
+        s.tick();
+        assert!(!s.has("A"), "{then:?}: {}", s.waits("A"));
+    }
+}
+
+#[test]
 fn an_approval_that_ends_and_put_aside_stop_the_run_too() {
     let mut s = sim().no_planner().stage("build", 1).step("A").approve(push("origin", "main"));
     s.state.items.entry("A".into()).or_default().hint.action = Some(push("origin", "main"));

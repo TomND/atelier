@@ -147,6 +147,13 @@ impl Factory {
         serde_json::from_slice(&std::fs::read(todos_cli::book_path(&self.instance.home, CANVAS)).ok()?).ok()
     }
 
+    fn asks(&self) -> Vec<Value> {
+        match store::load::<Value>(&self.works().join("asks.json"), 1) {
+            store::Loaded::Good(kept) => kept["value"]["list"].as_array().cloned().unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
     fn lines(&self, file: &str) -> Vec<String> {
         std::fs::read_to_string(self.root.join(file)).unwrap_or_default().lines().map(str::to_owned).collect()
     }
@@ -177,6 +184,7 @@ impl Factory {
         let log = std::fs::read_to_string(todos_cli::todos_dir(&self.instance.home, CANVAS).join("log.jsonl")).unwrap_or_default();
         let mut lines: Vec<String> = log.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).filter(|line| line["key"].as_str().is_some_and(|key| !key.is_empty())).map(|line| format!("{} {}", line["key"], line["op"])).collect();
         let all = lines.len();
+        assert!(all > 0, "{what}: no line of the Keeper\n{log}");
         lines.sort();
         lines.dedup();
         assert_eq!(lines.len(), all, "{what}\n{log}");
@@ -472,10 +480,8 @@ fn two_stages_never_use_one_screen_at_a_time() {
 #[test]
 fn a_usage_limit_pauses_one_program_and_goes_on() {
     let (t, conn) = one_step(
-        |t| {
-            let soon = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 8;
-            json!({ "append": t.root.join("workers").display().to_string(), "print": format!("Claude AI usage limit reached|{soon}"), "exit": 1 })
-        },
+        // The time counts from the moment when it says so.
+        |t| json!({ "append": t.root.join("workers").display().to_string(), "limit_in_s": 8, "exit": 1 }),
         "",
     );
     let state = t.until("the pause of the program", || t.state().filter(|state| state.budgets.values().any(|budget| budget.hold.is_some())));
@@ -514,6 +520,67 @@ fn a_handover_and_back() {
     assert!(t.answer("go").0);
     t.finished();
     assert_eq!(t.workers().len(), 2, "only the new step");
+    t.stop(conn);
+}
+
+/// The question is there once, and the yes ends the step without another run.
+#[test]
+fn a_question_is_asked_once() {
+    let (t, conn) = one_step(
+        |t| {
+            let mut worker = t.worker(100);
+            worker["report"]["hint"] = json!({ "undo": true, "changes_decision": true });
+            worker
+        },
+        "ask-saved",
+    );
+    t.dead();
+    drop(conn);
+    let conn = t.start(&t.worker(100), "");
+    t.route(&conn);
+    t.until("the question in the state", || t.state().filter(|state| state.outbox.iter().all(|effect| matches!(effect.what, What::Brief(_))) && !state.asked.is_empty()));
+    let asks = t.asks();
+    assert_eq!((asks.len(), &asks[0]["times"], t.workers().len()), (1, &json!(1), 1), "{asks:?}");
+    t.op(&conn, "yes", json!({ "op": "answer", "need": asks[0]["id"], "rev": asks[0]["rev"], "choice": 0, "note": "" }));
+    let (ok, why) = t.answer("yes");
+    assert!(ok, "{why}");
+    t.finished();
+    assert_eq!((t.asks().len(), t.workers().len()), (1, 1));
+    t.stop(conn);
+}
+
+/// A default that the factory takes itself: once, and it says that it did.
+#[test]
+fn a_default_is_taken_once() {
+    let t = Factory::new("Paint app");
+    t.file(STAGE);
+    let conn = t.start(&t.worker(100), "");
+    t.fill(&conn, &[]);
+    t.connect(&conn);
+    assert!(t.answer("connect").0);
+    const HOUR: u64 = 60 * 60 * 1_000;
+    let ask = json!({ "kind": "decide", "title": "Which blue?", "choices": ["Light", "Dark"], "default_choice": 1, "default_after_ms": HOUR, "undo": true });
+    let said = prs_cli::ask_from(&t.instance.home, canvas_model::works::ASK_REQUEST, "", json!({ "op": "new", "factory": key(CANVAS, "g1"), "ask": ask })).unwrap().expect("an answer");
+    assert!(said.ok, "{}", said.message);
+    t.until("the question in the state", || t.state().filter(|state| !state.ask_seen.is_empty()));
+    assert!(t.asks()[0]["answer"].is_null(), "not before its time");
+    t.stop(conn);
+    // Two hours go by, on both clocks.
+    t.change_state(|state| state.active_ms += 2 * HOUR);
+    let path = t.works().join("asks.json");
+    let store::Loaded::Good(mut kept) = store::load::<Value>(&path, 1) else { panic!("the asks") };
+    let at = &mut kept["value"]["list"][0]["at_ms"];
+    *at = (at.as_u64().unwrap() - 2 * HOUR).into();
+    store::save(&path, &kept).unwrap();
+    let conn = t.start(&t.worker(100), "default-taken");
+    t.route(&conn);
+    t.dead();
+    drop(conn);
+    let conn = t.start(&t.worker(100), "");
+    t.route(&conn);
+    t.until("the end of the effect", || t.state().filter(|state| state.outbox.iter().all(|effect| matches!(effect.what, What::Brief(_)))));
+    let asks = t.asks();
+    assert_eq!((asks.len(), &asks[0]["answer"]["choice"], &asks[0]["answer"]["taken"], &asks[0]["rev"]), (1, &json!(1), &json!(true), &json!(1)), "{asks:?}");
     t.stop(conn);
 }
 
