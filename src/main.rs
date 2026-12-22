@@ -324,7 +324,8 @@ REVIEW FOLLOW-UPS (a canvas-wide agent messages the authors of PRs you reviewed;
                                         reviews, their messages, watched conversations and requests
 
 FACTORIES (a group's work done by agents, from its .canvas/factory.yaml)
-  atelier factory status         every connected factory: its state and what is wrong
+  atelier factory status         every connected factory: its state and what is wrong (--format json;
+                                        `factory list` is the same)
   atelier factory request TEXT   a new request for the factory
   atelier factory pause|resume|stop
                                         pause: runs finish; stop: runs end too
@@ -791,7 +792,7 @@ fn real_main() -> Result<()> {
             let options = canvas_agents::todos_cli::options_with_canvas(words, &args.rest, args.canvas.as_deref());
             canvas_agents::todos_cli::run(&instance.home, words, &options, &args.flags)
         }
-        ["factory", words @ ..] => canvas_agents::works::cli::run(&instance.home, words, &args.flags, option("factory")),
+        ["factory", words @ ..] => canvas_agents::works::cli::run(&instance.home, words, &args.flags, option("factory"), option("format").is_some_and(|f| f.eq_ignore_ascii_case("json"))),
         ["note", words @ ..] => canvas_agents::notes_cli::run(&instance.home, words, &args.rest, &args.flags),
         ["pr", "track", url] => prs_cli::track(&instance.home, url, option("session"), option("title")),
         ["pr", "untrack", url] => prs_cli::untrack(&instance.home, url),
