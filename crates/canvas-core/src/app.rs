@@ -2362,7 +2362,10 @@ impl App {
             ServiceMsg::Placements { term, placements } => self.views.entry(term).or_default().set_placements(placements),
             ServiceMsg::Notification { term, title, body } => self.on_notification(&term, &title, &body),
             ServiceMsg::Reports { json } => self.on_reports(&json),
-            ServiceMsg::Works { json } => self.works.on_message(&json, Instant::now()),
+            ServiceMsg::Works { json } => {
+                self.works.canvas = self.doc.canvas_id.clone().unwrap_or_default();
+                self.works.on_message(&json, Instant::now());
+            }
             ServiceMsg::Ready { .. }
             | ServiceMsg::Ready8 { .. }
             | ServiceMsg::Heartbeat { .. }

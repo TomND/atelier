@@ -13,7 +13,8 @@
 //!
 //! **Compatibility.** Every field may be missing and is not written while it
 //! has its default. Enums that travel or are stored end in `Unknown`: a word
-//! of a newer version loads as that, and everything beside it stays.
+//! of a newer version loads as that, and everything beside it stays. Numbers
+//! that are not finite never make a page or a record unreadable (`finite`).
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -50,6 +51,7 @@ pub mod ask;
 pub mod calm;
 pub mod file;
 pub mod keeper;
+mod finite;
 pub mod loops;
 pub mod ops;
 pub mod page;
