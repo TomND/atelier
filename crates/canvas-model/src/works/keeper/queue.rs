@@ -209,6 +209,13 @@ data! {
         pub logged: Option<(String, String, String)>,
         /// Every proof that it gave.
         pub proofs: Vec<Proof>,
+        /// Active time when its worker was asked for what the report did not
+        /// say: one time for each stage.
+        pub unclear: Option<u64>,
+        /// Requests: how many of its steps ended without a proof, and how many
+        /// without a word on whether they are easy to undo.
+        pub unproven: u32,
+        pub unsaid: u32,
         /// Paused at a limit: the hold (program, number) that the sender knows.
         pub sender_told: Option<(String, u32)>,
         /// The time of the last verdict of a person that was seen: each one

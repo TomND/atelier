@@ -7,7 +7,7 @@ use crate::works::{AskKind, BudgetMode, Lane, LoopRun, LoopWord, NewAsk};
 
 use super::budget::{Places, Who};
 use super::decide::{Core, next_stage, role_stage};
-use super::ends::{CHANGED, NO_YES, ONLY_START};
+use super::ends::{CHANGED, NO_YES, ONLY_START, WORDS_LIMIT_MS};
 use super::guards::holds;
 use super::lanes::{hard_limit, is_act, since_yes, stake_words, stakes, yes_for};
 use super::planner::{self, PlanWhy};
@@ -681,10 +681,17 @@ impl Core<'_> {
         }
         // The conversation goes on when the last run did not fail, with the
         // same agent.
-        let goes_on = matches!(rec.last, Some(Again::Interrupted(_) | Again::Partial(_) | Again::CheckFailed(_) | Again::Flagged(_)));
+        let goes_on = matches!(rec.last, Some(Again::Interrupted(_) | Again::Partial(_) | Again::CheckFailed(_) | Again::Flagged(_) | Again::Unclear(_)));
         let resume = rec.session.as_ref().filter(|(agent, _)| goes_on && !checker && !rec.crashed_resume && *agent == with.agent).map(|(_, id)| id.clone());
+        let words_only = matches!(rec.last, Some(Again::Unclear(_)));
+        if words_only && resume.is_none() {
+            // Another worker would do the work again.
+            self.no_words(&item.id);
+            return false;
+        }
+        let limit_ms = if words_only { if with.limit_ms == 0 { WORDS_LIMIT_MS } else { with.limit_ms.min(WORDS_LIMIT_MS) } } else { with.limit_ms };
         let role = if checker { Role::Checker } else { Role::Maker };
-        self.start(id, RunRec { item: Some(item.id.clone()), role, stage: rec.stage.clone(), agent: with.agent, program: with.program, model: with.model, effort: with.effort, folder: with.folder, limit_ms: with.limit_ms, uses, care, goal: item.class == ItemClass::Goal, finding: item.class == ItemClass::Finding, standing: approval, yes: rec.yes.clone().filter(|_| said_yes(item, rec)), resume, again: rec.last.clone(), ..RunRec::default() });
+        self.start(id, RunRec { item: Some(item.id.clone()), role, stage: rec.stage.clone(), agent: with.agent, program: with.program, model: with.model, effort: with.effort, folder: with.folder, limit_ms, uses, care, goal: item.class == ItemClass::Goal, finding: item.class == ItemClass::Finding, standing: approval, yes: rec.yes.clone().filter(|_| said_yes(item, rec)), resume, again: rec.last.clone(), ..RunRec::default() });
         if let Some(rec) = self.s.items.get_mut(&item.id) {
             rec.logged = None;
         }

@@ -12,7 +12,7 @@ use super::queue::{ItemClass, ItemRec, NeedState};
 use super::sim::{Sim, good, push, sim};
 use super::standing::StandingAction;
 use super::state::{KeeperState, Outcome, Role, What, Why};
-use super::talk::{PlannedStep, Report, Word};
+use super::talk::{Again, PlannedStep, Report, Word};
 
 fn merge() -> StandingAction {
     StandingAction::MergeAfter { target: "main".into(), check: "tests".into() }
@@ -828,4 +828,210 @@ fn a_meter_that_is_silent_for_long_is_said_one_time() {
     }
     let said = s.alerts();
     assert!(said.len() == 1 && said[0].contains("meter") && said[0].contains("estimate"), "{said:?}");
+}
+
+/// A maker's report that forgets the proof, or whether it is easy to undo.
+fn forgetful(proof: bool, undo: bool) -> Report {
+    let mut report = good();
+    report.line = "the button is blue".into();
+    if !proof {
+        report.proof.clear();
+    }
+    if !undo {
+        report.hint.undo = None;
+    }
+    report
+}
+
+/// The step of a request, or of a goal, in work: its conversation is known.
+fn in_work(parent: Level) -> Sim {
+    let mut s = sim().stage("build", 1);
+    s.auto = false;
+    s.unit("R", parent);
+    let steps: Vec<String> = (0..3).map(|n| format!("A{n}")).collect();
+    for id in &steps {
+        s.add(id, ItemClass::Goal).parent = Some("R".into());
+        (s.item(id).goal, s.item(id).owner) = (Some("R".into()), parent == Level::Request);
+    }
+    s.item("A1").needs = vec![("A0".into(), NeedState::Open)];
+    s.item("A2").needs = vec![("A1".into(), NeedState::Open)];
+    s.tick();
+    let run = s.state.runs.iter().find(|(_, r)| r.item.as_deref() == Some("A0")).expect("A0 is in work").0.clone();
+    s.facts.sessions.insert(run, "talk".into());
+    s.tick();
+    s
+}
+
+fn ends(s: &mut Sim, id: &str, outcome: Outcome, report: Option<Report>) {
+    let run = s.state.runs.iter().find(|(_, r)| r.active() && r.item.as_deref() == Some(id)).unwrap_or_else(|| panic!("{id} is not in work: {}", s.waits(id))).0.clone();
+    s.end(&run, outcome, report);
+    s.tick();
+    s.tick();
+}
+
+fn run_of<'a>(s: &'a Sim, id: &str) -> Option<&'a super::state::RunRec> {
+    s.state.runs.values().find(|r| r.active() && r.item.as_deref() == Some(id))
+}
+
+#[test]
+fn a_report_without_proof_goes_back_to_its_worker_one_time() {
+    for (proof, undo) in [(false, true), (true, false), (false, false)] {
+        let mut s = in_work(Level::Goal);
+        ends(&mut s, "A0", Outcome::Good, Some(forgetful(proof, undo)));
+        let run = run_of(&s, "A0").expect("the same worker").clone();
+        let Some(Again::Unclear(what)) = &run.again else { panic!("{:?}", run.again) };
+        assert_eq!((what.contains("proof"), what.contains("undo")), (!proof, !undo), "{what}");
+        assert_eq!((run.resume.as_deref(), run.limit_ms <= 5 * MIN, s.state.items["A0"].tries), (Some("talk"), true, 0));
+        assert_eq!(s.effects_with("unclear:").iter().filter(|(_, w)| format!("{w:?}").contains("asked for proof")).count(), 1, "the history says it");
+        assert!(s.asks().is_empty());
+        // It says it: the work goes on as if it had been said at once.
+        ends(&mut s, "A0", Outcome::Good, Some(good()));
+        assert!(s.asks().is_empty() && judged(&s) == ["A0"], "{:?}", s.asks());
+        assert_eq!(s.state.items["A0"].said, "the button is blue");
+    }
+}
+
+#[test]
+fn a_worker_that_does_not_say_it_is_not_asked_again() {
+    let ways: [(Outcome, Option<Report>); 5] = [(Outcome::Good, Some(forgetful(false, false))), (Outcome::Good, None), (Outcome::Crashed("it fell over".into()), None), (Outcome::OverTime, None), (Outcome::Interrupted, None)];
+    for (outcome, report) in ways {
+        // In a request it goes on, and nobody is asked.
+        let mut s = in_work(Level::Request);
+        ends(&mut s, "A0", Outcome::Good, Some(forgetful(false, false)));
+        assert!(run_of(&s, "A0").is_some_and(|r| r.again.is_some()));
+        ends(&mut s, "A0", outcome.clone(), report.clone());
+        assert!(s.asks().is_empty() && judged(&s).is_empty() && run_of(&s, "A0").is_none(), "{outcome:?}: {:?} {}", s.asks(), s.waits("A0"));
+        assert_eq!((s.effects_with("done:A0").len(), s.state.items["R"].unproven, s.state.items["R"].unsaid), (1, 1, 1), "{outcome:?}");
+        assert!(!s.state.failures.iter().any(|f| f.item == "A0"), "no try: {outcome:?}");
+        // Under a goal nobody else judges it: the person is asked.
+        let mut s = in_work(Level::Goal);
+        ends(&mut s, "A0", Outcome::Good, Some(forgetful(false, false)));
+        ends(&mut s, "A0", outcome, report);
+        assert_eq!(s.asks().len(), 1, "{:?}", s.asks());
+    }
+}
+
+#[test]
+fn a_request_says_one_time_how_much_has_no_proof() {
+    let mut s = in_work(Level::Request);
+    for id in ["A0", "A1", "A2"] {
+        s.item(id).needs.clear();
+        s.tick();
+        let forgets = id != "A1";
+        ends(&mut s, id, Outcome::Good, Some(if forgets { forgetful(false, true) } else { Report { lane: Some(Lane::Do), ..good() } }));
+        while run_of(&s, id).is_some() {
+            ends(&mut s, id, Outcome::Good, Some(forgetful(false, true)));
+        }
+        s.facts.items.retain(|i| i.id != id);
+        s.item("R").closed_steps += 1;
+        s.tick();
+    }
+    s.item("R").open_steps = 0;
+    s.busy(HOUR);
+    while s.state.runs.values().any(|r| r.active()) && judged(&s).last() != Some(&"R") {
+        s.plan(&[]);
+        s.busy(HOUR);
+    }
+    let texts: Vec<String> = s.effects_with("submit:R").iter().map(|(_, w)| format!("{w:?}")).collect();
+    assert!(texts.len() == 1 && texts[0].contains("No proof given for 2 steps."), "{texts:?}");
+    assert!(s.asks().is_empty(), "{:?}", s.asks());
+}
+
+#[test]
+fn what_cannot_be_undone_still_asks_at_its_step() {
+    let hard: [fn(&mut LaneHint); 5] = [|h| h.undo = Some(false), |h| h.money = true, |h| h.large = true, |h| h.new_feature = true, |h| h.publishes = true];
+    for (n, set) in hard.into_iter().enumerate() {
+        let mut s = in_work(Level::Request);
+        let mut report = forgetful(false, false);
+        set(&mut report.hint);
+        ends(&mut s, "A0", Outcome::Good, Some(report.clone()));
+        if let Some(run) = run_of(&s, "A0") {
+            assert!(!matches!(n, 1 | 4), "a hard limit is never sent back: {run:?}");
+            ends(&mut s, "A0", Outcome::Good, Some(report));
+        }
+        assert_eq!((s.asks().len(), s.effects_with("done:A0").len()), (1, 0), "{n} {:?}", s.asks());
+    }
+}
+
+#[test]
+fn finished_work_does_not_wait_long_for_words() {
+    // Its program rests: the short request has no place.
+    let mut s = in_work(Level::Request);
+    s.state.items.get_mut("A0").unwrap().not_before_ms = Some(s.clock.wall_ms + 5 * HOUR);
+    ends(&mut s, "A0", Outcome::Good, Some(forgetful(false, false)));
+    assert!(run_of(&s, "A0").is_none() && s.effects_with("done:A0").is_empty(), "{}", s.waits("A0"));
+    s.busy(15 * MIN);
+    assert_eq!((s.effects_with("done:A0").len(), s.asks().len()), (1, 0));
+    // Without a conversation to continue nobody does the work again.
+    let mut s = in_work(Level::Request);
+    s.state.items.get_mut("A0").unwrap().session = None;
+    s.facts.sessions.clear();
+    ends(&mut s, "A0", Outcome::Good, Some(forgetful(false, false)));
+    assert_eq!((s.effects_with("done:A0").len(), s.asks().len()), (1, 0));
+}
+
+/// Many finished steps of a goal that nobody can judge but the person.
+fn many(count: usize) -> Sim {
+    let mut s = sim().stage("build", 30);
+    s.unit("G", Level::Goal);
+    for n in 0..count {
+        let id = format!("A{n}");
+        s.add(&id, ItemClass::Goal).goal = Some("G".into());
+        s.add(&format!("B{n}"), ItemClass::Goal).needs = vec![(id, NeedState::Open)];
+    }
+    s.tick();
+    for n in 0..count {
+        ends(&mut s, &format!("A{n}"), Outcome::Good, Some(forgetful(true, false)));
+    }
+    s
+}
+
+#[test]
+fn many_questions_of_one_kind_are_one_with_a_list() {
+    use super::asks::{LIST_FROM, LIST_LINES};
+    let lists = |s: &Sim| super::decide::ask_lists(&s.state, &s.facts, &s.clock);
+    assert!(lists(&many(LIST_FROM - 1)).is_empty());
+    let mut s = many(LIST_FROM + 1);
+    let list = lists(&s).remove(0);
+    assert_eq!((list.kind.as_str(), list.lines.len(), list.more, list.lines[0].holds), ("finished", LIST_FROM + 1, 0, 1));
+    assert!(s.state.runs.values().all(|r| !r.active() || r.item.is_none()) && list.first, "nothing else goes on: {list:?}");
+    // One line alone: what waits for it goes on, and the others stay.
+    let person = crate::todos::Actor::human();
+    let now = s.clock.wall_ms;
+    let one = &list.lines[0];
+    s.facts.asks.answer(&one.ask, one.rev, Some(1), "make it green", &person, now).unwrap();
+    s.tick();
+    assert!(works(&s, &one.todo), "{}", s.waits(&one.todo));
+    let after = lists(&s).remove(0);
+    assert_eq!((after.lines.len(), after.first), (LIST_FROM, false), "something goes on");
+    // All that the person saw: a line that came later, or changed, is not in it.
+    let seen: Vec<(String, u64)> = after.lines[1..].iter().map(|l| (l.ask.clone(), l.rev)).collect();
+    let mut wrong = seen.clone();
+    wrong[0].1 += 1;
+    let said = s.facts.asks.answer_lines(&wrong, 0, "", &person, now);
+    assert_eq!(said.iter().filter(|(_, a)| a.is_ok()).count(), seen.len() - 1);
+    assert!(said[0].1.is_err());
+    s.tick();
+    s.tick();
+    for line in &after.lines[2..] {
+        assert_eq!(s.effects_with(&format!("accepted:{}:", line.todo)).len(), 1, "each todo has its own answer");
+    }
+    assert_eq!(s.asks().len(), 2, "the one that was not seen, and the one that changed: {:?}", s.asks());
+    // A long list says how many it does not show.
+    let long = lists(&many(LIST_LINES + 3)).remove(0);
+    assert_eq!((long.lines.len(), long.more), (LIST_LINES, 3));
+}
+
+#[test]
+fn a_hard_limit_is_never_a_line_of_a_list() {
+    let mut s = many(6);
+    s.add("M", ItemClass::Goal);
+    s.state.items.entry("M".into()).or_default().hint = LaneHint { money: true, ..LaneHint::default() };
+    s.tick();
+    let hard = s.facts.asks.list.iter().find(|a| a.new.todo == "M").expect("it is asked").clone();
+    let lists = s.facts.asks.lists();
+    assert!(lists.iter().all(|l| l.lines.iter().all(|line| line.ask != hard.id)));
+    let said = s.facts.asks.answer_lines(&[(lists[0].lines[0].ask.clone(), lists[0].lines[0].rev), (hard.id.clone(), hard.rev)], 0, "", &crate::todos::Actor::human(), s.clock.wall_ms);
+    assert!(said[0].1.is_ok() && said[1].1.is_err(), "{said:?}");
+    assert!(super::asks::is_open(s.facts.asks.get(&hard.id).unwrap()));
 }
