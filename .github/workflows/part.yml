@@ -8,6 +8,7 @@
 # fault tests of the factories, [month] is the long run of the example
 # factories, [day] is one day of it, [first] starts many services on Linux and connects to each once,
 # [update] updates real packages on each system and goes back to the old ones.
+# [upgrade] lets a window replace an older service many times on Windows.
 # [speed] compares the GUI bench with main.
 # Each has an instance and a home
 # folder of its own, only on the runner. The full suite (ci.yml) runs on the
@@ -93,6 +94,47 @@ jobs:
         with:
           name: snapshots
           path: snapshots.patch
+
+  upgrade:
+    if: contains(github.event.head_commit.message, '[upgrade]')
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: part-selftest
+          cache-on-failure: true
+      - id: cache
+        uses: actions/cache@v6
+        with:
+          path: target/ghostty
+          key: ghostty-${{ hashFiles('crates/ghostty-vt-sys/vendor/CHECKSUMS.sha256') }}
+      - name: build libghostty-vt
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\zig.zip"
+          Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/zig-x86_64-windows-$env:ZIG_VERSION.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $env:ZIG_SHA256) { throw "Zig checksum mismatch" }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          $env:ZIG = "$env:RUNNER_TEMP\zig-x86_64-windows-$env:ZIG_VERSION\zig.exe"
+          cargo xtask build-ghostty
+      - name: release build
+        id: build
+        run: cargo build --release
+      # How often it fails; the last step says whether it is good.
+      - name: what a service hears
+        run: cargo test --release --test upgrade -- --include-ignored --nocapture --test-threads=1
+      - name: thirty upgrades of the TUI
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: target\release\atelier.exe selftest upgrade --times 30
+      - name: thirty upgrades of the TUI, a busy computer
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: target\release\atelier.exe selftest upgrade --times 30 --busy
+      - name: thirty upgrades of the GUI
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: target\release\atelier.exe selftest upgrade --times 30 --client gui
 
   windows-selftest:
     if: contains(github.event.head_commit.message, '[selftest]') || contains(github.event.head_commit.message, '[gui]')

@@ -129,6 +129,8 @@ USAGE
   atelier selftest automations  apply, run, a scheduled run, report, enable, drift, import and
                                         remove of a probe task on this machine's scheduler (not Windows)
   atelier selftest watch                the watch entry of the factories on the real scheduler (GitHub machines only)
+  atelier selftest upgrade [--times N] [--busy] [--client tui|gui]
+                                        only the step in which a window replaces an older service, N times
   atelier selftest update --part files|names|package    an update from an older version and the way back (GitHub machines only)
   atelier selftest --remote paired
                                         pairing, a Dev Tunnel stand-in, the canvas through it, drops,
@@ -1033,6 +1035,10 @@ fn real_main() -> Result<()> {
             })
         }
         ["selftest", "automations"] => automations_probe::run(),
+        ["selftest", "upgrade"] => {
+            let client = if option("client").as_deref() == Some("gui") { selftest::Client::Gui } else { selftest::Client::Tui };
+            selftest::upgrades(client, option("times").map(|v| v.parse()).transpose().context("--times takes a number")?.unwrap_or(1), flag("busy"))
+        }
         ["selftest", "watch"] => watch_probe::run(),
         ["selftest", "update"] => update_probe::run(&option("part").context("--part files, names or package")?, option("old").map(PathBuf::from), option("app").map(PathBuf::from), option("install").map(PathBuf::from)),
         ["selftest", "vm"] if flag("soak") => vm_soak::run(option("minutes").as_deref().map(str::parse).transpose().context("--minutes takes a number")?.unwrap_or(20)),
