@@ -1447,6 +1447,12 @@ impl TodoBook {
             TodoOp::Import { board, prefix, text } => return self.import(board, prefix.as_deref(), text, actor, ctx, out),
             other => other.todo_id().map(str::to_owned).ok_or_else(|| format!("{} is not a todo operation", other.word()))?,
         };
+        // It left the book: it comes back with everything that left with it.
+        let mut back = Vec::new();
+        if matches!(op, TodoOp::Reopen { .. }) && self.todo(&id).is_none() && ctx.facts.closed.iter().any(|t| super::same_id(&t.id, &id)) {
+            rules::only_owner(actor, ctx, "open a todo of the archive again")?;
+            back = self.bring_back(&ctx.facts.closed)?;
+        }
         let i = self.index(&id)?;
         let id = self.todos[i].id.clone();
         let title = self.todos[i].said();
@@ -1780,8 +1786,21 @@ impl TodoBook {
                 self.set_status(i, to, None, actor, now);
                 // It is open again: "good" is no longer true.
                 self.todos[i].verdict.take_if(|v| v.kind == VerdictKind::Good);
-                out.events.push(self.status_event(i, status, actor));
                 out.message = format!("Reopened {id} {title} ({}).", to.label());
+                if !back.is_empty() {
+                    let with = match back.len() - 1 {
+                        0 => String::new(),
+                        1 => " with 1 todo of its family".to_owned(),
+                        n => format!(" with {n} todos of its family"),
+                    };
+                    record(&mut self.todos[i], actor, now, LogKind::History, format!("opened again from the archive{with}"));
+                    self.todos[i].live = false;
+                    if to != Status::Proposed {
+                        self.todos[i].blocked.get_or_insert_with(|| super::OPENED_AGAIN.to_owned());
+                    }
+                    out.message = format!("Opened {id} {title} again from the archive{with} ({}). No work starts on it until you end its block.", to.label());
+                }
+                out.events.push(self.status_event(i, status, actor));
             }
             TodoOp::Delete { .. } => {
                 may(&self.todos[i], actor, ctx, Ask::Delete)?;
@@ -1792,6 +1811,7 @@ impl TodoBook {
             other => return Err(format!("{} is not a todo operation", other.word())),
         }
         out.changed.push(id);
+        out.changed.extend(back);
         Ok(())
     }
 
