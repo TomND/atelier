@@ -72,7 +72,7 @@ const COPY_AGAIN: Duration = Duration::from_secs(60);
 pub(super) struct Hub {
     canvas: String,
     book: TodoBook,
-    saved: String,
+    saved: Text,
     /// Why the stored book cannot be read: changes are refused (never an
     /// empty book written over it) and clients get none until it reads again.
     unreadable: Option<String>,
@@ -99,8 +99,12 @@ pub(super) struct Hub {
     /// Book texts taken to be written and not written yet, by file: a
     /// canvas opened again meanwhile is read from here, not from its old
     /// file (R3-B-03).
-    writing: BTreeMap<PathBuf, String>,
+    writing: BTreeMap<PathBuf, Text>,
 }
+
+/// The text of a book is some MB: what was saved, what waits and what is
+/// being written share it, so that a write needs no more memory.
+type Text = Arc<String>;
 
 /// Files applied changes leave to write, in order: each canvas's book text
 /// (the newest per file), each Markdown mirror (the newest per file) and
@@ -108,7 +112,7 @@ pub(super) struct Hub {
 /// switched while a write waited) are both written (R3-B-03).
 #[derive(Default)]
 pub(super) struct Writes {
-    books: BTreeMap<PathBuf, String>,
+    books: BTreeMap<PathBuf, Text>,
     mirrors: BTreeMap<PathBuf, (String, u64)>,
     log: Vec<(PathBuf, String)>,
 }
@@ -120,7 +124,7 @@ impl Writes {
 
     /// Writes them; answers what could not be written (books that could
     /// not be written are handed back to be written with the next change).
-    fn write(self) -> (Vec<String>, Vec<(PathBuf, String)>) {
+    fn write(self) -> (Vec<String>, Vec<(PathBuf, Text)>) {
         let mut errors = Vec::new();
         let mut unwritten = Vec::new();
         for (path, text) in self.books {
@@ -154,7 +158,7 @@ impl Hub {
 
     /// The books taken were written (or `unwritten` could not be: they
     /// wait with the next change, unless a newer text of theirs does).
-    fn written(&mut self, taken: &BTreeMap<PathBuf, String>, unwritten: Vec<(PathBuf, String)>) {
+    fn written(&mut self, taken: &BTreeMap<PathBuf, Text>, unwritten: Vec<(PathBuf, Text)>) {
         for (path, text) in taken {
             if self.writing.get(path) == Some(text) {
                 self.writing.remove(path);
@@ -166,7 +170,7 @@ impl Hub {
     }
 
     /// The text of `path` not written yet (waiting, or being written), if any.
-    fn unwritten_book(&self, path: &Path) -> Option<&String> {
+    fn unwritten_book(&self, path: &Path) -> Option<&Text> {
         self.pending.books.get(path).or_else(|| self.writing.get(path))
     }
 
@@ -223,7 +227,7 @@ impl Hub {
         // A change of this canvas not written yet is what its book is now (R3-B-03).
         let path = crate::todos_cli::book_path(home, canvas);
         let (mut book, bytes) = match self.unwritten_book(&path) {
-            Some(text) => (serde_json::from_str::<TodoBook>(text).map_err(|e| e.to_string())?, text.clone().into_bytes()),
+            Some(text) => (serde_json::from_str::<TodoBook>(text).map_err(|e| e.to_string())?, text.as_bytes().to_vec()),
             None => crate::todos_cli::try_read(home, canvas)?,
         };
         if book.version < todos::VERSION {
@@ -231,7 +235,7 @@ impl Hub {
                 return Ok(Loaded { book, refuses: Some(why) });
             }
             let text = serde_json::to_string_pretty(&book).map_err(|e| e.to_string())?;
-            self.pending.books.insert(path, text);
+            self.pending.books.insert(path, text.into());
         }
         // A newer version's book is shown but never written (this one would drop what it does not know).
         let refuses = newer_book(&book);
@@ -258,7 +262,7 @@ impl Hub {
         self.copy_tried = (self.newer.is_some() && self.book.version < todos::VERSION).then(Instant::now);
         self.unreadable_stamp = if self.unreadable.is_some() { stamp() } else { None };
         self.generation += 1;
-        self.saved = serde_json::to_string_pretty(&self.book).unwrap_or_default();
+        self.saved = serde_json::to_string_pretty(&self.book).unwrap_or_default().into();
     }
 
     /// Writes the book when it changed (atomically).
@@ -271,12 +275,12 @@ impl Hub {
     /// could not read): atomically and flushed to the disk before it
     /// replaces the old file, once the lock is released ([`flush`]).
     fn store(&mut self, home: &Path, text: String) -> Result<(), String> {
-        if !crate::doc::valid_canvas_id(&self.canvas) || self.unreadable.is_some() || self.newer.is_some() || text == self.saved {
+        if !crate::doc::valid_canvas_id(&self.canvas) || self.unreadable.is_some() || self.newer.is_some() || text == *self.saved {
             return Ok(());
         }
         let path = crate::todos_cli::book_path(home, &self.canvas);
-        self.pending.books.insert(path, text.clone());
-        self.saved = text;
+        self.saved = text.into();
+        self.pending.books.insert(path, self.saved.clone());
         Ok(())
     }
 
@@ -336,7 +340,7 @@ impl Hub {
             self.generation += 1;
             self.store(home, text)?;
         } else {
-            self.pending.books.insert(path, text);
+            self.pending.books.insert(path, text.into());
         }
         Ok((result, held))
     }
@@ -1519,6 +1523,7 @@ mod tests {
         assert!(hub.book.boards.iter().any(|b| b.name == "On c2"));
         // Taken to be written (a slow disk): opening c1 meanwhile still reads the change.
         let writes = hub.take_writes();
+        assert!(writes.books.iter().all(|(path, text)| Arc::ptr_eq(text, &hub.writing[path])), "one text, not one for each place");
         hub.open(&home, "c1");
         assert!(hub.book.boards.iter().any(|b| b.name == "On c1"), "read from the write under way");
         let taken = writes.books.clone();
@@ -1761,7 +1766,7 @@ mod tests {
         let mut hub = Hub::default();
         assert_eq!(hub.load_book(&home, "c1").ok().map(|l| (l.book.rev, l.refuses)), Some((3, None)));
         // What waits to be written is the book, whichever way it is asked for.
-        hub.pending.books.insert(path, r#"{"version":1,"rev":4}"#.into());
+        hub.pending.books.insert(path, r#"{"version":1,"rev":4}"#.to_owned().into());
         assert_eq!(hub.change(&home, "c1", |book| Ok(book.rev)), Ok((4, false)), "closed");
         hub.open(&home, "c1");
         assert_eq!(hub.change(&home, "c1", |book| Ok(book.rev)), Ok((4, false)), "open");
