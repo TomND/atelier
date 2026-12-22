@@ -1,0 +1,916 @@
+//! The factory page for the clients that show it (`ServiceMsg::Works`,
+//! `CAP_WORKS`): made from what the Keeper gives for each factory
+//! ([`PageInput`]) and, for a group without one, from what the service knows
+//! of its sessions, passive agents and automations.
+//!
+//! A page goes out when something in it changed, at most every 500 ms; when
+//! only times moved, at most once a minute; else never. It is cut to its
+//! limits here, with each total beside its list, so a client never has to
+//! guess whether it sees everything.
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant, UNIX_EPOCH};
+
+use canvas_common::protocol::{Activity, CAP_WORKS, SessionSummary};
+use canvas_model::bus::{BusState, RouteGroup, Routing};
+use canvas_model::reports::clean_line;
+use canvas_model::todos::{Level, Status, Todo, TodoBook};
+use canvas_model::works::{
+    AnsweredView, Ask, AskKind, FactoryPage, Finding, FindingLevel, Fresh, GoalLine, GoalView, Lane, LoopKind, LoopSource, LoopState, LoopView, Msg, NeedKind, NeedView, NoteState, PageSource, ReadyView, RequestView,
+    RuleView, RunState, RunView, TileBody, TileKind, TileView, Unconnected, VerdictKind, WorksPage, tiles,
+};
+
+use super::{Shared, lock, works};
+use crate::paths::now_ms;
+use crate::protocol::ServiceMsg;
+use crate::works::input::PageInput;
+
+/// Two pages are at least this far apart.
+const GAP: Duration = Duration::from_millis(500);
+/// How often it looks for changes that nobody told it of.
+const POLL: Duration = Duration::from_secs(2);
+/// Pages where only times moved.
+const TIMES_MS: u64 = 60_000;
+/// The largest page as JSON.
+const MAX_JSON: usize = 512 * 1024;
+const DAY: u64 = 24 * 3_600_000;
+
+const MAX_FACTORIES: usize = 50;
+const MAX_LONG: usize = 50;
+const MAX_SHORT: usize = 20;
+const MAX_ROUNDS: usize = 2;
+const MAX_LOOPS: usize = 100;
+const MAX_TILES: usize = 24;
+const MAX_STAGES: usize = 12;
+/// A rules file larger than this is not read.
+const MAX_RULES: u64 = 256 * 1024;
+
+/// The page as it was sent last.
+#[derive(Default)]
+pub(super) struct Sent {
+    page: WorksPage,
+    /// When it was made (the service's clock, 0: never).
+    made_ms: u64,
+    /// When it went out last, as it was then: whole, and without its times.
+    sent_ms: u64,
+    whole: String,
+    still: String,
+    files: Files,
+}
+
+impl Sent {
+    /// Takes a new page: true when it has to go out.
+    fn take(&mut self, page: WorksPage, now: u64) -> bool {
+        let (whole, still) = (json(&page), json(&without_times(&page)));
+        self.page = page;
+        self.made_ms = now;
+        let send = self.sent_ms == 0 || still != self.still || (whole != self.whole && now.saturating_sub(self.sent_ms) >= TIMES_MS);
+        if send {
+            (self.sent_ms, self.whole, self.still) = (now, whole, still);
+        }
+        send
+    }
+
+    fn message(&self) -> ServiceMsg {
+        let page = WorksPage { sent_ms: now_ms(), ..self.page.clone() };
+        ServiceMsg::Works { json: serde_json::to_string(&Msg::Page(page)).unwrap_or_default() }
+    }
+}
+
+fn json(page: &WorksPage) -> String {
+    serde_json::to_string(page).unwrap_or_default()
+}
+
+/// The page with the times that move by themselves taken out.
+fn without_times(page: &WorksPage) -> WorksPage {
+    let mut page = page.clone();
+    page.sent_ms = 0;
+    for f in &mut page.factories {
+        if let Fresh::At { ms, .. } = &mut f.fresh {
+            *ms = 0;
+        }
+        for run in f.runs.iter_mut().chain(&mut f.failed) {
+            run.seen_ms = 0;
+        }
+        for link in &mut f.health.links {
+            link.seen_ms = 0;
+        }
+    }
+    page
+}
+
+/// Something on the page changed: it goes out soon.
+#[allow(dead_code)] // The Keeper calls it.
+pub(super) fn wake(shared: &Shared) {
+    let _ = shared.works_wake.try_send(());
+}
+
+/// The page for a client that just connected.
+pub(super) fn message(shared: &Shared) -> ServiceMsg {
+    let made = lock(&shared.works).made_ms;
+    if now_ms().saturating_sub(made) > POLL.as_millis() as u64 + 1_000 {
+        // Nobody looked at it until now.
+        make(shared);
+    }
+    lock(&shared.works).message()
+}
+
+pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
+    loop {
+        let _ = wake.recv_timeout(POLL);
+        if shared.shutting_down.load(Ordering::Relaxed) {
+            return;
+        }
+        let started = Instant::now();
+        let watched = lock(&shared.clients).values().any(|c| c.caps() & CAP_WORKS != 0);
+        if watched && make(&shared) {
+            let message = lock(&shared.works).message();
+            shared.broadcast(message);
+        }
+        std::thread::sleep(GAP.saturating_sub(started.elapsed()));
+    }
+}
+
+/// Makes the page as it is now: true when it changed enough to go out.
+fn make(shared: &Shared) -> bool {
+    let now = now_ms();
+    let routing = lock(&shared.routing).clone();
+    let inputs = inputs(shared, &routing, now);
+    let mut sent = lock(&shared.works);
+    let page = page(&routing.canvas, &inputs, &mut sent.files, now);
+    sent.take(page, now)
+}
+
+/// What the Keeper gives, and the groups it says nothing of.
+fn inputs(shared: &Shared, routing: &Routing, now: u64) -> Vec<PageInput> {
+    let mut inputs = works::page_inputs(shared, now);
+    let others: Vec<&RouteGroup> = routing.groups.iter().filter(|g| !inputs.iter().any(|i| i.group == g.id)).collect();
+    if others.is_empty() {
+        return inputs;
+    }
+    let book = super::todos::view(shared, routing).unwrap_or_default();
+    let bus = lock(&shared.bus).clone();
+    let sessions: HashMap<String, SessionSummary> = routing
+        .members
+        .keys()
+        .filter_map(|id| {
+            let native = shared.native_of(id);
+            lock(&shared.sessions).get(&native).cloned().map(|s| (id.clone(), s))
+        })
+        .collect();
+    let more: Vec<PageInput> = others.into_iter().map(|g| group_input(routing, g, &bus, &sessions, &book, now)).collect();
+    inputs.extend(more);
+    inputs
+}
+
+/// The connected factories: group → key.
+pub(super) fn factories(shared: &Shared, now: u64) -> BTreeMap<String, String> {
+    works::page_inputs(shared, now).into_iter().filter(connected).map(|i| (i.group, i.key)).collect()
+}
+
+/// A factory that is approved (one with a changed file still is), not a
+/// plain group.
+fn connected(input: &PageInput) -> bool {
+    matches!(input.source, PageSource::Engine | PageSource::Watched)
+}
+
+/// The page of a group that has no factory: what works in it, and when its
+/// passive agents and automations run.
+fn group_input(routing: &Routing, group: &RouteGroup, bus: &BusState, sessions: &HashMap<String, SessionSummary>, book: &TodoBook, now: u64) -> PageInput {
+    let boards = book.group_board_ids(&group.id);
+    let todos: Vec<Todo> = book.todos.iter().filter(|t| boards.contains(&t.board)).cloned().collect();
+    let mut runs = Vec::new();
+    for (id, _) in routing.members.iter().filter(|(_, g)| **g == group.id) {
+        let Some(session) = sessions.get(id).filter(|s| s.activity == Activity::Working) else { continue };
+        let todo = book.claimed_by_session(id);
+        runs.push(RunView {
+            id: id.clone(),
+            title: routing.names.get(id).cloned().unwrap_or_else(|| session.name.clone()),
+            agent: routing.agent_of(id).unwrap_or_default(),
+            since_ms: session.created_ms,
+            seen_ms: session.last_event_ms,
+            node: id.clone(),
+            todo: todo.map(|t| t.id.clone()).unwrap_or_default(),
+            goal: todo.and_then(|t| crate::reports::goal_of(book, &t.id)).unwrap_or_default(),
+            ..RunView::default()
+        });
+    }
+    let mut loops = Vec::new();
+    for spec in routing.passive.iter().filter(|p| p.group == group.id && !p.canvas_wide) {
+        let state = bus.passive.get(&spec.key).cloned().unwrap_or_default();
+        let every = u64::from(spec.every_minutes) * 60_000;
+        let due = if spec.every_minutes > 0 { every } else if spec.daily_at.is_empty() { 0 } else { DAY };
+        let grace = (due / 4).max(600_000);
+        let late = if due > 0 && state.last_run_ms > 0 { now.saturating_sub(state.last_run_ms + due + grace) } else { 0 };
+        let mut when = Vec::new();
+        if spec.every_minutes > 0 {
+            when.push(format!("every {}", canvas_common::paths::format_age(0, every)));
+        }
+        if !spec.daily_at.is_empty() {
+            when.push(format!("daily at {}", spec.daily_at));
+        }
+        if !spec.subscribe.is_empty() {
+            when.push("on events".into());
+        }
+        loops.push(LoopView {
+            id: spec.key.clone(),
+            name: spec.name.clone(),
+            source: LoopSource::Passive,
+            state: match () {
+                _ if spec.paused => LoopState::Paused,
+                _ if state.failures > 0 => LoopState::Failed,
+                _ if state.last_run_ms == 0 => LoopState::New,
+                _ if late > 0 => LoopState::Late,
+                _ => LoopState::OnTime,
+            },
+            late_ms: late,
+            schedule: when.join(", "),
+            last_ms: state.last_run_ms,
+            next_ms: if every > 0 && state.last_run_ms > 0 { state.last_run_ms + every } else { 0 },
+            grace_ms: grace,
+            last: if state.failures > 0 { state.last_error } else { state.headline },
+            ..LoopView::default()
+        });
+    }
+    for auto in routing.automations.iter().filter(|a| a.group == group.id) {
+        // Its scheduler runs it: its own page has its results.
+        loops.push(LoopView { id: auto.name.clone(), name: auto.name.clone(), source: LoopSource::Automation, kind: LoopKind::Unknown, state: LoopState::Unknown, ..LoopView::default() });
+    }
+    let folder = group.folder.clone().unwrap_or_default();
+    PageInput {
+        key: canvas_model::works::key(&routing.canvas, &group.id),
+        group: group.id.clone(),
+        name: group.name.clone(),
+        source: PageSource::Group,
+        state: if runs.is_empty() { RunState::Idle } else { RunState::Running },
+        unconnected: unconnected(&group.id, &group.name, &folder),
+        folder,
+        runs,
+        loops,
+        todos,
+        ..PageInput::default()
+    }
+}
+
+/// A group's `factory.yaml` that nobody read yet: there is nothing to
+/// approve in it, so it cannot be connected (no fingerprint).
+fn unconnected(group: &str, name: &str, folder: &str) -> Option<Unconnected> {
+    if folder.is_empty() {
+        return None;
+    }
+    let path = Path::new(folder).join("factory.yaml");
+    path.is_file().then(|| Unconnected {
+        group: group.to_owned(),
+        name: name.to_owned(),
+        path: path.display().to_string(),
+        findings: vec![Finding { level: FindingLevel::Warning, line: 0, text: "Atelier has not checked this file yet.".into() }],
+        ..Unconnected::default()
+    })
+}
+
+/// The whole page, within its size.
+fn page(canvas: &str, inputs: &[PageInput], files: &mut Files, now: u64) -> WorksPage {
+    let mut sorted: Vec<&PageInput> = inputs.iter().collect();
+    sorted.sort_by_key(|i| (i.name.to_lowercase(), i.key.clone()));
+    let factories = sorted
+        .iter()
+        .take(MAX_FACTORIES)
+        .map(|input| {
+            let mut page = project(input, now);
+            files.fill(&mut page, input);
+            page
+        })
+        .collect();
+    files.forget();
+    let mut page = WorksPage { canvas: canvas.to_owned(), sent_ms: 0, factories, unconnected: sorted.iter().filter_map(|i| i.unconnected.clone()).collect() };
+    fit(&mut page);
+    page
+}
+
+/// Cuts a page that is too large: first what tiles show, then what was
+/// handled, then the runs. The totals still count everything.
+fn fit(page: &mut WorksPage) {
+    let steps: [fn(&mut FactoryPage); 3] = [
+        |f| {
+            for tile in f.tiles.iter_mut().filter(|t| t.body != TileBody::Page) {
+                tile.body = TileBody::None;
+                tile.error = "Not shown: the page is too large.".into();
+            }
+        },
+        |f| f.handled.clear(),
+        |f| {
+            f.runs.clear();
+            f.failed.truncate(3);
+        },
+    ];
+    for step in steps {
+        if json(page).len() <= MAX_JSON {
+            return;
+        }
+        page.factories.iter_mut().for_each(step);
+    }
+}
+
+/// The first `max` of a list, and how many there are.
+fn cut<T: Clone>(all: &[T], max: usize) -> (Vec<T>, u32) {
+    (all.iter().take(max).cloned().collect(), all.len() as u32)
+}
+
+/// A factory's page without its files (tiles and rules: [`Files::fill`]).
+pub fn project(input: &PageInput, now: u64) -> FactoryPage {
+    let by_id: HashMap<&str, &Todo> = input.todos.iter().map(|t| (t.id.as_str(), t)).collect();
+    let up = |todo: &Todo, level: Level| -> Option<String> {
+        let mut at = todo;
+        for _ in 0..32 {
+            if at.level == level {
+                return Some(at.id.clone());
+            }
+            at = by_id.get(at.parent.as_deref()?)?;
+        }
+        None
+    };
+    // Each todo's request and goal, once: a page may have thousands.
+    let places: Vec<(&Todo, String, String)> =
+        input.todos.iter().filter(|t| t.archived_ms.is_none()).map(|t| (t, up(t, Level::Request).unwrap_or_default(), up(t, Level::Goal).unwrap_or_default())).collect();
+
+    let mut rounds = input.rounds.clone();
+    rounds.sort_by_key(|r| std::cmp::Reverse(r.started_ms));
+    rounds.truncate(MAX_ROUNDS);
+    for round in &mut rounds {
+        round.total = round.total.max(round.notes.len() as u32);
+        round.notes.truncate(MAX_LONG);
+    }
+    let in_round = |id: &str| input.rounds.iter().any(|r| r.notes.iter().any(|n| n.todo == id));
+
+    let open_asks: Vec<&Ask> = input.asks.iter().filter(|a| a.answer.is_none() && !a.withdrawn).collect();
+    let asked = |id: &str| open_asks.iter().any(|a| !id.is_empty() && a.new.todo == id);
+
+    let mut needs: Vec<(u8, NeedView)> = open_asks.iter().map(|a| ask_need(a)).collect();
+    let mut ready = Vec::new();
+    for (todo, _, goal) in &places {
+        if asked(&todo.id) || todo.later_ms.is_some_and(|l| l > now) {
+            continue;
+        }
+        let judged = todo.verdict.is_some();
+        match todo.status {
+            Status::Proposed => needs.push((3, todo_need(todo, NeedKind::Proposal, goal))),
+            Status::InReview if judged => {}
+            Status::InReview if todo.level == Level::Request => {
+                if !in_round(&todo.id) {
+                    ready.push(ReadyView { id: todo.id.clone(), rev: todo.rev, title: todo.title.clone(), try_it: todo.try_it.clone().unwrap_or_default(), goal: goal.clone(), undo: false });
+                }
+            }
+            Status::InReview => {
+                // In a factory the lane says who judges; elsewhere the person does.
+                let person = match todo.lane {
+                    Some(Lane::Show | Lane::Ask) => true,
+                    Some(Lane::Do) => false,
+                    Some(Lane::Unknown) | None => todo.level == Level::Goal || input.source == PageSource::Group,
+                };
+                if person {
+                    needs.push((2, todo_need(todo, NeedKind::Review, goal)));
+                }
+            }
+            _ => {}
+        }
+    }
+    needs.extend(input.messages.iter().map(|m| (4, NeedView { kind: NeedKind::Message, ..m.clone() })));
+    needs.extend(input.loops.iter().filter(|l| l.keep_it).map(|l| {
+        (
+            5,
+            NeedView {
+                id: l.id.clone(),
+                kind: NeedKind::Loop,
+                title: format!("Keep the loop {}?", l.name),
+                reason: "It found nothing for a long time.".into(),
+                no_answer: "It keeps running.".into(),
+                undo: true,
+                at_ms: l.last_ms,
+                goal: l.goal.clone(),
+                ..NeedView::default()
+            },
+        )
+    }));
+    needs.sort_by(|(a, x), (b, y)| a.cmp(b).then(x.at_ms.cmp(&y.at_ms)).then_with(|| x.id.cmp(&y.id)));
+    let needs: Vec<NeedView> = needs.into_iter().map(|(_, n)| n).collect();
+
+    let mut answered: Vec<AnsweredView> = input
+        .asks
+        .iter()
+        .filter_map(|a| {
+            let answer = a.answer.as_ref().filter(|x| now.saturating_sub(x.at_ms) < DAY)?;
+            let choice = answer.choice.and_then(|c| a.new.choices.get(usize::from(c)).cloned()).unwrap_or_default();
+            let words = [choice, answer.text.clone()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(": ");
+            Some(AnsweredView { id: a.id.clone(), title: a.new.title.clone(), answer: if answer.taken { format!("{words} (taken: nobody answered)") } else { words }, at_ms: answer.at_ms, undo: a.new.undo })
+        })
+        .collect();
+    answered.sort_by_key(|a| std::cmp::Reverse(a.at_ms));
+
+    // Steps done and in all, by request.
+    let mut steps: HashMap<&str, (u32, u32)> = HashMap::new();
+    for (todo, request, _) in &places {
+        if todo.level == Level::Step && !request.is_empty() && todo.status != Status::Canceled {
+            let (done, of) = steps.entry(request).or_default();
+            *of += 1;
+            *done += u32::from(todo.status == Status::Done);
+        }
+    }
+    let stage_of = |todo: &str| input.runs.iter().find(|r| r.todo == todo || by_id.get(r.todo.as_str()).is_some_and(|t| t.parent.as_deref() == Some(todo))).map(|r| r.stage.clone()).unwrap_or_default();
+    let mut requests: Vec<RequestView> = places
+        .iter()
+        .filter(|(t, ..)| t.level == Level::Request && !t.status.closed() && t.status != Status::Proposed)
+        .map(|(t, ..)| {
+            let (done, of) = steps.get(t.id.as_str()).copied().unwrap_or_default();
+            RequestView {
+                id: t.id.clone(),
+                title: t.title.clone(),
+                words: t.requested_by.as_ref().map(|r| r.words.clone()).unwrap_or_default(),
+                state: if asked(&t.id) {
+                    NoteState::Question
+                } else if t.verdict.as_ref().is_some_and(|v| v.kind == VerdictKind::NotRight) && t.status != Status::InReview {
+                    NoteState::NotRight
+                } else {
+                    match t.status {
+                        Status::InReview => NoteState::Ready,
+                        Status::InProgress => NoteState::InWork,
+                        _ => NoteState::Received,
+                    }
+                },
+                stage: stage_of(&t.id),
+                done: done.min(255) as u8,
+                of: of.min(255) as u8,
+                at_ms: t.updated_ms,
+            }
+        })
+        .collect();
+    requests.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
+
+    let goals = places
+        .iter()
+        .filter(|(t, ..)| t.level == Level::Goal && !t.status.closed() && t.status != Status::Proposed)
+        .map(|(goal, ..)| {
+            let mut view = GoalView {
+                id: goal.id.clone(),
+                title: goal.title.clone(),
+                text: goal.body.chars().take(600).collect(),
+                done_when: goal
+                    .done_when
+                    .iter()
+                    .map(|l| GoalLine { text: l.text.clone(), state: l.state, proof: l.proof.as_ref().map(|p| [p.kind.as_str(), p.target.as_str()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ")).unwrap_or_default() })
+                    .collect(),
+                runs: input.runs.iter().filter(|r| r.goal == goal.id).take(MAX_LONG).map(|r| r.id.clone()).collect(),
+                loops: input.loops.iter().filter(|l| l.goal == goal.id).take(MAX_LONG).map(|l| l.id.clone()).collect(),
+                ..GoalView::default()
+            };
+            for (todo, ..) in places.iter().filter(|(t, _, g)| *g == goal.id && t.id != goal.id && !t.status.closed()) {
+                match todo.level {
+                    Level::Request => {
+                        view.open += 1;
+                        view.in_work += u32::from(todo.status == Status::InProgress);
+                        view.ready += u32::from(todo.status == Status::InReview);
+                    }
+                    Level::Step => {
+                        view.steps += 1;
+                        view.steps_in_work += u32::from(todo.status == Status::InProgress);
+                        view.steps_blocked += u32::from(todo.blocked.is_some());
+                    }
+                    _ => {}
+                }
+            }
+            view.rests = view.runs.is_empty() && view.in_work == 0 && view.steps_in_work == 0;
+            view
+        })
+        .collect();
+
+    let mut wrong = input.wrong.clone();
+    wrong.sort_by_key(|w| std::cmp::Reverse(w.at_ms));
+    let last_activity_ms = input
+        .runs
+        .iter()
+        .chain(&input.failed)
+        .map(|r| r.since_ms)
+        .chain(input.loops.iter().map(|l| l.last_ms))
+        .chain(answered.iter().map(|a| a.at_ms))
+        .chain(input.handled.iter().map(|h| h.at_ms))
+        .max()
+        .unwrap_or(0);
+
+    let (needs, needs_total) = cut(&needs, MAX_LONG);
+    let (ready, ready_total) = cut(&ready, MAX_SHORT);
+    let (wrong, wrong_total) = cut(&wrong, MAX_SHORT);
+    let (handled, handled_total) = cut(&input.handled, MAX_LONG);
+    let (requests, requests_total) = cut(&requests, MAX_LONG);
+    let (runs, runs_total) = cut(&input.runs, MAX_LONG);
+    let (failed, failed_total) = cut(&input.failed, MAX_SHORT);
+    let (waits, waits_total) = cut(&input.waits, MAX_LONG);
+    let mut health = input.health.clone();
+    health.repairs.truncate(MAX_SHORT);
+    FactoryPage {
+        id: input.key.clone(),
+        group: input.group.clone(),
+        name: input.name.clone(),
+        source: input.source,
+        round_label: input.round_label.clone(),
+        folder: input.folder.clone(),
+        state: input.state,
+        summary: input.summary.clone(),
+        fresh: input.fresh,
+        rounds,
+        ready,
+        ready_total,
+        needs,
+        needs_total,
+        answered: cut(&answered, MAX_SHORT).0,
+        wrong,
+        wrong_total,
+        handled,
+        handled_total,
+        check: input.check.iter().filter_map(|id| input.handled.iter().find(|h| h.id == *id)).take(2).cloned().collect(),
+        requests,
+        requests_total,
+        goals,
+        goals_limit: input.goals_limit,
+        stages: cut(&input.stages, MAX_STAGES).0,
+        runs,
+        runs_total,
+        failed,
+        failed_total,
+        finished_total: input.finished_total,
+        waits,
+        waits_total,
+        loops: cut(&input.loops, MAX_LOOPS).0,
+        rules: Vec::new(),
+        rules_file: String::new(),
+        tiles: Vec::new(),
+        controls: input.controls.clone(),
+        health,
+        findings: input.findings.clone(),
+        last_activity_ms,
+        live_until_ms: input.live_until_ms,
+        emergency: input.emergency,
+        standing: input.standing.clone(),
+        resources: input.resources.clone(),
+    }
+}
+
+/// An open ask, with its place in the order of needs.
+fn ask_need(ask: &Ask) -> (u8, NeedView) {
+    let (order, kind) = match ask.new.kind {
+        AskKind::Approve => (1, NeedKind::Approve),
+        AskKind::Decide => (0, NeedKind::Decide),
+        AskKind::Do => (0, NeedKind::Do),
+        AskKind::Unknown => (0, NeedKind::Unknown),
+    };
+    let new = &ask.new;
+    let need = NeedView {
+        id: ask.id.clone(),
+        rev: ask.rev,
+        kind,
+        title: new.title.clone(),
+        reason: new.reason.clone(),
+        choices: new.choices.clone(),
+        recommended: new.recommended,
+        no_answer: new.no_answer.clone(),
+        undo: new.undo,
+        by: ask.by.clone(),
+        at_ms: ask.at_ms,
+        goal: new.goal.clone(),
+        todo: new.todo.clone(),
+        round: new.round.clone(),
+        ..NeedView::default()
+    };
+    (order, need)
+}
+
+fn todo_need(todo: &Todo, kind: NeedKind, goal: &str) -> NeedView {
+    NeedView {
+        id: todo.id.clone(),
+        rev: todo.rev,
+        kind,
+        title: todo.title.clone(),
+        reason: match (&todo.proposal, &todo.try_it) {
+            (Some(p), _) if kind == NeedKind::Proposal => p.why.clone(),
+            (_, Some(try_it)) => try_it.clone(),
+            _ => String::new(),
+        },
+        undo: true,
+        by: todo.created_by.label(),
+        at_ms: todo.updated_ms,
+        goal: goal.to_owned(),
+        todo: todo.id.clone(),
+        round: todo.round.clone().unwrap_or_default(),
+        ..NeedView::default()
+    }
+}
+
+/// What was read from files, kept until their size or time changes.
+#[derive(Default)]
+struct Files {
+    tiles: HashMap<(PathBuf, TileKind), (String, Result<TileBody, String>)>,
+    rules: HashMap<PathBuf, (String, Vec<RuleView>)>,
+    /// Those of the page in work: the others are forgotten.
+    used_tiles: Vec<(PathBuf, TileKind)>,
+    used_rules: Vec<PathBuf>,
+}
+
+impl Files {
+    fn forget(&mut self) {
+        let (tiles, rules) = (std::mem::take(&mut self.used_tiles), std::mem::take(&mut self.used_rules));
+        self.tiles.retain(|k, _| tiles.contains(k));
+        self.rules.retain(|k, _| rules.contains(k));
+    }
+
+    /// The tiles and rules of a factory.
+    fn fill(&mut self, page: &mut FactoryPage, input: &PageInput) {
+        let folder = Path::new(&input.folder);
+        for (spec, id) in input.tiles.iter().zip(tiles::ids(&input.tiles)).take(MAX_TILES) {
+            let kind = serde_json::from_value::<TileKind>(serde_json::Value::String(spec.kind.trim().to_ascii_lowercase())).unwrap_or_default();
+            let mut tile = TileView {
+                pinned: input.pinned.contains(&id),
+                id,
+                title: clean_line(&spec.title, 80),
+                kind,
+                source: Path::new(&spec.data).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                ..TileView::default()
+            };
+            match self.tile(folder, &spec.data, kind, &mut tile) {
+                Ok(body) => tile.body = body,
+                Err(error) => tile.error = error,
+            }
+            page.tiles.push(tile);
+        }
+        for file in &input.rules {
+            let Ok(path) = inside(folder, file) else { continue };
+            page.rules.extend(self.rule_lines(&path));
+            if page.rules_file.is_empty() {
+                page.rules_file = path.display().to_string();
+            }
+        }
+        page.rules.truncate(MAX_LOOPS);
+    }
+
+    fn tile(&mut self, folder: &Path, data: &str, kind: TileKind, tile: &mut TileView) -> Result<TileBody, String> {
+        let path = inside(folder, data)?;
+        let meta = std::fs::metadata(&path).map_err(|_| "The file is not there.".to_owned())?;
+        if !meta.is_file() {
+            return Err("This is not a file.".into());
+        }
+        tile.path = path.display().to_string();
+        tile.at_ms = modified_ms(&meta);
+        tile.rev = format!("{}-{}", meta.len(), tile.at_ms);
+        if meta.len() > tiles::MAX_TILE_BYTES {
+            return Err("The file is larger than 1 MiB.".into());
+        }
+        let key = (path.clone(), kind);
+        self.used_tiles.push(key.clone());
+        if let Some((rev, body)) = self.tiles.get(&key).filter(|(rev, _)| *rev == tile.rev) {
+            debug_assert_eq!(*rev, tile.rev);
+            return body.clone();
+        }
+        let body = std::fs::read(&path).map_err(|e| format!("The file cannot be read ({}).", e.kind())).and_then(|bytes| tiles::body(kind, &tile.source, &bytes)).and_then(|body| pictures_inside(folder, body));
+        self.tiles.insert(key, (tile.rev.clone(), body.clone()));
+        body
+    }
+
+    fn rule_lines(&mut self, path: &Path) -> Vec<RuleView> {
+        let Ok(meta) = std::fs::metadata(path) else { return Vec::new() };
+        let (rev, since_ms) = (format!("{}-{}", meta.len(), modified_ms(&meta)), modified_ms(&meta));
+        self.used_rules.push(path.to_path_buf());
+        if let Some((_, rules)) = self.rules.get(path).filter(|(r, _)| *r == rev) {
+            return rules.clone();
+        }
+        let text = if meta.is_file() && meta.len() <= MAX_RULES { std::fs::read_to_string(path).unwrap_or_default() } else { String::new() };
+        let rules = rules_of(&text, &path.display().to_string(), since_ms);
+        self.rules.insert(path.to_path_buf(), (rev, rules.clone()));
+        rules
+    }
+}
+
+/// The rules in a Markdown file: its list lines, each with its heading.
+fn rules_of(text: &str, path: &str, since_ms: u64) -> Vec<RuleView> {
+    let (mut heading, mut fenced, mut rules) = (String::new(), false, Vec::new());
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with("```") {
+            fenced = !fenced;
+        } else if fenced {
+        } else if let Some(title) = line.strip_prefix('#') {
+            heading = clean_line(title.trim_start_matches('#'), 80);
+        } else {
+            let numbered = line.split_once(". ").filter(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())).map(|(_, rest)| rest);
+            if let Some(rule) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")).or(numbered) {
+                rules.push(RuleView { text: clean_line(rule, 300), path: path.to_owned(), heading: heading.clone(), since_ms });
+            }
+        }
+        if rules.len() == MAX_LOOPS {
+            break;
+        }
+    }
+    rules
+}
+
+fn modified_ms(meta: &std::fs::Metadata) -> u64 {
+    meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// A file named by a factory, which must be in its folder (also when the
+/// name leads through a link).
+fn inside(folder: &Path, name: &str) -> Result<PathBuf, String> {
+    const OUTSIDE: &str = "The file is outside the group's folder.";
+    if folder.as_os_str().is_empty() {
+        return Err("The group has no folder.".into());
+    }
+    if name.trim().is_empty() {
+        return Err("No file is named for this tile.".into());
+    }
+    let relative = Path::new(name.trim());
+    if !relative.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        return Err(OUTSIDE.into());
+    }
+    let path = folder.join(relative);
+    let real = path.canonicalize().map_err(|_| "The file is not there.".to_owned())?;
+    let root = folder.canonicalize().map_err(|_| "The group's folder is not there.".to_owned())?;
+    if real.starts_with(&root) { Ok(path) } else { Err(OUTSIDE.into()) }
+}
+
+/// Pictures of a tile as paths in the group's folder; one outside refuses
+/// the tile.
+fn pictures_inside(folder: &Path, body: TileBody) -> Result<TileBody, String> {
+    let TileBody::Pictures { mut items } = body else { return Ok(body) };
+    for item in &mut items {
+        match inside(folder, &item.path) {
+            Ok(path) => item.path = path.display().to_string(),
+            Err(error) => return Err(format!("{}: {error}", clean_line(&item.path, 60))),
+        }
+    }
+    Ok(TileBody::Pictures { items })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use canvas_model::bus::{PassiveSpec, PassiveState};
+    use canvas_model::todos::{Actor, Board, Proposal};
+    use canvas_model::works::{NewAsk, TileSpec, WrongView};
+
+    fn input() -> PageInput {
+        PageInput { key: "paint".into(), group: "g1".into(), name: "Paint app".into(), source: PageSource::Engine, state: RunState::Running, ..PageInput::default() }
+    }
+
+    fn todo(id: &str, level: Level, status: Status) -> Todo {
+        Todo { id: id.into(), title: format!("Todo {id}"), level, status, updated_ms: 10, ..Todo::default() }
+    }
+
+    fn whole(input: PageInput) -> WorksPage {
+        page("c1", &[input], &mut Files::default(), 1_000)
+    }
+
+    #[test]
+    fn five_thousand_runs_stay_a_small_page() {
+        let long = "A run with a title of some length, as agents write them".to_owned();
+        let runs = (0..5_000).map(|i| RunView { id: format!("r{i}"), title: long.clone(), stage: "Build".into(), ..RunView::default() }).collect();
+        let mut todos = vec![todo("PA-1", Level::Goal, Status::Todo)];
+        todos.extend((2..2_002).map(|i| Todo { parent: Some("PA-1".into()), ..todo(&format!("PA-{i}"), Level::Step, Status::InProgress) }));
+        let input = PageInput { runs, todos, ..input() };
+        let started = Instant::now();
+        let page = project(&input, 1_000);
+        let took = started.elapsed();
+        assert_eq!((page.runs.len(), page.runs_total), (50, 5_000));
+        assert_eq!((page.goals[0].steps, page.goals[0].steps_in_work, page.goals[0].rests), (2_000, 2_000, false));
+        assert!(json(&whole(input)).len() < MAX_JSON);
+        assert!(took < Duration::from_millis(50), "{took:?}");
+    }
+
+    #[test]
+    fn needs_you_has_no_copies() {
+        let ask = |id: &str, kind: AskKind, todo: &str, at_ms: u64| Ask { id: id.into(), at_ms, new: NewAsk { kind, title: id.into(), todo: todo.into(), ..NewAsk::default() }, ..Ask::default() };
+        let mut idea = todo("PA-3", Level::Step, Status::Proposed);
+        idea.proposal = Some(Proposal { why: "It is slow.".into(), ms: 3 });
+        let mut review = todo("PA-4", Level::Step, Status::InReview);
+        review.lane = Some(Lane::Show);
+        let input = PageInput {
+            asks: vec![ask("late", AskKind::Decide, "", 9), ask("go", AskKind::Approve, "", 1), ask("early", AskKind::Decide, "PA-2", 2)],
+            todos: vec![todo("PA-2", Level::Step, Status::Proposed), idea, review, todo("PA-5", Level::Step, Status::InReview)],
+            messages: vec![NeedView { id: "m".into(), ..NeedView::default() }],
+            loops: vec![LoopView { id: "l".into(), name: "Ideas".into(), keep_it: true, ..LoopView::default() }],
+            ..input()
+        };
+        let page = project(&input, 1_000);
+        let ids: Vec<&str> = page.needs.iter().map(|n| n.id.as_str()).collect();
+        // PA-2 is what "early" asks about; PA-5 is judged by the factory's checker.
+        assert_eq!(ids, ["early", "late", "go", "PA-4", "PA-3", "m", "l"]);
+        assert_eq!((page.needs_total, page.needs[4].reason.as_str()), (7, "It is slow."));
+    }
+
+    #[test]
+    fn a_result_is_ready_once() {
+        let mut inputs = input();
+        inputs.todos = vec![todo("PA-1", Level::Request, Status::InReview), todo("PA-2", Level::Request, Status::InReview)];
+        inputs.rounds = vec![canvas_model::works::RoundView { id: "r1".into(), notes: vec![canvas_model::works::NoteView { id: "n1".into(), todo: "PA-2".into(), state: NoteState::Ready, ..Default::default() }], ..Default::default() }];
+        let page = project(&inputs, 1_000);
+        assert_eq!(page.ready.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["PA-1"], "the round has the other");
+        assert!(page.needs.is_empty());
+        assert_eq!(page.requests_total, 2);
+    }
+
+    #[test]
+    fn bad_news_is_never_cut_in_silence() {
+        let input = PageInput { wrong: (0..80).map(|i| WrongView { id: format!("w{i}"), text: "It failed.".into(), at_ms: i, ..WrongView::default() }).collect(), ..input() };
+        let page = project(&input, 1_000);
+        assert_eq!((page.wrong.len(), page.wrong_total, page.wrong[0].id.as_str()), (20, 80, "w79"));
+    }
+
+    #[test]
+    fn a_page_that_is_too_large_loses_tiles_first() {
+        let big = "x".repeat(600);
+        let mut page = whole(PageInput {
+            wrong: vec![WrongView { text: "It failed.".into(), ..WrongView::default() }],
+            handled: (0..50).map(|i| canvas_model::works::HandledView { id: format!("h{i}"), text: big.clone(), ..Default::default() }).collect(),
+            ..input()
+        });
+        page.factories[0].tiles = (0..24).map(|i| TileView { id: format!("t{i}"), body: TileBody::Text { markdown: "y".repeat(30_000) }, ..TileView::default() }).collect();
+        fit(&mut page);
+        assert!(json(&page).len() <= MAX_JSON);
+        let f = &page.factories[0];
+        assert!(f.tiles.iter().all(|t| t.body == TileBody::None && !t.error.is_empty()));
+        assert_eq!((f.handled.len(), f.wrong.len()), (50, 1));
+    }
+
+    #[test]
+    fn a_group_without_a_file_has_a_page() {
+        let routing = Routing {
+            canvas: "c1".into(),
+            groups: vec![RouteGroup { id: "g1".into(), name: "Todo bot".into(), folder: None }],
+            members: [("s1".to_owned(), "g1".to_owned()), ("s2".to_owned(), "g1".to_owned())].into(),
+            names: [("s1".to_owned(), "Main work".to_owned())].into(),
+            passive: vec![PassiveSpec { key: "k".into(), name: "Triage".into(), group: "g1".into(), every_minutes: 60, ..Default::default() }],
+            automations: vec![canvas_model::bus::AutoRoute { name: "Nightly".into(), group: "g1".into(), ..Default::default() }],
+            ..Routing::default()
+        };
+        let mut bus = BusState::default();
+        bus.passive.insert("k".into(), PassiveState { last_run_ms: 1, ..PassiveState::default() });
+        let sessions = [("s1".to_owned(), SessionSummary { activity: Activity::Working, ..Default::default() }), ("s2".to_owned(), SessionSummary { activity: Activity::Idle, ..Default::default() })].into();
+        let book = TodoBook { boards: vec![Board { id: "b".into(), canvas_groups: vec!["g1".into()], ..Board::default() }], todos: vec![Todo { board: "b".into(), created_by: Actor::agent("s1", "Main work"), ..todo("TB-1", Level::Step, Status::InReview) }], ..TodoBook::default() };
+        let input = group_input(&routing, &routing.groups[0], &bus, &sessions, &book, 2 * 3_600_000);
+        assert!(!connected(&input));
+        let page = project(&input, 2 * 3_600_000);
+        assert_eq!((page.source, page.state, page.runs.len(), page.runs[0].title.as_str()), (PageSource::Group, RunState::Running, 1, "Main work"));
+        assert_eq!(page.loops.iter().map(|l| (l.source, l.state)).collect::<Vec<_>>(), [(LoopSource::Passive, LoopState::Late), (LoopSource::Automation, LoopState::Unknown)]);
+        assert!(page.stages.is_empty() && page.controls.is_empty());
+        assert_eq!((page.needs[0].kind, page.needs[0].by.as_str()), (NeedKind::Review, "Main work"));
+    }
+
+    #[test]
+    fn an_old_status_file_is_passed_on_with_its_time() {
+        let fresh = Fresh::At { ms: 5, old_after_ms: 900_000 };
+        assert_eq!(project(&PageInput { fresh, ..input() }, 99_000_000).fresh, fresh);
+    }
+
+    #[test]
+    fn a_tile_outside_the_group_folder_is_refused() {
+        let home = std::env::temp_dir().join(format!("atelier-tiles-{}", std::process::id()));
+        let folder = home.join("group");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(home.join("x.csv"), "a\n1\n").unwrap();
+        std::fs::write(folder.join("in.csv"), "a\n1\n2\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(home.join("x.csv"), folder.join("link.csv")).unwrap();
+        let mut names = vec!["in.csv".to_owned(), "../x.csv".into(), home.join("x.csv").display().to_string(), "gone.csv".into()];
+        if cfg!(unix) {
+            names.push("link.csv".into());
+        }
+        let tiles = names.iter().map(|n| TileSpec { kind: "graph".into(), title: n.clone(), data: n.clone(), ..TileSpec::default() }).collect();
+        let page = whole(PageInput { folder: folder.display().to_string(), tiles, ..input() });
+        let errors: Vec<&str> = page.factories[0].tiles.iter().map(|t| t.error.as_str()).collect();
+        let outside = "The file is outside the group's folder.";
+        let mut expected = vec!["", outside, outside, "The file is not there."];
+        if cfg!(unix) {
+            expected.push(outside);
+        }
+        assert_eq!(errors, expected);
+        assert!(matches!(&page.factories[0].tiles[0].body, TileBody::Graph { values, .. } if values == &[1.0, 2.0]));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn only_changes_are_sent() {
+        let mut sent = Sent::default();
+        let at = |ms: u64, runs: usize| {
+            let runs = (0..runs).map(|i| RunView { id: format!("r{i}"), seen_ms: ms, ..RunView::default() }).collect();
+            page("c1", &[PageInput { runs, ..input() }], &mut Files::default(), ms)
+        };
+        assert_eq!((0..20).filter(|_| sent.take(at(1_000, 1), 1_000)).count(), 1);
+        assert!(!sent.take(at(2_000, 1), 2_000), "only a time moved");
+        assert!(sent.take(at(61_000, 1), 61_000), "once a minute it goes out");
+        assert!(sent.take(at(61_500, 2), 61_500), "a new run goes out at once");
+    }
+
+    #[test]
+    fn rules_are_the_list_lines_of_the_file() {
+        let rules = rules_of("# Look\n- Use the theme.\ntext\n```\n- not this\n```\n## Tests\n1. Run them.\n", "r.md", 7);
+        assert_eq!(rules.iter().map(|r| (r.heading.as_str(), r.text.as_str())).collect::<Vec<_>>(), [("Look", "Use the theme."), ("Tests", "Run them.")]);
+    }
+}
