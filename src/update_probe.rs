@@ -214,7 +214,7 @@ fn fill(home: &mut Home, old: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>> {
     }
     let note = home.root.join("note.md");
     std::fs::write(&note, "Two coats are enough.\n")?;
-    ensure!(home.cli(old, &["config", "client", "tui"])?.ok);
+    ensure!(home.cli(old, &["config", "client", "auto"])?.ok);
     ensure!(home.cli(old, &["note", "new", "--title", "The colour", "--md", &note.display().to_string()])?.ok);
     for title in ["The first coat is dry", "The second coat is dry"] {
         ensure!(home.cli(old, &["report", "publish", "--source", "A script", "--message", "Look at it.", "--title", title])?.ok);
@@ -309,7 +309,7 @@ fn files(root: &Path, old: &Path) -> Result<()> {
         let copied = copy[0].join(path.strip_prefix(&home.instance.home)?);
         ensure!(std::fs::read(&copied).is_ok_and(|copied| &copied == bytes), "{} is as the older version wrote it", copied.display());
     }
-    ensure!(home.cli(&new, &["config", "client"])?.text.contains("tui"));
+    ensure!(home.cli(&new, &["config"])?.text.contains("client  auto"));
     ensure!(home.cli(&new, &["report", "list"])?.text.contains("The first coat is dry"));
     ensure!(home.cli(&new, &["note", "list"])?.text.contains("The colour"));
     ensure!(home.cli(&new, &["todo", "list"])?.text.contains("Paint the fence blue"));
@@ -330,7 +330,7 @@ fn files(root: &Path, old: &Path) -> Result<()> {
     let conn = home.start(old)?;
     let (_, doc) = home.open(&conn)?;
     ensure!(doc["nodes"].as_array().is_some_and(|nodes| nodes.len() == 3), "{doc}");
-    ensure!(home.cli(old, &["config", "client"])?.text.contains("tui"));
+    ensure!(home.cli(old, &["config"])?.text.contains("client  auto"));
     ensure!(home.cli(old, &["report", "list"])?.text.contains("All is dry"));
     ensure!(home.cli(old, &["note", "list"])?.text.contains("The colour"));
     ensure!(home.cli(old, &["todo", "list"])?.text.contains("The house is blue"), "the older version shows the todos");
@@ -520,6 +520,8 @@ fn update(p: &mut Package, install: &Path) -> Result<()> {
     let (next, next_build) = p.service().context("the new service")?;
     ensure!(next != service && next_build != build, "another build runs: {build}, then {next_build}");
     ensure!(process::is(pid, &identity), "the worker lived through the update");
+    let variables = std::fs::read_dir(p.home.instance.home.join("run")).into_iter().flatten().flatten().filter(|file| file.file_name().to_string_lossy().ends_with(".env")).count();
+    ensure!(variables == 0, "the variables of the client stay in no file");
     p.ended(1)?;
     ensure!(!process::is(pid, &identity), "the worker ended by itself");
     println!("    {build} → {next_build}, one worker, its result arrived");
@@ -559,8 +561,7 @@ fn unit(p: &mut Package) -> Result<()> {
     let conn = p.home.conn()?;
     p.home.stop(conn)?;
     watch::remove(&p.home.instance, scheduler::get())?;
-    // systemd forgets the unit that a client started a moment after its end; it has the same name.
-    until("the unit", MINUTE, || p.home.cli(&p.app, &["service", "install"]).ok().filter(|said| said.ok))?;
+    ensure!(p.home.cli(&p.app, &["service", "install"])?.ok);
     let name = scheduler::systemd::service_unit::file_name(&p.home.instance.name);
     let systemctl = |words: &[&str]| said(Command::new("systemctl").arg("--user").args(words));
     ensure!(systemctl(&["import-environment", "ATELIER_FAKE_COPILOT", "ATELIER_FAKE_WORKER"])?.ok);

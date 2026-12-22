@@ -88,6 +88,13 @@ impl Instance {
         short_socket_path(&file)
     }
 
+    /// The transient systemd unit that a client starts the service in. Never
+    /// the name of the installed one (`service install`: `atelier` or
+    /// `atelier-<instance>`), which systemd then refuses to enable.
+    pub fn user_unit(&self) -> String {
+        if self.name == "default" { "atelier-default".into() } else { format!("atelier-service-{}", self.name) }
+    }
+
     pub fn token_path(&self) -> PathBuf {
         self.home.join(format!("service-{}.token", self.name))
     }

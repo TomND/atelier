@@ -420,6 +420,10 @@ pub fn run(instance: Instance) -> Result<()> {
     }
     #[cfg(windows)]
     let _ = files;
+    // The variables of the client that started this service in a unit
+    // (canvas_sys::spawn::start_user_unit): read by now, and a client that
+    // ended at once did not delete them.
+    let _ = std::fs::remove_file(instance.home.join("run").join(format!("{}.env", instance.user_unit())));
     // Copilot keeps its sessions under `COPILOT_HOME` when that is set (after
     // the login environment, which may set it): the history, statuses and
     // the live guard look there too (S5-10).
