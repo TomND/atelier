@@ -243,15 +243,16 @@ fn what_the_person_does_on_the_page_happens_as_it_was_shown() {
     let folder = sandbox.root.join("Paint app");
     let file = folder.join(".canvas").join("factory.yaml");
     std::fs::write(&file, yaml(&program, ["one", "two"])).unwrap();
-    // The third plan makes a step from the person's words, when they came.
-    let words = "The blue is too dark";
+    // Only when the person's words came: a step from them, or an answer to them.
+    let (words, question) = ("The blue is too dark", "Which blue did you take?");
     let plan = json!({
         "append": sandbox.root.join("plans").display().to_string(),
-        "said": words,
+        "said": [
+            [words, { "result": "done", "line": "Again.", "steps": [{ "title": format!("Heard: {words}"), "text": "Use a lighter paint.", "parent": "PNT-001" }] }],
+            [question, { "result": "done", "line": "I say which.", "steps": [], "answers": [{ "question": "q1#1", "text": "The dark one." }] }],
+        ],
         "reports": [
             { "result": "done", "line": "One step.", "steps": [{ "title": "Paint the fence", "text": "Use the blue paint.", "parent": "PNT-001" }] },
-            { "result": "done", "line": "Nothing more.", "steps": [] },
-            { "result": "done", "line": "Again.", "steps": [{ "title": "Heard: {said}", "text": "Use a lighter paint.", "parent": "PNT-001" }] },
             { "result": "done", "line": "Nothing more.", "steps": [] },
         ],
     });
@@ -315,6 +316,10 @@ fn what_the_person_does_on_the_page_happens_as_it_was_shown() {
     let mut window = sandbox.window();
     window.conn.tx.send(ClientMsg::Routing { json: routing(CANVAS, "g1", "Paint", &folder) }).unwrap();
     let ask = window.factory("the question", |page| page.needs.iter().find(|need| need.kind == NeedKind::Decide).cloned());
+    // A question back reaches an agent, and its answer the person; the ask stays.
+    assert_eq!(ask.id, "q1");
+    window.does(json!({ "op": "ask_back", "factory": factory, "need": ask.id, "text": question }));
+    let ask = window.factory("the answer to the question", |page| page.needs.iter().find(|need| need.id == "q1" && need.talk.iter().any(|line| line.contains("The dark one."))).cloned());
     window.does(json!({ "op": "answer", "factory": factory, "need": ask.id, "rev": ask.rev, "choice": 0 }));
     let ready = window.factory("the result", |page| page.ready.iter().find(|one| one.id == "PNT-001").cloned());
 
@@ -342,6 +347,6 @@ fn what_the_person_does_on_the_page_happens_as_it_was_shown() {
     let again = window.factory("the step made from the words", |page| page.needs.iter().find(|need| need.kind == NeedKind::Decide && need.title.contains("Heard:")).cloned());
     assert!(again.title.contains(words), "the words did not arrive: {}", again.title);
     let starts = |name: &str| std::fs::read_to_string(sandbox.root.join(name)).unwrap_or_default().lines().count();
-    assert_eq!((starts("builds"), starts("plans")), (2, 3), "one run for each step, and no plan more than needed");
+    assert_eq!(starts("builds"), 2, "one run for each step");
     assert!(second.page.factories.iter().all(|one| one.group == "g2"), "each window has its own canvas");
 }

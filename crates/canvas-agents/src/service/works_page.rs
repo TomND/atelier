@@ -282,6 +282,7 @@ fn group_inputs(shared: &Shared, routing: &Routing, now: u64) -> Vec<PageInput> 
         })
         .collect();
     let known = Known { bus: &bus, sessions: &sessions, book: book.as_ref(), watch: &watch, local };
+    last_reports(&mut inputs, lock(&shared.reports).reports());
     for input in &mut inputs {
         // Passive agents and automations of the group work beside its factory.
         if let Some(group) = routing.group(&input.group) {
@@ -298,6 +299,18 @@ fn group_inputs(shared: &Shared, routing: &Routing, now: u64) -> Vec<PageInput> 
         inputs.push(input);
     }
     inputs
+}
+
+/// The way from each loop of a factory to its newest report that is still
+/// stored (`reports`: newest first).
+fn last_reports(inputs: &mut [PageInput], reports: &[canvas_model::reports::Report]) {
+    for input in inputs {
+        let of = format!("factory:{}/", input.key);
+        for one in &mut input.loops {
+            let Some(id) = one.id.strip_prefix(&of) else { continue };
+            one.report = reports.iter().find(|r| r.factory == input.key && r.work.loop_id == id).map(|r| r.id.clone()).unwrap_or_default();
+        }
+    }
 }
 
 /// The connected factories: group → key.
@@ -1091,6 +1104,15 @@ mod tests {
 
     fn whole(input: PageInput) -> WorksPage {
         page("c1", &[input], &mut Files::default(), 1_000)
+    }
+
+    #[test]
+    fn a_loop_leads_to_its_own_newest_report() {
+        let report = |id: &str, factory: &str, loop_id: &str| canvas_model::reports::Report { id: id.into(), factory: factory.into(), work: canvas_model::todos::WorkRefs { loop_id: loop_id.into(), ..Default::default() }, ..Default::default() };
+        let one = |id: &str| LoopView { id: id.into(), ..LoopView::default() };
+        let mut inputs = [PageInput { loops: vec![one("factory:paint/digest"), one("factory:paint/ideas"), one("passive:digest")], ..input() }];
+        last_reports(&mut inputs, &[report("r3", "other", "digest"), report("r2", "paint", "digest"), report("r1", "paint", "digest")]);
+        assert_eq!(inputs[0].loops.iter().map(|l| l.report.as_str()).collect::<Vec<_>>(), ["r2", "", ""]);
     }
 
     #[test]

@@ -48,9 +48,9 @@ struct Worker {
     reports: Vec<serde_json::Value>,
     /// Another one for each agent: the first own argument that has one here.
     of: std::collections::BTreeMap<String, serde_json::Value>,
-    /// What stands for `{said}` in its report: this text when its prompt (the
-    /// standard input) has it, else `nothing`. So a test sees what arrived.
-    said: Option<String>,
+    /// A text, and the report when the prompt (the standard input) has it:
+    /// each one time, before the others. So a test sees what arrived.
+    said: Vec<(String, serde_json::Value)>,
     /// Reports "done" with the value of this variable in its line.
     report_env: Option<String>,
     exit: i32,
@@ -102,11 +102,16 @@ pub fn run(text: &str, args: &[String]) -> Result<()> {
             Err(_) => writeln!(out, "{name}")?,
         }
     }
-    let said = match &worker.said {
-        Some(text) if std::io::read_to_string(std::io::stdin())?.contains(text.as_str()) => text,
-        Some(_) => "nothing",
-        None => "{said}",
-    };
+    if !worker.said.is_empty() {
+        let prompt = std::io::read_to_string(std::io::stdin())?;
+        for (n, (text, report)) in worker.said.iter().enumerate() {
+            let mark = format!("{}.said{n}", worker.append.as_deref().context("`said` needs `append`")?);
+            if prompt.contains(text.as_str()) && std::fs::File::create_new(mark).is_ok() {
+                std::fs::write(run_dir()?.join("report.json"), report.to_string())?;
+                return Ok(());
+            }
+        }
+    }
     if worker.print_stdin {
         std::io::copy(&mut std::io::stdin(), &mut out)?;
     }
@@ -124,7 +129,7 @@ pub fn run(text: &str, args: &[String]) -> Result<()> {
     match worker.reports.get(starts.saturating_sub(1)).or(worker.reports.last()).or(worker.report.as_ref()) {
         None => {}
         Some(serde_json::Value::String(text)) => std::fs::write(run_dir()?.join("report.json"), text)?,
-        Some(report) => std::fs::write(run_dir()?.join("report.json"), report.to_string().replace("{said}", said))?,
+        Some(report) => std::fs::write(run_dir()?.join("report.json"), report.to_string())?,
     }
     std::process::exit(worker.exit)
 }
