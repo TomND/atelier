@@ -53,11 +53,11 @@ jobs:
           Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
           $env:ZIG = "$env:RUNNER_TEMP\zig-x86_64-windows-$env:ZIG_VERSION\zig.exe"
           cargo xtask build-ghostty
-      - run: cargo build -p atelier
+      - run: cargo build -p canvas-model --example shadow_world
       - uses: actions/upload-artifact@v7
         with:
-          name: atelier-windows-debug
+          name: shadow-world
           path: |
-            target/debug/atelier.exe
+            target/debug/examples/shadow_world.exe
             target/debug/*.dll
           retention-days: 3
