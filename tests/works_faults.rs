@@ -71,10 +71,14 @@ impl Factory {
     }
 
     fn start_from(&self, exe: &Path, worker: &Value, fault: &str) -> Conn {
+        self.spawn(exe, worker, fault);
+        self.until("the service", || conn::try_connect(&self.instance).ok())
+    }
+
+    fn spawn(&self, exe: &Path, worker: &Value, fault: &str) {
         let (copilot, worker) = (self.root.join("copilot").display().to_string(), worker.to_string());
         let env = [("COPILOT_HOME", copilot.as_str()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_SELFTEST", "1"), ("ATELIER_FAKE_WORKER", worker.as_str()), (fault::ENV, fault)];
         conn::spawn_service_exe(exe, &self.instance, &env).unwrap();
-        self.until("the service", || conn::try_connect(&self.instance).ok())
     }
 
     /// The group and its todos, on the disk.
@@ -572,10 +576,10 @@ fn a_default_is_taken_once() {
     let at = &mut kept["value"]["list"][0]["at_ms"];
     *at = (at.as_u64().unwrap() - 2 * HOUR).into();
     store::save(&path, &kept).unwrap();
-    let conn = t.start(&t.worker(100), "default-taken");
-    t.route(&conn);
+    // It can end before anybody connects.
+    t.spawn(Path::new(EXE), &t.worker(100), "default-taken");
+    t.until("the default", || (t.asks().first()?["answer"]["taken"] == true).then_some(()));
     t.dead();
-    drop(conn);
     let conn = t.start(&t.worker(100), "");
     t.route(&conn);
     t.until("the end of the effect", || t.state().filter(|state| state.outbox.iter().all(|effect| matches!(effect.what, What::Brief(_)))));
