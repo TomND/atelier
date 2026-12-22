@@ -451,6 +451,33 @@ jobs:
   # the glibc 2.35 floor (Ubuntu 22.04), on Ubuntu 24.04 and on arm64, the
   # alacritty-only build, the corpus and the TUI self-tests. Separate from the
   # Windows jobs so they keep their time.
+  # The three example factories in one service for 30 days of a fast clock
+  # (tests/works_long.rs), with a kill and a damaged file each day.
+  factory-month:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: factory-month
+      - name: system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends pkg-config libssl-dev \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libfontconfig1-dev
+      # Without libghostty: no terminal is drawn here.
+      - name: a month
+        env:
+          ATELIER_SECRETS: file
+          RUST_BACKTRACE: "1"
+        run: cargo test --no-default-features --test works_long -- --ignored --nocapture
+
   linux:
     needs: ghostty-linux
     strategy:
