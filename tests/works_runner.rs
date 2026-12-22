@@ -529,18 +529,69 @@ fn an_emptied_folder_ends_its_worker() {
     assert!(matches!(t.wait(&dir), RunFact::Result(Outcome::Interrupted, ..) | RunFact::Dead));
 }
 
+/// Only the runner still knows what must live on, so it ends the run itself.
 #[test]
-fn a_run_whose_order_cannot_be_read_is_not_killed() {
+fn a_run_with_a_damaged_order_is_ended_by_its_runner() {
     let t = Sandbox::new();
-    let dir = t.prepare(family(&t));
+    let worker = json!({"append": t.file("agent.txt"), "sleep_ms": 40_000, "child_program": t.daemon, "child": {"append": t.file("daemon.txt"), "sleep_ms": 40_000}});
+    let dir = t.prepare_with(worker, |spec| spec.never_stop = vec!["paintd".into()]);
     t.start(&dir);
-    let agent = t.process("agent.txt");
-    let text = std::fs::read(dir.join("run.json")).unwrap();
-    std::fs::write(dir.join("run.json"), &text[..text.len() / 2]).unwrap();
-    assert!(spawn::kill(&dir).is_err() && agent.runs(), "nobody knows what it must not stop");
-    std::fs::write(dir.join("run.json"), &text).unwrap();
+    let (agent, daemon) = (t.process("agent.txt"), t.process("daemon.txt"));
+    std::thread::sleep(Duration::from_millis(2_300));
+    std::fs::write(dir.join("run.json"), "{\"program\":").unwrap();
+    assert!(matches!(spawn::look(&dir), RunFact::Live(_)));
     spawn::kill(&dir).unwrap();
-    assert!(!agent.runs());
+    assert!(!agent.runs() && daemon.runs());
+}
+
+/// Nobody is left who knows it: a person gets the numbers, and the run ends
+/// when they are gone.
+#[test]
+fn a_dead_run_with_a_damaged_order_names_what_is_left() {
+    let t = Sandbox::new();
+    // A list of programs that live on: then no job ends the rest on Windows.
+    let dir = t.prepare_with(family(&t), |spec| spec.never_stop = vec!["nothing".into()]);
+    t.start(&dir);
+    let child = t.process("child.txt");
+    std::thread::sleep(Duration::from_millis(2_300));
+    let claim = t.claim(&dir);
+    std::fs::write(dir.join("run.json"), "").unwrap();
+    assert!(process::kill_if(claim.pid, &claim.identity));
+    t.until("the end of the runner", || (!process::is(claim.pid, &claim.identity)).then_some(()));
+    std::thread::sleep(Duration::from_millis(300));
+    if child.runs() {
+        assert!(matches!(spawn::look(&dir), RunFact::Unknown(why) if why.contains(&child.pid.to_string()) && why.contains("End these yourself")), "{:?}", spawn::look(&dir));
+        assert!(child.runs(), "nothing was ended");
+        process::kill_if(child.pid, &child.identity);
+    }
+    t.until("the end of the run", || (spawn::look(&dir) == RunFact::Dead).then_some(()));
+}
+
+#[test]
+fn an_emergency_stop_works_with_no_service() {
+    let t = Sandbox::new();
+    let home = t.root.join("home");
+    let (one, two, dead, foreign, waits) = (t.prepare(json!({"append": t.file("one.txt"), "sleep_ms": 40_000})), t.prepare(json!({"append": t.file("two.txt"), "sleep_ms": 40_000})), t.prepare(json!({})), t.prepare(json!({})), t.prepare(json!({"append": t.file("late.txt")})));
+    t.start(&one);
+    t.start(&two);
+    let agents = [t.process("one.txt"), t.process("two.txt")];
+    let me = std::process::id();
+    for dir in [&dead, &foreign] {
+        // The number of this test, which is another process.
+        std::fs::write(dir.join("claim"), json!({"v": 1, "pid": me, "identity": "1", "at_ms": 1}).to_string()).unwrap();
+    }
+    // As a person runs it, with a data home that has nothing else.
+    let out = std::process::Command::new(EXE).args(["--home", home.to_str().unwrap(), "factory", "stop", "--emergency"]).env("ATELIER_SESSION", "s1").output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(out.status.success() && said.starts_with("All runs are stopped"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(said.contains("Stopped: 2. Had ended before: 2. Will not start: 1."), "{said}");
+    assert!(agents.iter().all(|agent| !agent.runs()));
+    // The stop holds: a run that is prepared later does not start its agent.
+    t.start(&waits);
+    let later = t.prepare(json!({"append": t.file("late.txt")}));
+    t.start(&later);
+    assert_eq!(t.wait(&later), RunFact::Result(Outcome::Stopped, None, vec![]));
+    assert!(t.lines("late.txt").is_empty());
 }
 
 /// Only where this user can start a process that it cannot end (`sudo`

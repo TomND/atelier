@@ -6,13 +6,17 @@
 //! `engine.lock` ([`lock`]) and a folder for each run (`runs/<id>/`).
 
 pub mod args;
+pub mod cli;
 pub mod helpers;
 pub mod input;
 pub mod lock;
+pub mod outward;
 pub mod runner;
 pub mod secrets;
+pub mod small;
 pub mod sources;
 pub mod spawn;
+pub mod stop;
 pub mod store;
 mod tree;
 pub mod watch;

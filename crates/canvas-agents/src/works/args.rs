@@ -318,22 +318,37 @@ fn first_folder(ctx: &RunCtx, resume: &Resume) -> Result<PathBuf, String> {
     if !named && cwd.components().any(|part| part == std::path::Component::ParentDir) {
         return Err(refused());
     }
-    // As the system sees them: a link can lead out of an allowed folder.
-    let real = std::fs::canonicalize(&cwd).map_err(|e| format!("The folder {} cannot be opened: {e}", cwd.display()))?;
-    let is = |allowed: PathBuf, inside: bool| std::fs::canonicalize(allowed).is_ok_and(|allowed| if inside { real.starts_with(allowed) } else { real == allowed });
-    let allowed = is(ctx.folder.to_owned(), true) || ctx.file.more.folders.iter().any(|folder| is(ctx.folder.join(folder), false));
-    if allowed { Ok(cwd) } else { Err(refused()) }
+    inside(ctx, &cwd).map_err(|why| format!("{} {why}", refused()))?;
+    Ok(cwd)
+}
+
+/// Whether `folder` is, as the system sees it, in the group's folder or an
+/// entry of `folders`: a link can lead out of an allowed folder.
+fn inside(ctx: &RunCtx, folder: &Path) -> Result<(), String> {
+    let real = |path: &Path| std::fs::canonicalize(path).map_err(|e| format!("The folder {} cannot be opened: {e}", path.display()));
+    let (group, found) = (real(ctx.folder)?, real(folder)?);
+    // An entry in the group's folder can be changed for a link by a worker;
+    // the person approved only its name.
+    let listed = |name: &String| {
+        let path = ctx.folder.join(name);
+        let in_group = file::inside(name).is_ok();
+        real(&path).is_ok_and(|entry| entry == found && (!in_group || entry.starts_with(&group)))
+    };
+    if found.starts_with(&group) || ctx.file.more.folders.iter().any(listed) { Ok(()) } else { Err(format!("{} leads out of the folders that you approved, to {}.", folder.display(), found.display())) }
 }
 
 /// A folder of the file: an entry of `folders`, or one in the group's folder.
 fn approved_folder(ctx: &RunCtx, named: &str) -> Result<PathBuf, String> {
-    if ctx.file.more.folders.iter().any(|folder| folder == named) {
-        return Ok(ctx.folder.join(named));
-    }
-    Ok(match named.trim() {
-        "" | "." => ctx.folder.to_owned(),
-        named => ctx.folder.join(file::inside(named)?),
-    })
+    let folder = if ctx.file.more.folders.iter().any(|folder| folder == named) {
+        ctx.folder.join(named)
+    } else {
+        match named.trim() {
+            "" | "." => return Ok(ctx.folder.to_owned()),
+            named => ctx.folder.join(file::inside(named)?),
+        }
+    };
+    inside(ctx, &folder)?;
+    Ok(folder)
 }
 
 /// A program of the file as a full path, and its arguments.
@@ -636,6 +651,26 @@ mod tests {
         let mut t = paint("claude");
         t.file.base.agents.get_mut("builder").unwrap().args = vec!["--resume=x".into()];
         assert!(t.build().is_err(), "the file cannot choose a conversation");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_does_not_lead_out_of_an_approved_folder() {
+        let mut t = paint("claude");
+        let away = t.temp.join("away");
+        std::fs::create_dir(&away).unwrap();
+        for (name, to) in [("out", &away), ("listed", &away), ("near", &t.folder.join("site"))] {
+            std::os::unix::fs::symlink(to, t.folder.join(name)).unwrap();
+        }
+        t.file.more.folders.push("listed".into());
+        let folder = |name: &str| approved_folder(&t.ctx(), name);
+        for good in ["site", "near", "../assets", "."] {
+            assert!(folder(good).is_ok(), "{good}: {:?}", folder(good));
+        }
+        for bad in ["out", "listed", "missing"] {
+            assert!(folder(bad).is_err(), "{bad}");
+        }
+        assert!(folder("out").unwrap_err().contains("leads out"));
     }
 
     #[test]
