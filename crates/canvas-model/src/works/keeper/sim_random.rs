@@ -149,6 +149,12 @@ fn world(seed: u64) -> World {
     if dice.chance(50) {
         s = s.approve(merge());
     }
+    if dice.chance(40) {
+        s = s.pool("workers", 1 + dice.below(3) as u32, ["build", "check", "polish"]);
+    }
+    if dice.chance(20) {
+        s = s.pool("hands", 1 + dice.below(2) as u32, ["polish", "release"]);
+    }
     if dice.chance(30) {
         // As long as its interval: it is always due.
         s.add_loop("greedy", Some(SECOND));
@@ -699,6 +705,12 @@ impl World {
             let using = active.iter().filter(|(_, r)| r.program == "claude" && !r.care && !matches!(r.role, Role::Probe | Role::Planner)).count() as u32;
             let room = state.budgets.get("claude").is_none_or(|b| matches!(b.places(all_places, Who::Other, &file.base.budget, &Default::default(), &self.s.clock), Places::Up(n) if n > using));
             assert!(!(room && stage.limit > 1 && goal_waits && !goal_runs && taken && all >= stage.limit), "no place stays for goals at {}", stage.id);
+        }
+        // One limit for several stages, whatever the mix.
+        for pool in &file.more.pools {
+            let here: Vec<&(&String, &super::state::RunRec)> = active.iter().filter(|(_, r)| r.item.is_some() && !r.care && pool.stages.contains(&r.stage)).collect();
+            let live = here.iter().filter(|(id, _)| class_of(id) == ItemClass::Live).count() as u32;
+            assert!(here.len() as u32 <= pool.limit + live.min(file.more.live.extra), "the pool {} has too many runs: {here:?}", pool.id);
         }
         assert!(active.iter().filter(|(_, r)| r.care).count() as u32 <= file.more.care_places);
 
