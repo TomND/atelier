@@ -71,10 +71,14 @@ impl Factory {
     }
 
     fn start_from(&self, exe: &Path, worker: &Value, fault: &str) -> Conn {
+        self.spawn(exe, worker, fault);
+        self.until("the service", || conn::try_connect(&self.instance).ok())
+    }
+
+    fn spawn(&self, exe: &Path, worker: &Value, fault: &str) {
         let (copilot, worker) = (self.root.join("copilot").display().to_string(), worker.to_string());
         let env = [("COPILOT_HOME", copilot.as_str()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_SELFTEST", "1"), ("ATELIER_FAKE_WORKER", worker.as_str()), (fault::ENV, fault)];
         conn::spawn_service_exe(exe, &self.instance, &env).unwrap();
-        self.until("the service", || conn::try_connect(&self.instance).ok())
     }
 
     /// The group and its todos, on the disk.
@@ -291,7 +295,7 @@ fn a_kill_that_was_ordered_is_done_after_the_service_ended() {
 /// The clean stop of `service restart`, then another copy of the program.
 #[test]
 fn a_worker_lives_through_an_update_of_the_service() {
-    let (t, conn) = one_step(|t| t.worker(4_000), "");
+    let (t, conn) = one_step(|t| t.worker(10_000), "");
     let (pid, identity) = t.worker_runs(0);
     conn.tx.send(ClientMsg::Bus { json: canvas_common::stopped::RESTART_ACTION.into() }).unwrap();
     t.stop(conn);
@@ -339,9 +343,9 @@ fn a_killed_worker_is_interrupted_and_runs_again() {
 /// said, so the factory is paused and the worker is not doubled.
 #[test]
 fn a_damaged_or_a_deleted_state_never_doubles_a_worker() {
-    for cut in [true, false] {
-        let (t, conn) = one_step(|t| t.worker(5_000), "");
-        let (pid, identity) = t.worker_runs(0);
+    let one = |cut: bool| {
+        let (t, conn) = one_step(|t| t.worker(10_000), "");
+        let (pid, _) = t.worker_runs(0);
         t.stop(conn);
         let path = t.works().join("state.json");
         if cut {
@@ -354,12 +358,13 @@ fn a_damaged_or_a_deleted_state_never_doubles_a_worker() {
         let conn = t.start(&t.worker(300), "");
         t.route(&conn);
         t.until("the pause", || t.state().filter(|state| matches!(state.engine, Engine::Paused { .. })));
-        assert!(process::is(pid, &identity), "the worker is not ended");
-        t.until("the end of the worker", || (!process::is(pid, &identity)).then_some(()));
-        t.until("the result", || t.run("r1").join("result.json").is_file().then_some(()));
+        // A run that somebody ends has another outcome, also on a slow computer.
+        let result = t.until("the result", || serde_json::from_slice::<Value>(&std::fs::read(t.run("r1").join("result.json")).ok()?).ok());
+        assert_eq!(result["outcome"], "good", "the worker is not ended, cut: {cut}");
         t.stop(conn);
         assert_eq!(t.workers(), [pid], "cut: {cut}");
-    }
+    };
+    std::thread::scope(|scope| [true, false].into_iter().for_each(|cut| drop(scope.spawn(move || one(cut)))));
 }
 
 #[test]
@@ -572,10 +577,10 @@ fn a_default_is_taken_once() {
     let at = &mut kept["value"]["list"][0]["at_ms"];
     *at = (at.as_u64().unwrap() - 2 * HOUR).into();
     store::save(&path, &kept).unwrap();
-    let conn = t.start(&t.worker(100), "default-taken");
-    t.route(&conn);
+    // It can end before anybody connects.
+    t.spawn(Path::new(EXE), &t.worker(100), "default-taken");
+    t.until("the default", || (t.asks().first()?["answer"]["taken"] == true).then_some(()));
     t.dead();
-    drop(conn);
     let conn = t.start(&t.worker(100), "");
     t.route(&conn);
     t.until("the end of the effect", || t.state().filter(|state| state.outbox.iter().all(|effect| matches!(effect.what, What::Brief(_)))));
