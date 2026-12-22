@@ -163,6 +163,20 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         right.heading("KEPT PLACES", None, None);
         right.text(&page.health.kept_places, fg(TEXT));
     }
+    if page.live_until_ms > now {
+        right.gap();
+        right.heading("YOU WORK ALONG", None, None);
+        right.text(&format!("for {} more: long work waits", format_age(now, page.live_until_ms)), fg(TEXT));
+    }
+    let granted: Vec<_> = page.standing.iter().filter(|s| s.granted && s.until_ms > now).collect();
+    if !granted.is_empty() {
+        right.gap();
+        right.heading("MAY DO WITHOUT ASKING", Some(granted.len() as u32), None);
+        for s in granted {
+            let used = if s.last_ms > 0 { format!("used {}×, last {} ago", s.uses, format_age(s.last_ms, now)) } else { "not used yet".into() };
+            right.item(Item { id: format!("standing:{}", s.id), glyph: "✓", text: s.text.clone(), detail: format!("{used} · for {} more", format_age(now, s.until_ms)), ..Item::default() });
+        }
+    }
     if two {
         rows.append(columns(left, right, 2));
     } else {

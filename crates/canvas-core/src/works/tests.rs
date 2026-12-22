@@ -740,6 +740,19 @@ fn a_tile_cannot_stand_in_for_the_page() {
 }
 
 #[test]
+fn health_shows_what_the_factory_may_do_without_asking() {
+    let mut page = demo::paint_app();
+    let approval = |id: &str, granted: bool, until_ms: u64| canvas_model::works::StandingView { id: id.into(), text: format!("Publish to {id}"), granted, until_ms, uses: 2, last_ms: demo::NOW - 3_600_000, ..Default::default() };
+    page.standing = vec![approval("beta", true, demo::NOW + 86_400_000), approval("asked", false, demo::NOW + 86_400_000), approval("ended", true, demo::NOW - 1)];
+    page.live_until_ms = demo::NOW + 600_000;
+    let (mut app, _sent) = shown(vec![page]);
+    go(&mut app, Screen::Health, "");
+    let text = screen(&mut app, 120, 60);
+    assert!(text.contains("MAY DO WITHOUT ASKING 1") && text.contains("Publish to beta") && text.contains("YOU WORK ALONG"), "{text}");
+    assert!(!text.contains("Publish to asked") && !text.contains("Publish to ended"), "{text}");
+}
+
+#[test]
 fn an_answers_tile_shows_the_ask_of_the_store() {
     let (mut app, _sent) = shown(vec![demo::with_all_tiles()]);
     app.works.working = true;

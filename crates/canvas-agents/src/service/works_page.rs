@@ -343,12 +343,33 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         round.total = round.total.max(round.notes.len() as u32);
         round.notes.truncate(MAX_LONG);
     }
+    let open_ask = |id: &str| input.asks.iter().find(|a| a.answer.is_none() && !a.withdrawn && !id.is_empty() && a.new.todo == id);
+    // A note's state is that of the request made from it.
+    for note in rounds.iter_mut().flat_map(|r| &mut r.notes) {
+        let Some(todo) = by_id.get(note.todo.as_str()) else { continue };
+        let ask = open_ask(&todo.id);
+        note.rev = todo.rev;
+        note.state = request_state(todo, ask.is_some());
+        note.need = ask.map(|a| a.id.clone()).unwrap_or_default();
+        note.stage = stage_of(input, &by_id, &todo.id);
+        if let Some(try_it) = &todo.try_it {
+            note.try_it = try_it.clone();
+        }
+    }
     let in_round = |id: &str| input.rounds.iter().any(|r| r.notes.iter().any(|n| n.todo == id));
 
     let open_asks: Vec<&Ask> = input.asks.iter().filter(|a| a.answer.is_none() && !a.withdrawn).collect();
     let asked = |id: &str| open_asks.iter().any(|a| !id.is_empty() && a.new.todo == id);
 
-    let mut needs: Vec<(u8, NeedView)> = open_asks.iter().map(|a| ask_need(a)).collect();
+    let mut needs: Vec<(u8, NeedView)> = open_asks
+        .iter()
+        .map(|a| {
+            let (order, mut need) = ask_need(a);
+            // The box that asks, while it runs.
+            need.node = input.runs.iter().find(|r| !r.todo.is_empty() && r.todo == a.new.todo).map(|r| r.node.clone()).unwrap_or_default();
+            (order, need)
+        })
+        .collect();
     let mut ready = Vec::new();
     for (todo, _, goal) in &places {
         if asked(&todo.id) || todo.later_ms.is_some_and(|l| l > now) {
@@ -418,7 +439,6 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
             *done += u32::from(todo.status == Status::Done);
         }
     }
-    let stage_of = |todo: &str| input.runs.iter().find(|r| r.todo == todo || by_id.get(r.todo.as_str()).is_some_and(|t| t.parent.as_deref() == Some(todo))).map(|r| r.stage.clone()).unwrap_or_default();
     let mut requests: Vec<RequestView> = places
         .iter()
         .filter(|(t, ..)| t.level == Level::Request && !t.status.closed() && t.status != Status::Proposed)
@@ -428,18 +448,8 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
                 id: t.id.clone(),
                 title: t.title.clone(),
                 words: t.requested_by.as_ref().map(|r| r.words.clone()).unwrap_or_default(),
-                state: if asked(&t.id) {
-                    NoteState::Question
-                } else if t.verdict.as_ref().is_some_and(|v| v.kind == VerdictKind::NotRight) && t.status != Status::InReview {
-                    NoteState::NotRight
-                } else {
-                    match t.status {
-                        Status::InReview => NoteState::Ready,
-                        Status::InProgress => NoteState::InWork,
-                        _ => NoteState::Received,
-                    }
-                },
-                stage: stage_of(&t.id),
+                state: request_state(t, asked(&t.id)),
+                stage: stage_of(input, &by_id, &t.id),
                 done: done.min(255) as u8,
                 of: of.min(255) as u8,
                 at_ms: t.updated_ms,
@@ -554,6 +564,24 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         standing: input.standing.clone(),
         resources: input.resources.clone(),
     }
+}
+
+/// How far a request of the person is.
+fn request_state(todo: &Todo, asked: bool) -> NoteState {
+    let refused = todo.verdict.as_ref().is_some_and(|v| v.kind == VerdictKind::NotRight);
+    match todo.status {
+        Status::Done => NoteState::Accepted,
+        _ if asked => NoteState::Question,
+        Status::InReview => NoteState::Ready,
+        _ if refused => NoteState::NotRight,
+        Status::InProgress => NoteState::InWork,
+        _ => NoteState::Received,
+    }
+}
+
+/// The stage where a todo, or a step of it, runs now.
+fn stage_of(input: &PageInput, by_id: &HashMap<&str, &Todo>, todo: &str) -> String {
+    input.runs.iter().find(|r| r.todo == todo || by_id.get(r.todo.as_str()).is_some_and(|t| t.parent.as_deref() == Some(todo))).map(|r| r.stage.clone()).unwrap_or_default()
 }
 
 /// An open ask, with its place in the order of needs.
@@ -803,6 +831,23 @@ mod tests {
         // PA-2 is what "early" asks about; PA-5 is judged by the factory's checker.
         assert_eq!(ids, ["early", "late", "go", "PA-4", "PA-3", "m", "l"]);
         assert_eq!((page.needs_total, page.needs[4].reason.as_str()), (7, "It is slow."));
+    }
+
+    #[test]
+    fn a_note_has_the_state_of_its_request() {
+        use canvas_model::works::{NoteView, RoundView};
+        let todo = |id: &str, status| Todo { id: id.into(), rev: 4, level: Level::Request, status, try_it: Some("Open it.".into()), ..Todo::default() };
+        let note = |todo: &str| NoteView { id: todo.into(), todo: todo.into(), ..NoteView::default() };
+        let ask = Ask { id: "a1".into(), new: NewAsk { todo: "P-3".into(), ..NewAsk::default() }, ..Ask::default() };
+        let input = PageInput {
+            rounds: vec![RoundView { id: "r1".into(), notes: vec![note("P-1"), note("P-2"), note("P-3"), note("P-9")], ..RoundView::default() }],
+            todos: vec![todo("P-1", Status::InReview), todo("P-2", Status::Done), todo("P-3", Status::InProgress)],
+            asks: vec![ask],
+            ..input()
+        };
+        let notes = &project(&input, 1_000).rounds[0].notes;
+        assert_eq!(notes.iter().map(|n| n.state).collect::<Vec<_>>(), [NoteState::Ready, NoteState::Accepted, NoteState::Question, NoteState::default()]);
+        assert_eq!((notes[0].rev, notes[0].try_it.as_str(), notes[2].need.as_str()), (4, "Open it.", "a1"));
     }
 
     #[test]
