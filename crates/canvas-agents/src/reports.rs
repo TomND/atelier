@@ -434,7 +434,7 @@ fn stored_report(s: &Submission, routing: &Routing, now: u64) -> Report {
         preview: reports::preview(s.format, &s.body),
         size: s.body.len() as u64,
         read_ms: 0,
-        work: Default::default(),
+        work: s.work.clone(),
     }
 }
 
@@ -463,7 +463,7 @@ pub fn file_report(report: &Report, body: &str, routing: &Routing, date: &str) -
         agent: routing.agent_of(&report.source),
         session: Some(report.source.clone()),
         created: crate::paths::format_rfc3339_ms(report.created_ms),
-        extra: vec![("report".to_owned(), report.id.clone())],
+        extra: std::iter::once(("report".to_owned(), report.id.clone())).chain(report.work.front_matter()).collect(),
     };
     let text = notebook::new_note_text(kind, body, &note);
     let dir = folder.join(crate::doc::HUMAN_OUTPUTS).join("reports");
@@ -488,6 +488,8 @@ pub struct PublishArgs {
     pub session: Option<String>,
     pub thread: Option<String>,
     pub source: Option<String>,
+    /// `--goal`, `--round`, `--loop` (empty: from the step being worked on).
+    pub work: canvas_model::todos::WorkRefs,
 }
 
 /// What became of a published report.
@@ -614,7 +616,7 @@ pub fn publish(home: &Path, args: PublishArgs, who: &Identity, wait: Duration) -
         pr: args.pr.clone().map(|p| p.trim().to_owned()).unwrap_or_default(),
         links,
         thread: args.thread.clone().map(|t| t.trim().to_owned()).unwrap_or_default(),
-        work: Default::default(),
+        work: crate::work_context::resolve(home, args.work.clone(), &crate::work_context::env),
     };
     submission.validate()?;
     let file = spool(home, &submission)?;
