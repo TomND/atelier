@@ -325,10 +325,15 @@ jobs:
         run: |
           base=$(git merge-base HEAD origin/main)
           echo "main: $base, this: $(git rev-parse HEAD)"
+          # The cache can hold its build folder already.
+          [ -d old/target ] && mv old/target "$RUNNER_TEMP/old-target"
+          rm -rf old
           git worktree add --detach old "$base"
+          [ -d "$RUNNER_TEMP/old-target" ] && mv "$RUNNER_TEMP/old-target" old/target
           cp src/gui_bench.rs old/src/gui_bench.rs
           printf '%s\n' 'pub fn connect(_: &crate::paths::Instance, _: &std::path::Path, _: &crate::client::doc::Doc) -> anyhow::Result<()> {' '    anyhow::bail!("this build has no factories")' '}' > old/src/gui_bench_examples.rs
           mkdir -p old/target
+          rm -rf old/target/ghostty
           cp -r target/ghostty old/target/ghostty
           cargo build --release
           (cd old && cargo build --release)
