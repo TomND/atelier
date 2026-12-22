@@ -1218,3 +1218,27 @@ fn a_run_from_before_an_early_reset_does_not_stop_the_program_again() {
     s.wait(MIN);
     assert_eq!(s.active().len(), 3, "{}", s.waits("A"));
 }
+
+#[test]
+fn an_old_limit_message_after_the_reset_does_not_hold_the_program() {
+    // Nothing waits when the meter shows the reset, so nothing tries it yet.
+    let mut s = mode(4, 4);
+    let resets = s.clock.wall_ms + 80 * HOUR;
+    s.add("A", ItemClass::Goal);
+    s.tick();
+    let run = s.active()[0].clone();
+    let limit = super::budget::Fault::Limit { resets_ms: Some(resets) };
+    for used in [1.0, 0.0] {
+        s.facts.meters.insert("claude".into(), Sample { at_ms: s.clock.wall_ms, used, resets_ms: Some(resets) });
+        s.wait(MIN);
+        if used == 1.0 {
+            // Another run was stopped by the limit.
+            s.state.budgets.get_mut("claude").unwrap().hit(&limit, &s.clock);
+        }
+    }
+    assert_eq!(s.active(), [run.clone()]);
+    s.end(&run, Outcome::Fault(limit), None);
+    s.wait(MIN);
+    let next = s.active();
+    assert!(next.len() == 1 && s.state.runs[&next[0]].role == Role::Probe, "it is tried at once, not in 5 hours: {}", s.waits("A"));
+}

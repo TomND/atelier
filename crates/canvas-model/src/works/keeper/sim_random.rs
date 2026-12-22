@@ -1162,7 +1162,7 @@ fn play(seed: u64, ticks: u32) -> (u32, u32, [usize; 4], u64) {
     assert!(open.is_empty(), "these wait for ever (seed {seed}): {}\nall: {:?}\nthe Planner: {:?}\nbudgets: {:?}\nruns: {:?}", open.join(", "), waits(&w.s.state, &w.s.facts, &w.s.clock), w.s.state.planner, w.s.state.budgets, w.s.state.runs.iter().filter(|(_, r)| r.active()).collect::<Vec<_>>());
 
     // These worlds are full of failures, limits and merges, and still: the
-    // worst of 4,800 had 38 in one day.
+    // worst of 4,800 had 42 in one day.
     let asked = noise(&w.questions);
     assert!(asked[0] <= MOST_QUESTIONS, "{} questions in one day: {:?}", asked[0], w.questions);
     (w.starts, last, asked, w.s.clock.wall_ms.saturating_sub(super::sim::NOW) / HOUR)

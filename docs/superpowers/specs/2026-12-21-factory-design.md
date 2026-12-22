@@ -222,6 +222,14 @@ status: out/status.json       # only for a factory that another program runs
 - **Budget** is for each agent program: normal, turbo (use all until a time or a
   reset, then again), slow, hold. A reserve stays for the owner. It never buys
   usage.
+- **A limit can end early.** When the meter shows much less use than before (5
+  points), the Keeper does not wait for the named time: one small run tries the
+  program at once.
+- **A meter that says nothing** is not a free budget. An estimate takes its
+  place. When the last value was already in the reserve, only the owner's work
+  starts until the named reset or the next value of the meter. "Try now" and a
+  higher share do not open the reserve; only a smaller `reserve` in the file
+  does. The owner hears one time that the meter is silent.
 - **The maker does not check its own step.**
 - **Freedom of a loop:** 1 proposes, 2 works with a checker, 3 works alone. Up
   only by a person, down automatically after a failure.
