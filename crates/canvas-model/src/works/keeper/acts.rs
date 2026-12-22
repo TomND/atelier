@@ -180,10 +180,13 @@ impl Core<'_> {
             if let Some(rec) = self.s.items.get_mut(&ask.new.todo) {
                 rec.yes = None;
             }
+            // "Not now" is too late for work that is finished: its own
+            // question ("is this right?") waits for the person.
+            let finished = self.s.items.get(&ask.new.todo).is_some_and(|r| r.finished.is_some());
             // "Not now" and "Cancel it" need no new question; a yes does.
             if known
                 && ask.new.key.starts_with(&format!("{KEEPER_KEYS}start:"))
-                && let Some(answer) = ask.answer.as_ref().filter(|a| matches!(a.choice, Some(1 | 2)))
+                && let Some(answer) = ask.answer.as_ref().filter(|a| a.choice == Some(2) || (a.choice == Some(1) && !finished))
             {
                 last_words.push((AskedRec { new: ask.new.clone(), why: AskWhy::Start, of: ask.new.todo.clone(), ..AskedRec::default() }, answer.choice, answer.text.trim().to_owned()));
             }
