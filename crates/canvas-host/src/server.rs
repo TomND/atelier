@@ -637,6 +637,7 @@ pub fn try_spawn<F: FnOnce() + Send + 'static>(name: &str, body: F) -> std::io::
 /// backend, then serves clients until shutdown.
 pub fn run(instance: Instance, make_app: impl FnOnce(&Arc<Host>) -> Arc<dyn HostApp>) -> Result<()> {
     canvas_sys::process::raise_priority();
+    canvas_sys::memory::give_back();
     // Self-tests stand in for a service of the build before the rename by
     // serving its endpoint (`ATELIER_SELFTEST=1` and `ATELIER_TEST_LEGACY_ENDPOINT=1`).
     let simulated_legacy = canvas_common::env::var("ATELIER_SELFTEST").is_ok_and(|v| v.trim() == "1")

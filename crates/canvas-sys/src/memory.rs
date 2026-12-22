@@ -1,4 +1,5 @@
-//! Free memory of the computer, for the floors of a factory's guards.
+//! Free memory of the computer, for the floors of a factory's guards, and how
+//! a program gives its own memory back.
 
 /// Bytes of memory that programs can take now without paging others out.
 pub fn free() -> Option<u64> {
@@ -16,6 +17,19 @@ pub fn total() -> Option<u64> {
 /// otherwise). `None` on macOS, which has no such limit.
 pub fn commit_free() -> Option<u64> {
     os::commit_free()
+}
+
+/// For a program that runs for weeks, before its other threads start: what it
+/// frees goes back to the system. The C library of Linux (glibc) else keeps a
+/// heap for each thread (up to eight for each core), and large blocks in them.
+/// Nothing to do elsewhere.
+pub fn give_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: plain numbers; a value that it does not take changes nothing.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+    }
 }
 
 #[cfg(windows)]

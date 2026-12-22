@@ -219,6 +219,10 @@ fn thirty_days() {
         time.sleep_until(next);
     }
     println!("went wrong on the page: {:#?}", seen.wrong);
+    // What this month does to them, and nothing else.
+    let known = ["no scheduler that Atelier can use", "did not run when it should", "is not whole", "The last state was damaged", "no storage space", "Disk is below its floor"];
+    let other: Vec<_> = seen.wrong.iter().filter(|line| !known.iter().any(|one| line.contains(one))).collect();
+    assert!(other.is_empty(), "{other:?}");
 
     // Quiet: a page message only when something changed.
     let quiet = Instant::now() + Duration::from_secs(5);
