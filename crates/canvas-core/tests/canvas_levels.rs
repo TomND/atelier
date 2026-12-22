@@ -403,3 +403,36 @@ fn five_hundred_boxes_and_five_thousand_runs_keep_the_frame_time() {
         assert!(*ms <= FRAME_MS, "{level:?} (gpu {gpu}): {report:.2?}");
     }
 }
+
+/// 100 sessions with 12 subagents each, of which nobody knows the history (as `bench --client gui`):
+/// all in tiles costs about what drawing all the boxes does, not a search through them for each.
+#[test]
+fn tiles_of_many_subagents_cost_no_more_than_their_boxes() {
+    let mut doc = Doc { subagents_shown: true, ..Doc::default() };
+    for i in 0..100 {
+        let (id, x, y) = (format!("s{i}"), i % 10 * 38, i / 10 * 56);
+        doc.nodes.extend((0..12).map(|a| node(&format!("{id}:a{a}"), NodeKind::Agent, Some(&id), x + 4, y + 5 + a * 4)));
+        doc.nodes.push(node(&id, NodeKind::Session, None, x, y));
+    }
+    doc.groups = (0..10).map(|g| Group { id: format!("g{g}"), name: format!("Team {g}"), x: -2, y: g * 56 - 2, w: 382, h: 55, ..Default::default() }).collect();
+    let mut frames = ["near", "far"].map(|level| {
+        let (mut app, _) = open(doc.clone(), true, None);
+        app.doc.ui.level_lock = Some(level.into());
+        app.view_scale = 0.11;
+        (app, Vec::new())
+    });
+    assert!(model(&mut frames[0].0).boxes.len() > 1_000 && model(&mut frames[1].0).boxes.is_empty());
+    for _ in 0..21 {
+        for (app, times) in &mut frames {
+            let start = std::time::Instant::now();
+            frame(app, true);
+            times.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+    let [boxes, tiles] = frames.map(|(_, mut t)| {
+        t.sort_by(f64::total_cmp);
+        t[10]
+    });
+    println!("boxes {boxes:.2} ms, tiles {tiles:.2} ms");
+    assert!(tiles <= boxes * 2.0 + 2.0, "{tiles:.2} ms as tiles, {boxes:.2} ms as boxes");
+}

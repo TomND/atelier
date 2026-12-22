@@ -809,20 +809,27 @@ pub struct Shelf {
     pub agents: usize,
 }
 
+/// Every box by its id.
+type ById<'a> = HashMap<&'a str, &'a Node>;
+
 impl App {
+    fn by_id(&self) -> ById<'_> {
+        self.doc.nodes.iter().map(|n| (n.id.as_str(), n)).collect()
+    }
+
     /// When a box was used last, as far as anything recorded it.
-    fn last_use(&self, node: &Node) -> Option<u64> {
-        let agent = self.agent_finished(node);
+    fn last_use(&self, node: &Node, by_id: &ById) -> Option<u64> {
+        let agent = self.agent_finished(node, by_id);
         let run = self.passive_view(node).map(|v| v.last_run_ms).filter(|ms| *ms > 0);
         node.last_used_ms.max(agent).max(run)
     }
 
     /// When a subagent box's subagent ended.
-    fn agent_finished(&self, node: &Node) -> Option<u64> {
+    fn agent_finished(&self, node: &Node, by_id: &ById) -> Option<u64> {
         if node.kind != NodeKind::Agent {
             return None;
         }
-        self.summary(node)?.agents.iter().find(|a| Some(&a.key) == node.agent_key.as_ref())?.finished_ms
+        self.summary_by(node, |id| by_id.get(id).copied())?.agents.iter().find(|a| Some(&a.key) == node.agent_key.as_ref())?.finished_ms
     }
 
     /// The groups that rest at `now`, with when they were used last: nothing
@@ -830,6 +837,11 @@ impl App {
     /// [`REST_AFTER_MS`]. A box that needs you does not end the rest; it is
     /// drawn all the same.
     pub fn resting_groups(&self, now: u64) -> HashMap<String, u64> {
+        self.resting_among(&self.doc.groups_by_node(), now)
+    }
+
+    /// [`App::resting_groups`] with the group of every box (`Doc::groups_by_node`).
+    fn resting_among(&self, by_node: &HashMap<&str, &Group>, now: u64) -> HashMap<String, u64> {
         if self.demo || self.doc.groups.is_empty() {
             return HashMap::new();
         }
@@ -841,11 +853,16 @@ impl App {
                 *last = (*last).max(at);
             }
         };
-        let by_node = self.doc.groups_by_node();
+        // (First each group's own boxes: there are many, and few groups.)
+        let (by_id, mut own) = (self.by_id(), HashMap::<&str, (&Group, u64)>::new());
         for node in &self.doc.nodes {
-            if let (Some(group), Some(at)) = (by_node.get(node.id.as_str()), self.last_use(node)) {
-                count(group, at);
+            if let (Some(group), Some(at)) = (by_node.get(node.id.as_str()), self.last_use(node, &by_id)) {
+                let last = own.entry(&group.id).or_insert((group, at));
+                last.1 = last.1.max(at);
             }
+        }
+        for (group, at) in own.into_values() {
+            count(group, at);
         }
         for page in self.works.page.iter().flat_map(|p| &p.factories) {
             if let Some(group) = self.doc.group(&page.group).filter(|_| page.last_activity_ms > 0) {
@@ -862,7 +879,7 @@ impl App {
         for node in &self.doc.nodes {
             let Some(group) = by_node.get(node.id.as_str()) else { continue };
             let around = self.with_groups_around(group);
-            if around.iter().any(|g| resting.contains_key(&g.id)) && (self.owned_alive(&node.id) || matches!(self.node_status(node), Status::Working | Status::Running | Status::Preparing | Status::Resuming | Status::External)) {
+            if around.iter().any(|g| resting.contains_key(&g.id)) && (self.owned_alive(&node.id) || matches!(self.node_status_by(node, |id| by_id.get(id).copied()), Status::Working | Status::Running | Status::Preparing | Status::Resuming | Status::External)) {
                 for g in around {
                     resting.remove(&g.id);
                 }
@@ -900,14 +917,15 @@ impl App {
         if level == Level::Near || self.doc.groups.is_empty() {
             return Vec::new();
         }
-        let resting = self.resting_groups(now);
+        let by_node = self.doc.groups_by_node();
+        let resting = self.resting_among(&by_node, now);
         let framed = self.framed_groups();
         let offset = self.drag_offset();
         let (_, dragged) = crate::ui_canvas::dragged(self);
         let area = self.layout.canvas;
         // The boxes each card stands for.
         let mut boxes: HashMap<&str, Vec<&Node>> = HashMap::new();
-        let by_node = self.doc.groups_by_node();
+        let by_id = self.by_id();
         for node in &self.doc.nodes {
             let Some(own) = by_node.get(node.id.as_str()) else { continue };
             let group = if level == Level::Middle { self.factory_around(own).unwrap_or(own) } else { own };
@@ -933,7 +951,7 @@ impl App {
                 _ if self.is_factory(&group.id) => CardKind::Frame,
                 _ => continue,
             };
-            let mut facts = self.facts_of(group, boxes.remove(group.id.as_str()).unwrap_or_default().into_iter(), now);
+            let mut facts = self.facts_of(group, boxes.remove(group.id.as_str()).unwrap_or_default().into_iter(), &by_id, now);
             facts.rest = resting.get(&group.id).map(|last| canvas_model::visual::unused_text(*last, now));
             if level == Level::Middle && facts.page.is_some() {
                 let shown_here = |g: &&Group| framed.contains(&g.id) && self.factory_around(g).is_some_and(|f| f.id == group.id);
@@ -1004,10 +1022,10 @@ impl App {
     /// it) and, for a factory, its page.
     pub fn group_facts(&self, group: &Group, now: u64) -> Facts<'_> {
         let groups = self.doc.groups_by_node();
-        self.facts_of(group, self.doc.nodes.iter().filter(|n| groups.get(n.id.as_str()).is_some_and(|g| g.id == group.id)), now)
+        self.facts_of(group, self.doc.nodes.iter().filter(|n| groups.get(n.id.as_str()).is_some_and(|g| g.id == group.id)), &self.by_id(), now)
     }
 
-    fn facts_of<'a>(&'a self, group: &Group, boxes: impl Iterator<Item = &'a Node>, now: u64) -> Facts<'a> {
+    fn facts_of<'a>(&'a self, group: &Group, boxes: impl Iterator<Item = &'a Node>, by_id: &ById, now: u64) -> Facts<'a> {
         let blind = matches!(condition(self), Condition::Waiting | Condition::Offline { .. });
         let mut facts = Facts {
             page: self.factory_of(&group.id),
@@ -1020,12 +1038,12 @@ impl App {
         facts.shelf.runs = facts.page.map_or(0, |p| p.finished_total as usize);
         for node in boxes {
             // Without a time nobody knows that it ended long ago: it stays a row.
-            if self.agent_finished(node).is_some_and(|at| now.checked_sub(at).is_some_and(|ago| ago >= SHELF_AFTER_MS)) {
+            if self.agent_finished(node, by_id).is_some_and(|at| now.checked_sub(at).is_some_and(|ago| ago >= SHELF_AFTER_MS)) {
                 facts.shelf.agents += 1;
                 continue;
             }
             facts.passive += usize::from(node.kind == NodeKind::Session && node.passive.is_some());
-            let status = self.node_status(node);
+            let status = self.node_status_by(node, |id| by_id.get(id).copied());
             facts.lost += usize::from(node.kind != NodeKind::Agent && status == Status::Unknown);
             facts.boxes.push(BoxFact { id: node.id.clone(), name: node.name.clone(), status, looping: self.node_loop(node).is_some() });
         }

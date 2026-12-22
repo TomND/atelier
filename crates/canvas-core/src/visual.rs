@@ -573,11 +573,11 @@ impl App {
             frame.concealed.insert(id.clone(), Conceal::Hidden(top.clone()));
         }
         self.conceal_in_groups(&mut frame.concealed);
-        let tiled: HashSet<String> = frame.concealed.iter().filter(|(_, c)| matches!(c, Conceal::Group(_))).map(|(id, _)| id.clone()).collect();
         let moving = !self.visual.stacks.is_empty() || !self.visual.folds.is_empty();
         if under.is_empty() && hidden.is_empty() && !moving && self.visual.hides.is_empty() {
             return frame;
         }
+        let tiled: HashSet<String> = frame.concealed.iter().filter(|(_, c)| matches!(c, Conceal::Group(_))).map(|(id, _)| id.clone()).collect();
         let now = Instant::now();
         for node in self.doc.nodes.iter().filter(|n| hidden.contains_key(&n.id) && !tiled.contains(&n.id)) {
             let top = &hidden[&node.id];
