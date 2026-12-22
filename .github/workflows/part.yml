@@ -3,7 +3,8 @@
 # [mac], on Linux when it has [linux]. [selftest] also builds the release and
 # runs the end-to-end self-test on each of these systems, [gui] the GUI's
 # self-test and its parity suite on Windows ([selftest] with [linux] runs the
-# parity suite on X11 too, with [gui] also the GUI bench). [faults] repeats the
+# self-tests over loopback TCP and the parity suite on X11 too, with [gui] also
+# the GUI bench). [faults] repeats the
 # fault tests of the factories, [month] is the long run of the example
 # factories, [day] is one day of it, [first] starts many services on Linux and connects to each once,
 # [update] updates real packages on each system and goes back to the old ones.
@@ -582,6 +583,17 @@ jobs:
         run: |
           cargo build --release
           xvfb-run -a target/release/atelier selftest
+      # Over TCP the service does not know the window: other rules (who.rs).
+      - name: TUI self-test over loopback TCP
+        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[selftest]') }}
+        timeout-minutes: 30
+        run: xvfb-run -a target/release/atelier selftest --remote loopback
+      - name: GUI self-test on X11 over loopback TCP
+        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[selftest]') }}
+        timeout-minutes: 30
+        run: |
+          unset WAYLAND_DISPLAY
+          xvfb-run -a -s "-screen 0 1920x1080x24" dbus-run-session -- target/release/atelier selftest --client gui --remote loopback
       - name: GUI parity suite on X11
         if: ${{ !cancelled() && contains(github.event.head_commit.message, '[selftest]') }}
         timeout-minutes: 30

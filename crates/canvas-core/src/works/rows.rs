@@ -507,6 +507,18 @@ impl Rows {
         }
     }
 
+    /// Buttons that `is` names are dimmed, and say `why` instead.
+    pub fn refuse(&mut self, why: &str, is: impl Fn(&Action) -> bool) {
+        for line in &mut self.lines {
+            for target in line.targets.iter_mut().filter(|target| is(&target.action)) {
+                target.action = Action::Say(why.to_owned());
+                for span in line.spans.iter_mut().filter(|span| span.x == target.x) {
+                    span.style = fg(MUTED).add_modifier(Modifier::DIM);
+                }
+            }
+        }
+    }
+
     /// Not of now: everything dimmed, and buttons that change something say
     /// `why` instead.
     pub fn quiet(&mut self, why: &str) {

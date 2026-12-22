@@ -970,7 +970,7 @@ impl HostApp for Agents {
         client.send(inbox::message(self));
         // The factory page, for those that show it (it is made for them only).
         if client.caps() & canvas_common::protocol::CAP_WORKS != 0 {
-            client.send(works_page::message(self, client.id));
+            client.send(works_page::message(self, client));
         }
         if client.caps() & CAP_TUNNEL_ACCESS != 0 {
             let now = now_ms();
@@ -1023,7 +1023,7 @@ impl HostApp for Agents {
                 }
                 // Another canvas in this window: its page at once.
                 if before.is_none_or(|b| b.canvas != routing.canvas) && client.caps() & canvas_common::protocol::CAP_WORKS != 0 {
-                    client.send(works_page::message(self, client.id));
+                    client.send(works_page::message(self, client));
                 }
             }
             ClientMsg::Bus { json } => {

@@ -274,6 +274,10 @@ fn only_a_known_person_gives_power() {
     };
     let connect = json!({ "op": "connect", "group": "g1", "fingerprint": offer.fingerprint });
     refused(&mut loopback, connect.clone());
+    refused(&mut loopback, json!({ "op": "example", "group": "g1", "id": "todo-bot" }));
+    // Its page says so before a press.
+    loopback.until("the page of a window that cannot decide", |page| page.look_only.then_some(()));
+    assert!(!window.page.look_only);
     window.does(connect);
     window.factory("the factory", |page| (page.source == PageSource::Engine && page.state == RunState::Idle).then_some(()));
     // What is safe goes on, and what a person did there with todos too.
@@ -297,6 +301,8 @@ fn only_a_known_person_gives_power() {
     let addr = format!("127.0.0.1:{port}");
     let (id, secret) = conn::pair(&addr, &code, "Test-phone").unwrap();
     let mut phone = sandbox.window_at(&ConnTarget::Tcp { addr, remote_id: Some(id), secret });
+    phone.until("the page of the device", |page| (page.sent_ms > 0).then_some(()));
+    assert!(!phone.page.look_only);
     phone.does(op("resume"));
     let (ok, why) = phone.todo(CANVAS, add("From the phone"));
     assert!(ok, "{why}");
