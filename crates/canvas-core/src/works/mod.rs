@@ -696,7 +696,7 @@ pub fn draw_main(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u1
     let page = Rect { height: area.height - tell, ..area };
     let calm = app.works.screen == Screen::Overview && !app.works.working;
     let width = if calm { page.width.min(CALM) } else { page.width };
-    let rows = page_rows(app, width);
+    let rows = page_rows(app, width).fit(page.height as usize);
     let area_of_rows = Rect { x: page.x + (page.width - width) / 2, width, ..page };
     rows::draw(app, buf, area_of_rows, &rows);
     pages::after(app, area_of_rows);
@@ -708,7 +708,8 @@ pub fn draw_main(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u1
 
 /// The page as text, `width` cells wide (`atelier factory preview`, tests).
 pub fn text(app: &App, width: u16) -> Vec<String> {
-    page_rows(app, width).into_lines()
+    let rows = page_rows(app, width);
+    if width < overview::NORMAL { rows.fit(0).into_lines() } else { rows.into_lines() }
 }
 
 /// The screen shown: its first lines, then the rest, dimmed under "what it

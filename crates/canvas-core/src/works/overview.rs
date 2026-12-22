@@ -46,9 +46,7 @@ pub(crate) fn calm_head(app: &App, page: &FactoryPage, width: u16) -> Rows {
 
 /// An empty line where there is room for one.
 fn space(rows: &mut Rows) {
-    if rows.width >= NORMAL {
-        rows.gap();
-    }
+    rows.air();
 }
 
 fn more(rows: &mut Rows, n: u32, screen: Screen) {
@@ -323,14 +321,15 @@ pub(crate) fn run_line(app: &App, run: &canvas_model::works::RunView, narrow: bo
         glyph: "▶",
         tone: Tone::Good,
         text: run.title.clone(),
-        right: if narrow { format!("{stage} · {age}") } else { format!("{stage} · {age}  view") },
+        right: format!("{stage} · {age}"),
+        link: if narrow { "" } else { "view" },
         open: Some(Action::ViewRun(run.id.clone())),
         ..Item::default()
     }
 }
 
-/// "✓ 4 on time · ◔ 1 late · ✗ 1 missed": only what is there.
-pub(crate) fn loop_counts(page: &FactoryPage) -> String {
+/// "✓ 4 on time", "◔ 1 late", "✗ 1 missed": only what is there.
+pub(crate) fn loop_counts(page: &FactoryPage) -> Vec<String> {
     let states = [LoopState::OnTime, LoopState::Late, LoopState::Missed, LoopState::Failed, LoopState::Paused, LoopState::New, LoopState::Unknown];
     let parts: Vec<String> = states
         .into_iter()
@@ -339,7 +338,7 @@ pub(crate) fn loop_counts(page: &FactoryPage) -> String {
             n => Some(format!("{} {n} {}", s.glyph(), s.word())),
         })
         .collect();
-    if parts.is_empty() { "no loops yet".into() } else { parts.join(" · ") }
+    if parts.is_empty() { vec!["no loops yet".into()] } else { parts }
 }
 
 /// The working view below its first lines.
@@ -350,7 +349,7 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
     if !page.stages.is_empty() {
         stages(&mut rows, page);
     }
-    rows.links(&format!("LOOPS  {}", loop_counts(page)), vec![("open", show(Screen::Loops, ""))]);
+    rows.part_links("LOOPS", &loop_counts(page), vec![("open", show(Screen::Loops, ""))]);
     rows.gap();
     let running = |w: u16| {
         let mut out = Rows::new(w);
