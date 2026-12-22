@@ -41,6 +41,8 @@ struct Worker {
     print_env: Vec<String>,
     /// Prints what comes by standard input.
     print_stdin: bool,
+    /// Does this in a window of a service, as any program of this user can.
+    press: Option<Press>,
     spin_ms: u64,
     sleep_ms: u64,
     /// Written to `report.json` of the run folder: an object, or a text as it is.
@@ -56,6 +58,38 @@ struct Worker {
     /// Reports "done" with the value of this variable in its line.
     report_env: Option<String>,
     exit: i32,
+}
+
+#[derive(serde::Deserialize)]
+struct Press {
+    instance: String,
+    home: std::path::PathBuf,
+    sessions: std::path::PathBuf,
+    /// With its `request`.
+    line: serde_json::Value,
+    /// The answer goes to this file.
+    to: std::path::PathBuf,
+}
+
+impl Press {
+    fn run(&self) -> Result<()> {
+        use canvas_common::protocol::{CAP_WORKS, ClientMsg, ServiceMsg};
+        use canvas_core::conn::{ClientSession, ConnOptions, ConnTarget, open};
+        let instance = canvas_common::paths::Instance::new(Some(self.instance.clone()), Some(self.home.clone()), Some(self.sessions.clone()))?;
+        let conn = open(&ConnTarget::Local(instance), &ConnOptions { caps: CAP_WORKS, ..ConnOptions::default() }, &ClientSession::new())?;
+        conn.tx.send(ClientMsg::Bus { json: self.line.to_string() })?;
+        let end = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < end {
+            let Ok(ServiceMsg::Works { json }) = conn.rx.recv_timeout(Duration::from_millis(100)) else { continue };
+            let said: serde_json::Value = serde_json::from_str(&json)?;
+            if said.to_string().contains(self.line["request"].as_str().context("a request")?) {
+                let part = self.to.with_extension("part");
+                std::fs::write(&part, said.to_string())?;
+                return Ok(std::fs::rename(part, &self.to)?);
+            }
+        }
+        anyhow::bail!("no answer")
+    }
 }
 
 pub fn run(text: &str, args: &[String]) -> Result<()> {
@@ -86,6 +120,9 @@ pub fn run(text: &str, args: &[String]) -> Result<()> {
     }
     if let Some(other) = &worker.apart {
         apart(other)?;
+    }
+    if let Some(press) = &worker.press {
+        press.run()?;
     }
     let mut out = std::io::stdout();
     if let Some(seconds) = worker.limit_in_s {

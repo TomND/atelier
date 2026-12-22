@@ -1046,7 +1046,10 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     if value["action"].as_str() != Some("sources") {
         return false;
     }
+    let who = super::who::of(shared, client);
     let result = match serde_json::from_value::<SourceOp>(value["op"].clone()) {
+        Ok(_) if who.is_agent() => Err("Only a person does this, in a window of Atelier. Nothing was changed.".into()),
+        Ok(SourceOp::Connect { .. } | SourceOp::Answer { .. } | SourceOp::TakeText { .. } | SourceOp::SetWriteBack { on: true, .. } | SourceOp::SetSort { on: true, .. }) if who == super::who::Who::Unknown => Err(crate::works::host::WHERE.into()),
         Ok(op) => window_op(shared, op),
         Err(_) => Err("the service does not know this: restart it after updating Atelier".into()),
     };
@@ -1054,7 +1057,7 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
         Ok(message) => (true, message),
         Err(why) => (false, why),
     };
-    log(&shared.instance, &format!("sources: {} from a window: {message}", value["op"]["op"].as_str().unwrap_or("?")));
+    log(&shared.instance, &format!("sources: {} from a window through {}: {message}", value["op"]["op"].as_str().unwrap_or("?"), who.words()));
     let answer = canvas_model::works::Msg::Answer { request: value["request"].as_str().unwrap_or_default().to_owned(), ok, message };
     client.send(ServiceMsg::Works { json: serde_json::to_string(&answer).unwrap_or_default() });
     super::passive::send_snapshot_now(shared, None);

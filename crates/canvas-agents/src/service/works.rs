@@ -120,15 +120,11 @@ fn publish(shared: &Shared, host: &Host) {
 fn handle(shared: &Shared, host: &mut Host, job: Job) {
     match job {
         Job::Op { client, request, op, canvas } => {
-            // Any program of this user can open this connection; a run of a factory is no person.
-            let run = client.peer_pid.and_then(|pid| crate::works::helpers::run_of(&shared.instance.home, pid));
-            let (via, by) = run.map_or((Via::Window, Actor::human()), |run| (Via::Agent(run.clone()), Actor::agent(&run, "")));
+            // Any program of this user can open this connection; an agent is no person.
+            let who = super::who::of(shared, &client);
+            let (via, by) = who.sender();
             let reply = host.op(&request, &op, &via, &by, &canvas);
-            let who = match client.peer_pid {
-                Some(pid) => format!("the process {pid} ({})", crate::works::helpers::name_of(pid)),
-                None => "the network".into(),
-            };
-            log(&shared.instance, &format!("factories: {} from {:?} through {who}: {}", word_of(&op), client.name, if reply.ok { "done" } else { &reply.message }));
+            log(&shared.instance, &format!("factories: {} from {:?} through {}: {}", word_of(&op), client.name, who.words(), if reply.ok { "done" } else { &reply.message }));
             answer(&client, request, reply);
             // A round or a tile is on the page and not in the view of the engine.
             works_page::wake(shared);
