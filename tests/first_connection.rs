@@ -67,8 +67,16 @@ fn a_refusal_and_a_closed_connection_are_told_apart() {
         let mut heard = Vec::new();
         silent.read_to_end(&mut heard).unwrap();
         assert!(heard.is_empty(), "{heard:?}");
-        let log = std::fs::read_to_string(instance.log_path()).unwrap();
-        assert!(log.contains("did not finish in time"), "the owner of the service sees why:\n{log}");
+        // The service closes first and logs why after it.
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let log = std::fs::read_to_string(instance.log_path()).unwrap();
+            if log.contains("did not finish in time") {
+                break;
+            }
+            assert!(Instant::now() < end, "the owner of the service does not see why:\n{log}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
         // The client's words for such an end: true whatever the reason was.
         let closing = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = closing.local_addr().unwrap().to_string();
