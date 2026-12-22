@@ -303,7 +303,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: target/ghostty
-          key: update-ghostty-${{ runner.os }}-${{ hashFiles('crates/ghostty-vt-sys/vendor/CHECKSUMS.sha256') }}
+          key: ${{ runner.os == 'Windows' && 'ghostty' || runner.os == 'macOS' && 'part-ghostty-macos' || 'part-ghostty-linux' }}-${{ hashFiles('crates/ghostty-vt-sys/vendor/CHECKSUMS.sha256') }}
       - name: system packages
         if: runner.os == 'Linux'
         run: |
@@ -315,14 +315,15 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           cd "$RUNNER_TEMP"
+          python=$(command -v python3 || command -v python)
           case "$RUNNER_OS" in
             Windows) name=zig-x86_64-windows-$ZIG_VERSION; file=$name.zip; sum=$ZIG_SHA256; target=x86_64-pc-windows-msvc ;;
             macOS) name=zig-aarch64-macos-$ZIG_VERSION; file=$name.tar.xz; sum=$ZIG_SHA256_MACOS; target=aarch64-apple-darwin ;;
             Linux) name=zig-x86_64-linux-$ZIG_VERSION; file=$name.tar.xz; sum=$ZIG_SHA256_LINUX; target=x86_64-unknown-linux-gnu ;;
           esac
           curl -sSfL "https://ziglang.org/download/$ZIG_VERSION/$file" -o "$file"
-          python3 -c "import hashlib,sys; sys.exit(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest() != sys.argv[2])" "$file" "$sum"
-          case "$file" in *.zip) unzip -q "$file" ;; *) tar -xf "$file" ;; esac
+          "$python" -c "import hashlib,sys; sys.exit(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest() != sys.argv[2])" "$file" "$sum"
+          case "$file" in *.zip) 7z x "$file" >/dev/null ;; *) tar -xf "$file" ;; esac
           cd "$GITHUB_WORKSPACE"
           export ZIG="$RUNNER_TEMP/$name/zig"
           if [ "$RUNNER_OS" = Windows ]; then ZIG="$(cygpath -w "$ZIG.exe")" cargo xtask build-ghostty; else cargo xtask build-ghostty --target "$target"; fi
@@ -346,7 +347,7 @@ jobs:
           pack one
           cp "target/$([ "$RUNNER_OS" = macOS ] && echo aarch64-apple-darwin/)release/atelier$([ "$RUNNER_OS" = Windows ] && echo .exe)" "$RUNNER_TEMP/"
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          python3 - "$version" <<'PY'
+          "$(command -v python3 || command -v python)" - "$version" <<'PY'
           import sys
           text = open('Cargo.toml', encoding='utf8').read()
           open('Cargo.toml', 'w', encoding='utf8').write(text.replace('version = "%s"' % sys.argv[1], 'version = "%s.99"' % sys.argv[1].rsplit('.', 1)[0], 1))
@@ -359,9 +360,9 @@ jobs:
           case "$RUNNER_OS" in
             Windows)
               gh run download "$OLD_MAIN_RUN" -n windows-x64 -D old-main
-              (cd old-main && unzip -q ./*.zip)
+              (cd old-main && 7z x ./*.zip >/dev/null)
               gh release download "$OLD_RELEASE" -p '*windows-x64.zip' -D old-release
-              (cd old-release && unzip -q ./*.zip) ;;
+              (cd old-release && 7z x ./*.zip >/dev/null) ;;
             macOS)
               gh run download "$OLD_MAIN_RUN" -n macos-package -D old-main
               hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$RUNNER_TEMP/dmg" "$(find old-main -name '*.dmg')"

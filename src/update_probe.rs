@@ -252,7 +252,7 @@ fn all_files(home: &Home) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 /// All of `files` is still in the home, in the words of a newer version.
-fn nothing_lost(home: &Home, files: &[(PathBuf, Vec<u8>)]) -> Result<()> {
+fn nothing_lost(files: &[(PathBuf, Vec<u8>)]) -> Result<()> {
     ensure!(files.len() >= 7, "too few files to say anything: {:?}", files.iter().map(|(path, _)| path).collect::<Vec<_>>());
     for (path, bytes) in files {
         let now = std::fs::read(path).with_context(|| format!("{} is gone", path.display()))?;
@@ -313,7 +313,7 @@ fn files(root: &Path, old: &Path) -> Result<()> {
     ensure!(home.cli(&new, &["report", "list"])?.text.contains("The first coat is dry"));
     ensure!(home.cli(&new, &["note", "list"])?.text.contains("The colour"));
     ensure!(home.cli(&new, &["todo", "list"])?.text.contains("Paint the fence blue"));
-    nothing_lost(&home, &before)?;
+    nothing_lost(&before)?;
 
     println!("  · this version adds what the older one does not know");
     home.edit(&conn, &opened, &[session("s3", "Paint the door", 2, &home.folder())?])?;
@@ -343,7 +343,7 @@ fn files(root: &Path, old: &Path) -> Result<()> {
     // It keeps its own words of a file and drops the others: the state of the
     // inbox and of a window. All other files keep everything.
     let (own, all): (Vec<_>, Vec<_>) = after.into_iter().partition(|(path, _)| path.ends_with("reports/state.json"));
-    nothing_lost(&home, &all)?;
+    nothing_lost(&all)?;
     for (path, bytes) in own {
         if let Err(lost) = kept(&read(&path)?, &serde_json::from_slice(&bytes)?, "reports/state.json") {
             println!("    known: the older version drops {lost:#}");
@@ -359,14 +359,14 @@ fn files(root: &Path, old: &Path) -> Result<()> {
     ensure!(home.cli(old, &["todo", "add", "By the older version", "--type", "feature", "--board", "Paint"])?.ok);
     until("the older version's todo", MINUTE, || home.todo("By the older version"))?;
     home.stop(conn)?;
-    nothing_lost(&home, &before)?;
+    nothing_lost(&before)?;
     let back = all_files(&home);
 
     println!("  · and this version again");
     let conn = home.start(&new)?;
     home.open(&conn)?;
     until("the book of this version", MINUTE, || home.book().filter(|book| book["version"] == canvas_model::todos::VERSION))?;
-    nothing_lost(&home, &back)?;
+    nothing_lost(&back)?;
     home.stop(conn)
 }
 
