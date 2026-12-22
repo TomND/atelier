@@ -394,6 +394,7 @@ impl World {
             passed: forge.passed,
             live_request: book::live_request(&todos, &items),
             judged: book::judged(&todos, &self.reg.group, clock.wall_ms),
+            last_run: book::last_run(&todos, &self.reg.group),
             items,
             waits: now.waits,
             approved: approval.is_some(),
@@ -1277,6 +1278,15 @@ mod tests {
 
     fn effect(key: &str, what: What) -> Effect {
         Effect { key: key.into(), what }
+    }
+
+    #[test]
+    fn a_factory_whose_folder_is_gone_counts_on_from_the_book() {
+        let t = test("world-last-run");
+        lock(&t.desk.book).applied.push("g1/r7:steps 0123456789abcdef".into());
+        drop(t.world);
+        std::fs::remove_dir_all(t.temp.join("home").join("works").join("paint-app-1")).unwrap();
+        assert_eq!(open(&t.temp, &t.desk).0.facts(&KeeperState::default(), &t.clock).unwrap().last_run, 7);
     }
 
     #[test]
