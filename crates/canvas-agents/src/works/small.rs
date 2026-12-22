@@ -89,3 +89,42 @@ fn kept(from: Option<impl Read + Send + 'static>, max: usize) -> std::sync::mpsc
     });
     end
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// This test program again, with only `test` of this module.
+    fn again(test: &str) -> Vec<String> {
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        [exe.as_str(), &format!("works::small::tests::{test}"), "--exact", "--ignored", "--nocapture"].map(str::to_owned).to_vec()
+    }
+
+    #[test]
+    #[ignore = "a program for the tests below, which ends by itself"]
+    fn a_program_that_hangs() {
+        std::thread::sleep(Duration::from_secs(20));
+    }
+
+    #[test]
+    #[ignore = "a program for the tests below"]
+    fn a_program_that_prints() {
+        println!("{}", "x".repeat(3_000));
+    }
+
+    #[test]
+    fn a_program_that_hangs_is_stopped_at_its_limit() {
+        let start = Instant::now();
+        let said = run(&again("a_program_that_hangs"), &std::env::temp_dir(), "", Duration::from_millis(300)).unwrap_err();
+        assert!(said.contains("was stopped") && start.elapsed() < Duration::from_secs(10), "{said} {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_list_that_would_be_cut_is_an_error() {
+        let program = again("a_program_that_prints");
+        let (cwd, limit) = (std::env::temp_dir(), Duration::from_secs(20));
+        assert!(whole(&program, &cwd, limit, 64 << 10).unwrap().contains("xxx"));
+        assert!(whole(&program, &cwd, limit, 1_024).unwrap_err().contains("more than"));
+        assert!(run(&["claude".into()], &cwd, "", limit).unwrap_err().contains("full path"));
+    }
+}

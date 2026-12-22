@@ -1047,6 +1047,20 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_is_an_event_for_the_group_and_only_with_the_right_version() {
+        let t = test("world-answer");
+        let new = NewAsk { kind: AskKind::Decide, title: "Red or blue?".into(), choices: vec!["Red".into(), "Blue".into()], ..NewAsk::default() };
+        let need = t.world.ask(new, &Actor::agent("s1", "One"), &t.clock).unwrap();
+        let rev = t.world.asks().unwrap()[0].rev;
+        let answer = |rev: u64| t.world.op(&Op::Answer { factory: String::new(), need: need.clone(), rev, choice: 1, note: String::new() }, &Actor::human(), t.clock.wall_ms);
+        assert!(answer(rev + 1).is_err());
+        assert!(lock(&t.desk.events).is_empty());
+        assert_eq!(answer(rev).unwrap().0, "Answered.");
+        assert_eq!(*lock(&t.desk.events), ["works.answer"]);
+        assert!(t.world.asks().unwrap()[0].answer.is_some());
+    }
+
+    #[test]
     fn a_resource_that_nobody_looked_at_or_that_another_factory_uses_is_not_free() {
         let t = test("world-resource");
         let file = file::parse("name: Paint app\nresources:\n  - { id: screen, name: The screen }\n  - { id: phone, name: The phone }\n").file.unwrap();
