@@ -94,7 +94,9 @@ impl Probe {
 
     fn stop(&self) -> Result<()> {
         let Some(pid) = self.pid() else { return Ok(()) };
-        conn::try_connect(&self.instance)?.tx.send(crate::protocol::ClientMsg::Shutdown)?;
+        // Open until the end: a close can be faster than the message (Windows).
+        let conn = conn::try_connect(&self.instance)?;
+        conn.tx.send(crate::protocol::ClientMsg::Shutdown)?;
         self.until("the end of the service", || (!canvas_sys::process::alive(pid)).then_some(()))
     }
 
