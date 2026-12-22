@@ -22,6 +22,7 @@ pub mod prs;
 pub mod recent;
 pub mod report_html;
 pub mod reports;
+pub mod reports_route;
 pub mod reviews;
 pub mod rpc;
 pub mod skills;

@@ -118,6 +118,13 @@ pub struct Submission {
     /// The goal, round and loop it belongs to.
     #[serde(flatten, default)]
     pub work: WorkRefs,
+    /// The request of a person that it answers (`--asked`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub asked: String,
+    /// The factory's key, from the Keeper's own reports (they have no
+    /// session; of a session's report the group says it).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub factory: String,
 }
 
 /// A stored report (`meta.json`) with its read state.
@@ -164,9 +171,31 @@ pub struct Report {
     /// The goal, round and loop it belongs to.
     #[serde(flatten, default)]
     pub work: WorkRefs,
+    /// The request of a person that it answers.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub asked: String,
+    /// The connected factory it is from (its key; empty: none, and the rules
+    /// of `reports_route` do not apply).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub factory: String,
+    /// Not in the inbox: stored as read with its goal, round or loop.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub filed: bool,
+    /// When it left the inbox because nobody read it (0: it did not).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub archived_ms: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Report {
+    /// It stands in the inbox.
+    pub fn in_inbox(&self) -> bool {
+        !self.filed && self.archived_ms == 0
+    }
+
     pub fn unread(&self) -> bool {
         self.read_ms == 0
     }
@@ -194,6 +223,9 @@ pub struct Snapshot {
     pub unread: u32,
     #[serde(default)]
     pub rejected: Vec<Rejected>,
+    /// The person's "less of this" and "always show this" (`reports_route::wish_key`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub rules: crate::reports_route::Wishes,
 }
 
 /// One report's body (`Request::ReportContent`).

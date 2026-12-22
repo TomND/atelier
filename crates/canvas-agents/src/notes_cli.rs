@@ -50,6 +50,8 @@ notes for agents dimmed.
   overwrites a note: a taken name gets `-2`, `-3`.
 - `--md FILE|-` or `--html FILE|-` (`-` reads standard input); `--audience ai|human`
   (default ai); `--folder REL` (a subfolder); `--name FILE` (default: from the title).
+- `--goal ID`, `--loop ID`, `--round ID`: the goal, loop or round it belongs to. A
+  session that works on a step of a goal needs none: the note gets that goal.
 - To change a note later, edit the file at that path and keep its front matter.
 - A Markdown note you write yourself starts with front matter:
 
@@ -85,6 +87,7 @@ notes for agents dimmed.
 
 const USAGE: &str = "usage: atelier note path [--audience ai|human]
        atelier note new --title TITLE (--md FILE|- | --html FILE|-) [--audience ai|human] [--folder REL] [--name FILE]
+                        [--goal ID] [--loop ID] [--round ID]
        atelier note list [--audience ai|human] [--internal] [--format json]";
 
 /// Notes listed at most.
@@ -242,6 +245,14 @@ fn file_name(name: &str, kind: Kind) -> Result<(String, String)> {
     }
 }
 
+/// The note's `goal`, `loop` and `round`: the options, else what the session
+/// works on.
+fn work_fields(home: &Path, options: &[(String, String)], caller: &Caller) -> Result<Vec<(String, String)>> {
+    let who = crate::reports::Identity { session: caller.session.clone(), ..crate::reports::Identity::from_env() };
+    let work = crate::reports::work_refs(home, &who, option(options, "goal"), option(options, "loop"), option(options, "round"))?;
+    Ok([("goal", work.goal), ("loop", work.loop_id), ("round", work.round)].into_iter().filter(|(_, id)| !id.is_empty()).map(|(k, id)| (k.to_owned(), id)).collect())
+}
+
 fn new_note(home: &Path, options: &[(String, String)], caller: &Caller, stdin: &mut dyn Read) -> Result<PathBuf> {
     let title = option(options, "title").map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
     if title.is_empty() {
@@ -270,7 +281,7 @@ fn new_note(home: &Path, options: &[(String, String)], caller: &Caller, stdin: &
         agent: Some(caller.agent.clone()).filter(|a| !a.is_empty()).or_else(|| dirs.agent.clone()),
         session: Some(caller.session.clone()).filter(|s| !s.is_empty()),
         created: crate::paths::rfc3339_now(),
-        extra: Vec::new(),
+        extra: work_fields(home, options, caller)?,
     };
     let text = notebook::new_note_text(kind, &body, &note);
     crate::notebook::create_new(&dirs.dir(audience).join(folder), &stem, &ext, text.as_bytes())

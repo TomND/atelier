@@ -1420,7 +1420,7 @@ fn inbox_app() -> App {
     triage.preview = "Daily triage 4 new bugs, 2 assigned".into();
     let reports = vec![brief, delivered, queued, triage];
     let rejected = vec![Rejected { id: "0000000000001-eeeeeeee".into(), title: "Weekly digest".into(), reason: "the report is 2.4 MiB; at most 2 MiB".into(), ms: minutes(90) }];
-    let inbox = Snapshot { version: 3, total: 4, unread: 2, reports, rejected };
+    let inbox = Snapshot { version: 3, total: 4, unread: 2, reports, rejected, rules: Default::default() };
     app.on_reports(&serde_json::to_string(&inbox).unwrap());
     app
 }

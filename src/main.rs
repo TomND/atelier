@@ -198,11 +198,14 @@ REPORTS (the canvas inbox, Reports in the activity bar; see the canvas-reports s
   atelier report publish (--markdown FILE|- | --html FILE|- | --message TEXT) [--title TITLE]
                  [--kind info|ok|warn|alert|queued|delivered|failed] [--pr URL] [--link TITLE=URL]…
                  [--session NAME|ID] [--thread KEY] [--source NAME]
+                 [--goal ID] [--loop ID] [--round ID] [--asked REQUEST]
                                         publish a report or a short message (at most 2 MiB; links are
                                         http(s) or mailto). Inside a canvas session it comes from that
                                         session; elsewhere name the producer with --source. Prints
                                         whether it was stored or queued (the service is not running);
-                                        exits non-zero with the reason when it is refused
+                                        exits non-zero with the reason when it is refused. A report from a
+                                        factory goes to the inbox only when it is an alert or answers a
+                                        request of yours (--asked); else it is filed with its goal or loop
   atelier report list [--unread] [--limit N]
                                         stored, queued and refused reports
 
@@ -212,7 +215,7 @@ NOTES (the canvas notebook; see the canvas-notes skill)
                                         agents, the default) or human-outputs (for you); a session in no
                                         group with a folder: the notebook's Inbox
   atelier note new --title TITLE (--md FILE|- | --html FILE|-) [--audience ai|human]
-                 [--folder REL] [--name FILE]
+                 [--folder REL] [--name FILE] [--goal ID] [--loop ID] [--round ID]
                                         write a note there with its provenance (author ai, agent, session,
                                         created; audience ai unless the option or the note says human);
                                         never overwrites (adds -2, -3); prints its path
@@ -691,6 +694,10 @@ fn real_main() -> Result<()> {
                 session: option("session"),
                 thread: option("thread"),
                 source: option("source"),
+                goal: option("goal"),
+                loop_id: option("loop"),
+                round: option("round"),
+                asked: option("asked"),
             };
             let outcome = reports::publish(&instance.home, args, &reports::Identity::from_env(), std::time::Duration::from_secs(10))?;
             println!("{}", outcome.describe());

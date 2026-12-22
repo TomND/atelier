@@ -498,6 +498,9 @@ canvas; reading it never starts or resumes your session.
   `failed` = it did not happen; `warn`/`alert` = something needs the user.
 - `--pr URL`: the related pull request. `--link TITLE=URL` (repeatable, up to 20): more
   links, `http(s)://` or `mailto:` only.
+- `--goal ID`, `--loop ID`, `--round ID`: the goal, loop or round it belongs to. A session
+  that works on a step of a goal needs none: the report gets that goal.
+- `--asked REQUEST`: the id of the user's request that this report answers.
 - `--session NAME|ID`: a related canvas session (e.g. the one you dispatched); the user
   can view it from the report.
 - `--thread KEY`: updates about one thing share a key (`pr-123-comments`); the inbox
@@ -508,6 +511,9 @@ canvas; reading it never starts or resumes your session.
 ## Check the result
 
 - Exit code 0 with \"Report stored\": it is in the inbox, unread.
+- \"Report filed\": it is stored with its goal, loop or round and not in the inbox. In a
+  factory only alerts (`--kind alert`) and answers to a request (`--asked`) go to the
+  inbox; do not use `alert` for anything that can wait.
 - \"Report queued\": the canvas service is not running; the report is kept and shown
   when it starts (`atelier report list` lists stored, queued and refused ones).
 - A non-zero exit: it was refused and stderr says why (larger than 2 MiB, an empty

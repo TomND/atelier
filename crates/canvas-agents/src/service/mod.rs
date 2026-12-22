@@ -13,6 +13,7 @@ mod push;
 pub mod restore;
 mod todos;
 mod works;
+mod works_page;
 pub use canvas_host::{keys, term};
 
 use std::collections::{HashMap, HashSet};
@@ -349,6 +350,9 @@ pub struct Agents {
     reviews: Mutex<reviews::Hub>,
     /// The routed canvas's todo boards (`todos.rs`).
     todos: Mutex<todos::Hub>,
+    /// The factory page as it was sent last.
+    works: Mutex<works_page::Sent>,
+    works_wake: Sender<()>,
     /// Held while the book's files are written (after the book's lock is
     /// released): one writer at a time, in the order of the changes.
     todos_writer: Mutex<()>,
@@ -424,6 +428,7 @@ impl Agents {
         let (bulky_tx, bulky_rx) = unbounded::<RpcJob>();
         let (quick_tx, quick_rx) = unbounded::<RpcJob>();
         let (tunnel_tx, tunnel_rx) = bounded::<()>(1);
+        let (works_tx, works_rx) = bounded::<()>(1);
         let agents = Arc::new(Agents {
             host,
             sessions: Mutex::new(HashMap::new()),
@@ -453,6 +458,8 @@ impl Agents {
             prs: Mutex::new(prs::Hub::default()),
             reviews: Mutex::new(reviews::Hub::default()),
             todos: Mutex::new(todos::Hub::default()),
+            works: Mutex::default(),
+            works_wake: works_tx,
             todos_writer: Mutex::new(()),
             last_bus: Mutex::new(None),
             snapshots: Mutex::new(passive::Sent::default()),
@@ -505,6 +512,7 @@ impl Agents {
         let _ = std::fs::remove_dir_all(canvas_model::skills::group_plugins_dir(&instance.home, &instance.name));
         server::spawn_named("bus", { let a = agents.clone(); move || passive::bus_loop(a, bus_rx) });
         server::spawn_named("reports", { let a = agents.clone(); move || inbox::run(a) });
+        server::spawn_named("works-page", { let a = agents.clone(); move || works_page::run(a, works_rx) });
         server::spawn_named("prs", { let a = agents.clone(); move || prs::run(a) });
         // What ran before a restart starts again (no client needed); then the running set is kept.
         server::spawn_named("restore", { let a = agents.clone(); move || restore::run(a) });
@@ -921,6 +929,10 @@ impl HostApp for Agents {
         passive::send_last_snapshot(self, client.as_ref());
         // Only clients that show the inbox get it (`CAP_REPORTS`).
         client.send(inbox::message(self));
+        // The factory page, for those that show it (it is made for them only).
+        if client.caps() & canvas_common::protocol::CAP_WORKS != 0 {
+            client.send(works_page::message(self));
+        }
         if client.caps() & CAP_TUNNEL_ACCESS != 0 {
             let now = now_ms();
             let access = lock(&self.tunnel_access).clone();

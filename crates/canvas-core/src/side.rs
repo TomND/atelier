@@ -126,6 +126,8 @@ pub enum AddKind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ItemRef {
+    /// A question of a factory: its key and the question's id.
+    Need(String, String),
     Header,
     Info,
     Automation(String),
@@ -569,6 +571,27 @@ impl App {
 
     /// The Reports inbox: a row per thread (newest first; a gold dot while
     /// unread) with a line of who, kind and the start of its text.
+    /// Questions of connected factories, above the reports. They are not
+    /// copied: the row is the page's own question, and Enter goes to it.
+    fn need_rows(&self, rows: &mut Vec<ListRow>) {
+        use canvas_model::works::{NeedKind, PageSource, calm};
+        let now = self.works.service_now();
+        let mut found = Vec::new();
+        for page in self.works.page.iter().flat_map(|p| &p.factories).filter(|f| f.source != PageSource::Group) {
+            // What is not of now says so.
+            let old = !self.connected && !self.demo || calm::news(page, now) != calm::News::Fresh;
+            for need in page.needs.iter().filter(|n| matches!(n.kind, NeedKind::Decide | NeedKind::Approve | NeedKind::Do)) {
+                let right = if old { "can be old".to_owned() } else { format_age(need.at_ms, now) };
+                found.push(ListRow::row(ItemRef::Need(page.id.clone(), need.id.clone()), "◆", ATTENTION, canvas_model::reports::clean_line(&need.title, 200), right));
+                found.push(ListRow { item: ItemRef::ReportLine(String::new()), label: canvas_model::reports::clean_line(&page.name, 80), right: String::new(), icon: "", color: MUTED });
+            }
+        }
+        if !found.is_empty() {
+            rows.push(ListRow::header(format!("NEEDS YOU {}", found.len() / 2)));
+            rows.append(&mut found);
+        }
+    }
+
     fn report_rows(&self) -> Vec<ListRow> {
         let mut rows = Vec::new();
         let Some(inbox) = &self.reports.inbox else {
@@ -576,6 +599,7 @@ impl App {
             rows.push(ListRow::info("(an older service has none: update it)"));
             return rows;
         };
+        self.need_rows(&mut rows);
         let threads = self.reports.threads();
         let unread = threads.iter().filter(|t| t.unread > 0).count();
         rows.push(ListRow::header(match (unread, inbox.total) {
@@ -676,6 +700,7 @@ impl App {
         }
         match row.item {
             ItemRef::Report(id) => self.open_report(&id),
+            ItemRef::Need(factory, item) => self.navigate(crate::spaces::Space::Works, crate::spaces::NavTarget::Works { factory, screen: crate::works::Screen::Needs, item }),
             ItemRef::ReportsAllRead => self.report_action(crate::reports::ReportAction::MarkAllRead),
             ItemRef::ReportRefused(id) => self.report_action(crate::reports::ReportAction::ConfirmDelete(vec![id])),
             ItemRef::ReportLine(_) => {}

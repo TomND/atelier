@@ -410,7 +410,7 @@ struct Inbox {
 
 impl Inbox {
     fn snapshot(&self) -> canvas_model::reports::Snapshot {
-        canvas_model::reports::Snapshot { version: self.version, reports: self.reports.clone(), total: self.reports.len() as u32, unread: self.reports.iter().filter(|r| r.unread()).count() as u32, rejected: Vec::new() }
+        canvas_model::reports::Snapshot { version: self.version, reports: self.reports.clone(), total: self.reports.len() as u32, unread: self.reports.iter().filter(|r| r.unread()).count() as u32, rejected: Vec::new(), rules: Default::default() }
     }
 
     fn message(&self) -> ServiceMsg {
