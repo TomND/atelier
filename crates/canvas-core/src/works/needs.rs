@@ -2,6 +2,7 @@
 //! selected one with its reason and answers. An answer carries the text it is
 //! for (its revision), goes out once, and one that cannot be undone asks first.
 
+use canvas_model::works::ops::LineAnswer;
 use canvas_model::works::{FactoryPage, LoopAct, NeedKind, NeedView, Op, ProofView, ReadyView, StandingAct, calm};
 
 use super::overview::{NORMAL, show};
@@ -26,6 +27,9 @@ fn choices(need: &NeedView) -> Vec<String> {
 fn buttons(need: &NeedView, detail: bool, width: u16) -> Vec<Button> {
     let room = (width as usize).saturating_sub(8);
     let whole = wrap(&clean_all(&need.title), room).len() <= 2 && need.choices.iter().all(|c| text_width(&clean_all(c)) <= room.min(40));
+    if !need.lines.is_empty() {
+        return if detail { list_buttons(need) } else { vec![Button::new("Open", show(Screen::Needs, &need.id))] };
+    }
     match need.kind {
         NeedKind::Decide | NeedKind::Approve | NeedKind::Do if !detail && !(whole && need.simple()) => vec![Button::new("Open", show(Screen::Needs, &need.id))],
         NeedKind::Decide | NeedKind::Approve | NeedKind::Do => choices(need)
@@ -56,6 +60,22 @@ fn buttons(need: &NeedView, detail: bool, width: u16) -> Vec<Button> {
         }
         NeedKind::Unknown => Vec::new(),
     }
+}
+
+/// One answer for the lines that stand above the buttons, and for no other.
+fn list_buttons(list: &NeedView) -> Vec<Button> {
+    let n = list.lines.len();
+    let lines: Vec<(String, u64)> = list.lines.iter().map(|line| (line.id.clone(), line.rev)).collect();
+    let which = match (n, list.more) {
+        (1, _) => "this one".to_owned(),
+        (_, 0) => format!("all {n}"),
+        _ => format!("these {n}"),
+    };
+    let one = |(i, choice): (usize, &String)| {
+        let button = Button::new(&format!("{} {}: {which}", i + 1, clean(choice)), Action::AnswerLines { list: list.id.clone(), lines: lines.clone(), choice: i as u8, sure: false });
+        if list.recommended == Some(i as u8) { button.primary() } else { button }
+    };
+    list.choices.iter().enumerate().map(one).collect()
 }
 
 fn days_text(days: u64) -> String {
@@ -168,7 +188,12 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     }
     for need in &page.needs {
         // One line each: the word says what to do, the rest stands beside it.
-        left.item(Item { id: need.id.clone(), text: format!("{:<8}{}", need.kind.word(), clean(&need.title)), buttons: Vec::new(), busy: String::new(), right: data::busy(app, subject(need)), ..line(app, need, left_w) });
+        let mut own = line(app, need, left_w);
+        if let Some(first) = need.lines.first().filter(|_| app.works.selected.get(&Screen::Needs).is_none_or(|on| *on == need.id) && chosen == need.id) {
+            // It shows already: Enter goes to its lines.
+            own.open = Some(show(Screen::Needs, &format!("line:{}", first.id)));
+        }
+        left.item(Item { id: need.id.clone(), text: format!("{:<8}{}", need.kind.word(), clean(&need.title)), buttons: Vec::new(), busy: String::new(), right: data::busy(app, subject(need)), ..own });
     }
     let unsent = total - page.needs.len() as u32;
     if unsent > 0 {
@@ -182,8 +207,12 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         }
     }
     let mut right = Rows::new(if two { width - left_w - 2 } else { width });
-    if let Some(need) = page.needs.iter().find(|n| n.id == chosen) {
-        detail(app, page, need, &mut right);
+    if let Some(need) = page.need(&chosen) {
+        if let Some(list) = page.list_of(&chosen) {
+            // It has no line at the left: this one is the selected line.
+            right.item(Item { id: need.id.clone(), text: format!("One of {} equal questions", list.lines.len() as u32 + list.more), buttons: vec![Button::new("Back to the list", show(Screen::Needs, &list.id))], ..Item::default() });
+        }
+        if need.lines.is_empty() { detail(app, page, need, &mut right) } else { list(app, page, need, &mut right) }
     } else if let Some(ready) = page.ready.iter().find(|r| format!("ready:{}", r.id) == chosen) {
         right.text("REVIEW", bold(ATTENTION));
         right.whole(&ready.title, bold(TEXT));
@@ -227,6 +256,47 @@ fn proof(list: &[ProofView], rows: &mut Rows) {
             rows.buttons(vec![Button::new("Open", Action::OpenProof(one.open.clone()))]);
         }
     }
+}
+
+/// Many equal questions: each line opens, and all have one answer below.
+fn list(app: &App, page: &FactoryPage, need: &NeedView, rows: &mut Rows) {
+    rows.text(need.kind.word(), bold(ATTENTION));
+    rows.whole(&need.title, bold(TEXT));
+    if need.first {
+        rows.whole("! No other step can go on before these answers.", bold(ATTENTION));
+    }
+    rows.whole("Open a line to see its proof, or to give it another answer or a note (Enter goes to the lines).", fg(MUTED));
+    rows.gap();
+    for line in &need.lines {
+        let mut detail: Vec<String> = Vec::new();
+        if line.holds_up > 0 {
+            detail.push(format!("Holds up {} step{}", line.holds_up, if line.holds_up == 1 { "" } else { "s" }));
+        }
+        if app.works.notes.contains_key(&forms::of(&page.id, &line.id)) {
+            detail.push("with your note".into());
+        }
+        if line.proof.is_empty() {
+            detail.push("no proof".into());
+        }
+        rows.item(Item {
+            // Another id than the question's: to walk over it does not open it.
+            id: format!("line:{}", line.id),
+            glyph: line.kind.glyph(),
+            tone: Tone::Needs,
+            text: line.title.clone(),
+            detail: detail.join(" · "),
+            right: format_age(line.at_ms, data::now(app)),
+            open: Some(show(Screen::Needs, &line.id)),
+            busy: data::busy(app, &line.id),
+            ..Item::default()
+        });
+    }
+    if need.more > 0 {
+        rows.text(&format!("and {} more: they come after these, and no answer here is for them", need.more), fg(MUTED));
+    }
+    rows.gap();
+    press(app, &need.id, buttons(need, true, rows.width), rows);
+    rows.whole(if need.undo { "You can undo each answer." } else { "Not all of these can be undone." }, fg(MUTED));
 }
 
 fn detail(app: &App, page: &FactoryPage, need: &NeedView, rows: &mut Rows) {
@@ -308,8 +378,8 @@ pub(crate) fn digit(app: &mut App, choice: u8) {
     }
     let Some(page) = data::current(app) else { return };
     let id = selected(app, page);
-    if page.needs.iter().any(|n| n.id == id && matches!(n.kind, NeedKind::Decide | NeedKind::Approve | NeedKind::Do) && (choice as usize) < choices(n).len()) {
-        super::press(app, &id, |a| matches!(a, Action::Answer { need, choice: c, .. } if *need == id && *c == choice));
+    if page.need(&id).is_some_and(|n| matches!(n.kind, NeedKind::Decide | NeedKind::Approve | NeedKind::Do) && (choice as usize) < choices(n).len()) {
+        super::press(app, &id, |a| matches!(a, Action::Answer { need: of, choice: c, .. } | Action::AnswerLines { list: of, choice: c, .. } if *of == id && *c == choice));
     }
 }
 
@@ -320,7 +390,7 @@ pub(crate) fn give(app: &mut App, id: &str, rev: u64, choice: u8, sure: bool) {
     if let Some(why) = data::off(app, page) {
         return app.notify(why, true);
     }
-    let Some(need) = page.needs.iter().find(|n| n.id == id).cloned() else { return app.notify("This question is no longer open.", false) };
+    let Some(need) = page.need(id).cloned() else { return app.notify("This question is no longer open.", false) };
     if need.rev != rev || data::moved(app) {
         return app.notify("The question changed. Read it again.", false);
     }
@@ -334,7 +404,50 @@ pub(crate) fn give(app: &mut App, id: &str, rev: u64, choice: u8, sure: bool) {
         return super::confirm(app, forms::Confirm::new("Answer?", lines, "Answer", action));
     }
     let note = app.works.notes.get(&forms::of(&factory, id)).cloned().unwrap_or_default();
-    data::send(app, Op::Answer { factory, need: id.to_owned(), rev, choice, note });
+    let list = page_list(app, id);
+    if data::send(app, Op::Answer { factory, need: id.to_owned(), rev, choice, note })
+        && let Some(list) = list
+        && app.works.screen == Screen::Needs
+    {
+        // Back to the other lines.
+        app.works.target = None;
+        app.works.chosen.insert(Screen::Needs, list);
+        app.works.selected.insert(Screen::Needs, format!("line:{id}"));
+        app.works.reveal = true;
+    }
+}
+
+fn page_list(app: &App, id: &str) -> Option<String> {
+    data::current(app)?.list_of(id).map(|list| list.id.clone())
+}
+
+/// One answer for these lines of a list, as they stood on the screen: the
+/// service refuses each one that changed since, and nothing else is answered.
+pub(crate) fn give_lines(app: &mut App, id: &str, lines: Vec<(String, u64)>, choice: u8, sure: bool) {
+    let Some(page) = data::current(app) else { return };
+    let factory = page.id.clone();
+    if let Some(why) = data::off(app, page) {
+        return app.notify(why, true);
+    }
+    if data::moved(app) {
+        return app.notify("The page changed. Look again.", false);
+    }
+    let Some(list) = page.needs.iter().find(|n| n.id == id && !n.lines.is_empty()) else { return app.notify("This list is no longer open. Look at the questions that are left.", false) };
+    let Some(text) = list.choices.get(choice as usize).map(|c| clean_all(c)) else { return };
+    if !data::busy(app, id).is_empty() {
+        return;
+    }
+    if !list.undo && !sure {
+        let mut said = vec![clean_all(&list.title), String::new(), format!("Your answer for {}: {text}", if lines.len() == 1 { "1 line".into() } else { format!("{} lines", lines.len()) })];
+        said.push("Not all of these can be undone.".into());
+        let action = Action::AnswerLines { list: id.to_owned(), lines, choice, sure: true };
+        return super::confirm(app, forms::Confirm::new("Answer?", said, "Answer", action));
+    }
+    let lines = lines
+        .into_iter()
+        .map(|(need, rev)| LineAnswer { note: app.works.notes.get(&forms::of(&factory, &need)).cloned().unwrap_or_default(), need, rev, choice })
+        .collect();
+    data::send(app, Op::AnswerLines { factory, list: id.to_owned(), lines });
 }
 
 /// `N`: the next thing that needs the person, over all factories.
@@ -356,7 +469,8 @@ pub(crate) fn next(app: &mut App) {
         };
     }
     let at = data::current(app).filter(|_| app.works.screen == Screen::Needs).and_then(|page| {
-        let here = (page.id.clone(), selected(app, page));
+        let on = selected(app, page);
+        let here = (page.id.clone(), page.list_of(&on).map_or(on, |list| list.id.clone()));
         all.iter().position(|n| *n == here)
     });
     match all.get(at.map_or(0, |i| i + 1)) {

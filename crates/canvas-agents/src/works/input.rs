@@ -8,6 +8,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use canvas_model::todos::{Todo, TodoBook};
+use canvas_model::works::keeper::asks::{AskList, Asks};
 use canvas_model::works::keeper::budget::{Fault, Places, ProgramBudget, SAMPLE_OLD_MS, Who};
 use canvas_model::works::keeper::decide;
 use canvas_model::works::keeper::guards::{GuardLevel, GuardRec};
@@ -80,6 +81,8 @@ pub struct PageInput {
     pub messages: Vec<NeedView>,
     /// Something that can need the person could not be read.
     pub needs_unknown: bool,
+    /// Which of `asks` a person sees as one.
+    pub lists: Vec<AskList>,
 }
 
 /// A look of the Keeper older than this is not "now".
@@ -153,6 +156,7 @@ impl PageInput {
         if engine.is_some_and(Seen::cut_today) {
             gaps.push(format!("Only the last {KEPT_RUNS} runs are known, so today had more than the stages say."));
         }
+        let lists = lists(&asks, view);
         let (state, summary) = engine.map_or_else(|| (view.state, view.summary.clone()), |seen| seen.word(view));
         let loops = match (engine, watched) {
             (Some(seen), _) => seen.loops(view, around.now),
@@ -227,8 +231,22 @@ impl PageInput {
             // A factory has none: its workers ask, they do not write mail.
             messages: Vec::new(),
             needs_unknown: view.asks.is_err() || around.book.is_none(),
+            lists,
         }
     }
+}
+
+/// The lists of the questions of now; whether one holds everything up is of
+/// the last look.
+fn lists(asks: &[Ask], view: &View) -> Vec<AskList> {
+    let mut lists = Asks { list: asks.to_vec(), ..Asks::default() }.lists();
+    if let (false, Some(state), Some(facts)) = (lists.is_empty(), &view.keeper, &view.facts) {
+        let looked = decide::ask_lists(state, facts, &view.clock);
+        for list in &mut lists {
+            list.first = looked.iter().any(|l| l.first && (&l.kind, &l.choices) == (&list.kind, &list.choices));
+        }
+    }
+    lists
 }
 
 /// The todos of the group's boards.
@@ -872,6 +890,7 @@ mod tests {
             todos,
             messages,
             needs_unknown,
+            lists,
         } = input;
         let HealthView { links, repairs, budgets, guards, kept_places } = health;
         [
@@ -917,6 +936,7 @@ mod tests {
             ("todos", !todos.is_empty()),
             ("messages", !messages.is_empty()),
             ("needs_unknown", *needs_unknown),
+            ("lists", !lists.is_empty()),
         ]
         .into()
     }
@@ -935,12 +955,15 @@ mod tests {
         let granted = Standing { id: "s1".into(), rev: 1, action: StandingAction::Push { remote: "origin".into(), branch: "main".into() }, granted_ms: Some(NOW - HOUR), until_ms: NOW + HOUR, ..Standing::default() };
         let old = Standing { id: "s0".into(), until_ms: NOW - 1, ..granted.clone() };
         let facts = Facts { file: spec(), approved: true, items: vec![item("PNT-1"), item("PNT-2")], standing: vec![old, granted], ..Facts::default() };
+        let finished = |n: usize| Ask { id: format!("q{n}"), by: KEEPER.into(), new: NewAsk { key: format!("ask:finished:T-{n}"), title: "Is this right?".into(), ..NewAsk::default() }, ..Ask::default() };
+        let mut asks = vec![Ask { id: "a1".into(), new: NewAsk { title: "Which blue?".into(), ..NewAsk::default() }, ..Ask::default() }];
+        asks.extend((0..5).map(finished));
         let view = View {
             state: RunState::Stopped,
             summary: "The emergency stop is on.".into(),
             health: vec!["The log cannot be written.".into(), format!("{NOT_APPROVED}: a new agent")],
             findings: vec![Finding { level: FindingLevel::Warning, line: 3, text: "Careful.".into() }],
-            asks: Ok(vec![Ask { id: "a1".into(), new: NewAsk { title: "Which blue?".into(), ..NewAsk::default() }, ..Ask::default() }]),
+            asks: Ok(asks),
             to_approve: Some(("f2".into(), vec!["a new agent".into()])),
             unread: "the last look failed".into(),
             ..view(state, facts)
@@ -984,6 +1007,7 @@ mod tests {
         assert_eq!((engine.handled[0].id.as_str(), engine.handled[0].proof.as_str(), engine.handled[0].undo), ("todo:PNT-3", "commit 1a2b", true));
         assert_eq!(engine.check, ["todo:PNT-3"], "it is Monday");
         assert_eq!(engine.live_until_ms, NOW + 600_000);
+        assert_eq!(engine.lists.iter().map(|list| (list.kind.as_str(), list.lines.len())).collect::<Vec<_>>(), [("finished", 5)], "the question of an agent is not in it");
         assert_eq!(engine.unconnected.as_ref().unwrap().fingerprint, "f2");
         assert!(engine.wrong.iter().any(|one| one.text == "PNT-2 failed") && !engine.wrong.iter().any(|one| one.text.starts_with(NOT_APPROVED)), "{:?}", engine.wrong);
         assert!(engine.gaps.iter().any(|gap| gap.contains("the last look failed")));

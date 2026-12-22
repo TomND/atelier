@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use canvas_model::todos::{Actor, ActorKind, Ctx, Level, NewTodo, TodoBook, TodoEvent, TodoOp, Via};
-use canvas_model::works::keeper::asks::Asks;
+use canvas_model::works::keeper::asks::{Asks, LIST_LINES};
 use canvas_model::works::keeper::budget::Sample;
 use canvas_model::works::keeper::lanes::Seen;
 use canvas_model::works::keeper::resources::ResourceFact;
@@ -21,7 +21,7 @@ use canvas_model::works::keeper::state::{Act, Effect, Facts, KeeperState, Role, 
 use canvas_model::works::keeper::trust::{Approval, effective, files_to_hash, fingerprint, parts};
 use canvas_model::works::keeper::watched::{self, FileAct};
 use canvas_model::works::keeper::{Clock, KEEPER, file};
-use canvas_model::works::ops::StandingAct;
+use canvas_model::works::ops::{LineAnswer, StandingAct};
 use canvas_model::works::{Ask, ControlAct, Finding, NewAsk, Op};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -411,6 +411,56 @@ impl World {
         })
     }
 
+    /// The answers to the lines that the person saw, in one change of the
+    /// file. What is refused stays open, and is said with its title.
+    fn answer_lines(&self, lines: &[LineAnswer], by: &Actor, now_ms: u64) -> Result<String, String> {
+        if lines.is_empty() || lines.len() > LIST_LINES {
+            return Err(format!("a list has 1 to {LIST_LINES} answers"));
+        }
+        let (said, later) = self
+            .asks
+            .change(None, |asks| {
+                let sent = |id: &str| lines.iter().any(|line| line.need == id);
+                // Those of the same list that the person did not see.
+                let later: usize = asks.lists().iter().filter(|l| l.lines.iter().any(|line| sent(&line.ask))).map(|l| l.more + l.lines.iter().filter(|line| !sent(&line.ask)).count()).sum();
+                let mut groups: Vec<Vec<&LineAnswer>> = Vec::new();
+                for line in lines {
+                    match groups.iter_mut().find(|group| (group[0].choice, &group[0].note) == (line.choice, &line.note)) {
+                        Some(group) => group.push(line),
+                        None => groups.push(vec![line]),
+                    }
+                }
+                let mut said = Vec::new();
+                for group in groups {
+                    let these: Vec<(String, u64)> = group.iter().map(|line| (line.need.clone(), line.rev)).collect();
+                    for (id, answer) in asks.answer_lines(&these, group[0].choice, &group[0].note, by, now_ms) {
+                        let title = asks.get(&id).map_or_else(|| id.clone(), |ask| ask.new.title.clone());
+                        said.push((id, title, answer));
+                    }
+                }
+                (said, later)
+            })?
+            .ok_or("nothing was changed")?;
+        let mut refused = Vec::new();
+        for (id, title, answer) in &said {
+            match answer {
+                Ok(answer) => self.outside.event("works.answer", serde_json::json!({ "factory": self.reg.key, "ask": id, "answer": answer })),
+                Err(why) => refused.push(format!("- {}: {why}", canvas_model::reports::clean_line(title, 120))),
+            }
+        }
+        let good = said.len() - refused.len();
+        let mut text = vec![match (good, refused.len()) {
+            (good, 0) => format!("{good} answered."),
+            (0, _) => "Nothing was answered:".to_owned(),
+            (good, bad) => format!("{good} answered. {bad} not answered:"),
+        }];
+        text.extend(refused);
+        if later > 0 {
+            text.push(format!("{later} more of this kind {} open: you did not see {} yet.", if later == 1 { "is" } else { "are" }, if later == 1 { "it" } else { "them" }));
+        }
+        if good == 0 { Err(text.join("\n")) } else { Ok(text.join("\n")) }
+    }
+
     /// What a person does in a window. The text is the answer; an act is for
     /// the core.
     pub fn op(&self, op: &Op, by: &Actor, now_ms: u64) -> Result<(String, Option<Act>), String> {
@@ -422,6 +472,7 @@ impl World {
                 self.outside.event("works.answer", serde_json::json!({ "factory": self.reg.key, "ask": need, "answer": answer }));
                 told("Answered.")
             }
+            Op::AnswerLines { lines, .. } => self.answer_lines(lines, by, now_ms).map(|text| (text, None)),
             Op::Reopen { need, .. } => {
                 self.asks.change(None, |asks| asks.reopen(need, by))?.ok_or("nothing was changed")??;
                 told("The question is open again.")
@@ -1475,6 +1526,31 @@ mod tests {
         assert_eq!(answer(rev).unwrap().0, "Answered.");
         assert_eq!(*lock(&t.desk.events), ["works.answer"]);
         assert!(t.world.asks().unwrap()[0].answer.is_some());
+    }
+
+    #[test]
+    fn a_list_of_answers_is_checked_line_by_line() {
+        let t = test("world-lines");
+        let new = |n: usize| NewAsk { kind: AskKind::Decide, key: format!("ask:finished:P-{n}"), title: format!("Step {n}: is this right?"), choices: vec!["Accept".into(), "Not right".into()], ..NewAsk::default() };
+        let mut ids: Vec<String> = (0..7).map(|n| t.world.ask(new(n), &Actor::bot(KEEPER), &t.clock).unwrap()).collect();
+        let later = ids.pop().unwrap();
+        let line = |id: &String, rev: u64, choice: u8, note: &str| LineAnswer { need: id.clone(), rev, choice, note: note.into() };
+        let send = |lines: Vec<LineAnswer>| t.world.op(&Op::AnswerLines { factory: String::new(), list: "list:gone".into(), lines }, &Actor::human(), t.clock.wall_ms).map(|(text, _)| text);
+        let rev = t.world.asks().unwrap()[0].rev;
+        assert!(send(Vec::new()).is_err() && send(vec![line(&ids[0], rev, 0, ""); 21]).is_err());
+        let mut lines: Vec<LineAnswer> = ids.iter().map(|id| line(id, rev, 0, "")).collect();
+        lines[1] = line(&ids[1], rev, 1, "It is not blue.");
+        lines[2].rev += 1;
+        let text = send(lines.clone()).unwrap();
+        assert!(text.starts_with("5 answered. 1 not answered:\n- Step 2: is this right?: the ask changed") && text.ends_with("1 more of this kind is open: you did not see it yet."), "{text}");
+        assert_eq!(lock(&t.desk.events).len(), 5, "one for each line");
+        let asks = t.world.asks().unwrap();
+        let answer = |id: &str| asks.iter().find(|a| a.id == id).unwrap().answer.clone().map(|a| (a.choice, a.text));
+        assert_eq!((answer(&ids[0]), answer(&ids[1])), (Some((Some(0), String::new())), Some((Some(1), "It is not blue.".into()))));
+        assert!(answer(&ids[2]).is_none() && answer(&later).is_none());
+        // Again: each one has its answer, and nothing is written over it.
+        let again = send(lines[..2].to_vec()).unwrap_err();
+        assert!(again.starts_with("Nothing was answered:") && again.contains("it has an answer already"), "{again}");
     }
 
     #[test]

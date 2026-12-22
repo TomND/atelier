@@ -423,9 +423,7 @@ pub fn run(instance: Instance) -> Result<()> {
     let _ = files;
     // It hashes the whole program, and the first window waits for that: now,
     // beside the rest of the start.
-    let _ = server::try_spawn("build", || {
-        crate::paths::build_id();
-    });
+    crate::paths::build_ahead();
     // The variables of the client that started this service in a unit
     // (canvas_sys::spawn::start_user_unit): read by now, and a client that
     // ended at once did not delete them.
@@ -973,9 +971,10 @@ impl HostApp for Agents {
         passive::send_last_snapshot(self, client.as_ref());
         // Only clients that show the inbox get it (`CAP_REPORTS`).
         client.send(inbox::message(self));
-        // The factory page, for those that show it (it is made for them only).
+        // The factory page, for those that show it. Its own thread makes it: the
+        // window's canvas does not wait for that.
         if client.caps() & canvas_common::protocol::CAP_WORKS != 0 {
-            client.send(works_page::message(self, client));
+            works_page::wake(self);
         }
         if client.caps() & CAP_TUNNEL_ACCESS != 0 {
             let now = now_ms();
@@ -1028,7 +1027,7 @@ impl HostApp for Agents {
                 }
                 // Another canvas in this window: its page at once.
                 if before.is_none_or(|b| b.canvas != routing.canvas) && client.caps() & canvas_common::protocol::CAP_WORKS != 0 {
-                    client.send(works_page::message(self, client));
+                    works_page::wake(self);
                 }
             }
             ClientMsg::Bus { json } => {
