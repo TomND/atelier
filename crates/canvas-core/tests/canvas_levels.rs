@@ -16,7 +16,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
 /// The most that one frame's canvas may take here (a build without optimisation, a busy test machine).
-const FRAME_MS: f64 = 0.0;
+const FRAME_MS: f64 = 33.0;
 const AREA: Rect = Rect { x: 0, y: 0, width: 200, height: 60 };
 /// The TUI's step and the GUI's scale of each level.
 const LEVELS: [(Level, u8, f32); 3] = [(Level::Near, 0, 1.0), (Level::Middle, 1, 0.5), (Level::Far, 2, 0.25)];
@@ -133,7 +133,7 @@ fn a_group_in_a_group_is_not_covered() {
     let cards = model(&mut app).cards;
     let kinds: Vec<_> = cards.iter().map(|c| (c.group.as_str(), c.kind)).collect();
     assert_eq!(kinds, [("g", CardKind::Outline), ("g-in", CardKind::Tile)]);
-    assert_eq!(texts(&cards[0]), ["3 boxes"]);
+    assert!(cards[0].rows.is_empty() && cards[0].badge.is_empty(), "its title says how many boxes; nothing needs you");
     // From the middle the factory's frame stands for the group in it too.
     at(&mut app, LEVELS[1]);
     let model = model(&mut app);

@@ -56,15 +56,7 @@ impl App {
         if running > 0 {
             body.push(format!("{running} running session{} kept: stop {} first.", if running == 1 { "" } else { "s" }, if running == 1 { "it" } else { "them" }));
         }
-        // What a tile or frame stands for is not drawn: named here.
-        let unseen = self.unseen(&plan.remove);
-        if !unseen.is_empty() {
-            let mut names: Vec<String> = unseen.iter().take(NAMED).filter_map(|id| self.doc.node(id)).map(|n| crate::paint::truncate(&n.name, 40)).collect();
-            if unseen.len() > NAMED {
-                names.push(format!("+{} more", unseen.len() - NAMED));
-            }
-            body.push(format!("Not drawn at this distance: {}.", names.join(", ")));
-        }
+        body.extend(self.unseen_line(&plan.remove));
         body.push("Subagent boxes go with their session; subsessions stay, unlinked.".into());
         body.push("Ctrl+Z restores them.".into());
         self.modals.push(Modal::Confirm(Confirm {
@@ -72,6 +64,27 @@ impl App {
             body,
             // The whole selection: what runs by then is kept again.
             buttons: vec![(format!("Remove {count}"), Action::RemoveNodes(ids)), ("Cancel".into(), Action::Nothing)],
+            sel: 0,
+        }));
+    }
+
+    /// Names those of `ids` that a tile or frame stands for: they are not drawn.
+    fn unseen_line(&self, ids: &[String]) -> Option<String> {
+        let unseen = self.unseen(ids);
+        let mut names: Vec<String> = unseen.iter().take(NAMED).filter_map(|id| self.doc.node(id)).map(|n| crate::paint::truncate(&n.name, 40)).collect();
+        if unseen.len() > NAMED {
+            names.push(format!("+{} more", unseen.len() - NAMED));
+        }
+        (!names.is_empty()).then(|| format!("Not drawn at this distance: {}.", names.join(", ")))
+    }
+
+    /// Asks before grouping boxes of which some are not drawn.
+    pub(crate) fn confirm_group(&mut self, ids: Vec<String>) {
+        let count = ids.len();
+        self.modals.push(Modal::Confirm(Confirm {
+            title: format!("Group {count} box(es)?"),
+            body: self.unseen_line(&ids).into_iter().collect(),
+            buttons: vec![(format!("Group {count}"), Action::GroupBoxes(ids)), ("Cancel".into(), Action::Nothing)],
             sel: 0,
         }));
     }

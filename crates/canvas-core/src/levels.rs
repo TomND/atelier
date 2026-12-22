@@ -440,8 +440,8 @@ mod input_tests {
     fn row_at(app: &App, wanted: impl Fn(&Action) -> bool) -> (f32, f32) {
         let card = app.cards(0).into_iter().find(|c| c.group == "g").unwrap();
         let row = card.rows.iter().position(|r| r.action.as_ref().is_some_and(&wanted)).unwrap();
-        let (x, y, w, h) = app.group_screen(app.doc.group("g").unwrap());
-        ((x + crate::group_cards::pad(w)) as f32 + 0.5, (y + card.first_row(h) + row as i32) as f32 + 0.5)
+        let (x, y, w, _) = app.group_screen(app.doc.group("g").unwrap());
+        ((x + crate::group_cards::pad(w)) as f32 + 0.5, (y + 1 + row as i32) as f32 + 0.5)
     }
 
     #[test]

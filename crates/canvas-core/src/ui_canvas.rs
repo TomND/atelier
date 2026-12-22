@@ -346,6 +346,24 @@ fn hidden_badge(frame: &VisualFrame, id: &str) -> Option<Hidden> {
     frame.hidden_badges.get(id).copied()
 }
 
+/// What a group's title row says before its name ([`crate::group_cards::GroupCard::badge`]).
+fn badge_of<'a>(cards: &'a [crate::group_cards::GroupCard], group: &str) -> &'a [(String, Style)] {
+    cards.iter().find(|c| c.group == group).map_or(&[], |c| &c.badge)
+}
+
+/// Its cells, with the space before it.
+fn badge_width(badge: &[(String, Style)]) -> i32 {
+    if badge.is_empty() { 0 } else { 1 + badge.iter().map(|(t, _)| paint::text_width(t) as i32).sum::<i32>() }
+}
+
+/// Draws it and returns where the title follows.
+fn put_badge(buf: &mut Buffer, x: i32, y: i32, badge: &[(String, Style)], clip: Rect) -> i32 {
+    if badge.is_empty() {
+        return x;
+    }
+    badge.iter().fold(put(buf, x, y, " ", Style::default(), clip), |x, (text, style)| put(buf, x, y, text, *style, clip))
+}
+
 pub fn draw_canvas(app: &mut App, buf: &mut Buffer, area: Rect) {
     let clip = area;
     let far = app.settle_level() == crate::levels::Level::Far;
@@ -395,6 +413,7 @@ pub fn draw_canvas(app: &mut App, buf: &mut Buffer, area: Rect) {
     let framed = app.framed_groups();
     let mut groups: Vec<&crate::doc::Group> = app.doc.groups.iter().filter(|g| !framed.contains(&g.id)).collect();
     groups.sort_by_key(|g| std::cmp::Reverse((g.w as i64) * (g.h as i64)));
+    let cards = app.cards(app.visual_now());
     for group in groups {
         let (x, y, w, h) = app.group_screen(group);
         if x + w < area.x as i32 || x > area.right() as i32 || y + h < area.y as i32 || y > area.bottom() as i32 {
@@ -409,9 +428,16 @@ pub fn draw_canvas(app: &mut App, buf: &mut Buffer, area: Rect) {
         let icon = group_icon(group);
         let title = format!(" {icon} {} · {members} ", app.group_title(group, &frame.concealed));
         // Chips on the title row: passive sessions and folders (compact when narrow).
-        let chips = app.fit_group_chips(group, paint::text_width(&title) as i32, w);
+        let badge = badge_of(&cards, &group.id);
+        let badge_w = badge_width(badge);
+        let mut chips = app.fit_group_chips(group, paint::text_width(&title) as i32 + badge_w, w);
+        // The chips give way to what the person must see.
+        if badge_w > 0 && badge_w + crate::folders::chips_width(&chips) > w - 4 {
+            chips.clear();
+        }
         let chips_w = crate::folders::chips_width(&chips);
-        put(buf, x + 2, y, &truncate(&title, (w - 4 - chips_w).max(0) as usize), Style::default().fg(color).add_modifier(Modifier::BOLD), clip);
+        let title_x = put_badge(buf, x + 2, y, badge, clip);
+        put(buf, title_x, y, &truncate(&title, (w - 4 - chips_w - badge_w).max(0) as usize), Style::default().fg(color).add_modifier(Modifier::BOLD), clip);
         // Family names above each row of automation boxes.
         if group.is_automations() && app.doc.view.zoom == 0 && !far {
             for (fx, fy, family) in app.family_labels(group) {
@@ -436,9 +462,9 @@ pub fn draw_canvas(app: &mut App, buf: &mut Buffer, area: Rect) {
     }
 
     // What the groups' tiles and frames say.
-    for card in app.cards(app.visual_now()) {
+    for card in &cards {
         if let Some(group) = app.doc.group(&card.group) {
-            crate::group_cards::draw_cells(&card, app.group_screen(group), buf, clip);
+            crate::group_cards::draw_cells(card, app.group_screen(group), buf, clip);
         }
     }
 
@@ -890,7 +916,13 @@ pub fn canvas_model(app: &mut App, area: Rect) -> CanvasModel {
         let members = member_counts.get(group.id.as_str()).copied().unwrap_or(0);
         let icon = group_icon(group);
         let name = app.group_title(group, &frame.concealed);
-        let chips = chip_models(app, group, rect, &format!(" {icon} {name} · {members} "), scale);
+        let badge = model.cards.iter().find(|c| c.group == group.id).map(|c| c.badge_text()).unwrap_or_default();
+        let space = if badge.is_empty() { "" } else { " " };
+        let mut chips = chip_models(app, group, rect, &format!("{space}{badge} {icon} {name} · {members} "), scale);
+        // The chips give way to what the person must see.
+        if !badge.is_empty() && chips.first().is_some_and(|c| (c.rect.x - rect.x) * scale < paint::text_width(&badge) as f32 + 3.0) {
+            chips.clear();
+        }
         for chip in &chips {
             // Clickable where the chip covers whole cells.
             let (sx, sy) = model.to_screen(chip.rect.x, chip.rect.y);
@@ -1086,7 +1118,9 @@ pub fn paint_model(model: &CanvasModel, buf: &mut Buffer) {
         outline(buf, x, y, w, h, if group.selected { &HEAVY } else { &DASHED }, group.style, clip);
         let title = format!(" {} {} · {} ", group.icon, group.name, group.members);
         let chips_w: i32 = group.chips.iter().map(|c| paint::text_width(&c.label) as i32 + 1).sum();
-        put(buf, x + 2, y, &truncate(&title, (w - 4 - chips_w).max(0) as usize), Style::default().fg(group.color).add_modifier(Modifier::BOLD), clip);
+        let badge = badge_of(&model.cards, &group.id);
+        let title_x = put_badge(buf, x + 2, y, badge, clip);
+        put(buf, title_x, y, &truncate(&title, (w - 4 - chips_w - badge_width(badge)).max(0) as usize), Style::default().fg(group.color).add_modifier(Modifier::BOLD), clip);
         if zoom == 0 {
             for (fx, fy, family) in &group.families {
                 let (sx, sy) = at(*fx, *fy);

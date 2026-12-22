@@ -279,6 +279,15 @@ impl Gui {
         }
     }
 
+    /// The canvas shows boxes, and `name` is one of them, without any key: what
+    /// a person finds after a restart or a reattach.
+    fn finds_again(&self, name: &str) -> Result<()> {
+        self.wait_tree(&format!("near, with {name} on the canvas, before any zoom"), 10, |t| {
+            t["canvas"]["level"] == "near" && t["canvas"]["boxes"].as_array().is_some_and(|b| b.iter().any(|b| b["name"] == name))
+        })
+        .map(|_| ())
+    }
+
     /// Starts (or focuses) a box's terminal with a double-click, waits for
     /// its terminal to have the keyboard and for `ready` in the screen.
     fn open(&mut self, name: &str, ready: &str) -> Result<()> {
@@ -2134,6 +2143,7 @@ fn late_rows(sb: &Sandbox, rows: &mut Vec<Row>) {
     check(rows, "11b", "Terminals survive client exit (detach, reattach)", "detach_and_reattach", || {
         let mut gui = sb.start(&[], "gui-reattach.log")?;
         gui.wait("canvas again", 25, |t| t.contains("Parity group"))?;
+        gui.finds_again("Shell A")?;
         gui.open("Shell A", "PS ")?;
         gui.wait_tile("the shell kept running (its output is back)", 15, |t| t.contains("KITTY_DEMO_END") || t.contains("OSC8LINK"))?;
         gui.canvas_focus()?;
@@ -2212,6 +2222,7 @@ fn late_rows(sb: &Sandbox, rows: &mut Vec<Row>) {
         gui.wait("canvas over TCP", 25, |t| t.contains("Parity group"))?;
         let log = std::fs::read_to_string(sb.instance.log_path()).unwrap_or_default();
         anyhow::ensure!(log.contains("connected (gui, protocol 8"), "the service saw a remote GUI");
+        gui.finds_again("Shell A")?;
         gui.open("Shell A", "PS ")?;
         let file = sb.root.join("upload me.txt");
         std::fs::write(&file, "uploaded by the parity suite")?;
