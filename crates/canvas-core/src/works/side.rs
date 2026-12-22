@@ -64,7 +64,7 @@ pub(crate) fn rows(app: &App) -> Vec<Row> {
         let known = fresh(app, page);
         rows.push(Row::Factory {
             id: page.id.clone(),
-            glyph: if known { page.state.glyph() } else { RunState::Unknown.glyph() },
+            glyph: if known { canvas_model::works::calm::state(page).0 } else { RunState::Unknown.glyph() },
             name: canvas_model::reports::clean_line(&page.name, 60),
             right: count(app, page, Screen::Needs),
             shown: current.is_some_and(|c| c.id == page.id),
