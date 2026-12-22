@@ -716,14 +716,15 @@ mod tests {
 
     use canvas_model::todos::{Actor, Board, Level, LogEntry, LogKind, Status};
     use canvas_model::works::keeper::KEEPER;
-    use canvas_model::works::keeper::budget::{HoldRec, HoldWhy};
+    use canvas_model::works::keeper::budget::{HoldRec, HoldWhy, Sample};
     use canvas_model::works::keeper::queue::{ItemRec, WorkItem};
     use canvas_model::works::keeper::lanes::LaneHint;
     use canvas_model::works::keeper::record::HandItem;
     use canvas_model::works::keeper::rounds::Rounds;
+    use canvas_model::works::keeper::spec::ModeSpec;
     use canvas_model::works::keeper::standing::{Standing, StandingAction};
     use canvas_model::works::keeper::state::{AlertRec, Live};
-    use canvas_model::works::{LoopResult, NewAsk, Proof, WatchedStatus};
+    use canvas_model::works::{BudgetMode, LoopResult, LoopRun, LoopSpec, NewAsk, Proof, WatchedStatus, calm};
 
     use super::*;
     use crate::works::Registration;
@@ -995,6 +996,41 @@ mod tests {
             assert!(input.loops.iter().all(|one| one.state == LoopState::Paused && (one.next_ms, one.late_ms, one.missed) == (0, 0, 0) && !one.can.contains(&LoopAct::Resume)), "{:?}", input.loops);
             assert!(!input.wrong.iter().any(|one| one.id.starts_with("loop:")), "{:?}", input.wrong);
         }
+    }
+
+    /// A factory whose slow mode has no places, in its slow mode.
+    fn resting(budget: ProgramBudget) -> View {
+        let mut file = spec();
+        file.more.budget.get_mut("claude").unwrap().modes = vec![(BudgetMode::Slow, ModeSpec { places: Some(0), ..ModeSpec::default() })];
+        let agent = LoopRun::Agent { agent: "builder".into(), prompt: "prompts/links.md".into() };
+        file.base.loops.push(LoopSpec { id: "links".into(), name: "Broken links".into(), every_ms: Some(2 * HOUR), run: agent, ..file.base.loops[0].clone() });
+        let last = LoopResult { at_ms: NOW - DAY / 2, word: LoopWord::Nothing, ..LoopResult::default() };
+        let state = KeeperState {
+            budgets: [("claude".to_owned(), ProgramBudget { mode: BudgetMode::Slow, longest_ms: 7 * DAY, ..budget })].into(),
+            items: [("PNT-1".to_owned(), ItemRec { stage: "build".into(), queued_ms: Some(NOW - HOUR), ..ItemRec::default() })].into(),
+            loops: [("links".to_owned(), LoopRecord { last_ms: Some(last.at_ms), results: vec![last], ..LoopRecord::default() })].into(),
+            ..KeeperState::default()
+        };
+        view(state, Facts { file, approved: true, items: vec![item("PNT-1")], ..Facts::default() })
+    }
+
+    fn sample(ago: u64) -> Sample {
+        Sample { at_ms: NOW - ago, used: 0.4, resets_ms: Some(NOW + 5 * DAY) }
+    }
+
+    /// Slow with no places is the plan for an even week, not trouble.
+    #[test]
+    fn a_planned_pause_is_told_as_a_wait() {
+        let view = resting(ProgramBudget { samples: vec![sample(5 * MIN)], ..ProgramBudget::default() });
+        let input = plain(&view);
+        let page = crate::service::works_page::preview(&input, NOW);
+        let said = calm::calm(&page, NOW);
+        let all = format!("{:?}\n{said:#?}\n{:#?}\n{:#?}\n{:#?}\n{}", (page.state, &page.summary), page.health.budgets, page.waits, page.loops.last(), calm::brief_markdown(&page, NOW, 150));
+        assert!(said.headline.starts_with("Waits for the even use of the week, and goes on at about "), "{all}");
+        assert_eq!(said.sub, "Your own work and live work still start.", "{all}");
+        assert_eq!(page.state, RunState::Idle, "{all}");
+        assert!(page.wrong.is_empty(), "{all}");
+        assert!(!all.contains("(until") && !all.contains("Nothing runs") && !all.contains("Held"), "{all}");
     }
 
     #[test]
