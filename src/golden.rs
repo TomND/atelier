@@ -764,8 +764,10 @@ fn demo_shots(shots: &mut Shots) -> Result<()> {
     ui.send(b"\x1b1")?;
     ui.wait("People", Duration::from_secs(10), |t| t.contains("☑ TASKS") && t.contains("1 People") && t.contains("The canvas feels light"))?;
     shots.shot(&ui, "tasks-people", &|_: &GuiDriver| vec![status_figures()]);
-    ui.send(b"2")?;
-    ui.wait("the demo boards", Duration::from_secs(10), |t| t.contains("☑ TASKS") && t.contains("Canvas App · WI") && t.contains("WI-006"))?;
+    // By its tab: the sidebar has the keyboard, and it names the boards too.
+    let (x, y) = ui.find("2 Agents").context("the tab of the boards")?;
+    click(&ui, "left", (x as f64 + 0.5, y as f64 + 0.5))?;
+    wait_tree(&ui, "the demo boards", 10, |t| t["spaces"]["tasks"]["view"] == "agents")?;
     shots.shot(&ui, "tasks-board", &|_: &GuiDriver| vec![status_figures()]);
     // The demo's factories (their clock stands).
     ui.send(&crate::selftest::ctrl_digit(4))?;
