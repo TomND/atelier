@@ -331,6 +331,7 @@ fn what_the_person_does_on_the_page_happens_as_it_was_shown() {
     std::fs::write(shed.join(".canvas").join("factory.yaml"), yaml(&program, ["one", "two"]).replace("Paint app", "Todo bot")).unwrap();
     let mut second = sandbox.window();
     second.conn.tx.send(ClientMsg::Routing { json: routing(other, "g2", "Shed", &shed) }).unwrap();
+    second.send(json!({ "action": "todos", "op": { "op": "add_board", "name": "Shed", "prefix": "SHD", "parent": null, "groups": ["g2"], "x": null, "y": null } }));
     let theirs = second.until("the file of the second one", |page| page.unconnected.iter().find(|one| one.group == "g2" && !one.fingerprint.is_empty()).cloned());
     second.does(json!({ "op": "connect", "group": "g2", "fingerprint": theirs.fingerprint }));
     second.until("the second factory", |page| page.factories.iter().find(|one| one.group == "g2" && one.name == "Todo bot" && one.source == PageSource::Engine).map(|_| ()));

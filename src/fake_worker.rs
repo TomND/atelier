@@ -48,7 +48,7 @@ struct Worker {
     reports: Vec<serde_json::Value>,
     /// Another one for each agent: the first own argument that has one here.
     of: std::collections::BTreeMap<String, serde_json::Value>,
-    /// A text, and the report when the prompt (the standard input) has it:
+    /// A text, and the report when the prompt (`prompt.md` of the run) has it:
     /// each one time, before the others. So a test sees what arrived.
     said: Vec<(String, serde_json::Value)>,
     /// Reports "done" with the value of this variable in its line.
@@ -103,7 +103,7 @@ pub fn run(text: &str, args: &[String]) -> Result<()> {
         }
     }
     if !worker.said.is_empty() {
-        let prompt = std::io::read_to_string(std::io::stdin())?;
+        let prompt = std::fs::read_to_string(run_dir()?.join("prompt.md"))?;
         for (n, (text, report)) in worker.said.iter().enumerate() {
             let mark = format!("{}.said{n}", worker.append.as_deref().context("`said` needs `append`")?);
             if prompt.contains(text.as_str()) && std::fs::File::create_new(mark).is_ok() {
