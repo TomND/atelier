@@ -25,6 +25,7 @@ mod vm_lane;
 mod vm_probe;
 mod vm_real;
 mod vm_soak;
+mod watch_probe;
 #[cfg(windows)]
 mod uia;
 #[cfg(target_os = "linux")]
@@ -121,6 +122,7 @@ USAGE
                                         stand-in; no cloud, no model)
   atelier selftest automations  apply, run, a scheduled run, report, enable, drift, import and
                                         remove of a probe task on this machine's scheduler (not Windows)
+  atelier selftest watch                the watch entry of the factories on the real scheduler (GitHub machines only)
   atelier selftest --remote paired
                                         pairing, a Dev Tunnel stand-in, the canvas through it, drops,
                                         a killed tunnel child, revocation, wrong secrets
@@ -592,6 +594,15 @@ fn real_main() -> Result<()> {
     {
         std::process::exit(canvas_agents::works::runner::run(Path::new(dir), rest.first().is_some_and(|word| word == "contained")));
     }
+    // The watch entry: a data home that is gone (or on a disk that is away) is not made again.
+    if args.command.first().is_some_and(|word| word == "works-watch") {
+        let home = args.home.clone().context("works-watch needs --home")?;
+        anyhow::ensure!(home.is_dir(), "the data home {} is not there", home.display());
+        let instance = paths::Instance::new(args.instance.clone(), Some(home), args.sessions_dir.clone())?;
+        let done = canvas_agents::works::watch::check(&instance, &watch_probe::Local(&instance));
+        println!("{done}");
+        std::process::exit(i32::from(matches!(done, canvas_agents::works::watch::Done::Failed(_))));
+    }
     // The paste probe touches no data folder either.
     if args.command.first().map(String::as_str) == Some("paste-probe") {
         let flag = |name: &str| args.flags.iter().any(|f| f == name);
@@ -916,6 +927,7 @@ fn real_main() -> Result<()> {
             })
         }
         ["selftest", "automations"] => automations_probe::run(),
+        ["selftest", "watch"] => watch_probe::run(),
         ["selftest", "vm"] if flag("soak") => vm_soak::run(option("minutes").as_deref().map(str::parse).transpose().context("--minutes takes a number")?.unwrap_or(20)),
         ["selftest", "vm"] if flag("real") => vm_real::run(&instance, flag("dry-run"), option("agent").as_deref().unwrap_or("copilot"), option("json").as_deref().map(Path::new)),
         ["selftest", "vm"] => vm_probe::run(&std::env::current_exe()?),

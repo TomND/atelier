@@ -15,6 +15,7 @@ pub mod sources;
 pub mod spawn;
 pub mod store;
 mod tree;
+pub mod watch;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -45,6 +46,40 @@ pub struct Registration {
     pub connected_ms: u64,
 }
 
+/// `<home>/works/factories.json`.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Factories {
+    version: u32,
+    factories: Vec<Registration>,
+}
+
+const FACTORIES_VERSION: u32 = 1;
+
+/// The connected factories. An error is not "none".
+pub fn connected(home: &Path) -> io::Result<Vec<Registration>> {
+    match store::load::<Factories>(&root(home).join("factories.json"), FACTORIES_VERSION) {
+        store::Loaded::None => Ok(Vec::new()),
+        store::Loaded::Good(all) | store::Loaded::Previous(all, _) => Ok(all.factories),
+        store::Loaded::Refused(why) => Err(io::Error::other(why)),
+    }
+}
+
+pub fn set_connected(home: &Path, factories: &[Registration]) -> io::Result<()> {
+    make_dir(&root(home))?;
+    store::save(&root(home).join("factories.json"), &Factories { version: FACTORIES_VERSION, factories: factories.to_vec() })
+}
+
+/// A file of this name stops all work of a data home (in [`root`]) or of one
+/// factory (in [`dir`]).
+pub const STOP: &str = "STOP";
+
+/// Whether a file that stops something is there. One of which nobody can say
+/// it counts as there.
+pub(crate) fn is_there(path: &Path) -> bool {
+    path.try_exists().unwrap_or(true)
+}
+
 /// Creates `dir` and its parents, for this user only (Windows: the data home
 /// is in the user's profile, and each private file has its own protection).
 pub(crate) fn make_dir(dir: &Path) -> io::Result<()> {
@@ -61,6 +96,26 @@ pub(crate) fn make_dir(dir: &Path) -> io::Result<()> {
 /// Wall time in Unix milliseconds.
 pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or_default()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stop_file_that_nobody_can_see_is_a_stop() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = testing::Temp::new("stop-there");
+        let dir = temp.join("closed");
+        std::fs::create_dir(&dir).unwrap();
+        assert!(!is_there(&dir.join(STOP)));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // The user root can always look.
+        let open = std::fs::read_dir(&dir).is_ok();
+        let there = is_there(&dir.join(STOP));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(there || open);
+    }
 }
 
 #[cfg(test)]

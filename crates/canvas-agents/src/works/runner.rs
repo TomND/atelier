@@ -45,11 +45,11 @@ const DRAIN: Duration = Duration::from_millis(500);
 /// and above the folder of its runs.
 pub fn stop_files(dir: &Path) -> Vec<PathBuf> {
     // <home>/works/<key>/runs/<id>
-    dir.ancestors().skip(2).take(2).map(|folder| folder.join("STOP")).collect()
+    dir.ancestors().skip(2).take(2).map(|folder| folder.join(super::STOP)).collect()
 }
 
 fn stopped(dir: &Path) -> bool {
-    stop_files(dir).iter().any(|file| file.exists())
+    stop_files(dir).iter().any(|file| super::is_there(file))
 }
 
 /// Runs the worker of `dir` to its end; the exit code of the runner.
