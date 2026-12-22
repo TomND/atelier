@@ -31,6 +31,9 @@ const BOT: usize = 72;
 /// Each two hours comes a part of the day's requests, as from a person who is
 /// there. All at once would be more than the 60 starts that an hour may have.
 const ROUNDS: usize = 6;
+/// So many questions a day may a factory ask, without those before a merge.
+/// Measured: 0 (software), 4 (todo-bot) and 0 (notes-digest).
+const QUESTIONS: usize = 10;
 const MB: u64 = 1 << 20;
 
 /// A fault of the product that its owner knows and has not corrected yet. The
@@ -83,6 +86,8 @@ struct Seen {
     questions: BTreeSet<String>,
     /// The questions of this day by factory and sort: their ids.
     today: BTreeMap<(String, &'static str), BTreeSet<String>>,
+    /// The questions before each merge, by its step.
+    merges: BTreeMap<(String, String), BTreeSet<String>>,
     /// The titles of steps that waited for a review.
     reviewed: BTreeSet<String>,
     no_step: BTreeMap<String, usize>,
@@ -143,6 +148,9 @@ fn work(window: &mut Window, seen: &mut Seen) {
                 _ => "others",
             };
             seen.today.entry((factory.group.clone(), sort)).or_default().insert(need.id.clone());
+            if sort == "to start" {
+                seen.merges.entry((factory.group.clone(), need.todo.clone())).or_default().insert(need.id.clone());
+            }
             let key = format!("{}:{}:{}", factory.group, need.id, need.rev);
             if seen.asked.get(&key).is_some_and(|at| at.elapsed() < Duration::from_secs(20)) {
                 continue;
@@ -577,6 +585,12 @@ fn life(days: usize, hard: bool) {
         println!("day {day}: {} s, {} runs, memory {} MB (peak of the day {} MB), CPU {} s since its start, stores {stores:?} KB, todos, bus and reports {rest:?} KB, page {} KB, book {} KB, wrong {}", begin.elapsed().as_secs(), room.starts().len(), memory / MB, most / MB, usage.cpu_ms / 1000, window.largest.max(largest) / 1024, std::fs::metadata(room.instance.home.join("canvas-agents").join(CANVAS).join("todos").join("book.json")).map_or(0, |meta| meta.len() / 1024), seen.wrong.len());
         println!("    questions of the day: {:?}", seen.today.iter().map(|((factory, sort), ids)| format!("{factory}, {sort}: {}", ids.len())).collect::<Vec<_>>());
         println!("{}", holds(&room, &window));
+        for name in ALL {
+            let count: usize = seen.today.iter().filter(|((factory, sort), _)| factory == name && *sort != "to start").map(|(_, ids)| ids.len()).sum();
+            assert!(count <= QUESTIONS, "{name} asked {count} questions on day {day}: {:?}", seen.today);
+        }
+        let twice: Vec<_> = seen.merges.iter().filter(|(_, ids)| ids.len() > 1).collect();
+        assert!(twice.is_empty(), "more than one question before one merge, on day {day}: {twice:?}");
         each.push(memory);
         assert!(memory < early + 50 * MB || day <= 5, "the service grew from {} to {} MB", early / MB, memory / MB);
         assert!(stores.iter().all(|kb| *kb < 64 * 1024), "{stores:?}");
