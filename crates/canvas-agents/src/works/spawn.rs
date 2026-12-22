@@ -9,7 +9,7 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use canvas_model::works::keeper::budget;
 use canvas_model::works::keeper::spec::{Priority, Program};
@@ -21,7 +21,8 @@ use canvas_sys::spawn::{BREAKAWAY, CommandExt, DETACHED, NO_WINDOW};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::tree::{Known, Proc, end_run};
+pub(super) use super::tree::entries;
+use super::tree::{Known, Proc, end_run, named};
 
 /// The version of the files in a run folder. A new service reads the folders
 /// of old runners.
@@ -48,6 +49,8 @@ pub const NO_CHECK: &str = "the check did not run";
 
 /// A larger report is none.
 pub(super) const REPORT_MAX: u64 = 1 << 20;
+/// How long a runner may take to end its run when it is asked.
+const ASKED: Duration = Duration::from_secs(5);
 /// How long the end of a run may take.
 const END: Duration = Duration::from_secs(3);
 /// The runner writes its beat every 10 s: it can have started something until
@@ -186,6 +189,12 @@ pub(super) fn record_path(dir: &Path) -> PathBuf {
     dir.parent().and_then(Path::parent).unwrap_or(dir).join(LIVE).join(name)
 }
 
+/// Whether a run of the factory in `dir` can live: it has a record, or nobody
+/// can read whether it has one.
+pub fn may_live(dir: &Path) -> bool {
+    entries(&dir.join(LIVE)).map_or(true, |records| !records.is_empty())
+}
+
 /// Makes the folder of a run: the prompt first, `run.json` last and whole.
 /// A folder that somebody has claimed is refused.
 pub fn prepare(dir: &Path, spec: &RunSpec, prompt: &str) -> io::Result<()> {
@@ -242,10 +251,20 @@ pub(super) fn record(dir: &Path, own: &Claim) -> io::Result<bool> {
     let path = record_path(dir);
     super::make_dir(path.parent().unwrap_or(dir))?;
     let first = link_new(&path, own)?;
-    if !first && holds(dir, own)? == Hold::Mine {
-        std::fs::remove_file(dir.join(CLAIM))?;
+    if !first {
+        // An error here must not look like "no record": the first one works.
+        if matches!(holds(dir, own), Ok(Hold::Mine)) {
+            let _ = std::fs::remove_file(dir.join(CLAIM));
+        }
+        return Ok(false);
     }
-    Ok(first)
+    // A runner before this one took its record away after it wrote the result.
+    if dir.join(RESULT).try_exists().unwrap_or(true) {
+        let _ = std::fs::remove_file(dir.join(CLAIM));
+        forget(dir);
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 /// Takes the record away: nothing of the run runs any more, and its result is written.
@@ -411,7 +430,7 @@ fn seen(dir: &Path) -> io::Result<RunFact> {
 }
 
 fn still(left: &[Proc]) -> io::Error {
-    io::Error::other(format!("it does not end: {}", left.iter().map(|p| format!("{} ({})", p.pid, p.name)).collect::<Vec<_>>().join(", ")))
+    io::Error::other(format!("it does not end: {}", named(left).iter().map(|p| format!("{} ({})", p.pid, p.name)).collect::<Vec<_>>().join(", ")))
 }
 
 /// A result that is cut or damaged is none (the runner writes it in one
@@ -496,19 +515,27 @@ pub fn kill(dir: &Path) -> io::Result<()> {
 /// Ends what is left of a run. Refused when a file that says what belongs to
 /// it, or what must live on, cannot be read.
 fn end(dir: &Path, runner: Runner) -> io::Result<Vec<Proc>> {
-    let refused = |what: &str, e: io::Error| io::Error::new(e.kind(), format!("nothing was ended, because {what} cannot be read: {e}"));
+    let refused = |what: &str, e: io::Error| {
+        let path = dir.join(what);
+        io::Error::new(e.kind(), format!("nothing was ended, because {what} cannot be read ({e}). If this stays: make sure that no program of this run is left, then delete {}", path.display()))
+    };
     // Without its folder there is nothing to read, and its runner ends itself.
-    let never_stop = match spec_of(dir) {
-        Ok(spec) => spec.never_stop,
-        Err(e) if e.kind() == io::ErrorKind::NotFound && runner.proc.gone() && !dir.exists() => Vec::new(),
+    let (never_stop, damaged) = match spec_of(dir) {
+        Ok(spec) => (spec.never_stop, false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && runner.proc.gone() && !dir.exists() => (Vec::new(), false),
+        // It does not get better by itself. The runner read it at its start.
+        Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof | io::ErrorKind::NotFound) => {
+            ask_to_stop(dir, &runner);
+            (Vec::new(), true)
+        }
         Err(e) => return Err(refused(RUN, e)),
     };
     let tree: TreeFile = read(&dir.join(TREE)).map_err(|e| refused(TREE, e))?.unwrap_or_default();
     let beat: BeatFile = read(&dir.join(BEAT)).map_err(|e| refused(BEAT, e))?.unwrap_or_default();
     let agent = read(&dir.join(CHILD)).map_err(|e| refused(CHILD, e))?;
     let mut others = tree.processes;
-    others.extend(super::helpers::procs(dir).map_err(|e| refused("the list of helpers", e))?);
-    let outside = super::tree::outside(dir).map_err(|e| refused("the list of the service and the other runs", e))?;
+    others.extend(super::helpers::procs(dir).map_err(|e| refused("helpers.json", e))?);
+    let outside = super::tree::outside(dir).map_err(|e| io::Error::new(e.kind(), format!("nothing was ended, because the list of the service and the other runs cannot be read: {e}")))?;
     let last = runner.at_ms.max(tree.at_ms).max(beat.at_ms);
     // Linux tells a start only to about a second.
     let window = (runner.at_ms.saturating_sub(3_000), last + AFTER_BEAT_MS);
@@ -519,7 +546,96 @@ fn end(dir: &Path, runner: Runner) -> io::Result<Vec<Proc>> {
             let _ = swap(&dir.join(TREE), &TreeFile { at_ms: tree.at_ms, processes });
         }
     };
-    Ok(end_run(&Known { runner: runner.proc, agent, others, window, never_stop: &never_stop, outside }, END, save))
+    let left = end_run(&Known { runner: runner.proc, agent, others, window, never_stop: &never_stop, outside, only_look: damaged }, END, save);
+    if damaged && !left.is_empty() {
+        let list = named(&left).iter().map(|p| format!("{} ({})", p.pid, p.name)).collect::<Vec<_>>().join(", ");
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("run.json is damaged, so nobody knows which programs must live on, and none was ended. End these yourself, then the run ends: {list}")));
+    }
+    Ok(left)
+}
+
+/// Lets a runner end its own run, because only it knows how.
+fn ask_to_stop(dir: &Path, runner: &Runner) {
+    if !runner.proc.runs() || std::fs::write(dir.join(super::STOP), "").is_err() {
+        return;
+    }
+    let end = Instant::now() + ASKED;
+    while runner.proc.runs() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// How a run stands, for a stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// Nobody has claimed it.
+    Waits,
+    Works,
+    /// Its runner is gone and wrote no result.
+    Ended,
+    /// It has a result, or it is void.
+    Over,
+}
+
+pub fn standing(dir: &Path) -> io::Result<Standing> {
+    let runner = match who(dir)? {
+        Who::Nobody => return Ok(Standing::Waits),
+        Who::Void => return Ok(Standing::Over),
+        Who::Runner(runner) => runner,
+    };
+    Ok(match (runner.proc.gone(), result(dir)?) {
+        (false, _) => Standing::Works,
+        (true, Some(_)) => Standing::Over,
+        (true, None) => Standing::Ended,
+    })
+}
+
+/// The runs in the folder of a factory, also those of which only the record is left.
+pub fn all(factory: &Path) -> io::Result<Vec<PathBuf>> {
+    let runs = factory.join("runs");
+    let mut found: Vec<PathBuf> = entries(&runs)?.into_iter().filter(|path| path.is_dir()).collect();
+    found.extend(entries(&factory.join(LIVE))?.iter().filter(|path| path.extension().is_some_and(|e| e == "json")).filter_map(|path| Some(runs.join(path.file_stem()?))));
+    found.sort();
+    found.dedup();
+    Ok(found)
+}
+
+/// The processes of a run that are known to run, from each file that can be
+/// read: for a text to a person, not for a kill.
+pub fn living(dir: &Path) -> Vec<Proc> {
+    let mut found: Vec<Proc> = runner_of(dir).ok().flatten().map(|runner| runner.proc).into_iter().collect();
+    found.extend(read::<Proc>(&dir.join(CHILD)).ok().flatten());
+    found.extend(tree_of(dir).unwrap_or_default().into_iter().filter(|p| !p.kept));
+    found.extend(super::helpers::procs(dir).unwrap_or_default());
+    found.retain(Proc::runs);
+    found.sort_by_key(|p| p.pid);
+    found.dedup_by_key(|p| p.pid);
+    named(&found)
+}
+
+/// Deletes the folders and records of runs that ended before `before_ms`, but
+/// for those that `needed` names. A run that lives, or of which nobody knows
+/// it, stays with all its files. Gives what could not be deleted.
+pub fn clean_up(factory: &Path, before_ms: u64, needed: &dyn Fn(&str) -> bool) -> io::Result<Vec<String>> {
+    let mut failed = Vec::new();
+    for dir in all(factory)? {
+        let id = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if needed(&id) || at_ms(&dir).is_none_or(|at| at >= before_ms) || !matches!(void(&dir), RunFact::Result(..) | RunFact::Void | RunFact::Dead) {
+            continue;
+        }
+        // The record last: without it, a folder that is half deleted looks new.
+        match std::fs::remove_dir_all(&dir) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => failed.push(format!("the folder of the run {id} cannot be deleted: {e}")),
+            _ => forget(&dir),
+        }
+    }
+    Ok(failed)
+}
+
+/// When something was last known of a run.
+fn at_ms(dir: &Path) -> Option<u64> {
+    let of = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64);
+    [dir.join(RESULT), dir.join(BEAT), dir.join(CLAIM), dir.join(RUN), record_path(dir), dir.to_owned()].iter().filter_map(|path| of(path)).max()
 }
 
 #[cfg(test)]
@@ -627,6 +743,59 @@ mod tests {
             }
         }
         assert_eq!(look(&dir), RunFact::Dead);
+    }
+
+    #[test]
+    fn a_run_with_a_result_gets_no_second_runner() {
+        let temp = Temp::new("late-runner");
+        let dir = run_in(&temp);
+        prepare(&dir, &RunSpec::default(), "").unwrap();
+        let own = mine(false);
+        assert!(claim(&dir, &own).unwrap() && record(&dir, &own).unwrap());
+        // The claim was deleted; the runner wrote its result and ended.
+        std::fs::write(dir.join(RESULT), "{}").unwrap();
+        std::fs::remove_file(dir.join(CLAIM)).unwrap();
+        forget(&dir);
+        let late = Claim { at_ms: 7, ..mine(false) };
+        assert!(claim(&dir, &late).unwrap() && !record(&dir, &late).unwrap());
+        assert!(!dir.join(CLAIM).exists() && !record_path(&dir).exists());
+    }
+
+    #[test]
+    fn a_damaged_order_holds_a_run_only_while_something_lives() {
+        let temp = Temp::new("damaged");
+        let dir = run_in(&temp);
+        prepare(&dir, &RunSpec::default(), "").unwrap();
+        claim(&dir, &Claim { identity: "1".into(), ..mine(false) }).unwrap();
+        for text in [Some("{\"program\":"), Some(""), None] {
+            match text {
+                Some(text) => std::fs::write(dir.join(RUN), text).unwrap(),
+                None => std::fs::remove_file(dir.join(RUN)).unwrap(),
+            }
+            assert_eq!(look(&dir), RunFact::Dead, "{text:?}: its runner is gone and it left nothing");
+        }
+    }
+
+    #[test]
+    fn old_runs_and_their_records_go_and_a_live_one_never() {
+        let temp = Temp::new("clean-up");
+        let factory = temp.join("works").join("paint-app-1");
+        let run = |id: &str| factory.join("runs").join(id);
+        for id in ["dead", "live", "needed", "folderless", "unread"] {
+            prepare(&run(id), &RunSpec::default(), "").unwrap();
+            let own = if id == "live" { mine(false) } else { Claim { identity: "1".into(), ..mine(false) } };
+            assert!(claim(&run(id), &own).unwrap() && record(&run(id), &own).unwrap());
+        }
+        std::fs::remove_dir_all(run("folderless")).unwrap();
+        std::fs::create_dir(run("unread").join(TREE)).unwrap();
+        prepare(&run("waits"), &RunSpec::default(), "").unwrap();
+        assert_eq!(all(&factory).unwrap().len(), 6);
+        clean_up(&factory, 1, &|_| false).unwrap();
+        assert_eq!(all(&factory).unwrap().len(), 6, "they are not old");
+        assert_eq!(clean_up(&factory, u64::MAX, &|id| id == "needed").unwrap(), Vec::<String>::new());
+        let left: Vec<String> = all(&factory).unwrap().iter().map(|dir| dir.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, ["live", "needed", "unread"]);
+        assert_eq!(entries(&factory.join(LIVE)).unwrap().len(), 3);
     }
 
     #[test]

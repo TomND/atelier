@@ -13,6 +13,7 @@ use super::guards::GuardRec;
 use super::lanes::{Learned, Seen};
 use super::planner::{PlanWhy, PlannerRec};
 use super::queue::{ItemRec, WorkItem};
+use super::record::HandItem;
 use super::resources::{ResourceFact, ResourceRec};
 use super::slow::SlowRec;
 use super::spec::{AlertKind, EngineFile};
@@ -119,7 +120,7 @@ pub enum Why {
     Emergency,
     /// Its item is closed, or is at another stage.
     Closed,
-    /// Its runner never came, and nothing may start now.
+    /// Its runner never came.
     NotStarted,
     /// The state does not know it.
     Unknown,
@@ -175,6 +176,14 @@ data! {
         pub last_mono_ms: u64,
         /// Stages with one place where the next turn is a goal's.
         pub goal_turn: BTreeSet<String>,
+        /// Things and agent programs (`program:<name>`) that a step waits for
+        /// while others have them, and those that a loop had last: then the
+        /// step is first, so that no loop keeps a thing for itself.
+        pub line: BTreeSet<String>,
+        pub loop_had: BTreeSet<String>,
+        /// What is known of closed items, for when one is opened again: with
+        /// the decision in which it was closed.
+        pub closed: BTreeMap<String, (u64, HandItem)>,
         /// The local day of the last brief.
         pub brief_day: String,
         pub next_run: u64,
@@ -205,6 +214,8 @@ data! {
         pub started_active: u64,
         /// Active time when its start was last asked for.
         pub asked_active: u64,
+        /// How often it was asked for again.
+        pub asked_again: u32,
         pub beat: Beat,
         /// Active time of its last progress.
         pub beat_active_ms: u64,
@@ -230,6 +241,10 @@ data! {
         pub since_ms: u64,
         /// It was interrupted and runs once more.
         pub again: bool,
+        /// Its runner did not come, so often in a row; the active time before
+        /// which it does not start.
+        pub lost: u32,
+        pub not_before: u64,
     }
 
     /// The owner is here.
@@ -260,6 +275,8 @@ data! {
         /// The item, loop or kind of work that waits.
         pub of: String,
         pub active_ms: u64,
+        /// What a yes is for ([`super::lanes::yes_for`]), when it was asked.
+        pub yes_for: String,
     }
 
     /// What is true now. `items` must be complete: without a readable todo

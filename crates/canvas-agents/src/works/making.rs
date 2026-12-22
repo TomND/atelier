@@ -1,0 +1,149 @@
+//! What a new run gets: its command line ([`args`]) and its prompt, from the
+//! approved file, the todo and what the Keeper remembers.
+
+use std::path::Path;
+
+use canvas_model::works::keeper::queue::WorkItem;
+use canvas_model::works::keeper::spec::Program;
+use canvas_model::works::keeper::state::{Facts, KeeperState, Role, RunRec};
+use canvas_model::works::keeper::talk::{PromptCtx, StepSettings, prompt};
+use canvas_model::works::keeper::file;
+use canvas_model::works::{LoopRun, Proof};
+
+use super::args::{self, Resume, RunCtx};
+use super::engine::NotMade;
+use super::spawn::{self, RunSpec};
+
+/// The largest template or file of rules.
+const MAX_TEXT: u64 = 256 << 10;
+/// Open todos that the Planner sees.
+const MAX_OPEN: usize = 200;
+
+/// Where a factory is.
+#[derive(Clone, Copy, Debug)]
+pub struct Place<'a> {
+    pub home: &'a Path,
+    pub key: &'a str,
+    /// The group's folder.
+    pub folder: &'a Path,
+}
+
+/// All that is in the folder of a new run.
+#[derive(Debug)]
+pub struct Made {
+    pub spec: RunSpec,
+    pub prompt: String,
+    pub item: WorkItem,
+}
+
+pub fn make(place: Place, dir: &Path, id: &str, state: &KeeperState, facts: &Facts) -> Result<Made, NotMade> {
+    let never = |why: &str| NotMade::Never(why.to_owned());
+    let rec = state.runs.get(id).ok_or_else(|| never("The state does not know the run."))?;
+    let approved = &facts.file;
+    let stage = Some(rec.stage.as_str()).filter(|stage| !stage.is_empty());
+    let mut program = None;
+    let mut template = None;
+    let item = match rec.role {
+        Role::Maker | Role::Checker => {
+            template = stage.and_then(|stage| approved.more.stages.get(stage)).and_then(|stage| stage.prompt.clone());
+            facts.items.iter().find(|item| Some(&item.id) == rec.item.as_ref()).cloned().ok_or_else(|| never("Its todo is closed."))?
+        }
+        Role::Loop => {
+            let spec = rec.loop_id.as_deref().and_then(|id| approved.loop_spec(id)).ok_or_else(|| never("The loop is not in the approved file."))?;
+            match &spec.run {
+                LoopRun::Program(words) => program = Some(Program { program: words.clone(), limit_ms: rec.limit_ms }),
+                LoopRun::Agent { prompt, .. } => template = Some(prompt.clone()),
+                LoopRun::Unknown => return Err(never("This version does not know what the loop starts.")),
+            }
+            WorkItem { id: spec.id.clone(), title: spec.name.clone(), text: format!("Why this task exists: {}", spec.why), ..WorkItem::default() }
+        }
+        Role::Planner => {
+            template = approved.more.planner.prompt.clone();
+            plan(rec, state, facts)
+        }
+        Role::Probe => WorkItem { id: "probe".into(), title: "Probe".into(), ..WorkItem::default() },
+    };
+    let settings = StepSettings { model: rec.model.clone(), effort: rec.effort.clone(), folder: rec.folder.clone(), limit_ms: Some(rec.limit_ms), ..StepSettings::default() };
+    let before = rec.item.as_ref().and_then(|item| state.items.get(item)).and_then(|item| item.maker_run.as_deref()).map(|run| dir.with_file_name(run));
+    let resume = match (&rec.resume, &before) {
+        (Some(conversation), Some(run)) => Some(Resume { conversation, run }),
+        _ => None,
+    };
+    let round = None;
+    let is_item = matches!(rec.role, Role::Maker | Role::Checker);
+    let ctx = RunCtx { home: place.home, key: place.key, dir, folder: place.folder, file: approved, role: rec.role, agent: Some(rec.agent.as_str()).filter(|agent| !agent.is_empty()), program: program.as_ref(), settings: &settings, stage, loop_id: rec.loop_id.as_deref(), item: is_item.then_some(&item), round, resume };
+    let spec = args::build(&ctx).map_err(NotMade::Never)?;
+    if program.is_some() {
+        return Ok(Made { spec, prompt: String::new(), item });
+    }
+    let template = template.map(|name| text(place.folder, &name)).transpose()?;
+    // A small question needs no rules.
+    let rules = if rec.role == Role::Probe { Vec::new() } else { approved.base.rules.iter().map(|name| Ok((name.clone(), text(place.folder, name)?))).collect::<Result<Vec<_>, NotMade>>()? };
+    let proof: &[Proof] = rec.item.as_ref().and_then(|item| state.items.get(item)).map(|item| item.proofs.as_slice()).unwrap_or_default();
+    let mark = uuid::Uuid::new_v4().simple().to_string();
+    // A plan has the words of all todos in it.
+    let outside = item.outside || rec.role == Role::Planner && facts.items.iter().any(|item| item.outside);
+    let run = dir.to_string_lossy();
+    let prompt = prompt(&PromptCtx { template: template.as_deref(), rules: &rules, item: &item, stage: &rec.stage, role: rec.role, run: &run, again: rec.again.clone(), proof, outside, mark: &mark }).map_err(NotMade::Never)?;
+    Ok(Made { spec, prompt, item })
+}
+
+/// Writes the folder of a run. One that somebody has claimed is there already.
+pub fn write(dir: &Path, made: &Made) -> Result<(), NotMade> {
+    match spawn::prepare(dir, &made.spec, &made.prompt) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
+        done => done.map_err(|e| NotMade::Later(e.to_string()))?,
+    }
+    spawn::write_task(dir, &made.item).map_err(|e| NotMade::Later(e.to_string()))
+}
+
+/// A template or rules of the file, as they are now.
+fn text(folder: &Path, name: &str) -> Result<String, NotMade> {
+    let path = folder.join(file::inside(name).map_err(NotMade::Never)?);
+    let cannot = |e: std::io::Error| {
+        let why = format!("{name} cannot be read: {e}");
+        if e.kind() == std::io::ErrorKind::NotFound { NotMade::Never(why) } else { NotMade::Later(why) }
+    };
+    let (group, real) = (std::fs::canonicalize(folder).map_err(cannot)?, std::fs::canonicalize(&path).map_err(cannot)?);
+    if !real.starts_with(&group) {
+        return Err(NotMade::Never(format!("{name} leads out of the group's folder.")));
+    }
+    if std::fs::metadata(&real).map_err(cannot)?.len() > MAX_TEXT {
+        return Err(NotMade::Never(format!("{name} is larger than {} KB.", MAX_TEXT >> 10)));
+    }
+    Ok(String::from_utf8_lossy(&std::fs::read(&real).map_err(cannot)?).trim_start_matches('\u{feff}').to_owned())
+}
+
+/// What the Planner looks at: why it runs, and what is open.
+fn plan(rec: &RunRec, state: &KeeperState, facts: &Facts) -> WorkItem {
+    let mut text = String::from("Why you run now:\n");
+    for why in &rec.whys {
+        text += &format!("- {}\n", serde_json::to_string(why).unwrap_or_default());
+    }
+    text += "\nWhat is open (a JSON object for each todo):\n";
+    for item in facts.items.iter().take(MAX_OPEN) {
+        let known = state.items.get(&item.id);
+        let of = serde_json::json!({
+            "id": item.id, "level": item.level, "title": item.title, "text": short(&item.text), "parent": item.parent, "kind": item.kind,
+            "done_when": item.done_when, "needs": item.needs, "open_steps": item.open_steps, "in_review": item.in_review,
+            "stage": known.map(|rec| rec.stage.as_str()).unwrap_or_default(), "tries": known.map_or(0, |rec| rec.tries),
+            "last": known.and_then(|rec| rec.last.as_ref()).map(|last| last.words()), "blocked": known.and_then(|rec| rec.blocked.clone()),
+        });
+        text += &format!("- {of}\n");
+    }
+    if facts.items.len() > MAX_OPEN {
+        text += &format!("- and {} more\n", facts.items.len() - MAX_OPEN);
+    }
+    if !state.planner.said.is_empty() {
+        text += &format!("\nOf your last plan this was left out:\n{}\n", state.planner.said.iter().map(|line| format!("- {line}")).collect::<Vec<_>>().join("\n"));
+    }
+    WorkItem { id: "plan".into(), title: "Plan the next steps".into(), text, ..WorkItem::default() }
+}
+
+fn short(text: &str) -> String {
+    let mut short: String = text.chars().take(2_000).collect();
+    if short.len() < text.len() {
+        short.push('…');
+    }
+    short
+}

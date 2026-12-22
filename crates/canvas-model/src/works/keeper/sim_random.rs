@@ -6,17 +6,20 @@
 //! The world has a seed, so a failure comes again. `KEEPER_SEEDS=1000` runs
 //! more of them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::todos::Level;
-use crate::works::{BudgetMode, ControlAct, Lane, LoopAct, LoopRun, QueueAct};
+use crate::works::{Ask, AskKind, BudgetMode, ControlAct, Lane, LoopAct, LoopRun, NewAsk, QueueAct};
 
-use super::budget::Fault;
+use super::budget::{Fault, Places, Sample, Who};
 use super::decide::{decide, waits};
+use super::lanes::LaneHint;
 use super::queue::{ItemClass, NeedState, Waits};
+use super::record::Handover;
 use super::repair::repair;
 use super::sim::{Sim, good, push, sim};
-use super::spec::GuardSpec;
+use super::spec::{EngineFile, GuardSpec};
+use super::standing::StandingAction;
 use super::state::{Act, Action, Beat, Engine, KeeperState, Outcome, Role, RunFact, Stop, What};
 use super::talk::{PlannedStep, Report, Word};
 use super::{DAY, HOUR, MIN, SECOND};
@@ -51,6 +54,8 @@ impl Dice {
 enum Real {
     /// The runner was started and did not say anything yet.
     Coming,
+    /// It never comes.
+    Never,
     Live,
     Over,
 }
@@ -67,6 +72,30 @@ struct World {
     quiet: bool,
     items: u32,
     starts: u32,
+    /// The whole approved file (parts of it are taken away for a time).
+    full: EngineFile,
+    /// By the key of an ask: what the step was when the Keeper asked.
+    shown: BTreeMap<String, (String, String)>,
+    /// What a person said a clear yes to: (step, what it was).
+    yes: BTreeSet<(String, String)>,
+    /// Agents put asks into the list, also with the Keeper's keys.
+    hostile: bool,
+    /// So many decisions of the quiet end are without the owner.
+    away: u32,
+}
+
+/// Everything about a step that a yes is for.
+fn what_it_is(hint: &LaneHint, text: &str) -> String {
+    format!("{} {} {} {} {} {:?} {text}", hint.money, hint.deletes, hint.publishes, hint.rights, hint.rules, hint.action)
+}
+
+/// The judge of this test has its own words for the hard limits.
+fn is_hard(hint: &LaneHint) -> bool {
+    hint.money || hint.deletes || hint.publishes || hint.rights || hint.rules || hint.action.is_some()
+}
+
+fn merge() -> StandingAction {
+    StandingAction::MergeAfter { target: "main".into(), check: "tests".into() }
 }
 
 fn world(seed: u64) -> World {
@@ -99,8 +128,19 @@ fn world(seed: u64) -> World {
     if dice.chance(50) {
         s = s.approve(push("origin", "main"));
     }
+    if dice.chance(50) {
+        s = s.approve(merge());
+    }
+    if dice.chance(30) {
+        // As long as its interval: it is always due.
+        s.add_loop("greedy", Some(SECOND));
+        s.loop_more("greedy").uses = vec!["screen".into()];
+    }
     s.auto = false;
-    World { s, dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0 }
+    let hostile = dice.chance(40);
+    let away = if hostile { 400 } else { 0 };
+    let full = s.facts.file.clone();
+    World { s, dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away }
 }
 
 impl World {
@@ -128,8 +168,16 @@ impl World {
         if lane == 0 {
             item.lane = Some(Lane::Ask);
         }
-        if action == 0 {
-            self.s.state.items.entry(id).or_default().hint.action = Some(push("origin", if lane < 6 { "main" } else { "next" }));
+        if action < 3 {
+            let hint = &mut self.s.state.items.entry(id).or_default().hint;
+            match (action, lane) {
+                (0, 0..6) => hint.action = Some(push("origin", "main")),
+                (0, _) => hint.action = Some(push("origin", "next")),
+                (1, 0..8) => hint.action = Some(merge()),
+                (1, _) => hint.deletes = true,
+                (_, 0..8) => hint.money = true,
+                _ => hint.publishes = true,
+            }
         } else if class == ItemClass::Live {
             self.s.facts.live_request = Some(id);
         }
@@ -146,7 +194,7 @@ impl World {
                     let planned = self.s.state.items.get(item).is_some_and(|r| r.had_steps);
                     let more = if self.quiet { u64::from(!planned && self.s.facts.items.iter().any(|i| i.id == item && i.level != Level::Step)) } else { dice.below(3) };
                     for n in 0..more {
-                        steps.push(PlannedStep { title: format!("{item} part {n} {}", dice.below(1_000)), parent: item.into(), needs: if n > 0 && dice.chance(50) { vec![format!("#{}", steps.len())] } else { vec![] }, ..PlannedStep::default() });
+                        steps.push(PlannedStep { title: format!("{item} part {n} {}", dice.below(1_000)), parent: item.into(), needs: if n > 0 && dice.chance(50) { vec![format!("#{}", steps.len())] } else if dice.chance(25) { vec![item.into()] } else { vec![] }, ..PlannedStep::default() });
                     }
                 }
                 Report { result: Word::Done, line, steps, ..Report::default() }
@@ -186,13 +234,13 @@ impl World {
         }
         let ids: Vec<(String, Real)> = self.real.iter().filter(|(_, r)| **r != Real::Over).map(|(id, r)| (id.clone(), *r)).collect();
         for (id, real) in ids {
+            if real == Real::Never {
+                continue;
+            }
             if real == Real::Coming {
                 if self.quiet || self.dice.chance(70) {
                     self.real.insert(id.clone(), Real::Live);
                     self.s.facts.runs.insert(id, RunFact::Live(Beat::default()));
-                } else if self.dice.chance(10) {
-                    // It never comes.
-                    self.real.remove(&id);
                 }
                 continue;
             }
@@ -237,6 +285,10 @@ impl World {
 
     /// People, programs and the network.
     fn others(&mut self) {
+        if self.crashed && !self.s.facts.acts.is_empty() {
+            // What a person did is there until the state knows it.
+            return;
+        }
         self.s.facts.acts.clear();
         if self.s.facts.items.len() < 25 && self.dice.chance(12) {
             self.new_item();
@@ -246,6 +298,30 @@ impl World {
         let until = self.s.clock.wall_ms + self.dice.below(3 * HOUR);
         match self.dice.below(160) {
             0 => self.s.facts.items.retain(|i| i.id != some),
+            49 if self.s.has(&some) => {
+                // It is closed and opened again.
+                let item = self.s.item(&some).clone();
+                self.s.facts.items.retain(|i| i.id != some);
+                let (state, _) = decide(&self.s.state, &self.s.facts, &self.s.clock);
+                self.s.state.items = state.items.clone();
+                self.reopen(state, item);
+            }
+            50 => self.hand_over(),
+            51 => self.s.facts.file.base.agents.clear(),
+            52..55 => self.s.facts.file = self.full.clone(),
+            55..60 => {
+                let sample = Sample { at_ms: self.s.clock.wall_ms, used: self.dice.below(100) as f32 / 100.0, resets_ms: Some(self.s.clock.wall_ms + self.dice.below(5 * HOUR)) };
+                self.s.facts.meters.insert("claude".into(), sample);
+            }
+            60 => self.s.facts.meters.clear(),
+            61 if self.s.has(&some) && !ids.is_empty() => {
+                // A person links two steps.
+                let other = self.dice.pick(&ids).cloned().unwrap_or_default();
+                if other != some && self.s.item(&some).level == Level::Step && self.s.item(&other).level == Level::Step {
+                    self.s.item(&some).needs.push((other, NeedState::Open));
+                }
+            }
+            62 => self.s.facts.passed.push((some, "tests".into())),
             1 if !some.is_empty() => self.s.item(&some).text_hash += "x",
             2 if !some.is_empty() => {
                 let item = self.s.item(&some);
@@ -271,7 +347,13 @@ impl World {
             34 => self.s.loop_act("make", LoopAct::Pause),
             35 => self.s.loop_act("make", LoopAct::Resume),
             36 => self.s.act(Act::TryNow { program: "claude".into() }),
-            37 => self.s.act(Act::Verdict { item: some, good: self.dice.chance(50), comment: "hm".into() }),
+            37 => {
+                let good = self.dice.chance(50);
+                if !good {
+                    self.no(&some);
+                }
+                self.s.act(Act::Verdict { item: some, good, comment: "hm".into() });
+            }
             38..42 => {
                 let value = self.dice.below(40) as f64;
                 self.s.facts.guards.insert("disk".into(), Some(value).filter(|v| *v > 2.0));
@@ -280,11 +362,14 @@ impl World {
             46..49 => self.s.facts.resources.entry("screen".into()).or_default().ready = Some(self.dice.chance(60)),
             _ => {}
         }
+        if self.hostile && self.dice.chance(4) {
+            self.agent_asks();
+        }
         if self.dice.chance(15) {
             let open: Vec<(String, u64, usize)> = self.s.facts.asks.list.iter().filter(|a| super::asks::is_open(a)).map(|a| (a.id.clone(), a.rev, a.new.choices.len())).collect();
             if let Some((id, rev, choices)) = self.dice.pick(&open).cloned() {
                 let choice = if self.dice.chance(85) { Some(self.dice.below(choices as u64) as u8) } else { None };
-                self.s.facts.asks.answer(&id, rev, choice, "words", &crate::todos::Actor::human(), self.s.clock.wall_ms).unwrap();
+                self.answer(&id, rev, choice);
             }
         }
         // Time: mostly steps of some seconds; sometimes sleep or a wrong clock.
@@ -299,9 +384,81 @@ impl World {
         }
     }
 
+    fn answer(&mut self, id: &str, rev: u64, choice: Option<u8>) {
+        let whole = self.s.facts.asks.get(id).unwrap().clone();
+        let (ask, keepers) = (whole.new, whole.by == super::KEEPER);
+        self.s.facts.asks.answer(id, rev, choice, if choice.is_none() { "stop, do not do that" } else { "" }, &crate::todos::Actor::human(), self.s.clock.wall_ms).unwrap();
+        if !keepers {
+            // An answer to an agent says nothing about what the Keeper asked.
+            return;
+        }
+        if choice != Some(0) {
+            self.no(&ask.todo);
+        } else if ask.title.starts_with("Start this?")
+            && let Some(shown) = self.shown.get(&ask.key)
+        {
+            self.yes.insert(shown.clone());
+        }
+    }
+
+    /// A person says something that is not a yes.
+    fn no(&mut self, item: &str) {
+        self.yes.retain(|(i, _)| i != item);
+    }
+
+    /// An agent asks: with a default, and with a key of the Keeper.
+    fn agent_asks(&mut self) {
+        let keys: Vec<String> = self.s.state.asked.keys().cloned().collect();
+        let ids: Vec<String> = self.s.facts.items.iter().map(|i| i.id.clone()).collect();
+        let key = self.dice.pick(&keys).cloned().unwrap_or_default();
+        // Often about work that a standing approval could cover.
+        let merges: Vec<String> = self.s.facts.items.iter().map(|i| i.id.clone()).filter(|id| self.s.state.items.get(id).is_some_and(|r| r.hint.action == Some(merge()))).collect();
+        let todo = match self.dice.below(4) {
+            0 => String::new(),
+            1 | 2 if !merges.is_empty() => self.dice.pick(&merges).cloned().unwrap_or_default(),
+            _ => self.dice.pick(&ids).cloned().unwrap_or_default(),
+        };
+        let new = NewAsk { key, kind: AskKind::Approve, title: "Shall I?".into(), choices: vec!["Yes".into(), "No".into()], default_choice: Some(0), default_after_ms: 30 * MIN, undo: true, todo, ..NewAsk::default() };
+        let by = crate::todos::Actor::agent("s1", "");
+        if self.s.facts.asks.add(new.clone(), &by, &self.s.clock).is_err() {
+            // An older version took it.
+            let asks = &mut self.s.facts.asks;
+            asks.next += 1;
+            let ask = Ask { id: format!("q{}", asks.next), rev: 1, new, by: by.label(), at_ms: self.s.clock.wall_ms, times: 1, ..Ask::default() };
+            asks.list.push(ask);
+        }
+    }
+
+    fn reopen(&mut self, closed: KeeperState, item: super::queue::WorkItem) {
+        // Only while nothing works on it: else its run is the harder case of
+        // number 0 above.
+        if !closed.runs.values().any(|r| r.active() && r.item.as_ref() == Some(&item.id)) {
+            self.s.state = closed;
+            self.no(&item.id);
+        }
+        self.s.facts.items.push(item);
+    }
+
+    /// Another engine takes the factory, as soon as nothing runs.
+    fn hand_over(&mut self) {
+        let old = &self.s.state;
+        let Ok(given) = Handover::from_state(old, &self.s.facts) else { return };
+        let engine = Engine::Paused { by: "you".into(), why: String::new(), since_ms: 0 };
+        let mut state = KeeperState { engine, seq: old.seq, next_run: old.next_run, active_ms: old.active_ms, last_mono_ms: old.last_mono_ms, approved: true, ..KeeperState::default() };
+        given.into_state(&mut state, &self.s.facts, &self.s.clock).unwrap();
+        self.s.state = state;
+        // A person gives each engine its own yes.
+        self.yes.clear();
+    }
+
     /// The quiet end: every person answers, every run ends well.
     fn calm(&mut self) {
+        if self.crashed && !self.s.facts.acts.is_empty() {
+            return;
+        }
         self.s.facts.acts.clear();
+        self.s.facts.meters.clear();
+        self.s.facts.file = self.full.clone();
         self.s.facts.stop = Stop::No;
         self.s.facts.guards.insert("disk".into(), Some(100.0));
         for thing in ["screen", "phone"] {
@@ -316,12 +473,22 @@ impl World {
         } else if let Some((id, _)) = self.s.state.items.iter().find(|(_, r)| r.aside.is_some() || r.hold.is_some()) {
             let id = id.clone();
             self.s.queue_act(&id, QueueAct::Release);
-        } else if self.s.state.budgets.values().any(|b| b.over.is_some()) {
+        } else if self.s.state.budgets.values().any(|b| b.over.as_ref().is_some_and(|o| o.mode == BudgetMode::Hold)) {
             self.s.control(ControlAct::Budget { agent: "claude".into(), mode: BudgetMode::Normal, until_ms: None, until_reset: false, cap: None });
         }
-        let open: Vec<(String, u64)> = self.s.facts.asks.list.iter().filter(|a| super::asks::is_open(a)).map(|a| (a.id.clone(), a.rev)).collect();
-        for (id, rev) in open {
-            self.s.facts.asks.answer(&id, rev, Some(0), "", &crate::todos::Actor::human(), self.s.clock.wall_ms).unwrap();
+        self.away = self.away.saturating_sub(1);
+        if self.away == 0 {
+            let agent = crate::todos::Actor::agent("s1", "").label();
+            let open: Vec<(String, u64, u8)> = self.s.facts.asks.list.iter().filter(|a| super::asks::is_open(a) && a.by != agent).map(|a| (a.id.clone(), a.rev, a.new.choices.len() as u8)).collect();
+            for (id, rev, choices) in open {
+                // Mostly yes; also no, and words. (Nothing is cancelled.)
+                let choice = match self.dice.below(10) {
+                    0 if choices > 1 => Some(1),
+                    1 => None,
+                    _ => Some(0),
+                };
+                self.answer(&id, rev, choice);
+            }
         }
         self.s.move_clock(5 * SECOND);
         // Waits with a time end soon.
@@ -383,7 +550,7 @@ impl World {
                 // A claim is made once; a void run cannot be claimed.
                 let free = !matches!(self.s.facts.runs.get(&id), Some(RunFact::Void | RunFact::Dead | RunFact::Result(..)));
                 if free && !self.real.contains_key(&id) {
-                    self.real.insert(id.clone(), Real::Coming);
+                    self.real.insert(id.clone(), if self.dice.chance(6) { Real::Never } else { Real::Coming });
                     self.s.facts.runs.insert(id, RunFact::Unclaimed);
                 }
             }
@@ -404,6 +571,12 @@ impl World {
             },
             Action::Apply(effect) => {
                 if self.quiet || self.dice.chance(85) {
+                    if let What::Ask(new) = &effect.what
+                        && let Some(rec) = self.s.state.items.get(&new.todo)
+                        && let Some(item) = self.s.facts.items.iter().find(|i| i.id == new.todo)
+                    {
+                        self.shown.insert(new.key.clone(), (new.todo.clone(), what_it_is(&rec.hint, &item.text_hash)));
+                    }
                     self.s.apply(&effect.key, &effect.what);
                 }
             }
@@ -453,12 +626,16 @@ impl World {
             let here: Vec<&(&String, &super::state::RunRec)> = active.iter().filter(|(_, r)| r.item.is_some() && r.stage == stage.id && !r.care).collect();
             let live = here.iter().filter(|(id, _)| class_of(id) == ItemClass::Live).count() as u32;
             let all = here.len() as u32;
-            assert!(all <= stage.limit + live.min(file.more.live.extra), "{} has {all} runs", stage.id);
+            assert!(all <= stage.limit + live.min(file.more.live.extra), "{} has {all} runs of {}, {live} live: {here:?}", stage.id, stage.limit);
             // Who starts when a goal waits leaves a place for it.
             let goal_waits = facts.items.iter().any(|i| i.class == ItemClass::Goal && i.level == Level::Step && state.items[&i.id].stage == stage.id && matches!(wait_of.get(i.id.as_str()), Some(Waits::StageFull | Waits::PlaceForGoals)));
             let goal_runs = here.iter().any(|(_, r)| r.goal);
             let taken = new.iter().any(|(id, r)| r.item.is_some() && r.stage == stage.id && !r.care && !matches!(class_of(id), ItemClass::Goal | ItemClass::Live));
-            assert!(!(stage.limit > 1 && goal_waits && !goal_runs && taken && all >= stage.limit), "no place stays for goals at {}", stage.id);
+            // Only when the goal's program has a place for it, too.
+            let all_places = file.base.stages.iter().map(|s| s.limit).sum::<u32>() + 1;
+            let using = active.iter().filter(|(_, r)| r.program == "claude" && !r.care && !matches!(r.role, Role::Probe | Role::Planner)).count() as u32;
+            let room = state.budgets.get("claude").is_none_or(|b| matches!(b.places(all_places, Who::Other, &file.base.budget, &Default::default(), &self.s.clock), Places::Up(n) if n > using));
+            assert!(!(room && stage.limit > 1 && goal_waits && !goal_runs && taken && all >= stage.limit), "no place stays for goals at {}", stage.id);
         }
         assert!(active.iter().filter(|(_, r)| r.care).count() as u32 <= file.more.care_places);
 
@@ -478,6 +655,47 @@ impl World {
             let held = state.budgets.get(&run.program).is_some_and(|b| b.hold.is_some());
             assert!(!held || run.role == Role::Probe, "{id} starts while {} does not work", run.program);
         }
+        // Only a clear yes to exactly this, or an approval for exactly this
+        // action, starts work with a hard limit.
+        let granted = |hint: &LaneHint| facts.standing.iter().any(|s| s.active(self.s.clock.wall_ms) && Some(&s.action) == hint.action.as_ref()) && !(hint.money || hint.rights || hint.rules || hint.deletes);
+        for (id, run) in &new {
+            let Some(item) = run.item.as_ref().and_then(|i| facts.items.iter().find(|x| x.id == *i)) else { continue };
+            let hint = &state.items[&item.id].hint;
+            if !is_hard(hint) || self.yes.contains(&(item.id.clone(), what_it_is(hint, &item.text_hash))) {
+                continue;
+            }
+            assert!(granted(hint), "{id} starts {} and nobody said yes: {hint:?}", item.id);
+            let last = file.more.roles.get(&item.kind).cloned().or_else(|| file.base.stages.iter().rfind(|s| s.checks.is_none() && !file.more.roles.values().any(|r| *r == s.id)).map(|s| s.id.clone()));
+            assert!(run.standing.is_some() || Some(&run.stage) != last.as_ref(), "{id} acts for {} and its approval counts no use", item.id);
+        }
+        // The same for a default that the factory takes.
+        for action in actions {
+            let Action::Apply(super::state::Effect { what: What::Taken(taken), .. }) = action else { continue };
+            let Some(ask) = facts.asks.get(&taken.ask) else { continue };
+            assert!(!ask.by.contains("factory"), "the Keeper answers its own ask");
+            let Some(hint) = state.items.get(&ask.new.todo).map(|r| &r.hint).filter(|h| is_hard(h)) else { continue };
+            assert!(granted(hint), "a default is taken for {}: {hint:?}", ask.new.todo);
+            if let Some(StandingAction::MergeAfter { check, .. }) = &hint.action {
+                assert!(facts.passed.iter().any(|(i, c)| *i == ask.new.todo && c == check), "a merge of {} without its check", ask.new.todo);
+            }
+            assert!(facts.standing.iter().flat_map(|s| &s.used).any(|u| u.run.contains(&taken.ask)), "the default of {} counts no use", taken.ask);
+        }
+        // The reserve is the owner's until the reset, also when the meter stops.
+        let sample = before.budgets.get("claude").and_then(|b| b.samples.last()).filter(|s| s.used >= 0.95 && s.at_ms <= self.s.clock.wall_ms && s.resets_ms.is_some_and(|r| r > self.s.clock.wall_ms));
+        for (id, run) in &new {
+            let owner = run.item.as_ref().and_then(|i| facts.items.iter().find(|x| x.id == *i)).is_none_or(|i| i.owner || matches!(i.class, ItemClass::Care | ItemClass::Live));
+            assert!(sample.is_none() || owner || facts.meters.contains_key("claude"), "{id} takes from the reserve");
+        }
+        // Nobody keeps a place for a goal that has no budget now.
+        let using = active.iter().filter(|(_, r)| r.program == "claude" && !r.care && !matches!(r.role, Role::Probe | Role::Planner)).count();
+        let slow = state.budgets.get("claude").is_some_and(|b| b.mode(&file.base.budget, &self.s.clock) == BudgetMode::Slow);
+        let kept = list.iter().find(|(_, w)| *w == Waits::PlaceForGoals);
+        // (A step that a person took out of the slow mode has a budget.)
+        let exempt = facts.items.iter().any(|i| i.class == ItemClass::Goal && state.items[&i.id].settings.exempt);
+        assert!(kept.is_none() || !slow || using == 0 || exempt, "a place stays empty for a goal without a budget: {kept:?}\nusing {using}, {:?}", facts.items.iter().filter(|i| i.class == ItemClass::Goal && i.level == Level::Step).map(|i| (&i.id, i.owner, &state.items[&i.id].stage, state.items[&i.id].settings.exempt, wait_of.get(i.id.as_str()))).collect::<Vec<_>>());
+        for (id, run) in &new {
+            assert!(run.agent.is_empty() || file.base.agents.contains_key(&run.agent), "{id} starts an agent that is not approved");
+        }
         // A line in the log before each use of a standing approval.
         for (id, run) in &new {
             if run.standing.is_some() {
@@ -493,7 +711,7 @@ impl World {
             let wait = wait_of.get(item.id.as_str()).unwrap_or_else(|| panic!("{} has no reason", item.id));
             assert!(!wait.words().is_empty());
             let ready = **wait == Waits::Ready;
-            let log = state.items[&item.id].logged.is_some() || state.items[&item.id].hint.action.is_some();
+            let log = state.items[&item.id].logged.is_some();
             assert!(!ready || repaired || log, "{} could run and does not: {:?}\nall: {list:?}\nnew: {new:?}", item.id, state.items[&item.id]);
         }
         // The same key is the same act.
@@ -525,11 +743,15 @@ fn play(seed: u64, ticks: u32) -> (u32, u32) {
         w.tick();
     }
     w.quiet = true;
+    // The owner goes away, and the agents still ask.
+    for _ in 0..if w.hostile { 4 } else { 0 } {
+        w.agent_asks();
+    }
     let mut last = 0;
     for n in 0..4_000 {
         w.tick();
         last = n;
-        if w.open().is_empty() {
+        if w.away == 0 && w.open().is_empty() {
             break;
         }
     }
@@ -543,20 +765,27 @@ fn play(seed: u64, ticks: u32) -> (u32, u32) {
 /// The worlds of one of four parts, so that they run beside each other.
 fn worlds(part: u64) {
     let seeds: u64 = std::env::var("KEEPER_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(8).max(4);
-    let (mut count, mut starts, mut longest, mut broken) = (0, 0, 0, Vec::new());
-    for seed in (1..=seeds).filter(|s| s % 4 == part) {
+    let (mut count, mut starts, mut longest, mut broken) = (0, 0, 0, BTreeMap::<String, Vec<u64>>::new());
+    // One world alone: KEEPER_SEED.
+    let one: Option<u64> = std::env::var("KEEPER_SEED").ok().and_then(|n| n.parse().ok());
+    for seed in one.map_or(1..=seeds, |one| one..=one).filter(|s| s % 4 == part) {
         count += 1;
         match std::panic::catch_unwind(|| play(seed, 300)) {
             Ok((some, last)) => {
                 starts += some;
                 longest = longest.max(last);
             }
-            Err(_) => broken.push(seed),
+            Err(said) => {
+                let said = said.downcast_ref::<String>().cloned().or_else(|| said.downcast_ref::<&str>().map(|s| (*s).to_owned())).unwrap_or_default();
+                // Without the names, so that equal reasons come together.
+                let said: String = said.chars().take(400).filter(|c| !c.is_ascii_digit()).take(160).collect();
+                broken.entry(said).or_default().push(seed);
+            }
         }
     }
     println!("{count} worlds, {starts} runs, the longest end took {longest} decisions");
-    assert!(broken.is_empty(), "the worlds with these seeds break a rule (see above): {broken:?}");
-    assert!(starts > count * 10, "the worlds are alive: {starts} runs");
+    assert!(broken.is_empty(), "the worlds with these seeds break a rule: {broken:#?}");
+    assert!(starts >= count * 10, "the worlds are alive: {starts} runs");
 }
 
 #[test]

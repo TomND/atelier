@@ -62,6 +62,12 @@ jobs:
         if: matrix.what == 'test'
         timeout-minutes: 40
         run: cargo test --workspace --no-fail-fast
+      # The one real entry in a scheduler, with a name of its own; the test
+      # removes it again.
+      - name: watch entry in the Task Scheduler
+        if: ${{ !cancelled() && matrix.what == 'test' }}
+        timeout-minutes: 8
+        run: cargo run -q --bin atelier -- selftest watch
       # The new text of each changed screen, to read and then commit.
       - name: changed snapshots
         if: ${{ failure() && matrix.what == 'test' }}
@@ -154,6 +160,10 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 40
         run: cargo test --workspace --no-fail-fast
+      - name: watch entry in launchd
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: cargo run -q --bin atelier -- selftest watch
       - name: TUI self-test
         if: ${{ !cancelled() && contains(github.event.head_commit.message, '[selftest]') }}
         timeout-minutes: 40
@@ -202,6 +212,16 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 40
         run: cargo test --workspace --no-fail-fast
+      - name: watch entry in systemd and in cron
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          for i in $(seq 1 40); do systemctl --user show-environment >/dev/null 2>&1 && break; sleep 0.5; done
+          ATELIER_SCHEDULER=systemd cargo run -q --bin atelier -- selftest watch
+          sudo systemctl start cron || sudo service cron start
+          ATELIER_SCHEDULER=cron cargo run -q --bin atelier -- selftest watch
       # Copy and paste use the X11 clipboard (xclip) of a virtual display.
       - name: TUI self-test
         if: ${{ !cancelled() && contains(github.event.head_commit.message, '[selftest]') }}

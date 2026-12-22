@@ -90,7 +90,7 @@ impl Core<'_> {
             LoopAct::Run => {
                 // Also when it is paused.
                 let since_ms = self.c.wall_ms;
-                self.s.due.entry(id.to_owned()).or_insert(LoopDue { since_ms, again: false });
+                self.s.due.entry(id.to_owned()).or_insert(LoopDue { since_ms, ..LoopDue::default() });
             }
             LoopAct::Pause => {
                 rec.paused = true;
@@ -124,9 +124,8 @@ impl Core<'_> {
         if let (Some(item), Some(rec)) = (self.item(id), self.s.items.get_mut(id)) {
             // An end that is on its way to the todo book does not go there.
             let stale = rec.finished.take();
+            // It is not a yes to what it does: that is asked again.
             again(rec, item, facts, &why);
-            // The person wants it done once more.
-            rec.approved = true;
             self.s.outbox.retain(|e| Some(&e.key) != stale.as_ref());
         }
     }
@@ -157,7 +156,7 @@ impl Core<'_> {
         let facts = self.f;
         let asked: Vec<(String, AskedRec)> = self.s.asked.iter().map(|(k, a)| (k.clone(), a.clone())).collect();
         for (key, rec) in asked {
-            let Some(ask) = facts.asks.by_key(&key) else {
+            let Some(ask) = facts.asks.keepers(&key) else {
                 if !self.s.waits_for(&key) {
                     // It got lost: ask again, with a new key.
                     self.s.asked.remove(&key);
@@ -169,6 +168,11 @@ impl Core<'_> {
                 continue;
             }
             self.s.asked.remove(&key);
+            if ask.answer.as_ref().is_some_and(|a| a.taken) {
+                // Nobody but a person answers a question of the Keeper.
+                self.ask_once_more(&key, &rec);
+                continue;
+            }
             let (choice, text) = ask.answer.as_ref().map_or((Some(1), String::new()), |a| (a.choice, a.text.trim().to_owned()));
             match rec.why {
                 AskWhy::Keep => match choice {
@@ -191,6 +195,13 @@ impl Core<'_> {
     }
 
     fn ask_once_more(&mut self, old: &str, rec: &AskedRec) {
+        if matches!(rec.why, AskWhy::Start | AskWhy::Need) {
+            // The queue asks it anew, with what is true now.
+            if let Some(item) = self.s.items.get_mut(&rec.of).filter(|i| i.asked.as_deref() == Some(old)) {
+                item.asked = None;
+            }
+            return;
+        }
         let key = self.ask(rec.why, &rec.of, rec.new.clone());
         if let Some(item) = self.s.items.get_mut(&rec.of)
             && item.asked.as_deref() == Some(old)
@@ -208,6 +219,10 @@ impl Core<'_> {
         let seq = self.s.seq;
         let Some(rec) = self.s.items.get_mut(&id) else { return };
         rec.asked = None;
+        if choice != Some(0) {
+            // No, or the person's own words: an earlier yes is over too.
+            rec.yes = None;
+        }
         let finished = asked.why == AskWhy::Finished;
         let kind = kind_of(rec, self.f.items.iter().find(|i| i.id == id));
         let note = |start: &str| if text.is_empty() { start.to_owned() } else { format!("a person says: {text}") };
@@ -237,10 +252,10 @@ impl Core<'_> {
                 self.effect(&key, What::Todo(vec![TodoOp::Cancel { id, reason: Some(note("You cancelled it.")), resolution: None::<Resolution> }]));
             }
             (_, Some(1)) => rec.aside = Some(note("by you")),
-            (AskWhy::Start, Some(_)) => rec.approved = true,
-            (AskWhy::Need, Some(_)) => rec.waived.extend(self.f.items.iter().filter(|i| i.id == id).flat_map(|i| i.needs.iter().map(|(n, _)| n.clone()))),
+            (AskWhy::Start, Some(0)) => rec.yes = Some(asked.yes_for.clone()),
+            (AskWhy::Need, Some(0)) => rec.waived.extend(self.f.items.iter().filter(|i| i.id == id).flat_map(|i| i.needs.iter().map(|(n, _)| n.clone()))),
             // The person's own words, and no choice: they are not a yes.
-            (AskWhy::Start | AskWhy::Need, None) => {
+            (AskWhy::Start | AskWhy::Need, _) => {
                 rec.last = Some(Again::Failed(note("")));
                 if planner {
                     (rec.planning, rec.blocked) = (true, Some(note("")));

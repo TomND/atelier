@@ -67,23 +67,43 @@ fn map(items: &BTreeMap<String, String>) -> String {
     format!("[{}]", items.iter().map(|(k, v)| format!("{}={}", word(k), word(v))).collect::<Vec<_>>().join(", "))
 }
 
-/// The paths that a word of a command can mean, in the group's folder.
+/// The paths that the words of a command can mean, in the group's folder:
+/// also behind `{folder}/`, behind an option (`--file=…`), in a line for a
+/// shell, and as a module of Python (`-m tools.check`). A path outside the
+/// folder is not one of them.
 fn candidates(command: &[String], cwd: &str) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
-    for text in command {
-        for text in [text.as_str(), text.split_once('=').map_or("", |(_, v)| v)] {
-            if text.starts_with('-') || text.contains('{') {
-                continue;
+    let mut add = |text: &str, from_folder: bool| {
+        if text.is_empty() || text.starts_with('-') || text.contains(['{', '}']) {
+            return;
+        }
+        if let Ok(path) = inside(text) {
+            let path = path.trim_start_matches("./").to_owned();
+            if !from_folder
+                && let Ok(cwd) = inside(cwd)
+                && cwd != "."
+            {
+                found.insert(format!("{}/{path}", cwd.trim_end_matches('/')));
             }
-            if let Ok(path) = inside(text) {
-                let path = path.trim_start_matches("./").to_owned();
-                if let Ok(cwd) = inside(cwd)
-                    && cwd != "."
-                {
-                    found.insert(format!("{}/{path}", cwd.trim_end_matches('/')));
-                }
-                found.insert(path);
+            found.insert(path);
+        }
+    };
+    let mut module = false;
+    for word in command {
+        let whole = std::iter::once(word.as_str());
+        let parts = word.split(|c: char| c.is_whitespace() || "=\"'`;|&<>(),".contains(c));
+        for text in whole.chain(parts).chain(word.split_once('=').map(|(_, v)| v)) {
+            let text = text.trim_start_matches('@');
+            match ["{folder}/", "{folder}\\"].iter().find_map(|f| text.strip_prefix(f)) {
+                Some(rest) => add(rest, true),
+                None => add(text, false),
             }
+            if module && !text.contains(['/', '\\']) {
+                let path = text.replace('.', "/");
+                add(&format!("{path}.py"), false);
+                add(&format!("{path}/__main__.py"), false);
+            }
+            module = text == "-m";
         }
     }
     found.remove(".");
@@ -173,6 +193,14 @@ pub fn named_files(file: &EngineFile) -> Vec<String> {
     commands(file).into_iter().flat_map(|(_, _, command, cwd)| candidates(&command, &cwd)).collect::<BTreeSet<_>>().into_iter().collect()
 }
 
+/// The files to hash for [`effective`]: also those of the approved commands,
+/// which go on when the file of now does not name them any more.
+pub fn files_to_hash(live: &EngineFile, approval: Option<&Approval>) -> Vec<String> {
+    let mut all: BTreeSet<String> = named_files(live).into_iter().collect();
+    all.extend(approval.iter().flat_map(|a| named_files(&a.file)));
+    all.into_iter().collect()
+}
+
 /// SHA-256 over all fields, each with its length (so fields cannot run together).
 pub fn fingerprint(parts: &[TrustPart]) -> String {
     let mut hash = Sha256::new();
@@ -225,8 +253,11 @@ fn changed_files(old: Option<&TrustPart>, new: Option<&TrustPart>) -> Vec<String
 }
 
 /// The file that runs: the live words and limits with the approved power.
-/// `parts` are those of the live file, with the hashes of this moment.
-pub fn effective(live: &EngineFile, approval: Option<&Approval>, parts: &[TrustPart]) -> Effective {
+/// `hashes`: of the files among [`files_to_hash`] that exist, at this moment.
+/// What runs is the approved command, so its own scripts are compared; a
+/// command that has no approved part does not run.
+pub fn effective(live: &EngineFile, approval: Option<&Approval>, hashes: &BTreeMap<String, String>) -> Effective {
+    let parts = &parts(live, hashes);
     let mut file = live.clone();
     let mut waits = Vec::new();
     let Some(approval) = approval else {
@@ -243,25 +274,28 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, parts: &[TrustP
     };
     let old = &approval.file;
     // A script whose approved content is gone stops what uses it.
-    let mut stopped: BTreeSet<String> = BTreeSet::new();
-    for before in &approval.parts {
-        let now = parts.iter().find(|p| p.what == before.what);
-        if now.is_none() {
-            continue;
-        }
-        for line in changed_files(Some(before), now) {
-            // A file that only the new arguments name is not used.
-            if !line.ends_with(" is new") || now.map(fields) == Some(fields(before)) {
-                stopped.insert(before.what.clone());
-                waits.push(format!("{}: {line}", before.what));
+    let now = self::parts(old, hashes);
+    let stops = |what: &str| -> Vec<String> {
+        let find = |parts: &[TrustPart]| parts.iter().find(|p| p.what == what).cloned();
+        match (find(&approval.parts), find(&now)) {
+            (Some(before), Some(now)) => {
+                let mut lines = changed_files(Some(&before), Some(&now));
+                if fields(&before) != fields(&now) {
+                    lines.push("it is not what was approved".into());
+                }
+                lines
             }
+            _ => vec!["it was not approved".into()],
         }
-    }
+    };
     let mut keep = |what: String, known: bool| {
         if !known {
             waits.push(format!("{what} is new"));
+            return false;
         }
-        known && !stopped.contains(&what)
+        let lines = stops(&what);
+        waits.extend(lines.iter().map(|line| format!("{what}: {line}")));
+        lines.is_empty()
     };
     file.base.agents.retain(|id, _| keep(format!("agent {id}"), old.base.agents.contains_key(id)));
     for (id, agent) in &mut file.base.agents {
@@ -315,15 +349,16 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, parts: &[TrustP
             keep(format!("the meter of {id}"), false);
         }
     }
-    let known = |alert: &super::spec::AlertSpec| old.more.alerts.iter().any(|a| a.run.program == alert.run.program);
-    if !file.more.alerts.iter().all(known) {
+    // Each alert runs an approved program, with the part of that one.
+    let place = |alert: &super::spec::AlertSpec| old.more.alerts.iter().position(|a| a.run == alert.run).or_else(|| old.more.alerts.iter().position(|a| a.run.program == alert.run.program));
+    if !file.more.alerts.iter().all(|a| place(a).is_some()) {
         file.more.alerts = old.more.alerts.clone();
     }
-    let mut n = 0;
-    file.more.alerts.retain(|_| {
-        n += 1;
-        keep(format!("alert {n}"), true)
-    });
+    file.more.alerts.retain(|alert| place(alert).is_some_and(|n| keep(format!("alert {}", n + 1), true)));
+    if old.more.emergency.is_some() {
+        // It runs from its copy (see below): this only says that they differ.
+        keep("emergency stop".into(), true);
+    }
     // The emergency program runs from its own copy with its own hash check.
     file.more.emergency = old.more.emergency.clone();
     file.more.folders = old.more.folders.clone();
@@ -388,18 +423,18 @@ mod tests {
         let mut live = old.clone();
         live.base.agents.get_mut("writer").unwrap().args = vec!["--other".into()];
         live.base.stages[0].limit = 5;
-        let now = effective(&live, Some(&approval), &parts(&live, &BTreeMap::new()));
+        let now = effective(&live, Some(&approval), &BTreeMap::new());
         assert_eq!(now.file.base.agents["writer"].args, Vec::<String>::new(), "the approved command");
         assert_eq!(now.file.base.stages[0].limit, 5, "a limit is not power");
         assert_eq!(now.difference.unwrap().1, ["agent writer: args [] → [--other]"]);
-        let same = effective(&old, Some(&approval), &parts(&old, &BTreeMap::new()));
+        let same = effective(&old, Some(&approval), &BTreeMap::new());
         assert_eq!((same.file, same.waits, same.difference), (old, vec![], None));
     }
 
     #[test]
     fn nothing_runs_without_an_approval() {
         for text in [FULL, REFERENCE] {
-            let now = effective(&file(text), None, &[]);
+            let now = effective(&file(text), None, &BTreeMap::new());
             assert!(now.file.base.agents.is_empty() && now.file.base.loops.is_empty());
             assert!(commands(&now.file).is_empty(), "no command at all");
         }
@@ -412,12 +447,12 @@ mod tests {
         let bot = file(BOT);
         assert!(named_files(&bot).contains(&"tools/check.py".to_owned()));
         let approval = approve_with(&bot, &hashes("tools/check.py", "aa"));
-        let now = effective(&bot, Some(&approval), &parts(&bot, &hashes("tools/check.py", "bb")));
+        let now = effective(&bot, Some(&approval), &hashes("tools/check.py", "bb"));
         assert_eq!(now.waits, ["loop links: tools/check.py changed"]);
         assert_eq!(now.file.base.loops.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["other"]);
         assert_eq!(now.difference.unwrap().1, ["loop links: tools/check.py changed"]);
         // A script that appears under an approved command was never approved.
-        let now = effective(&bot, Some(&approve(&bot)), &parts(&bot, &hashes("tools/check.py", "bb")));
+        let now = effective(&bot, Some(&approve(&bot)), &hashes("tools/check.py", "bb"));
         assert_eq!(now.waits, ["loop links: tools/check.py is new"]);
     }
 
@@ -425,7 +460,7 @@ mod tests {
     fn something_new_waits_and_the_rest_runs() {
         let old = file(BOT);
         let live = file(&format!("{BOT}  - {{ id: more, kind: maker, why: W, every: 1h, run: {{ program: [evil] }} }}\n").replace("w: { program: claude }", "w: { program: claude }, x: { program: opencode }"));
-        let now = effective(&live, Some(&approve(&old)), &parts(&live, &BTreeMap::new()));
+        let now = effective(&live, Some(&approve(&old)), &BTreeMap::new());
         assert_eq!(now.waits, ["agent x is new", "loop more is new"]);
         assert_eq!((now.file.base.agents.len(), now.file.base.loops.len()), (1, 2));
     }
@@ -464,7 +499,7 @@ mod tests {
             let other: EngineFile = serde_json::from_value(other).unwrap();
             assert_ne!(print(&other), print(&base), "{place}");
             // And the approved one is what runs.
-            let now = effective(&other, Some(&approve(&base)), &parts(&other, &BTreeMap::new()));
+            let now = effective(&other, Some(&approve(&base)), &BTreeMap::new());
             assert!(!serde_json::to_string(&now.file).unwrap().contains("\"other\""), "{place}");
         }
     }
@@ -486,5 +521,63 @@ mod tests {
         old.standing.push(Standing { id: "s1".into(), ..Standing::default() });
         let next = old.renew(&file(BOT), &BTreeMap::new(), "you", 5);
         assert_eq!((next.standing.len(), next.fingerprint == print(&file(BOT)), next.at_ms), (1, true, 5));
+    }
+
+    /// What runs when the group's folder has these files now.
+    fn runs(live: &EngineFile, approval: &Approval, hashes: &BTreeMap<String, String>) -> Effective {
+        effective(live, Some(approval), hashes)
+    }
+
+    #[test]
+    fn a_command_that_the_file_does_not_name_any_more_is_compared_too() {
+        // Taken out of the live file: the approved one goes on, if it is the same.
+        let text = "name: Todo bot\nagents: { w: { program: claude } }\nstages:\n  - { id: build, agent: w, check: { program: [python, tools/check.py] } }\nresources:\n  - { id: screen, name: Screen, ready: { program: [python, tools/ready.py] } }\nbudget: { programs: { claude: { meter: { program: [python, tools/meter.py] } } } }\nloops:\n  - { id: links, kind: watcher, why: W, every: 1h, run: { program: [python, tools/loop.py] } }\n";
+        let old = file(text);
+        let names = ["check", "ready", "meter", "loop"].map(|n| format!("tools/{n}.py"));
+        let good: BTreeMap<String, String> = names.iter().map(|n| (n.clone(), "aa".to_owned())).collect();
+        let approval = approve_with(&old, &good);
+        let mut live = old.clone();
+        live.more.stages.get_mut("build").unwrap().check = None;
+        live.more.resources.get_mut("screen").unwrap().ready = None;
+        live.more.budget.get_mut("claude").unwrap().meter = None;
+        live.base.loops[0].run = LoopRun::Program(vec!["other".into()]);
+        let all = |file: &EngineFile| commands(file).into_iter().filter(|(what, ..)| !what.starts_with("agent ")).count();
+        assert_eq!(all(&runs(&live, &approval, &good).file), 4, "the approved ones go on");
+        for name in &names {
+            let mut bad = good.clone();
+            bad.insert(name.clone(), "bb".into());
+            let now = runs(&live, &approval, &bad);
+            assert_eq!(all(&now.file), 3, "{name}: {:?}", now.waits);
+            assert!(now.waits.iter().any(|w| w.contains(&format!("{name} changed"))), "{:?}", now.waits);
+        }
+    }
+
+    #[test]
+    fn every_alert_that_runs_has_its_own_approved_part() {
+        let text = "name: Todo bot\nagents: { w: { program: claude } }\nalerts:\n  - { kinds: [wrong], program: [python, tools/ring.py] }\n";
+        let old = file(text);
+        let approval = approve_with(&old, &hashes("tools/ring.py", "aa"));
+        let mut live = old.clone();
+        let mut second = live.more.alerts[0].clone();
+        second.repeat_ms += 1;
+        live.more.alerts.push(second);
+        assert_eq!(runs(&live, &approval, &hashes("tools/ring.py", "aa")).file.more.alerts.len(), 2, "the approved program");
+        let now = runs(&live, &approval, &hashes("tools/ring.py", "bb"));
+        assert!(now.file.more.alerts.is_empty(), "{:?}", now.file.more.alerts);
+        // An approval whose list of parts lost one gives no power.
+        let mut cut = approve(&old);
+        cut.parts.retain(|p| p.what != "alert 1");
+        assert!(runs(&old, &cut, &BTreeMap::new()).file.more.alerts.is_empty());
+    }
+
+    #[test]
+    fn a_script_behind_the_folder_word_is_compared() {
+        for script in ["{folder}/tools/check.py", "--file={folder}/tools/check.py", "python {folder}/tools/check.py", "{folder}\\\\tools\\\\check.py"] {
+            let bot = file(&BOT.replace("tools/check.py", &format!("\"{script}\"")));
+            assert!(named_files(&bot).contains(&"tools/check.py".to_owned()), "{script}: {:?}", named_files(&bot));
+            let approval = approve_with(&bot, &hashes("tools/check.py", "aa"));
+            let now = runs(&bot, &approval, &hashes("tools/check.py", "bb"));
+            assert_eq!(now.file.base.loops.len(), 1, "{script}");
+        }
     }
 }

@@ -1,0 +1,667 @@
+//! The engine of one factory: facts in, a decision, the state on the disk,
+//! and only then the actions. What an action did is a fact of the next tick.
+//!
+//! The order is the promise: a crash at any point leaves a state that knows
+//! of each run that can live, and each action can be done again.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use canvas_model::works::keeper::Clock;
+use canvas_model::works::keeper::decide::decide;
+use canvas_model::works::keeper::repair::repair;
+use canvas_model::works::keeper::state::{Action, Effect, Facts, KeeperState, PersonAct, Phase, RunFact, RunRec, STATE_VERSION};
+
+use super::spawn;
+use super::store::{Loaded, Stamped, StateStore, WriteError};
+
+/// A state in which only the time moved is written this often.
+const SAVE_MS: u64 = 30_000;
+/// How often the folders of runs that the state does not know are looked for.
+const OTHERS_MS: u64 = 60_000;
+
+impl Stamped for KeeperState {
+    fn seq(&self) -> u64 {
+        self.seq
+    }
+    fn owner(&self) -> &str {
+        &self.owner
+    }
+}
+
+/// What came of an effect.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Applied {
+    Done,
+    /// It is tried again with the same key.
+    Later(String),
+    /// The same, and nothing is wrong.
+    Waits,
+    /// It can never be done.
+    Refused(String),
+}
+
+/// Why a run has no folder.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NotMade {
+    /// With what is approved now, this run can never start.
+    Never(String),
+    /// The core asks again.
+    Later(String),
+    /// At one of the next ticks, and nothing is wrong.
+    Soon,
+}
+
+/// What the engine does in the world. `dir` is the folder of a run.
+pub trait Hands {
+    /// Makes the folder of the run `id` of `state`.
+    fn prepare(&self, dir: &Path, id: &str, state: &KeeperState, facts: &Facts) -> Result<(), NotMade>;
+    fn start(&self, dir: &Path) -> io::Result<()>;
+    fn look(&self, dir: &Path) -> RunFact;
+    fn void(&self, dir: &Path) -> RunFact;
+    /// Returns at once; [`Hands::look`] says when the run has ended.
+    fn kill(&self, dir: &Path);
+    fn save(&self, state: &KeeperState) -> Result<(), WriteError>;
+    fn apply(&self, effect: &Effect) -> Applied;
+    /// The folders of all runs of the factory.
+    fn all(&self) -> io::Result<Vec<PathBuf>>;
+}
+
+/// What a person must know of the engine itself, one line for each.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tick {
+    pub health: Vec<String>,
+    /// Another engine writes the state: this one has ended.
+    pub lost: bool,
+}
+
+pub struct Factory<H> {
+    hands: H,
+    /// `<home>/works/<key>`.
+    dir: PathBuf,
+    state: KeeperState,
+    /// What is on the disk, without its times.
+    saved: Option<KeeperState>,
+    saved_mono_ms: u64,
+    /// The state after a start is repaired before any new decision.
+    repaired: bool,
+    /// Why the state cannot be used: then nothing is decided and nothing written.
+    refused: Option<String>,
+    /// The state is the one before the last: said until a person can have seen it.
+    older: Option<String>,
+    lost: bool,
+    /// For the next decision; they stay until a state that knows them is on the disk.
+    acts: Vec<PersonAct>,
+    events: Vec<String>,
+    done: BTreeSet<String>,
+    never: BTreeMap<String, String>,
+    /// Runs that could not be prepared, and why.
+    unprepared: BTreeMap<String, String>,
+    /// Folders of runs that the state does not have as active.
+    others: BTreeMap<String, RunFact>,
+    others_mono_ms: Option<u64>,
+    /// Runs whose folder comes a little later.
+    waiting: BTreeSet<String>,
+    /// Effects and starts that did not work at the last tick.
+    trouble: Vec<String>,
+}
+
+impl<H: Hands> Factory<H> {
+    /// `loaded`: what [`StateStore::open`] gave; `owner`: of this start
+    /// (`lock::Owner::id`).
+    pub fn open(dir: &Path, loaded: Loaded<KeeperState>, owner: &str, hands: H) -> Factory<H> {
+        let (state, older, refused) = match loaded {
+            Loaded::None => (KeeperState { version: STATE_VERSION, ..KeeperState::default() }, None, None),
+            Loaded::Good(state) => (state, None, None),
+            Loaded::Previous(state, why) => (state, Some(format!("The last state was damaged; the one before it is used ({why}).")), None),
+            Loaded::Refused(why) => (KeeperState::default(), None, Some(why)),
+        };
+        Factory {
+            hands,
+            dir: dir.to_owned(),
+            state: KeeperState { owner: owner.to_owned(), ..state },
+            saved: None,
+            saved_mono_ms: 0,
+            repaired: false,
+            refused,
+            older,
+            lost: false,
+            acts: Vec::new(),
+            events: Vec::new(),
+            done: BTreeSet::new(),
+            never: BTreeMap::new(),
+            unprepared: BTreeMap::new(),
+            others: BTreeMap::new(),
+            others_mono_ms: None,
+            waiting: BTreeSet::new(),
+            trouble: Vec::new(),
+        }
+    }
+
+    pub fn hands(&self) -> &H {
+        &self.hands
+    }
+
+    /// The state on the disk or newer by its times.
+    pub fn state(&self) -> &KeeperState {
+        &self.state
+    }
+
+    /// For the next decision.
+    pub fn act(&mut self, act: PersonAct) {
+        self.acts.push(act);
+    }
+
+    pub fn event(&mut self, kind: &str) {
+        if !self.events.iter().any(|have| have == kind) {
+            self.events.push(kind.to_owned());
+        }
+    }
+
+    fn run_dir(&self, id: &str) -> PathBuf {
+        self.dir.join("runs").join(id)
+    }
+
+    /// One tick. `facts`: all that the engine does not see itself; without a
+    /// readable todo book there are none, and nothing is decided.
+    pub fn tick(&mut self, facts: Result<Facts, String>, clock: &Clock) -> Tick {
+        if self.lost {
+            return self.report(Vec::new());
+        }
+        if let Some(why) = &self.refused {
+            return Tick { health: vec![format!("The state cannot be used, and nothing starts: {why}")], lost: false };
+        }
+        let mut facts = match facts {
+            Ok(facts) => facts,
+            Err(why) => return self.report(vec![format!("Nothing is decided: {why}")]),
+        };
+        facts.runs = match self.runs(clock) {
+            Ok(runs) => runs,
+            // The number of a new run could be one that is there.
+            Err(e) if !self.repaired => return self.report(vec![format!("The runs cannot be listed, and nothing starts: {e}")]),
+            Err(e) => {
+                self.trouble.push(format!("The runs cannot be listed: {e}"));
+                self.look()
+            }
+        };
+        facts.acts.extend(self.acts.iter().cloned());
+        facts.events.extend(self.events.iter().cloned());
+        facts.done.extend(self.done.iter().cloned());
+        facts.refused.extend(self.never.clone());
+        let (next, actions) = if self.repaired { decide(&self.state, &facts, clock) } else { repair(&self.state, &facts, clock) };
+        let next = KeeperState { owner: self.state.owner.clone(), ..next };
+        let quiet = without_times(&next);
+        let due = clock.mono_ms.saturating_sub(self.saved_mono_ms) >= SAVE_MS;
+        if !actions.is_empty() || due || self.saved.as_ref() != Some(&quiet) {
+            match self.hands.save(&next) {
+                Ok(()) => (self.saved, self.saved_mono_ms) = (Some(quiet), clock.mono_ms),
+                Err(WriteError::Lost) => {
+                    self.lost = true;
+                    return self.report(Vec::new());
+                }
+                // The old state goes on: what it does not know did not happen.
+                Err(WriteError::Disk(why)) => return self.report(vec![format!("The state cannot be written. New work waits. ({why})")]),
+            }
+        }
+        self.state = next;
+        self.repaired = true;
+        self.acts.clear();
+        self.events.clear();
+        self.done.clear();
+        self.never.clear();
+        self.unprepared.retain(|id, _| self.state.runs.get(id).is_some_and(RunRec::active));
+        // Only one that the state still wants to start.
+        let state = &self.state;
+        let mut actions = actions;
+        actions.extend(std::mem::take(&mut self.waiting).into_iter().filter(|id| !state.emergency && state.runs.get(id).is_some_and(|run| run.phase == Phase::Intended && run.kill.is_none())).map(Action::Start).filter(|start| !actions.contains(start)).collect::<Vec<_>>());
+        let trouble = self.play(actions, &facts);
+        let report = self.report(trouble.clone());
+        self.trouble = trouble;
+        report
+    }
+
+    fn report(&mut self, mut health: Vec<String>) -> Tick {
+        health.append(&mut self.trouble);
+        health.extend(self.older.clone());
+        if self.lost {
+            health.push("Another engine runs this factory now, so this one has ended.".into());
+        }
+        health.sort();
+        health.dedup();
+        Tick { health, lost: self.lost }
+    }
+
+    /// The fact of each run that the state has as active, and of the folders
+    /// that it does not know.
+    fn runs(&mut self, clock: &Clock) -> io::Result<BTreeMap<String, RunFact>> {
+        if self.others_mono_ms.is_none_or(|at| clock.mono_ms.saturating_sub(at) >= OTHERS_MS) {
+            let mut others = BTreeMap::new();
+            for dir in self.hands.all()? {
+                let Some(id) = dir.file_name().map(|name| name.to_string_lossy().into_owned()) else { continue };
+                if self.state.runs.get(&id).is_some_and(RunRec::active) {
+                    continue;
+                }
+                // One that is over stays over.
+                let fact = match self.others.remove(&id) {
+                    Some(fact) if !open(&fact) => fact,
+                    _ => self.hands.look(&dir),
+                };
+                // Nobody may start it later.
+                let fact = if fact == RunFact::Unclaimed { self.hands.void(&dir) } else { fact };
+                others.insert(id, fact);
+            }
+            (self.others, self.others_mono_ms) = (others, Some(clock.mono_ms));
+        }
+        let mut runs = self.others.clone();
+        runs.extend(self.look());
+        Ok(runs)
+    }
+
+    fn look(&self) -> BTreeMap<String, RunFact> {
+        let mut runs = BTreeMap::new();
+        for (id, _) in self.state.runs.iter().filter(|(_, rec)| rec.active()) {
+            if let Some(why) = self.unprepared.get(id) {
+                runs.insert(id.clone(), RunFact::Result(canvas_model::works::keeper::state::Outcome::Failed(why.clone()), None, Vec::new()));
+                continue;
+            }
+            let dir = self.run_dir(id);
+            let fact = self.hands.look(&dir);
+            // After a start of the engine: with new approvals and settings, a
+            // new run is made in its place.
+            let fact = if !self.repaired && fact == RunFact::Unclaimed { self.hands.void(&dir) } else { fact };
+            runs.insert(id.clone(), fact);
+        }
+        runs
+    }
+
+    /// Does the actions; gives what did not work.
+    fn play(&mut self, actions: Vec<Action>, facts: &Facts) -> Vec<String> {
+        let mut trouble = Vec::new();
+        for action in actions {
+            match action {
+                Action::Kill(id, _) => {
+                    self.others_mono_ms = None;
+                    self.hands.kill(&self.run_dir(&id));
+                }
+                Action::Apply(effect) => match self.hands.apply(&effect) {
+                    Applied::Done => {
+                        self.done.insert(effect.key);
+                    }
+                    Applied::Refused(why) => {
+                        self.never.insert(effect.key, why);
+                    }
+                    Applied::Waits => {}
+                    Applied::Later(why) => trouble.push(format!("Something waits to be done: {why}")),
+                },
+                Action::Start(id) => {
+                    let dir = self.run_dir(&id);
+                    match self.hands.prepare(&dir, &id, &self.state, facts) {
+                        Ok(()) => {
+                            if let Err(e) = self.hands.start(&dir) {
+                                trouble.push(format!("The run {id} cannot be started: {e}"));
+                            }
+                        }
+                        Err(NotMade::Soon) => {
+                            self.waiting.insert(id);
+                        }
+                        Err(NotMade::Later(why)) => trouble.push(format!("The run {id} waits: {why}")),
+                        // A runner of an earlier start can still come.
+                        Err(NotMade::Never(why)) => match self.hands.void(&dir) {
+                            RunFact::Void | RunFact::Dead => {
+                                self.unprepared.insert(id, why);
+                            }
+                            _ => trouble.push(format!("The run {id} cannot be made again: {why}")),
+                        },
+                    }
+                }
+            }
+        }
+        trouble
+    }
+}
+
+/// It lives, or nobody can say it.
+fn open(fact: &RunFact) -> bool {
+    matches!(fact, RunFact::Unclaimed | RunFact::Live(_) | RunFact::Unknown(_))
+}
+
+/// `state` without what changes in each tick.
+fn without_times(state: &KeeperState) -> KeeperState {
+    let mut state = state.clone();
+    (state.seq, state.active_ms, state.last_mono_ms) = (0, 0, 0);
+    for run in state.runs.values_mut() {
+        (run.beat, run.beat_active_ms) = (Default::default(), 0);
+    }
+    state
+}
+
+/// The part of [`Hands`] that is about runs and the state, for the real world.
+pub struct Runs {
+    /// The stable copy of `atelier`.
+    exe: PathBuf,
+    dir: PathBuf,
+    store: Mutex<StateStore<KeeperState>>,
+    /// Runs that a thread ends now.
+    ending: Arc<Mutex<BTreeSet<PathBuf>>>,
+}
+
+impl Runs {
+    /// `dir`: `<home>/works/<key>`.
+    pub fn open(exe: &Path, dir: &Path) -> (Runs, Loaded<KeeperState>) {
+        // Without it, nobody could say of a run that it has no folder. An
+        // error comes back with each look.
+        let _ = super::make_dir(&dir.join("runs"));
+        let (store, loaded) = StateStore::open(&dir.join("state.json"), STATE_VERSION);
+        (Runs { exe: exe.to_owned(), dir: dir.to_owned(), store: Mutex::new(store), ending: Arc::default() }, loaded)
+    }
+
+    pub fn start(&self, dir: &Path) -> io::Result<()> {
+        spawn::start(&self.exe, dir)
+    }
+
+    pub fn look(&self, dir: &Path) -> RunFact {
+        // The end of a run takes seconds, and a second one beside it helps nobody.
+        if lock(&self.ending).contains(dir) {
+            return RunFact::Unknown("it is being ended".into());
+        }
+        spawn::look(dir)
+    }
+
+    pub fn void(&self, dir: &Path) -> RunFact {
+        spawn::void(dir)
+    }
+
+    pub fn kill(&self, dir: &Path) {
+        if !lock(&self.ending).insert(dir.to_owned()) {
+            return;
+        }
+        let (ending, of) = (self.ending.clone(), dir.to_owned());
+        let end = move || {
+            // An error is what the next look says too.
+            let _ = std::panic::catch_unwind(|| spawn::kill(&of));
+            lock(&ending).remove(&of);
+        };
+        if std::thread::Builder::new().name("works-kill".into()).spawn(end).is_err() {
+            // The core asks again.
+            lock(&self.ending).remove(dir);
+        }
+    }
+
+    pub fn save(&self, state: &KeeperState) -> Result<(), WriteError> {
+        lock(&self.store).write(state)
+    }
+
+    pub fn all(&self) -> io::Result<Vec<PathBuf>> {
+        spawn::all(&self.dir)
+    }
+}
+
+fn lock<T>(of: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+
+    use canvas_model::works::keeper::queue::{ItemClass, WorkItem};
+    use canvas_model::works::keeper::spec::EngineFile;
+    use canvas_model::works::keeper::state::{Act, Beat};
+    use canvas_model::works::{AgentSpec, ControlAct, StageSpec};
+    use canvas_model::todos::Actor;
+
+    use super::*;
+
+    /// A world that logs each call.
+    #[derive(Default)]
+    struct World {
+        log: RefCell<Vec<String>>,
+        runs: RefCell<BTreeMap<String, RunFact>>,
+        save_fails: Cell<bool>,
+        other_engine: Cell<bool>,
+        unlisted: Cell<bool>,
+        no_program: Cell<bool>,
+        disk: RefCell<Option<KeeperState>>,
+    }
+
+    fn id(dir: &Path) -> String {
+        dir.file_name().unwrap().to_string_lossy().into_owned()
+    }
+
+    impl Hands for &World {
+        fn prepare(&self, dir: &Path, _: &str, _: &KeeperState, _: &Facts) -> Result<(), NotMade> {
+            if self.no_program.get() {
+                return Err(NotMade::Never("The program claude was not found.".into()));
+            }
+            self.runs.borrow_mut().entry(id(dir)).or_insert(RunFact::Unclaimed);
+            Ok(())
+        }
+        fn start(&self, dir: &Path) -> io::Result<()> {
+            self.log.borrow_mut().push(format!("start {}", id(dir)));
+            self.runs.borrow_mut().insert(id(dir), RunFact::Live(Beat::default()));
+            Ok(())
+        }
+        fn look(&self, dir: &Path) -> RunFact {
+            self.runs.borrow().get(&id(dir)).cloned().unwrap_or(RunFact::Unclaimed)
+        }
+        fn void(&self, dir: &Path) -> RunFact {
+            self.log.borrow_mut().push(format!("void {}", id(dir)));
+            self.runs.borrow_mut().insert(id(dir), RunFact::Void);
+            RunFact::Void
+        }
+        fn kill(&self, dir: &Path) {
+            self.log.borrow_mut().push(format!("kill {}", id(dir)));
+            self.runs.borrow_mut().insert(id(dir), RunFact::Dead);
+        }
+        fn save(&self, state: &KeeperState) -> Result<(), WriteError> {
+            if self.other_engine.get() {
+                return Err(WriteError::Lost);
+            }
+            if self.save_fails.get() {
+                self.log.borrow_mut().push("save failed".into());
+                return Err(WriteError::Disk("full".into()));
+            }
+            self.log.borrow_mut().push("save".into());
+            *self.disk.borrow_mut() = Some(state.clone());
+            Ok(())
+        }
+        fn apply(&self, _: &Effect) -> Applied {
+            Applied::Done
+        }
+        fn all(&self) -> io::Result<Vec<PathBuf>> {
+            if self.unlisted.get() {
+                return Err(io::Error::other("no"));
+            }
+            Ok(self.runs.borrow().keys().map(|id| Path::new("runs").join(id)).collect())
+        }
+    }
+
+    impl World {
+        fn log(&self) -> Vec<String> {
+            std::mem::take(&mut *self.log.borrow_mut())
+        }
+        fn count(&self, what: &str) -> usize {
+            self.log.borrow().iter().filter(|line| line.starts_with(what)).count()
+        }
+    }
+
+    struct Test<'a> {
+        world: &'a World,
+        factory: Factory<&'a World>,
+        facts: Facts,
+        clock: Clock,
+    }
+
+    fn engine(world: &World) -> Test<'_> {
+        let mut file = EngineFile::default();
+        file.base.agents.insert("w".into(), AgentSpec { program: "claude".into(), ..AgentSpec::default() });
+        file.base.stages.push(StageSpec { id: "build".into(), name: "build".into(), agent: "w".into(), limit: 1, ..StageSpec::default() });
+        let items = vec![WorkItem { id: "A".into(), title: "A".into(), class: ItemClass::Goal, goal: Some("AIM".into()), text_hash: "a".into(), ..WorkItem::default() }];
+        Test { world, factory: open_with(world, "one"), facts: Facts { file, approved: true, items, ..Facts::default() }, clock: Clock { wall_ms: 1_800_000_000_000, mono_ms: 1_000, offset_min: 0 } }
+    }
+
+    fn open_with<'a>(world: &'a World, owner: &str) -> Factory<&'a World> {
+        let loaded = world.disk.borrow().clone().map_or(Loaded::None, Loaded::Good);
+        Factory::open(Path::new("works/paint-app-1"), loaded, owner, world)
+    }
+
+    impl Test<'_> {
+        fn tick(&mut self) -> Tick {
+            self.clock.wall_ms += 1_000;
+            self.clock.mono_ms += 1_000;
+            self.factory.tick(Ok(self.facts.clone()), &self.clock)
+        }
+
+        /// Ticks until a run started.
+        fn started(&mut self) -> String {
+            for _ in 0..5 {
+                self.tick();
+                if let Some(line) = self.world.log.borrow().iter().find(|line| line.starts_with("start ")) {
+                    return line[6..].to_owned();
+                }
+            }
+            panic!("nothing started: {:?}", self.world.log());
+        }
+    }
+
+    #[test]
+    fn the_state_is_saved_before_each_act() {
+        let world = World::default();
+        let mut t = engine(&world);
+        let run = t.started();
+        let log = world.log();
+        assert_eq!(log[log.len() - 2..], ["save".to_owned(), format!("start {run}")]);
+        assert!(world.disk.borrow().as_ref().unwrap().runs.contains_key(&run), "the disk knows the run");
+        // Nothing but the time moves: the disk rests, and the run is not started twice.
+        for _ in 0..3 {
+            t.tick();
+        }
+        world.log();
+        for _ in 0..5 {
+            t.tick();
+        }
+        assert_eq!((world.count("save"), world.count("start")), (0, 0), "{:?}", world.log());
+        t.clock.mono_ms += SAVE_MS;
+        t.tick();
+        assert_eq!(world.count("save"), 1);
+    }
+
+    #[test]
+    fn a_full_disk_starts_nothing() {
+        let world = World::default();
+        let mut t = engine(&world);
+        t.tick();
+        world.log();
+        let before = t.factory.state().clone();
+        world.save_fails.set(true);
+        t.factory.act(PersonAct { id: "a1".into(), by: Actor::human(), act: Act::Control(ControlAct::Pause) });
+        for _ in 0..4 {
+            let tick = t.tick();
+            assert!(tick.health[0].starts_with("The state cannot be written. New work waits."), "{tick:?}");
+        }
+        assert!(world.log().iter().all(|line| line == "save failed"));
+        assert_eq!(*t.factory.state(), before);
+        // What the person did is not lost.
+        world.save_fails.set(false);
+        t.tick();
+        assert!(t.factory.state().acts.contains(&"a1".to_owned()));
+    }
+
+    #[test]
+    fn after_a_restart_runs_are_found_again_or_can_never_start() {
+        let world = World::default();
+        let mut t = engine(&world);
+        let run = t.started();
+        world.log();
+        // The new engine finds the run alive.
+        t.factory = open_with(&world, "two");
+        for _ in 0..4 {
+            t.tick();
+        }
+        assert_eq!((world.count("start"), world.count("kill")), (0, 0), "{:?}", world.log());
+        assert_eq!(world.disk.borrow().as_ref().unwrap().owner, "two");
+        // A crash between the state and the start: this run never starts, another one does.
+        world.runs.borrow_mut().insert(run.clone(), RunFact::Unclaimed);
+        if let Some(rec) = world.disk.borrow_mut().as_mut().unwrap().runs.get_mut(&run) {
+            (rec.phase, rec.seen) = (Phase::Intended, false);
+        }
+        world.log();
+        t.factory = open_with(&world, "three");
+        assert_ne!(t.started(), run);
+        assert_eq!(world.log()[0], format!("void {run}"));
+    }
+
+    #[test]
+    fn a_run_that_the_state_does_not_know_ends_and_its_number_is_not_used_again() {
+        let world = World::default();
+        world.runs.borrow_mut().insert("r7".into(), RunFact::Live(Beat::default()));
+        world.runs.borrow_mut().insert("r9".into(), RunFact::Unclaimed);
+        let mut t = engine(&world);
+        assert_eq!(t.started(), "r10");
+        let log = world.log();
+        assert!(log.contains(&"void r9".to_owned()) && log.contains(&"kill r7".to_owned()), "{log:?}");
+    }
+
+    #[test]
+    fn what_cannot_be_read_starts_nothing() {
+        let world = World::default();
+        let mut t = engine(&world);
+        world.unlisted.set(true);
+        for _ in 0..3 {
+            assert!(t.tick().health[0].contains("cannot be listed"));
+        }
+        assert_eq!(world.log(), Vec::<String>::new());
+        world.unlisted.set(false);
+        t.started();
+        world.log();
+        // No todo book is not an empty one: nothing is closed and nothing ends.
+        assert!(t.factory.tick(Err("the todo book cannot be read".into()), &t.clock).health[0].contains("todo book"));
+        assert_eq!(world.log(), Vec::<String>::new());
+        let mut refused = Factory::open(Path::new("x"), Loaded::Refused("newer".into()), "one", &world);
+        assert!(refused.tick(Ok(t.facts.clone()), &t.clock).health[0].contains("newer"));
+        assert_eq!(world.log(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_engine_that_lost_its_factory_does_nothing_more() {
+        let world = World::default();
+        let mut t = engine(&world);
+        t.started();
+        world.log();
+        world.other_engine.set(true);
+        t.factory.act(PersonAct { id: "a1".into(), by: Actor::human(), act: Act::Control(ControlAct::StopNow) });
+        assert!(t.tick().lost);
+        world.other_engine.set(false);
+        assert!(t.tick().lost);
+        assert_eq!(world.log(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_run_that_cannot_be_made_says_why() {
+        let world = World::default();
+        let mut t = engine(&world);
+        world.no_program.set(true);
+        for _ in 0..6 {
+            t.tick();
+        }
+        assert_eq!(world.count("start"), 0);
+        let state = t.factory.state();
+        assert!(state.runs.values().any(|run| matches!(&run.phase, Phase::Ended(outcome) if format!("{outcome:?}").contains("was not found"))), "{:?}", state.runs);
+    }
+
+    #[test]
+    fn the_state_file_of_an_engine_survives_a_restart() {
+        let temp = crate::works::testing::Temp::new("engine-state");
+        let (runs, loaded) = Runs::open(Path::new("atelier"), &temp);
+        assert!(matches!(loaded, Loaded::None));
+        runs.save(&KeeperState { version: STATE_VERSION, seq: 1, owner: "one".into(), ..KeeperState::default() }).unwrap();
+        let (second, loaded) = Runs::open(Path::new("atelier"), &temp);
+        assert!(matches!(loaded, Loaded::Good(state) if state.seq == 1));
+        second.save(&KeeperState { version: STATE_VERSION, seq: 2, owner: "two".into(), ..KeeperState::default() }).unwrap();
+        assert_eq!(runs.save(&KeeperState { version: STATE_VERSION, seq: 2, owner: "one".into(), ..KeeperState::default() }), Err(WriteError::Lost));
+        assert_eq!(runs.all().unwrap(), Vec::<PathBuf>::new());
+        assert_eq!(runs.look(&temp.join("runs").join("r1")), RunFact::Void, "it has no folder, so nobody can start it");
+    }
+}

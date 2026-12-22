@@ -1006,6 +1006,11 @@ pub(super) fn bus_loop(shared: Arc<Shared>, incoming: Receiver<Event>) {
                 }
                 continue;
             }
+            // Requests to a factory, and asks: its thread answers.
+            if super::works::is_request(&event) {
+                super::works::request(&shared, &routing, &event);
+                continue;
+            }
             // Todo requests (atelier todo …): the same; windows' are applied when they arrive.
             if super::todos::is_request(&event) {
                 for follow in super::todos::request(&shared, &routing, &event, now) {
@@ -1020,6 +1025,7 @@ pub(super) fn bus_loop(shared: Arc<Shared>, incoming: Receiver<Event>) {
             }
             // A merged pull request finishes its todos (never on an inbox file's word).
             let finished = if index < from_channel { super::todos::merged(&shared, &routing, &event, now) } else { Vec::new() };
+            super::works::heard(&shared, &routing, &event);
             let tracked = super::prs::observe(&shared, &routing, &event, now);
             handle_event(&shared, &routing, &mut state, event, now);
             if let Some(tracked) = tracked {

@@ -486,6 +486,17 @@ pub struct Proposal {
     pub ms: u64,
 }
 
+/// Which step of a factory's plan a todo is.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct Made {
+    /// `<key of the change>#<n>`, n from 1.
+    pub key: String,
+    /// The kind of work, in the factory's words.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+}
+
 /// What agents may do on a board.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -709,6 +720,9 @@ pub struct Todo {
     pub origin: Option<Origin>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<Suggestion>,
+    /// The factory made it (no operation sets this).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub made: Option<Made>,
 }
 
 impl Todo {

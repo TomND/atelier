@@ -85,12 +85,24 @@ struct Service {
 }
 
 /// What is in a folder; one that is not there has nothing.
-fn entries(dir: &Path) -> io::Result<Vec<PathBuf>> {
+pub(super) fn entries(dir: &Path) -> io::Result<Vec<PathBuf>> {
     match std::fs::read_dir(dir) {
         Ok(entries) => entries.map(|entry| entry.map(|entry| entry.path())).collect(),
         Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(Vec::new()),
         Err(e) => Err(e),
     }
+}
+
+/// `procs` with the names that they have now, for a person.
+pub(super) fn named(procs: &[Proc]) -> Vec<Proc> {
+    let table = table();
+    procs
+        .iter()
+        .map(|p| {
+            let name = Some(table.name(p.pid)).filter(|name| !name.is_empty()).unwrap_or(&p.name);
+            Proc { name: if name.is_empty() { "name not known".into() } else { name.to_owned() }, ..p.clone() }
+        })
+        .collect()
 }
 
 /// Whether a clean-up leaves a program of this name alone. Names compare
@@ -344,6 +356,8 @@ pub struct Known<'a> {
     pub never_stop: &'a [String],
     /// [`outside`].
     pub outside: Vec<Proc>,
+    /// Ends nothing, only says what is left: nobody knows what must live on.
+    pub only_look: bool,
 }
 
 /// Ends all processes of a run, the runner first, so that nothing starts
@@ -411,6 +425,9 @@ pub fn end_run(known: &Known, limit: Duration, save: impl Fn(Vec<Proc>)) -> Vec<
         if quiet == 2 || !left.is_empty() && Instant::now() > end {
             return left;
         }
+        if known.only_look && !left.is_empty() {
+            return left;
+        }
         // Nothing leaves `found`.
         if found.len() > saved {
             saved = found.len();
@@ -426,9 +443,15 @@ pub fn end_run(known: &Known, limit: Duration, save: impl Fn(Vec<Proc>)) -> Vec<
 /// belong to somebody else by now, so only what started while it lived counts.
 fn orphans(known: &Known, table: &Table) -> Vec<u32> {
     let runner = known.runner.pid;
-    let ours = |pid: u32| process::process_start_ms(pid).is_some_and(|started| (known.window.0..=known.window.1).contains(&started));
+    // Somebody else has the number now, and what started since then is theirs.
+    let theirs = known.runner.gone().then(|| process::process_start_ms(runner)).flatten();
+    let ours = |pid: u32| process::process_start_ms(pid).is_some_and(|started| (known.window.0..=known.window.1).contains(&started) && theirs.is_none_or(|since| started < since));
     #[cfg(unix)]
     {
+        // No system gives the number of a session away while the session lives.
+        if theirs.is_some() {
+            return Vec::new();
+        }
         table.names.keys().copied().filter(|pid| *pid != runner && process::session_of(*pid) == Some(runner) && ours(*pid)).collect()
     }
     // The runner can die between the start of the agent and `child.json`.

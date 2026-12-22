@@ -1,0 +1,816 @@
+//! All factories of one service: which are connected, who may do what, and
+//! one tick for each. One thread owns the [`Host`]; the service gives it
+//! what people, sessions and events say.
+
+use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+use canvas_model::todos::{self, Actor};
+use canvas_model::works::keeper::Clock;
+use canvas_model::works::keeper::asks::{Asks, is_open};
+use canvas_model::works::keeper::standing::StandingAction;
+use canvas_model::works::keeper::state::{Act, Engine as Course, KeeperState, PersonAct, RunRec};
+use canvas_model::works::{ControlAct, NewAsk, Op, QueueAct, RunState, TellKind, WatchedStatus, key};
+use serde_json::{Value, json};
+
+use super::engine::{Factory, Tick};
+use super::lock::{Engine, Held, Owner};
+use super::outward::StatusFile;
+use super::world::{Others, Outside, Store, World, to_approve};
+use super::{Registration, connected, dir, now_ms, root, set_connected, spawn};
+
+/// Requests whose answers are kept.
+const MAX_ANSWERS: usize = 500;
+/// A factory that could not be opened is tried again after this time.
+const AGAIN_MS: u64 = 60_000;
+const CLEAN_UP_MS: u64 = 60 * 60_000;
+/// Folders of runs that ended are kept this long.
+const KEEP_RUNS_MS: u64 = 30 * 24 * 60 * 60_000;
+
+/// Where an operation comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Via {
+    Window,
+    /// A command outside a session.
+    Terminal,
+    /// A session, or a run of a factory.
+    Agent(String),
+    /// A file that something put in the inbox.
+    Inbox,
+}
+
+/// Whether `op` may come from there: what gives power, and what a person
+/// decides, only from a window. Less work is always allowed.
+pub fn allowed(op: &Op, via: &Via) -> Result<(), String> {
+    match (via, op) {
+        (Via::Window, _) => Ok(()),
+        (_, Op::Control { act: ControlAct::Pause | ControlAct::StopNow, .. }) => Ok(()),
+        (Via::Terminal, Op::Control { act: ControlAct::Resume, .. }) => Ok(()),
+        (Via::Terminal | Via::Agent(_), Op::Tell { .. }) => Ok(()),
+        // The core allows it only for the agent's own step.
+        (Via::Agent(_), Op::Queue { act: QueueAct::Hold { .. }, .. }) => Ok(()),
+        _ => Err("only a person can do this, in a window of Atelier".into()),
+    }
+}
+
+/// What the host needs of the service.
+pub trait Service: Send + Sync {
+    /// The todos and events of a factory.
+    fn outside(&self, reg: &Registration) -> Arc<dyn Outside>;
+    /// The folder and the name of a group of the open canvas.
+    fn group(&self, canvas: &str, group: &str) -> Option<(PathBuf, String)>;
+    /// The list of factories changed.
+    fn connected(&self);
+    fn log(&self, line: &str);
+}
+
+/// What a request gets back.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Reply {
+    pub ok: bool,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+}
+
+impl From<Result<String, String>> for Reply {
+    fn from(result: Result<String, String>) -> Reply {
+        let (ok, message) = result.map_or_else(|why| (false, why), |text| (true, text));
+        Reply { ok, message, data: None }
+    }
+}
+
+fn no(why: impl Into<String>) -> Reply {
+    Reply { ok: false, message: why.into(), data: None }
+}
+
+struct Open {
+    factory: Factory<World>,
+    status: StatusFile,
+    tick: Tick,
+    cleaned_ms: Option<u64>,
+    /// The right to run it, until the last use of the rest.
+    _lock: Engine,
+}
+
+enum One {
+    Runs(Box<Open>),
+    /// Why it does not run, and when it was tried.
+    Held { why: String, at_ms: u64 },
+}
+
+pub struct Host {
+    home: PathBuf,
+    /// The stable copy of `atelier`.
+    exe: PathBuf,
+    instance: String,
+    service: Arc<dyn Service>,
+    factories: BTreeMap<String, (Registration, One)>,
+    /// The last known use of resources of each factory: id → until (0: until its run ends).
+    uses: BTreeMap<String, BTreeMap<String, u64>>,
+    /// Why the list cannot be read: then nothing runs.
+    unlisted: Option<(String, u64)>,
+    answers: Store<Vec<(String, Reply)>>,
+    /// What is wrong with the entry that starts Atelier again (empty: nothing).
+    pub watch: String,
+    /// A factory works, so the service stays.
+    pub busy: Arc<AtomicBool>,
+    started: Instant,
+}
+
+impl Host {
+    pub fn new(home: &Path, exe: &Path, instance: &str, service: Arc<dyn Service>) -> Host {
+        let (answers, _) = Store::open(root(home).join("answers.json"));
+        let mut host = Host { home: home.to_owned(), exe: exe.to_owned(), instance: instance.to_owned(), service, factories: BTreeMap::new(), uses: BTreeMap::new(), unlisted: None, answers, watch: String::new(), busy: Arc::default(), started: Instant::now() };
+        host.list();
+        host
+    }
+
+    fn clock(&self) -> Clock {
+        // Not from 0: 0 is "never" for a duration.
+        Clock { wall_ms: now_ms(), mono_ms: 1_000 + self.started.elapsed().as_millis() as u64, offset_min: canvas_sys::host::local_offset_minutes() }
+    }
+
+    fn list(&mut self) {
+        match connected(&self.home) {
+            Ok(all) => {
+                self.unlisted = None;
+                for reg in all {
+                    self.factories.entry(reg.key.clone()).or_insert_with(|| (reg, One::Held { why: "It starts.".into(), at_ms: 0 }));
+                }
+            }
+            Err(e) => {
+                let why = format!("The list of factories cannot be read, and none runs: {e}");
+                self.service.log(&why);
+                self.unlisted = Some((why, now_ms()));
+            }
+        }
+        self.mark();
+    }
+
+    /// Whether [`Host::tick`] has something to do.
+    pub fn any(&self) -> bool {
+        !self.factories.is_empty() || self.unlisted.is_some()
+    }
+
+    fn mark(&self) {
+        let works = |one: &One| match one {
+            One::Runs(open) => {
+                let state = open.factory.state();
+                !state.emergency && !matches!(state.engine, Course::Stopped { .. } | Course::HandedOver { .. }) || state.runs.values().any(RunRec::active)
+            }
+            One::Held { .. } => true,
+        };
+        self.busy.store(self.unlisted.is_some() || self.factories.values().any(|(_, one)| works(one)), Ordering::Relaxed);
+    }
+
+    fn open(&self, reg: &Registration) -> Result<Box<Open>, String> {
+        let owner = Owner::new(&reg.key, &self.instance);
+        let lock = Engine::take(&self.home, Path::new(&reg.folder), &owner).map_err(|held| match held {
+            Held::Busy(by) => format!("Another engine runs this factory: {} on {}.", by.instance, by.machine),
+            Held::OtherMachine(by) => format!("The computer {} ran this factory last. Disconnect it there first.", by.machine),
+            Held::Io(why) => format!("Nobody can say whether another engine runs this factory: {why}"),
+        })?;
+        let (world, state) = World::open(&self.home, reg, &self.exe, self.service.outside(reg));
+        let dir = dir(&self.home, &reg.key);
+        Ok(Box::new(Open { factory: Factory::open(&dir, state, &lock.owner.id, world), status: StatusFile::new(&dir), tick: Tick::default(), cleaned_ms: None, _lock: lock }))
+    }
+
+    pub fn tick(&mut self) {
+        if self.unlisted.as_ref().is_some_and(|(_, at)| now_ms().abs_diff(*at) >= AGAIN_MS) {
+            self.list();
+        }
+        let keys: Vec<String> = self.factories.keys().cloned().collect();
+        for key in keys {
+            self.tick_one(&key);
+        }
+        self.mark();
+    }
+
+    /// A panic in one factory ends that one for a minute, and no other.
+    fn tick_one(&mut self, key: &str) {
+        let clock = self.clock();
+        let Some((reg, mut one)) = self.factories.remove(key) else { return };
+        if let One::Held { at_ms, .. } = &one {
+            if clock.wall_ms.abs_diff(*at_ms) < AGAIN_MS {
+                self.factories.insert(key.to_owned(), (reg, one));
+                return;
+            }
+            one = match catch_unwind(AssertUnwindSafe(|| self.open(&reg))) {
+                Ok(Ok(open)) => One::Runs(open),
+                Ok(Err(why)) => One::Held { why, at_ms: clock.wall_ms },
+                Err(_) => One::Held { why: "It could not be opened: an error in Atelier.".into(), at_ms: clock.wall_ms },
+            };
+            if let One::Held { why, .. } = &one {
+                self.service.log(&format!("factory {key}: {why}"));
+            }
+        }
+        if let One::Runs(mut open) = one {
+            open.factory.hands().others(self.others(clock.wall_ms));
+            let ran = catch_unwind(AssertUnwindSafe(|| {
+                step(&reg, &mut open, &clock);
+                open
+            }));
+            one = match ran {
+                Ok(open) if open.tick.lost => One::Held { why: "Another engine runs this factory now.".into(), at_ms: clock.wall_ms },
+                Ok(open) => One::Runs(open),
+                // It opens again from what is on the disk.
+                Err(_) => One::Held { why: "It ended with an error in Atelier. It starts again in a minute.".into(), at_ms: clock.wall_ms },
+            };
+            if let One::Held { why, .. } = &one {
+                self.service.log(&format!("factory {key}: {why}"));
+            }
+        }
+        if let One::Runs(open) = &one {
+            // One that is held keeps what it had: its runs can still live.
+            self.uses.insert(key.to_owned(), uses(open.factory.state()));
+        }
+        self.factories.insert(key.to_owned(), (reg, one));
+    }
+
+    /// What the factories use that are in the list now (the one that asks is not).
+    fn others(&self, now_ms: u64) -> Others {
+        let mut others = Others::default();
+        for (key, (reg, _)) in &self.factories {
+            match self.uses.get(key) {
+                Some(uses) => others.used.extend(uses.iter().filter(|(_, until)| **until == 0 || **until > now_ms).map(|(id, _)| (id.clone(), format!("the factory {}", reg.name)))),
+                // It did not run in this service yet.
+                None if spawn::may_live(&dir(&self.home, key)) => others.unknown = Some(format!("the factory {}, perhaps", reg.name)),
+                None => {}
+            }
+        }
+        others
+    }
+
+    /// An event on the bus, for the loops of its group.
+    pub fn event(&mut self, canvas: &str, group: &str, kind: &str) {
+        for (reg, one) in self.factories.values_mut() {
+            if let One::Runs(open) = one
+                && reg.canvas == canvas
+                && reg.group == group
+            {
+                open.factory.event(kind);
+            }
+        }
+    }
+
+    /// An operation, once for each request id.
+    pub fn op(&mut self, request: &str, op: &Op, via: &Via, by: &Actor, canvas: &str) -> Reply {
+        if request.is_empty() {
+            return no("the request has no id");
+        }
+        match self.answers.get() {
+            Ok(known) => {
+                if let Some((_, reply)) = known.iter().find(|(id, _)| id == request) {
+                    return reply.clone();
+                }
+            }
+            Err(why) => self.service.log(&format!("the answers to requests: {why}")),
+        }
+        let reply = Reply::from(allowed(op, via).and_then(|()| self.done(request, op, via, by, canvas)));
+        let kept = self.answers.change(None, |known| {
+            known.push((request.to_owned(), reply.clone()));
+            let over = known.len().saturating_sub(MAX_ANSWERS);
+            known.drain(..over);
+        });
+        if let Err(why) = kept {
+            self.service.log(&why);
+        }
+        reply
+    }
+
+    fn done(&mut self, request: &str, op: &Op, via: &Via, by: &Actor, canvas: &str) -> Result<String, String> {
+        match op {
+            Op::Connect { group, fingerprint } => return self.connect(canvas, group, fingerprint, by),
+            Op::Disconnect { factory } => return self.disconnect(factory),
+            _ => {}
+        }
+        let key = factory_of(op).unwrap_or_default().to_owned();
+        if let Op::Tell { kind, text, .. } = op {
+            let from = if *via == Via::Window { todos::Via::Window } else { todos::Via::Command { as_me: false } };
+            return self.runs(&key)?.factory.hands().tell(text, *kind == TellKind::Live, by, from, now_ms());
+        }
+        let (message, act) = self.runs(&key)?.factory.hands().op(op, by, now_ms())?;
+        let Some(act) = act else { return Ok(message) };
+        if matches!(act, Act::Nothing) {
+            return Ok(message);
+        }
+        self.runs(&key)?.factory.act(PersonAct { id: request.to_owned(), by: by.clone(), act });
+        self.tick_one(&key);
+        self.mark();
+        let open = self.runs(&key)?;
+        if open.factory.state().acts.iter().any(|id| id == request) {
+            return Ok(if message.is_empty() { words(open.factory.state(), &open.tick).1 } else { message });
+        }
+        // It stays in the queue of the engine; a restart would lose it.
+        Ok(format!("{message} It waits: {}", open.tick.health.join(" ")).trim().to_owned())
+    }
+
+    fn runs(&mut self, key: &str) -> Result<&mut Open, String> {
+        match self.factories.get_mut(key) {
+            Some((_, One::Runs(open))) => Ok(open),
+            Some((_, One::Held { why, .. })) => Err(format!("the factory does not run: {why}")),
+            None => Err(match &self.unlisted {
+                Some((why, _)) => why.clone(),
+                None => "there is no such factory".into(),
+            }),
+        }
+    }
+
+    /// Connects a group's file, as the person saw it.
+    fn connect(&mut self, canvas: &str, group: &str, seen: &str, by: &Actor) -> Result<String, String> {
+        if let Some((why, _)) = &self.unlisted {
+            return Err(why.clone());
+        }
+        let key = key(canvas, group);
+        if self.factories.contains_key(&key) {
+            return Err("it is connected already".into());
+        }
+        let (folder, name) = self.service.group(canvas, group).ok_or("the group has no folder")?;
+        // Before anything is written.
+        if to_approve(&folder)?.2 != seen {
+            return Err("the file or a program that it names changed after you saw it: look at it again".into());
+        }
+        let reg = Registration { key: key.clone(), folder: folder.display().to_string(), canvas: canvas.into(), group: group.into(), name, connected_ms: now_ms() };
+        let open = self.open(&reg)?;
+        let approve = Op::Approve { factory: key.clone(), fingerprint: seen.to_owned() };
+        let (message, _) = open.factory.hands().op(&approve, by, now_ms())?;
+        let all: Vec<Registration> = self.factories.values().map(|(reg, _)| reg.clone()).chain([reg.clone()]).collect();
+        set_connected(&self.home, &all).map_err(|e| format!("the list of factories cannot be written: {e}"))?;
+        self.factories.insert(key, (reg, One::Runs(open)));
+        self.mark();
+        self.service.connected();
+        Ok(format!("Connected. {message}"))
+    }
+
+    /// Its files stay, so that it can be connected again.
+    fn disconnect(&mut self, key: &str) -> Result<String, String> {
+        if self.runs(key)?.factory.state().runs.values().any(RunRec::active) {
+            return Err("workers still run: stop the factory first".into());
+        }
+        let all: Vec<Registration> = self.factories.iter().filter(|(k, _)| *k != key).map(|(_, (reg, _))| reg.clone()).collect();
+        set_connected(&self.home, &all).map_err(|e| format!("the list of factories cannot be written: {e}"))?;
+        self.factories.remove(key);
+        self.mark();
+        self.service.connected();
+        Ok("Disconnected.".into())
+    }
+
+    /// The factory that a request names by key or name, or that of its group.
+    fn named(&self, data: &Value, canvas: &str, group: &str) -> Result<String, String> {
+        let wanted = data["factory"].as_str().unwrap_or_default().trim();
+        let fits = |reg: &Registration| if wanted.is_empty() { group.is_empty() || reg.canvas == canvas && reg.group == group } else { reg.key == wanted || reg.name.eq_ignore_ascii_case(wanted) };
+        let found: Vec<&String> = self.factories.iter().filter(|(_, (reg, _))| fits(reg)).map(|(key, _)| key).collect();
+        match found[..] {
+            [one] => Ok(one.clone()),
+            [] => Err("there is no such factory".into()),
+            _ => Err(format!("name one factory: {}", found.iter().map(|key| key.as_str()).collect::<Vec<_>>().join(", "))),
+        }
+    }
+
+    /// A command or a session (`works.<verb>`). `group`: of the session.
+    pub fn request(&mut self, verb: &str, data: &Value, via: &Via, by: &Actor, canvas: &str, group: &str) -> Reply {
+        if verb == "status" {
+            return self.status(data);
+        }
+        let key = match self.named(data, canvas, group) {
+            Ok(key) => key,
+            Err(why) => return no(why),
+        };
+        let text = |field: &str| data[field].as_str().unwrap_or_default().trim().to_owned();
+        let control = |act| Op::Control { factory: key.clone(), act };
+        let op = match verb {
+            "pause" => control(ControlAct::Pause),
+            "resume" => control(ControlAct::Resume),
+            "stop" => control(ControlAct::StopNow),
+            "request" => Op::Tell { factory: key.clone(), kind: TellKind::Task, text: text("text") },
+            "hold" => Op::Queue { factory: key.clone(), todo: text("todo"), act: QueueAct::Hold { why: text("why"), until_ms: None } },
+            "standing" => {
+                let only = serde_json::from_value(data["only"].clone()).unwrap_or_default();
+                let proposed = serde_json::from_value::<StandingAction>(data["proposal"].clone()).map_err(|e| format!("the proposal is not clear: {e}")).and_then(|action| self.runs(&key)?.factory.hands().propose(action, only, &text("why"), by));
+                return proposed.map(|id| format!("Proposed as {id}. It has no effect until a person grants it.")).into();
+            }
+            _ => return no(format!("this version does not know works.{verb}")),
+        };
+        self.op(&text("request"), &op, via, by, canvas)
+    }
+
+    /// `atelier ask` ([`canvas_model::works::ASK_REQUEST`]): also for a group without a factory.
+    pub fn ask(&mut self, data: &Value, by: &Actor, canvas: &str, group: &str) -> Reply {
+        // A run of a factory is no session of the canvas: it names its factory.
+        let of = self.named(data, canvas, group).ok().filter(|_| data["factory"].is_string()).and_then(|key| self.factories.get(&key)).map(|(reg, _)| (reg.canvas.clone(), reg.group.clone()));
+        let (canvas, group) = of.as_ref().map_or((canvas, group), |(canvas, group)| (canvas.as_str(), group.as_str()));
+        if canvas.is_empty() || group.is_empty() {
+            return no("an ask needs a group of the canvas");
+        }
+        let (key, clock) = (key(canvas, group), self.clock());
+        let id = data["id"].as_str().unwrap_or_default();
+        let world = match self.factories.get(&key) {
+            Some((_, One::Runs(open))) => Some(open.factory.hands()),
+            // Another engine can write the asks.
+            Some((_, One::Held { why, .. })) => return no(format!("the factory does not run: {why}")),
+            None => None,
+        };
+        let path = dir(&self.home, &key).join("asks.json");
+        let store = || Store::<Asks>::open(path.clone()).0;
+        let list = || world.map_or_else(|| store().get().map(|asks| asks.list), World::asks);
+        match data["op"].as_str().unwrap_or_default() {
+            "new" => {
+                let made = serde_json::from_value::<NewAsk>(data["ask"].clone()).map_err(|e| format!("the ask is not clear: {e}")).and_then(|new| match world {
+                    Some(world) => world.ask(new, by, &clock),
+                    None => super::make_dir(&dir(&self.home, &key)).map_err(|e| e.to_string()).and_then(|()| store().change(None, |asks| asks.add(new, by, &clock))?.unwrap_or_else(|| Err("nothing was changed".into()))),
+                });
+                match made {
+                    Ok(id) => Reply { ok: true, message: format!("Asked as {id}."), data: Some(json!({ "id": id })) },
+                    Err(why) => no(why),
+                }
+            }
+            "withdraw" => {
+                let done = match world {
+                    Some(world) => world.withdraw(id, by),
+                    None => store().change(None, |asks| asks.withdraw(id, by)).and_then(|done| done.unwrap_or(Ok(()))),
+                };
+                done.map(|()| "Taken back.".to_owned()).into()
+            }
+            "list" => match list() {
+                Ok(asks) => {
+                    let open: Vec<_> = asks.into_iter().filter(is_open).collect();
+                    let lines: Vec<String> = open.iter().map(|ask| format!("{} {}", ask.id, ask.new.title)).collect();
+                    Reply { ok: true, message: if lines.is_empty() { "No open asks.".into() } else { lines.join("\n") }, data: Some(json!(open)) }
+                }
+                Err(why) => no(why),
+            },
+            "show" => match list().map(|asks| asks.into_iter().find(|ask| ask.id == id)) {
+                Ok(Some(ask)) => Reply { ok: true, message: ask.new.title.clone(), data: Some(json!(ask)) },
+                Ok(None) => no(format!("there is no ask {id}")),
+                Err(why) => no(why),
+            },
+            other => no(format!("this version does not know the ask operation {other:?}")),
+        }
+    }
+
+    fn status(&self, data: &Value) -> Reply {
+        if let Some((why, _)) = &self.unlisted {
+            return no(why.clone());
+        }
+        let wanted = data["factory"].as_str().unwrap_or_default().trim();
+        let views: Vec<View> = self.views().into_iter().filter(|view| wanted.is_empty() || view.reg.key == wanted || view.reg.name.eq_ignore_ascii_case(wanted)).collect();
+        let lines: Vec<String> = views.iter().map(|view| [vec![format!("{} ({}): {}", view.reg.name, view.reg.key, view.summary)], view.health.iter().map(|line| format!("  {line}")).collect()].concat().join("\n")).collect();
+        let data = views.iter().map(|view| json!({ "key": view.reg.key, "name": view.reg.name, "state": view.state, "summary": view.summary, "health": view.health })).collect();
+        Reply { ok: true, message: if lines.is_empty() { "No factory is connected.".into() } else { lines.join("\n") }, data: Some(Value::Array(data)) }
+    }
+
+    /// Each factory as it is now.
+    pub fn views(&self) -> Vec<View> {
+        let of = |(reg, one): &(Registration, One)| match one {
+            One::Runs(open) => {
+                let (state, summary) = words(open.factory.state(), &open.tick);
+                View { reg: reg.clone(), state, summary, health: health(open) }
+            }
+            One::Held { why, .. } => View { reg: reg.clone(), state: RunState::Failed, summary: why.clone(), health: vec![why.clone()] },
+        };
+        let mut views: Vec<View> = self.factories.values().map(of).collect();
+        if !self.watch.is_empty() {
+            views.iter_mut().for_each(|view| view.health.push(self.watch.clone()));
+        }
+        views
+    }
+}
+
+/// What people see of a factory without its page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct View {
+    pub reg: Registration,
+    pub state: RunState,
+    pub summary: String,
+    pub health: Vec<String>,
+}
+
+fn factory_of(op: &Op) -> Option<&str> {
+    match op {
+        Op::Answer { factory, .. }
+        | Op::AskBack { factory, .. }
+        | Op::Reopen { factory, .. }
+        | Op::Tell { factory, .. }
+        | Op::RoundStart { factory, .. }
+        | Op::RoundNote { factory, .. }
+        | Op::RoundEnd { factory, .. }
+        | Op::Undo { factory, .. }
+        | Op::Loop { factory, .. }
+        | Op::LoopFeedback { factory, .. }
+        | Op::Control { factory, .. }
+        | Op::PinTile { factory, .. }
+        | Op::Disconnect { factory }
+        | Op::Approve { factory, .. }
+        | Op::ConnectTask { factory, .. }
+        | Op::Offer { factory, .. }
+        | Op::Standing { factory, .. }
+        | Op::Queue { factory, .. } => Some(factory),
+        Op::Connect { .. } => None,
+    }
+}
+
+/// One tick of one factory, and what goes out after it.
+fn step(reg: &Registration, open: &mut Open, clock: &Clock) {
+    let facts = open.factory.hands().facts(open.factory.state(), clock);
+    open.tick = open.factory.tick(facts, clock);
+    if open.tick.lost {
+        return;
+    }
+    let (state, summary) = words(open.factory.state(), &open.tick);
+    let word = serde_json::to_value(state).ok().and_then(|word| word.as_str().map(str::to_owned)).unwrap_or_default();
+    if let Err(e) = open.status.write(&WatchedStatus { state: word, summary, ..WatchedStatus::default() }, clock.wall_ms) {
+        open.tick.health.push(format!("The status file cannot be written: {e}"));
+    }
+    if open.cleaned_ms.is_none_or(|at| clock.mono_ms.saturating_sub(at) >= CLEAN_UP_MS) && open.tick.health.is_empty() {
+        open.cleaned_ms = Some(clock.mono_ms);
+        let (dir, before) = (open.factory.hands().dir().to_owned(), clock.wall_ms.saturating_sub(KEEP_RUNS_MS));
+        // A run that the state names anywhere stays.
+        let named = serde_json::to_string(open.factory.state()).unwrap_or_default();
+        let key = reg.key.clone();
+        let work = move || {
+            let _ = catch_unwind(AssertUnwindSafe(|| spawn::clean_up(&dir, before, &|run| named.is_empty() || named.contains(&format!("\"{run}\"")))));
+        };
+        if let Err(e) = std::thread::Builder::new().name("works-clean".into()).spawn(work) {
+            open.tick.health.push(format!("Old runs of {key} cannot be deleted: {e}"));
+        }
+    }
+}
+
+/// The state in one word and one line.
+fn words(state: &KeeperState, tick: &Tick) -> (RunState, String) {
+    let active = state.runs.values().filter(|run| run.active()).count();
+    let runs = if active == 1 { "1 run".to_owned() } else { format!("{active} runs") };
+    let by = |by: &str| if by.is_empty() { String::new() } else { format!(" by {by}") };
+    match &state.engine {
+        _ if state.emergency => (RunState::Stopped, "Emergency stop. A person ends it in a window.".into()),
+        Course::Stopped { by: who, .. } => (RunState::Stopped, format!("Stopped{}.", by(who))),
+        Course::HandedOver { to, .. } => (RunState::Stopped, format!("{to} runs this factory.")),
+        Course::Paused { by: who, why, .. } => (RunState::Paused, format!("Paused{}: {runs} to finish. {why}", by(who)).trim().to_owned()),
+        Course::Running if !tick.health.is_empty() => (RunState::Held, tick.health[0].clone()),
+        Course::Running if !state.approved => (RunState::Held, "Nobody approved this factory yet.".into()),
+        Course::Running if active > 0 => (RunState::Running, format!("{runs}.")),
+        Course::Running => (RunState::Idle, "Nothing to do.".into()),
+    }
+}
+
+fn health(open: &Open) -> Vec<String> {
+    let mut lines = open.tick.health.clone();
+    // Also a damaged order of a run, with what a person must do.
+    lines.extend(open.factory.state().runs.iter().filter(|(_, run)| run.active() && run.unknown_since.is_some()).map(|(id, run)| format!("Nobody can say how the run {id} is: {}", run.unknown)));
+    lines.extend(open.factory.hands().health());
+    lines.sort();
+    lines.dedup();
+    lines
+}
+
+/// The resources that a run or a person of this factory has.
+fn uses(state: &KeeperState) -> BTreeMap<String, u64> {
+    state.resources.iter().filter(|(_, rec)| rec.run.is_some() || rec.owner_until_ms.is_some()).map(|(id, rec)| (id.clone(), if rec.run.is_some() { 0 } else { rec.owner_until_ms.unwrap_or_default() })).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use canvas_model::todos::{Ctx, TodoBook, TodoOp};
+    use canvas_model::works::ops::StandingAct;
+    use canvas_model::works::LoopAct;
+
+    use super::super::world::{BookError, Change, FILE};
+    use super::*;
+    use crate::works::testing::Temp;
+
+    #[derive(Default)]
+    struct Desk {
+        book: Mutex<TodoBook>,
+        panics: AtomicBool,
+        events: Mutex<Vec<String>>,
+    }
+
+    impl Outside for Desk {
+        fn book(&self) -> Result<TodoBook, String> {
+            assert!(!self.panics.load(Ordering::Relaxed), "a test panics on purpose");
+            Ok(self.book.lock().unwrap().clone())
+        }
+        fn change(&self, change: &mut Change) -> Result<(), BookError> {
+            change(&mut self.book.lock().unwrap()).map(drop).map_err(BookError::Refused)
+        }
+        fn event(&self, kind: &str, _: Value) {
+            self.events.lock().unwrap().push(kind.into());
+        }
+    }
+
+    /// The groups g1 and g2, each with a folder and a board.
+    struct Desks {
+        temp: Temp,
+        desks: BTreeMap<String, Arc<Desk>>,
+    }
+
+    impl Service for Desks {
+        fn outside(&self, reg: &Registration) -> Arc<dyn Outside> {
+            self.desks[&reg.group].clone()
+        }
+        fn group(&self, _: &str, group: &str) -> Option<(PathBuf, String)> {
+            self.desks.contains_key(group).then(|| (self.temp.join(group), format!("Paint {group}")))
+        }
+        fn connected(&self) {}
+        fn log(&self, _: &str) {}
+    }
+
+    fn desks(name: &str) -> Arc<Desks> {
+        let temp = Temp::new(name);
+        let mut desks = BTreeMap::new();
+        for group in ["g1", "g2"] {
+            std::fs::create_dir_all(temp.join(group).join(".canvas")).unwrap();
+            std::fs::write(temp.join(group).join(".canvas").join(FILE), "name: Paint app\n").unwrap();
+            let desk = Desk::default();
+            let board = TodoOp::AddBoard { name: "Paint".into(), prefix: Some("PNT".into()), parent: None, groups: vec![group.into()], x: None, y: None };
+            desk.book.lock().unwrap().apply(board, &Actor::human(), &Ctx::at(1)).unwrap();
+            desks.insert(group.to_owned(), Arc::new(desk));
+        }
+        Arc::new(Desks { temp, desks })
+    }
+
+    fn host(desks: &Arc<Desks>) -> Host {
+        Host::new(&desks.temp.join("home"), Path::new("atelier"), "default", desks.clone())
+    }
+
+    fn connect(host: &mut Host, desks: &Desks, group: &str) -> String {
+        let fingerprint = to_approve(&desks.temp.join(group)).unwrap().2;
+        let reply = host.op(&format!("connect-{group}"), &Op::Connect { group: group.into(), fingerprint }, &Via::Window, &Actor::human(), "c1");
+        assert!(reply.ok, "{reply:?}");
+        key("c1", group)
+    }
+
+    fn control(key: &str, act: ControlAct) -> Op {
+        Op::Control { factory: key.into(), act }
+    }
+
+    #[test]
+    fn an_inbox_file_or_an_agent_cannot_approve_or_answer() {
+        let factory = String::from("f");
+        let ops = [
+            Op::Approve { factory: factory.clone(), fingerprint: "abc".into() },
+            Op::Connect { group: "g1".into(), fingerprint: "abc".into() },
+            Op::Answer { factory: factory.clone(), need: "q1".into(), rev: 1, choice: 0, note: String::new() },
+            Op::Loop { factory: factory.clone(), id: "links".into(), act: LoopAct::Up },
+            Op::Offer { factory: factory.clone(), kind: "spacing".into(), accept: true },
+            Op::Standing { factory: factory.clone(), id: "s1".into(), act: StandingAct::Grant { rev: 1, until_ms: 9 } },
+            Op::Queue { factory: factory.clone(), todo: "PNT-1".into(), act: QueueAct::Exempt { on: true } },
+            control("f", ControlAct::EndEmergency),
+            control("f", ControlAct::Claim { resource: "screen".into(), until_ms: 9 }),
+        ];
+        for via in [Via::Inbox, Via::Agent("s1".into()), Via::Terminal] {
+            for op in &ops {
+                assert!(allowed(op, &via).unwrap_err().contains("person"), "{op:?} {via:?}");
+            }
+            assert!(allowed(&control("f", ControlAct::Pause), &via).is_ok());
+        }
+        assert!(allowed(&control("f", ControlAct::Resume), &Via::Agent("s1".into())).is_err());
+        assert!(ops.iter().all(|op| allowed(op, &Via::Window).is_ok()));
+    }
+
+    #[test]
+    fn a_group_without_a_file_has_no_engine_no_lock_and_no_file() {
+        let desks = desks("host-none");
+        let mut host = host(&desks);
+        host.tick();
+        std::fs::remove_file(desks.temp.join("g1").join(".canvas").join(FILE)).unwrap();
+        let op = Op::Connect { group: "g1".into(), fingerprint: "x".into() };
+        assert!(!host.op("1", &op, &Via::Window, &Actor::human(), "c1").ok);
+        let op = Op::Connect { group: "g2".into(), fingerprint: "x".into() };
+        assert!(host.op("2", &op, &Via::Window, &Actor::human(), "c1").message.contains("changed"));
+        assert!(!host.any() && !host.busy.load(Ordering::Relaxed));
+        assert!(!dir(&desks.temp.join("home"), &key("c1", "g2")).exists());
+        assert_eq!(std::fs::read_dir(desks.temp.join("g1").join(".canvas")).unwrap().count(), 0);
+        // But it has asks.
+        let ask = json!({ "op": "new", "ask": { "kind": "decide", "title": "Red or blue?" } });
+        assert!(host.ask(&ask, &Actor::agent("s1", "One"), "c1", "g1").ok);
+        assert!(host.ask(&json!({ "op": "list" }), &Actor::human(), "c1", "g1").message.contains("Red or blue?"));
+    }
+
+    #[test]
+    fn a_connected_factory_runs_again_after_a_restart_and_one_engine_at_a_time() {
+        let desks = desks("host-again");
+        let mut first = host(&desks);
+        let key = connect(&mut first, &desks, "g1");
+        first.tick();
+        assert_eq!(first.views()[0].state, RunState::Idle, "{:?}", first.views());
+        assert!(first.busy.load(Ordering::Relaxed));
+        let mut second = host(&desks);
+        second.tick();
+        assert_eq!(second.views()[0].state, RunState::Failed);
+        drop((first, second));
+        let mut third = host(&desks);
+        third.tick();
+        assert_eq!((third.views()[0].reg.key.clone(), third.views()[0].state), (key.clone(), RunState::Idle));
+        assert!(third.op("d", &Op::Disconnect { factory: key }, &Via::Window, &Actor::human(), "c1").ok);
+        assert!(!third.any() && connected(&desks.temp.join("home")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn two_factories_share_one_screen() {
+        let desks = desks("host-screen");
+        for group in ["g1", "g2"] {
+            std::fs::write(desks.temp.join(group).join(".canvas").join(FILE), "name: Paint app\nresources:\n  - { id: screen, name: The screen }\n").unwrap();
+        }
+        let mut host = host(&desks);
+        let (one, two) = (connect(&mut host, &desks, "g1"), connect(&mut host, &desks, "g2"));
+        host.tick();
+        assert_eq!(host.others(now_ms()), Others::default());
+        let until = now_ms() + 60_000;
+        let reply = host.op("claim", &control(&one, ControlAct::Claim { resource: "screen".into(), until_ms: until }), &Via::Window, &Actor::human(), "c1");
+        assert!(reply.ok, "{reply:?}");
+        assert!(host.others(now_ms()).used["screen"].contains("Paint"));
+        assert!(host.others(until + 1).used.is_empty(), "a claim ends by its time");
+        // Also while the factory itself does not run.
+        desks.desks["g1"].panics.store(true, Ordering::Relaxed);
+        host.tick();
+        assert_eq!(host.views().iter().find(|view| view.reg.key == one).unwrap().state, RunState::Failed);
+        assert!(host.others(now_ms()).used.contains_key("screen"));
+        // One that never ran here, and has the record of a live run.
+        host.uses.remove(&two);
+        assert_eq!(host.others(now_ms()).unknown, None);
+        let live = dir(&desks.temp.join("home"), &two).join("live");
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::write(live.join("r1.json"), "{").unwrap();
+        assert!(host.others(now_ms()).unknown.is_some());
+    }
+
+    #[test]
+    fn each_request_has_one_answer_also_after_a_restart() {
+        let desks = desks("host-once");
+        let mut first = host(&desks);
+        let key = connect(&mut first, &desks, "g1");
+        first.tick();
+        let tell = Op::Tell { factory: key, kind: TellKind::Task, text: "Make it red".into() };
+        let one = first.op("r1", &tell, &Via::Terminal, &Actor::human(), "c1");
+        assert!(one.ok, "{one:?}");
+        drop(first);
+        let mut again = host(&desks);
+        again.tick();
+        assert_eq!(again.op("r1", &tell, &Via::Terminal, &Actor::human(), "c1"), one);
+        assert_eq!(desks.desks["g1"].book.lock().unwrap().todos.len(), 1);
+        assert!(!again.op("", &tell, &Via::Terminal, &Actor::human(), "c1").ok);
+    }
+
+    #[test]
+    fn one_factory_that_panics_does_not_stop_the_others() {
+        let desks = desks("host-panic");
+        let mut host = host(&desks);
+        connect(&mut host, &desks, "g1");
+        connect(&mut host, &desks, "g2");
+        host.tick();
+        desks.desks["g1"].panics.store(true, Ordering::Relaxed);
+        host.tick();
+        let state = |host: &Host, group: &str| host.views().into_iter().find(|view| view.reg.group == group).unwrap().state;
+        assert_eq!((state(&host, "g1"), state(&host, "g2")), (RunState::Failed, RunState::Idle));
+    }
+
+    #[test]
+    fn a_chat_program_can_request_pause_and_resume_but_not_end_an_emergency() {
+        let desks = desks("host-chat");
+        let mut host = host(&desks);
+        let key = connect(&mut host, &desks, "g1");
+        host.tick();
+        let (you, none) = (Actor::human(), Via::Terminal);
+        let ask = |host: &mut Host, verb: &str, id: &str| host.request(verb, &json!({ "request": id, "text": "Make it red" }), &none, &you, "c1", "");
+        assert!(ask(&mut host, "request", "1").ok);
+        assert!(!desks.desks["g1"].book.lock().unwrap().todos[0].live);
+        assert!(ask(&mut host, "pause", "2").ok);
+        assert_eq!(host.views()[0].state, RunState::Paused);
+        assert!(ask(&mut host, "resume", "3").ok);
+        assert_eq!(host.views()[0].state, RunState::Idle);
+        super::super::stop::set(&desks.temp.join("home"), None).unwrap();
+        host.tick();
+        assert_eq!(host.views()[0].state, RunState::Stopped);
+        assert!(!host.busy.load(Ordering::Relaxed));
+        ask(&mut host, "resume", "4");
+        host.tick();
+        assert_eq!(host.views()[0].state, RunState::Stopped);
+        // A person in a window ends it, and the file goes.
+        assert!(host.op("5", &control(&key, ControlAct::EndEmergency), &Via::Window, &you, "c1").ok);
+        host.tick();
+        assert!(!super::super::stop::file(&desks.temp.join("home"), None).exists());
+        assert_ne!(host.views()[0].state, RunState::Stopped);
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_runs_nothing_and_keeps_the_service() {
+        let desks = desks("host-list");
+        let works = root(&desks.temp.join("home"));
+        std::fs::create_dir_all(&works).unwrap();
+        std::fs::write(works.join("factories.json"), "{").unwrap();
+        let mut host = host(&desks);
+        host.tick();
+        assert!(host.busy.load(Ordering::Relaxed) && host.views().is_empty());
+        assert!(!host.request("status", &json!({}), &Via::Terminal, &Actor::human(), "", "").ok);
+        assert!(!host.op("1", &Op::Connect { group: "g1".into(), fingerprint: "x".into() }, &Via::Window, &Actor::human(), "c1").ok);
+        assert_eq!(std::fs::read_to_string(works.join("factories.json")).unwrap(), "{");
+    }
+}

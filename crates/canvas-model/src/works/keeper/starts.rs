@@ -8,7 +8,7 @@ use crate::works::{AskKind, Lane, LoopRun, LoopWord, NewAsk};
 use super::budget::{Places, Who};
 use super::decide::{Core, next_stage, role_stage};
 use super::guards::holds;
-use super::lanes::hard_limit;
+use super::lanes::{hard_limit, stake_words, stakes, yes_for};
 use super::planner::{self, PlanWhy};
 use super::queue::{Chosen, ItemClass, ItemRec, NeedState, QueueView, Waits, WorkItem, bad_need, chosen, circles, order, resource_wait};
 use super::resources::{self, Free};
@@ -24,6 +24,16 @@ struct Used {
     goals: u32,
 }
 
+/// The name of a program in the waiting line.
+fn line_of(program: &str) -> String {
+    format!("program:{program}")
+}
+
+/// A person said yes to the start of exactly this.
+fn said_yes(item: &WorkItem, rec: &ItemRec) -> bool {
+    rec.yes.as_ref().is_some_and(|yes| *yes == yes_for(&rec.hint, &item.text_hash))
+}
+
 impl Core<'_> {
     /// A new run, in the state before its runner starts.
     fn start(&mut self, id: Option<String>, run: RunRec) -> String {
@@ -32,6 +42,17 @@ impl Core<'_> {
             format!("r{}", self.s.next_run - 1)
         });
         resources::take(&mut self.s.resources, &run.uses, &id);
+        // Whose turn it is with each thing and program.
+        if !run.care && !matches!(run.role, Role::Probe | Role::Planner) {
+            let program = (!run.program.is_empty()).then(|| line_of(&run.program));
+            for one in run.uses.iter().cloned().chain(program) {
+                if run.role == Role::Loop {
+                    self.s.loop_had.insert(one);
+                } else {
+                    self.s.loop_had.remove(&one);
+                }
+            }
+        }
         self.s.runs.insert(id.clone(), RunRec { phase: Phase::Intended, started_ms: self.c.wall_ms, started_active: self.now, asked_active: self.now, beat_active_ms: self.now, ..run });
         self.starts.push(id.clone());
         id
@@ -123,6 +144,9 @@ impl Core<'_> {
             let Some(spec) = file.loop_spec(&id) else { continue };
             let more = file.more.loops.get(&id).cloned().unwrap_or_default();
             let care = self.care_loop(&id);
+            if one.not_before > self.now {
+                continue;
+            }
             if self.active().any(|r| r.loop_id.as_ref() == Some(&id)) || (care && self.caring() >= self.care_places()) {
                 continue;
             }
@@ -143,7 +167,9 @@ impl Core<'_> {
                 Some((_, Free::NotReady)) => file.more.resources.get(r).and_then(|s| s.repair.as_ref()) != Some(&id),
                 _ => false,
             });
-            if blocked {
+            // A step waits for the same thing, and a loop had it last.
+            let first = |thing: &String| !care && self.s.line.contains(thing) && self.s.loop_had.contains(thing);
+            if blocked || more.uses.iter().any(first) {
                 continue;
             }
             let (mut agent, mut program, mut model) = (String::new(), String::new(), None);
@@ -151,7 +177,7 @@ impl Core<'_> {
                 LoopRun::Agent { agent: name, .. } => {
                     let Some(known) = file.base.agents.get(name) else { continue };
                     (agent, program, model) = (name.clone(), known.program.clone(), Some(known.model.clone()).filter(|m| !m.is_empty()));
-                    if self.place(&program, if care { Who::Owner } else { Who::Other }, care, true).is_err() {
+                    if first(&line_of(&program)) || self.place(&program, if care { Who::Owner } else { Who::Other }, care, true).is_err() {
                         continue;
                     }
                 }
@@ -250,7 +276,7 @@ impl Core<'_> {
             live,
             open: facts.items.iter().map(|i| i.id.clone()).collect(),
             made: facts.items.iter().map(|i| i.made_by.clone()).filter(|m| !m.is_empty()).chain(coming).collect(),
-            circles: circles(&facts.items),
+            circles: circles(&facts.items, &self.s.items),
             resources: self.free(self.c.wall_ms),
             guards: file.base.stages.iter().filter_map(|s| Some((s.id.clone(), self.guard_of(&s.id)?))).collect(),
             budgets: BTreeMap::new(),
@@ -309,6 +335,9 @@ impl Core<'_> {
             if *wait == Waits::Ready
                 && let (Some(item), Some(rec)) = (self.item(id), self.s.items.get(id))
                 && item.class == ItemClass::Goal
+                // Its program has a place for it, too: else nobody would use it.
+                && let Some(with) = chosen(&rec.settings, &rec.stage, file, &view.modes)
+                && matches!(self.places(&with.program, [Who::Owner, Who::Other, Who::Exempt][who_of(item, rec)]), Places::Up(max) if self.using(&with.program) < max)
             {
                 goal_ready.insert(rec.stage.clone(), true);
             }
@@ -317,6 +346,7 @@ impl Core<'_> {
         let mut wanted: BTreeMap<String, String> = BTreeMap::new();
         let mut owner_waits: BTreeSet<String> = BTreeSet::new();
         let mut others = false;
+        let mut line: BTreeSet<String> = BTreeSet::new();
         for (id, wait) in &mut list {
             let Some(item) = self.item(id).filter(|i| i.level == Level::Step) else { continue };
             let Some(rec) = self.s.items.get(id).cloned() else { continue };
@@ -348,6 +378,9 @@ impl Core<'_> {
                 {
                     let who = [Who::Owner, Who::Other, Who::Exempt][who_of(item, &rec)];
                     if let Err(why) = self.place(&with.program, who, care, start) {
+                        if matches!(self.places(&with.program, who), Places::Up(_)) {
+                            line.insert(line_of(&with.program));
+                        }
                         *wait = why;
                     } else if start && self.start_item(item, &rec, with, uses.clone(), care, &standing) {
                         *wait = Waits::Running;
@@ -383,12 +416,14 @@ impl Core<'_> {
             // What only waits for the end of runs keeps its place in the line
             // for each thing, so that work with one thing does not pass it for ever.
             if matches!(wait, Waits::Resource(..)) && uses.iter().all(|r| !matches!(self.free(self.c.wall_ms).get(r), Some((_, Free::NotReady))) && (self.s.resources.get(r).is_some_and(|x| x.run.is_some()) || matches!(self.free(self.c.wall_ms).get(r), Some((_, Free::Yes)) | None))) {
+                line.extend(uses.iter().cloned());
                 for r in &uses {
                     wanted.entry(r.clone()).or_insert_with(|| id.clone());
                 }
             }
         }
         if start {
+            self.s.line = line;
             self.tell_senders(&list);
         }
         list
@@ -431,7 +466,8 @@ impl Core<'_> {
     }
 
     /// The standing approval for the action of an item, if it may be used now.
-    fn approval<'b>(&self, item: &WorkItem, rec: &ItemRec, standing: &'b [Standing]) -> Option<&'b Standing> {
+    /// `has`: one whose use for this is counted already.
+    pub fn approval<'b>(&self, item: &WorkItem, rec: &ItemRec, standing: &'b [Standing], has: Option<&'b Standing>) -> Option<&'b Standing> {
         let action = rec.hint.action.as_ref()?;
         if let StandingAction::MergeAfter { check, .. } = action {
             let passed = rec.passed.get(check) == Some(&item.text_hash) || self.f.passed.iter().any(|(i, c)| *i == item.id && c == check);
@@ -439,7 +475,7 @@ impl Core<'_> {
                 return None;
             }
         }
-        covers(standing, action, &self.acts_at(item), self.c)
+        has.or_else(|| covers(standing, action, &self.acts_at(item), self.c))
     }
 
     /// Before the first run: what the Planner or a person must say first.
@@ -465,14 +501,22 @@ impl Core<'_> {
             return wait;
         }
         debug_assert!(bad_need(item, rec, view).is_none() || !wait.for_a_place());
-        if !wait.for_a_place() || rec.approved || rec.logged.is_some() {
+        if !wait.for_a_place() || said_yes(item, rec) {
             return wait;
         }
-        let approval = self.approval(item, rec, standing);
-        let why = if item.lane == Some(Lane::Ask) {
+        // Its use can be in the log already, and be the last one of the day.
+        let logged = rec.logged.as_ref().and_then(|(by, ..)| standing.iter().find(|s| s.id == *by && s.active(self.c.wall_ms) && Some(&s.action) == rec.hint.action.as_ref()));
+        let approval = self.approval(item, rec, standing, logged);
+        let limits: Vec<&str> = stakes(&[&rec.hint], &Default::default(), approval).into_iter().map(stake_words).collect();
+        let words = limits.join(", and ");
+        let why = if !limits.is_empty() {
+            Some(words.as_str())
+        } else if logged.is_some() {
+            None
+        } else if item.lane == Some(Lane::Ask) {
             Some("its lane is \"ask first\"")
-        } else if let Some(why) = hard_limit(&[&rec.hint], &Default::default(), approval) {
-            Some(why)
+        } else if item.lane == Some(Lane::Unknown) {
+            Some("this version does not know its lane")
         } else if rec.hint.new_feature && !item.owner {
             Some("it is a new feature")
         } else if rec.hint.changes_decision {
@@ -483,7 +527,7 @@ impl Core<'_> {
             None
         };
         let Some(why) = why else { return wait };
-        let new = NewAsk { kind: AskKind::Approve, title: format!("Start this? {}", super::cut(&item.title, 90)), reason: format!("You decide, because {why}.\n\n{}", super::cut(&item.text, 400)), choices: vec!["Start it".into(), "Not now".into(), "Cancel it".into()], no_answer: "It does not start.".into(), todo: item.id.clone(), ..NewAsk::default() };
+        let new = NewAsk { kind: AskKind::Approve, title: format!("Start this? {}", super::cut(&item.title, 90)), reason: format!("You decide, because {why}.{}\n\n{}", rec.hint.action.as_ref().map(|a| format!(" It wants to {}.", super::cut(&a.words(), 150))).unwrap_or_default(), super::cut(&item.text, 300)), choices: vec!["Start it".into(), "Not now".into(), "Cancel it".into()], no_answer: "It does not start.".into(), todo: item.id.clone(), ..NewAsk::default() };
         self.ask_item(AskWhy::Start, &item.id, new);
         Waits::NeedsAnswer
     }
@@ -493,7 +537,7 @@ impl Core<'_> {
     fn start_item(&mut self, item: &WorkItem, rec: &ItemRec, with: Chosen, uses: Vec<String>, care: bool, standing: &[Standing]) -> bool {
         let checker = self.file().stage(&rec.stage).is_some_and(|s| s.checks.is_some());
         let (mut id, mut approval) = (None, None);
-        if !checker && rec.stage == self.acts_at(item) && !rec.approved && hard_limit(&[&rec.hint], &Default::default(), None).is_some() {
+        if !checker && rec.stage == self.acts_at(item) && !said_yes(item, rec) && hard_limit(&[&rec.hint], &Default::default(), None).is_some() {
             match &rec.logged {
                 Some((_, _, key)) if self.s.waits_for(key) => return false,
                 Some((by, run, _)) if self.f.standing.iter().any(|s| s.id == *by && s.active(self.c.wall_ms)) => (id, approval) = (Some(run.clone()), Some(by.clone())),
@@ -505,7 +549,7 @@ impl Core<'_> {
                         rec.logged = None;
                         return false;
                     }
-                    let Some(by) = self.approval(item, rec, standing).map(|a| a.id.clone()) else { return false };
+                    let Some(by) = self.approval(item, rec, standing, None).map(|a| a.id.clone()) else { return false };
                     let run = format!("r{}", self.s.next_run);
                     let mut list = self.standing();
                     let Ok(line) = reserve(&mut list, &by, &item.id, &run, self.c.wall_ms) else { return false };
@@ -555,7 +599,8 @@ impl Core<'_> {
             rec.sender_told = Some((program.clone(), holds));
             let minute = (self.c.offset_min as i64) + (until / super::MIN) as i64;
             let text = format!("This waits: {program} cannot work before {}. It goes on by itself then.", super::when::slot(minute).replace('T', " "));
-            self.effect(&format!("tell:{to}:{program}:{holds}"), What::TellSender { item: to, text });
+            // The time is in the key: after a new record the text can be another.
+            self.effect(&format!("tell:{to}:{program}:{holds}:{minute}"), What::TellSender { item: to, text });
         }
     }
 }
