@@ -1374,7 +1374,8 @@ impl App {
                 return CanvasHit::Node(node.id.clone());
             }
         }
-        let mut groups: Vec<&crate::doc::Group> = self.doc.groups.iter().collect();
+        let framed = self.framed_groups();
+        let mut groups: Vec<&crate::doc::Group> = self.doc.groups.iter().filter(|g| !framed.contains(&g.id)).collect();
         groups.sort_by_key(|g| std::cmp::Reverse((g.w as i64) * (g.h as i64)));
         for group in groups.into_iter().rev() {
             let (x, y, w, h) = self.group_screen(group);
@@ -1411,7 +1412,8 @@ impl App {
         if let Some(node) = order.into_iter().rev().find(|n| inside(n.rect())) {
             return CanvasHit::Node(node.id.clone());
         }
-        let mut groups: Vec<&crate::doc::Group> = self.doc.groups.iter().collect();
+        let framed = self.framed_groups();
+        let mut groups: Vec<&crate::doc::Group> = self.doc.groups.iter().filter(|g| !framed.contains(&g.id)).collect();
         groups.sort_by_key(|g| std::cmp::Reverse((g.w as i64) * (g.h as i64)));
         let row = 1f32.max(0.8 / s);
         let corner = 2f32.max(1.6 / s);

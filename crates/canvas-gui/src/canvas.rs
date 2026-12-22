@@ -998,6 +998,7 @@ mod tests {
             scale,
             grid: true,
             groups: Vec::new(),
+            cards: Vec::new(),
             edges: Vec::new(),
             boxes: Vec::new(),
             loops: vec![LoopModel { id: "s".into(), rect: WRect::new(2.0, 2.0, 30.0, 4.0), halo: false, changed_ms: None, ending: false, seed: loops::seed("s"), interrupted: false }],

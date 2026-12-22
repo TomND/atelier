@@ -120,17 +120,38 @@ impl App {
         self.factory_of(group).is_some()
     }
 
-    /// The factory that shows a group's boxes in its frame: the group itself,
-    /// else the nearest group around it that is one.
-    fn factory_around<'a>(&'a self, group: &'a Group) -> Option<&'a Group> {
+    /// The factory that shows a group's boxes in its frame: the outermost one
+    /// among the group and the groups around it, so no frame covers another.
+    pub(crate) fn factory_around<'a>(&'a self, group: &'a Group) -> Option<&'a Group> {
+        self.works.page.as_ref()?;
+        let mut found = None;
         let mut at = Some(group);
         while let Some(group) = at {
             if self.is_factory(&group.id) {
-                return Some(group);
+                found = Some(group);
             }
             at = self.doc.parent_group(group);
         }
-        None
+        found
+    }
+
+    /// The groups inside a factory's frame: from the middle the frame stands
+    /// for them too, so they are neither drawn nor clicked.
+    pub(crate) fn framed_groups(&self) -> HashSet<String> {
+        if self.canvas_level() != Level::Middle {
+            return HashSet::new();
+        }
+        self.doc.groups.iter().filter(|g| self.factory_around(g).is_some_and(|f| f.id != g.id)).map(|g| g.id.clone()).collect()
+    }
+
+    /// A group's name on its title row, with how many selected boxes its
+    /// tile or frame stands for ("Team (3 selected)").
+    pub(crate) fn group_title(&self, group: &Group, concealed: &HashMap<String, crate::visual::Conceal>) -> String {
+        let inside = |id: &String| matches!(concealed.get(id), Some(crate::visual::Conceal::Group(g)) if *g == group.id);
+        match self.selection.iter().filter(|id| inside(id)).count() {
+            0 => group.name.clone(),
+            n => format!("{} ({n} selected)", group.name),
+        }
     }
 
     /// The boxes a tile or frame stands for at this level, each with its

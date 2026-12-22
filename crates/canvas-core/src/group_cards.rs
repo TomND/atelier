@@ -4,22 +4,69 @@
 //! (`crate::works`) and from the group's boxes; nothing here is stored, and a
 //! row's action only views.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use canvas_model::works::{FactoryPage, Fresh, LinkState, LoopState, PageSource, PageTarget, RunState};
+use canvas_model::works::{FactoryPage, Fresh, LinkState, LoopState, PageSource, PageTarget, RunState, RunView};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 
 use crate::app::App;
 use crate::dialogs::Action;
 use crate::doc::{Group, Node, NodeKind};
-use crate::paint::{self, ACCENT, ATTENTION, FINISHED, GRAY, MUTED, NEGATIVE, TEXT, bold, fg, text_width};
+use crate::levels::Level;
+use crate::paint::{self, ACCENT, ATTENTION, FINISHED, GRAY, MUTED, NEGATIVE, PANEL, TEXT, bold, fg, text_width};
 use crate::paths::format_age;
 use crate::status::Status;
+use crate::view::WRect;
 
 /// Status older than this is not shown as the state of now.
 pub const OLD_AFTER_MS: u64 = 15 * 60_000;
 /// Narrower rows show a mark and a number only.
 const NARROW: u16 = 14;
+
+/// Runs named in a goal's lane; the others are a number.
+const LANE_RUNS: usize = 4;
+
+/// What stands for a group's boxes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardKind {
+    /// From far: the group.
+    Tile,
+    /// From the middle: a factory with its stages, goals, loops and sessions.
+    Frame,
+    /// From far, a group that holds groups: one row about its own boxes.
+    Outline,
+}
+
+/// A group's tile or frame, over the group's area.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupCard {
+    pub group: String,
+    pub kind: CardKind,
+    /// The group's rectangle (world units).
+    pub rect: WRect,
+    pub rows: Vec<CardRow>,
+}
+
+impl GroupCard {
+    /// The first row's cells below the group's top edge, for a group `h` cells
+    /// high: under the title row, or (an outline, whose boxes and groups start
+    /// at the top) on the last rows inside.
+    pub fn first_row(&self, h: i32) -> i32 {
+        if self.kind == CardKind::Outline { (h - 1 - self.rows.len() as i32).max(1) } else { 1 }
+    }
+
+    /// The row at a cell row below the group's top edge.
+    pub fn row_at(&self, down: i32, h: i32) -> Option<&CardRow> {
+        self.rows.get(usize::try_from(down - self.first_row(h)).ok()?)
+    }
+}
+
+/// Free cells left and right of a row in a group `w` cells wide (with the border).
+pub fn pad(w: i32) -> i32 {
+    if w >= 20 { 2 } else { 1 }
+}
 
 /// One line of a tile or frame.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -59,6 +106,7 @@ pub struct Facts<'a> {
     pub sent_ms: u64,
     pub boxes: Vec<BoxFact>,
     pub passive: usize,
+    pub shelf: Shelf,
 }
 
 /// How far the page's facts can be trusted.
@@ -342,15 +390,297 @@ pub fn tile_rows(facts: &Facts, cols: u16, rows: u16) -> Vec<CardRow> {
     facts.lines(cols as usize).into_iter().filter_map(|l| l.row(cols)).take(rows as usize).collect()
 }
 
-impl App {
-    /// What is known of a group now: its own boxes (not those of a group in
-    /// it) and, for a factory, its page.
-    pub fn group_facts(&self, group: &Group) -> Facts<'_> {
-        let groups = self.doc.groups_by_node();
-        self.facts_of(group, self.doc.nodes.iter().filter(|n| groups.get(n.id.as_str()).is_some_and(|g| g.id == group.id)))
+/// A goal's lane: its runs at work.
+struct GoalLane<'a> {
+    title: String,
+    /// The goal's id (`None`: runs of no goal).
+    goal: Option<&'a str>,
+    count: usize,
+    runs: Vec<&'a RunView>,
+}
+
+impl Facts<'_> {
+    /// The goals with runs, in the page's order, then the runs of no goal.
+    fn lanes(&self) -> Vec<GoalLane<'_>> {
+        let Some(page) = self.page else { return Vec::new() };
+        let mut lanes: Vec<GoalLane> = page.goals.iter().map(|g| GoalLane { title: clean(&g.title), goal: Some(&g.id), count: 0, runs: Vec::new() }).collect();
+        lanes.push(GoalLane { title: "Other work".into(), goal: None, count: 0, runs: Vec::new() });
+        let other = lanes.len() - 1;
+        let at: HashMap<&str, usize> = page.goals.iter().enumerate().map(|(i, g)| (g.id.as_str(), i)).collect();
+        for run in &page.runs {
+            let lane = &mut lanes[at.get(run.goal.as_str()).copied().unwrap_or(other)];
+            lane.count += 1;
+            if lane.runs.len() < LANE_RUNS {
+                lane.runs.push(run);
+            }
+        }
+        // The service cuts the list of runs; a goal knows all of its own.
+        for (lane, goal) in lanes.iter_mut().zip(&page.goals) {
+            lane.count = lane.count.max(goal.runs.len());
+        }
+        lanes.retain(|l| l.count > 0);
+        lanes
     }
 
-    fn facts_of<'a>(&'a self, group: &Group, boxes: impl Iterator<Item = &'a Node>) -> Facts<'a> {
+    fn lane_row(&self, lane: &GoalLane, cols: usize) -> CardRow {
+        let target = lane.goal.map_or(PageTarget::None, |id| PageTarget::Goal { id: id.to_owned() });
+        let mut row = CardRow { parts: Vec::new(), action: self.open(target) };
+        if cols < NARROW as usize {
+            row.parts = fit(vec![(format!("●{}", lane.count), fg(TEXT))], cols);
+            return row;
+        }
+        row.parts.push((paint::truncate(&lane.title, (cols * 2 / 5).max(8)), bold(TEXT)));
+        let mut named = 0;
+        for run in &lane.runs {
+            let (glyph, color) = if run.error.is_empty() { ("●", ACCENT) } else { ("!", NEGATIVE) };
+            let age = if run.since_ms > 0 { format!(" {}", format_age(run.since_ms, self.now)) } else { String::new() };
+            let parts = [(format!("  {glyph} "), fg(color)), (paint::truncate(&clean(&run.title), 24), fg(TEXT)), (age, fg(MUTED))];
+            // What follows, "+N", keeps its place.
+            let rest = lane.count - named - 1;
+            let more = if rest > 0 { text_width(&format!("  +{rest}")) } else { 0 };
+            if row.width() + parts.iter().map(|(t, _)| text_width(t)).sum::<usize>() + more > cols {
+                break;
+            }
+            row.parts.extend(parts);
+            named += 1;
+        }
+        let rest = lane.count - named;
+        if rest > 0 {
+            let text = if named == 0 { format!("  ● {}", count(rest, "run")) } else { format!("  +{rest}") };
+            row.parts.push((text, fg(MUTED)));
+        }
+        row.parts = fit(std::mem::take(&mut row.parts), cols);
+        row
+    }
+
+    /// The first row of a frame: what needs the person, and the stages.
+    fn head_row(&self, news: &News, cols: u16) -> Option<CardRow> {
+        let needs = self.needs_line(news).filter(|_| self.needs() > 0);
+        let state = match news {
+            News::Fresh => self.emergency_line().or_else(|| self.stages_line()).or_else(|| self.state_line()),
+            _ => self.news_line(news),
+        };
+        if cols < NARROW {
+            return needs.or(state)?.row(cols);
+        }
+        let lines: Vec<Line> = needs.into_iter().chain(state).collect();
+        let action = lines.first()?.action.clone();
+        let mut parts = Vec::new();
+        for line in lines {
+            if !parts.is_empty() {
+                parts.push((" · ".to_owned(), fg(MUTED)));
+            }
+            parts.extend(line.wide);
+        }
+        Some(CardRow { parts: fit(parts, cols as usize), action })
+    }
+
+    /// The boxes, those that need the person first.
+    fn box_rows(&self, cols: usize, rows: usize) -> Vec<CardRow> {
+        let rank = |s: Status| match s {
+            Status::Waiting => 0,
+            Status::Failed | Status::Interrupted => 1,
+            Status::JustFinished => 2,
+            Status::Working | Status::Running | Status::Preparing | Status::Resuming => 3,
+            _ => 4,
+        };
+        let mut boxes: Vec<&BoxFact> = self.boxes.iter().collect();
+        boxes.sort_by_key(|b| rank(b.status));
+        let head = if cols >= NARROW as usize { "Sessions  " } else { "" };
+        let row = |(i, b): (usize, &BoxFact)| {
+            let (glyph, word, color) = box_state(b.status);
+            // The name yields to the state's word.
+            let room = cols.saturating_sub(head.len() + 5 + word.len());
+            let mut parts = vec![(if i == 0 { head.to_owned() } else { " ".repeat(head.len()) }, bold(TEXT)), (format!("{glyph} "), fg(color)), (paint::truncate(&clean(&b.name), room), fg(TEXT))];
+            if room > 0 {
+                parts.push((format!(" · {word}"), fg(color)));
+            }
+            CardRow { parts: fit(parts, cols), action: Some(Action::Open(b.id.clone())) }
+        };
+        boxes.into_iter().take(rows).enumerate().map(row).collect()
+    }
+
+    fn shelf_row(&self, cols: u16) -> Option<CardRow> {
+        let Shelf { runs, agents } = self.shelf;
+        let mut items = Vec::new();
+        if runs > 0 {
+            items.push(format!("{runs} finished"));
+        }
+        if agents > 0 {
+            items.push(count(agents, "subagent"));
+        }
+        if items.is_empty() {
+            return None;
+        }
+        Line { wide: vec![(format!("≡ {}", items.join(" · ")), fg(MUTED))], short: Some(("≡", (runs + agents).to_string(), fg(MUTED))), action: self.open(PageTarget::None) }.row(cols)
+    }
+}
+
+/// `row` with "+N more" at its end, within `cols`.
+fn with_more(mut row: CardRow, more: usize, cols: usize) -> CardRow {
+    let text = format!("  +{more} more");
+    if more == 0 || text_width(&text) >= cols {
+        return row;
+    }
+    row.parts = fit(row.parts, cols - text_width(&text));
+    row.parts.push((text, fg(MUTED)));
+    row
+}
+
+/// What a factory's frame says in `rows` rows of `cols` cells, in this order:
+/// the stages (after what needs the person), a lane for each goal at work,
+/// loops, sessions, the shelf. Each part gets one row first; what is left
+/// goes to the goals, then to the sessions.
+pub fn frame_rows(facts: &Facts, cols: u16, rows: u16) -> Vec<CardRow> {
+    if cols == 0 || rows == 0 {
+        return Vec::new();
+    }
+    let (wide, budget) = (cols as usize, rows as usize);
+    let news = facts.news();
+    let fresh = news == News::Fresh;
+    let head: Vec<CardRow> = facts.head_row(&news, cols).into_iter().collect();
+    let lanes = if fresh { facts.lanes() } else { Vec::new() };
+    let mut goals: Vec<CardRow> = lanes.iter().take(budget).map(|l| facts.lane_row(l, wide)).collect();
+    let mut goals_all = lanes.len();
+    if fresh && goals.is_empty() && facts.page.is_some_and(|p| !p.goals.is_empty()) {
+        let n = facts.page.map_or(0, |p| p.goals.len());
+        let line = Line { wide: vec![(format!("○ {} · nothing in work", count(n, "goal")), fg(MUTED))], short: Some(("○", n.to_string(), fg(MUTED))), action: facts.open(PageTarget::None) };
+        goals.extend(line.row(cols));
+        goals_all = goals.len();
+    }
+    let loops: Vec<CardRow> = facts
+        .loops_line(wide.saturating_sub(2))
+        .filter(|_| fresh)
+        .map(|mut l| {
+            l.wide.insert(0, ("↻ ".into(), fg(TEXT)));
+            l
+        })
+        .and_then(|l| l.row(cols))
+        .into_iter()
+        .collect();
+    let boxes = facts.box_rows(wide, budget);
+    let shelf: Vec<CardRow> = facts.shelf_row(cols).into_iter().collect();
+    // (its rows, how many it would have)
+    let parts = [(head, 1), (goals, goals_all), (loops, 1), (boxes, facts.boxes.len()), (shelf, 1)];
+    let mut given = [0usize; 5];
+    let mut left = budget;
+    for (i, (rows, _)) in parts.iter().enumerate() {
+        given[i] = rows.len().min(1).min(left);
+        left -= given[i];
+    }
+    for i in [1, 3] {
+        let more = (parts[i].0.len() - given[i]).min(left);
+        given[i] += more;
+        left -= more;
+    }
+    let mut out = Vec::new();
+    for ((rows, all), n) in parts.into_iter().zip(given) {
+        for (i, row) in rows.into_iter().take(n).enumerate() {
+            out.push(if i + 1 == n { with_more(row, all.saturating_sub(n), wide) } else { row });
+        }
+    }
+    out
+}
+
+/// The one row of a group that holds other groups: its own boxes.
+fn outline_rows(facts: &Facts, cols: u16, rows: u16) -> Vec<CardRow> {
+    let needs = facts.needs();
+    if needs == 0 && facts.boxes.is_empty() {
+        return Vec::new();
+    }
+    let mut wide = Vec::new();
+    if needs > 0 {
+        wide.push((format!("◆ {}", need_text(needs)), bold(ATTENTION)));
+    }
+    let n = facts.boxes.len();
+    wide.push((if n == 1 { "1 box".into() } else { format!("{n} boxes") }, fg(GRAY)));
+    let short = if needs > 0 { ("◆", needs.to_string(), bold(ATTENTION)) } else { ("▢", n.to_string(), fg(GRAY)) };
+    let line = Line { wide: joined(wide), short: Some(short), action: facts.open(PageTarget::None) };
+    line.row(cols).into_iter().take(rows as usize).collect()
+}
+
+/// Draws a card in the group's cells `(x, y, w, h)` (the border is the
+/// group's), over the dot grid.
+pub fn draw_cells(card: &GroupCard, (x, y, w, h): (i32, i32, i32, i32), buf: &mut Buffer, clip: Rect) {
+    let solid = card.kind != CardKind::Outline;
+    if solid {
+        paint::fill(buf, x + 1, y + 1, w - 2, h - 2, Style::default().bg(PANEL), clip);
+    }
+    let top = y + card.first_row(h);
+    for (i, row) in card.rows.iter().enumerate() {
+        let mut cx = x + pad(w);
+        for (text, style) in &row.parts {
+            cx = paint::put(buf, cx, top + i as i32, text, if solid { style.bg(PANEL) } else { *style }, clip);
+        }
+    }
+}
+
+/// Finished work that a card counts and does not list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shelf {
+    /// A factory's finished runs.
+    pub runs: usize,
+    /// Subagent boxes that ended long ago.
+    pub agents: usize,
+}
+
+impl App {
+    /// The tiles and frames in view at this level (`now`: the clock ages are
+    /// counted with), the largest group first; none when near.
+    pub fn cards(&self, now: u64) -> Vec<GroupCard> {
+        let level = self.canvas_level();
+        if level == Level::Near || self.doc.groups.is_empty() {
+            return Vec::new();
+        }
+        let framed = self.framed_groups();
+        let offset = self.drag_offset();
+        let (_, dragged) = crate::ui_canvas::dragged(self);
+        let area = self.layout.canvas;
+        // The boxes each card stands for.
+        let mut boxes: HashMap<&str, Vec<&Node>> = HashMap::new();
+        let by_node = self.doc.groups_by_node();
+        for node in &self.doc.nodes {
+            let Some(own) = by_node.get(node.id.as_str()) else { continue };
+            let group = if level == Level::Middle { self.factory_around(own).unwrap_or(own) } else { own };
+            boxes.entry(&group.id).or_default().push(node);
+        }
+        let mut groups: Vec<&Group> = self.doc.groups.iter().filter(|g| !framed.contains(&g.id)).collect();
+        groups.sort_by_key(|g| std::cmp::Reverse((g.w as i64) * (g.h as i64)));
+        let mut out = Vec::new();
+        for group in groups {
+            let (x, y, w, h) = self.group_screen(group);
+            if x + w < area.x as i32 || x > area.right() as i32 || y + h < area.y as i32 || y > area.bottom() as i32 {
+                continue;
+            }
+            let own = group.rect();
+            let holds = || self.doc.groups.iter().any(|g| g.id != group.id && g.rect() != own && own.contains_rect(&g.rect()));
+            let kind = match level {
+                Level::Far if holds() => CardKind::Outline,
+                Level::Far => CardKind::Tile,
+                _ if self.is_factory(&group.id) => CardKind::Frame,
+                _ => continue,
+            };
+            let facts = self.facts_of(group, boxes.remove(group.id.as_str()).unwrap_or_default().into_iter(), now);
+            let (cols, rows) = ((w - 2 * pad(w)).max(0) as u16, (h - 2).max(0) as u16);
+            let rows = match kind {
+                CardKind::Tile => tile_rows(&facts, cols, rows),
+                CardKind::Frame => frame_rows(&facts, cols, rows),
+                CardKind::Outline => outline_rows(&facts, cols, rows),
+            };
+            let rect = WRect::from(own);
+            out.push(GroupCard { group: group.id.clone(), kind, rect: if dragged.contains(&group.id) { rect.offset(offset) } else { rect }, rows });
+        }
+        out
+    }
+
+    /// What is known of a group now: its own boxes (not those of a group in
+    /// it) and, for a factory, its page.
+    pub fn group_facts(&self, group: &Group, now: u64) -> Facts<'_> {
+        let groups = self.doc.groups_by_node();
+        self.facts_of(group, self.doc.nodes.iter().filter(|n| groups.get(n.id.as_str()).is_some_and(|g| g.id == group.id)), now)
+    }
+
+    fn facts_of<'a>(&'a self, group: &Group, boxes: impl Iterator<Item = &'a Node>, _now: u64) -> Facts<'a> {
         let mut facts = Facts {
             page: self.factory_of(&group.id),
             now: self.works.service_now(),
@@ -358,6 +688,7 @@ impl App {
             sent_ms: self.works.page.as_ref().map_or(0, |p| p.sent_ms),
             ..Facts::default()
         };
+        facts.shelf.runs = facts.page.map_or(0, |p| p.finished_total as usize);
         for node in boxes {
             facts.passive += usize::from(node.kind == NodeKind::Session && node.passive.is_some());
             facts.boxes.push(BoxFact { id: node.id.clone(), name: node.name.clone(), status: self.node_status(node) });
@@ -504,15 +835,96 @@ mod tests {
         }
     }
 
+    /// [`paint_app`] with runs in two goals and in none, sessions and a shelf.
+    fn busy() -> FactoryPage {
+        let run = |id: &str, goal: &str| RunView { id: id.into(), title: format!("Run {id}"), goal: goal.into(), since_ms: NOW - 300_000, ..Default::default() };
+        FactoryPage { runs: vec![run("1", "PA-0"), run("2", "PA-0"), run("3", "PA-2"), run("4", "")], finished_total: 38, needs_total: 0, ..paint_app() }
+    }
+
+    fn busy_facts(page: &FactoryPage) -> Facts<'_> {
+        let boxes = vec![boxed("Ann", Status::Idle), boxed("Bo", Status::Waiting), boxed("Cy", Status::Working)];
+        Facts { boxes, shelf: Shelf { runs: 38, agents: 4 }, ..facts(page) }
+    }
+
+    #[test]
+    fn a_frame_shows_every_part() {
+        let page = busy();
+        let rows = texts(&frame_rows(&busy_facts(&page), 60, 14));
+        assert_eq!(
+            rows,
+            [
+                "◆ 1 needs you · Write 2/2 · Check 1/1",
+                "Goal 0  ● Run 1 5m  ● Run 2 5m",
+                "Goal 2  ● Run 3 5m",
+                "Other work  ● Run 4 5m",
+                "↻ ✓ 4 on time · ◔ 1 late",
+                "Sessions  ◆ Bo · needs you",
+                "          ▶ Cy · working",
+                "          ○ Ann · quiet",
+                "≡ 38 finished · 4 subagents",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_low_frame_keeps_one_row_for_each_part() {
+        let page = busy();
+        let all = busy_facts(&page);
+        let rows = frame_rows(&all, 60, 5);
+        assert_eq!(
+            texts(&rows),
+            ["◆ 1 needs you · Write 2/2 · Check 1/1", "Goal 0  ● Run 1 5m  ● Run 2 5m  +2 more", "↻ ✓ 4 on time · ◔ 1 late", "Sessions  ◆ Bo · needs you  +2 more", "≡ 38 finished · 4 subagents"]
+        );
+        // The rows that are left go to the goals, then to the sessions.
+        assert_eq!(texts(&frame_rows(&all, 60, 8)).iter().filter(|t| t.contains("Run")).count(), 3);
+        for cols in 1..=70 {
+            for budget in 0..=12 {
+                let rows = frame_rows(&all, cols, budget);
+                assert!(rows.len() <= budget as usize && rows.iter().all(|r| r.width() <= cols as usize), "{cols} x {budget}: {:?}", texts(&rows));
+                assert!(budget == 0 || rows[0].text().starts_with('◆'), "{cols} x {budget}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_in_no_goal_has_a_lane() {
+        let page = busy();
+        let all = facts(&page);
+        let lanes = all.lanes();
+        assert_eq!(lanes.iter().map(|l| (l.title.as_str(), l.goal, l.count)).collect::<Vec<_>>(), [("Goal 0", Some("PA-0"), 2), ("Goal 2", Some("PA-2"), 1), ("Other work", None, 1)]);
+        assert_eq!(all.lane_row(&lanes[1], 60).action, Some(Action::OpenWorks { factory: "paint".into(), target: PageTarget::Goal { id: "PA-2".into() } }));
+        // Many runs: four have a name, the others are a number that counts all of them.
+        let run = |i: usize| RunView { id: i.to_string(), title: format!("R{i}"), ..Default::default() };
+        let page = FactoryPage { runs: (0..5_000).map(run).collect(), ..paint_app() };
+        let all = facts(&page);
+        assert_eq!(all.lane_row(&all.lanes()[0], 60).text(), "Other work  ● R0  ● R1  ● R2  ● R3  +4996");
+        assert_eq!(all.lane_row(&all.lanes()[0], 26).text(), "Other work  ● R0  +4999");
+    }
+
+    #[test]
+    fn a_frame_with_old_status_shows_no_work() {
+        let page = FactoryPage { fresh: Fresh::At { ms: NOW - 16 * 60_000, old_after_ms: 0 }, ..busy() };
+        let rows = texts(&frame_rows(&busy_facts(&page), 60, 14));
+        assert_eq!(rows[0], "◆ 1 needs you · ? status is old · 16m");
+        assert!(rows[1].starts_with("Sessions") && !rows.iter().any(|r| r.contains("Run") || r.contains('↻')), "{rows:?}");
+    }
+
+    #[test]
+    fn a_factory_at_rest_from_work_still_names_its_goals() {
+        let page = FactoryPage { runs_total: 0, ..paint_app() };
+        let rows = texts(&frame_rows(&facts(&page), 60, 14));
+        assert_eq!(rows[1], "○ 3 goals · nothing in work");
+    }
+
     #[test]
     fn a_group_knows_its_own_boxes_and_its_page() {
         let (mut app, _sent) = crate::undo::fixture::app(false);
         let group = app.doc.group("g").unwrap().clone();
-        let ids = |app: &App| app.group_facts(&group).boxes.iter().map(|b| b.id.clone()).collect::<Vec<_>>();
+        let ids = |app: &App| app.group_facts(&group, 0).boxes.iter().map(|b| b.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&app), ["p", "p:helper", "o"], "not those of the group in it");
-        assert!(app.group_facts(&group).page.is_none());
+        assert!(app.group_facts(&group, 0).page.is_none());
         app.works.page = Some(canvas_model::works::WorksPage { sent_ms: 7, factories: vec![paint_app()], ..Default::default() });
-        let facts = app.group_facts(&group);
+        let facts = app.group_facts(&group, 0);
         assert_eq!((facts.page.map(|p| p.name.as_str()), facts.now), (Some("Paint app"), 7));
     }
 }

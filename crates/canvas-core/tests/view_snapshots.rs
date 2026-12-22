@@ -195,6 +195,50 @@ fn demo_canvas_at_25_percent() {
     check("demo-25", &mut demo_at(2, 0.25), BOTH);
 }
 
+/// An invented factory (its group holds four boxes) beside a plain group.
+fn factory_at(zoom: u8, scale: f32) -> App {
+    use canvas_model::works::{FactoryPage, GoalView, LoopState, LoopView, PageSource, RunState, RunView, StageView, WorksPage};
+    let session = |id: &str, x: i32, y: i32| node(id, id, x, y);
+    let group = |id: &str, name: &str, x: i32, w: i32| Group { id: id.into(), name: name.into(), x, y: 0, w, h: 34, ..Default::default() };
+    let nodes = vec![session("Lead", 4, 3), session("Writer", 40, 3), session("Tester", 4, 12), session("Notes", 40, 12), session("Shell", 136, 3), session("Loose", 136, 40)];
+    let mut doc = Doc { nodes, groups: vec![group("g-paint", "Paint app", 0, 124), group("g-ops", "Operations", 132, 60)], ..Doc::default() };
+    (doc.view.x, doc.view.y, doc.view.zoom) = (-4, -4, zoom);
+    let mut app = app(doc, false);
+    app.view_scale = scale;
+    let minutes = |m: u64| 100_000_000 - m * 60_000;
+    let stage = |name: &str, running, limit| StageView { id: name.into(), name: name.into(), running, limit, ..Default::default() };
+    let run = |id: &str, title: &str, goal: &str, ago| RunView { id: id.into(), title: title.into(), goal: goal.into(), since_ms: minutes(ago), ..Default::default() };
+    let looped = |id: &str, state| LoopView { id: id.into(), name: id.into(), state, ..Default::default() };
+    let page = FactoryPage {
+        id: "paint".into(),
+        group: "g-paint".into(),
+        name: "Paint app".into(),
+        source: PageSource::Engine,
+        state: RunState::Running,
+        needs_total: 3,
+        stages: vec![stage("Write", 2, 2), stage("Check", 1, 1)],
+        goals: ["Faster start", "Brushes feel right"].iter().enumerate().map(|(i, t)| GoalView { id: format!("PA-{i}"), title: t.to_string(), ..Default::default() }).collect(),
+        runs: vec![run("r1", "Cache the fonts", "PA-0", 5), run("r2", "Measure", "PA-0", 2), run("r3", "Pressure curve", "PA-1", 41)],
+        runs_total: 3,
+        finished_total: 38,
+        loops: vec![looped("nightly", LoopState::OnTime), looped("ideas", LoopState::Late)],
+        last_activity_ms: minutes(2),
+        ..Default::default()
+    };
+    app.works.page = Some(WorksPage { sent_ms: 100_000_000, factories: vec![page], ..Default::default() });
+    app
+}
+
+#[test]
+fn a_factory_from_the_middle() {
+    check("factory-middle", &mut factory_at(1, 0.5), BOTH);
+}
+
+#[test]
+fn a_factory_from_far() {
+    check("factory-far", &mut factory_at(2, 0.25), BOTH);
+}
+
 #[test]
 fn demo_canvas_at_a_continuous_scale() {
     // 70 % with a fractional origin: only the GPU client has it.
