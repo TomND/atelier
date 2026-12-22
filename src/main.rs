@@ -585,8 +585,7 @@ fn migrate_home(yes: bool) -> Result<()> {
             );
             println!("Stopping the terminal service of {} (instance {}, {alive} live session(s))…", old.display(), instance.name);
             // Moved, then started again: not a stop on purpose (R3-B-01).
-            conn.tx.send(protocol::ClientMsg::Bus { json: canvas_common::stopped::RESTART_ACTION.into() })?;
-            conn.tx.send(protocol::ClientMsg::Shutdown)?;
+            client::replace::ask_to_end(&conn, true, std::time::Duration::from_secs(20))?;
             drop(conn);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
             while std::time::Instant::now() < deadline && client::conn::service_answers(&instance) {
@@ -746,8 +745,7 @@ fn real_main() -> Result<()> {
             let runs = canvas_agents::works::stop::service_stopped(&instance).context("the stop cannot be recorded, so something can start the service again");
             let conn = client::conn::connect(&instance, false);
             if let Ok(conn) = &conn {
-                conn.tx.send(protocol::ClientMsg::Shutdown)?;
-                std::thread::sleep(std::time::Duration::from_millis(300));
+                client::replace::ask_to_end(conn, false, std::time::Duration::from_secs(3))?;
             }
             let runs = runs?;
             if !runs.is_empty() {

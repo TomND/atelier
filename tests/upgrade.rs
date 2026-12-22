@@ -22,6 +22,8 @@ struct Room {
 impl Room {
     /// A home with an old service; `slow`: how long its end takes.
     fn new(slow: Duration) -> Room {
+        // This test is a client of the program's build.
+        canvas_common::paths::set_build_exe(PROGRAM.into());
         let id = uuid::Uuid::new_v4().simple().to_string();
         let root = std::env::temp_dir().join(format!("cc-up-{}", &id[..8]));
         std::fs::create_dir_all(root.join("sessions")).unwrap();

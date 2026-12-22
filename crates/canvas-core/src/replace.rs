@@ -59,6 +59,24 @@ pub fn sessions(conn: &Conn) -> Result<(u32, Vec<String>)> {
     bail!("the running terminal service did not answer")
 }
 
+/// Asks the service behind `conn` to end, and reads until the connection
+/// ended with it or `hold` is over (then the service has heard it too: it had
+/// time). `restart`: it is no stop on purpose.
+pub fn ask_to_end(conn: &Conn, restart: bool, hold: Duration) -> Result<bool> {
+    if restart {
+        conn::shutdown_for_restart(&conn.tx)?;
+    } else {
+        conn.tx.send(ClientMsg::Shutdown).context("the service connection closed")?;
+    }
+    let deadline = Instant::now() + hold;
+    while Instant::now() < deadline {
+        if matches!(conn.rx.recv_timeout(LOOK_EVERY), Err(RecvTimeoutError::Disconnected)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Replaces the service of `instance`. `old`: a connection to it that this
 /// client lets go. `alive`: how many sessions may stop with it; a service that
 /// runs more by then is left alone. `open` connects the client, and starts

@@ -1625,12 +1625,17 @@ pub(crate) fn stop_test_service(instance: &Instance) -> Result<()> {
             let _ = conn.tx.send(crate::protocol::ClientMsg::Shutdown);
             let deadline = Instant::now() + Duration::from_secs(20);
             // The connection stays open until the service closes it, so the request is sent.
-            while Instant::now() < deadline && conn.rx.recv_timeout(Duration::from_millis(200)).is_ok() {}
+            while Instant::now() < deadline && !conn.rx.recv_timeout(Duration::from_millis(200)).is_err_and(|e| e.is_disconnected()) {}
             drop(conn);
             while Instant::now() < deadline && crate::client::conn::service_answers(instance) {
                 std::thread::sleep(Duration::from_millis(200));
             }
-            anyhow::ensure!(!crate::client::conn::service_answers(instance), "the test service of {} did not stop within 20 s", instance.name);
+            anyhow::ensure!(
+                !crate::client::conn::service_answers(instance),
+                "the test service of {} did not stop within 20 s; its log:\n{}",
+                instance.name,
+                std::fs::read_to_string(instance.log_path()).unwrap_or_default()
+            );
         }
         let watch = Instant::now() + Duration::from_secs(3);
         let mut back = false;
@@ -1723,7 +1728,7 @@ pub fn upgrades(client: Client, times: usize, busy: bool) -> Result<()> {
         println!("{n}: {} in {:.1} s", if result.is_ok() { "good" } else { "FAILED" }, began.elapsed().as_secs_f64());
         if let Err(why) = result {
             failed += 1;
-            println!("{}", format!("{why:#}").lines().take(6).collect::<Vec<_>>().join("\n"));
+            println!("{}", format!("{why:#}").lines().take(30).collect::<Vec<_>>().join("\n"));
         }
         let _ = std::fs::remove_dir_all(&root);
     }

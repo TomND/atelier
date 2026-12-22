@@ -125,7 +125,7 @@ jobs:
         run: cargo build --release
       # How often it fails; the last step says whether it is good.
       - name: what a service hears
-        run: cargo test --release --test upgrade -- --include-ignored --nocapture --test-threads=1
+        run: cargo test --test upgrade -- --include-ignored --nocapture --test-threads=1
       - name: thirty upgrades of the TUI
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: target\release\atelier.exe selftest upgrade --times 30
