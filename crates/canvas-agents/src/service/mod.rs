@@ -352,6 +352,8 @@ pub struct Agents {
     /// Held while the book's files are written (after the book's lock is
     /// released): one writer at a time, in the order of the changes.
     todos_writer: Mutex<()>,
+    /// What the todo boards' upkeep asked and did (`todos/upkeep.rs`).
+    todo_upkeep: Mutex<todos::upkeep::Upkeep>,
     /// The last bus snapshot every client got (`ServiceMsg::Bus`), held
     /// while it is broadcast: a connecting client gets it without waiting
     /// for a pass or any store's lock, and never after a newer one (R2-C-02, R2-C-07).
@@ -454,6 +456,7 @@ impl Agents {
             reviews: Mutex::new(reviews::Hub::default()),
             todos: Mutex::new(todos::Hub::default()),
             todos_writer: Mutex::new(()),
+            todo_upkeep: Mutex::new(todos::upkeep::Upkeep::default()),
             last_bus: Mutex::new(None),
             snapshots: Mutex::new(passive::Sent::default()),
             tunnel_access: Mutex::new(None),

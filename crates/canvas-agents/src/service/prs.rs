@@ -141,6 +141,21 @@ pub(super) fn ended(shared: &Shared, routing: &Routing) -> Vec<String> {
     hub.registry.prs.iter().filter(|p| p.state.ended()).map(|p| p.key.clone()).collect()
 }
 
+/// Keys of the pull requests the monitor knows as merged, and as open or
+/// closed without a merge (the routed canvas's).
+pub(super) fn facts(shared: &Shared, routing: &Routing) -> (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>) {
+    if !crate::doc::valid_canvas_id(&routing.canvas) {
+        return Default::default();
+    }
+    let mut hub = lock(&shared.prs);
+    hub.open(&shared.instance.home, &routing.canvas);
+    // Not polled yet: its state is only the default.
+    let known = hub.registry.prs.iter().filter(|p| p.state.ended() || p.monitor.polls > 0);
+    let (merged, unmerged): (Vec<_>, Vec<_>) = known.partition(|p| p.state == PrState::Merged);
+    let keys = |prs: Vec<&TrackedPr>| prs.into_iter().map(|p| p.key.clone()).collect();
+    (keys(merged), keys(unmerged))
+}
+
 /// Handles a request (`atelier pr …`, or a window's button); answers
 /// it for a waiting command. Returns events to route (`pr.tracked`).
 pub(super) fn request(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Event, now: u64) -> Vec<Event> {

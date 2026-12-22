@@ -1062,6 +1062,10 @@ pub(super) fn bus_loop(shared: Arc<Shared>, incoming: Receiver<Event>) {
         for event in super::reviews::tick(&shared, &routing, &mut state, now) {
             handle_event(&shared, &routing, &mut state, event, now);
         }
+        // Steps in review whose pull request nobody watches, and the archive.
+        for event in super::todos::upkeep::tick(&shared, &routing, now) {
+            handle_event(&shared, &routing, &mut state, event, now);
+        }
         // Forget state of removed passive sessions; mail for gone sessions stays a day.
         retain_states(&mut state, &routing, now);
         state.mailbox.retain(|m| now.saturating_sub(m.ms) < 86_400_000);
