@@ -1,0 +1,112 @@
+name: Paint app                     # text, mandatory
+labels: { round: Review, ready: Ready for you }   # default: these two texts
+board: APP                          # prefix of a todo board; default: the group's first board
+rules: [ai-docs/RULES.md]           # files in the group folder, given to each worker; default: none
+
+agents:                             # default: none
+  builder:
+    program: claude                 # P  claude, copilot, opencode, or a program; mandatory
+    model: sonnet                   # P  default: the program's own
+    args: []                        # P  list of texts; placeholders {run} and {folder} only
+    cwd: .                          # P  a folder in the group folder, or an entry of `folders`; default .
+    models: [sonnet, opus]          # P  new  models that a step or a mode may choose; default: only `model`
+    efforts: [low, high]            # P  new  default: none
+    effort: high                    # P  new  one of `efforts`; default: the program's own
+    add_folders: []                 # P  new  more folders that it may read; entries of `folders`
+    denied: [WebSearch]             # P  new  names of tools; default: none
+    env: { LANG: C }                # P  new  no secrets here (an error)
+    secrets: { TRACKER_KEY: tracker }   # P  new  variable: name in the store
+    prompt_by: file                 # new  file (default) or stdin
+    priority: low                   # new  low (default) or normal
+folders: ["../paint-assets"]        # P  new  more folders, relative or absolute; default: none
+never_stop: [adb]                   # P  new  names of programs that a clean-up leaves alone; default: none
+
+planner:                            # new; a text is short for { agent: <text> }
+  agent: builder                    # default: the first agent
+  prompt: prompts/planner.md        # default: built in
+  every: 2h                         # interval; default 2h
+  min_gap: 2m                       # default 2m; the back-off doubles it up to 2h
+  limit: 10m                        # default 10m
+
+stages:                             # default: one stage "work" with the first agent, limit 1
+  - id: build                       # letters, digits, "-"; mandatory
+    name: Build                     # default: the id
+    agent: builder                  # mandatory
+    limit: 2                        # runs at a time; default 1
+    quiet: 30m                      # time with no progress; default 30m
+    prompt: prompts/build.md        # new  template; default: built in
+    run_limit: 4h                   # new  time limit of a run; default 4h
+    check: { program: [python, tools/look.py, "{run}"], limit: 1m }   # P  new  flags a run; default: none
+    uses: [screen]                  # new  one-user resources; default: none
+    long: false                     # new  waits in live mode; default false
+    model: sonnet                   # new  one of the agent's `models`
+    effort: high                    # new  one of the agent's `efforts`
+  - { id: check, name: Check, agent: builder, checks: build }   # checks: the stage whose work it checks
+roles: { merge: build }             # new  kind of action: the only stage that does it; default: none
+
+resources:                          # new; default: none
+  - id: screen
+    name: The test screen           # default: the id
+    outside: [paint-app]            # names of programs; while one runs outside the factory, it is in use
+    ready: { program: [python, tools/screen_ready.py], limit: 10s }   # P  exit 0: ready; default: always ready
+    repair: fix-screen              # id of a loop
+
+guards:
+  disk_free_gb: 10                  # drive of the group folder; default: no guard
+  memory_free_gb: 4                 # default: no guard
+  more:                             # new; default: none
+    - id: media
+      disk: "D:/"                   # one of: disk: <path>, commit: true, memory: true, program: [..] (P; prints a number)
+      floor: 20
+      early: 30                     # default 1.5 x floor
+      stages: [build]               # default: all
+      except: [check]               # default: none
+      start: clean-up               # id of a loop; runs at the early level
+      urgent: true                  # its loop also runs in live mode; default false
+care_places: 1                      # new  places outside the limits for loops with `care`; default 1, 0 to 3
+
+budget:
+  reserve: 0.05                     # default 0.05
+  turbo_until: "2026-12-25T08:00:00"   # local time; default: none
+  programs:                         # new; default: none
+    claude:
+      meter: { program: [python, tools/usage.py], limit: 10s }   # P  prints {"used": 0.42, "resets_ms": 0}
+      cap: 0.9                      # no work of the factory above this share; default 1 - reserve
+      modes:                        # normal, turbo, slow; default: all places, 1 place in slow
+        slow: { places: 1, planner_every: 4h, model: sonnet }
+
+live: { for: 45m, extra: 1 }        # new  default 45m and 1
+
+limits: { goals: 7, archive_days: 14, findings_share: 0.25, tries: 3, long_wait: 24h, storm: 4 }   # the last two are new
+
+brief: { at: "08:00", words: 150, send: [] }   # P for send
+
+alerts:                             # new; default: none
+  - kinds: [paused, login]          # all, wrong, paused, login, guard, long_wait, slow, emergency
+    program: [python, tools/tell.py]   # P  the alert comes as JSON by standard input
+    repeat: 4h                      # default 4h
+
+emergency: { program: [python, tools/all_off.py], limit: 30s }   # P  new  at most 30s; default: none
+
+loops:                              # default: none
+  - id: clean-up
+    name: Clean-up                  # default: the id
+    kind: maker                     # watcher, maker, reporter; mandatory
+    why: The disk was full two times.   # mandatory
+    every: 24h                      # exactly one of every, cron, event
+    grace: 6h                       # default 25 % of the interval, at least 10m
+    run: { program: [python, tools/clean.py] }   # P  or { agent: builder, prompt: prompts/x.md }
+    after: []                       # new  ids of loops whose good result comes first
+    uses: []                        # new
+    long: false                     # new
+    care: true                      # new  may use a care place; default false
+    run_limit: 1h                   # new  default 1h
+  - { id: fix-screen, kind: maker, why: The screen locks itself., event: works.resource.not_ready, care: true, run: { program: [python, tools/screen_on.py] } }
+
+tiles:                              # plan 3
+  - { type: graph, title: Frame time, data: out/frames.csv, view: working }
+
+# Only for a factory that another program runs (then no stages and no loops):
+# status: out/status.json           # P
+# controls:                         # P
+#   - { id: pause, name: Pause, file: out/PAUSE, does: create }   # create or delete

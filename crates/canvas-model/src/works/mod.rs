@@ -49,6 +49,7 @@ macro_rules! words {
 pub mod ask;
 pub mod calm;
 pub mod file;
+pub mod keeper;
 pub mod loops;
 pub mod ops;
 pub mod page;
