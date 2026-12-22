@@ -52,6 +52,11 @@ impl Drop for Sandbox {
     fn drop(&mut self) {
         if let Ok(conn) = conn::try_connect(&self.instance) {
             let _ = conn.tx.send(ClientMsg::Shutdown);
+            // The connection stays until the service has read it.
+            let end = Instant::now() + Duration::from_secs(15);
+            while conn::service_answers(&self.instance) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
         for _ in 0..100 {
             if std::fs::remove_dir_all(&self.root).is_ok() || !self.root.exists() {
