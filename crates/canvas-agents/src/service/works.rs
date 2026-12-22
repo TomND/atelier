@@ -353,7 +353,7 @@ impl Outside for Desk {
         {
             return Ok(book.clone());
         }
-        let book = Arc::new(todos::read_book(&self.shared, &self.canvas)?);
+        let book = todos::read_book(&self.shared, &self.canvas)?.shared();
         read.insert(self.canvas.clone(), (Instant::now(), stamp, book.clone()));
         Ok(book)
     }

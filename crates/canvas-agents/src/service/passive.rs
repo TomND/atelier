@@ -1232,8 +1232,17 @@ fn light_view(shared: &Shared, routing: &Routing, state: &BusState, now: u64) ->
 /// The whole snapshot as clients read it (every client gets the book in each:
 /// older ones take a snapshot without it as "no book").
 fn whole(shared: &Shared, routing: &Routing, mut view: bus::Snapshot) -> String {
-    view.todos = super::todos::view(shared, routing);
-    serde_json::to_string(&view).unwrap_or_default()
+    /// The book is read where it is: it can be some MB.
+    #[derive(serde::Serialize)]
+    struct Whole<'a> {
+        #[serde(flatten)]
+        view: &'a bus::Snapshot,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        todos: Option<&'a canvas_model::todos::TodoBook>,
+    }
+    let book = super::todos::view(shared, routing);
+    view.todos = None;
+    serde_json::to_string(&Whole { view: &view, todos: book.as_deref() }).unwrap_or_default()
 }
 
 /// Broadcasts the bus snapshot when it changed since the last one every client got.

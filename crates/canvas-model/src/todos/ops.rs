@@ -618,11 +618,18 @@ impl TodoBook {
     /// [`TodoBook::apply`], and `check` must accept the changed book before
     /// it is kept (the service's size budget); its refusal changes nothing.
     pub fn apply_checked(&mut self, op: TodoOp, actor: &Actor, ctx: &Ctx, check: impl FnOnce(&TodoBook) -> Result<(), String>) -> Result<Applied, String> {
+        let (next, applied) = self.applied(op, actor, ctx, check)?;
+        *self = next;
+        Ok(applied)
+    }
+
+    /// The changed book of [`TodoBook::apply_checked`]: this one stays, so
+    /// others can read it at the same time.
+    pub fn applied(&self, op: TodoOp, actor: &Actor, ctx: &Ctx, check: impl FnOnce(&TodoBook) -> Result<(), String>) -> Result<(TodoBook, Applied), String> {
         let mut next = self.clone();
         let applied = next.apply_here(op, actor, ctx)?;
         check(&next)?;
-        *self = next;
-        Ok(applied)
+        Ok((next, applied))
     }
 
     /// Applies groups of operations on one copy of the book: a change of many
@@ -630,6 +637,17 @@ impl TodoBook {
     /// all or nothing; a refused one says why and the others stay. When
     /// `check` refuses the book, nothing changes.
     pub fn apply_groups(&mut self, groups: Vec<Vec<TodoOp>>, actor: &Actor, ctx: &Ctx, check: impl FnOnce(&TodoBook) -> Result<(), String>) -> Result<Vec<Result<Vec<Applied>, String>>, String> {
+        let (next, results) = self.applied_groups(groups, actor, ctx, check)?;
+        if let Some(next) = next {
+            *self = next;
+        }
+        Ok(results)
+    }
+
+    /// The changed book of [`TodoBook::apply_groups`] (`None`: every group was
+    /// refused); this one stays.
+    #[allow(clippy::type_complexity)]
+    pub fn applied_groups(&self, groups: Vec<Vec<TodoOp>>, actor: &Actor, ctx: &Ctx, check: impl FnOnce(&TodoBook) -> Result<(), String>) -> Result<(Option<TodoBook>, Vec<Result<Vec<Applied>, String>>), String> {
         let mut next = self.clone();
         let mut kept: Vec<&Vec<TodoOp>> = Vec::new();
         let mut results = Vec::new();
@@ -646,11 +664,11 @@ impl TodoBook {
             }
             results.push(result);
         }
-        if !kept.is_empty() {
-            check(&next)?;
-            *self = next;
+        if kept.is_empty() {
+            return Ok((None, results));
         }
-        Ok(results)
+        check(&next)?;
+        Ok((Some(next), results))
     }
 
     /// One operation on this very book (a refusal may leave half of it: only for a copy).

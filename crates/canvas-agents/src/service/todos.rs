@@ -71,7 +71,7 @@ const COPY_AGAIN: Duration = Duration::from_secs(60);
 #[derive(Default)]
 pub(super) struct Hub {
     canvas: String,
-    book: TodoBook,
+    book: Book,
     saved: Text,
     /// Why the stored book cannot be read: changes are refused (never an
     /// empty book written over it) and clients get none until it reads again.
@@ -105,6 +105,38 @@ pub(super) struct Hub {
 /// The text of a book is some MB: what was saved, what waits and what is
 /// being written share it, so that a write needs no more memory.
 type Text = Arc<String>;
+
+/// The book held, which all readers share: some thousand todos are some MB. A
+/// change is made in a copy; one through `DerefMut` copies it only while
+/// somebody reads it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Book(Arc<TodoBook>);
+
+impl Book {
+    pub(super) fn shared(self) -> Arc<TodoBook> {
+        self.0
+    }
+}
+
+impl From<TodoBook> for Book {
+    fn from(book: TodoBook) -> Self {
+        Book(Arc::new(book))
+    }
+}
+
+impl std::ops::Deref for Book {
+    type Target = TodoBook;
+
+    fn deref(&self) -> &TodoBook {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Book {
+    fn deref_mut(&mut self) -> &mut TodoBook {
+        Arc::make_mut(&mut self.0)
+    }
+}
 
 /// Files applied changes leave to write, in order: each canvas's book text
 /// (the newest per file), each Markdown mirror (the newest per file) and
@@ -256,18 +288,18 @@ impl Hub {
         }
         self.canvas = canvas.to_owned();
         (self.book, self.unreadable, self.newer) = match self.load_book(home, canvas) {
-            Ok(Loaded { book, refuses }) => (book, None, refuses),
-            Err(why) => (TodoBook::default(), Some(why), None),
+            Ok(Loaded { book, refuses }) => (book.into(), None, refuses),
+            Err(why) => (Book::default(), Some(why), None),
         };
         self.copy_tried = (self.newer.is_some() && self.book.version < todos::VERSION).then(Instant::now);
         self.unreadable_stamp = if self.unreadable.is_some() { stamp() } else { None };
         self.generation += 1;
-        self.saved = serde_json::to_string_pretty(&self.book).unwrap_or_default().into();
+        self.saved = serde_json::to_string_pretty(&*self.book).unwrap_or_default().into();
     }
 
     /// Writes the book when it changed (atomically).
     fn save(&mut self, home: &Path) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(&self.book).map_err(|e| e.to_string())?;
+        let text = serde_json::to_string_pretty(&*self.book).map_err(|e| e.to_string())?;
         self.store(home, text)
     }
 
@@ -286,10 +318,10 @@ impl Hub {
 
     /// The book of `canvas`, the one held or another's, under the same rules
     /// as for a change.
-    fn read(&mut self, home: &Path, canvas: &str) -> Result<TodoBook, String> {
+    fn read(&mut self, home: &Path, canvas: &str) -> Result<Book, String> {
         if self.canvas != canvas {
             let Loaded { book, refuses } = self.load_book(home, canvas)?;
-            return refuses.map_or(Ok(book), Err);
+            return refuses.map_or(Ok(book.into()), Err);
         }
         self.open(home, canvas);
         match self.unreadable.as_ref().or(self.newer.as_ref()) {
@@ -318,25 +350,25 @@ impl Hub {
             self.book.clone()
         } else {
             match self.load_book(home, canvas) {
-                Ok(Loaded { book, refuses: None }) => book,
+                Ok(Loaded { book, refuses: None }) => book.into(),
                 Ok(Loaded { refuses: Some(why), .. }) | Err(why) => return Err(format!("{why}; nothing was changed")),
             }
         };
-        let mut next = book.clone();
+        let mut next = TodoBook::clone(&book);
         let result = f(&mut next)?;
-        if next == book {
+        if next == *book {
             return Ok((result, false));
         }
         let text = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
         let budget = self.budget.unwrap_or(MAX_BOOK_BYTES);
-        if text.len() > budget && text.len() > serde_json::to_string_pretty(&book).map_err(|e| e.to_string())?.len() {
+        if text.len() > budget && text.len() > serde_json::to_string_pretty(&*book).map_err(|e| e.to_string())?.len() {
             return Err(too_large(budget));
         }
         if let Some(mirror) = next.settings.mirror.clone() {
             self.pending.mirrors.insert(PathBuf::from(mirror), (todos::mirror_markdown(&next), now_ms()));
         }
         if held {
-            self.book = next;
+            self.book = next.into();
             self.generation += 1;
             self.store(home, text)?;
         } else {
@@ -391,7 +423,7 @@ pub(crate) fn with_book<R>(shared: &Shared, canvas: &str, f: impl FnOnce(&mut To
 }
 
 /// The book of any canvas as it is now, only to read.
-pub(super) fn read_book(shared: &Shared, canvas: &str) -> Result<TodoBook, String> {
+pub(super) fn read_book(shared: &Shared, canvas: &str) -> Result<Book, String> {
     lock(&shared.todos).read(&shared.instance.home, canvas)
 }
 
@@ -693,13 +725,17 @@ pub(super) fn apply(hub: &mut Hub, home: &Path, routing: &Routing, op: TodoOp, a
     let logged = op.clone();
     // The book's text, checked against the size budget before the change is kept (a change that shrinks it always is).
     let (old, budget, mut text) = (hub.saved.len(), hub.budget.unwrap_or(MAX_BOOK_BYTES), None);
-    let mut result = hub.book.apply_checked(op, actor, &ctx, |next| {
+    let result = hub.book.applied(op, actor, &ctx, |next| {
         let new = serde_json::to_string_pretty(next).map_err(|e| e.to_string())?;
         if new.len() > budget && new.len() > old {
             return Err(too_large(budget));
         }
         text = Some(new);
         Ok(())
+    });
+    let mut result = result.map(|(next, applied)| {
+        hub.book = next.into();
+        applied
     });
     let mut events = Vec::new();
     if let Ok(applied) = &mut result {
@@ -727,13 +763,19 @@ fn apply_groups(hub: &mut Hub, home: &Path, routing: &Routing, groups: Vec<Vec<T
     let line = via_line(Via::Service, None);
     let ctx = Ctx { now, groups: group_names(routing), sessions: session_names(routing), via: Via::Service, facts, ..Default::default() };
     let (old, budget, mut text) = (hub.saved.len(), hub.budget.unwrap_or(MAX_BOOK_BYTES), None);
-    let results = hub.book.apply_groups(groups.clone(), actor, &ctx, |next| {
+    let results = hub.book.applied_groups(groups.clone(), actor, &ctx, |next| {
         let new = serde_json::to_string_pretty(next).map_err(|e| e.to_string())?;
         if new.len() > budget && new.len() > old {
             return Err(too_large(budget));
         }
         text = Some(new);
         Ok(())
+    });
+    let results = results.map(|(next, results)| {
+        if let Some(next) = next {
+            hub.book = next.into();
+        }
+        results
     });
     if let Some(text) = text {
         hub.generation += 1;
@@ -1048,7 +1090,7 @@ fn log_merged(shared: &Shared, events: &[Event]) {
 
 /// The routed canvas's book for clients (`None`: the canvas has no id, or
 /// its stored book cannot be read).
-pub(super) fn view(shared: &Shared, routing: &Routing) -> Option<TodoBook> {
+pub(super) fn view(shared: &Shared, routing: &Routing) -> Option<Book> {
     if !crate::doc::valid_canvas_id(&routing.canvas) {
         return None;
     }
@@ -1059,7 +1101,7 @@ pub(super) fn view(shared: &Shared, routing: &Routing) -> Option<TodoBook> {
 
 /// The book of any canvas, also of one that is not the routed one: the book
 /// held stays as it is, nothing is written (`None`: it cannot be read).
-pub(super) fn view_of(shared: &Shared, routing: &Routing) -> Option<TodoBook> {
+pub(super) fn view_of(shared: &Shared, routing: &Routing) -> Option<Book> {
     if lock(&shared.routing).canvas == routing.canvas {
         return view(shared, routing);
     }
@@ -1073,8 +1115,8 @@ pub(super) fn view_of(shared: &Shared, routing: &Routing) -> Option<TodoBook> {
     // Only read: an old book is migrated when it is opened, not when it is looked at.
     let path = crate::todos_cli::book_path(&shared.instance.home, &routing.canvas);
     match hub.unwritten_book(&path) {
-        Some(text) => serde_json::from_str(text).ok(),
-        None => crate::todos_cli::try_load(&shared.instance.home, &routing.canvas).ok(),
+        Some(text) => serde_json::from_str::<TodoBook>(text).ok().map(Book::from),
+        None => crate::todos_cli::try_load(&shared.instance.home, &routing.canvas).ok().map(Book::from),
     }
 }
 
@@ -1202,7 +1244,7 @@ mod tests {
         assert!(answer.ok && hub.book.find_board("Agents board").unwrap().canvas_groups.is_empty(), "{answer:?}");
         // Stored and logged (refusals too); the book survives reopening.
         let stored = crate::todos_cli::load(&home, "c1");
-        assert_eq!(stored, hub.book);
+        assert_eq!(stored, *hub.book);
         let lines = log_lines(&home);
         assert_eq!(lines.iter().map(|l| (l["op"]["op"].as_str().unwrap_or_default().to_owned(), l["ok"].as_bool().unwrap())).collect::<Vec<_>>(), [("add_board".to_owned(), true), ("add".to_owned(), true), ("accept".to_owned(), true), ("claim".to_owned(), true), ("delete".to_owned(), false), ("note".to_owned(), true), ("add_board".to_owned(), true)]);
         assert_eq!(lines[4]["actor"]["session"], "s1");
@@ -1603,7 +1645,7 @@ mod tests {
     }
 
     /// The book held and its generation, under one lock (two in one statement wait for each other).
-    fn state(hub: &Mutex<Hub>) -> (TodoBook, u64) {
+    fn state(hub: &Mutex<Hub>) -> (Book, u64) {
         let hub = lock(hub);
         (hub.book.clone(), hub.generation)
     }
