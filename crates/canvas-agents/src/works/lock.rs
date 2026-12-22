@@ -9,7 +9,7 @@
 //! file of its own because nobody can read a locked file on Windows.
 
 use std::fs::{File, TryLockError};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -125,6 +125,7 @@ fn hold(path: &Path, record: &Path) -> Result<File, Held> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use crate::works::testing::Temp;
 
     struct Factory {
