@@ -153,6 +153,9 @@ impl<'a> Core<'a> {
             budget.probe = None;
         }
         match outcome {
+            // A run from before the limit says what is known. When the program
+            // is to be tried again, only the run that tries it decides.
+            Outcome::Fault(Fault::Limit { .. }) if !probe && budget.hold.as_ref().is_some_and(|h| h.until_ms.is_none_or(|until| until <= clock.wall_ms)) => {}
             Outcome::Fault(fault) => budget.hit(fault, clock),
             Outcome::Interrupted if probe && (never_came(run) || (run.kill.is_none() && !self.repair)) => {
                 budget.hold = None;
@@ -391,7 +394,9 @@ impl<'a> Core<'a> {
         // conversation is gone: it would be done again.
         let acts = run.standing.is_some() || run.yes.is_some() || rec.hint.action.is_some() || !stakes(&[&rec.hint], &rec.seen, None).is_empty();
         let missing = missing(rec);
-        if last && !words_only && !acts && !missing.is_empty() && rec.unclear.is_none() && rec.session.as_ref().is_some_and(|(agent, _)| *agent == run.agent) {
+        let known = rec.clone();
+        if last && !words_only && !acts && !missing.is_empty() && known.unclear.is_none() && self.can_go_on(&known) {
+            let Some(rec) = self.s.items.get_mut(item) else { return };
             (rec.last, rec.unclear) = (Some(Again::Unclear(missing.join(", and "))), Some(now));
             self.effect(&format!("{WORDS_KEY}{id}"), What::Todo(vec![TodoOp::Note { id: item.to_owned(), text: format!("asked for proof: the report of the run {id} does not say {}", missing.join(", and ")) }]));
             return;
@@ -420,10 +425,17 @@ impl<'a> Core<'a> {
         self.after_maker(item, &stage);
     }
 
+    /// The next run of this step can continue the last conversation: it did
+    /// not fail at its start, and the same agent would have it.
+    fn can_go_on(&self, rec: &ItemRec) -> bool {
+        let next = super::queue::chosen(&rec.settings, &rec.stage, self.file(), &self.modes());
+        !rec.crashed_resume && rec.session.as_ref().zip(next).is_some_and(|((agent, _), next)| *agent == next.agent)
+    }
+
     /// Nobody waits long for words: the worker had no place, or its program
-    /// rests.
+    /// rests. Nobody waits at all when the conversation cannot go on any more.
     pub fn late_words(&mut self) {
-        let late: Vec<String> = self.s.items.iter().filter(|(_, r)| matches!(r.last, Some(Again::Unclear(_))) && r.finished.is_none() && r.unclear.is_none_or(|at| self.now.saturating_sub(at) >= WORDS_WAIT_MS)).map(|(id, _)| id.clone()).collect();
+        let late: Vec<String> = self.s.items.iter().filter(|(_, r)| matches!(r.last, Some(Again::Unclear(_))) && r.finished.is_none() && (r.unclear.is_none_or(|at| self.now.saturating_sub(at) >= WORDS_WAIT_MS) || !self.can_go_on(r))).map(|(id, _)| id.clone()).collect();
         for item in late {
             if !self.s.runs.values().any(|r| r.active() && r.item.as_ref() == Some(&item)) {
                 self.no_words(&item);
