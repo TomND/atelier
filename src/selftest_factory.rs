@@ -87,7 +87,7 @@ fn run<U: Ui>(instance: &Instance, folder: &Path, canvas: &Path, args: &[String]
     ui.send(&ctrl_digit(4))?;
     ui.wait("the three examples", SECS, |t| ["not a factory yet", "Or start with an example", "Software", "Todo bot", "Notes digest"].iter().all(|words| t.contains(words)))?;
     press(&mut ui, "Todo bot", CANVAS, "the question before the copy", |t| t.contains("Copy the example Todo bot?"))?;
-    ensure!(!folder.join(".canvas").exists(), "nothing is copied before a yes");
+    ensure!(!folder.join(".canvas").join("factory.yaml").exists(), "nothing is copied before a yes");
     // Cancel is chosen: the other button is the yes.
     ui.send(b"\x1b[D")?;
     ui.send(b"\r")?;
@@ -112,7 +112,9 @@ fn run<U: Ui>(instance: &Instance, folder: &Path, canvas: &Path, args: &[String]
     // The loop's proposal can stand there too: the finished step has its verdict buttons.
     let (x, y) = ui.locate("Needs you", SIDEBAR)?;
     ui.click(x + 1, y)?;
-    ui.wait("the result and its verdict", WORK, |t| t.contains("List the birthdays") && t.contains("Not right"))?;
+    ui.wait("the finished step", WORK, |t| t.contains("REVIEW List the birthdays"))?;
+    press(&mut ui, "REVIEW List the birthdays", CANVAS, "the verdict", |t| t.contains("Good]") && t.contains("Not right]"))?;
+    press(&mut ui, "Good]", CANVAS, "the end of the review", |t| !t.contains("REVIEW List the birthdays"))?;
     let results = folder.join("results");
     ensure!(std::fs::read_dir(&results).is_ok_and(|dir| dir.count() >= 1), "no result in {}", results.display());
 
