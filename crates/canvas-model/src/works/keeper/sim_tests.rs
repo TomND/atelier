@@ -458,11 +458,10 @@ fn finished_work_that_a_person_must_accept() {
     assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
     s.answer(Some(0), "");
     assert_eq!(s.start().again, Some(Again::CheckFailed("a person says: too small".into())));
-    // It is about money: the end is the person's again.
+    // The yes was for exactly this: its end is no second question.
     s.play_report(good());
-    s.answer(Some(0), "");
     s.tick();
-    assert!(!s.has("A"));
+    assert!(!s.has("A") && s.asks().is_empty());
 }
 
 #[test]
@@ -1696,7 +1695,10 @@ fn the_last_word_after_the_start_stops_the_run_and_says_what_it_did() {
 fn a_late_no_to_the_start_leaves_the_question_about_the_finished_work() {
     for then in [None, Some(1), Some(2)] {
         let (mut s, id) = yes_and_running();
-        s.end(&id, Outcome::Good, Some(good()));
+        // It did more than the yes was for.
+        let mut report = good();
+        report.hint.rights = true;
+        s.end(&id, Outcome::Good, Some(report));
         s.tick();
         assert_eq!(s.asks(), ["A: is this right?"]);
         take_back(&mut s, then);

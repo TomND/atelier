@@ -120,7 +120,9 @@ The runner reserves 4 KiB for the result when it claims, writes the result over 
 | Return from a guard | above the early level for 2 minutes |
 | Result `partial` | same item, same stage, continued conversation. 3 in a row without a new proof count as a try |
 | Result `blocked` | the reason is shown and goes to the Planner, once for each reason |
-| Result `deferred` | held for 30 minutes or the named time (at most 24 h) and counted as a try; plan 2b makes it free |
+| Result `deferred` | held for 30 minutes or the named time `until_ms` (at most 24 h); no try and no failure, for a loop too, which keeps its freedom. 8 times in a row, or 3 days: a question about the step, an alert about the loop |
+| How often one action is asked about | once. A yes is for the text, the limits, the action and the pull request (its head, its branch, its failed checks), and holds over tries, new plans and restarts until the action has happened: its end is then no question. When one of them changes, one new question says what changed. What nobody can read is no change. A standing approval asks nothing, also not at the end |
+| Pace of the budget | an even line from nothing at the reset to the cap at the next one. Slow: the use is before it by more than 7 % of the window at its start, going to nothing at its end, or the cap comes before the next samples; back at half of that, two samples in a row |
 | "Long wait" | 24 h (`limits.long_wait`), counted from the first entry into the queue; a retry and a restart do not reset it |
 | Samples of usage | an approved `meter` program prints `{"used": 0.42, "resets_ms": …}`; a sample is old after 15 minutes. No meter: "usage unknown", the reserve cannot be kept, and only a limit message stops work |
 | Back-off of the Planner | the minimum gap doubles after each run with no step, up to 2 h; a request or a result resets it |
@@ -588,7 +590,7 @@ fn one_small_test_before_all_start_again() {
   - Login: `a_login_fault_is_its_own_pause` (alert kind `Login`, no end time, only this program; a person's "try again" or a new sign-in makes a probe each 15 min, not a try of a step).
   - Modes: `an_old_sample_is_unknown_and_not_low`, `turbo_ends_at_its_time_or_after_a_reset`, `an_override_ends_at_its_cap`, `the_reserve_is_only_for_the_owner_in_each_mode`, `the_mode_gives_places_model_and_planner_interval`, `an_exempt_step_ignores_slow_but_never_a_limit` (only a person makes a step exempt), `one_program_on_hold_does_not_stop_another`.
 - [ ] **Step 2:** `cargo test -p canvas-model works::keeper::budget` → FAIL.
-- [ ] **Step 3: Implement.** The speed is used ÷ part of the window that passed; over 1.15 is `Slow`, back under 1.0. The probe is a run with role `Probe`, a fixed prompt "Answer with OK." and the cheapest entry of `models`. One table of patterns for each program: take the wording from the program's own public documentation or its installed text, and name the source in a comment. Do not cause a real limit. A limit that hits the same item 3 times while the program works for other items is a try: the text is then probably the task's own. Nothing here can buy usage: no code path has a purchase.
+- [ ] **Step 3: Implement.** The use is compared with an even line to the cap (see *Values the spec leaves open*). The probe is a run with role `Probe`, a fixed prompt "Answer with OK." and the cheapest entry of `models`. One table of patterns for each program: take the wording from the program's own public documentation or its installed text, and name the source in a comment. Do not cause a real limit. A limit that hits the same item 3 times while the program works for other items is a try: the text is then probably the task's own. Nothing here can buy usage: no code path has a purchase.
 - [ ] **Step 4:** PASS. **Step 5:** Commit `Budget for each agent program`.
 
 ### Task 8: One-user resources and guards

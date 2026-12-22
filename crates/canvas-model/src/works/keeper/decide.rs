@@ -95,8 +95,10 @@ impl<'a> Core<'a> {
         self.sync_items();
         self.stop_files();
         self.acts();
+        self.things();
         self.runs();
         self.answers();
+        self.things();
         self.storm();
         self.guards();
         self.resources();
@@ -234,6 +236,25 @@ impl<'a> Core<'a> {
                     rec.stage = first;
                     new_stage(rec);
                 }
+            }
+        }
+    }
+
+    /// A yes is for one exact thing: another one ends it. What nobody can say
+    /// now is as it was.
+    fn things(&mut self) {
+        for item in &self.f.items {
+            let Some(rec) = self.s.items.get_mut(&item.id) else { continue };
+            if item.thing.known() {
+                rec.thing = item.thing.clone();
+            }
+            if rec.yes.is_none() {
+                continue;
+            }
+            if let Some(change) = rec.yes_thing.changed(&rec.thing) {
+                (rec.yes, rec.changed) = (None, change);
+            } else if !rec.yes_thing.known() {
+                rec.yes_thing = rec.thing.clone();
             }
         }
     }
@@ -769,7 +790,7 @@ impl<'a> Core<'a> {
         let key = format!("ask:{word}:{of}:{}", self.s.seq);
         (new.key, new.title, new.reason) = (key.clone(), super::cut(&new.title, crate::works::ask::MAX_ASK_TITLE), super::cut(&new.reason, crate::works::ask::MAX_ASK_REASON));
         // What a yes would open, from what the Keeper knows itself.
-        let mut yes = String::new();
+        let (mut yes, mut thing) = (String::new(), Default::default());
         if matches!(why, AskWhy::Start | AskWhy::Finished)
             && let Some(rec) = self.s.items.get(of)
         {
@@ -778,12 +799,14 @@ impl<'a> Core<'a> {
                     new.stakes.push(stake);
                 }
             }
-            yes = yes_for(&rec.hint, self.item(of).map(|i| i.text_hash.as_str()).unwrap_or_default());
+            let item = self.item(of);
+            yes = yes_for(&rec.hint, item.map(|i| i.text_hash.as_str()).unwrap_or_default());
+            thing = item.map(|i| &i.thing).filter(|t| t.known()).unwrap_or(&rec.thing).clone();
         }
         if why == AskWhy::Offer {
             new.stakes = vec![Stake::Rules];
         }
-        self.s.asked.insert(key.clone(), AskedRec { new: new.clone(), why, of: of.to_owned(), active_ms: self.now, yes_for: yes });
+        self.s.asked.insert(key.clone(), AskedRec { new: new.clone(), why, of: of.to_owned(), active_ms: self.now, yes_for: yes, thing });
         self.effect(&key, What::Ask(new));
         key
     }
@@ -897,7 +920,8 @@ pub(super) fn new_stage(rec: &mut ItemRec) {
 pub(super) fn again(rec: &mut ItemRec, item: &WorkItem, facts: &Facts, why: &str) {
     new_stage(rec);
     (rec.finished, rec.finished_lane, rec.asked, rec.blocked) = (None, None, None, None);
-    rec.yes = None;
+    (rec.yes, rec.used) = (None, None);
+    rec.changed.clear();
     rec.passed.clear();
     rec.planned = None;
     rec.last = Some(super::talk::Again::CheckFailed(super::cut(why, 1_000)));
