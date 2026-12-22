@@ -152,37 +152,60 @@ fn a_step_without_a_parent_says_why_it_waits() {
 }
 
 #[test]
-fn what_a_factory_closed_long_ago_leaves_the_book() {
+fn what_a_factory_closed_long_ago_leaves_the_book_and_the_counts_stay() {
     const DAY: u64 = 86_400_000;
     let mut book = book();
-    let made = |title: &str, parent: Option<&str>| at(Level::Step, title, parent);
-    add(&mut book, at(Level::Goal, "Goal", None), &you()).unwrap(); // 1
-    add(&mut book, at(Level::Request, "Closed", None), &you()).unwrap(); // 2
-    add(&mut book, at(Level::Request, "Open", None), &you()).unwrap(); // 3
-    add(&mut book, made("a", Some("DEC-002")), &bot()).unwrap(); // 4
-    add(&mut book, made("b", Some("DEC-003")), &bot()).unwrap(); // 5
-    add(&mut book, made("c", None), &bot()).unwrap(); // 6
-    add(&mut book, at(Level::Step, "By a person", None), &you()).unwrap(); // 7
-    add(&mut book, at(Level::Step, "Waits", None), &you()).unwrap(); // 8
-    book.apply(blocked_by("DEC-008", "DEC-006"), &you(), &ctx()).unwrap();
-    for todo in &mut book.todos[3..6] {
-        todo.made = Some(Made { key: format!("r1:steps#{}", todo.title), kind: "work".into() });
+    let you = you();
+    for (level, title, parent) in [
+        (Level::Goal, "Goal", None),                 // 1
+        (Level::Request, "Closed", Some("DEC-001")), // 2
+        (Level::Request, "Open", Some("DEC-001")),   // 3
+        (Level::Step, "a", Some("DEC-002")),         // 4
+        (Level::Step, "b", Some("DEC-003")),         // 5
+        (Level::Step, "c", None),                    // 6
+        (Level::Step, "Under c", Some("DEC-006")),   // 7
+        (Level::Step, "Waits", None),                // 8
+        (Level::Step, "From a ticket", None),        // 9
+        (Level::Step, "Needed", None),               // 10
+        (Level::Step, "Canceled", Some("DEC-001")),  // 11
+    ] {
+        add(&mut book, at(level, title, parent), &you).unwrap();
     }
+    book.apply(blocked_by("DEC-008", "DEC-010"), &you, &ctx()).unwrap();
+    book.apply(blocked_by("DEC-003", "DEC-004"), &you, &ctx()).unwrap();
     for todo in &mut book.todos {
-        if !["DEC-003", "DEC-008"].contains(&todo.id.as_str()) {
-            todo.status = Status::Done;
+        match todo.id.as_str() {
+            "DEC-001" | "DEC-003" | "DEC-008" => {}
+            "DEC-011" => todo.status = Status::Canceled,
+            _ => todo.status = Status::Done,
         }
     }
+    book.todos[8].origin = Some(Origin::default());
     let (board, last) = (book.todos[0].board.clone(), book.todos.iter().map(|t| t.updated_ms).max().unwrap());
     let ids = |todos: &[Todo]| todos.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
-    let ours: BTreeSet<String> = [board].into();
-    let before = book.clone();
-    assert!(book.leave(last + LEAVE_DAYS * DAY - DAY, &ours).is_empty() && book.leave(last + 99 * DAY, &BTreeSet::new()).is_empty());
+    let ours: BTreeSet<String> = [board.clone()].into();
+    let (before, day) = (book.clone(), last + LEAVE_DAYS * DAY);
+    assert!(book.leave(day - DAY, &ours).is_empty() && book.leave(last + 99 * DAY, &BTreeSet::new()).is_empty(), "too new, or the board of no factory");
     assert_eq!(book, before, "nothing to do: no new book");
-    assert_eq!(ids(&book.leave(last + LEAVE_DAYS * DAY, &ours)), ["DEC-004"], "not under an open request, and not when something waits for it");
-    assert_eq!(ids(&book.leave(last + LEAVE_OLD_DAYS * DAY, &ours)), ["DEC-002", "DEC-007"], "a goal stays");
-    book.todos.iter_mut().find(|t| t.id == "DEC-008").unwrap().status = Status::Done;
-    assert_eq!(ids(&book.leave(last + LEAVE_OLD_DAYS * DAY, &ours)), ["DEC-006", "DEC-008"]);
-    let new = add(&mut book, at(Level::Step, "New", None), &you()).unwrap().created.unwrap();
-    assert_eq!(new, "DEC-009", "an id is never used again");
+    let counts = |book: &TodoBook| [Shown::Steps, Shown::All].map(|shown| book.board_view(&board, shown).map(|view| (view.progress(), view.canceled)).unwrap());
+    let told = canvas_summary(&book, &BTreeMap::new());
+    let was = counts(&book);
+    // 3 is open and waits for 4, which belongs to 2: that family stays.
+    let mut left = book.leave(day, &ours);
+    assert_eq!(ids(&left), ["DEC-006", "DEC-007", "DEC-011"], "whole families; not under an open request, not what something waits for, not from a ticket");
+    book.todos.iter_mut().find(|t| t.id == "DEC-003").unwrap().status = Status::Done;
+    let was_open = counts(&book);
+    left.extend(book.leave(day, &ours));
+    assert_eq!(ids(&left)[3..], ["DEC-002", "DEC-003", "DEC-004", "DEC-005"]);
+    assert_eq!((counts(&book), was[1].0.1), (was_open, was_open[1].0.1), "the counts are those of before");
+    assert_ne!(told, canvas_summary(&book, &BTreeMap::new()), "one more is done now");
+    assert_eq!(book.todo("DEC-001").unwrap().left, Some(Left { asked: 2, canceled_steps: 1, ..Left::default() }), "a goal knows what was under it");
+    let new = add(&mut book, at(Level::Step, "New", None), &you).unwrap().created.unwrap();
+    assert_eq!(new, "DEC-012", "an id is never used again");
+    assert!(book.may_have_left("dec-2") && !book.may_have_left("DEC-008") && !book.may_have_left("DEC-013"));
+    // To read, everything is there again, once and with its relations.
+    let mut whole = book.clone();
+    whole.with_left([left.clone(), left].concat());
+    assert_eq!((whole.todos.len(), whole.blocking("DEC-004").len(), whole.chain("DEC-004").len()), (12, 0, 3));
+    assert_eq!(counts(&whole)[1].1, counts(&book)[1].1);
 }

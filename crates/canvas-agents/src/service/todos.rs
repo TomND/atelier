@@ -1110,7 +1110,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::super::prs::PollError;
-    use super::upkeep::{LEFT, Upkeep, archive_pass, leave_pass};
+    use super::upkeep::{Upkeep, archive_pass, leave_pass};
+    use crate::todos_cli::LEFT;
     use super::*;
     use canvas_model::todos::Level;
     use crate::bus::{PassiveSpec, RouteGroup};

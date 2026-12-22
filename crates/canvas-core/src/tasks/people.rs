@@ -76,9 +76,11 @@ fn list(book: &TodoBook, rounds: &[RoundSummary], done_open: bool, filter: &Filt
     rows
 }
 
-/// Steps under a todo: (done, all); canceled ones do not count.
+/// Steps under a todo: (done, all); canceled ones do not count, those that
+/// left the book do.
 pub(super) fn steps(book: &TodoBook, id: &str) -> (usize, usize) {
-    let mut count = (0, 0);
+    let left = book.todo(id).and_then(|t| t.left).map_or(0, |left| left.steps as usize);
+    let mut count = (left, left);
     for step in book.todos.iter().filter(|t| t.level == Level::Step && t.parent.as_deref() == Some(id) && !matches!(t.status, Status::Canceled | Status::Proposed)) {
         count.1 += 1;
         count.0 += usize::from(step.status == Status::Done);
@@ -113,7 +115,7 @@ pub(super) fn lines(app: &App, width: usize) -> Vec<Line> {
         return out;
     }
     // Counted once for all rows.
-    let mut count: HashMap<&str, (usize, usize)> = HashMap::new();
+    let mut count: HashMap<&str, (usize, usize)> = book.todos.iter().filter_map(|t| Some((t.id.as_str(), t.left?.steps as usize))).map(|(id, left)| (id, (left, left))).collect();
     for step in book.todos.iter().filter(|t| t.level == Level::Step && !matches!(t.status, Status::Canceled | Status::Proposed)) {
         if let Some(parent) = step.parent.as_deref() {
             let c = count.entry(parent).or_default();

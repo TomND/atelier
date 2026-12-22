@@ -165,10 +165,11 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect, id: &str) -> Option<(u1
     let mut out = Out { rows: Vec::new(), width };
     match book(app).map(|b| (b, b.todo(id))) {
         Some((b, Some(todo))) => todo_lines(app, b, todo, &mut out),
-        Some((_, None)) => {
+        Some((b, None)) => {
+            let gone = b.may_have_left(id);
             out.line(vec![seg(format!("☑ {id}"), bold(TEXT)), seg("   ", fg(TEXT)), link(" ✕ ", fg(GRAY).bg(PANEL_HI), act(Action::CloseDetail))]);
             out.blank();
-            out.wrap("This todo is not on the canvas's boards (any more).", fg(MUTED), None);
+            out.wrap(&if gone { format!("This todo is not on the boards any more. If it was closed long ago, it is in the archive: `atelier todo show {id}` shows all of it.") } else { "This todo is not on the canvas's boards (any more).".into() }, fg(MUTED), None);
         }
         None => {
             out.line(vec![seg(format!("☑ {id}"), bold(TEXT))]);
@@ -500,12 +501,13 @@ fn chain_lines(b: &TodoBook, todo: &Todo, out: &mut Out) {
     let mut children: Vec<&Todo> = b.todos.iter().filter(|t| t.parent.as_deref() == Some(id.as_str())).collect();
     children.sort_by_key(|t| (t.level == Level::Step, t.status.closed(), t.created_ms));
     let (requests, steps): (Vec<&Todo>, Vec<&Todo>) = children.into_iter().partition(|t| t.level == Level::Request);
-    for (title, list) in [("REQUESTS", requests), ("STEPS", steps)] {
-        if list.is_empty() {
+    let left = todo.left.unwrap_or_default();
+    for (title, list, left) in [("REQUESTS", requests, left.asked as usize), ("STEPS", steps, left.steps as usize)] {
+        if list.is_empty() && left == 0 {
             continue;
         }
-        let done = list.iter().filter(|t| t.status == Status::Done).count();
-        let all = list.iter().filter(|t| !matches!(t.status, Status::Canceled | Status::Proposed)).count();
+        let done = list.iter().filter(|t| t.status == Status::Done).count() + left;
+        let all = left + list.iter().filter(|t| !matches!(t.status, Status::Canceled | Status::Proposed)).count();
         out.head(&format!("{title} {done}/{all}"), None);
         for child in list.iter().take(60) {
             let (mark, word) = people::state(child, people::steps(b, &child.id));
@@ -514,6 +516,9 @@ fn chain_lines(b: &TodoBook, todo: &Todo, out: &mut Out) {
         }
         if list.len() > 60 {
             out.line(vec![seg(format!("… {} more", list.len() - 60), fg(MUTED))]);
+        }
+        if left > 0 {
+            out.wrap(&format!("{left} closed long ago are in the archive: `atelier todo list --archived`"), fg(MUTED), None);
         }
     }
     if !todo.proof.is_empty() {
@@ -587,6 +592,7 @@ fn more_lines(app: &App, b: &TodoBook, todo: &Todo, out: &mut Out) {
     let related = |kind: &str, other: &str| -> Vec<Seg> {
         match b.todo(other) {
             Some(t) => vec![seg(format!("{kind} "), fg(MUTED)), link(t.id.clone(), bold(ACCENT), Hit::Todo(t.id.clone())), seg(format!(" {} · {}", t.title, t.status.label().to_lowercase()), fg(if t.status.closed() { MUTED } else { TEXT }))],
+            None if b.may_have_left(other) => vec![seg(format!("{kind} "), fg(MUTED)), link(other.to_owned(), bold(ACCENT), Hit::Todo(other.to_owned())), seg(" (closed long ago, or deleted)", fg(MUTED))],
             None => vec![seg(format!("{kind} {other} (gone)"), fg(MUTED))],
         }
     };

@@ -13,6 +13,7 @@ use canvas_model::prs::{PrRef, PrState};
 use canvas_model::todos::{ARCHIVE_DAYS, Actor, TodoBook};
 use serde_json::json;
 
+use crate::todos_cli::LEFT;
 use super::super::prs::{PollError, PrFacts};
 use super::super::{Shared, lock, log};
 use super::Hub;
@@ -162,9 +163,6 @@ pub(super) fn archive_pass(hub: &mut Hub, home: &Path, now: u64, days: &dyn Fn(&
     hub.pending.log.push((path, line.to_string()));
     Some(text)
 }
-
-/// The file beside the book with what left it, a JSON todo on each line.
-pub(super) const LEFT: &str = "closed.jsonl";
 
 /// Moves what a factory closed long ago from the book held to [`LEFT`]
 /// (`boards`: those of the factories). The file first: a line can be there

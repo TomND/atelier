@@ -66,14 +66,6 @@ const FAULTS: &[Fault] = &[
         happens: full_plan,
     },
     Fault {
-        name: "one merge needs three answers",
-        sequence: "Example `software`: \"Start this? Merge: ...\" gets a yes, then the same step asks \"Merge: ...: is this right?\", then the request itself waits for \"Good\".",
-        owner: "decision core (branch factory-core)",
-        told: "2026-12-22 10:02 and 12:17",
-        around: "the person of the month answers all three",
-        happens: |_, _, seen, _| seen.questions.iter().any(|title| title.starts_with("Merge: ") && title.ends_with("is this right?")),
-    },
-    Fault {
         name: "a request with one step is judged twice",
         sequence: "Example `todo-bot`: the only step of a request waits for a review and gets \"Good\"; then the request with the same title is ready and wants \"Good\" again.",
         owner: "decision core (branch factory-core)",
@@ -365,6 +357,8 @@ fn thirty_days() {
         time.sleep_until(next);
     }
     assert!(seen.unknown.is_empty(), "went wrong, and nothing that the month did causes it: {:#?}", seen.unknown);
+    let again: Vec<_> = seen.questions.iter().filter(|title| title.starts_with("Merge: ") && title.ends_with("is this right?")).collect();
+    assert!(again.is_empty(), "the yes to the start of a merge is asked for again: {again:?}");
     println!("questions \"the Planner found no step\" in the month: {}", seen.no_step.values().sum::<usize>());
     assert!(seen.no_step.is_empty() || FAULTS.iter().any(|fault| fault.name == FULL_PLAN), "{:?}", seen.no_step);
     assert_eq!(seen.paused, 0, "paused on a day without a damaged file");

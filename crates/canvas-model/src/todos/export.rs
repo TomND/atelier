@@ -146,7 +146,7 @@ fn digest_line(book: &TodoBook, todo: &Todo) -> String {
     line
 }
 
-fn counts_line(todos: &[&Todo]) -> String {
+fn counts_line(todos: &[&Todo], left: Left) -> String {
     let count = |s: Status| todos.iter().filter(|t| t.status == s).count();
     let open = todos.iter().filter(|t| t.status.open()).count();
     format!(
@@ -156,7 +156,7 @@ fn counts_line(todos: &[&Todo]) -> String {
         count(Status::InProgress),
         count(Status::InReview),
         count(Status::Proposed),
-        count(Status::Done)
+        count(Status::Done) + left.counts(true).0
     )
 }
 
@@ -176,7 +176,7 @@ pub fn group_summary(book: &TodoBook, group: &str) -> Option<String> {
         let todos: Vec<&Todo> = book.todos.iter().filter(|t| t.archived_ms.is_none() && lanes.contains(&t.board)).collect();
         let subs: Vec<String> = book.sub_boards(&board.id).iter().map(|b| b.name.clone()).collect();
         out.push_str(&format!("\n## {} ({}){}\n\n", board.name, board.prefix, if subs.is_empty() { String::new() } else { format!(" · swimlanes: {}", subs.join(", ")) }));
-        out.push_str(&format!("{}{}\n", counts_line(&todos), board.wip.map(|w| format!(" · WIP limit {w}")).unwrap_or_default()));
+        out.push_str(&format!("{}{}\n", counts_line(&todos, book.left_from(&board.id)), board.wip.map(|w| format!(" · WIP limit {w}")).unwrap_or_default()));
         let policy = book.root(&board.id).map(|r| r.policy).unwrap_or_default();
         out.push_str(&format!(
             "Agents: {}; close steps with proof; goals and requests are the user's (submit them for review).\n",
@@ -235,7 +235,7 @@ pub fn canvas_summary(book: &TodoBook, groups: &BTreeMap<String, String>) -> Str
             board.prefix,
             if subs.is_empty() { String::new() } else { format!(", swimlanes: {}", subs.join(", ")) },
             if linked.is_empty() { "no canvas group".to_owned() } else { format!("groups: {}", linked.join(", ")) },
-            counts_line(&todos),
+            counts_line(&todos, book.left_from(&board.id)),
             blocked,
             book.ready(Some(&board.id)).len()
         ));

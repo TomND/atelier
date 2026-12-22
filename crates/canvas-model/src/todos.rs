@@ -41,7 +41,7 @@ pub use levels::{Via, default_level, parent_allowed};
 pub use markdown::{Imported, import_markdown, mirror_markdown};
 pub use ops::{Applied, Ctx, NewTodo, TodoEvent, TodoOp, TodoUpdate, date};
 pub use rules::{Ask, Checked, Entry, Facts, check_proof, entry, may};
-pub use upkeep::{ARCHIVE_DAYS, CLOSED_PR, LEAVE_DAYS, LEAVE_OLD_DAYS};
+pub use upkeep::{ARCHIVE_DAYS, CLOSED_PR, LEAVE_DAYS, Left};
 pub use work::{DoneLine, DoneState, Lane, Level, MAX_APPLIED, Migration, Origin, Proof, RequestedBy, Suggestion, TicketState, Verdict, VerdictKind, WorkRefs};
 
 /// The book's format version. Bump it when a change adds data an older
@@ -723,6 +723,9 @@ pub struct Todo {
     /// The factory made it (no operation sets this).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub made: Option<Made>,
+    /// What was directly under it and left the book.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<Left>,
 }
 
 impl Todo {
@@ -811,6 +814,9 @@ pub struct TodoBook {
     /// first (the last [`MAX_APPLIED`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub applied: Vec<String>,
+    /// Board → what left the book from it ([`TodoBook::leave`]).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub left: BTreeMap<String, Left>,
 }
 
 fn first_version() -> u32 {
@@ -819,7 +825,7 @@ fn first_version() -> u32 {
 
 impl Default for TodoBook {
     fn default() -> Self {
-        TodoBook { version: VERSION, rev: 0, boards: Vec::new(), todos: Vec::new(), seq: BTreeMap::new(), settings: TodoSettings::default(), migration: None, applied: Vec::new() }
+        TodoBook { version: VERSION, rev: 0, boards: Vec::new(), todos: Vec::new(), seq: BTreeMap::new(), settings: TodoSettings::default(), migration: None, applied: Vec::new(), left: BTreeMap::new() }
     }
 }
 /// A prefix: 2 to 5 uppercase ASCII letters.
@@ -1174,6 +1180,7 @@ impl TodoBook {
         lanes.extend(self.sub_boards(&root.id));
         let todos: Vec<&Todo> = self.todos_in(&root.id).filter(|t| t.archived_ms.is_none() && (shown == Shown::All || !matches!(t.level, Level::Goal | Level::Request))).collect();
         let any = |s: Status| todos.iter().any(|t| t.status == s);
+        let (gone, gone_canceled) = self.left_from(&root.id).counts(shown == Shown::All);
         let mut statuses = Vec::new();
         if any(Status::Proposed) || root.policy.agent_adds == AddPolicy::Proposed {
             statuses.push(Status::Proposed);
@@ -1190,7 +1197,7 @@ impl TodoBook {
                         cell
                     })
                     .collect();
-                let count = cells.iter().map(Vec::len).sum();
+                let count = cells.iter().map(Vec::len).sum::<usize>() + if status == Status::Done { gone } else { 0 };
                 let wip = (status == Status::InProgress).then_some(root.wip).flatten();
                 Column { status, name: root.status_name(status), cells, count, wip, over: wip.is_some_and(|w| self.in_progress(&root.id) > w as usize), collapsed: status == Status::Done }
             })
@@ -1199,7 +1206,7 @@ impl TodoBook {
             board: root,
             lanes,
             columns,
-            canceled: todos.iter().filter(|t| t.status == Status::Canceled).count(),
+            canceled: todos.iter().filter(|t| t.status == Status::Canceled).count() + gone_canceled,
             blocked: todos.iter().filter(|t| !t.status.closed() && self.is_blocked(t)).count(),
         })
     }
