@@ -1055,6 +1055,7 @@ mod tests {
     /// A factory whose slow mode has no places, in its slow mode.
     fn resting(budget: ProgramBudget) -> View {
         let mut file = spec();
+        file.base.budget.turbo_until = None;
         file.more.budget.get_mut("claude").unwrap().modes = vec![(BudgetMode::Slow, ModeSpec { places: Some(0), ..ModeSpec::default() })];
         let agent = LoopRun::Agent { agent: "builder".into(), prompt: "prompts/links.md".into() };
         file.base.loops.push(LoopSpec { id: "links".into(), name: "Broken links".into(), every_ms: Some(2 * HOUR), run: agent, ..file.base.loops[0].clone() });
