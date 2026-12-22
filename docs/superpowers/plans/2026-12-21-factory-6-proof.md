@@ -47,7 +47,7 @@
 - [ ] **Step 1: Write the failing test** `thirty_days`: the three examples in one service with a fast clock, 5,000 runs, a service kill each simulated day, a sleep of three days, a full disk for one hour, one unreadable file each day. At the end:
   - no step started twice, no request lost, each brief sent one time for each day;
   - memory of the service grows less than 50 MB after day 5; the store of each factory is under 64 MB;
-  - a page message only when something changed; the largest page is under 256 KB;
+  - a page message only when something changed, and at most one sign of life a minute for all factories together; the largest page is under 256 KB;
   - no process is left.
 - [ ] **Step 2:** Run it → read the numbers. **Step 3:** Correct what fails in the product. **Step 4:** PASS. **Step 5:** Commit `A month in the life of three factories`.
 
