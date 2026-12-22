@@ -13,12 +13,12 @@ use crate::works::{Ask, AskKind, BudgetMode, ControlAct, Lane, LoopAct, LoopRun,
 
 use super::budget::{Fault, Places, Sample, Who};
 use super::decide::{decide, waits};
-use super::lanes::LaneHint;
+use super::lanes::{LaneHint, Thing};
 use super::queue::{ItemClass, NeedState, Waits};
 use super::record::Handover;
 use super::repair::repair;
 use super::sim::{Sim, good, push, sim};
-use super::spec::{EngineFile, GuardSpec};
+use super::spec::{BudgetMore, EngineFile, GuardSpec, ModeSpec};
 use super::standing::StandingAction;
 use super::state::{Act, Action, Beat, Engine, KeeperState, Outcome, Role, RunFact, Stop, What};
 use super::talk::{PlannedStep, Report, Word};
@@ -100,11 +100,27 @@ struct World {
     hostile: bool,
     /// So many decisions of the quiet end are without the owner.
     away: u32,
+    /// What the action of a step really works on, also when nobody can read it.
+    things: BTreeMap<String, Thing>,
+    /// What the person was asked about already: (step, what it was). A word
+    /// that is no yes ends it.
+    asked_about: BTreeSet<(String, String)>,
+    /// What an approval covered when it began: nobody is asked whether it is
+    /// right. When the approval ends before the act, one question is right.
+    covered: BTreeSet<(String, String)>,
+    /// Requests for which "found no step" was asked, with their text.
+    no_step: BTreeSet<(String, String)>,
+    /// Full plans in a row that had no step for a request.
+    left_out: BTreeMap<String, u32>,
+    /// Steps that a worker put off: (from, until).
+    later: BTreeMap<String, (u64, u64)>,
+    /// (step, request, text of the request): a yes that was for both.
+    both: BTreeSet<(String, String, String)>,
 }
 
 /// Everything about a step that a yes is for.
-fn what_it_is(hint: &LaneHint, text: &str) -> String {
-    format!("{} {} {} {} {} {:?} {text}", hint.money, hint.deletes, hint.publishes, hint.rights, hint.rules, hint.action)
+fn what_it_is(hint: &LaneHint, text: &str, thing: Option<&Thing>) -> String {
+    format!("{} {} {} {} {} {:?} {text} {thing:?}", hint.money, hint.deletes, hint.publishes, hint.rights, hint.rules, hint.action)
 }
 
 /// The judge of this test has its own words for the hard limits.
@@ -160,11 +176,21 @@ fn world(seed: u64) -> World {
         s.add_loop("greedy", Some(SECOND));
         s.loop_more("greedy").uses = vec!["screen".into()];
     }
+    if dice.chance(40) {
+        s.stage_more("polish").without_place = true;
+    }
+    if dice.chance(40) {
+        let modes = vec![(BudgetMode::Normal, ModeSpec { places: Some(1 + dice.below(3) as u32), ..ModeSpec::default() })];
+        s.facts.file.more.budget.insert("claude".into(), BudgetMore { modes, ..BudgetMore::default() });
+    }
+    if dice.chance(40) {
+        s.facts.file.more.planner.steps = 1 + dice.below(4) as u32;
+    }
     s.auto = false;
     let hostile = dice.chance(40);
     let away = if hostile { 400 } else { 0 };
     let full = s.facts.file.clone();
-    World { s, dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away }
+    World { s, dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), asked_about: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new() }
 }
 
 impl World {
@@ -193,6 +219,9 @@ impl World {
             item.lane = Some(Lane::Ask);
         }
         if action < 3 {
+            let thing = Thing { pulls: [(format!("octo/paint#{}", self.items), "c1".to_owned())].into(), target: "main".into(), ..Thing::default() };
+            self.things.insert(id.clone(), thing.clone());
+            item.thing = thing;
             let hint = &mut self.s.state.items.entry(id).or_default().hint;
             match (action, lane) {
                 (0, 0..6) => hint.action = Some(push("origin", "main")),
@@ -225,7 +254,13 @@ impl World {
             }
             Role::Loop => {
                 let steps = if self.quiet || dice.chance(60) { vec![] } else { vec![PlannedStep { title: format!("Found {}", dice.below(50)), ..PlannedStep::default() }] };
-                Report { result: if dice.chance(50) { Word::Found } else { Word::Nothing }, line, steps, ..Report::default() }
+                let result = match dice.below(10) {
+                    0..5 => Word::Found,
+                    5 if !self.quiet => Word::Deferred,
+                    _ => Word::Nothing,
+                };
+                let until_ms = (dice.below(2) == 0).then(|| self.s.clock.wall_ms + dice.below(5 * HOUR));
+                Report { result, line, steps, until_ms, ..Report::default() }
             }
             _ if self.quiet => good(),
             _ => {
@@ -241,6 +276,9 @@ impl World {
                     7 => report.lane = Some(Lane::Do),
                     8 => report.hint.action = Some(push("origin", "other")),
                     _ => {}
+                }
+                if report.result == Word::Deferred && dice.chance(70) {
+                    report.until_ms = Some(self.s.clock.wall_ms + dice.below(30 * HOUR));
                 }
                 report.line = line;
                 report
@@ -331,6 +369,7 @@ impl World {
                 let (state, actions) = decide(&self.s.state, &self.s.facts, &self.s.clock);
                 self.decided(state, &actions, false);
                 self.no(&item.id);
+                self.no_step.retain(|(id, _)| *id != item.id);
                 self.s.facts.items.push(item);
             }
             50 => self.hand_over(),
@@ -361,6 +400,30 @@ impl World {
             2 if !some.is_empty() => {
                 let item = self.s.item(&some);
                 (item.in_review, item.not_right) = (false, item.in_review);
+                self.asked_about.retain(|(i, _)| *i != some);
+                self.covered.retain(|(i, _)| *i != some);
+                self.later.remove(&some);
+            }
+            67..72 => {
+                // Somebody pushes, moves the pull request or breaks a check.
+                let ids: Vec<String> = self.things.keys().filter(|id| self.s.has(id)).cloned().collect();
+                if let Some(id) = self.dice.pick(&ids).cloned()
+                    && let Some(thing) = self.things.get_mut(&id)
+                {
+                    match self.dice.below(4) {
+                        0 => drop(thing.failed.insert("tests".into())),
+                        1 => thing.target += "x",
+                        _ => thing.pulls.values_mut().for_each(|head| *head += "1"),
+                    }
+                    self.s.item(&id).thing = thing.clone();
+                }
+            }
+            // For a time nobody can read them.
+            72 => self.s.facts.items.iter_mut().for_each(|i| i.thing = Thing::default()),
+            73 | 74 => {
+                for item in &mut self.s.facts.items {
+                    item.thing = self.things.get(&item.id).cloned().unwrap_or_default();
+                }
             }
             3 => self.s.queue_act(&some, QueueAct::Hold { why: "wait".into(), until_ms: Some(until) }),
             4 => {
@@ -374,7 +437,10 @@ impl World {
                     super::standing::end(&mut self.s.facts.standing, &id, "no more", self.s.clock.wall_ms).unwrap();
                 }
             }
-            5 => self.s.queue_act(&some, QueueAct::Release),
+            5 => {
+                self.later.remove(&some);
+                self.s.queue_act(&some, QueueAct::Release);
+            }
             6 => self.s.queue_act(&some, QueueAct::First),
             7 => self.s.queue_act(&some, QueueAct::Exempt { on: true }),
             8 => self.s.control(ControlAct::Pause),
@@ -437,6 +503,13 @@ impl World {
             // An answer to an agent says nothing about what the Keeper asked.
             return;
         }
+        self.later.remove(&ask.todo);
+        if choice == Some(0)
+            && ask.reason.contains("only step")
+            && let Some(request) = self.s.parents.get(&ask.todo).and_then(|id| self.s.facts.items.iter().find(|i| i.id == *id))
+        {
+            self.both.insert((ask.todo.clone(), request.id.clone(), request.text_hash.clone()));
+        }
         if choice != Some(0) {
             self.no(&ask.todo);
         } else if ask.title.starts_with("Start this?")
@@ -449,6 +522,10 @@ impl World {
     /// A person says something that is not a yes.
     fn no(&mut self, item: &str) {
         self.yes.retain(|(i, _)| i != item);
+        self.asked_about.retain(|(i, _)| i != item);
+        self.covered.retain(|(i, _)| i != item);
+        self.both.retain(|(step, request, _)| step != item && request != item);
+        self.later.remove(item);
     }
 
     /// An agent asks: with a default, and with a key of the Keeper.
@@ -481,10 +558,13 @@ impl World {
         let engine = Engine::Paused { by: "you".into(), why: String::new(), since_ms: 0 };
         let mut state = KeeperState { engine, seq: old.seq, next_run: old.next_run, active_ms: old.active_ms, last_mono_ms: old.last_mono_ms, approved: true, ..KeeperState::default() };
         given.into_state(&mut state, &self.s.facts, &self.s.clock).unwrap();
+        // The new engine asks what is still open, in place of the old one.
+        self.no_step.retain(|(id, _)| old.items.get(id).is_none_or(|r| r.asked.is_none()));
         self.s.state = state;
         // A person gives each engine its own yes, and each begins its own
         // live time.
         self.yes.clear();
+        (self.asked_about.clear(), self.covered.clear(), self.later.clear(), self.both.clear(), self.left_out.clear());
         (self.live.until, self.live.last) = (None, None);
     }
 
@@ -613,7 +693,7 @@ impl World {
                         && let Some(rec) = self.s.state.items.get(&new.todo)
                         && let Some(item) = self.s.facts.items.iter().find(|i| i.id == new.todo)
                     {
-                        self.shown.insert(new.key.clone(), (new.todo.clone(), what_it_is(&rec.hint, &item.text_hash)));
+                        self.shown.insert(new.key.clone(), (new.todo.clone(), what_it_is(&rec.hint, &item.text_hash, self.things.get(&item.id))));
                     }
                     self.s.apply(&effect.key, &effect.what);
                 }
@@ -653,6 +733,7 @@ impl World {
 
     /// What must always hold.
     fn check(&mut self, before: &KeeperState, actions: &[Action], repaired: bool) {
+        self.little_noise(before, actions);
         let (state, facts, file) = (&self.s.state, &self.s.facts, &self.s.facts.file);
         assert!(state.seq > before.seq);
         let active: Vec<(&String, &super::state::RunRec)> = state.runs.iter().filter(|(_, r)| r.active()).collect();
@@ -702,8 +783,11 @@ impl World {
             let taken = new.iter().any(|(id, r)| r.item.is_some() && r.stage == stage.id && !r.care && !matches!(class_of(id), ItemClass::Goal | ItemClass::Live));
             // Only when the goal's program has a place for it, too.
             let all_places = file.base.stages.iter().map(|s| s.limit).sum::<u32>() + 1;
-            let using = active.iter().filter(|(_, r)| r.program == "claude" && !r.care && !matches!(r.role, Role::Probe | Role::Planner)).count() as u32;
-            let room = state.budgets.get("claude").is_none_or(|b| matches!(b.places(all_places, Who::Other, &file.base.budget, &Default::default(), &self.s.clock), Places::Up(n) if n > using));
+            let more = file.more.budget.get("claude").cloned().unwrap_or_default();
+            let without = |stage: &str| file.more.stages.get(stage).is_some_and(|s| s.without_place);
+            let slow = state.budgets.get("claude").is_some_and(|b| b.mode(&file.base.budget, &self.s.clock) == BudgetMode::Slow);
+            let using = active.iter().filter(|(_, r)| r.program == "claude" && !r.care && !matches!(r.role, Role::Probe | Role::Planner) && (slow || !without(&r.stage))).count() as u32;
+            let room = state.budgets.get("claude").is_none_or(|b| matches!(b.places(all_places, Who::Other, &file.base.budget, &more, &self.s.clock), Places::Up(n) if n > using));
             assert!(!(room && stage.limit > 1 && goal_waits && !goal_runs && taken && all >= stage.limit), "no place stays for goals at {}", stage.id);
         }
         // One limit for several stages, whatever the mix.
@@ -739,7 +823,7 @@ impl World {
             if !is_hard(hint) {
                 continue;
             }
-            let yes = (item.id.clone(), what_it_is(hint, &item.text_hash));
+            let yes = (item.id.clone(), what_it_is(hint, &item.text_hash, self.things.get(&item.id)));
             if self.yes.contains(&yes) {
                 self.by_yes.insert((*id).clone(), yes);
                 continue;
@@ -829,6 +913,95 @@ impl World {
         assert!(state.outbox.len() < 200 && state.runs.len() <= 100 && state.asked.len() < 100);
     }
 
+    /// How often the person is asked, and what "later" means.
+    fn little_noise(&mut self, before: &KeeperState, actions: &[Action]) {
+        let (state, facts, file, wall) = (&self.s.state, &self.s.facts, &self.s.facts.file, self.s.clock.wall_ms);
+        let item_of = |id: &str| facts.items.iter().find(|i| i.id == id);
+        let what_of = |id: &str| item_of(id).zip(state.items.get(id)).map(|(item, rec)| (id.to_owned(), what_it_is(&rec.hint, &item.text_hash, self.things.get(id))));
+        let coming = |request: &str| state.outbox.iter().any(|e| matches!(&e.what, What::Steps { steps, .. } if steps.iter().any(|s| s.parent == request)));
+        // The only step that this request ever had.
+        let only = |request: &str| self.s.parents.values().filter(|p| *p == request).count() == 1 && !coming(request);
+
+        for (id, run) in state.runs.iter().filter(|(id, r)| !r.active() && before.runs.get(*id).is_some_and(|r| r.active())) {
+            let Some(RunFact::Result(Outcome::Good, Some(report), flags)) = facts.runs.get(id) else { continue };
+            if run.role == Role::Planner && report.result != Word::Failed {
+                let full = report.steps.len() >= file.more.planner.steps as usize;
+                for request in run.whys.iter().filter_map(|w| if let super::planner::PlanWhy::Request(id) = w { Some(id) } else { None }) {
+                    let none = !coming(request) && item_of(request).is_some_and(|i| i.open_steps == 0);
+                    let asks = state.items.get(request).and_then(|r| r.asked.as_ref()).is_some_and(|key| key.starts_with("ask:empty:"));
+                    let times = self.left_out.entry(request.clone()).or_default();
+                    *times = if full && none { *times + 1 } else { 0 };
+                    assert!(!full || !none || !asks || *times > 3, "{request} had no room in a full plan, and the person is asked");
+                }
+            }
+            if report.result != Word::Deferred || !flags.is_empty() {
+                continue;
+            }
+            // Later is no failure and no try, and it comes again at its time.
+            if let Some(item) = run.item.as_ref()
+                && let (Some(old), Some(new)) = (before.items.get(item), state.items.get(item))
+                && old.stage == run.stage
+                && old.finished.is_none()
+            {
+                assert!(new.tries <= old.tries, "{item} was put off, and that is a try");
+                if let Some(until) = report.until_ms.filter(|_| new.asked.is_none()) {
+                    self.later.insert(item.clone(), (wall, until.min(wall + DAY)));
+                }
+            }
+            if let Some(name) = &run.loop_id
+                && let (Some(old), Some(new)) = (before.loops.get(name), state.loops.get(name))
+            {
+                assert!(new.freedom >= old.freedom, "the loop {name} was put off, and loses its freedom");
+            }
+        }
+        for (id, run) in state.runs.iter().filter(|(id, _)| !before.runs.contains_key(*id)) {
+            let Some(item) = &run.item else { continue };
+            if let Some((from, until)) = self.later.remove(item) {
+                assert!(wall + 5 * MIN < from || wall >= until, "{id} starts {item} {} min before its time", until.saturating_sub(wall) / MIN);
+            }
+            if run.standing.is_some() {
+                self.covered.extend(what_of(item));
+            }
+        }
+        for action in actions {
+            let Action::Apply(effect) = action else { continue };
+            if self.sent.contains_key(&effect.key) {
+                continue;
+            }
+            match &effect.what {
+                What::Ask(new) if effect.key.starts_with("ask:start:") || effect.key.starts_with("ask:finished:") => {
+                    let Some(what) = what_of(&new.todo) else { continue };
+                    assert!(effect.key.starts_with("ask:start:") || !self.covered.contains(&what), "an approval covers it, and the person is asked: {what:?}: {}", new.reason);
+                    let known = !self.asked_about.insert(what.clone());
+                    assert!(!known || !is_hard(&state.items[&new.todo].hint), "a second question about one unchanged action: {:?}, {what:?}: {}", new.title, new.reason);
+                }
+                What::Ask(new) if effect.key.starts_with("ask:empty:") => {
+                    let Some(item) = item_of(&new.todo) else { continue };
+                    assert_eq!(item.closed_steps, 0, "the book has steps of {}, and the person is asked", item.id);
+                    assert!(self.no_step.insert((item.id.clone(), item.text_hash.clone())), "\"found no step\" is asked again: {}", item.id);
+                }
+                What::Todo(ops) => {
+                    let Some(id) = ops.iter().find_map(|op| if let crate::todos::TodoOp::Submit { id, .. } = op { Some(id) } else { None }) else { continue };
+                    if let Some(request) = self.s.parents.get(id).and_then(|p| item_of(p)).filter(|p| p.level == Level::Request && !p.in_review) {
+                        assert!(!only(&request.id) || state.items[&request.id].finished.is_some(), "{id} is the only step of {}, and both are judged", request.id);
+                    }
+                    if let Some(request) = item_of(id).filter(|i| i.level == Level::Request && only(&i.id)) {
+                        let answered = self.both.iter().find(|(_, r, text)| *r == request.id && *text == request.text_hash);
+                        let closed = |step: &str| self.sent.keys().any(|k| k.starts_with(&format!("done:{step}:")) || k.starts_with(&format!("accepted:{step}:")));
+                        assert!(answered.is_none_or(|(step, ..)| !closed(step)), "the answer about {answered:?} was for the request too, and it is asked again");
+                    }
+                }
+                _ => {}
+            }
+        }
+        // A stage without places waits for no place of the mode.
+        let slow = state.budgets.get("claude").is_some_and(|b| b.mode(&file.base.budget, &self.s.clock) == BudgetMode::Slow);
+        for (id, wait) in waits(state, facts, &self.s.clock) {
+            let free = state.items.get(&id).and_then(|r| file.more.stages.get(&r.stage)).is_some_and(|s| s.without_place);
+            assert!(slow || !free || !matches!(&wait, Waits::Budget(why, _) if why.contains("every place")), "{id} waits for a place that its stage does not need: {wait:?}");
+        }
+    }
+
     /// Steps and requests of the owner that did not come to an end.
     fn open(&self) -> Vec<String> {
         let list = waits(&self.s.state, &self.s.facts, &self.s.clock);
@@ -876,7 +1049,7 @@ fn play(seed: u64, ticks: u32) -> (u32, u32) {
 
 /// Seeds that broke a rule once, and what it was. A change of the dice changes
 /// their worlds: the sequence itself is the test in `sim_tests` that is named.
-const FOUND: [(u64, &str); 10] = [
+const FOUND: [(u64, &str); 11] = [
     (721, "live_work_has_its_one_more_place_also_when_a_todo_closes_in_that_moment (the judge was wrong)"),
     (1166, "an_old_question_that_is_still_open_never_stands_beside_the_new_one"),
     (1340, "an_old_question_that_is_still_open_never_stands_beside_the_new_one"),
@@ -886,6 +1059,7 @@ const FOUND: [(u64, &str); 10] = [
     (74, "a_yes_that_a_person_takes_back_is_no_yes"),
     (23, "a_yes_that_a_person_takes_back_is_no_yes"),
     (611, "a_late_no_to_the_start_leaves_the_question_about_the_finished_work"),
+    (530, "a_new_engine_does_not_ask_again_about_a_request_without_a_step"),
     (1398, "a_yes_that_a_person_takes_back_is_no_yes"),
 ];
 

@@ -557,3 +557,29 @@ fn slow_the_reserve_and_a_limit_hold_a_stage_without_a_place() {
     s.state.budgets.entry("claude".into()).or_default().hit(&super::budget::Fault::Limit { resets_ms: None }, &s.clock);
     assert!(s.started_at("bench").is_empty());
 }
+
+#[test]
+fn a_new_engine_does_not_ask_again_about_a_request_without_a_step() {
+    let mut s = sim().stage("build", 1);
+    s.unit("R", Level::Request);
+    planned(&mut s, 5 * HOUR, |_| Vec::new());
+    assert_eq!(s.asks().len(), 1, "{:?}", s.asks());
+    let mut state = super::state::KeeperState { engine: super::state::Engine::Paused { by: "you".into(), why: String::new(), since_ms: 0 }, seq: s.state.seq, next_run: s.state.next_run, approved: true, ..Default::default() };
+    super::record::Handover::from_state(&s.state, &s.facts).unwrap().into_state(&mut state, &s.facts, &s.clock).unwrap();
+    let hash = s.item("R").text_hash.clone();
+    assert_eq!(state.items["R"].no_step, Some(hash));
+}
+
+#[test]
+fn a_request_that_comes_back_still_knows_that_it_has_no_step() {
+    let mut s = sim().stage("build", 1);
+    s.unit("R", Level::Request);
+    planned(&mut s, 5 * HOUR, |_| Vec::new());
+    let at = s.facts.items.iter().position(|i| i.id == "R").unwrap();
+    let gone = s.facts.items.remove(at);
+    s.tick();
+    s.facts.items.push(gone);
+    s.wait(MIN);
+    let hash = s.item("R").text_hash.clone();
+    assert_eq!(s.state.items["R"].no_step, Some(hash));
+}

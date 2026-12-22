@@ -204,7 +204,7 @@ impl<'a> Core<'a> {
                 // It begins again, with what is known of it, and without the
                 // yes that it had.
                 (rec.settings, rec.aside, rec.hold, rec.not_before_ms) = (known.settings, known.aside, known.hold, known.not_before_ms);
-                (rec.hint, rec.seen) = (known.hint.unwrap_or_else(unknown_hint), known.seen);
+                (rec.hint, rec.seen, rec.no_step) = (known.hint.unwrap_or_else(unknown_hint), known.seen, known.no_step);
             } else if new && !item.made_by.is_empty() {
                 // The Planner or a loop made it, and what it said of it is lost.
                 rec.hint = unknown_hint();
