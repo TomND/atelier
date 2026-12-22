@@ -112,6 +112,23 @@ pub fn name_of(pid: u32) -> String {
     name.unwrap_or_else(|| "nobody can say which".into())
 }
 
+/// A process and those above it, with their programs, the nearest first. A
+/// parent is older than its child: a younger one only has its number.
+pub fn above(pid: u32) -> Vec<(u32, String)> {
+    let all: std::collections::HashMap<u32, (u32, String)> = process::process_entries().into_iter().map(|(id, parent, name)| (id, (parent, name))).collect();
+    let (mut chain, mut at) = (Vec::new(), pid);
+    while let Some((parent, name)) = all.get(&at)
+        && chain.len() < 64
+    {
+        chain.push((at, name.clone()));
+        if *parent == 0 || *parent == at || !process::process_start_ms(*parent).zip(process::process_start_ms(at)).is_some_and(|(p, c)| p <= c) {
+            break;
+        }
+        at = *parent;
+    }
+    chain
+}
+
 /// The run of any factory of the data home that `pid` belongs to. It finds
 /// the processes under the runner, and those that the runner has seen; a
 /// program that hides from its runner is not found.
@@ -181,6 +198,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         assert!(spawn::claim(&dir, &Claim { v: 1, pid, identity: process::identity(pid).unwrap(), at_ms, ..Claim::default() }).unwrap());
         dir
+    }
+
+    #[test]
+    fn the_processes_above_one_are_found() {
+        let child = Sleeper::new();
+        let chain: Vec<u32> = above(child.0.id()).into_iter().map(|(pid, _)| pid).collect();
+        assert_eq!(chain[..2], [child.0.id(), std::process::id()]);
+        assert!(above(u32::MAX - 1).is_empty());
     }
 
     #[test]

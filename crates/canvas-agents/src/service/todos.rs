@@ -898,11 +898,12 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     // A page that shows a canvas can change its book, also when another one was
     // opened last. The todo panel shows the last one only, and names no request.
     let asked = value["request"].as_str().filter(|r| !r.is_empty());
-    // Any program of this user can open this connection; a run of a factory is
-    // no person: its "Good" would be a verdict on its own work.
-    let run = client.peer_pid.and_then(|pid| crate::works::helpers::run_of(&shared.instance.home, pid));
-    let (refused, events) = if run.is_some() {
-        (Some("Todo change refused: only a person does this in a window; a run of a factory uses `atelier todo`".to_owned()), Vec::new())
+    // Any program of this user can open this connection; an agent is no
+    // person: its "Good" would be a verdict on its own work.
+    let who = super::who::of(shared, client);
+    let (refused, events) = if who.is_agent() {
+        log(&shared.instance, &format!("todos: refused a change from a window through {}", who.words()));
+        (Some("Todo change refused: only a person does this in a window; an agent uses `atelier todo`. (If you are the person: an agent started this window, so open Atelier yourself.)".to_owned()), Vec::new())
     } else if asked.is_some() && own.canvas != routing.canvas && value["canvas"].as_str() == Some(own.canvas.as_str()) && crate::doc::valid_canvas_id(&own.canvas) {
         window_op_elsewhere(shared, &own, value, now_ms())
     } else {

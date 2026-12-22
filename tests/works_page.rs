@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use canvas_common::paths::Instance;
-use canvas_common::protocol::{CAP_WORKS, ClientMsg, ServiceMsg};
+use canvas_common::protocol::{CAP_WORKS, ClientMsg, LaunchKind, ServiceMsg};
 use canvas_core::conn::{self, ClientSession, Conn, ConnOptions, ConnTarget};
 use canvas_model::works::{FactoryPage, Msg, NeedKind, PageSource, RunState, WorksPage, key};
 use serde_json::{Value, json};
@@ -34,17 +34,21 @@ impl Sandbox {
     /// The service, and a window that shows factory pages.
     fn start(&self, worker: &Value) -> Window {
         let (copilot, worker) = (self.root.join("copilot").display().to_string(), worker.to_string());
-        let env = [("COPILOT_HOME", copilot.as_str()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_SELFTEST", "1"), ("ATELIER_FAKE_WORKER", worker.as_str())];
+        let env = [("COPILOT_HOME", copilot.as_str()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_SELFTEST", "1"), ("ATELIER_FAKE_WORKER", worker.as_str()), ("ATELIER_LISTEN", "127.0.0.1:0")];
         conn::spawn_service_exe(Path::new(EXE), &self.instance, &env).unwrap();
         self.window()
     }
 
     /// One more window of the service that runs.
     fn window(&self) -> Window {
+        self.window_at(&ConnTarget::Local(self.instance.clone()))
+    }
+
+    fn window_at(&self, target: &ConnTarget) -> Window {
         let end = Instant::now() + Duration::from_secs(60);
         let options = ConnOptions { caps: CAP_WORKS, ..ConnOptions::default() };
         loop {
-            match conn::open(&ConnTarget::Local(self.instance.clone()), &options, &ClientSession::new()) {
+            match conn::open(target, &options, &ClientSession::new()) {
                 Ok(conn) => return Window { conn, page: WorksPage::default(), answers: Vec::new() },
                 Err(e) => assert!(Instant::now() < end, "no service: {e:#}"),
             }
@@ -225,6 +229,89 @@ fn from_the_approval_on_the_page_to_good() {
     window.factory("the end of the request", |page| (page.ready.is_empty() && page.requests.is_empty()).then_some(()));
     let starts = |name: &str| std::fs::read_to_string(sandbox.root.join(name)).unwrap_or_default().lines().count();
     assert_eq!(starts("builds"), 1, "one step, one run");
+}
+
+/// Who is at the other end decides: the window on this computer and a paired
+/// device are the person, a connection that names no program may only do what
+/// is safe, and what an agent started is an agent.
+#[test]
+fn only_a_known_person_gives_power() {
+    let sandbox = Sandbox::new();
+    let program = |name: &str| {
+        let path = sandbox.root.join("bin").join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(EXE, &path).unwrap();
+        path.display().to_string()
+    };
+    let (agent, other) = (program("claude"), program("paintd"));
+    let folder = sandbox.root.join("Paint app");
+    std::fs::write(folder.join(".canvas").join("factory.yaml"), yaml(Path::new(&agent), ["one", "two"])).unwrap();
+    // Two programs in terminals of the service press "Resume" as a window does.
+    let press = |name: &str, line: Value| {
+        let (home, sessions) = (sandbox.root.join("home"), sandbox.root.join("copilot").join("session-state"));
+        json!({ "press": { "instance": sandbox.instance.name, "home": home, "sessions": sessions, "line": line, "to": sandbox.root.join(name) } })
+    };
+    let factory = key(CANVAS, "g1");
+    let op = |act: &str| json!({ "op": "control", "factory": factory, "act": { "do": act } });
+    let line = |request: &str| json!({ "action": "works", "request": request, "op": op("resume") });
+    let worker = json!({ "of": { "agent-presses": press("agent.json", line("by-agent")), "other-presses": press("other.json", line("by-other")) } });
+    let mut window = sandbox.start(&worker);
+    window.conn.tx.send(ClientMsg::Routing { json: routing(CANVAS, "g1", "Paint", &folder) }).unwrap();
+    window.send(json!({ "action": "todos", "op": { "op": "add_board", "name": "Paint", "prefix": "PNT", "parent": null, "groups": ["g1"], "x": null, "y": null } }));
+    let offer = window.until("the file on the page", |page| page.unconnected.iter().find(|one| one.group == "g1" && !one.fingerprint.is_empty()).cloned());
+
+    // `--remote loopback`: the common token over TCP.
+    let port = conn::listening_port(&sandbox.instance).expect("it listens");
+    let mut loopback = sandbox.window_at(&ConnTarget::Loopback(sandbox.instance.clone()));
+    let refused = |window: &mut Window, op: Value| {
+        let (ok, message) = window.op(op.clone());
+        assert!(!ok && message.contains("on the computer where Atelier runs") && message.contains("paired"), "{op}: {message}");
+    };
+    let connect = json!({ "op": "connect", "group": "g1", "fingerprint": offer.fingerprint });
+    refused(&mut loopback, connect.clone());
+    window.does(connect);
+    window.factory("the factory", |page| (page.source == PageSource::Engine && page.state == RunState::Idle).then_some(()));
+    // What is safe goes on, and what a person did there with todos too.
+    loopback.does(op("pause"));
+    loopback.does(op("resume"));
+    let add = |title: &str| json!({ "op": "add", "board": "PNT", "title": title, "status": "backlog", "level": "step" });
+    let (ok, why) = loopback.todo(CANVAS, add("Over TCP"));
+    assert!(ok, "{why}");
+    loopback.does(op("stop_now"));
+    refused(&mut loopback, op("resume"));
+    refused(&mut loopback, json!({ "op": "answer", "factory": factory, "need": "q1", "rev": 1, "choice": 0 }));
+    refused(&mut loopback, json!({ "op": "take_over", "factory": factory, "handover": {} }));
+
+    // A device that the person paired has a secret of its own.
+    window.conn.tx.send(ClientMsg::Rpc { id: 7, json: json!({ "PairCode": { "name": "Test phone" } }).to_string() }).unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    let code = loop {
+        assert!(Instant::now() < end, "no code");
+        if let Ok(ServiceMsg::RpcReply { id: 7, json }) = window.conn.rx.recv_timeout(Duration::from_millis(100)) {
+            break serde_json::from_str::<Value>(&json).unwrap()["Pairing"]["code"].as_str().expect("a code").to_owned();
+        }
+    };
+    let addr = format!("127.0.0.1:{port}");
+    let (id, secret) = conn::pair(&addr, &code, "Test phone").unwrap();
+    let mut phone = sandbox.window_at(&ConnTarget::Tcp { addr, remote_id: Some(id), secret });
+    phone.does(op("resume"));
+    let (ok, why) = phone.todo(CANVAS, add("From the phone"));
+    assert!(ok, "{why}");
+    let log = std::fs::read_to_string(sandbox.instance.log_path()).unwrap();
+    assert!(log.contains("through the paired device \"Test phone\""), "{log}");
+
+    // The same press from two terminals: below an agent program, and below another one.
+    for (id, program, name) in [("t-agent", &agent, "agent"), ("t-other", &other, "other")] {
+        let kind = LaunchKind::Command { program: program.clone(), args: vec!["-p".into(), format!("{name}-presses")] };
+        window.conn.tx.send(ClientMsg::Launch { id: id.into(), kind, cwd: folder.display().to_string(), cols: 100, rows: 30 }).unwrap();
+        let file = sandbox.root.join(format!("{name}.json"));
+        let end = Instant::now() + Duration::from_secs(40);
+        while !file.exists() {
+            assert!(Instant::now() < end, "{name} got no answer: {}", std::fs::read_to_string(sandbox.instance.log_path()).unwrap());
+            window.take();
+        }
+        let said = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(said.contains("only a person can do this"), name == "agent", "{name}: {said}");
+    }
 }
 
 /// A factory with a planner and a builder, two controls in this order, and no

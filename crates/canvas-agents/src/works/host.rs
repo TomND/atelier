@@ -17,7 +17,8 @@ use canvas_model::works::keeper::watched;
 use canvas_model::works::keeper::asks::{Asks, is_open};
 use canvas_model::works::keeper::standing::StandingAction;
 use canvas_model::works::keeper::state::{Act, Engine as Course, Facts, KeeperState, PersonAct, RunFact, RunRec};
-use canvas_model::works::{Ask, ControlAct, Finding, NewAsk, Op, QueueAct, RunState, TellKind, WatchedStatus, key};
+use canvas_model::works::ops::StandingAct;
+use canvas_model::works::{Ask, ControlAct, Finding, LoopAct, NewAsk, Op, QueueAct, RunState, TellKind, WatchedStatus, key};
 use serde_json::{Value, json};
 
 use super::engine::{Factory, Tick};
@@ -47,18 +48,38 @@ pub enum Via {
     Terminal,
     /// A session, or a run of a factory.
     Agent(String),
+    /// A connection over TCP with the common token: nobody can say which
+    /// program it is.
+    Network,
 }
+
+/// What a connection without a name is told.
+pub const WHERE: &str = "This connection does not say which program it is, so it cannot give power or decide for you. Do it in a window on the computer where Atelier runs, or on a device that you paired (`atelier remote pair`). Nothing was changed.";
 
 /// Whether `op` may come from there: what gives power, and what a person
 /// decides, only from a window. Less work is always allowed.
 pub fn allowed(op: &Op, via: &Via) -> Result<(), String> {
     match (via, op) {
         (Via::Window, _) => Ok(()),
+        (Via::Network, op) => if gives_power(op) { Err(WHERE.into()) } else { Ok(()) },
         (_, Op::Control { act: ControlAct::Pause | ControlAct::StopNow, .. }) => Ok(()),
         (_, Op::Tell { .. }) => Ok(()),
         // The core allows an agent only its own step.
         (_, Op::Queue { act: QueueAct::Hold { .. }, .. }) => Ok(()),
-        _ => Err("only a person can do this, in a window of Atelier".into()),
+        _ => Err("only a person can do this, in a window of Atelier that no agent started".into()),
+    }
+}
+
+/// What decides for the person or lets the factory do more. To resume after a
+/// stop is one of these too, but only the host knows of the stop.
+fn gives_power(op: &Op) -> bool {
+    match op {
+        Op::Answer { .. } | Op::Approve { .. } | Op::Connect { .. } | Op::ConnectTask { .. } | Op::TakeOver { .. } | Op::Example { .. } => true,
+        Op::Offer { accept, .. } => *accept,
+        Op::Standing { act, .. } => matches!(act, StandingAct::Grant { .. }),
+        Op::Loop { act, .. } => *act == LoopAct::Up,
+        Op::Control { act, .. } => *act == ControlAct::EndEmergency,
+        _ => false,
     }
 }
 
@@ -331,7 +352,7 @@ impl Host {
             }
             Err(why) => self.service.log(&format!("the answers to requests: {why}")),
         }
-        let reply = Reply::from(allowed(op, via).and_then(|()| self.done(request, op, via, by, canvas)));
+        let reply = Reply::from(allowed(op, via).and_then(|()| self.may_resume(op, via)).and_then(|()| self.done(request, op, via, by, canvas)));
         let kept = self.answers.change(None, |known| {
             known.push((request.to_owned(), reply.clone()));
             let over = known.len().saturating_sub(MAX_ANSWERS);
@@ -341,6 +362,20 @@ impl Host {
             self.service.log(&why);
         }
         reply
+    }
+
+    /// The end of a stop needs a person that is known. A stop of which nobody
+    /// can say anything counts as one.
+    fn may_resume(&self, op: &Op, via: &Via) -> Result<(), String> {
+        let Op::Control { factory, act: ControlAct::Resume } = op else { return Ok(()) };
+        let stopped = || match self.factories.get(factory) {
+            Some((_, One::Runs(open))) => {
+                let state = open.factory.state();
+                state.emergency || !matches!(state.engine, Course::Running | Course::Paused { .. })
+            }
+            _ => true,
+        };
+        if *via == Via::Network && stopped() { Err(WHERE.into()) } else { Ok(()) }
     }
 
     fn done(&mut self, request: &str, op: &Op, via: &Via, by: &Actor, canvas: &str) -> Result<String, String> {
@@ -354,7 +389,7 @@ impl Host {
         }
         let key = factory_of(op).unwrap_or_default().to_owned();
         if let Op::Tell { kind, text, .. } = op {
-            let from = if *via == Via::Window { todos::Via::Window } else { todos::Via::Command { as_me: false } };
+            let from = if matches!(via, Via::Window | Via::Network) { todos::Via::Window } else { todos::Via::Command { as_me: false } };
             return self.world(&key)?.tell(text, *kind == TellKind::Live, by, from, now_ms());
         }
         // A group without a factory has questions and rounds too. One that is
@@ -919,8 +954,6 @@ mod tests {
 
     use canvas_model::todos::{Ctx, Level, NewTodo, Status, TodoBook, TodoOp};
     use canvas_model::works::keeper::state::Beat;
-    use canvas_model::works::ops::StandingAct;
-    use canvas_model::works::LoopAct;
 
     use super::super::world::{BookError, Change, FILE};
     use super::*;
@@ -1053,6 +1086,28 @@ mod tests {
             }
         }
         assert!(ops.iter().all(|op| allowed(op, &Via::Window).is_ok()));
+        // Over TCP with the common token: the first six and the last ones.
+        let refused: Vec<bool> = ops.iter().map(|op| allowed(op, &Via::Network).is_err_and(|why| why == WHERE)).collect();
+        assert_eq!(refused, [true, true, true, true, true, true, false, true, false, true, false], "a resume is looked at with the state");
+        assert!(allowed(&Op::Offer { factory: factory.clone(), kind: "spacing".into(), accept: false }, &Via::Network).is_ok());
+    }
+
+    #[test]
+    fn only_a_known_person_goes_on_after_a_stop() {
+        let desks = desks("host-network");
+        let mut host = host(&desks);
+        let key = connect(&mut host, &desks, "g1");
+        host.tick();
+        let mut n = 0;
+        let mut press = |act: ControlAct, via: Via| {
+            n += 1;
+            host.op(&n.to_string(), &control(&key, act), &via, &Actor::human(), "c1")
+        };
+        // A pause is no stop.
+        assert!(press(ControlAct::Pause, Via::Network).ok && press(ControlAct::Resume, Via::Network).ok);
+        assert!(press(ControlAct::StopNow, Via::Network).ok);
+        assert_eq!(press(ControlAct::Resume, Via::Network).message, WHERE);
+        assert!(press(ControlAct::Resume, Via::Window).ok);
     }
 
     #[test]
