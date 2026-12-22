@@ -24,8 +24,8 @@ const HELP: &[(&str, &str)] = &[
     ("Click a group's background / border", "select it (arrows move, Del deletes)"),
     ("Ctrl+Z · Ctrl+Y or Ctrl+Shift+Z", "undo · redo moves, resizes, removals"),
     ("Double-click empty · right-click", "new session there · context menu"),
-    ("Keys   (? in the Notebook or Tasks shows their keys)", ""),
-    ("Ctrl+1/2/3 · Ctrl+P · Alt+N", "spaces · Go to · quick note"),
+    ("Keys   (? in another space shows its keys)", ""),
+    ("Ctrl+1…4 · Ctrl+P · Alt+N", "spaces · Go to · quick note"),
     ("Alt+←/→ or Alt+, / Alt+.", "back / forward · mouse back / forward"),
     ("N / S", "new session / subsession of the selection"),
     ("G", "group the selection (box drawn around it)"),
@@ -109,10 +109,25 @@ const TASKS_HELP: &[(&str, &str)] = &[
     ("A / D · Del", "accept / decline · cancel the todo"),
 ];
 
+/// The factory page's keys and clicks.
+const WORKS_HELP: &[(&str, &str)] = &[
+    ("Factory: the page (looking changes nothing)", ""),
+    ("↑ ↓ · PgUp PgDn · Home End · wheel", "move · scroll"),
+    ("Enter", "open the line (view only)"),
+    ("N", "the next thing that needs you"),
+    ("1 to 4", "answer with that choice (on Needs you)"),
+    ("G / B", "good / not right, on work that is ready"),
+    ("V", "calm view or working view"),
+    ("/", "tell the factory (Tab: what it is)"),
+    ("Esc", "leave the input · back to Overview"),
+    ("Factory: the sidebar", ""),
+    ("↑ ↓ · Enter", "move · open a factory or a screen"),
+];
+
 /// Every space's: moving between spaces and places, and the window.
 const SPACES_HELP: &[(&str, &str)] = &[
     ("Spaces and places", ""),
-    ("Ctrl+1/2/3 · Ctrl+P · Alt+N", "spaces · Go to · quick note"),
+    ("Ctrl+1…4 · Ctrl+P · Alt+N", "spaces · Go to · quick note"),
     ("Alt+←/→ or Alt+, / Alt+.", "back / forward · mouse back / forward"),
     ("Alt+1…9 or activity bar", "side views (Alt+1: this space's)"),
     ("F6 · Ctrl+]", "cycle focus · leave a terminal"),
@@ -127,6 +142,7 @@ pub fn help_rows(space: crate::spaces::Space) -> Vec<(&'static str, &'static str
         crate::spaces::Space::Canvas => HELP.to_vec(),
         crate::spaces::Space::Notebook => [NOTEBOOK_HELP, SPACES_HELP].concat(),
         crate::spaces::Space::Tasks => [TASKS_HELP, SPACES_HELP].concat(),
+        crate::spaces::Space::Works => [WORKS_HELP, SPACES_HELP].concat(),
     }
 }
 
@@ -324,6 +340,7 @@ fn draw_modal(app: &mut App, buf: &mut Buffer, screen: Rect, modal: &Modal, ctx:
         Modal::GoTo(goto) => draw_goto(buf, screen, goto, ctx),
         Modal::Notebook(dialog) => crate::notebook::draw_dialog(app, buf, screen, dialog, ctx),
         Modal::Tasks(dialog) => crate::tasks::draw_dialog(app, buf, screen, dialog, ctx),
+        Modal::Works(dialog) => crate::works::draw_dialog(app, buf, screen, dialog, ctx),
         Modal::SkillFolders(dialog) => crate::skill_folders::draw(app, buf, screen, dialog, ctx),
         Modal::NewAgent(dialog) => {
             // Its instructions field keeps where it scrolled and where it was drawn (the mouse maps there).

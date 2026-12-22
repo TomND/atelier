@@ -548,7 +548,7 @@ fn spaces_app() -> App {
 fn canvas_with_space_tabs_todo_chips_and_a_claimed_session() {
     let mut app = spaces_app();
     app.selected_group = Some("g-docs".into());
-    check_sized("canvas-spaces-chips", &mut app, Sections { cells: true, painted: true }, (180, 40));
+    check_sized("canvas-spaces-chips", &mut app, Sections { cells: true, painted: true }, (190, 40));
 }
 
 /// The Notebook space opened from a group's ✎ Notes chip with no backend:

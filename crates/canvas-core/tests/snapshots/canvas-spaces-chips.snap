@@ -1,48 +1,48 @@
-# canvas-spaces-chips (180x40 cells)
+# canvas-spaces-chips (190x40 cells)
 ## cells (the TUI screen)
- ◆ Atelier   ◫ Canvas  ✎ Notebook  ☑ Tasks    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   Show all nodes   −   +   ?   ⏻ Quit                                3 sessions
-    SESSIONS                     │▌                                                                │┌──────────────────────────────────────────────────────────────────────────────┐
-▌▤  / filter…                    │ ┏━ ▣ Docs · 2 ━━━━━━━━ ⟲ + passive ━ ✎ Notes ━ ☑ 4 · 2▸ · 1◇ ━━┓││ ▣ Docs                                                                       │
-                                 │ ┃                                                              ┃││ 2 sessions                                                                   │
- ◷  ▾ ▣ Docs                   2 │ ┃ ╭ Write the spec ────────────╮                               ┃││                                                                              │
-      ◧ docs                     │ ┃ │ ■ stopped                  │    ·     ·     ·     ·     ·  ┃││ NOTES                                                                        │
- ⧉    ⟲ Passive: none · + add…   │ ┃ │ canvas                     │                               ┃││ ✎ Open notes                                                                 │
-      ■ Write the spec           │ ┃ ╰─ ☑ DEC-031 ────────────────╯                               ┃││ Folder   C:\work\docs                                                        │
- ⌁    ■ Draft the docs           │ ┃     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·  ┃││ ◧ Open AI docs (ai-docs)                                                     │
-    ▾ ▣ Ideas                  1 │ ┃ ╭ Draft the docs ────────────╮                               ┃││ ◨ Open human outputs (human-outputs)                                         │
- ✦    ◧ Set folder…              │ ┃ │ ■ stopped                  │                               ┃││   Change folder…                                                             │
-      ⟲ Passive: none · + add…   │ ┃ │ canvas                     │    ·     ·     ·     ·     ·  ┃││                                                                              │
- ◈    ■ Unfiled idea             │ ┃ ╰────────────────────────────╯                               ┃││ TODOS                                                                        │
-                                 │ ┃                                                              ┃││ ☑ Open todo board · 4 open · 2 in progress · 1 proposed ◇                    │
- ⇄                               │ ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━◢││   Link todo boards…                                                          │
-                                 │                                                                 ││                                                                              │
- ≡                               │                                                                 ││ SKILLS                                                                       │
-                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·   ││ No skill folders of its own.                                                 │
- ✉                               │ ┌╌ ▣ Ideas · 1  ⟲+ ╌ ✎ Set folder… ╌ ☑ + ╌╌┐                    ││   Edit skill folders…                                                        │
-                                 │ ╎                                          ╎                    ││                                                                              │
-                                 │ ╎ ╭ Unfiled idea ──────────────╮    ·     ·╎    ·     ·     ·   ││ ⚙ Launch defaults for this group…                                            │
-                                 │ ╎ │ ■ stopped                  │           ╎                    ││                                                                              │
-                                 │ ╎ │ canvas                     │           ╎                    ││ PASSIVE SESSIONS · 0 (this group's events only)                              │
-                                 │ ╎ ╰────────────────────────────╯    ·     ·╎    ·     ·     ·   ││ None yet.                                                                    │
-                                 │ ╎                                          ╎                    ││ ⟲ + Create a passive session for this group…                                 │
-                                 │ └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌◢                    ││ ◎ Canvas-wide agents (every group) are in ◎ Agents                           │
-                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·   ││                                                                              │
-                                 │                                                                 ││ ■ Write the spec — stopped                                                   │
-                                 │                                                                 ││ ■ Draft the docs — stopped                                                   │
-                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·   ││                                                                              │
-                                 │                                                                 ││ Enter: show running terminals · R: rename · Del: delete group                │
-                                 │                                                                 ││                                                                              │
-                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·   ││                                                                              │
-                                 │                                                                 ││                                                                              │
-                                 │                                                                 ││                                                                              │
-                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·   ││                                                                              │
-                                 │                                                                 ││                                                                              │
-                                 │                                                                 ││                                                                              │
-                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·   │└──────────────────────────────────────────────────────────────────────────────┘
+ ◆ Atelier   ◫ Canvas  ✎ Notebook  ☑ Tasks  ◈ Factory    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   Show all nodes   −   +   ?   ⏻ Quit                               3 sessions
+    SESSIONS                     │▌                                                                     │┌───────────────────────────────────────────────────────────────────────────────────┐
+▌▤  / filter…                    │ ┏━ ▣ Docs · 2 ━━━━━━━━ ⟲ + passive ━ ✎ Notes ━ ☑ 4 · 2▸ · 1◇ ━━┓  ·  ││ ▣ Docs                                                                            │
+                                 │ ┃                                                              ┃     ││ 2 sessions                                                                        │
+ ◷  ▾ ▣ Docs                   2 │ ┃ ╭ Write the spec ────────────╮                               ┃     ││                                                                                   │
+      ◧ docs                     │ ┃ │ ■ stopped                  │    ·     ·     ·     ·     ·  ┃  ·  ││ NOTES                                                                             │
+ ⧉    ⟲ Passive: none · + add…   │ ┃ │ canvas                     │                               ┃     ││ ✎ Open notes                                                                      │
+      ■ Write the spec           │ ┃ ╰─ ☑ DEC-031 ────────────────╯                               ┃     ││ Folder   C:\work\docs                                                             │
+ ⌁    ■ Draft the docs           │ ┃     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·  ┃  ·  ││ ◧ Open AI docs (ai-docs)                                                          │
+    ▾ ▣ Ideas                  1 │ ┃ ╭ Draft the docs ────────────╮                               ┃     ││ ◨ Open human outputs (human-outputs)                                              │
+ ✦    ◧ Set folder…              │ ┃ │ ■ stopped                  │                               ┃     ││   Change folder…                                                                  │
+      ⟲ Passive: none · + add…   │ ┃ │ canvas                     │    ·     ·     ·     ·     ·  ┃  ·  ││                                                                                   │
+ ◈    ■ Unfiled idea             │ ┃ ╰────────────────────────────╯                               ┃     ││ TODOS                                                                             │
+                                 │ ┃                                                              ┃     ││ ☑ Open todo board · 4 open · 2 in progress · 1 proposed ◇                         │
+ ⇄                               │ ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━◢  ·  ││   Link todo boards…                                                               │
+                                 │                                                                      ││                                                                                   │
+ ≡                               │                                                                      ││ SKILLS                                                                            │
+                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·  ││ No skill folders of its own.                                                      │
+ ✉                               │ ┌╌ ▣ Ideas · 1  ⟲+ ╌ ✎ Set folder… ╌ ☑ + ╌╌┐                         ││   Edit skill folders…                                                             │
+                                 │ ╎                                          ╎                         ││                                                                                   │
+                                 │ ╎ ╭ Unfiled idea ──────────────╮    ·     ·╎    ·     ·     ·     ·  ││ ⚙ Launch defaults for this group…                                                 │
+                                 │ ╎ │ ■ stopped                  │           ╎                         ││                                                                                   │
+                                 │ ╎ │ canvas                     │           ╎                         ││ PASSIVE SESSIONS · 0 (this group's events only)                                   │
+                                 │ ╎ ╰────────────────────────────╯    ·     ·╎    ·     ·     ·     ·  ││ None yet.                                                                         │
+                                 │ ╎                                          ╎                         ││ ⟲ + Create a passive session for this group…                                      │
+                                 │ └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌◢                         ││ ◎ Canvas-wide agents (every group) are in ◎ Agents                                │
+                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·  ││                                                                                   │
+                                 │                                                                      ││ ■ Write the spec — stopped                                                        │
+                                 │                                                                      ││ ■ Draft the docs — stopped                                                        │
+                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·  ││                                                                                   │
+                                 │                                                                      ││ Enter: show running terminals · R: rename · Del: delete group                     │
+                                 │                                                                      ││                                                                                   │
+                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·  ││                                                                                   │
+                                 │                                                                      ││                                                                                   │
+                                 │                                                                      ││                                                                                   │
+                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·  ││                                                                                   │
+                                 │                                                                      ││                                                                                   │
+                                 │                                                                      ││                                                                                   │
+                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·  │└───────────────────────────────────────────────────────────────────────────────────┘
  click view · double-click/Enter start · ] [ or Ctrl+F6 recent · drag move · empty-drag pan · Shift/right-drag select · wheel pan · Alt+wheel zoom · right-click menu · ? help
 ## gpu view model
 view cursor=none modal=none banner=None
-canvas area=34,1 65x38 origin=-1,-1 scale=1 grid=true tick=0 empty=false
+canvas area=34,1 70x38 origin=-1,-1 scale=1 grid=true tick=0 empty=false
 group g-docs "Docs" icon=▣ members=2 rect=0,0 64x13 color=#e69f00 style=[fg #e69f00 +BOLD] selected=true drop_target=false automations=false folder=true
   chip " ⟲ + passive " action=Visual(GroupPassives("g-docs")) rect=22,0 13x1 fixed=false lit=false
   chip " ✎ Notes " action=Notebook(OpenGroup("g-docs")) rect=36,0 9x1 fixed=false lit=true
@@ -65,43 +65,43 @@ box c Session rect=2,18 30x4 prefix="" name="Unfiled idea"
   border=Round border_style=[fg #c9d1d9 +DIM] fill=#161b22 attention=none name_style=[fg #c9d1d9] line_style=[fg #585e66]
   selected=false focused_term=false active=false
 ## gpu screen (chrome and the model painted as text)
- ◆ Atelier   ◫ Canvas  ✎ Notebook  ☑ Tasks    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   Show all nodes   −   +   ?   ⧉   ⏻ Quit                            3 sessions
-    SESSIONS                     │▌                                                                │┌──────────────────────────────────────────────────────────────────────────────┐
-▌▤  / filter…                    │ ┏━ ▣ Docs · 2 ━━━━━━━━ ⟲ + passive ━ ✎ Notes ━ ☑ 4 · 2▸ · 1◇ ━━┓││ ▣ Docs                                                                       │
-                                 │ ┃                                                              ┃││ 2 sessions                                                                   │
- ◷  ▾ ▣ Docs                   2 │ ┃ ╭ Write the spec ────────────╮                               ┃││                                                                              │
-      ◧ docs                     │ ┃ │ ■ stopped                  │    ·     ·     ·     ·     ·  ┃││ NOTES                                                                        │
- ⧉    ⟲ Passive: none · + add…   │ ┃ │ canvas                     │                               ┃││ ✎ Open notes                                                                 │
-      ■ Write the spec           │ ┃ ╰─ ☑ DEC-031 ────────────────╯                               ┃││ Folder   C:\work\docs                                                        │
- ⌁    ■ Draft the docs           │ ┃     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·  ┃││ ◧ Open AI docs (ai-docs)                                                     │
-    ▾ ▣ Ideas                  1 │ ┃ ╭ Draft the docs ────────────╮                               ┃││ ◨ Open human outputs (human-outputs)                                         │
- ✦    ◧ Set folder…              │ ┃ │ ■ stopped                  │                               ┃││   Change folder…                                                             │
-      ⟲ Passive: none · + add…   │ ┃ │ canvas                     │    ·     ·     ·     ·     ·  ┃││                                                                              │
- ◈    ■ Unfiled idea             │ ┃ ╰────────────────────────────╯                               ┃││ TODOS                                                                        │
-                                 │ ┃                                                              ┃││ ☑ Open todo board · 4 open · 2 in progress · 1 proposed ◇                    │
- ⇄                               │ ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━◢││   Link todo boards…                                                          │
-                                 │                                                                 ││                                                                              │
- ≡                               │                                                                 ││ SKILLS                                                                       │
-                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·   ││ No skill folders of its own.                                                 │
- ✉                               │ ┌╌ ▣ Ideas · 1  ⟲+ ╌ ✎ Set folder… ╌ ☑ + ╌╌┐                    ││   Edit skill folders…                                                        │
-                                 │ ╎                                          ╎                    ││                                                                              │
-                                 │ ╎ ╭ Unfiled idea ──────────────╮    ·     ·╎    ·     ·     ·   ││ ⚙ Launch defaults for this group…                                            │
-                                 │ ╎ │ ■ stopped                  │           ╎                    ││                                                                              │
-                                 │ ╎ │ canvas                     │           ╎                    ││ PASSIVE SESSIONS · 0 (this group's events only)                              │
-                                 │ ╎ ╰────────────────────────────╯    ·     ·╎    ·     ·     ·   ││ None yet.                                                                    │
-                                 │ ╎                                          ╎                    ││ ⟲ + Create a passive session for this group…                                 │
-                                 │ └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌◢                    ││ ◎ Canvas-wide agents (every group) are in ◎ Agents                           │
-                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·   ││                                                                              │
-                                 │                                                                 ││ ■ Write the spec — stopped                                                   │
-                                 │                                                                 ││ ■ Draft the docs — stopped                                                   │
-                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·   ││                                                                              │
-                                 │                                                                 ││ Enter: show running terminals · R: rename · Del: delete group                │
-                                 │                                                                 ││                                                                              │
-                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·   ││                                                                              │
-                                 │                                                                 ││                                                                              │
-                                 │                                                                 ││                                                                              │
-                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·   ││                                                                              │
-                                 │                                                                 ││                                                                              │
-                                 │                                                                 ││                                                                              │
-                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·   │└──────────────────────────────────────────────────────────────────────────────┘
+ ◆ Atelier   ◫ Canvas  ✎ Notebook  ☑ Tasks  ◈ Factory    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   Show all nodes   −   +   ?   ⧉   ⏻ Quit                           3 sessions
+    SESSIONS                     │▌                                                                     │┌───────────────────────────────────────────────────────────────────────────────────┐
+▌▤  / filter…                    │ ┏━ ▣ Docs · 2 ━━━━━━━━ ⟲ + passive ━ ✎ Notes ━ ☑ 4 · 2▸ · 1◇ ━━┓  ·  ││ ▣ Docs                                                                            │
+                                 │ ┃                                                              ┃     ││ 2 sessions                                                                        │
+ ◷  ▾ ▣ Docs                   2 │ ┃ ╭ Write the spec ────────────╮                               ┃     ││                                                                                   │
+      ◧ docs                     │ ┃ │ ■ stopped                  │    ·     ·     ·     ·     ·  ┃  ·  ││ NOTES                                                                             │
+ ⧉    ⟲ Passive: none · + add…   │ ┃ │ canvas                     │                               ┃     ││ ✎ Open notes                                                                      │
+      ■ Write the spec           │ ┃ ╰─ ☑ DEC-031 ────────────────╯                               ┃     ││ Folder   C:\work\docs                                                             │
+ ⌁    ■ Draft the docs           │ ┃     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·  ┃  ·  ││ ◧ Open AI docs (ai-docs)                                                          │
+    ▾ ▣ Ideas                  1 │ ┃ ╭ Draft the docs ────────────╮                               ┃     ││ ◨ Open human outputs (human-outputs)                                              │
+ ✦    ◧ Set folder…              │ ┃ │ ■ stopped                  │                               ┃     ││   Change folder…                                                                  │
+      ⟲ Passive: none · + add…   │ ┃ │ canvas                     │    ·     ·     ·     ·     ·  ┃  ·  ││                                                                                   │
+ ◈    ■ Unfiled idea             │ ┃ ╰────────────────────────────╯                               ┃     ││ TODOS                                                                             │
+                                 │ ┃                                                              ┃     ││ ☑ Open todo board · 4 open · 2 in progress · 1 proposed ◇                         │
+ ⇄                               │ ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━◢  ·  ││   Link todo boards…                                                               │
+                                 │                                                                      ││                                                                                   │
+ ≡                               │                                                                      ││ SKILLS                                                                            │
+                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·  ││ No skill folders of its own.                                                      │
+ ✉                               │ ┌╌ ▣ Ideas · 1  ⟲+ ╌ ✎ Set folder… ╌ ☑ + ╌╌┐                         ││   Edit skill folders…                                                             │
+                                 │ ╎                                          ╎                         ││                                                                                   │
+                                 │ ╎ ╭ Unfiled idea ──────────────╮    ·     ·╎    ·     ·     ·     ·  ││ ⚙ Launch defaults for this group…                                                 │
+                                 │ ╎ │ ■ stopped                  │           ╎                         ││                                                                                   │
+                                 │ ╎ │ canvas                     │           ╎                         ││ PASSIVE SESSIONS · 0 (this group's events only)                                   │
+                                 │ ╎ ╰────────────────────────────╯    ·     ·╎    ·     ·     ·     ·  ││ None yet.                                                                         │
+                                 │ ╎                                          ╎                         ││ ⟲ + Create a passive session for this group…                                      │
+                                 │ └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌◢                         ││ ◎ Canvas-wide agents (every group) are in ◎ Agents                                │
+                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·  ││                                                                                   │
+                                 │                                                                      ││ ■ Write the spec — stopped                                                        │
+                                 │                                                                      ││ ■ Draft the docs — stopped                                                        │
+                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·  ││                                                                                   │
+                                 │                                                                      ││ Enter: show running terminals · R: rename · Del: delete group                     │
+                                 │                                                                      ││                                                                                   │
+                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·  ││                                                                                   │
+                                 │                                                                      ││                                                                                   │
+                                 │                                                                      ││                                                                                   │
+                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·  ││                                                                                   │
+                                 │                                                                      ││                                                                                   │
+                                 │                                                                      ││                                                                                   │
+                                 │ ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·     ·  │└───────────────────────────────────────────────────────────────────────────────────┘
  click view · double-click/Enter start · ] [ or Ctrl+F6 recent · drag move · empty-drag pan · Shift/right-drag select · wheel pan · Alt+wheel zoom · right-click menu · ? help

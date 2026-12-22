@@ -1,6 +1,6 @@
 # tasks-demo-25 (150x40 cells)
 ## cells (the TUI screen)
- ◆ Atelier   ◫  ✎  ☑   DEMO · native shells   + New   ▢ Single   ?   ⏻ Quit                                                             3 sessions
+ ◆ Atelier   ◫  ✎  ☑  ◈   DEMO · native shells   + New   ▢ Single   ?   ⏻ Quit                                                          3 sessions
     ☑ TASKS                      │▌                                                   │┌─────────────────────────────────────────────────────────────┐
 ▌☑  / filter        all types ▾  │  ┌─ Canvas App · WI ──────────────────┐ ┌─ Decomps ││ ▦ Canvas App · WI   ≡                                       │
                                  │  │ Prop 1  Back 1  Todo 2  Prog 1/2   │ │ Prop 1  B││ 1 of 6 done · ⚑ 1 blocked                                   │
@@ -39,7 +39,7 @@
                                  │                                                    ││                                                             │
                                  │                                                    ││                                                             │
                                  │                                −   25%   +   Fit   │└─────────────────────────────────────────────────────────────┘
- Ctrl+1 Canvas · Ctrl+2 Notebook · Ctrl+3 Tasks · Alt+, back · Alt+. forward · Ctrl+P go to · F6 focus · Alt+1…9 views · ? help
+ Ctrl+1 Canvas · Ctrl+2 Notebook · Ctrl+3 Tasks · Ctrl+4 Factory · Alt+, back · Alt+. forward · Ctrl+P go to · F6 focus · Alt+1…9 views · ? help
 ## gpu view model
 view cursor=none modal=none banner=None
 canvas none
