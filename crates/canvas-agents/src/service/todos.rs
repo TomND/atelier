@@ -968,7 +968,12 @@ pub(super) fn view_of(shared: &Shared, routing: &Routing) -> Option<TodoBook> {
     if hub.canvas == routing.canvas {
         return hub.unreadable.is_none().then(|| hub.book.clone());
     }
-    hub.load_book(&shared.instance.home, &routing.canvas).ok().map(|l| l.book)
+    // Only read: an old book is migrated when it is opened, not when it is looked at.
+    let path = crate::todos_cli::book_path(&shared.instance.home, &routing.canvas);
+    match hub.unwritten_book(&path) {
+        Some(text) => serde_json::from_str(text).ok(),
+        None => crate::todos_cli::try_load(&shared.instance.home, &routing.canvas).ok(),
+    }
 }
 
 /// What tells whether the book clients get changed (the canvas and the
