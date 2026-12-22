@@ -97,6 +97,19 @@ fn an_unknown_message_is_ignored() {
 }
 
 #[test]
+fn the_page_of_another_canvas_is_ignored() {
+    let (mut app, _sent) = window();
+    app.doc.canvas_id = Some("c1".into());
+    let page = |canvas: &str, sent_ms| WorksPage { canvas: canvas.into(), sent_ms, ..Default::default() };
+    receive(&mut app, page("c2", 1));
+    assert!(app.works.page.is_none());
+    for (canvas, at) in [("c1", 2), ("c2", 3), ("", 4)] {
+        receive(&mut app, page(canvas, at));
+    }
+    assert_eq!(app.works.page.as_ref().map(|p| p.sent_ms), Some(2));
+}
+
+#[test]
 fn the_factory_uses_the_whole_width() {
     let (mut app, _sent) = shown(vec![demo::paint_app()]);
     let node: crate::doc::Node = serde_json::from_value(serde_json::json!({ "id": "s", "kind": "session", "name": "S", "x": 1, "y": 1 })).unwrap();

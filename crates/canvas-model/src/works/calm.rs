@@ -33,6 +33,7 @@ pub enum News {
 pub fn news(page: &FactoryPage, now: u64) -> News {
     match page.fresh {
         Fresh::Live => {}
+        Fresh::Unknown => return News::Unknown,
         Fresh::At { ms: 0, .. } if now > 0 && page.source == PageSource::Watched => return News::Unknown,
         // A file from the future says nothing about now (a minute of drift is fine).
         Fresh::At { ms, .. } if ms > now.saturating_add(60_000) => return News::Unknown,

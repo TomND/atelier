@@ -40,6 +40,8 @@ pub enum Condition {
 /// A message of the service; one this version cannot read changes nothing.
 pub fn on_works(app: &mut App, json: &str) {
     match serde_json::from_str(json) {
+        // The page of another canvas says nothing about this window's.
+        Ok(Msg::Page(page)) if page.canvas != app.doc.canvas_id.as_deref().unwrap_or_default() => return,
         Ok(Msg::Page(page)) => {
             app.works.page = Some(page);
             app.works.arrived = Some(Instant::now());

@@ -1,0 +1,105 @@
+# A fast check for the branches of one part of a large change (`factory-*`):
+# clippy and the tests on Windows, and on macOS when the commit message has
+# [mac]. The full suite (ci.yml) runs on the branch that joins the parts.
+name: part
+
+on:
+  push:
+    branches: ['factory-*']
+
+concurrency:
+  group: part-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+  ZIG_VERSION: "0.17.0"
+  ZIG_SHA256: "b5663f69581dcf391293fbf16c06cb80d81d806545ce618b4d0bab7f0eb8c428"
+  ZIG_SHA256_MACOS: "b607e9b9234790a008116ae5bdb71c6243b84b9fb42a53a9e70fde41c06c536a"
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [clippy, test]
+    name: windows ${{ matrix.what }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: part-${{ matrix.what }}
+          cache-on-failure: true
+      - id: cache
+        uses: actions/cache@v6
+        with:
+          path: target/ghostty
+          key: ghostty-${{ hashFiles('crates/ghostty-vt-sys/vendor/CHECKSUMS.sha256') }}
+      - name: build libghostty-vt
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\zig.zip"
+          Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/zig-x86_64-windows-$env:ZIG_VERSION.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $env:ZIG_SHA256) { throw "Zig checksum mismatch" }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          $env:ZIG = "$env:RUNNER_TEMP\zig-x86_64-windows-$env:ZIG_VERSION\zig.exe"
+          cargo xtask build-ghostty
+      - if: matrix.what == 'clippy'
+        run: cargo clippy --workspace --all-targets --keep-going -- -D warnings
+      - id: test
+        if: matrix.what == 'test'
+        timeout-minutes: 40
+        run: cargo test --workspace --no-fail-fast
+      # The new text of each changed screen, to read and then commit.
+      - name: changed snapshots
+        if: ${{ failure() && matrix.what == 'test' }}
+        shell: bash
+        run: |
+          UPDATE_SNAPSHOTS=1 cargo test -p canvas-core --no-fail-fast --test '*_snapshots' || true
+          git add -AN crates/canvas-core/tests/snapshots
+          git diff --binary -- crates/canvas-core/tests/snapshots > snapshots.patch
+          wc -l snapshots.patch
+      - if: ${{ failure() && matrix.what == 'test' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: snapshots
+          path: snapshots.patch
+
+  macos:
+    if: contains(github.event.head_commit.message, '[mac]')
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      ATELIER_SECRETS: file
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: part-macos
+          cache-on-failure: true
+      - id: cache
+        uses: actions/cache@v6
+        with:
+          path: target/ghostty
+          key: part-ghostty-macos-${{ hashFiles('crates/ghostty-vt-sys/vendor/CHECKSUMS.sha256') }}
+      - name: build libghostty-vt
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          curl -sSfL "https://ziglang.org/download/$ZIG_VERSION/zig-aarch64-macos-$ZIG_VERSION.tar.xz" -o "$RUNNER_TEMP/zig.tar.xz"
+          echo "$ZIG_SHA256_MACOS  $RUNNER_TEMP/zig.tar.xz" | shasum -a 256 -c -
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          ZIG="$RUNNER_TEMP/zig-aarch64-macos-$ZIG_VERSION/zig" cargo xtask build-ghostty --target aarch64-apple-darwin
+      - name: clippy
+        run: |
+          rustup component add clippy
+          cargo clippy --workspace --all-targets -- -D warnings
+      - name: tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 40
+        run: cargo test --workspace --no-fail-fast

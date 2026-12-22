@@ -10,6 +10,8 @@ use super::{BudgetMode, DoneState, Finding, LoopAct, LoopKind, LoopResult, LoopS
 data! {
     /// Every factory of the open canvas.
     pub struct WorksPage {
+        /// The canvas's id: a window ignores the page of another canvas.
+        pub canvas: String,
         /// The service's clock when it was sent (not a change of the page).
         pub sent_ms: u64,
         /// At most 50, by name.
@@ -323,6 +325,7 @@ data! {
         /// Oldest first (30).
         pub history: Vec<LoopResult>,
         /// Oldest first (60).
+        #[serde(with = "crate::works::finite::list")]
         pub numbers: Vec<f64>,
         pub unit: String,
         pub limit: Option<f64>,
@@ -409,6 +412,7 @@ data! {
         pub mode: BudgetMode,
         /// 0 to 1 (`None`: not known).
         pub used: Option<f32>,
+        #[serde(with = "crate::works::finite::share")]
         pub reserve: f32,
         pub until_ms: u64,
         pub reason: String,
@@ -469,7 +473,8 @@ words! {
     pub enum LinkState { Ok, Late, Bad, Off, }
 }
 
-/// How old the page's facts are.
+/// How old the page's facts are. `Unknown` (a word of a newer version) is
+/// shown as not known, never as live.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "from", rename_all = "snake_case")]
 pub enum Fresh {
@@ -477,6 +482,8 @@ pub enum Fresh {
     Live,
     /// From a file written at `ms`; old after `old_after_ms`.
     At { ms: u64, old_after_ms: u64 },
+    #[serde(other)]
+    Unknown,
 }
 
 /// A place on the page that something leads to.
@@ -495,17 +502,18 @@ pub enum PageTarget {
     Unknown,
 }
 
-/// What a tile shows.
+/// What a tile shows. `value`, `done` and `of` are NaN when the sender had no
+/// number: show that it is not known, never 0.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "is", rename_all = "snake_case")]
 pub enum TileBody {
     #[default]
     None,
-    Number { value: f64, #[serde(default)] unit: String, #[serde(default)] limit: Option<f64>, #[serde(default)] text: String },
-    Graph { values: Vec<f64>, #[serde(default)] unit: String, #[serde(default)] limit: Option<f64> },
+    Number { #[serde(with = "super::finite::number")] value: f64, #[serde(default)] unit: String, #[serde(default)] limit: Option<f64>, #[serde(default)] text: String },
+    Graph { #[serde(with = "super::finite::list")] values: Vec<f64>, #[serde(default)] unit: String, #[serde(default)] limit: Option<f64> },
     Table { head: Vec<String>, rows: Vec<Vec<String>>, #[serde(default)] total: u32 },
     List { lines: Vec<ListLine>, #[serde(default)] total: u32 },
-    Progress { done: f64, of: f64, #[serde(default)] text: String },
+    Progress { #[serde(with = "super::finite::number")] done: f64, #[serde(with = "super::finite::number")] of: f64, #[serde(default)] text: String },
     Text { markdown: String },
     Pictures { items: Vec<Picture> },
     /// The answer buttons of an ask ([`NeedView::id`]).

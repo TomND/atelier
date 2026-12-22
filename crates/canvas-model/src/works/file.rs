@@ -115,13 +115,38 @@ words! {
 }
 
 /// What a loop starts.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LoopRun {
     /// One of the file's agents with a prompt file.
     Agent { agent: String, prompt: String },
     /// A program and its arguments.
     Program(Vec<String>),
+    /// Something this version does not know: such a loop never starts.
+    Unknown,
+}
+
+// By hand: `#[serde(other)]` takes a word, not a newer variant with its content.
+impl<'de> Deserialize<'de> for LoopRun {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Known {
+            Agent { agent: String, prompt: String },
+            Program(Vec<String>),
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Any {
+            Known(Known),
+            Other(serde::de::IgnoredAny),
+        }
+        Ok(match Any::deserialize(from)? {
+            Any::Known(Known::Agent { agent, prompt }) => LoopRun::Agent { agent, prompt },
+            Any::Known(Known::Program(program)) => LoopRun::Program(program),
+            Any::Other(_) => LoopRun::Unknown,
+        })
+    }
 }
 
 impl Default for LoopRun {
