@@ -27,6 +27,7 @@ data! {
         /// Active time since which the value is above the early level.
         pub good_since_active: Option<u64>,
         /// (active time, value), oldest first, the last minutes.
+        #[serde(with = "crate::works::finite::pairs")]
         pub history: Vec<(u64, f64)>,
         /// Its loop was started for this trouble.
         pub started: bool,

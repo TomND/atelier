@@ -6,10 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::todos::{Actor, Level};
-use crate::works::{Lane, QueueAct};
+use crate::works::{Lane, Proof, QueueAct};
 
 use super::budget::Places;
-use super::lanes::LaneHint;
+use super::lanes::{LaneHint, Seen};
 use super::resources::Free;
 use super::spec::{EngineFile, ModeSpec};
 use super::talk::{Again, StepSettings};
@@ -56,6 +56,7 @@ data! {
         pub goal: Option<String>,
         /// The owner's order of goals.
         pub goal_rank: u32,
+        #[serde(with = "crate::works::finite::number")]
         pub rank: f64,
         pub parent: Option<String>,
         pub done_when: Vec<String>,
@@ -159,13 +160,17 @@ data! {
         pub finished: Option<String>,
         /// The lane that it finished in.
         pub finished_lane: Option<Lane>,
+        /// The lane that its maker suggests, what code saw, and what it said.
+        pub suggested: Option<Lane>,
+        pub seen: Seen,
+        pub said: String,
         /// Text hashes that passed a check stage.
         pub passed: BTreeMap<String, String>,
         /// The use of a standing approval that is in the log for the next run:
         /// (approval, run, effect key).
         pub logged: Option<(String, String, String)>,
-        /// Proof targets that it had.
-        pub proofs: Vec<String>,
+        /// Every proof that it gave.
+        pub proofs: Vec<Proof>,
         /// Paused at a limit: the hold (program, number) that the sender knows.
         pub sender_told: Option<(String, u32)>,
     }

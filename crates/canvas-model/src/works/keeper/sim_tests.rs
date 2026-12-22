@@ -1,1 +1,1049 @@
-//! (its task fills it)
+//! Tests of the decision core (plan 2, tasks 12 and 13).
+
+use crate::todos::Level;
+use crate::works::{BudgetMode, ControlAct, Lane, LoopAct, LoopRun, LoopWord, NewAsk, QueueAct};
+
+use super::budget::Fault;
+use super::planner::PlanWhy;
+use super::queue::{ItemClass, NeedState};
+use super::sim::{Sim, good, push, sim};
+use super::spec::{AlertKind, GuardSpec};
+use super::state::{Act, Action, Engine, Outcome, Phase, Role, RunFact, Stop, What, Why};
+use super::talk::{Again, PlannedStep, Report, Word};
+use super::{DAY, HOUR, MIN, SECOND};
+
+fn failed() -> Outcome {
+    Outcome::Failed("tests".into())
+}
+
+fn limit() -> Outcome {
+    Outcome::Fault(Fault::Limit { resets_ms: None })
+}
+
+// ----- order, tries and time
+
+#[test]
+fn a_start_is_an_intent_first() {
+    let mut s = sim().stage("build", 1).step("A");
+    let actions = s.tick();
+    assert_eq!(actions, [Action::Start("r1".into())]);
+    assert_eq!(s.state.runs["r1"].phase, Phase::Intended, "the state that the caller saves before it acts");
+    assert_eq!(s.tick(), [], "the same facts start nothing twice");
+}
+
+#[test]
+fn the_order_of_work() {
+    let s = sim().stage("build", 9).finding("F").goal_step("G").request("R").note("N").live("L");
+    assert_eq!(s.order(), ["L", "N", "R", "G", "F"]);
+}
+
+#[test]
+fn one_place_stays_for_goals() {
+    let mut s = sim().stage("build", 2).request("R1").request("R2").goal_step("G");
+    assert_eq!(s.started(), ["R1", "G"]);
+    let mut one = sim().stage("build", 1).request("R1").request("R2").goal_step("G");
+    assert_eq!(one.play_all(), ["R1", "G", "R2"], "with one place they take turns");
+}
+
+#[test]
+fn a_finding_never_stands_before_the_owner() {
+    let mut s = sim().stage("build", 4).check("check", "build").step("X").finding("F").request("R");
+    for id in ["X", "F", "R"] {
+        s.at_stage(id, "check");
+    }
+    s.item("X").class = ItemClass::Live;
+    assert_eq!(s.started_at("check"), ["X"]);
+    let run = s.start();
+    s.end(&run.id, Outcome::Good, Some(good()));
+    assert_eq!(s.started_at("check"), ["R"]);
+    assert_eq!(s.waits("F"), "every place of its stage is in use");
+}
+
+#[test]
+fn three_tries_a_new_plan_then_an_ask() {
+    let mut s = sim().stage("build", 1).step("A");
+    for _ in 0..3 {
+        s.play(failed());
+    }
+    assert_eq!(s.started_role(), Role::Planner, "the Planner may plan it again once");
+    s.plan(&[]);
+    for _ in 0..3 {
+        assert_eq!(s.started_role(), Role::Maker);
+        s.play(failed());
+    }
+    assert_eq!(s.asks(), ["A failed 3 times, also after a new plan"]);
+    assert_eq!(s.tick(), []);
+    assert_eq!(s.waits("A"), "it waits for your answer");
+    s.answer(Some(0), "");
+    assert_eq!((s.start().item.as_deref(), s.state.items["A"].tries), (Some("A"), 0));
+}
+
+#[test]
+fn a_new_plan_with_steps_comes_before_the_next_try() {
+    let mut s = sim().stage("build", 1).step("A");
+    for _ in 0..3 {
+        s.play(failed());
+    }
+    s.plan(&[("Look for the reason", "A")]);
+    assert_eq!(s.start().item.as_deref(), Some("P1"));
+    assert_eq!(s.waits("A"), "it waits for the steps that were made for it");
+    s.item("P1").in_review = true;
+    s.play(Outcome::Good);
+    s.facts.items.retain(|i| i.id != "P1");
+    s.tick();
+    assert_eq!(s.start().item.as_deref(), Some("A"));
+}
+
+#[test]
+fn without_a_planner_the_owner_is_asked() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    for _ in 0..3 {
+        s.play(failed());
+    }
+    assert_eq!(s.asks(), ["A failed 3 times"]);
+}
+
+#[test]
+fn a_limit_a_shutdown_and_an_interruption_are_no_try() {
+    let mut s = sim().stage("build", 1).step("A");
+    for out in [limit(), Outcome::Fault(Fault::Login), Outcome::Stopped, Outcome::Interrupted] {
+        s.play(out);
+        s.probe_works();
+        s.tick();
+    }
+    assert_eq!((s.state.items["A"].tries, s.start().item.as_deref()), (0, Some("A")));
+}
+
+#[test]
+fn a_limit_that_only_one_step_hits_is_a_try() {
+    let mut s = sim().stage("build", 2).step("A").step("B");
+    for n in 0..3 {
+        s.tick();
+        let run = |s: &Sim, item: &str| s.active().into_iter().find(|id| s.state.runs[id].item.as_deref() == Some(item));
+        let id = run(&s, "A").unwrap();
+        s.end(&id, limit(), None);
+        s.tick();
+        if n < 2 {
+            s.probe_works();
+        }
+    }
+    assert_eq!(s.state.items["A"].tries, 1);
+}
+
+#[test]
+fn a_silent_worker_that_computes_is_not_stopped() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.start();
+    for _ in 0..90 {
+        s.beat(0, 2_000);
+        s.wait(MIN);
+    }
+    assert!(s.kills().is_empty());
+    s.wait(31 * MIN);
+    assert_eq!(s.kills()[0], ("r1".to_owned(), Why::NoProgress));
+}
+
+#[test]
+fn a_working_helper_is_progress() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.start();
+    for _ in 0..12 {
+        s.helpers(0, 0, 600);
+        s.wait(5 * MIN);
+    }
+    assert!(s.kills().is_empty());
+    s.helpers(0, 100, 100);
+    s.wait(31 * MIN);
+    assert_eq!(s.kills()[0].1, Why::NoProgress, "a helper that only lives is none");
+}
+
+#[test]
+fn the_time_limit_of_a_run() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.stage_more("build").limit_ms = HOUR;
+    s.start();
+    s.busy(HOUR + MIN);
+    assert_eq!(s.kills()[0].1, Why::OverTime);
+    assert_eq!(s.state.items["A"].tries, 1);
+}
+
+#[test]
+fn sleep_and_clock_changes_stop_nobody() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.start();
+    s.sleep(9 * HOUR); // one tick, a large difference on both clocks
+    s.set_wall(-(DAY as i64));
+    s.set_wall(7 * DAY as i64);
+    assert!(s.kills().is_empty() && s.state.items["A"].tries == 0);
+}
+
+#[test]
+fn a_storm_of_failures_pauses_with_one_alert() {
+    let mut s = sim().stage("build", 4).steps(["A", "B", "C", "D", "E"]);
+    s.play_each(Outcome::Failed("no network".into()));
+    assert!(matches!(s.state.engine, Engine::Paused { .. }));
+    s.wait(HOUR);
+    assert_eq!((s.alerts().len(), s.active().len()), (1, 0));
+    s.control(ControlAct::Resume);
+    s.tick();
+    assert_eq!((&s.state.engine, s.active().len()), (&Engine::Running, 4));
+}
+
+#[test]
+fn the_maker_does_not_check_its_own_step() {
+    let mut s = sim().stage("build", 1).check("check", "build").step("A");
+    s.play(Outcome::Good);
+    let run = s.start();
+    assert_eq!((run.role, run.item.as_deref(), run.resume.clone()), (Role::Checker, Some("A"), None));
+    assert_ne!(Some(run.id), s.state.items["A"].maker_run, "a new run with no history of the first");
+}
+
+#[test]
+fn pause_lets_runs_finish_and_stop_now_ends_them() {
+    let mut s = sim().stage("build", 1).step("A").step("B");
+    s.start();
+    s.control(ControlAct::Pause);
+    s.tick();
+    assert!(s.kills().is_empty());
+    s.play(Outcome::Good);
+    assert!(s.active().is_empty() && s.waits("B").contains("paused"));
+    s.control(ControlAct::Resume);
+    assert_eq!(s.start().item.as_deref(), Some("B"));
+    s.control(ControlAct::StopNow);
+    s.wait(MIN);
+    assert_eq!(s.kills().len(), 1);
+    assert_eq!((s.kills()[0].1, s.state.items["B"].tries, s.active().len()), (Why::Stop, 0, 0));
+}
+
+#[test]
+fn a_failed_check_goes_back_to_the_maker_as_a_try() {
+    let mut s = sim().stage("build", 1).check("check", "build").step("A");
+    s.start_with_session("c-1");
+    s.play(Outcome::Good);
+    s.play_report(Report { verdict: Some(false), line: "the edge is missing".into(), ..good() });
+    let run = s.start();
+    assert_eq!((run.role, run.again.clone(), run.resume.as_deref()), (Role::Maker, Some(Again::CheckFailed("the edge is missing".into())), Some("c-1")));
+    assert_eq!(s.state.items["A"].tries, 1);
+}
+
+#[test]
+fn flags_of_the_check_program_are_a_failed_check() {
+    let mut s = sim().stage("build", 1).step("A");
+    let run = s.start();
+    s.facts.runs.insert(run.id, RunFact::Result(Outcome::Good, Some(good()), vec!["a test was deleted".into()]));
+    s.tick();
+    assert_eq!((s.start().again.clone(), s.state.items["A"].tries), (Some(Again::Flagged(vec!["a test was deleted".into()])), 1));
+}
+
+#[test]
+fn a_run_with_no_report_is_a_crash_and_a_try() {
+    let mut s = sim().stage("build", 1).step("A");
+    let run = s.start();
+    s.end(&run.id, Outcome::Good, None);
+    s.tick();
+    assert_eq!(s.state.items["A"].tries, 1);
+}
+
+#[test]
+fn a_verdict_without_proof_is_none() {
+    let mut s = sim().stage("build", 1).check("check", "build").step("A");
+    s.play(Outcome::Good);
+    s.play_report(Report { proof: vec![], ..good() });
+    assert_eq!((s.start().role, s.state.items["A"].tries), (Role::Checker, 1));
+}
+
+#[test]
+fn an_item_that_closed_or_lost_its_stage_ends_its_run() {
+    let mut s = sim().stage("build", 1).stage("polish", 1).step("A").step("B");
+    s.at_stage("B", "polish");
+    s.tick();
+    s.facts.items.retain(|i| i.id != "A");
+    s.facts.file.base.stages.retain(|t| t.id != "polish");
+    s.tick();
+    let kills = s.kills();
+    assert_eq!(kills.iter().map(|k| k.1).collect::<Vec<_>>(), [Why::Closed, Why::Closed]);
+    s.tick();
+    assert_eq!((s.start().item.as_deref(), s.state.items["B"].tries), (Some("B"), 0));
+}
+
+#[test]
+fn removed_stage_moves_its_items_to_the_first_stage() {
+    let mut s = sim().stage("build", 1).stage("polish", 1).step("A");
+    s.at_stage("A", "polish");
+    s.facts.file.base.stages.retain(|t| t.id != "polish");
+    assert_eq!((s.start().stage.as_str(), s.state.items["A"].stage.as_str()), ("build", "build"));
+}
+
+#[test]
+fn an_effect_is_sent_again_with_the_same_key() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.auto = false;
+    s.play(Outcome::Good);
+    let first = s.tick();
+    assert_eq!((first.len(), s.tick()), (1, first));
+    s.effect_done();
+    assert_eq!(s.tick(), []);
+    assert!(s.item("A").in_review);
+}
+
+#[test]
+fn an_effect_that_can_never_be_done_is_told() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.auto = false;
+    s.play(Outcome::Good);
+    let key = s.state.outbox[0].key.clone();
+    s.facts.refused.insert(key, "the todo is locked".into());
+    s.tick();
+    assert_eq!(s.alerts(), ["something could not be done: the todo is locked"]);
+    assert!(s.waits("A").contains("locked"));
+    assert!(s.active().is_empty());
+}
+
+#[test]
+fn a_missed_loop_runs_once_after_repair() {
+    let mut s = sim();
+    s.add_loop("look", Some(HOUR));
+    assert_eq!(s.started(), ["look"]);
+    s.play(Outcome::Good);
+    s.sleep(9 * HOUR);
+    s.restart();
+    assert_eq!(s.active().len(), 1);
+    s.play(Outcome::Good);
+    s.wait(10 * MIN);
+    assert_eq!((s.active().len(), s.state.loops["look"].results.len()), (0, 2));
+}
+
+#[test]
+fn a_loop_after_a_loop_waits_for_its_good_result() {
+    let mut s = sim();
+    s.add_loop("first", Some(HOUR));
+    s.add_loop("second", Some(HOUR));
+    s.loop_more("second").after = vec!["first".into()];
+    assert_eq!(s.started(), ["first"]);
+    s.play(failed());
+    assert!(s.active().is_empty(), "a failure is no result");
+    s.wait(HOUR);
+    assert_eq!(s.started(), ["first"]);
+    s.play(Outcome::Good);
+    assert_eq!(s.started(), ["second"]);
+}
+
+#[test]
+fn an_interrupted_program_loop_runs_once_more_and_not_three_times() {
+    let mut s = sim();
+    s.add_loop("look", Some(DAY));
+    s.play(Outcome::Interrupted);
+    assert_eq!(s.active().len(), 1, "once more");
+    s.play(Outcome::Interrupted);
+    assert_eq!(s.active().len(), 0);
+    assert_eq!(s.state.loops["look"].results[0].word, LoopWord::Failed);
+}
+
+#[test]
+fn a_loop_of_an_agent_waits_for_its_limit() {
+    let mut s = sim();
+    s.add_loop("look", Some(DAY)).run = LoopRun::Agent { agent: "w".into(), prompt: "look.md".into() };
+    s.play(limit());
+    assert!(s.active().is_empty() && s.state.due.contains_key("look"));
+    s.probe_works();
+    assert_eq!(s.start().loop_id.as_deref(), Some("look"));
+}
+
+#[test]
+fn freedom_1_makes_proposals_only() {
+    for (freedom, proposes) in [(0, true), (1, true), (2, false)] {
+        let mut s = sim();
+        s.add_loop("look", Some(DAY));
+        s.state.loops.entry("look".into()).or_default().freedom = freedom;
+        let steps = vec![PlannedStep { title: "A line is not straight".into(), ..PlannedStep::default() }];
+        s.play_report(Report { result: Word::Found, steps, ..Report::default() });
+        let made = s.effects_with("r1:steps");
+        assert!(matches!(&made[0].1, What::Steps { propose, by, .. } if *propose == proposes && by == "look"));
+    }
+}
+
+#[test]
+fn what_people_do_with_loops() {
+    let mut s = sim();
+    s.add_loop("look", Some(HOUR));
+    s.loop_act("look", LoopAct::Pause);
+    s.wait(2 * HOUR);
+    assert!(s.active().is_empty());
+    s.loop_act("look", LoopAct::Run);
+    assert_eq!(s.started(), ["look"], "a person can start a paused loop");
+    s.play(Outcome::Good);
+    s.loop_act("look", LoopAct::Up);
+    s.tick();
+    assert_eq!(s.state.loops["look"].freedom, 2);
+    s.loop_act("look", LoopAct::Retire);
+    s.tick();
+    s.loop_act("look", LoopAct::Resume);
+    s.wait(3 * HOUR);
+    assert!(s.active().is_empty());
+}
+
+#[test]
+fn findings_share_rounds_down_but_one_may_run_when_nothing_else_is_ready() {
+    let mut s = sim().stage("build", 9).finding("F1").finding("F2").finding("F3").step("G");
+    s.facts.file.base.limits.findings_share = 0.25;
+    assert_eq!(s.started(), ["G", "F1", "F2"]);
+    assert_eq!(s.waits("F3"), "findings have their share of the places");
+    let mut small = sim().stage("build", 2).finding("F1").finding("F2");
+    assert_eq!(small.started(), ["F1"]);
+}
+
+#[test]
+fn a_person_puts_things_in_order() {
+    let mut s = sim().stage("build", 1).step("A").step("B");
+    s.queue_act("A", QueueAct::Aside { why: "later".into() });
+    assert_eq!(s.start().item.as_deref(), Some("B"));
+    assert_eq!(s.waits("A"), "it is put aside: later");
+    s.play(Outcome::Good);
+    s.queue_act("A", QueueAct::Release);
+    assert_eq!(s.start().item.as_deref(), Some("A"));
+}
+
+#[test]
+fn stages_come_one_after_the_other() {
+    let mut s = sim().stage("build", 1).check("check", "build").stage("polish", 1).step("A");
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        seen.push(s.start().stage.clone());
+        s.play(Outcome::Good);
+    }
+    assert_eq!(seen, ["build", "check", "polish"]);
+    assert!(s.item("A").in_review && s.active().is_empty());
+}
+
+#[test]
+fn an_exclusive_kind_goes_to_its_stage_only() {
+    let mut s = sim().stage("build", 1).stage("release", 1).step("A").step("M");
+    s.facts.file.more.roles.insert("merge".into(), "release".into());
+    s.item("M").kind = "merge".into();
+    s.tick();
+    assert_eq!((s.started_at("build"), s.started_at("release")), (vec!["A".to_owned()], vec!["M".to_owned()]));
+    for id in s.active() {
+        s.end(&id, Outcome::Good, Some(good()));
+    }
+    s.tick();
+    assert!(s.item("A").in_review && s.active().is_empty(), "a normal step does not go through the merge stage");
+}
+
+#[test]
+fn what_needs_an_answer_asks_before_it_starts() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.tick();
+    let mut s2 = sim().stage("build", 1).step("A");
+    s2.item("A").lane = Some(Lane::Ask);
+    s2.tick();
+    assert_eq!((s.active().len(), s2.active().len()), (1, 0));
+    assert_eq!(s2.asks(), ["Start this? A"]);
+    s2.answer(None, "only the left side");
+    assert_eq!(s2.start().role, Role::Planner, "words are not a yes");
+    s2.plan(&[]);
+    s2.tick();
+    s2.answer(Some(0), "");
+    assert_eq!(s2.start().item.as_deref(), Some("A"));
+}
+
+#[test]
+fn finished_work_that_a_person_must_accept() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.play_report(Report { hint: super::lanes::LaneHint { money: true, ..Default::default() }, ..good() });
+    assert_eq!(s.asks(), ["A: is this right?"]);
+    assert_eq!(s.waits("A"), "it waits for your verdict");
+    s.answer(Some(1), "too small");
+    assert_eq!(s.start().again, Some(Again::CheckFailed("a person says: too small".into())));
+    // It is about money: a second start needs the person again.
+    s.play_report(good());
+    s.answer(Some(0), "");
+    s.tick();
+    assert!(!s.has("A"));
+}
+
+#[test]
+fn an_ask_that_got_lost_is_asked_again() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.item("A").lane = Some(Lane::Ask);
+    s.tick();
+    s.facts.asks.list.clear();
+    s.tick();
+    s.tick();
+    assert_eq!(s.asks(), ["Start this? A"]);
+    s.answer(Some(0), "");
+    assert_eq!(s.start().item.as_deref(), Some("A"));
+}
+
+#[test]
+fn a_closed_item_takes_its_ask_back() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.item("A").lane = Some(Lane::Ask);
+    s.tick();
+    s.facts.items.clear();
+    s.tick();
+    assert!(s.asks().is_empty() && s.state.asked.is_empty());
+}
+
+#[test]
+fn partial_work_ends_too() {
+    let mut s = sim().stage("build", 1).step("A");
+    for _ in 0..3 {
+        s.play_report(Report { result: Word::Partial, line: "a bit".into(), ..Report::default() });
+    }
+    assert_eq!(s.state.items["A"].tries, 1);
+    assert_eq!(s.start().again, Some(Again::Failed("it is still not finished: a bit".into())));
+}
+
+#[test]
+fn what_is_blocked_goes_to_the_planner_then_to_the_owner() {
+    let mut s = sim().stage("build", 1).step("A");
+    let blocked = Report { result: Word::Blocked, line: "no key".into(), ..Report::default() };
+    s.play_report(blocked.clone());
+    assert_eq!(s.start().whys, [PlanWhy::Blocked("A".into())]);
+    s.plan(&[]);
+    s.play_report(blocked);
+    assert_eq!(s.asks(), ["A is blocked"]);
+}
+
+// ----- live mode, care, continuing and approvals
+
+#[test]
+fn live_mode() {
+    let mut s = sim().stage("build", 1).long_stage("bench", 1).resource("screen").step("A").step("B");
+    s.item("B").kind = "bench".into();
+    s.facts.file.more.roles.insert("bench".into(), "bench".into());
+    s.queue_act("B", QueueAct::Hold { why: String::new(), until_ms: None });
+    s.start(); // A runs
+    s.live_request("L");
+    s.queue_act("B", QueueAct::Release);
+    assert_eq!(s.started(), ["L"], "one more place for the owner; long work waits");
+    assert_eq!(s.waits("B"), "long work waits while you are here");
+    s.busy(45 * MIN);
+    assert!(s.state.live.is_none());
+    assert_eq!(s.effects_with("live:").len(), 1, "one clean-up step");
+    s.restart();
+    assert_eq!(s.effects_with("live:").len(), 1, "and not a second one");
+}
+
+#[test]
+fn live_mode_limits() {
+    let mut s = sim().stage("build", 1).resource("screen").step("A");
+    s.stage_more("build").uses = vec!["screen".into()];
+    s.start();
+    s.live_request("L");
+    assert_eq!(s.started(), Vec::<String>::new(), "never a second user of the screen");
+    s.guard_floor_urgent("disk", "cleanup");
+    assert_eq!(s.started(), ["cleanup"], "an urgent repair is never stopped");
+    let mut agent = sim().stage("build", 1);
+    agent.live_request("X");
+    agent.item("X").owner = false;
+    agent.tick();
+    assert!(agent.state.live.is_none(), "items of agents do not start it");
+}
+
+#[test]
+fn a_word_ends_live_mode() {
+    let mut s = sim().stage("build", 1).live("L");
+    s.tick();
+    assert!(s.state.live.is_some());
+    s.control(ControlAct::EndLive);
+    s.tick();
+    s.tick();
+    assert!(s.state.live.is_none(), "the same request does not start it again");
+}
+
+#[test]
+fn live_time_does_not_run_while_the_computer_sleeps() {
+    let mut s = sim().stage("build", 1).live("L");
+    s.tick();
+    s.sleep(9 * HOUR);
+    assert!(s.state.live.is_some());
+}
+
+#[test]
+fn an_interrupted_conversation_continues() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.start_with_session("c-1");
+    s.play(Outcome::Interrupted);
+    let run = s.start();
+    assert_eq!((run.resume.as_deref(), run.again.clone()), (Some("c-1"), Some(Again::Interrupted("the computer or the runner stopped".into()))));
+    s.play_after(30 * SECOND, Outcome::Crashed("no such conversation".into()));
+    assert_eq!((s.start().resume.clone(), s.state.items["A"].tries), (None, 0), "fresh, and not a try, one time");
+}
+
+#[test]
+fn a_standing_approval_is_logged_before_the_run() {
+    let mut s = sim().no_planner().stage("release", 1).step("A").approve(push("origin", "main"));
+    s.state.items.entry("A".into()).or_default().hint.action = Some(push("origin", "main"));
+    assert_eq!(s.tick_kinds(), ["StandingLog"]);
+    s.effect_done();
+    assert_eq!(s.tick_kinds(), ["Start"]);
+    let mut report = good();
+    report.hint.action = Some(push("origin", "other"));
+    s.play_report(report);
+    s.effect_done();
+    s.tick();
+    assert!(s.standing_ended() && s.alerts().len() == 1);
+    assert_eq!(s.facts.standing[0].used[0].outcome, Some(false));
+}
+
+#[test]
+fn a_push_without_an_approval_asks() {
+    let mut s = sim().stage("release", 1).step("A").approve(push("origin", "main"));
+    s.auto = true;
+    s.state.items.entry("A".into()).or_default().hint.action = Some(push("origin", "next"));
+    s.tick();
+    s.tick();
+    assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
+}
+
+#[test]
+fn the_care_place_is_outside_the_limits_and_only_for_care() {
+    let mut s = sim().stage("build", 1).step("G").step("H");
+    s.start();
+    s.add("C", ItemClass::Care);
+    s.guard_floor_urgent("disk", "cleanup");
+    let started = s.started();
+    assert_eq!(started, ["cleanup"], "one care run at a time: the loop of the guard first");
+    s.play(Outcome::Good);
+    let ids = s.active();
+    assert!(ids.iter().any(|id| s.state.runs[id].item.as_deref() == Some("C")));
+    assert!(s.waits("H").contains("floor"), "{}", s.waits("H"));
+}
+
+#[test]
+fn an_away_default_goes_through_the_outbox_once() {
+    let mut s = sim();
+    let new = NewAsk { kind: crate::works::AskKind::Decide, title: "Blue or green?".into(), choices: vec!["Blue".into(), "Green".into()], default_choice: Some(1), default_after_ms: HOUR, undo: true, ..NewAsk::default() };
+    let id = s.facts.asks.add(new, &crate::todos::Actor::bot("w"), &s.clock).unwrap();
+    s.auto = false;
+    s.wait(50 * MIN);
+    s.sleep(5 * HOUR);
+    assert!(s.effects_with("taken:").is_empty(), "sleep is not the owner's time");
+    s.wait(15 * MIN);
+    assert_eq!(s.effects_with("taken:").len(), 1);
+    s.effect_done();
+    s.wait(HOUR);
+    assert_eq!(s.effects_with("taken:").len(), 1);
+    assert!(s.facts.asks.get(&id).unwrap().answer.as_ref().unwrap().taken);
+}
+
+#[test]
+fn tell_the_sender_the_time_in_a_usage_pause() {
+    let mut s = sim().stage("build", 1).request("R");
+    s.play(limit());
+    s.wait(10 * MIN);
+    assert_eq!(s.effects_with("tell:").len(), 1);
+    assert!(matches!(&s.effects_with("tell:")[0].1, What::TellSender { item, text } if item == "R" && text.contains("2027-01-15 08:3")), "{:?}", s.effects_with("tell:"));
+    s.probe_works();
+    s.play(limit());
+    s.tick();
+    assert_eq!(s.effects_with("tell:").len(), 2, "once for each time that it stops");
+}
+
+#[test]
+fn alerts_fold_and_repeat_after_their_time() {
+    let mut s = sim();
+    s.facts.file.more.guards.push(GuardSpec { id: "disk".into(), floor: 10.0, ..GuardSpec::default() });
+    s.facts.guards.insert("disk".into(), Some(5.0));
+    s.wait(3 * HOUR);
+    assert_eq!(s.alerts().len(), 1);
+    s.wait(2 * HOUR);
+    assert_eq!(s.alerts().len(), 2, "again after 4 hours");
+    s.set_wall(-(DAY as i64));
+    s.wait(5 * HOUR);
+    assert_eq!(s.alerts().len(), 3, "a clock that goes back does not make it silent");
+    assert_eq!(s.state.alerts["guard:disk"].kind, AlertKind::Guard);
+}
+
+#[test]
+fn emergency_starts_nothing_also_after_a_restart() {
+    let mut s = sim().stage("build", 1).step("A").step("B");
+    s.start();
+    s.facts.stop = Stop::Emergency;
+    s.tick();
+    assert_eq!(s.kills()[0].1, Why::Emergency);
+    s.facts.stop = Stop::No;
+    s.restart();
+    s.wait(HOUR);
+    assert!(s.active().is_empty() && s.state.emergency, "the file is gone, and it still holds");
+    s.control(ControlAct::Resume);
+    s.wait(MIN);
+    assert!(s.active().is_empty());
+    s.control(ControlAct::EndEmergency);
+    assert_eq!(s.start().item.as_deref(), Some("A"));
+}
+
+#[test]
+fn an_agent_ends_no_emergency_and_resumes_nothing() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.facts.stop = Stop::Emergency;
+    s.tick();
+    s.facts.stop = Stop::No;
+    s.control(ControlAct::EndEmergency);
+    s.facts.acts[0].by = crate::todos::Actor::agent("s-1", "worker");
+    s.tick();
+    assert!(s.state.emergency);
+}
+
+#[test]
+fn handed_over_starts_nothing() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.unit("R", Level::Request);
+    s.add_loop("look", Some(HOUR));
+    s.state.engine = Engine::HandedOver { to: "another engine".into(), since_ms: 1 };
+    s.control(ControlAct::Resume);
+    s.wait(3 * HOUR);
+    assert!(s.active().is_empty() && s.waits("A").contains("another engine"));
+}
+
+// ----- repair
+
+#[test]
+fn unclaimed_is_voided_and_queued() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.tick();
+    s.facts.runs.insert("r1".into(), RunFact::Void);
+    s.restart();
+    assert_eq!((s.active(), s.state.items["A"].tries, s.state.items["A"].interrupted), (vec!["r2".to_owned()], 0, 0));
+}
+
+#[test]
+fn a_runner_that_does_not_come_is_started_again() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.tick();
+    s.facts.runs.insert("r1".into(), RunFact::Unclaimed);
+    s.wait(20 * SECOND);
+    s.move_clock(5 * SECOND);
+    let mut again = 0;
+    for _ in 0..20 {
+        again += s.tick().iter().filter(|a| **a == Action::Start("r1".into())).count();
+    }
+    assert_eq!((again, s.active().len()), (1, 1));
+}
+
+#[test]
+fn live_is_adopted() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.start();
+    s.restart();
+    s.wait(MIN);
+    assert_eq!((s.active(), s.kills().len()), (vec!["r1".to_owned()], 0));
+}
+
+#[test]
+fn dead_without_result_is_interrupted() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.start();
+    s.tick();
+    s.facts.runs.insert("r1".into(), RunFact::Dead);
+    s.restart();
+    assert_eq!((s.state.runs["r1"].phase.clone(), s.state.items["A"].tries, s.active().len()), (Phase::Ended(Outcome::Interrupted), 0, 1));
+}
+
+#[test]
+fn a_result_from_the_time_without_a_service_is_used() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.start();
+    s.end("r1", Outcome::Good, Some(good()));
+    s.restart();
+    assert!(s.item("A").in_review && s.active().is_empty());
+}
+
+#[test]
+fn a_run_folder_that_the_state_does_not_know_is_killed_if_live_and_else_left() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.facts.runs.insert("r7".into(), RunFact::Live(Default::default()));
+    s.facts.runs.insert("r8".into(), RunFact::Dead);
+    let actions = s.tick();
+    assert_eq!(actions, [Action::Kill("r7".into(), Why::Unknown), Action::Start("r9".into())], "and its number is not used again");
+}
+
+#[test]
+fn resources_of_dead_runs_are_free() {
+    let mut s = sim().stage("build", 1).resource("screen").step("A");
+    s.stage_more("build").uses = vec!["screen".into()];
+    s.state.resources.entry("screen".into()).or_default().run = Some("r3".into());
+    assert_eq!(s.start().item.as_deref(), Some("A"));
+}
+
+#[test]
+fn repair_twice_is_repair_once() {
+    let mut s = sim().stage("build", 2).step("A").step("B");
+    s.start();
+    s.facts.runs.insert("r1".into(), RunFact::Dead);
+    let (one, _) = super::repair::repair(&s.state, &s.facts, &s.clock);
+    let (two, actions) = super::repair::repair(&one, &s.facts, &s.clock);
+    assert_eq!(super::state::KeeperState { seq: one.seq, ..two }, one);
+    assert!(actions.is_empty());
+}
+
+#[test]
+fn a_state_of_a_newer_version_is_not_touched() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.state.version = super::state::STATE_VERSION + 1;
+    let before = s.state.clone();
+    assert_eq!(s.tick(), []);
+    assert_eq!(s.state, before);
+}
+
+// ----- the Planner
+
+/// The reasons of the Planner's run, if it runs.
+fn whys(s: &Sim) -> Vec<PlanWhy> {
+    s.active().iter().map(|id| &s.state.runs[id]).find(|r| r.role == Role::Planner).map(|r| r.whys.clone()).unwrap_or_default()
+}
+
+fn asks_for(s: &Sim, id: &str) -> bool {
+    whys(s).contains(&PlanWhy::Request(id.into()))
+}
+
+#[test]
+fn requests_always_work() {
+    let base = || {
+        let mut s = sim().stage("build", 1);
+        s.unit("R", Level::Request);
+        s
+    };
+    let mut s = base();
+    s.tick();
+    assert!(asks_for(&s, "R"));
+    let mut paused = base();
+    paused.control(ControlAct::Pause);
+    paused.tick();
+    assert!(asks_for(&paused, "R"));
+    let mut held = base();
+    held.facts.file.more.guards.push(GuardSpec { id: "disk".into(), floor: 10.0, ..GuardSpec::default() });
+    held.facts.guards.insert("disk".into(), Some(1.0));
+    held.tick();
+    assert!(asks_for(&held, "R"));
+    let mut full = base().step("A");
+    full.control(ControlAct::Budget { agent: "claude".into(), mode: BudgetMode::Slow, until_ms: None, until_reset: false, cap: None });
+    full.tick();
+    assert!(asks_for(&full, "R") && full.active().len() == 2);
+    for act in [ControlAct::StopNow, ControlAct::Pause] {
+        let mut off = base();
+        off.state.emergency = act == ControlAct::Pause;
+        off.control(act);
+        off.tick();
+        assert!(off.active().is_empty());
+    }
+    // Its program is at its limit: it waits, and the sender knows how long.
+    let mut limited = base();
+    limited.play(limit());
+    limited.wait(5 * MIN);
+    assert!(limited.active().is_empty());
+    assert_eq!(limited.effects_with("tell:R").len(), 1);
+}
+
+#[test]
+fn in_a_pause_the_planner_reads_owner_requests_only() {
+    let mut s = sim().stage("build", 1);
+    s.unit("G", Level::Goal).owner = false;
+    s.control(ControlAct::Pause);
+    s.wait(3 * HOUR);
+    assert!(s.active().is_empty());
+    s.unit("R", Level::Request);
+    s.tick();
+    assert_eq!(whys(&s), [PlanWhy::Request("R".into())]);
+    s.plan(&[("Draw the line", "R")]);
+    s.wait(10 * MIN);
+    assert!(s.has("P1") && s.active().is_empty(), "a step that it plans in a pause does not start");
+}
+
+#[test]
+fn the_steps_of_a_request() {
+    let mut s = sim().stage("build", 2);
+    s.unit("R", Level::Request);
+    s.tick();
+    s.plan(&[("Draw", "R"), ("Colour", "R")]);
+    assert_eq!(s.started().len(), 2);
+    assert_eq!(s.waits("R"), "2 of its steps are open");
+    s.play_each(Outcome::Good);
+    for _ in 0..20 {
+        let Some(id) = s.active().first().cloned() else { break };
+        s.end(&id, Outcome::Good, Some(good()));
+        s.tick();
+    }
+}
+
+#[test]
+fn a_request_is_shown_when_all_its_steps_are_done() {
+    let mut s = sim().stage("build", 1);
+    s.unit("R", Level::Request);
+    s.tick();
+    s.plan(&[("Draw", "R")]);
+    s.play(Outcome::Good);
+    s.wait(3 * MIN);
+    assert!(asks_for(&s, "R"), "{:?}", whys(&s));
+    s.plan(&[]);
+    s.tick();
+    assert!(s.item("R").in_review);
+    // Not right: it is planned again.
+    (s.item("R").in_review, s.item("R").not_right) = (false, true);
+    s.wait(3 * MIN);
+    assert!(asks_for(&s, "R"));
+}
+
+#[test]
+fn a_request_without_a_step_is_asked_about() {
+    let mut s = sim().stage("build", 1);
+    s.unit("R", Level::Request);
+    s.tick();
+    s.plan(&[]);
+    s.tick();
+    assert_eq!(s.asks(), ["R: the Planner found no step"]);
+}
+
+#[test]
+fn each_reason_starts_it() {
+    let goal = || {
+        let mut s = sim().stage("build", 1);
+        s.unit("G", Level::Goal);
+        s.tick();
+        s.plan(&[("Draw", "G")]);
+        s
+    };
+    let mut changed = goal();
+    changed.item("G").text_hash = "other".into();
+    changed.busy(3 * MIN);
+    assert!(asks_for(&changed, "G"));
+    let mut result = goal();
+    result.play(Outcome::Good);
+    result.wait(3 * MIN);
+    assert!(whys(&result).contains(&PlanWhy::Result("P1".into())), "{:?}", whys(&result));
+    let mut empty = goal();
+    empty.queue_act("P1", QueueAct::Aside { why: String::new() });
+    empty.play(Outcome::Stopped);
+    empty.wait(3 * MIN);
+    assert!(whys(&empty).contains(&PlanWhy::EmptyQueue), "{:?}", whys(&empty));
+    let mut free = sim().stage("build", 2);
+    free.unit("G", Level::Goal);
+    free.tick();
+    free.plan(&[("Draw", "G")]);
+    free.busy(3 * MIN);
+    assert!(whys(&free).contains(&PlanWhy::FreePlace), "{:?}", whys(&free));
+    let mut time = goal();
+    time.busy(2 * HOUR + MIN);
+    assert!(whys(&time).contains(&PlanWhy::Interval), "{:?}", whys(&time));
+}
+
+#[test]
+fn the_minimum_gap_and_the_back_off() {
+    let mut s = sim().stage("build", 1);
+    s.unit("G", Level::Goal);
+    s.item("G").open_steps = 1;
+    s.add("X", ItemClass::Goal).parent = Some("G".into());
+    s.item("X").lane = Some(Lane::Ask);
+    s.tick();
+    s.tick();
+    let mut gaps = Vec::new();
+    for _ in 0..4 {
+        s.plan(&[]);
+        let from = s.state.active_ms;
+        while whys(&s).is_empty() {
+            s.wait(10 * SECOND);
+        }
+        gaps.push((s.state.active_ms - from) / MIN);
+    }
+    assert_eq!(gaps, [2, 4, 8, 16]);
+    s.plan(&[]);
+    s.unit("R", Level::Request);
+    s.wait(2 * MIN + 10 * SECOND);
+    assert!(asks_for(&s, "R"), "a request resets it");
+    s.plan(&[("Draw", "R")]);
+    s.unit("L", Level::Request);
+    s.facts.live_request = Some("L".into());
+    s.tick();
+    s.tick();
+    assert!(asks_for(&s, "L"), "the owner is here: no gap");
+}
+
+#[test]
+fn ten_results_in_the_gap_are_one_run_with_ten_reasons() {
+    let mut s = sim().stage("build", 9);
+    s.unit("G", Level::Goal);
+    s.tick();
+    s.plan(&[]);
+    // The Planner found nothing for a new goal: the owner is asked.
+    s.answer(Some(1), "");
+    for n in 0..10 {
+        s.add(&format!("S{n}"), ItemClass::Goal);
+    }
+    s.tick();
+    s.facts.items.retain(|i| !i.id.starts_with('S'));
+    s.tick();
+    assert!(whys(&s).is_empty());
+    s.wait(3 * MIN);
+    let planners = s.active().iter().filter(|id| s.state.runs[*id].role == Role::Planner).count();
+    assert_eq!((planners, whys(&s).iter().filter(|w| matches!(w, PlanWhy::Result(_))).count()), (1, 10));
+}
+
+#[test]
+fn its_time_limit_is_its_own() {
+    let mut s = sim().stage("build", 1);
+    s.unit("R", Level::Request);
+    s.start();
+    s.busy(11 * MIN);
+    assert_eq!(s.kills()[0], ("r1".to_owned(), Why::OverTime));
+}
+
+#[test]
+fn the_same_text_is_not_planned_twice() {
+    let mut s = sim().stage("build", 1);
+    s.unit("R", Level::Request);
+    s.tick();
+    s.plan(&[("Draw", "R")]);
+    s.busy(10 * MIN);
+    let runs = s.state.runs.values().filter(|r| r.whys.contains(&PlanWhy::Request("R".into()))).count();
+    assert_eq!(runs, 1);
+}
+
+#[test]
+fn a_bad_need_goes_to_the_planner_once_for_each_change() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.item("A").needs = vec![("X".into(), NeedState::Failed)];
+    s.tick();
+    s.tick();
+    assert_eq!(whys(&s), [PlanWhy::BadNeed("A".into())]);
+    s.plan(&[]);
+    s.tick();
+    assert_eq!(s.asks(), ["A waits for X"], "the second time it is the owner's");
+    s.answer(Some(0), "");
+    assert_eq!(s.start().item.as_deref(), Some("A"));
+}
+
+#[test]
+fn slowness_is_one_incident() {
+    let mut s = sim().stage("build", 1).step("A").step("B").step("C").step("D");
+    s.facts.file.base.limits.tries = 9;
+    s.facts.file.more.limits.storm = 0;
+    for _ in 0..3 {
+        s.play(Outcome::Failed("no file at 12 C:/x/y".into()));
+    }
+    s.tick();
+    let slow = |s: &Sim| s.alerts().iter().filter(|t| t.contains("slow")).count();
+    assert_eq!(slow(&s), 1);
+    s.facts.file.more.limits.long_wait_ms = 10 * MIN;
+    s.busy(30 * MIN);
+    assert_eq!(slow(&s), 1, "a new cause changes its text only");
+    assert!(s.state.slow.text.contains("waits for"), "{}", s.state.slow.text);
+    s.facts.file.more.limits.long_wait_ms = 9 * DAY;
+    s.busy(2 * HOUR + 15 * MIN);
+    assert_eq!(s.state.slow.text, "");
+    let mut paused = sim().stage("build", 1).step("A");
+    paused.facts.file.more.limits.long_wait_ms = 10 * MIN;
+    paused.control(ControlAct::Pause);
+    paused.wait(HOUR);
+    assert!(paused.alerts().is_empty());
+}
+
+#[test]
+fn a_worker_at_work_twice_is_one() {
+    let mut s = sim().stage("build", 5).step("A");
+    s.tick();
+    s.act(Act::TryNow { program: "claude".into() });
+    s.tick();
+    assert!(matches!(s.effects.first(), None | Some((_, What::Todo(_)))) && s.active().len() == 1);
+    
+}
