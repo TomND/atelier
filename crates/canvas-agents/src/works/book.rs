@@ -203,7 +203,7 @@ mod tests {
         todo(&mut book, &later).later_ms = Some(NOW + 1);
         todo(&mut book, &archived).archived_ms = Some(1);
         let ids = |now| items(&book, "g1", now).into_iter().map(|item| item.id).collect::<Vec<_>>();
-        assert_eq!(ids(NOW), [open.clone()]);
+        assert_eq!(ids(NOW), std::slice::from_ref(&open));
         assert_eq!(ids(NOW + 1), [open, later]);
         assert!(items(&book, "none", NOW).is_empty());
     }

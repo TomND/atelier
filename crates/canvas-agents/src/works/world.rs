@@ -160,6 +160,9 @@ struct Live {
     broken: Option<String>,
 }
 
+/// When, of which names, and what.
+type Hashed = (Instant, Vec<String>, BTreeMap<String, String>);
+
 pub struct World {
     home: PathBuf,
     reg: Registration,
@@ -174,8 +177,7 @@ pub struct World {
     /// The approved version of this tick.
     file: Mutex<EngineFile>,
     slow: Arc<Mutex<Slow>>,
-    /// When, of which names, and what.
-    hashed: Mutex<Option<(Instant, Vec<String>, BTreeMap<String, String>)>>,
+    hashed: Mutex<Option<Hashed>>,
     /// The looks at the folder before and after the runs of makers.
     looks: Arc<Mutex<Looks>>,
     /// Conversation ids by run.

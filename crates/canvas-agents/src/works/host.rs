@@ -720,7 +720,7 @@ mod tests {
         let key = connect(&mut host, &desks, "g1");
         host.tick();
         let (you, none) = (Actor::human(), Via::Terminal);
-        let mut ask = |host: &mut Host, verb: &str, id: &str| host.request(verb, &json!({ "request": id, "text": "Make it red" }), &none, &you, "c1", "");
+        let ask = |host: &mut Host, verb: &str, id: &str| host.request(verb, &json!({ "request": id, "text": "Make it red" }), &none, &you, "c1", "");
         assert!(ask(&mut host, "request", "1").ok);
         assert!(!desks.desks["g1"].book.lock().unwrap().todos[0].live);
         assert!(ask(&mut host, "pause", "2").ok);
