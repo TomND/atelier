@@ -17,6 +17,19 @@ words! {
         /// Something only the person can do.
         Do,
     }
+
+    /// A hard limit that a yes opens. `Unknown` (nobody can say what it is,
+    /// or a newer version can) is as serious as the others.
+    pub enum Stake {
+        Money,
+        /// It publishes, pushes or merges something.
+        Publish,
+        Delete,
+        Rights,
+        Rules,
+        /// It changes something outside the factory's folder.
+        Outside,
+    }
 }
 
 data! {
@@ -45,6 +58,9 @@ data! {
         pub round: String,
         /// What else it is about (free text).
         pub about: String,
+        /// The hard limits that a yes opens, without repeats; empty: none is
+        /// known. The Keeper adds those that it sees; an asker can only add.
+        pub stakes: Vec<Stake>,
     }
 
     pub struct AskAnswer {
@@ -102,6 +118,12 @@ impl NewAsk {
         }
         if self.default_choice.is_some_and(|d| usize::from(d) >= self.choices.len()) {
             return Err("the default is not one of the choices".into());
+        }
+        if self.stakes.len() > 8 {
+            return Err("name each stake of an ask one time".into());
+        }
+        if self.default_choice.is_some() && !self.stakes.is_empty() {
+            return Err("an ask about money, publishing, deletion, rights or rules has no default: only a person decides it".into());
         }
         if self.default_choice.is_some() != (self.default_after_ms > 0) {
             return Err("a default needs both the choice and the time after which it is taken".into());

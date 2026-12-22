@@ -1,0 +1,540 @@
+//! The page's dialogs: a message, a question before something that cannot be
+//! undone, a few fields ([`Form`]) and the approval of a factory's file.
+
+use std::collections::BTreeMap;
+
+use canvas_model::todos::{Level, NewTodo, TodoOp, VerdictKind};
+use canvas_model::works::{Op, Unconnected};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::Style;
+
+use super::rows::{clean, clean_all, wrap};
+use super::{Action, Dialog, data};
+use crate::app::App;
+use crate::dialogs::{Hit as AppHit, Modal, TextInput};
+use crate::input::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use crate::modals::Outcome;
+use crate::paint::{ATTENTION, GRAY, MODAL, MUTED, TEXT, bold, fg, put, truncate};
+use crate::ui_modals::{Ctx, button, centered, field, panel};
+
+/// A question before something that cannot be taken back. Cancel is selected.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Confirm {
+    pub title: String,
+    pub lines: Vec<String>,
+    pub yes: String,
+    pub action: Action,
+    /// 0: yes, 1: Cancel.
+    pub sel: usize,
+    /// The first line shown.
+    pub top: usize,
+    /// The factory it is for: it closes when that one goes away.
+    pub factory: String,
+}
+
+impl Confirm {
+    pub fn new(title: &str, lines: Vec<String>, yes: &str, action: Action) -> Confirm {
+        Confirm { title: title.into(), lines, yes: yes.into(), action, sel: 1, top: 0, factory: String::new() }
+    }
+}
+
+/// What a form is for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum What {
+    /// A verdict that says what is wrong (the todo).
+    NotRight(String),
+    AskBack(String),
+    /// The note that goes with the answer to an ask.
+    NeedNote(String),
+    LoopFeedback(String),
+    /// A note in a round: words, a picture, the build.
+    Note(String),
+    Round,
+    Goal,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    pub label: &'static str,
+    pub hint: &'static str,
+    pub input: TextInput,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Form {
+    pub what: What,
+    /// The factory it is for, whatever the page shows when it is sent.
+    pub factory: String,
+    pub title: String,
+    pub text: String,
+    pub fields: Vec<Field>,
+    /// A field, then the two buttons.
+    pub focus: usize,
+    pub yes: &'static str,
+    pub error: Option<String>,
+}
+
+fn entry(label: &'static str, hint: &'static str, text: &str) -> Field {
+    Field { label, hint, input: TextInput::new(text) }
+}
+
+impl Form {
+    fn new(what: What, title: &str, text: &str, fields: Vec<Field>, yes: &'static str) -> Form {
+        Form { what, factory: String::new(), title: title.into(), text: text.into(), fields, focus: 0, yes, error: None }
+    }
+
+    pub fn not_right(todo: &str, title: &str) -> Form {
+        Form::new(What::NotRight(todo.into()), "What is not right?", &clean(title), vec![entry("Not right", "What you saw, and what you want", "")], "Send")
+    }
+
+    pub fn ask_back(need: &str, title: &str) -> Form {
+        Form::new(What::AskBack(need.into()), "Ask back", &format!("{} The question stays open.", clean(title)), vec![entry("Your question", "", "")], "Send")
+    }
+
+    pub fn need_note(need: &str, note: &str) -> Form {
+        Form::new(What::NeedNote(need.into()), "Your note", "It goes out with your answer.", vec![entry("Note", "", note)], "Keep it")
+    }
+
+    pub fn loop_feedback(id: &str, name: &str) -> Form {
+        Form::new(What::LoopFeedback(id.into()), "Tell this loop", &clean(name), vec![entry("Tell it", "For example: less of this", "")], "Send")
+    }
+
+    /// A note of a round; `build`: the one of the note before.
+    pub fn note(round: &str, build: &str) -> Form {
+        let fields = vec![entry("What you see", "One thing, in your words", ""), entry("Picture", "A path; or drop a file here", ""), entry("Build", "The version you try", build)];
+        Form::new(What::Note(round.into()), "Add a note", "It becomes a request that goes first.", fields, "Add")
+    }
+
+    pub fn round(label: &str) -> Form {
+        Form::new(What::Round, &format!("Start: {label}"), "Try the work and write what you see.", vec![entry("Name", "For example: Monday", ""), entry("Build", "The version you try", "")], "Start")
+    }
+
+    pub fn goal() -> Form {
+        let fields = vec![entry("Goal", "What a person can do then", ""), entry("Done when", "One line that can be proven", ""), entry("and", "", ""), entry("and", "", "")];
+        Form::new(What::Goal, "New goal", "Agents work on it. Each line of \"done when\" needs a proof.", fields, "Make the goal")
+    }
+
+    fn value(&self, i: usize) -> String {
+        self.fields.get(i).map(|f| f.input.text.clone()).unwrap_or_default()
+    }
+
+    /// The field that a dropped picture goes to.
+    fn picture(&mut self) -> Option<&mut TextInput> {
+        matches!(self.what, What::Note(_)).then_some(())?;
+        self.fields.get_mut(1).map(|f| &mut f.input)
+    }
+}
+
+/// The approval of what a `factory.yaml` may run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Connect {
+    pub group: String,
+    pub top: usize,
+    /// The last line was on the screen, for this fingerprint.
+    pub read: String,
+    pub sel: usize,
+}
+
+/// A file of a group that waits for its approval.
+pub(crate) fn unconnected<'a>(app: &'a App, group: &str) -> Option<&'a Unconnected> {
+    app.works.page.as_ref()?.unconnected.iter().find(|u| u.group == group)
+}
+
+/// All of what is approved: nothing in it is cut.
+fn connect_lines(file: &Unconnected, width: usize) -> Vec<(String, Style)> {
+    let mut lines: Vec<(String, Style)> = Vec::new();
+    let mut say = |text: &str, style: Style| lines.extend(wrap(&clean_all(text), width).into_iter().map(|l| (l, style)));
+    say(&file.path, fg(GRAY));
+    say("After your approval, the factory may run and change exactly this:", fg(TEXT));
+    for part in &file.parts {
+        say(&format!("• {part}"), bold(TEXT));
+    }
+    if file.parts.is_empty() {
+        say("? The file does not say what it runs.", bold(ATTENTION));
+    }
+    if !file.difference.is_empty() {
+        say("Changed since your last approval:", bold(ATTENTION));
+        for line in &file.difference {
+            say(line, fg(TEXT));
+        }
+    }
+    for finding in &file.findings {
+        let place = if finding.line == 0 { String::new() } else { format!("line {}: ", finding.line) };
+        say(&format!("! {place}{}", finding.text), bold(ATTENTION));
+    }
+    say("End of the list.", fg(MUTED));
+    lines
+}
+
+/// A person approved the whole list: `None` while the end was not on screen.
+fn approve(app: &mut App, dialog: &Connect) -> Outcome {
+    let Some(file) = unconnected(app, &dialog.group) else { return Outcome::Close };
+    if file.fingerprint.is_empty() {
+        app.notify("Atelier has not checked this file yet: there is nothing to approve.", false);
+        return Outcome::Keep;
+    }
+    if dialog.read != file.fingerprint {
+        app.notify("Read the list to its end first.", false);
+        return Outcome::Keep;
+    }
+    let known = app.works.page.as_ref().and_then(|p| p.factories.iter().find(|f| f.group == dialog.group && f.source != canvas_model::works::PageSource::Group)).map(|f| f.id.clone());
+    let op = match known {
+        // It runs already: only its new parts are approved.
+        Some(factory) if !file.difference.is_empty() => Op::Approve { factory, fingerprint: file.fingerprint.clone() },
+        _ => Op::Connect { group: dialog.group.clone(), fingerprint: file.fingerprint.clone() },
+    };
+    if data::send(app, op) { Outcome::Close } else { Outcome::Keep }
+}
+
+/// Sends what a form says; the error stays in the form.
+fn submit(app: &mut App, form: &mut Form) -> Outcome {
+    let Some(page) = app.works.factory(&form.factory) else {
+        app.notify("That factory is not on this canvas any more. Nothing was sent.", true);
+        return Outcome::Close;
+    };
+    let factory = page.id.clone();
+    let group = page.group.clone();
+    let first = form.value(0);
+    if first.trim().is_empty() && !matches!(form.what, What::Round | What::NeedNote(_)) {
+        form.focus = 0;
+        form.error = Some(
+            match form.what {
+                What::NotRight(_) => "Say what is not right.",
+                What::Note(_) => "Write what you see.",
+                What::Goal => "Write the goal.",
+                _ => "Write something first.",
+            }
+            .into(),
+        );
+        return Outcome::Keep;
+    }
+    let sent = match &form.what {
+        What::NeedNote(need) => {
+            if first.trim().is_empty() {
+                app.works.notes.remove(need);
+            } else {
+                app.works.notes.insert(need.clone(), first);
+            }
+            true
+        }
+        What::NotRight(todo) => data::send_todo(app, &factory, todo, TodoOp::Verdict { id: todo.clone(), verdict: VerdictKind::NotRight, comment: Some(first) }),
+        What::AskBack(need) => data::send(app, Op::AskBack { factory, need: need.clone(), text: first }),
+        What::LoopFeedback(id) => data::send(app, Op::LoopFeedback { factory, id: id.clone(), text: first }),
+        What::Note(round) => {
+            let build = form.value(2);
+            app.works.builds.insert(round.clone(), build.clone());
+            data::send(app, Op::RoundNote { factory, round: round.clone(), words: first, picture: form.value(1), build })
+        }
+        What::Round => data::send(app, Op::RoundStart { factory, title: first, build: form.value(1) }),
+        What::Goal => {
+            let Some(board) = crate::tasks::book(app).and_then(|b| b.boards_of_group(&group).first().map(|b| b.id.clone())) else {
+                form.error = Some("This group has no todo board yet: link one on the canvas (☑ +).".into());
+                return Outcome::Keep;
+            };
+            let done_when: Vec<String> = (1..form.fields.len()).map(|i| form.value(i).trim().to_owned()).filter(|l| !l.is_empty()).collect();
+            let goal = NewTodo { board, title: first.trim().to_owned(), level: Some(Level::Goal), done_when, ..NewTodo::default() };
+            data::send_todo(app, &factory, "new goal", TodoOp::Add(Box::new(goal)))
+        }
+    };
+    if sent {
+        Outcome::Close
+    } else {
+        // The words stay: nothing is sent later by itself.
+        form.error = Some("Not sent. Your words stay here.".into());
+        Outcome::Keep
+    }
+}
+
+/// A request that the service refused or did not answer: its words come
+/// back, with the reason.
+pub(super) fn give_back(app: &mut App, pending: &super::send::Pending, why: &str) {
+    use super::send::What as Sent;
+    let mut form = match &pending.what {
+        Sent::Works(Op::AskBack { need, text, .. }) => with(Form::ask_back(need, ""), &[text]),
+        Sent::Works(Op::LoopFeedback { id, text, .. }) => with(Form::loop_feedback(id, ""), &[text]),
+        Sent::Works(Op::RoundNote { round, words, picture, build, .. }) => with(Form::note(round, build), &[words, picture]),
+        Sent::Works(Op::RoundStart { title, build, .. }) => with(Form::round("a round"), &[title, build]),
+        Sent::Todo(TodoOp::Verdict { id, comment: Some(comment), .. }, _) => with(Form::not_right(id, ""), &[comment]),
+        Sent::Todo(TodoOp::Add(goal), _) => with(Form::goal(), &std::iter::once(&goal.title).chain(&goal.done_when).collect::<Vec<_>>()),
+        // An answer, a verdict without words: the notice says it.
+        _ => return,
+    };
+    form.factory = pending.factory.clone();
+    form.error = Some(if why.is_empty() { "The service refused it.".into() } else { why.to_owned() });
+    app.works.kept.push(form);
+    show_kept(app);
+}
+
+/// Words that came back show when nothing else is open: never on top of
+/// something the person does now, and never lost.
+pub(super) fn show_kept(app: &mut App) {
+    if app.works.kept.is_empty() || !app.modals.is_empty() {
+        return;
+    }
+    if let Some(at) = app.works.kept.iter().position(|f| app.works.factory(&f.factory).is_some()) {
+        let form = app.works.kept.remove(at);
+        super::form(app, form);
+        app.needs_draw = true;
+    }
+}
+
+fn with(mut form: Form, values: &[&String]) -> Form {
+    for (field, value) in form.fields.iter_mut().zip(values) {
+        field.input.set(value);
+    }
+    form
+}
+
+/// A note of a round is being written: a dropped file is its picture.
+pub fn wants_picture(app: &App) -> bool {
+    matches!(app.modals.last(), Some(Modal::Works(dialog)) if matches!(&**dialog, Dialog::Form(form) if matches!(form.what, What::Note(_))))
+}
+
+/// Files dropped while a note is written: the first one is its picture.
+/// False: there is no such dialog.
+pub fn drop_picture(app: &mut App, path: &str) -> bool {
+    if let Some(Modal::Works(dialog)) = app.modals.last_mut()
+        && let Dialog::Form(form) = &mut **dialog
+        && let Some(input) = form.picture()
+    {
+        input.set(path);
+        form.focus = 1;
+        app.needs_draw = true;
+        return true;
+    }
+    false
+}
+
+pub(super) fn draw(app: &mut App, buf: &mut Buffer, screen: Rect, dialog: &Dialog, ctx: &mut Ctx) -> (Rect, Option<(u16, u16)>) {
+    let width = 78u16.min(screen.width.saturating_sub(4));
+    let room = width as usize - 6;
+    let mut cursor = None;
+    let base = |style: Style| style.bg(MODAL);
+    match dialog {
+        Dialog::Info { title, lines, top } => {
+            let text: Vec<String> = lines.iter().flat_map(|l| wrap(&clean_all(l), room)).collect();
+            let rect = centered(screen, width, text.len().min(500) as u16 + 6);
+            panel(buf, rect, &clean(title));
+            let shown = rect.height.saturating_sub(5) as usize;
+            let top = (*top).min(text.len().saturating_sub(shown));
+            for (i, line) in text.iter().skip(top).take(shown).enumerate() {
+                put(buf, rect.x as i32 + 3, rect.y as i32 + 2 + i as i32, line, base(fg(TEXT)), rect);
+            }
+            let y = rect.bottom() as i32 - 2;
+            let end = button(buf, ctx, rect.x as i32 + 3, y, "OK", true, true, 0, rect);
+            if text.len() > shown {
+                put(buf, end, y, &format!("↑ ↓ {} of {} lines", top + shown, text.len()), base(fg(MUTED)), rect);
+            }
+            (rect, None)
+        }
+        Dialog::Confirm(confirm) => {
+            let text: Vec<String> = confirm.lines.iter().flat_map(|l| wrap(&clean_all(l), room)).collect();
+            let rect = centered(screen, width, text.len().min(500) as u16 + 6);
+            panel(buf, rect, &clean(&confirm.title));
+            let shown = rect.height.saturating_sub(5) as usize;
+            let top = confirm.top.min(text.len().saturating_sub(shown));
+            let end = top + shown >= text.len();
+            app.works.confirm_seen |= end;
+            for (i, line) in text.iter().skip(top).take(shown).enumerate() {
+                put(buf, rect.x as i32 + 3, rect.y as i32 + 2 + i as i32, line, base(fg(TEXT)), rect);
+            }
+            let y = rect.bottom() as i32 - 2;
+            let x = button(buf, ctx, rect.x as i32 + 3, y, &confirm.yes, confirm.sel == 0, false, 0, rect);
+            let x = button(buf, ctx, x, y, "Cancel", confirm.sel == 1, true, 1, rect);
+            if !end {
+                put(buf, x, y, &format!("↓ {} more lines", text.len() - top - shown), base(fg(ATTENTION)), rect);
+            }
+            (rect, None)
+        }
+        Dialog::Form(form) => {
+            let text: Vec<String> = wrap(&clean(&form.text), room).into_iter().take(3).collect();
+            let rect = centered(screen, width, (text.len() + form.fields.len() * 2 + 7) as u16);
+            panel(buf, rect, &clean(&form.title));
+            let mut y = rect.y as i32 + 2;
+            for line in &text {
+                put(buf, rect.x as i32 + 3, y, line, base(fg(GRAY)), rect);
+                y += 1;
+            }
+            y += 1;
+            for (i, f) in form.fields.iter().enumerate() {
+                put(buf, rect.x as i32 + 3, y, f.label, base(fg(GRAY)), rect);
+                let at = field(buf, rect.x as i32 + 18, y, rect.width as i32 - 21, &f.input, form.focus == i, f.hint, rect);
+                cursor = cursor.or(at);
+                ctx.hit(Rect::new(rect.x + 3, y as u16, rect.width - 6, 1), AppHit::ListRow(i));
+                y += 2;
+            }
+            if let Some(error) = &form.error {
+                put(buf, rect.x as i32 + 3, y, &truncate(&format!("! {error}"), room), base(bold(ATTENTION)), rect);
+            }
+            let y = rect.bottom() as i32 - 2;
+            let n = form.fields.len();
+            let x = button(buf, ctx, rect.x as i32 + 3, y, form.yes, form.focus == n, true, 0, rect);
+            button(buf, ctx, x, y, "Cancel", form.focus == n + 1, false, 1, rect);
+            (rect, cursor)
+        }
+        Dialog::Connect(connect) => {
+            let Some(file) = unconnected(app, &connect.group).cloned() else {
+                let rect = centered(screen, width, 7);
+                panel(buf, rect, "Factory file");
+                put(buf, rect.x as i32 + 3, rect.y as i32 + 2, "This file no longer waits for you.", base(fg(TEXT)), rect);
+                button(buf, ctx, rect.x as i32 + 3, rect.bottom() as i32 - 2, "Close", true, true, 1, rect);
+                return (rect, None);
+            };
+            let lines = connect_lines(&file, room);
+            let rect = centered(screen, width, lines.len().min(500) as u16 + 6);
+            panel(buf, rect, &format!("Connect {}?", clean(&file.name)));
+            let shown = rect.height.saturating_sub(5) as usize;
+            let top = connect.top.min(lines.len().saturating_sub(shown));
+            for (i, (line, style)) in lines.iter().skip(top).take(shown).enumerate() {
+                put(buf, rect.x as i32 + 3, rect.y as i32 + 2 + i as i32, line, base(*style), rect);
+            }
+            let y = rect.bottom() as i32 - 2;
+            let end = top + shown >= lines.len();
+            let read = end || connect.read == file.fingerprint;
+            let label = if file.fingerprint.is_empty() { "Approve (not checked yet)" } else if read { "Approve" } else { "Approve (read to the end first)" };
+            let x = button(buf, ctx, rect.x as i32 + 3, y, label, connect.sel == 0, false, 0, rect);
+            let x = button(buf, ctx, x, y, "Not now", connect.sel == 1, true, 1, rect);
+            if !end {
+                put(buf, x, y, &format!("↓ {} more lines", lines.len() - top - shown), base(fg(ATTENTION)), rect);
+            }
+            // The dialog drawn is a copy: what was on screen is noted beside it.
+            app.works.connect_seen = Some((file.fingerprint.clone(), end, lines.len().saturating_sub(shown)));
+            (rect, None)
+        }
+    }
+}
+
+/// Takes over what the last drawing of the approval showed.
+fn seen(app: &App, connect: &mut Connect) {
+    if let Some((fingerprint, end, last)) = &app.works.connect_seen {
+        connect.top = connect.top.min(*last);
+        if *end {
+            connect.read = fingerprint.clone();
+        }
+    }
+}
+
+/// The person said yes: for the factory that the question was about, once
+/// all of the question was on the screen.
+fn yes(app: &mut App, confirm: &Confirm) -> Outcome {
+    if !app.works.confirm_seen {
+        app.notify("Read it to its end first.", false);
+        return Outcome::Keep;
+    }
+    if data::current(app).map(|f| f.id.as_str()) != Some(confirm.factory.as_str()) {
+        app.notify("The page shows another factory now. Nothing was sent.", true);
+        return Outcome::Close;
+    }
+    let action = confirm.action.clone();
+    app.needs_draw = true;
+    Outcome::CloseAndRun(crate::dialogs::Action::Works(action))
+}
+
+pub(super) fn key(app: &mut App, dialog: &mut Dialog, key: KeyEvent) -> Outcome {
+    if key.code == KeyCode::Esc {
+        return Outcome::Close;
+    }
+    match dialog {
+        Dialog::Info { top, .. } => match key.code {
+            KeyCode::Enter => return Outcome::Close,
+            KeyCode::Up => *top = top.saturating_sub(1),
+            KeyCode::Down => *top += 1,
+            KeyCode::PageUp => *top = top.saturating_sub(10),
+            KeyCode::PageDown => *top += 10,
+            _ => {}
+        },
+        Dialog::Confirm(confirm) => match key.code {
+            KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => confirm.sel = 1 - confirm.sel,
+            KeyCode::Up => confirm.top = confirm.top.saturating_sub(1),
+            KeyCode::Down => confirm.top += 1,
+            KeyCode::Enter if confirm.sel == 0 => return yes(app, confirm),
+            KeyCode::Enter => return Outcome::Close,
+            _ => {}
+        },
+        Dialog::Form(form) => {
+            let n = form.fields.len();
+            match key.code {
+                KeyCode::Tab | KeyCode::Down => form.focus = (form.focus + 1) % (n + 2),
+                KeyCode::BackTab | KeyCode::Up => form.focus = (form.focus + n + 1) % (n + 2),
+                KeyCode::Enter if form.focus == n + 1 => return Outcome::Close,
+                KeyCode::Enter => return submit(app, form),
+                _ => {
+                    if let Some(f) = form.fields.get_mut(form.focus) {
+                        f.input.handle(&key);
+                        form.error = None;
+                    }
+                }
+            }
+        }
+        Dialog::Connect(connect) => {
+            seen(app, connect);
+            match key.code {
+                KeyCode::Up => connect.top = connect.top.saturating_sub(1),
+                KeyCode::Down => connect.top += 1,
+                KeyCode::PageUp => connect.top = connect.top.saturating_sub(10),
+                KeyCode::PageDown => connect.top += 10,
+                KeyCode::End => connect.top = usize::MAX / 2,
+                KeyCode::Home => connect.top = 0,
+                KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => connect.sel = 1 - connect.sel,
+                KeyCode::Enter if connect.sel == 0 => return approve(app, connect),
+                KeyCode::Enter => return Outcome::Close,
+                _ => {}
+            }
+        }
+    }
+    Outcome::Keep
+}
+
+pub(super) fn mouse(app: &mut App, dialog: &mut Dialog, mouse: MouseEvent, hit: Option<AppHit>) -> Outcome {
+    let wheel: isize = match mouse.kind {
+        MouseEventKind::ScrollUp => -3,
+        MouseEventKind::ScrollDown => 3,
+        _ => 0,
+    };
+    let pressed = if mouse.kind == MouseEventKind::Down(MouseButton::Left) { hit } else { None };
+    match dialog {
+        Dialog::Info { top, .. } => {
+            *top = top.saturating_add_signed(wheel);
+            if pressed == Some(AppHit::Button(0)) {
+                return Outcome::Close;
+            }
+        }
+        Dialog::Confirm(confirm) => {
+            confirm.top = confirm.top.saturating_add_signed(wheel);
+            match pressed {
+                Some(AppHit::Button(0)) => return yes(app, confirm),
+                Some(AppHit::Button(_)) => return Outcome::Close,
+                _ => {}
+            }
+        }
+        Dialog::Form(form) => match pressed {
+            Some(AppHit::Button(0)) => return submit(app, form),
+            Some(AppHit::Button(_)) => return Outcome::Close,
+            Some(AppHit::ListRow(i)) => form.focus = i,
+            _ => {}
+        },
+        Dialog::Connect(connect) => {
+            seen(app, connect);
+            connect.top = connect.top.saturating_add_signed(wheel);
+            match pressed {
+                Some(AppHit::Button(0)) => return approve(app, connect),
+                Some(AppHit::Button(_)) => return Outcome::Close,
+                _ => {}
+            }
+        }
+    }
+    Outcome::Keep
+}
+
+pub(super) fn text(_app: &mut App, dialog: &mut Dialog, text: &str) {
+    if let Dialog::Form(form) = dialog
+        && let Some(f) = form.fields.get_mut(form.focus)
+    {
+        f.input.insert(text);
+        form.error = None;
+    }
+}
+
+/// Texts by id (notes for answers, the build of a round's last note).
+pub(crate) type Texts = BTreeMap<String, String>;

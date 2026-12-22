@@ -556,7 +556,7 @@ moves, resizes and hides it after each frame). Layers:
 **Keys, Esc, printing and overlap.** The view never takes the keyboard on
 its own; a click into it does. While it has it, the page keeps scrolling,
 selection and Ctrl+C, and `webpane::web_key` hands the canvas Esc, F6,
-Ctrl+], Ctrl+1/2/3, Ctrl+P, Alt+←/→ and Alt+, / Alt+., Ctrl+E, Ctrl+W,
+Ctrl+], Ctrl+1/2/3/4, Ctrl+P, Alt+←/→ and Alt+, / Alt+., Ctrl+E, Ctrl+W,
 Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+N, Ctrl+Shift+N, Ctrl+S, Ctrl+F and Alt+N
 (Ctrl with Alt is AltGr, typing, never one of these). Esc closes a report;
 from a note it gives the keyboard back to the canvas, as F6 does. *Print /
@@ -719,7 +719,7 @@ The keyboard map is the TUI's (`?` shows it). GUI specifics:
 | Hidden area | right-click a subsession or subagent box › *Hide* (*Hide N* on a selection; a deck's menu; the SUBAGENTS list's *Hide*); a click on a parent's hidden pill or a toolbar counter lists the hidden boxes with *Show* (per box, per parent, all); the sidebar marks them *hidden* |
 | Effects | a click on an effect or its box clears it (in every window) and only selects the box; *Settings › Effects*: on · reduced motion · off; *Settings › Working glow*: on · off (the dots around a working session glow in rings) |
 | Group chips | ⟲ N passive and ⟲ + passive open the group's passive panel (each session's state with Open / Run now / Pause; empty: + Create a passive session); ✎ Notes opens the Notebook at the group's folder (✎ Set folder… asks for one); ☑ 4 · 2▸ · 1◇ opens its first linked board in Tasks, gold while proposals wait (☑ + creates or links one) |
-| Spaces | the toolbar's tabs or Ctrl+1/2/3; Alt+← / Alt+→, Alt+, / Alt+. and the mouse's back / forward buttons walk the history; Ctrl+P opens Go to; Alt+N writes a quick note; each window remembers its space |
+| Spaces | the toolbar's tabs or Ctrl+1/2/3/4; Alt+← / Alt+→, Alt+, / Alt+. and the mouse's back / forward buttons walk the history; Ctrl+P opens Go to; Alt+N writes a quick note; each window remembers its space |
 | Notebook pane | a rendered note, HTML note or picture shows in the HTML view; a click into it gives it the keyboard (scrolling, selecting, Ctrl+C stay in the page; the canvas's keys above, Ctrl+E/W/S/F/N, Ctrl+Tab and F6 reach the canvas; Esc gives the keyboard back); a web link asks first, `[[links]]` and todo ids open in the app; *Print / PDF* opens the print dialog; *Scripts: off/on* (HTML notes) switches a note's own scripts |
 | Todo badge | ☑ DEC-031 on a session's box (a pill from 30 % zoom): a click opens the card in Tasks |
 | Sidebar ⟲ Passive sessions | under each group (with the count, its passive sessions beneath; or "Passive: none · + add…"): a click, Enter or right-click opens the group's passive panel; nothing starts |
@@ -762,7 +762,7 @@ The keyboard map is the TUI's (`?` shows it). GUI specifics:
   `UPDATE_SNAPSHOTS=1 cargo test -p canvas-core --test view_snapshots`
   accepts the new texts.
 - `atelier selftest --client gui [--remote loopback]` runs the TUI
-  self-test's 47 steps against the GUI in a 170 × 46 cell window. A `Ui`
+  self-test's 48 steps against the GUI in a 170 × 46 cell window. A `Ui`
   trait has two drivers: the TUI's hidden pseudoconsole and `GuiDriver`,
   which starts `atelier-gui.exe --test-hooks --size 170x46` and turns
   the terminal input the scenario sends (keys, Alt+digits, Ctrl+letters, SGR

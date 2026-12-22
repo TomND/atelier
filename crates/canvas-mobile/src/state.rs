@@ -1079,7 +1079,7 @@ mod tests {
         use canvas_model::reports::{Report, Snapshot};
         let mut state = online();
         let report = |id: &str, title: &str| Report { id: id.into(), title: title.into(), kind: "info".into(), source: "a".into(), source_name: "old name".into(), ..Default::default() };
-        let inbox = |reports: Vec<Report>| ServiceMsg::Reports { json: serde_json::to_string(&Snapshot { version: 1, total: reports.len() as u32, unread: 0, reports, rejected: Vec::new() }).unwrap() };
+        let inbox = |reports: Vec<Report>| ServiceMsg::Reports { json: serde_json::to_string(&Snapshot { version: 1, total: reports.len() as u32, unread: 0, reports, rejected: Vec::new(), rules: Default::default() }).unwrap() };
         let effects = state.on_service(inbox(vec![report("1", "Brief")]), 0);
         assert_eq!(effects, [Effect::Emit(CoreEvent::Reports)], "the first inbox is not news");
         assert_eq!(state.reports_overview().threads[0].latest.source_name, "Fix flaky test", "named by its box on this canvas");

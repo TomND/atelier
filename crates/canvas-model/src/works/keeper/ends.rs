@@ -1,0 +1,503 @@
+//! What the end of a run means: for its item, its loop, the Planner, its
+//! agent program and the standing approval that it used.
+
+use crate::todos::{Level, TodoOp};
+use crate::works::{AskKind, Lane, LoopResult, LoopRun, LoopWord, NewAsk};
+
+use super::budget::Fault;
+use super::decide::{Core, new_stage, next_stage};
+use super::lanes::{LaneHint, hard_limit, settle};
+use super::planner::{self, PlanWhy};
+use super::queue::ItemRec;
+use super::spec::AlertKind;
+use super::standing::{LogLine, Standing, place_mismatch};
+use super::state::{AskWhy, Failure, LoopDue, Outcome, Phase, Role, RunRec, What, Why};
+use super::talk::{Again, Report, Word, accept_plan, accept_steps};
+use super::{HOUR, MIN, SECOND, loops, resources};
+
+/// A continued conversation that fails so early did not continue.
+const EARLY_MS: u64 = 60 * SECOND;
+/// Partial results in a row without a new proof, and in all: then it is a try.
+const PARTIAL_ROW: u32 = 3;
+const PARTIAL_ALL: u32 = 12;
+/// From the third interruption in a row on, the next run waits.
+const INTERRUPTED: u32 = 3;
+const INTERRUPTED_WAIT_MS: u64 = 10 * MIN;
+const INTERRUPTED_MAX_MS: u64 = 2 * HOUR;
+/// How long a worker can put its step off.
+const LATER_MIN_MS: u64 = 5 * MIN;
+const LATER_MS: u64 = 30 * MIN;
+const LATER_MAX_MS: u64 = 24 * HOUR;
+/// The Planner, or a loop, fails so often in a row before a person hears it.
+const FAILS: u32 = 3;
+
+impl Core<'_> {
+    /// A run is over, whoever says it.
+    pub fn end_run(&mut self, id: &str, outcome: Outcome, report: Option<&Report>, flags: &[String]) {
+        let now = self.now;
+        let Some(run) = self.s.runs.get_mut(id) else { return };
+        // A run that was finished before the stop reached it is finished.
+        let outcome = match run.kill {
+            Some(why) if outcome != Outcome::Good || report.is_none() => match why {
+                Why::NoProgress => Outcome::NoProgress,
+                Why::OverTime => Outcome::OverTime,
+                Why::Stop | Why::Emergency | Why::Closed => Outcome::Stopped,
+                Why::NotStarted | Why::Unknown => Outcome::Interrupted,
+            },
+            _ => outcome,
+        };
+        let started = run.phase == Phase::Running;
+        run.phase = Phase::Ended(outcome.clone());
+        let run = run.clone();
+        resources::give_back(&mut self.s.resources, id);
+        self.program(id, &run, &outcome);
+        self.used(id, &run, &outcome, report);
+        match run.role {
+            Role::Probe => {}
+            Role::Planner => self.planner_end(id, &run, &outcome, report),
+            Role::Loop => self.loop_end(id, &run, &outcome, report, started),
+            Role::Maker | Role::Checker => {
+                let item = run.item.clone().unwrap_or_default();
+                // A result that comes too late changes nothing.
+                if self.s.items.get(&item).is_none_or(|r| r.stage != run.stage || r.finished.is_some()) {
+                    return;
+                }
+                let ran = now.saturating_sub(run.started_active);
+                self.item_end(&item, id, &run, outcome, report, flags, started, ran);
+            }
+        }
+    }
+
+    /// What it says about its agent program.
+    fn program(&mut self, id: &str, run: &RunRec, outcome: &Outcome) {
+        if run.program.is_empty() {
+            return;
+        }
+        let clock = self.c;
+        let budget = self.s.budgets.entry(run.program.clone()).or_default();
+        let probe = budget.probe.as_deref() == Some(id);
+        if probe {
+            budget.probe = None;
+        }
+        match outcome {
+            Outcome::Fault(fault) => budget.hit(fault, clock),
+            Outcome::Good => {
+                budget.good += 1;
+                if probe {
+                    budget.worked();
+                }
+            }
+            // It did not answer: the program does not work yet.
+            Outcome::Failed(_) | Outcome::Crashed(_) | Outcome::NoProgress | Outcome::OverTime if probe => {
+                budget.hold = None;
+                budget.hit(&Fault::Limit { resets_ms: None }, clock);
+            }
+            _ => {}
+        }
+    }
+
+    /// The outcome of a use of a standing approval.
+    fn used(&mut self, id: &str, run: &RunRec, outcome: &Outcome, report: Option<&Report>) {
+        let Some(approval) = &run.standing else { return };
+        let Some(it) = self.f.standing.iter().find(|s| s.id == *approval) else { return };
+        let good = *outcome == Outcome::Good && report.is_some_and(|r| r.result == Word::Done);
+        let wrong = place_mismatch(&it.action, good, report.and_then(|r| r.hint.action.as_ref()));
+        let line = LogLine { at_ms: self.c.wall_ms, approval: it.id.clone(), item: run.item.clone().unwrap_or_default(), run: id.to_owned(), action: it.action.clone(), place: it.action.place(), outcome: Some(good && wrong.is_none()) };
+        self.effect(&format!("{id}:used"), What::StandingLog(line));
+        if let Some(why) = wrong {
+            self.alert(&format!("standing:{approval}"), AlertKind::Wrong, format!("a standing approval ended: {why}"));
+            self.effect(&format!("{id}:standing-end"), What::StandingEnd { id: approval.clone(), why });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn item_end(&mut self, item: &str, id: &str, run: &RunRec, outcome: Outcome, report: Option<&Report>, flags: &[String], started: bool, ran: u64) {
+        let wall = self.c.wall_ms;
+        let good_runs = self.s.budgets.get(&run.program).map_or(0, |b| b.good);
+        let limit_name = run.program.clone();
+        let Some(rec) = self.s.items.get_mut(item) else { return };
+        if outcome != Outcome::Interrupted {
+            rec.interrupted = 0;
+        }
+        match outcome {
+            Outcome::Fault(Fault::Login) => rec.last = Some(Again::Interrupted(format!("{limit_name} is not signed in"))),
+            Outcome::Fault(Fault::Limit { .. }) => {
+                // Others work with the same program: then the step is the reason.
+                rec.limits = if good_runs > rec.limit_good { rec.limits + 1 } else { 1 };
+                rec.limit_good = good_runs;
+                rec.last = Some(Again::Interrupted(format!("the limit of {limit_name} was reached")));
+                if rec.limits >= 3 {
+                    rec.limits = 0;
+                    self.try_failed(item, Again::Failed(format!("{limit_name} reached its limit three times on this step, and not on others")));
+                }
+            }
+            Outcome::Stopped => rec.last = Some(Again::Interrupted("it was stopped".into())),
+            Outcome::Interrupted => {
+                if started && run.kill.is_none() {
+                    rec.interrupted += 1;
+                    if rec.interrupted >= INTERRUPTED {
+                        let wait = INTERRUPTED_WAIT_MS << (rec.interrupted - INTERRUPTED).min(8);
+                        rec.deferred = Some((wall, wall + wait.min(INTERRUPTED_MAX_MS)));
+                    }
+                }
+                if started {
+                    rec.last = Some(Again::Interrupted("the computer or the runner stopped".into()));
+                }
+            }
+            Outcome::Crashed(why) => self.crashed(item, run, why, ran),
+            Outcome::Failed(why) => self.try_failed(item, Again::Failed(why)),
+            Outcome::NoProgress => self.try_failed(item, Again::Failed("it gave no sign of life for a long time".into())),
+            Outcome::OverTime => self.try_failed(item, Again::Failed("it took longer than its time limit".into())),
+            Outcome::Good => match report {
+                None => self.crashed(item, run, "it left no report".into(), ran),
+                Some(report) => {
+                    rec.limits = 0;
+                    self.reported(item, id, run, report, flags);
+                }
+            },
+        }
+    }
+
+    fn crashed(&mut self, item: &str, run: &RunRec, why: String, ran: u64) {
+        if let Some(rec) = self.s.items.get_mut(item)
+            && run.resume.is_some()
+            && ran < EARLY_MS
+            && !rec.crashed_resume
+        {
+            // The conversation could not be continued: begin a new one.
+            (rec.crashed_resume, rec.session) = (true, None);
+            return;
+        }
+        self.try_failed(item, Again::Failed(why));
+    }
+
+    /// One try less. After the last one: a new plan, once; then a person.
+    pub fn try_failed(&mut self, item: &str, why: Again) {
+        let limit = self.file().base.limits.tries.max(1);
+        let planner = self.file().planner_agent().is_some();
+        let Some(rec) = self.s.items.get_mut(item) else { return };
+        rec.tries = (rec.tries + 1).min(limit);
+        (rec.partial, rec.partial_all) = (0, 0);
+        self.s.failures.push(Failure { active_ms: self.now, item: item.to_owned(), text: why.words() });
+        rec.last = Some(why);
+        if rec.tries < limit {
+            return;
+        }
+        if planner && !rec.replanned {
+            (rec.replanned, rec.planning, rec.tries) = (true, true, 0);
+            rec.blocked = None;
+            planner::add(&mut self.s.planner, PlanWhy::Again(item.to_owned()));
+            return;
+        }
+        let (tries, replanned, last) = (rec.tries, rec.replanned, rec.last.as_ref().map(Again::words).unwrap_or_default());
+        let title = self.item(item).map(|i| super::cut(&i.title, 80)).unwrap_or_default();
+        let new = NewAsk { kind: AskKind::Decide, title: format!("{title} failed {tries} times{}", if replanned { ", also after a new plan" } else { "" }), reason: last, choices: vec!["Try again".into(), "Put aside".into(), "Cancel it".into()], recommended: Some(1), no_answer: "It waits.".into(), undo: true, todo: item.to_owned(), ..NewAsk::default() };
+        self.ask_item(AskWhy::Failed, item, new);
+    }
+
+    /// An ask that an item waits for.
+    pub fn ask_item(&mut self, why: AskWhy, item: &str, mut new: NewAsk) -> String {
+        new.goal = self.item(item).and_then(|i| i.goal.clone()).unwrap_or_default();
+        let key = self.ask(why, item, new);
+        if let Some(rec) = self.s.items.get_mut(item) {
+            rec.asked = Some(key.clone());
+        }
+        key
+    }
+
+    /// The worker said something about its step.
+    fn reported(&mut self, item: &str, id: &str, run: &RunRec, report: &Report, flags: &[String]) {
+        let wall = self.c.wall_ms;
+        let line = if report.line.is_empty() { "it said nothing more".to_owned() } else { report.line.clone() };
+        let planner = self.file().planner_agent().is_some();
+        let Some(rec) = self.s.items.get_mut(item) else { return };
+        let new_proof = report.proof.iter().any(|p| !rec.proofs.iter().any(|old| old.target == p.target));
+        for proof in &report.proof {
+            if !rec.proofs.iter().any(|old| old.target == proof.target) && rec.proofs.len() < 100 {
+                rec.proofs.push(proof.clone());
+            }
+        }
+        match report.result {
+            Word::Done if run.role == Role::Checker => self.checked(item, run, report, flags, line),
+            Word::Done if !flags.is_empty() => self.try_failed(item, Again::Flagged(flags.to_vec())),
+            Word::Done => self.made(item, id, run, report, line),
+            Word::Partial => {
+                rec.partial = if new_proof { 0 } else { rec.partial + 1 };
+                rec.partial_all += 1;
+                if rec.partial >= PARTIAL_ROW || rec.partial_all >= PARTIAL_ALL {
+                    self.try_failed(item, Again::Failed(format!("it is still not finished: {line}")));
+                } else {
+                    rec.last = Some(Again::Partial(line));
+                }
+            }
+            Word::Blocked => {
+                // The same reason again, after the Planner looked at it.
+                if rec.blocked.as_ref() == Some(&line) || !planner {
+                    rec.blocked = Some(line.clone());
+                    let title = self.item(item).map(|i| super::cut(&i.title, 80)).unwrap_or_default();
+                    let new = NewAsk { kind: AskKind::Decide, title: format!("{title} is blocked"), reason: line, choices: vec!["Try again".into(), "Put aside".into(), "Cancel it".into()], no_answer: "It waits.".into(), undo: true, todo: item.to_owned(), ..NewAsk::default() };
+                    self.ask_item(AskWhy::Blocked, item, new);
+                    return;
+                }
+                let other = rec.blocked.is_some();
+                if other {
+                    // Always another reason: that ends too.
+                    self.try_failed(item, Again::Failed(format!("it is blocked: {line}")));
+                }
+                if let Some(rec) = self.s.items.get_mut(item)
+                    && rec.asked.is_none()
+                {
+                    rec.last = Some(Again::Failed(format!("it was blocked: {line}")));
+                    (rec.blocked, rec.planning) = (Some(line), true);
+                    planner::add(&mut self.s.planner, PlanWhy::Blocked(item.to_owned()));
+                }
+            }
+            Word::Deferred => {
+                let until = report.until_ms.map_or(wall + LATER_MS, |u| u.clamp(wall + LATER_MIN_MS, wall + LATER_MAX_MS));
+                rec.deferred = Some((wall, until));
+                self.try_failed(item, Again::Failed(format!("it put the step off: {line}")));
+            }
+            Word::Failed => self.try_failed(item, Again::Failed(line)),
+            Word::Found | Word::Nothing | Word::Unknown => self.try_failed(item, Again::Failed("its report has a result that is only for loops".into())),
+        }
+    }
+
+    /// A maker is ready: its check stage comes, or the next stage.
+    fn made(&mut self, item: &str, id: &str, run: &RunRec, report: &Report, line: String) {
+        let facts = self.f;
+        let check = facts.file.check_of(&run.stage).map(str::to_owned);
+        let Some(rec) = self.s.items.get_mut(item) else { return };
+        let before = hard_limit(&[&rec.hint], &Default::default(), None);
+        rec.hint = join(&rec.hint, &report.hint);
+        rec.hint.proof = !report.proof.is_empty();
+        // A person approved what was known then.
+        rec.approved &= before == hard_limit(&[&rec.hint], &Default::default(), None);
+        rec.seen = facts.seen.get(id).cloned().unwrap_or_default();
+        rec.suggested = report.lane.or(rec.suggested);
+        (rec.maker_run, rec.said, rec.blocked) = (Some(id.to_owned()), line, None);
+        (rec.last, rec.partial, rec.partial_all) = (None, 0, 0);
+        match check {
+            Some(check) => (rec.stage, rec.crashed_resume) = (check, false),
+            None => self.go_on(item, &run.stage, None, run.standing.as_deref()),
+        }
+    }
+
+    /// A checker looked at the work.
+    fn checked(&mut self, item: &str, run: &RunRec, report: &Report, flags: &[String], line: String) {
+        let facts = self.f;
+        let maker = facts.file.stage(&run.stage).and_then(|s| s.checks.clone()).unwrap_or_default();
+        let bad = if !flags.is_empty() {
+            Some(Again::Flagged(flags.to_vec()))
+        } else if report.verdict != Some(true) {
+            Some(Again::CheckFailed(line.clone()))
+        } else {
+            None
+        };
+        if let Some(why) = bad {
+            if let Some(rec) = self.s.items.get_mut(item) {
+                rec.stage = maker;
+            }
+            self.try_failed(item, why);
+            return;
+        }
+        if report.proof.is_empty() {
+            self.try_failed(item, Again::Failed("the check names nothing that shows its result".into()));
+            return;
+        }
+        let hash = self.item(item).map(|i| i.text_hash.clone()).unwrap_or_default();
+        if let Some(rec) = self.s.items.get_mut(item) {
+            rec.passed.insert(run.stage.clone(), hash);
+            rec.last = None;
+        }
+        self.go_on(item, &maker, Some(&report.hint), None);
+    }
+
+    /// The next stage, or the end.
+    fn go_on(&mut self, item: &str, stage: &str, checker: Option<&LaneHint>, approval: Option<&str>) {
+        let facts = self.f;
+        let Some(todo) = self.item(item) else { return };
+        let next = next_stage(facts, todo, stage);
+        let Some(rec) = self.s.items.get_mut(item) else { return };
+        if let Some(next) = next {
+            rec.stage = next;
+            new_stage(rec);
+            return;
+        }
+        let approval = approval.and_then(|id| facts.standing.iter().find(|s| s.id == id));
+        let (lane, why) = lane(rec, checker, todo.goal.is_some() || todo.owner, &self.s.learned, approval);
+        let (said, proofs) = (super::cut(&rec.said, 300), rec.proofs.clone());
+        let title = super::cut(&todo.title, 90);
+        let key = match lane {
+            Lane::Do => {
+                let key = format!("done:{item}:{}", self.s.seq);
+                let proof = proofs.into_iter().rev().take(20).collect();
+                self.effect(&key, What::Todo(vec![TodoOp::Done { id: item.to_owned(), note: Some(said), proof }]));
+                key
+            }
+            Lane::Ask | Lane::Unknown => {
+                let new = NewAsk { kind: AskKind::Decide, title: format!("{title}: is this right?"), reason: format!("{said}\n\nYou decide, because {why}."), choices: vec!["Accept".into(), "Not right".into(), "Cancel it".into()], no_answer: "It waits.".into(), todo: item.to_owned(), ..NewAsk::default() };
+                self.ask_item(AskWhy::Finished, item, new)
+            }
+            Lane::Show => self.submit(item, said),
+        };
+        if let Some(rec) = self.s.items.get_mut(item) {
+            (rec.finished, rec.finished_lane) = (Some(key), Some(if lane == Lane::Unknown { Lane::Ask } else { lane }));
+        }
+        planner::add(&mut self.s.planner, PlanWhy::Result(item.to_owned()));
+    }
+
+    pub fn submit(&mut self, item: &str, said: String) -> String {
+        let key = format!("submit:{item}:{}", self.s.seq);
+        self.effect(&key, What::Todo(vec![TodoOp::Submit { id: item.to_owned(), pr: None, summary: Some(said) }]));
+        key
+    }
+
+    fn planner_end(&mut self, id: &str, run: &RunRec, outcome: &Outcome, report: Option<&Report>) {
+        let facts = self.f;
+        (self.s.planner.run, self.s.planner.last_ms, self.s.planner.last_active) = (None, self.c.wall_ms, self.now);
+        let report = report.filter(|r| *outcome == Outcome::Good && r.result != Word::Failed);
+        let Some(report) = report else {
+            // Its reasons are still there.
+            for why in &run.whys {
+                if !self.s.planner.due.contains(why) {
+                    self.s.planner.due.push(why.clone());
+                }
+            }
+            if !matches!(outcome, Outcome::Fault(_) | Outcome::Stopped | Outcome::Interrupted) {
+                self.s.planner.failed += 1;
+            }
+            if self.s.planner.failed >= FAILS {
+                self.alert("planner", AlertKind::Wrong, format!("the Planner failed {} times", self.s.planner.failed));
+            }
+            return;
+        };
+        let (steps, said) = accept_plan(report, &facts.items, &facts.file);
+        self.s.planner.failed = 0;
+        self.s.planner.said = said;
+        self.s.planner.empty = if steps.is_empty() { self.s.planner.empty.saturating_add(1) } else { 0 };
+        let key = format!("{id}:steps");
+        for (n, step) in steps.iter().enumerate() {
+            let unit = self.item(&step.parent).is_some_and(planner::is_unit);
+            if let Some(rec) = self.s.items.get_mut(&step.parent) {
+                rec.had_steps |= unit;
+                if !unit {
+                    // The step goes on when what was made for it is there.
+                    rec.after.push(format!("{key}#{}", n + 1));
+                }
+            }
+        }
+        for why in &run.whys {
+            let Some(item) = why.item().and_then(|i| self.item(i)) else { continue };
+            let mine = steps.iter().any(|s| s.parent == item.id);
+            let Some(rec) = self.s.items.get_mut(&item.id) else { continue };
+            match why {
+                PlanWhy::Again(_) | PlanWhy::Blocked(_) | PlanWhy::BadNeed(_) => rec.planning = false,
+                PlanWhy::Request(_) => {
+                    rec.planned = Some(item.text_hash.clone());
+                    if mine || item.open_steps > 0 || rec.finished.is_some() || item.in_review {
+                        continue;
+                    }
+                    if rec.had_steps {
+                        // All its steps are closed, and nothing is missing.
+                        let key = self.submit(&item.id, "Every step is done.".into());
+                        if let Some(rec) = self.s.items.get_mut(&item.id) {
+                            (rec.finished, rec.finished_lane) = (Some(key), Some(Lane::Show));
+                        }
+                    } else {
+                        let new = NewAsk { kind: AskKind::Decide, title: format!("{}: the Planner found no step", super::cut(&item.title, 80)), reason: report.line.clone(), choices: vec!["Plan it again".into(), "Put aside".into(), "Cancel it".into()], no_answer: "It waits.".into(), undo: true, todo: item.id.clone(), ..NewAsk::default() };
+                        self.ask_item(AskWhy::Empty, &item.id, new);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.new_steps(&key, steps, false, "planner");
+    }
+
+    fn loop_end(&mut self, id: &str, run: &RunRec, outcome: &Outcome, report: Option<&Report>, started: bool) {
+        let facts = self.f;
+        let name = run.loop_id.clone().unwrap_or_default();
+        let Some(spec) = facts.file.loop_spec(&name).filter(|_| !self.s.retired.contains(&name)) else { return };
+        let once = run.due.as_ref().is_some_and(|d| d.again);
+        let since_ms = run.due.as_ref().map_or(self.c.wall_ms, |d| d.since_ms);
+        // Its program does not work now: it runs when that is over.
+        let later = match outcome {
+            Outcome::Fault(_) => Some(once),
+            _ if !started => Some(once),
+            // Once more, and not for ever.
+            Outcome::Interrupted | Outcome::Stopped if !once => Some(true),
+            _ => None,
+        };
+        if let Some(again) = later {
+            self.s.due.insert(name, LoopDue { since_ms, again });
+            return;
+        }
+        let program = matches!(spec.run, LoopRun::Program(_));
+        let (word, line) = match (outcome, report) {
+            (Outcome::Good, Some(r)) => (
+                match r.result {
+                    Word::Found | Word::Done | Word::Partial => LoopWord::Found,
+                    Word::Nothing => LoopWord::Nothing,
+                    _ => LoopWord::Failed,
+                },
+                r.line.clone(),
+            ),
+            (Outcome::Good, None) if program => (LoopWord::Nothing, String::new()),
+            (Outcome::Good, None) => (LoopWord::Failed, "it left no report".into()),
+            (Outcome::Failed(why) | Outcome::Crashed(why), _) => (LoopWord::Failed, why.clone()),
+            (Outcome::NoProgress, _) => (LoopWord::Failed, "it gave no sign of life for a long time".into()),
+            (Outcome::OverTime, _) => (LoopWord::Failed, "it took longer than its time limit".into()),
+            _ => (LoopWord::Failed, "it was interrupted two times".into()),
+        };
+        let result = LoopResult { at_ms: run.started_ms, took_ms: self.now.saturating_sub(run.started_active), word, line, number: report.and_then(|r| r.number) };
+        let rec = self.s.loops.entry(name.clone()).or_default();
+        loops::record(rec, result.clone());
+        loops::freedom_after(rec, word == LoopWord::Failed);
+        let freedom = loops::freedom(rec);
+        let fails = rec.results.iter().rev().take_while(|r| r.word == LoopWord::Failed).count();
+        let keep = loops::keep_it(rec, spec.kind, self.c.wall_ms);
+        rec.keep_asked |= keep;
+        self.effect(&format!("{id}:loop"), What::LoopEvent { id: name.clone(), result });
+        if fails >= FAILS as usize {
+            self.alert(&format!("loop:{name}"), AlertKind::Wrong, format!("the loop {} failed {fails} times", spec.name));
+        }
+        if let Some(report) = report.filter(|_| word == LoopWord::Found) {
+            let (steps, _) = accept_steps(&report.steps, &facts.items, &facts.file, false);
+            self.new_steps(&format!("{id}:steps"), steps, freedom == 1, &name);
+        }
+        if keep {
+            let new = NewAsk { kind: AskKind::Decide, title: format!("Keep the loop {}?", super::cut(&spec.name, 60)), reason: format!("It found nothing for a long time. Its reason was: {}", super::cut(&spec.why, 300)), choices: vec!["Keep it".into(), "End it".into()], no_answer: "It goes on.".into(), about: format!("loop:{name}"), ..NewAsk::default() };
+            self.ask(AskWhy::Keep, &name, new);
+        }
+    }
+}
+
+/// What two people of the work say: a warning of one is enough.
+fn join(a: &LaneHint, b: &LaneHint) -> LaneHint {
+    let undo = if a.undo == Some(false) || b.undo == Some(false) { Some(false) } else { b.undo.or(a.undo) };
+    LaneHint {
+        kind: if b.kind.is_empty() { a.kind.clone() } else { b.kind.clone() },
+        new_feature: a.new_feature || b.new_feature,
+        changes_decision: a.changes_decision || b.changes_decision,
+        money: a.money || b.money,
+        deletes: a.deletes || b.deletes,
+        publishes: a.publishes || b.publishes,
+        rights: a.rights || b.rights,
+        rules: a.rules || b.rules,
+        large: a.large || b.large,
+        undo,
+        restores: b.restores,
+        proof: b.proof,
+        action: b.action.clone().or_else(|| a.action.clone()),
+    }
+}
+
+/// The lane of a finished step.
+fn lane(rec: &ItemRec, checker: Option<&LaneHint>, inside: bool, learned: &super::lanes::Learned, approval: Option<&Standing>) -> (Lane, &'static str) {
+    settle(rec.suggested, &rec.hint, checker, &rec.seen, inside, learned, approval)
+}
+
+/// What an item is, for the learning of lanes.
+pub(super) fn kind_of(rec: &ItemRec, item: Option<&super::queue::WorkItem>) -> String {
+    if rec.hint.kind.is_empty() { item.filter(|i| i.level == Level::Step).map(|i| i.kind.clone()).unwrap_or_default() } else { rec.hint.kind.clone() }
+}

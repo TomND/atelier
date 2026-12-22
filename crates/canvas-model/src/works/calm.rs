@@ -7,7 +7,7 @@
 
 use canvas_common::paths::format_age;
 
-use super::{DoneState, FactoryPage, FindingLevel, Fresh, LinkState, NeedKind, NeedView, NoteState, NoteView, PageSource, ReadyView, RunState, WrongView};
+use super::{DoneState, FactoryPage, FindingLevel, Fresh, LinkState, LoopView, NeedKind, NeedView, NoteState, NoteView, PageSource, ReadyView, RunState, Stake, WrongView};
 use crate::reports::clean_line;
 
 /// Most lines of a list on the calm view.
@@ -29,6 +29,17 @@ pub enum News {
     Unknown,
 }
 
+/// "6 minutes", "1 hour".
+fn long_age(ms: u64) -> String {
+    let (n, unit) = match ms / 1000 {
+        s @ 0..=59 => (s, "second"),
+        s @ 60..=3599 => (s / 60, "minute"),
+        s @ 3600..=86_399 => (s / 3600, "hour"),
+        s => (s / 86_400, "day"),
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
 /// How new `page` is at `now` (the service's clock).
 pub fn news(page: &FactoryPage, now: u64) -> News {
     match page.fresh {
@@ -45,8 +56,11 @@ pub fn news(page: &FactoryPage, now: u64) -> News {
         && let Some(keeper) = page.health.links.iter().find(|l| l.name == "keeper")
     {
         let silent = now.saturating_sub(keeper.seen_ms);
-        if keeper.state == LinkState::Bad || keeper.old_after_ms > 0 && silent > keeper.old_after_ms {
-            return News::Late { since_ms: silent };
+        let late = keeper.old_after_ms > 0 && silent > keeper.old_after_ms;
+        if late || !matches!(keeper.state, LinkState::Ok | LinkState::Late) {
+            // Off, or a word of a newer version: nothing says that the page is of now.
+            let known = keeper.seen_ms > 0 && keeper.state != LinkState::Unknown || late && keeper.seen_ms > 0;
+            return if known { News::Late { since_ms: silent } } else { News::Unknown };
         }
     }
     News::Fresh
@@ -132,6 +146,41 @@ impl NeedKind {
     }
 }
 
+impl Stake {
+    /// What is at stake, for a person.
+    pub fn word(self) -> &'static str {
+        match self {
+            Stake::Money => "money",
+            Stake::Publish => "publishing",
+            Stake::Delete => "deletion",
+            Stake::Rights => "rights",
+            Stake::Rules => "the rules",
+            Stake::Outside => "something outside its folder",
+            Stake::Unknown => "not known",
+        }
+    }
+}
+
+/// Starts of words that say: this costs money, takes something away or
+/// makes it public. An extra: they only make an ask more serious.
+const GRAVE: [&str; 24] = [
+    "buy", "purchas", "pay", "paid", "money", "cost", "price", "credit", "subscri", "euro", "dollar", "delet", "remov", "eras", "wipe", "discard", "overwrit", "purg", "publish", "releas", "deploy", "upload", "submit", "merge",
+];
+
+impl NeedView {
+    /// A choice that a person may give at a glance. One with anything at
+    /// stake (`stakes`, set by the engine), an approval, one with a
+    /// difference or with no way back is read first; so is one whose words
+    /// speak of money, deletion or publishing: in doubt it is not simple.
+    pub fn simple(&self) -> bool {
+        let grave = |text: &str| {
+            let text = text.to_lowercase();
+            text.contains(['€', '$', '£']) || text.split(|c: char| !c.is_alphanumeric()).any(|w| GRAVE.iter().any(|g| w.starts_with(g)))
+        };
+        self.stakes.is_empty() && matches!(self.kind, NeedKind::Decide | NeedKind::Do) && self.undo && self.difference.is_empty() && ![&self.title, &self.reason, &self.no_answer].into_iter().chain(&self.choices).any(|t| grave(t))
+    }
+}
+
 /// The mark of a line of a goal's "done when".
 pub fn done_glyph(state: DoneState) -> &'static str {
     match state {
@@ -140,6 +189,13 @@ pub fn done_glyph(state: DoneState) -> &'static str {
         DoneState::Open => "○",
         _ => "?",
     }
+}
+
+/// How late a loop is at `now`: counted here, so the page does not change
+/// with every second that a loop is late.
+pub fn late_ms(l: &LoopView, now: u64) -> u64 {
+    let due = if l.next_ms > 0 { now.saturating_sub(l.next_ms.saturating_add(l.grace_ms)) } else { 0 };
+    due.max(l.late_ms)
 }
 
 /// The factory's word for a round.
@@ -162,6 +218,10 @@ pub struct Calm {
     pub needs_more: u32,
     pub wrong: Vec<WrongView>,
     pub wrong_more: u32,
+    /// What could not be read: the list of what went wrong may be short.
+    pub gaps: Vec<String>,
+    /// What needs the person is not fully known.
+    pub needs_unknown: bool,
     pub handled: String,
     pub goals: String,
 }
@@ -257,7 +317,7 @@ pub fn calm(page: &FactoryPage, now: u64) -> Calm {
     let news = news(page, now);
     let fixed = match news {
         News::Old { since_ms } => Some(format!("? Status is old. The last news is {} old.", format_age(0, since_ms))),
-        News::Late { since_ms } => Some(format!("! The Keeper does not answer since {}.", format_age(0, since_ms))),
+        News::Late { since_ms } => Some(format!("! The factory has not answered for {}.", long_age(since_ms))),
         News::Unknown => Some("? The age of this status is not known.".to_owned()),
         News::Fresh if page.emergency => Some("! The emergency stop is on.".to_owned()),
         News::Fresh => match page.state {
@@ -265,6 +325,7 @@ pub fn calm(page: &FactoryPage, now: u64) -> Calm {
             RunState::Stopped => Some("The factory is stopped.".to_owned()),
             RunState::Paused => Some("The factory is paused.".to_owned()),
             RunState::Unknown => Some("? The state of the factory is not known.".to_owned()),
+            _ if page.todos_unknown => Some("? The todo book cannot be read. What needs you is not fully known.".to_owned()),
             _ => None,
         },
     };
@@ -282,7 +343,10 @@ pub fn calm(page: &FactoryPage, now: u64) -> Calm {
         }
     });
     // An old count is not a fact of now.
-    let sub = if news == News::Fresh { facts.next().unwrap_or(summary) } else { String::new() };
+    let sub = match news {
+        News::Fresh => facts.next().unwrap_or(if page.todos_unknown { String::new() } else { summary }),
+        _ => String::new(),
+    };
 
     let handled_total = total(page.handled.len(), page.handled_total);
     let no_proof = page.handled.iter().filter(|h| h.proof.trim().is_empty()).count();
@@ -302,6 +366,7 @@ pub fn calm(page: &FactoryPage, now: u64) -> Calm {
     let rest = page.goals.iter().filter(|g| g.rests).count();
     let move_ = page.goals.len() - rest;
     let goals = match (move_, rest) {
+        (0, 0) if page.todos_unknown => "not known.".to_owned(),
         (0, 0) => "No goal is written yet.".to_owned(),
         (m, 0) => format!("{m} move{}.", if m == 1 { "s" } else { "" }),
         (0, r) => format!("{r} rest{}.", if r == 1 { "s" } else { "" }),
@@ -317,6 +382,8 @@ pub fn calm(page: &FactoryPage, now: u64) -> Calm {
         needs_more: needs - page.needs.len().min(LINES) as u32,
         wrong_more: wrong - wrongs.len().min(LINES) as u32,
         wrong: wrongs.into_iter().take(LINES).collect(),
+        gaps: page.gaps.iter().map(|g| clean_line(g, 200)).collect(),
+        needs_unknown: page.todos_unknown,
         handled,
         goals,
     }
@@ -351,13 +418,13 @@ fn brief(page: &FactoryPage, calm: &Calm, news: News, cut: Cut) -> String {
         News::Unknown => out.push("What follows can be old.".into()),
     }
     // A list: at most `most` lines, and how many are left out.
-    let mut list = |heading: &str, lines: Vec<String>, total: u32, most: usize, tail: &str| {
+    let mut list = |heading: &str, lines: Vec<String>, total: u32, most: usize, tail: &str, none: &str| {
         let mut part = vec![format!("## {heading}")];
         let shown = lines.len().min(most);
         part.extend(lines.iter().take(shown).map(|l| format!("- {}", words(l, cut.line))));
         let more = total - shown as u32;
         if total == 0 && tail.is_empty() {
-            part.push("nothing".into());
+            part.push(none.into());
         } else if more > 0 {
             part.push(format!("and {more} more"));
         }
@@ -369,18 +436,24 @@ fn brief(page: &FactoryPage, calm: &Calm, news: News, cut: Cut) -> String {
     for round in &calm.rounds {
         let lines: Vec<String> = round.ready.iter().map(|n| format!("▷ {} (ready to try)", n.words)).collect();
         let total = round.ready.len() as u32 + round.ready_more;
-        list(&round.title, lines, total, cut.ready, if round.counts.is_empty() && total == 0 { "no notes yet" } else { &round.counts });
+        list(&round.title, lines, total, cut.ready, if round.counts.is_empty() && total == 0 { "no notes yet" } else { &round.counts }, "nothing");
     }
     if !calm.ready.is_empty() {
-        list("Ready for you", calm.ready.iter().map(|r| format!("▷ {}", r.title)).collect(), calm.ready.len() as u32 + calm.ready_more, cut.ready, "");
+        list("Ready for you", calm.ready.iter().map(|r| format!("▷ {}", r.title)).collect(), calm.ready.len() as u32 + calm.ready_more, cut.ready, "", "nothing");
     }
     let needs = calm.needs.iter().map(|n| {
         let choices: Vec<String> = n.choices.iter().enumerate().map(|(i, c)| format!("{} {}", i + 1, clean_line(c, 60))).collect();
         if choices.is_empty() { n.title.clone() } else { format!("{} [{}]", n.title, choices.join(" / ")) }
     });
-    list("Needs you", needs.collect(), calm.needs.len() as u32 + calm.needs_more, cut.needs, "");
+    list("Needs you", needs.collect(), calm.needs.len() as u32 + calm.needs_more, cut.needs, "", if calm.needs_unknown { "not known" } else { "nothing" });
+    // What could not be read is said at every length.
+    let unread = match calm.gaps.len() {
+        0 => String::new(),
+        1 => format!("? {}", calm.gaps[0]),
+        n => format!("? {n} parts are not known."),
+    };
     let wrong = calm.wrong.iter().map(|w| if w.right.is_empty() { w.text.clone() } else { format!("{} ({})", w.text, w.right) });
-    list("Went wrong", wrong.collect(), calm.wrong.len() as u32 + calm.wrong_more, cut.wrong, "");
+    list("Went wrong", wrong.collect(), calm.wrong.len() as u32 + calm.wrong_more, cut.wrong, &unread, "nothing");
     if cut.handled {
         out.push(format!("## Handled without you\n{}", calm.handled));
     }
@@ -462,7 +535,7 @@ mod tests {
         };
         let of = |headline: &str, sub: &str| (headline.to_owned(), sub.to_owned());
         assert_eq!(head(&|p| { busy(p); p.fresh = Fresh::At { ms: 7_180_000, old_after_ms: 900_000 }; }), of("? Status is old. The last news is 47m old.", ""));
-        assert_eq!(head(&|p| { busy(p); p.health.links = vec![LinkView { name: "keeper".into(), seen_ms: 9_640_000, old_after_ms: 120_000, ..Default::default() }]; }), of("! The Keeper does not answer since 6m.", ""));
+        assert_eq!(head(&|p| { busy(p); p.health.links = vec![LinkView { name: "keeper".into(), seen_ms: 9_640_000, old_after_ms: 120_000, ..Default::default() }]; }), of("! The factory has not answered for 6 minutes.", ""));
         assert_eq!(head(&|p| { busy(p); p.fresh = Fresh::At { ms: 99_000_000, old_after_ms: 900_000 }; }), of("? The age of this status is not known.", ""));
         let ready = "3 of your notes are ready to try.";
         assert_eq!(head(&|p| { busy(p); p.emergency = true; }), of("! The emergency stop is on.", ready));
@@ -480,6 +553,32 @@ mod tests {
         assert_eq!(head(&|p| p.stages.clear()).0, "Working. Nothing needs you.");
         assert_eq!(head(&|p| { p.stages.clear(); p.state = RunState::Held; }).0, "New work waits: the budget or a guard holds it.");
         assert_eq!(head(&|p| { p.stages.clear(); p.state = RunState::Idle; }).0, "Nothing to do. Nothing needs you.");
+    }
+
+    #[test]
+    fn a_keeper_that_is_off_or_not_known_is_not_of_now() {
+        let with = |state: LinkState, seen_ms: u64| {
+            let link = LinkView { name: "keeper".into(), state, seen_ms, old_after_ms: 120_000, ..Default::default() };
+            news(&FactoryPage { health: crate::works::HealthView { links: vec![link], ..Default::default() }, ..page() }, 1_000_000)
+        };
+        assert_eq!(with(LinkState::Ok, 990_000), News::Fresh);
+        assert_eq!(with(LinkState::Late, 990_000), News::Fresh, "late, but within its time");
+        assert_eq!(with(LinkState::Off, 990_000), News::Late { since_ms: 10_000 });
+        assert_eq!(with(LinkState::Unknown, 990_000), News::Unknown);
+        assert_eq!(with(LinkState::Bad, 0), News::Unknown, "never seen: no age is told");
+        assert_eq!(with(LinkState::Ok, 0), News::Unknown);
+    }
+
+    #[test]
+    fn what_was_not_read_is_never_nothing() {
+        let p = FactoryPage { todos_unknown: true, gaps: vec!["The todo book cannot be read.".into()], summary: "All requests are done.".into(), ..page() };
+        let c = calm(&p, 0);
+        assert_eq!((c.headline.as_str(), c.sub.as_str(), c.goals.as_str()), ("? The todo book cannot be read. What needs you is not fully known.", "", "not known."));
+        let text = brief_markdown(&p, 0, 150);
+        assert!(text.contains("## Needs you\nnot known") && text.contains("## Went wrong\n? The todo book cannot be read."), "{text}");
+        // What is known to be wrong is still said.
+        let c = calm(&FactoryPage { wrong: wrongs(1), ..p }, 0);
+        assert_eq!((c.wrong.len(), c.gaps.len(), c.sub.as_str()), (1, 1, "One thing went wrong."));
     }
 
     #[test]

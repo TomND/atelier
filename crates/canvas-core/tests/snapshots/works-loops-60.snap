@@ -1,0 +1,40 @@
+ ◆ Atelier   ◫  ✎  ☑  ◈   + New   ⇩ Import   ⟳ VS Code   ◎ A
+    FACTORIES          │▌Loops
+▌▤ ▎▶ Paint app     ◆1 │ ✓ 1 on time · ◔ 1 late · ✗ 1
+    ○ Todo bot         │ missed · Ⅱ 1 paused · ○ 1 new
+ ◷  ▶ Weekly digest    │
+    + Add a factory    │ WATCHERS: speak only when they fi…
+ ⧉                     │▎✗ Nightly check
+    THIS FACTORY       │▎  every 24h ■□□✗✗ Missed 2
+ ⌁  Overview           │ ✓ Broken links
+    Feedback round  ▷3 │   every 24h □□■□□ On time
+ ✦  Needs you       ◆1 │ ○ Unused icons       every 30d New
+    Goals              │
+ ◈ ▎Loops           ✗1 │ MAKERS: change things
+    Rules & skills     │ ◔ Dead code  every 7d ■■!■ Late 1d
+ ⇄  Outbox             │
+    Health             │ REPORTERS: write for people
+ ≡                     │ Ⅱ Weekly summary
+    MADE FROM          │   every 7d ■■■■ Paused
+ ✉   factory.yaml      │
+                       │ ■ found · □ nothing · ! failed · ✗
+                       │ did not run
+                       │ ──────────────────────────────────
+                       │ Nightly check ✗ Missed 2
+                       │ Why: A broken main branch stopped
+                       │ a release.
+                       │ every 24h · grace 6h · last 2d ago
+                       │ · next in 2h
+                       │
+                       │ [Run now] [Pause] [Retire]
+                       │ [Tell it…]
+                       │
+                       │ Freedom 1 of 3: proposes only
+                       │ [Up one level]
+                       │
+                       │ LAST RESULT
+                       │ │ nothing: all 412 tests pass
+                       │
+                       │─ ▼ below: MEASURES ────────────────
+                       │ / Tell the f…  Do it now ▾  [Send]
+ N next that needs you · 1-4 answer · / tell the factory ·…

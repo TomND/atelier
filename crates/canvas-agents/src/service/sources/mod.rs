@@ -937,6 +937,7 @@ impl link::Asks for ServiceAsks<'_> {
     fn raise(&self, _group: &str, ask: NewAsk) -> Result<(), String> {
         link::raise(&self.0.sources, &self.0.instance.home, ask)?;
         super::passive::send_snapshot_now(self.0, None);
+        super::works_page::wake(self.0);
         Ok(())
     }
 }
@@ -948,6 +949,66 @@ fn with_world<R>(shared: &Shared, canvas: &str, now: u64, f: impl FnOnce(&World)
         let _ = shared.bus_tx.send(event);
     };
     f(&World { canvas, now, book: &ServiceBook(shared, canvas), asks: &ServiceAsks(shared), emit: &emit })
+}
+
+/// What the person is asked about the tickets of one source.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Questions {
+    pub name: String,
+    /// The board of its requests.
+    pub board: String,
+    pub asks: Vec<NewAsk>,
+    /// Its store cannot be read: what it asks is not known.
+    pub unknown: bool,
+}
+
+/// The open questions of `canvas`'s sources, the canvas held here or another
+/// (`None`: its sources cannot be read). Nothing is written.
+pub(super) fn questions(shared: &Shared, canvas: &str) -> Option<Vec<Questions>> {
+    let hub = lock(&shared.sources);
+    if hub.canvas == canvas {
+        return questions_of(&hub);
+    }
+    drop(hub);
+    questions_of(&Hub::load(&shared.instance.home, canvas))
+}
+
+fn questions_of(hub: &Hub) -> Option<Vec<Questions>> {
+    if hub.locked.is_some() {
+        return None;
+    }
+    let of = |s: &Stored| {
+        let held = hub.boards.get(&s.config.id);
+        Questions { name: s.config.name.clone(), board: s.config.board.clone(), asks: held.into_iter().flat_map(|h| h.board.asks.values().cloned()).collect(), unknown: held.is_some_and(|h| h.locked.is_some()) }
+    };
+    Some(hub.sources.iter().map(of).collect())
+}
+
+/// Stands for all that a question says: a question that changed has another one.
+pub(super) fn rev_of(ask: &NewAsk) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    serde_json::to_string(ask).unwrap_or_default().hash(&mut hasher);
+    hasher.finish() >> 11
+}
+
+/// The person's answer on the factory page, to the question as they saw it (`rev`).
+fn answer_seen(hub: &Mutex<Hub>, home: &Path, world: &link::World, ask: &str, rev: u64, choice: u8) -> Result<String, String> {
+    let same = lock(hub).boards.values().find_map(|h| h.board.asks.get(ask)).map(|a| rev_of(a) == rev);
+    match same {
+        None => Err("This is answered already.".into()),
+        Some(false) => Err("The question changed. Look again.".into()),
+        // Only a window comes here: it is the person's answer.
+        Some(true) => link::answered(hub, home, world, ask, choice.into(), &Actor::human()),
+    }
+}
+
+/// [`answer_seen`] for the sources of `canvas`, which is the routed one.
+pub(super) fn answer_on_page(shared: &Shared, canvas: &str, ask: &str, rev: u64, choice: u8) -> Result<String, String> {
+    let result = with_world(shared, canvas, now_ms(), |world| answer_seen(&shared.sources, &shared.instance.home, world, ask, rev, choice));
+    log(&shared.instance, &format!("sources: answer from the factory page: {}", match &result { Ok(m) | Err(m) => m }));
+    super::passive::send_snapshot_now(shared, None);
+    result
 }
 
 /// A window's operation: the text for that window.
@@ -984,6 +1045,7 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     let answer = canvas_model::works::Msg::Answer { request: value["request"].as_str().unwrap_or_default().to_owned(), ok, message };
     client.send(ServiceMsg::Works { json: serde_json::to_string(&answer).unwrap_or_default() });
     super::passive::send_snapshot_now(shared, None);
+    super::works_page::wake(shared);
     true
 }
 

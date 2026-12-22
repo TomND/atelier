@@ -1,0 +1,561 @@
+//! What starts now: loops, the Planner, a probe, and the queue with its places.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::todos::Level;
+use crate::works::{AskKind, Lane, LoopRun, LoopWord, NewAsk};
+
+use super::budget::{Places, Who};
+use super::decide::{Core, next_stage, role_stage};
+use super::guards::holds;
+use super::lanes::hard_limit;
+use super::planner::{self, PlanWhy};
+use super::queue::{Chosen, ItemClass, ItemRec, NeedState, QueueView, Waits, WorkItem, bad_need, chosen, circles, order, resource_wait};
+use super::resources::{self, Free};
+use super::standing::{Standing, StandingAction, covers, reserve};
+use super::state::{AskWhy, LoopDue, Phase, Role, RunRec, Stop, What};
+use super::talk::Again;
+use super::PLANNER_LIMIT_MS;
+
+/// Who has the places of one stage.
+#[derive(Default)]
+struct Used {
+    all: u32,
+    goals: u32,
+}
+
+impl Core<'_> {
+    /// A new run, in the state before its runner starts.
+    fn start(&mut self, id: Option<String>, run: RunRec) -> String {
+        let id = id.unwrap_or_else(|| {
+            self.s.next_run += 1;
+            format!("r{}", self.s.next_run - 1)
+        });
+        resources::take(&mut self.s.resources, &run.uses, &id);
+        self.s.runs.insert(id.clone(), RunRec { phase: Phase::Intended, started_ms: self.c.wall_ms, started_active: self.now, asked_active: self.now, beat_active_ms: self.now, ..run });
+        self.starts.push(id.clone());
+        id
+    }
+
+    fn active(&self) -> impl Iterator<Item = &RunRec> {
+        self.s.runs.values().filter(|r| r.active())
+    }
+
+    /// The guard that holds new work of a stage ("": a loop), readable.
+    pub fn guard_of(&self, stage: &str) -> Option<String> {
+        self.file().more.guards.iter().find(|g| self.s.guards.get(&g.id).is_some_and(|r| holds(g, r.level, stage))).map(|g| format!("{} is below its floor", g.id))
+    }
+
+    /// The places of a program, for one kind of work.
+    fn places(&self, program: &str, who: Who) -> Places {
+        let file = self.file();
+        let of = |agent: &str| file.program_of(agent) == Some(program);
+        let stages: u32 = file.base.stages.iter().filter(|s| of(&s.agent)).map(|s| s.limit).sum();
+        let loops = file.base.loops.iter().filter(|l| matches!(&l.run, LoopRun::Agent { agent, .. } if of(agent))).count() as u32;
+        let live = if self.s.live.is_some() { file.more.live.extra } else { 0 };
+        // A step can choose an agent that no stage names.
+        let max = (stages + loops).max(1) + live;
+        let budget = self.s.budgets.get(program).cloned().unwrap_or_default();
+        budget.places(max, who, &file.base.budget, &file.more.budget.get(program).cloned().unwrap_or_default(), self.c)
+    }
+
+    /// Runs that use a program's places. Care has places of its own.
+    fn using(&self, program: &str) -> u32 {
+        self.active().filter(|r| r.program == program && !r.care && !matches!(r.role, Role::Probe | Role::Planner)).count() as u32
+    }
+
+    /// Whether one more run of a program may start; `Err`: why not.
+    fn place(&mut self, program: &str, who: Who, care: bool, start: bool) -> Result<(), Waits> {
+        match self.places(program, who) {
+            Places::Up(max) if care || self.using(program) < max => Ok(()),
+            Places::Up(_) => Err(Waits::Budget(format!("{program}: every place of its budget is in use"), None)),
+            Places::None { why, until_ms } => Err(Waits::Budget(format!("{program}: {why}"), until_ms)),
+            Places::ProbeFirst => {
+                if start {
+                    self.probe(program);
+                }
+                Err(Waits::Budget(format!("{program}: one small run shows first that it works again"), None))
+            }
+        }
+    }
+
+    /// One small run shows whether a program works again.
+    fn probe(&mut self, program: &str) {
+        if self.s.budgets.get(program).is_none_or(|b| b.probe.is_some()) {
+            return;
+        }
+        let file = self.file();
+        let Some((agent, spec)) = file.base.agents.iter().find(|(_, a)| a.program == program) else { return };
+        let model = file.more.agents.get(agent).and_then(|m| m.models.first().cloned()).or_else(|| Some(spec.model.clone()).filter(|m| !m.is_empty()));
+        let id = self.start(None, RunRec { role: Role::Probe, agent: agent.clone(), program: program.to_owned(), model, limit_ms: PLANNER_LIMIT_MS, ..RunRec::default() });
+        if let Some(budget) = self.s.budgets.get_mut(program) {
+            budget.probe = Some(id);
+        }
+    }
+
+    /// Loops that a repair needs: they have a place of their own.
+    fn care_loop(&self, id: &str) -> bool {
+        let more = &self.file().more;
+        more.loops.get(id).is_some_and(|l| l.care) || more.guards.iter().any(|g| g.start.as_deref() == Some(id)) || more.resources.values().any(|r| r.repair.as_deref() == Some(id))
+    }
+
+    fn care_places(&self) -> u32 {
+        self.file().more.care_places.max(1)
+    }
+
+    fn caring(&self) -> u32 {
+        self.active().filter(|r| r.care).count() as u32
+    }
+
+    fn free(&self, now_ms: u64) -> BTreeMap<String, (String, Free)> {
+        let none = Default::default();
+        self.file().more.resources.iter().map(|(id, spec)| (id.clone(), (spec.name.clone(), resources::free(&self.s.resources.get(id).cloned().unwrap_or_default(), self.f.resources.get(id).unwrap_or(&none), now_ms)))).collect()
+    }
+
+    pub fn start_loops(&mut self) {
+        if self.halted().is_some() {
+            return;
+        }
+        let file = self.file();
+        let mut due: Vec<(bool, u64, String, LoopDue)> = self.s.due.iter().map(|(id, d)| (!self.care_loop(id), d.since_ms, id.clone(), d.clone())).collect();
+        due.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
+        for (_, _, id, one) in due {
+            let Some(spec) = file.loop_spec(&id) else { continue };
+            let more = file.more.loops.get(&id).cloned().unwrap_or_default();
+            let care = self.care_loop(&id);
+            if self.active().any(|r| r.loop_id.as_ref() == Some(&id)) || (care && self.caring() >= self.care_places()) {
+                continue;
+            }
+            // A good result of the loops before it, newer than its own last run.
+            let last = self.s.loops.get(&id).and_then(|r| r.last_ms).unwrap_or(0);
+            let ready = |other: &String| self.s.loops.get(other).and_then(|r| r.results.iter().rev().find(|r| r.word != LoopWord::Failed)).is_some_and(|r| r.at_ms + r.took_ms > last);
+            if !more.after.iter().all(ready) {
+                continue;
+            }
+            let urgent = file.more.guards.iter().any(|g| g.urgent && g.start.as_ref() == Some(&id));
+            if (self.s.live.is_some() && more.long && !urgent) || (!care && self.guard_of("").is_some()) {
+                continue;
+            }
+            // Its repair can use a thing that is not ready; nobody can use one that is taken.
+            let free = self.free(self.c.wall_ms);
+            let blocked = more.uses.iter().any(|r| match free.get(r) {
+                Some((_, Free::Held { .. })) => true,
+                Some((_, Free::NotReady)) => file.more.resources.get(r).and_then(|s| s.repair.as_ref()) != Some(&id),
+                _ => false,
+            });
+            if blocked {
+                continue;
+            }
+            let (mut agent, mut program, mut model) = (String::new(), String::new(), None);
+            match &spec.run {
+                LoopRun::Agent { agent: name, .. } => {
+                    let Some(known) = file.base.agents.get(name) else { continue };
+                    (agent, program, model) = (name.clone(), known.program.clone(), Some(known.model.clone()).filter(|m| !m.is_empty()));
+                    if self.place(&program, if care { Who::Owner } else { Who::Other }, care, true).is_err() {
+                        continue;
+                    }
+                }
+                LoopRun::Program(program) if !program.is_empty() => {}
+                _ => continue,
+            }
+            self.s.due.remove(&id);
+            self.start(None, RunRec { loop_id: Some(id.clone()), role: Role::Loop, agent, program, model, limit_ms: file.loop_limit_ms(&id), uses: more.uses, care, due: Some(one), ..RunRec::default() });
+        }
+    }
+
+    /// Reasons that the todo book gives to the Planner.
+    pub fn plan_reasons(&mut self) {
+        let facts = self.f;
+        if facts.file.planner_agent().is_none() {
+            return;
+        }
+        let running: Vec<PlanWhy> = self.s.planner.run.as_ref().and_then(|r| self.s.runs.get(r)).map(|r| r.whys.clone()).unwrap_or_default();
+        let coming: BTreeSet<String> = self.s.outbox.iter().filter_map(|e| if let What::Steps { steps, .. } = &e.what { Some(steps.iter().map(|s| s.parent.clone())) } else { None }).flatten().collect();
+        for item in &facts.items {
+            let Some(rec) = self.s.items.get(&item.id) else { continue };
+            if !self.plannable(item) {
+                continue;
+            }
+            let why = if planner::is_unit(item) {
+                let new = rec.planned.as_ref() != Some(&item.text_hash);
+                // All its steps are done, or an answer left it without a plan.
+                let over = item.open_steps == 0 && !coming.contains(&item.id);
+                (new || over).then(|| PlanWhy::Request(item.id.clone()))
+            } else if rec.planning {
+                // Also when the reason got lost.
+                let known = |w: &PlanWhy| w.item() == Some(&item.id) && !matches!(w, PlanWhy::Result(_));
+                (!self.s.planner.due.iter().any(known) && !running.iter().any(known)).then(|| PlanWhy::Again(item.id.clone()))
+            } else {
+                None
+            };
+            if let Some(why) = why.filter(|w| !running.contains(w)) {
+                planner::add(&mut self.s.planner, why);
+            }
+        }
+        // A reason about something that is closed says nothing, except its end.
+        let open = |id: &str| facts.items.iter().any(|i| i.id == id);
+        let units = facts.items.iter().any(planner::is_unit);
+        self.s.planner.due.retain(|w| if matches!(w, PlanWhy::Result(_)) { units } else { w.item().is_none_or(open) });
+    }
+
+    pub fn start_planner(&mut self) {
+        // A run that is over, or that nobody knows, is not in the way.
+        if self.s.planner.run.as_ref().is_some_and(|id| !self.s.runs.get(id).is_some_and(|r| r.active())) {
+            self.s.planner.run = None;
+        }
+        let Some(whys) = planner::due(&self.s, self.f, self.c) else { return };
+        let file = self.file();
+        let Some((agent, spec)) = file.planner_agent().and_then(|a| Some((a, file.base.agents.get(a)?))) else { return };
+        if !matches!(self.places(&spec.program, Who::Planner), Places::Up(_)) {
+            // The person's own requests do not stop at the reserve.
+            let owner = whys.iter().any(|w| matches!(w, PlanWhy::Request(id) if self.item(id).is_some_and(|i| i.owner)));
+            if !owner || self.place(&spec.program, Who::Owner, false, true).is_err() {
+                if !owner {
+                    let _ = self.place(&spec.program, Who::Planner, false, true);
+                }
+                return;
+            }
+        }
+        let model = Some(spec.model.clone()).filter(|m| !m.is_empty());
+        let limit_ms = file.more.planner.limit_ms;
+        self.s.planner.due.retain(|w| !whys.contains(w));
+        let id = self.start(None, RunRec { role: Role::Planner, agent: agent.to_owned(), program: spec.program.clone(), model, limit_ms, whys, ..RunRec::default() });
+        self.s.planner.run = Some(id);
+    }
+
+    /// Gives the places in the order of work, and says why the rest waits.
+    /// `start`: runs, asks and lines of the log come from it. Each start
+    /// changes what the others wait for (a goal that lost its thing keeps no
+    /// place), so it looks again until nothing more starts.
+    pub fn queue(&mut self, start: bool) -> Vec<(String, Waits)> {
+        loop {
+            let before = self.starts.len();
+            let list = self.give_places(start);
+            if self.starts.len() == before {
+                return list;
+            }
+        }
+    }
+
+    fn give_places(&mut self, start: bool) -> Vec<(String, Waits)> {
+        let facts = self.f;
+        let file = self.file();
+        let halted = self.halted();
+        let live = self.s.live.is_some();
+        let modes = self.modes();
+        let coming = self.s.outbox.iter().filter_map(|e| if let What::Steps { steps, .. } = &e.what { Some((1..=steps.len()).map(|n| format!("{}#{n}", e.key)).collect::<Vec<_>>()) } else { None }).flatten();
+        let mut view = QueueView {
+            now_ms: self.c.wall_ms,
+            paused: halted.clone(),
+            live,
+            open: facts.items.iter().map(|i| i.id.clone()).collect(),
+            made: facts.items.iter().map(|i| i.made_by.clone()).filter(|m| !m.is_empty()).chain(coming).collect(),
+            circles: circles(&facts.items),
+            resources: self.free(self.c.wall_ms),
+            guards: file.base.stages.iter().filter_map(|s| Some((s.id.clone(), self.guard_of(&s.id)?))).collect(),
+            budgets: BTreeMap::new(),
+            modes,
+        };
+        let programs: BTreeSet<&str> = file.base.agents.values().map(|a| a.program.as_str()).collect();
+        let places = |core: &Self, who: Who| -> BTreeMap<String, Places> { programs.iter().map(|p| ((*p).to_owned(), core.places(p, who))).collect() };
+        let by_who = [places(self, Who::Owner), places(self, Who::Other), places(self, Who::Exempt)];
+        let standing = self.standing();
+        let mut used: BTreeMap<String, Used> = BTreeMap::new();
+        let mut findings = 0;
+        for run in self.active().filter(|r| r.item.is_some()) {
+            findings += u32::from(run.finding);
+            if !run.care {
+                let one = used.entry(run.stage.clone()).or_default();
+                one.all += 1;
+                one.goals += u32::from(run.goal);
+            }
+        }
+        let share = (file.base.stages.iter().map(|s| s.limit).sum::<u32>() as f32 * file.base.limits.findings_share).floor() as u32;
+        let running: BTreeSet<String> = self.active().filter_map(|r| r.item.clone()).collect();
+        let sorted = order(&facts.items, &self.s.items, live);
+        let class_of = |item: &WorkItem| if item.class == ItemClass::Live && !live { ItemClass::Request } else { item.class };
+        let who_of = |item: &WorkItem, rec: &ItemRec| {
+            if rec.settings.exempt {
+                2
+            } else if item.owner || matches!(item.class, ItemClass::Care | ItemClass::Live) {
+                0
+            } else {
+                1
+            }
+        };
+        // First: what could run if there were places.
+        let mut list: Vec<(String, Waits)> = Vec::new();
+        for n in &sorted {
+            let item = &facts.items[*n];
+            let Some(rec) = self.s.items.get(&item.id).cloned() else { continue };
+            if running.contains(&item.id) {
+                list.push((item.id.clone(), Waits::Running));
+                continue;
+            }
+            if item.level != Level::Step {
+                list.push((item.id.clone(), self.unit_waits(item, &rec, &view)));
+                continue;
+            }
+            view.budgets = by_who[who_of(item, &rec)].clone();
+            let mut wait = super::queue::waits(item, &rec, file, &view);
+            if start && halted.is_none() {
+                wait = self.gate(item, &rec, wait, &view, &standing);
+            }
+            list.push((item.id.clone(), wait));
+        }
+        // A goal's step that waits only for a place.
+        let mut goal_ready: BTreeMap<String, bool> = BTreeMap::new();
+        for (id, wait) in &list {
+            if *wait == Waits::Ready
+                && let (Some(item), Some(rec)) = (self.item(id), self.s.items.get(id))
+                && item.class == ItemClass::Goal
+            {
+                goal_ready.insert(rec.stage.clone(), true);
+            }
+        }
+        // Then the places, in the order of work.
+        let mut wanted: BTreeMap<String, String> = BTreeMap::new();
+        let mut owner_waits: BTreeSet<String> = BTreeSet::new();
+        let mut others = false;
+        for (id, wait) in &mut list {
+            let Some(item) = self.item(id).filter(|i| i.level == Level::Step) else { continue };
+            let Some(rec) = self.s.items.get(id).cloned() else { continue };
+            let class = class_of(item);
+            let uses = file.more.stages.get(&rec.stage).map(|s| s.uses.clone()).unwrap_or_default();
+            if *wait == Waits::Ready {
+                let one = used.entry(rec.stage.clone()).or_default();
+                let limit = file.stage(&rec.stage).map_or(0, |s| s.limit);
+                let (all, goals) = (one.all, one.goals);
+                let reserved = goal_ready.contains_key(&rec.stage) && goals == 0 && !matches!(class, ItemClass::Goal | ItemClass::Live);
+                let care = class == ItemClass::Care && file.more.care_places > 0;
+                let extra = if class == ItemClass::Live { file.more.live.extra } else { 0 };
+                let turn = self.s.goal_turn.contains(&rec.stage) && class != ItemClass::RoundNote;
+                let full = if care { self.caring() >= self.care_places() } else { all >= limit + extra };
+                *wait = if full {
+                    Waits::StageFull
+                } else if !care && reserved && (if limit > 1 { all + 1 >= limit } else { turn }) {
+                    Waits::PlaceForGoals
+                } else if class == ItemClass::Finding && (owner_waits.contains(&rec.stage) || findings >= share.max(1) || (share == 0 && others)) {
+                    Waits::Share
+                } else {
+                    // Two runs of this moment can want the same thing.
+                    view.resources = self.free(self.c.wall_ms);
+                    let first = uses.iter().find_map(|r| wanted.get(r).map(|by| Waits::Resource(file.more.resources.get(r).map_or_else(|| r.clone(), |s| s.name.clone()), format!("{by} is first"))));
+                    resource_wait(&uses, &view).or(first).unwrap_or(Waits::Ready)
+                };
+                if *wait == Waits::Ready
+                    && let Some(with) = chosen(&rec.settings, &rec.stage, file, &view.modes)
+                {
+                    let who = [Who::Owner, Who::Other, Who::Exempt][who_of(item, &rec)];
+                    if let Err(why) = self.place(&with.program, who, care, start) {
+                        *wait = why;
+                    } else if start && self.start_item(item, &rec, with, uses.clone(), care, &standing) {
+                        *wait = Waits::Running;
+                        findings += u32::from(class == ItemClass::Finding);
+                        if !care {
+                            let one = used.entry(rec.stage.clone()).or_default();
+                            one.all += 1;
+                            one.goals += u32::from(class == ItemClass::Goal);
+                        }
+                        if limit == 1 && !care {
+                            if class == ItemClass::Goal {
+                                self.s.goal_turn.remove(&rec.stage);
+                            } else if goal_ready.contains_key(&rec.stage) {
+                                self.s.goal_turn.insert(rec.stage.clone());
+                            }
+                        }
+                    }
+                }
+            } else if start && let Waits::Budget(..) = wait {
+                // Somebody waits: is the program there again?
+                if let Some(with) = chosen(&rec.settings, &rec.stage, file, &view.modes)
+                    && matches!(self.places(&with.program, Who::Owner), Places::ProbeFirst)
+                {
+                    self.probe(&with.program);
+                }
+            }
+            if wait.for_a_place() {
+                if item.owner {
+                    owner_waits.insert(rec.stage.clone());
+                }
+                others |= class != ItemClass::Finding && matches!(wait, Waits::Ready | Waits::StageFull | Waits::PlaceForGoals);
+            }
+            // What only waits for the end of runs keeps its place in the line
+            // for each thing, so that work with one thing does not pass it for ever.
+            if matches!(wait, Waits::Resource(..)) && uses.iter().all(|r| !matches!(self.free(self.c.wall_ms).get(r), Some((_, Free::NotReady))) && (self.s.resources.get(r).is_some_and(|x| x.run.is_some()) || matches!(self.free(self.c.wall_ms).get(r), Some((_, Free::Yes)) | None))) {
+                for r in &uses {
+                    wanted.entry(r.clone()).or_insert_with(|| id.clone());
+                }
+            }
+        }
+        if start {
+            self.tell_senders(&list);
+        }
+        list
+    }
+
+    /// Why a goal or a request does not go on by itself.
+    fn unit_waits(&self, item: &WorkItem, rec: &ItemRec, view: &QueueView) -> Waits {
+        if item.in_review || rec.finished.is_some() {
+            Waits::Verdict
+        } else if let Some(why) = &rec.aside {
+            Waits::Aside(why.clone())
+        } else if let Some(hold) = rec.hold.as_ref().filter(|h| !super::queue::hold_over(h, view)) {
+            Waits::Hold(hold.why.clone())
+        } else if rec.asked.is_some() {
+            Waits::NeedsAnswer
+        } else if self.file().planner_agent().is_none() {
+            Waits::NotApproved("an agent that plans".into())
+        } else if item.open_steps > 0 {
+            Waits::Steps(item.open_steps)
+        } else if let Some(why) = view.paused.as_ref().filter(|_| !(item.owner && self.may_plan())) {
+            Waits::Paused(why.clone())
+        } else {
+            Waits::Planner(if rec.had_steps { "all its steps are done" } else if rec.planned.is_some() { "it has no open step" } else { "it is new" }.into())
+        }
+    }
+
+    /// The Planner may read the person's requests, also in a pause.
+    fn may_plan(&self) -> bool {
+        use super::state::Engine;
+        !self.s.emergency && !matches!(self.f.stop, Stop::Now | Stop::Emergency) && !matches!(self.s.engine, Engine::Stopped { .. } | Engine::HandedOver { .. })
+    }
+
+    /// The stage where an approved action happens: the last one of the item.
+    fn acts_at(&self, item: &WorkItem) -> String {
+        let mut stage = role_stage(self.f, item).map_or_else(|| super::decide::first_stage(self.f, item), str::to_owned);
+        while let Some(next) = next_stage(self.f, item, &stage) {
+            stage = next;
+        }
+        stage
+    }
+
+    /// The standing approval for the action of an item, if it may be used now.
+    fn approval<'b>(&self, item: &WorkItem, rec: &ItemRec, standing: &'b [Standing]) -> Option<&'b Standing> {
+        let action = rec.hint.action.as_ref()?;
+        if let StandingAction::MergeAfter { check, .. } = action {
+            let passed = rec.passed.get(check) == Some(&item.text_hash) || self.f.passed.iter().any(|(i, c)| *i == item.id && c == check);
+            if !passed {
+                return None;
+            }
+        }
+        covers(standing, action, &self.acts_at(item), self.c)
+    }
+
+    /// Before the first run: what the Planner or a person must say first.
+    fn gate(&mut self, item: &WorkItem, rec: &ItemRec, wait: Waits, view: &QueueView, standing: &[Standing]) -> Waits {
+        if let Waits::BadNeed { id, state } = &wait {
+            if rec.planning {
+                return wait;
+            }
+            let bad = item.needs.iter().filter(|(n, s)| *s != NeedState::Done && !rec.waived.contains(n)).map(|(n, s)| format!("{n} {s:?}")).collect::<Vec<_>>().join(", ");
+            let planner = self.file().planner_agent().is_some();
+            if planner && rec.need_told != bad {
+                if let Some(rec) = self.s.items.get_mut(&item.id) {
+                    (rec.need_told, rec.planning) = (bad, true);
+                }
+                planner::add(&mut self.s.planner, PlanWhy::BadNeed(item.id.clone()));
+            } else {
+                // Also when the last answer did not decide it (put aside and
+                // released again): it never waits without a question.
+                let new = NewAsk { kind: AskKind::Decide, title: format!("{} waits for {id}", super::cut(&item.title, 80)), reason: format!("{}.", Waits::BadNeed { id: id.clone(), state: *state }.words()), choices: vec!["Start it anyway".into(), "Put aside".into(), "Cancel it".into()], no_answer: "It waits.".into(), undo: true, todo: item.id.clone(), ..NewAsk::default() };
+                self.ask_item(AskWhy::Need, &item.id, new);
+                return Waits::NeedsAnswer;
+            }
+            return wait;
+        }
+        debug_assert!(bad_need(item, rec, view).is_none() || !wait.for_a_place());
+        if !wait.for_a_place() || rec.approved || rec.logged.is_some() {
+            return wait;
+        }
+        let approval = self.approval(item, rec, standing);
+        let why = if item.lane == Some(Lane::Ask) {
+            Some("its lane is \"ask first\"")
+        } else if let Some(why) = hard_limit(&[&rec.hint], &Default::default(), approval) {
+            Some(why)
+        } else if rec.hint.new_feature && !item.owner {
+            Some("it is a new feature")
+        } else if rec.hint.changes_decision {
+            Some("it changes an earlier decision")
+        } else if rec.hint.large {
+            Some("it is large")
+        } else {
+            None
+        };
+        let Some(why) = why else { return wait };
+        let new = NewAsk { kind: AskKind::Approve, title: format!("Start this? {}", super::cut(&item.title, 90)), reason: format!("You decide, because {why}.\n\n{}", super::cut(&item.text, 400)), choices: vec!["Start it".into(), "Not now".into(), "Cancel it".into()], no_answer: "It does not start.".into(), todo: item.id.clone(), ..NewAsk::default() };
+        self.ask_item(AskWhy::Start, &item.id, new);
+        Waits::NeedsAnswer
+    }
+
+    /// Starts a step, or first writes the use of its standing approval.
+    /// `false`: that line comes first.
+    fn start_item(&mut self, item: &WorkItem, rec: &ItemRec, with: Chosen, uses: Vec<String>, care: bool, standing: &[Standing]) -> bool {
+        let checker = self.file().stage(&rec.stage).is_some_and(|s| s.checks.is_some());
+        let (mut id, mut approval) = (None, None);
+        if !checker && rec.stage == self.acts_at(item) && !rec.approved && hard_limit(&[&rec.hint], &Default::default(), None).is_some() {
+            match &rec.logged {
+                Some((_, _, key)) if self.s.waits_for(key) => return false,
+                Some((by, run, _)) if self.f.standing.iter().any(|s| s.id == *by && s.active(self.c.wall_ms)) => (id, approval) = (Some(run.clone()), Some(by.clone())),
+                old => {
+                    if old.is_some()
+                        && let Some(rec) = self.s.items.get_mut(&item.id)
+                    {
+                        // It ended in the meantime: the next look asks a person.
+                        rec.logged = None;
+                        return false;
+                    }
+                    let Some(by) = self.approval(item, rec, standing).map(|a| a.id.clone()) else { return false };
+                    let run = format!("r{}", self.s.next_run);
+                    let mut list = self.standing();
+                    let Ok(line) = reserve(&mut list, &by, &item.id, &run, self.c.wall_ms) else { return false };
+                    self.s.next_run += 1;
+                    let key = format!("{run}:standing");
+                    self.effect(&key, What::StandingLog(line));
+                    if let Some(rec) = self.s.items.get_mut(&item.id) {
+                        rec.logged = Some((by, run, key));
+                    }
+                    return false;
+                }
+            }
+        }
+        // The conversation goes on when the last run did not fail, with the
+        // same agent.
+        let goes_on = matches!(rec.last, Some(Again::Interrupted(_) | Again::Partial(_) | Again::CheckFailed(_) | Again::Flagged(_)));
+        let resume = rec.session.as_ref().filter(|(agent, _)| goes_on && !checker && !rec.crashed_resume && *agent == with.agent).map(|(_, id)| id.clone());
+        let role = if checker { Role::Checker } else { Role::Maker };
+        self.start(id, RunRec { item: Some(item.id.clone()), role, stage: rec.stage.clone(), agent: with.agent, program: with.program, model: with.model, effort: with.effort, folder: with.folder, limit_ms: with.limit_ms, uses, care, goal: item.class == ItemClass::Goal, finding: item.class == ItemClass::Finding, standing: approval, resume, again: rec.last.clone(), ..RunRec::default() });
+        if let Some(rec) = self.s.items.get_mut(&item.id) {
+            rec.logged = None;
+        }
+        true
+    }
+
+    /// Whoever sent a request hears once that a limit of use stops it.
+    fn tell_senders(&mut self, waits: &[(String, Waits)]) {
+        let file = self.file();
+        let planner = file.planner_agent().and_then(|a| file.program_of(a)).unwrap_or_default().to_owned();
+        for (id, wait) in waits {
+            let Some(item) = self.item(id).filter(|i| i.owner) else { continue };
+            let Some(rec) = self.s.items.get(id) else { continue };
+            let program = match wait {
+                Waits::Budget(..) => chosen(&rec.settings, &rec.stage, file, &self.modes()).map(|c| c.program).unwrap_or_default(),
+                Waits::Planner(_) if item.level != Level::Step => planner.clone(),
+                _ => continue,
+            };
+            let Some(budget) = self.s.budgets.get(&program) else { continue };
+            let Some(until) = budget.hold.as_ref().and_then(|h| h.until_ms).filter(|u| *u > self.c.wall_ms) else { continue };
+            let holds = budget.holds;
+            // A step tells it for its request.
+            let to = item.parent.clone().filter(|p| self.s.items.contains_key(p)).unwrap_or_else(|| id.clone());
+            let Some(rec) = self.s.items.get_mut(&to) else { continue };
+            if rec.sender_told.as_ref() == Some(&(program.clone(), holds)) {
+                continue;
+            }
+            rec.sender_told = Some((program.clone(), holds));
+            let minute = (self.c.offset_min as i64) + (until / super::MIN) as i64;
+            let text = format!("This waits: {program} cannot work before {}. It goes on by itself then.", super::when::slot(minute).replace('T', " "));
+            self.effect(&format!("tell:{to}:{program}:{holds}"), What::TellSender { item: to, text });
+        }
+    }
+}

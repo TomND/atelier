@@ -21,6 +21,20 @@ pub fn of(factories: Vec<FactoryPage>) -> WorksPage {
     WorksPage { sent_ms: NOW, factories, ..Default::default() }
 }
 
+/// An answer in the demo stays in its window. False: not an answer.
+pub(super) fn answer(app: &mut crate::app::App, op: &Op) -> bool {
+    let Op::Answer { factory, need, choice, .. } = op else { return false };
+    let Some(page) = app.works.page.as_mut().and_then(|p| p.factories.iter_mut().find(|f| f.id == *factory)) else { return false };
+    let Some(at) = page.needs.iter().position(|n| n.id == *need) else { return false };
+    let asked = page.needs.remove(at);
+    page.needs_total = page.needs_total.saturating_sub(1);
+    let answer = asked.choices.get(usize::from(*choice)).cloned().unwrap_or_default();
+    page.answered.insert(0, AnsweredView { id: asked.id, title: asked.title, answer, at_ms: NOW, undo: false });
+    app.notify("Answered in the demo: nothing is sent.", false);
+    app.side_rows_key = 0;
+    true
+}
+
 fn ago(ms: u64) -> u64 {
     NOW - ms
 }
@@ -233,6 +247,29 @@ pub fn paint_app() -> FactoryPage {
     }
 }
 
+/// "Paint app" with one tile of each kind.
+pub fn with_all_tiles() -> FactoryPage {
+    let base = paint_app();
+    let tile = |id: &str, title: &str, kind: TileKind, body: TileBody| TileView { id: id.into(), title: title.into(), kind, source: format!("{id}.json"), at_ms: ago(HOUR), rev: "1".into(), body, ..Default::default() };
+    let line = |state: LineState, text: &str, right: &str| ListLine { state, text: text.into(), right: right.into() };
+    let picture = |path: &str, title: &str, text: &str| Picture { path: path.into(), title: title.into(), text: text.into() };
+    let row = |cells: [&str; 3]| cells.map(str::to_owned).to_vec();
+    let mut tiles = base.tiles.clone();
+    tiles.extend([
+        tile("size", "Size of the app", TileKind::Number, TileBody::Number { value: 31.5, unit: "MB".into(), limit: Some(30.0), text: "with the new icons".into() }),
+        tile("tests", "Tests", TileKind::Table, TileBody::Table { head: row(["part", "tests", "time"]), rows: vec![row(["brush", "120", "4 s"]), row(["export with a long name", "61", "12 s"])], total: 14 }),
+        tile("links", "Links", TileKind::List, TileBody::List { lines: vec![line(LineState::Ok, "The start page", "1h"), line(LineState::Late, "The help page", "2d"), line(LineState::Bad, "The shop", "gone"), line(LineState::Open, "The blog", "")], total: 9 }),
+        tile("news", "Release notes", TileKind::Text, TileBody::Text { markdown: "# Version 2\n\n- The brush **keeps** its size\n- Undo works after a save\n".into() }),
+        tile("shots", "Screens", TileKind::Gallery, TileBody::Pictures { items: vec![picture("shots/new.png", "The new toolbar", ""), picture("shots/dark.png", "", "")] }),
+        tile("words", "The first sentence", TileKind::Compare, TileBody::Pictures { items: vec![picture("", "before", "Welcome to the app."), picture("", "after", "Draw something.")] }),
+        tile("ask", "SVG?", TileKind::Answers, TileBody::Ask { id: "ask-7".into() }),
+        tile("gone", "An old question", TileKind::Answers, TileBody::Ask { id: "ask-1".into() }),
+        tile("page", "Report of the week", TileKind::Html, TileBody::Page),
+        TileView { error: "broken.json: It is not JSON (line 1).".into(), ..tile("broken", "NEEDS YOU 3", TileKind::Number, TileBody::None) },
+    ]);
+    FactoryPage { tiles, ..base }
+}
+
 /// An empty new factory.
 pub fn todo_bot() -> FactoryPage {
     FactoryPage {
@@ -340,7 +377,7 @@ pub fn everything_wrong() -> FactoryPage {
             .map(|i| WrongView {
                 id: format!("w{i}"),
                 text: ["The disk is full", "The check of the main branch fails since 2 days", "3 loops did not run", "claude: the usage limit is reached", "factory.yaml line 12: \"limit\" is not a number. The last good version is active."][i].into(),
-                right: ["now", "2d ago", "", "again in 3h", ""][i].into(),
+                right: ["1h ago", "2d ago", "", "again in 3h", ""][i].into(),
                 at_ms: ago((i as u64 + 1) * HOUR),
                 target: PageTarget::Health,
             })

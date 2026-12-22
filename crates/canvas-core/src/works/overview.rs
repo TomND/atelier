@@ -1,0 +1,435 @@
+//! Overview: the calm view (one sentence, the round, what needs you, what
+//! went wrong) and the working view (stages, runs, waits, loops, tiles).
+
+use canvas_model::works::{BudgetMode, ControlAct, FactoryPage, LoopState, NoteState, Op, PageSource, RunState, StageView, calm};
+
+use super::data;
+use super::rows::{Button, Item, Rows, Tone, clean, columns};
+use super::{Action, Screen, tiles};
+use crate::app::App;
+use crate::paint::{ACCENT, ATTENTION, GRAY, MUTED, TEXT, bold, fg, text_width, truncate};
+use crate::paths::format_age;
+
+/// A main area this wide has two columns; a wider one three.
+pub(crate) const NORMAL: u16 = 84;
+pub(crate) const WIDE: u16 = 130;
+
+pub(crate) fn show(screen: Screen, item: &str) -> Action {
+    Action::Show { factory: String::new(), screen, item: item.to_owned() }
+}
+
+fn tabs(rows: &mut Rows, app: &App, title: &str) {
+    rows.tabs(title, &[("Calm", !app.works.working, Action::View { working: false }), ("Working view", app.works.working, Action::View { working: true })]);
+}
+
+/// The factory's name, its two views and its one sentence.
+pub(crate) fn calm_head(app: &App, page: &FactoryPage, width: u16) -> Rows {
+    let calm = calm::calm(page, data::now(app));
+    let mut rows = Rows::new(width);
+    tabs(&mut rows, app, &page.name);
+    space(&mut rows);
+    let (headline, mut sub) = data::trouble(app, page).unwrap_or((calm.headline, calm.sub));
+    let plain = !headline.starts_with(['!', '?', '◌']);
+    rows.text(&headline, bold(if plain { TEXT } else { ATTENTION }));
+    if sub.is_empty() && plain && page.goals.is_empty() && page.requests.is_empty() && page.runs.is_empty() && page.rounds.is_empty() && !page.todos_unknown {
+        sub = "Write a task below, or make a goal.".into();
+    }
+    if !sub.is_empty() {
+        rows.text(&sub, fg(GRAY));
+    }
+    rows
+}
+
+/// An empty line where there is room for one.
+fn space(rows: &mut Rows) {
+    if rows.width >= NORMAL {
+        rows.gap();
+    }
+}
+
+fn more(rows: &mut Rows, n: u32, screen: Screen) {
+    if n > 0 {
+        rows.link(&format!("and {n} more"), show(screen, ""));
+    }
+}
+
+/// The calm view below its sentence. The words are [`calm::calm`]'s.
+pub fn calm(app: &App, page: &FactoryPage, width: u16) -> Rows {
+    let calm = calm::calm(page, data::now(app));
+    let narrow = width < NORMAL;
+    let mut rows = Rows::new(width);
+    if page.source == PageSource::Group {
+        rows.text("This is a group of the canvas, not a factory yet.", fg(GRAY));
+        rows.buttons(vec![Button::new("Make it a factory", Action::Add)]);
+        rows.gap();
+    }
+    for round in &calm.rounds {
+        rows.heading(&round.title.to_uppercase(), None, Some((&format!("open all {}", round.total), show(Screen::Round, ""))));
+        for note in &round.ready {
+            rows.item(Item {
+                id: format!("note:{}", note.id),
+                glyph: note.state.glyph(),
+                tone: Tone::Good,
+                text: note.words.clone(),
+                right: if narrow { String::new() } else { note.state.word().to_owned() },
+                open: Some(show(Screen::Round, &note.id)),
+                ..Item::default()
+            });
+        }
+        more(&mut rows, round.ready_more, Screen::Round);
+        let ready = round.ready.len() as u32 + round.ready_more;
+        // Where a line has no room for its state, the count says it.
+        let counts = if narrow && ready > 0 { [format!("▷ {ready} ready"), round.counts.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ") } else { round.counts.clone() };
+        if !counts.is_empty() {
+            rows.text(&counts, fg(GRAY));
+        } else if ready == 0 {
+            rows.text("No notes yet.", fg(GRAY));
+        }
+        space(&mut rows);
+    }
+    if !calm.ready.is_empty() {
+        rows.heading("READY FOR YOU", Some(calm.ready.len() as u32 + calm.ready_more), Some(("open", show(Screen::Needs, ""))));
+        for ready in &calm.ready {
+            rows.item(Item { id: format!("ready:{}", ready.id), glyph: "▷", tone: Tone::Good, text: ready.title.clone(), open: Some(show(Screen::Needs, &format!("ready:{}", ready.id))), ..Item::default() });
+        }
+        more(&mut rows, calm.ready_more, Screen::Needs);
+        space(&mut rows);
+    }
+    let needs = calm.needs.len() as u32 + calm.needs_more;
+    if needs == 0 {
+        rows.heading("NEEDS YOU", None, None);
+        if calm.needs_unknown {
+            rows.text("? not known", bold(ATTENTION));
+        } else {
+            rows.text("nothing", fg(MUTED));
+        }
+    } else {
+        rows.heading_in(Tone::Needs, "NEEDS YOU", Some(needs), None);
+        for need in &calm.needs {
+            rows.item(super::needs::line(app, need, width));
+        }
+        more(&mut rows, calm.needs_more, Screen::Needs);
+    }
+    space(&mut rows);
+    let wrong = calm.wrong.len() as u32 + calm.wrong_more;
+    if wrong == 0 {
+        rows.heading("WENT WRONG", None, None);
+        if calm.gaps.is_empty() {
+            rows.text("nothing", fg(MUTED));
+        }
+    } else {
+        rows.heading_in(Tone::Wrong, "WENT WRONG", Some(wrong), None);
+        for wrong in &calm.wrong {
+            rows.item(Item {
+                id: format!("wrong:{}", wrong.id),
+                glyph: "✗",
+                tone: Tone::Wrong,
+                text: wrong.text.clone(),
+                right: wrong.right.clone(),
+                open: Some(Action::Link(wrong.target.clone())),
+                ..Item::default()
+            });
+        }
+        more(&mut rows, calm.wrong_more, Screen::Health);
+    }
+    for gap in &calm.gaps {
+        rows.text(&format!("? {gap}"), bold(ATTENTION));
+    }
+    space(&mut rows);
+    if calm.handled == "nothing" {
+        rows.heading("HANDLED WITHOUT YOU", None, None);
+        rows.text("nothing", fg(MUTED));
+    } else {
+        rows.heading("HANDLED WITHOUT YOU", None, Some(("see the list", show(Screen::Round, ""))));
+        rows.text(&format!("✓ {}", calm.handled), fg(TEXT));
+    }
+    space(&mut rows);
+    rows.links(&format!("Goals: {}", calm.goals), vec![("Goals", show(Screen::Goals, "")), ("Health", show(Screen::Health, ""))]);
+    // What a person put here, last: a tile never stands before the page's own parts.
+    for tile in page.tiles.iter().filter(|t| t.pinned).take(tiles::PINNED) {
+        rows.gap();
+        rows.append(tiles::draw_tile(app, page, tile, width));
+    }
+    rows
+}
+
+/// How the stages are drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StageLayout {
+    Boxes { per_row: usize, w: u16 },
+    /// One line for each.
+    Lines,
+}
+
+/// Narrowest box of a stage, and its arrow.
+const BOX: usize = 17;
+
+pub fn stage_boxes(stages: &[StageView], width: u16) -> StageLayout {
+    if width < NORMAL {
+        return StageLayout::Lines;
+    }
+    let room = width as usize - 2;
+    let per_row = ((room + 1) / (BOX + 1)).min(stages.len()).max(1);
+    let w = ((room + 1) / per_row - 1).min(30);
+    StageLayout::Boxes { per_row, w: w as u16 }
+}
+
+fn stage_counts(stage: &StageView) -> (String, String) {
+    let run = if stage.limit > 0 {
+        format!("{} of {} run", stage.running, stage.limit)
+    } else if stage.running > 0 {
+        format!("{} run", stage.running)
+    } else if stage.today > 0 {
+        format!("{} today", stage.today)
+    } else {
+        String::new()
+    };
+    let mut rest = Vec::new();
+    if stage.waiting > 0 {
+        rest.push(format!("{} wait", stage.waiting));
+    }
+    if stage.failed > 0 {
+        rest.push(format!("{} failed", stage.failed));
+    }
+    (run, rest.join(", "))
+}
+
+fn stages(rows: &mut Rows, page: &FactoryPage) {
+    match stage_boxes(&page.stages, rows.width) {
+        StageLayout::Lines => {
+            for stage in &page.stages {
+                let (run, rest) = stage_counts(stage);
+                let right = [run, rest].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                let glyph = if stage.running > 0 { "▶" } else { "○" };
+                let name = clean(&stage.name);
+                let mut spans = vec![(format!("{glyph} {name}"), fg(TEXT)), (format!("  {right}"), fg(GRAY))];
+                if stage.full {
+                    spans.insert(1, ("  ◆ full".into(), bold(ATTENTION)));
+                }
+                rows.line(spans);
+            }
+        }
+        StageLayout::Boxes { per_row, w } => {
+            let w = w as usize;
+            for (n, row) in page.stages.chunks(per_row).enumerate() {
+                let mut lines: Vec<Vec<(String, ratatui::style::Style)>> = vec![Vec::new(); 4];
+                for (i, stage) in row.iter().enumerate() {
+                    let (set, style) = if stage.full { (&crate::paint::HEAVY, bold(ATTENTION)) } else { (&crate::paint::LIGHT, fg(GRAY)) };
+                    let mark = if stage.full { " ◆ full" } else { "" };
+                    let title = format!(" {}{mark} ", truncate(&clean(&stage.name), w - 4 - text_width(mark)));
+                    let (run, rest) = stage_counts(stage);
+                    let cell = |text: &str| {
+                        let text = truncate(text, w - 4);
+                        format!(" {text}{} ", " ".repeat(w - 4 - text_width(&text)))
+                    };
+                    lines[0].push((format!("{}{title}{}{}", set.tl, set.h.repeat(w - 2 - text_width(&title)), set.tr), style));
+                    for (line, text) in [(1, &run), (2, &rest)] {
+                        lines[line].extend([(set.v.to_owned(), style), (cell(text), fg(TEXT)), (set.v.to_owned(), style)]);
+                    }
+                    lines[3].push((format!("{}{}{}", set.bl, set.h.repeat(w - 2), set.br), style));
+                    let last = n * per_row + i + 1 == page.stages.len();
+                    for (l, line) in lines.iter_mut().enumerate() {
+                        line.push(((if l == 1 && !last { "→" } else { " " }).to_owned(), fg(GRAY)));
+                    }
+                }
+                for line in lines {
+                    rows.line(line);
+                }
+            }
+        }
+    }
+}
+
+/// The state as a line: "▶ Running · 3 agents · budget 55 %".
+pub(crate) fn state_line(page: &FactoryPage, known: bool) -> String {
+    if !known {
+        return format!("{} {}", RunState::Unknown.glyph(), RunState::Unknown.word());
+    }
+    let mut parts = vec![format!("{} {}", page.state.glyph(), page.state.word())];
+    let runs = (page.runs_total as usize).max(page.runs.len());
+    if runs > 0 {
+        parts.push(if runs == 1 { "1 agent".into() } else { format!("{runs} agents") });
+    }
+    if let Some(budget) = page.health.budgets.iter().max_by(|a, b| a.used.unwrap_or(0.0).total_cmp(&b.used.unwrap_or(0.0))) {
+        match budget.used {
+            Some(used) => parts.push(format!("budget {:.0} %", used * 100.0)),
+            None => parts.push("budget not known".into()),
+        }
+        if budget.mode == BudgetMode::Turbo {
+            parts.push("turbo".into());
+        }
+    }
+    parts.join(" · ")
+}
+
+/// The factory's own switches: a factory that Atelier runs can be paused,
+/// another one has only what its file names, a group has none.
+pub(crate) fn controls(app: &App, page: &FactoryPage) -> Vec<Button> {
+    let control = |label: &str, act: ControlAct| {
+        let subject = data::subject(&Op::Control { factory: String::new(), act: act.clone() });
+        Button::new(label, Action::Control(act)).off_when(!data::busy(app, &subject).is_empty(), "It is on its way.")
+    };
+    match page.source {
+        PageSource::Engine => match page.state {
+            _ if page.emergency => vec![control("End the emergency stop", ControlAct::EndEmergency)],
+            RunState::Paused | RunState::Stopped => vec![control("Start new work again", ControlAct::Resume)],
+            _ => vec![control("Pause new work", ControlAct::Pause)],
+        },
+        PageSource::Watched => page.controls.iter().map(|c| control(&format!("{} {}", if c.on { "■" } else { "□" }, c.name), ControlAct::Named { id: c.id.clone() })).collect(),
+        PageSource::Group | PageSource::Unknown => Vec::new(),
+    }
+}
+
+pub(crate) fn working_head(app: &App, page: &FactoryPage, width: u16) -> Rows {
+    let now = data::now(app);
+    let known = data::off(app, page).is_none();
+    let mut rows = Rows::new(width);
+    tabs(&mut rows, app, &page.name);
+    rows.text(&state_line(page, known), bold(if known { ACCENT } else { ATTENTION }));
+    rows.buttons(controls(app, page));
+    if !known {
+        let (headline, sub) = data::trouble(app, page).unwrap_or_else(|| (calm::calm(page, now).headline, String::new()));
+        rows.text(&headline, bold(ATTENTION));
+        rows.text(&sub, fg(GRAY));
+    } else if let Some(full) = page.stages.iter().find(|s| s.full) {
+        let name = clean(&full.name);
+        rows.text(&format!("{name} is full: {} wait and the limit is {}. New work waits for it.", full.waiting, full.limit), fg(TEXT));
+    } else {
+        let calm = calm::calm(page, now);
+        rows.text(&calm.headline, fg(TEXT));
+    }
+    rows
+}
+
+pub(crate) fn run_line(app: &App, run: &canvas_model::works::RunView, narrow: bool) -> Item {
+    let age = format_age(run.since_ms, data::now(app));
+    let stage = clean(&run.stage);
+    Item {
+        id: format!("run:{}", run.id),
+        glyph: "▶",
+        tone: Tone::Good,
+        text: run.title.clone(),
+        right: if narrow { format!("{stage} · {age}") } else { format!("{stage} · {age}  view") },
+        open: Some(Action::ViewRun(run.id.clone())),
+        ..Item::default()
+    }
+}
+
+/// "✓ 4 on time · ◔ 1 late · ✗ 1 missed": only what is there.
+pub(crate) fn loop_counts(page: &FactoryPage) -> String {
+    let states = [LoopState::OnTime, LoopState::Late, LoopState::Missed, LoopState::Failed, LoopState::Paused, LoopState::New, LoopState::Unknown];
+    let parts: Vec<String> = states
+        .into_iter()
+        .filter_map(|s| match page.loops.iter().filter(|l| l.state == s).count() {
+            0 => None,
+            n => Some(format!("{} {n} {}", s.glyph(), s.word())),
+        })
+        .collect();
+    if parts.is_empty() { "no loops yet".into() } else { parts.join(" · ") }
+}
+
+/// The working view below its first lines.
+pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
+    const LINES: usize = 6;
+    let now = data::now(app);
+    let mut rows = Rows::new(width);
+    if !page.stages.is_empty() {
+        stages(&mut rows, page);
+    }
+    rows.links(&format!("LOOPS  {}", loop_counts(page)), vec![("open", show(Screen::Loops, ""))]);
+    rows.gap();
+    let running = |w: u16| {
+        let mut out = Rows::new(w);
+        let total = page.runs_total.max(page.runs.len() as u32);
+        out.heading("RUNNING NOW", Some(total), None);
+        for run in page.runs.iter().take(LINES) {
+            out.item(run_line(app, run, w < 60));
+        }
+        more(&mut out, total - page.runs.len().min(LINES) as u32, Screen::Health);
+        if total == 0 {
+            out.text("nothing", fg(MUTED));
+        }
+        out
+    };
+    let waiting = |w: u16| {
+        let mut out = Rows::new(w);
+        let total = page.waits_total.max(page.waits.len() as u32);
+        out.heading("WAITING, AND WHY", Some(total), None);
+        for wait in page.waits.iter().take(LINES) {
+            let why = clean(&wait.why);
+            let tone = if why.is_empty() { Tone::Wrong } else { Tone::Plain };
+            out.item(Item { id: format!("wait:{}", wait.id), glyph: "◷", tone, text: wait.title.clone(), right: if why.is_empty() { "no reason given".into() } else { why }, ..Item::default() });
+        }
+        let left = total - page.waits.len().min(LINES) as u32;
+        if left > 0 {
+            out.text(&format!("and {left} more"), fg(MUTED));
+        }
+        if total == 0 {
+            out.text("nothing", fg(MUTED));
+        }
+        out
+    };
+    let needs = |w: u16| {
+        let mut out = Rows::new(w);
+        let total = page.needs_total.max(page.needs.len() as u32);
+        out.heading_in(if total > 0 { Tone::Needs } else { Tone::Plain }, "NEEDS YOU", Some(total), Some(("open", show(Screen::Needs, ""))));
+        for need in page.needs.iter().take(calm::LINES) {
+            out.item(Item { buttons: Vec::new(), ..super::needs::line(app, need, w) });
+        }
+        if total == 0 && page.todos_unknown {
+            out.text("? not known", bold(ATTENTION));
+        }
+        out
+    };
+    let requests = |w: u16| {
+        let mut out = Rows::new(w);
+        let total = page.requests_total.max(page.requests.len() as u32);
+        out.heading("YOUR REQUESTS", Some(total), None);
+        for request in page.requests.iter().take(LINES) {
+            let place = if request.state == NoteState::InWork && !request.stage.is_empty() { format!("in {}", clean(&request.stage)) } else { request.state.word().to_owned() };
+            let steps = if request.of > 0 { format!(" · {} of {}", request.done, request.of) } else { String::new() };
+            out.item(Item {
+                id: format!("request:{}", request.id),
+                glyph: request.state.glyph(),
+                text: request.title.clone(),
+                right: format!("{place}{steps}"),
+                open: Some(Action::GoTasks(request.id.clone())),
+                ..Item::default()
+            });
+        }
+        if total == 0 {
+            out.text(if page.todos_unknown { "? not known" } else { "none" }, fg(MUTED));
+        }
+        out
+    };
+    let pair = |mut a: Rows, b: Rows| {
+        a.gap();
+        a.append(b);
+        a
+    };
+    if width >= WIDE {
+        let w = (width - 4) / 3;
+        rows.append(columns(columns(pair(needs(w), requests(w)), running(w), 2), waiting(width - 4 - 2 * w), 2));
+    } else if width >= NORMAL {
+        let w = (width - 2) / 2;
+        rows.append(columns(pair(running(w), needs(w)), pair(waiting(width - 2 - w), requests(width - 2 - w)), 2));
+    } else {
+        for part in [running(width), waiting(width), needs(width), requests(width)] {
+            rows.append(part);
+        }
+    }
+    if !page.resources.is_empty() {
+        rows.gap();
+        rows.heading("ONE AT A TIME", None, None);
+        for r in &page.resources {
+            let who = if !r.by.is_empty() { format!("{} has it{}", clean(&r.by), if r.until_ms > now { format!(", {} more", format_age(now, r.until_ms)) } else { String::new() }) } else if r.ready { "free".into() } else { "not ready".into() };
+            rows.item(Item { id: format!("resource:{}", r.id), glyph: if r.by.is_empty() && r.ready { "○" } else { "■" }, text: r.name.clone(), right: who, ..Item::default() });
+        }
+    }
+    if !page.tiles.is_empty() {
+        rows.gap();
+        rows.heading("TILES OF THIS FACTORY", None, None);
+        rows.append(tiles::all(app, page, width));
+    }
+    rows
+}

@@ -16,7 +16,7 @@ fn unknown_words_load() {
         ($($name:ty),* $(,)?) => { $( assert_eq!(serde_json::from_str::<$name>("\"later\"").unwrap(), <$name>::Unknown, stringify!($name)); )* };
     }
     later!(DoneState, Lane, VerdictKind, TicketState, crate::todos::Level);
-    later!(AskKind, NoteState, LoopKind, LoopState, LoopWord, LoopSource, LoopAct, BudgetMode, SourceState, ControlDoes, FindingLevel);
+    later!(AskKind, Stake, NoteState, LoopKind, LoopState, LoopWord, LoopSource, LoopAct, BudgetMode, SourceState, ControlDoes, FindingLevel);
     later!(PageSource, RunState, NeedKind, TileKind, LineState, LinkState);
     assert_eq!(serde_json::from_str::<PageTarget>(r#"{"to":"later","id":"x"}"#).unwrap(), PageTarget::Unknown);
     assert_eq!(serde_json::from_str::<TileBody>(r#"{"is":"later","values":[1]}"#).unwrap(), TileBody::Unknown);
@@ -99,6 +99,8 @@ fn asks_are_checked() {
         NewAsk { default_choice: Some(2), default_after_ms: 1, ..ask.clone() },
         NewAsk { default_choice: Some(0), ..ask.clone() },
         NewAsk { default_after_ms: 1, ..ask.clone() },
+        NewAsk { stakes: vec![Stake::Unknown], default_choice: Some(0), default_after_ms: 1_800_000, ..ask.clone() },
+        NewAsk { stakes: vec![Stake::Money; 9], ..ask.clone() },
         NewAsk { title: "  ".into(), ..ask.clone() },
         NewAsk { title: "x".repeat(121), ..ask.clone() },
         NewAsk { reason: "x".repeat(601), ..ask.clone() },
@@ -187,7 +189,7 @@ fn ops_round_trip() {
         round_trip(op);
     }
     let page = FactoryPage { id: f(), fresh: Fresh::At { ms: 1, old_after_ms: 2 }, tiles: vec![TileView { body: TileBody::Number { value: 2.5, unit: t("ms"), limit: Some(3.0), text: String::new() }, ..Default::default() }], ..Default::default() };
-    round_trip(Msg::Page(WorksPage { sent_ms: 5, factories: vec![page], unconnected: vec![Unconnected { group: t("g2"), ..Default::default() }], canvas: t("c1") }));
+    round_trip(Msg::Page(WorksPage { sent_ms: 5, more: 3, factories: vec![page], unconnected: vec![Unconnected { group: t("g2"), ..Default::default() }], canvas: t("c1") }));
     // How the service's outbox tells a page (the newest is enough) from an answer.
     assert!(serde_json::to_string(&Msg::Page(WorksPage::default())).unwrap().starts_with(canvas_common::protocol::WORKS_PAGE));
     assert!(!serde_json::to_string(&Msg::Answer { request: t("q1"), ok: true, message: String::new() }).unwrap().starts_with(canvas_common::protocol::WORKS_PAGE));

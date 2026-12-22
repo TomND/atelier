@@ -1,0 +1,2 @@
+Error: No authentication information found.
+Start copilot and run the /login command.

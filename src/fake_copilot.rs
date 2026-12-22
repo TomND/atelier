@@ -25,7 +25,7 @@ pub fn active() -> bool {
     std::env::var_os(ENV).is_some()
         && std::env::current_exe()
             .ok()
-            .and_then(|p| p.file_stem().map(|s| ["copilot", "opencode", "claude"].iter().any(|n| s.to_string_lossy().eq_ignore_ascii_case(n))))
+            .and_then(|p| p.file_stem().map(|s| ["copilot", "opencode", "claude", crate::fake_worker::DAEMON].iter().any(|n| s.to_string_lossy().eq_ignore_ascii_case(n))))
             .unwrap_or(false)
 }
 
@@ -43,6 +43,7 @@ pub fn run(args: &[String]) -> Result<()> {
         ),
         ["models", ..] => MODELS.iter().map(|m| format!("github-copilot/{m}")).collect::<Vec<_>>().join("\n"),
         // A passive run: Copilot and Claude Code `-p PROMPT`, OpenCode `run PROMPT`.
+        ["works-check" | "works-start", ..] => return crate::fake_worker::tool(&words),
         ["run", ..] => return headless(args, args.get(1).cloned().unwrap_or_default()),
         _ if args.iter().any(|a| a == "-p") => return headless(args, args.windows(2).find(|w| w[0] == "-p").map(|w| w[1].clone()).unwrap_or_default()),
         // A session started by an agent inside its terminal (`!nested NAME`), held a while.
@@ -166,6 +167,9 @@ fn follow_skills(home: &std::path::Path, prompt: &str) -> Vec<String> {
 /// appends the run to `fake-runs.log` in the folder it runs in. Nothing is
 /// sent anywhere.
 fn headless(args: &[String], prompt: String) -> Result<()> {
+    if let Some(worker) = std::env::var_os(crate::fake_worker::ENV) {
+        return crate::fake_worker::run(&worker.to_string_lossy(), args);
+    }
     let wait = canvas_common::env::var("ATELIER_FAKE_RUN_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(1_500);
     std::thread::sleep(std::time::Duration::from_millis(wait));
     let kinds: Vec<&str> = prompt.split("\"type\": \"").skip(1).filter_map(|rest| rest.split('"').next()).collect();

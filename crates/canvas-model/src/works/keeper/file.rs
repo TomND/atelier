@@ -1,0 +1,992 @@
+//! `factory.yaml` → [`EngineFile`], with a line for everything that is wrong.
+//!
+//! An unknown key is a warning. A wrong value is an error, and a file with an
+//! error is not used (the last good version stays). A mistake inside one loop
+//! breaks that loop only.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::bus::{parse_duration, parse_hhmm};
+use crate::works::{AgentSpec, BriefSpec, BrokenLoop, BudgetMode, BudgetSpec, Control, ControlDoes, FactoryFile, Finding, FindingLevel, Guards, Labels, Limits, LoopKind, LoopRun, LoopSpec, StageSpec, TileSpec};
+
+use super::spec::*;
+use super::yaml::{self, Node, Value, error, warning};
+use super::{HOUR, LOOP_LIMIT_MS, MIN, PLANNER_LIMIT_MS, QUIET_MS, RUN_LIMIT_MS, SECOND, cut};
+
+pub const MAX_BYTES: usize = 256 * 1024;
+pub const MAX_LOOPS: usize = 199;
+pub const MAX_STAGES: usize = 29;
+/// How long a small program (a check, a meter, an alert) may take when the file does not say it.
+const SMALL_LIMIT_MS: u64 = 30 * SECOND;
+
+/// What came of reading a file: `file` is `None` when a finding is an error.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Parsed {
+    pub file: Option<EngineFile>,
+    pub findings: Vec<Finding>,
+}
+
+/// A path that stays in the group's folder, with `/`.
+pub fn inside(path: &str) -> Result<String, String> {
+    let clean = path.trim().replace('\\', "/");
+    let bad = |why: &str| Err(format!("`{}` {why}", cut(path, 80)));
+    if clean.is_empty() {
+        return Err("a path is empty".into());
+    }
+    if clean.starts_with('/') || clean.contains(':') {
+        return bad("must be a path in the group's folder");
+    }
+    if clean.chars().any(char::is_control) {
+        return bad("has a control character");
+    }
+    // Windows drops dots and spaces at the end of a name: `.. ` would be `..`.
+    if clean.split('/').any(|part| part.len() > 1 && part.trim_end_matches(['.', ' ']).is_empty()) {
+        return bad("goes out of the group's folder");
+    }
+    Ok(clean)
+}
+
+fn is_id(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 40 && text.starts_with(|c: char| c.is_ascii_alphanumeric()) && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Keys that belong to the owner's window, not to a file.
+fn is_power(key: &str) -> bool {
+    matches!(key, "standing" | "approved" | "freedom" | "money")
+}
+
+/// A block whose known keys are taken out one after the other.
+struct Block {
+    line: u32,
+    entries: Vec<(String, u32, Node)>,
+}
+
+impl Block {
+    fn take(&mut self, key: &str) -> Option<Node> {
+        let at = self.entries.iter().position(|(k, ..)| k == key)?;
+        Some(self.entries.remove(at).2).filter(|n| n.value != Value::Null)
+    }
+}
+
+#[derive(Default)]
+struct Reader {
+    findings: Vec<Finding>,
+}
+
+impl Reader {
+    fn error(&mut self, line: u32, text: impl Into<String>) {
+        self.findings.push(error(line, text));
+    }
+
+    fn block(&mut self, node: Option<Node>, what: &str) -> Block {
+        match node {
+            None => Block { line: 1, entries: Vec::new() },
+            Some(Node { line, value: Value::Map(entries) }) => Block { line, entries },
+            Some(node) => {
+                self.error(node.line, format!("{what} must be a block of keys"));
+                Block { line: node.line, entries: Vec::new() }
+            }
+        }
+    }
+
+    fn list(&mut self, block: &mut Block, key: &str) -> Vec<Node> {
+        match block.take(key) {
+            None => Vec::new(),
+            Some(Node { value: Value::List(items), .. }) => items,
+            Some(node) => {
+                self.error(node.line, format!("`{key}` must be a list"));
+                Vec::new()
+            }
+        }
+    }
+
+    fn scalar(&mut self, node: Node, key: &str) -> Option<(u32, String)> {
+        match node.value {
+            Value::Scalar { text, .. } => Some((node.line, text)),
+            _ => {
+                self.error(node.line, format!("`{key}` must be a text"));
+                None
+            }
+        }
+    }
+
+    /// A text that is not empty, and its line.
+    fn text_at(&mut self, block: &mut Block, key: &str) -> Option<(u32, String)> {
+        let node = block.take(key)?;
+        self.scalar(node, key).filter(|(_, t)| !t.trim().is_empty())
+    }
+
+    fn text(&mut self, block: &mut Block, key: &str) -> Option<String> {
+        self.text_at(block, key).map(|(_, t)| t)
+    }
+
+    fn texts_at(&mut self, block: &mut Block, key: &str) -> Vec<(u32, String)> {
+        self.list(block, key).into_iter().filter_map(|n| self.scalar(n, key)).collect()
+    }
+
+    fn texts(&mut self, block: &mut Block, key: &str) -> Vec<String> {
+        self.texts_at(block, key).into_iter().map(|(_, t)| t).collect()
+    }
+
+    fn number(&mut self, block: &mut Block, key: &str, low: f64, high: f64) -> Option<f64> {
+        let (line, text) = self.text_at(block, key)?;
+        match text.trim().parse::<f64>() {
+            Ok(n) if n.is_finite() && (low..=high).contains(&n) => Some(n),
+            _ => {
+                self.error(line, format!("`{key}` must be a number from {low} to {high}, not `{}`", cut(&text, 40)));
+                None
+            }
+        }
+    }
+
+    fn count(&mut self, block: &mut Block, key: &str, low: u32, high: u32) -> Option<u32> {
+        let (line, text) = self.text_at(block, key)?;
+        match text.trim().parse::<u32>() {
+            Ok(n) if (low..=high).contains(&n) => Some(n),
+            _ => {
+                self.error(line, format!("`{key}` must be a whole number from {low} to {high}, not `{}`", cut(&text, 40)));
+                None
+            }
+        }
+    }
+
+    /// `30m`, `2h`, `1d`, at most a year.
+    fn time(&mut self, block: &mut Block, key: &str) -> Option<u64> {
+        let (line, text) = self.text_at(block, key)?;
+        // Nine digits at most: a longer number would not fit.
+        match Some(text.trim()).filter(|t| t.len() <= 12).and_then(parse_duration) {
+            Some(ms) if (SECOND..=366 * super::DAY).contains(&ms) => Some(ms),
+            _ => {
+                self.error(line, format!("`{key}` must be a time like 45s, 30m, 2h or 1d, not `{}`", cut(&text, 40)));
+                None
+            }
+        }
+    }
+
+    fn flag(&mut self, block: &mut Block, key: &str) -> bool {
+        let Some((line, text)) = self.text_at(block, key) else { return false };
+        match text.as_str() {
+            "true" | "True" => true,
+            "false" | "False" => false,
+            _ => {
+                self.error(line, format!("`{key}` must be true or false, not `{}`", cut(&text, 40)));
+                false
+            }
+        }
+    }
+
+    /// A path in the group's folder.
+    fn path(&mut self, block: &mut Block, key: &str) -> Option<String> {
+        let (line, text) = self.text_at(block, key)?;
+        inside(&text).map_err(|why| self.error(line, why)).ok()
+    }
+
+    fn word<T: serde::de::DeserializeOwned + Default + PartialEq>(&mut self, line: u32, key: &str, text: &str, known: &str) -> Option<T> {
+        match serde_json::from_value::<T>(serde_json::Value::String(text.to_owned())) {
+            Ok(word) => Some(word),
+            Err(_) => {
+                self.error(line, format!("`{key}` must be one of {known}, not `{}`", cut(text, 40)));
+                None
+            }
+        }
+    }
+
+    fn id(&mut self, block: &mut Block, seen: &mut BTreeSet<String>) -> Option<String> {
+        let Some((line, id)) = self.text_at(block, "id") else {
+            self.error(block.line, "`id` is missing");
+            return None;
+        };
+        if !is_id(&id) {
+            self.error(line, format!("the id `{}` must have only letters, digits and `-`, at most 40", cut(&id, 60)));
+            return None;
+        }
+        if !seen.insert(id.clone()) {
+            self.error(line, format!("the id `{id}` is here two times"));
+            return None;
+        }
+        Some(id)
+    }
+
+    fn command(&mut self, node: Node, key: &str) -> Option<Vec<String>> {
+        let line = node.line;
+        let parts: Vec<String> = match node.value {
+            Value::List(items) => items.into_iter().filter_map(|n| self.scalar(n, key)).map(|(_, t)| t).collect(),
+            Value::Scalar { text, .. } => vec![text],
+            _ => Vec::new(),
+        };
+        if parts.first().is_none_or(|p| p.trim().is_empty()) {
+            self.error(line, format!("`{key}` must be a list: the program and its arguments"));
+            return None;
+        }
+        Some(parts)
+    }
+
+    /// `{ program: [exe, arg], limit: 1m }`.
+    fn program(&mut self, node: Option<Node>, what: &str) -> Option<Program> {
+        let node = node?;
+        let mut block = self.block(Some(node), what);
+        let limit_ms = self.time(&mut block, "limit").unwrap_or(SMALL_LIMIT_MS);
+        let program = match block.take("program") {
+            Some(node) => self.command(node, "program"),
+            None => {
+                self.error(block.line, format!("{what} has no `program`"));
+                None
+            }
+        };
+        self.end(block, what);
+        program.map(|program| Program { program, limit_ms })
+    }
+
+    /// What nobody took: a warning, or an error for power that no file can give.
+    fn end(&mut self, block: Block, what: &str) {
+        for (key, line, _) in block.entries {
+            if is_power(&key) {
+                self.error(line, format!("`{key}` is not for this file: only the owner's window can give it"));
+            } else {
+                self.findings.push(warning(line, format!("`{}` is not known in {what}", cut(&key, 60))));
+            }
+        }
+    }
+
+    /// Whether `name` is one of `known`.
+    fn exists<'a>(&mut self, line: u32, what: &str, name: &str, mut known: impl Iterator<Item = &'a String>) -> bool {
+        let there = known.any(|k| k == name);
+        if !there {
+            self.error(line, format!("there is no {what} `{}`", cut(name, 60)));
+        }
+        there
+    }
+
+    fn one_of(&mut self, line: u32, key: &str, value: &str, list: &[String], agent: &str) {
+        if !list.iter().any(|v| v == value) {
+            self.error(line, format!("`{key}`: `{}` is not in `{key}s` of the agent `{agent}`", cut(value, 60)));
+        }
+    }
+}
+
+fn is_local_time(text: &str) -> bool {
+    super::when::parse_local(text).is_some()
+}
+
+/// Reads the whole file.
+pub fn parse(text: &str) -> Parsed {
+    let refuse = |finding: Finding| Parsed { file: None, findings: vec![finding] };
+    if text.len() > MAX_BYTES {
+        return refuse(error(1, format!("the file is larger than {} KiB", MAX_BYTES / 1024)));
+    }
+    let root = match yaml::parse(text.strip_prefix('\u{feff}').unwrap_or(text)) {
+        Ok(node) => node,
+        Err(finding) => return refuse(finding),
+    };
+    if !matches!(root.value, Value::Map(_)) {
+        return refuse(error(root.line, "a factory's file is a block of keys and needs `name`"));
+    }
+    let mut r = Reader::default();
+    let mut top = r.block(Some(root), "the file");
+    for (key, most) in [("loops", MAX_LOOPS), ("stages", MAX_STAGES), ("agents", 100), ("resources", 100), ("tiles", 100), ("controls", 100), ("alerts", 100)] {
+        if let Some((_, line, node)) = top.entries.iter().find(|(k, ..)| k == key) {
+            let n = match &node.value {
+                Value::List(items) => items.len(),
+                Value::Map(entries) => entries.len(),
+                _ => 0,
+            };
+            if n > most {
+                return refuse(error(*line, format!("{n} {key}: at most {most}")));
+            }
+        }
+    }
+    let file = read(&mut r, &mut top);
+    r.end(top, "the file");
+    r.findings.sort_by_key(|f| f.line);
+    let good = !r.findings.iter().any(|f| f.level == FindingLevel::Error);
+    Parsed { file: good.then_some(file), findings: r.findings }
+}
+
+fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
+    let mut base = FactoryFile { labels: Labels { round: "Review".into(), ready: "Ready for you".into() }, ..FactoryFile::default() };
+    let mut more = EngineSpec::default();
+    match r.text(top, "name") {
+        Some(name) => base.name = cut(&name, 80),
+        None => r.error(top.line, "`name` is missing"),
+    }
+    let node = top.take("labels");
+    let mut labels = r.block(node, "`labels`");
+    if let Some(round) = r.text(&mut labels, "round") {
+        base.labels.round = cut(&round, 40);
+    }
+    if let Some(ready) = r.text(&mut labels, "ready") {
+        base.labels.ready = cut(&ready, 40);
+    }
+    r.end(labels, "`labels`");
+    base.board = r.text(top, "board");
+    for (line, rule) in r.texts_at(top, "rules") {
+        match inside(&rule) {
+            Ok(rule) => base.rules.push(rule),
+            Err(why) => r.error(line, why),
+        }
+    }
+    more.folders = r.texts(top, "folders");
+    more.never_stop = r.texts(top, "never_stop");
+
+    let first_agent = agents(r, top, &mut base, &mut more);
+    planner(r, top, &base, &mut more, first_agent.as_deref());
+    let loop_ids: Vec<String> = match top.entries.iter().find(|(k, ..)| k == "loops") {
+        Some((_, _, Node { value: Value::List(items), .. })) => items.iter().filter_map(|n| if let Value::Map(e) = &n.value { e.iter().find(|(k, ..)| k == "id") } else { None }).filter_map(|(_, _, n)| if let Value::Scalar { text, .. } = &n.value { Some(text.clone()) } else { None }).collect(),
+        _ => Vec::new(),
+    };
+    resources(r, top, &mut more, &loop_ids);
+    let watched = top.entries.iter().any(|(k, _, n)| k == "status" && n.value != Value::Null);
+    let work_line = top.entries.iter().find(|(k, ..)| k == "stages" || k == "loops").map(|(_, line, _)| *line);
+    stages(r, top, &mut base, &mut more);
+    if base.stages.is_empty() && !watched && let Some(agent) = &first_agent {
+        base.stages.push(StageSpec { id: "work".into(), name: "Work".into(), agent: agent.clone(), limit: 1, checks: None, quiet_ms: QUIET_MS });
+        more.stages.insert("work".into(), StageMore { limit_ms: RUN_LIMIT_MS, ..StageMore::default() });
+    }
+    let stage_ids: Vec<String> = base.stages.iter().map(|s| s.id.clone()).collect();
+    let node = top.take("roles");
+    for (kind, line, node) in r.block(node, "`roles`").entries {
+        if let Some((_, stage)) = r.scalar(node, "roles")
+            && r.exists(line, "stage", &stage, stage_ids.iter())
+        {
+            more.roles.insert(kind, stage);
+        }
+    }
+    guards(r, top, &mut base, &mut more, &stage_ids, &loop_ids);
+    more.care_places = r.count(top, "care_places", 0, 3).unwrap_or(1);
+    budget(r, top, &mut base, &mut more);
+
+    let node = top.take("live");
+    let mut live = r.block(node, "`live`");
+    more.live = LiveSpec { for_ms: r.time(&mut live, "for").unwrap_or(45 * MIN), extra: r.count(&mut live, "extra", 0, 8).unwrap_or(1) };
+    r.end(live, "`live`");
+
+    let node = top.take("limits");
+    let mut limits = r.block(node, "`limits`");
+    let d = Limits::default();
+    base.limits = Limits {
+        goals: r.count(&mut limits, "goals", 1, 100).unwrap_or(d.goals),
+        archive_days: r.count(&mut limits, "archive_days", 1, 3_650).unwrap_or(d.archive_days),
+        findings_share: r.number(&mut limits, "findings_share", 0.0, 1.0).map_or(d.findings_share, |n| n as f32),
+        tries: r.count(&mut limits, "tries", 1, 20).unwrap_or(d.tries),
+    };
+    let d = MoreLimits::default();
+    more.limits = MoreLimits { long_wait_ms: r.time(&mut limits, "long_wait").unwrap_or(d.long_wait_ms), storm: r.count(&mut limits, "storm", 2, 100).unwrap_or(d.storm) };
+    r.end(limits, "`limits`");
+
+    let node = top.take("brief");
+    let mut brief = r.block(node, "`brief`");
+    let d = BriefSpec::default();
+    let at_minutes = r.text_at(&mut brief, "at").map_or(d.at_minutes, |(line, at)| {
+        parse_hhmm(&at).unwrap_or_else(|| {
+            r.error(line, format!("`at` must be a time like \"08:00\", not `{}`", cut(&at, 40)));
+            d.at_minutes
+        })
+    });
+    base.brief = BriefSpec { at_minutes, words: r.count(&mut brief, "words", 20, 2_000).unwrap_or(d.words), send: r.texts(&mut brief, "send") };
+    r.end(brief, "`brief`");
+
+    alerts(r, top, &mut more);
+    let node = top.take("emergency");
+    more.emergency = r.program(node, "`emergency`").map(|p| Program { limit_ms: p.limit_ms.min(30 * SECOND), ..p });
+
+    loops(r, top, &mut base, &mut more, &loop_ids);
+    for node in r.list(top, "tiles") {
+        let mut tile = r.block(Some(node), "a tile");
+        let spec = TileSpec { kind: r.text(&mut tile, "type").unwrap_or_default(), title: r.text(&mut tile, "title").unwrap_or_default(), data: r.path(&mut tile, "data").unwrap_or_default(), view: r.text(&mut tile, "view").unwrap_or_default() };
+        if spec.kind.is_empty() {
+            r.error(tile.line, "a tile needs `type`");
+        }
+        r.end(tile, "a tile");
+        base.tiles.push(spec);
+    }
+    base.status = r.path(top, "status");
+    let mut seen = BTreeSet::new();
+    for node in r.list(top, "controls") {
+        let mut block = r.block(Some(node), "a control");
+        let id = r.id(&mut block, &mut seen);
+        let does = r.text_at(&mut block, "does").and_then(|(line, does)| r.word::<ControlDoes>(line, "does", &does, "create, delete").filter(|d| known(r, line, "does", *d, ControlDoes::Unknown, "create, delete")));
+        let (name, path) = (r.text(&mut block, "name"), r.path(&mut block, "file"));
+        match (id, does, path) {
+            (Some(id), Some(does), Some(file)) => base.controls.push(Control { name: name.unwrap_or_else(|| id.clone()), id, file, does }),
+            _ => r.error(block.line, "a control needs `id`, `file` and `does`"),
+        }
+        r.end(block, "a control");
+    }
+    if watched && let Some(line) = work_line {
+        r.findings.push(warning(line, "another program runs this factory (`status`): its stages and loops here do nothing"));
+    }
+    EngineFile { base, more }
+}
+
+/// An error when a word of a file is not known (these enums read any word).
+fn known<T: PartialEq>(r: &mut Reader, line: u32, key: &str, value: T, unknown: T, words: &str) -> bool {
+    let there = value != unknown;
+    if !there {
+        r.error(line, format!("`{key}` must be one of {words}"));
+    }
+    there
+}
+
+/// The id of the file's first agent.
+fn agents(r: &mut Reader, top: &mut Block, base: &mut FactoryFile, more: &mut EngineSpec) -> Option<String> {
+    let mut first = None;
+    let node = top.take("agents");
+    for (id, line, node) in r.block(node, "`agents`").entries {
+        if !is_id(&id) {
+            r.error(line, format!("the name of the agent `{}` must have only letters, digits and `-`", cut(&id, 60)));
+            continue;
+        }
+        let mut block = r.block(Some(node), "an agent");
+        let Some(program) = r.text(&mut block, "program") else {
+            r.error(line, format!("the agent `{id}` has no `program`"));
+            continue;
+        };
+        let model = r.text_at(&mut block, "model");
+        let mut spec = AgentSpec { program, model: model.as_ref().map(|m| m.1.clone()).unwrap_or_default(), args: r.texts(&mut block, "args"), cwd: ".".into() };
+        let mut extra = AgentMore { models: Vec::new(), ..AgentMore::default() };
+        for (key, list) in [("models", &mut extra.models), ("efforts", &mut extra.efforts), ("denied", &mut extra.denied)] {
+            for (line, name) in r.texts_at(&mut block, key) {
+                if name.starts_with('-') || name.chars().any(|c| c.is_control()) || name.trim().is_empty() {
+                    r.error(line, format!("`{}` in `{key}` is a name, not an option", cut(&name, 60)));
+                } else {
+                    list.push(name);
+                }
+            }
+        }
+        if let Some((line, model)) = model {
+            if model.starts_with('-') {
+                r.error(line, format!("`{}` is not the name of a model", cut(&model, 60)));
+            } else if extra.models.is_empty() {
+                extra.models.push(model);
+            } else {
+                r.one_of(line, "model", &model, &extra.models, &id);
+            }
+        }
+        if let Some((line, effort)) = r.text_at(&mut block, "effort") {
+            r.one_of(line, "effort", &effort, &extra.efforts, &id);
+            extra.effort = Some(effort);
+        }
+        if let Some((line, cwd)) = r.text_at(&mut block, "cwd")
+            && let Some(cwd) = folder(r, line, &cwd, &more.folders)
+        {
+            spec.cwd = cwd;
+        }
+        for (line, add) in r.texts_at(&mut block, "add_folders") {
+            extra.add_folders.extend(folder(r, line, &add, &more.folders));
+        }
+        let node = block.take("env");
+        for (name, line, node) in r.block(node, "`env`").entries {
+            let Some((_, value)) = r.scalar(node, "env") else { continue };
+            let upper = name.to_ascii_uppercase();
+            if ["KEY", "TOKEN", "SECRET", "PASSWORD"].iter().any(|s| upper.contains(s)) {
+                r.error(line, format!("`{}` looks like a secret: use `secrets` with its name in the store", cut(&name, 60)));
+            } else if upper.starts_with("ATELIER_") {
+                r.error(line, format!("`{}` belongs to Atelier", cut(&name, 60)));
+            } else {
+                extra.env.insert(name, value);
+            }
+        }
+        let node = block.take("secrets");
+        for (name, _, node) in r.block(node, "`secrets`").entries {
+            if let Some((_, value)) = r.scalar(node, "secrets") {
+                extra.secrets.insert(name, value);
+            }
+        }
+        if let Some((line, by)) = r.text_at(&mut block, "prompt_by") {
+            extra.prompt_by = r.word(line, "prompt_by", &by, "file, stdin").unwrap_or_default();
+        }
+        if let Some((line, priority)) = r.text_at(&mut block, "priority") {
+            extra.priority = r.word(line, "priority", &priority, "low, normal").unwrap_or_default();
+        }
+        r.end(block, "an agent");
+        first.get_or_insert_with(|| id.clone());
+        base.agents.insert(id.clone(), spec);
+        more.agents.insert(id, extra);
+    }
+    first
+}
+
+/// A folder in the group's folder, or an entry of `folders`.
+fn folder(r: &mut Reader, line: u32, path: &str, folders: &[String]) -> Option<String> {
+    if folders.iter().any(|f| f == path) {
+        return Some(path.to_owned());
+    }
+    match inside(path) {
+        Ok(path) => Some(path),
+        Err(_) => {
+            r.error(line, format!("`{}` is not in the group's folder and not in `folders`", cut(path, 80)));
+            None
+        }
+    }
+}
+
+fn planner(r: &mut Reader, top: &mut Block, base: &FactoryFile, more: &mut EngineSpec, first: Option<&str>) {
+    let mut spec = PlannerSpec::default();
+    let mut agent = None;
+    match top.take("planner") {
+        Some(node @ Node { value: Value::Scalar { .. }, .. }) => agent = r.scalar(node, "planner"),
+        node => {
+            let mut block = r.block(node, "`planner`");
+            agent = r.text_at(&mut block, "agent").or(agent);
+            spec.prompt = r.path(&mut block, "prompt");
+            spec.every_ms = r.time(&mut block, "every").unwrap_or(2 * HOUR);
+            spec.min_gap_ms = r.time(&mut block, "min_gap").unwrap_or(2 * MIN);
+            spec.limit_ms = r.time(&mut block, "limit").unwrap_or(PLANNER_LIMIT_MS);
+            r.end(block, "`planner`");
+        }
+    }
+    spec.agent = match agent {
+        Some((line, name)) => r.exists(line, "agent", &name, base.agents.keys()).then_some(name),
+        None => first.map(str::to_owned),
+    };
+    more.planner = spec;
+}
+
+fn resources(r: &mut Reader, top: &mut Block, more: &mut EngineSpec, loop_ids: &[String]) {
+    let mut seen = BTreeSet::new();
+    for node in r.list(top, "resources") {
+        let mut block = r.block(Some(node), "a resource");
+        let Some(id) = r.id(&mut block, &mut seen) else { continue };
+        let name = r.text(&mut block, "name").unwrap_or_else(|| id.clone());
+        let outside = r.texts(&mut block, "outside");
+        let node = block.take("ready");
+        let ready = r.program(node, "`ready`");
+        let repair = r.text_at(&mut block, "repair").filter(|(line, l)| r.exists(*line, "loop", l, loop_ids.iter())).map(|(_, l)| l);
+        r.end(block, "a resource");
+        more.resources.insert(id.clone(), ResourceSpec { id, name, outside, ready, repair });
+    }
+}
+
+/// The names of `uses`: resources that exist.
+fn uses(r: &mut Reader, block: &mut Block, more: &EngineSpec) -> Vec<String> {
+    let mut list: Vec<String> = r.texts_at(block, "uses").into_iter().filter(|(line, name)| r.exists(*line, "resource", name, more.resources.keys())).map(|(_, name)| name).collect();
+    list.sort();
+    list.dedup();
+    list
+}
+
+fn stages(r: &mut Reader, top: &mut Block, base: &mut FactoryFile, more: &mut EngineSpec) {
+    let mut seen = BTreeSet::new();
+    let mut checks: Vec<(u32, String, String)> = Vec::new();
+    for node in r.list(top, "stages") {
+        let mut block = r.block(Some(node), "a stage");
+        let Some(id) = r.id(&mut block, &mut seen) else { continue };
+        let name = r.text(&mut block, "name").unwrap_or_else(|| id.clone());
+        let Some((line, agent)) = r.text_at(&mut block, "agent") else {
+            r.error(block.line, format!("the stage `{id}` has no `agent`"));
+            continue;
+        };
+        r.exists(line, "agent", &agent, base.agents.keys());
+        let checked = r.text_at(&mut block, "checks");
+        if let Some((line, stage)) = &checked {
+            checks.push((*line, id.clone(), stage.clone()));
+        }
+        let node = block.take("check");
+        let mut extra = StageMore { prompt: r.path(&mut block, "prompt"), check: r.program(node, "`check`"), uses: uses(r, &mut block, more), long: r.flag(&mut block, "long"), limit_ms: r.time(&mut block, "run_limit").unwrap_or(RUN_LIMIT_MS), model: None, effort: None };
+        let lists = more.agents.get(&agent).cloned().unwrap_or_default();
+        if let Some((line, model)) = r.text_at(&mut block, "model") {
+            r.one_of(line, "model", &model, &lists.models, &agent);
+            extra.model = Some(model);
+        }
+        if let Some((line, effort)) = r.text_at(&mut block, "effort") {
+            r.one_of(line, "effort", &effort, &lists.efforts, &agent);
+            extra.effort = Some(effort);
+        }
+        base.stages.push(StageSpec { id: id.clone(), name, agent, limit: r.count(&mut block, "limit", 1, 64).unwrap_or(1), checks: checked.map(|(_, c)| c), quiet_ms: r.time(&mut block, "quiet").unwrap_or(QUIET_MS) });
+        more.stages.insert(id, extra);
+        r.end(block, "a stage");
+    }
+    for (line, id, checked) in &checks {
+        match base.stages.iter().find(|s| s.id == *checked) {
+            None => r.error(*line, format!("`checks`: there is no stage `{}`", cut(checked, 60))),
+            Some(_) if id == checked => r.error(*line, format!("the stage `{id}` cannot check itself")),
+            Some(s) if s.checks.is_some() => r.error(*line, format!("`checks`: the stage `{checked}` is a check itself")),
+            Some(_) if checks.iter().any(|(l, other, c)| c == checked && other != id && l < line) => r.error(*line, format!("the stage `{checked}` has a check already")),
+            Some(_) => {}
+        }
+    }
+    if !base.stages.is_empty() && base.stages.iter().all(|s| s.checks.is_some()) {
+        r.error(checks.first().map_or(1, |c| c.0), "there is no stage that does the work: each one checks another");
+    }
+}
+
+fn guards(r: &mut Reader, top: &mut Block, base: &mut FactoryFile, more: &mut EngineSpec, stage_ids: &[String], loop_ids: &[String]) {
+    let node = top.take("guards");
+    let mut block = r.block(node, "`guards`");
+    base.guards = Guards { disk_free_gb: r.number(&mut block, "disk_free_gb", 0.0, 1e6), memory_free_gb: r.number(&mut block, "memory_free_gb", 0.0, 1e6) };
+    let mut seen = BTreeSet::new();
+    for (id, floor, watch) in [("disk", base.guards.disk_free_gb, Watch::Disk(String::new())), ("memory", base.guards.memory_free_gb, Watch::Memory)] {
+        if let Some(floor) = floor {
+            seen.insert(id.to_owned());
+            more.guards.push(GuardSpec { id: id.into(), watch, floor, ..GuardSpec::default() });
+        }
+    }
+    for node in r.list(&mut block, "more") {
+        let mut guard = r.block(Some(node), "a guard");
+        let line = guard.line;
+        let Some(id) = r.id(&mut guard, &mut seen) else { continue };
+        let limit = r.time(&mut guard, "limit");
+        let mut watch: Vec<Watch> = Vec::new();
+        if let Some(disk) = r.text(&mut guard, "disk") {
+            watch.push(Watch::Disk(disk));
+        }
+        if r.flag(&mut guard, "memory") {
+            watch.push(Watch::Memory);
+        }
+        if r.flag(&mut guard, "commit") {
+            watch.push(Watch::Commit);
+        }
+        if let Some(node) = guard.take("program")
+            && let Some(program) = r.command(node, "program")
+        {
+            watch.push(Watch::Check(Program { program, limit_ms: limit.unwrap_or(SMALL_LIMIT_MS) }));
+        }
+        if watch.len() != 1 {
+            r.error(line, format!("the guard `{id}` needs exactly one of `disk`, `memory`, `commit` and `program`"));
+        }
+        let floor = r.number(&mut guard, "floor", 0.0, 1e12);
+        if floor.is_none() {
+            r.error(line, format!("the guard `{id}` needs a `floor`"));
+        }
+        let early = r.number(&mut guard, "early", 0.0, 1e12);
+        if early.zip(floor).is_some_and(|(e, f)| e < f) {
+            r.error(line, format!("`early` of the guard `{id}` is below its floor"));
+        }
+        let mut names = |r: &mut Reader, key: &str| -> Vec<String> { r.texts_at(&mut guard, key).into_iter().filter(|(line, name)| r.exists(*line, "stage", name, stage_ids.iter())).map(|(_, n)| n).collect() };
+        let (stages, except) = (names(r, "stages"), names(r, "except"));
+        let start = r.text_at(&mut guard, "start").filter(|(line, l)| r.exists(*line, "loop", l, loop_ids.iter())).map(|(_, l)| l);
+        let urgent = r.flag(&mut guard, "urgent");
+        r.end(guard, "a guard");
+        more.guards.push(GuardSpec { id, watch: watch.into_iter().next().unwrap_or_default(), floor: floor.unwrap_or_default(), early, stages, except, start, urgent });
+    }
+    r.end(block, "`guards`");
+}
+
+fn budget(r: &mut Reader, top: &mut Block, base: &mut FactoryFile, more: &mut EngineSpec) {
+    let node = top.take("budget");
+    let mut block = r.block(node, "`budget`");
+    let turbo_until = r.text_at(&mut block, "turbo_until").and_then(|(line, t)| {
+        let good = is_local_time(&t);
+        if !good {
+            r.error(line, format!("`turbo_until` must be a local time like \"2026-12-25T08:00:00\", not `{}`", cut(&t, 40)));
+        }
+        good.then_some(t)
+    });
+    base.budget = BudgetSpec { reserve: r.number(&mut block, "reserve", 0.0, 1.0).map_or(0.05, |n| n as f32), turbo_until };
+    let node = block.take("programs");
+    for (program, line, node) in r.block(node, "`programs`").entries {
+        let mut p = r.block(Some(node), "a program's budget");
+        let node = p.take("meter");
+        let mut spec = BudgetMore { meter: r.program(node, "`meter`"), cap: r.number(&mut p, "cap", 0.0, 1.0).map(|n| n as f32), modes: Vec::new() };
+        let models: Vec<String> = base.agents.iter().filter(|(_, a)| a.program == program).filter_map(|(id, _)| more.agents.get(id)).flat_map(|a| a.models.clone()).collect();
+        if !base.agents.values().any(|a| a.program == program) {
+            r.findings.push(warning(line, format!("no agent uses the program `{}`", cut(&program, 60))));
+        }
+        let node = p.take("modes");
+        let mut modes = r.block(node, "`modes`");
+        for (word, mode) in [("normal", BudgetMode::Normal), ("turbo", BudgetMode::Turbo), ("slow", BudgetMode::Slow)] {
+            let Some(node) = modes.take(word) else { continue };
+            let mut m = r.block(Some(node), "a mode");
+            let model = r.text_at(&mut m, "model");
+            if let Some((line, model)) = &model
+                && !models.contains(model)
+            {
+                r.error(*line, format!("`model`: `{}` is not in `models` of an agent of `{}`", cut(model, 60), cut(&program, 60)));
+            }
+            spec.modes.push((mode, ModeSpec { places: r.count(&mut m, "places", 0, 64), planner_every_ms: r.time(&mut m, "planner_every"), model: model.map(|(_, m)| m) }));
+            r.end(m, "a mode");
+        }
+        r.end(modes, "`modes`");
+        r.end(p, "a program's budget");
+        more.budget.insert(program, spec);
+    }
+    r.end(block, "`budget`");
+}
+
+fn alerts(r: &mut Reader, top: &mut Block, more: &mut EngineSpec) {
+    const KINDS: &str = "all, wrong, paused, login, guard, long_wait, slow, emergency";
+    for node in r.list(top, "alerts") {
+        let mut block = r.block(Some(node), "an alert");
+        let mut kinds = Vec::new();
+        for (line, word) in r.texts_at(&mut block, "kinds") {
+            if let Some(kind) = r.word::<AlertKind>(line, "kinds", &word, KINDS)
+                && known(r, line, "kinds", kind, AlertKind::Unknown, KINDS)
+            {
+                kinds.push(kind);
+            }
+        }
+        if kinds.is_empty() {
+            kinds.push(AlertKind::All);
+        }
+        let repeat_ms = r.time(&mut block, "repeat").unwrap_or(4 * HOUR);
+        let limit_ms = r.time(&mut block, "limit").unwrap_or(SMALL_LIMIT_MS);
+        match block.take("program").and_then(|n| r.command(n, "program")) {
+            Some(program) => more.alerts.push(AlertSpec { kinds, run: Program { program, limit_ms }, repeat_ms }),
+            None => r.error(block.line, "an alert needs a `program`"),
+        }
+        r.end(block, "an alert");
+    }
+}
+
+fn loops(r: &mut Reader, top: &mut Block, base: &mut FactoryFile, more: &mut EngineSpec, loop_ids: &[String]) {
+    let mut seen = BTreeSet::new();
+    let mut after_lines: BTreeMap<String, u32> = BTreeMap::new();
+    for (n, node) in r.list(top, "loops").into_iter().enumerate() {
+        // Its own reader: an error in here breaks this loop only.
+        let mut own = Reader::default();
+        let mut block = own.block(Some(node), "a loop");
+        let line = block.line;
+        let id = own.id(&mut block, &mut seen);
+        let read = read_loop(&mut own, &mut block, id.clone().unwrap_or_default(), base, more, loop_ids);
+        own.end(block, "a loop");
+        let wrong = own.findings.iter().find(|f| f.level == FindingLevel::Error).cloned();
+        // Power that a file cannot give is an error of the whole file.
+        r.findings.extend(own.findings.into_iter().filter(|f| f.level == FindingLevel::Warning || f.text.contains("only the owner's window")));
+        let id = id.unwrap_or_else(|| format!("loop-{}", n + 1));
+        match (wrong, read) {
+            (None, (spec, extra)) => {
+                after_lines.insert(id.clone(), line);
+                base.loops.push(spec);
+                more.loops.insert(id, extra);
+            }
+            (Some(wrong), _) => {
+                r.findings.push(warning(wrong.line, format!("the loop `{}` does not run: {}", cut(&id, 60), wrong.text)));
+                base.broken_loops.push(BrokenLoop { id, line: wrong.line, why: wrong.text });
+            }
+        }
+    }
+    // Loops that wait for each other would never run: take away, again and
+    // again, each loop that waits for nothing that is left.
+    let mut left: BTreeMap<&String, BTreeSet<&String>> = more.loops.iter().map(|(id, l)| (id, l.after.iter().filter(|a| more.loops.contains_key(*a)).collect())).collect();
+    while let Some(free) = left.iter().find(|(_, after)| after.iter().all(|a| !left.contains_key(*a))).map(|(id, _)| *id) {
+        left.remove(free);
+    }
+    if let Some(id) = left.keys().next() {
+        r.error(after_lines.get(*id).copied().unwrap_or(1), format!("loops wait for each other (`after`): {}", left.keys().map(|k| k.as_str()).collect::<Vec<_>>().join(", ")));
+    }
+}
+
+fn read_loop(r: &mut Reader, block: &mut Block, id: String, base: &FactoryFile, more: &EngineSpec, loop_ids: &[String]) -> (LoopSpec, LoopMore) {
+    let line = block.line;
+    let mut spec = LoopSpec { name: r.text(block, "name").unwrap_or_else(|| id.clone()), id, ..LoopSpec::default() };
+    const KINDS: &str = "watcher, maker, reporter";
+    match r.text_at(block, "kind") {
+        Some((line, word)) => spec.kind = r.word(line, "kind", &word, KINDS).filter(|k| known(r, line, "kind", *k, LoopKind::Unknown, KINDS)).unwrap_or_default(),
+        None => r.error(line, format!("`kind` is missing: {KINDS}")),
+    }
+    match r.text(block, "why") {
+        Some(why) => spec.why = why,
+        None => r.error(line, "`why` is missing: why does this loop exist?"),
+    }
+    spec.every_ms = r.time(block, "every");
+    spec.cron = r.text_at(block, "cron").and_then(|(line, cron)| match super::when::Cron::parse(&cron) {
+        Ok(_) => Some(cron),
+        Err(why) => {
+            r.error(line, why);
+            None
+        }
+    });
+    spec.event = r.text(block, "event");
+    if r.findings.iter().all(|f| f.level != FindingLevel::Error) {
+        if [spec.every_ms.is_some(), spec.cron.is_some(), spec.event.is_some()].iter().filter(|s| **s).count() != 1 {
+            r.error(line, "exactly one of `every`, `cron` and `event` says when a loop runs");
+        }
+        if spec.every_ms.is_some_and(|e| e < MIN) {
+            r.error(line, "`every` is at least 1m");
+        }
+    }
+    let grace = r.time(block, "grace");
+    spec.grace_ms = grace.or(spec.every_ms.map(|e| super::loops::grace(e, None)));
+    let run_line = block.entries.iter().find(|(k, ..)| k == "run").map_or(line, |(_, line, _)| *line);
+    let node = block.take("run");
+    let mut run = r.block(node, "`run`");
+    let (agent, prompt, program) = (r.text_at(&mut run, "agent"), r.path(&mut run, "prompt"), run.take("program"));
+    match (agent, prompt, program) {
+        (Some((line, agent)), Some(prompt), None) => {
+            r.exists(line, "agent", &agent, base.agents.keys());
+            spec.run = LoopRun::Agent { agent, prompt };
+        }
+        (None, None, Some(node)) => spec.run = LoopRun::Program(r.command(node, "program").unwrap_or_default()),
+        _ => r.error(run_line, "`run` needs `agent` and `prompt`, or `program`"),
+    }
+    r.end(run, "`run`");
+    let after: Vec<String> = r.texts_at(block, "after").into_iter().filter(|(line, name)| r.exists(*line, "loop", name, loop_ids.iter())).map(|(_, n)| n).collect();
+    let extra = LoopMore { after, uses: uses(r, block, more), long: r.flag(block, "long"), care: r.flag(block, "care"), limit_ms: r.time(block, "run_limit").unwrap_or(LOOP_LIMIT_MS) };
+    (spec, extra)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) const FULL: &str = include_str!("testdata/weekly-digest.yaml"); // the example of spec section 5
+    pub(crate) const REFERENCE: &str = include_str!("testdata/reference.yaml"); // Appendix A of the plan
+
+    #[test]
+    fn the_example_of_the_design_parses_without_findings() {
+        let parsed = parse(FULL);
+        assert_eq!(parsed.findings, []);
+        let f = parsed.file.unwrap().base;
+        assert_eq!((f.name.as_str(), f.stages.len(), f.stages[1].checks.as_deref()), ("Weekly digest", 2, Some("write")));
+        assert_eq!((f.loops[0].every_ms, f.loops[0].grace_ms), (Some(86_400_000), Some(21_600_000)));
+    }
+
+    #[test]
+    fn only_the_name_is_needed() {
+        let f = parse("name: Todo bot\n").file.unwrap().base;
+        assert_eq!((f.limits.goals, f.limits.archive_days, f.limits.tries, f.brief.words), (7, 14, 3, 150));
+        assert_eq!((f.limits.findings_share, f.budget.reserve), (0.25, 0.05));
+        assert!(parse("board: DIG\n").file.is_none());
+        for nothing in ["", "# only a comment\n", "just text", "[1, 2]"] {
+            assert_eq!(parse(nothing).findings.len(), 1, "{nothing}");
+        }
+    }
+
+    #[test]
+    fn findings_name_the_line() {
+        let at = |text: &str| parse(text).findings.iter().map(|f| (f.level, f.line)).collect::<Vec<_>>();
+        assert_eq!(at("name: A\ncolour: red\n"), [(FindingLevel::Warning, 2)]);
+        assert_eq!(at("name: A\nlimits:\n  tries: many\n"), [(FindingLevel::Error, 3)]);
+        assert_eq!(at("name: A\nstages:\n  - { id: a, name: A, agent: ghost, limit: 1 }\n"), [(FindingLevel::Error, 3)]);
+        assert_eq!(at("name: A\nname: B\n"), [(FindingLevel::Error, 2)], "the second key");
+        assert_eq!(at("name: A\nx: &a [1]\ny: *a\n"), [(FindingLevel::Error, 3)], "no aliases");
+        assert_eq!(at("name: [A\n").len(), 1, "a syntax error has a line too");
+        assert_eq!(at("name: A\n---\nname: B\n"), [(FindingLevel::Error, 2)], "one document");
+    }
+
+    #[test]
+    fn a_loop_without_why_is_an_error_for_that_loop_only() {
+        let parsed = parse("name: A\nagents: { w: { program: claude } }\nloops:\n  - { id: x, name: X, kind: watcher, every: 1h, run: { agent: w, prompt: p.md } }\n  - { id: y, name: Y, kind: watcher, why: Because., every: 1h, run: { agent: w, prompt: p.md } }\n");
+        let f = parsed.file.unwrap().base;
+        assert_eq!(f.loops.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["y"]);
+        assert_eq!((f.broken_loops[0].id.as_str(), f.broken_loops[0].line), ("x", 4));
+    }
+
+    #[test]
+    fn paths_stay_inside_the_group_folder() {
+        for bad in ["../x", "a/../../x", "/etc/x", "C:\\x", "c:x", "\\\\host\\x", "a:stream", "", "a/.. /x", "..."] {
+            assert!(inside(bad).is_err(), "{bad}");
+        }
+        assert_eq!(inside("out\\status.json").unwrap(), "out/status.json");
+        assert_eq!(inside(".").unwrap(), ".");
+    }
+
+    #[test]
+    fn limits_of_size() {
+        let one = |text: &str| {
+            let parsed = parse(text);
+            assert_eq!((parsed.findings.len(), parsed.findings[0].level, parsed.file.is_none()), (1, FindingLevel::Error, true), "{}", cut(text, 60));
+        };
+        one(&format!("name: A\n# {}\n", "x".repeat(MAX_BYTES)));
+        one(&format!("name: A\nx: {}{}\n", "[".repeat(40), "]".repeat(40)));
+        one(&format!("name: A\nx: {}\n", "[".repeat(200_000)));
+        one(&format!("name: A\nloops:\n{}", "  - { id: a }\n".repeat(200)));
+        one(&format!("name: A\nstages:\n{}", "  - { id: a }\n".repeat(30)));
+        one(&(0..30_000).map(|n| format!("k{n}: 1\n")).collect::<String>());
+    }
+
+    const AGENT: &str = "name: A\nagents: { w: { program: claude, models: [sonnet], efforts: [low] } }\n";
+
+    /// The lines of the errors, also those that break one loop only.
+    fn wrong(more: &str) -> Vec<u32> {
+        let parsed = parse(&format!("{AGENT}{more}"));
+        let broken = parsed.file.map(|f| f.base.broken_loops.iter().map(|b| b.line).collect::<Vec<_>>()).unwrap_or_default();
+        parsed.findings.iter().filter(|f| f.level == FindingLevel::Error).map(|f| f.line).chain(broken).collect()
+    }
+
+    #[test]
+    fn a_check_stage_names_a_stage_that_exists_and_not_itself() {
+        assert!(wrong("stages:\n  - { id: a, agent: w }\n  - { id: b, agent: w, checks: a }\n").is_empty());
+        assert_eq!(wrong("stages:\n  - { id: a, agent: w }\n  - { id: b, agent: w, checks: c }\n"), [5]);
+        assert_eq!(wrong("stages:\n  - { id: a, agent: w }\n  - { id: b, agent: w, checks: b }\n"), [5]);
+        assert_eq!(wrong("stages:\n  - { id: a, agent: w }\n  - { id: b, agent: w, checks: a }\n  - { id: c, agent: w, checks: b }\n"), [6]);
+    }
+
+    #[test]
+    fn exactly_one_of_every_cron_event() {
+        let with = |when: &str| wrong(&format!("loops:\n  - {{ id: a, kind: maker, why: W, {when} run: {{ program: [x] }} }}\n"));
+        for good in ["every: 1h,", "cron: '0 3 * * *',", "event: works.step.done,"] {
+            assert!(with(good).is_empty(), "{good}");
+        }
+        for bad in ["", "every: 1h, event: x,", "cron: '@daily',", "every: 5s,"] {
+            assert_eq!(with(bad), [4], "{bad}");
+        }
+    }
+
+    #[test]
+    fn run_has_agent_and_prompt_or_program() {
+        let with = |run: &str| wrong(&format!("loops:\n  - {{ id: a, kind: maker, why: W, every: 1h, run: {run} }}\n"));
+        assert_eq!((with("{ agent: w, prompt: p.md }"), with("{ program: [x, y] }")), (vec![], vec![]));
+        for bad in ["{}", "{ agent: w }", "{ prompt: p.md }", "{ agent: w, prompt: p.md, program: [x] }", "{ program: [] }", "{ agent: ghost, prompt: p.md }", "{ agent: w, prompt: ../p.md }"] {
+            assert_eq!(with(bad), [4], "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_watched_factory_with_stages_warns() {
+        let parsed = parse(&format!("{AGENT}status: out/status.json\nstages: [{{ id: a, agent: w }}]\n"));
+        assert_eq!(parsed.findings.iter().map(|f| (f.level, f.line)).collect::<Vec<_>>(), [(FindingLevel::Warning, 4)]);
+        assert!(parse(&format!("{AGENT}status: out/status.json\n")).file.unwrap().base.stages.is_empty(), "and it gets no stage of its own");
+    }
+
+    #[test]
+    fn the_reference_in_the_appendix_parses_without_findings() {
+        let parsed = parse(REFERENCE);
+        assert_eq!(parsed.findings, []);
+        let file = parsed.file.unwrap();
+        assert_eq!((file.more.live.for_ms, file.more.live.extra, file.more.care_places), (45 * 60_000, 1, 1));
+        assert_eq!(file.more.stages["build"].uses, ["screen"]);
+        assert_eq!(file.more.guards.iter().map(|g| (g.id.as_str(), g.floor)).collect::<Vec<_>>(), [("disk", 10.0), ("memory", 4.0), ("media", 20.0)]);
+        let text = serde_json::to_string(&file).unwrap();
+        assert_eq!(serde_json::from_str::<EngineFile>(&text).unwrap(), file, "the approval stores the file");
+    }
+
+    #[test]
+    fn power_that_a_file_cannot_give() {
+        let line = |text: &str| parse(text).findings.iter().find(|f| f.level == FindingLevel::Error).map(|f| f.line);
+        assert_eq!(line("name: A\nstanding: [{ push: { remote: origin, branch: main } }]\n"), Some(2), "only a window grants it");
+        assert_eq!(line("name: A\nagents:\n  w: { program: claude, env: { API_TOKEN: abc } }\n"), Some(3), "a secret by name only");
+        assert_eq!(line("name: A\nagents:\n  w: { program: claude, denied: ['--allow-all'] }\n"), Some(3), "a tool name is no option");
+        assert_eq!(line("name: A\nloops:\n  - { id: x, kind: maker, why: W, every: 1h, freedom: 3, run: { program: [x] } }\n"), Some(3), "also in a loop");
+    }
+
+    #[test]
+    fn names_must_exist() {
+        const LOOP: &str = "loops:\n  - { id: l, kind: maker, why: W, every: 1h, run: { program: [x] }";
+        assert_eq!(wrong("stages:\n  - { id: a, agent: w, uses: [ghost] }\n"), [4]);
+        assert_eq!(wrong(&format!("{LOOP}, uses: [ghost] }}\n")), [4]);
+        assert_eq!(wrong(&format!("{LOOP}, after: [ghost] }}\n")), [4]);
+        assert_eq!(wrong("resources:\n  - { id: s, repair: ghost }\n"), [4]);
+        assert_eq!(wrong("roles: { merge: ghost }\n"), [3]);
+        for bad in ["start: ghost", "stages: [ghost]", "except: [ghost]"] {
+            assert_eq!(wrong(&format!("guards:\n  more:\n    - {{ id: g, memory: true, floor: 1, {bad} }}\n")), [5], "{bad}");
+        }
+        assert_eq!(wrong("planner: ghost\n"), [3]);
+    }
+
+    #[test]
+    fn loops_that_wait_for_each_other_are_an_error() {
+        let one = |id: &str, after: &str| format!("  - {{ id: {id}, kind: maker, why: W, every: 1h, after: [{after}], run: {{ program: [x] }} }}\n");
+        assert!(wrong(&format!("loops:\n{}{}{}", one("a", ""), one("b", "a"), one("c", "a, b"))).is_empty());
+        assert_eq!(wrong(&format!("loops:\n{}{}{}", one("a", ""), one("b", "c"), one("c", "b"))), [5]);
+        assert_eq!(wrong(&format!("loops:\n{}", one("a", "a"))), [4]);
+    }
+
+    #[test]
+    fn planner_is_a_name_or_a_block() {
+        let planner = |more: &str| parse(&format!("name: A\nagents: {{ z: {{ program: claude }}, b: {{ program: opencode }} }}\n{more}")).file.unwrap().more.planner;
+        assert_eq!(planner("").agent.as_deref(), Some("z"), "the first in the file, not in the alphabet");
+        assert_eq!(planner("planner: b\n").agent.as_deref(), Some("b"));
+        let block = planner("planner: { agent: b, every: 1h, prompt: p.md }\n");
+        assert_eq!((block.agent.as_deref(), block.every_ms, block.min_gap_ms, block.prompt.as_deref()), (Some("b"), HOUR, 2 * MIN, Some("p.md")));
+    }
+
+    #[test]
+    fn a_model_that_is_not_in_the_list_of_its_agent_is_an_error() {
+        assert!(wrong("stages:\n  - { id: a, agent: w, model: sonnet, effort: low }\n").is_empty());
+        assert_eq!(wrong("stages:\n  - { id: a, agent: w, model: opus }\n"), [4]);
+        assert_eq!(wrong("stages:\n  - { id: a, agent: w, effort: high }\n"), [4]);
+        assert_eq!(wrong("budget: { programs: { claude: { modes: { slow: { model: opus } } } } }\n"), [3]);
+        assert!(parse("name: A\nagents: { w: { program: claude, model: opus, models: [sonnet] } }\n").file.is_none());
+    }
+}

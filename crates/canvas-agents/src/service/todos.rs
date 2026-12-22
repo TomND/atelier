@@ -802,6 +802,11 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event, now: u6
 /// A window's operation (`{"action": "todos", "op": …}`), applied as you:
 /// the notice for that window when it is refused, and the events to route.
 pub(super) fn window_op(hub: &mut Hub, home: &Path, routing: &Routing, value: &serde_json::Value, live: Option<BTreeSet<String>>, facts: Facts, now: u64) -> (Option<String>, Vec<Event>) {
+    // The Factory space names the canvas of its page; the Tasks space and
+    // phones show the book held here, whichever canvas it is of.
+    if value["canvas"].as_str().is_some_and(|c| c != routing.canvas) {
+        return (Some("Todo change refused: another window opened another canvas, and the service works with that one now. Nothing was changed.".into()), Vec::new());
+    }
     let op = match serde_json::from_value::<TodoOp>(value["op"].clone()) {
         Ok(op) => op,
         Err(error) => return (Some(format!("Todo change not understood by the service ({error}): restart the service after updating Atelier")), Vec::new()),
@@ -947,6 +952,27 @@ pub(super) fn view(shared: &Shared, routing: &Routing) -> Option<TodoBook> {
     let mut hub = lock(&shared.todos);
     hub.open(&shared.instance.home, &routing.canvas);
     hub.unreadable.is_none().then(|| hub.book.clone())
+}
+
+/// The book of any canvas, also of one that is not the routed one: the book
+/// held stays as it is, nothing is written (`None`: it cannot be read).
+pub(super) fn view_of(shared: &Shared, routing: &Routing) -> Option<TodoBook> {
+    if lock(&shared.routing).canvas == routing.canvas {
+        return view(shared, routing);
+    }
+    if !crate::doc::valid_canvas_id(&routing.canvas) {
+        return None;
+    }
+    let hub = lock(&shared.todos);
+    if hub.canvas == routing.canvas {
+        return hub.unreadable.is_none().then(|| hub.book.clone());
+    }
+    // Only read: an old book is migrated when it is opened, not when it is looked at.
+    let path = crate::todos_cli::book_path(&shared.instance.home, &routing.canvas);
+    match hub.unwritten_book(&path) {
+        Some(text) => serde_json::from_str(text).ok(),
+        None => crate::todos_cli::try_load(&shared.instance.home, &routing.canvas).ok(),
+    }
 }
 
 /// What tells whether the book clients get changed (the canvas and the
@@ -1184,6 +1210,18 @@ mod tests {
         let canvas = canvas_section(&book, &r);
         assert!(canvas.contains("# Todos") && canvas.contains("- Decomps (DEC) · groups: Pay · 1 open"), "{canvas}");
         assert_eq!(canvas_section(&todos::TodoBook::default(), &r), "");
+    }
+
+    #[test]
+    fn a_change_that_names_its_canvas_never_reaches_another_ones_book() {
+        let (home, r, mut hub) = (temp_home(), routing(), Hub::default());
+        let mut value = todos::client_action(&TodoOp::AddBoard { name: "Decomps".into(), prefix: None, parent: None, groups: vec![], x: None, y: None });
+        value["canvas"] = json!("c2");
+        let (refused, events) = window_op(&mut hub, &home, &r, &value, None, Facts::default(), NOW);
+        assert!(refused.is_some_and(|n| n.starts_with("Todo change refused: ") && n.contains("another canvas")) && events.is_empty() && hub.book.boards.is_empty());
+        value["canvas"] = json!(r.canvas);
+        assert_eq!((window_op(&mut hub, &home, &r, &value, None, Facts::default(), NOW).0, hub.book.boards.len()), (None, 1));
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]

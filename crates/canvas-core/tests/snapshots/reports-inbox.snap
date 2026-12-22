@@ -4,19 +4,19 @@
     REPORTS                                      │                                            │┌─────────────────────────────────────────────────────┐
  ▤  Enter open · Space read/unread · Del delete  │  ┌╌ ▣ Canvas project · 4 ╌╌╌╌╌╌╌╌╌╌╌╌ ✎ Set││ Build session canvas                                │
                                                  │  ╎                                         ││ ■ stopped                                           │
- ◷  2 unread · 4 reports                         │  ╎ ┏ Build session canvas ━━━━━━┓    ╭ Revi││                                                     │
-   ▎ ✓ Mark all read                             │  ╎ ┃ ■ stopped                  ┃    │ ■ st││ Agent      none (runs its command)                  │
- ⧉   ✗ Refused: Weekly digest                 1h │  ╎ ┃ canvas                     ┃    │ canv││ Folder     C:\work\canvas                           │
-       the report is 2.4 MiB; at most 2 MiB      │  ╎ ┗━ ☑ WI-002 ━━━━━━━━━━━━━━━━━┛    ╰─ ☑ W││                                                     │
- ⌁   ● Morning brief · day 100                4m │  ╎   ─────   ·     ·     ·     ·     · ┊   ││ Start runs its command in a new canvas terminal.    │
-       Fix flaky test · warn · Morning brief Ne… │  ╎     ┌ ◇ 1 subagent ────────┐        ┊   ││ Double-click the box or press Enter to start it.    │
- ✦   ● PR 12: the owning session got the 12… 30m │  ╎     │ ✓ just finished      │        ┊   ││ S subsession · R rename · G group · X stop          │
-       Fix flaky test · delivered · 2 updates    │  ╎     └──────────────────────┘·     ╭ ↳ Wr││                                                     │
- ◈   ◇ Daily triage                          10h │  ╎                                   │ ■ st││ SUBAGENTS 1 (stacked · K shows them)                │
-       Daily triage · 4 new bugs, 2 assigned     │  ╎                                   │ canv││ ✓ Explore terminal APIs · just finished  Hide       │
- ⇄                                               │  ╎     ·     ·     ·     ·     ·     ╰─────││                                                     │
-                                                 │  ╎                                         ││                                                     │
- ≡                                               │  └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌││                                                     │
+ ◷  NEEDS YOU 1                                  │  ╎ ┏ Build session canvas ━━━━━━┓    ╭ Revi││                                                     │
+   ▎ ◆ Export format: PNG only, or also SVG?  2h │  ╎ ┃ ■ stopped                  ┃    │ ■ st││ Agent      none (runs its command)                  │
+ ⧉     Paint app                                 │  ╎ ┃ canvas                     ┃    │ canv││ Folder     C:\work\canvas                           │
+    2 unread · 4 reports                         │  ╎ ┗━ ☑ WI-002 ━━━━━━━━━━━━━━━━━┛    ╰─ ☑ W││                                                     │
+ ⌁   ✓ Mark all read                             │  ╎   ─────   ·     ·     ·     ·     · ┊   ││ Start runs its command in a new canvas terminal.    │
+     ✗ Refused: Weekly digest                 1h │  ╎     ┌ ◇ 1 subagent ────────┐        ┊   ││ Double-click the box or press Enter to start it.    │
+ ✦     the report is 2.4 MiB; at most 2 MiB      │  ╎     │ ✓ just finished      │        ┊   ││ S subsession · R rename · G group · X stop          │
+     ● Morning brief · day 100                4m │  ╎     └──────────────────────┘·     ╭ ↳ Wr││                                                     │
+ ◈     Fix flaky test · warn · Morning brief Ne… │  ╎                                   │ ■ st││ SUBAGENTS 1 (stacked · K shows them)                │
+     ● PR 12: the owning session got the 12… 30m │  ╎                                   │ canv││ ✓ Explore terminal APIs · just finished  Hide       │
+ ⇄     Fix flaky test · delivered · 2 updates    │  ╎     ·     ·     ·     ·     ·     ╰─────││                                                     │
+     ◇ Daily triage                          10h │  ╎                                         ││                                                     │
+ ≡     Daily triage · 4 new bugs, 2 assigned     │  └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌││                                                     │
                                                  │  ·     ·     ·     ·     ·     ·     ·     ││                                                     │
 ▌✉2                                              │                                            ││                                                     │
                                                  │                                            ││                                                     │
