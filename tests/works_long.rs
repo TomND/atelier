@@ -166,7 +166,7 @@ fn thirty_days() {
                 killed = true;
                 largest = largest.max(window.largest);
                 kill(&room);
-                let mend = if std::env::var_os("LONG_WHOLE").is_some() { None } else { damage(&room, day) };
+                let mend = if std::env::var("LONG_WHOLE").is_ok_and(|on| !on.is_empty()) { None } else { damage(&room, day) };
                 window = room.start(&[]);
                 window.until("the factories after a restart", |window| (window.page.factories.len() == ALL.len()).then_some(()));
                 if day == 9 {

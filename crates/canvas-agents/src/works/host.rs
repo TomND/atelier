@@ -2,7 +2,7 @@
 //! one tick for each. One thread owns the [`Host`]; the service gives it
 //! what people, sessions and events say.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,8 +32,11 @@ const MAX_ANSWERS: usize = 500;
 /// A factory that could not be opened is tried again after this time.
 const AGAIN_MS: u64 = 60_000;
 const CLEAN_UP_MS: u64 = 60 * 60_000;
-/// Folders of runs that ended are kept this long.
+/// Folders of runs that ended are kept this long, and not more than these.
 const KEEP_RUNS_MS: u64 = 30 * 24 * 60 * 60_000;
+const KEEP: spawn::Keep = spawn::Keep { last: 20, runs: 500, bytes: 32 << 20 };
+/// It is no fault, so Health does not list it.
+const STARTS: &str = "It starts.";
 
 /// Where an operation comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -161,7 +164,7 @@ impl Host {
             Ok(all) => {
                 self.unlisted = None;
                 for reg in all {
-                    self.factories.entry(reg.key.clone()).or_insert_with(|| (reg, One::Held { why: "It starts.".into(), at_ms: 0 }));
+                    self.factories.entry(reg.key.clone()).or_insert_with(|| (reg, One::Held { why: STARTS.into(), at_ms: 0 }));
                 }
             }
             Err(e) => {
@@ -663,7 +666,7 @@ impl Host {
                 health.extend(watching.problem.clone().filter(|_| watching.last.is_some()));
                 View { reg: reg.clone(), state: seen.state, summary: seen.headline, health, keeper: None, facts: None, unread: String::new(), findings: watching.world.findings(), asks: watching.world.asks(), to_approve: watching.world.difference(), clock, watched: watching.last.clone(), file: watching.file.clone() }
             }
-            One::Held { why, .. } => View { reg: reg.clone(), state: RunState::Failed, summary: why.clone(), health: vec![why.clone()], keeper: None, facts: None, unread: why.clone(), findings: Vec::new(), asks: Err(why.clone()), to_approve: None, clock, watched: None, file: None },
+            One::Held { why, .. } => View { reg: reg.clone(), state: RunState::Failed, summary: why.clone(), health: Some(why.clone()).filter(|why| why != STARTS).into_iter().collect(), keeper: None, facts: None, unread: why.clone(), findings: Vec::new(), asks: Err(why.clone()), to_approve: None, clock, watched: None, file: None },
         };
         let mut views: Vec<View> = self.factories.values().map(of).collect();
         if !self.watch.is_empty() {
@@ -846,14 +849,20 @@ fn step(reg: &Registration, open: &mut Open, clock: &Clock) {
     if let Err(e) = open.status.write(&WatchedStatus { state: word, summary, ..WatchedStatus::default() }, clock.wall_ms) {
         open.tick.health.push(format!("The status file cannot be written: {e}"));
     }
-    if open.cleaned_ms.is_none_or(|at| clock.mono_ms.saturating_sub(at) >= CLEAN_UP_MS) && open.tick.health.is_empty() {
+    if open.cleaned_ms.is_none_or(|at| clock.mono_ms.saturating_sub(at) >= CLEAN_UP_MS) && open.factory.knows_its_runs() {
         open.cleaned_ms = Some(clock.mono_ms);
         let (dir, before) = (open.factory.hands().dir().to_owned(), clock.wall_ms.saturating_sub(KEEP_RUNS_MS));
-        // A run that the state names anywhere stays.
-        let named = serde_json::to_string(open.factory.state()).unwrap_or_default();
+        // A run that the state or a line for a person names anywhere stays.
+        let state = open.factory.state();
+        let named = serde_json::to_string(state).map(|text| text + &open.factory.stray_ids()).unwrap_or_default();
+        // The state is on the disk: what these changed is counted.
+        let active: BTreeSet<String> = state.runs.iter().filter(|(_, run)| run.active()).map(|(id, _)| id.clone()).collect();
         let key = reg.key.clone();
         let work = move || {
-            let _ = catch_unwind(AssertUnwindSafe(|| spawn::clean_up(&dir, before, &|run| named.is_empty() || named.contains(&format!("\"{run}\"")))));
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                super::world::drop_looks(&dir, &active);
+                spawn::clean_up(&dir, before, KEEP, &|run| named.is_empty() || named.contains(&format!("\"{run}\"")))
+            }));
         };
         if let Err(e) = std::thread::Builder::new().name("works-clean".into()).spawn(work) {
             open.tick.health.push(format!("Old runs of {key} cannot be deleted: {e}"));

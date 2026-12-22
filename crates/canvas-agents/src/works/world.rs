@@ -41,6 +41,17 @@ pub const FILE: &str = "factory.yaml";
 const VERSION: u32 = 1;
 /// In the folder of a run: its group's folder before it.
 const BEFORE: &str = "before.json";
+
+/// Deletes the look before each run that is not active any more: it has a line
+/// for each file of the folder. `active`: from the state on the disk.
+pub(super) fn drop_looks(factory: &Path, active: &BTreeSet<String>) {
+    for dir in spawn::all(factory).unwrap_or_default() {
+        if dir.file_name().is_some_and(|id| !active.contains(&*id.to_string_lossy())) {
+            // One that stays is tried again in an hour.
+            let _ = std::fs::remove_file(dir.join(BEFORE));
+        }
+    }
+}
 /// Keys of effects that a store remembers.
 const MAX_APPLIED: usize = 500;
 /// The largest named file that is hashed.

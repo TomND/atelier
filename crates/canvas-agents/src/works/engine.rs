@@ -339,6 +339,17 @@ impl<H: Hands> Factory<H> {
         self.facts.clone()
     }
 
+    /// Whether the state has each run that lives: without that, no folder of a
+    /// run may be deleted.
+    pub fn knows_its_runs(&self) -> bool {
+        self.repaired && !self.lost && self.refused.is_none() && !self.others.values().any(open)
+    }
+
+    /// The runs that a line for a person names, each in quotes.
+    pub fn stray_ids(&self) -> String {
+        self.strays.keys().map(|id| format!(" \"{id}\"")).collect()
+    }
+
     /// For the next decision.
     pub fn act(&mut self, act: PersonAct) {
         self.acts.push(act);
@@ -1373,6 +1384,7 @@ mod tests {
         }
         assert_eq!(world.count("kill r40"), 0, "{:?}", world.log());
         assert!(matches!(t.factory.state().engine, Course::Paused { .. }));
+        assert!(!t.factory.knows_its_runs() && t.factory.stray_ids().contains("\"r40\""), "no folder is deleted");
         // A person's stop ends it.
         t.factory.act(PersonAct { id: "stop".into(), by: Actor::human(), act: Act::Control(ControlAct::StopNow) });
         for _ in 0..3 {
