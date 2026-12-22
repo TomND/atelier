@@ -1712,7 +1712,9 @@ pub fn upgrades(client: Client, times: usize, busy: bool) -> Result<()> {
         std::fs::create_dir_all(&sessions)?;
         std::fs::create_dir_all(&work)?;
         let instance = Instance::new(Some(format!("upgrade{}", std::process::id())), Some(root.join("home")), Some(sessions))?;
-        let env = [("ATELIER_SELFTEST", Path::new("1"))];
+        let copilot_home = root.join("copilot-home");
+        std::fs::create_dir_all(&copilot_home)?;
+        let env = [("COPILOT_HOME", copilot_home.as_path()), ("ATELIER_SELFTEST", Path::new("1")), (crate::fake_copilot::ENV, Path::new("1"))];
         let began = Instant::now();
         let result = match client {
             Client::Tui => legacy_service_steps(&instance, &work, &env, &|args, env| Console::start_with_env(&std::env::current_exe()?, args, env, 170, 46)),
