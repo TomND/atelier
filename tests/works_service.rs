@@ -72,6 +72,11 @@ impl Drop for Sandbox {
     fn drop(&mut self) {
         if let Ok(conn) = conn::try_connect(&self.instance) {
             let _ = conn.tx.send(ClientMsg::Shutdown);
+            // The message is lost when the connection closes too early.
+            let deadline = Instant::now() + Duration::from_secs(15);
+            while conn::service_answers(&self.instance) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
         // The worker ends by itself.
         for _ in 0..100 {
