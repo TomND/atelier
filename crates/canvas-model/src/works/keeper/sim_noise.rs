@@ -8,11 +8,11 @@ use super::{HOUR, MIN};
 use super::budget::Sample;
 use super::lanes::{LaneHint, Thing};
 use super::planner::PlanWhy;
-use super::queue::{ItemClass, ItemRec};
+use super::queue::{ItemClass, ItemRec, NeedState};
 use super::sim::{Sim, good, push, sim};
 use super::standing::StandingAction;
 use super::state::{KeeperState, Outcome, Role, What, Why};
-use super::talk::{PlannedStep, Report, Word};
+use super::talk::{Again, PlannedStep, Report, Word};
 
 fn merge() -> StandingAction {
     StandingAction::MergeAfter { target: "main".into(), check: "tests".into() }
@@ -759,6 +759,65 @@ fn a_pause_for_the_even_use_of_the_week_is_no_trouble() {
 }
 
 #[test]
+fn many_reasons_do_not_hide_a_request_of_the_person_in_a_pause() {
+    for units in [false, true] {
+        let mut s = mode(4, 0);
+        s.facts.file.more.planner.agent = s.facts.file.base.agents.keys().next().cloned();
+        s.unit("G", Level::Goal);
+        s.busy(HOUR);
+        week_at(&mut s, 0.8);
+        assert_eq!(s.state.budgets["claude"].mode, BudgetMode::Slow);
+        for n in 0..70 {
+            if units {
+                s.unit(&format!("U{n}"), Level::Request).owner = false;
+            } else {
+                s.add(&format!("S{n}"), ItemClass::Goal);
+            }
+        }
+        s.tick();
+        // Closed work leaves its results as reasons.
+        s.facts.items.retain(|i| !i.id.starts_with('S'));
+        s.tick();
+        assert!(s.state.planner.due.len() >= 60, "{:?}", s.state.planner.due);
+        s.unit("R", Level::Request);
+        s.busy(HOUR);
+        assert!(s.state.runs.values().any(|r| r.role == Role::Planner && r.whys.contains(&PlanWhy::Request("R".into()))), "{units}: {:?}", s.state.planner.due);
+    }
+}
+
+#[test]
+fn what_the_persons_work_needs_does_not_wait_for_the_even_use() {
+    let mut s = mode(4, 0);
+    week_at(&mut s, 0.8);
+    for id in ["FAR", "NEAR", "OTHER"] {
+        s.add(id, ItemClass::Goal);
+    }
+    s.item("NEAR").needs = vec![("FAR".into(), NeedState::Open)];
+    person(&mut s, "MINE");
+    s.item("MINE").needs = vec![("NEAR".into(), NeedState::Open)];
+    s.tick();
+    assert!(works(&s, "FAR") && !works(&s, "OTHER"), "{} / {}", s.waits("FAR"), s.waits("OTHER"));
+    // It has the one place of the person, and gives no other right.
+    person(&mut s, "NEXT");
+    s.tick();
+    assert!(s.waits("NEXT").contains("every place"), "{}", s.waits("NEXT"));
+    // What the person holds waits for nothing.
+    let mut s = mode(4, 0);
+    week_at(&mut s, 0.8);
+    s.add("G", ItemClass::Goal);
+    person(&mut s, "MINE");
+    s.item("MINE").needs = vec![("G".into(), NeedState::Open)];
+    s.state.items.entry("MINE".into()).or_default().aside = Some("by you".into());
+    s.tick();
+    assert!(!works(&s, "G"));
+    // The same for live work.
+    s.add("L", ItemClass::Live).needs = vec![("G".into(), NeedState::Open)];
+    s.facts.live_request = Some("L".into());
+    s.tick();
+    assert!(works(&s, "G"), "{}", s.waits("G"));
+}
+
+#[test]
 fn a_meter_that_is_silent_for_long_is_said_one_time() {
     let mut s = mode(4, 0);
     week_at(&mut s, 0.3);
@@ -769,4 +828,293 @@ fn a_meter_that_is_silent_for_long_is_said_one_time() {
     }
     let said = s.alerts();
     assert!(said.len() == 1 && said[0].contains("meter") && said[0].contains("estimate"), "{said:?}");
+}
+
+/// A maker's report that forgets the proof, or whether it is easy to undo.
+fn forgetful(proof: bool, undo: bool) -> Report {
+    let mut report = good();
+    report.line = "the button is blue".into();
+    if !proof {
+        report.proof.clear();
+    }
+    if !undo {
+        report.hint.undo = None;
+    }
+    report
+}
+
+/// The step of a request, or of a goal, in work: its conversation is known.
+fn in_work(parent: Level) -> Sim {
+    let mut s = sim().stage("build", 1);
+    s.unit("R", parent);
+    let steps: Vec<String> = (0..3).map(|n| format!("A{n}")).collect();
+    for id in &steps {
+        s.add(id, ItemClass::Goal).parent = Some("R".into());
+        (s.item(id).goal, s.item(id).owner) = (Some("R".into()), parent == Level::Request);
+    }
+    s.item("A1").needs = vec![("A0".into(), NeedState::Open)];
+    s.item("A2").needs = vec![("A1".into(), NeedState::Open)];
+    s.tick();
+    let run = s.state.runs.iter().find(|(_, r)| r.item.as_deref() == Some("A0")).expect("A0 is in work").0.clone();
+    s.facts.sessions.insert(run, "talk".into());
+    s.tick();
+    s
+}
+
+fn ends(s: &mut Sim, id: &str, outcome: Outcome, report: Option<Report>) {
+    let run = s.state.runs.iter().find(|(_, r)| r.active() && r.item.as_deref() == Some(id)).unwrap_or_else(|| panic!("{id} is not in work: {}", s.waits(id))).0.clone();
+    s.end(&run, outcome, report);
+    s.tick();
+    s.tick();
+}
+
+fn run_of<'a>(s: &'a Sim, id: &str) -> Option<&'a super::state::RunRec> {
+    s.state.runs.values().find(|r| r.active() && r.item.as_deref() == Some(id))
+}
+
+#[test]
+fn a_report_without_proof_goes_back_to_its_worker_one_time() {
+    for (proof, undo) in [(false, true), (true, false), (false, false)] {
+        let mut s = in_work(Level::Goal);
+        ends(&mut s, "A0", Outcome::Good, Some(forgetful(proof, undo)));
+        let run = run_of(&s, "A0").expect("the same worker").clone();
+        let Some(Again::Unclear(what)) = &run.again else { panic!("{:?}", run.again) };
+        assert_eq!((what.contains("proof"), what.contains("undo")), (!proof, !undo), "{what}");
+        assert_eq!((run.resume.as_deref(), run.limit_ms <= 5 * MIN, s.state.items["A0"].tries), (Some("talk"), true, 0));
+        assert_eq!(s.effects_with("unclear:").iter().filter(|(_, w)| format!("{w:?}").contains("asked for proof")).count(), 1, "the history says it");
+        assert!(s.asks().is_empty());
+        // It says it: the work goes on as if it had been said at once.
+        ends(&mut s, "A0", Outcome::Good, Some(good()));
+        assert!(s.asks().is_empty() && judged(&s) == ["A0"], "{:?}", s.asks());
+        assert_eq!(s.state.items["A0"].said, "the button is blue");
+    }
+}
+
+#[test]
+fn a_worker_that_does_not_say_it_is_not_asked_again() {
+    let ways: [(Outcome, Option<Report>); 6] = [(Outcome::Good, Some(Report { result: Word::Nothing, ..good() })), (Outcome::Good, Some(forgetful(false, false))), (Outcome::Good, None), (Outcome::Crashed("it fell over".into()), None), (Outcome::OverTime, None), (Outcome::Interrupted, None)];
+    for (outcome, report) in ways {
+        // In a request it goes on, and nobody is asked.
+        let mut s = in_work(Level::Request);
+        ends(&mut s, "A0", Outcome::Good, Some(forgetful(false, false)));
+        assert!(run_of(&s, "A0").is_some_and(|r| r.again.is_some()));
+        ends(&mut s, "A0", outcome.clone(), report.clone());
+        assert!(s.asks().is_empty() && judged(&s).is_empty() && run_of(&s, "A0").is_none(), "{outcome:?}: {:?} {}", s.asks(), s.waits("A0"));
+        assert_eq!((s.effects_with("done:A0").len(), s.state.items["R"].unproven, s.state.items["R"].unsaid), (1, 1, 1), "{outcome:?}");
+        assert!(run_of(&s, "A1").is_some(), "the next step goes on: {}", s.waits("A1"));
+        assert!(!s.state.failures.iter().any(|f| f.item == "A0"), "no try: {outcome:?}");
+        // Under a goal nobody else judges it: the person is asked.
+        let mut s = in_work(Level::Goal);
+        ends(&mut s, "A0", Outcome::Good, Some(forgetful(false, false)));
+        ends(&mut s, "A0", outcome, report);
+        assert_eq!(s.asks().len(), 1, "{:?}", s.asks());
+    }
+}
+
+#[test]
+fn a_request_says_one_time_how_much_has_no_proof() {
+    let mut s = in_work(Level::Request);
+    for id in ["A0", "A1", "A2"] {
+        // A1 forgets nothing.
+        let report = if id == "A1" { Report { lane: Some(Lane::Do), ..good() } } else { forgetful(false, true) };
+        while run_of(&s, id).is_some() {
+            ends(&mut s, id, Outcome::Good, Some(report.clone()));
+        }
+        if judged(&s).contains(&id) {
+            // The person says that it is good.
+            s.facts.items.retain(|i| i.id != id);
+            s.facts.items.iter_mut().flat_map(|i| i.needs.iter_mut()).filter(|n| n.0 == id).for_each(|n| n.1 = NeedState::Done);
+            s.tick();
+        }
+    }
+    assert!(!s.facts.items.iter().any(|i| i.level == Level::Step), "{:?}", s.facts.items);
+    planned(&mut s, 30 * MIN, |_| Vec::new());
+    let texts: Vec<String> = s.effects_with("submit:R").iter().map(|(_, w)| format!("{w:?}")).collect();
+    assert!(texts.len() == 1 && texts[0].contains("No proof given for 2 steps."), "{texts:?}");
+    assert!(s.asks().is_empty(), "{:?}", s.asks());
+}
+
+#[test]
+fn what_cannot_be_undone_still_asks_at_its_step() {
+    let hard: [fn(&mut LaneHint); 5] = [|h| h.undo = Some(false), |h| h.money = true, |h| h.large = true, |h| h.new_feature = true, |h| h.publishes = true];
+    for (n, set) in hard.into_iter().enumerate() {
+        let mut s = in_work(Level::Request);
+        let mut report = forgetful(false, false);
+        set(&mut report.hint);
+        ends(&mut s, "A0", Outcome::Good, Some(report.clone()));
+        if let Some(run) = run_of(&s, "A0") {
+            assert!(!matches!(n, 1 | 4), "a hard limit is never sent back: {run:?}");
+            ends(&mut s, "A0", Outcome::Good, Some(report));
+        }
+        assert_eq!((s.asks().len(), s.effects_with("done:A0").len()), (1, 0), "{n} {:?}", s.asks());
+    }
+}
+
+#[test]
+fn finished_work_does_not_wait_long_for_words() {
+    // Its program rests: the short request has no place.
+    let mut s = in_work(Level::Request);
+    s.state.items.get_mut("A0").unwrap().not_before_ms = Some(s.clock.wall_ms + 5 * HOUR);
+    ends(&mut s, "A0", Outcome::Good, Some(forgetful(false, false)));
+    assert!(run_of(&s, "A0").is_none() && s.effects_with("done:A0").is_empty(), "{}", s.waits("A0"));
+    s.busy(15 * MIN);
+    assert_eq!((s.effects_with("done:A0").len(), s.asks().len()), (1, 0));
+    // Without a conversation to continue nobody does the work again.
+    let mut s = in_work(Level::Request);
+    s.state.items.get_mut("A0").unwrap().session = None;
+    s.facts.sessions.clear();
+    ends(&mut s, "A0", Outcome::Good, Some(forgetful(false, false)));
+    assert_eq!((s.effects_with("done:A0").len(), s.asks().len()), (1, 0));
+}
+
+/// Many finished steps of a goal that nobody can judge but the person.
+fn many(count: usize) -> Sim {
+    let mut s = sim().stage("build", 30);
+    s.unit("G", Level::Goal);
+    for n in 0..count {
+        let id = format!("A{n}");
+        s.add(&id, ItemClass::Goal).goal = Some("G".into());
+        s.add(&format!("B{n}"), ItemClass::Goal).needs = vec![(id, NeedState::Open)];
+    }
+    s.tick();
+    for n in 0..count {
+        ends(&mut s, &format!("A{n}"), Outcome::Good, Some(forgetful(true, false)));
+    }
+    s
+}
+
+#[test]
+fn many_questions_of_one_kind_are_one_with_a_list() {
+    use super::asks::{LIST_FROM, LIST_LINES};
+    let lists = |s: &Sim| super::decide::ask_lists(&s.state, &s.facts, &s.clock);
+    assert!(lists(&many(LIST_FROM - 1)).is_empty());
+    let mut s = many(LIST_FROM + 1);
+    let list = lists(&s).remove(0);
+    assert_eq!((list.kind.as_str(), list.lines.len(), list.more, list.lines[0].holds), ("finished", LIST_FROM + 1, 0, 1));
+    assert!(s.state.runs.values().all(|r| !r.active() || r.item.is_none()) && list.first, "nothing else goes on: {list:?}");
+    // One line alone: what waits for it goes on, and the others stay.
+    let person = crate::todos::Actor::human();
+    let now = s.clock.wall_ms;
+    let one = &list.lines[0];
+    s.facts.asks.answer(&one.ask, one.rev, Some(1), "make it green", &person, now).unwrap();
+    s.tick();
+    assert!(works(&s, &one.todo), "{}", s.waits(&one.todo));
+    let after = lists(&s).remove(0);
+    assert_eq!((after.lines.len(), after.first), (LIST_FROM, false), "something goes on");
+    // All that the person saw: a line that came later, or changed, is not in it.
+    let seen: Vec<(String, u64)> = after.lines[1..].iter().map(|l| (l.ask.clone(), l.rev)).collect();
+    let mut wrong = seen.clone();
+    wrong[0].1 += 1;
+    let said = s.facts.asks.answer_lines(&wrong, 0, "", &person, now);
+    assert_eq!(said.iter().filter(|(_, a)| a.is_ok()).count(), seen.len() - 1);
+    assert!(said[0].1.is_err());
+    s.tick();
+    s.tick();
+    for line in &after.lines[2..] {
+        assert_eq!(s.effects_with(&format!("accepted:{}:", line.todo)).len(), 1, "each todo has its own answer");
+    }
+    assert_eq!(s.asks().len(), 2, "the one that was not seen, and the one that changed: {:?}", s.asks());
+    // A long list says how many it does not show.
+    let long = lists(&many(LIST_LINES + 3)).remove(0);
+    assert_eq!((long.lines.len(), long.more), (LIST_LINES, 3));
+}
+
+#[test]
+fn a_hard_limit_is_never_a_line_of_a_list() {
+    let mut s = many(6);
+    s.add("M", ItemClass::Goal);
+    s.state.items.entry("M".into()).or_default().hint = LaneHint { money: true, ..LaneHint::default() };
+    s.tick();
+    let hard = s.facts.asks.list.iter().find(|a| a.new.todo == "M").expect("it is asked").clone();
+    let lists = s.facts.asks.lists();
+    assert!(lists.iter().all(|l| l.lines.iter().all(|line| line.ask != hard.id)));
+    let said = s.facts.asks.answer_lines(&[(lists[0].lines[0].ask.clone(), lists[0].lines[0].rev), (hard.id.clone(), hard.rev)], 0, "", &crate::todos::Actor::human(), s.clock.wall_ms);
+    assert!(said[0].1.is_ok() && said[1].1.is_err(), "{said:?}");
+    assert!(super::asks::is_open(s.facts.asks.get(&hard.id).unwrap()));
+}
+
+#[test]
+fn what_a_loop_finds_again_does_not_push_a_waiting_proposal_out() {
+    let mut s = sim().stage("build", 1);
+    let step = |title: &str| PlannedStep { title: title.into(), hint: LaneHint { kind: title.to_lowercase(), money: true, ..LaneHint::default() }, lane: Some(Lane::Ask), ..PlannedStep::default() };
+    s.state.steps.insert("r1:steps#1".into(), step("Paint the door"));
+    s.state.steps.insert("r300:steps#1".into(), step("Sand the floor"));
+    for n in (2..900).filter(|n| *n != 300) {
+        s.state.steps.insert(format!("r{n}:steps#1"), step("paint  the Door"));
+        s.state.next_run = n + 1;
+        s.tick();
+    }
+    assert!(s.state.steps.len() <= 500);
+    for key in ["r1:steps#1", "r300:steps#1", "r899:steps#1"] {
+        assert!(s.state.steps.contains_key(key), "{key} can still become a todo");
+    }
+    // The person accepts the first one: what the report said is known.
+    s.add("T", ItemClass::Finding).made_by = "r1:steps#1".into();
+    s.tick();
+    let rec = &s.state.items["T"];
+    assert_eq!((rec.hint.kind.as_str(), rec.hint.money, rec.suggested), ("paint the door", true, Some(Lane::Ask)));
+}
+
+/// Requests with six steps each, and makers that forget the proof, or whether
+/// it is easy to undo, in 30 % of their reports; asked for it, half of them
+/// say it. Gives: (questions, judgements of steps, of requests, short runs).
+fn forgetful_days(forget: u32) -> (usize, usize, usize, usize) {
+    let mut s = sim().stage("build", 3).check("check", "build");
+    for n in 0..8 {
+        s.unit(&format!("R{n}"), Level::Request);
+    }
+    let (mut n, mut planned, mut short) = (0u32, std::collections::BTreeSet::new(), 0);
+    for _ in 0..2 * 24 * 12 {
+        s.wait(5 * MIN);
+        for id in s.active() {
+            let run = s.state.runs[&id].clone();
+            if run.role == Role::Planner {
+                let steps = run.whys.iter().filter_map(|w| if let PlanWhy::Request(id) = w { Some(id.clone()) } else { None }).filter(|r| planned.insert(r.clone())).take(2);
+                let steps: Vec<PlannedStep> = steps.flat_map(|r| (0..6).map(move |k| PlannedStep { title: format!("{r} part {k}"), parent: r.clone(), ..PlannedStep::default() })).collect();
+                s.end(&id, Outcome::Good, Some(Report { result: Word::Done, steps, ..Report::default() }));
+                continue;
+            }
+            let mut report = Report { lane: Some(Lane::Do), ..good() };
+            if run.role == Role::Maker {
+                s.facts.sessions.insert(id.clone(), format!("talk {id}"));
+                s.tick();
+                n += 1;
+                let words = matches!(run.again, Some(Again::Unclear(_)));
+                short += usize::from(words);
+                if if words { n.is_multiple_of(2) } else { n * 37 % 100 < forget } {
+                    report = forgetful(n.is_multiple_of(3), n % 3 == 1);
+                }
+            }
+            s.end(&id, Outcome::Good, Some(report));
+        }
+    }
+    let requests = judged(&s).iter().filter(|id| id.starts_with('R')).count();
+    (questions(&s), judged(&s).len() - requests, requests, short)
+}
+
+#[test]
+fn makers_that_forget_words_make_no_noise() {
+    assert_eq!(forgetful_days(0), (0, 0, 8, 0));
+    let (questions, steps, requests, short) = forgetful_days(30);
+    assert_eq!((questions, steps, requests), (0, 0, 8), "the person judges each request one time, and nothing else");
+    assert!((8..=20).contains(&short), "{short} short runs for 48 steps");
+}
+
+#[test]
+fn a_worker_is_asked_for_words_one_time_in_a_stage() {
+    let mut s = sim().stage("build", 1).check("check", "build").goal_step("A");
+    s.tick();
+    let mut short = 0;
+    for _ in 0..2 {
+        // The work, then its check, which says no.
+        while s.state.items["A"].stage != "check" {
+            s.start_with_session("talk");
+            let run = run_of(&s, "A").expect("a maker").clone();
+            short += usize::from(matches!(run.again, Some(Again::Unclear(_))));
+            assert!(short < 5, "it never ends");
+            ends(&mut s, "A", Outcome::Good, Some(forgetful(false, false)));
+        }
+        ends(&mut s, "A", Outcome::Good, Some(Report { verdict: Some(false), ..good() }));
+    }
+    assert_eq!(short, 1);
 }
