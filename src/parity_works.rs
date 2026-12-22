@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use serde_json::json;
 
 use super::{Gui, Row, Sandbox, check};
-use crate::selftest::SIDEBAR;
+use crate::selftest::{SIDEBAR, Ui};
 
 fn launches(sb: &Sandbox) -> usize {
     std::fs::read_to_string(sb.instance.log_path()).unwrap_or_default().matches("launched ").count()
