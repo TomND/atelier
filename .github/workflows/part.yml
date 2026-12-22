@@ -61,7 +61,7 @@ jobs:
         if: ${{ failure() && matrix.what == 'test' }}
         shell: bash
         run: |
-          UPDATE_SNAPSHOTS=1 cargo test -p canvas-core --test view_snapshots || true
+          UPDATE_SNAPSHOTS=1 cargo test -p canvas-core --no-fail-fast --test '*_snapshots' || true
           git add -AN crates/canvas-core/tests/snapshots
           git diff --binary -- crates/canvas-core/tests/snapshots > snapshots.patch
           wc -l snapshots.patch

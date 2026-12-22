@@ -1,6 +1,6 @@
 # slash-skill-hint-narrowed (150x40 cells)
 ## cells (the TUI screen)
- ◆ Atelier   ◫  ✎  ☑    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   Show all nodes   −   +   ?   ⏻ Quit                        1 sessions
+ ◆ Atelier   ◫  ✎  ☑  ◈    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   Show all nodes   −   +   ?   ⏻ Quit                     1 sessions
     SESSIONS                     │                                                    │┏ ● Fix flaky test · running ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[×]┓
 ▌▤  / filter…                    │  ┌╌ ▣ Payments · 1 ╌╌╌╌╌ ⟲+ ╌ ✎+ ╌ ☑+ ╌╌┐  ·     · │┃ ╭─ ✦ /rev ───────────────────────────────────── 3 skills ─╮ ┃
                                  │  ╎┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓      ╎          │┃>│ review                               Review a change a… │ ┃

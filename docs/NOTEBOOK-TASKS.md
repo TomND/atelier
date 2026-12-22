@@ -83,14 +83,14 @@ General rules for every part:
 
 ## 1. Spaces (canvas-core: `spaces.rs`, app/ui/events wiring)
 
-A window shows one of three **spaces** (`spaces::Space { Canvas, Notebook, Tasks }`,
-`App::space`, kept in the window's prefs): the session canvas (today), the
-Notebook, the Tasks boards. The frame stays: toolbar, activity bar, sidebar,
+A window shows one of four **spaces** (`spaces::Space { Canvas, Notebook, Tasks, Works }`,
+`App::space`, kept in the window's prefs): the session canvas, the
+Notebook, the Tasks boards, the Factory page. The frame stays: toolbar, activity bar, sidebar,
 main area, right pane, status bar.
 
-- **Toolbar**: tabs `◫ Canvas`, `✎ Notebook`, `☑ Tasks` at its left (compact
-  `◫ ✎ ☑` when narrow); a click switches (`Hit::Toolbar(Action::Space(..))`).
-- **Keys** (not while a terminal has the keyboard): `Ctrl+1/2/3` switch spaces;
+- **Toolbar**: tabs `◫ Canvas`, `✎ Notebook`, `☑ Tasks`, `◈ Factory` at its left
+  (compact `◫ ✎ ☑ ◈` when narrow); a click switches (`Hit::Toolbar(Action::Space(..))`).
+- **Keys** (not while a terminal has the keyboard): `Ctrl+1` to `Ctrl+4` switch spaces;
   `Alt+←` / `Alt+→` (also `Alt+,` / `Alt+.`, and the GUI's mouse back /
   forward buttons, those also from a terminal) go back / forward in the
   navigation history; `Ctrl+P` opens **Go to** (one search over groups,

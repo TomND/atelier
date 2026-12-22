@@ -946,7 +946,7 @@ fn apply(shared: &Mutex<Shared>, pipe: &Pipe, value: &Value) {
 }
 
 /// What a key pressed in the page does for the canvas (`webpane::web_key`:
-/// Esc, F6, Ctrl+], Ctrl+1/2/3, Alt+←/→, …), from winit's key as Windows'
+/// Esc, F6, Ctrl+], Ctrl+1 to Ctrl+4, Alt+←/→, …), from winit's key as Windows'
 /// virtual key and the character it gives unmodified.
 fn web_key_of(key: &winit::keyboard::Key, mods: winit::keyboard::ModifiersState) -> Option<WebKey> {
     use winit::keyboard::{Key, NamedKey};

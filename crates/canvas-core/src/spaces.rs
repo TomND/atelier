@@ -1,8 +1,9 @@
-//! The three spaces of a window (docs/NOTEBOOK-TASKS.md, "Spaces"): the
-//! session canvas, the notebook and the todo boards, with navigation between them.
+//! The four spaces of a window (docs/NOTEBOOK-TASKS.md, "Spaces"): the
+//! session canvas, the notebook, the todo boards and the factory page, with
+//! navigation between them.
 //!
 //! - [`Space`]: what the main area shows (`App::space`, kept in the window's
-//!   preferences). The toolbar's tabs and `Ctrl+1/2/3` switch.
+//!   preferences). The toolbar's tabs and `Ctrl+1` to `Ctrl+4` switch.
 //! - [`History`]: where this window has been (`App::nav`, in memory);
 //!   `Alt+←` / `Alt+→` (or `Alt+,` / `Alt+.`, which Windows Terminal leaves
 //!   alone; the GUI's mouse back / forward buttons) go back and forward.
@@ -11,10 +12,11 @@
 //!   reached, switches the space and shows the place through the space's
 //!   `open` (the canvas's here). Viewing never starts a session.
 //! - Go to (`Ctrl+P`, [`GoTo`]): one fuzzy search ([`fuzzy`]) over groups and
-//!   sessions ([`goto_items`]), `notebook::goto_items` and `tasks::goto_items`.
+//!   sessions ([`goto_items`]), `notebook::goto_items`, `tasks::goto_items` and
+//!   `works::goto_items`.
 //!
 //! Keys of this file work outside terminals and dialogs ([`App::space_key`]);
-//! the Notebook and Tasks modules get the keyboard and the mouse of their main
+//! the Notebook, Tasks and Factory modules get the keyboard and the mouse of their main
 //! area and sidebar ([`App::space_has_keys`]).
 
 use crate::app::{App, Focus};
@@ -32,17 +34,20 @@ pub enum Space {
     Canvas,
     Notebook,
     Tasks,
+    /// The factory page (`works/`).
+    Works,
 }
 
 impl Space {
-    /// In the toolbar's order (`Ctrl+1`, `Ctrl+2`, `Ctrl+3`).
-    pub const ALL: [Space; 3] = [Space::Canvas, Space::Notebook, Space::Tasks];
+    /// In the toolbar's order (`Ctrl+1` to `Ctrl+4`).
+    pub const ALL: [Space; 4] = [Space::Canvas, Space::Notebook, Space::Tasks, Space::Works];
 
     pub fn glyph(self) -> &'static str {
         match self {
             Space::Canvas => "◫",
             Space::Notebook => "✎",
             Space::Tasks => "☑",
+            Space::Works => "◈",
         }
     }
 
@@ -51,6 +56,7 @@ impl Space {
             Space::Canvas => "Canvas",
             Space::Notebook => "Notebook",
             Space::Tasks => "Tasks",
+            Space::Works => "Factory",
         }
     }
 
@@ -60,6 +66,7 @@ impl Space {
             Space::Canvas => "canvas",
             Space::Notebook => "notebook",
             Space::Tasks => "tasks",
+            Space::Works => "factory",
         }
     }
 
@@ -73,6 +80,8 @@ impl Space {
             Space::Canvas => ("▤", "SESSIONS"),
             Space::Notebook => ("✎", "EXPLORER"),
             Space::Tasks => ("☑", "TASKS"),
+            // ◈ is the Agents view's icon on the same bar.
+            Space::Works => ("▤", "FACTORIES"),
         }
     }
 }
@@ -96,6 +105,9 @@ pub enum NavTarget {
     Board(String),
     /// A todo (id, e.g. `DEC-031`).
     Todo(String),
+    /// A place of the factory page: a factory (its key; empty: the one
+    /// shown), one of its screens and a line there (empty: none).
+    Works { factory: String, screen: crate::works::Screen, item: String },
 }
 
 /// Most entries a window's history keeps.
@@ -370,7 +382,7 @@ impl App {
         self.space != Space::Canvas && (self.focus == Focus::Canvas || (self.focus == Focus::Sidebar && self.side_view == SideView::Sessions))
     }
 
-    /// Ctrl+1/2/3 (switch spaces), Alt+← / Alt+→ or Alt+, / Alt+. (back,
+    /// Ctrl+1 to Ctrl+4 (switch spaces), Alt+← / Alt+→ or Alt+, / Alt+. (back,
     /// forward), Ctrl+P (Go to): outside terminals and dialogs. True when the
     /// key was one of them. Windows Terminal keeps Alt+arrows (pane focus)
     /// and Ctrl+Alt+← for itself by default, so Alt+, and Alt+. (`<` `>`
@@ -383,7 +395,7 @@ impl App {
         // On a Mac only ⌘[ / ⌘] (Option+arrows move by words there).
         let alt = self.key_policy.alt_shortcut(key) && !m.contains(Modifiers::CONTROL);
         match key.code {
-            KeyCode::Char(c @ '1'..='3') if ctrl => self.switch_space(Space::ALL[(c as u8 - b'1') as usize]),
+            KeyCode::Char(c @ '1'..='4') if ctrl => self.switch_space(Space::ALL[(c as u8 - b'1') as usize]),
             KeyCode::Left | KeyCode::Char(',') if alt => self.nav_back(),
             KeyCode::Right | KeyCode::Char('.') if alt => self.nav_forward(),
             // The console may report Ctrl+P as its control character.
@@ -408,7 +420,7 @@ impl App {
 
     /// Goes to `target` in `space`: records the place left and this one in
     /// the history, switches the space and shows the place (the canvas flies
-    /// to a group or box; Notebook and Tasks through their `open`). Never
+    /// to a group or box; the others through their `open`). Never
     /// starts a session. A todo the loaded boards do not have (a note's
     /// `ISO-8601` looks like an id) is said, and the window stays where it is.
     pub fn navigate(&mut self, space: Space, target: NavTarget) {
@@ -458,12 +470,13 @@ impl App {
         let mut items = goto_items(self);
         items.extend(crate::notebook::goto_items(self));
         items.extend(crate::tasks::goto_items(self));
+        items.extend(crate::works::goto_items(self));
         self.modals.push(Modal::GoTo(Box::new(GoTo::new(items))));
         self.needs_draw = true;
     }
 
     /// Where the window is: the canvas's selected group or box, the
-    /// Notebook's open note, Tasks' selected todo or board.
+    /// Notebook's open note, Tasks' selected todo or board, the factory's screen.
     fn nav_here(&self) -> (Space, NavTarget) {
         let target = match self.space {
             Space::Canvas => match (&self.selected_group, self.selection.last()) {
@@ -473,6 +486,7 @@ impl App {
             },
             Space::Notebook => crate::notebook::current_target(self),
             Space::Tasks => crate::tasks::current_target(self),
+            Space::Works => crate::works::current_target(self),
         };
         (self.space, target)
     }
@@ -500,6 +514,7 @@ impl App {
             Space::Canvas => self.open_on_canvas(target),
             Space::Notebook => crate::notebook::open(self, target),
             Space::Tasks => crate::tasks::open(self, target),
+            Space::Works => crate::works::open(self, target),
         }
     }
 
@@ -551,11 +566,12 @@ impl App {
         match self.space {
             Space::Notebook => crate::notebook::on_mouse(self, mouse),
             Space::Tasks => crate::tasks::on_mouse(self, mouse),
+            Space::Works => crate::works::on_mouse(self, mouse),
             Space::Canvas => {}
         }
     }
 
-    /// A cell the Notebook's or Tasks' module drew this frame: the main
+    /// A cell the space's module drew this frame: the main
     /// area, its sidebar (slot 1), its panel on the right.
     pub fn in_space_area(&self, x: u16, y: u16) -> bool {
         self.space != Space::Canvas && self.layout.space_areas.iter().any(|r| crate::paint::rect_contains(*r, x, y))
@@ -873,6 +889,12 @@ mod tests {
         key(&mut app, KeyCode::Right, Modifiers::ALT);
         key(&mut app, KeyCode::Right, Modifiers::ALT);
         assert_eq!(app.space, Space::Tasks);
+        key(&mut app, KeyCode::Char('4'), Modifiers::CONTROL);
+        assert_eq!(app.space, Space::Works);
+        key(&mut app, KeyCode::Left, Modifiers::ALT);
+        assert_eq!(app.space, Space::Tasks);
+        key(&mut app, KeyCode::Char('5'), Modifiers::CONTROL);
+        assert_eq!(app.space, Space::Tasks, "there is no fifth space");
         key(&mut app, KeyCode::Char('1'), Modifiers::CONTROL);
         assert_eq!(app.space, Space::Canvas);
         // AltGr (Ctrl+Alt) digits are not spaces.
@@ -1012,14 +1034,16 @@ mod tests {
         let (mut app, _) = app(doc());
         app.key_policy = crate::input::KeyPolicy::CommandApp;
         app.render_mode = crate::view::RenderMode::Gpu;
-        for space in [Space::Canvas, Space::Notebook, Space::Tasks] {
+        for space in Space::ALL {
             app.switch_space(space);
             app.notice = None;
             let buf = render(&mut app, 240);
             let status = text(&buf, ratatui::layout::Rect::new(0, 39, 240, 1));
             assert!(!status.contains("Alt+") && !status.contains("Ctrl+1") && !status.contains("Ctrl+P"), "{space:?}: {status}");
-            if space != Space::Canvas {
-                assert!(status.contains("⌘1 Canvas · ⌘2 Notebook · ⌘3 Tasks · ⌘[ back · ⌘] forward · ⌘P go to"), "{space:?}: {status}");
+            if space == Space::Works {
+                assert!(status.contains("/ tell the factory") && status.contains("⌘[ back"), "{status}");
+            } else if space != Space::Canvas {
+                assert!(status.contains("⌘1 Canvas · ⌘2 Notebook · ⌘3 Tasks · ⌘4 Factory · ⌘[ back · ⌘] forward · ⌘P go to"), "{space:?}: {status}");
             }
         }
     }
@@ -1034,11 +1058,11 @@ mod tests {
         let buf = render(&mut app, 200);
         let wide = tabs(&app);
         assert_eq!(wide.iter().map(|(_, s)| *s).collect::<Vec<_>>(), Space::ALL);
-        assert_eq!(wide.iter().map(|(r, _)| text(&buf, *r)).collect::<Vec<_>>(), [" ◫ Canvas ", " ✎ Notebook ", " ☑ Tasks "]);
+        assert_eq!(wide.iter().map(|(r, _)| text(&buf, *r)).collect::<Vec<_>>(), [" ◫ Canvas ", " ✎ Notebook ", " ☑ Tasks ", " ◈ Factory "]);
         assert!(wide.iter().all(|(r, _)| r.y == 0), "on the toolbar");
         let buf = render(&mut app, 150);
         let narrow = tabs(&app);
-        assert_eq!(narrow.iter().map(|(r, _)| text(&buf, *r)).collect::<Vec<_>>(), [" ◫ ", " ✎ ", " ☑ "], "compact when narrow");
+        assert_eq!(narrow.iter().map(|(r, _)| text(&buf, *r)).collect::<Vec<_>>(), [" ◫ ", " ✎ ", " ☑ ", " ◈ "], "compact when narrow");
         assert!(crate::ui::compact_tabs(&app, 150) && !crate::ui::compact_tabs(&app, 200));
         // A click on a tab switches; the canvas's fitting and zoom buttons stay the canvas's.
         let (tasks, _) = narrow[2];
@@ -1104,7 +1128,7 @@ mod tests {
         use crate::ui_modals::help_rows;
         let canvas = help_rows(Space::Canvas);
         assert!(canvas.iter().any(|(k, _)| k.contains("Alt+, / Alt+.")) && canvas.iter().any(|(k, _)| k.contains("Alt+N")), "the canvas's help names the space keys");
-        for space in [Space::Notebook, Space::Tasks] {
+        for space in [Space::Notebook, Space::Tasks, Space::Works] {
             let rows = help_rows(space);
             assert!(rows.len() <= canvas.len(), "{space:?}: {} rows", rows.len());
             for (key, text) in &rows {
@@ -1112,7 +1136,7 @@ mod tests {
                 assert!(if text.is_empty() { text_width(key) <= 74 } else { text_width(key) <= 34 && text_width(text) <= 39 }, "{key:?} {text:?} fits");
             }
             let keys: String = rows.iter().map(|(k, t)| format!("{k} {t}\n")).collect();
-            for wanted in ["Ctrl+1/2/3", "Alt+←/→ or Alt+, / Alt+.", "mouse back / forward", "Ctrl+P", "Alt+N", "Ctrl+Q"] {
+            for wanted in ["Ctrl+1…4", "Alt+←/→ or Alt+, / Alt+.", "mouse back / forward", "Ctrl+P", "Alt+N", "Ctrl+Q"] {
                 assert!(keys.contains(wanted), "{space:?} help names {wanted}");
             }
         }
@@ -1123,6 +1147,10 @@ mod tests {
         let tasks: String = help_rows(Space::Tasks).iter().map(|(k, _)| format!("{k}\n")).collect();
         for wanted in ["arrows", "Enter", "Space", "N\n", "A / D", "E · R · Del", "+ / -", "F\n", "/ · t"] {
             assert!(tasks.contains(wanted), "the Tasks help names {wanted:?}");
+        }
+        let works: String = help_rows(Space::Works).iter().map(|(k, _)| format!("{k}\n")).collect();
+        for wanted in ["↑ ↓", "Enter", "N\n", "1 to 4", "G / B", "V\n", "/\n", "Esc"] {
+            assert!(works.contains(wanted), "the Factory's help names {wanted:?}");
         }
         // `?` there shows them.
         let (mut app, _sent) = app(doc());

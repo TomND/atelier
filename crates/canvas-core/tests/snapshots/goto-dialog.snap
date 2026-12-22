@@ -1,6 +1,6 @@
 # goto-dialog (150x40 cells)
 ## cells (the TUI screen)
- ◆ Atelier   ◫  ✎  ☑   DEMO · native shells   + New   ▢ Single   Show all nodes   −   +   ?   ⏻ Quit                                    3 sessions
+ ◆ Atelier   ◫  ✎  ☑  ◈   DEMO · native shells   + New   ▢ Single   Show all nodes   −   +   ?   ⏻ Quit                                 3 sessions
     SESSIONS                     │▌                                                   │┌─────────────────────────────────────────────────────────────┐
 ▌▤  / filter…                    │  ┌╌ ▣ Canvas project · 4 ╌╌╌╌╌╌╌╌╌╌╌╌ ✎ Set folder…││ Build session canvas                                        │
                                  │  ╎                                                 ││ ■ stopped                                                   │
@@ -31,7 +31,7 @@
                               │                                                                                        │                             │
                               │                                                                                        │                             │
                               │                                                                                        │                             │
-                              │ 4 of 23 · ↑↓ move · Enter go (never starts a session) · Esc close                      │                             │
+                              │ 4 of 26 · ↑↓ move · Enter go (never starts a session) · Esc close                      │                             │
                               ╰────────────────────────────────────────────────────────────────────────────────────────╯                             │
                                  │                                                    ││                                                             │
                                  │                                                    ││                                                             │
@@ -92,5 +92,5 @@ box demo-main Session rect=2,2 30x4 prefix="" name="Build session canvas"
 │                                                                                        │
 │                                                                                        │
 │                                                                                        │
-│ 4 of 23 · ↑↓ move · Enter go (never starts a session) · Esc close                      │
+│ 4 of 26 · ↑↓ move · Enter go (never starts a session) · Esc close                      │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯

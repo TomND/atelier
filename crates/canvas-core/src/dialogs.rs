@@ -201,12 +201,14 @@ pub enum Action {
     Prs(crate::prs::PrAction),
     /// Review follow-ups: messages to authors, watched conversations, requests.
     Reviews(crate::review_followups::ReviewAction),
-    /// Shows another space (the toolbar's tabs, Ctrl+1/2/3).
+    /// Shows another space (the toolbar's tabs, Ctrl+1 to Ctrl+4).
     Space(crate::spaces::Space),
     /// The Notebook space's commands (`notebook::run`).
     Notebook(crate::notebook::Action),
     /// The Tasks space's commands (`tasks::run`).
     Tasks(crate::tasks::Action),
+    /// The factory page's commands (`works::run`).
+    Works(crate::works::Action),
     /// The Skills view and skill folders (`skills::run_skills`).
     Skills(crate::skills::SkillAction),
     /// An operation on a VM box's VM (`vms::run`): suspend, resume, update
@@ -607,6 +609,8 @@ pub enum Modal {
     Notebook(Box<crate::notebook::Dialog>),
     /// A dialog of the Tasks space (`tasks::draw_dialog` and friends).
     Tasks(Box<crate::tasks::Dialog>),
+    /// A dialog of the factory page (`works::draw_dialog` and friends).
+    Works(Box<crate::works::Dialog>),
     /// The skill folders of a group or of every session (`skill_folders.rs`).
     SkillFolders(Box<crate::skill_folders::Dialog>),
     /// A new canvas-wide agent (`agent_form.rs`).
@@ -631,6 +635,8 @@ pub enum Hit {
     Notebook(crate::notebook::Hit),
     /// A click target of the Tasks space (`tasks::click`).
     Tasks(crate::tasks::Hit),
+    /// A click target of the factory page (`works::click`).
+    Works(crate::works::Hit),
     /// A row of the "/" skill hint over a terminal (`slash.rs`).
     SlashSkill(usize),
     /// The rest of the "/" skill hint's box (a press there stays there).

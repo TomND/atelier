@@ -83,11 +83,12 @@ impl App {
         }
     }
 
-    /// Text for the Notebook's or Tasks' module (it has the keyboard).
+    /// Text for the space's module (it has the keyboard).
     fn space_text(&mut self, text: &str) -> bool {
         match self.space {
             Space::Notebook => crate::notebook::on_text(self, text),
             Space::Tasks => crate::tasks::on_text(self, text),
+            Space::Works => crate::works::on_text(self, text),
             Space::Canvas => false,
         }
     }
@@ -157,7 +158,7 @@ impl App {
             self.terminal_key(key);
             return;
         }
-        // Ctrl+1/2/3, Alt+← / Alt+→, Ctrl+P: spaces, history, Go to.
+        // Ctrl+1 to Ctrl+4, Alt+← / Alt+→, Ctrl+P: spaces, history, Go to.
         if self.space_key(&key) {
             return;
         }
@@ -179,6 +180,7 @@ impl App {
             let handled = match self.space {
                 Space::Notebook => crate::notebook::on_key(self, key),
                 Space::Tasks => crate::tasks::on_key(self, key),
+                Space::Works => crate::works::on_key(self, key),
                 Space::Canvas => false,
             };
             if !handled {
@@ -683,12 +685,13 @@ impl App {
         }
         let hit = self.layout.hits.iter().find(|(r, _)| rect_contains(*r, x, y)).map(|(_, h)| h.clone());
         // The Notebook's and Tasks' own click targets take any button.
-        if let Some(Hit::Notebook(_) | Hit::Tasks(_)) = &hit {
+        if let Some(Hit::Notebook(_) | Hit::Tasks(_) | Hit::Works(_)) = &hit {
             self.space_focus_at(x, y);
             let event = MouseEvent { kind: MouseEventKind::Down(button), column: x, row: y, x: self.pointer.0, y: self.pointer.1, modifiers };
             match hit {
                 Some(Hit::Notebook(hit)) => crate::notebook::click(self, hit, event),
                 Some(Hit::Tasks(hit)) => crate::tasks::click(self, hit, event),
+                Some(Hit::Works(hit)) => crate::works::click(self, hit, event),
                 _ => {}
             }
             return;
