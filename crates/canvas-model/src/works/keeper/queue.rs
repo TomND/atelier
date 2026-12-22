@@ -155,7 +155,6 @@ data! {
         pub waived: Vec<String>,
         /// The bad needs that the Planner saw, and those that a person was asked about.
         pub need_told: String,
-        pub need_asked: String,
         /// The work is done: the key of the effect that says so.
         pub finished: Option<String>,
         /// The lane that it finished in.

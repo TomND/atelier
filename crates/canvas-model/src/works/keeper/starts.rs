@@ -59,15 +59,15 @@ impl Core<'_> {
         budget.places(max, who, &file.base.budget, &file.more.budget.get(program).cloned().unwrap_or_default(), self.c)
     }
 
-    /// Runs that use a program's places.
+    /// Runs that use a program's places. Care has places of its own.
     fn using(&self, program: &str) -> u32 {
-        self.active().filter(|r| r.program == program && !matches!(r.role, Role::Probe | Role::Planner)).count() as u32
+        self.active().filter(|r| r.program == program && !r.care && !matches!(r.role, Role::Probe | Role::Planner)).count() as u32
     }
 
     /// Whether one more run of a program may start; `Err`: why not.
-    fn place(&mut self, program: &str, who: Who, start: bool) -> Result<(), Waits> {
+    fn place(&mut self, program: &str, who: Who, care: bool, start: bool) -> Result<(), Waits> {
         match self.places(program, who) {
-            Places::Up(max) if self.using(program) < max => Ok(()),
+            Places::Up(max) if care || self.using(program) < max => Ok(()),
             Places::Up(_) => Err(Waits::Budget(format!("{program}: every place of its budget is in use"), None)),
             Places::None { why, until_ms } => Err(Waits::Budget(format!("{program}: {why}"), until_ms)),
             Places::ProbeFirst => {
@@ -151,7 +151,7 @@ impl Core<'_> {
                 LoopRun::Agent { agent: name, .. } => {
                     let Some(known) = file.base.agents.get(name) else { continue };
                     (agent, program, model) = (name.clone(), known.program.clone(), Some(known.model.clone()).filter(|m| !m.is_empty()));
-                    if self.place(&program, if care { Who::Owner } else { Who::Other }, true).is_err() {
+                    if self.place(&program, if care { Who::Owner } else { Who::Other }, care, true).is_err() {
                         continue;
                     }
                 }
@@ -178,7 +178,8 @@ impl Core<'_> {
             }
             let why = if planner::is_unit(item) {
                 let new = rec.planned.as_ref() != Some(&item.text_hash);
-                let over = rec.had_steps && item.open_steps == 0 && !coming.contains(&item.id);
+                // All its steps are done, or an answer left it without a plan.
+                let over = item.open_steps == 0 && !coming.contains(&item.id);
                 (new || over).then(|| PlanWhy::Request(item.id.clone()))
             } else if rec.planning {
                 // Also when the reason got lost.
@@ -208,9 +209,9 @@ impl Core<'_> {
         if !matches!(self.places(&spec.program, Who::Planner), Places::Up(_)) {
             // The person's own requests do not stop at the reserve.
             let owner = whys.iter().any(|w| matches!(w, PlanWhy::Request(id) if self.item(id).is_some_and(|i| i.owner)));
-            if !owner || self.place(&spec.program, Who::Owner, true).is_err() {
+            if !owner || self.place(&spec.program, Who::Owner, false, true).is_err() {
                 if !owner {
-                    let _ = self.place(&spec.program, Who::Planner, true);
+                    let _ = self.place(&spec.program, Who::Planner, false, true);
                 }
                 return;
             }
@@ -223,8 +224,20 @@ impl Core<'_> {
     }
 
     /// Gives the places in the order of work, and says why the rest waits.
-    /// `start`: runs, asks and lines of the log come from it.
+    /// `start`: runs, asks and lines of the log come from it. Each start
+    /// changes what the others wait for (a goal that lost its thing keeps no
+    /// place), so it looks again until nothing more starts.
     pub fn queue(&mut self, start: bool) -> Vec<(String, Waits)> {
+        loop {
+            let before = self.starts.len();
+            let list = self.give_places(start);
+            if self.starts.len() == before {
+                return list;
+            }
+        }
+    }
+
+    fn give_places(&mut self, start: bool) -> Vec<(String, Waits)> {
         let facts = self.f;
         let file = self.file();
         let halted = self.halted();
@@ -335,7 +348,7 @@ impl Core<'_> {
                     && let Some(with) = chosen(&rec.settings, &rec.stage, file, &view.modes)
                 {
                     let who = [Who::Owner, Who::Other, Who::Exempt][who_of(item, &rec)];
-                    if let Err(why) = self.place(&with.program, who, start) {
+                    if let Err(why) = self.place(&with.program, who, care, start) {
                         *wait = why;
                     } else if start && self.start_item(item, &rec, with, uses.clone(), care, &standing) {
                         *wait = Waits::Running;
@@ -443,10 +456,9 @@ impl Core<'_> {
                     (rec.need_told, rec.planning) = (bad, true);
                 }
                 planner::add(&mut self.s.planner, PlanWhy::BadNeed(item.id.clone()));
-            } else if rec.need_asked != bad {
-                if let Some(rec) = self.s.items.get_mut(&item.id) {
-                    rec.need_asked = bad;
-                }
+            } else {
+                // Also when the last answer did not decide it (put aside and
+                // released again): it never waits without a question.
                 let new = NewAsk { kind: AskKind::Decide, title: format!("{} waits for {id}", super::cut(&item.title, 80)), reason: format!("{}.", Waits::BadNeed { id: id.clone(), state: *state }.words()), choices: vec!["Start it anyway".into(), "Put aside".into(), "Cancel it".into()], no_answer: "It waits.".into(), undo: true, todo: item.id.clone(), ..NewAsk::default() };
                 self.ask_item(AskWhy::Need, &item.id, new);
                 return Waits::NeedsAnswer;

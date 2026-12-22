@@ -294,7 +294,11 @@ impl World {
         self.s.facts.acts.clear();
         self.s.facts.stop = Stop::No;
         self.s.facts.guards.insert("disk".into(), Some(100.0));
-        self.s.facts.resources.clear();
+        for thing in ["screen", "phone"] {
+            self.s.facts.resources.insert(thing.into(), super::resources::ResourceFact { outside: None, ready: Some(true) });
+        }
+        // The person accepts what is shown.
+        self.s.facts.items.retain(|i| !i.in_review);
         if self.s.state.emergency {
             self.s.control(ControlAct::EndEmergency);
         } else if self.s.state.engine != Engine::Running {
@@ -478,7 +482,7 @@ impl World {
             assert!(!wait.words().is_empty());
             let ready = **wait == Waits::Ready;
             let log = state.items[&item.id].logged.is_some() || state.items[&item.id].hint.action.is_some();
-            assert!(!ready || repaired || log, "{} could run and does not: {:?}", item.id, state.items[&item.id]);
+            assert!(!ready || repaired || log, "{} could run and does not: {:?}\nall: {list:?}\nnew: {new:?}", item.id, state.items[&item.id]);
         }
         // The same key is the same act.
         for action in actions {
@@ -496,7 +500,7 @@ impl World {
         let wait = |id: &str| list.iter().find(|(i, _)| i == id).map(|(_, w)| format!("{w:?}")).unwrap_or_default();
         // Without a Planner nobody makes steps of a request, and it says so.
         let planner = self.s.facts.file.planner_agent().is_some();
-        self.s.facts.items.iter().filter(|i| i.owner && !i.in_review && (planner || i.level == Level::Step)).map(|i| format!("{} ({:?}, {}): {:?}", i.id, i.class, wait(&i.id), self.s.state.items.get(&i.id))).collect()
+        self.s.facts.items.iter().filter(|i| i.owner && !i.in_review && (planner || i.level == Level::Step)).map(|i| format!("{} ({:?}, {})", i.id, i.class, wait(&i.id))).collect()
     }
 }
 
@@ -518,7 +522,8 @@ fn play(seed: u64, ticks: u32) -> (u32, u32) {
         }
     }
     let open = w.open();
-    assert!(open.is_empty(), "these wait for ever:\n{}", open.join("\n"));
+    // The reason can be with something that is not the owner's: show all.
+    assert!(open.is_empty(), "these wait for ever (seed {seed}): {}\nall: {:?}\nthe Planner: {:?}\nbudgets: {:?}\nruns: {:?}", open.join(", "), waits(&w.s.state, &w.s.facts, &w.s.clock), w.s.state.planner, w.s.state.budgets, w.s.state.runs.iter().filter(|(_, r)| r.active()).collect::<Vec<_>>());
 
     (w.starts, last)
 }

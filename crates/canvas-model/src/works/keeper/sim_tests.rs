@@ -857,7 +857,8 @@ fn the_steps_of_a_request() {
     s.unit("R", Level::Request);
     s.tick();
     s.plan(&[("Draw", "R"), ("Colour", "R")]);
-    assert_eq!(s.started().len(), 2);
+    s.tick();
+    assert_eq!(s.active().len(), 2);
     assert_eq!(s.waits("R"), "2 of its steps are open");
     s.play_each(Outcome::Good);
     for _ in 0..20 {
@@ -1046,4 +1047,32 @@ fn a_worker_at_work_twice_is_one() {
     s.tick();
     assert!(matches!(s.effects.first(), None | Some((_, What::Todo(_)))) && s.active().len() == 1);
     
+}
+
+// ----- found by the random world
+
+#[test]
+fn an_answer_that_decides_nothing_does_not_end_the_question() {
+    // Put aside and released: the question comes again, for a bad need ...
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.item("A").needs = vec![("X".into(), NeedState::Cancelled)];
+    s.tick();
+    s.tick();
+    s.answer(Some(1), "");
+    s.queue_act("A", QueueAct::Release);
+    s.tick();
+    s.tick();
+    assert_eq!(s.asks(), ["A waits for X"]);
+    s.answer(Some(0), "");
+    assert_eq!(s.start().item.as_deref(), Some("A"));
+    // ... and a request without a step is planned again.
+    let mut s = sim().stage("build", 1);
+    s.unit("R", Level::Request);
+    s.tick();
+    s.plan(&[]);
+    s.tick();
+    s.answer(Some(1), "");
+    s.queue_act("R", QueueAct::Release);
+    s.wait(10 * MIN);
+    assert!(asks_for(&s, "R"), "{}", s.waits("R"));
 }

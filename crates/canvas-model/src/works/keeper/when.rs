@@ -64,7 +64,7 @@ pub struct Cron {
 
 fn field(text: &str, low: u32, high: u32, what: &str) -> Result<u64, String> {
     let wrong = || format!("cron: `{}` is not a {what} ({low} to {high})", super::cut(text, 40));
-    let number = |t: &str| t.parse::<u32>().ok().filter(|n| t.len() <= 2 && (low..=high).contains(n)).ok_or_else(wrong);
+    let number = |t: &str| t.parse::<u32>().ok().filter(|n| t.len() <= 2 && t.bytes().all(|b| b.is_ascii_digit()) && (low..=high).contains(n)).ok_or_else(wrong);
     let mut bits = 0u64;
     for part in text.split(',') {
         let (range, step) = match part.split_once('/') {
