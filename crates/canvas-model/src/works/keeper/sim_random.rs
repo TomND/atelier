@@ -494,7 +494,9 @@ impl World {
     fn open(&self) -> Vec<String> {
         let list = waits(&self.s.state, &self.s.facts, &self.s.clock);
         let wait = |id: &str| list.iter().find(|(i, _)| i == id).map(|(_, w)| format!("{w:?}")).unwrap_or_default();
-        self.s.facts.items.iter().filter(|i| i.owner && !i.in_review).map(|i| format!("{} ({:?}, {}): {:?}", i.id, i.class, wait(&i.id), self.s.state.items.get(&i.id))).collect()
+        // Without a Planner nobody makes steps of a request, and it says so.
+        let planner = self.s.facts.file.planner_agent().is_some();
+        self.s.facts.items.iter().filter(|i| i.owner && !i.in_review && (planner || i.level == Level::Step)).map(|i| format!("{} ({:?}, {}): {:?}", i.id, i.class, wait(&i.id), self.s.state.items.get(&i.id))).collect()
     }
 }
 
@@ -508,16 +510,14 @@ fn play(seed: u64, ticks: u32) -> (u32, u32) {
     }
     w.quiet = true;
     let mut last = 0;
-    for n in 0..6_000 {
+    for n in 0..4_000 {
         w.tick();
         last = n;
         if w.open().is_empty() {
             break;
         }
     }
-    let planner = w.s.facts.file.planner_agent().is_some();
-    // Without a Planner nobody makes steps of a request, and it says so.
-    let open: Vec<String> = w.open().into_iter().filter(|o| planner || !o.contains("an agent that plans")).collect();
+    let open = w.open();
     assert!(open.is_empty(), "these wait for ever:\n{}", open.join("\n"));
 
     (w.starts, last)
@@ -526,13 +526,17 @@ fn play(seed: u64, ticks: u32) -> (u32, u32) {
 #[test]
 fn the_rules_hold_in_a_world_where_everything_goes_wrong() {
     let seeds = std::env::var("KEEPER_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(24);
-    let (mut starts, mut longest) = (0, 0);
+    let (mut starts, mut longest, mut broken) = (0, 0, Vec::new());
     for seed in 1..=seeds {
-        let result = std::panic::catch_unwind(|| play(seed, 300));
-        let Ok((some, last)) = result else { panic!("the world with the seed {seed} breaks a rule (see above)") };
-        starts += some;
-        longest = longest.max(last);
+        match std::panic::catch_unwind(|| play(seed, 300)) {
+            Ok((some, last)) => {
+                starts += some;
+                longest = longest.max(last);
+            }
+            Err(_) => broken.push(seed),
+        }
     }
     println!("{seeds} worlds, {starts} runs, the longest end took {longest} decisions");
+    assert!(broken.is_empty(), "the worlds with these seeds break a rule (see above): {broken:?}");
     assert!(starts > seeds as u32 * 10, "the worlds are alive: {starts} runs");
 }

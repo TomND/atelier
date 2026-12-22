@@ -105,6 +105,10 @@ pub fn due(state: &KeeperState, facts: &Facts, clock: &Clock) -> Option<Vec<Plan
         let more = [(rec.empty_queue, PlanWhy::EmptyQueue), (rec.free_place && !rec.empty_queue, PlanWhy::FreePlace), (quiet >= every_ms(state, facts, clock), PlanWhy::Interval)];
         whys.extend(more.into_iter().filter(|(yes, _)| *yes).map(|(_, why)| why));
     }
+    if !facts.items.iter().any(is_unit) {
+        // Nothing to plan for: only a step that needs help.
+        whys.retain(|w| matches!(w, PlanWhy::Again(_) | PlanWhy::Blocked(_) | PlanWhy::BadNeed(_)));
+    }
     if paused {
         whys.retain(owners);
     }

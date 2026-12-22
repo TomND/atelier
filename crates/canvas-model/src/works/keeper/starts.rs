@@ -193,7 +193,8 @@ impl Core<'_> {
         }
         // A reason about something that is closed says nothing, except its end.
         let open = |id: &str| facts.items.iter().any(|i| i.id == id);
-        self.s.planner.due.retain(|w| matches!(w, PlanWhy::Result(_)) || w.item().is_none_or(open));
+        let units = facts.items.iter().any(planner::is_unit);
+        self.s.planner.due.retain(|w| if matches!(w, PlanWhy::Result(_)) { units } else { w.item().is_none_or(open) });
     }
 
     pub fn start_planner(&mut self) {
