@@ -313,7 +313,7 @@ fn group_chips_and_session_badges_come_from_the_book() {
     let chip = chips.iter().find(|c| matches!(c.action, crate::dialogs::Action::Tasks(_))).unwrap();
     assert_eq!((chip.label.trim(), chip.attention), ("☑ 5 · 1▸ · 1◇", true));
     // Done: no longer counted, and the badge goes.
-    book::apply(&mut rig.app, TodoOp::Done { id: "WI-002".into(), note: None });
+    book::apply(&mut rig.app, TodoOp::Done { id: "WI-002".into(), note: None, proof: vec![] });
     assert_eq!(group_counts(&rig.app, "g-demo"), Some(TodoCounts { open: 4, in_progress: 0, proposed: 1 }));
     assert_eq!(session_badge(&rig.app, &node(&rig.app, "demo-main")), None);
     // Demo mode shows the demo book without a service.
@@ -1180,7 +1180,7 @@ fn badges_and_chip_counts_match_the_book_and_follow_its_changes() {
     book::apply(&mut rig.app, TodoOp::Claim { id: "WI-004".into(), force: true, session: Some("demo-review".into()) }).expect("assigned");
     check(&rig.app, "a newer claim");
     assert_eq!(book::session_badge(&rig.app, "demo-review").as_deref(), Some("WI-004"), "the newest claim");
-    book::apply(&mut rig.app, TodoOp::Done { id: "WI-004".into(), note: None }).expect("done");
+    book::apply(&mut rig.app, TodoOp::Done { id: "WI-004".into(), note: None, proof: vec![] }).expect("done");
     check(&rig.app, "done: not shown");
     assert_eq!(book::session_badge(&rig.app, "demo-review").as_deref(), Some("WI-003"));
     rig.app.on_bus(&snapshot(&book_with("g-demo", 2, 1, 1)));

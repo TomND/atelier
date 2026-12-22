@@ -28,10 +28,12 @@ mod markdown;
 mod ops;
 #[cfg(test)]
 mod tests;
+mod work;
 
 pub use export::{canvas_summary, client_action, demo_book, group_summary, json_canvas};
 pub use markdown::{Imported, import_markdown, mirror_markdown};
 pub use ops::{Applied, Ctx, NewTodo, TodoEvent, TodoOp, TodoUpdate};
+pub use work::{DoneLine, DoneState, Lane, Level, MAX_APPLIED, Migration, Origin, Proof, RequestedBy, Suggestion, TicketState, Verdict, VerdictKind, WorkRefs};
 
 /// The book's format version. Bump it when a change adds data an older
 /// version would drop on its next write (it reads unknown fields as
@@ -656,6 +658,41 @@ pub struct Todo {
     pub done_ms: Option<u64>,
     /// The book's `rev` when it last changed.
     pub rev: u64,
+    /// Goal, request or step (always written).
+    pub level: Level,
+    /// Whose words it holds, when somebody else recorded them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_by: Option<RequestedBy>,
+    /// Goals: when it is done, line by line.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub done_when: Vec<DoneLine>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub proof: Vec<Proof>,
+    /// When it went to the archive (it stays in the book and in search).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived_ms: Option<u64>,
+    /// The round (its id) it was noted in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<Verdict>,
+    /// Who decides about it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lane: Option<Lane>,
+    /// One line: how the person can try the result.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub try_it: Option<String>,
+    /// *Not now*: it waits until this time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub later_ms: Option<u64>,
+    /// *Do it now*: the person waits for it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub live: bool,
+    /// The ticket of a source it is linked to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<Suggestion>,
 }
 
 impl Todo {
@@ -697,11 +734,18 @@ pub struct TodoBook {
     /// Prefix → the last number given out (ids are never reused).
     pub seq: BTreeMap<String, u32>,
     pub settings: TodoSettings,
+    /// What the migration of an old book left open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub migration: Option<Migration>,
+    /// The keys of the changes made with [`TodoBook::apply_once`], oldest
+    /// first (the last [`MAX_APPLIED`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub applied: Vec<String>,
 }
 
 impl Default for TodoBook {
     fn default() -> Self {
-        TodoBook { version: VERSION, rev: 0, boards: Vec::new(), todos: Vec::new(), seq: BTreeMap::new(), settings: TodoSettings::default() }
+        TodoBook { version: VERSION, rev: 0, boards: Vec::new(), todos: Vec::new(), seq: BTreeMap::new(), settings: TodoSettings::default(), migration: None, applied: Vec::new() }
     }
 }
 /// A prefix: 2 to 5 uppercase ASCII letters.

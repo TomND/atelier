@@ -980,7 +980,7 @@ fn write(home: &Path, words: &[&str], args: &Args, caller: &Caller, stdin: &mut 
             args.check(&["format"], &[], &[])?;
             let id = id_of(id)?;
             match words[0] {
-                "done" => (TodoOp::Done { id: id.clone(), note: None }, format!("Marking {id} done")),
+                "done" => (TodoOp::Done { id: id.clone(), note: None, proof: vec![] }, format!("Marking {id} done")),
                 "reopen" => (TodoOp::Reopen { id: id.clone() }, format!("Reopening {id}")),
                 _ => (TodoOp::Delete { id: id.clone() }, format!("Deleting {id}")),
             }

@@ -626,7 +626,7 @@ pub(super) fn finish_merged(hub: &mut Hub, home: &Path, routing: &Routing, event
     let actor = Actor::bot("pull request merged");
     let mut events = Vec::new();
     for id in ids {
-        let op = TodoOp::Done { id, note: Some(format!("Its pull request was merged: {shown}")) };
+        let op = TodoOp::Done { id, note: Some(format!("Its pull request was merged: {shown}")), proof: vec![] };
         events.extend(apply(hub, home, routing, op, &actor, Run { now, hop: event.hop, live: None }).events);
     }
     events
