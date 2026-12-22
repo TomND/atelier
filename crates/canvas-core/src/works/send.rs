@@ -247,7 +247,9 @@ pub(crate) fn tick(app: &mut App, now: Instant) {
     let silent: Vec<String> = app.works.pending.iter().filter(|(_, p)| p.done.is_none() && !(connected && since(p.at) < WAIT)).map(|(id, _)| id.clone()).collect();
     if !silent.is_empty() {
         let what = if connected { "The service did not answer." } else { "The connection went away before the answer came." };
-        let text = format!("{what} Look at the page. The same thing sent again is done only one time.");
+        // Only an operation of the factory keeps its id; the todo book knows none.
+        let once = silent.iter().all(|id| app.works.unanswered.contains_key(id));
+        let text = format!("{what} {}", if once { "Look at the page. The same thing sent again is done only one time." } else { "Look at the page before you send it again." });
         app.notify(text.clone(), true);
         for pending in silent.iter().filter_map(|id| app.works.pending.remove(id)).collect::<Vec<_>>() {
             forms::give_back(app, &pending, &text);

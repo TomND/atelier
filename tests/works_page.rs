@@ -288,7 +288,7 @@ fn what_the_person_does_on_the_page_happens_as_it_was_shown() {
     let inbox = canvas_model::bus::inbox_dir(&sandbox.instance.home);
     std::fs::create_dir_all(&inbox).unwrap();
     let put = |kind: &str, data: Value| {
-        let event = json!({ "kind": kind, "group": "g1", "canvas": CANVAS, "data": data });
+        let event = json!({ "type": kind, "group": "g1", "canvas": CANVAS, "data": data });
         let temp = inbox.join("one.tmp");
         std::fs::write(&temp, event.to_string()).unwrap();
         std::fs::rename(temp, inbox.join(format!("{}.json", uuid::Uuid::new_v4().simple()))).unwrap();

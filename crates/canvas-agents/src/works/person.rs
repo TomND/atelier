@@ -445,7 +445,7 @@ mod tests {
         };
         let (one, own) = (add("Which blue?", "PNT-001", Actor::agent("s1", "A worker")), add("Keep the loop?", "", Actor::bot(KEEPER)));
         let back = |need: &str, text: &str| t.does(Op::AskBack { factory: "k".into(), need: need.into(), text: text.into() });
-        assert!(back(&one, "What do they cost?").unwrap().contains("PNT-001"));
+        assert!(back(&one, "What do they cost?").unwrap().contains("The Planner reads your question"));
         assert!(t.todo("PNT-001").log.iter().any(|line| line.text.contains("What do they cost?")));
         assert!(t.asks.get().unwrap().get(&one).unwrap().answer.is_none());
         assert_eq!(t.asks.get().unwrap().questions().iter().map(|(id, _, q)| (id.clone(), q.text.clone())).collect::<Vec<_>>(), [(format!("{one}#1"), "What do they cost?".to_owned())]);

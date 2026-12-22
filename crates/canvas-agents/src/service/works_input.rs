@@ -124,7 +124,7 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
             if routing.groups.iter().any(|g| canvas_model::works::key(&routing.canvas, &g.id) == factory) {
                 sources::answer_on_page(shared, &routing.canvas, &need, rev, choice)
             } else {
-                Err("That factory is not on the canvas of this window any more. Nothing was changed.".to_owned())
+                Err("That factory is on another canvas than this window. Nothing was changed.".to_owned())
             }
         }
         Ok(Way::Refused(why)) => Err(why),

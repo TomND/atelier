@@ -190,7 +190,7 @@ fn a_standing_approval_is_granted_with_its_scope_and_its_end() {
     assert!(page.contains("Allow for 7 days") && page.contains("[No]"), "{page}");
     run(&mut app, Action::Grant { need: "standing:s1".into(), rev: 3, days: 7 });
     let text = screen(&mut app, 120, 40);
-    for part in ["push main to origin (only build)", "At most 10 times on one day.", "It ends in 7 days."] {
+    for part in ["push main to origin (only", "build)?", "At most 10 times on one day.", "It ends in 7 days."] {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(ops(&sent).is_empty(), "nothing before the yes");

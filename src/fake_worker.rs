@@ -103,7 +103,8 @@ pub fn run(text: &str, args: &[String]) -> Result<()> {
         }
     }
     let said = match &worker.said {
-        Some(text) => std::io::read_to_string(std::io::stdin())?.contains(text.as_str()).then_some(text.as_str()).unwrap_or("nothing"),
+        Some(text) if std::io::read_to_string(std::io::stdin())?.contains(text.as_str()) => text,
+        Some(_) => "nothing",
         None => "{said}",
     };
     if worker.print_stdin {

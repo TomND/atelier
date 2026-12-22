@@ -845,7 +845,10 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     }
     let routing = lock(&shared.routing).clone();
     let own = super::works_page::routing_of(shared, client.id);
-    let (refused, events) = if own.canvas != routing.canvas && value["canvas"].as_str() == Some(own.canvas.as_str()) && crate::doc::valid_canvas_id(&own.canvas) {
+    // A page that shows a canvas can change its book, also when another one was
+    // opened last. The todo panel shows the last one only, and names no request.
+    let asked = value["request"].as_str().filter(|r| !r.is_empty());
+    let (refused, events) = if asked.is_some() && own.canvas != routing.canvas && value["canvas"].as_str() == Some(own.canvas.as_str()) && crate::doc::valid_canvas_id(&own.canvas) {
         window_op_elsewhere(shared, &own, value, now_ms())
     } else {
         let live = live_sessions(shared, &routing);
@@ -853,7 +856,6 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
         window_op(&mut lock(&shared.todos), &shared.instance.home, &routing, value, Some(live), facts, now_ms())
     };
     // The Factory page waits for the answer to exactly this change.
-    let asked = value["request"].as_str().filter(|r| !r.is_empty());
     if let Some(request) = asked {
         let said = canvas_model::works::Msg::Answer { request: request.to_owned(), ok: refused.is_none(), message: refused.clone().unwrap_or_default() };
         client.send(ServiceMsg::Works { json: serde_json::to_string(&said).unwrap_or_default() });
