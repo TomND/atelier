@@ -126,6 +126,13 @@ fn context(group: &str, now_ms: u64) -> canvas_model::todos::Ctx {
     canvas_model::todos::Ctx { group: Some(group.to_owned()), via: Via::Service, ..canvas_model::todos::Ctx::at(now_ms) }
 }
 
+/// The key of a change as the book keeps it. Each factory counts its own runs,
+/// and all factories of a canvas share one book: without the group, "r7:steps"
+/// of one would be known already from another, and its steps would be lost.
+pub fn own_key(group: &str, key: &str) -> String {
+    if key.is_empty() { String::new() } else { format!("{group}/{key}") }
+}
+
 /// The Keeper's change, at most once for each key.
 pub fn change(book: &mut TodoBook, group: &str, key: &str, ops: Vec<TodoOp>, now_ms: u64) -> Result<Vec<TodoEvent>, String> {
     // The person judges what the Keeper hands in: a step says so with its lane.
@@ -143,12 +150,13 @@ pub fn change(book: &mut TodoBook, group: &str, key: &str, ops: Vec<TodoOp>, now
     // proof, and it can close a request. All else is the Keeper's own word.
     let answered = matches!(ops[..], [TodoOp::Done { .. }]) && key.starts_with("accepted:") || matches!(ops[..], [TodoOp::Cancel { .. }]) && key.starts_with("cancel:");
     let actor = if answered { Actor::human() } else { Actor::bot(KEEPER) };
-    book.apply_once(key, ops, &actor, &context(group, now_ms))
+    book.apply_once(&own_key(group, key), ops, &actor, &context(group, now_ms))
 }
 
 /// New steps, all or none, at most once for each key.
 pub fn add_steps(book: &mut TodoBook, group: &str, key: &str, steps: &[PlannedStep], propose: bool, by: &str, now_ms: u64) -> Result<Vec<TodoEvent>, String> {
-    if book.applied.iter().any(|known| known == key) {
+    let own = own_key(group, key);
+    if book.applied.contains(&own) {
         return Ok(Vec::new());
     }
     let (actor, ctx) = (Actor::bot(KEEPER), context(group, now_ms));
@@ -187,7 +195,7 @@ pub fn add_steps(book: &mut TodoBook, group: &str, key: &str, steps: &[PlannedSt
         }
     }
     // Remembers the key.
-    next.apply_once(key, Vec::new(), &actor, &ctx)?;
+    next.apply_once(&own, Vec::new(), &actor, &ctx)?;
     *book = next;
     Ok(events)
 }
@@ -319,6 +327,24 @@ mod tests {
         let step = add(&mut book, &Actor::human(), NewTodo { level: Some(Level::Step), parent: Some(request), ..new("Step") });
         change(&mut book, "g1", "submit:1", vec![TodoOp::Submit { id: step.clone(), pr: None, summary: Some("It is blue.".into()), proof: Vec::new() }], NOW).unwrap();
         assert_eq!((todo(&mut book, &step).status, todo(&mut book, &step).lane), (Status::InReview, Some(Lane::Show)));
+    }
+
+    #[test]
+    fn two_factories_of_one_book_have_the_same_run_numbers() {
+        let mut book = book();
+        let mut parents = Vec::new();
+        for (group, board) in [("g1", "PNT"), ("g2", "OTH")] {
+            let parent = add(&mut book, &Actor::human(), NewTodo { board: board.into(), level: Some(Level::Request), ..new("Request") });
+            let step = PlannedStep { title: "Step".into(), parent: parent.clone(), ..PlannedStep::default() };
+            assert_eq!(add_steps(&mut book, group, "r7:steps", &[step], false, "planner", NOW).unwrap().len(), 1, "{group}");
+            let note = vec![TodoOp::Note { id: parent.clone(), text: "Told.".into() }];
+            assert!(change(&mut book, group, "r7:note", note, NOW).is_ok());
+            assert_eq!(todo(&mut book, &parent).log.iter().filter(|line| line.text.contains("Told.")).count(), 1, "{group}");
+            parents.push(parent);
+        }
+        for (group, parent) in ["g1", "g2"].iter().zip(&parents) {
+            assert_eq!(items(&book, group, NOW).iter().filter(|item| item.parent.as_ref() == Some(parent) && item.made_by == "r7:steps#1").count(), 1);
+        }
     }
 
     #[test]
