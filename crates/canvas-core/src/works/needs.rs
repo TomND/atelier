@@ -303,6 +303,9 @@ fn answered(app: &App, page: &FactoryPage, rows: &mut Rows) {
 
 /// `1` to `4` on this screen: the answer with that number of the selected ask.
 pub(crate) fn digit(app: &mut App, choice: u8) {
+    if super::looks_only(app) {
+        return app.notify(super::NOT_HERE, true);
+    }
     let Some(page) = data::current(app) else { return };
     let id = selected(app, page);
     if page.needs.iter().any(|n| n.id == id && matches!(n.kind, NeedKind::Decide | NeedKind::Approve | NeedKind::Do) && (choice as usize) < choices(n).len()) {

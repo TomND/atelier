@@ -27,6 +27,11 @@ pub(super) enum Who {
     Unknown,
 }
 
+/// Whether nobody can say which program it is ([`Who::Unknown`]).
+pub(super) fn nameless(client: &Client) -> bool {
+    client.remote_id.is_none() && client.peer_pid.is_none()
+}
+
 pub(super) fn of(shared: &Shared, client: &Client) -> Who {
     if let Some(id) = &client.remote_id {
         // It has a secret of its own, so it is that device also when its name cannot be read.

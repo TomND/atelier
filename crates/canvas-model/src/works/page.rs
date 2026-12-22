@@ -19,6 +19,9 @@ data! {
         /// Groups that did not fit (connected factories come first).
         pub more: u32,
         pub unconnected: Vec<Unconnected>,
+        /// This window cannot approve or answer ([`Op::decides`](super::Op::decides)):
+        /// the service does not know which program it is.
+        pub look_only: bool,
     }
 
     /// A `factory.yaml` that is not connected, or changed since it was approved.

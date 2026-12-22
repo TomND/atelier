@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, ensure};
 
 use super::{CANVAS, SIDEBAR, Ui, ctrl_digit, step};
+use crate::client::conn::{self, ClientSession, ConnOptions, ConnTarget};
 use crate::paths::Instance;
 
 const SECS: Duration = Duration::from_secs(20);
@@ -52,13 +53,47 @@ pub(super) fn first_factory_steps<U: Ui>(instance: &Instance, work: &Path, args:
     let mut env: Vec<(&str, &Path)> = env.iter().copied().filter(|(name, _)| *name != "COPILOT_HOME").collect();
     env.push(("COPILOT_HOME", &empty));
     env.push((crate::fake_worker::ENV, Path::new(&worker)));
-    let result = run(&own, &folder, &canvas, &[words, remote].concat(), &env, start);
+    let result = run(&own, &folder, &canvas, &words, &remote, &env, start);
     let stopped = super::stop_test_service(&own);
     result.and(stopped)
 }
 
-fn run<U: Ui>(instance: &Instance, folder: &Path, canvas: &Path, args: &[String], env: &[(&str, &Path)], start: &impl Fn(&[String], &[(&str, &Path)]) -> Result<U>) -> Result<()> {
-    let mut ui = start(args, env)?;
+/// Leaves the window; the service goes on.
+fn leave<U: Ui>(instance: &Instance, mut ui: U) -> Result<()> {
+    ui.send(&ctrl_digit(1))?;
+    ui.send(b"q")?;
+    std::thread::sleep(Duration::from_millis(300));
+    if ui.text().contains("Detach (keep running)") {
+        ui.send(b"\r")?;
+    }
+    let code = ui.wait_exit(Duration::from_secs(10))?;
+    ensure!(code == 0, "client exited with {code}");
+    ensure!(crate::client::conn::service_answers(instance), "the factory goes on without a window");
+    Ok(())
+}
+
+/// Pairs this device with the service, as `atelier remote pair` and
+/// `atelier remote add` do; the words that open a window as this device.
+fn pair(instance: &Instance) -> Result<[String; 2]> {
+    use crate::client::rpc::Backend;
+    let backend = crate::client::remote::RemoteBackend::new();
+    let options = ConnOptions { name: "selftest".into(), rpc: Some(backend.clone()), ..Default::default() };
+    let conn = conn::open(&ConnTarget::Local(instance.clone()), &options, &ClientSession::new())?;
+    let backend: &dyn Backend = &*backend;
+    let code = backend.pair_code(Some("first".into()))?.code;
+    drop(conn);
+    let port = conn::listening_port(instance).context("the service listens")?;
+    let add = crate::remote_cli::AddArgs { name: "first".into(), addr: Some(format!("127.0.0.1:{port}")), code, ..Default::default() };
+    crate::remote_cli::add(instance, add)?;
+    Ok(["--remote".into(), "first".into()])
+}
+
+const EXAMPLES: [&str; 5] = ["not a factory yet", "Or start with an example", "Software", "Todo bot", "Notes digest"];
+const LOOK_ONLY: &str = "You cannot approve or answer in this window.";
+
+fn run<U: Ui>(instance: &Instance, folder: &Path, canvas: &Path, words: &[String], remote: &[String], env: &[(&str, &Path)], start: &impl Fn(&[String], &[(&str, &Path)]) -> Result<U>) -> Result<()> {
+    let file = folder.join(".canvas").join("factory.yaml");
+    let mut ui = start(&[words, remote].concat(), env)?;
     ui.wait("the empty canvas", Duration::from_secs(40), |t| t.contains("Atelier") && t.contains("SESSIONS"))?;
     ui.send(&ctrl_digit(4))?;
     ui.wait("what a factory is, with no group", SECS, |t| t.contains("No factory yet.") && t.contains("A factory is a group whose agents work without you."))?;
@@ -85,14 +120,25 @@ fn run<U: Ui>(instance: &Instance, folder: &Path, canvas: &Path, args: &[String]
     }
 
     ui.send(&ctrl_digit(4))?;
-    ui.wait("the three examples", SECS, |t| ["not a factory yet", "Or start with an example", "Software", "Todo bot", "Notes digest"].iter().all(|words| t.contains(words)))?;
+    ui.wait("the three examples", SECS, |t| EXAMPLES.iter().all(|words| t.contains(words)))?;
+    if !remote.is_empty() {
+        step("the first factory over TCP: a window that the service does not know can only look, and says so; the same device does it all after it was paired");
+        ui.wait("why this window cannot decide, and where to do it", SECS, |t| t.contains(LOOK_ONLY) && t.contains("atelier remote pair"))?;
+        press(&mut ui, "Todo bot", CANVAS, "the refusal", |t| t.contains("Not in this window:"))?;
+        ensure!(!ui.text().contains("Copy the example") && !file.exists(), "a refused press changes nothing\n{}", ui.text());
+        leave(instance, ui)?;
+        ui = start(&[words, &pair(instance)?].concat(), env)?;
+        ui.wait("the canvas of the paired device", Duration::from_secs(40), |t| t.contains("SESSIONS") && t.contains("Helper"))?;
+        ui.send(&ctrl_digit(4))?;
+        ui.wait("the three examples, to press", SECS, |t| EXAMPLES.iter().all(|words| t.contains(words)) && !t.contains(LOOK_ONLY))?;
+    }
     press(&mut ui, "Todo bot", CANVAS, "the question before the copy", |t| t.contains("Copy the example Todo bot?"))?;
-    ensure!(!folder.join(".canvas").join("factory.yaml").exists(), "nothing is copied before a yes");
+    ensure!(!file.exists(), "nothing is copied before a yes");
     // Cancel is chosen: the other button is the yes.
     ui.send(b"\x1b[D")?;
     ui.send(b"\r")?;
     ui.wait("the file waits for the approval", SECS, |t| t.contains("approve"))?;
-    ensure!(folder.join(".canvas").join("factory.yaml").is_file(), "the example is in the folder");
+    ensure!(file.is_file(), "the example is in the folder");
 
     press(&mut ui, "Make it a factory", CANVAS, "the approval", |t| t.contains("Connect Helper?"))?;
     ui.wait("what it may run", SECS, |t| t.contains("After your approval") && t.contains("claude"))?;
@@ -117,15 +163,5 @@ fn run<U: Ui>(instance: &Instance, folder: &Path, canvas: &Path, args: &[String]
     press(&mut ui, "Good]", CANVAS, "the end of the review", |t| !t.contains("REVIEW List the birthdays"))?;
     let results = folder.join("results");
     ensure!(std::fs::read_dir(&results).is_ok_and(|dir| dir.count() >= 1), "no result in {}", results.display());
-
-    ui.send(&ctrl_digit(1))?;
-    ui.send(b"q")?;
-    std::thread::sleep(Duration::from_millis(300));
-    if ui.text().contains("Detach (keep running)") {
-        ui.send(b"\r")?;
-    }
-    let code = ui.wait_exit(Duration::from_secs(10))?;
-    ensure!(code == 0, "client exited with {code}");
-    ensure!(crate::client::conn::service_answers(instance), "the factory goes on without a window");
-    Ok(())
+    leave(instance, ui)
 }

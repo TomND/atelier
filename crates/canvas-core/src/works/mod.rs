@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
 
 use canvas_model::todos::{TodoOp, VerdictKind};
-use canvas_model::works::{ControlAct, FactoryPage, LoopAct, NoteState, Op, PageTarget, StandingAct, TellKind, WorksPage, calm};
+use canvas_model::works::{ControlAct, FactoryPage, LoopAct, NoteState, Op, PageTarget, RunState, StandingAct, TellKind, WorksPage, calm};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
@@ -288,6 +288,30 @@ impl Action {
     }
 }
 
+/// On the page of a window that the service does not know.
+const LOOK_ONLY: &str = "◌ You cannot approve or answer in this window. Do it on the computer where Atelier runs, or pair this device: `atelier remote pair` there.";
+/// A press on such a button.
+const NOT_HERE: &str = "Not in this window: use the computer where Atelier runs, or pair this device there (atelier remote pair).";
+
+/// This window cannot decide (`WorksPage::look_only`).
+fn looks_only(app: &App) -> bool {
+    app.works.page.as_ref().is_some_and(|page| page.look_only)
+}
+
+/// The service would refuse this from this window.
+fn refused(app: &App, action: &Action) -> bool {
+    if !looks_only(app) {
+        return false;
+    }
+    match action {
+        Action::Answer { .. } | Action::Grant { .. } | Action::TakeOver | Action::Connect(_) | Action::Example { .. } | Action::Loop { act: LoopAct::Up, .. } | Action::Control(ControlAct::EndEmergency) => true,
+        // A pause can end from here, a stop cannot.
+        Action::Control(ControlAct::Resume) => data::current(app).is_some_and(|page| page.emergency || page.state == RunState::Stopped),
+        Action::Send(op) => op.decides(),
+        _ => false,
+    }
+}
+
 /// Click targets the module registers (`dialogs::Hit::Works`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hit {
@@ -340,6 +364,9 @@ fn form(app: &mut App, mut form: forms::Form) {
 /// Runs a command.
 pub fn run(app: &mut App, action: Action) {
     app.needs_draw = true;
+    if refused(app, &action) {
+        return app.notify(NOT_HERE, true);
+    }
     let factory = data::current(app).map(|f| f.id.clone()).unwrap_or_default();
     match action {
         Action::Show { factory: other, screen, item } => {
@@ -714,6 +741,11 @@ fn page_rows(app: &App, width: u16) -> rows::Rows {
     if let Some(why) = off.filter(|_| app.works.screen == Screen::Round) {
         // The factory's own controls (Health, the working view) stay.
         head.disarm(why);
+    }
+    if looks_only(app) {
+        head.text(LOOK_ONLY, fg(ATTENTION));
+        head.refuse(NOT_HERE, |action| refused(app, action));
+        body.refuse(NOT_HERE, |action| refused(app, action));
     }
     head.gap();
     if let Some(why) = off {

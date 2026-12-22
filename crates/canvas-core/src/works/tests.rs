@@ -810,3 +810,32 @@ fn an_old_page_offers_nothing_that_acts() {
     }
     assert!(ops(&sent).is_empty());
 }
+
+/// Over TCP with the common token the service refuses each decision: the page
+/// says so first, and only what is allowed there goes out.
+#[test]
+fn a_window_that_cannot_decide_says_so_before_a_press() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    let need = app.works.page.as_ref().unwrap().factories[0].needs.iter().find(|n| n.kind == canvas_model::works::NeedKind::Decide).unwrap().clone();
+    run(&mut app, Action::Show { factory: String::new(), screen: Screen::Needs, item: need.id.clone() });
+    assert!(!screen(&mut app, 170, 46).contains("You cannot approve"));
+    let answers = |app: &App| app.works.drawn.buttons.iter().filter(|(a, _)| matches!(a, Action::Answer { .. })).count();
+    assert!(answers(&app) > 0);
+
+    receive(&mut app, WorksPage { look_only: true, ..demo::of(vec![demo::paint_app()]) });
+    let text = screen(&mut app, 170, 46);
+    assert!(text.contains("You cannot approve or answer in this window.") && text.contains("atelier remote pair"), "{text}");
+    assert_eq!(answers(&app), 0, "{text}");
+    assert!(app.works.drawn.buttons.iter().any(|(a, _)| *a == Action::Say(NOT_HERE.into())));
+    while sent.try_recv().is_ok() {}
+    key(&mut app, KeyCode::Char('1'));
+    assert!(app.notice.as_ref().is_some_and(|n| n.text == NOT_HERE));
+    run(&mut app, Action::Example { group: "g-todo".into(), id: "todo-bot".into() });
+    assert!(app.modals.is_empty() && sent.try_recv().is_err(), "nothing goes out");
+
+    // A pause and its end are allowed, the end of a stop is not.
+    let resume = Action::Control(ControlAct::Resume);
+    assert!(!refused(&app, &Action::Control(ControlAct::StopNow)) && !refused(&app, &resume));
+    app.works.page.as_mut().unwrap().factories[0].state = RunState::Stopped;
+    assert!(refused(&app, &resume));
+}

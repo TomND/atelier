@@ -87,8 +87,9 @@ impl Sent {
         send
     }
 
-    fn message(&self) -> ServiceMsg {
-        let page = WorksPage { sent_ms: now_ms(), ..self.page.clone() };
+    /// `look_only`: for a window that cannot approve or answer.
+    fn message(&self, look_only: bool) -> ServiceMsg {
+        let page = WorksPage { sent_ms: now_ms(), look_only, ..self.page.clone() };
         ServiceMsg::Works { json: serde_json::to_string(&Msg::Page(page)).unwrap_or_default() }
     }
 }
@@ -160,14 +161,14 @@ pub(super) fn routing_for(shared: &Shared, canvas: &str) -> Option<Routing> {
 }
 
 /// The page for a window that just connected or opened another canvas.
-pub(super) fn message(shared: &Shared, client: u64) -> ServiceMsg {
-    let routing = routing_of(shared, client);
+pub(super) fn message(shared: &Shared, client: &Client) -> ServiceMsg {
+    let routing = routing_of(shared, client.id);
     let made = lock(&shared.works_pages).get(&routing.canvas).map_or(0, |s| s.made_ms);
     if now_ms().saturating_sub(made) > POLL.as_millis() as u64 + 1_000 {
         // Nobody looked at it until now.
         make(shared, &routing);
     }
-    lock(&shared.works_pages).entry(routing.canvas).or_default().message()
+    lock(&shared.works_pages).entry(routing.canvas).or_default().message(super::who::nameless(client))
 }
 
 pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
@@ -193,10 +194,16 @@ pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
             // window may have come after the last one went out.
             let behind: Vec<_> = clients.iter().filter(|c| told.behind(c.id, &canvas, count)).collect();
             if !behind.is_empty() {
-                let message = lock(&shared.works_pages).entry(canvas).or_default().message();
-                behind.iter().for_each(|c| {
-                    c.send(message.clone());
-                });
+                let messages = {
+                    let mut pages = lock(&shared.works_pages);
+                    let sent = pages.entry(canvas).or_default();
+                    [false, true].map(|look_only| behind.iter().any(|c| super::who::nameless(c) == look_only).then(|| sent.message(look_only)))
+                };
+                for client in behind {
+                    if let Some(message) = &messages[usize::from(super::who::nameless(client))] {
+                        client.send(message.clone());
+                    }
+                }
             }
         }
         std::thread::sleep(GAP.saturating_sub(started.elapsed()));
@@ -524,7 +531,7 @@ fn page(canvas: &str, inputs: &[PageInput], files: &mut Files, now: u64) -> Work
         })
         .collect();
     files.forget();
-    let mut page = WorksPage { canvas: canvas.to_owned(), sent_ms: 0, more: sorted.len().saturating_sub(MAX_FACTORIES) as u32, factories, unconnected: sorted.iter().filter_map(|i| i.unconnected.clone()).collect() };
+    let mut page = WorksPage { canvas: canvas.to_owned(), sent_ms: 0, more: sorted.len().saturating_sub(MAX_FACTORIES) as u32, factories, unconnected: sorted.iter().filter_map(|i| i.unconnected.clone()).collect(), look_only: false };
     fit(&mut page);
     page
 }
@@ -617,7 +624,7 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         if asked(&todo.id) || todo.later_ms.is_some_and(|l| l > now) {
             continue;
         }
-        let judged = todo.verdict.is_some();
+        let judged = todo.verdict.as_ref().is_some_and(|v| v.kind != VerdictKind::NotRight);
         match todo.status {
             Status::Proposed => needs.push((3, todo_need(todo, NeedKind::Proposal, goal))),
             Status::InReview if judged => {}
@@ -932,8 +939,11 @@ fn result_of(todo: &Todo, all: &[Todo]) -> (String, Vec<ProofView>) {
     let steps = all.iter().filter(|one| one.parent.as_ref() == Some(&todo.id) && one.status == Status::Done);
     let last = |one: &Todo| one.log.iter().rev().find(|line| line.kind == LogKind::Note).map(|line| line.text.strip_prefix("submitted: ").unwrap_or(&line.text).to_owned());
     let mut said: Vec<String> = steps.clone().filter_map(|one| Some(format!("{}: {}", one.title, last(one)?))).take(MAX_SAID).collect();
-    if said.is_empty() {
-        said.extend(todo.log.iter().rev().find_map(|line| line.text.strip_prefix("submitted: ").filter(|_| line.kind == LogKind::Note)).map(str::to_owned));
+    // Its own words too: why the person decides stands only there.
+    if let Some(own) = todo.log.iter().rev().find_map(|line| line.text.strip_prefix("submitted: ").filter(|_| line.kind == LogKind::Note)) {
+        let (first, more) = own.split_once("\n\n").unwrap_or((own, ""));
+        let known = first == "Every step is done." && !said.is_empty() || steps.clone().any(|one| last(one).as_deref() == Some(first));
+        said.extend(Some(if known { more } else { own }.trim().to_owned()).filter(|text| !text.is_empty()));
     }
     (said.join("\n"), proofs(todo.proof.iter().chain(steps.flat_map(|one| &one.proof))))
 }
@@ -1165,6 +1175,12 @@ mod tests {
         assert!(need.proof[0].text == "file: results/a.md" && need.proof[0].open.ends_with("a.md"), "{:?}", need.proof);
         assert_eq!(need.proof[1].open, "", "nothing outside the folder opens");
         assert_eq!((ready.said.as_str(), ready.proof.len()), ("Todo P-3: It is blue.", 1));
+        // A request says itself why the person decides; nothing stands there twice.
+        let step = Todo { parent: Some("P-1".into()), log: vec![note("It is blue.")], ..todo("P-3", Level::Step, Status::Done) };
+        let said = |text: &str| result_of(&Todo { log: vec![note(&format!("submitted: {text}"))], ..todo("P-1", Level::Request, Status::InReview) }, std::slice::from_ref(&step)).0;
+        assert_eq!(said("It is blue.\n\nYou decide, because it is about money."), "Todo P-3: It is blue.\nYou decide, because it is about money.");
+        assert_eq!(said("Every step is done."), "Todo P-3: It is blue.");
+        assert_eq!(said("It looks good.\n\nYou decide."), "Todo P-3: It is blue.\nIt looks good.\n\nYou decide.");
         let _ = std::fs::remove_dir_all(folder);
     }
 
