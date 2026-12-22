@@ -526,7 +526,7 @@ fn an_emptied_folder_ends_its_worker() {
         (!dir.join("claim").exists()).then_some(())
     });
     t.gone(&agent);
-    assert!(!matches!(spawn::look(&dir), RunFact::Live(_)));
+    assert!(matches!(t.wait(&dir), RunFact::Result(Outcome::Interrupted, ..) | RunFact::Dead));
 }
 
 #[test]
@@ -565,7 +565,11 @@ fn a_run_with_a_process_that_does_not_end_is_not_dead() {
     std::thread::sleep(Duration::from_millis(500));
     std::fs::write(dir.join("tree.json"), json!({"at_ms": 0, "processes": [{"pid": root.id(), "identity": process::identity(root.id()), "name": "sudo"}]}).to_string()).unwrap();
     let (fact, kill) = (spawn::look(&dir), spawn::kill(&dir));
-    sudo(&["kill", &root.id().to_string()]).unwrap().wait().unwrap();
+    // The first look can end `sudo`, and then only the file knows what it started.
+    let left: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("tree.json")).unwrap()).unwrap();
+    for proc in left["processes"].as_array().unwrap() {
+        sudo(&["kill", &proc["pid"].to_string()]).unwrap().wait().unwrap();
+    }
     root.wait().unwrap();
     assert!(unknown(&fact) && kill.is_err(), "{fact:?}");
     assert_eq!(spawn::look(&dir), RunFact::Dead);

@@ -348,8 +348,9 @@ pub struct Known<'a> {
 
 /// Ends all processes of a run, the runner first, so that nothing starts
 /// again; gives those that still run after `limit`, also the ones of which
-/// the system does not say that they ended.
-pub fn end_run(known: &Known, limit: Duration) -> Vec<Proc> {
+/// the system does not say that they ended. `save` gets all processes of the
+/// run when there are new ones, before any of them ends.
+pub fn end_run(known: &Known, limit: Duration, save: impl Fn(Vec<Proc>)) -> Vec<Proc> {
     let me = std::process::id();
     let end = Instant::now() + limit;
     // Only what runs now; one that ends below stays in the list for a moment,
@@ -369,6 +370,7 @@ pub fn end_run(known: &Known, limit: Duration) -> Vec<Proc> {
     let mut ours: Vec<u32> = always.clone();
     ours.extend(others.iter().filter(|p| !p.kept && !p.gone()).map(|p| p.pid));
     let mut quiet = 0;
+    let mut saved = 0;
     loop {
         let table = table();
         for proc in [Some(&known.runner), known.agent.as_ref()].into_iter().flatten().chain(&others) {
@@ -408,6 +410,11 @@ pub fn end_run(known: &Known, limit: Duration) -> Vec<Proc> {
         quiet = if left.is_empty() { quiet + 1 } else { 0 };
         if quiet == 2 || !left.is_empty() && Instant::now() > end {
             return left;
+        }
+        // Nothing leaves `found`.
+        if found.len() > saved {
+            saved = found.len();
+            save(found.values().map(|(proc, _)| proc.clone()).collect());
         }
         left.sort_by_key(|p| p.pid != known.runner.pid);
         left.iter().filter(|p| !unread.contains(&p.pid)).for_each(Proc::end);

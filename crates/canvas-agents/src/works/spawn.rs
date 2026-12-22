@@ -189,10 +189,11 @@ pub(super) fn record_path(dir: &Path) -> PathBuf {
 /// Makes the folder of a run: the prompt first, `run.json` last and whole.
 /// A folder that somebody has claimed is refused.
 pub fn prepare(dir: &Path, spec: &RunSpec, prompt: &str) -> io::Result<()> {
-    super::make_dir(dir)?;
+    // Before the folder: one that was deleted during its run stays away.
     if dir.join(CLAIM).try_exists()? || record_path(dir).try_exists()? {
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("the run in {} has started before", dir.display())));
     }
+    super::make_dir(dir)?;
     canvas_sys::fs::write_private(&dir.join(PROMPT), prompt.as_bytes())?;
     canvas_sys::fs::write_private(&dir.join(RUN), &serde_json::to_vec_pretty(&RunSpec { v: VERSION, ..spec.clone() })?)?;
     super::store::sync_dir(&dir.join(RUN));
@@ -511,7 +512,14 @@ fn end(dir: &Path, runner: Runner) -> io::Result<Vec<Proc>> {
     let last = runner.at_ms.max(tree.at_ms).max(beat.at_ms);
     // Linux tells a start only to about a second.
     let window = (runner.at_ms.saturating_sub(3_000), last + AFTER_BEAT_MS);
-    Ok(end_run(&Known { runner: runner.proc, agent, others, window, never_stop: &never_stop, outside }, END))
+    // Each process is on the disk before the one above it ends: the next look
+    // would not find it any more. A full disk does not stop the end.
+    let save = |processes: Vec<Proc>| {
+        if dir.exists() {
+            let _ = swap(&dir.join(TREE), &TreeFile { at_ms: tree.at_ms, processes });
+        }
+    };
+    Ok(end_run(&Known { runner: runner.proc, agent, others, window, never_stop: &never_stop, outside }, END, save))
 }
 
 #[cfg(test)]

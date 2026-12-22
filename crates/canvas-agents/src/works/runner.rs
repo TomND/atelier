@@ -161,25 +161,23 @@ impl Drop for Room {
     }
 }
 
-/// The result as text that fits in the room: the tail gets shorter from its
-/// start, then flags go, but never all of them.
+/// The result as text that fits in the room: flags over a half of it go, but
+/// never all of them, then the tail gets shorter from its start.
 fn fitted(mut result: RunResult) -> Vec<u8> {
     if let Outcome::Failed(why) | Outcome::Crashed(why) = &mut result.outcome {
         *why = short(why);
     }
     result.program = short(&result.program);
-    result.flags.iter_mut().flatten().for_each(|flag| *flag = short(flag));
+    if let Some(flags) = &mut result.flags {
+        flags.iter_mut().for_each(|flag| *flag = short(flag));
+        while flags.len() > 1 && serde_json::to_vec(flags).is_ok_and(|text| text.len() > ROOM / 2) {
+            flags.truncate(flags.len() / 2);
+        }
+    }
     loop {
         let text = serde_json::to_vec(&result).unwrap_or_default();
-        if text.len() <= ROOM {
+        if text.len() <= ROOM || result.tail.is_empty() {
             return text;
-        }
-        if result.tail.is_empty() {
-            match &mut result.flags {
-                Some(flags) if flags.len() > 1 => flags.truncate(flags.len() / 2),
-                _ => return text,
-            }
-            continue;
         }
         let from = result.tail.char_indices().map(|(at, _)| at).find(|at| *at >= (text.len() - ROOM).div_ceil(6).max(1)).unwrap_or(result.tail.len());
         result.tail.drain(..from);
@@ -574,10 +572,8 @@ mod tests {
             let text = fitted(result(tail.clone()));
             assert!(text.len() <= ROOM, "{}", text.len());
             let back: RunResult = serde_json::from_slice(&text).unwrap();
-            assert!(tail.ends_with(&back.tail) && back.flags.is_some_and(|flags| !flags.is_empty()), "flags never go away");
-            let text = fitted(RunResult { flags: Some(vec![]), ..result(tail.clone()) });
-            let back: RunResult = serde_json::from_slice(&text).unwrap();
-            assert!(text.len() <= ROOM && (tail.is_empty() || back.tail.len() > 1_000), "{}", back.tail.len());
+            assert!(back.flags.is_some_and(|flags| !flags.is_empty()), "flags never go away");
+            assert!(tail.ends_with(&back.tail) && (tail.is_empty() || back.tail.len() > 1_000), "{}", back.tail.len());
         }
     }
 
