@@ -12,6 +12,8 @@ mod factory_room;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use canvas_agents::works::store::{self, Loaded};
@@ -400,6 +402,42 @@ fn forty_five_days_in_one_process() {
     life(45, false);
 }
 
+/// Looks ten times a second how much memory the service has: a burst between
+/// two looks is not seen.
+struct Peak {
+    most: Arc<AtomicU64>,
+    end: Arc<AtomicBool>,
+}
+
+impl Peak {
+    fn new(room: &Room) -> Self {
+        let (most, end) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+        let (file, seen, over) = (room.instance.home.join("reports").join("service.json"), most.clone(), end.clone());
+        std::thread::spawn(move || {
+            while !over.load(Ordering::Relaxed) {
+                // While the service starts again there is none.
+                let pid = std::fs::read(&file).ok().and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok()).and_then(|info| info["pid"].as_u64());
+                if let Some(pid) = pid {
+                    seen.fetch_max(process::process_usage(Some(pid as u32)).private, Ordering::Relaxed);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        Peak { most, end }
+    }
+
+    /// The most since the last call.
+    fn take(&self) -> u64 {
+        self.most.swap(0, Ordering::Relaxed)
+    }
+}
+
+impl Drop for Peak {
+    fn drop(&mut self) {
+        self.end.store(true, Ordering::Relaxed);
+    }
+}
+
 /// What can hold the memory of the service: its own files say how large it is.
 fn holds(room: &Room, window: &Window) -> String {
     let read = |path: PathBuf| std::fs::read(path).ok().and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok()).unwrap_or_default();
@@ -452,7 +490,8 @@ fn life(days: usize, hard: bool) {
         println!("KNOWN FAULT: {}\n    {}\n    owner: {}, told {}\n    the month goes around it: {}", fault.name, fault.sequence, fault.owner, fault.told, fault.around);
     }
     ALL.iter().for_each(|name| window.approve(name));
-    let mut each: Vec<u64> = Vec::new();
+    let (mut each, mut peaks): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
+    let peak = Peak::new(&room);
     let (mut early, mut largest, begin) = (0, 0, Instant::now());
     let first = service_of(&room);
     for day in 0..days {
@@ -515,12 +554,15 @@ fn life(days: usize, hard: bool) {
         assert!(hard || pid == first, "the service started again");
         let usage = process::process_usage(Some(pid));
         let memory = usage.private;
+        // The limit counts for the end of the day; the peak shows the bursts.
+        let most = peak.take().max(memory);
+        peaks.push(most);
         if day == 5.min(days - 1) {
             early = memory;
         }
         let stores: Vec<u64> = ALL.iter().map(|name| size(&dir(&room.instance.home, &room.key(name))) / 1024).collect();
         let rest: Vec<u64> = ["canvas-agents", "bus", "reports"].iter().map(|name| size(&room.instance.home.join(name)) / 1024).collect();
-        println!("day {day}: {} s, {} runs, memory {} MB, CPU {} s since its start, stores {stores:?} KB, todos, bus and reports {rest:?} KB, page {} KB, book {} KB, wrong {}", begin.elapsed().as_secs(), room.starts().len(), memory / MB, usage.cpu_ms / 1000, window.largest.max(largest) / 1024, std::fs::metadata(room.instance.home.join("canvas-agents").join(CANVAS).join("todos").join("book.json")).map_or(0, |meta| meta.len() / 1024), seen.wrong.len());
+        println!("day {day}: {} s, {} runs, memory {} MB (peak of the day {} MB), CPU {} s since its start, stores {stores:?} KB, todos, bus and reports {rest:?} KB, page {} KB, book {} KB, wrong {}", begin.elapsed().as_secs(), room.starts().len(), memory / MB, most / MB, usage.cpu_ms / 1000, window.largest.max(largest) / 1024, std::fs::metadata(room.instance.home.join("canvas-agents").join(CANVAS).join("todos").join("book.json")).map_or(0, |meta| meta.len() / 1024), seen.wrong.len());
         println!("{}", holds(&room, &window));
         each.push(memory);
         assert!(memory < early + 50 * MB || day <= 5, "the service grew from {} to {} MB", early / MB, memory / MB);
@@ -530,6 +572,7 @@ fn life(days: usize, hard: bool) {
         time.sleep_until(next);
     }
     println!("memory of each day in MB: {:?}", each.iter().map(|bytes| bytes / MB).collect::<Vec<_>>());
+    println!("peak of each day in MB: {:?}", peaks.iter().map(|bytes| bytes / MB).collect::<Vec<_>>());
     if days >= 40 && !hard {
         let mean = |days: &[u64]| days.iter().sum::<u64>() / days.len() as u64;
         let (before, last) = (mean(&each[days - 20..days - 10]), mean(&each[days - 10..]));
