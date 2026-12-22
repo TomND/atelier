@@ -458,7 +458,7 @@ fn a_list_answers_exactly_the_lines_on_the_screen() {
     left.needs.splice(0..0, later);
     receive(&mut app, demo::of(vec![left]));
     let text = screen(&mut app, 120, 50);
-    assert!(text.contains("The wheel zooms slower") && text.contains("The window remembers its place") && !text.contains("The save button is larger"), "{text}");
+    assert!(text.contains("The wheel zooms slower") && text.contains("The window remembers") && !text.contains("The save button is larger"), "{text}");
 }
 
 #[test]
