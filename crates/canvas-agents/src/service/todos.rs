@@ -107,8 +107,10 @@ pub(super) struct Hub {
 type Text = Arc<String>;
 
 /// The book held, which all readers share: some thousand todos are some MB. A
-/// change is made in a copy; one through `DerefMut` copies it only while
-/// somebody reads it.
+/// change is made in a copy, never in the book that somebody reads: one of a
+/// window, a command or the service in one, one of a factory still in more
+/// (`works::book` copies for each step of it). `DerefMut` copies only while
+/// somebody reads the book.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Book(Arc<TodoBook>);
 
@@ -1656,6 +1658,29 @@ mod tests {
 
     fn todo(book: &mut TodoBook, title: &str) -> Result<(), String> {
         book.apply(TodoOp::Add(Box::new(todos::NewTodo { board: "Decomps".into(), title: title.into(), ..Default::default() })), &Actor::human(), &Ctx::at(NOW)).map(|_| ())
+    }
+
+    #[test]
+    fn a_book_that_somebody_reads_stays_as_it_is() {
+        let (home, mut hub) = (temp_home(), Hub::default());
+        hub.open(&home, "c1");
+        let add = |name: &str| TodoOp::AddBoard { name: name.into(), prefix: None, parent: None, groups: vec![], x: None, y: None };
+        let run = || Run { now: NOW, ..Default::default() };
+        assert!(apply(&mut hub, &home, &routing(), add("Decomps"), &Actor::human(), run()).result.is_ok());
+        hub.change(&home, "c1", |book| todo(book, "One")).unwrap();
+        (hub.book.todos[0].level, hub.book.todos[0].status) = (Level::Step, Status::Todo);
+        let read = |hub: &mut Hub| hub.read(&home, "c1").unwrap().shared();
+        let first = read(&mut hub);
+        assert!(Arc::ptr_eq(&first, &read(&mut hub)), "two readers, one book");
+        let old = TodoBook::clone(&first);
+        // By a window, by a factory, and by the pass that puts old steps away.
+        assert!(apply(&mut hub, &home, &routing(), add("Second"), &Actor::human(), run()).result.is_ok());
+        hub.change(&home, "c1", |book| todo(book, "Two")).unwrap();
+        assert!(archive_pass(&mut hub, &home, NOW + 400 * 86_400_000, &|_| 1).is_some());
+        assert_eq!(*first, old);
+        let now = read(&mut hub);
+        assert!(now.boards.len() == 2 && now.todos.len() == 2 && now.todos.iter().any(|t| t.archived_ms.is_some()));
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]

@@ -1231,8 +1231,12 @@ fn light_view(shared: &Shared, routing: &Routing, state: &BusState, now: u64) ->
 
 /// The whole snapshot as clients read it (every client gets the book in each:
 /// older ones take a snapshot without it as "no book").
-fn whole(shared: &Shared, routing: &Routing, mut view: bus::Snapshot) -> String {
-    /// The book is read where it is: it can be some MB.
+fn whole(shared: &Shared, routing: &Routing, view: bus::Snapshot) -> String {
+    with_todos(view, super::todos::view(shared, routing).as_deref())
+}
+
+/// `view` with the book, which is read where it is: a copy can be some MB.
+fn with_todos(mut view: bus::Snapshot, todos: Option<&canvas_model::todos::TodoBook>) -> String {
     #[derive(serde::Serialize)]
     struct Whole<'a> {
         #[serde(flatten)]
@@ -1240,9 +1244,9 @@ fn whole(shared: &Shared, routing: &Routing, mut view: bus::Snapshot) -> String 
         #[serde(skip_serializing_if = "Option::is_none")]
         todos: Option<&'a canvas_model::todos::TodoBook>,
     }
-    let book = super::todos::view(shared, routing);
+    // Else the name is there two times, and no client can read the message.
     view.todos = None;
-    serde_json::to_string(&Whole { view: &view, todos: book.as_deref() }).unwrap_or_default()
+    serde_json::to_string(&Whole { view: &view, todos }).unwrap_or_default()
 }
 
 /// Broadcasts the bus snapshot when it changed since the last one every client got.
@@ -1407,6 +1411,37 @@ mod tests {
 
     fn effect(source: &str, group: &str, data: serde_json::Value) -> Event {
         Event { kind: effects::EVENT.into(), source: source.into(), source_name: "Rollout".into(), group: group.into(), data, ..Default::default() }
+    }
+
+    #[test]
+    fn the_message_with_a_shared_book_says_what_a_snapshot_says() {
+        use canvas_model::todos::{Actor, Ctx, NewTodo, TodoBook, TodoOp};
+        let mut large = TodoBook::default();
+        large.apply(TodoOp::AddBoard { name: "Decomps".into(), prefix: None, parent: None, groups: vec![], x: None, y: None }, &Actor::human(), &Ctx::at(1)).unwrap();
+        for n in 0..300 {
+            large.apply(TodoOp::Add(Box::new(NewTodo { board: "Decomps".into(), title: format!("Todo {n}"), body: "x".repeat(900), ..Default::default() })), &Actor::human(), &Ctx::at(1)).unwrap();
+        }
+        let light = bus::Snapshot {
+            mailbox: [("s1".to_owned(), 2)].into(),
+            recent: vec![effect("p1", "g1", serde_json::json!({}))],
+            prs: Some(Default::default()),
+            reviews: Some(Default::default()),
+            vm: Some(Default::default()),
+            restore: Some(Default::default()),
+            rounds: vec![Default::default()],
+            sources: Some(vec![Default::default()]),
+            ..Default::default()
+        };
+        for book in [None, Some(TodoBook::default()), Some(large)] {
+            let old = serde_json::to_string(&bus::Snapshot { todos: book.clone(), ..light.clone() }).unwrap();
+            // Also from a view that has a book already.
+            for view in [light.clone(), bus::Snapshot { todos: Some(TodoBook::default()), ..light.clone() }] {
+                let new = with_todos(view, book.as_ref());
+                assert_eq!(new.len(), old.len());
+                assert_eq!(serde_json::from_str::<bus::Snapshot>(&new).unwrap(), serde_json::from_str(&old).unwrap());
+                assert_eq!(serde_json::from_str::<serde_json::Value>(&new).unwrap(), serde_json::from_str::<serde_json::Value>(&old).unwrap());
+            }
+        }
     }
 
     #[test]
