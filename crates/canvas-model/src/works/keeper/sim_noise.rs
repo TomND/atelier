@@ -1118,3 +1118,47 @@ fn a_worker_is_asked_for_words_one_time_in_a_stage() {
     }
     assert_eq!(short, 1);
 }
+
+#[test]
+fn work_whose_conversation_cannot_go_on_is_checked_at_once() {
+    let at_check = |s: &Sim| run_of(s, "A").is_some_and(|r| r.role == Role::Checker);
+    // A conversation failed at its start: the next one is not continued.
+    let mut s = sim().stage("build", 1).check("check", "build").goal_step("A");
+    s.start_with_session("talk");
+    let run = s.active()[0].clone();
+    s.end(&run, Outcome::Interrupted, None);
+    s.tick();
+    s.start_with_session("talk");
+    assert!(run_of(&s, "A").is_some_and(|r| r.resume.is_some()));
+    ends(&mut s, "A", Outcome::Crashed("no such conversation".into()), None);
+    s.start_with_session("talk 2");
+    let run = s.active()[0].clone();
+    s.end(&run, Outcome::Good, Some(forgetful(false, false)));
+    s.tick();
+    assert!(at_check(&s), "in the same look: {}", s.waits("A"));
+    // The person gives the step to another agent before the words came.
+    let mut s = sim().stage("build", 1).check("check", "build").goal_step("A");
+    s.start_with_session("talk");
+    s.state.items.get_mut("A").unwrap().not_before_ms = Some(s.clock.wall_ms + HOUR);
+    let run = s.active()[0].clone();
+    s.end(&run, Outcome::Good, Some(forgetful(false, false)));
+    s.tick();
+    let rec = s.state.items.get_mut("A").unwrap();
+    assert!(matches!(rec.last, Some(Again::Unclear(_))), "{:?}", rec.last);
+    rec.not_before_ms = None;
+    let other = s.facts.file.base.agents["w"].clone();
+    s.facts.file.base.agents.insert("other".into(), other);
+    s.state.items.get_mut("A").unwrap().settings.agent = Some("other".into());
+    s.tick();
+    assert!(at_check(&s), "in the same look: {}", s.waits("A"));
+}
+
+#[test]
+fn words_that_are_put_off_do_not_put_the_work_off() {
+    let mut s = in_work(Level::Request);
+    ends(&mut s, "A0", Outcome::Good, Some(forgetful(false, false)));
+    let until = s.clock.wall_ms + 12 * HOUR;
+    ends(&mut s, "A0", Outcome::Good, Some(Report { result: Word::Deferred, until_ms: Some(until), ..good() }));
+    assert_eq!((s.effects_with("done:A0").len(), s.asks().len()), (1, 0));
+    assert!(run_of(&s, "A1").is_some(), "{}", s.waits("A1"));
+}

@@ -1001,6 +1001,9 @@ impl World {
                 && let (Some(old), Some(new)) = (before.items.get(item), state.items.get(item))
                 && old.stage == run.stage
                 && old.finished.is_none()
+                // Its work was done before: it put off only the words, and
+                // nobody waits for them.
+                && !matches!(run.again, Some(super::talk::Again::Unclear(_)))
             {
                 assert!(new.tries <= old.tries, "{item} was put off, and that is a try");
                 if let Some(until) = report.until_ms.filter(|_| new.asked.is_none()) {
