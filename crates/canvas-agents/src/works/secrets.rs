@@ -8,6 +8,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// Why a secret is not there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,8 +88,14 @@ pub fn ready(home: &Path, wanted: &[(String, String)]) -> Result<(), NoSecret> {
     wanted.iter().try_for_each(|(_, name)| get(home, name).map(drop))
 }
 
+/// `value` as it stands between the quotes of a JSON text.
+fn in_json(value: &str) -> String {
+    let text = Value::from(value).to_string();
+    text[1..text.len() - 1].to_owned()
+}
+
 /// Takes the values of secrets out of a stream, also one that comes in parts.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Redactor {
     /// (value, what stands in its place), the longest first.
     secrets: Vec<(Vec<u8>, Vec<u8>)>,
@@ -99,9 +106,61 @@ pub struct Redactor {
 impl Redactor {
     /// (name, value) of each secret.
     pub fn new(secrets: &[(String, String)]) -> Redactor {
-        let mut secrets: Vec<_> = secrets.iter().filter(|(_, value)| !value.is_empty()).map(|(name, value)| (value.clone().into_bytes(), format!("[secret {name}]").into_bytes())).collect();
-        secrets.sort_by_key(|(value, _)| std::cmp::Reverse(value.len()));
+        let mut secrets: Vec<_> = secrets
+            .iter()
+            .filter(|(_, value)| !value.is_empty())
+            // Also as a program writes it in JSON.
+            .flat_map(|(name, value)| [value.clone(), in_json(value)].map(|value| (value.into_bytes(), format!("[secret {name}]").into_bytes())))
+            .collect();
+        secrets.sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        secrets.dedup();
         Redactor { secrets, open: Vec::new() }
+    }
+
+    /// A whole text without the values.
+    pub fn text(&self, text: &str) -> String {
+        let place = |text: String, (value, name): &(Vec<u8>, Vec<u8>)| text.replace(&*String::from_utf8_lossy(value), &String::from_utf8_lossy(name));
+        self.secrets.iter().fold(text.to_owned(), place)
+    }
+
+    /// Takes the values out of a file, in JSON also when they are written with
+    /// other escapes. A file that cannot be cleaned is deleted; an error:
+    /// it is still there.
+    pub fn clean(&self, path: &Path, max: u64) -> io::Result<()> {
+        if self.secrets.is_empty() {
+            return Ok(());
+        }
+        let cleaned = || -> io::Result<()> {
+            if std::fs::metadata(path)?.len() > max {
+                return Err(io::Error::other("it is too large"));
+            }
+            let bytes = std::fs::read(path)?;
+            let text = String::from_utf8_lossy(&bytes);
+            let mut clean = self.text(&text);
+            if let Ok(before) = serde_json::from_str::<Value>(&clean) {
+                let after = self.value(before.clone());
+                if after != before {
+                    clean = after.to_string();
+                }
+            }
+            if clean == text { Ok(()) } else { canvas_sys::fs::write_private(path, clean.as_bytes()) }
+        };
+        match cleaned() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(_) => std::fs::remove_file(path),
+            Ok(()) => Ok(()),
+        }
+    }
+
+    fn value(&self, value: Value) -> Value {
+        match value {
+            Value::String(text) => Value::String(self.text(&text)),
+            Value::Array(all) => all.into_iter().map(|value| self.value(value)).collect(),
+            Value::Object(all) => Value::Object(all.into_iter().map(|(name, value)| (self.text(&name), self.value(value))).collect()),
+            // A secret of digits only can stand as a number.
+            Value::Number(n) if self.text(&n.to_string()) != n.to_string() => Value::String(self.text(&n.to_string())),
+            other => other,
+        }
     }
 
     /// What can be shown after `bytes` came.
@@ -169,6 +228,26 @@ mod tests {
         assert!(matches!(ready(&home, &wanted), Err(NoSecret::Locked(_))));
         assert!(set(&home, "x", "long-enough").is_err());
         assert_eq!(std::fs::read(path(&home)).unwrap(), br#"{"version":2}"#);
+    }
+
+    #[test]
+    fn a_file_loses_the_values_in_each_way_of_writing() {
+        let temp = Temp::new("clean");
+        let path = temp.join("report.json");
+        let redactor = Redactor::new(&[("tracker".to_owned(), "s3\"cret/value".to_owned())]);
+        for (text, clean) in [
+            (r#"{"line":"a s3\"cret/value b"}"#, r#"{"line":"a [secret tracker] b"}"#),
+            (r#"{"s3\u0022cret\/value":["\u00733\"cret/value"]}"#, r#"{"[secret tracker]":["[secret tracker]"]}"#),
+            (r#"{"line":"s3\"cret/value"#, r#"{"line":"[secret tracker]"#),
+            (r#"{ "line": "nothing" }"#, r#"{ "line": "nothing" }"#),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            redactor.clean(&path, 1_000).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), clean);
+        }
+        redactor.clean(&path, 5).unwrap();
+        assert!(!path.exists(), "one that is too large to read");
+        redactor.clean(&path, 5).unwrap();
     }
 
     #[test]

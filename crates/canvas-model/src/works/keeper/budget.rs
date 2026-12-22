@@ -27,6 +27,9 @@ pub const SAMPLE_OLD_MS: u64 = 15 * MIN;
 const MAX_RESET_MS: u64 = 8 * DAY;
 /// How often a program that is not signed in is tried.
 const LOGIN_PROBE_MS: u64 = 15 * MIN;
+/// The longest wait before the next probe, whatever time a message named: a
+/// message that was understood wrongly must not stop a program for days.
+const PROBE_MAX_MS: u64 = 5 * HOUR;
 /// The waits after limits that name no time.
 const BACK_OFF_MS: [u64; 5] = [30 * MIN, HOUR, 2 * HOUR, 4 * HOUR, 5 * HOUR];
 /// Too fast above the first, calm again below the second.
@@ -37,8 +40,8 @@ const CALM_SAMPLES: u32 = 2;
 /// The windows that agent programs count their use in.
 const WINDOWS_MS: [u64; 4] = [5 * HOUR, DAY, 7 * DAY, 31 * DAY];
 const MAX_SAMPLES: usize = 50;
-/// A message about a limit stands at the end of the output.
-const TAIL_LINES: usize = 40;
+/// A message about a limit is one of the last lines of the output.
+const TAIL_LINES: usize = 3;
 
 data! {
     /// What a meter said.
@@ -265,7 +268,7 @@ impl ProgramBudget {
                     self.backoff = self.backoff.saturating_add(1);
                     now + wait
                 });
-                HoldRec { why: HoldWhy::Limit, until_ms: Some(until) }
+                HoldRec { why: HoldWhy::Limit, until_ms: Some(until.min(now + PROBE_MAX_MS)) }
             }
         };
         if self.hold.is_none() {
@@ -291,8 +294,9 @@ impl ProgramBudget {
     }
 }
 
-/// What a program says when it refuses to work, in lower case. Another text of
-/// a program costs one try of a step, not more, so the lists are short.
+/// How the lines begin with which a program refuses to work, in lower case and
+/// without a word such as `Error:` before it. Another text of a program costs
+/// one try of a step, not more, so the lists are short.
 struct Words {
     program: &'static str,
     limit: &'static [&'static str],
@@ -303,26 +307,45 @@ const WORDS: [Words; 3] = [
     // The installed Claude Code (its own texts, December 2026).
     Words {
         program: "claude",
-        limit: &["you've hit your limit", "you've hit your usage limit", "you've hit your session limit", "you've hit your weekly limit", "you've hit your monthly", "usage limit reached", "spend limit reached", "credit balance is too low", "out of usage credits"],
-        login: &["please run /login", "not logged in", "claude auth login", "oauth session expired", "oauth token expired", "oauth token revoked", "invalid api key", "login expired"],
+        limit: &["you've hit your", "claude ai usage limit reached", "claude usage limit reached", "usage limit reached", "spend limit reached", "credit balance is too low", "your credit balance is too low", "you're out of usage credits", "out of usage credits"],
+        login: &["please run /login", "failed to authenticate", "not logged in", "oauth session expired", "oauth token expired", "oauth token revoked", "oauth token has expired", "invalid api key", "login expired"],
     },
     // GitHub's documentation of Copilot CLI's sign-in and of rate limits.
-    Words { program: "copilot", limit: &["exceeded your premium request", "exceeded your monthly", "exceeded your rate limit", "exceeded your copilot", "you have no quota", "quota exceeded", "hit a rate limit", "you've hit your"], login: &["no authentication information found", "run the /login command", "copilot login", "not logged in"] },
+    Words {
+        program: "copilot",
+        limit: &["you have exceeded your", "you've exceeded your", "you have no quota", "quota exceeded", "you've hit a rate limit", "you have hit a rate limit", "sorry, you've hit a rate limit", "you've hit your"],
+        login: &["no authentication information found", "start copilot and run the /login command", "not logged in"],
+    },
     // The installed OpenCode (its own texts, December 2026).
-    Words { program: "opencode", limit: &["usage limit reached", "free usage exceeded", "insufficient_quota", "usage_limit_reached"], login: &["providerautherror", "opencode auth login", "loadapikeyerror"] },
+    Words { program: "opencode", limit: &["usage limit reached", "free usage exceeded", "insufficient_quota", "usage_limit_reached"], login: &["providerautherror", "loadapikeyerror"] },
 ];
 
-/// Whether a run ended because of its program's limit or sign-in. `tail` is
-/// the end of its output.
-pub fn fault(program: &str, exit: Option<i32>, tail: &str, clock: &Clock) -> Option<Fault> {
-    if exit == Some(0) {
-        return None;
+/// The message of `line` without `Error:`, a status number (`429`) or a length
+/// of time (`5 hour`) before it. A list mark or a quote stays: then the line
+/// is a text about the message.
+fn message(line: &str) -> &str {
+    let mut rest = line.trim();
+    while let Some(after) = ["error:", "api error:"].iter().find_map(|word| rest.strip_prefix(word)) {
+        rest = after.trim_start();
     }
+    let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(0);
+    if digits > 0 {
+        rest = rest[digits..].trim_start_matches([' ', '-']);
+        rest = ["hour ", "day ", "week "].iter().find_map(|unit| rest.strip_prefix(unit)).unwrap_or(rest);
+    }
+    rest
+}
+
+/// Whether a run without a report ended because of its program's limit or
+/// sign-in. `tail` is the end of its output: only a message of the program
+/// itself in the last lines counts, because a step can be about limits. The
+/// exit code says nothing: a program can end well after such a message.
+pub fn fault(program: &str, tail: &str, clock: &Clock) -> Option<Fault> {
     let name = program.rsplit(['/', '\\']).next().unwrap_or(program).to_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
     let words = WORDS.iter().find(|w| w.program == name)?;
-    let lines: Vec<String> = tail.lines().rev().take(TAIL_LINES).map(|l| l.to_lowercase().replace('’', "'")).collect();
-    let find = |list: &[&str]| lines.iter().position(|line| list.iter().any(|w| line.contains(w)));
+    let lines: Vec<String> = tail.lines().rev().filter(|l| !l.trim().is_empty()).take(TAIL_LINES).map(|l| l.to_lowercase().replace('’', "'")).collect();
+    let find = |list: &[&str]| lines.iter().position(|line| list.iter().any(|w| message(line).starts_with(w)));
     match (find(words.limit), find(words.login)) {
         // The later message is the reason; the lines are from the end.
         (Some(limit), login) if login.is_none_or(|login| limit <= login) => {
@@ -490,7 +513,7 @@ mod tests {
 
     #[test]
     fn a_limit_message_is_found_for_each_program() {
-        let limit = |program: &str, tail: &str| match fault(program, Some(1), tail, &at(NOW)) {
+        let limit = |program: &str, tail: &str| match fault(program, tail, &at(NOW)) {
             Some(Fault::Limit { resets_ms }) => resets_ms,
             other => panic!("{program}: {other:?}"),
         };
@@ -503,9 +526,9 @@ mod tests {
         assert_eq!(limit("copilot", include_str!("testdata/limits/copilot-reset.txt")), Some(NOW + 15 * HOUR));
         assert_eq!(limit("copilot", include_str!("testdata/limits/copilot-none.txt")), None);
         for (program, tail) in [("claude", include_str!("testdata/limits/claude-login.txt")), ("opencode", include_str!("testdata/limits/opencode-login.txt")), ("copilot", include_str!("testdata/limits/copilot-login.txt"))] {
-            assert_eq!(fault(program, Some(1), tail, &at(NOW)), Some(Fault::Login), "{program}");
+            assert_eq!(fault(program, tail, &at(NOW)), Some(Fault::Login), "{program}");
         }
-        assert_eq!(fault("my-tool", Some(1), "usage limit reached", &at(NOW)), None, "a program whose words nobody knows");
+        assert_eq!(fault("my-tool", "usage limit reached", &at(NOW)), None, "a program whose words nobody knows");
     }
 
     #[test]
@@ -520,14 +543,9 @@ mod tests {
     }
 
     #[test]
-    fn a_good_exit_is_never_a_fault() {
-        assert_eq!(fault("claude", Some(0), include_str!("testdata/limits/claude-reset.txt"), &at(NOW)), None);
-    }
-
-    #[test]
     fn text_about_limits_in_the_task_is_no_limit() {
         let tail = format!("usage limit reached\n{}", "a line of work\n".repeat(41));
-        assert_eq!(fault("claude", Some(1), &tail, &at(NOW)), None);
+        assert_eq!(fault("claude", &tail, &at(NOW)), None);
         for tail in [
             "Claude AI usage limit reached|1800003600\nI wrote this message in the notes.\nThe tests pass.\nOne step is left.\nIt stopped here.",
             "Now the page says \"You've hit your usage limit\".",
@@ -535,7 +553,7 @@ mod tests {
             "- not logged in: show the sign-in page",
         ] {
             for program in ["claude", "copilot", "opencode"] {
-                assert_eq!(fault(program, Some(1), tail, &at(NOW)), None, "{program}: {tail}");
+                assert_eq!(fault(program, tail, &at(NOW)), None, "{program}: {tail}");
             }
         }
     }

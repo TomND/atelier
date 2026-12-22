@@ -6,47 +6,82 @@
 //! `helpers.json` in the run folder has one JSON object on each line, so two
 //! commands at the same time lose nothing, and half a line is no helper.
 
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::Path;
 
 use canvas_sys::process;
+use serde::{Deserialize, Serialize};
 
+use super::args::ENV_RUN_DIR;
 use super::spawn;
-use super::tree::Proc;
+use super::tree::{Proc, Whose, whose_now};
 
 const FILE: &str = "helpers.json";
 
+/// One line of the file.
+#[derive(Serialize, Deserialize)]
+struct Line {
+    #[serde(flatten)]
+    proc: Proc,
+    /// What showed that it belongs to the run when it was named. A line
+    /// without it names nothing.
+    #[serde(default)]
+    proof: String,
+}
+
 /// Names `pid` as a helper of the run in `dir`. Only a process of that run
-/// may do it, and only for a process of this user that started during the run.
+/// may do it, and only for a process of this user that started during the run
+/// and belongs to it ([`proof`]).
 pub fn add(dir: &Path, pid: u32) -> Result<(), String> {
-    let runner = spawn::live_runner(dir).ok_or("This run is not running.")?;
-    if !of_run(dir, &runner, std::process::id()) {
+    let unread = |e: io::Error| format!("The run cannot be read: {e}");
+    let runner = spawn::live_runner(dir).map_err(unread)?.ok_or("This run is not running.")?;
+    if !of_run(dir, &runner, std::process::id()).map_err(unread)? {
         return Err("Only a process of the run can name its helper.".into());
     }
-    let helper = Proc::now(pid, "").ok_or_else(|| format!("There is no process {pid}."))?;
-    allowed(&runner, &helper)?;
-    let line = serde_json::to_string(&helper).map_err(|e| e.to_string())? + "\n";
+    let proc = Proc::now(pid, "").ok_or_else(|| format!("There is no process {pid}."))?;
+    allowed(dir, &runner, &proc)?;
+    let proof = proof(dir, &runner, pid).map_err(unread)?.ok_or_else(|| format!("Process {pid} does not belong to this run: no process of the run started it."))?;
+    let line = serde_json::to_string(&Line { proc, proof: proof.into() }).map_err(|e| e.to_string())? + "\n";
     std::fs::File::options().create(true).append(true).open(dir.join(FILE)).and_then(|mut file| file.write_all(line.as_bytes())).map_err(|e| format!("The helper cannot be written: {e}"))
 }
 
 /// The helpers that run now: (pid, identity).
 pub fn live(dir: &Path) -> Vec<(u32, String)> {
-    procs(dir).into_iter().map(|p| (p.pid, p.identity)).collect()
+    procs(dir).unwrap_or_default().into_iter().map(|p| (p.pid, p.identity)).collect()
 }
 
 /// [`live`] for the runner and for the end of a run. Each line is judged
-/// again: any program of this user can write the file.
-pub(super) fn procs(dir: &Path) -> Vec<Proc> {
-    let Some(runner) = spawn::runner_of(dir) else { return Vec::new() };
-    let text = std::fs::read_to_string(dir.join(FILE)).unwrap_or_default();
-    let mut found: Vec<Proc> = text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
-    found.retain(|p: &Proc| p.runs() && allowed(&runner, p).is_ok());
-    found.dedup();
-    found
+/// again, because any program of this user can write the file. An error is
+/// not "no helper".
+pub(super) fn procs(dir: &Path) -> io::Result<Vec<Proc>> {
+    let Some(runner) = spawn::runner_of(dir)? else { return Ok(Vec::new()) };
+    let bytes = match std::fs::read(dir.join(FILE)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut found: Vec<Proc> = Vec::new();
+    for line in String::from_utf8_lossy(&bytes).lines().filter_map(|line| serde_json::from_str::<Line>(line).ok()).filter(|line| !line.proof.is_empty()) {
+        let proc = Proc { kept: false, name: String::new(), ..line.proc };
+        if proc.runs() && !found.contains(&proc) && allowed(dir, &runner, &proc).is_ok() {
+            found.push(proc);
+        }
+    }
+    Ok(found)
 }
 
-/// A process that is older than the run belongs to somebody else.
-fn allowed(runner: &spawn::Runner, helper: &Proc) -> Result<(), String> {
+/// The run's folder in the environment that it started with, or a process of
+/// the run that started it and lives.
+fn proof(dir: &Path, runner: &spawn::Runner, pid: u32) -> io::Result<Option<&'static str>> {
+    if process::started_with(pid, ENV_RUN_DIR).is_some_and(|run| Path::new(&run) == dir) {
+        return Ok(Some("environment"));
+    }
+    Ok(of_run(dir, runner, pid)?.then_some("parent"))
+}
+
+/// Never the run itself, the service, another run, or what they started; and
+/// a process that is older than the run belongs to somebody else.
+fn allowed(dir: &Path, runner: &spawn::Runner, helper: &Proc) -> Result<(), String> {
     let pid = helper.pid;
     if pid == runner.proc.pid || pid == std::process::id() {
         return Err(format!("Process {pid} is the run itself."));
@@ -57,33 +92,38 @@ fn allowed(runner: &spawn::Runner, helper: &Proc) -> Result<(), String> {
     }
     match process::process_start_ms(pid) {
         // The start of a process is only exact to a second on Linux after the clock was set.
-        Some(started) if started + 1_000 >= runner.at_ms => Ok(()),
-        Some(_) => Err(format!("Process {pid} started before this run.")),
-        None => Err(format!("There is no process {pid}.")),
+        Some(started) if started + 1_000 >= runner.at_ms => {}
+        Some(_) => return Err(format!("Process {pid} started before this run.")),
+        None => return Err(format!("There is no process {pid}.")),
+    }
+    match whose_now(dir, pid, runner.proc.pid) {
+        Ok(Whose::Kept) => Err(format!("Process {pid} belongs to the service or to another run.")),
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!("Nobody can say whose process {pid} is: {e}")),
     }
 }
 
 /// Whether `pid` is a process of the run: the runner is above it, or the
 /// runner has seen it or one above it.
-fn of_run(dir: &Path, runner: &spawn::Runner, pid: u32) -> bool {
+fn of_run(dir: &Path, runner: &spawn::Runner, pid: u32) -> io::Result<bool> {
     #[cfg(unix)]
     if process::session_of(pid) == Some(runner.proc.pid) {
-        return true;
+        return Ok(true);
     }
     let parents: std::collections::HashMap<u32, u32> = process::process_pairs().into_iter().collect();
-    let seen = spawn::tree_of(dir);
+    let seen = spawn::tree_of(dir)?;
     let mut at = pid;
     for _ in 0..64 {
         if at == runner.proc.pid || seen.iter().any(|p| p.pid == at && p.runs()) {
-            return true;
+            return Ok(true);
         }
         // A parent is older than its child; a younger one only has its number.
         match parents.get(&at) {
             Some(&parent) if parent != 0 && parent != at && process::process_start_ms(parent).zip(process::process_start_ms(at)).is_some_and(|(p, c)| p <= c) => at = parent,
-            _ => return false,
+            _ => return Ok(false),
         }
     }
-    false
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -112,8 +152,8 @@ mod tests {
 
     /// A run whose runner is the process `pid`.
     fn run_of(temp: &Temp, name: &str, pid: u32, at_ms: u64) -> std::path::PathBuf {
-        let dir = temp.join(name);
-        std::fs::create_dir(&dir).unwrap();
+        let dir = temp.join("works").join("paint-app-1").join("runs").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
         assert!(spawn::claim(&dir, &Claim { v: 1, pid, identity: process::identity(pid).unwrap(), at_ms, ..Claim::default() }).unwrap());
         dir
     }
@@ -129,6 +169,22 @@ mod tests {
         add(&own, helper.0.id()).unwrap();
         assert_eq!(live(&own), [(helper.0.id(), process::identity(helper.0.id()).unwrap())]);
         assert!(add(&temp.join("none"), helper.0.id()).is_err());
+        // Another process started the helper, and it has no word of the run.
+        let of_runner = spawn::live_runner(&foreign).unwrap().unwrap();
+        assert_eq!(proof(&foreign, &of_runner, helper.0.id()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_process_of_the_service_or_of_another_run_is_no_helper() {
+        let (temp, helper) = (Temp::new("helper-other"), Sleeper::new());
+        let pid = helper.0.id();
+        let own = run_of(&temp, "own", std::process::id(), crate::works::now_ms());
+        add(&own, pid).unwrap();
+        // Then it turns out to be the service.
+        std::fs::create_dir_all(temp.join("reports")).unwrap();
+        std::fs::write(temp.join("reports").join("service.json"), format!("{{\"pid\":{pid},\"started_ms\":{}}}", process::process_start_ms(pid).unwrap())).unwrap();
+        assert!(add(&own, pid).unwrap_err().contains("the service"));
+        assert!(live(&own).is_empty());
     }
 
     #[test]
@@ -138,8 +194,8 @@ mod tests {
         let later = run_of(&temp, "later", std::process::id(), now + 60_000);
         assert!(add(&later, pid).unwrap_err().contains("started before"));
         let own = run_of(&temp, "own", std::process::id(), now);
-        // The number is right, and the process is another one.
-        std::fs::write(own.join(FILE), format!("{{\"pid\":{pid},\"identity\":\"1\"}}\n")).unwrap();
+        // The number is right, and the process is another one; and a line that proves nothing.
+        std::fs::write(own.join(FILE), format!("{{\"pid\":{pid},\"identity\":\"1\",\"proof\":\"parent\"}}\n{{\"pid\":{pid},\"identity\":\"{}\"}}\n", process::identity(pid).unwrap())).unwrap();
         assert!(live(&own).is_empty());
     }
 }

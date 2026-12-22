@@ -21,11 +21,11 @@ use canvas_sys::process;
 use canvas_sys::spawn::CommandExt;
 
 use super::secrets::{self, NoSecret, Redactor};
-use super::spawn::{self, BeatFile, CheckFile, Claim, RunResult, RunSpec, TreeFile};
+use super::spawn::{self, BeatFile, Claim, Hold, NO_CHECK, RunResult, RunSpec, TreeFile};
 use super::tree::{Proc, Tree};
 
 /// The result always has this room on the disk.
-const ROOM: usize = 4096;
+const ROOM: usize = 16 << 10;
 const LOG_MAX: u64 = 8 << 20;
 const TAIL_LINES: usize = 40;
 /// More of one line is not kept in the tail.
@@ -65,18 +65,53 @@ pub fn run(dir: &Path, contained: bool) -> i32 {
     if !cfg!(windows) || spec.never_stop.is_empty() {
         let _ = process::contain_descendants();
     }
-    let mut tree = Tree::of_this_process();
+    let mut tree = Tree::of_this_process(&dir, &spec.never_stop);
     let pid = std::process::id();
     let Some(identity) = process::identity(pid) else { return 4 };
-    match spawn::claim(&dir, &Claim { v: spawn::VERSION, void: false, pid, identity, contained, at_ms: super::now_ms() }) {
+    let own = Claim { v: spawn::VERSION, void: false, pid, identity, contained, at_ms: super::now_ms() };
+    match spawn::claim(&dir, &own) {
         Ok(true) => {}
         Ok(false) => return 0,
         Err(_) => return 3,
     }
     let output = Arc::new(Output::default());
-    let (outcome, exit) = work(&dir, &spec, &mut tree, &output);
-    room.fill(&dir, RunResult { v: spawn::VERSION, outcome, exit, at_ms: super::now_ms(), tail: output.tail() });
+    let done = match spawn::record(&dir, &own) {
+        Ok(true) => work(&Run { dir: &dir, spec: &spec, own: &own }, &mut tree, &output),
+        Ok(false) => return 0,
+        // Without the record a deleted claim could start a second worker.
+        Err(_) => Done::early(Outcome::Interrupted),
+    };
+    // Another one has the run now, so the result is its own. The record stays:
+    // this run had a runner.
+    if matches!(spawn::holds(&dir, &own), Ok(Hold::Other)) {
+        return 0;
+    }
+    let program = Path::new(&spec.program).file_name().unwrap_or_default().to_string_lossy().into_owned();
+    room.fill(&dir, RunResult { v: spawn::VERSION, outcome: done.outcome, exit: done.exit, at_ms: super::now_ms(), tail: output.tail(), flags: Some(done.flags), clean: done.clean, role: spec.role, program });
+    spawn::forget(&dir);
     0
+}
+
+/// The run of this process.
+struct Run<'a> {
+    dir: &'a Path,
+    spec: &'a RunSpec,
+    own: &'a Claim,
+}
+
+/// What came of the work.
+struct Done {
+    outcome: Outcome,
+    exit: Option<i32>,
+    flags: Vec<String>,
+    clean: bool,
+}
+
+impl Done {
+    /// The agent did not start.
+    fn early(outcome: Outcome) -> Done {
+        Done { outcome, exit: None, flags: Vec::new(), clean: true }
+    }
 }
 
 /// A file as large as the result, so that a disk that is full later does not
@@ -126,19 +161,33 @@ impl Drop for Room {
     }
 }
 
-/// The result as text that fits in the room: the tail gets shorter from its start.
+/// The result as text that fits in the room: the tail gets shorter from its
+/// start, then flags go, but never all of them.
 fn fitted(mut result: RunResult) -> Vec<u8> {
     if let Outcome::Failed(why) | Outcome::Crashed(why) = &mut result.outcome {
-        *why = why.chars().filter(|c| !c.is_control()).take(300).collect();
+        *why = short(why);
     }
+    result.program = short(&result.program);
+    result.flags.iter_mut().flatten().for_each(|flag| *flag = short(flag));
     loop {
         let text = serde_json::to_vec(&result).unwrap_or_default();
-        if text.len() <= ROOM || result.tail.is_empty() {
+        if text.len() <= ROOM {
             return text;
+        }
+        if result.tail.is_empty() {
+            match &mut result.flags {
+                Some(flags) if flags.len() > 1 => flags.truncate(flags.len() / 2),
+                _ => return text,
+            }
+            continue;
         }
         let from = result.tail.char_indices().map(|(at, _)| at).find(|at| *at >= (text.len() - ROOM).div_ceil(6).max(1)).unwrap_or(result.tail.len());
         result.tail.drain(..from);
     }
+}
+
+fn short(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).take(300).collect()
 }
 
 /// What the worker printed.
@@ -226,19 +275,19 @@ impl Output {
 enum Ending {
     Exit(ExitStatus),
     Stopped,
+    /// The claim of this runner is gone, or another one's is in its place.
+    Unclaimed,
     OverTime,
     Lost(String),
 }
 
 /// Waits for `child`, with signs of life, until it ends, a stop file is
-/// there, or `limit_ms` (0: none) is over. Sleep does not count.
-fn wait(dir: &Path, child: &mut Child, limit_ms: u64, tree: &mut Tree, output: &Output) -> Ending {
+/// there, the claim is lost, or `limit_ms` (0: none) is over. Sleep does not
+/// count.
+fn wait(run: &Run, child: &mut Child, limit_ms: u64, tree: &mut Tree, signs: &mut Signs, output: &Output) -> Ending {
     let mut active = Duration::ZERO;
     let mut last = Instant::now();
-    let (mut look, mut grow) = (last, last);
-    let mut beat: Option<Instant> = None;
-    let mut helpers = Helpers::default();
-    let mut known = Vec::new();
+    let mut look = last;
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ending::Exit(status),
@@ -253,26 +302,62 @@ fn wait(dir: &Path, child: &mut Child, limit_ms: u64, tree: &mut Tree, output: &
         }
         if now >= look {
             look = now + LOOK;
-            if stopped(dir) {
+            if stopped(run.dir) {
                 return Ending::Stopped;
             }
-        }
-        let due = beat.is_none_or(|beat| now.duration_since(beat) >= BEAT);
-        if due || now >= grow {
-            grow = now + TREE;
-            let processes = tree.look();
-            let at_ms = super::now_ms();
-            // A new process is on the disk soon, so that a dead runner leaves nothing unknown.
-            if (due || processes != known) && spawn::swap(&dir.join(spawn::TREE), &TreeFile { at_ms, processes: processes.clone() }).is_ok() {
-                known = processes;
-            }
-            if due {
-                beat = Some(now);
-                let signs = Beat { bytes: output.bytes.load(SeqCst), cpu_ms: tree.cpu_ms(), helpers: helpers.cpu_ms(dir) };
-                let _ = spawn::swap(&dir.join(spawn::BEAT), &BeatFile { at_ms, beat: signs });
+            // A claim that cannot be read now is still there.
+            if matches!(spawn::holds(run.dir, run.own), Ok(Hold::Gone | Hold::Other)) {
+                return Ending::Unclaimed;
             }
         }
+        signs.write(run.dir, tree, output);
         std::thread::sleep(POLL);
+    }
+}
+
+/// Ends all that belongs to the run. It has no result before nothing is left:
+/// until then the run is alive.
+fn end(run: &Run, tree: &mut Tree, signs: &mut Signs, output: &Output) {
+    loop {
+        let helpers = super::helpers::procs(run.dir);
+        let left = tree.end(helpers.as_deref().unwrap_or_default(), END);
+        if left.is_empty() && helpers.is_ok() {
+            return;
+        }
+        signs.write(run.dir, tree, output);
+        std::thread::sleep(POLL);
+    }
+}
+
+/// The signs of life on the disk: `beat.json` and `tree.json`.
+#[derive(Default)]
+struct Signs {
+    grow: Option<Instant>,
+    beat: Option<Instant>,
+    helpers: Helpers,
+    known: Vec<Proc>,
+}
+
+impl Signs {
+    /// Writes what is due.
+    fn write(&mut self, dir: &Path, tree: &mut Tree, output: &Output) {
+        let now = Instant::now();
+        let due = self.beat.is_none_or(|beat| now.duration_since(beat) >= BEAT);
+        if !due && self.grow.is_some_and(|grow| now < grow) {
+            return;
+        }
+        self.grow = Some(now + TREE);
+        let processes = tree.look();
+        let at_ms = super::now_ms();
+        // A new process is on the disk soon, so that a dead runner leaves nothing unknown.
+        if (due || processes != self.known) && spawn::swap(&dir.join(spawn::TREE), &TreeFile { at_ms, processes: processes.clone() }).is_ok() {
+            self.known = processes;
+        }
+        if due {
+            self.beat = Some(now);
+            let beat = Beat { bytes: output.bytes.load(SeqCst), cpu_ms: tree.cpu_ms(), helpers: self.helpers.cpu_ms(dir) };
+            let _ = spawn::swap(&dir.join(spawn::BEAT), &BeatFile { at_ms, beat });
+        }
     }
 }
 
@@ -316,19 +401,22 @@ fn environment(command: &mut Command, spec: &RunSpec) {
     }
 }
 
-fn work(dir: &Path, spec: &RunSpec, tree: &mut Tree, output: &Arc<Output>) -> (Outcome, Option<i32>) {
+fn work(run: &Run, tree: &mut Tree, output: &Arc<Output>) -> Done {
+    let (dir, spec) = (run.dir, run.spec);
     if stopped(dir) {
-        return (Outcome::Stopped, None);
+        return Done::early(Outcome::Stopped);
     }
     let secrets = match open_secrets(dir, spec) {
         Ok(secrets) => secrets,
         // The Keeper asks before the start; the store was locked since.
-        Err(NoSecret::Locked(_)) => return (Outcome::Interrupted, None),
-        Err(why) => return (Outcome::Failed(why.to_string()), None),
+        Err(NoSecret::Locked(_)) => return Done::early(Outcome::Interrupted),
+        Err(why) => return Done::early(Outcome::Failed(why.to_string())),
     };
-    let (mut child, ended) = match agent(dir, spec, &secrets, output) {
+    let names: Vec<(String, String)> = secrets.iter().map(|secret| (secret.name.clone(), secret.value.clone())).collect();
+    let redactor = Redactor::new(&names);
+    let (mut child, ended) = match agent(dir, spec, &secrets, &redactor, output) {
         Ok(started) => started,
-        Err(why) => return (Outcome::Failed(why), None),
+        Err(why) => return Done::early(Outcome::Failed(redactor.text(&why))),
     };
     tree.follow(&child);
     if let Some(proc) = Proc::now(child.id(), "") {
@@ -337,29 +425,37 @@ fn work(dir: &Path, spec: &RunSpec, tree: &mut Tree, output: &Arc<Output>) -> (O
     if spec.priority == Priority::Low {
         process::set_priority(child.id(), process::Class::Background);
     }
-    let ending = wait(dir, &mut child, spec.limit_ms, tree, output);
+    let mut signs = Signs::default();
+    let ending = wait(run, &mut child, spec.limit_ms, tree, &mut signs, output);
     if !matches!(ending, Ending::Exit(_)) {
         let _ = child.kill();
     }
-    tree.end(&spec.never_stop, &super::helpers::procs(dir), END);
+    end(run, tree, &mut signs, output);
     // One that lives on may keep the pipe open for ever.
     let _ = ended.recv_timeout(DRAIN);
     let _ = child.try_wait();
+    // Nothing writes the report any more; the check may copy it.
+    let clean = || redactor.clean(&dir.join(spawn::REPORT), spawn::REPORT_MAX).is_ok();
+    let mut done = Done { outcome: Outcome::Stopped, exit: None, flags: Vec::new(), clean: clean() };
     match ending {
         Ending::Exit(status) => {
-            let outcome = outcome(status);
-            if outcome == Outcome::Good
+            (done.outcome, done.exit) = (outcome(status), status.code());
+            if done.outcome == Outcome::Good
                 && let Some(check) = &spec.check
             {
-                let flags = check_run(dir, spec, check, tree);
-                let _ = spawn::swap(&dir.join(spawn::CHECK), &CheckFile { flags });
+                match check_run(run, check, tree, &mut signs, &redactor) {
+                    Some(flags) => done.flags = flags,
+                    None => done.outcome = Outcome::Interrupted,
+                }
+                done.clean = clean();
             }
-            (outcome, status.code())
         }
-        Ending::Stopped => (Outcome::Stopped, None),
-        Ending::OverTime => (Outcome::OverTime, None),
-        Ending::Lost(why) => (Outcome::Crashed(why), None),
+        Ending::Stopped => {}
+        Ending::Unclaimed => done.outcome = Outcome::Interrupted,
+        Ending::OverTime => done.outcome = Outcome::OverTime,
+        Ending::Lost(why) => done.outcome = Outcome::Crashed(why),
     }
+    done
 }
 
 /// A secret of the run: its variable, its name, its value.
@@ -379,7 +475,7 @@ fn open_secrets(dir: &Path, spec: &RunSpec) -> Result<Vec<Secret>, NoSecret> {
 }
 
 /// Starts the program of the run; its output goes to `out.log`.
-fn agent(dir: &Path, spec: &RunSpec, secrets: &[Secret], output: &Arc<Output>) -> Result<(Child, Receiver<()>), String> {
+fn agent(dir: &Path, spec: &RunSpec, secrets: &[Secret], redactor: &Redactor, output: &Arc<Output>) -> Result<(Child, Receiver<()>), String> {
     let failed = |what: &str, e: io::Error| format!("{what}: {e}");
     let mut command = Command::new(program(&spec.program)?);
     command.args(&spec.args).current_dir(&spec.cwd).no_window();
@@ -397,8 +493,7 @@ fn agent(dir: &Path, spec: &RunSpec, secrets: &[Secret], output: &Arc<Output>) -
     // of the pipe, is gone after the start.
     let child = canvas_sys::spawn::spawn_tied(command).map_err(|e| failed(&spec.program, e))?;
     let log = canvas_sys::fs::create_private(&dir.join(spawn::LOG)).ok();
-    let names: Vec<(String, String)> = secrets.iter().map(|secret| (secret.name.clone(), secret.value.clone())).collect();
-    Ok((child, output.keep(reader, Redactor::new(&names), log)))
+    Ok((child, output.keep(reader, redactor.clone(), log)))
 }
 
 fn outcome(status: ExitStatus) -> Outcome {
@@ -429,46 +524,48 @@ fn from_outside(status: ExitStatus) -> bool {
     }
 }
 
-const NO_CHECK: &str = "the check did not run";
-
 /// Runs the check program over a finished run: one flag on each line that it
-/// prints. Its own failure is a flag too.
-fn check_run(dir: &Path, spec: &RunSpec, check: &Program, tree: &mut Tree) -> Vec<String> {
+/// prints. Its own failure is a flag too. `None`: the claim was lost.
+fn check_run(run: &Run, check: &Program, tree: &mut Tree, signs: &mut Signs, redactor: &Redactor) -> Option<Vec<String>> {
+    let dir = run.dir;
     let started = || -> Result<(Child, Receiver<()>, Arc<Output>), String> {
         let (name, args) = check.program.split_first().ok_or("no program")?;
-        let run = dir.to_string_lossy();
+        let folder = dir.to_string_lossy();
         let mut command = Command::new(program(name)?);
-        command.args(args.iter().map(|arg| arg.replace("{run}", &run))).current_dir(dir).no_window().stdin(Stdio::null()).stderr(Stdio::null());
-        environment(&mut command, spec);
+        command.args(args.iter().map(|arg| arg.replace("{run}", &folder))).current_dir(dir).no_window().stdin(Stdio::null()).stderr(Stdio::null());
+        environment(&mut command, run.spec);
         let (reader, writer) = io::pipe().map_err(|e| e.to_string())?;
         command.stdout(writer);
         command.die_with_parent();
         let child = canvas_sys::spawn::spawn_tied(command).map_err(|e| e.to_string())?;
         let output = Arc::new(Output::default());
-        let ended = output.keep(reader, Redactor::default(), None);
+        let ended = output.keep(reader, redactor.clone(), None);
         Ok((child, ended, output))
     };
-    let Ok((mut child, ended, output)) = started() else { return vec![NO_CHECK.into()] };
+    let Ok((mut child, ended, output)) = started() else { return Some(vec![NO_CHECK.into()]) };
     tree.follow(&child);
     let limit_ms = if check.limit_ms == 0 { 60_000 } else { check.limit_ms };
-    let ending = wait(dir, &mut child, limit_ms, tree, &output);
+    let ending = wait(run, &mut child, limit_ms, tree, signs, &output);
     let _ = child.kill();
-    tree.end(&spec.never_stop, &[], END);
+    end(run, tree, signs, &output);
     let _ = ended.recv_timeout(DRAIN);
     let _ = child.try_wait();
     match ending {
-        Ending::Exit(status) if status.success() => output.tail().lines().map(|line| line.trim().to_owned()).collect(),
-        _ => vec![NO_CHECK.into()],
+        Ending::Exit(status) if status.success() => Some(output.tail().lines().map(|line| line.trim().to_owned()).collect()),
+        Ending::Unclaimed => None,
+        _ => Some(vec![NO_CHECK.into()]),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use canvas_model::works::keeper::state::Role;
+
     use super::*;
     use crate::works::testing::Temp;
 
     fn result(tail: String) -> RunResult {
-        RunResult { v: 1, outcome: Outcome::Crashed("x".repeat(5_000)), exit: Some(1), at_ms: 5, tail }
+        RunResult { v: 1, outcome: Outcome::Crashed("x".repeat(5_000)), exit: Some(1), at_ms: 5, tail, flags: Some(vec!["\"→".repeat(2_000); 40]), clean: true, role: Role::default(), program: "claude".into() }
     }
 
     #[test]
@@ -477,7 +574,10 @@ mod tests {
             let text = fitted(result(tail.clone()));
             assert!(text.len() <= ROOM, "{}", text.len());
             let back: RunResult = serde_json::from_slice(&text).unwrap();
-            assert!(tail.ends_with(&back.tail) && (tail.is_empty() || back.tail.len() > 1_000), "{}", back.tail.len());
+            assert!(tail.ends_with(&back.tail) && back.flags.is_some_and(|flags| !flags.is_empty()), "flags never go away");
+            let text = fitted(RunResult { flags: Some(vec![]), ..result(tail.clone()) });
+            let back: RunResult = serde_json::from_slice(&text).unwrap();
+            assert!(text.len() <= ROOM && (tail.is_empty() || back.tail.len() > 1_000), "{}", back.tail.len());
         }
     }
 

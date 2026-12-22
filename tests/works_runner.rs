@@ -543,13 +543,15 @@ fn a_run_whose_order_cannot_be_read_is_not_killed() {
     assert!(!agent.runs());
 }
 
-/// Only where another user's process can be named: nobody can end it.
+/// Only where this user can start a process that it cannot end (`sudo`
+/// without a password, as on GitHub).
 #[cfg(target_os = "linux")]
 #[test]
 fn a_run_with_a_process_that_does_not_end_is_not_dead() {
     let t = Sandbox::new();
-    if process::current_user_id().unwrap() == process::process_user_id(1).unwrap() {
-        eprintln!("not for the user of the first process");
+    let sudo = |args: &[&str]| std::process::Command::new("sudo").arg("-n").args(args).stdin(std::process::Stdio::null()).spawn();
+    if !sudo(&["true"]).and_then(|mut child| child.wait()).is_ok_and(|status| status.success()) {
+        eprintln!("no sudo without a password here");
         return;
     }
     let dir = t.prepare(family(&t));
@@ -559,8 +561,14 @@ fn a_run_with_a_process_that_does_not_end_is_not_dead() {
     t.until("the tree on the disk", || std::fs::read_to_string(dir.join("child.json")).ok());
     assert!(process::kill_if(claim.pid, &claim.identity));
     t.until("the end of the runner", || (!process::is(claim.pid, &claim.identity)).then_some(()));
-    std::fs::write(dir.join("tree.json"), json!({"at_ms": 0, "processes": [{"pid": 1, "identity": process::identity(1), "name": "init"}]}).to_string()).unwrap();
-    assert!(unknown(&spawn::look(&dir)), "{:?}", spawn::look(&dir));
+    let mut root = sudo(&["sleep", "60"]).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    std::fs::write(dir.join("tree.json"), json!({"at_ms": 0, "processes": [{"pid": root.id(), "identity": process::identity(root.id()), "name": "sudo"}]}).to_string()).unwrap();
+    let (fact, kill) = (spawn::look(&dir), spawn::kill(&dir));
+    sudo(&["kill", &root.id().to_string()]).unwrap().wait().unwrap();
+    root.wait().unwrap();
+    assert!(unknown(&fact) && kill.is_err(), "{fact:?}");
+    assert_eq!(spawn::look(&dir), RunFact::Dead);
 }
 
 #[test]
