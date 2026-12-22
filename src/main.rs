@@ -284,6 +284,16 @@ REVIEW FOLLOW-UPS (a canvas-wide agent messages the authors of PRs you reviewed;
   atelier review list [--format json]
                                         reviews, their messages, watched conversations and requests
 
+FACTORIES (a group's work done by agents, from its .canvas/factory.yaml)
+  atelier factory status         every connected factory: its state and what is wrong
+  atelier factory request TEXT   a new request for the factory
+  atelier factory pause|resume|stop
+                                        pause: runs finish; stop: runs end too
+  atelier factory hold TODO WHY  a step waits until a person releases it
+  atelier factory stop --emergency [FACTORY]
+                                        ends every worker now, also with no service
+                                        (--factory NAME picks one when there are more)
+
 AUTOMATIONS (scheduled tasks defined by manifests; folder: --dir, ATELIER_AUTOMATIONS,
              the canvas setting, or <home>/automations)
   atelier automations [list]     every automation: task state, last result, report, drift
@@ -725,7 +735,7 @@ fn real_main() -> Result<()> {
             let options = canvas_agents::todos_cli::options_with_canvas(words, &args.rest, args.canvas.as_deref());
             canvas_agents::todos_cli::run(&instance.home, words, &options, &args.flags)
         }
-        ["factory", words @ ..] => canvas_agents::works::cli::run(&instance.home, words, &args.flags),
+        ["factory", words @ ..] => canvas_agents::works::cli::run(&instance.home, words, &args.flags, option("factory")),
         ["note", words @ ..] => canvas_agents::notes_cli::run(&instance.home, words, &args.rest, &args.flags),
         ["pr", "track", url] => prs_cli::track(&instance.home, url, option("session"), option("title")),
         ["pr", "untrack", url] => prs_cli::untrack(&instance.home, url),
