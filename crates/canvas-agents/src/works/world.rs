@@ -43,16 +43,8 @@ const VERSION: u32 = 1;
 /// In the folder of a run: its group's folder before it.
 const BEFORE: &str = "before.json";
 
-/// Deletes the look before each run that is not active any more: it has a line
-/// for each file of the folder. `active`: from the state on the disk.
-pub(super) fn drop_looks(factory: &Path, active: &BTreeSet<String>) {
-    for dir in spawn::all(factory).unwrap_or_default() {
-        if dir.file_name().is_some_and(|id| !active.contains(&*id.to_string_lossy())) {
-            // One that stays is tried again in an hour.
-            let _ = std::fs::remove_file(dir.join(BEFORE));
-        }
-    }
-}
+/// A look that is younger can be of a run that `active` does not have yet.
+const LOOK_STAYS: Duration = Duration::from_secs(10 * 60);
 /// Keys of effects that a store remembers.
 const MAX_APPLIED: usize = 500;
 /// The largest named file that is hashed.
@@ -1123,6 +1115,19 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Deletes the look before each run that is not active any more: it has a line
+/// for each file of the folder. `active`: from the state on the disk.
+pub(super) fn drop_looks(factory: &Path, active: &BTreeSet<String>) {
+    for dir in spawn::all(factory).unwrap_or_default() {
+        let look = dir.join(BEFORE);
+        let old = std::fs::metadata(&look).and_then(|meta| meta.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LOOK_STAYS));
+        if old && dir.file_name().is_some_and(|id| !active.contains(&*id.to_string_lossy())) {
+            // One that stays is tried again in an hour.
+            let _ = std::fs::remove_file(look);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use canvas_model::todos::Status;
@@ -1140,6 +1145,22 @@ mod tests {
         // The first clock stood still.
         assert!(looked.due(METER_EVERY, looked.1 + 8 * 3_600_000));
         assert!(!looked.due(METER_EVERY, looked.1 - 3_600_000), "a clock that goes back is no sleep");
+    }
+
+    #[test]
+    fn the_look_before_a_run_goes_when_the_run_is_over() {
+        let temp = Temp::new("drop-looks");
+        let look = |id: &str| temp.join("runs").join(id).join(BEFORE);
+        for id in ["over", "active", "new"] {
+            std::fs::create_dir_all(look(id).parent().unwrap()).unwrap();
+            std::fs::write(look(id), "{}").unwrap();
+            if id != "new" {
+                std::fs::File::options().write(true).open(look(id)).unwrap().set_modified(SystemTime::now() - Duration::from_secs(7_200)).unwrap();
+            }
+        }
+        drop_looks(&temp, &BTreeSet::from(["active".to_owned()]));
+        assert!(!look("over").exists() && look("active").exists());
+        assert!(look("new").exists(), "it can be of a run that began after the state was read");
     }
 
     /// The todo book of a test.

@@ -1076,6 +1076,7 @@ mod tests {
             control("f", ControlAct::Resume),
             control("f", ControlAct::EndEmergency),
             control("f", ControlAct::Claim { resource: "screen".into(), until_ms: 9 }),
+            Op::Example { group: "g1".into(), id: "todo-bot".into() },
         ];
         for via in [Via::Agent("s1".into()), Via::Terminal] {
             for op in &ops {
@@ -1088,7 +1089,7 @@ mod tests {
         assert!(ops.iter().all(|op| allowed(op, &Via::Window).is_ok()));
         // Over TCP with the common token: the first six and the last ones.
         let refused: Vec<bool> = ops.iter().map(|op| allowed(op, &Via::Network).is_err_and(|why| why == WHERE)).collect();
-        assert_eq!(refused, [true, true, true, true, true, true, false, true, false, true, false], "a resume is looked at with the state");
+        assert_eq!(refused, [true, true, true, true, true, true, false, true, false, true, false, true], "a resume is looked at with the state");
         assert!(allowed(&Op::Offer { factory: factory.clone(), kind: "spacing".into(), accept: false }, &Via::Network).is_ok());
     }
 
