@@ -1605,7 +1605,7 @@ mod tests {
         let refused = applied(&mut hub, &home, &r, TodoOp::Update(Box::new(todos::TodoUpdate { id: "DEC-1".into(), body: Some("x".repeat(2_000)), ..Default::default() })), &you, run()).result.unwrap_err();
         assert!(refused.contains("would grow beyond"), "{refused}");
         assert_eq!(hub.book, book, "refused: nothing changed");
-        assert_eq!(crate::todos_cli::load(&home, "c1"), book, "nor stored");
+        assert_eq!(crate::todos_cli::load(&home, "c1"), *book, "nor stored");
         // Over the budget (a smaller one now), changes that do not grow it still go through.
         hub.budget = Some(10);
         assert!(applied(&mut hub, &home, &r, add("More"), &you, run()).result.is_err());
@@ -1727,7 +1727,7 @@ mod tests {
         });
         let stored = crate::todos_cli::load(&home, "c2");
         assert_eq!(stored.todos.len(), 100);
-        assert_eq!(lock(&hub).book, stored, "and the open book has them");
+        assert_eq!(*lock(&hub).book, stored, "and the open book has them");
         let _ = std::fs::remove_dir_all(home);
     }
 
