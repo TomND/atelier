@@ -75,8 +75,9 @@ fn run<U: Ui>(instance: &Instance, folder: &Path, canvas: &Path, args: &[String]
     ui.wait("the name of the group", SECS, |t| t.contains("New group"))?;
     ui.send(b"\x15")?;
     ui.send(b"Helper\r")?;
-    ui.wait("the folder of the group", SECS, |t| t.contains("Choose a folder") || t.contains("folder"))?;
-    ui.send(b"\x13")?;
+    ui.wait("the folder of the group", SECS, |t| t.contains("Folder for “Helper”"))?;
+    ui.send(folder.display().to_string().as_bytes())?;
+    ui.send(b"\r")?;
     let end = Instant::now() + SECS;
     while !super::load(canvas).is_ok_and(|doc| doc.groups.iter().any(|g| g.name == "Helper" && g.folder.as_deref().is_some_and(|f| Path::new(f).ends_with("helper")))) {
         ensure!(Instant::now() < end, "the group has no folder\n{}", ui.text());
