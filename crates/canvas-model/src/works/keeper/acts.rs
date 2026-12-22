@@ -134,7 +134,15 @@ impl Core<'_> {
         }
     }
 
-    fn learn(&mut self, kind: &str, lane: Lane, good: bool) {
+    /// A verdict about the finished work of `rec`, from the todo book.
+    pub(super) fn learn_from(&mut self, rec: &queue::ItemRec, item: &queue::WorkItem, good: bool) {
+        // Without a result of the factory it says nothing about its work.
+        if rec.finished.is_some() {
+            self.learn(&kind_of(rec, Some(item)), rec.finished_lane.unwrap_or(Lane::Show), good);
+        }
+    }
+
+    pub(super) fn learn(&mut self, kind: &str, lane: Lane, good: bool) {
         if let Some(Offer { kind, from, to }) = self.s.learned.answer(kind, lane, good) {
             let word = |lane: Lane| match lane {
                 Lane::Do => "done without you",
@@ -180,10 +188,13 @@ impl Core<'_> {
             if let Some(rec) = self.s.items.get_mut(&ask.new.todo) {
                 rec.yes = None;
             }
+            // "Not now" is too late for work that is finished: its own
+            // question ("is this right?") waits for the person.
+            let finished = self.s.items.get(&ask.new.todo).is_some_and(|r| r.finished.is_some());
             // "Not now" and "Cancel it" need no new question; a yes does.
             if known
                 && ask.new.key.starts_with(&format!("{KEEPER_KEYS}start:"))
-                && let Some(answer) = ask.answer.as_ref().filter(|a| matches!(a.choice, Some(1 | 2)))
+                && let Some(answer) = ask.answer.as_ref().filter(|a| a.choice == Some(2) || (a.choice == Some(1) && !finished))
             {
                 last_words.push((AskedRec { new: ask.new.clone(), why: AskWhy::Start, of: ask.new.todo.clone(), ..AskedRec::default() }, answer.choice, answer.text.trim().to_owned()));
             }
@@ -290,7 +301,8 @@ impl Core<'_> {
                 // person's own act; every other key is the Keeper's.
                 let key = format!("accepted:{id}:{seq}");
                 (rec.finished, rec.finished_lane) = (Some(key.clone()), Some(Lane::Do));
-                self.effect(&key, What::Todo(vec![TodoOp::Done { id: id.clone(), note: Some(note("Accepted.")), proof: Vec::new() }]));
+                let (said, proof) = (note(&format!("Accepted: {}", super::cut(&rec.said, 300))), rec.proofs.iter().rev().take(20).cloned().collect());
+                self.effect(&key, What::Todo(vec![TodoOp::Done { id: id.clone(), note: Some(said), proof }]));
                 self.learn(&kind, Lane::Ask, true);
             }
             (AskWhy::Finished, Some(1) | None) => {

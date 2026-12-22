@@ -15,8 +15,8 @@ use canvas_model::works::keeper::queue::Waits;
 use canvas_model::works::keeper::resources::{Free, free};
 use canvas_model::works::keeper::rounds::shown;
 use canvas_model::works::keeper::spec::{EngineFile, GuardSpec, Watch};
-use canvas_model::works::keeper::state::{Facts, KeeperState, Outcome, Phase, Role, RunRec};
-use canvas_model::works::keeper::trust::parts;
+use canvas_model::works::keeper::state::{Engine, Facts, KeeperState, Outcome, Phase, Role, RunRec, Stop};
+use canvas_model::works::keeper::trust::{parts, readable};
 use canvas_model::works::keeper::when::{local_minute, slot};
 use canvas_model::works::keeper::{Clock, DAY, MIN, brief, file};
 use canvas_model::works::{
@@ -78,6 +78,8 @@ pub struct PageInput {
     pub todos: Vec<Todo>,
     /// Waiting messages.
     pub messages: Vec<NeedView>,
+    /// Something that can need the person could not be read.
+    pub needs_unknown: bool,
 }
 
 /// A look of the Keeper older than this is not "now".
@@ -224,6 +226,7 @@ impl PageInput {
             todos,
             // A factory has none: its workers ask, they do not write mail.
             messages: Vec::new(),
+            needs_unknown: view.asks.is_err() || around.book.is_none(),
         }
     }
 }
@@ -302,6 +305,7 @@ fn standing(facts: &Facts, clock: &Clock) -> Vec<StandingView> {
         until_ms: one.until_ms,
         uses: one.used.len() as u32,
         last_ms: one.used.last().map_or(0, |used| used.at_ms),
+        per_day: one.per_day,
     })
     .collect()
 }
@@ -379,18 +383,25 @@ impl Seen<'_> {
         let file = &self.facts.file;
         let floor = file.more.guards.iter().find(|guard| self.state.guards.get(&guard.id).is_some_and(|rec| rec.level == GuardLevel::Floor));
         if let Some(guard) = floor {
-            return (RunState::Held, format!("No new work: {} ({}).", guard_name(guard), self.guard_text(guard)));
+            // Its number is on Health: here it would be another sentence at each look.
+            return (RunState::Held, if self.facts.guards.get(&guard.id).copied().flatten().is_some() { format!("There is too little {}: see Health.", guard_name(guard)) } else { format!("Nobody can say how much {} there is: see Health.", guard_name(guard)) });
         }
         let held = self.programs().into_iter().find_map(|program| self.holds(&program).map(|(why, until)| (program, why, until)));
         if let Some((program, why, until)) = held {
             let again = until.map(|at| format!(" It goes on at {}.", time(at, &self.clock))).unwrap_or_default();
             return (RunState::Held, format!("{program}: {}.{again}", why.trim_end_matches('.')));
         }
-        match self.waits().len() {
-            0 => (RunState::Idle, view.summary.clone()),
-            1 => (RunState::Idle, "Nothing runs, and 1 piece of work waits.".into()),
-            n => (RunState::Idle, format!("Nothing runs, and {n} pieces of work wait.")),
+        let waits = self.waits();
+        match (waits.first(), waits.len()) {
+            (None, _) => (RunState::Idle, view.summary.clone()),
+            (Some(one), 1) => (RunState::Idle, format!("1 piece of work waits: {}.", one.why.trim_end_matches('.'))),
+            (Some(one), n) => (RunState::Idle, format!("{n} pieces of work wait. The first: {}.", one.why.trim_end_matches('.'))),
         }
+    }
+
+    /// Nothing new starts until a person changes that.
+    fn halted(&self) -> bool {
+        self.state.emergency || self.state.engine != Engine::Running || self.facts.stop != Stop::No
     }
 
     /// The agent programs of the file.
@@ -510,6 +521,17 @@ impl Seen<'_> {
             // The Keeper asks "Keep it?" as a question of its own.
             one.keep_it = false;
             one.can.retain(|act| *act != LoopAct::Keep);
+            if self.halted() {
+                // It has no next run, and what does not run now is not late.
+                (one.next_ms, one.late_ms, one.missed) = (0, 0, 0);
+                // Resume is for a loop that is paused itself: here the factory is.
+                if one.state != LoopState::Paused {
+                    one.can.retain(|act| *act != LoopAct::Resume);
+                }
+                if one.state != LoopState::Failed {
+                    one.state = LoopState::Paused;
+                }
+            }
         }
         list
     }
@@ -652,7 +674,7 @@ fn read_offer(folder: &Path, path: &Path) -> Offer {
     // Its size is checked by the reader of the approval, which comes first.
     match world::to_approve(folder) {
         Ok((spec, hashes, fingerprint)) => {
-            let lines = parts(&spec, &hashes).into_iter().map(|part| format!("{}: {}", part.what, part.fields.join(" · "))).collect();
+            let lines = parts(&spec, &hashes).into_iter().map(|part| readable(&part)).collect();
             let findings = std::fs::read(path).map(|bytes| file::parse(&String::from_utf8_lossy(&bytes)).findings).unwrap_or_default();
             Offer { fingerprint, parts: lines, findings }
         }
@@ -794,6 +816,7 @@ mod tests {
             todos_unknown,
             todos,
             messages,
+            needs_unknown,
         } = input;
         let HealthView { links, repairs, budgets, guards, kept_places } = health;
         [
@@ -838,6 +861,7 @@ mod tests {
             ("todos_unknown", *todos_unknown),
             ("todos", !todos.is_empty()),
             ("messages", !messages.is_empty()),
+            ("needs_unknown", *needs_unknown),
         ]
         .into()
     }
@@ -895,7 +919,7 @@ mod tests {
         // The service adds the questions of sources; no program writes messages.
         assert_eq!(empty, ["messages", "source_asks"]);
         let only_watched: Vec<&str> = all[0].iter().filter(|(_, there)| !**there).map(|(name, _)| *name).collect();
-        assert_eq!(only_watched, ["controls", "messages", "source_asks", "todos_unknown"]);
+        assert_eq!(only_watched, ["controls", "messages", "needs_unknown", "source_asks", "todos_unknown"]);
 
         assert_eq!((engine.name.as_str(), engine.round_label.as_str(), engine.goals_limit), ("Paint app", "Review", 7));
         assert_eq!((engine.runs[0].title.as_str(), engine.runs[0].stage.as_str(), engine.runs[0].tries), ("Todo PNT-1", "Build", 1));
@@ -941,12 +965,36 @@ mod tests {
         low.guards.insert("disk".into(), Some(4.0));
         let guard = GuardRec { level: GuardLevel::Floor, ..GuardRec::default() };
         let input = plain(&view(KeeperState { guards: [("disk".to_owned(), guard)].into(), ..KeeperState::default() }, low));
-        assert_eq!((input.state, input.summary.as_str()), (RunState::Held, "No new work: free space (4.0 GB, and the floor is 10 GB)."));
+        assert_eq!((input.state, input.summary.as_str()), (RunState::Held, "There is too little free space: see Health."));
         assert!(input.health.guards.iter().any(|guard| !guard.ok));
+        // The reason of the work itself, not a guess.
+        let mut waiting = facts();
+        waiting.items = vec![item("PNT-1")];
+        let aside = ItemRec { stage: "build".into(), aside: Some("you said not now".into()), ..ItemRec::default() };
+        let input = plain(&view(KeeperState { items: [("PNT-1".to_owned(), aside)].into(), ..KeeperState::default() }, waiting));
+        assert_eq!((input.state, input.waits.len()), (RunState::Idle, 1));
+        assert!(input.summary.starts_with("1 piece of work waits: it is put aside: you said not now"), "{}", input.summary);
         // Without its engine nobody knows more, and the page says it.
         let failed = plain(&View { state: RunState::Failed, summary: "Another engine runs it.".into(), keeper: None, facts: None, unread: "Another engine runs it.".into(), asks: Err("Another engine runs it.".into()), ..idle });
         assert_eq!((failed.state, failed.stages.len(), failed.gaps.len()), (RunState::Failed, 0, 2), "{:?}", failed.gaps);
+        assert!(failed.needs_unknown && !input.needs_unknown);
         assert!(failed.health.links.iter().any(|link| link.name == "keeper" && link.state == LinkState::Bad));
+    }
+
+    #[test]
+    fn a_factory_that_is_stopped_has_no_next_run_and_nothing_late() {
+        let late = |engine: Engine, stop: Stop| {
+            let loops = spec().base.loops.iter().map(|one| (one.id.clone(), LoopRecord { last_ms: Some(NOW - 40 * DAY), results: vec![LoopResult { at_ms: NOW - 40 * DAY, word: LoopWord::Nothing, ..LoopResult::default() }], ..LoopRecord::default() })).collect();
+            let old = View { reg: Registration { connected_ms: NOW - 50 * DAY, ..reg() }, ..view(KeeperState { engine, loops, ..KeeperState::default() }, Facts { file: spec(), approved: true, stop, ..Facts::default() }) };
+            plain(&old)
+        };
+        let runs = late(Engine::Running, Stop::No);
+        assert!(runs.loops.iter().any(|one| matches!(one.state, LoopState::Late | LoopState::Missed)), "{:?}", runs.loops);
+        let paused = Engine::Paused { by: "you".into(), why: String::new(), since_ms: NOW };
+        for input in [late(paused, Stop::No), late(Engine::Running, Stop::Now)] {
+            assert!(input.loops.iter().all(|one| one.state == LoopState::Paused && (one.next_ms, one.late_ms, one.missed) == (0, 0, 0) && !one.can.contains(&LoopAct::Resume)), "{:?}", input.loops);
+            assert!(!input.wrong.iter().any(|one| one.id.starts_with("loop:")), "{:?}", input.wrong);
+        }
     }
 
     #[test]

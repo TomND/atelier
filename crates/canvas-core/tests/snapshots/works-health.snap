@@ -20,10 +20,10 @@
                                  │ ✗ Dark theme          Build · try 2 of 3  │ ! memory
                                  │   The test "dark grid" fails.             │   3 of 4 GB free · holds new work
                                  │                                           │
-                                 │ RUNNING NOW 3                             │
-                                 │ ▶ The dark theme hides the grid           │
-                                 │   Build · 9m                              │
-                                 │ ▶ The color picker closes too early       │
+                                 │ RUNNING NOW 3                             │ FROM ANOTHER ENGINE
+                                 │ ▶ The dark theme hides the grid           │ Did another engine run this factory? Its
+                                 │   Build · 9m                              │ handover file says what it did.
+                                 │ ▶ The color picker closes too early       │ [Take over]
                                  │   Check · 12m                             │
                                  │ ▶ Broken links                Check · 2m  │
                                  │

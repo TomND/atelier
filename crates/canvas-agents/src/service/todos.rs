@@ -371,6 +371,36 @@ pub(crate) fn with_book<R>(shared: &Shared, canvas: &str, f: impl FnOnce(&mut To
     Ok(result)
 }
 
+/// [`with_book`] for a caller that repeats its change until it is on the
+/// disk: also why the book is not there yet, if so. Each call tries the write
+/// again, and the errors are the caller's to tell.
+pub(super) fn with_book_on_disk<R>(shared: &Shared, canvas: &str, f: impl FnOnce(&mut TodoBook) -> Result<R, String>) -> Result<(R, Option<String>), String> {
+    let home = &shared.instance.home;
+    let (result, shown, errors) = change_book(&shared.todos, &shared.todos_writer, home, canvas, f)?;
+    if shown {
+        super::passive::send_snapshot_now(shared, None);
+    }
+    Ok((result, not_on_disk(&shared.todos, home, canvas, &errors)))
+}
+
+/// Why the book of `canvas` in the memory is not the one on the disk.
+fn not_on_disk(hub: &Mutex<Hub>, home: &Path, canvas: &str, errors: &[String]) -> Option<String> {
+    let path = crate::todos_cli::book_path(home, canvas);
+    lock(hub).unwritten_book(&path)?;
+    let name = path.display().to_string();
+    Some(errors.iter().find(|error| error.contains(&name)).cloned().unwrap_or_else(|| "the todo book is being written".into()))
+}
+
+/// Lines of `log.jsonl` for changes that did not come as an operation of a
+/// person or a session.
+pub(super) fn log_lines_of(shared: &Shared, canvas: &str, lines: Vec<serde_json::Value>) {
+    let path = crate::todos_cli::todos_dir(&shared.instance.home, canvas).join("log.jsonl");
+    lock(&shared.todos).pending.log.extend(lines.into_iter().map(|line| (path.clone(), line.to_string())));
+    for error in flush(shared) {
+        log(&shared.instance, &format!("todos: {error}"));
+    }
+}
+
 /// [`with_book`] without the windows: the answer of `f`, whether the book
 /// held changed, and what could not be written.
 pub(super) fn change_book<R>(hub: &Mutex<Hub>, writer: &Mutex<()>, home: &Path, canvas: &str, f: impl FnOnce(&mut TodoBook) -> Result<R, String>) -> Result<(R, bool, Vec<String>), String> {
@@ -815,6 +845,26 @@ pub(super) fn window_op(hub: &mut Hub, home: &Path, routing: &Routing, value: &s
     (outcome.result.err().map(|why| format!("Todo change refused: {why}")), outcome.events)
 }
 
+/// As [`window_op`], for a window that shows another canvas than the one that
+/// was opened last: its own book gets the change.
+fn window_op_elsewhere(shared: &Shared, routing: &Routing, value: &serde_json::Value, now: u64) -> (Option<String>, Vec<Event>) {
+    let op = match serde_json::from_value::<TodoOp>(value["op"].clone()) {
+        Ok(op) => op,
+        Err(error) => return (Some(format!("Todo change not understood by the service ({error}): restart the service after updating Atelier")), Vec::new()),
+    };
+    let me = Actor::human();
+    let op = resolve_groups(routing, op);
+    let ctx = Ctx { now, groups: group_names(routing), live: Some(live_sessions(shared, routing)), sessions: session_names(routing), facts: facts_for(shared, routing, Some(&op), false), ..Default::default() };
+    let made = with_book(shared, &routing.canvas, |book| {
+        let applied = book.apply(op, &me, &ctx)?;
+        Ok(applied.events.iter().map(|event| Event { canvas: routing.canvas.clone(), ..bus_event(book, routing, &me, event, 0) }).collect::<Vec<_>>())
+    });
+    match made {
+        Ok(events) => (None, events),
+        Err(why) => (Some(format!("Todo change refused: {why}")), Vec::new()),
+    }
+}
+
 /// A window's todo action (false: `value` is none). Applied now, not on
 /// the bus loop's next pass; every window gets the new book at once, and a
 /// refusal goes back to the window that asked (with the book as it is, so
@@ -824,9 +874,28 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
         return false;
     }
     let routing = lock(&shared.routing).clone();
-    let live = live_sessions(shared, &routing);
-    let facts = facts_for(shared, &routing, serde_json::from_value(value["op"].clone()).ok().as_ref(), false);
-    let (refused, events) = window_op(&mut lock(&shared.todos), &shared.instance.home, &routing, value, Some(live), facts, now_ms());
+    let own = super::works_page::routing_of(shared, client.id);
+    // A page that shows a canvas can change its book, also when another one was
+    // opened last. The todo panel shows the last one only, and names no request.
+    let asked = value["request"].as_str().filter(|r| !r.is_empty());
+    // Any program of this user can open this connection; a run of a factory is
+    // no person: its "Good" would be a verdict on its own work.
+    let run = client.peer_pid.and_then(|pid| crate::works::helpers::run_of(&shared.instance.home, pid));
+    let (refused, events) = if run.is_some() {
+        (Some("Todo change refused: only a person does this in a window; a run of a factory uses `atelier todo`".to_owned()), Vec::new())
+    } else if asked.is_some() && own.canvas != routing.canvas && value["canvas"].as_str() == Some(own.canvas.as_str()) && crate::doc::valid_canvas_id(&own.canvas) {
+        window_op_elsewhere(shared, &own, value, now_ms())
+    } else {
+        let live = live_sessions(shared, &routing);
+        let facts = facts_for(shared, &routing, serde_json::from_value(value["op"].clone()).ok().as_ref(), false);
+        window_op(&mut lock(&shared.todos), &shared.instance.home, &routing, value, Some(live), facts, now_ms())
+    };
+    // The Factory page waits for the answer to exactly this change.
+    if let Some(request) = asked {
+        let said = canvas_model::works::Msg::Answer { request: request.to_owned(), ok: refused.is_none(), message: refused.clone().unwrap_or_default() };
+        client.send(ServiceMsg::Works { json: serde_json::to_string(&said).unwrap_or_default() });
+        super::works_page::wake(shared);
+    }
     // Written after the lock is released (R2-C-02); the window is told when it could not be (R3-B-03).
     let errors = flush(shared);
     for error in &errors {
@@ -839,7 +908,9 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     match refused {
         Some(notice) => {
             log(&shared.instance, &format!("todo {} from a window: {notice}", value["op"]["op"].as_str().unwrap_or("?")));
-            client.send(ServiceMsg::Error { id: None, message: notice });
+            if asked.is_none() {
+                client.send(ServiceMsg::Error { id: None, message: notice });
+            }
             super::passive::send_snapshot_now(shared, Some(client.as_ref()));
         }
         None => super::passive::send_snapshot_now(shared, None),
@@ -906,7 +977,7 @@ fn follow_prs(hub: &mut Hub, home: &Path, routing: &Routing, merged: &[PrRef], k
         let ops = if closed && !judged {
             vec![TodoOp::Done { id, note: Some(said), proof }]
         } else {
-            let submit = (closed && todo.status == Status::InProgress).then(|| TodoOp::Submit { id: id.clone(), pr: None, summary: Some(said) });
+            let submit = (closed && todo.status == Status::InProgress).then(|| TodoOp::Submit { id: id.clone(), pr: None, summary: Some(said), proof: Vec::new() });
             proof.into_iter().map(|proof| TodoOp::AddProof { id: id.clone(), proof }).chain(submit).collect()
         };
         finish.push(ops);
@@ -1178,7 +1249,7 @@ mod tests {
         }
         let s1 = Actor::agent("s1", "Fix flaky test");
         applied(&mut hub, &home, &r, TodoOp::Claim { id: "DEC-001".into(), force: false, session: None }, &s1, run());
-        applied(&mut hub, &home, &r, TodoOp::Submit { id: "DEC-001".into(), pr: Some("https://github.com/O/R/pull/4".into()), summary: None }, &s1, run());
+        applied(&mut hub, &home, &r, TodoOp::Submit { id: "DEC-001".into(), pr: Some("https://github.com/O/R/pull/4".into()), summary: None, proof: Vec::new() }, &s1, run());
         assert!(std::fs::read_to_string(&mirror).unwrap().contains("- [ ] **DEC-001: [[DEC-001 - Load the file]]** - (canvas: in review; claimed by Fix flaky test)"));
         let closed = Event { kind: "pr.closed".into(), data: json!({ "url": "https://github.com/o/r/pull/4" }), ..Default::default() };
         assert!(finish_merged(&mut hub, &home, &r, &closed, &PrFacts::default(), NOW).is_empty());
@@ -1581,6 +1652,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(home);
     }
 
+    /// The Keeper repeats a change until the book has it on the disk.
+    #[test]
+    fn a_keyed_change_is_done_only_when_it_is_on_the_disk_also_after_a_crash() {
+        let home = temp_home();
+        let path = crate::todos_cli::book_path(&home, "c2");
+        let writer = Mutex::new(());
+        // A start of the service, with the book of the open canvas in its memory.
+        let start = || {
+            let mut hub = Hub::default();
+            hub.open(&home, "c2");
+            Mutex::new(hub)
+        };
+        change_book(&start(), &writer, &home, "c2", |book| board(book, "Decomps")).unwrap();
+        let good = std::fs::read(&path).unwrap();
+        // How many events the change makes, and why it is not on the disk.
+        let step = |hub: &Mutex<Hub>| {
+            let (events, _, errors) = change_book(hub, &writer, &home, "c2", |book| {
+                let add = TodoOp::Add(Box::new(todos::NewTodo { board: book.boards[0].id.clone(), title: "One".into(), ..Default::default() }));
+                book.apply_once("k1", vec![add], &Actor::bot("factory"), &todos::Ctx { via: todos::Via::Service, ..todos::Ctx::at(5) })
+            })
+            .unwrap();
+            (events.len(), not_on_disk(hub, &home, "c2", &errors))
+        };
+        // The disk refuses for some ticks: a folder is in the way of the file.
+        let hub = start();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let (made, why) = step(&hub);
+        assert!(made > 0 && why.as_ref().is_some_and(|why| why.contains("cannot save")), "{why:?}");
+        for _ in 0..3 {
+            let (made, why) = step(&hub);
+            assert!(made == 0 && why.is_some(), "the memory has it, and it is open");
+        }
+        // A crash: the memory is lost, and the disk never had it.
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, &good).unwrap();
+        let after = start();
+        let (made, why) = step(&after);
+        assert!(made > 0 && why.is_none(), "{why:?}");
+        assert_eq!((step(&after), crate::todos_cli::load(&home, "c2").todos.len()), ((0, None), 1));
+        // Without a crash, the next try writes it.
+        std::fs::write(&path, &good).unwrap();
+        assert_eq!((step(&hub), crate::todos_cli::load(&home, "c2").todos.len()), ((0, None), 1));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
     #[test]
     fn open_and_closed_books_are_read_the_same_way() {
         let home = temp_home();
@@ -1789,7 +1906,7 @@ mod tests {
         add_board(&mut hub, &home, "Decomps");
         for (n, level) in levels.iter().enumerate() {
             let add = TodoOp::Add(Box::new(todos::NewTodo { board: "Decomps".into(), title: format!("T{n}"), level: Some(*level), ..Default::default() }));
-            for op in [add, TodoOp::Submit { id: format!("DEC-{:03}", n + 1), pr: Some(pr.into()), summary: None }] {
+            for op in [add, TodoOp::Submit { id: format!("DEC-{:03}", n + 1), pr: Some(pr.into()), summary: None, proof: Vec::new() }] {
                 applied(&mut hub, &home, &routing, op, &Actor::human(), Run { now: NOW, ..Default::default() }).result.unwrap();
             }
         }
@@ -1802,7 +1919,7 @@ mod tests {
         book.apply(TodoOp::AddBoard { name: "Decomps".into(), prefix: None, parent: None, groups: vec![], x: None, y: None }, &Actor::human(), &ctx).unwrap();
         for n in 1..=n {
             book.apply(TodoOp::Add(Box::new(todos::NewTodo { board: "Decomps".into(), title: format!("T{n}"), level: Some(Level::Step), ..Default::default() })), &Actor::human(), &ctx).unwrap();
-            book.apply(TodoOp::Submit { id: format!("DEC-{n:03}"), pr: Some(format!("https://github.com/o/r/pull/{n}")), summary: None }, &Actor::human(), &ctx).unwrap();
+            book.apply(TodoOp::Submit { id: format!("DEC-{n:03}"), pr: Some(format!("https://github.com/o/r/pull/{n}")), summary: None, proof: Vec::new() }, &Actor::human(), &ctx).unwrap();
         }
     }
 
@@ -1894,7 +2011,7 @@ mod tests {
         let (home, routing, mut hub) = in_review(&[Level::Request, Level::Step], "https://github.com/o/r/pull/4");
         let you = |hub: &mut Hub, op| applied(hub, &home, &routing, op, &Actor::human(), Run { now: NOW, ..Default::default() }).result.unwrap();
         finish_merged(&mut hub, &home, &routing, &merge_of(4), &PrFacts::default(), NOW);
-        you(&mut hub, TodoOp::Verdict { id: "DEC-001".into(), verdict: todos::VerdictKind::NotRight, comment: Some("Too dark".into()) });
+        you(&mut hub, TodoOp::Verdict { id: "DEC-001".into(), verdict: todos::VerdictKind::NotRight, comment: Some("Too dark".into()), rev: None });
         you(&mut hub, TodoOp::Reopen { id: "DEC-002".into() });
         for id in ["DEC-001", "DEC-002"] {
             you(&mut hub, TodoOp::Move { id: id.into(), status: Some(Status::InProgress), board: None, after: None, before: None, rank: None });

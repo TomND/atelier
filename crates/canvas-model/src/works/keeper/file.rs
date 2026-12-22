@@ -309,7 +309,7 @@ pub fn parse(text: &str) -> Parsed {
     for key in ["guards", "limits", "budget", "never_stop", "emergency", "live"] {
         r.not_empty(&top, key);
     }
-    for (key, most) in [("loops", MAX_LOOPS), ("stages", MAX_STAGES), ("agents", 100), ("resources", 100), ("tiles", 100), ("controls", 100), ("alerts", 100)] {
+    for (key, most) in [("loops", MAX_LOOPS), ("stages", MAX_STAGES), ("agents", 100), ("resources", 100), ("pools", 100), ("tiles", 100), ("controls", 100), ("alerts", 100)] {
         if let Some((_, line, node)) = top.entries.iter().find(|(k, ..)| k == key) {
             let n = match &node.value {
                 Value::List(items) => items.len(),
@@ -377,6 +377,7 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
             more.roles.insert(kind, stage);
         }
     }
+    pools(r, top, &mut more, &stage_ids);
     guards(r, top, &mut base, &mut more, &stage_ids, &loop_ids);
     more.care_places = r.count(top, "care_places", 0, 3).unwrap_or(1);
     budget(r, top, &mut base, &mut more);
@@ -397,6 +398,11 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
     };
     let d = MoreLimits::default();
     more.limits = MoreLimits { long_wait_ms: r.time(&mut limits, "long_wait").unwrap_or(d.long_wait_ms), storm: r.count(&mut limits, "storm", 2, 100).unwrap_or(d.storm) };
+    let d = StartLimits::default();
+    more.starts = StartLimits {
+        per_hour: r.count(&mut limits, "starts_per_hour", 1, MAX_STARTS.per_hour).unwrap_or(d.per_hour),
+        per_day: r.count(&mut limits, "starts_per_day", 1, MAX_STARTS.per_day).unwrap_or(d.per_day),
+    };
     r.end(limits, "`limits`");
 
     let node = top.take("brief");
@@ -580,6 +586,32 @@ fn resources(r: &mut Reader, top: &mut Block, more: &mut EngineSpec, loop_ids: &
         let repair = r.text_at(&mut block, "repair").filter(|(line, l)| r.exists(*line, "loop", l, loop_ids.iter())).map(|(_, l)| l);
         r.end(block, "a resource");
         more.resources.insert(id.clone(), ResourceSpec { id, name, outside, ready, repair });
+    }
+}
+
+/// One limit for several stages.
+fn pools(r: &mut Reader, top: &mut Block, more: &mut EngineSpec, stage_ids: &[String]) {
+    let mut seen = BTreeSet::new();
+    for node in r.list(top, "pools") {
+        let mut block = r.block(Some(node), "a pool");
+        let Some(id) = r.id(&mut block, &mut seen) else { continue };
+        let name = r.text(&mut block, "name").unwrap_or_else(|| id.clone());
+        // Without a number, or without stages, it would limit nothing.
+        let line = block.line;
+        let written = block.entries.iter().any(|(key, ..)| key == "limit");
+        let limit = r.count(&mut block, "limit", 1, 1_000);
+        if !written {
+            r.error(line, "a pool needs `limit`");
+        }
+        let named = r.texts_at(&mut block, "stages");
+        if named.is_empty() {
+            r.error(line, "a pool needs `stages`");
+        }
+        let mut stages: Vec<String> = named.into_iter().filter(|(line, s)| r.exists(*line, "stage", s, stage_ids.iter())).map(|(_, s)| s).collect();
+        stages.sort();
+        stages.dedup();
+        r.end(block, "a pool");
+        more.pools.push(PoolSpec { id, name, limit: limit.unwrap_or(1), stages });
     }
 }
 
@@ -980,6 +1012,25 @@ pub(crate) mod tests {
         assert_eq!(line("name: A\nagents:\n  w: { program: claude, env: { API_TOKEN: abc } }\n"), Some(3), "a secret by name only");
         assert_eq!(line("name: A\nagents:\n  w: { program: claude, denied: ['--allow-all'] }\n"), Some(3), "a tool name is no option");
         assert_eq!(line("name: A\nloops:\n  - { id: x, kind: maker, why: W, every: 1h, freedom: 3, run: { program: [x] } }\n"), Some(3), "also in a loop");
+    }
+
+    #[test]
+    fn starts_have_a_hard_maximum() {
+        let starts = |text: &str| parse(&format!("{AGENT}limits: {{ {text} }}\n")).file.map(|f| (f.more.starts.per_hour, f.more.starts.per_day));
+        assert_eq!(starts("tries: 3"), Some((60, 600)));
+        assert_eq!(starts("starts_per_hour: 150, starts_per_day: 1500"), Some((150, 1_500)));
+        for bad in ["starts_per_hour: 151", "starts_per_day: 1501", "starts_per_hour: 0", "starts_per_day: 0", "starts_per_hour:"] {
+            assert_eq!(wrong(&format!("limits: {{ {bad} }}\n")), [3], "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_pool_has_a_number_and_stages_that_exist() {
+        let with = |pool: &str| wrong(&format!("stages: [{{ id: build, agent: w, limit: 6 }}, {{ id: look, agent: w, checks: build }}]\npools:\n  - {{ {pool} }}\n"));
+        assert!(with("id: workers, limit: 6, stages: [build, look]").is_empty());
+        for bad in ["id: workers, stages: [build]", "id: workers, limit: 0, stages: [build]", "id: workers, limit:, stages: [build]", "id: workers, limit: 6", "id: workers, limit: 6, stages: []", "id: workers, limit: 6, stages: [ghost]", "limit: 6, stages: [build]"] {
+            assert_eq!(with(bad), [5], "{bad}");
+        }
     }
 
     #[test]

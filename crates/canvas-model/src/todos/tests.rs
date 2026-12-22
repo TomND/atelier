@@ -419,8 +419,8 @@ fn notes_checklists_links_and_submissions() {
     assert!(book.apply(TodoOp::Link { id: "DEC-001".into(), kind: LinkKind::Url, target: "ftp://x".into(), title: None }, &s1, &ctx()).is_err());
     assert!(book.apply(TodoOp::Link { id: "DEC-001".into(), kind: LinkKind::Pr, target: "https://github.com/o/r/issues/4".into(), title: None }, &s1, &ctx()).is_err());
     // Someone else's claim: only its holder (or the user) submits.
-    assert!(book.apply(TodoOp::Submit { id: "DEC-001".into(), pr: None, summary: None }, &agent("s2"), &ctx()).unwrap_err().contains("only that session"));
-    let made = book.apply(TodoOp::Submit { id: "DEC-001".into(), pr: Some("https://github.com/o/r/pull/4/files".into()), summary: Some("Fixed and tested.".into()) }, &s1, &ctx()).unwrap();
+    assert!(book.apply(TodoOp::Submit { id: "DEC-001".into(), pr: None, summary: None, proof: Vec::new() }, &agent("s2"), &ctx()).unwrap_err().contains("only that session"));
+    let made = book.apply(TodoOp::Submit { id: "DEC-001".into(), pr: Some("https://github.com/o/r/pull/4/files".into()), summary: Some("Fixed and tested.".into()), proof: Vec::new() }, &s1, &ctx()).unwrap();
     let todo = book.todo("DEC-001").unwrap();
     assert_eq!((todo.status, todo.claim_session()), (Status::InReview, Some("s1")));
     assert_eq!(todo.prs().map(|l| (l.target.as_str(), l.title.as_str())).collect::<Vec<_>>(), [("https://github.com/o/r/pull/4", "o/r#4")]);
@@ -436,7 +436,7 @@ fn notes_checklists_links_and_submissions() {
     let made = book.apply(TodoOp::Done { id: "DEC-001".into(), note: Some("Merged.".into()), proof: vec![] }, &you(), &ctx()).unwrap();
     assert_eq!(made.events[0].kind, "todo.done");
     assert!(book.todo("DEC-001").unwrap().claimed_by.is_none());
-    assert!(book.apply(TodoOp::Submit { id: "DEC-001".into(), pr: None, summary: None }, &you(), &ctx()).unwrap_err().contains("reopening"));
+    assert!(book.apply(TodoOp::Submit { id: "DEC-001".into(), pr: None, summary: None, proof: Vec::new() }, &you(), &ctx()).unwrap_err().contains("reopening"));
 }
 
 #[test]
@@ -996,7 +996,7 @@ fn work_fields_round_trip() {
     // And the operations that carry them; as JSON.
     let id = || "DEC-001".to_owned();
     for op in [
-        TodoOp::Verdict { id: id(), verdict: VerdictKind::Good, comment: None },
+        TodoOp::Verdict { id: id(), verdict: VerdictKind::Good, comment: None, rev: None },
         TodoOp::SetLevel { id: id(), level: Level::Goal },
         TodoOp::KeepSteps { ids: vec![id()] },
         TodoOp::Candidates { labels: vec!["owner".into()] },

@@ -250,6 +250,34 @@ pub fn clean_line(text: &str, max: usize) -> String {
     }
 }
 
+/// Whether a person cannot see it, or takes it for something else: controls,
+/// marks of direction, characters without a width, blanks that are not a space.
+fn is_hidden(c: char) -> bool {
+    let plain = matches!(c, ' ' | '\n' | '\r' | '\t');
+    let empty = matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}');
+    !plain && (c.is_control() || c.is_whitespace() || empty)
+}
+
+/// `text` with each character that a person does not see as `\u{…}`: for a
+/// text that a person decides on.
+pub fn show_hidden(text: &str) -> String {
+    text.chars().fold(String::with_capacity(text.len()), |mut out, c| {
+        if is_hidden(c) { out.extend(c.escape_unicode()) } else { out.push(c) }
+        out
+    })
+}
+
+/// As [`show_hidden`], for a text that counts to the last character (a
+/// command): also line ends, and each space after a space.
+pub fn show_exact(text: &str) -> String {
+    let mut before = ' ';
+    text.chars().fold(String::with_capacity(text.len()), |mut out, c| {
+        if is_hidden(c) || matches!(c, '\n' | '\r' | '\t') || c == ' ' && before == ' ' { out.extend(c.escape_unicode()) } else { out.push(c) }
+        before = c;
+        out
+    })
+}
+
 /// A title as shown and stored.
 pub fn clean_title(title: &str) -> String {
     clean_line(title, MAX_TITLE)

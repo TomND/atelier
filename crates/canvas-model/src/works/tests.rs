@@ -107,7 +107,7 @@ fn asks_are_checked() {
     ] {
         assert!(bad.validate().is_err(), "{bad:?}");
     }
-    let stored = Ask { id: "a1".into(), rev: 2, new: ask, by: "Writer".into(), at_ms: 5, times: 3, answer: Some(AskAnswer { choice: Some(0), text: "Go".into(), by: "you".into(), at_ms: 6, taken: true }), withdrawn: true };
+    let stored = Ask { id: "a1".into(), rev: 2, new: ask, by: "Writer".into(), at_ms: 5, times: 3, answer: Some(AskAnswer { choice: Some(0), text: "Go".into(), by: "you".into(), at_ms: 6, taken: true }), withdrawn: true, back: vec![AskBack { text: "Why?".into(), at_ms: 7, answer: "It is warm.".into(), answered_ms: 8 }] };
     assert_eq!(serde_json::to_value(&stored).unwrap()["title"], "Which colour?", "one flat object");
     round_trip(stored);
 }
@@ -157,6 +157,7 @@ fn ops_round_trip() {
     for act in [QueueAct::Hold { why: t("later"), until_ms: Some(9) }, QueueAct::Release, QueueAct::Aside { why: t("later") }, QueueAct::First, QueueAct::Last, QueueAct::Exempt { on: true }] {
         round_trip(Op::Queue { factory: f(), todo: t("DIG-001"), act });
     }
+    round_trip(Op::TakeOver { factory: f(), handover: serde_json::json!({ "format": 1 }) });
     for op in [
         Op::Answer { factory: f(), need: t("a1"), rev: 2, choice: 1, note: t("n") },
         Op::AskBack { factory: f(), need: t("a1"), text: t("Why?") },

@@ -31,6 +31,8 @@ struct Worker {
     /// system allows it), and names it to nobody.
     apart: Option<serde_json::Value>,
     print: Option<String>,
+    /// Says, as claude does, that its limit ends so many seconds from now.
+    limit_in_s: Option<u64>,
     /// Prints this many bytes in lines.
     print_bytes: usize,
     /// Prints the own arguments, one on each line.
@@ -48,6 +50,9 @@ struct Worker {
     reports: Vec<serde_json::Value>,
     /// Another one for each agent: the first own argument that has one here.
     of: std::collections::BTreeMap<String, serde_json::Value>,
+    /// A text, and the report when the prompt (`prompt.md` of the run) has it:
+    /// each one time, before the others. So a test sees what arrived.
+    said: Vec<(String, serde_json::Value)>,
     /// Reports "done" with the value of this variable in its line.
     report_env: Option<String>,
     exit: i32,
@@ -83,6 +88,10 @@ pub fn run(text: &str, args: &[String]) -> Result<()> {
         apart(other)?;
     }
     let mut out = std::io::stdout();
+    if let Some(seconds) = worker.limit_in_s {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        println!("Claude AI usage limit reached|{}", now + seconds);
+    }
     if let Some(text) = &worker.print {
         writeln!(out, "{text}")?;
     }
@@ -97,6 +106,16 @@ pub fn run(text: &str, args: &[String]) -> Result<()> {
         match std::env::var(name) {
             Ok(value) => writeln!(out, "{name}={value}")?,
             Err(_) => writeln!(out, "{name}")?,
+        }
+    }
+    if !worker.said.is_empty() {
+        let prompt = std::fs::read_to_string(run_dir()?.join("prompt.md"))?;
+        for (n, (text, report)) in worker.said.iter().enumerate() {
+            let mark = format!("{}.said{n}", worker.append.as_deref().context("`said` needs `append`")?);
+            if prompt.contains(text.as_str()) && std::fs::File::create_new(mark).is_ok() {
+                std::fs::write(run_dir()?.join("report.json"), report.to_string())?;
+                return Ok(());
+            }
         }
     }
     if worker.print_stdin {

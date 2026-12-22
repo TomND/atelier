@@ -299,7 +299,7 @@ pub fn demo_book() -> TodoBook {
     run(&mut book, TodoOp::Note { id: "WI-002".into(), text: "Glide works; tuning the friction next.".into() }, &main);
     run(&mut book, add("Canvas App", "Todo boards in the Tasks space", TodoType::Feature, Priority::Urgent, Status::Todo), &you);
     run(&mut book, TodoOp::Claim { id: "WI-003".into(), force: false, session: None }, &review);
-    run(&mut book, TodoOp::Submit { id: "WI-003".into(), pr: Some("https://github.com/TomND/atelier/pull/42".into()), summary: Some("Boards, columns, swimlanes and details.".into()) }, &review);
+    run(&mut book, TodoOp::Submit { id: "WI-003".into(), pr: Some("https://github.com/TomND/atelier/pull/42".into()), summary: Some("Boards, columns, swimlanes and details.".into()), proof: Vec::new() }, &review);
     run(&mut book, add("Canvas App", "Docs for the Tasks space", TodoType::Docs, Priority::Medium, Status::Todo), &you);
     run(&mut book, add("Canvas App", "Flaky reconnect test", TodoType::Bug, Priority::High, Status::Todo), &you);
     run(&mut book, TodoOp::Update(Box::new(TodoUpdate { id: "WI-005".into(), blocked: Some("waiting for the new CI runner image".into()), ..Default::default() })), &you);

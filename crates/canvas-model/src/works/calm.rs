@@ -130,13 +130,14 @@ impl NeedKind {
             NeedKind::Review => "REVIEW",
             NeedKind::Message => "MESSAGE",
             NeedKind::Loop => "LOOP",
+            NeedKind::Standing => "ALLOW",
             NeedKind::Unknown => "LOOK",
         }
     }
 
     pub fn glyph(self) -> &'static str {
         match self {
-            NeedKind::Decide | NeedKind::Approve | NeedKind::Do => "◆",
+            NeedKind::Decide | NeedKind::Approve | NeedKind::Do | NeedKind::Standing => "◆",
             NeedKind::Proposal => "◇",
             NeedKind::Review => "▷",
             NeedKind::Message => "◎",
@@ -326,6 +327,7 @@ pub fn calm(page: &FactoryPage, now: u64) -> Calm {
             RunState::Paused => Some("The factory is paused.".to_owned()),
             RunState::Unknown => Some("? The state of the factory is not known.".to_owned()),
             _ if page.todos_unknown => Some("? The todo book cannot be read. What needs you is not fully known.".to_owned()),
+            _ if page.needs_unknown => Some("? What needs you is not fully known.".to_owned()),
             _ => None,
         },
     };
@@ -335,16 +337,22 @@ pub fn calm(page: &FactoryPage, now: u64) -> Calm {
         if let Some(stage) = page.stages.iter().find(|s| s.full) {
             format!("Working, but {} is full.", clean_line(&stage.name, 40))
         } else if page.state == RunState::Held {
-            "New work waits: the budget or a guard holds it.".into()
+            "New work waits.".into()
         } else if working {
             "Working. Nothing needs you.".into()
+        } else if page.waits_total > 0 || !page.waits.is_empty() {
+            "Nothing runs, and work waits.".into()
         } else {
             "Nothing to do. Nothing needs you.".into()
         }
     });
     // An old count is not a fact of now.
     let sub = match news {
-        News::Fresh => facts.next().unwrap_or(if page.todos_unknown { String::new() } else { summary }),
+        News::Fresh => facts.next().unwrap_or(match page.gaps.first() {
+            _ if page.todos_unknown => String::new(),
+            Some(gap) if page.needs_unknown => clean_line(gap, 200),
+            _ => summary,
+        }),
         _ => String::new(),
     };
 
@@ -383,7 +391,7 @@ pub fn calm(page: &FactoryPage, now: u64) -> Calm {
         wrong_more: wrong - wrongs.len().min(LINES) as u32,
         wrong: wrongs.into_iter().take(LINES).collect(),
         gaps: page.gaps.iter().map(|g| clean_line(g, 200)).collect(),
-        needs_unknown: page.todos_unknown,
+        needs_unknown: page.todos_unknown || page.needs_unknown,
         handled,
         goals,
     }
@@ -551,7 +559,7 @@ mod tests {
         assert_eq!(head(&|p| { p.wrong = wrongs(2); p.state = RunState::Idle; }).0, "2 things went wrong.");
         assert_eq!(head(&|p| p.summary = "It builds.".into()), of("Working, but Check is full.", "It builds."));
         assert_eq!(head(&|p| p.stages.clear()).0, "Working. Nothing needs you.");
-        assert_eq!(head(&|p| { p.stages.clear(); p.state = RunState::Held; }).0, "New work waits: the budget or a guard holds it.");
+        assert_eq!(head(&|p| { p.stages.clear(); p.state = RunState::Held; }).0, "New work waits.");
         assert_eq!(head(&|p| { p.stages.clear(); p.state = RunState::Idle; }).0, "Nothing to do. Nothing needs you.");
     }
 
@@ -576,9 +584,25 @@ mod tests {
         assert_eq!((c.headline.as_str(), c.sub.as_str(), c.goals.as_str()), ("? The todo book cannot be read. What needs you is not fully known.", "", "not known."));
         let text = brief_markdown(&p, 0, 150);
         assert!(text.contains("## Needs you\nnot known") && text.contains("## Went wrong\n? The todo book cannot be read."), "{text}");
+        // Questions that cannot be read are not "nothing" either.
+        let asks = FactoryPage { needs_unknown: true, gaps: vec!["The questions cannot be read: bad JSON".into()], summary: "All requests are done.".into(), ..page() };
+        let c = calm(&asks, 0);
+        assert_eq!((c.headline.as_str(), c.sub.as_str(), c.needs_unknown), ("? What needs you is not fully known.", "The questions cannot be read: bad JSON", true));
+        assert!(brief_markdown(&asks, 0, 150).contains("## Needs you\nnot known"));
         // What is known to be wrong is still said.
         let c = calm(&FactoryPage { wrong: wrongs(1), ..p }, 0);
         assert_eq!((c.wrong.len(), c.gaps.len(), c.sub.as_str()), (1, 1, "One thing went wrong."));
+    }
+
+    #[test]
+    fn work_that_waits_is_not_nothing_to_do() {
+        let quiet = FactoryPage { state: RunState::Idle, stages: Vec::new(), runs: Vec::new(), ..page() };
+        let waits = FactoryPage { waits_total: 2, summary: "2 pieces of work wait. The first: it is on hold.".into(), ..quiet.clone() };
+        let c = calm(&waits, 0);
+        assert_eq!((c.headline.as_str(), c.sub.as_str()), ("Nothing runs, and work waits.", "2 pieces of work wait. The first: it is on hold."));
+        // The reason is the factory's own, never a guess.
+        let held = calm(&FactoryPage { state: RunState::Held, summary: "Nobody approved this factory yet.".into(), ..quiet }, 0);
+        assert_eq!((held.headline.as_str(), held.sub.as_str()), ("New work waits.", "Nobody approved this factory yet."));
     }
 
     #[test]

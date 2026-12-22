@@ -309,6 +309,9 @@ pub enum TodoOp {
         pr: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         summary: Option<String>,
+        /// What shows the result: who judges it looks at that.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        proof: Vec<Proof>,
     },
     Done {
         id: String,
@@ -362,6 +365,9 @@ pub enum TodoOp {
         verdict: VerdictKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         comment: Option<String>,
+        /// The todo as the person saw it: another one is refused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<u64>,
     },
     SetLevel {
         id: String,
@@ -1658,7 +1664,7 @@ impl TodoBook {
                 record(todo, actor, now, LogKind::History, format!("no longer related to {other}"));
                 out.message = format!("{id} is no longer related to {other}.");
             }
-            TodoOp::Submit { pr, summary, .. } => {
+            TodoOp::Submit { pr, summary, proof, .. } => {
                 if status == Status::Proposed {
                     return Err(format!("{id} is a proposal: the user accepts it first"));
                 }
@@ -1682,6 +1688,8 @@ impl TodoBook {
                     }
                 }
                 let summary = optional(summary.as_deref(), "summary")?;
+                let (proofs, _) = rules::check_all(proof, actor, ctx)?;
+                self.keep_proofs(i, proofs, actor, now)?;
                 let todo = &mut self.todos[i];
                 if let Some((url, short)) = &pr
                     && !todo.links.iter().any(|l| l.kind == LinkKind::Pr && l.target == *url)

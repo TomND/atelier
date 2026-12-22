@@ -2,7 +2,7 @@
 //! selected one with its reason and answers. An answer carries the text it is
 //! for (its revision), goes out once, and one that cannot be undone asks first.
 
-use canvas_model::works::{FactoryPage, LoopAct, NeedKind, NeedView, Op, ReadyView, calm};
+use canvas_model::works::{FactoryPage, LoopAct, NeedKind, NeedView, Op, ProofView, ReadyView, StandingAct, calm};
 
 use super::overview::{NORMAL, show};
 use super::rows::{Button, Item, Rows, Tone, clean, clean_all, columns, wrap};
@@ -48,8 +48,40 @@ fn buttons(need: &NeedView, detail: bool, width: u16) -> Vec<Button> {
         NeedKind::Review => verdict(&need.todo, detail),
         NeedKind::Message => vec![Button::new("View", Action::ViewNode(need.node.clone()))],
         NeedKind::Loop => vec![Button::new("Run now", Action::Loop { id: need.id.clone(), act: LoopAct::Run }), Button::new("Open", show(Screen::Loops, &need.id))],
+        NeedKind::Standing if !detail => vec![Button::new("Open", show(Screen::Needs, &need.id))],
+        NeedKind::Standing => {
+            let mut all: Vec<Button> = [1, 7, 30].map(|days| Button::new(&format!("Allow for {}", days_text(days)), Action::Grant { need: need.id.clone(), rev: need.rev, days })).into();
+            all.push(Button::new("No", Action::EndStanding(standing_id(&need.id).to_owned())));
+            all
+        }
         NeedKind::Unknown => Vec::new(),
     }
+}
+
+fn days_text(days: u64) -> String {
+    if days == 1 { "1 day".into() } else { format!("{days} days") }
+}
+
+fn standing_id(need: &str) -> &str {
+    need.strip_prefix("standing:").unwrap_or(need)
+}
+
+/// The dialog that says all that a standing approval allows, and its end.
+pub(crate) fn grant(app: &mut App, id: &str, rev: u64, days: u64) {
+    let Some(page) = data::current(app) else { return };
+    if let Some(why) = data::off(app, page) {
+        return app.notify(why, true);
+    }
+    let Some(need) = page.needs.iter().find(|n| n.id == id && n.kind == NeedKind::Standing) else { return app.notify("This question is no longer open.", false) };
+    if need.rev != rev || data::moved(app) {
+        return app.notify("The question changed. Read it again.", false);
+    }
+    let until_ms = data::now(app) + days * 24 * 3_600_000;
+    let mut lines = vec![clean_all(&need.title)];
+    lines.extend(need.reason.lines().map(clean_all));
+    lines.extend([String::new(), format!("It ends in {}. Until then it does this without a question.", days_text(days)), "You can end it at any time: Health, \"May do without asking\".".into()]);
+    let op = Op::Standing { factory: page.id.clone(), id: standing_id(id).to_owned(), act: StandingAct::Grant { rev, until_ms } };
+    super::confirm(app, forms::Confirm::new("Allow this without asking?", lines, "Allow", Action::Send(op)));
 }
 
 /// Good and Not right, with their keys where the keys work.
@@ -115,6 +147,11 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         let mut rows = Rows::new(width);
         if page.todos_unknown {
             rows.text("? What needs you is not fully known: the todo book cannot be read.", bold(ATTENTION));
+        } else if page.needs_unknown {
+            rows.text("? What needs you is not fully known.", bold(ATTENTION));
+            for gap in &page.gaps {
+                rows.text(gap, fg(GRAY));
+            }
         } else {
             rows.text("Nothing needs you.", fg(TEXT));
         }
@@ -153,6 +190,10 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         if !ready.try_it.is_empty() {
             right.whole(&format!("Try: {}", ready.try_it), fg(TEXT));
         }
+        if !ready.said.is_empty() {
+            right.quote(&ready.said, fg(GRAY));
+        }
+        proof(&ready.proof, &mut right);
         right.gap();
         press(app, &ready.id, verdict(&ready.id, true), &mut right);
         right.text(if ready.undo { "You can undo this." } else { "This cannot be undone." }, fg(MUTED));
@@ -178,6 +219,16 @@ fn press(app: &App, subject: &str, buttons: Vec<Button>, rows: &mut Rows) {
     }
 }
 
+/// What shows a result, with the way to it.
+fn proof(list: &[ProofView], rows: &mut Rows) {
+    for one in list {
+        rows.whole(&format!("Proof: {}", one.text), fg(TEXT));
+        if !one.open.is_empty() {
+            rows.buttons(vec![Button::new("Open", Action::OpenProof(one.open.clone()))]);
+        }
+    }
+}
+
 fn detail(app: &App, page: &FactoryPage, need: &NeedView, rows: &mut Rows) {
     rows.text(need.kind.word(), bold(ATTENTION));
     rows.whole(&need.title, bold(TEXT));
@@ -187,6 +238,10 @@ fn detail(app: &App, page: &FactoryPage, need: &NeedView, rows: &mut Rows) {
     if !need.stakes.is_empty() {
         let words: Vec<&str> = need.stakes.iter().map(|s| s.word()).collect();
         rows.whole(&format!("! At stake: {}.", words.join(", ")), bold(ATTENTION));
+    }
+    proof(&need.proof, rows);
+    for line in &need.talk {
+        rows.whole(line, fg(TEXT));
     }
     rows.gap();
     if !need.difference.is_empty() {
@@ -198,7 +253,7 @@ fn detail(app: &App, page: &FactoryPage, need: &NeedView, rows: &mut Rows) {
         all.push(Button::new("Ask back", Action::AskBack(need.id.clone())));
     }
     press(app, subject(need), all, rows);
-    if ask {
+    if ask || need.kind == NeedKind::Standing {
         let undo = if need.undo { "You can undo this." } else { "This cannot be undone." };
         rows.whole(&if need.no_answer.is_empty() { undo.to_owned() } else { format!("With no answer: \"{}\" {undo}", clean_all(&need.no_answer)) }, fg(MUTED));
     }
@@ -285,7 +340,7 @@ pub(crate) fn next(app: &mut App) {
     // What is old, or was not read, says nothing about now.
     let now = data::now(app);
     let unknown = match &app.works.page {
-        Some(page) if data::is_now(app) => page.more > 0 || page.factories.iter().any(|f| f.todos_unknown || calm::news(f, now) != calm::News::Fresh),
+        Some(page) if data::is_now(app) => page.more > 0 || page.factories.iter().any(|f| f.todos_unknown || f.needs_unknown || calm::news(f, now) != calm::News::Fresh),
         _ => true,
     };
     if all.is_empty() {

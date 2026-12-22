@@ -110,7 +110,7 @@ pub fn paint_app() -> FactoryPage {
             ],
             total: 8,
         }],
-        ready: vec![ReadyView { id: "PA-019".into(), rev: 4, title: "Layers can have names".into(), try_it: "Double-click a layer.".into(), goal: "PA-001".into(), undo: true }],
+        ready: vec![ReadyView { id: "PA-019".into(), rev: 4, title: "Layers can have names".into(), try_it: "Double-click a layer.".into(), goal: "PA-001".into(), undo: true, ..Default::default() }],
         ready_total: 1,
         needs: vec![NeedView {
             id: "ask-7".into(),

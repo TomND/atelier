@@ -5,12 +5,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use canvas_model::todos::{Actor, ActorKind, Lane, Level, Made, NewTodo, RelKind, Status, Todo, TodoBook, TodoEvent, TodoOp, TodoUpdate, VerdictKind, Via};
 use canvas_model::works::keeper::KEEPER;
-use canvas_model::works::keeper::queue::{ItemClass, NeedState, WorkItem};
+use canvas_model::works::keeper::queue::{ItemClass, Judged, NeedState, WorkItem};
 use canvas_model::works::keeper::talk::PlannedStep;
 use sha2::{Digest, Sha256};
 
 /// Parents above one todo that are looked at (a circle ends).
 const MAX_CHAIN: usize = 50;
+/// The words of a verdict that a worker reads (characters).
+const MAX_SAID: usize = 1_000;
+/// How long a closed todo tells the verdict that closed it.
+const JUDGED_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 /// The open todos of the boards of `group`. One that waits for a day of the
 /// person (*Not now*) is not among them.
@@ -26,6 +30,13 @@ pub fn items(book: &TodoBook, group: &str, now_ms: u64) -> Vec<WorkItem> {
         *steps.entry(parent).or_default() += 1;
     }
     open.iter().enumerate().map(|(n, todo)| item(todo, &all, &goals, steps.get(todo.id.as_str()).copied().unwrap_or(0), n)).collect()
+}
+
+/// The todos that a person closed with a verdict, not long ago.
+pub fn judged(book: &TodoBook, group: &str, now_ms: u64) -> Vec<WorkItem> {
+    let boards = book.group_board_ids(group);
+    let new = |todo: &&Todo| boards.contains(&todo.board) && !todo.status.open() && todo.verdict.as_ref().is_some_and(|v| v.ms.saturating_add(JUDGED_MS) > now_ms);
+    book.todos.iter().filter(new).map(|todo| item(todo, &BTreeMap::new(), &BTreeMap::new(), 0, 0)).collect()
 }
 
 fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, open_steps: u32, place: usize) -> WorkItem {
@@ -72,6 +83,7 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, o
         text_hash: text_hash(todo),
         created_ms: todo.created_ms,
         made_by: todo.made.as_ref().map(|made| made.key.clone()).unwrap_or_default(),
+        verdict: todo.verdict.as_ref().filter(|v| v.kind != VerdictKind::Unknown).map(|v| Judged { ms: v.ms, good: v.kind == VerdictKind::Good, words: v.comment.trim().chars().take(MAX_SAID).collect() }),
     }
 }
 
@@ -259,8 +271,14 @@ mod tests {
         assert_eq!(of(&all, &a).needs, [("the new brushes".to_owned(), NeedState::Open)]);
         assert_eq!(of(&all, &b).needs, [("One, who has it".to_owned(), NeedState::Open)]);
         assert_eq!(of(&all, &c).needs, [(a, NeedState::Open)]);
-        todo(&mut book, &c).verdict = Some(Verdict { kind: VerdictKind::NotRight, comment: String::new(), by: you, ms: 1 });
-        assert!(of(&items(&book, "g1", NOW), &c).not_right);
+        todo(&mut book, &c).verdict = Some(Verdict { kind: VerdictKind::NotRight, comment: "Too dark".into(), by: you, ms: NOW });
+        let all = items(&book, "g1", NOW);
+        assert_eq!((of(&all, &c).not_right, of(&all, &c).not_right_words()), (true, Some("Too dark")));
+        assert!(judged(&book, "g1", NOW).is_empty(), "it is open");
+        let done = todo(&mut book, &c);
+        (done.status, done.verdict) = (Status::Done, Some(Verdict { kind: VerdictKind::Good, comment: String::new(), by: Actor::human(), ms: NOW }));
+        assert!(judged(&book, "g1", NOW).iter().all(|i| i.id == c && i.verdict.as_ref().is_some_and(|v| v.good)) && judged(&book, "g1", NOW).len() == 1);
+        assert!(judged(&book, "g1", NOW + JUDGED_MS).is_empty() && judged(&book, "g2", NOW).is_empty());
     }
 
     #[test]
@@ -290,7 +308,7 @@ mod tests {
         let mut book = book();
         let request = add(&mut book, &Actor::human(), NewTodo { level: Some(Level::Request), ..new("Request") });
         let step = add(&mut book, &Actor::human(), NewTodo { level: Some(Level::Step), parent: Some(request), ..new("Step") });
-        change(&mut book, "g1", "submit:1", vec![TodoOp::Submit { id: step.clone(), pr: None, summary: Some("It is blue.".into()) }], NOW).unwrap();
+        change(&mut book, "g1", "submit:1", vec![TodoOp::Submit { id: step.clone(), pr: None, summary: Some("It is blue.".into()), proof: Vec::new() }], NOW).unwrap();
         assert_eq!((todo(&mut book, &step).status, todo(&mut book, &step).lane), (Status::InReview, Some(Lane::Show)));
     }
 

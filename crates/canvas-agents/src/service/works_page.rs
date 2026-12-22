@@ -16,11 +16,11 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use canvas_common::protocol::{Activity, CAP_WORKS, SessionSummary};
 use canvas_model::bus::{BusState, Local, PassiveSpec, PassiveState, RouteGroup, Routing};
-use canvas_model::reports::clean_line;
-use canvas_model::todos::{Level, RelKind, Status, Todo, TodoBook};
+use canvas_model::reports::{clean_line, show_exact, show_hidden};
+use canvas_model::todos::{Level, LogKind, Proof, RelKind, Status, Todo, TodoBook};
 use canvas_model::works::{
-    AnsweredView, Ask, AskAnswer, AskKind, FactoryPage, Fresh, GoalLine, GoalView, HandledView, Lane, LinkView, LoopKind, LoopSource, LoopState, LoopView, Msg, NeedKind, NeedView, NoteState, PageSource, PageTarget, ReadyView, RequestView,
-    RuleView, RunState, RunView, TileBody, TileKind, TileView, Unconnected, VerdictKind, WorksPage, WrongView, tiles,
+    AnsweredView, Ask, AskAnswer, AskKind, FactoryPage, Fresh, GoalLine, GoalView, HandledView, Lane, LinkView, LoopKind, LoopSource, LoopState, LoopView, Msg, NeedKind, NeedView, NoteState, PageSource, PageTarget, ProofView, ReadyView, RequestView,
+    RuleView, StandingView, RunState, RunView, TileBody, TileKind, TileView, Unconnected, VerdictKind, WorksPage, WrongView, tiles,
 };
 
 use super::factory_watch::{self, Watch};
@@ -35,6 +35,8 @@ use crate::works::person::ASK;
 const GAP: Duration = Duration::from_millis(500);
 /// How often it looks for changes that nobody told it of.
 const POLL: Duration = Duration::from_secs(2);
+/// Steps and proofs that a result names.
+const MAX_SAID: usize = 5;
 /// Pages where only times moved.
 const TIMES_MS: u64 = 60_000;
 /// The largest page as JSON.
@@ -62,6 +64,8 @@ pub(super) struct Sent {
     page: WorksPage,
     /// When it was made (the service's clock, 0: never).
     made_ms: u64,
+    /// Counts the pages that had to go out ([`Told`]).
+    count: u64,
     /// When it went out last, as it was then: whole, and without its times.
     sent_ms: u64,
     whole: String,
@@ -70,7 +74,7 @@ pub(super) struct Sent {
 }
 
 impl Sent {
-    /// Takes a new page: true when it has to go out.
+    /// Takes a new page, and counts it when it has to go out.
     fn take(&mut self, page: WorksPage, now: u64) -> bool {
         let (whole, still) = (json(&page), json(&without_times(&page)));
         self.page = page;
@@ -78,6 +82,7 @@ impl Sent {
         let send = self.sent_ms == 0 || still != self.still || (whole != self.whole && now.saturating_sub(self.sent_ms) >= TIMES_MS);
         if send {
             (self.sent_ms, self.whole, self.still) = (now, whole, still);
+            self.count += 1;
         }
         send
     }
@@ -85,6 +90,20 @@ impl Sent {
     fn message(&self) -> ServiceMsg {
         let page = WorksPage { sent_ms: now_ms(), ..self.page.clone() };
         ServiceMsg::Works { json: serde_json::to_string(&Msg::Page(page)).unwrap_or_default() }
+    }
+}
+
+/// The page that each window got last from [`run`]: canvas and count. A window
+/// that connects or changes its canvas while a page is made is not on the list
+/// of that page; it is behind then, and gets it the next time.
+#[derive(Default)]
+struct Told(HashMap<u64, (String, u64)>);
+
+impl Told {
+    /// Whether the window does not have this page yet; it counts as sent then.
+    fn behind(&mut self, client: u64, canvas: &str, count: u64) -> bool {
+        let now = (canvas.to_owned(), count);
+        self.0.insert(client, now.clone()).is_none_or(|before| before != now)
     }
 }
 
@@ -106,6 +125,10 @@ fn without_times(page: &WorksPage) -> WorksPage {
         for link in &mut f.health.links {
             link.seen_ms = 0;
         }
+        // Free memory is another number at each look; whether it is enough is not.
+        for guard in &mut f.health.guards {
+            guard.text.clear();
+        }
         // The window counts it from the next run (`calm::late_ms`).
         for l in &mut f.loops {
             l.late_ms = 0;
@@ -120,11 +143,20 @@ pub(super) fn wake(shared: &Shared) {
 }
 
 /// The canvas of a window (until it told: the one opened last).
-fn routing_of(shared: &Shared, client: u64) -> Routing {
+pub(super) fn routing_of(shared: &Shared, client: u64) -> Routing {
     let own = lock(&shared.window_routing).get(&client).cloned();
     let last = lock(&shared.routing).clone();
     // Two windows on one canvas: what was told last is the newest.
     own.filter(|r| r.canvas != last.canvas).unwrap_or(last)
+}
+
+/// What is known of a canvas that some window shows (`None`: none does).
+pub(super) fn routing_for(shared: &Shared, canvas: &str) -> Option<Routing> {
+    let last = lock(&shared.routing).clone();
+    if last.canvas == canvas {
+        return Some(last);
+    }
+    lock(&shared.window_routing).values().find(|r| r.canvas == canvas).cloned()
 }
 
 /// The page for a window that just connected or opened another canvas.
@@ -139,6 +171,7 @@ pub(super) fn message(shared: &Shared, client: u64) -> ServiceMsg {
 }
 
 pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
+    let mut told = Told::default();
     loop {
         let _ = wake.recv_timeout(POLL);
         if shared.shutting_down.load(Ordering::Relaxed) {
@@ -146,6 +179,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
         }
         let started = Instant::now();
         let clients: Vec<Arc<Client>> = lock(&shared.clients).values().filter(|c| c.caps() & CAP_WORKS != 0).cloned().collect();
+        told.0.retain(|id, _| clients.iter().any(|c| c.id == *id));
         let mut canvases: BTreeMap<String, (Routing, Vec<Arc<Client>>)> = BTreeMap::new();
         for client in clients {
             let routing = routing_of(&shared, client.id);
@@ -153,9 +187,14 @@ pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
         }
         lock(&shared.works_pages).retain(|canvas, _| canvases.contains_key(canvas));
         for (canvas, (routing, clients)) in canvases {
-            if make(&shared, &routing) {
+            make(&shared, &routing);
+            let count = lock(&shared.works_pages).entry(canvas.clone()).or_default().count;
+            // Not only when this page is new: [`message`] may have made it, and a
+            // window may have come after the last one went out.
+            let behind: Vec<_> = clients.iter().filter(|c| told.behind(c.id, &canvas, count)).collect();
+            if !behind.is_empty() {
                 let message = lock(&shared.works_pages).entry(canvas).or_default().message();
-                clients.iter().for_each(|c| {
+                behind.iter().for_each(|c| {
                     c.send(message.clone());
                 });
             }
@@ -164,14 +203,20 @@ pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
     }
 }
 
-/// Makes the page as it is now: true when it changed enough to go out.
-fn make(shared: &Shared, routing: &Routing) -> bool {
+/// Makes the page as it is now; its count goes up when it has to go out.
+fn make(shared: &Shared, routing: &Routing) {
     let now = now_ms();
     let inputs = inputs(shared, routing, now);
+    // Files are read without the lock: a slow disk does not hold a window that
+    // connects now.
+    let mut files = std::mem::take(&mut lock(&shared.works_pages).entry(routing.canvas.clone()).or_default().files);
+    let page = page(&routing.canvas, &inputs, &mut files, now);
     let mut pages = lock(&shared.works_pages);
     let sent = pages.entry(routing.canvas.clone()).or_default();
-    let page = page(&routing.canvas, &inputs, &mut sent.files, now);
-    sent.take(page, now)
+    sent.files = files;
+    if now >= sent.made_ms {
+        sent.take(page, now);
+    }
 }
 
 /// The page that a factory's brief is written from, also while no window shows
@@ -197,7 +242,10 @@ fn inputs(shared: &Shared, routing: &Routing, now: u64) -> Vec<PageInput> {
 /// `None`: the sources cannot be read.
 fn source_needs(inputs: &mut [PageInput], sources: Option<&[Questions]>) {
     let Some(sources) = sources else {
-        inputs.iter_mut().for_each(|i| i.gaps.push("The sources of requests cannot be read.".into()));
+        for input in inputs {
+            input.needs_unknown = true;
+            input.gaps.push("The sources of requests cannot be read.".into());
+        }
         return;
     };
     let mut order: Vec<usize> = (0..inputs.len()).collect();
@@ -206,6 +254,7 @@ fn source_needs(inputs: &mut [PageInput], sources: Option<&[Questions]>) {
         let name = clean_line(&source.name, 80);
         if source.unknown {
             for input in inputs.iter_mut().filter(|i| i.todos.iter().any(|t| t.board == source.board)) {
+                input.needs_unknown = true;
                 input.gaps.push(format!("What the source “{name}” asks is not known: it cannot be read."));
             }
         }
@@ -235,6 +284,7 @@ fn group_inputs(shared: &Shared, routing: &Routing, now: u64) -> Vec<PageInput> 
         })
         .collect();
     let known = Known { bus: &bus, sessions: &sessions, book: book.as_ref(), watch: &watch, local };
+    last_reports(&mut inputs, lock(&shared.reports).reports());
     for input in &mut inputs {
         // Passive agents and automations of the group work beside its factory.
         if let Some(group) = routing.group(&input.group) {
@@ -251,6 +301,18 @@ fn group_inputs(shared: &Shared, routing: &Routing, now: u64) -> Vec<PageInput> 
         inputs.push(input);
     }
     inputs
+}
+
+/// The way from each loop of a factory to its newest report that is still
+/// stored (`reports`: newest first).
+fn last_reports(inputs: &mut [PageInput], reports: &[canvas_model::reports::Report]) {
+    for input in inputs {
+        let of = format!("factory:{}/", input.key);
+        for one in &mut input.loops {
+            let Some(id) = one.id.strip_prefix(&of) else { continue };
+            one.report = reports.iter().find(|r| r.factory == input.key && r.work.loop_id == id).map(|r| r.id.clone()).unwrap_or_default();
+        }
+    }
 }
 
 /// The connected factories: group → key.
@@ -561,19 +623,16 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
             Status::InReview if judged => {}
             Status::InReview if todo.level == Level::Request => {
                 if !in_round(&todo.id) {
-                    ready.push(ReadyView { id: todo.id.clone(), rev: todo.rev, title: todo.title.clone(), try_it: todo.try_it.clone().unwrap_or_default(), goal: goal.clone(), undo: false });
+                    let (said, proof) = result_of(todo, &input.todos);
+                    ready.push(ReadyView { id: todo.id.clone(), rev: todo.rev, title: todo.title.clone(), try_it: todo.try_it.clone().unwrap_or_default(), goal: goal.clone(), undo: false, said, proof });
                 }
             }
-            Status::InReview => {
-                // In a factory the lane says who judges; elsewhere the person does.
-                let person = match todo.lane {
-                    Some(Lane::Show | Lane::Ask) => true,
-                    Some(Lane::Do) => false,
-                    Some(Lane::Unknown) | None => todo.level == Level::Goal || input.source == PageSource::Group,
-                };
-                if person {
-                    needs.push((2, todo_need(todo, NeedKind::Review, goal)));
-                }
+            // The book's own rule: no button for a verdict that it refuses.
+            Status::InReview if todo.persons_verdict() && todo.lane != Some(Lane::Do) => {
+                let (said, proof) = result_of(todo, &input.todos);
+                let mut need = todo_need(todo, NeedKind::Review, goal);
+                need.reason = [said, need.reason].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n");
+                needs.push((2, NeedView { proof, ..need }));
             }
             _ => {}
         }
@@ -597,6 +656,13 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
             },
         )
     }));
+    needs.extend(input.standing.iter().filter(|s| !s.granted).map(|s| (1, standing_need(s))));
+    for (_, need) in &mut needs {
+        see_through(need);
+    }
+    for one in &mut ready {
+        (one.title, one.try_it, one.said) = (show_hidden(&one.title), show_hidden(&one.try_it), show_hidden(&one.said));
+    }
     needs.sort_by(|(a, x), (b, y)| a.cmp(b).then(x.at_ms.cmp(&y.at_ms)).then_with(|| x.id.cmp(&y.id)));
     let needs: Vec<NeedView> = needs.into_iter().map(|(_, n)| n).collect();
 
@@ -727,6 +793,7 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         fresh: input.fresh,
         gaps: input.gaps.clone(),
         todos_unknown: input.todos_unknown,
+        needs_unknown: input.needs_unknown || input.todos_unknown,
         rounds,
         ready,
         ready_total,
@@ -837,9 +904,64 @@ fn ask_need(ask: &Ask) -> (u8, NeedView) {
         todo: new.todo.clone(),
         round: new.round.clone(),
         stakes: new.stakes.clone(),
+        proof: proofs(new.proof.iter()),
+        talk: ask.back.iter().flat_map(|b| [format!("You asked: {}", b.text), if b.answered_ms == 0 { "No answer yet.".to_owned() } else { format!("Answer: {}", b.answer) }]).collect(),
         ..NeedView::default()
     };
     (order, need)
+}
+
+/// A proposed standing approval: what the factory wants to do without asking.
+fn standing_need(one: &StandingView) -> NeedView {
+    NeedView {
+        id: format!("standing:{}", one.id),
+        rev: one.rev,
+        kind: NeedKind::Standing,
+        title: format!("May the factory do this without asking you: {}?", one.text),
+        reason: format!("{}{}At most {} times on one day.", one.why.trim(), if one.why.trim().is_empty() { "" } else { "\n" }, one.per_day),
+        no_answer: "It asks you each time.".into(),
+        undo: true,
+        by: one.by.clone(),
+        ..NeedView::default()
+    }
+}
+
+/// What the agents said about a result, and what shows it: a request has it
+/// from its closed steps. Without this a person judges something unseen.
+fn result_of(todo: &Todo, all: &[Todo]) -> (String, Vec<ProofView>) {
+    let steps = all.iter().filter(|one| one.parent.as_ref() == Some(&todo.id) && one.status == Status::Done);
+    let last = |one: &Todo| one.log.iter().rev().find(|line| line.kind == LogKind::Note).map(|line| line.text.strip_prefix("submitted: ").unwrap_or(&line.text).to_owned());
+    let mut said: Vec<String> = steps.clone().filter_map(|one| Some(format!("{}: {}", one.title, last(one)?))).take(MAX_SAID).collect();
+    if said.is_empty() {
+        said.extend(todo.log.iter().rev().find_map(|line| line.text.strip_prefix("submitted: ").filter(|_| line.kind == LogKind::Note)).map(str::to_owned));
+    }
+    (said.join("\n"), proofs(todo.proof.iter().chain(steps.flat_map(|one| &one.proof))))
+}
+
+fn proofs<'a>(of: impl Iterator<Item = &'a Proof>) -> Vec<ProofView> {
+    let mut out: Vec<ProofView> = Vec::new();
+    for one in of {
+        let view = ProofView { text: show_exact(&format!("{}: {}", one.kind, one.target)), open: one.target.clone() };
+        if !out.contains(&view) && out.len() < MAX_SAID {
+            out.push(view);
+        }
+    }
+    out
+}
+
+/// Only a web address, or a file that is there in the group's folder, opens.
+fn openable(folder: &Path, target: &str) -> String {
+    if target.starts_with("https://") || target.starts_with("http://") {
+        return target.to_owned();
+    }
+    inside(folder, target).ok().filter(|path| path.is_file()).map(|path| path.display().to_string()).unwrap_or_default()
+}
+
+/// Marks what a person does not see in the texts that the person decides on.
+fn see_through(need: &mut NeedView) {
+    for text in [&mut need.title, &mut need.reason, &mut need.no_answer].into_iter().chain(&mut need.choices).chain(&mut need.difference).chain(&mut need.talk) {
+        *text = show_hidden(text);
+    }
 }
 
 fn todo_need(todo: &Todo, kind: NeedKind, goal: &str) -> NeedView {
@@ -883,6 +1005,9 @@ impl Files {
     /// The tiles and rules of a factory.
     fn fill(&mut self, page: &mut FactoryPage, input: &PageInput) {
         let folder = Path::new(&input.folder);
+        for proof in page.needs.iter_mut().flat_map(|need| &mut need.proof).chain(page.ready.iter_mut().flat_map(|one| &mut one.proof)) {
+            proof.open = openable(folder, &proof.open);
+        }
         for (spec, id) in input.tiles.iter().zip(tiles::ids(&input.tiles)).take(MAX_TILES) {
             let kind = serde_json::from_value::<TileKind>(serde_json::Value::String(spec.kind.trim().to_ascii_lowercase())).unwrap_or_default();
             let mut tile = TileView {
@@ -1025,6 +1150,48 @@ mod tests {
     }
 
     #[test]
+    fn a_result_is_shown_with_what_was_said_and_what_shows_it() {
+        let folder = std::env::temp_dir().join(format!("cc-proof-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(folder.join("results")).unwrap();
+        std::fs::write(folder.join("results").join("a.md"), "x").unwrap();
+        let note = |text: &str| canvas_model::todos::LogEntry { text: text.into(), kind: LogKind::Note, ..Default::default() };
+        let proof = |target: &str| Proof { kind: "file".into(), target: target.into(), ..Proof::default() };
+        let shown = Todo { lane: Some(Lane::Show), log: vec![note("submitted: The list is there.")], proof: vec![proof("results/a.md"), proof("../secret.txt")], ..todo("P-2", Level::Step, Status::InReview) };
+        let done = Todo { parent: Some("P-1".into()), log: vec![note("It is blue.")], proof: vec![proof("results/a.md")], ..todo("P-3", Level::Step, Status::Done) };
+        let request = todo("P-1", Level::Request, Status::InReview);
+        let made = page("c1", &[PageInput { folder: folder.display().to_string(), todos: vec![request, shown, done], ..input() }], &mut Files::default(), 1_000);
+        let (need, ready) = (&made.factories[0].needs[0], &made.factories[0].ready[0]);
+        assert_eq!((need.reason.as_str(), need.proof.len()), ("The list is there.", 2));
+        assert!(need.proof[0].text == "file: results/a.md" && need.proof[0].open.ends_with("a.md"), "{:?}", need.proof);
+        assert_eq!(need.proof[1].open, "", "nothing outside the folder opens");
+        assert_eq!((ready.said.as_str(), ready.proof.len()), ("Todo P-3: It is blue.", 1));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_loop_leads_to_its_own_newest_report() {
+        let report = |id: &str, factory: &str, loop_id: &str| canvas_model::reports::Report { id: id.into(), factory: factory.into(), work: canvas_model::todos::WorkRefs { loop_id: loop_id.into(), ..Default::default() }, ..Default::default() };
+        let one = |id: &str| LoopView { id: id.into(), ..LoopView::default() };
+        let mut inputs = [PageInput { loops: vec![one("factory:paint/digest"), one("factory:paint/ideas"), one("passive:digest")], ..input() }];
+        last_reports(&mut inputs, &[report("r3", "other", "digest"), report("r2", "paint", "digest"), report("r1", "paint", "digest")]);
+        assert_eq!(inputs[0].loops.iter().map(|l| l.report.as_str()).collect::<Vec<_>>(), ["r2", "", ""]);
+    }
+
+    #[test]
+    fn a_window_that_comes_while_a_page_is_made_gets_it_the_next_time() {
+        let (mut sent, mut told) = (Sent::default(), Told::default());
+        assert!(sent.take(whole(input()), 1_000) && told.behind(1, "c1", sent.count));
+        // Window 2 got the page before this one, and was not on its list.
+        let next = PageInput { name: "Paint app 2".into(), ..input() };
+        assert!(sent.take(whole(next.clone()), 2_000) && told.behind(1, "c1", sent.count));
+        // Nothing is new after that: only window 2 is told, and one time.
+        assert!(!sent.take(whole(next), 3_000));
+        assert!(!told.behind(1, "c1", sent.count) && told.behind(2, "c1", sent.count) && !told.behind(2, "c1", sent.count));
+        // A window that opens another canvas and comes back.
+        assert!(told.behind(1, "c2", sent.count) && told.behind(1, "c1", sent.count));
+    }
+
+    #[test]
     fn five_thousand_runs_stay_a_small_page() {
         let long = "A run with a title of some length, as agents write them".to_owned();
         let runs = (0..5_000).map(|i| RunView { id: format!("r{i}"), title: long.clone(), stage: "Build".into(), ..RunView::default() }).collect();
@@ -1083,6 +1250,31 @@ mod tests {
         source_needs(&mut inputs, Some(&source(Vec::new(), true)));
         source_needs(&mut inputs, None);
         assert_eq!(inputs[0].gaps.len(), 2, "{:?}", inputs[0].gaps);
+        assert!(inputs[0].needs_unknown && project(&inputs[0], 1_000).needs_unknown);
+    }
+
+    #[test]
+    fn a_proposed_standing_approval_needs_the_person() {
+        let one = |id: &str, granted: bool| StandingView { id: id.into(), rev: 3, text: "push main to origin (only build)".into(), why: "It is routine.".into(), by: "keeper".into(), granted, per_day: 10, ..StandingView::default() };
+        let page = project(&PageInput { standing: vec![one("s1", false), one("s2", true)], ..input() }, 1_000);
+        let needs: Vec<&NeedView> = page.needs.iter().filter(|n| n.kind == NeedKind::Standing).collect();
+        assert_eq!((needs.len(), needs[0].id.as_str(), needs[0].rev), (1, "standing:s1", 3));
+        assert!(needs[0].title.contains("push main to origin (only build)") && needs[0].reason.contains("At most 10 times on one day"), "{needs:?}");
+    }
+
+    #[test]
+    fn what_a_person_decides_on_hides_nothing() {
+        let new = NewAsk { title: "Pay 1\u{200b}0 €?".into(), reason: "x\u{202e}y".into(), choices: vec!["Yes\u{a0}".into()], no_answer: "\u{feff}".into(), ..NewAsk::default() };
+        let mut ask = Ask { id: "a1".into(), new, ..Ask::default() };
+        ask.back.push(canvas_model::works::AskBack { text: "Why?".into(), at_ms: 1, ..Default::default() });
+        let shown = Todo { try_it: Some("Open it\u{2066}".into()), ..todo("P-1", Level::Request, Status::InReview) };
+        let page = project(&PageInput { asks: vec![ask.clone()], todos: vec![shown], ..input() }, 1_000);
+        let need = &page.needs[0];
+        assert_eq!((need.title.as_str(), need.reason.as_str(), need.choices[0].as_str(), need.no_answer.as_str()), (r"Pay 1\u{200b}0 €?", r"x\u{202e}y", r"Yes\u{a0}", r"\u{feff}"));
+        assert_eq!(page.ready[0].try_it, r"Open it\u{2066}");
+        assert_eq!(need.talk, ["You asked: Why?", "No answer yet."]);
+        (ask.back[0].answer, ask.back[0].answered_ms) = ("It costs that.".into(), 2);
+        assert_eq!(project(&PageInput { asks: vec![ask], ..input() }, 1_000).needs[0].talk, ["You asked: Why?", "Answer: It costs that."]);
     }
 
     #[test]
@@ -1183,7 +1375,7 @@ mod tests {
         let mut bus = BusState::default();
         bus.passive.insert("k".into(), PassiveState { last_run_ms: 1, ..PassiveState::default() });
         let sessions = [("s1".to_owned(), SessionSummary { activity: Activity::Working, ..Default::default() }), ("s2".to_owned(), SessionSummary { activity: Activity::Idle, ..Default::default() })].into();
-        let book = TodoBook { boards: vec![Board { id: "b".into(), canvas_groups: vec!["g1".into()], ..Board::default() }], todos: vec![Todo { board: "b".into(), created_by: Actor::agent("s1", "Main work"), ..todo("TB-1", Level::Step, Status::InReview) }], ..TodoBook::default() };
+        let book = TodoBook { boards: vec![Board { id: "b".into(), canvas_groups: vec!["g1".into()], ..Board::default() }], todos: vec![Todo { board: "b".into(), created_by: Actor::agent("s1", "Main work"), lane: Some(Lane::Show), ..todo("TB-1", Level::Step, Status::InReview) }, Todo { board: "b".into(), ..todo("TB-2", Level::Step, Status::InReview) }], ..TodoBook::default() };
         let watch = Watch::default();
         let known = |book| Known { bus: &bus, sessions: &sessions, book, watch: &watch, local: Local { year: 2026, month: 11, day: 12, hour: 2, minute: 0 } };
         let unread = project(&group_input(&routing, &routing.groups[0], &known(None), 2 * 3_600_000), 2 * 3_600_000);
@@ -1195,6 +1387,14 @@ mod tests {
         assert_eq!(page.loops.iter().map(|l| (l.source, l.state)).collect::<Vec<_>>(), [(LoopSource::Passive, LoopState::Late), (LoopSource::Automation, LoopState::Unknown)]);
         assert!(page.stages.is_empty() && page.controls.is_empty());
         assert_eq!((page.needs[0].kind, page.needs[0].by.as_str()), (NeedKind::Review, "Main work"));
+        assert_eq!(page.needs.len(), 1, "the book takes no verdict for a step that nobody shows: {:?}", page.needs);
+        // Each review on the page is one that the book takes, and only for the todo that was seen.
+        for need in page.needs.iter().filter(|n| n.kind == NeedKind::Review) {
+            let good = |rev| canvas_model::todos::TodoOp::Verdict { id: need.todo.clone(), verdict: VerdictKind::Good, comment: None, rev: Some(rev) };
+            let ctx = canvas_model::todos::Ctx::at(5);
+            assert!(book.clone().apply(good(need.rev + 1), &Actor::human(), &ctx).unwrap_err().contains("changed after you saw it"));
+            book.clone().apply(good(need.rev), &Actor::human(), &ctx).unwrap();
+        }
     }
 
     #[test]
@@ -1227,6 +1427,23 @@ mod tests {
         assert_eq!(errors, expected);
         assert!(matches!(&page.factories[0].tiles[0].body, TileBody::Graph { values, .. } if values == &[1.0, 2.0]));
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_number_of_a_guard_is_no_news_and_its_level_is() {
+        let with = |text: &str, ok: bool| {
+            let mut page = FactoryPage::default();
+            page.health.guards = vec![canvas_model::works::GuardView { name: "free memory".into(), ok, text: text.into() }];
+            WorksPage { factories: vec![page], ..WorksPage::default() }
+        };
+        let mut sent = Sent::default();
+        sent.take(with("20 GB", true), 1_000);
+        sent.take(with("21 GB", true), 3_000);
+        assert_eq!(sent.count, 1);
+        sent.take(with("21 GB", true), 1_000 + TIMES_MS);
+        assert_eq!(sent.count, 2, "once a minute");
+        sent.take(with("3 GB", false), 2_000 + TIMES_MS);
+        assert_eq!(sent.count, 3);
     }
 
     #[test]

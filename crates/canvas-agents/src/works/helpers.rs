@@ -103,6 +103,31 @@ fn allowed(dir: &Path, runner: &spawn::Runner, helper: &Proc) -> Result<(), Stri
     }
 }
 
+/// The program of a process, for a line in a log.
+pub fn name_of(pid: u32) -> String {
+    #[cfg(windows)]
+    let name = process::image_name(pid);
+    #[cfg(unix)]
+    let name = process::process_entries().into_iter().find(|(id, ..)| *id == pid).map(|(.., name)| name);
+    name.unwrap_or_else(|| "nobody can say which".into())
+}
+
+/// The run of any factory of the data home that `pid` belongs to. It finds
+/// the processes under the runner, and those that the runner has seen; a
+/// program that hides from its runner is not found.
+pub fn run_of(home: &Path, pid: u32) -> Option<String> {
+    for factory in spawn::entries(&super::root(home)).ok()?.into_iter().filter(|path| path.is_dir()) {
+        for dir in spawn::all(&factory).unwrap_or_default() {
+            if let Ok(Some(runner)) = spawn::live_runner(&dir)
+                && of_run(&dir, &runner, pid).unwrap_or(false)
+            {
+                return Some(dir.file_name()?.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
+}
+
 /// Whether `pid` is a process of the run: the runner is above it, or the
 /// runner has seen it or one above it.
 fn of_run(dir: &Path, runner: &spawn::Runner, pid: u32) -> io::Result<bool> {
@@ -169,6 +194,11 @@ mod tests {
         add(&own, helper.0.id()).unwrap();
         assert_eq!(live(&own), [(helper.0.id(), process::identity(helper.0.id()).unwrap())]);
         assert!(add(&temp.join("none"), helper.0.id()).is_err());
+        // A window that a run opens is the run's.
+        assert_eq!(super::run_of(&temp, helper.0.id()), Some("own".into()));
+        std::fs::remove_dir_all(&own).unwrap();
+        let _ = std::fs::remove_file(spawn::record_path(&own));
+        assert_eq!(super::run_of(&temp, helper.0.id()), None);
         // Another process started the helper, and it has no word of the run.
         let of_runner = spawn::live_runner(&foreign).unwrap().unwrap();
         assert_eq!(proof(&foreign, &of_runner, helper.0.id()).unwrap(), None);

@@ -36,16 +36,26 @@ impl Sandbox {
         let (copilot, worker) = (self.root.join("copilot").display().to_string(), worker.to_string());
         let env = [("COPILOT_HOME", copilot.as_str()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_SELFTEST", "1"), ("ATELIER_FAKE_WORKER", worker.as_str())];
         conn::spawn_service_exe(Path::new(EXE), &self.instance, &env).unwrap();
+        self.window()
+    }
+
+    /// One more window of the service that runs.
+    fn window(&self) -> Window {
         let end = Instant::now() + Duration::from_secs(60);
         let options = ConnOptions { caps: CAP_WORKS, ..ConnOptions::default() };
         loop {
             match conn::open(&ConnTarget::Local(self.instance.clone()), &options, &ClientSession::new()) {
-                Ok(conn) => return Window { conn, page: WorksPage::default(), answers: Vec::new(), requests: 0 },
+                Ok(conn) => return Window { conn, page: WorksPage::default(), answers: Vec::new() },
                 Err(e) => assert!(Instant::now() < end, "no service: {e:#}"),
             }
             std::thread::sleep(Duration::from_millis(100));
         }
     }
+}
+
+/// What a window tells of its canvas: one group with a folder.
+fn routing(canvas: &str, group: &str, name: &str, folder: &Path) -> String {
+    json!({ "canvas": canvas, "groups": [{ "id": group, "name": name, "folder": folder.display().to_string() }], "members": {}, "names": {}, "no_messages": [], "passive": [] }).to_string()
 }
 
 impl Drop for Sandbox {
@@ -71,7 +81,6 @@ struct Window {
     conn: Conn,
     page: WorksPage,
     answers: Vec<(String, bool, String)>,
-    requests: u32,
 }
 
 impl Window {
@@ -107,9 +116,25 @@ impl Window {
 
     /// One operation of the page, and its one answer.
     fn op(&mut self, op: Value) -> (bool, String) {
-        self.requests += 1;
-        let request = format!("click-{}", self.requests);
-        self.send(json!({ "action": "works", "request": request, "op": op }));
+        self.ask(json!({ "action": "works", "op": op }))
+    }
+
+    /// An operation that the service must take.
+    fn does(&mut self, op: Value) -> String {
+        let (ok, message) = self.op(op.clone());
+        assert!(ok, "{op}: {message}");
+        message
+    }
+
+    /// A change of a todo from the page of `canvas`, and its answer.
+    fn todo(&mut self, canvas: &str, op: Value) -> (bool, String) {
+        self.ask(json!({ "action": "todos", "canvas": canvas, "op": op }))
+    }
+
+    fn ask(&mut self, mut op: Value) -> (bool, String) {
+        let request = format!("click-{}", uuid::Uuid::new_v4().simple());
+        op["request"] = request.as_str().into();
+        self.send(op.clone());
         let end = Instant::now() + Duration::from_secs(30);
         loop {
             if let Some((_, ok, message)) = self.answers.iter().find(|answer| answer.0 == request) {
@@ -143,8 +168,7 @@ fn from_the_approval_on_the_page_to_good() {
     std::fs::write(folder.join(".canvas").join("factory.yaml"), file).unwrap();
 
     let mut window = sandbox.start(&json!({ "of": { "plan": plan, "build": build } }));
-    let routing = json!({ "canvas": CANVAS, "groups": [{ "id": "g1", "name": "Paint", "folder": folder.display().to_string() }], "members": {}, "names": {}, "no_messages": [], "passive": [] });
-    window.conn.tx.send(ClientMsg::Routing { json: routing.to_string() }).unwrap();
+    window.conn.tx.send(ClientMsg::Routing { json: routing(CANVAS, "g1", "Paint", &folder) }).unwrap();
     window.send(json!({ "action": "todos", "op": { "op": "add_board", "name": "Paint", "prefix": "PNT", "parent": null, "groups": ["g1"], "x": null, "y": null } }));
 
     // A round needs no factory.
@@ -201,4 +225,135 @@ fn from_the_approval_on_the_page_to_good() {
     window.factory("the end of the request", |page| (page.ready.is_empty() && page.requests.is_empty()).then_some(()));
     let starts = |name: &str| std::fs::read_to_string(sandbox.root.join(name)).unwrap_or_default().lines().count();
     assert_eq!(starts("builds"), 1, "one step, one run");
+}
+
+/// A factory with a planner and a builder, two controls in this order, and no
+/// loop: it does nothing until the person asks for something.
+fn yaml(program: &Path, controls: [&str; 2]) -> String {
+    let agent = |name: &str| json!({ "program": program.display().to_string(), "args": ["-p", name] });
+    let controls: String = controls.iter().map(|id| format!("  - {{ id: {id}, name: {id}, file: {id}.flag, does: create }}\n")).collect();
+    format!("name: Paint app\nagents:\n  planner: {}\n  builder: {}\nplanner: {{ agent: planner, min_gap: 1s }}\ncontrols:\n{controls}stages:\n  - {{ id: build, name: Build, agent: builder, limit: 1 }}\n", agent("plan"), agent("build"))
+}
+
+#[test]
+fn what_the_person_does_on_the_page_happens_as_it_was_shown() {
+    let sandbox = Sandbox::new();
+    let program = sandbox.root.join("bin").join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(EXE, &program).unwrap();
+    let folder = sandbox.root.join("Paint app");
+    let file = folder.join(".canvas").join("factory.yaml");
+    std::fs::write(&file, yaml(&program, ["one", "two"])).unwrap();
+    // Only when the person's words came: a step from them, or an answer to them.
+    let (words, question) = ("The blue is too dark", "Which blue did you take?");
+    let plan = json!({
+        "append": sandbox.root.join("plans").display().to_string(),
+        "said": [
+            [words, { "result": "done", "line": "Again.", "steps": [{ "title": format!("Heard: {words}"), "text": "Use a lighter paint.", "parent": "PNT-001" }] }],
+            [question, { "result": "done", "line": "I say which.", "steps": [], "answers": [{ "question": "q1#1", "text": "The dark one." }] }],
+        ],
+        "reports": [
+            { "result": "done", "line": "One step.", "steps": [{ "title": "Paint the fence", "text": "Use the blue paint.", "parent": "PNT-001" }] },
+            { "result": "done", "line": "Nothing more.", "steps": [] },
+        ],
+    });
+    let build = json!({ "append": sandbox.root.join("builds").display().to_string(), "report": { "result": "done", "line": "The fence is blue.", "proof": [{ "kind": "file", "target": ".canvas/factory.yaml" }] } });
+    let mut window = sandbox.start(&json!({ "of": { "plan": plan, "build": build } }));
+    window.conn.tx.send(ClientMsg::Routing { json: routing(CANVAS, "g1", "Paint", &folder) }).unwrap();
+    window.send(json!({ "action": "todos", "op": { "op": "add_board", "name": "Paint", "prefix": "PNT", "parent": null, "groups": ["g1"], "x": null, "y": null } }));
+    let offered = |window: &mut Window, what: &str| window.until(what, |page| page.unconnected.iter().find(|one| one.group == "g1" && !one.fingerprint.is_empty()).cloned());
+    let offer = offered(&mut window, "the file on the page");
+    window.does(json!({ "op": "connect", "group": "g1", "fingerprint": offer.fingerprint }));
+    let factory = key(CANVAS, "g1");
+    let state = |window: &mut Window, want: RunState| window.factory(&format!("{want:?}"), |page| (page.source == PageSource::Engine && page.state == want).then_some(()));
+    state(&mut window, RunState::Idle);
+    let control = |act: &str| json!({ "op": "control", "factory": factory, "act": { "do": act } });
+
+    // Pause, stop and resume are on the page as soon as they are true.
+    window.does(control("pause"));
+    state(&mut window, RunState::Paused);
+    window.does(control("stop_now"));
+    state(&mut window, RunState::Stopped);
+    window.does(control("resume"));
+    state(&mut window, RunState::Idle);
+
+    // The same file with only another order: it says so, and is approved again.
+    std::fs::write(&file, yaml(&program, ["two", "one"])).unwrap();
+    let changed = offered(&mut window, "the changed file");
+    assert_eq!(changed.difference, ["Only the order changed. Now: control two, control one."]);
+    assert!(!window.op(json!({ "op": "approve", "factory": factory, "fingerprint": offer.fingerprint })).0, "not the file that was seen before");
+    window.does(json!({ "op": "approve", "factory": factory, "fingerprint": changed.fingerprint }));
+    window.until("the approved file", |page| page.unconnected.is_empty().then_some(()));
+
+    // The inbox is read and its requests are done (so a refusal above is one):
+    // it pauses, and what it proposes has no effect before the person's yes.
+    let inbox = canvas_model::bus::inbox_dir(&sandbox.instance.home);
+    std::fs::create_dir_all(&inbox).unwrap();
+    let put = |kind: &str, data: Value| {
+        let event = json!({ "type": kind, "group": "g1", "canvas": CANVAS, "data": data });
+        let temp = inbox.join("one.tmp");
+        std::fs::write(&temp, event.to_string()).unwrap();
+        std::fs::rename(temp, inbox.join(format!("{}.json", uuid::Uuid::new_v4().simple()))).unwrap();
+    };
+    put("works.pause", json!({ "factory": factory, "request": uuid::Uuid::new_v4().to_string() }));
+    state(&mut window, RunState::Paused);
+    window.does(control("resume"));
+    state(&mut window, RunState::Idle);
+
+    // A proposal has no effect before the person grants what they saw.
+    put("works.standing", json!({ "factory": factory, "request": uuid::Uuid::new_v4().to_string(), "proposal": { "kind": "push", "remote": "origin", "branch": "main" }, "only": ["build"], "why": "It is routine." }));
+    let need = window.factory("the proposal", |page| page.needs.iter().find(|need| need.kind == NeedKind::Standing).cloned());
+    assert!(need.title.contains("origin") && need.title.contains("main") && need.reason.contains("routine"), "{need:?}");
+    let id = need.id.strip_prefix("standing:").unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let grant = |rev: u64| json!({ "op": "standing", "factory": factory, "id": id, "act": { "do": "grant", "rev": rev, "until_ms": now + 86_400_000 } });
+    assert!(!window.op(grant(need.rev + 1)).0, "not the proposal that was seen");
+    window.does(grant(need.rev));
+    window.factory("the granted approval", |page| (page.needs.is_empty() && page.standing.iter().any(|one| one.id == id && one.granted)).then_some(()));
+
+    // The connection ends in the middle: the next window has the whole page.
+    window.does(json!({ "op": "tell", "factory": factory, "kind": "task", "text": "Make the fence blue" }));
+    drop(window);
+    let mut window = sandbox.window();
+    let mut own: Value = serde_json::from_str(&routing(CANVAS, "g1", "Paint", &folder)).unwrap();
+    own["groups"].as_array_mut().unwrap().push(json!({ "id": "g3", "name": "Ideas", "folder": sandbox.root.join("home").display().to_string() }));
+    window.conn.tx.send(ClientMsg::Routing { json: own.to_string() }).unwrap();
+    let ask = window.factory("the question", |page| page.needs.iter().find(|need| need.kind == NeedKind::Decide).cloned());
+    // A question back reaches an agent, and its answer the person; the ask stays.
+    assert_eq!(ask.id, "q1");
+    assert!(ask.proof.iter().any(|one| one.text.contains("factory.yaml") && !one.open.is_empty()), "{:?}", ask.proof);
+    window.does(json!({ "op": "ask_back", "factory": factory, "need": ask.id, "text": question }));
+    let ask = window.factory("the answer to the question", |page| page.needs.iter().find(|need| need.id == "q1" && need.talk.iter().any(|line| line.contains("The dark one."))).cloned());
+    window.does(json!({ "op": "answer", "factory": factory, "need": ask.id, "rev": ask.rev, "choice": 0 }));
+    let ready = window.factory("the result", |page| page.ready.iter().find(|one| one.id == "PNT-001").cloned());
+    assert!(ready.said.contains("Paint the fence"), "{ready:?}");
+
+    // Another window opens another canvas, with a second factory. The first
+    // one goes on with its own.
+    let other = "c0000000-0000-0000-0000-000000000003";
+    let shed = sandbox.root.join("Shed");
+    std::fs::create_dir_all(shed.join(".canvas")).unwrap();
+    std::fs::write(shed.join(".canvas").join("factory.yaml"), yaml(&program, ["one", "two"]).replace("Paint app", "Todo bot")).unwrap();
+    let mut second = sandbox.window();
+    second.conn.tx.send(ClientMsg::Routing { json: routing(other, "g2", "Shed", &shed) }).unwrap();
+    second.send(json!({ "action": "todos", "op": { "op": "add_board", "name": "Shed", "prefix": "SHD", "parent": null, "groups": ["g2"], "x": null, "y": null } }));
+    let theirs = second.until("the file of the second one", |page| page.unconnected.iter().find(|one| one.group == "g2" && !one.fingerprint.is_empty()).cloned());
+    second.does(json!({ "op": "connect", "group": "g2", "fingerprint": theirs.fingerprint }));
+    second.until("the second factory", |page| page.factories.iter().find(|one| one.group == "g2" && one.name == "Todo bot" && one.source == PageSource::Engine).map(|_| ()));
+    // Its other group has no factory: only the window's own canvas knows it.
+    let plain = key(CANVAS, "g3");
+    window.does(json!({ "op": "round_start", "factory": plain, "title": "Second look" }));
+    let round = window.until("the round on the first canvas", |page| page.factories.iter().find(|one| one.group == "g3")?.rounds.iter().find(|round| round.title == "Second look").cloned());
+    window.does(json!({ "op": "round_end", "factory": plain, "round": round.id }));
+
+    // "Not right": only for what was seen, and the words reach an agent.
+    let not_right = |rev: u64| json!({ "op": "verdict", "id": ready.id, "verdict": "not_right", "comment": words, "rev": rev });
+    let (ok, why) = window.todo(CANVAS, not_right(ready.rev + 1));
+    assert!(!ok && why.contains("changed after you saw it"), "{why}");
+    let (ok, why) = window.todo(CANVAS, not_right(ready.rev));
+    assert!(ok, "{why}");
+    let again = window.factory("the step made from the words", |page| page.needs.iter().find(|need| need.kind == NeedKind::Decide && need.title.contains("Heard:")).cloned());
+    assert!(again.title.contains(words), "the words did not arrive: {}", again.title);
+    let starts = |name: &str| std::fs::read_to_string(sandbox.root.join(name)).unwrap_or_default().lines().count();
+    assert_eq!(starts("builds"), 2, "one run for each step");
+    assert!(second.page.factories.iter().all(|one| one.group == "g2"), "each window has its own canvas");
 }

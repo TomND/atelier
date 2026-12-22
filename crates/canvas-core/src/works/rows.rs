@@ -26,9 +26,10 @@ pub fn clean(text: &str) -> String {
     canvas_model::reports::clean_line(text, LONGEST)
 }
 
-/// As [`clean`], and all of it: for a text that a person decides on.
+/// As [`clean`], and all of it: for a text that a person decides on. What a
+/// person does not see is marked in it.
 pub fn clean_all(text: &str) -> String {
-    canvas_model::reports::clean_line(text, usize::MAX)
+    canvas_model::reports::clean_line(&canvas_model::reports::show_hidden(text), usize::MAX)
 }
 
 /// `text` in lines of at most `width` cells, broken between words where that

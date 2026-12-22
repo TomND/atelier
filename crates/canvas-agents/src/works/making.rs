@@ -84,11 +84,13 @@ pub fn make(place: Place, dir: &Path, id: &str, state: &KeeperState, facts: &Fac
     // A small question needs no rules.
     let rules = if rec.role == Role::Probe { Vec::new() } else { approved.base.rules.iter().map(|name| Ok((name.clone(), text(place.folder, name)?))).collect::<Result<Vec<_>, NotMade>>()? };
     let proof: &[Proof] = rec.item.as_ref().and_then(|item| state.items.get(item)).map(|item| item.proofs.as_slice()).unwrap_or_default();
+    // What the owner asked back: about this todo, or for the Planner about all.
+    let questions: Vec<(String, String, String)> = facts.asks.questions().into_iter().filter(|(_, ask, _)| rec.role == Role::Planner || is_item && !ask.new.todo.is_empty() && ask.new.todo == item.id).map(|(id, ask, back)| (id, short(&ask.new.title), back.text.clone())).collect();
     let mark = uuid::Uuid::new_v4().simple().to_string();
     // A plan has the words of all todos in it.
     let outside = item.outside || rec.role == Role::Planner && facts.items.iter().any(|item| item.outside);
     let run = dir.to_string_lossy();
-    let prompt = prompt(&PromptCtx { template: template.as_deref(), rules: &rules, item: &item, stage: &rec.stage, role: rec.role, run: &run, again: rec.again.clone(), proof, outside, mark: &mark }).map_err(NotMade::Never)?;
+    let prompt = prompt(&PromptCtx { template: template.as_deref(), rules: &rules, item: &item, stage: &rec.stage, role: rec.role, run: &run, again: rec.again.clone(), proof, outside, mark: &mark, questions: &questions }).map_err(NotMade::Never)?;
     Ok(Made { spec, prompt, item })
 }
 
@@ -131,7 +133,7 @@ fn plan(rec: &RunRec, state: &KeeperState, facts: &Facts) -> WorkItem {
             "id": item.id, "level": item.level, "title": item.title, "text": short(&item.text), "parent": item.parent, "kind": item.kind,
             "done_when": item.done_when, "needs": item.needs, "open_steps": item.open_steps, "in_review": item.in_review,
             "stage": known.map(|rec| rec.stage.as_str()).unwrap_or_default(), "tries": known.map_or(0, |rec| rec.tries),
-            "last": known.and_then(|rec| rec.last.as_ref()).map(|last| last.words()), "blocked": known.and_then(|rec| rec.blocked.clone()),
+            "last": known.and_then(|rec| rec.last.as_ref()).map(|last| last.words()), "blocked": known.and_then(|rec| rec.blocked.clone()), "owner_says_not_right": item.not_right_words(),
         });
         text += &format!("- {of}\n");
     }

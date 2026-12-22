@@ -1150,6 +1150,15 @@ fn a_run_that_had_a_runner_never_starts_again() {
 
 // ----- from the review: only a clear yes to exactly this opens a hard limit
 
+fn about_money_with_a_planner() -> Sim {
+    let mut s = sim().stage("build", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.money = true;
+    s.tick();
+    s.tick();
+    assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
+    s
+}
+
 /// A step about money, and the question whether it may start.
 fn about_money() -> Sim {
     let mut s = sim().no_planner().stage("build", 1).step("A");
@@ -1178,6 +1187,100 @@ fn not_right_and_free_text_are_no_yes() {
     s.answer(None, "stop, do not pay");
     s.wait(MIN);
     assert!(s.active().is_empty());
+}
+
+/// A person's word in the todo book.
+fn judge(s: &mut Sim, id: &str, good: bool, words: &str) -> u64 {
+    let ms = s.clock.wall_ms;
+    let item = s.item(id);
+    item.verdict = Some(super::queue::Judged { ms, good, words: words.into() });
+    if good {
+        let item = item.clone();
+        s.facts.items.retain(|i| i.id != id);
+        s.facts.judged.push(item);
+    } else {
+        (item.in_review, item.not_right) = (false, true);
+    }
+    ms
+}
+
+/// A finished step of the kind `draw` that waits for the person's judgement.
+fn shown() -> Sim {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.item("A").kind = "draw".into();
+    s.play(Outcome::Good);
+    s.tick();
+    s.item("A").in_review = true;
+    let rec = s.state.items.get_mut("A").unwrap();
+    (rec.finished, rec.finished_lane) = (Some("end".into()), Some(Lane::Show));
+    s.facts.done.insert("end".into());
+    s.state.outbox.clear();
+    s.tick();
+    assert_eq!(s.active().len(), 0);
+    s
+}
+
+#[test]
+fn a_verdict_in_the_todo_book_counts_one_time() {
+    let good = |s: &Sim| s.state.learned.kinds.get("draw").map_or(0, |k| k.good);
+    let mut s = shown();
+    judge(&mut s, "A", true, "");
+    s.tick();
+    assert_eq!(good(&s), 1);
+    s.wait(MIN);
+    assert_eq!(good(&s), 1, "a second look");
+
+    let mut s = shown();
+    s.state.learned.kinds.entry("draw".into()).or_default().good = 5;
+    s.state.items.get_mut("A").unwrap().yes = Some("yes".into());
+    let at = judge(&mut s, "A", false, "The blue is too dark");
+    s.tick();
+    let rec = &s.state.items["A"];
+    assert_eq!((good(&s), rec.yes.clone(), rec.finished.clone(), rec.verdict_ms), (0, None, None, at));
+    assert!(rec.last.as_ref().is_some_and(|l| l.words().contains("a person says that it is not right")), "{:?}", rec.last);
+    s.state.learned.kinds.entry("draw".into()).or_default().good = 5;
+    s.wait(MIN);
+    assert_eq!((good(&s), s.active().len()), (5, 1), "the same verdict counts no second time, and the work begins again");
+}
+
+#[test]
+fn a_verdict_from_before_the_factory_teaches_nothing() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.item("A").kind = "draw".into();
+    s.state.learned.kinds.entry("draw".into()).or_default().good = 5;
+    let at = judge(&mut s, "A", false, "Too dark");
+    s.tick();
+    assert_eq!((s.state.learned.kinds["draw"].good, s.state.items["A"].verdict_ms), (5, at));
+}
+
+#[test]
+fn a_question_back_is_asked_one_time_and_its_answer_comes_back() {
+    let mut s = about_money_with_a_planner();
+    let id = s.facts.asks.list[0].id.clone();
+    s.facts.asks.ask_back(&id, "What does it cost?", &crate::todos::Actor::human(), s.clock.wall_ms).unwrap();
+    let planner = |s: &mut Sim| {
+        for _ in 0..300 {
+            s.wait(MIN);
+            if let Some(run) = s.active().into_iter().find(|r| s.state.runs[r].role == Role::Planner) {
+                return run;
+            }
+        }
+        panic!("the Planner does not read it");
+    };
+    let run = planner(&mut s);
+    assert!(s.state.runs[&run].whys.contains(&super::planner::PlanWhy::Question(format!("{id}#1"))));
+    let mut report = Report { result: Word::Done, ..Report::default() };
+    report.free.insert("answers".into(), serde_json::json!([{ "question": format!("{id}#1"), "text": "Two euros." }]));
+    s.end(&run, Outcome::Good, Some(report));
+    s.tick();
+    assert_eq!(s.facts.asks.list[0].back[0].answer, "Two euros.");
+    assert!(super::asks::is_open(&s.facts.asks.list[0]), "the question of the factory stays open");
+    // One without an answer is not asked for ever.
+    s.facts.asks.ask_back(&id, "Why?", &crate::todos::Actor::human(), s.clock.wall_ms).unwrap();
+    let run = planner(&mut s);
+    s.end(&run, Outcome::Good, Some(Report { result: Word::Done, ..Report::default() }));
+    s.wait(MIN);
+    assert!(s.facts.asks.list[0].back[1].answer.contains("gave no answer") && s.facts.asks.questions().is_empty());
 }
 
 #[test]
@@ -1337,6 +1440,70 @@ fn live_work_has_its_one_more_place_also_when_a_todo_closes_in_that_moment() {
     s.add("C", ItemClass::Request);
     s.wait(MIN);
     assert_eq!(s.active().len(), 2, "and not two more");
+}
+
+#[test]
+fn a_pool_is_one_limit_for_several_stages() {
+    // At most 3 in both stages together, whatever the mix.
+    let mut s = sim().no_planner().stage("build", 4).check("look", "build").pool("workers", 3, ["build", "look"]).steps(["A", "B", "C", "D", "E"]);
+    s.facts.file.base.stages[1].limit = 3;
+    s.tick();
+    assert_eq!(s.active().len(), 3);
+    assert!(s.waits("D").contains("workers, which several stages share"), "{}", s.waits("D"));
+    let mut mixes = std::collections::BTreeSet::new();
+    for _ in 0..30 {
+        if let Some(id) = s.active().first().cloned() {
+            s.end(&id, Outcome::Good, Some(good()));
+        }
+        s.tick();
+        let at = |stage: &str| s.state.runs.values().filter(|r| r.active() && r.stage == stage).count();
+        assert!(at("build") + at("look") <= 3);
+        mixes.insert((at("build"), at("look")));
+    }
+    assert!(mixes.len() > 3 && s.facts.items.iter().all(|i| i.in_review), "all came to an end: {mixes:?}");
+}
+
+#[test]
+fn a_pool_keeps_its_last_place_for_a_goal() {
+    let mut s = sim().no_planner().stage("build", 2).stage("write", 2).pool("workers", 2, ["build", "write"]).goal_step("G");
+    s.add("A", ItemClass::Request);
+    s.add("B", ItemClass::Request);
+    s.at_stage("G", "write");
+    s.tick();
+    assert_eq!(s.active().len(), 2);
+    assert!(s.state.runs.values().any(|r| r.item.as_deref() == Some("G")), "the goal's place is in another stage: {:?}", s.state.runs);
+    // With one place they take turns: neither waits for ever.
+    let mut s = sim().no_planner().stage("build", 1).stage("write", 1).pool("one", 1, ["build", "write"]).goal_step("G").goal_step("H");
+    for id in ["A", "B", "C"] {
+        s.add(id, ItemClass::Request);
+    }
+    for id in ["G", "H"] {
+        s.at_stage(id, "write");
+    }
+    let mut had = Vec::new();
+    for _ in 0..5 {
+        let run = s.start();
+        had.push(run.item.clone().unwrap());
+        assert_eq!(s.active().len(), 1);
+        s.end(&run.id, Outcome::Good, Some(good()));
+        s.tick();
+    }
+    let goals = |list: &[String]| list.iter().filter(|i| *i == "G" || *i == "H").count();
+    assert!(goals(&had) == 2 && goals(&had[..2]) == 1 && goals(&had[..4]) == 2, "{had:?}");
+}
+
+#[test]
+fn live_and_care_work_are_beside_a_pool_as_beside_a_stage() {
+    let mut s = sim().no_planner().stage("build", 5).pool("workers", 1, ["build"]).steps(["A", "B"]);
+    s.tick();
+    let mut s = s.live("L");
+    s.tick();
+    assert_eq!(s.active().len(), 2);
+    s.add("K", ItemClass::Care);
+    s.tick();
+    assert_eq!(s.active().len(), 3);
+    s.wait(MIN);
+    assert_eq!(s.active().len(), 3);
 }
 
 #[test]
@@ -1522,6 +1689,28 @@ fn the_last_word_after_the_start_stops_the_run_and_says_what_it_did() {
             let ask = s.facts.asks.list.last().unwrap();
             assert!(super::asks::is_open(ask) && ask.new.reason.contains("you took your yes back") && (crash || ask.new.reason.contains("one colour is bought")), "{}", ask.new.reason);
         }
+    }
+}
+
+#[test]
+fn a_late_no_to_the_start_leaves_the_question_about_the_finished_work() {
+    for then in [None, Some(1), Some(2)] {
+        let (mut s, id) = yes_and_running();
+        s.end(&id, Outcome::Good, Some(good()));
+        s.tick();
+        assert_eq!(s.asks(), ["A: is this right?"]);
+        take_back(&mut s, then);
+        s.wait(MIN);
+        if then == Some(2) {
+            assert!(!s.has("A") && s.asks().is_empty(), "cancelled");
+            continue;
+        }
+        s.queue_act("A", QueueAct::Release);
+        s.wait(MIN);
+        assert_eq!(s.asks(), ["A: is this right?"], "{then:?}");
+        s.answer(Some(0), "");
+        s.tick();
+        assert!(!s.has("A"), "{then:?}: {}", s.waits("A"));
     }
 }
 

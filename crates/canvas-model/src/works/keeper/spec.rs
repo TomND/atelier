@@ -38,6 +38,19 @@ data! {
         pub emergency: Option<Program>,
         /// Names of programs that a clean-up leaves alone.
         pub never_stop: Vec<String>,
+        /// Starts of runs with an agent program, in all.
+        pub starts: StartLimits,
+        /// One limit for several stages.
+        pub pools: Vec<PoolSpec>,
+    }
+
+    /// So many runs at a time in all its stages together, whatever the mix.
+    /// Each stage keeps its own limit too.
+    pub struct PoolSpec {
+        pub id: String,
+        pub name: String,
+        pub limit: u32,
+        pub stages: Vec<String>,
     }
 
     /// A program with its arguments, and how long it may take.
@@ -220,6 +233,24 @@ impl Default for MoreLimits {
     }
 }
 
+/// So many runs with an agent program can start, whatever the reason. More is
+/// a part of the approval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StartLimits {
+    pub per_hour: u32,
+    pub per_day: u32,
+}
+
+/// No file gives more.
+pub const MAX_STARTS: StartLimits = StartLimits { per_hour: 150, per_day: 1_500 };
+
+impl Default for StartLimits {
+    fn default() -> Self {
+        StartLimits { per_hour: 60, per_day: 600 }
+    }
+}
+
 /// `value`, or `other` when it is not set (0).
 fn or(value: u64, other: u64) -> u64 {
     if value == 0 { other } else { value }
@@ -228,6 +259,20 @@ fn or(value: u64, other: u64) -> u64 {
 impl EngineFile {
     pub fn stage(&self, id: &str) -> Option<&crate::works::StageSpec> {
         self.base.stages.iter().find(|s| s.id == id)
+    }
+
+    /// The pools that a stage is in.
+    pub fn pools_of<'a, 'b>(&'a self, stage: &'b str) -> impl Iterator<Item = &'a PoolSpec> + use<'a, 'b> {
+        self.more.pools.iter().filter(move |p| p.stages.iter().any(|s| s == stage))
+    }
+
+    /// How many steps can run at a time at most.
+    pub fn all_places(&self) -> u32 {
+        let of = |stages: &mut dyn Iterator<Item = &crate::works::StageSpec>| stages.map(|s| s.limit).sum::<u32>();
+        let all = of(&mut self.base.stages.iter());
+        // A stage in two pools can count for both: never more than that.
+        let pools = self.more.pools.iter().map(|p| p.limit.min(of(&mut self.base.stages.iter().filter(|s| p.stages.contains(&s.id))))).sum::<u32>();
+        all.min(pools + of(&mut self.base.stages.iter().filter(|s| self.pools_of(&s.id).next().is_none())))
     }
 
     /// The stage that checks the work of `id`.

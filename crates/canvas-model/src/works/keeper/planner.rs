@@ -29,6 +29,8 @@ pub enum PlanWhy {
     /// This step waits for something that failed or does not exist.
     BadNeed(String),
     Blocked(String),
+    /// The person asked this back about a question of the factory.
+    Question(String),
 }
 
 data! {
@@ -97,7 +99,11 @@ pub fn due(state: &KeeperState, facts: &Facts, clock: &Clock) -> Option<Vec<Plan
         return None;
     }
     let find = |id: &str| facts.items.iter().find(|i| i.id == id);
-    let owners = |why: &PlanWhy| matches!(why, PlanWhy::Request(id) if find(id).is_some_and(|i| i.owner));
+    let owners = |why: &PlanWhy| match why {
+        PlanWhy::Request(id) => find(id).is_some_and(|i| i.owner),
+        PlanWhy::Question(_) => true,
+        _ => false,
+    };
     let paused = facts.stop == Stop::Pause || matches!(state.engine, Engine::Paused { .. });
     let mut whys: Vec<PlanWhy> = rec.due.clone();
     if !paused && facts.items.iter().any(is_unit) {
@@ -107,7 +113,7 @@ pub fn due(state: &KeeperState, facts: &Facts, clock: &Clock) -> Option<Vec<Plan
     }
     if !facts.items.iter().any(is_unit) {
         // Nothing to plan for: only a step that needs help.
-        whys.retain(|w| matches!(w, PlanWhy::Again(_) | PlanWhy::Blocked(_) | PlanWhy::BadNeed(_)));
+        whys.retain(|w| matches!(w, PlanWhy::Again(_) | PlanWhy::Blocked(_) | PlanWhy::BadNeed(_) | PlanWhy::Question(_)));
     }
     if paused {
         whys.retain(owners);

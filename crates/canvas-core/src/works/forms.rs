@@ -52,6 +52,8 @@ pub enum What {
     Note(String),
     Round,
     Goal,
+    /// The handover file of another engine.
+    TakeOver,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +75,8 @@ pub struct Form {
     pub focus: usize,
     pub yes: &'static str,
     pub error: Option<String>,
+    /// The todo as it was when this opened, for a verdict.
+    pub rev: Option<u64>,
 }
 
 fn entry(label: &'static str, hint: &'static str, text: &str) -> Field {
@@ -81,7 +85,7 @@ fn entry(label: &'static str, hint: &'static str, text: &str) -> Field {
 
 impl Form {
     fn new(what: What, title: &str, text: &str, fields: Vec<Field>, yes: &'static str) -> Form {
-        Form { what, factory: String::new(), title: title.into(), text: text.into(), fields, focus: 0, yes, error: None }
+        Form { what, factory: String::new(), title: title.into(), text: text.into(), fields, focus: 0, yes, error: None, rev: None }
     }
 
     pub fn not_right(todo: &str, title: &str) -> Form {
@@ -115,6 +119,11 @@ impl Form {
         Form::new(What::Goal, "New goal", "Agents work on it. Each line of \"done when\" needs a proof.", fields, "Make the goal")
     }
 
+    pub fn take_over() -> Form {
+        let text = "The factory goes on where another engine ended. It is paused after that, and you look at it first.";
+        Form::new(What::TakeOver, "Take over from another engine", text, vec![entry("Its handover file", "The path on this computer", "")], "Read it")
+    }
+
     fn value(&self, i: usize) -> String {
         self.fields.get(i).map(|f| f.input.text.clone()).unwrap_or_default()
     }
@@ -139,6 +148,11 @@ pub struct Connect {
 /// A file of a group that waits for its approval.
 pub(crate) fn unconnected<'a>(app: &'a App, group: &str) -> Option<&'a Unconnected> {
     app.works.page.as_ref()?.unconnected.iter().find(|u| u.group == group)
+}
+
+/// The factory that a group has already.
+fn factory_of(app: &App, group: &str) -> Option<String> {
+    app.works.page.as_ref()?.factories.iter().find(|f| f.group == group && f.source != canvas_model::works::PageSource::Group).map(|f| f.id.clone())
 }
 
 /// All of what is approved: nothing in it is cut.
@@ -178,11 +192,10 @@ fn approve(app: &mut App, dialog: &Connect) -> Outcome {
         app.notify("Read the list to its end first.", false);
         return Outcome::Keep;
     }
-    let known = app.works.page.as_ref().and_then(|p| p.factories.iter().find(|f| f.group == dialog.group && f.source != canvas_model::works::PageSource::Group)).map(|f| f.id.clone());
-    let op = match known {
-        // It runs already: only its new parts are approved.
-        Some(factory) if !file.difference.is_empty() => Op::Approve { factory, fingerprint: file.fingerprint.clone() },
-        _ => Op::Connect { group: dialog.group.clone(), fingerprint: file.fingerprint.clone() },
+    let op = match factory_of(app, &dialog.group) {
+        // It is connected already, whatever changed in its file.
+        Some(factory) => Op::Approve { factory, fingerprint: file.fingerprint.clone() },
+        None => Op::Connect { group: dialog.group.clone(), fingerprint: file.fingerprint.clone() },
     };
     if data::send(app, op) { Outcome::Close } else { Outcome::Keep }
 }
@@ -203,13 +216,27 @@ fn submit(app: &mut App, form: &mut Form) -> Outcome {
                 What::NotRight(_) => "Say what is not right.",
                 What::Note(_) => "Write what you see.",
                 What::Goal => "Write the goal.",
+                What::TakeOver => "Which file?",
                 _ => "Write something first.",
             }
             .into(),
         );
         return Outcome::Keep;
     }
+    if form.what == What::TakeOver {
+        return match handover(&factory, &first, data::now(app)) {
+            Ok(confirm) => {
+                super::confirm(app, confirm);
+                Outcome::Close
+            }
+            Err(why) => {
+                form.error = Some(why);
+                Outcome::Keep
+            }
+        };
+    }
     let sent = match &form.what {
+        What::TakeOver => false,
         What::NeedNote(need) => {
             if first.trim().is_empty() {
                 app.works.notes.remove(need);
@@ -218,7 +245,7 @@ fn submit(app: &mut App, form: &mut Form) -> Outcome {
             }
             true
         }
-        What::NotRight(todo) => data::send_todo(app, &factory, todo, TodoOp::Verdict { id: todo.clone(), verdict: VerdictKind::NotRight, comment: Some(first) }),
+        What::NotRight(todo) => data::send_todo(app, &factory, todo, TodoOp::Verdict { id: todo.clone(), verdict: VerdictKind::NotRight, comment: Some(first), rev: form.rev }),
         What::AskBack(need) => data::send(app, Op::AskBack { factory, need: need.clone(), text: first }),
         What::LoopFeedback(id) => data::send(app, Op::LoopFeedback { factory, id: id.clone(), text: first }),
         What::Note(round) => {
@@ -246,6 +273,39 @@ fn submit(app: &mut App, form: &mut Form) -> Outcome {
     }
 }
 
+const MAX_HANDOVER: u64 = 4 << 20;
+
+/// Reads a handover file and says what is in it: only then a person can take
+/// it over, and exactly what was read goes out.
+fn handover(factory: &str, path: &str, now: u64) -> Result<Confirm, String> {
+    let path = std::path::Path::new(path.trim().trim_matches('"'));
+    let meta = std::fs::metadata(path).map_err(|e| format!("This file cannot be read: {e}"))?;
+    if !meta.is_file() || meta.len() > MAX_HANDOVER {
+        return Err("This is not a handover file.".into());
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("This file cannot be read: {e}"))?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| "This is not a handover file: it is not JSON.")?;
+    let (from, of) = (value["from"].as_str().unwrap_or_default(), value["factory"].as_str().unwrap_or_default());
+    if value["format"].as_u64().is_none() || of.is_empty() {
+        return Err("This is not a handover file: it names no factory.".into());
+    }
+    let count = |name: &str| value[name].as_array().map_or(0, Vec::len);
+    let made = match value["at_ms"].as_u64().filter(|at| *at > 0) {
+        Some(at) => format!("Made: {} ago", crate::paths::format_age(at, now)),
+        None => "Made: not known".into(),
+    };
+    let lines = vec![
+        path.display().to_string(),
+        format!("Factory in the file: {of}"),
+        format!("From: {}", if from.is_empty() { "not known" } else { from }),
+        made,
+        format!("Pieces of work: {} · loops: {}", count("items"), count("loops")),
+        String::new(),
+        "This factory takes them over and is paused. It starts nothing until you resume it.".into(),
+    ];
+    Ok(Confirm::new("Take this over?", lines, "Take over", Action::Send(Op::TakeOver { factory: factory.to_owned(), handover: value })))
+}
+
 /// A request that the service refused or did not answer: its words come
 /// back, with the reason.
 pub(super) fn give_back(app: &mut App, pending: &super::send::Pending, why: &str) {
@@ -261,6 +321,10 @@ pub(super) fn give_back(app: &mut App, pending: &super::send::Pending, why: &str
         _ => return,
     };
     form.factory = pending.factory.clone();
+    if let What::NotRight(todo) = &form.what {
+        // The person reads the todo of now before the words go out again.
+        form.rev = app.works.factory(&form.factory).and_then(|page| super::rev_of(page, todo));
+    }
     form.error = Some(if why.is_empty() { "The service refused it.".into() } else { why.to_owned() });
     app.works.kept.push(form);
     show_kept(app);
@@ -269,7 +333,16 @@ pub(super) fn give_back(app: &mut App, pending: &super::send::Pending, why: &str
 /// Words that came back show when nothing else is open: never on top of
 /// something the person does now, and never lost.
 pub(super) fn show_kept(app: &mut App) {
-    if app.works.kept.is_empty() || !app.modals.is_empty() {
+    if !app.modals.is_empty() {
+        return;
+    }
+    if !app.works.said.is_empty() {
+        let (ok, text) = app.works.said.remove(0);
+        super::info(app, if ok { "Done" } else { "Not done" }, text.lines().map(str::to_owned).collect());
+        app.needs_draw = true;
+        return;
+    }
+    if app.works.kept.is_empty() {
         return;
     }
     if let Some(at) = app.works.kept.iter().position(|f| app.works.factory(&f.factory).is_some()) {
