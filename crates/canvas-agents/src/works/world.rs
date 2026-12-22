@@ -34,6 +34,7 @@ use super::passed::{self, Wanted};
 use super::person::Doing;
 use super::record::{Decided, Recorder};
 use super::store::{self, Loaded, WriteError};
+use crate::paths::now_ms;
 use super::{Registration, args, book, is_there, outward, small, spawn};
 
 /// `<group folder>/.canvas/factory.yaml`.
@@ -151,12 +152,28 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> Store<T> {
     }
 }
 
+/// When something was looked at, by both clocks: on some systems the first one
+/// stands still while the computer sleeps.
+#[derive(Clone, Copy)]
+struct Looked(Instant, u64);
+
+impl Looked {
+    fn now() -> Looked {
+        Looked(Instant::now(), now_ms())
+    }
+
+    /// A new look is due, so also at once after a sleep.
+    fn due(self, every: Duration, wall_ms: u64) -> bool {
+        self.0.elapsed() >= every || u128::from(wall_ms.saturating_sub(self.1)) >= every.as_millis()
+    }
+}
+
 /// What takes too long for a tick, measured on a thread of its own.
 #[derive(Default)]
 struct Slow {
     busy: bool,
-    at: Option<Instant>,
-    meters_at: Option<Instant>,
+    at: Option<Looked>,
+    meters_at: Option<Looked>,
     guards: BTreeMap<String, Option<f64>>,
     resources: BTreeMap<String, ResourceFact>,
     meters: BTreeMap<String, Sample>,
@@ -672,18 +689,18 @@ impl World {
     /// Measures what is slow, on a thread, when the last values are old.
     fn measure(&self, state: &KeeperState, file: &EngineFile) {
         let mut slow = lock(&self.slow);
-        if slow.busy || slow.at.is_some_and(|at| at.elapsed() < SLOW_EVERY) {
+        if slow.busy || slow.at.is_some_and(|at| !at.due(SLOW_EVERY, now_ms())) {
             return;
         }
         slow.busy = true;
-        let meters = slow.meters_at.is_none_or(|at| at.elapsed() >= METER_EVERY);
+        let meters = slow.meters_at.is_none_or(|at| at.due(METER_EVERY, now_ms()));
         drop(slow);
         let active: Vec<PathBuf> = state.runs.iter().filter(|(_, rec)| rec.active()).map(|(run, _)| self.dir.join("runs").join(run)).collect();
         let (values, file, folder, dir) = (self.slow.clone(), file.clone(), self.folder.clone(), self.dir.clone());
         let work = move || {
             let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| measured(&file, &folder, &dir, &active, meters)));
             let mut slow = lock(&values);
-            (slow.busy, slow.at) = (false, Some(Instant::now()));
+            (slow.busy, slow.at) = (false, Some(Looked::now()));
             let Ok(new) = run else {
                 // Old values say nothing about now.
                 (slow.guards, slow.resources) = Default::default();
@@ -691,7 +708,7 @@ impl World {
             };
             (slow.guards, slow.resources) = (new.guards, new.resources);
             if meters {
-                slow.meters_at = Some(Instant::now());
+                slow.meters_at = Some(Looked::now());
                 slow.failed.retain(|what, _| !what.starts_with("Meter "));
                 slow.failed.extend(new.failed);
                 slow.meters.extend(new.meters);
@@ -1104,6 +1121,15 @@ mod tests {
     use super::super::engine::Factory;
     use super::*;
     use crate::works::testing::Temp;
+
+    #[test]
+    fn a_sleep_makes_a_new_look_due() {
+        let looked = Looked::now();
+        assert!(!looked.due(METER_EVERY, looked.1 + 59_000));
+        // The first clock stood still.
+        assert!(looked.due(METER_EVERY, looked.1 + 8 * 3_600_000));
+        assert!(!looked.due(METER_EVERY, looked.1 - 3_600_000), "a clock that goes back is no sleep");
+    }
 
     /// The todo book of a test.
     #[derive(Default)]

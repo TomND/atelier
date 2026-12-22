@@ -290,7 +290,11 @@ impl ProgramBudget {
                 if running && known.is_none() {
                     return;
                 }
-                let until = known.unwrap_or_else(|| {
+                // The computer slept past it: the probe is due now. The program
+                // named it when it was still to come ([`reset_time`]), so a
+                // probe that starts after it never says the same one again.
+                let over = resets_ms.filter(|r| *r <= now && now - r <= MAX_RESET_MS);
+                let until = known.or(over).unwrap_or_else(|| {
                     let wait = BACK_OFF_MS[(self.backoff as usize).min(BACK_OFF_MS.len() - 1)];
                     self.backoff = self.backoff.saturating_add(1);
                     now + wait
@@ -609,8 +613,22 @@ mod tests {
     }
 
     #[test]
-    fn a_reset_time_in_the_past_or_over_8_days_is_not_believed() {
-        for resets in [NOW - 1, NOW + 9 * DAY] {
+    fn a_sleep_past_the_reset_does_not_wait_again() {
+        let mut b = budget();
+        // Three runs hit it before the sleep, and all are read after it.
+        for _ in 0..3 {
+            b.b.hit(&Fault::Limit { resets_ms: Some(NOW - HOUR) }, &at(NOW));
+            assert_eq!(b.places_for(Who::Other, NOW), Places::ProbeFirst, "one small run, and at once");
+        }
+        assert_eq!((b.b.holds, b.b.backoff), (1, 0));
+        // The probe meets a limit without a time: now it waits.
+        b.b.hit(&Fault::Limit { resets_ms: None }, &at(NOW));
+        assert_eq!(b.b.hold.unwrap().until_ms, Some(NOW + 30 * MIN));
+    }
+
+    #[test]
+    fn a_reset_time_over_8_days_away_is_not_believed() {
+        for resets in [NOW - 9 * DAY, NOW + 9 * DAY] {
             let mut b = budget();
             b.b.hit(&Fault::Limit { resets_ms: Some(resets) }, &at(NOW));
             assert_eq!(b.b.hold.unwrap().until_ms, Some(NOW + 30 * MIN));
