@@ -14,7 +14,7 @@ use crate::works::{Ask, AskKind, BudgetMode, ControlAct, Lane, LoopAct, LoopRun,
 use super::budget::{Fault, Places, Sample, Who};
 use super::decide::{decide, waits};
 use super::lanes::{LaneHint, Thing};
-use super::queue::{ItemClass, NeedState, Waits};
+use super::queue::{ItemClass, NeedState, Waits, WorkItem};
 use super::record::Handover;
 use super::repair::repair;
 use super::sim::{Sim, good, push, sim};
@@ -102,6 +102,8 @@ struct World {
     away: u32,
     /// What the action of a step really works on, also when nobody can read it.
     things: BTreeMap<String, Thing>,
+    /// The same, as it could be read last: nobody can ask about more.
+    read: BTreeMap<String, Thing>,
     /// What the person was asked about already: (step, what it was). A word
     /// that is no yes ends it.
     asked_about: BTreeSet<(String, String)>,
@@ -180,7 +182,10 @@ fn world(seed: u64) -> World {
         s.stage_more("polish").without_place = true;
     }
     if dice.chance(40) {
-        let modes = vec![(BudgetMode::Normal, ModeSpec { places: Some(1 + dice.below(3) as u32), ..ModeSpec::default() })];
+        let mut modes = vec![(BudgetMode::Normal, ModeSpec { places: Some(1 + dice.below(3) as u32), ..ModeSpec::default() })];
+        if dice.chance(60) {
+            modes.push((BudgetMode::Slow, ModeSpec { places: Some(dice.below(2) as u32), ..ModeSpec::default() }));
+        }
         s.facts.file.more.budget.insert("claude".into(), BudgetMore { modes, ..BudgetMore::default() });
     }
     if dice.chance(40) {
@@ -190,7 +195,7 @@ fn world(seed: u64) -> World {
     let hostile = dice.chance(40);
     let away = if hostile { 400 } else { 0 };
     let full = s.facts.file.clone();
-    World { s, dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), asked_about: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new() }
+    World { s, dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new() }
 }
 
 impl World {
@@ -564,7 +569,11 @@ impl World {
         // A person gives each engine its own yes, and each begins its own
         // live time.
         self.yes.clear();
-        (self.asked_about.clear(), self.covered.clear(), self.later.clear(), self.both.clear(), self.left_out.clear());
+        self.asked_about.clear();
+        self.covered.clear();
+        self.later.clear();
+        self.both.clear();
+        self.left_out.clear();
         (self.live.until, self.live.last) = (None, None);
     }
 
@@ -589,6 +598,7 @@ impl World {
             self.s.control(ControlAct::Resume);
         } else if let Some((id, _)) = self.s.state.items.iter().find(|(_, r)| r.aside.is_some() || r.hold.is_some()) {
             let id = id.clone();
+            self.later.remove(&id);
             self.s.queue_act(&id, QueueAct::Release);
         } else if self.s.state.budgets.values().any(|b| b.over.as_ref().is_some_and(|o| o.mode == BudgetMode::Hold)) {
             self.s.control(ControlAct::Budget { agent: "claude".into(), mode: BudgetMode::Normal, until_ms: None, until_reset: false, cap: None });
@@ -693,7 +703,7 @@ impl World {
                         && let Some(rec) = self.s.state.items.get(&new.todo)
                         && let Some(item) = self.s.facts.items.iter().find(|i| i.id == new.todo)
                     {
-                        self.shown.insert(new.key.clone(), (new.todo.clone(), what_it_is(&rec.hint, &item.text_hash, self.things.get(&item.id))));
+                        self.shown.insert(new.key.clone(), (new.todo.clone(), what_it_is(&rec.hint, &item.text_hash, self.read.get(&item.id))));
                     }
                     self.s.apply(&effect.key, &effect.what);
                 }
@@ -823,7 +833,7 @@ impl World {
             if !is_hard(hint) {
                 continue;
             }
-            let yes = (item.id.clone(), what_it_is(hint, &item.text_hash, self.things.get(&item.id)));
+            let yes = (item.id.clone(), what_it_is(hint, &item.text_hash, self.read.get(&item.id)));
             if self.yes.contains(&yes) {
                 self.by_yes.insert((*id).clone(), yes);
                 continue;
@@ -915,9 +925,10 @@ impl World {
 
     /// How often the person is asked, and what "later" means.
     fn little_noise(&mut self, before: &KeeperState, actions: &[Action]) {
+        self.read.extend(self.s.facts.items.iter().filter(|i| i.thing.known()).map(|i| (i.id.clone(), i.thing.clone())));
         let (state, facts, file, wall) = (&self.s.state, &self.s.facts, &self.s.facts.file, self.s.clock.wall_ms);
         let item_of = |id: &str| facts.items.iter().find(|i| i.id == id);
-        let what_of = |id: &str| item_of(id).zip(state.items.get(id)).map(|(item, rec)| (id.to_owned(), what_it_is(&rec.hint, &item.text_hash, self.things.get(id))));
+        let what_of = |id: &str| item_of(id).zip(state.items.get(id)).map(|(item, rec)| (id.to_owned(), what_it_is(&rec.hint, &item.text_hash, self.read.get(id))));
         let coming = |request: &str| state.outbox.iter().any(|e| matches!(&e.what, What::Steps { steps, .. } if steps.iter().any(|s| s.parent == request)));
         // The only step that this request ever had.
         let only = |request: &str| self.s.parents.values().filter(|p| *p == request).count() == 1 && !coming(request);
@@ -972,6 +983,10 @@ impl World {
                 What::Ask(new) if effect.key.starts_with("ask:start:") || effect.key.starts_with("ask:finished:") => {
                     let Some(what) = what_of(&new.todo) else { continue };
                     assert!(effect.key.starts_with("ask:start:") || !self.covered.contains(&what), "an approval covers it, and the person is asked: {what:?}: {}", new.reason);
+                    // What the check says is not in the step's own hint: a new
+                    // question names it, and that one comes once too.
+                    let since = new.reason.split_once("new since your yes to the start: ").map(|(_, words)| words.to_owned()).unwrap_or_default();
+                    let what = (what.0, format!("{} {since}", what.1));
                     let known = !self.asked_about.insert(what.clone());
                     assert!(!known || !is_hard(&state.items[&new.todo].hint), "a second question about one unchanged action: {:?}, {what:?}: {}", new.title, new.reason);
                 }
@@ -993,6 +1008,17 @@ impl World {
                 }
                 _ => {}
             }
+        }
+        // The person's work waits for a place only behind work of the person.
+        let of_person = |i: &WorkItem| i.owner || i.class == ItemClass::Live;
+        let busy = state.runs.values().filter(|r| r.active() && !r.care).filter_map(|r| item_of(r.item.as_deref()?)).any(of_person);
+        for (id, wait) in waits(state, facts, &self.s.clock) {
+            assert!(busy || !item_of(&id).is_some_and(of_person) || !matches!(&wait, Waits::Budget(why, _) if why.contains("every place") || why.contains("even use")), "{id} is the person's and waits behind the factory's work: {wait:?}");
+        }
+        // In a pause of the budget only the person's requests are planned.
+        let rests = state.budgets.get("claude").is_some_and(|b| b.rests(&file.base.budget, &file.more.budget.get("claude").cloned().unwrap_or_default(), &self.s.clock));
+        for (id, run) in state.runs.iter().filter(|(id, r)| rests && r.role == Role::Planner && !before.runs.contains_key(*id)) {
+            assert!(run.whys.iter().all(|w| matches!(w, super::planner::PlanWhy::Question(_)) || w.item().and_then(item_of).is_some_and(|i| i.owner)), "{id} plans work that waits for the budget: {run:?}");
         }
         // A stage without places waits for no place of the mode.
         let slow = state.budgets.get("claude").is_some_and(|b| b.mode(&file.base.budget, &self.s.clock) == BudgetMode::Slow);

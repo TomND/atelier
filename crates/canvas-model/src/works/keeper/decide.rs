@@ -514,8 +514,18 @@ impl<'a> Core<'a> {
                 budget.sample(sample.clone());
             }
             budget.pace(&facts.file.base.budget, &more, self.c);
+            let silent = budget.silent_ms(self.c);
             if budget.hold.as_ref().is_some_and(|h| h.why == HoldWhy::Login) {
                 self.alert(&format!("login:{program}"), AlertKind::Login, format!("{program} is not signed in: sign in, and its work goes on"));
+            }
+            // One time, however long it lasts.
+            let fold = format!("meter:{program}");
+            if silent.is_some() {
+                if self.s.alerts.contains_key(&fold) {
+                    self.told(&fold);
+                } else {
+                    self.alert(&fold, AlertKind::Wrong, format!("the meter of {program} says nothing any more: the use is only an estimate until it answers again"));
+                }
             }
         }
     }
@@ -692,8 +702,12 @@ impl<'a> Core<'a> {
         for (id, wait) in waits {
             let limit = facts.file.more.limits.long_wait_ms;
             let Some(item) = self.item(id) else { continue };
+            // A pause for the even use of the budget is no trouble.
+            let rests = matches!(wait, Waits::Budget(..)) && !item.owner && self.s.items.get(id).and_then(|r| super::queue::chosen(&r.settings, &r.stage, &facts.file, &self.modes())).is_some_and(|with| self.rests(&with.program));
             let Some(rec) = self.s.items.get_mut(id) else { continue };
-            if wait.for_a_place() {
+            if rests {
+                (rec.queued_ms, rec.long_told_ms) = (None, None);
+            } else if wait.for_a_place() {
                 rec.queued_ms.get_or_insert(self.c.wall_ms);
             }
             let theirs = matches!(wait, Waits::Running | Waits::Hold(_) | Waits::Aside(_) | Waits::NeedsAnswer | Waits::Verdict | Waits::Book | Waits::Time(_));
@@ -723,7 +737,7 @@ impl<'a> Core<'a> {
         }
         (self.s.planner.empty_queue, self.s.planner.free_place) = (plannable && moves == 0, plannable && !free.is_empty());
         let old = std::mem::take(&mut self.s.slow.free_since);
-        if !halted && idle {
+        if !halted && idle && !self.plans_rest() {
             self.s.slow.free_since = free.into_iter().map(|id| (id.clone(), old.get(&id).copied().unwrap_or(now))).collect();
         }
         if !halted
@@ -757,6 +771,15 @@ impl<'a> Core<'a> {
             let what = What::Alert { fold: fold.to_owned(), kind, text: rec.text.clone() };
             let key = format!("alert:{fold}:{}", self.s.seq);
             self.effect(&key, what);
+        }
+    }
+
+    /// The trouble of an alert is still there, and nothing more is to say.
+    fn told(&mut self, fold: &str) {
+        self.raised.insert(fold.to_owned());
+        let now = self.c.wall_ms;
+        if let Some(rec) = self.s.alerts.get_mut(fold) {
+            (rec.told_ms, rec.on) = (now, true);
         }
     }
 

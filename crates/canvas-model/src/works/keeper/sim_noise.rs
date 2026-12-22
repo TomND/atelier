@@ -351,7 +351,7 @@ fn a_request_without_a_step_is_one_question() {
         s.unit("R", Level::Request);
         planned(&mut s, 10 * MIN, |_| vec![]);
         assert_eq!(s.asks(), ["R: the Planner found no step"]);
-        s.answer(Some(0).filter(|_| words.is_empty()), words);
+        s.answer(words.is_empty().then_some(0), words);
         planned(&mut s, 3 * HOUR, |_| vec![]);
         // The Planner looked again: now the person has the request itself.
         assert_eq!((questions(&s), s.item("R").in_review), (1, true), "{:?}", s.asks());
@@ -582,4 +582,122 @@ fn a_request_that_comes_back_still_knows_that_it_has_no_step() {
     s.wait(MIN);
     let hash = s.item("R").text_hash.clone();
     assert_eq!(s.state.items["R"].no_step, Some(hash));
+}
+
+// ----- the slow mode without places, and the person's place
+
+/// `normal` places, and none or more in the slow mode; the factory's work runs.
+fn mode(normal: u32, slow: u32) -> Sim {
+    use super::spec::{BudgetMore, ModeSpec};
+    let mut s = sim().no_planner().stage("write", 4).stage("polish", 4);
+    let of = |places| ModeSpec { places: Some(places), ..ModeSpec::default() };
+    s.facts.file.more.budget.insert("claude".into(), BudgetMore { modes: vec![(BudgetMode::Normal, of(normal)), (BudgetMode::Slow, of(slow))], ..BudgetMore::default() });
+    s
+}
+
+/// The use of the week goes ahead of its line, or comes back to it.
+fn week_at(s: &mut Sim, used: f32) {
+    // A week that is half over.
+    let resets = s.state.budgets.get("claude").and_then(|b| b.samples.last()).and_then(|s| s.resets_ms).unwrap_or(s.clock.wall_ms + 84 * HOUR);
+    s.state.budgets.entry("claude".into()).or_default().longest_ms = 168 * HOUR;
+    for _ in 0..3 {
+        s.facts.meters.insert("claude".into(), Sample { at_ms: s.clock.wall_ms, used, resets_ms: Some(resets) });
+        s.wait(5 * MIN);
+    }
+}
+
+fn person(s: &mut Sim, id: &str) {
+    s.add(id, ItemClass::Request).owner = true;
+}
+
+fn works(s: &Sim, id: &str) -> bool {
+    s.active().iter().any(|run| s.state.runs[run].item.as_deref() == Some(id))
+}
+
+#[test]
+fn the_person_never_waits_behind_runs_from_before_the_slow_mode() {
+    for slow in [0, 1] {
+        let mut s = mode(4, slow);
+        for id in ["A", "B", "C"] {
+            s.add(id, ItemClass::Goal);
+        }
+        s.tick();
+        assert_eq!(s.active().len(), 3);
+        week_at(&mut s, 0.8);
+        assert_eq!((s.state.budgets["claude"].mode, s.active().len()), (BudgetMode::Slow, 3));
+        person(&mut s, "MINE");
+        s.add("D", ItemClass::Goal);
+        s.tick();
+        assert!(works(&s, "MINE") && !works(&s, "D"), "slow {slow}: {}, D: {}", s.waits("MINE"), s.waits("D"));
+        // One place, not each place that there is.
+        person(&mut s, "NEXT");
+        s.tick();
+        assert!(s.waits("NEXT").contains("every place"), "{}", s.waits("NEXT"));
+        // Live work has the place that the file gives it, beside that one.
+        s.live_request("NOW");
+        s.tick();
+        assert!(works(&s, "NOW"), "slow {slow}: {}", s.waits("NOW"));
+    }
+    // From turbo to normal, too.
+    let mut s = mode(1, 0);
+    s.control(ControlAct::Budget { agent: "claude".into(), mode: BudgetMode::Turbo, until_ms: Some(s.clock.wall_ms + HOUR), until_reset: false, cap: None });
+    for id in ["A", "B", "C"] {
+        s.add(id, ItemClass::Goal);
+    }
+    s.tick();
+    assert_eq!(s.active().len(), 3);
+    s.busy(HOUR + MIN);
+    person(&mut s, "MINE");
+    s.tick();
+    assert!(works(&s, "MINE"), "{}", s.waits("MINE"));
+}
+
+#[test]
+fn a_pause_for_the_even_use_of_the_week_is_no_trouble() {
+    let mut s = mode(4, 0);
+    s.facts.file.more.planner.agent = s.facts.file.base.agents.keys().next().cloned();
+    s.unit("G", Level::Goal);
+    s.facts.file.more.limits.long_wait_ms = 2 * HOUR;
+    s.tick();
+    for id in s.active() {
+        s.end(&id, Outcome::Good, Some(Report { result: Word::Nothing, ..Report::default() }));
+    }
+    week_at(&mut s, 0.8);
+    s.add("A", ItemClass::Goal);
+    let before = s.state.next_run;
+    // The meter goes on to say the same.
+    for _ in 0..60 {
+        let last = s.facts.meters["claude"].clone();
+        s.facts.meters.insert("claude".into(), Sample { at_ms: s.clock.wall_ms, ..last });
+        s.wait(5 * MIN);
+    }
+    assert_eq!(s.state.budgets["claude"].mode, BudgetMode::Slow);
+    assert!(s.waits("A").contains("goes on at about"), "{}", s.waits("A"));
+    assert_eq!(s.state.next_run, before, "no plan for work that would wait");
+    assert!(s.alerts().is_empty(), "{:?}", s.alerts());
+    // The person's request is planned at once.
+    s.unit("R", Level::Request).owner = true;
+    s.busy(HOUR);
+    assert!(s.state.runs.values().any(|r| r.role == Role::Planner && r.whys.contains(&PlanWhy::Request("R".into()))));
+    // The line comes up to the use.
+    let last = s.facts.meters["claude"].clone();
+    for _ in 0..6 {
+        s.move_clock(12 * HOUR);
+        s.facts.meters.insert("claude".into(), Sample { at_ms: s.clock.wall_ms, ..last.clone() });
+        s.tick();
+    }
+    assert!(works(&s, "A"), "{}", s.waits("A"));
+}
+
+#[test]
+fn a_meter_that_is_silent_for_long_is_said_one_time() {
+    let mut s = mode(4, 0);
+    week_at(&mut s, 0.3);
+    s.wait(5 * HOUR);
+    assert!(s.alerts().is_empty(), "{:?}", s.alerts());
+    for _ in 0..3 * 24 * 12 {
+        s.sleep(5 * MIN);
+    }
+    let said = s.alerts();
+    assert!(said.len() == 1 && said[0].contains("meter") && said[0].contains("estimate"), "{said:?}");
 }
