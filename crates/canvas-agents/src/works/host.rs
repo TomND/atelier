@@ -13,8 +13,8 @@ use canvas_model::todos::{self, Actor};
 use canvas_model::works::keeper::Clock;
 use canvas_model::works::keeper::asks::{Asks, is_open};
 use canvas_model::works::keeper::standing::StandingAction;
-use canvas_model::works::keeper::state::{Act, Engine as Course, KeeperState, PersonAct, RunRec};
-use canvas_model::works::{ControlAct, NewAsk, Op, QueueAct, RunState, TellKind, WatchedStatus, key};
+use canvas_model::works::keeper::state::{Act, Engine as Course, Facts, KeeperState, PersonAct, RunRec};
+use canvas_model::works::{ControlAct, Finding, NewAsk, Op, QueueAct, RunState, TellKind, WatchedStatus, key};
 use serde_json::{Value, json};
 
 use super::engine::{Factory, Tick};
@@ -92,6 +92,9 @@ struct Open {
     factory: Factory<World>,
     status: StatusFile,
     tick: Tick,
+    /// The last ones that could be read, and why there are no newer ones.
+    facts: Option<Arc<Facts>>,
+    unread: String,
     cleaned_ms: Option<u64>,
     /// The right to run it, until the last use of the rest.
     _lock: Engine,
@@ -177,7 +180,7 @@ impl Host {
         })?;
         let (world, state) = World::open(&self.home, reg, &self.exe, self.service.outside(reg));
         let dir = dir(&self.home, &reg.key);
-        Ok(Box::new(Open { factory: Factory::open(&dir, state, &lock.owner.id, world), status: StatusFile::new(&dir), tick: Tick::default(), cleaned_ms: None, _lock: lock }))
+        Ok(Box::new(Open { factory: Factory::open(&dir, state, &lock.owner.id, world), status: StatusFile::new(&dir), tick: Tick::default(), facts: None, unread: String::new(), cleaned_ms: None, _lock: lock }))
     }
 
     pub fn tick(&mut self) {
@@ -465,13 +468,18 @@ impl Host {
     }
 
     /// Each factory as it is now.
+    /// Everything for people, whole: a list that cannot be read is no empty list.
+    pub fn all(&self) -> Factories {
+        Factories { list: self.views(), unread: self.unlisted.as_ref().map(|(why, _)| why.clone()).unwrap_or_default() }
+    }
+
     pub fn views(&self) -> Vec<View> {
         let of = |(reg, one): &(Registration, One)| match one {
             One::Runs(open) => {
                 let (state, summary) = words(open.factory.state(), &open.tick);
-                View { reg: reg.clone(), state, summary, health: health(open) }
+                View { reg: reg.clone(), state, summary, health: health(open), keeper: Some(Arc::new(open.factory.state().clone())), facts: open.facts.clone(), unread: open.unread.clone(), findings: open.factory.hands().findings() }
             }
-            One::Held { why, .. } => View { reg: reg.clone(), state: RunState::Failed, summary: why.clone(), health: vec![why.clone()] },
+            One::Held { why, .. } => View { reg: reg.clone(), state: RunState::Failed, summary: why.clone(), health: vec![why.clone()], keeper: None, facts: None, unread: why.clone(), findings: Vec::new() },
         };
         let mut views: Vec<View> = self.factories.values().map(of).collect();
         if !self.watch.is_empty() {
@@ -481,13 +489,29 @@ impl Host {
     }
 }
 
-/// What people see of a factory without its page.
-#[derive(Clone, Debug, PartialEq)]
+/// All factories at one moment.
+#[derive(Clone, Debug, Default)]
+pub struct Factories {
+    pub list: Vec<View>,
+    /// Why nobody can say which factories there are (empty: `list` is all).
+    pub unread: String,
+}
+
+/// One factory at one moment, only to read.
+#[derive(Clone, Debug)]
 pub struct View {
     pub reg: Registration,
     pub state: RunState,
     pub summary: String,
     pub health: Vec<String>,
+    /// `None`: it does not run here; `summary` says why.
+    pub keeper: Option<Arc<KeeperState>>,
+    /// The last facts that could be read.
+    pub facts: Option<Arc<Facts>>,
+    /// Why `facts` are old or not there (empty: they are of the last tick).
+    pub unread: String,
+    /// What the check of the file found.
+    pub findings: Vec<Finding>,
 }
 
 fn factory_of(op: &Op) -> Option<&str> {
@@ -517,6 +541,10 @@ fn factory_of(op: &Op) -> Option<&str> {
 /// One tick of one factory, and what goes out after it.
 fn step(reg: &Registration, open: &mut Open, clock: &Clock) {
     let facts = open.factory.hands().facts(open.factory.state(), clock);
+    match &facts {
+        Ok(facts) => (open.facts, open.unread) = (Some(Arc::new(facts.clone())), String::new()),
+        Err(why) => open.unread.clone_from(why),
+    }
     open.tick = open.factory.tick(facts, clock);
     if open.tick.lost {
         return;
@@ -589,13 +617,14 @@ mod tests {
     struct Desk {
         book: Mutex<TodoBook>,
         panics: AtomicBool,
+        away: AtomicBool,
         events: Mutex<Vec<String>>,
     }
 
     impl Outside for Desk {
         fn book(&self) -> Result<TodoBook, String> {
             assert!(!self.panics.load(Ordering::Relaxed), "a test panics on purpose");
-            Ok(self.book.lock().unwrap().clone())
+            if self.away.load(Ordering::Relaxed) { Err("the todo book cannot be read".into()) } else { Ok(self.book.lock().unwrap().clone()) }
         }
         fn change(&self, change: &mut Change) -> Result<(), BookError> {
             change(&mut self.book.lock().unwrap()).map(drop).map_err(BookError::Refused)
@@ -711,6 +740,24 @@ mod tests {
         assert_eq!((third.views()[0].reg.key.clone(), third.views()[0].state), (key.clone(), RunState::Idle));
         assert!(third.op("d", &Op::Disconnect { factory: key }, &Via::Window, &Actor::human(), "c1").ok);
         assert!(!third.any() && connected(&desks.temp.join("home")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_a_page_reads_is_whole_or_says_that_it_is_not() {
+        let desks = desks("host-view");
+        let mut host = host(&desks);
+        connect(&mut host, &desks, "g1");
+        host.tick();
+        let view = host.all().list.remove(0);
+        assert!(view.keeper.is_some() && view.unread.is_empty() && view.facts.unwrap().approved);
+        // The todos are away: the last facts stay, and it is said.
+        desks.desks["g1"].away.store(true, Ordering::Relaxed);
+        host.tick();
+        let view = host.all().list.remove(0);
+        assert!(view.facts.is_some() && view.unread.contains("cannot be read"), "{}", view.unread);
+        // A list that nobody can read is not "no factory".
+        std::fs::write(root(&desks.temp.join("home")).join("factories.json"), "{").unwrap();
+        assert!(!Host::new(&desks.temp.join("home"), Path::new("atelier"), "default", desks.clone()).all().unread.is_empty());
     }
 
     #[test]

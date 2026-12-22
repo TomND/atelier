@@ -21,7 +21,7 @@ use crate::bus::{Event, Routing};
 use crate::paths::now_ms;
 use crate::protocol::ServiceMsg;
 use crate::prs_cli::{Answer, write_answer};
-use crate::works::host::{Host, Reply, Service, Via};
+use crate::works::host::{Factories, Host, Reply, Service, Via};
 use crate::works::input::PageInput;
 use crate::works::world::{BookError, Change, Outside};
 use crate::works::{Registration, root, watch};
@@ -53,6 +53,7 @@ pub(super) struct Works {
     jobs: Sender<Job>,
     waiting: Mutex<Option<Receiver<Job>>>,
     busy: OnceLock<Arc<AtomicBool>>,
+    now: Mutex<Arc<Factories>>,
     /// Wakes the thread of the watch entry.
     watch: (Sender<()>, Receiver<()>),
 }
@@ -60,7 +61,7 @@ pub(super) struct Works {
 impl Default for Works {
     fn default() -> Works {
         let (jobs, waiting) = unbounded();
-        Works { jobs, waiting: Mutex::new(Some(waiting)), busy: OnceLock::new(), watch: bounded(1) }
+        Works { jobs, waiting: Mutex::new(Some(waiting)), busy: OnceLock::new(), now: Mutex::new(Arc::new(Factories { unread: "the factories are not read yet".into(), ..Factories::default() })), watch: bounded(1) }
     }
 }
 
@@ -73,6 +74,7 @@ pub(super) fn run(shared: Arc<Shared>) {
     let _ = shared.works.busy.set(host.busy.clone());
     let mut next = Instant::now();
     loop {
+        *lock(&shared.works.now) = Arc::new(host.all());
         // Without a factory the thread sleeps.
         let job = if host.any() { jobs.recv_deadline(next) } else { jobs.recv().map_err(|_| RecvTimeoutError::Disconnected) };
         let done = catch_unwind(AssertUnwindSafe(|| match job {
@@ -149,6 +151,22 @@ pub(super) fn watch_entry(shared: Arc<Shared>) {
     }
 }
 
+/// All factories as they were after the last tick or operation. It never waits
+/// for a factory.
+#[allow(dead_code)]
+pub(super) fn factories(shared: &Shared) -> Arc<Factories> {
+    lock(&shared.works.now).clone()
+}
+
+/// A person's operation, from a window. That window gets the answer
+/// ([`Msg::Answer`]), one for each `request`.
+pub(super) fn person_op(shared: &Shared, client: &Arc<Client>, request: String, op: Op) {
+    let canvas = lock(&shared.routing).canvas.clone();
+    if shared.works.jobs.send(Job::Op { client: client.clone(), request: request.clone(), op: Box::new(op), canvas }).is_err() {
+        answer(client, request, Reply { ok: false, message: "the service ends now: try again".into(), data: None });
+    }
+}
+
 /// A window's operation (false: `value` is none).
 pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::Value) -> bool {
     if value["action"].as_str() != Some("works") {
@@ -157,12 +175,7 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     let request = value["request"].as_str().unwrap_or_default().to_owned();
     let refused = |message: String| answer(client, request.clone(), Reply { ok: false, message, data: None });
     match serde_json::from_value::<Op>(value["op"].clone()) {
-        Ok(op) => {
-            let canvas = lock(&shared.routing).canvas.clone();
-            if shared.works.jobs.send(Job::Op { client: client.clone(), request: request.clone(), op: Box::new(op), canvas }).is_err() {
-                refused("the service ends now: try again".into());
-            }
-        }
+        Ok(op) => person_op(shared, client, request, op),
         Err(e) => refused(format!("the service does not understand this ({e}): restart it after an update of Atelier")),
     }
     true
