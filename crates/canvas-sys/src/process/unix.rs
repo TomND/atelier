@@ -104,6 +104,14 @@ pub fn terminate_started(pid: u32, started: u64) -> bool {
     signal_started(pid, started, libc::SIGTERM).unwrap_or(false)
 }
 
+/// Takes the end of the child `pid` when it has ended (an orphan that came to
+/// this process as its subreaper), so that it leaves the process table. Never
+/// for a child that a `std::process::Child` waits for.
+pub fn reap(pid: u32) -> bool {
+    // SAFETY: waitpid on a checked pid without a status.
+    signallable(pid) && unsafe { libc::waitpid(pid as i32, std::ptr::null_mut(), libc::WNOHANG) } == pid as i32
+}
+
 /// The session `pid` belongs to. A terminal's processes stay in its
 /// session (`portable-pty` makes its first process the session's leader,
 /// so the session id is that process's pid) until they start one of their

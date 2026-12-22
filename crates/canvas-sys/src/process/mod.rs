@@ -27,6 +27,9 @@ mod os;
 #[cfg(macos)]
 pub(crate) use os::all_pids;
 
+mod identity;
+pub use identity::{identity, is, kill_if, tree_cpu_ms};
+
 /// How the priority manager treats a terminal's process tree
 /// (README "The session you type in comes first").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

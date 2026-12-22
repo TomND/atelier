@@ -1,0 +1,131 @@
+//! Free memory of the computer, for the floors of a factory's guards.
+
+/// Bytes of memory that programs can take now without paging others out.
+pub fn free() -> Option<u64> {
+    os::free()
+}
+
+/// Bytes of memory in the computer.
+pub fn total() -> Option<u64> {
+    os::total()
+}
+
+/// Bytes that programs can still reserve before the system refuses (Windows:
+/// the commit limit with the page file; Linux: only where the kernel enforces
+/// one, `vm.overcommit_memory` = 2, since its figures mean nothing
+/// otherwise). `None` on macOS, which has no such limit.
+pub fn commit_free() -> Option<u64> {
+    os::commit_free()
+}
+
+#[cfg(windows)]
+mod os {
+    fn status() -> Option<windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX> {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        // SAFETY: a plain structure whose length is set, as the call asks.
+        unsafe {
+            let mut status: MEMORYSTATUSEX = std::mem::zeroed();
+            status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+            (GlobalMemoryStatusEx(&mut status) != 0).then_some(status)
+        }
+    }
+
+    pub fn free() -> Option<u64> {
+        status().map(|s| s.ullAvailPhys)
+    }
+
+    pub fn total() -> Option<u64> {
+        status().map(|s| s.ullTotalPhys)
+    }
+
+    pub fn commit_free() -> Option<u64> {
+        status().map(|s| s.ullAvailPageFile)
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod os {
+    fn field(text: &str, name: &str) -> Option<u64> {
+        let kib: u64 = text.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix(':'))?.trim().strip_suffix("kB")?.trim().parse().ok()?;
+        Some(kib * 1024)
+    }
+
+    fn meminfo() -> Option<String> {
+        std::fs::read_to_string("/proc/meminfo").ok()
+    }
+
+    pub fn free() -> Option<u64> {
+        field(&meminfo()?, "MemAvailable")
+    }
+
+    pub fn total() -> Option<u64> {
+        field(&meminfo()?, "MemTotal")
+    }
+
+    pub fn commit_free() -> Option<u64> {
+        commit(std::fs::read_to_string("/proc/sys/vm/overcommit_memory").ok()?.trim(), &meminfo()?)
+    }
+
+    fn commit(mode: &str, meminfo: &str) -> Option<u64> {
+        (mode == "2").then(|| Some(field(meminfo, "CommitLimit")?.saturating_sub(field(meminfo, "Committed_AS")?)))?
+    }
+
+    #[test]
+    fn the_commit_limit_counts_only_where_the_kernel_enforces_it() {
+        let text = "MemTotal:       100 kB\nCommitLimit:    50 kB\nCommitted_AS:   20 kB\n";
+        assert_eq!(commit("2", text), Some(30 * 1024));
+        assert_eq!(commit("0", text), None);
+        assert_eq!(commit("2", "MemTotal: 1 kB\n"), None);
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod os {
+    /// Free and inactive pages (free already has the speculative ones).
+    pub fn free() -> Option<u64> {
+        unsafe extern "C" {
+            fn mach_host_self() -> libc::mach_port_t;
+        }
+        // One port right for the process: each call would add a reference.
+        static HOST: std::sync::OnceLock<libc::mach_port_t> = std::sync::OnceLock::new();
+        // SAFETY: no preconditions.
+        let host = *HOST.get_or_init(|| unsafe { mach_host_self() });
+        let mut info = std::mem::MaybeUninit::<libc::vm_statistics64>::zeroed();
+        let mut count = libc::HOST_VM_INFO64_COUNT;
+        // SAFETY: `info` has room for `count` integers; sysconf has no preconditions.
+        let (status, page) = unsafe { (libc::host_statistics64(host, libc::HOST_VM_INFO64, info.as_mut_ptr().cast(), &mut count), libc::sysconf(libc::_SC_PAGESIZE)) };
+        if status != 0 || page <= 0 {
+            return None;
+        }
+        // SAFETY: zeroed plain integers, filled as far as the kernel knows them.
+        let info = unsafe { info.assume_init() };
+        Some((info.free_count as u64 + info.inactive_count as u64) * page as u64)
+    }
+
+    pub fn total() -> Option<u64> {
+        let mut bytes = 0u64;
+        let mut size = std::mem::size_of::<u64>();
+        // SAFETY: a NUL-terminated name and an out-buffer of the size given.
+        let done = unsafe { libc::sysctlbyname(c"hw.memsize".as_ptr(), (&mut bytes as *mut u64).cast(), &mut size, std::ptr::null_mut(), 0) };
+        (done == 0 && bytes > 0).then_some(bytes)
+    }
+
+    pub fn commit_free() -> Option<u64> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn memory_is_between_zero_and_total() {
+        let (free, total) = (super::free().unwrap(), super::total().unwrap());
+        assert!(0 < free && free < total, "{free} of {total}");
+        if cfg!(windows) {
+            assert!(super::commit_free().unwrap() > 0);
+        }
+        if cfg!(target_os = "macos") {
+            assert_eq!(super::commit_free(), None);
+        }
+    }
+}
