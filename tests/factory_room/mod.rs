@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use canvas_common::clock::{self, Line};
 use canvas_common::paths::Instance;
 use canvas_common::protocol::{CAP_REPORTS, CAP_WORKS, ClientMsg, ServiceMsg};
 use canvas_core::conn::{self, ClientSession, Conn, ConnOptions, ConnTarget};
@@ -19,6 +20,50 @@ pub const CANVAS: &str = "c0000000-0000-0000-0000-000000000002";
 
 pub fn example(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join("factories").join(name)
+}
+
+pub const MIN: u64 = 60_000;
+pub const HOUR: u64 = 60 * MIN;
+pub const DAY: u64 = 24 * HOUR;
+/// A real second is a minute of the factories.
+pub const RATE: u64 = 60;
+
+/// The clock of the sandbox. Only the test sets it.
+pub struct Time {
+    file: PathBuf,
+    line: Line,
+}
+
+impl Time {
+    /// It begins at six in the morning, local time.
+    pub fn new(file: PathBuf) -> Time {
+        let (real, offset) = (clock::real_ms(), canvas_sys::host::local_offset_minutes() as i64 * MIN as i64);
+        let local = real as i64 + offset;
+        let six = local - local.rem_euclid(DAY as i64) + DAY as i64 + 6 * HOUR as i64 - offset;
+        let time = Time { file, line: Line { real, wall: six as u64, awake: 1_000, rate: RATE } };
+        time.line.write(&time.file).unwrap();
+        time
+    }
+
+    pub fn now(&self) -> u64 {
+        self.line.at(clock::real_ms()).wall
+    }
+
+    /// The computer slept for `ms`.
+    pub fn sleep(&mut self, ms: u64) {
+        self.line = self.line.at(clock::real_ms());
+        self.line.wall += ms;
+        let end = Instant::now() + Duration::from_secs(5);
+        // On Windows a reader can hold the file for a moment.
+        while let Err(e) = self.line.write(&self.file) {
+            assert!(Instant::now() < end, "the clock: {e}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    pub fn sleep_until(&mut self, wall: u64) {
+        self.sleep(wall.saturating_sub(self.now()));
+    }
 }
 
 fn copy(from: &Path, to: &Path) {
@@ -73,11 +118,22 @@ impl Room {
         self.root.join(name)
     }
 
+    pub fn clock(&self) -> PathBuf {
+        self.root.join("clock")
+    }
+
+    /// The clock of this room, for the test that moves it.
+    pub fn time(&self) -> Time {
+        Time::new(self.clock())
+    }
+
     pub fn start(&self, more: &[(&str, &str)]) -> Window {
         let text = |path: PathBuf| path.display().to_string();
         let (copilot, claude) = (text(self.root.join("copilot")), text(self.root.join("bin").join(format!("claude{}", std::env::consts::EXE_SUFFIX))));
         let worker = json!({ "play": text(self.root.join("log")) }).to_string();
         let mut env = vec![("COPILOT_HOME", copilot.as_str()), ("ATELIER_CLAUDE", claude.as_str()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_SELFTEST", "1"), ("ATELIER_FAKE_WORKER", worker.as_str())];
+        let clock = text(self.clock());
+        env.push((clock::ENV, clock.as_str()));
         env.extend(more);
         conn::spawn_service_exe(Path::new(EXE), &self.instance, &env).unwrap();
         self.window()

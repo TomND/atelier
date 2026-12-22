@@ -6,7 +6,7 @@ mod factory_room;
 use std::process::Command;
 
 use canvas_model::works::{LoopWord, NeedKind};
-use factory_room::{EXE, Room, example};
+use factory_room::{EXE, HOUR, Room, example};
 use serde_json::{Value, json};
 
 const ALL: [&str; 3] = ["software", "todo-bot", "notes-digest"];
@@ -29,6 +29,7 @@ fn each_example_has_no_finding() {
 #[test]
 fn the_software_factory_merges_only_after_a_yes() {
     let room = Room::new(&["software"]);
+    room.time();
     let mut window = room.start(&[]);
     window.approve("software");
     window.tell("software", "The start page shows the version");
@@ -37,6 +38,8 @@ fn the_software_factory_merges_only_after_a_yes() {
     assert!(ask.title.contains("Merge"), "{ask:?}");
     assert_eq!((room.runs("software", "build"), room.runs("software", "review"), room.runs("software", "merge")), (1, 1, 0), "nothing is merged before a yes");
     window.answer("software", &ask, "Start it");
+    let ask = window.need("software", "the question after the merge", |need| need.choices.iter().any(|one| one == "Accept"));
+    window.answer("software", &ask, "Accept");
     let ready = window.factory("software", "the result", |page| page.ready.first().cloned());
     assert_eq!(ready.title, "The start page shows the version");
     assert_eq!((room.runs("software", "build"), room.runs("software", "review"), room.runs("software", "merge")), (1, 1, 1), "each step once");
@@ -47,6 +50,7 @@ fn the_software_factory_merges_only_after_a_yes() {
 #[test]
 fn the_todo_bot_does_a_line_and_a_request() {
     let room = Room::new(&["todo-bot"]);
+    room.time();
     let mut window = room.start(&[]);
     window.approve("todo-bot");
     // The loop is due at once and proposes the first line of the file.
@@ -64,18 +68,21 @@ fn the_todo_bot_does_a_line_and_a_request() {
     assert_eq!((ready.title.as_str(), room.runs("todo-bot", "do")), ("A list of birthdays", 2));
 }
 
-/// No `git` can be found, and the folder is in no repository.
+/// No `git` can be found, and the folder is in no repository. Its loop waits
+/// for the morning, also when the computer sleeps until then.
 #[test]
 fn the_digest_needs_no_git() {
     let room = Room::new(&["notes-digest"]);
     assert!(room.folder("notes-digest").ancestors().all(|dir| !dir.join(".git").exists()));
+    let mut time = room.time();
     let path = room.root.join("bin").display().to_string();
     let mut window = room.start(&[("PATH", path.as_str())]);
     window.approve("notes-digest");
     let next = window.factory("notes-digest", "the loop", |page| page.loops.first().cloned());
     assert!(next.next_ms > 0 && next.last_ms == 0, "it waits for the morning: {next:?}");
     let key = room.key("notes-digest");
-    window.yes(json!({ "op": "loop", "factory": key, "id": "digest", "act": "run" }));
+    assert!(room.starts().is_empty());
+    time.sleep(HOUR);
     let done = window.factory("notes-digest", "the result of the loop", |page| page.loops.iter().find(|one| one.history.last().is_some_and(|last| last.word == LoopWord::Found)).cloned());
     assert_eq!(done.last, "1 notes in the digest.");
     let report = window.until("the report", |window| window.reports.reports.iter().find(|one| one.title == "Notes digest").cloned());

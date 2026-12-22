@@ -12,17 +12,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use canvas_agents::works::{dir, spawn};
-use canvas_common::clock::{self, Line};
 use canvas_model::works::{NeedKind, RunState};
 use canvas_sys::process;
-use factory_room::{Room, Window};
+use factory_room::{DAY, HOUR, MIN, RATE, Room, Window};
 use serde_json::json;
 
-const MIN: u64 = 60_000;
-const HOUR: u64 = 60 * MIN;
-const DAY: u64 = 24 * HOUR;
-/// A real second is a minute of the factories.
-const RATE: u64 = 60;
 const ALL: [&str; 3] = ["software", "todo-bot", "notes-digest"];
 /// Told on each day: a software request is three runs, one of the bot one.
 const SOFTWARE: usize = 26;
@@ -30,44 +24,6 @@ const BOT: usize = 60;
 /// How often the bot's loop is due on a day.
 const ROUNDS: usize = 20;
 const MB: u64 = 1 << 20;
-
-/// The clock of the sandbox. Only the test sets it.
-struct Time {
-    file: PathBuf,
-    line: Line,
-}
-
-impl Time {
-    /// It begins at six in the morning, local time.
-    fn new(file: PathBuf) -> Time {
-        let (real, offset) = (clock::real_ms(), canvas_sys::host::local_offset_minutes() as i64 * MIN as i64);
-        let local = real as i64 + offset;
-        let six = local - local.rem_euclid(DAY as i64) + DAY as i64 + 6 * HOUR as i64 - offset;
-        let time = Time { file, line: Line { real, wall: six as u64, awake: 1_000, rate: RATE } };
-        time.line.write(&time.file).unwrap();
-        time
-    }
-
-    fn now(&self) -> u64 {
-        self.line.at(clock::real_ms()).wall
-    }
-
-    /// The computer slept for `ms`.
-    fn sleep(&mut self, ms: u64) {
-        self.line = self.line.at(clock::real_ms());
-        self.line.wall += ms;
-        let end = Instant::now() + Duration::from_secs(5);
-        // On Windows a reader can hold the file for a moment.
-        while let Err(e) = self.line.write(&self.file) {
-            assert!(Instant::now() < end, "the clock: {e}");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    fn sleep_until(&mut self, wall: u64) {
-        self.sleep(wall.saturating_sub(self.now()));
-    }
-}
 
 /// What the person saw in the month.
 #[derive(Default)]
@@ -173,10 +129,8 @@ fn damage(room: &Room, day: usize) -> Option<(PathBuf, Vec<u8>)> {
 fn thirty_days() {
     let days: usize = std::env::var("LONG_DAYS").ok().and_then(|days| days.parse().ok()).unwrap_or(30);
     let room = Room::new(&ALL);
-    let mut time = Time::new(room.root.join("clock"));
-    let clock = time.file.display().to_string();
-    let env = [(clock::ENV, clock.as_str())];
-    let mut window = room.start(&env);
+    let mut time = room.time();
+    let mut window = room.start(&[]);
     let mut seen = Seen::default();
     ALL.iter().for_each(|name| window.approve(name));
     let (mut early, mut largest, begin) = (0, 0, Instant::now());
@@ -208,7 +162,7 @@ fn thirty_days() {
                 largest = largest.max(window.largest);
                 kill(&room);
                 let mend = damage(&room, day);
-                window = room.start(&env);
+                window = room.start(&[]);
                 window.until("the factories after a restart", |window| (window.page.factories.len() == ALL.len()).then_some(()));
                 if day == 9 {
                     println!("    three days of sleep");
@@ -216,7 +170,7 @@ fn thirty_days() {
                 }
                 if day == 14 {
                     println!("    a full disk for an hour");
-                    let full = time.file.with_extension("full");
+                    let full = room.clock().with_extension("full");
                     std::fs::write(&full, "").unwrap();
                     let until = Instant::now() + Duration::from_millis(HOUR / RATE);
                     while Instant::now() < until {
