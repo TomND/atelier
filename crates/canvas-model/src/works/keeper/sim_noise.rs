@@ -1054,3 +1054,67 @@ fn what_a_loop_finds_again_does_not_push_a_waiting_proposal_out() {
     let rec = &s.state.items["T"];
     assert_eq!((rec.hint.kind.as_str(), rec.hint.money, rec.suggested), ("paint the door", true, Some(Lane::Ask)));
 }
+
+/// Requests with six steps each, and makers that forget the proof, or whether
+/// it is easy to undo, in 30 % of their reports; asked for it, half of them
+/// say it. Gives: (questions, judgements of steps, of requests, short runs).
+fn forgetful_days(forget: u32) -> (usize, usize, usize, usize) {
+    let mut s = sim().stage("build", 3).check("check", "build");
+    for n in 0..8 {
+        s.unit(&format!("R{n}"), Level::Request);
+    }
+    let (mut n, mut planned, mut short) = (0u32, std::collections::BTreeSet::new(), 0);
+    for _ in 0..2 * 24 * 12 {
+        s.wait(5 * MIN);
+        for id in s.active() {
+            let run = s.state.runs[&id].clone();
+            if run.role == Role::Planner {
+                let steps = run.whys.iter().filter_map(|w| if let PlanWhy::Request(id) = w { Some(id.clone()) } else { None }).filter(|r| planned.insert(r.clone())).take(2);
+                let steps: Vec<PlannedStep> = steps.flat_map(|r| (0..6).map(move |k| PlannedStep { title: format!("{r} part {k}"), parent: r.clone(), ..PlannedStep::default() })).collect();
+                s.end(&id, Outcome::Good, Some(Report { result: Word::Done, steps, ..Report::default() }));
+                continue;
+            }
+            let mut report = Report { lane: Some(Lane::Do), ..good() };
+            if run.role == Role::Maker {
+                s.facts.sessions.insert(id.clone(), format!("talk {id}"));
+                s.tick();
+                n += 1;
+                let words = matches!(run.again, Some(Again::Unclear(_)));
+                short += usize::from(words);
+                if if words { n.is_multiple_of(2) } else { n * 37 % 100 < forget } {
+                    report = forgetful(n.is_multiple_of(3), n % 3 == 1);
+                }
+            }
+            s.end(&id, Outcome::Good, Some(report));
+        }
+    }
+    let requests = judged(&s).iter().filter(|id| id.starts_with('R')).count();
+    (questions(&s), judged(&s).len() - requests, requests, short)
+}
+
+#[test]
+fn makers_that_forget_words_make_no_noise() {
+    assert_eq!(forgetful_days(0), (0, 0, 8, 0));
+    let (questions, steps, requests, short) = forgetful_days(30);
+    assert_eq!((questions, steps, requests), (0, 0, 8), "the person judges each request one time, and nothing else");
+    assert!((8..=20).contains(&short), "{short} short runs for 48 steps");
+}
+
+#[test]
+fn a_worker_is_asked_for_words_one_time_in_a_stage() {
+    let mut s = sim().stage("build", 1).check("check", "build").goal_step("A");
+    s.tick();
+    let mut short = 0;
+    for _ in 0..2 {
+        // The work, then its check, which says no.
+        while s.state.items["A"].stage != "check" {
+            s.start_with_session("talk");
+            let run = run_of(&s, "A").expect("a maker").clone();
+            short += usize::from(matches!(run.again, Some(Again::Unclear(_))));
+            assert!(short < 5, "it never ends");
+            ends(&mut s, "A", Outcome::Good, Some(forgetful(false, false)));
+        }
+        ends(&mut s, "A", Outcome::Good, Some(Report { verdict: Some(false), ..good() }));
+    }
+    assert_eq!(short, 1);
+}

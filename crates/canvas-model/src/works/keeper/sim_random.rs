@@ -331,7 +331,7 @@ impl World {
                 if self.quiet || self.dice.chance(70) {
                     self.real.insert(id.clone(), Real::Live);
                     // Most programs have a conversation that can go on.
-                    if (self.seed ^ KeeperState::run_number(&id)) % 5 != 0 {
+                    if !(self.seed ^ KeeperState::run_number(&id)).is_multiple_of(5) {
                         self.s.facts.sessions.insert(id.clone(), format!("c-{id}"));
                     }
                     self.s.facts.runs.insert(id, RunFact::Live(Beat::default()));
