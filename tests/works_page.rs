@@ -166,8 +166,8 @@ fn from_the_approval_on_the_page_to_good() {
             { "result": "done", "line": "Nothing more.", "steps": [] },
         ],
     });
-    // It does not say that its work is easy to undo, so the person is asked.
-    let build = json!({ "append": sandbox.root.join("builds").display().to_string(), "report": { "result": "done", "line": "The fence is blue." } });
+    // It says that its work is not easy to undo, so the person is asked.
+    let build = json!({ "append": sandbox.root.join("builds").display().to_string(), "report": { "result": "done", "line": "The fence is blue.", "proof": [{ "kind": "file", "target": ".canvas/factory.yaml" }], "hint": { "undo": false } } });
     // JSON is YAML too, and quotes a path of Windows.
     let agent = |name: &str| json!({ "program": program.display().to_string(), "args": ["-p", name] });
     let file = format!("name: Paint app\nagents:\n  planner: {}\n  builder: {}\nplanner: {{ agent: planner, min_gap: 1s }}\nstages:\n  - {{ id: build, name: Build, agent: builder, limit: 1 }}\n", agent("plan"), agent("build"));
@@ -347,7 +347,7 @@ fn what_the_person_does_on_the_page_happens_as_it_was_shown() {
             { "result": "done", "line": "Nothing more.", "steps": [] },
         ],
     });
-    let build = json!({ "append": sandbox.root.join("builds").display().to_string(), "report": { "result": "done", "line": "The fence is blue.", "proof": [{ "kind": "file", "target": ".canvas/factory.yaml" }] } });
+    let build = json!({ "append": sandbox.root.join("builds").display().to_string(), "report": { "result": "done", "line": "The fence is blue.", "proof": [{ "kind": "file", "target": ".canvas/factory.yaml" }], "hint": { "undo": false } } });
     let mut window = sandbox.start(&json!({ "of": { "plan": plan, "build": build } }));
     window.conn.tx.send(ClientMsg::Routing { json: routing(CANVAS, "g1", "Paint", &folder) }).unwrap();
     window.send(json!({ "action": "todos", "op": { "op": "add_board", "name": "Paint", "prefix": "PNT", "parent": null, "groups": ["g1"], "x": null, "y": null } }));
