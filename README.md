@@ -478,6 +478,7 @@ behaviour, shortcuts, and agent-specific details.
 | Move | drag box (or group title) | arrows (Shift = faster); Ctrl+Z undoes |
 | Pan | drag empty space, middle-drag, wheel | Ctrl+arrows |
 | Zoom / recover the canvas | Alt+wheel, toolbar − +; **Show all nodes** fits visible boxes, stacks and groups with padding | `+` `-`, `F` show all nodes, `C`/Home center selection |
+| Lock the canvas's level (near, middle or far; it follows the zoom by default) | toolbar **N** / **M** / **F** (locked: **N=**); canvas menu **Lock near** / **middle** / **far**, **Level follows zoom** | `L` |
 | Select several (sessions, subsessions, subagent boxes; not those in a deck or hidden) | Shift-drag or right-drag, starting anywhere (on a box too); Shift/Ctrl+click toggles a box | Tab cycles sessions |
 | Group selection | context menu | `G` |
 | Select a group | click its empty background or its border (or its title, its sidebar row) | arrows move it, Del deletes the group box, `R` renames |

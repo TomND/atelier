@@ -11,6 +11,7 @@ use crate::dialogs::{
 };
 use crate::doc::{GRID_X, Node, NodeKind};
 use crate::git;
+use crate::levels::Level;
 use crate::paths::now_ms;
 use crate::protocol::ClientMsg;
 use crate::rpc::Backend;
@@ -196,6 +197,13 @@ impl App {
             item("Help", "?", Action::Help, true),
         ];
         items.splice(items.len() - 3..items.len() - 3, self.visual_canvas_items());
+        let lock = self.level_lock();
+        let levels = [Level::Near, Level::Middle, Level::Far].map(|l| {
+            let key = if lock.is_none() && l == self.canvas_level() { "L" } else { "" };
+            item(&format!("Lock {}", l.word()), key, Action::LockLevel(Some(l)), lock != Some(l))
+        });
+        let follow = item("Level follows zoom", if lock.is_some() { "L" } else { "" }, Action::LockLevel(None), lock.is_some());
+        items.splice(items.len() - 3..items.len() - 3, levels.into_iter().chain([follow]));
         ("Canvas".into(), items)
     }
 
@@ -852,6 +860,7 @@ impl App {
                 let c = self.layout.canvas;
                 self.zoom_at((c.x + c.width / 2) as i32, (c.y + c.height / 2) as i32, delta);
             }
+            Action::LockLevel(lock) => self.lock_level(lock),
             Action::ToggleTiled => {
                 self.doc.ui.tiled = !self.doc.ui.tiled;
                 if self.doc.ui.tiled && self.tile_slots.is_empty() {

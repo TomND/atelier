@@ -347,6 +347,7 @@ fn hidden_badge(frame: &VisualFrame, id: &str) -> Option<Hidden> {
 
 pub fn draw_canvas(app: &mut App, buf: &mut Buffer, area: Rect) {
     let clip = area;
+    app.settle_level();
     let frame = app.visual_frame();
     app.prepare_effects();
     // Dot grid anchored to world coordinates so it moves with panning. It is
@@ -803,6 +804,7 @@ fn chip_models(app: &App, group: &crate::doc::Group, rect: WRect, title: &str, s
 /// `area`, plus stacks, hidden subsessions, effects and transitions.
 /// Registers the chips' click targets.
 pub fn canvas_model(app: &mut App, area: Rect) -> CanvasModel {
+    app.settle_level();
     let frame = app.visual_frame();
     app.prepare_effects();
     let scale = app.scale_f();

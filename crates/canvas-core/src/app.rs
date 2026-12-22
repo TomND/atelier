@@ -390,6 +390,8 @@ pub struct App {
     pub selection: Vec<String>,
     pub selected_group: Option<String>,
     pub flash: Option<(String, Instant)>,
+    /// The canvas's distance: near, middle or far (`crate::levels`).
+    pub levels: crate::levels::State,
     pub drag: Option<Drag>,
     pub modals: Vec<Modal>,
     pub notice: Option<Notice>,
@@ -641,6 +643,7 @@ impl App {
             selection,
             selected_group: None,
             flash: None,
+            levels: crate::levels::State::default(),
             drag: None,
             modals: Vec::new(),
             notice: None,

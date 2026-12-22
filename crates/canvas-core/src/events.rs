@@ -294,6 +294,8 @@ impl App {
                 self.needs_draw = true;
                 return;
             }
+            // Near, middle or far: locked as it shows, or following the zoom again.
+            KeyCode::Char('l') => return self.run(Action::LockLevel(self.level_toggle())),
             KeyCode::Char('t') if !ctrl => return self.run(Action::ToggleTiled),
             KeyCode::Char('o') if !ctrl => return self.run(Action::OpenOtherClient),
             KeyCode::Char('f') if !ctrl => return self.run(Action::FitAll),
@@ -750,6 +752,8 @@ impl App {
             return;
         }
         self.set_focus(Focus::Canvas);
+        // A drag that begins here keeps the level that this press hits.
+        self.settle_level();
         // Shift or Ctrl: an area selection wherever it starts (on a box, a
         // stack or a group too); it never drags, starts or double-clicks
         // anything. Released without moving, it toggles the box it was on.

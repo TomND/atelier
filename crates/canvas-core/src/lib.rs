@@ -29,6 +29,7 @@ pub mod glow;
 pub mod input;
 pub mod inspect;
 pub mod interact;
+pub mod levels;
 pub mod links;
 pub mod loops;
 pub mod modals;

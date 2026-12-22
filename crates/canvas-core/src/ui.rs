@@ -211,7 +211,7 @@ pub fn space_tab_label(space: Space, compact: bool) -> String {
 /// The toolbar's buttons after the tabs need about this many cells (the
 /// canvas's set, the widest), so the tabs keep one form in every space.
 fn toolbar_buttons_width(app: &App) -> i32 {
-    let mut labels = vec![" + New ", if app.doc.ui.tiled { " ▦ Tiled " } else { " ▢ Single " }, " Show all nodes ", " − ", " + ", " ? ", " ⏻ Quit "];
+    let mut labels = vec![" + New ", if app.doc.ui.tiled { " ▦ Tiled " } else { " ▢ Single " }, " Show all nodes ", " − ", " + ", " M= ", " ? ", " ⏻ Quit "];
     if app.demo {
         labels.push("DEMO · native shells ");
     } else {
@@ -296,6 +296,8 @@ fn draw_toolbar(app: &mut App, buf: &mut Buffer, area: Rect) {
         x = toolbar_button(app, buf, x, " Show all nodes ", Action::FitAll, area);
         x = toolbar_button(app, buf, x, " − ", Action::Zoom(1), area);
         x = toolbar_button(app, buf, x, " + ", Action::Zoom(-1), area);
+        let (label, lock) = (app.level_label(), app.level_toggle());
+        x = toolbar_button(app, buf, x, &label, Action::LockLevel(lock), area);
     }
     let mut x = toolbar_button(app, buf, x, " ? ", Action::Help, area);
     if app.render_mode == crate::view::RenderMode::Gpu {
