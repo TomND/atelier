@@ -1247,6 +1247,12 @@ mod tests {
         (Mutex::new(hub), Mutex::new(()))
     }
 
+    /// The book held and its generation, under one lock (two in one statement wait for each other).
+    fn state(hub: &Mutex<Hub>) -> (TodoBook, u64) {
+        let hub = lock(hub);
+        (hub.book.clone(), hub.generation)
+    }
+
     fn board(book: &mut TodoBook, name: &str) -> Result<(), String> {
         book.apply(TodoOp::AddBoard { name: name.into(), prefix: None, parent: None, groups: vec![], x: None, y: None }, &Actor::human(), &Ctx::at(NOW)).map(|_| ())
     }
@@ -1259,11 +1265,11 @@ mod tests {
     fn a_closed_canvas_book_changes_on_disk() {
         let home = temp_home();
         let (hub, writer) = held(&home);
-        let before = (lock(&hub).book.clone(), lock(&hub).generation);
+        let before = state(&hub);
         let (answer, shown, errors) = change_book(&hub, &writer, &home, "c2", |book| board(book, "Decomps").map(|()| 7)).unwrap();
         assert_eq!((answer, shown, errors.is_empty()), (7, false, true));
         assert_eq!(crate::todos_cli::load(&home, "c2").boards.len(), 1, "on disk");
-        assert_eq!((lock(&hub).book.clone(), lock(&hub).generation), before, "the open canvas's book is as it was");
+        assert_eq!(state(&hub), before, "the open canvas's book is as it was");
         assert!(!crate::todos_cli::book_path(&home, "c1").exists());
         lock(&hub).open(&home, "c2");
         assert_eq!(lock(&hub).book.boards[0].name, "Decomps");
@@ -1310,10 +1316,10 @@ mod tests {
         for canvas in ["c1", "c2"] {
             change_book(&hub, &writer, &home, canvas, |book| board(book, "Decomps")).unwrap();
             let path = crate::todos_cli::book_path(&home, canvas);
-            let before = (std::fs::read(&path).unwrap(), lock(&hub).book.clone(), lock(&hub).generation);
+            let before = (std::fs::read(&path).unwrap(), state(&hub));
             let refused = change_book(&hub, &writer, &home, canvas, |book| board(book, "Second").and_then(|()| Err::<(), _>("no".to_owned())));
             assert_eq!(refused.err().as_deref(), Some("no"));
-            assert_eq!((std::fs::read(&path).unwrap(), lock(&hub).book.clone(), lock(&hub).generation), before, "{canvas}");
+            assert_eq!((std::fs::read(&path).unwrap(), state(&hub)), before, "{canvas}");
         }
         // Too large is an error too, for the open book and for another.
         lock(&hub).budget = Some(10);
