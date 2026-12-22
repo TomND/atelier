@@ -10,6 +10,7 @@ pub mod book;
 pub mod changes;
 pub mod cli;
 pub mod engine;
+pub mod fault;
 pub mod helpers;
 pub mod host;
 pub mod input;

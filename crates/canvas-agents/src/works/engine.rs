@@ -19,6 +19,7 @@ use canvas_model::todos::Actor;
 use canvas_model::works::{ControlAct, QueueAct};
 use serde::{Deserialize, Serialize};
 
+use super::fault;
 use super::record::{Decided, subject};
 use super::spawn;
 use super::store::{Loaded, Stamped, StateStore, WriteError};
@@ -375,6 +376,9 @@ impl<H: Hands> Factory<H> {
                 runs
             }
         };
+        if facts.runs.iter().any(|(id, fact)| matches!(fact, RunFact::Result(..)) && self.state.runs.get(id).is_some_and(RunRec::active)) {
+            fault::at("result-seen");
+        }
         let strays = self.find_strays(&facts, clock);
         // Runs without a state: it was lost, and with it a pause or a stop.
         let lost = self.new && !self.repaired && !self.others.is_empty();
@@ -419,6 +423,7 @@ impl<H: Hands> Factory<H> {
                 }
             }
         }
+        fault::saved(&self.state, &next, &actions);
         let recorded = self.hands.record(&Decided { before: &self.state, after: &next, facts: &facts, clock, actions: &actions });
         self.state = next;
         self.repaired = true;
@@ -742,6 +747,7 @@ impl<H: Hands> Factory<H> {
                 }
                 Action::Apply(effect) => match self.hands.apply(&effect) {
                     Applied::Done => {
+                        fault::applied(&effect);
                         self.done.insert(effect.key);
                     }
                     Applied::Refused(why) => {
@@ -759,12 +765,15 @@ impl<H: Hands> Factory<H> {
                     }
                     match self.hands.prepare(&dir, &id, &self.state, facts) {
                         Ok(()) => {
+                            fault::at("folder-made");
                             // On the disk before the start.
                             if let Err(why) = self.count(&id, facts, clock) {
                                 trouble.push(why);
                                 self.waiting.insert(id);
                             } else if let Err(e) = self.hands.start(&dir) {
                                 trouble.push(format!("The run {id} cannot be started: {e}"));
+                            } else {
+                                fault::at("runner-started");
                             }
                         }
                         Err(NotMade::Soon) => {
