@@ -82,6 +82,9 @@ pub struct Ask {
 impl NewAsk {
     /// Whether it can be shown as it is; refusals say what to change.
     pub fn validate(&self) -> Result<(), String> {
+        if self.kind == AskKind::Unknown {
+            return Err("an ask needs a kind that this version knows: decide, approve or do".into());
+        }
         if self.title.trim().is_empty() {
             return Err("an ask needs a title".into());
         }
