@@ -299,9 +299,9 @@ pub(super) fn todo_cli_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<(
         let out = std::process::Command::new(std::env::current_exe()?).args(extra).args(["--home", &home]).envs(env.iter().copied()).output()?;
         Ok((out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))))
     };
-    let (_, out) = run(&["todo", "add", "Ask without a name", "--board", "STB", "--level", "request"], &[])?;
+    let (_, out) = run(&["todo", "add", "Ask without a name", "--type", "feature", "--board", "STB", "--level", "request"], &[])?;
     anyhow::ensure!(out.contains("proposal"), "a request from an unnamed command: {out}");
-    let (ok, out) = run(&["todo", "add", "Selftest ask", "--board", "STB", "--level", "request", "--as-me"], &[])?;
+    let (ok, out) = run(&["todo", "add", "Selftest ask", "--type", "feature", "--board", "STB", "--level", "request", "--as-me"], &[])?;
     anyhow::ensure!(ok && out.contains("STB-003"), "a request of yours: {out}");
     let (ok, out) = run(&["todo", "done", "STB-003"], &[("AUTOMATION_NAME", "Night bot")])?;
     anyhow::ensure!(!ok && out.contains("only the user"), "an automation closed a request: {out}");
