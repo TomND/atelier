@@ -332,6 +332,8 @@ FACTORIES (a group's work done by agents, from its .canvas/factory.yaml)
   atelier factory hold TODO WHY  a step waits until a person releases it
   atelier factory export FILE    gives the factory to another engine (this one starts nothing more)
   atelier factory import FILE    takes it over; it is paused until you resume it
+  atelier factory replay FILE    decides again on a record of a factory and names each difference; it
+                                        starts and writes nothing (docs/FACTORY-RECORD.md)
   atelier factory stop --emergency [FACTORY]
                                         ends every worker now, also with no service
                                         (--factory NAME picks one when there are more)
