@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use canvas_model::works::keeper::Clock;
 use canvas_model::works::keeper::decide::decide;
+use canvas_model::works::keeper::record::{self, Handover};
 use canvas_model::works::keeper::repair::repair;
 use canvas_model::works::keeper::state::{Action, Effect, Facts, KeeperState, PersonAct, Phase, RunFact, RunRec, STATE_VERSION};
 
@@ -229,6 +230,58 @@ impl<H: Hands> Factory<H> {
         let report = self.report(trouble.clone());
         self.trouble = trouble;
         report
+    }
+
+    /// The facts for a handover: nothing of the last decision is on its way.
+    fn settled(&self) -> Result<Arc<Facts>, String> {
+        if self.lost || self.refused.is_some() || !self.repaired {
+            return Err("the factory does not work now: see its Health".into());
+        }
+        // The state does not know these runs, so it cannot refuse for them.
+        if let Some(run) = self.others.iter().find(|(_, fact)| open(fact)).map(|(id, _)| id) {
+            return Err(format!("the run {run} still lives: wait for its end"));
+        }
+        if !self.acts.is_empty() {
+            return Err("something that a person did is not on the disk yet: try again in a moment".into());
+        }
+        self.facts.clone().ok_or_else(|| "nothing is decided yet: try again in a moment".into())
+    }
+
+    /// A state that a person ordered: on the disk first.
+    fn replace(&mut self, next: KeeperState, clock: &Clock) -> Result<(), String> {
+        let next = KeeperState { owner: self.state.owner.clone(), ..next };
+        match self.hands.save(&next) {
+            Ok(()) => {
+                (self.saved, self.saved_mono_ms) = (Some(without_times(&next)), clock.mono_ms);
+                self.state = next;
+                Ok(())
+            }
+            Err(WriteError::Lost) => {
+                self.lost = true;
+                Err("another engine runs this factory now".into())
+            }
+            Err(WriteError::Disk(why)) => Err(format!("the state cannot be written: {why}")),
+        }
+    }
+
+    /// Gives the factory to another engine: this one starts nothing any more.
+    /// It can be asked again, when its answer was lost.
+    pub fn hand_over(&mut self, to: &str, clock: &Clock) -> Result<Handover, String> {
+        let facts = self.settled()?;
+        let (next, given) = record::hand_over(&self.state, &facts, to, clock)?;
+        self.replace(next, clock)?;
+        Ok(given)
+    }
+
+    /// Takes a factory over; it is paused after it. The lines say what was
+    /// not taken.
+    pub fn take_over(&mut self, given: Handover, clock: &Clock) -> Result<Vec<String>, String> {
+        let facts = self.settled()?;
+        let mut next = self.state.clone();
+        let said = given.into_state(&mut next, &facts, clock)?;
+        next.seq += 1;
+        self.replace(next, clock)?;
+        Ok(said)
     }
 
     fn report(&mut self, mut health: Vec<String>) -> Tick {

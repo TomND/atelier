@@ -463,6 +463,9 @@ impl Host {
             Ok(key) => key,
             Err(why) => return no(why),
         };
+        if matches!(verb, "export" | "import") {
+            return self.hand(verb, &key, data, via);
+        }
         let text = |field: &str| data[field].as_str().unwrap_or_default().trim().to_owned();
         let control = |act| Op::Control { factory: key.clone(), act };
         let op = match verb {
@@ -479,6 +482,32 @@ impl Host {
             _ => return no(format!("this version does not know works.{verb}")),
         };
         self.op(&text("request"), &op, via, by, canvas)
+    }
+
+    /// The handover to another engine, and from one (`works.export`,
+    /// `works.import`): from a terminal, never from an agent.
+    fn hand(&mut self, verb: &str, key: &str, data: &Value, via: &Via) -> Reply {
+        let clock = self.clock();
+        let mut done = || -> Result<Reply, String> {
+            if !matches!(via, Via::Terminal | Via::Window) {
+                return Err("only a person can hand a factory over".into());
+            }
+            let open = self.runs(key)?;
+            if !open.unread.is_empty() {
+                return Err(open.unread.clone());
+            }
+            if verb == "export" {
+                let to = data["to"].as_str().map(str::trim).filter(|to| !to.is_empty()).unwrap_or("another engine");
+                let given = open.factory.hand_over(to, &clock)?;
+                return Ok(Reply { ok: true, message: "This engine starts nothing any more. Disconnect the factory here, so that the other engine can take it.".into(), data: Some(json!(given)) });
+            }
+            let given = serde_json::from_value(data["handover"].clone()).map_err(|e| format!("the handover is not readable: {e}"))?;
+            let said = open.factory.take_over(given, &clock)?;
+            Ok(Reply { ok: true, message: [vec!["The factory is taken over and paused. Look at it, then resume it.".to_owned()], said].concat().join("\n"), data: None })
+        };
+        let reply = done().unwrap_or_else(no);
+        self.mark();
+        reply
     }
 
     /// `atelier ask` ([`canvas_model::works::ASK_REQUEST`]): also for a group without a factory.
@@ -944,7 +973,7 @@ mod tests {
         assert!(!press(&mut host, "1", ControlAct::StopNow).ok && !press(&mut host, "2", ControlAct::Pause).ok);
         assert!(press(&mut host, "3", ControlAct::Named { id: "stop".into() }).ok && folder.join("STOP").is_file());
         let own = dir(&desks.temp.join("home"), &key);
-        assert!(!own.join("runs").exists() && !own.join("state.json").exists(), "nothing started");
+        assert!(std::fs::read_dir(own.join("runs")).unwrap().count() == 0 && !own.join("state.json").exists(), "nothing started");
         assert!(!host.busy.load(Ordering::Relaxed));
         // A new file alone changes nothing; the approved one makes Atelier its engine.
         write("");
@@ -958,6 +987,28 @@ mod tests {
         assert_eq!(view(&host).state, RunState::Failed, "the other program has it still");
         drop(taken);
         assert!(view(&host).keeper.is_none());
+    }
+
+    #[test]
+    fn a_handover_and_back_and_never_by_an_agent() {
+        let desks = desks("host-hand");
+        let mut host = host(&desks);
+        connect(&mut host, &desks, "g1");
+        for _ in 0..3 {
+            host.tick();
+        }
+        let ask = |host: &mut Host, verb: &str, data: Value, via: &Via| host.request(verb, &data, via, &Actor::human(), "c1", "g1");
+        assert!(!ask(&mut host, "export", json!({}), &Via::Agent("s1".into())).ok);
+        let given = ask(&mut host, "export", json!({ "to": "the other one" }), &Via::Terminal);
+        assert!(given.ok, "{given:?}");
+        assert!(ask(&mut host, "export", json!({}), &Via::Terminal).ok, "a lost answer can be asked for again");
+        host.tick();
+        assert!(matches!(host.views()[0].keeper.as_ref().unwrap().engine, Course::HandedOver { .. }));
+        assert!(!ask(&mut host, "import", json!({ "handover": { "format": 99 } }), &Via::Terminal).ok);
+        let back = ask(&mut host, "import", json!({ "handover": given.data }), &Via::Terminal);
+        assert!(back.ok, "{back:?}");
+        host.tick();
+        assert!(matches!(host.views()[0].keeper.as_ref().unwrap().engine, Course::Paused { .. }));
     }
 
     #[test]

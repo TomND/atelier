@@ -1,6 +1,6 @@
 //! `atelier factory …`: what works with no service, and requests to it.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::{helpers, secrets, stop};
 use crate::prs_cli;
 
-const USAGE: &str = "usage: atelier factory status · factory request TEXT · factory pause | resume | stop · factory hold TODO WHY (each with --factory NAME when there is more than one) · factory stop --emergency [FACTORY] · factory helper PID · factory secret set NAME (the value on standard input)";
+const USAGE: &str = "usage: atelier factory status · factory request TEXT · factory pause | resume | stop · factory hold TODO WHY (each with --factory NAME when there is more than one) · factory stop --emergency [FACTORY] · factory export FILE · factory import FILE · factory helper PID · factory secret set NAME (the value on standard input)";
 
 pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String>) -> Result<()> {
     let flag = |name: &str| flags.iter().any(|f| f == name);
@@ -32,16 +32,55 @@ pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String
             println!("The secret {name} is set.");
             Ok(())
         }
-        _ => {
-            let (kind, data) = request(words, factory).context(USAGE)?;
-            match prs_cli::ask(home, &kind, data)? {
-                Some(answer) if answer.ok => println!("{}", answer.message),
-                Some(answer) => bail!("{}", answer.message),
-                None => println!("The service gave no answer. It does this when it runs again; `atelier service status` says how it is."),
+        // It must be there before the factory is given away; nothing is written over.
+        ["export", file] => {
+            // A request that waits would give it away later, and nobody would get the answer.
+            anyhow::ensure!(crate::reports::service_alive(home), "the service does not run: start it first");
+            let mut out = std::fs::File::options().write(true).create_new(true).open(file).with_context(|| format!("{file} cannot be made"))?;
+            let answer = prs_cli::ask(home, "works.export", json!({ "factory": of(factory) }));
+            let Ok(Some(answer)) = &answer else {
+                drop(out);
+                let _ = std::fs::remove_file(file);
+                answer?;
+                bail!("the service gave no answer: the factory may be given away or not. Look with `atelier factory status`, and export again");
+            };
+            let Some(given) = answer.data.as_ref().filter(|_| answer.ok) else {
+                drop(out);
+                let _ = std::fs::remove_file(file);
+                bail!("{}", answer.message);
+            };
+            let text = serde_json::to_string_pretty(given)?;
+            if let Err(e) = out.write_all(text.as_bytes()).and_then(|()| out.sync_all()) {
+                println!("{text}");
+                bail!("{file} cannot be written ({e}): the handover is above");
             }
+            println!("{}\nThe handover is in {file}.", answer.message);
             Ok(())
         }
+        ["import", file] => {
+            let text = std::fs::read_to_string(file).with_context(|| format!("{file} cannot be read"))?;
+            let given: Value = serde_json::from_str(&text).with_context(|| format!("{file} is not a handover"))?;
+            say(prs_cli::ask(home, "works.import", json!({ "factory": of(factory), "handover": given }))?)
+        }
+        _ => {
+            let (kind, data) = request(words, factory).context(USAGE)?;
+            say(prs_cli::ask(home, &kind, data)?)
+        }
     }
+}
+
+fn say(answer: Option<prs_cli::Answer>) -> Result<()> {
+    match answer {
+        Some(answer) if answer.ok => println!("{}", answer.message),
+        Some(answer) => bail!("{}", answer.message),
+        None => println!("The service gave no answer. It does this when it runs again; `atelier service status` says how it is."),
+    }
+    Ok(())
+}
+
+/// A worker means its own factory.
+fn of(factory: Option<String>) -> String {
+    factory.or_else(|| std::env::var(canvas_model::works::ENV_WORKS).ok()).unwrap_or_default()
 }
 
 /// The request to the service: its kind and its data.
@@ -52,9 +91,7 @@ fn request(words: &[&str], factory: Option<String>) -> Option<(String, Value)> {
         ["hold", todo, why @ ..] if !why.is_empty() => json!({ "todo": todo, "why": why.join(" ") }),
         _ => return None,
     };
-    // A worker means its own factory.
-    let factory = factory.or_else(|| std::env::var(canvas_model::works::ENV_WORKS).ok()).unwrap_or_default();
-    data["factory"] = factory.into();
+    data["factory"] = of(factory).into();
     Some((format!("works.{}", words[0]), data))
 }
 
