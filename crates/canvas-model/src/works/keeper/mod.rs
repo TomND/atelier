@@ -39,6 +39,8 @@ pub mod yaml;
 #[cfg(test)]
 mod sim;
 #[cfg(test)]
+mod sim_noise;
+#[cfg(test)]
 mod sim_random;
 #[cfg(test)]
 mod sim_tests;

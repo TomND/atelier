@@ -7,9 +7,9 @@ use crate::works::{AskKind, Lane, LoopRun, LoopWord, NewAsk};
 
 use super::budget::{Places, Who};
 use super::decide::{Core, next_stage, role_stage};
-use super::ends::NO_YES;
+use super::ends::{CHANGED, NO_YES};
 use super::guards::holds;
-use super::lanes::{hard_limit, stake_words, stakes, yes_for};
+use super::lanes::{hard_limit, since_yes, stake_words, stakes, yes_for};
 use super::planner::{self, PlanWhy};
 use super::queue::{Chosen, ItemClass, ItemRec, NeedState, QueueView, Waits, WorkItem, bad_need, chosen, circles, order, resource_wait};
 use super::resources::{self, Free};
@@ -150,7 +150,9 @@ impl Core<'_> {
             let Some(spec) = file.loop_spec(&id) else { continue };
             let more = file.more.loops.get(&id).cloned().unwrap_or_default();
             let care = self.care_loop(&id);
-            if one.not_before > self.now {
+            // After a clock that went back, a short wait is over.
+            let later = one.later.is_some_and(|(from, until)| self.c.wall_ms + 5 * super::MIN >= from && self.c.wall_ms < until);
+            if one.not_before > self.now || later {
                 continue;
             }
             if self.active().any(|r| r.loop_id.as_ref() == Some(&id)) || (care && self.caring() >= self.care_places()) {
@@ -573,8 +575,14 @@ impl Core<'_> {
             None
         };
         let Some(why) = why else { return wait };
-        let new = NewAsk { kind: AskKind::Approve, title: format!("Start this? {}", super::cut(&item.title, 90)), reason: format!("You decide, because {why}.{}{}\n\n{}", match &rec.last {
-            Some(Again::Interrupted(text)) if text.starts_with(NO_YES) => format!(" {text}."),
+        // An earlier yes, and what is another thing now.
+        let changed = match &rec.yes {
+            Some(yes) => since_yes(yes, &rec.hint, &Default::default(), &item.text_hash, false).join(", and "),
+            None => rec.changed.clone(),
+        };
+        let changed = if changed.is_empty() { changed } else { format!("You said yes before. Since then: {}. ", super::cut(&changed, 200)) };
+        let new = NewAsk { kind: AskKind::Approve, title: format!("Start this? {}", super::cut(&item.title, 90)), reason: format!("{changed}You decide, because {why}.{}{}\n\n{}", match &rec.last {
+            Some(Again::Interrupted(text)) if text.starts_with(NO_YES) || text.starts_with(CHANGED) => format!(" {text}."),
             _ => String::new(),
         }, rec.hint.action.as_ref().map(|a| format!(" It wants to {}.", super::cut(&a.words(), 150))).unwrap_or_default(), super::cut(&item.text, 300)), choices: vec!["Start it".into(), "Not now".into(), "Cancel it".into()], no_answer: "It does not start.".into(), todo: item.id.clone(), ..NewAsk::default() };
         self.ask_item(AskWhy::Start, &item.id, new);

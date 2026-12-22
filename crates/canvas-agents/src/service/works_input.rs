@@ -11,7 +11,7 @@ use canvas_model::works::{LinkView, Msg, Op};
 
 use super::{Shared, sources, works, works_page};
 use crate::protocol::ServiceMsg;
-use crate::works::host::View;
+use crate::works::host::{View, allowed};
 use crate::works::input::{Around, Offer, PageInput, offer, rounds, there, watch_link};
 use crate::works::{person, watch};
 
@@ -125,8 +125,13 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
             return true;
         }
         Ok(Way::Source { factory, need, rev, choice }) => {
+            let op = Op::Answer { factory: factory.clone(), need: need.clone(), rev, choice, note: String::new() };
+            let who = super::who::of(shared, client);
+            super::log(&shared.instance, &format!("sources: an answer to {need} through {}", who.words()));
             let routing = works_page::routing_of(shared, client.id);
-            if routing.groups.iter().any(|g| canvas_model::works::key(&routing.canvas, &g.id) == factory) {
+            if let Err(why) = allowed(&op, &who.sender().0) {
+                Err(why)
+            } else if routing.groups.iter().any(|g| canvas_model::works::key(&routing.canvas, &g.id) == factory) {
                 sources::answer_on_page(shared, &routing.canvas, &need, rev, choice)
             } else {
                 Err("That factory is on another canvas than this window. Nothing was changed.".to_owned())

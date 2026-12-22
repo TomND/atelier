@@ -539,7 +539,7 @@ fn a_question_of_a_source_is_answered_on_the_factory_page() {
     std::fs::write(sources.join("paint-1.json"), serde_json::json!({ "version": 1, "asks": { ask: new } }).to_string()).unwrap();
 
     let options = ConnOptions { name: "works".into(), caps: CAP_WORKS, ..Default::default() };
-    let conn = conn::open(&ConnTarget::Loopback(service.instance.clone()), &options, &ClientSession::new()).unwrap();
+    let conn = conn::open(&ConnTarget::Local(service.instance.clone()), &options, &ClientSession::new()).unwrap();
     let group = |id: &str| RouteGroup { id: id.into(), name: id.into(), folder: None };
     let routing = Routing { canvas: "c1".into(), groups: vec![group("g1"), group("g2")], ..Default::default() };
     conn.tx.send(ClientMsg::Routing { json: serde_json::to_string(&routing).unwrap() }).unwrap();
@@ -584,6 +584,22 @@ fn a_question_of_a_source_is_answered_on_the_factory_page() {
     refused(answer(&canvas_model::works::key("c2", "g1"), need.rev, ""), "another canvas");
     refused(answer(&factory, need.rev + 1, ""), "changed");
     refused(answer(&factory, need.rev, "but later"), "no note");
+    // Over TCP with the common token nobody is known, from the page and from Tasks.
+    let tcp = conn::open(&ConnTarget::Loopback(service.instance.clone()), &options, &ClientSession::new()).unwrap();
+    let page = serde_json::json!({ "action": "works", "request": "tcp", "op": Op::Answer { factory: factory.clone(), need: ask.into(), rev: need.rev, choice: 1, note: String::new() } });
+    let tasks = serde_json::json!({ "action": "sources", "request": "tcp", "op": canvas_model::works::sources::SourceOp::Answer { ask: ask.into(), choice: 1 } });
+    for line in [page, tasks] {
+        tcp.tx.send(ClientMsg::Bus { json: line.to_string() }).unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        let said = loop {
+            assert!(Instant::now() < end, "no answer to {line}");
+            let Ok(ServiceMsg::Works { json }) = tcp.rx.recv_timeout(Duration::from_millis(100)) else { continue };
+            if let Msg::Answer { ok, message, .. } = serde_json::from_str(&json).unwrap() {
+                break (ok, message);
+            }
+        };
+        refused(said, "a device that you paired");
+    }
     let stored = || canvas_agents::todos_cli::load(home, "c1").todos[0].clone();
     assert_eq!(stored().status, Status::Done, "nothing changed");
     let (ok, message) = answer(&factory, need.rev, "");
