@@ -4,7 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use canvas_agents::works::secrets;
 use canvas_agents::works::spawn::{self, Claim, RunSpec};
+use canvas_model::works::keeper::budget::Fault;
 use canvas_model::works::keeper::spec::Program;
 use canvas_model::works::keeper::state::{Outcome, RunFact};
 use canvas_sys::process;
@@ -382,4 +384,33 @@ fn a_worker_that_computes_shows_it() {
         other => panic!("{other:?}"),
     });
     assert!(cpu > 100, "{cpu}");
+}
+
+#[test]
+fn a_secret_is_never_written() {
+    let t = Sandbox::new();
+    let home = t.root.join("home");
+    secrets::set(&home, "tracker", "s3cret-value").unwrap();
+    let (dir, end) = t.run(json!({"print_env": ["TRACKER_KEY"], "exit": 3}), |spec| spec.secrets = vec![("TRACKER_KEY".into(), "tracker".into())]);
+    assert!(matches!(end, RunFact::Result(Outcome::Crashed(_), ..)), "{end:?}");
+    assert_eq!(t.log(&dir).trim(), "TRACKER_KEY=[secret tracker]");
+    assert_eq!(spawn::result_of(&dir).unwrap().tail, "TRACKER_KEY=[secret tracker]");
+    for file in std::fs::read_dir(&dir).unwrap().flatten().map(|file| file.path()).chain([home.join("works").join("secrets.json")]) {
+        assert!(!String::from_utf8_lossy(&std::fs::read(&file).unwrap()).contains("s3cret-value"), "{}", file.display());
+    }
+}
+
+#[test]
+fn a_missing_secret_is_a_failure_with_its_name() {
+    let t = Sandbox::new();
+    let (_, end) = t.run(json!({"append": t.file("starts.txt")}), |spec| spec.secrets = vec![("TRACKER_KEY".into(), "tracker".into())]);
+    assert!(matches!(&end, RunFact::Result(Outcome::Failed(why), ..) if why.contains("tracker")), "{end:?}");
+    assert_eq!(t.lines("starts.txt").len(), 0);
+}
+
+#[test]
+fn a_program_at_its_limit_is_a_fault_and_no_crash() {
+    let t = Sandbox::new();
+    let (_, end) = t.run(json!({"print": "You've hit your usage limit", "exit": 1}), |_| {});
+    assert_eq!(end, RunFact::Result(Outcome::Fault(Fault::Limit { resets_ms: None }), None, vec![]));
 }

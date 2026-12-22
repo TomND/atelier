@@ -85,3 +85,61 @@ fn of_run(dir: &Path, runner: &spawn::Runner, pid: u32) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::works::spawn::Claim;
+    use crate::works::testing::Temp;
+    use canvas_sys::spawn::CommandExt;
+    use std::process::{Child, Command, Stdio};
+
+    struct Sleeper(Child);
+
+    impl Sleeper {
+        fn new() -> Sleeper {
+            let mut command = if cfg!(windows) { Command::new("ping") } else { Command::new("sleep") };
+            command.args(if cfg!(windows) { &["-n", "60", "127.0.0.1"][..] } else { &["60"] });
+            Sleeper(command.stdin(Stdio::null()).stdout(Stdio::null()).no_window().spawn().unwrap())
+        }
+    }
+
+    impl Drop for Sleeper {
+        fn drop(&mut self) {
+            let _ = (self.0.kill(), self.0.wait());
+        }
+    }
+
+    /// A run whose runner is the process `pid`.
+    fn run_of(temp: &Temp, name: &str, pid: u32, at_ms: u64) -> std::path::PathBuf {
+        let dir = temp.join(name);
+        std::fs::create_dir(&dir).unwrap();
+        assert!(spawn::claim(&dir, &Claim { v: 1, pid, identity: process::identity(pid).unwrap(), at_ms, ..Claim::default() }).unwrap());
+        dir
+    }
+
+    #[test]
+    fn only_the_run_can_declare_its_helper() {
+        let (temp, runner, helper) = (Temp::new("helper"), Sleeper::new(), Sleeper::new());
+        let now = crate::works::now_ms();
+        // This test is above the runner and not below it.
+        let foreign = run_of(&temp, "foreign", runner.0.id(), now);
+        assert!(add(&foreign, helper.0.id()).unwrap_err().contains("Only a process of the run"));
+        let own = run_of(&temp, "own", std::process::id(), now);
+        add(&own, helper.0.id()).unwrap();
+        assert_eq!(live(&own), [(helper.0.id(), process::identity(helper.0.id()).unwrap())]);
+        assert!(add(&temp.join("none"), helper.0.id()).is_err());
+    }
+
+    #[test]
+    fn a_helper_with_another_start_time_is_refused() {
+        let (temp, helper) = (Temp::new("helper-time"), Sleeper::new());
+        let (pid, now) = (helper.0.id(), crate::works::now_ms());
+        let later = run_of(&temp, "later", std::process::id(), now + 60_000);
+        assert!(add(&later, pid).unwrap_err().contains("started before"));
+        let own = run_of(&temp, "own", std::process::id(), now);
+        // The number is right, and the process is another one.
+        std::fs::write(own.join(FILE), format!("{{\"pid\":{pid},\"identity\":\"1\"}}\n")).unwrap();
+        assert_eq!(live(&own), []);
+    }
+}

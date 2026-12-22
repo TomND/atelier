@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use canvas_model::works::keeper::budget;
 use canvas_model::works::keeper::spec::{Priority, Program};
 use canvas_model::works::keeper::state::{Beat, Outcome, Role, RunFact};
 use canvas_model::works::keeper::talk::Report;
+use canvas_model::works::keeper::Clock;
 use canvas_sys::spawn::{BREAKAWAY, CommandExt, DETACHED, NO_WINDOW};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -313,7 +315,15 @@ fn beat(dir: &Path) -> Beat {
 }
 
 fn result(dir: &Path) -> Option<RunFact> {
-    let result = result_of(dir)?;
+    let mut result = result_of(dir)?;
+    if let Outcome::Crashed(_) = result.outcome
+        && let Ok(spec) = spec_of(dir)
+    {
+        let clock = Clock { wall_ms: result.at_ms, mono_ms: 0, offset_min: canvas_sys::host::local_offset_minutes() };
+        if let Some(fault) = budget::fault(&spec.program, result.exit, &result.tail, &clock) {
+            result.outcome = Outcome::Fault(fault);
+        }
+    }
     Some(RunFact::Result(result.outcome, report(dir), hint::<CheckFile>(&dir.join(CHECK)).flags))
 }
 
@@ -329,7 +339,8 @@ fn report(dir: &Path) -> Option<Report> {
     if std::fs::metadata(&path).ok()?.len() > 1 << 20 {
         return None;
     }
-    read(&path).ok().flatten()
+    let text = std::fs::read(&path).ok()?;
+    canvas_model::works::keeper::talk::report(spec_of(dir).ok()?.role, Some(&String::from_utf8_lossy(&text))).ok()
 }
 
 /// Makes a run that nobody has claimed impossible. When a runner was faster,
