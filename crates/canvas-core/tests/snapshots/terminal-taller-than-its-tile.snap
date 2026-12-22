@@ -1,6 +1,6 @@
 # terminal-taller-than-its-tile (150x40 cells)
 ## cells (the TUI screen)
- ◆ Atelier   ◫  ✎  ☑  ◈   DEMO · native shells   + New   ▢ Single   Show all nodes   −   +   ?   ⏻ Quit                                 3 sessions
+ ◆ Atelier   ◫  ✎  ☑  ◈   DEMO · native shells   + New   ▢ Single   Show all nodes   −   +   N   ?   ⏻ Quit                             3 sessions
     SESSIONS                     │                                                    │┏ ● Build session canvas · running · sized elsewhere: cli…━[×]┓
 ▌▤  / filter…                    │  ┌╌ ▣ Canvas project · 4 ╌╌╌╌╌╌╌╌╌╌╌╌ ✎ Set folder…│┃output line 24                                               ┃
                                  │  ╎┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓                 │┃output line 25                                               ┃

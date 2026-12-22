@@ -37,6 +37,7 @@ const HELP: &[(&str, &str)] = &[
     ("Arrows / Shift / Ctrl", "move selection / faster / pan"),
     ("R · Del · X", "rename · remove box or group · stop session"),
     ("T · F · + − · C", "tile terminals · fit all · zoom · center"),
+    ("L · N M F (top bar)", "lock the level: near, middle, far (N= locked)"),
     ("/ · B", "filter sidebar · toggle sidebar"),
     ("O", "open this canvas in the other client (GUI / TUI)"),
     ("K · H / J", "stack · hide subsessions / subagents"),
