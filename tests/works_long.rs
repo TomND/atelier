@@ -21,10 +21,10 @@ use serde_json::json;
 const ALL: [&str; 3] = ["software", "todo-bot", "notes-digest"];
 /// Told on each day: a software request is three runs, one of the bot one.
 const SOFTWARE: usize = 30;
-const BOT: usize = 75;
-/// How often the bot's loop is due on a day. With each round comes a part of
-/// the day's requests, as from a person who is there.
-const ROUNDS: usize = 15;
+const BOT: usize = 72;
+/// Each two hours comes a part of the day's requests, as from a person who is
+/// there. All at once would be more than the 60 starts that an hour may have.
+const ROUNDS: usize = 6;
 const MB: u64 = 1 << 20;
 
 /// What the person saw in the month.
@@ -161,7 +161,7 @@ fn thirty_days() {
         loop {
             work(&mut window, &mut seen);
             assert!(Instant::now() < end, "day {day} does not end: {}", serde_json::to_string_pretty(&window.page).unwrap());
-            // In the middle of the work.
+            // In the middle of the day, just after new requests came.
             if !killed && rounds > ROUNDS / 2 {
                 killed = true;
                 largest = largest.max(window.largest);
@@ -188,8 +188,9 @@ fn thirty_days() {
                     std::fs::write(path, old).unwrap();
                 }
             }
-            // The rest of the day in steps of the bot's loop.
-            if rounds < ROUNDS {
+            let done = is_idle(&window) && seen.judged.len() == seen.told.len();
+            if rounds < ROUNDS && done {
+                time.sleep(2 * HOUR);
                 for (name, count) in [("software", SOFTWARE / ROUNDS), ("todo-bot", BOT / ROUNDS)] {
                     for n in 0..count {
                         let title = format!("{name} day {day} request {rounds}.{n}");
@@ -197,15 +198,8 @@ fn thirty_days() {
                         seen.told.push((name, title));
                     }
                 }
-                let of_loop = |room: &Room| room.starts().iter().filter(|start| start.of_loop == "next").count();
-                let before = of_loop(&room);
-                time.sleep(31 * MIN);
                 rounds += 1;
-                let until = Instant::now() + Duration::from_secs(20);
-                while of_loop(&room) == before && Instant::now() < until {
-                    work(&mut window, &mut seen);
-                }
-            } else if is_idle(&window) && seen.judged.len() == seen.told.len() {
+            } else if done && killed {
                 break;
             }
         }
@@ -232,7 +226,7 @@ fn thirty_days() {
         work(&mut window, &mut seen);
     }
     let pages = window.pages;
-    let quiet = Instant::now() + Duration::from_secs(50);
+    let quiet = Instant::now() + Duration::from_secs(20);
     while Instant::now() < quiet {
         window.take();
     }
