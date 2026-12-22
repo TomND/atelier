@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use canvas_common::paths::Instance;
 use canvas_common::protocol::{CAP_WORKS, ClientMsg, LaunchKind, ServiceMsg};
 use canvas_core::conn::{self, ClientSession, Conn, ConnOptions, ConnTarget};
+use canvas_core::remote::RemoteBackend;
+use canvas_model::rpc::{Backend, PairingCode, Request, Response};
 use canvas_model::works::{FactoryPage, Msg, NeedKind, PageSource, RunState, WorksPage, key};
 use serde_json::{Value, json};
 
@@ -282,14 +284,11 @@ fn only_a_known_person_gives_power() {
     refused(&mut loopback, json!({ "op": "take_over", "factory": factory, "handover": {} }));
 
     // A device that the person paired has a secret of its own.
-    window.conn.tx.send(ClientMsg::Rpc { id: 7, json: json!({ "PairCode": { "name": "Test phone" } }).to_string() }).unwrap();
-    let end = Instant::now() + Duration::from_secs(20);
-    let code = loop {
-        assert!(Instant::now() < end, "no code");
-        if let Ok(ServiceMsg::RpcReply { id: 7, json }) = window.conn.rx.recv_timeout(Duration::from_millis(100)) {
-            break serde_json::from_str::<Value>(&json).unwrap()["Pairing"]["code"].as_str().expect("a code").to_owned();
-        }
-    };
+    let backend = RemoteBackend::new();
+    let options = ConnOptions { rpc: Some(backend.clone()), ..ConnOptions::default() };
+    let admin = conn::open(&ConnTarget::Local(sandbox.instance.clone()), &options, &ClientSession::new()).unwrap();
+    let Ok(Response::Pairing(PairingCode { code, .. })) = backend.call(Request::PairCode { name: Some("Test phone".into()) }) else { panic!("no code") };
+    drop(admin);
     let addr = format!("127.0.0.1:{port}");
     let (id, secret) = conn::pair(&addr, &code, "Test phone").unwrap();
     let mut phone = sandbox.window_at(&ConnTarget::Tcp { addr, remote_id: Some(id), secret });
