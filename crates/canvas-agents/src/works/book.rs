@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use canvas_model::todos::{Actor, ActorKind, Lane, Level, Made, NewTodo, RelKind, Status, Todo, TodoBook, TodoEvent, TodoOp, TodoUpdate, VerdictKind, Via};
+use canvas_model::todos::{Actor, ActorKind, Lane, Level, Made, NewTodo, RelKind, Resolution, Status, Todo, TodoBook, TodoEvent, TodoOp, TodoUpdate, VerdictKind, Via};
 use canvas_model::works::keeper::KEEPER;
 use canvas_model::works::keeper::queue::{ItemClass, Judged, NeedState, WorkItem};
 use canvas_model::works::keeper::talk::PlannedStep;
@@ -133,6 +133,11 @@ pub fn knows(book: &TodoBook, group: &str, key: &str) -> bool {
     kept(book, group, key).is_some()
 }
 
+/// Whether the book has the step `key` (`<key of the change>#<n>`).
+pub fn made(book: &TodoBook, key: &str) -> bool {
+    book.todos.iter().any(|todo| todo.made.as_ref().is_some_and(|made| made.key == key))
+}
+
 /// The mark of the content that the book has for this key.
 fn kept<'a>(book: &'a TodoBook, group: &str, key: &str) -> Option<&'a str> {
     let own = format!("{group}/{key}");
@@ -184,14 +189,35 @@ pub fn change(book: &mut TodoBook, group: &str, key: &str, ops: Vec<TodoOp>, now
     book.apply_once(&entry, ops, &actor, &context(group, now_ms))
 }
 
-/// New steps, all or none, at most once for each key.
+/// The todo that a finding is about, when the book has it: a loop finds the
+/// same thing on each run until somebody did it. It waits for a yes, it is open
+/// (also with *Not now*), or a person said no to it. A no counts as long as the
+/// todo is in the book ([`canvas_model::todos::LEAVE_DAYS`]); one that is done
+/// or obsolete, and an open one that went to the archive, can be found again.
+fn found_before<'a>(book: &'a TodoBook, group: &str, step: &PlannedStep) -> Option<&'a Todo> {
+    let same = |title: &str| title.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let (boards, title) = (book.group_board_ids(group), same(&step.title));
+    let no = |todo: &Todo| todo.status == Status::Canceled && matches!(todo.resolution, Some(Resolution::Declined | Resolution::WontDo | Resolution::Duplicate));
+    let equal = |todo: &&Todo| boards.contains(&todo.board) && todo.archived_ms.is_none() && todo.parent.as_deref().unwrap_or_default() == step.parent && same(&todo.title) == title;
+    book.todos.iter().filter(equal).filter(|todo| todo.status == Status::Proposed || todo.status.open() || no(todo)).min_by_key(|todo| todo.status.closed())
+}
+
+/// New steps, all or none, at most once for each key. What a loop found before
+/// ([`found_before`]) is not made again, and stays as it is.
 pub fn add_steps(book: &mut TodoBook, group: &str, key: &str, steps: &[PlannedStep], propose: bool, by: &str, now_ms: u64) -> Result<Vec<TodoEvent>, String> {
     let Some(entry) = entry(book, group, key, &serde_json::json!([steps, propose, by]))? else { return Ok(Vec::new()) };
     let (actor, ctx) = (Actor::bot(KEEPER), context(group, now_ms));
     let mut next = book.clone();
     let mut events = Vec::new();
     let mut ids: Vec<String> = Vec::new();
+    // Also when it may add them without a yes: a no of the person stays a no.
+    let finding = propose || !matches!(by, "planner" | "keeper");
+    let known: Vec<Option<String>> = steps.iter().map(|step| found_before(book, group, step).filter(|_| finding).map(|todo| todo.id.clone())).collect();
     for (n, step) in steps.iter().enumerate() {
+        if let Some(id) = &known[n] {
+            ids.push(id.clone());
+            continue;
+        }
         let parent = Some(step.parent.clone()).filter(|parent| !parent.is_empty());
         let new = NewTodo {
             board: parent.as_deref().and_then(|id| next.todo(id)).map(|todo| todo.board.clone()).unwrap_or_default(),
@@ -213,7 +239,7 @@ pub fn add_steps(book: &mut TodoBook, group: &str, key: &str, steps: &[PlannedSt
         }
         ids.push(id);
     }
-    for (step, id) in steps.iter().zip(&ids) {
+    for ((step, id), _) in steps.iter().zip(&ids).zip(&known).filter(|(_, known)| known.is_none()) {
         for need in &step.needs {
             let other = match need.strip_prefix('#') {
                 Some(n) => n.parse::<usize>().ok().and_then(|n| ids.get(n.checked_sub(1)?)).cloned().ok_or_else(|| format!("the plan has no step {need}"))?,
@@ -400,6 +426,49 @@ mod tests {
         // Also when the keys are gone: the steps say who made them.
         book.applied.clear();
         assert_eq!(last_run(&book, "g1"), 7);
+    }
+
+    #[test]
+    fn what_a_loop_finds_again_is_not_proposed_again() {
+        let mut book = book();
+        let (you, ctx) = (Actor::human(), canvas_model::todos::Ctx::at(NOW));
+        let step = |title: &str, needs: &[&str]| PlannedStep { title: title.into(), needs: needs.iter().map(|need| (*need).to_owned()).collect(), ..PlannedStep::default() };
+        let mut run = 0;
+        // One more run of the loop, with a key of its own: how many new todos.
+        let mut find = |book: &mut TodoBook, steps: &[PlannedStep], propose: bool| {
+            run += 1;
+            let before = book.todos.len();
+            add_steps(book, "g1", &format!("r{run}:steps"), steps, propose, "requests", NOW).unwrap();
+            assert!(knows(book, "g1", &format!("r{run}:steps")));
+            book.todos.len() - before
+        };
+        assert_eq!(find(&mut book, &[step("Paint the door", &[])], true), 1);
+        let id = book.todos[0].id.clone();
+        let first = book.todos[0].clone();
+        assert_eq!((first.status, find(&mut book, &[step("paint  the Door", &[])], true)), (Status::Proposed, 0));
+        // Another step of the report can need it; it does not change itself.
+        assert_eq!(find(&mut book, &[step("Paint the door", &["#2"]), step("Buy paint", &["#1"])], true), 1);
+        assert_eq!(book.todos[1].blocked_by().collect::<Vec<_>>(), [id.as_str()]);
+        assert_eq!(book.todos[0].relations, first.relations);
+        // Accepted, and put off.
+        book.apply(TodoOp::Accept { id: id.clone(), status: None }, &you, &ctx).unwrap();
+        todo(&mut book, &id).later_ms = Some(NOW + 1);
+        assert_eq!((find(&mut book, &[step("Paint the door", &[])], true), find(&mut book, &[step("Paint the door", &[])], false)), (0, 0));
+        // A no stays a no, also for a loop that needs no yes.
+        assert_eq!(find(&mut book, &[step("Paint the roof", &[])], true), 1);
+        let roof = book.todos[2].id.clone();
+        book.apply(TodoOp::Decline { id: roof, reason: None }, &you, &ctx).unwrap();
+        assert_eq!((find(&mut book, &[step("Paint the roof", &[])], true), find(&mut book, &[step("Paint the roof", &[])], false)), (0, 0));
+        // Done, and there again: that is new.
+        book.apply(TodoOp::Done { id, note: None, proof: vec![] }, &you, &ctx).unwrap();
+        assert_eq!(find(&mut book, &[step("Paint the door", &[])], true), 1);
+        // Another factory, and the Planner, are not held back by it.
+        assert!(found_before(&book, "g2", &step("Paint the door", &[])).is_none());
+        let parent = add(&mut book, &you, NewTodo { level: Some(Level::Request), ..new("Request") });
+        let planned = PlannedStep { title: "Sand it".into(), parent, ..PlannedStep::default() };
+        for key in ["r90:steps", "r91:steps"] {
+            assert_eq!(add_steps(&mut book, "g1", key, std::slice::from_ref(&planned), false, "planner", NOW).unwrap().len(), 1);
+        }
     }
 
     #[test]

@@ -372,10 +372,12 @@ impl Outside for Desk {
             let known = !said.key.is_empty() && crate::works::book::knows(book, &self.group, &said.key);
             let made: Vec<TodoEvent> = change(book).inspect_err(|_| refused = true)?;
             let events: Vec<Event> = made.iter().map(|event| Event { canvas: self.canvas.clone(), ..todos::bus_event(book, &routing, &Actor::bot(KEEPER), event, 0) }).collect();
-            Ok((known, events))
+            // A step that a loop found again is not in the book a second time: the log says so.
+            let again: Vec<bool> = said.ops.iter().enumerate().map(|(n, op)| matches!(op["op"].as_str(), Some("propose" | "add")) && op["from"].is_string() && !crate::works::book::made(book, &format!("{}#{}", said.key, n + 1))).collect();
+            Ok((known, events, again))
         });
         lock(&self.shared.works.books).remove(&self.canvas);
-        let ((known, events), open) = match done {
+        let ((known, events, again), open) = match done {
             Ok(done) => done,
             Err(why) if refused => {
                 todos::log_lines_of(&self.shared, &self.canvas, line(&why, false));
@@ -385,7 +387,12 @@ impl Outside for Desk {
         };
         untold.events.extend(events);
         if !known {
-            untold.lines.extend(line("", true));
+            untold.lines.extend(line("", true).into_iter().zip(again).map(|(mut line, again)| {
+                if again {
+                    line["message"] = "not made: the book has it already, or a person said no to it".into();
+                }
+                line
+            }));
         }
         if let Some(why) = open {
             return Err(BookError::Now(format!("the change waits for the disk and is written with the next try: {why}")));
