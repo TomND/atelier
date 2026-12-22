@@ -4,7 +4,6 @@
 //! so they do not see a service that closes that connection.
 
 use std::path::Path;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use canvas_common::paths::Instance;
@@ -45,34 +44,12 @@ fn first_connection(name: &str) -> Result<(), String> {
     result
 }
 
-/// `rounds` times `at_once` services that start together.
-fn first_connections(rounds: usize, at_once: usize) {
-    let barrier = Arc::new(std::sync::Barrier::new(at_once));
-    let threads: Vec<_> = (0..at_once)
-        .map(|i| {
-            let barrier = barrier.clone();
-            std::thread::spawn(move || {
-                let mut failed = Vec::new();
-                for round in 0..rounds {
-                    barrier.wait();
-                    failed.extend(first_connection(&format!("first{round}x{i}x")).err());
-                }
-                failed
-            })
-        })
-        .collect();
-    let failed: Vec<String> = threads.into_iter().flat_map(|t| t.join().unwrap()).collect();
-    assert!(failed.is_empty(), "{} of {} first connections failed:\n{}", failed.len(), rounds * at_once, failed.join("\n"));
-}
-
+/// Services that start together, each in a home of its own. Only the first
+/// connection of a process can fail this way, so [first] in part.yml starts
+/// this program many times, with nothing of it in the system's file cache.
 #[test]
 fn a_service_answers_the_first_connection() {
-    first_connections(1, 6);
-}
-
-/// `cargo test --test first_connection -- --ignored` ([first] in part.yml).
-#[test]
-#[ignore]
-fn services_answer_the_first_connection_two_hundred_times() {
-    first_connections(20, 10);
+    let threads: Vec<_> = (0..6).map(|i| std::thread::spawn(move || first_connection(&format!("first{i}x")).err())).collect();
+    let failed: Vec<String> = threads.into_iter().filter_map(|t| t.join().unwrap()).collect();
+    assert!(failed.is_empty(), "{} of 6 first connections failed:\n{}", failed.len(), failed.join("\n"));
 }
