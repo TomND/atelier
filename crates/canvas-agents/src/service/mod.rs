@@ -355,7 +355,7 @@ pub struct Agents {
     /// The routed canvas's todo boards (`todos.rs`).
     todos: Mutex<todos::Hub>,
     /// The factory page as it was sent last.
-    works: Mutex<works_page::Pages>,
+    works_pages: Mutex<works_page::Pages>,
     /// What each window told of its canvas last (by connection): the page
     /// is of the window's own canvas, whichever one was opened last.
     window_routing: Mutex<HashMap<u64, crate::bus::Routing>>,
@@ -470,7 +470,7 @@ impl Agents {
             sources: Mutex::new(sources::Hub::default()),
             reviews: Mutex::new(reviews::Hub::default()),
             todos: Mutex::new(todos::Hub::default()),
-            works: Mutex::default(),
+            works_pages: Mutex::default(),
             window_routing: Mutex::default(),
             works_wake: works_tx,
             todos_writer: Mutex::new(()),

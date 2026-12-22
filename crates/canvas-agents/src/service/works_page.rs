@@ -129,12 +129,12 @@ fn routing_of(shared: &Shared, client: u64) -> Routing {
 /// The page for a window that just connected or opened another canvas.
 pub(super) fn message(shared: &Shared, client: u64) -> ServiceMsg {
     let routing = routing_of(shared, client);
-    let made = lock(&shared.works).get(&routing.canvas).map_or(0, |s| s.made_ms);
+    let made = lock(&shared.works_pages).get(&routing.canvas).map_or(0, |s| s.made_ms);
     if now_ms().saturating_sub(made) > POLL.as_millis() as u64 + 1_000 {
         // Nobody looked at it until now.
         make(shared, &routing);
     }
-    lock(&shared.works).entry(routing.canvas).or_default().message()
+    lock(&shared.works_pages).entry(routing.canvas).or_default().message()
 }
 
 pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
@@ -150,10 +150,10 @@ pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
             let routing = routing_of(&shared, client.id);
             canvases.entry(routing.canvas.clone()).or_insert_with(|| (routing, Vec::new())).1.push(client);
         }
-        lock(&shared.works).retain(|canvas, _| canvases.contains_key(canvas));
+        lock(&shared.works_pages).retain(|canvas, _| canvases.contains_key(canvas));
         for (canvas, (routing, clients)) in canvases {
             if make(&shared, &routing) {
-                let message = lock(&shared.works).entry(canvas).or_default().message();
+                let message = lock(&shared.works_pages).entry(canvas).or_default().message();
                 clients.iter().for_each(|c| {
                     c.send(message.clone());
                 });
@@ -167,7 +167,7 @@ pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
 fn make(shared: &Shared, routing: &Routing) -> bool {
     let now = now_ms();
     let inputs = inputs(shared, routing, now);
-    let mut pages = lock(&shared.works);
+    let mut pages = lock(&shared.works_pages);
     let sent = pages.entry(routing.canvas.clone()).or_default();
     let page = page(&routing.canvas, &inputs, &mut sent.files, now);
     sent.take(page, now)
