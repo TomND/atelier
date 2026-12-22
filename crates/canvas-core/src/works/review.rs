@@ -157,7 +157,7 @@ fn a_form_stays_with_its_factory() {
 }
 
 fn judged(kind: VerdictKind, ms: u64) -> Todo {
-    Todo { id: "PA-031".into(), level: Level::Request, status: Status::InReview, verdict: Some(Verdict { kind, ms, ..Verdict::default() }), ..Todo::default() }
+    Todo { id: "PA-031".into(), level: Level::Request, status: Status::InReview, verdict: Some(Verdict { kind, ms, comment: String::new(), by: canvas_model::todos::Actor::human() }), ..Todo::default() }
 }
 
 fn waits(app: &App) -> String {
