@@ -1156,8 +1156,12 @@ get the book with the service's bus snapshot.
   at the keyboard. A command from a session or an automation is refused with
   it. A proof is any `KIND:TARGET` (`pr`, `test`, `report`, `file`, `link`);
   Atelier checks files and pull requests itself and says so.
-- **The archive**: a step in backlog or todo that nobody touched for 14 days
-  leaves the lists. It stays in the book and in the search, and any change
+- **Steps in review** wait for a pull request. A step without one is not
+  submitted: `todo done ID --proof …` closes it. Steps that wait for nobody
+  (no pull request, or one closed without a merge) are in one list: *Show* in
+  the Agents view, `todo list --stuck` and `todo prime`.
+- **The archive**: a step in backlog or todo that nobody touched for 14 days,
+  and that no open todo waits for, leaves the lists. It stays in the book and in the search, and any change
   brings it back; `todo list --archived` shows them.
 - **An older book** (from before goals and requests) is migrated when the
   service first reads it: first a copy, `book.v1.<date>.json` next to
@@ -1174,7 +1178,9 @@ get the book with the service's bus snapshot.
 - **A merged pull request** (`pr.merged` from the PR monitor or a session's
   history, never from an inbox file) moves the steps linked to it that are in
   progress or in review to done, as the bot "pull request merged"; a request
-  goes to In review with it, for you. For steps in review the service also
+  goes to In review with it, for you. With another pull request that is not
+  merged the todo waits for that one too. A merge you judged already ("not
+  right", reopened) never closes the todo again. For steps in review the service also
   asks about their pull requests by itself, a few at a time.
 - **Events**: applied changes send `todo.created`, `todo.proposed`,
   `todo.accepted`, `todo.status` (`from`, `to`; also releases, cancels,
@@ -1211,7 +1217,7 @@ atelier todo claim ID [--session NAME|ID] [--force] · todo release ID · todo n
 atelier todo check ID N [--undo] · todo check ID --add TEXT
 atelier todo link ID (--pr URL | --note PATH | --session ID | --url URL | --file PATH)
 atelier todo relate ID (--blocked-by ID | --related ID | --duplicate-of ID)
-atelier todo submit ID [--pr URL] [--summary FILE|-]    finished: in review until done
+atelier todo submit ID [--pr URL] [--summary FILE|-]    a step: with its pull request, its merge closes it
 atelier todo accept ID · decline ID [--reason TEXT] · done ID · cancel ID [--reason TEXT]
                · reopen ID · delete ID                         (you; agents never close todos)
 atelier todo board add NAME [--prefix P] [--parent B] · todo board link B [--group NAME|ID]

@@ -67,7 +67,7 @@ fn facts(source: &SourceSummary, now: u64) -> String {
         out.push(format!("{} missing there", source.missing));
     }
     if let Some(last) = source.last_ms {
-        out.push(format!("checked {} ago", views::age(last)));
+        out.push(format!("checked {} ago", views::span(now.saturating_sub(last))));
     }
     if let Some(next) = source.next_ms.filter(|n| *n > now) {
         out.push(format!("next check in {}", views::span(next - now)));

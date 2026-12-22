@@ -73,6 +73,8 @@ pub struct State {
     pub view: View,
     /// Agents shows only the steps that have no parent.
     pub orphans: bool,
+    /// Agents shows only the steps in review that wait for nobody.
+    pub stuck: bool,
     /// People shows what is done.
     pub people_done: bool,
     /// The selected todo (its card is lit; arrows move from it).
@@ -144,6 +146,7 @@ impl Default for State {
             target: None,
             view: View::default(),
             orphans: false,
+            stuck: false,
             people_done: false,
             selected: None,
             cell: None,
@@ -247,6 +250,8 @@ pub enum Action {
     Show(View),
     /// Agents: only the steps without a parent, or all.
     Orphans(bool),
+    /// Agents: only the steps in review that wait for nobody, or all.
+    Stuck(bool),
     /// People: what is done, or not.
     ShowDone(bool),
     /// *Accept as done*: your verdict on a result.

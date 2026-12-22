@@ -226,7 +226,7 @@ TODOS (the canvas's todo boards, the Tasks space; see the canvas-todos skill)
                                         ready, the rules and the commands (agents: run it first)
   atelier todo boards [--tree] [--format json]
   atelier todo list [--board B] [--status S] [--type T] [--level goal|request|step]
-                 [--mine] [--all] [--archived] [--format json]
+                 [--mine] [--all] [--archived] [--stuck] [--format json]
                                         open todos of this group's boards (--all: every board, done too;
                                         --archived: the steps nobody touched for 14 days)
   atelier todo show ID [--format json] · todo ready [--board B] [--format json]
@@ -247,7 +247,7 @@ TODOS (the canvas's todo boards, the Tasks space; see the canvas-todos skill)
   atelier todo check ID N [--undo] · todo check ID --add TEXT
   atelier todo link ID (--pr URL | --note PATH | --session ID | --url URL | --file PATH)
   atelier todo relate ID (--blocked-by ID | --related ID | --duplicate-of ID)
-  atelier todo submit ID [--pr URL] [--summary FILE|-]    in review: a merge closes a step, you close the rest
+  atelier todo submit ID [--pr URL] [--summary FILE|-]    in review: a step needs a pull request, its merge closes it
   atelier todo done ID [--proof KIND:TARGET]… [--note TEXT] · proof ID KIND:TARGET · cancel ID [--reason TEXT]
                                         agents close steps with proof (test:…, file:…, report:…, a merged
                                         pull request's link) and cancel them with a reason
@@ -378,7 +378,7 @@ fn parse() -> Result<Args> {
             "--canvas" => args.canvas = Some(PathBuf::from(value("--canvas")?)),
             "--cwd" => args.cwd = Some(PathBuf::from(value("--cwd")?)),
             "--remote" => args.remote = Some(value("--remote")?),
-            "--yes" | "--force" | "--parity" | "--stress" | "--hardening" | "--prompt" | "--golden" | "--update" | "--paste" | "--plain" | "--kitty" | "--keys" | "--raw" | "--effects" | "--loops" | "--pulse" | "--unread" | "--sent" | "--qr" | "--mine" | "--as-me" | "--archived" | "--tree" | "--all" | "--internal" | "--undo" | "--with-todos" | "--detach" | "--lite" | "--self-check" | "--keep" | "--clone" | "--prepare" | "--start" | "--discard" | "--real" | "--dry-run" | "--soak" => {
+            "--yes" | "--force" | "--parity" | "--stress" | "--hardening" | "--prompt" | "--golden" | "--update" | "--paste" | "--plain" | "--kitty" | "--keys" | "--raw" | "--effects" | "--loops" | "--pulse" | "--unread" | "--sent" | "--qr" | "--mine" | "--as-me" | "--archived" | "--stuck" | "--tree" | "--all" | "--internal" | "--undo" | "--with-todos" | "--detach" | "--lite" | "--self-check" | "--keep" | "--clone" | "--prepare" | "--start" | "--discard" | "--real" | "--dry-run" | "--soak" => {
                 args.flags.push(arg.trim_start_matches("--").to_owned())
             }
             "--" => {

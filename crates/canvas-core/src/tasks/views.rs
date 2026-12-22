@@ -199,7 +199,7 @@ fn tab_bar(app: &mut App, buf: &mut Buffer, bar: Rect, view: View) {
     let Some(book) = book(app) else { return };
     let open = |people: bool| book.todos.iter().filter(|t| t.archived_ms.is_none() && t.status.open() && matches!(t.level, Level::Goal | Level::Request) == people).count();
     let counts = [open(true), open(false), book.intake(crate::paths::now_ms()).len() + book.candidates().len(), app.bus.sources.as_ref().map_or(0, Vec::len)];
-    let orphans = book.orphans().len();
+    let (orphans, stuck) = (book.orphans().len(), book.stuck().len());
     let narrow = bar.width < 60;
     let mut hits = Vec::new();
     let mut x = bar.x as i32 + 1;
@@ -220,17 +220,24 @@ fn tab_bar(app: &mut App, buf: &mut Buffer, bar: Rect, view: View) {
         }
         x = end;
     }
-    // The steps that no goal or request explains.
-    if view == View::Agents && (orphans > 0 || app.tasks.orphans) {
-        let (label, action) = if app.tasks.orphans { (" All ", Action::Orphans(false)) } else { (" Show ", Action::Orphans(true)) };
-        let noun = if orphans == 1 { "step has" } else { "steps have" };
-        let words = if narrow { format!("{orphans} · ") } else { format!("{orphans} {noun} no parent · ") };
-        let width = (text_width(&words) + text_width(label)) as i32;
-        let at = bar.right() as i32 - 1 - width;
+    // From the right: the steps in review that nothing closes any more, and those that no goal or request explains.
+    let mut right = bar.right() as i32 - 1;
+    let noun = |n: usize, one: &str, more: &str| format!("{n} {}", if n == 1 { one } else { more });
+    for (count, on, words, short, action) in [
+        (stuck, app.tasks.stuck, noun(stuck, "step in review waits for nobody", "steps in review wait for nobody"), format!("{stuck} stuck"), Action::Stuck(!app.tasks.stuck)),
+        (orphans, app.tasks.orphans, noun(orphans, "step has no parent", "steps have no parent"), format!("{orphans} no parent"), Action::Orphans(!app.tasks.orphans)),
+    ] {
+        if view != View::Agents || (count == 0 && !on) {
+            continue;
+        }
+        let label = if on { " All " } else { " Show " };
+        let words = format!("{} · ", if narrow { short } else { words });
+        let at = right - (text_width(&words) + text_width(label)) as i32;
         if at > x + 1 {
             let bx = put(buf, at, bar.y as i32, &words, fg(MUTED).bg(PANEL), bar);
             let end = put(buf, bx, bar.y as i32, label, fg(TEXT).bg(crate::paint::PANEL_HI), bar);
             hits.push((Rect::new(bx as u16, bar.y, (end - bx) as u16, 1), Hit::Do(action)));
+            right = at - 2;
         }
     }
     app.layout.hits.extend(hits.into_iter().map(|(r, h)| (r, crate::dialogs::Hit::Tasks(h))));
@@ -349,7 +356,12 @@ fn walk(app: &mut App, step: isize) {
         None if step < 0 => last,
         None => 0,
     };
-    if let Some(to) = app.tasks.picks.get(next).cloned() {
+    walk_to(app, next);
+}
+
+/// Selects the line `at` of the list, if there is one.
+fn walk_to(app: &mut App, at: usize) {
+    if let Some(to) = app.tasks.picks.get(at).cloned() {
         pick(app, to, false);
         app.tasks.list_follow = true;
     }
@@ -364,8 +376,8 @@ fn list_key(app: &mut App, key: KeyEvent) -> bool {
     match key.code {
         KeyCode::Up => walk(app, -1),
         KeyCode::Down => walk(app, 1),
-        KeyCode::Home => walk(app, isize::MIN),
-        KeyCode::End => walk(app, isize::MAX),
+        KeyCode::Home => walk_to(app, 0),
+        KeyCode::End => walk_to(app, app.tasks.picks.len().saturating_sub(1)),
         KeyCode::PageUp => app.tasks.detail_scroll = app.tasks.detail_scroll.saturating_sub(10),
         KeyCode::PageDown => app.tasks.detail_scroll = app.tasks.detail_scroll.saturating_add(10),
         KeyCode::Char('/') if app.side_view == crate::side::SideView::Sessions && app.doc.ui.sidebar_visible => {
@@ -411,8 +423,12 @@ pub(crate) fn leave(app: &mut App, id: &str) {
 }
 
 /// `4 min`, `3 h`, `12 d`: how long ago.
-pub(super) fn age(ms: u64) -> String {
-    span(crate::paths::now_ms().saturating_sub(ms))
+/// How long ago; the demo's clock stands at its book's newest change, so its
+/// ages stay as they are.
+pub(super) fn age(app: &App, ms: u64) -> String {
+    let newest = || book::book(app).and_then(|b| b.todos.iter().map(|t| t.updated_ms).max());
+    let now = if app.demo { newest() } else { None }.unwrap_or_else(crate::paths::now_ms);
+    span(now.saturating_sub(ms))
 }
 
 pub(super) fn span(ms: u64) -> String {

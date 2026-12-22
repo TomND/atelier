@@ -145,6 +145,20 @@ fn the_board_shows_steps_and_finds_those_without_a_parent() {
 }
 
 #[test]
+fn the_board_finds_steps_in_review_that_wait_for_nobody() {
+    let mut rig = served();
+    let book = rig.app.bus.todos.as_mut().unwrap();
+    let ids: Vec<String> = book.todos.iter().filter(|t| t.level == Level::Step && t.status == Status::Todo).map(|t| t.id.clone()).take(2).collect();
+    book.todos.iter_mut().find(|t| t.id == ids[0]).unwrap().status = Status::InReview;
+    run(&mut rig.app, Action::Show(View::Agents));
+    let shown = text(&render(&mut rig.app, 200, 50));
+    assert!(shown.contains("1 step in review waits for nobody"), "{shown}");
+    run(&mut rig.app, Action::Stuck(true));
+    render(&mut rig.app, 200, 50);
+    assert!(rig.app.tasks.scene.card(&ids[0]).is_some() && rig.app.tasks.scene.card(&ids[1]).is_none());
+}
+
+#[test]
 fn an_older_service_keeps_the_old_screen() {
     let mut rig = served();
     let book = rig.app.bus.todos.as_mut().unwrap();
@@ -214,7 +228,8 @@ fn intake_answers_a_proposal_in_four_ways() {
         finish_dialog(&mut rig.app); // decline: a reason; merge: the first request in the list
         let ops = sent_ops(&rig);
         assert!(ops.len() == 1 && check(&ops[0]), "{key}: {ops:?}");
-        assert!(!text(&render(&mut rig.app, W, 40)).contains("Idea"), "{key}: it leaves the list");
+        let shown = render(&mut rig.app, W, 40);
+        assert!(!row_text(&shown, rig.app.tasks.body_rect).contains("Idea"), "{key}: it leaves the list");
     }
 }
 

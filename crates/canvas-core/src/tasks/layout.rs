@@ -95,13 +95,15 @@ pub struct Filter<'a> {
     pub kind: Option<TodoType>,
     /// Only open steps without a parent.
     pub orphans: bool,
+    /// Only steps in review that wait for nobody.
+    pub stuck: bool,
     /// The board shows every level (a book from before levels), not only the steps.
     pub all: bool,
 }
 
 impl Filter<'_> {
     pub fn active(&self) -> bool {
-        !self.text.trim().is_empty() || self.kind.is_some() || self.orphans
+        !self.text.trim().is_empty() || self.kind.is_some() || self.orphans || self.stuck
     }
 
     /// The levels on the board.
@@ -114,6 +116,9 @@ impl Filter<'_> {
             return false;
         }
         if self.orphans && !(todo.level == Level::Step && todo.status.open() && todo.parent.is_none()) {
+            return false;
+        }
+        if self.stuck && !todo.waits_for_nobody() {
             return false;
         }
         let needle = self.text.trim().to_lowercase();

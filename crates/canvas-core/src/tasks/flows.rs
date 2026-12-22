@@ -123,7 +123,11 @@ pub fn run(app: &mut App, action: Action) {
         Action::Show(view) => views::show(app, view),
         Action::Orphans(on) => {
             views::show(app, View::Agents);
-            app.tasks.orphans = on;
+            (app.tasks.orphans, app.tasks.stuck) = (on, false);
+        }
+        Action::Stuck(on) => {
+            views::show(app, View::Agents);
+            (app.tasks.orphans, app.tasks.stuck) = (false, on);
         }
         Action::ShowDone(on) => app.tasks.people_done = on,
         Action::Accept(id) => people::accept(app, &id),
@@ -208,10 +212,12 @@ pub fn select_todo(app: &mut App, id: &str, details: bool, reveal_card: bool) {
 pub fn show_todo(app: &mut App, id: &str, reveal_card: bool) {
     if let Some(book) = book(app) {
         let (view, parent) = (views::for_todo(book, id), book.todo(id).is_some_and(|t| t.parent.is_some()));
+        let stuck = book.todo(id).is_some_and(|t| book.is_stuck(t));
         views::show(app, view);
         if parent {
             app.tasks.orphans = false;
         }
+        app.tasks.stuck &= stuck;
         app.tasks.list_follow = true;
     }
     select_todo(app, id, true, reveal_card);

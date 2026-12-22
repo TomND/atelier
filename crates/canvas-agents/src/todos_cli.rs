@@ -80,7 +80,7 @@ when it is back; do not repeat them.
 
 const USAGE: &str = "usage: atelier todo prime
        atelier todo boards [--tree] [--format json]
-       atelier todo list [--board B] [--status S] [--type T] [--level L] [--mine] [--all] [--archived] [--format json]
+       atelier todo list [--board B] [--status S] [--type T] [--level L] [--mine] [--all] [--archived] [--stuck] [--format json]
        atelier todo show ID [--format json]
        atelier todo ready [--board B] [--format json]
        atelier todo add TITLE --type T [--level goal|request|step] [--parent ID] [--board B] [--priority P] [--status backlog|todo] [--body FILE|-] [--label L]… [--check TEXT]… [--requested-by NAME --source KIND --link URL --words TEXT] [--done-when TEXT]… [--round ID] [--lane do|show|ask] [--try-it TEXT] [--discovered-from ID] [--as-me]
@@ -414,7 +414,7 @@ pub fn execute(home: &Path, words: &[&str], options: &[(String, String)], flags:
             boards(&place(home, caller)?, args.flag("tree"), args.json()?)
         }
         ["list"] => {
-            args.check(&["board", "status", "type", "level", "format"], &[], &["mine", "all", "archived"])?;
+            args.check(&["board", "status", "type", "level", "format"], &[], &["mine", "all", "archived", "stuck"])?;
             list(&place(home, caller)?, caller, &args)
         }
         ["show", id] => {
@@ -585,6 +585,11 @@ fn prime(place: &Place, caller: &Caller) -> Result<String> {
         out.push(format!("\nReady ({} in all; atelier todo ready lists them):", ready.len()));
         out.extend(ready.iter().take(5).map(|t| line(book, t, true)));
     }
+    let stuck: Vec<&Todo> = book.stuck().into_iter().filter(peoples).collect();
+    if !stuck.is_empty() {
+        out.push(format!("\nIn review and waiting for nobody ({}; atelier todo list --stuck lists them): no pull request of theirs is open. Close them with proof, submit an open pull request or move them back:", stuck.len()));
+        out.extend(stuck.iter().take(5).map(|t| line(book, t, true)));
+    }
     out.push(format!(
         "\nStatuses: proposed → backlog → todo → in_progress → in_review → done (or canceled).\nTypes: {}. Priorities: {}.",
         type_words().join(", "),
@@ -687,6 +692,7 @@ fn list(place: &Place, caller: &Caller, args: &Args) -> Result<String> {
         })
         .filter(|t| kind.is_none_or(|k| t.kind == k) && level.is_none_or(|l| t.level == l))
         .filter(|t| if archived { t.archived_ms.is_some() } else { all || t.archived_ms.is_none() })
+        .filter(|t| !args.flag("stuck") || book.is_stuck(t))
         .filter(|t| !args.flag("mine") || t.claimed_by.as_ref().is_some_and(|c| c.by.same(&me)))
         .collect();
     todos.sort_by(|a, b| board_order(&a.board).cmp(&board_order(&b.board)).then(order(a.status).cmp(&order(b.status))).then(a.rank.cmp(&b.rank)).then(a.id.cmp(&b.id)));
@@ -696,6 +702,9 @@ fn list(place: &Place, caller: &Caller, args: &Args) -> Result<String> {
     if todos.is_empty() {
         if archived {
             return Ok(format!("No todos{what} in the archive."));
+        }
+        if args.flag("stuck") {
+            return Ok(format!("No step in review{what} waits for nobody."));
         }
         return Ok(format!("No todos{what}{}.", if all || status.is_some() { "" } else { " that are open (--all shows done and canceled ones)" }));
     }

@@ -400,8 +400,15 @@ parent, a request may have a goal, a step a goal, a request or a step.
   Todo. WIP limits are soft (a warning). `agents_may_close` is read and kept,
   and has no effect any more.
 - **Archive**: `TodoBook::archive` marks steps in Backlog or Todo that nobody
-  changed for 14 days (`ARCHIVE_DAYS`); not claimed, blocked, or with an open
-  child. Any change brings them back.
+  changed for 14 days (`ARCHIVE_DAYS`); not claimed, blocked, with an open
+  child, or waited for by an open todo. Any change brings them back.
+- **In review**: a step is submitted with a pull request that can still be
+  merged; without one it is refused (`done --proof` closes it). Steps in review
+  that nothing closes any more (`TodoBook::stuck`) are in one list: `todo list
+  --stuck`, the agents' digests, and a count with *Show* on the Agents view.
+- Only a person lowers a proven line of a goal's "done when" or takes its proof
+  away. *Merge* points the todos that waited for the merged one to the one that
+  remains, without a circle.
 - Import: `import_markdown(text, board, prefix)` reads the owner's TODOs.md
   format (`- [ ] **WI-019: [[WI-019 - Title]]** - text`, `- [x] … Done DATE in \`hash\``,
   `(bot: blocked DATE: reason …)`, `### WI-nnn - Title` sections → body,
@@ -435,7 +442,8 @@ parent, a request may have a goal, a step a goal, a request or a step.
   in the group of the board's first linked canvas group, never back to the
   actor's own session.
 - `pr.merged` for a pull request linked to a todo that is In progress or In
-  review moves it to Done (as Bot "pull request merged"); only events from
+  review moves it to Done (as Bot "pull request merged"), when no other linked
+  pull request is open or unknown; only events from
   the service itself (the PR monitor, session history) count, never inbox files.
 - The mirror file, when set, is rewritten after every change.
 - Group catalogs: `bus::ensure_catalog` (the `EnsureCatalog` request and each

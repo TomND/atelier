@@ -308,7 +308,7 @@ fn group_chips_and_session_badges_come_from_the_book() {
     assert_eq!(group_counts(&rig.app, "g-demo"), None, "no book from the service yet");
     assert_eq!(session_badge(&rig.app, &node(&rig.app, "demo-main")), None);
     rig.app.bus.todos = Some(demo_book());
-    assert_eq!(group_counts(&rig.app, "g-demo"), Some(TodoCounts { open: 5, in_progress: 1, proposed: 1 }));
+    assert_eq!(group_counts(&rig.app, "g-demo"), Some(TodoCounts { open: 7, in_progress: 3, proposed: 1 }));
     assert_eq!(group_counts(&rig.app, "elsewhere"), None, "no board linked: the chip offers one");
     assert_eq!(session_badge(&rig.app, &node(&rig.app, "demo-main")).as_deref(), Some("WI-002"));
     assert_eq!(session_badge(&rig.app, &node(&rig.app, "demo-review")).as_deref(), Some("WI-003"), "in review, still claimed");
@@ -317,14 +317,14 @@ fn group_chips_and_session_badges_come_from_the_book() {
     let group = rig.app.doc.group("g-demo").unwrap().clone();
     let chips = rig.app.group_chips(&group, false);
     let chip = chips.iter().find(|c| matches!(c.action, crate::dialogs::Action::Tasks(_))).unwrap();
-    assert_eq!((chip.label.trim(), chip.attention), ("☑ 5 · 1▸ · 1◇", true));
+    assert_eq!((chip.label.trim(), chip.attention), ("☑ 7 · 3▸ · 1◇", true));
     // Done: no longer counted, and the badge goes.
     book::apply(&mut rig.app, TodoOp::Done { id: "WI-002".into(), note: None, proof: vec![] });
-    assert_eq!(group_counts(&rig.app, "g-demo"), Some(TodoCounts { open: 4, in_progress: 0, proposed: 1 }));
+    assert_eq!(group_counts(&rig.app, "g-demo"), Some(TodoCounts { open: 6, in_progress: 2, proposed: 1 }));
     assert_eq!(session_badge(&rig.app, &node(&rig.app, "demo-main")), None);
     // Demo mode shows the demo book without a service.
     let demo = super::tests::rig(crate::demo::demo_doc("."), true);
-    assert_eq!(group_counts(&demo.app, "g-demo"), Some(TodoCounts { open: 5, in_progress: 1, proposed: 1 }));
+    assert_eq!(group_counts(&demo.app, "g-demo"), Some(TodoCounts { open: 7, in_progress: 3, proposed: 1 }));
 }
 
 #[test]
@@ -633,9 +633,9 @@ fn n_opens_the_new_todo_dialog_for_the_selected_column() {
     key(&mut rig.app, KeyCode::Right);
     key(&mut rig.app, KeyCode::Enter);
     assert!(rig.app.modals.is_empty());
-    let made = todo(&rig.app, "DEC-009");
+    let made = todo(&rig.app, "DEC-010");
     assert_eq!((made.title.as_str(), made.kind, made.priority, made.status, made.board.as_str()), ("Fuzz the parser", TodoType::Bug, canvas_model::todos::Priority::Urgent, Status::Todo, "decomps-parser"));
-    assert_eq!(rig.app.tasks.selected.as_deref(), Some("DEC-009"));
+    assert_eq!(rig.app.tasks.selected.as_deref(), Some("DEC-010"));
     let sent = ops(&rig.sent);
     assert_eq!((sent[0]["op"].as_str(), sent[0]["title"].as_str(), sent[0]["type"].as_str(), sent[0]["status"].as_str()), (Some("add"), Some("Fuzz the parser"), Some("bug"), Some("todo")));
     // From a Done column, a new todo goes to Backlog.
@@ -911,7 +911,7 @@ fn opening_places_shows_todos_boards_and_groups() {
     // Go to lists boards and todos.
     let items = goto_items(&rig.app);
     let board = items.iter().find(|i| i.label == "Decomps").unwrap();
-    assert_eq!((board.target.clone(), board.detail.as_str(), board.glyph), (NavTarget::Board("decomps".into()), "board · DEC · 3 open", "▦"));
+    assert_eq!((board.target.clone(), board.detail.as_str(), board.glyph), (NavTarget::Board("decomps".into()), "board · DEC · 4 open", "▦"));
     let todo = items.iter().find(|i| i.label == "DEC-003 Crash when a chunk header is truncated").unwrap();
     assert_eq!((todo.target.clone(), todo.detail.as_str(), todo.space), (NavTarget::Todo("DEC-003".into()), "Decomps · Todo", Space::Tasks));
     assert!(items.iter().any(|i| i.label == "Parser" && i.detail.starts_with("swimlane of Decomps")));
@@ -1169,7 +1169,7 @@ fn arrows_go_to_the_board_beside_and_bring_it_into_view() {
     rig.app.bus.todos = Some(book);
     rig.app.switch_space(Space::Tasks);
     rig.app.set_focus(Focus::Canvas);
-    render(&mut rig.app, W, 50);
+    agents_view(&mut rig);
     // Nothing selected: the first card that shows.
     key(&mut rig.app, KeyCode::Down);
     assert_eq!(rig.app.tasks.selected.as_deref(), Some("LFT-001"));

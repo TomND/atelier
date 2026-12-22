@@ -279,7 +279,7 @@ pub fn goto_items(app: &App) -> Vec<GoItem> {
     let Some(book) = book(app) else { return Vec::new() };
     let mut items = Vec::new();
     for board in &book.boards {
-        let open = book.todos.iter().filter(|t| t.board == board.id && t.status.open()).count();
+        let open = book.todos.iter().filter(|t| t.board == board.id && t.status.open() && t.archived_ms.is_none()).count();
         let place = match board.parent.as_deref().and_then(|p| book.board(p)) {
             Some(parent) => format!("swimlane of {}", parent.name),
             None => format!("board · {}", board.prefix),

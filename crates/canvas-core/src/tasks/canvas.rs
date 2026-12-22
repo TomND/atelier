@@ -32,13 +32,13 @@ pub(crate) enum Press {
 
 /// The filter the lists and the sidebar apply.
 pub(crate) fn filter(app: &App) -> Filter<'_> {
-    Filter { text: app.tasks.filter.text.as_str(), kind: app.tasks.kind, orphans: false, all: views::shown(app).is_none() }
+    Filter { text: app.tasks.filter.text.as_str(), kind: app.tasks.kind, orphans: false, stuck: false, all: views::shown(app).is_none() }
 }
 
-/// The same on the board, which can show only the steps without a parent.
+/// The same on the board, which can show only the steps without a parent, or those that wait for nobody.
 pub(crate) fn board_filter(app: &App) -> Filter<'_> {
     let filter = filter(app);
-    Filter { orphans: app.tasks.orphans && !filter.all, ..filter }
+    Filter { orphans: app.tasks.orphans && !filter.all, stuck: app.tasks.stuck && !filter.all, ..filter }
 }
 
 /// The board being moved or resized: (id, dx, dy, dw, dh) in world cells.
@@ -75,6 +75,7 @@ pub(crate) struct SceneKey {
     filter: String,
     kind: Option<TodoType>,
     orphans: bool,
+    stuck: bool,
     all: bool,
     groups: BTreeMap<String, String>,
     moving: Option<(String, i32, i32, i32, i32)>,
@@ -87,7 +88,7 @@ pub(crate) struct SceneKey {
 pub(crate) fn refresh_scene(app: &mut App, area: Rect) {
     let view = view(app, area);
     let key = match book(app) {
-        Some(book) => SceneKey { book: (app.tasks.book_gen, book.rev, book.todos.len(), book.boards.len()), area, zoom: view.zoom, filter: app.tasks.filter.text.clone(), kind: app.tasks.kind, orphans: board_filter(app).orphans, all: board_filter(app).all, groups: book::group_names(app), moving: moving(app) },
+        Some(book) => SceneKey { book: (app.tasks.book_gen, book.rev, book.todos.len(), book.boards.len()), area, zoom: view.zoom, filter: app.tasks.filter.text.clone(), kind: app.tasks.kind, orphans: board_filter(app).orphans, stuck: board_filter(app).stuck, all: board_filter(app).all, groups: book::group_names(app), moving: moving(app) },
         None => {
             app.tasks.scene = layout::Scene { view, frames: Vec::new() };
             app.tasks.scene_key = None;
@@ -98,7 +99,7 @@ pub(crate) fn refresh_scene(app: &mut App, area: Rect) {
         return;
     }
     let Some(book) = book(app) else { return };
-    let input = Input { view, filter: Filter { text: &key.filter, kind: key.kind, orphans: key.orphans, all: key.all }, groups: &key.groups, moving: key.moving.as_ref().map(|(id, dx, dy, dw, dh)| (id.as_str(), *dx, *dy, *dw, *dh)) };
+    let input = Input { view, filter: Filter { text: &key.filter, kind: key.kind, orphans: key.orphans, stuck: key.stuck, all: key.all }, groups: &key.groups, moving: key.moving.as_ref().map(|(id, dx, dy, dw, dh)| (id.as_str(), *dx, *dy, *dw, *dh)) };
     let scene = layout::layout(book, &input);
     app.tasks.scene = scene;
     app.tasks.scene_key = Some(key);

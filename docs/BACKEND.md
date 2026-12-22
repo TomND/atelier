@@ -467,7 +467,12 @@ itself (the PR monitor, a session's history), never from an inbox file,
 finishes the steps linked to that pull request that are in progress or in
 review: `TodoOp::Done` as the bot "pull request merged", the link matched by
 the pull request's key. A request or a step that the person judges goes to In
-review with the proof instead.
+review with the proof instead. A step with more linked pull requests waits
+until none of them is open or unknown. A merge that the todo already carries as
+a checked proof is not used again: a person who said "not right" or reopened
+the todo is not overruled. A step in review whose only pull requests were
+closed without a merge is marked as blocked with that reason; the mark goes
+when one is opened again.
 
 **Who decides.** `Ctx::via` says where an operation comes from: `Window`,
 `Command { as_me }` or `Service`; the service sets it, never the sender's
@@ -476,7 +481,10 @@ are in one place, `todos/rules.rs`, and `TodoBook::apply` runs them for
 every operation, import, merge and bulk change included; windows run the same
 code only to show the result early. `Ctx::facts` has what the service looked
 up for the proofs of an operation (files that exist, merged pull requests):
-a proof says "checked by Atelier" only from there.
+a proof says "checked by Atelier" only from there. A pull request counts as
+not merged only when the PR monitor asked its host in the last 60 seconds;
+with an older answer the proof waits for the next one. A link to a pull
+request is a proof of the kind `pr`, whatever kind was given.
 
 **Migration.** `Hub::load_book` is the one reader of a book. One with a
 version below `todos::VERSION` (2) is copied to `book.v1.<date>.json` next to
@@ -487,7 +495,8 @@ the copy is tried again after a minute.
 
 **Upkeep** (`service/todos/upkeep.rs`, from the bus loop): the archive once a
 day, and for steps in review the state of their pull requests, at most five
-a minute, one batch at a time.
+a minute, one batch at a time. One pass over the book is one change: one copy
+of the book and one write, however many todos it closes.
 
 **Digests.** A group passive run's `group-context.md` gains `# Todos` (the
 boards linked to the group: counts, rules, up to 20 open todos, in progress
