@@ -336,11 +336,13 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           export ZIG="$RUNNER_TEMP/$name/zig"
           if [ "$RUNNER_OS" = Windows ]; then ZIG="$(cygpath -w "$ZIG.exe")" cargo xtask build-ghostty; else cargo xtask build-ghostty --target "$target"; fi
-      # Each package as ci.yml makes it. The second has another version number.
-      - name: two packages
-        timeout-minutes: 75
+      # As ci.yml makes it.
+      - name: the package
+        id: package
+        timeout-minutes: 60
         run: |
-          pack() {
+          cat > "$RUNNER_TEMP/pack.sh" <<'PACK'
+            set -euo pipefail
             mkdir -p "$RUNNER_TEMP/$1"
             case "$RUNNER_OS" in
               Windows)
@@ -352,16 +354,9 @@ jobs:
                 packaging/linux/build.sh --arch x86_64 --bin target/release --out "$RUNNER_TEMP/$1" ;;
             esac
             ls -l "$RUNNER_TEMP/$1"
-          }
-          pack one
+          PACK
+          bash "$RUNNER_TEMP/pack.sh" one
           cp "target/$([ "$RUNNER_OS" = macOS ] && echo aarch64-apple-darwin/)release/atelier$([ "$RUNNER_OS" = Windows ] && echo .exe)" "$RUNNER_TEMP/"
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          "$(command -v python3 || command -v python)" - "$version" <<'PY'
-          import sys
-          text = open('Cargo.toml', encoding='utf8').read()
-          open('Cargo.toml', 'w', encoding='utf8').write(text.replace('version = "%s"' % sys.argv[1], 'version = "%s.99"' % sys.argv[1].rsplit('.', 1)[0], 1))
-          PY
-          pack two
       - name: the programs of the older versions
         run: |
           cd "$RUNNER_TEMP"
@@ -406,6 +401,17 @@ jobs:
         if: ${{ !cancelled() && env.OLD != '' }}
         timeout-minutes: 15
         run: '"$RUNNER_TEMP"/atelier --home "$RUNNER_TEMP/probe" selftest update --part names --old "$OLD"'
+      - name: another package, with another version number
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        timeout-minutes: 60
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          "$(command -v python3 || command -v python)" - "$version" <<'PY'
+          import sys
+          text = open('Cargo.toml', encoding='utf8').read()
+          open('Cargo.toml', 'w', encoding='utf8').write(text.replace('version = "%s"' % sys.argv[1], 'version = "%s.99"' % sys.argv[1].rsplit('.', 1)[0], 1))
+          PY
+          bash "$RUNNER_TEMP/pack.sh" two
       - name: an update of the installed package while a worker runs
         if: ${{ !cancelled() && env.OLD_MAIN != '' }}
         timeout-minutes: 25
