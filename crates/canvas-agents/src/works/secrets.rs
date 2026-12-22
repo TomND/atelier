@@ -3,7 +3,7 @@
 //! opens them for the worker's environment and takes the values out of the
 //! output ([`Redactor`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -103,23 +103,96 @@ const TOKENS: [&str; 24] = [
 ];
 const TOKEN_MIN: usize = 16;
 
-/// `text` without words that look like a token of a well-known service.
-fn without_tokens(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(c) = rest.chars().next() {
-        let begins = !out.ends_with(|c: char| c.is_ascii_alphanumeric()) && TOKENS.iter().any(|begin| rest.starts_with(begin));
-        let len = if begins { rest.find(|c: char| !(c.is_ascii_alphanumeric() || "-_.=+/".contains(c))).unwrap_or(rest.len()) } else { 0 };
+/// A word that is this long is not kept to its end.
+const TOKEN_MAX: usize = 4_096;
+
+/// Takes words that look like a token of a well-known service out of a
+/// stream, also when the border of two parts is in one.
+#[derive(Clone, Default)]
+struct Tokens {
+    /// The last byte that was shown.
+    last: u8,
+    /// The start of a word that can be a token.
+    held: Vec<u8>,
+    /// The rest of a token that was long enough to say so.
+    dropping: bool,
+}
+
+impl Tokens {
+    fn show(&mut self, bytes: &[u8], out: &mut Vec<u8>) {
+        out.extend_from_slice(bytes);
+        self.last = bytes.last().copied().unwrap_or(self.last);
+    }
+
+    fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut todo: VecDeque<u8> = bytes.iter().copied().collect();
+        while let Some(byte) = todo.pop_front() {
+            let word = byte.is_ascii_alphanumeric() || b"-_.=+/".contains(&byte);
+            if self.dropping && word {
+                continue;
+            }
+            self.dropping = false;
+            if self.held.is_empty() && self.last.is_ascii_alphanumeric() {
+                self.show(&[byte], &mut out);
+                continue;
+            }
+            self.held.push(byte);
+            let held = &self.held;
+            if word && held.len() < TOKEN_MAX && TOKENS.iter().any(|begin| held.starts_with(begin.as_bytes()) || begin.as_bytes().starts_with(held)) {
+                continue;
+            }
+            self.dropping = word && held.len() >= TOKEN_MAX;
+            // A byte that ends the word is looked at again.
+            if !self.dropping {
+                self.held.pop();
+                todo.push_front(byte);
+            }
+            self.decide(&mut todo, &mut out);
+        }
+        out
+    }
+
+    /// The word is whole: a token goes, and of any other the first byte is
+    /// shown and the rest looked at again.
+    fn decide(&mut self, todo: &mut VecDeque<u8>, out: &mut Vec<u8>) {
+        let held = std::mem::take(&mut self.held);
         // A name such as `npm_config_registry` has no digit.
-        if len >= TOKEN_MIN && rest[..len].contains(|c: char| c.is_ascii_digit()) {
-            out.push_str("[token]");
-            rest = &rest[len..];
-        } else {
-            out.push(c);
-            rest = &rest[c.len_utf8()..];
+        if held.len() >= TOKEN_MIN && held.iter().any(u8::is_ascii_digit) && TOKENS.iter().any(|begin| held.starts_with(begin.as_bytes())) {
+            self.show(b"[token]", out);
+            return;
+        }
+        self.dropping = false;
+        if held.is_empty() {
+            // A single byte that begins nothing.
+            if let Some(byte) = todo.pop_front() {
+                self.show(&[byte], out);
+            }
+            return;
+        }
+        self.show(&held[..1], out);
+        for byte in held[1..].iter().rev() {
+            todo.push_front(*byte);
         }
     }
-    out
+
+    fn finish(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        while !self.held.is_empty() {
+            let mut rest = VecDeque::new();
+            self.decide(&mut rest, &mut out);
+            out.extend(self.feed(&rest.into_iter().collect::<Vec<u8>>()));
+        }
+        out
+    }
+}
+
+/// `text` without words that look like a token of a well-known service.
+fn without_tokens(text: &str) -> String {
+    let mut tokens = Tokens::default();
+    let mut out = tokens.feed(text.as_bytes());
+    out.extend(tokens.finish());
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Whether all secrets of a run can be opened: asked before the run starts,
@@ -141,6 +214,7 @@ pub struct Redactor {
     secrets: Vec<(Vec<u8>, Vec<u8>)>,
     /// The end of the last part, which can be the start of a value.
     open: Vec<u8>,
+    tokens: Tokens,
 }
 
 impl Redactor {
@@ -154,7 +228,7 @@ impl Redactor {
             .collect();
         secrets.sort_by(|(a, _), (b, _)| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         secrets.dedup();
-        Redactor { secrets, open: Vec::new() }
+        Redactor { secrets, ..Redactor::default() }
     }
 
     /// A whole text without the values and without tokens of known forms.
@@ -212,6 +286,11 @@ impl Redactor {
 
     /// What can be shown after `bytes` came.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let known = self.without_values(bytes);
+        self.tokens.feed(&known)
+    }
+
+    fn without_values(&mut self, bytes: &[u8]) -> Vec<u8> {
         if self.secrets.is_empty() {
             return bytes.to_vec();
         }
@@ -240,7 +319,9 @@ impl Redactor {
     /// The rest at the end of the stream. A part of a value is not shown.
     pub fn finish(&mut self) -> Vec<u8> {
         let rest = std::mem::take(&mut self.open);
-        if rest.len() >= 4 { b"[part of a secret]".to_vec() } else { rest }
+        let mut out = self.tokens.feed(if rest.len() >= 4 { b"[part of a secret]" } else { &rest });
+        out.extend(self.tokens.finish());
+        out
     }
 }
 
@@ -306,6 +387,23 @@ mod tests {
         for same in ["task-0123456789-0123456789", "npm_config_registry_address", "sk-1", "ghp_ä", "0123456789abcdef0123456789abcdef"] {
             assert_eq!(clean.text(same), same);
         }
+    }
+
+    #[test]
+    fn a_token_is_taken_out_of_the_live_output_wherever_the_parts_end() {
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        let text = format!("a {token}\nb \"{token}\" task-ghost_1 npm_config_registry_address gh ä s-{token}|{token}");
+        for size in 1..text.len() {
+            let mut redactor = Redactor::new(&[("x".into(), "never-there".into())]);
+            let mut out: Vec<u8> = text.as_bytes().chunks(size).flat_map(|part| redactor.feed(part)).collect();
+            out.extend(redactor.finish());
+            assert_eq!(String::from_utf8(out).unwrap(), "a [token]\nb \"[token]\" task-ghost_1 npm_config_registry_address gh ä s-[token]|[token]", "parts of {size}");
+        }
+        // One without an end, and an end of the output in one.
+        let long = format!("eyJ{} b", "a1".repeat(TOKEN_MAX));
+        assert_eq!(Redactor::default().text(&long), "[token] b");
+        let mut redactor = Redactor::default();
+        assert_eq!((redactor.feed(token.as_bytes()), redactor.finish()), (Vec::new(), b"[token]".to_vec()));
     }
 
     #[test]

@@ -736,10 +736,22 @@ fn real_main() -> Result<()> {
         ["service", "install"] => service_install::install(&instance),
         ["service", "uninstall"] => service_install::uninstall(&instance),
         ["service", "stop"] => {
-            let conn = client::conn::connect(&instance, false).context("no service is running")?;
-            conn.tx.send(protocol::ClientMsg::Shutdown)?;
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            // The service records the stop as one on purpose: open windows do not start it again on their own.
+            // Recorded here too: a service that crashed cannot do it, and open
+            // windows and the watch entry must not start it again on their own.
+            let runs = canvas_agents::works::stop::service_stopped(&instance).context("the stop cannot be recorded, so something can start the service again");
+            let conn = client::conn::connect(&instance, false);
+            if let Ok(conn) = &conn {
+                conn.tx.send(protocol::ClientMsg::Shutdown)?;
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            let runs = runs?;
+            if !runs.is_empty() {
+                println!("Workers of factories live on without the service (`atelier factory stop --emergency` ends them):\n{}", runs.join("\n"));
+            }
+            if conn.is_err() {
+                println!("No service answered. Nothing starts it again on its own; `atelier service start` (or a window's Start) does.");
+                return Ok(());
+            }
             println!("Stop requested; Copilot sessions get a few seconds to exit gracefully. Open windows will not start the service again on their own; `atelier service start` (or a window's Start) does, and resumes what it ran.");
             Ok(())
         }

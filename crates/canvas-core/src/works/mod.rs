@@ -31,6 +31,7 @@ use crate::ui_modals::Ctx;
 
 pub mod data;
 pub mod demo;
+mod examples;
 mod forms;
 mod goals;
 mod health;
@@ -257,6 +258,8 @@ pub enum Action {
     StopNow(bool),
     /// An operation that a dialog confirmed.
     Send(Op),
+    /// Copies an example factory into the folder of a group, after a question.
+    Example { group: String, id: String },
 }
 
 impl Action {
@@ -441,6 +444,7 @@ pub fn run(app: &mut App, action: Action) {
         Action::Send(op) => {
             data::send(app, op);
         }
+        Action::Example { group, id } => examples::ask(app, group, id),
     }
 }
 
@@ -530,6 +534,8 @@ fn add(app: &mut App) {
         "1. Make a group on the canvas and give it a folder.",
         "2. Tell an agent in that group: \"Make this group a factory.\"",
         "3. The agent writes .canvas/factory.yaml in the folder. This page then shows what may run, and asks you before anything starts.",
+        "",
+        "Or copy an example: open the page of the group and press its name.",
     ];
     info(app, "Add a factory", lines.map(str::to_owned).to_vec());
 }

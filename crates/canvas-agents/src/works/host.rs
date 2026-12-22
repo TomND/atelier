@@ -39,12 +39,11 @@ const KEEP_RUNS_MS: u64 = 30 * 24 * 60 * 60_000;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Via {
     Window,
-    /// A command outside a session.
+    /// A command without a session. Nobody can say who gave it: a worker can
+    /// delete the variable that names its session.
     Terminal,
     /// A session, or a run of a factory.
     Agent(String),
-    /// A file that something put in the inbox.
-    Inbox,
 }
 
 /// Whether `op` may come from there: what gives power, and what a person
@@ -53,10 +52,9 @@ pub fn allowed(op: &Op, via: &Via) -> Result<(), String> {
     match (via, op) {
         (Via::Window, _) => Ok(()),
         (_, Op::Control { act: ControlAct::Pause | ControlAct::StopNow, .. }) => Ok(()),
-        (Via::Terminal, Op::Control { act: ControlAct::Resume, .. }) => Ok(()),
-        (Via::Terminal | Via::Agent(_), Op::Tell { .. }) => Ok(()),
-        // The core allows it only for the agent's own step.
-        (Via::Agent(_), Op::Queue { act: QueueAct::Hold { .. }, .. }) => Ok(()),
+        (_, Op::Tell { .. }) => Ok(()),
+        // The core allows an agent only its own step.
+        (_, Op::Queue { act: QueueAct::Hold { .. }, .. }) => Ok(()),
         _ => Err("only a person can do this, in a window of Atelier".into()),
     }
 }
@@ -155,7 +153,7 @@ impl Host {
 
     fn clock(&self) -> Clock {
         // Not from 0: 0 is "never" for a duration.
-        Clock { wall_ms: now_ms(), mono_ms: 1_000 + self.started.elapsed().as_millis() as u64, offset_min: canvas_sys::host::local_offset_minutes() }
+        Clock { wall_ms: now_ms(), mono_ms: 1_000 + canvas_common::clock::mono_ms(self.started), offset_min: canvas_sys::host::local_offset_minutes() }
     }
 
     fn list(&mut self) {
@@ -346,6 +344,9 @@ impl Host {
         match op {
             Op::Connect { group, fingerprint } => return self.connect(canvas, group, fingerprint, by),
             Op::Disconnect { factory } => return self.disconnect(factory),
+            Op::TakeOver { factory, handover } => return self.take_over(factory, handover),
+            // Before everything that can fail.
+            Op::Control { factory, act: ControlAct::StopNow } => return self.stop_now(request, factory, by),
             _ => {}
         }
         let key = factory_of(op).unwrap_or_default().to_owned();
@@ -383,7 +384,48 @@ impl Host {
             return Ok(if message.is_empty() { words(open.factory.state(), &open.tick).1 } else { message });
         }
         // It stays in the queue of the engine; a restart would lose it.
-        Ok(format!("{message} It waits: {}", open.tick.health.join(" ")).trim().to_owned())
+        Err(format!("this is not done yet. It is tried again, but a restart of Atelier would lose it. {}", open.tick.health.join(" ")).trim().to_owned())
+    }
+
+    /// Ends the runs of a factory and starts none, also when its todos, its
+    /// file or its disk cannot be used. `Err` names what is not stopped.
+    fn stop_now(&mut self, request: &str, key: &str, by: &Actor) -> Result<String, String> {
+        let clock = self.clock();
+        let said = match self.factories.get_mut(key) {
+            Some((_, One::Runs(open))) => {
+                let said = open.factory.stop_now(by, &clock);
+                open.factory.act(PersonAct { id: request.to_owned(), by: by.clone(), act: Act::Control(ControlAct::StopNow) });
+                said
+            }
+            Some((_, One::Watches(_))) => return Err("another program runs this factory: use the controls that its file names".into()),
+            Some((reg, One::Held { .. })) => match Engine::take(&self.home, Path::new(&reg.folder), &Owner::new(key, &self.instance)) {
+                Err(Held::Busy(_) | Held::OtherMachine(_)) => return Err("another engine runs this factory: stop it there".into()),
+                _ => {
+                    let kept = super::stop::keep_now(&dir(&self.home, key), Path::new(&reg.folder), true);
+                    let report = super::stop::end_runs(&self.home, key);
+                    let wrong: Vec<String> = report.failed.into_iter().chain(kept.err().map(|why| format!("No disk keeps the stop: {why}"))).collect();
+                    if wrong.is_empty() { Ok(format!("Stopped. {} runs were ended.", report.stopped)) } else { Err(format!("Not all is stopped. {}", wrong.join(" "))) }
+                }
+            },
+            None => return Err(self.world(key).err().unwrap_or_default()),
+        };
+        self.tick_one(key);
+        self.mark();
+        said
+    }
+
+    /// Takes a factory over from another engine: it overwrites its tries and
+    /// holds, so only a person does it.
+    fn take_over(&mut self, key: &str, given: &Value) -> Result<String, String> {
+        let clock = self.clock();
+        let open = self.runs(key)?;
+        if !open.unread.is_empty() {
+            return Err(open.unread.clone());
+        }
+        let given = serde_json::from_value(given.clone()).map_err(|e| format!("the handover is not readable: {e}"))?;
+        let said = open.factory.take_over(given, &clock);
+        self.mark();
+        Ok([vec!["The factory is taken over and paused. Look at it, then resume it.".to_owned()], said?].concat().join("\n"))
     }
 
     fn world(&self, key: &str) -> Result<&World, String> {
@@ -442,17 +484,31 @@ impl Host {
         Ok(format!("Connected. {message}"))
     }
 
-    /// Its files stay, so that it can be connected again.
+    /// Its files stay, so that it can be connected again. Nothing is ended.
     fn disconnect(&mut self, key: &str) -> Result<String, String> {
-        if !matches!(self.factories.get(key), Some((_, One::Watches(_)))) && self.runs(key)?.factory.state().runs.values().any(RunRec::active) {
-            return Err("workers still run: stop the factory first".into());
+        let mut told = "Disconnected.";
+        match self.factories.get(key) {
+            Some((_, One::Watches(_))) => {}
+            Some((reg, One::Held { .. })) => match Engine::take(&self.home, Path::new(&reg.folder), &Owner::new(key, &self.instance)) {
+                // The other engine keeps the factory and its workers.
+                Err(Held::Busy(_) | Held::OtherMachine(_)) => told = "Disconnected here. The other engine goes on.",
+                // Nobody else has it, so what lives is of this one.
+                Ok(_) | Err(Held::Io(_)) if spawn::may_live(&dir(&self.home, key)) => return Err("workers of this factory can still run, and nobody can ask its engine: use the emergency stop first".into()),
+                Ok(_) | Err(Held::Io(_)) => {}
+            },
+            _ => {
+                if self.runs(key)?.factory.state().runs.values().any(RunRec::active) {
+                    return Err("workers still run: stop the factory first".into());
+                }
+            }
         }
         let all: Vec<Registration> = self.factories.iter().filter(|(k, _)| *k != key).map(|(_, (reg, _))| reg.clone()).collect();
         set_connected(&self.home, &all).map_err(|e| format!("the list of factories cannot be written: {e}"))?;
         self.factories.remove(key);
+        self.uses.remove(key);
         self.mark();
         self.service.connected();
-        Ok("Disconnected.".into())
+        Ok(told.into())
     }
 
     /// The factory that a request names by key or name, or that of its group.
@@ -497,26 +553,24 @@ impl Host {
         self.op(&text("request"), &op, via, by, canvas)
     }
 
-    /// The handover to another engine, and from one (`works.export`,
-    /// `works.import`): from a terminal, never from an agent.
+    /// The handover to another engine (`works.export`): this one stops, so a
+    /// command may do it. One from another engine is [`Op::TakeOver`].
     fn hand(&mut self, verb: &str, key: &str, data: &Value, via: &Via) -> Reply {
         let clock = self.clock();
         let mut done = || -> Result<Reply, String> {
             if !matches!(via, Via::Terminal | Via::Window) {
                 return Err("only a person can hand a factory over".into());
             }
+            if verb == "import" {
+                return Err("only a person can take a factory over, in a window of Atelier".into());
+            }
             let open = self.runs(key)?;
             if !open.unread.is_empty() {
                 return Err(open.unread.clone());
             }
-            if verb == "export" {
-                let to = data["to"].as_str().map(str::trim).filter(|to| !to.is_empty()).unwrap_or("another engine");
-                let given = open.factory.hand_over(to, &clock)?;
-                return Ok(Reply { ok: true, message: "This engine starts nothing any more. Disconnect the factory here, so that the other engine can take it.".into(), data: Some(json!(given)) });
-            }
-            let given = serde_json::from_value(data["handover"].clone()).map_err(|e| format!("the handover is not readable: {e}"))?;
-            let said = open.factory.take_over(given, &clock)?;
-            Ok(Reply { ok: true, message: [vec!["The factory is taken over and paused. Look at it, then resume it.".to_owned()], said].concat().join("\n"), data: None })
+            let to = data["to"].as_str().map(str::trim).filter(|to| !to.is_empty()).unwrap_or("another engine");
+            let given = open.factory.hand_over(to, &clock)?;
+            Ok(Reply { ok: true, message: "This engine starts nothing any more. Disconnect the factory here, so that the other engine can take it.".into(), data: Some(json!(given)) })
         };
         let reply = done().unwrap_or_else(no);
         self.mark();
@@ -698,8 +752,9 @@ fn factory_of(op: &Op) -> Option<&str> {
         | Op::ConnectTask { factory, .. }
         | Op::Offer { factory, .. }
         | Op::Standing { factory, .. }
-        | Op::Queue { factory, .. } => Some(factory),
-        Op::Connect { .. } => None,
+        | Op::Queue { factory, .. }
+        | Op::TakeOver { factory, .. } => Some(factory),
+        Op::Connect { .. } | Op::Example { .. } => None,
     }
 }
 
@@ -732,15 +787,20 @@ impl Watching {
 
 /// The approval of a factory, only to read.
 fn approval(home: &Path, key: &str) -> Result<Option<Approval>, String> {
-    Store::<Option<Approval>>::open(dir(home, key).join("trust.json")).0.get()
+    super::world::trust(&dir(home, key)).0.get()
 }
 
 fn step(reg: &Registration, open: &mut Open, clock: &Clock) {
     let facts = open.factory.hands().facts(open.factory.state(), clock);
     open.unread = facts.as_ref().err().cloned().unwrap_or_default();
+    let approved = facts.as_ref().map_or(true, |facts| facts.approved);
     open.tick = open.factory.tick(facts, clock);
     if open.tick.lost {
         return;
+    }
+    // The state only knows that it was approved once.
+    if !approved {
+        open.tick.health.insert(0, NOT_APPROVED.into());
     }
     let (state, summary) = words(open.factory.state(), &open.tick);
     let word = serde_json::to_value(state).ok().and_then(|word| word.as_str().map(str::to_owned)).unwrap_or_default();
@@ -762,6 +822,8 @@ fn step(reg: &Registration, open: &mut Open, clock: &Clock) {
     }
 }
 
+const NOT_APPROVED: &str = "This factory is not approved, so it starts nothing: look at its file and approve it.";
+
 /// The state in one word and one line.
 fn words(state: &KeeperState, tick: &Tick) -> (RunState, String) {
     let active = state.runs.values().filter(|run| run.active()).count();
@@ -773,7 +835,7 @@ fn words(state: &KeeperState, tick: &Tick) -> (RunState, String) {
         Course::HandedOver { to, .. } => (RunState::Stopped, format!("{to} runs this factory.")),
         Course::Paused { by: who, why, .. } => (RunState::Paused, format!("Paused{}: {runs} to finish. {why}", by(who)).trim().to_owned()),
         Course::Running if !tick.health.is_empty() => (RunState::Held, tick.health[0].clone()),
-        Course::Running if !state.approved => (RunState::Held, "Nobody approved this factory yet.".into()),
+        Course::Running if !state.approved => (RunState::Held, NOT_APPROVED.into()),
         Course::Running if active > 0 => (RunState::Running, format!("{runs}.")),
         Course::Running => (RunState::Idle, "Nothing to do.".into()),
     }
@@ -869,12 +931,47 @@ mod tests {
         key("c1", group)
     }
 
+    #[test]
+    fn a_factory_that_another_engine_runs_can_be_disconnected() {
+        let desks = desks("held-disconnect");
+        let mut host = self::host(&desks);
+        let key = connect(&mut host, &desks, "g1");
+        drop(host);
+        // The other engine has the folder, and a worker of it has a record here.
+        let theirs = Engine::take(&desks.temp.join("other"), &desks.temp.join("g1"), &Owner::new(&key, "other")).unwrap();
+        let mut host = self::host(&desks);
+        host.tick();
+        assert!(host.world(&key).err().unwrap().contains("Another engine"));
+        let off = Op::Disconnect { factory: key.clone() };
+        let command = host.op("d0", &off, &Via::Terminal, &Actor::human(), "c1");
+        assert!(!command.ok && host.factories.contains_key(&key), "only in a window");
+        let reply = host.op("d1", &off, &Via::Window, &Actor::human(), "c1");
+        assert!(reply.ok && reply.message.contains("other engine goes on"), "{reply:?}");
+        assert!(!host.any() && connected(&desks.temp.join("home")).unwrap().is_empty());
+        // It still has its lock.
+        assert!(matches!(Engine::take(&desks.temp.join("home"), &desks.temp.join("g1"), &Owner::new(&key, "default")), Err(Held::Busy(_))));
+        drop(theirs);
+    }
+
+    #[test]
+    fn a_held_factory_whose_own_workers_can_live_is_not_disconnected() {
+        let desks = desks("held-own");
+        let mut host = self::host(&desks);
+        let key = connect(&mut host, &desks, "g1");
+        let live = dir(&desks.temp.join("home"), &key).join("live");
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::write(live.join("r1.json"), "{}").unwrap();
+        host.factories.get_mut(&key).unwrap().1 = One::Held { why: "a test".into(), at_ms: now_ms() };
+        let reply = host.op("d1", &Op::Disconnect { factory: key.clone() }, &Via::Window, &Actor::human(), "c1");
+        assert!(!reply.ok && reply.message.contains("emergency stop"), "{reply:?}");
+    }
+
     fn control(key: &str, act: ControlAct) -> Op {
         Op::Control { factory: key.into(), act }
     }
 
     #[test]
-    fn an_inbox_file_or_an_agent_cannot_approve_or_answer() {
+    fn only_a_window_gives_power() {
         let factory = String::from("f");
         let ops = [
             Op::Approve { factory: factory.clone(), fingerprint: "abc".into() },
@@ -884,17 +981,74 @@ mod tests {
             Op::Offer { factory: factory.clone(), kind: "spacing".into(), accept: true },
             Op::Standing { factory: factory.clone(), id: "s1".into(), act: StandingAct::Grant { rev: 1, until_ms: 9 } },
             Op::Queue { factory: factory.clone(), todo: "PNT-1".into(), act: QueueAct::Exempt { on: true } },
+            Op::TakeOver { factory: factory.clone(), handover: json!({}) },
+            control("f", ControlAct::Resume),
             control("f", ControlAct::EndEmergency),
             control("f", ControlAct::Claim { resource: "screen".into(), until_ms: 9 }),
         ];
-        for via in [Via::Inbox, Via::Agent("s1".into()), Via::Terminal] {
+        for via in [Via::Agent("s1".into()), Via::Terminal] {
             for op in &ops {
                 assert!(allowed(op, &via).unwrap_err().contains("person"), "{op:?} {via:?}");
             }
-            assert!(allowed(&control("f", ControlAct::Pause), &via).is_ok());
+            for safer in [control("f", ControlAct::Pause), control("f", ControlAct::StopNow), Op::Queue { factory: factory.clone(), todo: "PNT-1".into(), act: QueueAct::Hold { why: "look".into(), until_ms: None } }] {
+                assert!(allowed(&safer, &via).is_ok(), "{safer:?} {via:?}");
+            }
         }
-        assert!(allowed(&control("f", ControlAct::Resume), &Via::Agent("s1".into())).is_err());
         assert!(ops.iter().all(|op| allowed(op, &Via::Window).is_ok()));
+    }
+
+    #[test]
+    fn a_stop_works_without_todos_and_without_an_engine() {
+        let desks = desks("host-stop");
+        let mut host = host(&desks);
+        let key = connect(&mut host, &desks, "g1");
+        host.tick();
+        desks.desks["g1"].away.store(true, Ordering::Relaxed);
+        let stop = |host: &mut Host, id: &str| host.op(id, &control(&key, ControlAct::StopNow), &Via::Terminal, &Actor::bot("a command"), "c1");
+        let reply = stop(&mut host, "1");
+        assert!(reply.ok && reply.message.starts_with("Stopped."), "{reply:?}");
+        // A restart knows it, and only a window ends it.
+        drop(host);
+        desks.desks["g1"].away.store(false, Ordering::Relaxed);
+        let mut host = self::host(&desks);
+        host.tick();
+        assert_eq!(host.views()[0].state, RunState::Stopped);
+        assert!(host.op("2", &control(&key, ControlAct::Resume), &Via::Window, &Actor::human(), "c1").ok);
+        assert_eq!(host.views()[0].state, RunState::Idle);
+        // A pause that is not on the disk is no "ok".
+        desks.desks["g1"].away.store(true, Ordering::Relaxed);
+        let reply = host.op("3", &control(&key, ControlAct::Pause), &Via::Window, &Actor::human(), "c1");
+        assert!(!reply.ok && reply.message.contains("not done yet"), "{reply:?}");
+        desks.desks["g1"].away.store(false, Ordering::Relaxed);
+        // It has no engine now: it is stopped before it gets one again.
+        host.factories.get_mut(&key).unwrap().1 = One::Held { why: "a test".into(), at_ms: now_ms() };
+        assert!(stop(&mut host, "4").ok);
+        host.factories.get_mut(&key).unwrap().1 = One::Held { why: "a test".into(), at_ms: 0 };
+        host.tick();
+        assert_eq!(host.views()[0].state, RunState::Stopped, "{:?}", host.views()[0]);
+    }
+
+    #[test]
+    fn an_older_approval_gives_no_power() {
+        let desks = desks("host-older");
+        let mut host = host(&desks);
+        let key = connect(&mut host, &desks, "g1");
+        host.tick();
+        assert!(host.views()[0].keeper.as_ref().unwrap().approved);
+        drop(host);
+        let trust = dir(&desks.temp.join("home"), &key).join("trust.json");
+        std::fs::copy(&trust, trust.with_file_name("trust.json.prev")).unwrap();
+        std::fs::write(&trust, "{").unwrap();
+        let mut host = self::host(&desks);
+        host.tick();
+        let view = host.views().remove(0);
+        assert!(!view.facts.unwrap().approved && view.state == RunState::Held && view.health.iter().any(|line| line.contains("approve it again")), "{:?}", view.health);
+        // The window can offer it.
+        let (fingerprint, _) = view.to_approve.unwrap();
+        assert_eq!(fingerprint, to_approve(&desks.temp.join("g1")).unwrap().2);
+        assert!(host.op("a", &Op::Approve { factory: key, fingerprint }, &Via::Window, &Actor::human(), "c1").ok);
+        host.tick();
+        assert!(host.views()[0].facts.as_ref().unwrap().approved);
     }
 
     #[test]
@@ -1017,8 +1171,12 @@ mod tests {
         assert!(ask(&mut host, "export", json!({}), &Via::Terminal).ok, "a lost answer can be asked for again");
         host.tick();
         assert!(matches!(host.views()[0].keeper.as_ref().unwrap().engine, Course::HandedOver { .. }));
-        assert!(!ask(&mut host, "import", json!({ "handover": { "format": 99 } }), &Via::Terminal).ok);
-        let back = ask(&mut host, "import", json!({ "handover": given.data }), &Via::Terminal);
+        assert!(ask(&mut host, "import", json!({ "handover": given.data }), &Via::Terminal).message.contains("in a window"));
+        let factory = key("c1", "g1");
+        let take = |handover: Value| Op::TakeOver { factory: factory.clone(), handover };
+        assert!(!host.op("t1", &take(json!({ "format": 99 })), &Via::Window, &Actor::human(), "c1").ok);
+        assert!(!host.op("t2", &take(given.data.clone().unwrap()), &Via::Terminal, &Actor::bot("a command"), "c1").ok);
+        let back = host.op("t3", &take(given.data.unwrap()), &Via::Window, &Actor::human(), "c1");
         assert!(back.ok, "{back:?}");
         host.tick();
         assert!(matches!(host.views()[0].keeper.as_ref().unwrap().engine, Course::Paused { .. }));
@@ -1084,18 +1242,20 @@ mod tests {
     }
 
     #[test]
-    fn a_chat_program_can_request_pause_and_resume_but_not_end_an_emergency() {
+    fn a_chat_program_can_request_and_pause_but_not_resume_or_end_an_emergency() {
         let desks = desks("host-chat");
         let mut host = host(&desks);
         let key = connect(&mut host, &desks, "g1");
         host.tick();
-        let (you, none) = (Actor::human(), Via::Terminal);
+        let (you, none) = (Actor::bot("a command"), Via::Terminal);
         let ask = |host: &mut Host, verb: &str, id: &str| host.request(verb, &json!({ "request": id, "text": "Make it red" }), &none, &you, "c1", "");
         assert!(ask(&mut host, "request", "1").ok);
         assert!(!desks.desks["g1"].book.lock().unwrap().todos[0].live);
         assert!(ask(&mut host, "pause", "2").ok);
         assert_eq!(host.views()[0].state, RunState::Paused);
-        assert!(ask(&mut host, "resume", "3").ok);
+        assert!(ask(&mut host, "resume", "3").message.contains("only a person"));
+        assert_eq!(host.views()[0].state, RunState::Paused);
+        assert!(host.op("3w", &control(&key, ControlAct::Resume), &Via::Window, &Actor::human(), "c1").ok);
         assert_eq!(host.views()[0].state, RunState::Idle);
         super::super::stop::set(&desks.temp.join("home"), None).unwrap();
         host.tick();
@@ -1105,7 +1265,7 @@ mod tests {
         host.tick();
         assert_eq!(host.views()[0].state, RunState::Stopped);
         // A person in a window ends it, and the file goes.
-        assert!(host.op("5", &control(&key, ControlAct::EndEmergency), &Via::Window, &you, "c1").ok);
+        assert!(host.op("5", &control(&key, ControlAct::EndEmergency), &Via::Window, &Actor::human(), "c1").ok);
         host.tick();
         assert!(!super::super::stop::file(&desks.temp.join("home"), None).exists());
         assert_ne!(host.views()[0].state, RunState::Stopped);

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::todos::{Actor, Level};
+use crate::todos::{Actor, ActorKind, Level};
 use crate::works::{Lane, Proof, QueueAct};
 
 use super::budget::Places;
@@ -209,6 +209,8 @@ pub enum Waits {
     Book,
     /// A goal or request that has open steps.
     Steps(u32),
+    /// Several stages share this many places, and all are in use.
+    PoolFull(String),
 }
 
 impl Waits {
@@ -217,6 +219,7 @@ impl Waits {
         match self {
             Waits::Ready => "it is next".into(),
             Waits::Running => "it is in work".into(),
+            Waits::PoolFull(name) => format!("every place of {name}, which several stages share, is in use"),
             Waits::StageFull => "every place of its stage is in use".into(),
             Waits::Hold(why) if why.is_empty() => "it is on hold".into(),
             Waits::Hold(why) => format!("it is on hold: {why}"),
@@ -258,7 +261,7 @@ impl Waits {
 
     /// Only a place or a moment is missing: the work itself could run.
     pub fn for_a_place(&self) -> bool {
-        matches!(self, Waits::Ready | Waits::StageFull | Waits::PlaceForGoals | Waits::Share | Waits::Resource(..) | Waits::Budget(..))
+        matches!(self, Waits::Ready | Waits::StageFull | Waits::PoolFull(_) | Waits::PlaceForGoals | Waits::Share | Waits::Resource(..) | Waits::Budget(..))
     }
 }
 
@@ -494,8 +497,11 @@ impl Ord for Rank {
 pub fn act(rec: &mut ItemRec, act: &QueueAct, by: &Actor, now_ms: u64) -> Result<(), String> {
     let person = is_person(by);
     let own = by.session.is_some() && by.session == rec.maker_run;
+    // Nobody can prove who gave a command without a session. It can only hold:
+    // that is the safer state.
+    let command = by.kind == ActorKind::Bot && by.session.is_none() && by.label() != super::KEEPER;
     match act {
-        QueueAct::Hold { .. } if person || own => {}
+        QueueAct::Hold { .. } if person || own || command => {}
         _ if person => {}
         QueueAct::Hold { .. } => return Err("an agent can hold only its own step".into()),
         _ => return Err("only a person changes the queue".into()),
@@ -506,6 +512,16 @@ pub fn act(rec: &mut ItemRec, act: &QueueAct, by: &Actor, now_ms: u64) -> Result
                 return Err("a person holds it already".into());
             }
             let until = until_ms.map_or(Until::Person, Until::Time);
+            // Nor does anybody but a person end a command's hold: not with
+            // another hold that ends earlier.
+            let ends_later = |old: &Until| match (old, &until) {
+                (_, Until::Person) => true,
+                (Until::Time(old), Until::Time(new)) => new >= old,
+                _ => false,
+            };
+            if !person && rec.hold.as_ref().is_some_and(|h| (command || h.by != by.label()) && !ends_later(&h.until)) {
+                return Err("another hold is there, which only a person ends".into());
+            }
             rec.hold = Some(Hold { why: super::cut(why, 200), by: if person { String::new() } else { by.label() }, until });
             if person {
                 // The person knows that it waits.
@@ -694,6 +710,27 @@ roles: { merge: release }
         assert_eq!(waits(&step("A"), &r, &file(), &view()).words(), "it is put aside: broken");
         act(&mut r, &QueueAct::Release, &Actor::human(), NOW).unwrap();
         assert_eq!((r.tries, r.replanned, r.aside), (0, false, None), "it starts again");
+    }
+
+    #[test]
+    fn a_command_without_a_session_can_only_hold() {
+        let command = Actor::bot("a command");
+        let hold = |until_ms| QueueAct::Hold { why: "look".into(), until_ms };
+        let mut r = ItemRec { maker_run: Some("r1".into()), ..ItemRec::default() };
+        for what in [QueueAct::Release, QueueAct::First, QueueAct::Last, QueueAct::Exempt { on: true }, QueueAct::Aside { why: String::new() }] {
+            assert!(act(&mut r, &what, &command, NOW).is_err(), "{what:?}");
+        }
+        assert_eq!(r, ItemRec { maker_run: Some("r1".into()), ..ItemRec::default() });
+        act(&mut r, &hold(None), &command, NOW).unwrap();
+        // Nobody but a person ends it, also not with a short hold after it.
+        for by in [&command, &Actor::agent("r1", "")] {
+            assert!(act(&mut r, &hold(Some(NOW + 1)), by, NOW).is_err());
+            assert!(act(&mut r, &QueueAct::Release, by, NOW).is_err());
+        }
+        assert_eq!(r.hold.as_ref().map(|h| h.until.clone()), Some(Until::Person));
+        act(&mut r, &QueueAct::Release, &Actor::human(), NOW).unwrap();
+        act(&mut r, &hold(Some(NOW + DAY)), &Actor::human(), NOW).unwrap();
+        assert!(act(&mut r, &hold(None), &command, NOW).is_err(), "a person's hold stays the person's");
     }
 
     #[test]

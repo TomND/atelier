@@ -115,6 +115,7 @@ The runner reserves 4 KiB for the result when it claims, writes the result over 
 | "A held stage" | a guard, a hold or a resource; the Planner still runs |
 | "Long work" in live mode | stages and loops with `long: true` |
 | "Extra places" in live mode | `live.extra`, default 1, only for owner steps |
+| One limit for several stages | `pools`: at most `limit` runs in all its `stages` together, whatever the mix. The budget places cannot say this (they count an agent program with its loops, and give the owner one more), and a resource has one user. Each stage keeps its own `limit`. Care work is outside, live work gets `live.extra`, as for a stage. The places go in the order of work, so a step keeps its turn in every stage. The last place (or each second turn, with one place) stays for a goal when a goal's step in any of the stages waits only for the pool and no goal works in it |
 | "Early level", "fast fall" of a guard | early: 1.5 × the floor; fast fall: the floor would be reached in 10 minutes at the speed of the last 5 |
 | Return from a guard | above the early level for 2 minutes |
 | Result `partial` | same item, same stage, continued conversation. 3 in a row without a new proof count as a try |
@@ -1375,6 +1376,11 @@ stages:                             # default: one stage "work" with the first a
     effort: high                    # new  one of the agent's `efforts`
   - { id: check, name: Check, agent: builder, checks: build }   # checks: the stage whose work it checks
 roles: { merge: build }             # new  kind of action: the only stage that does it; default: none
+pools:                              # new  one limit for several stages, whatever the mix; default: none
+  - id: workers                     # a stage can be in more than one; each keeps its own `limit` too
+    name: The workers               # default: the id
+    limit: 2                        # runs at a time in all its stages together, 1 to 1000; mandatory
+    stages: [build, check]          # mandatory
 
 resources:                          # new; default: none
   - id: screen
@@ -1409,7 +1415,8 @@ budget:
 
 live: { for: 45m, extra: 1 }        # new  default 45m and 1
 
-limits: { goals: 7, archive_days: 14, findings_share: 0.25, tries: 3, long_wait: 24h, storm: 4 }   # the last two are new
+limits: { goals: 7, archive_days: 14, findings_share: 0.25, tries: 3, long_wait: 24h, storm: 4,   # the last two are new
+  starts_per_hour: 60, starts_per_day: 600 }   # P  new  runs with an agent program that start at most; at most 150 and 1500
 
 brief: { at: "08:00", words: 150, send: [] }   # P for send
 

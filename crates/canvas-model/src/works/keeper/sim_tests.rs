@@ -1340,6 +1340,70 @@ fn live_work_has_its_one_more_place_also_when_a_todo_closes_in_that_moment() {
 }
 
 #[test]
+fn a_pool_is_one_limit_for_several_stages() {
+    // At most 3 in both stages together, whatever the mix.
+    let mut s = sim().no_planner().stage("build", 4).check("look", "build").pool("workers", 3, ["build", "look"]).steps(["A", "B", "C", "D", "E"]);
+    s.facts.file.base.stages[1].limit = 3;
+    s.tick();
+    assert_eq!(s.active().len(), 3);
+    assert!(s.waits("D").contains("workers, which several stages share"), "{}", s.waits("D"));
+    let mut mixes = std::collections::BTreeSet::new();
+    for _ in 0..30 {
+        if let Some(id) = s.active().first().cloned() {
+            s.end(&id, Outcome::Good, Some(good()));
+        }
+        s.tick();
+        let at = |stage: &str| s.state.runs.values().filter(|r| r.active() && r.stage == stage).count();
+        assert!(at("build") + at("look") <= 3);
+        mixes.insert((at("build"), at("look")));
+    }
+    assert!(mixes.len() > 3 && s.facts.items.iter().all(|i| i.in_review), "all came to an end: {mixes:?}");
+}
+
+#[test]
+fn a_pool_keeps_its_last_place_for_a_goal() {
+    let mut s = sim().no_planner().stage("build", 2).stage("write", 2).pool("workers", 2, ["build", "write"]).goal_step("G");
+    s.add("A", ItemClass::Request);
+    s.add("B", ItemClass::Request);
+    s.at_stage("G", "write");
+    s.tick();
+    assert_eq!(s.active().len(), 2);
+    assert!(s.state.runs.values().any(|r| r.item.as_deref() == Some("G")), "the goal's place is in another stage: {:?}", s.state.runs);
+    // With one place they take turns: neither waits for ever.
+    let mut s = sim().no_planner().stage("build", 1).stage("write", 1).pool("one", 1, ["build", "write"]).goal_step("G").goal_step("H");
+    for id in ["A", "B", "C"] {
+        s.add(id, ItemClass::Request);
+    }
+    for id in ["G", "H"] {
+        s.at_stage(id, "write");
+    }
+    let mut had = Vec::new();
+    for _ in 0..5 {
+        let run = s.start();
+        had.push(run.item.clone().unwrap());
+        assert_eq!(s.active().len(), 1);
+        s.end(&run.id, Outcome::Good, Some(good()));
+        s.tick();
+    }
+    let goals = |list: &[String]| list.iter().filter(|i| *i == "G" || *i == "H").count();
+    assert!(goals(&had) == 2 && goals(&had[..2]) == 1 && goals(&had[..4]) == 2, "{had:?}");
+}
+
+#[test]
+fn live_and_care_work_are_beside_a_pool_as_beside_a_stage() {
+    let mut s = sim().no_planner().stage("build", 5).pool("workers", 1, ["build"]).steps(["A", "B"]);
+    s.tick();
+    let mut s = s.live("L");
+    s.tick();
+    assert_eq!(s.active().len(), 2);
+    s.add("K", ItemClass::Care);
+    s.tick();
+    assert_eq!(s.active().len(), 3);
+    s.wait(MIN);
+    assert_eq!(s.active().len(), 3);
+}
+
+#[test]
 fn a_yes_that_a_person_takes_back_is_no_yes() {
     let mut s = about_money();
     s.wait(MIN);

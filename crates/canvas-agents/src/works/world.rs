@@ -15,7 +15,7 @@ use canvas_model::works::keeper::asks::Asks;
 use canvas_model::works::keeper::budget::Sample;
 use canvas_model::works::keeper::lanes::Seen;
 use canvas_model::works::keeper::resources::ResourceFact;
-use canvas_model::works::keeper::spec::{AlertKind, EngineFile, Program, Watch};
+use canvas_model::works::keeper::spec::{AlertKind, EngineFile, MAX_STARTS, Program, Watch};
 use canvas_model::works::keeper::standing::{self, LogLine, Standing, StandingAction};
 use canvas_model::works::keeper::state::{Act, Effect, Facts, KeeperState, Role, RunFact, RunRec, Stop, What};
 use canvas_model::works::keeper::trust::{Approval, effective, files_to_hash, fingerprint, parts};
@@ -30,6 +30,7 @@ use sha2::{Digest, Sha256};
 use super::changes::{self, Shot};
 use super::engine::{Applied, Hands, NotMade, Runs, Starts, Whose};
 use super::making::{self, Place};
+use super::passed::{self, Wanted};
 use super::person::Doing;
 use super::record::{Decided, Recorder};
 use super::store::{self, Loaded, WriteError};
@@ -46,6 +47,9 @@ const MAX_APPLIED: usize = 500;
 const MAX_HASHED: u64 = 64 << 20;
 const SLOW_EVERY: Duration = Duration::from_secs(10);
 const METER_EVERY: Duration = Duration::from_secs(60);
+/// How often the forge is asked, and how old its answer may be.
+const PASSED_EVERY: Duration = Duration::from_secs(60);
+const PASSED_OLD: Duration = Duration::from_secs(3 * 60);
 const SMALL_LIMIT_MS: u64 = 10_000;
 
 /// Why the todo book did not change.
@@ -60,11 +64,36 @@ pub enum BookError {
 /// A change of a todo book: all or nothing.
 pub type Change<'a> = dyn FnMut(&mut TodoBook) -> Result<Vec<TodoEvent>, String> + 'a;
 
+/// What a change of the book is, for its log.
+#[derive(Debug, Default)]
+pub struct Said {
+    pub key: String,
+    pub by: Actor,
+    pub ops: Vec<serde_json::Value>,
+}
+
+impl Said {
+    fn of(key: &str, ops: &[TodoOp]) -> Said {
+        Said { key: key.into(), by: Actor::bot(KEEPER), ops: ops.iter().map(|op| serde_json::json!(op)).collect() }
+    }
+}
+
 /// What the service does for a factory.
 pub trait Outside: Send + Sync {
     /// The todo book of the factory's canvas.
     fn book(&self) -> Result<TodoBook, String>;
+    /// `Ok` only when the book has it on the disk. Until then it is `Now`, and
+    /// a change with a key is safe to repeat.
     fn change(&self, change: &mut Change) -> Result<(), BookError>;
+    /// [`Outside::change`] with a line in the log of the book.
+    fn change_as(&self, change: &mut Change, _said: &Said) -> Result<(), BookError> {
+        self.change(change)
+    }
+    /// The state and the checks of a pull request, as the forge says it
+    /// ([`passed::FIELDS`]). It can take a minute.
+    fn pull_request(&self, _pr: &canvas_model::prs::PrRef) -> Result<String, String> {
+        Err("nobody can ask the forge".into())
+    }
     /// An event for the group.
     fn event(&self, kind: &str, data: serde_json::Value);
     /// Sends the brief of `day` (`2027-01-15`), at most once for each day.
@@ -135,6 +164,17 @@ struct Slow {
     failed: BTreeMap<String, String>,
 }
 
+/// The checks that passed, and when the forge was asked.
+#[derive(Default)]
+struct Passed {
+    busy: bool,
+    at: Option<Instant>,
+    /// What was asked: an answer to another question says nothing.
+    of: Vec<Wanted>,
+    list: Vec<(String, String)>,
+    unknown: Vec<String>,
+}
+
 #[derive(Default)]
 struct Looks {
     /// Runs with a thread that looks.
@@ -194,6 +234,7 @@ pub struct World {
     others: Mutex<Others>,
     /// The looks at the folder before and after the runs of makers.
     looks: Arc<Mutex<Looks>>,
+    passed: Arc<Mutex<Passed>>,
     /// Conversation ids by run.
     sessions: Mutex<BTreeMap<String, String>>,
     older: Vec<String>,
@@ -204,9 +245,14 @@ impl World {
     pub fn open(home: &Path, reg: &Registration, exe: &Path, outside: Arc<dyn Outside>) -> (World, Loaded<KeeperState>) {
         let dir = super::dir(home, &reg.key);
         let (runs, state) = Runs::open(exe, &dir);
-        let (trust, a) = Store::open(dir.join("trust.json"));
+        let (trust, a) = trust(&dir);
         let (asks, b) = Store::open(dir.join("asks.json"));
         let (starts, c) = Store::open(dir.join("starts.json"));
+        // An answer that a person took back can be in the older one.
+        let state = match (state, &b) {
+            (Loaded::Good(state), Some(why)) => Loaded::Previous(state, format!("the questions: {why}")),
+            (state, _) => state,
+        };
         let world = World {
             home: home.to_owned(),
             folder: PathBuf::from(&reg.folder),
@@ -224,8 +270,9 @@ impl World {
             different: Mutex::default(),
             others: Mutex::default(),
             looks: Arc::default(),
+            passed: Arc::default(),
             sessions: Mutex::default(),
-            older: a.into_iter().chain(b).chain(c).map(|why| format!("An older version of a file is used: {why}")).collect(),
+            older: b.into_iter().chain(c).map(|why| format!("An older version of a file is used: {why}")).chain(a).collect(),
             dir,
         };
         (world, state)
@@ -253,6 +300,14 @@ impl World {
         file.more.resources.keys().map(of).collect()
     }
 
+    /// What a window offers for an approval; the whole file, when none is approved.
+    fn to_offer(&self, approval: Option<&Approval>, difference: Option<(String, Vec<String>)>) -> Option<(String, Vec<String>)> {
+        if approval.is_some() {
+            return difference;
+        }
+        to_approve(&self.folder).ok().map(|(.., fingerprint)| (fingerprint, vec!["nothing is approved: look at the whole file".into()]))
+    }
+
     /// All that the core does not get from the engine itself.
     pub fn facts(&self, state: &KeeperState, clock: &Clock) -> Result<Facts, String> {
         if !self.folder.is_dir() {
@@ -262,7 +317,7 @@ impl World {
         let approval = self.trust.get()?;
         let now = effective(&file, approval.as_ref(), &self.hashes(&file, approval.as_ref(), false)?);
         *lock(&self.file) = now.file.clone();
-        *lock(&self.different) = now.difference;
+        *lock(&self.different) = self.to_offer(approval.as_ref(), now.difference);
         let todos = self.outside.book()?;
         let items = book::items(&todos, &self.reg.group, clock.wall_ms);
         self.measure(state, &now.file);
@@ -272,8 +327,10 @@ impl World {
             looks.told = looks.seen.keys().cloned().collect();
             looks.seen.clone()
         };
+        let passed = self.passed(passed::wanted(state, &todos));
         let slow = lock(&self.slow);
         Ok(Facts {
+            passed,
             live_request: book::live_request(&todos, &items),
             items,
             waits: now.waits,
@@ -316,6 +373,8 @@ impl World {
             }
             Op::Control { act: ControlAct::Named { id }, .. } => self.named(id).map(|text| (text, None)),
             Op::Control { act: ControlAct::EndEmergency, .. } => {
+                // The others may not know the emergency yet; it goes on for them.
+                super::stop::keep_for_others(&self.home, &self.reg.key)?;
                 for dir in [super::root(&self.home), self.dir.clone()] {
                     match std::fs::remove_file(dir.join(super::STOP)) {
                         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(format!("the stop file in {} cannot be deleted: {e}", dir.display())),
@@ -366,7 +425,7 @@ impl World {
         let approval = self.trust.get()?;
         let now = effective(&file, approval.as_ref(), &self.hashes(&file, approval.as_ref(), false)?);
         *lock(&self.file) = now.file.clone();
-        *lock(&self.different) = now.difference;
+        *lock(&self.different) = self.to_offer(approval.as_ref(), now.difference);
         Ok(now.file)
     }
 
@@ -426,7 +485,8 @@ impl World {
             made = applied.created;
             Ok(applied.events)
         };
-        self.outside.change(&mut add).map_err(|e| match e {
+        let said = Said { key: String::new(), by: by.clone(), ops: vec![serde_json::json!({ "op": "add", "level": "request", "title": title })] };
+        self.outside.change_as(&mut add, &said).map_err(|e| match e {
             BookError::Now(why) | BookError::Refused(why) => why,
         })?;
         Ok(format!("The request is {}.", made.unwrap_or_default()))
@@ -455,6 +515,7 @@ impl World {
         lines.extend(lock(&self.live).broken.clone());
         lines.extend(lock(&self.different).iter().flat_map(|(_, lines)| lines).map(|line| format!("Not approved yet, so the approved version runs: {line}")));
         lines.extend(lock(&self.looks).failed.values().cloned());
+        lines.extend(lock(&self.passed).unknown.iter().cloned());
         lines.extend(lock(&self.slow).failed.iter().map(|(what, why)| format!("{what}: {why}")));
         lines
     }
@@ -534,6 +595,35 @@ impl World {
             }
         }
         known.clone()
+    }
+
+    /// The checks that passed, not older than [`PASSED_OLD`]. The forge is
+    /// asked on a thread, and only while a step waits for a check.
+    fn passed(&self, wanted: Vec<Wanted>) -> Vec<(String, String)> {
+        let mut now = lock(&self.passed);
+        if wanted.is_empty() {
+            *now = Passed { busy: now.busy, ..Passed::default() };
+            return Vec::new();
+        }
+        let same = now.of == wanted;
+        let known = if same && now.at.is_some_and(|at| at.elapsed() < PASSED_OLD) { now.list.clone() } else { Vec::new() };
+        if now.busy || same && now.at.is_some_and(|at| at.elapsed() < PASSED_EVERY) {
+            return known;
+        }
+        now.busy = true;
+        drop(now);
+        let (values, outside, folder) = (self.passed.clone(), self.outside.clone(), self.folder.clone());
+        let work = move || {
+            // The age counts from the question.
+            let at = Instant::now();
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| passed::look(&folder, &wanted, |pr| outside.pull_request(pr))));
+            let (list, unknown) = done.unwrap_or_else(|_| (Vec::new(), vec!["The checks are not known: an error in Atelier.".into()]));
+            *lock(&values) = Passed { busy: false, at: Some(at), of: wanted, list, unknown };
+        };
+        if std::thread::Builder::new().name("works-passed".into()).spawn(work).is_err() {
+            lock(&self.passed).busy = false;
+        }
+        known
     }
 
     fn look_before(&self, id: &str, file: &EngineFile) {
@@ -657,13 +747,31 @@ impl World {
         })
     }
 
-    fn book(&self, change: &mut Change) -> Applied {
-        match self.outside.change(change) {
+    fn book(&self, change: &mut Change, said: Said) -> Applied {
+        match self.outside.change_as(change, &said) {
             Ok(()) => Applied::Done,
             Err(BookError::Now(why)) => Applied::Later(why),
             Err(BookError::Refused(why)) => Applied::Refused(why),
         }
     }
+}
+
+/// The approval. An older one can give a power that a person took back, so
+/// it is none, and the person approves again.
+pub(super) fn trust(dir: &Path) -> (Store<Option<Approval>>, Option<String>) {
+    let (store, older) = Store::<Option<Approval>>::open(dir.join("trust.json"));
+    if older.is_some()
+        && let Ok(kept) = lock(&store.kept).as_mut()
+    {
+        kept.value = None;
+    }
+    (store, older.map(|why| format!("The approval is damaged, and an older one is not used: look at the file of the factory and approve it again ({why}).")))
+}
+
+/// The starts of agents of all factories of the data home. Read each time: no
+/// factory has its own copy.
+fn home_starts(home: &Path) -> Store<Starts> {
+    Store::open(super::root(home).join("starts.json")).0
 }
 
 /// `Later` when a store cannot be written.
@@ -750,6 +858,39 @@ impl Hands for World {
         self.starts.change(None, |kept| *kept = starts.clone()).map(drop)
     }
 
+    fn home_add(&self, run: &str, now_ms: u64) -> Result<(), String> {
+        let run = format!("{}/{run}", self.reg.key);
+        home_starts(&self.home).change(None, |starts| starts.add_agent("All factories together", &run, now_ms, &MAX_STARTS))?.unwrap_or(Ok(()))
+    }
+
+    fn home_held(&self) -> Result<Option<String>, String> {
+        home_starts(&self.home).get().map(|starts| starts.all_held().cloned())
+    }
+
+    fn home_release(&self) -> Result<(), String> {
+        let store = home_starts(&self.home);
+        if store.get()?.all_held().is_some() {
+            store.change(None, |starts| starts.release(None))?;
+        }
+        Ok(())
+    }
+
+    fn keep_stop(&self, on: bool) -> Result<(), String> {
+        super::stop::keep_now(&self.dir, &self.folder, on)
+    }
+
+    fn kept_stop(&self) -> bool {
+        super::stop::now_files(&self.dir, &self.folder).iter().any(|path| is_there(path))
+    }
+
+    fn living(&self, dir: &Path) -> Vec<String> {
+        spawn::living(dir).iter().map(|p| format!("{} ({})", p.pid, p.name)).collect()
+    }
+
+    fn pause(&self) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
     fn record(&self, tick: &Decided) -> Result<(), String> {
         lock(&self.recorder).add(tick, || super::secrets::redactor(&self.home)).map_err(|e| format!("The record of the decisions cannot be written: {e}"))
     }
@@ -759,9 +900,16 @@ impl Hands for World {
         let clock = Clock { wall_ms: now, ..Clock::default() };
         let me = Actor::bot(KEEPER);
         match &effect.what {
-            What::Todo(ops) => self.book(&mut |todos| book::change(todos, group, key, ops.clone(), now)),
-            What::Steps { steps, propose, by } => self.book(&mut |todos| book::add_steps(todos, group, key, steps, *propose, by, now)),
-            What::TellSender { item, text } => self.book(&mut |todos| book::change(todos, group, key, vec![TodoOp::Note { id: item.clone(), text: text.clone() }], now)),
+            What::Todo(ops) => self.book(&mut |todos| book::change(todos, group, key, ops.clone(), now), Said::of(key, ops)),
+            What::Steps { steps, propose, by } => {
+                let said = steps.iter().map(|step| serde_json::json!({ "op": if *propose { "propose" } else { "add" }, "title": step.title, "parent": step.parent, "from": by })).collect();
+                self.book(&mut |todos| book::add_steps(todos, group, key, steps, *propose, by, now), Said { ops: said, ..Said::of(key, &[]) })
+            }
+            What::TellSender { item, text } => {
+                let note = vec![TodoOp::Note { id: item.clone(), text: text.clone() }];
+                let said = Said::of(key, &note);
+                self.book(&mut |todos| book::change(todos, group, key, note.clone(), now), said)
+            }
             What::Ask(new) => match self.asks.change(Some(key), |asks| asks.add(new.clone(), &me, &clock)) {
                 Err(why) => Applied::Later(why),
                 Ok(Some(Err(why))) => Applied::Refused(why),

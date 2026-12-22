@@ -179,7 +179,8 @@ pub fn parts(file: &EngineFile, hashes: &BTreeMap<String, String>) -> Vec<TrustP
         let files: Vec<String> = candidates(&command, &cwd).into_iter().filter_map(|path| hashes.get(&path).map(|hash| format!("file {} {}", word(&path), word(hash)))).collect();
         add(&what, files);
     }
-    let whole = [("folders", list(&file.more.folders)), ("never_stop", list(&file.more.never_stop)), ("status", word(file.base.status.as_deref().unwrap_or_default())), ("send", list(&file.base.brief.send))];
+    let starts = file.more.starts;
+    let whole = [("starts_per_hour", starts.per_hour.to_string()), ("starts_per_day", starts.per_day.to_string()), ("folders", list(&file.more.folders)), ("never_stop", list(&file.more.never_stop)), ("status", word(file.base.status.as_deref().unwrap_or_default())), ("send", list(&file.base.brief.send))];
     add("factory", whole.map(|(key, value)| format!("{key} {value}")).to_vec());
     for control in &file.base.controls {
         add(&format!("control {}", control.id), vec![format!("name {}", word(&control.name)), format!("file {} {:?}", word(&control.file), control.does)]);
@@ -362,6 +363,9 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, hashes: &BTreeM
     // The emergency program runs from its own copy with its own hash check.
     file.more.emergency = old.more.emergency.clone();
     file.more.folders = old.more.folders.clone();
+    // Fewer starts count at once, more of them only after the approval.
+    let starts = &mut file.more.starts;
+    (starts.per_hour, starts.per_day) = (starts.per_hour.min(old.more.starts.per_hour), starts.per_day.min(old.more.starts.per_day));
     file.more.never_stop = old.more.never_stop.clone();
     file.base.controls = old.base.controls.clone();
     file.base.status = old.base.status.clone();
@@ -429,6 +433,18 @@ mod tests {
         assert_eq!(now.difference.unwrap().1, ["agent writer: args [] → [--other]"]);
         let same = effective(&old, Some(&approval), &BTreeMap::new());
         assert_eq!((same.file, same.waits, same.difference), (old, vec![], None));
+    }
+
+    #[test]
+    fn more_starts_need_the_approval_and_fewer_count_at_once() {
+        let old = file(FULL);
+        let approval = approve(&old);
+        let mut live = old.clone();
+        (live.more.starts.per_hour, live.more.starts.per_day) = (150, 10);
+        let now = effective(&live, Some(&approval), &BTreeMap::new());
+        assert_eq!((now.file.more.starts.per_hour, now.file.more.starts.per_day), (old.more.starts.per_hour, 10));
+        let lines = now.difference.unwrap().1;
+        assert!(lines.iter().any(|l| l.contains("starts_per_hour") && l.contains("150")), "{lines:?}");
     }
 
     #[test]

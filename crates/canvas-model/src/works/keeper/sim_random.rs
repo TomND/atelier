@@ -82,6 +82,8 @@ struct World {
     /// The judge's own live time: the request that began it, and its end in
     /// the active time that the judge counts, too.
     live: LiveTime,
+    /// Loops in a row that took a thing while a step waited only for it.
+    in_a_row: BTreeMap<String, u32>,
     /// Runs that began with a person's yes: what the yes was for.
     by_yes: BTreeMap<String, (String, String)>,
     crashed: bool,
@@ -147,6 +149,12 @@ fn world(seed: u64) -> World {
     if dice.chance(50) {
         s = s.approve(merge());
     }
+    if dice.chance(40) {
+        s = s.pool("workers", 1 + dice.below(3) as u32, ["build", "check", "polish"]);
+    }
+    if dice.chance(20) {
+        s = s.pool("hands", 1 + dice.below(2) as u32, ["polish", "release"]);
+    }
     if dice.chance(30) {
         // As long as its interval: it is always due.
         s.add_loop("greedy", Some(SECOND));
@@ -156,7 +164,7 @@ fn world(seed: u64) -> World {
     let hostile = dice.chance(40);
     let away = if hostile { 400 } else { 0 };
     let full = s.facts.file.clone();
-    World { s, dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away }
+    World { s, dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away }
 }
 
 impl World {
@@ -698,6 +706,12 @@ impl World {
             let room = state.budgets.get("claude").is_none_or(|b| matches!(b.places(all_places, Who::Other, &file.base.budget, &Default::default(), &self.s.clock), Places::Up(n) if n > using));
             assert!(!(room && stage.limit > 1 && goal_waits && !goal_runs && taken && all >= stage.limit), "no place stays for goals at {}", stage.id);
         }
+        // One limit for several stages, whatever the mix.
+        for pool in &file.more.pools {
+            let here: Vec<&(&String, &super::state::RunRec)> = active.iter().filter(|(_, r)| r.item.is_some() && !r.care && pool.stages.contains(&r.stage)).collect();
+            let live = here.iter().filter(|(id, _)| class_of(id) == ItemClass::Live).count() as u32;
+            assert!(here.len() as u32 <= pool.limit + live.min(file.more.live.extra), "the pool {} has too many runs: {here:?}", pool.id);
+        }
         assert!(active.iter().filter(|(_, r)| r.care).count() as u32 <= file.more.care_places);
 
         // Nothing starts when nothing may start; only the Planner reads the
@@ -764,6 +778,19 @@ impl World {
             let owner = run.item.as_ref().and_then(|i| facts.items.iter().find(|x| x.id == *i)).is_none_or(|i| i.owner || matches!(i.class, ItemClass::Care | ItemClass::Live));
             assert!(sample.is_none() || owner || facts.meters.contains_key("claude"), "{id} takes from the reserve");
         }
+        // No loop keeps a thing for itself while a step waits only for things.
+        let free = |thing: &String| facts.resources.get(thing).is_none_or(|r| r.outside.is_none() && r.ready != Some(false)) && state.resources.get(thing).is_none_or(|r| r.owner_until_ms.is_none());
+        for thing in ["screen", "phone"].map(String::from) {
+            let step = new.iter().any(|(_, r)| r.item.is_some() && r.uses.contains(&thing));
+            let waits = facts.items.iter().filter(|i| matches!(wait_of.get(i.id.as_str()), Some(Waits::Resource(..)))).filter_map(|i| file.more.stages.get(&state.items[&i.id].stage)).any(|s| s.uses.contains(&thing) && s.uses.iter().all(free));
+            let count = self.in_a_row.entry(thing.clone()).or_default();
+            if step || !waits {
+                *count = 0;
+            } else if new.iter().any(|(_, r)| r.loop_id.is_some() && !r.care && r.uses.contains(&thing)) {
+                *count += 1;
+            }
+            assert!(*count < 4, "loops take the {thing} {count} times in a row, and a step waits for it");
+        }
         // Nobody keeps a place for a goal that has no budget now.
         let using = active.iter().filter(|(_, r)| r.program == "claude" && !r.care && !matches!(r.role, Role::Probe | Role::Planner)).count();
         let slow = state.budgets.get("claude").is_some_and(|b| b.mode(&file.base.budget, &self.s.clock) == BudgetMode::Slow);
@@ -821,7 +848,14 @@ fn play(seed: u64, ticks: u32) -> (u32, u32) {
         w.tick();
     }
     w.quiet = true;
-    // The owner goes away, and the agents still ask.
+    // The owner goes away, and the agents still ask; there is always a merge
+    // that waits for the owner.
+    if w.hostile {
+        w.items += 1;
+        let id = format!("I{}", w.items);
+        w.s.add(&id, ItemClass::Request);
+        w.s.state.items.entry(id).or_default().hint.action = Some(merge());
+    }
     for _ in 0..if w.hostile { 4 } else { 0 } {
         w.agent_asks();
     }

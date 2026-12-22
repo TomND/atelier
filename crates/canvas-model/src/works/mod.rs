@@ -78,6 +78,9 @@ pub const ENV_STEP: &str = "ATELIER_STEP";
 pub const ENV_LOOP: &str = "ATELIER_LOOP";
 pub const ENV_ROUND: &str = "ATELIER_ROUND";
 
+/// Stands wherever a person reads what a run changed: "no changes" is no proof.
+pub const UNSEEN_CHANGES: &str = "Not seen: files that git ignores, and changes outside the repository of the group's folder.";
+
 pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }

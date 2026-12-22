@@ -43,6 +43,11 @@ stages:                             # default: one stage "work" with the first a
     effort: high                    # new  one of the agent's `efforts`
   - { id: check, name: Check, agent: builder, checks: build }   # checks: the stage whose work it checks
 roles: { merge: build }             # new  kind of action: the only stage that does it; default: none
+pools:                              # new  one limit for several stages, whatever the mix; default: none
+  - id: workers                     # a stage can be in more than one; each keeps its own `limit` too
+    name: The workers               # default: the id
+    limit: 2                        # runs at a time in all its stages together, 1 to 1000; mandatory
+    stages: [build, check]          # mandatory
 
 resources:                          # new; default: none
   - id: screen
@@ -77,7 +82,8 @@ budget:
 
 live: { for: 45m, extra: 1 }        # new  default 45m and 1
 
-limits: { goals: 7, archive_days: 14, findings_share: 0.25, tries: 3, long_wait: 24h, storm: 4 }   # the last two are new
+limits: { goals: 7, archive_days: 14, findings_share: 0.25, tries: 3, long_wait: 24h, storm: 4,   # the last two are new
+  starts_per_hour: 60, starts_per_day: 600 }   # P  new  runs with an agent program that start at most; at most 150 and 1500
 
 brief: { at: "08:00", words: 150, send: [] }   # P for send
 

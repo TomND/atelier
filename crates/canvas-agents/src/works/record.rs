@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 use canvas_model::todos::TodoOp;
 use canvas_model::works::keeper::decide::{decide, waits};
 use canvas_model::works::keeper::record::{Tick, line};
+use canvas_model::works::keeper::talk::StepSettings;
 use canvas_model::works::keeper::state::{Action, Facts, KeeperState, Role, RunFact, RunRec, STATE_VERSION, What};
 use canvas_model::works::keeper::Clock;
 use serde::{Deserialize, Serialize};
@@ -30,8 +31,9 @@ const MAX_BYTES: u64 = 8 << 20;
 const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// While only times and signs of life change, a line comes this often.
 const QUIET_MS: u64 = 30_000;
-/// The same decision this much earlier or later is no difference.
-const NEAR_MS: u64 = 90_000;
+/// The same decision this much earlier or later is no difference, when
+/// nobody says another time.
+pub const NEAR_MS: u64 = 90_000;
 
 /// One tick of the engine.
 pub struct Decided<'a> {
@@ -159,6 +161,8 @@ impl Recorder {
             clean(&self.dir)?;
         }
         if self.last.is_none() {
+            // Also after an error: a part that is too large gets no line more.
+            self.turn()?;
             self.told = waiting(tick.before);
         }
         let did = dids(tick.before, tick.after, tick.actions, &mut self.told);
@@ -196,11 +200,21 @@ impl Recorder {
         let size = file.metadata()?.len();
         drop(file);
         if size > MAX_BYTES {
-            std::fs::rename(&path, self.dir.join(OLD))?;
+            self.turn()?;
         } else {
             (self.last, self.quiet) = (Some(now), quiet);
         }
         Ok(())
+    }
+
+    /// A part that is too large becomes the old one.
+    fn turn(&self) -> io::Result<()> {
+        let path = self.dir.join(RECORD);
+        match std::fs::metadata(&path) {
+            Ok(meta) if meta.len() > MAX_BYTES => std::fs::rename(&path, self.dir.join(OLD)).map_err(|e| io::Error::new(e.kind(), format!("it is full, and its old part cannot be replaced, so nothing more is recorded: {e}"))),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -245,6 +259,10 @@ struct Line {
     before: Option<Before>,
     #[serde(default)]
     did: Vec<Did>,
+    /// By todo, what another engine started it with. The own engine has it
+    /// in its state, and writes none.
+    #[serde(default)]
+    settings: BTreeMap<String, StepSettings>,
 }
 
 /// A decision that only one of the two made.
@@ -257,6 +275,8 @@ pub struct Difference {
     /// Why this version does not start it.
     pub why: String,
     pub times: u32,
+    /// The last time of the same difference.
+    pub last_ms: u64,
 }
 
 #[derive(Debug, Default)]
@@ -265,7 +285,19 @@ pub struct Replay {
     pub decisions: usize,
     /// Lines that a crash cut.
     pub cut: usize,
+    /// The same decision so much earlier or later was no difference.
+    pub near_ms: u64,
     pub differences: Vec<Difference>,
+}
+
+impl Replay {
+    /// For a program: one JSON object on each line, a difference or, last,
+    /// the totals.
+    pub fn json_lines(&self) -> String {
+        let one = |d: &Difference| json!({ "at_ms": d.at_ms, "last_ms": d.last_ms, "times": d.times, "recorded": d.recorded, "what": d.did.what, "of": d.did.of, "stage": d.did.stage, "run": d.did.run, "why": d.why }).to_string();
+        let totals = json!({ "lines": self.lines, "decisions": self.decisions, "cut": self.cut, "differences": self.differences.len(), "pair_seconds": self.near_ms / 1_000 });
+        self.differences.iter().map(one).chain([totals.to_string()]).collect::<Vec<_>>().join("\n")
+    }
 }
 
 impl std::fmt::Display for Replay {
@@ -274,19 +306,20 @@ impl std::fmt::Display for Replay {
             let at = canvas_common::paths::format_rfc3339_ms(d.at_ms);
             let who = if d.recorded { "only in the record" } else { "only in this version" };
             let why = if d.why.is_empty() { String::new() } else { format!(" (here: {})", d.why) };
-            let times = if d.times > 1 { format!(" ({} times)", d.times) } else { String::new() };
+            let times = if d.times > 1 { format!(" ({} times, the last at {})", d.times, canvas_common::paths::format_rfc3339_ms(d.last_ms)) } else { String::new() };
             writeln!(f, "{at}  {who}: {}{why}{times}", d.did.words())?;
         }
         if self.cut > 0 {
             writeln!(f, "{} lines were cut and are left out.", self.cut)?;
         }
-        write!(f, "{} lines, {} decisions in the record, {} differences. Nothing was started or written.", self.lines, self.decisions, self.differences.len())
+        write!(f, "{} lines, {} decisions in the record, {} differences. The same decision up to {} seconds earlier or later is no difference. Nothing was started or written.", self.lines, self.decisions, self.differences.len(), self.near_ms / 1_000)
     }
 }
 
-/// Decides again on a record. It only reads `text`.
-pub fn replay(text: impl BufRead) -> Result<Replay, String> {
-    let mut all = Replay::default();
+/// Decides again on a record. It only reads `text`. `near_ms`: the same
+/// decision so much earlier or later is no difference.
+pub fn replay(text: impl BufRead, near_ms: u64) -> Result<Replay, String> {
+    let mut all = Replay { near_ms, ..Replay::default() };
     let mut state: Option<KeeperState> = None;
     let mut known: Map<String, Value> = Map::new();
     let mut told = BTreeSet::new();
@@ -327,6 +360,9 @@ pub fn replay(text: impl BufRead) -> Result<Replay, String> {
         if let Some(b) = line.before {
             (before.seq, before.active_ms, before.last_mono_ms) = (b.seq, b.active_ms, b.last_mono_ms);
         }
+        for (id, given) in line.settings {
+            before.items.entry(id).or_default().settings = given;
+        }
         // What only this version started never ran.
         for (id, _) in before.runs.iter().filter(|(_, run)| run.active()) {
             facts.runs.entry(id.clone()).or_insert(RunFact::Void);
@@ -345,17 +381,17 @@ pub fn replay(text: impl BufRead) -> Result<Replay, String> {
         for did in line.did {
             match ours.iter().position(|d| d.did.same(&did)) {
                 Some(n) => drop(ours.remove(n)),
-                None => theirs.push(Difference { at_ms, why: reasons.get(&did.of).cloned().unwrap_or_default(), did, recorded: true, times: 1 }),
+                None => theirs.push(Difference { at_ms, why: reasons.get(&did.of).cloned().unwrap_or_default(), did, recorded: true, times: 1, last_ms: at_ms }),
             }
         }
         for did in mine {
             match theirs.iter().position(|d| d.did.same(&did)) {
                 Some(n) => drop(theirs.remove(n)),
-                None => ours.push(Difference { at_ms, did, recorded: false, why: String::new(), times: 1 }),
+                None => ours.push(Difference { at_ms, did, recorded: false, why: String::new(), times: 1, last_ms: at_ms }),
             }
         }
         for list in [&mut theirs, &mut ours] {
-            settle(list, &mut all.differences, |d| at_ms.abs_diff(d.at_ms) > NEAR_MS);
+            settle(list, &mut all.differences, |d| at_ms.abs_diff(d.at_ms) > near_ms);
         }
         state = Some(next);
     }
@@ -377,7 +413,7 @@ fn settle(list: &mut Vec<Difference>, to: &mut Vec<Difference>, old: impl Fn(&Di
     let gone: Vec<Difference> = gone;
     for d in gone {
         match to.iter_mut().find(|known| known.recorded == d.recorded && known.did.same(&d.did)) {
-            Some(known) => known.times += 1,
+            Some(known) => (known.times, known.last_ms) = (known.times + 1, known.last_ms.max(d.last_ms)),
             None => to.push(d),
         }
     }
@@ -454,7 +490,7 @@ mod tests {
         let temp = Temp::new("record");
         let starts = record(&temp);
         let text = text(&temp);
-        let done = replay(text.as_bytes()).unwrap();
+        let done = replay(text.as_bytes(), NEAR_MS).unwrap();
         assert!(starts > 1 && done.decisions >= starts, "{starts} {done}");
         assert_eq!(done.differences, [], "{done}");
         assert!(done.lines < 150, "{done}");
@@ -471,7 +507,7 @@ mod tests {
         let text = text(&temp);
         assert!(!text.contains(&token) && !text.contains("s3cret-value"));
         assert!(text.contains("Push with [token]") && text.contains("[secret tracker]"));
-        assert_eq!(replay(text.as_bytes()).unwrap().differences, []);
+        assert_eq!(replay(text.as_bytes(), NEAR_MS).unwrap().differences, []);
     }
 
     #[test]
@@ -484,11 +520,29 @@ mod tests {
     }
 
     #[test]
+    fn a_full_record_that_cannot_turn_does_not_grow() {
+        let temp = Temp::new("record-full");
+        std::fs::File::create(temp.join(RECORD)).unwrap().set_len(MAX_BYTES + 1).unwrap();
+        std::fs::create_dir_all(temp.join(OLD).join("x")).unwrap();
+        let (state, facts, clock) = (KeeperState::default(), facts(), Clock::default());
+        let tick = Decided { before: &state, after: &state, facts: &facts, clock: &clock, actions: &[] };
+        let mut recorder = Recorder::new(&temp);
+        for _ in 0..3 {
+            let why = recorder.add(&tick, || Ok(Redactor::new(&[]))).unwrap_err();
+            assert!(why.to_string().contains("nothing more is recorded"), "{why}");
+        }
+        assert_eq!(std::fs::metadata(temp.join(RECORD)).unwrap().len(), MAX_BYTES + 1);
+        std::fs::remove_dir_all(temp.join(OLD)).unwrap();
+        recorder.add(&tick, || Ok(Redactor::new(&[]))).unwrap();
+        assert!(std::fs::metadata(temp.join(RECORD)).unwrap().len() < MAX_BYTES);
+    }
+
+    #[test]
     fn a_decision_that_is_not_the_same_is_named_once() {
         let temp = Temp::new("record-other");
         record(&temp);
         let changed = text(&temp).replacen("\"of\":\"PNT-1\"", "\"of\":\"PNT-7\"", 1);
-        let done = replay(changed.as_bytes()).unwrap();
+        let done = replay(changed.as_bytes(), NEAR_MS).unwrap();
         let named: Vec<(bool, &str)> = done.differences.iter().map(|d| (d.recorded, d.did.of.as_str())).collect();
         assert!(named.contains(&(true, "PNT-7")) && named.contains(&(false, "PNT-1")), "{done}");
         assert!(done.to_string().contains("only in the record: start PNT-7 build"), "{done}");
@@ -500,11 +554,11 @@ mod tests {
         record(&temp);
         let whole = text(&temp);
         let cut = &whole[..whole.len() - 20];
-        assert_eq!(replay(cut.as_bytes()).unwrap().cut, 1);
-        assert_eq!(replay(format!("{cut}\n{whole}").as_bytes()).unwrap().cut, 1);
+        assert_eq!(replay(cut.as_bytes(), NEAR_MS).unwrap().cut, 1);
+        assert_eq!(replay(format!("{cut}\n{whole}").as_bytes(), NEAR_MS).unwrap().cut, 1);
         let line = whole.lines().last().unwrap();
-        assert!(replay(format!("{cut}\n{line}\n").as_bytes()).is_err());
-        assert!(replay("".as_bytes()).is_err() && replay("{\"record\":2}".as_bytes()).is_err());
+        assert!(replay(format!("{cut}\n{line}\n").as_bytes(), NEAR_MS).is_err());
+        assert!(replay("".as_bytes(), NEAR_MS).is_err() && replay("{\"record\":2}".as_bytes(), NEAR_MS).is_err());
     }
 
     #[test]
@@ -514,11 +568,64 @@ mod tests {
         record(&temp);
         assert!(temp.join(OLD).metadata().unwrap().len() > MAX_BYTES);
         assert!(text(&temp).trim_start().starts_with("{\"at_ms\"") || text(&temp).contains("\"record\":1"), "it begins with the state");
-        assert_eq!(replay(text(&temp).as_bytes()).unwrap().differences, []);
+        assert_eq!(replay(text(&temp).as_bytes(), NEAR_MS).unwrap().differences, []);
         let long_ago = SystemTime::now() - MAX_AGE - Duration::from_secs(60);
         File::options().write(true).open(temp.join(OLD)).unwrap().set_modified(long_ago).unwrap();
         clean(&temp).unwrap();
         assert!(!temp.join(OLD).exists() && temp.join(RECORD).exists());
+    }
+
+    fn lines_of(did: &[(u64, &str)]) -> String {
+        let facts = serde_json::to_value(facts()).unwrap();
+        let line = |(n, (at, did)): (usize, &(u64, &str))| {
+            let start = if did.is_empty() { json!([]) } else { json!([{ "what": "start", "of": did, "stage": "build", "run": "r1" }]) };
+            let live = if *at > 1_000 { json!({ "runs": { "r1": { "live": {} } } }) } else { json!({}) };
+            json!({ "clock": { "wall_ms": 1_800_000_000_000u64 + at, "mono_ms": at }, "facts": if n == 0 { facts.clone() } else { live }, "did": start }).to_string()
+        };
+        ["{\"record\":1}".to_owned()].into_iter().chain(did.iter().enumerate().map(line)).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn a_slow_engine_is_compared_with_a_longer_time() {
+        // The other engine started it 4 minutes later than this version.
+        let text = lines_of(&[(1_000, ""), (121_000, ""), (241_000, "PNT-1"), (242_000, "")]);
+        let (short, long) = (replay(text.as_bytes(), NEAR_MS).unwrap(), replay(text.as_bytes(), 300_000).unwrap());
+        let theirs = |done: &Replay| done.differences.iter().filter(|d| d.recorded).count();
+        assert!(theirs(&long) == 0 && long.differences.len() < short.differences.len(), "{short}\n{long}");
+        assert!(short.to_string().contains("up to 90 seconds") && long.to_string().contains("up to 300 seconds"));
+    }
+
+    #[test]
+    fn a_program_can_read_each_difference() {
+        let one = |at_ms: u64| Difference { at_ms, last_ms: at_ms, did: Did { what: "start".into(), of: "PNT-1".into(), stage: "build".into(), run: "r1".into() }, recorded: true, why: "it waits".into(), times: 1 };
+        let mut all = Replay { lines: 9, decisions: 3, near_ms: NEAR_MS, ..Replay::default() };
+        settle(&mut vec![one(5), one(70), one(60)], &mut all.differences, |_| true);
+        let lines: Vec<Value> = all.json_lines().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(lines[0], json!({ "at_ms": 5, "last_ms": 70, "times": 3, "recorded": true, "what": "start", "of": "PNT-1", "stage": "build", "run": "r1", "why": "it waits" }));
+        assert_eq!(lines[1..], [json!({ "lines": 9, "decisions": 3, "cut": 0, "differences": 1, "pair_seconds": 90 })]);
+        assert!(all.to_string().contains("(3 times, the last at "));
+    }
+
+    #[test]
+    fn a_record_can_say_what_a_step_was_started_with() {
+        let text = lines_of(&[(1_000, "PNT-2")]);
+        let other = |done: Replay| done.differences.iter().filter(|d| d.did.what == "start").count();
+        assert_eq!(other(replay(text.as_bytes(), NEAR_MS).unwrap()), 2, "this version starts PNT-1 first");
+        let with = text.replace("\"did\":", "\"settings\":{\"PNT-2\":{\"priority\":5,\"model\":\"large\",\"limit_ms\":600000,\"exempt\":true}},\"did\":");
+        assert_eq!(other(replay(with.as_bytes(), NEAR_MS).unwrap()), 0);
+    }
+
+    /// The second example begins at midnight, while a run works.
+    #[test]
+    fn the_example_of_a_day_with_live_work_starts_nothing_twice() {
+        let page = include_str!("../../../../docs/FACTORY-RECORD.md").replace("\r\n", "\n");
+        let example = page.split("```jsonl\n").nth(2).unwrap().split("```").next().unwrap();
+        let done = replay(example.as_bytes(), NEAR_MS).unwrap();
+        assert_eq!((done.lines, done.differences.as_slice()), (3, &[][..]), "{done}");
+        // Without the state the same work seems to start again.
+        let (_, rest) = example.split_once('\n').unwrap();
+        let done = replay(format!("{{\"record\":1}}\n{rest}").as_bytes(), NEAR_MS).unwrap();
+        assert!(done.differences.iter().any(|d| !d.recorded && d.did.what == "start" && d.did.of == "PNT-3"), "{done}");
     }
 
     /// The example of the document is a record that works.
@@ -526,7 +633,7 @@ mod tests {
     fn the_example_of_the_document_is_readable() {
         let page = include_str!("../../../../docs/FACTORY-RECORD.md").replace("\r\n", "\n");
         let example = page.split("```jsonl\n").nth(1).unwrap().split("```").next().unwrap();
-        let done = replay(example.as_bytes()).unwrap();
+        let done = replay(example.as_bytes(), NEAR_MS).unwrap();
         assert_eq!((done.lines, done.decisions), (3, 1));
         assert!(done.differences.iter().all(|d| !d.recorded), "{done}");
     }

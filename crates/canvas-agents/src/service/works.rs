@@ -11,10 +11,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use canvas_host::server::Client;
-use canvas_model::todos::{Actor, TodoBook, TodoEvent};
+use canvas_model::todos::{Actor, Ctx, TodoBook, TodoEvent, TodoOp};
 use canvas_model::reports::{Format, SUBMISSION_VERSION, Submission};
 use canvas_model::works::keeper::KEEPER;
 use canvas_model::works::{ASK_REQUEST, FactoryPage, Msg, Op, calm};
+use serde_json::json;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
 use sha2::{Digest, Sha256};
 
@@ -25,7 +26,8 @@ use crate::paths::now_ms;
 use crate::protocol::ServiceMsg;
 use crate::prs_cli::{Answer, write_answer};
 use crate::works::host::{Factories, Host, Reply, Service, Via};
-use crate::works::world::{BookError, Change, Outside};
+use crate::works::input::PageInput;
+use crate::works::world::{BookError, Change, Outside, Said};
 use crate::works::{Registration, root, watch};
 
 const TICK: Duration = Duration::from_secs(1);
@@ -89,7 +91,7 @@ pub(super) fn run(shared: Arc<Shared>) {
             }
             Err(_) => {
                 host.tick();
-                next = Instant::now() + TICK;
+                next = Instant::now() + canvas_common::clock::wait(TICK);
                 None
             }
         }));
@@ -119,13 +121,27 @@ fn publish(shared: &Shared, host: &Host) {
 fn handle(shared: &Shared, host: &mut Host, job: Job) {
     match job {
         Job::Op { client, request, op, canvas } => {
-            let reply = host.op(&request, &op, &Via::Window, &Actor::human(), &canvas);
+            // Any program of this user can open this connection; a run of a factory is no person.
+            let run = client.peer_pid.and_then(|pid| crate::works::helpers::run_of(&shared.instance.home, pid));
+            let (via, by) = run.map_or((Via::Window, Actor::human()), |run| (Via::Agent(run.clone()), Actor::agent(&run, "")));
+            let reply = match &*op {
+                Op::Example { group, id } if via == Via::Window => example(shared, &canvas, group, id).into(),
+                op => host.op(&request, op, &via, &by, &canvas),
+            };
+            if let (Op::Connect { group, .. }, true) = (&*op, reply.ok) {
+                board(shared, &canvas, group);
+            }
+            let who = match client.peer_pid {
+                Some(pid) => format!("the process {pid} ({})", crate::works::helpers::name_of(pid)),
+                None => "the network".into(),
+            };
+            log(&shared.instance, &format!("factories: {} from {:?} through {who}: {}", word_of(&op), client.name, if reply.ok { "done" } else { &reply.message }));
             answer(&client, request, reply);
             // A round or a tile is on the page and not in the view of the engine.
             works_page::wake(shared);
         }
         Job::Request { event, name, canvas, group } => {
-            let (via, by) = if event.source.is_empty() { (Via::Terminal, Actor::human()) } else { (Via::Agent(event.source.clone()), Actor::agent(&event.source, &name)) };
+            let (via, by) = sender(&event.source, &name);
             let reply = if event.kind == ASK_REQUEST { host.ask(&event.data, &by, &canvas, &group) } else { host.request(event.kind.trim_start_matches(REQUESTS), &event.data, &via, &by, &canvas, &group) };
             let answer = Answer { ok: reply.ok, message: reply.message, state: String::new(), data: reply.data };
             write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &answer);
@@ -134,6 +150,42 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
         Job::Watch(why) => host.watch = why,
         Job::End(_) => {}
     }
+}
+
+/// Who gave a command. Without a session nobody can say it: a worker can
+/// delete the variable that names its session. So it is never a person.
+fn sender(source: &str, name: &str) -> (Via, Actor) {
+    if source.is_empty() { (Via::Terminal, Actor::bot("a command")) } else { (Via::Agent(source.to_owned()), Actor::agent(source, name)) }
+}
+
+/// Copies an example into the folder of a group.
+fn example(shared: &Shared, canvas: &str, group: &str, id: &str) -> Result<String, String> {
+    let (folder, _) = folder_of(shared, canvas, group).ok_or("the group has no folder: give it one on the canvas first")?;
+    crate::works_examples::copy(&folder, id)
+}
+
+/// A factory keeps its requests and steps on the todo board of its group: a
+/// group without one gets one when it is connected.
+fn board(shared: &Shared, canvas: &str, group: &str) {
+    let name = lock(&shared.routing).group(group).map(|group| group.name.clone()).unwrap_or_default();
+    let made = todos::with_book(shared, canvas, |book| {
+        if book.default_board(Some(group)).is_some() {
+            return Ok(());
+        }
+        let add = TodoOp::AddBoard { name: name.clone(), prefix: None, parent: None, groups: vec![group.to_owned()], x: None, y: None };
+        book.apply(add, &Actor::human(), &Ctx::at(now_ms())).map(drop)
+    });
+    if let Err(why) = made {
+        log(&shared.instance, &format!("factories: the group {group:?} gets no todo board: {why}"));
+    }
+}
+
+/// An operation for the log: its kind, its factory and what it is about.
+fn word_of(op: &Op) -> String {
+    let value = serde_json::to_value(op).unwrap_or_default();
+    let text = |field: &str| value[field].as_str().unwrap_or_default().to_owned();
+    let act = value["act"].as_str().map(str::to_owned).unwrap_or_else(|| value["act"].as_object().map(|_| value["act"].to_string()).unwrap_or_default());
+    [text("op"), text("factory"), text("need"), text("id"), text("todo"), act].into_iter().filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 fn answer(client: &Client, request: String, reply: Reply) {
@@ -225,15 +277,20 @@ pub(super) fn shutdown(shared: &Shared) {
 /// The service, for the host.
 struct Desks(Arc<Shared>);
 
+/// The folder and the name of a group of the open canvas.
+fn folder_of(shared: &Shared, canvas: &str, group: &str) -> Option<(PathBuf, String)> {
+    let routing = lock(&shared.routing);
+    let found = routing.group(group).filter(|_| routing.canvas == canvas)?;
+    Some((PathBuf::from(found.folder.clone()?), found.name.clone()))
+}
+
 impl Service for Desks {
     fn outside(&self, reg: &Registration) -> Arc<dyn Outside> {
-        Arc::new(Desk { shared: self.0.clone(), canvas: reg.canvas.clone(), group: reg.group.clone(), read: Mutex::default() })
+        Arc::new(Desk { shared: self.0.clone(), canvas: reg.canvas.clone(), group: reg.group.clone(), read: Mutex::default(), untold: Mutex::default() })
     }
 
     fn group(&self, canvas: &str, group: &str) -> Option<(PathBuf, String)> {
-        let routing = lock(&self.0.routing);
-        let found = routing.group(group).filter(|_| routing.canvas == canvas)?;
-        Some((PathBuf::from(found.folder.clone()?), found.name.clone()))
+        folder_of(&self.0, canvas, group)
     }
 
     fn registration(&self, canvas: &str, key: &str) -> Option<Registration> {
@@ -261,6 +318,14 @@ struct Desk {
     group: String,
     /// The book as it was read last: when, and of which file.
     read: Mutex<Option<(Instant, Stamp, TodoBook)>>,
+    /// What is told once the book is on the disk.
+    untold: Mutex<Untold>,
+}
+
+#[derive(Default)]
+struct Untold {
+    events: Vec<Event>,
+    lines: Vec<serde_json::Value>,
 }
 
 impl Outside for Desk {
@@ -281,20 +346,49 @@ impl Outside for Desk {
     }
 
     fn change(&self, change: &mut Change) -> Result<(), BookError> {
+        self.change_as(change, &Said::default())
+    }
+
+    fn change_as(&self, change: &mut Change, said: &Said) -> Result<(), BookError> {
         let routing = lock(&self.shared.routing).clone();
         let mut refused = false;
-        let mut events: Vec<Event> = Vec::new();
-        let done = todos::with_book(&self.shared, &self.canvas, |book| {
+        // One at a time: what is untold belongs to the book that is written.
+        let mut untold = lock(&self.untold);
+        let line = |message: &str, ok: bool| said.ops.iter().map(|op| json!({ "ms": now_ms(), "actor": said.by, "via": { "factory": self.group }, "key": said.key, "op": op, "ok": ok, "message": message })).collect::<Vec<_>>();
+        let done = todos::with_book_on_disk(&self.shared, &self.canvas, |book| {
+            let known = !said.key.is_empty() && book.applied.contains(&said.key);
             let made: Vec<TodoEvent> = change(book).inspect_err(|_| refused = true)?;
-            events = made.iter().map(|event| Event { canvas: self.canvas.clone(), ..todos::bus_event(book, &routing, &Actor::bot(KEEPER), event, 0) }).collect();
-            Ok(())
+            let events: Vec<Event> = made.iter().map(|event| Event { canvas: self.canvas.clone(), ..todos::bus_event(book, &routing, &Actor::bot(KEEPER), event, 0) }).collect();
+            Ok((known, events))
         });
         *lock(&self.read) = None;
-        done.map_err(|why| if refused { BookError::Refused(why) } else { BookError::Now(why) })?;
+        let ((known, events), open) = match done {
+            Ok(done) => done,
+            Err(why) if refused => {
+                todos::log_lines_of(&self.shared, &self.canvas, line(&why, false));
+                return Err(BookError::Refused(why));
+            }
+            Err(why) => return Err(BookError::Now(why)),
+        };
+        untold.events.extend(events);
+        if !known {
+            untold.lines.extend(line("", true));
+        }
+        if let Some(why) = open {
+            return Err(BookError::Now(format!("the change waits for the disk and is written with the next try: {why}")));
+        }
+        let Untold { events, lines } = std::mem::take(&mut *untold);
+        if !lines.is_empty() {
+            todos::log_lines_of(&self.shared, &self.canvas, lines);
+        }
         for event in events {
             let _ = self.shared.bus_tx.send(event);
         }
         Ok(())
+    }
+
+    fn pull_request(&self, pr: &canvas_model::prs::PrRef) -> Result<String, String> {
+        super::prs::fields(pr, crate::works::passed::FIELDS)
     }
 
     fn event(&self, kind: &str, data: serde_json::Value) {
@@ -353,6 +447,14 @@ mod tests {
         let event = |kind: &str| Event { kind: kind.into(), ..Event::default() };
         assert!(["works.pause", "works.request", "canvas.ask"].iter().all(|kind| is_request(&event(kind))));
         assert!(["works.answer", "works.loop", "pr.merged", "works."].iter().all(|kind| !is_request(&event(kind))));
+    }
+
+    #[test]
+    fn a_command_without_a_session_is_no_person() {
+        let (via, by) = sender("", "");
+        assert_eq!((via, by.kind), (Via::Terminal, canvas_model::todos::ActorKind::Bot));
+        assert_eq!(sender("s1", "One"), (Via::Agent("s1".into()), Actor::agent("s1", "One")));
+        assert_eq!(word_of(&Op::Approve { factory: "paint-app-1".into(), fingerprint: "x".into() }), "approve paint-app-1");
     }
 
     #[test]

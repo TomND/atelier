@@ -9,13 +9,17 @@ use serde_json::{Value, json};
 use super::{helpers, secrets, stop};
 use crate::prs_cli;
 
-const USAGE: &str = "usage: atelier factory status (--format json) · factory request TEXT · factory pause | resume | stop · factory hold TODO WHY (each with --factory NAME when there is more than one) · factory stop --emergency [FACTORY] · factory export FILE · factory import FILE · factory replay FILE · factory helper PID · factory secret set NAME (the value on standard input)";
+const USAGE: &str = "usage: atelier factory status (--format json) · factory request TEXT · factory pause | stop · factory hold TODO WHY (each with --factory NAME when there is more than one) · factory stop --emergency [FACTORY] · factory export FILE · factory replay FILE [PAIR_SECONDS] (--format json) · factory helper PID · factory secret set NAME (the value on standard input)";
 
 pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String>, json: bool) -> Result<()> {
     let flag = |name: &str| flags.iter().any(|f| f == name);
     match words {
         ["stop", rest @ ..] if flag("emergency") && rest.len() < 2 => {
-            let key = rest.first().map(|name| key(home, name)).transpose()?;
+            let named = match (rest.first(), &factory) {
+                (Some(a), Some(b)) if a != b => bail!("two factories are named, {a:?} and {b:?}: name one, or none to stop all"),
+                (a, b) => a.map(|name| (*name).to_owned()).or_else(|| b.clone()),
+            };
+            let key = named.map(|name| key(home, &name)).transpose()?;
             let report = stop::emergency(home, key.as_deref());
             println!("{report}");
             anyhow::ensure!(report.all(), "not everything is stopped");
@@ -58,9 +62,14 @@ pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String
             Ok(())
         }
         // Only reads: the past is decided again, and nothing starts.
-        ["replay", file] => {
+        ["replay", file, near @ ..] if near.len() < 2 => {
+            let near_ms = match near.first() {
+                Some(seconds) => seconds.parse::<u32>().ok().map(|seconds| u64::from(seconds) * 1_000).context("the time for a pair is a number of seconds")?,
+                None => super::record::NEAR_MS,
+            };
             let open = std::fs::File::open(file).with_context(|| format!("{file} cannot be read"))?;
-            println!("{}", super::record::replay(std::io::BufReader::new(open)).map_err(anyhow::Error::msg)?);
+            let done = super::record::replay(std::io::BufReader::new(open), near_ms).map_err(anyhow::Error::msg)?;
+            println!("{}", if json { done.json_lines() } else { done.to_string() });
             Ok(())
         }
         ["import", file] => {
@@ -143,12 +152,30 @@ mod tests {
     }
 
     #[test]
+    fn an_emergency_stop_of_one_factory_stops_no_other() {
+        let temp = Temp::new("cli-stop-one");
+        for key in ["paint-app-1", "todo-bot-1"] {
+            std::fs::create_dir_all(crate::works::dir(&temp, key)).unwrap();
+        }
+        let emergency = |words: &[&str], factory: Option<&str>| run(&temp, words, &["emergency".into()], factory.map(str::to_owned), false);
+        assert!(emergency(&["stop"], Some("none")).is_err() && emergency(&["stop", "paint-app-1"], Some("todo-bot-1")).is_err());
+        assert!(!stop::file(&temp, None).exists());
+        emergency(&["stop"], Some("paint-app-1")).unwrap();
+        assert!(stop::file(&temp, Some("paint-app-1")).is_file());
+        assert!(!stop::file(&temp, None).exists() && !stop::file(&temp, Some("todo-bot-1")).exists());
+        emergency(&["stop"], None).unwrap();
+        assert!(stop::file(&temp, None).is_file());
+    }
+
+    #[test]
     fn replay_writes_no_file() {
         let temp = Temp::new("cli-replay");
         let file = temp.join("record.jsonl");
         std::fs::write(&file, "{\"record\":1}\n{\"clock\":{\"wall_ms\":1000,\"mono_ms\":1000}}\n").unwrap();
         run(&temp, &["replay", &file.to_string_lossy()], &[], None, false).unwrap();
         assert!(run(&temp, &["replay", &temp.join("none").to_string_lossy()], &[], None, false).is_err());
+        run(&temp, &["replay", &file.to_string_lossy(), "300"], &[], None, true).unwrap();
+        assert!(run(&temp, &["replay", &file.to_string_lossy(), "soon"], &[], None, false).is_err());
         let there: Vec<_> = std::fs::read_dir(&*temp).unwrap().map(|entry| entry.unwrap().file_name()).collect();
         assert_eq!(there, ["record.jsonl"]);
     }

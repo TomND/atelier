@@ -138,4 +138,9 @@ pub enum Op {
     Offer { factory: String, kind: String, accept: bool },
     Standing { factory: String, id: String, act: StandingAct },
     Queue { factory: String, todo: String, act: QueueAct },
+    /// Takes the factory over from another engine: `handover` is the content
+    /// of the file that it wrote. The factory is paused after it.
+    TakeOver { factory: String, handover: serde_json::Value },
+    /// Copies an example factory (`works::examples`) into the folder of a group.
+    Example { group: String, id: String },
 }
