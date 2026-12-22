@@ -64,6 +64,13 @@ pub(super) fn run(book: &mut TodoBook, op: TodoOp, actor: &Actor, ctx: &Ctx) -> 
             // A pull request that may still be open proves nothing yet.
             let state = if waits && !owner && state == DoneState::Proven { DoneState::Partly } else { state };
             let line = &mut book.todos[i].done_when[index];
+            if !owner {
+                let step = |state: DoneState| [DoneState::Open, DoneState::Partly, DoneState::Proven].iter().position(|s| *s == state).unwrap_or(0);
+                let weaker = line.proof.as_ref().is_some_and(Proof::checked) && !proofs.first().is_some_and(Proof::checked);
+                if step(state) < step(line.state) || weaker {
+                    return Err(format!("“{}” of {id} is {} already: only the user lowers a line or takes its proof away", line.text, state_word(line.state)));
+                }
+            }
             line.state = state;
             if given || state == DoneState::Open {
                 line.proof = proofs.into_iter().next();
@@ -236,6 +243,25 @@ impl TodoBook {
         Ok(())
     }
 
+    /// What waits for `id` waits for `into` from now on; not where that
+    /// would be a circle (a warning says so).
+    fn wait_for_the_other(&mut self, id: &str, into: &str, actor: &Actor, now: u64, out: &mut Applied) {
+        for w in 0..self.todos.len() {
+            if self.todos[w].id == id || !self.todos[w].blocked_by().any(|b| same_id(b, id)) {
+                continue;
+            }
+            let waiting = self.todos[w].id.clone();
+            self.todos[w].relations.retain(|r| !(r.kind == RelKind::BlockedBy && same_id(&r.id, id)));
+            if waiting != into && self.waits_for(into, &waiting) {
+                out.warnings.push(format!("{waiting} no longer waits for {id}, and not for {into}, which waits for {waiting}"));
+            } else if waiting != into && !self.todos[w].blocked_by().any(|b| same_id(b, into)) {
+                self.todos[w].relations.push(Relation { kind: RelKind::BlockedBy, id: into.to_owned() });
+            }
+            record(&mut self.todos[w], actor, now, LogKind::History, format!("{id} was merged into {into}"));
+            out.changed.push(waiting);
+        }
+    }
+
     fn merge(&mut self, id: &str, into: &str, actor: &Actor, ctx: &Ctx, out: &mut Applied) -> Result<(), String> {
         let (i, to) = (self.index(id)?, self.index(into)?);
         let (id, into) = (self.todos[i].id.clone(), self.todos[to].id.clone());
@@ -289,6 +315,7 @@ impl TodoBook {
                 todo.parent = Some(into.clone());
             }
         }
+        self.wait_for_the_other(&id, &into, actor, ctx.now, out);
         let relation = Relation { kind: RelKind::DuplicateOf, id: into.clone() };
         if !self.todos[i].relations.contains(&relation) {
             self.todos[i].relations.truncate(MAX_RELATIONS - 1);
@@ -299,8 +326,10 @@ impl TodoBook {
         event.data["resolution"] = Resolution::Duplicate.word().into();
         out.events.push(event);
         out.message = format!("Merged {id} into {into} “{}”.", self.todos[to].title);
+        let waited = std::mem::take(&mut out.changed);
         out.changed.extend([id, into]);
         out.changed.extend(children);
+        out.changed.extend(waited);
         Ok(())
     }
 

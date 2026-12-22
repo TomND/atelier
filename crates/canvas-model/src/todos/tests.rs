@@ -394,7 +394,7 @@ fn moves_change_status_board_and_order() {
     // A column whose ranks grew long is spread again.
     book.todos.iter_mut().find(|t| t.id == "DEC-003").unwrap().rank = "V".repeat(30);
     let made = add(&mut book, NewTodo { status: Some(Status::Todo), ..new("Decomps", "E") }, &you()).unwrap();
-    assert!(made.changed.contains(&"DEC-003".to_owned()), "{:?}", made.changed);
+    assert_eq!(made.changed, ["DEC-005"], "that is no change of the others");
     book.apply(place("DEC-004", None, Some("DEC-003")), &you(), &ctx()).unwrap();
     assert_eq!(order(&book), ["E", "C"]);
     assert!(book.todos.iter().all(|t| t.rank.len() <= 2 && valid_rank(&t.rank)), "{:?}", book.todos.iter().map(|t| &t.rank).collect::<Vec<_>>());
@@ -818,6 +818,7 @@ fn agents_leave_proposals_declines_and_other_sessions_claims_to_their_owners() {
     }
     assert_eq!(book, before, "refused: nothing changed");
     // Its owner may; so may another session once s1 is gone (a stale claim), and the user always.
+    book.apply(TodoOp::Link { id: "DEC-002".into(), kind: LinkKind::Pr, target: "https://github.com/o/r/pull/4".into(), title: None }, &agent("s2"), &ctx()).unwrap();
     let gone = Ctx { live: Some(["s2".to_owned()].into()), ..ctx() };
     book.apply(TodoOp::Move { id: "DEC-002".into(), status: Some(Status::InReview), board: None, after: None, before: None, rank: None }, &agent("s2"), &gone).unwrap();
     book.apply(TodoOp::Done { id: "DEC-002".into(), note: None, proof: tested() }, &agent("s1"), &ctx()).unwrap();

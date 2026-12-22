@@ -14,12 +14,13 @@ pub const CLOSED_PR: &str = "its pull request was closed without a merge";
 impl TodoBook {
     /// Puts quiet steps in the archive: backlog or todo, not changed for
     /// `days` (of their board; 0: never) since the later of their last
-    /// change and the migration, not claimed, not blocked, no child that is
-    /// still open here. They stay in the book. Answers how many.
+    /// change and the migration, not claimed, not blocked, nothing open
+    /// waits for them, no child that is still open here. They stay in the book. Answers how many.
     pub fn archive(&mut self, now: u64, days: impl Fn(&str) -> u32) -> usize {
         let since = self.migration.as_ref().map_or(0, |m| m.ms);
         let key = |id: &str| parse_id(id).map_or_else(|| id.trim().to_ascii_uppercase(), |(p, n)| format_id(&p, n));
         let parents: BTreeSet<String> = self.todos.iter().filter(|t| !t.status.closed() && t.archived_ms.is_none()).filter_map(|t| t.parent.as_deref()).map(key).collect();
+        let waited: BTreeSet<String> = self.todos.iter().filter(|t| !t.status.closed()).flat_map(Todo::blocked_by).map(key).collect();
         let quiet = |t: &Todo| {
             let days = u64::from(days(&t.board));
             t.level == Level::Step
@@ -29,6 +30,7 @@ impl TodoBook {
                 && days > 0
                 && now >= t.updated_ms.max(since).saturating_add(days * DAY)
                 && !parents.contains(&key(&t.id))
+                && !waited.contains(&key(&t.id))
                 && !self.is_blocked(t)
         };
         let ids: BTreeSet<String> = self.todos.iter().filter(|t| quiet(t)).map(|t| t.id.clone()).collect();
@@ -53,19 +55,13 @@ impl TodoBook {
         self.migration = Some(Migration { ms: now, ..Default::default() });
     }
 
-    pub fn stuck(&self) -> Vec<&Todo> {
-        Vec::new()
-    }
-
     /// The pull requests (links) that steps in review wait for, in book order.
     pub fn awaited_prs(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for todo in self.todos.iter().filter(|t| t.level == Level::Step && t.status == Status::InReview) {
-            let checked = |target: &str| todo.proof.iter().any(|p| p.checked() && p.kind == "pr" && ops::pr_key(&p.target) == ops::pr_key(target));
-            for target in todo.prs().map(|l| &l.target).chain(todo.proof.iter().filter(|p| p.kind == "pr").map(|p| &p.target)) {
-                if !checked(target) && !out.contains(target) {
-                    out.push(target.clone());
-                }
+        for pr in self.todos.iter().filter(|t| t.level == Level::Step && t.status == Status::InReview).flat_map(Todo::pending_prs) {
+            let url = pr.url();
+            if !out.contains(&url) {
+                out.push(url);
             }
         }
         out

@@ -178,6 +178,10 @@ pub fn group_summary(book: &TodoBook, group: &str) -> Option<String> {
             "Agents: {}; close steps with proof; goals and requests are the user's (submit them for review).\n",
             if policy.agent_adds == AddPolicy::Proposed { "todos you add become proposals" } else { "add steps under a goal, request or step, propose your own ideas" }
         ));
+        let stuck = todos.iter().filter(|t| book.is_stuck(t)).count();
+        if stuck > 0 {
+            out.push_str(&format!("{stuck} step(s) in review wait for nobody (atelier todo list --stuck): close them with proof, give them an open pull request or move them back.\n"));
+        }
         // Goals and requests first: what the steps are for.
         let level = |t: &Todo| match t.level {
             Level::Goal => 0,
@@ -233,6 +237,10 @@ pub fn canvas_summary(book: &TodoBook, groups: &BTreeMap<String, String>) -> Str
         ));
     }
     let (proposed, review) = (book.todos.iter().filter(|t| t.status == Status::Proposed).count(), book.todos.iter().filter(|t| t.archived_ms.is_none() && book.waits_for_verdict(t)).count());
+    let stuck = book.stuck().len();
+    if stuck > 0 {
+        out.push_str(&format!("{stuck} step(s) in review wait for nobody (atelier todo list --stuck).\n"));
+    }
     if proposed + review > 0 {
         out.push_str(&format!("Waiting for the user: {proposed} proposal(s), {review} todo(s) in review.\n"));
     }

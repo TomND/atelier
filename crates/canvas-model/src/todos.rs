@@ -731,6 +731,36 @@ impl Todo {
         self.links.iter().filter(|l| l.kind == LinkKind::Pr)
     }
 
+    /// The pull requests it is linked to or has as a proof, each once, and
+    /// whether Atelier saw it merged for this todo.
+    pub fn pull_requests(&self) -> Vec<(crate::prs::PrRef, bool)> {
+        let mut out: Vec<(crate::prs::PrRef, bool)> = Vec::new();
+        let links = self.prs().map(|l| (&l.target, false));
+        for (target, checked) in links.chain(self.proof.iter().filter(|p| p.kind == "pr").map(|p| (&p.target, p.checked()))) {
+            let Ok(pr) = crate::prs::PrRef::parse(target) else { continue };
+            match out.iter_mut().find(|(known, _)| known.key() == pr.key()) {
+                Some((_, seen)) => *seen |= checked,
+                None => out.push((pr, checked)),
+            }
+        }
+        out
+    }
+
+    /// Those that nobody saw merged yet.
+    pub fn pending_prs(&self) -> Vec<crate::prs::PrRef> {
+        self.pull_requests().into_iter().filter(|(_, checked)| !checked).map(|(pr, _)| pr).collect()
+    }
+
+    /// The service marked it: its pull request was closed without a merge.
+    pub fn closed_pr(&self) -> bool {
+        self.blocked.as_deref().is_some_and(|b| b.starts_with(CLOSED_PR))
+    }
+
+    /// A step in review that nothing closes any more ([`TodoBook::stuck`]).
+    pub fn waits_for_nobody(&self) -> bool {
+        self.status == Status::InReview && self.archived_ms.is_none() && !self.level.peoples() && self.lane != Some(Lane::Show) && (self.pending_prs().is_empty() || self.closed_pr())
+    }
+
     /// The ids it is blocked by (open or not).
     pub fn blocked_by(&self) -> impl Iterator<Item = &str> {
         self.relations.iter().filter(|r| r.kind == RelKind::BlockedBy).map(|r| r.id.as_str())
@@ -1192,10 +1222,27 @@ impl TodoBook {
         self.todos.iter().filter(|t| t.level == Level::Step && t.status.open() && t.archived_ms.is_none() && t.parent.is_none()).collect()
     }
 
-    /// In review, and a person judges it: a goal, a request, or a step to
-    /// show.
+    /// A person judges it when it is finished: a goal, a request, or a step
+    /// to show (every todo of a book from before levels).
+    pub fn judged(&self, todo: &Todo) -> bool {
+        todo.level.peoples() || todo.lane == Some(Lane::Show) || self.version < 2
+    }
+
+    /// In review, and a person judges it.
     pub fn waits_for_verdict(&self, todo: &Todo) -> bool {
-        todo.status == Status::InReview && (todo.level.peoples() || todo.lane == Some(Lane::Show) || self.version < 2)
+        todo.status == Status::InReview && self.judged(todo)
+    }
+
+    /// Steps in review that nothing closes any more: no person judges them,
+    /// and no pull request of theirs is pending (none, or closed without a
+    /// merge: [`CLOSED_PR`]). Whoever plans the work closes them with proof,
+    /// gives them a pull request or puts them back.
+    pub fn stuck(&self) -> Vec<&Todo> {
+        self.todos.iter().filter(|t| self.is_stuck(t)).collect()
+    }
+
+    pub fn is_stuck(&self, todo: &Todo) -> bool {
+        self.version >= 2 && todo.waits_for_nobody()
     }
 
     /// What waits for the user: proposals (oldest first), what they judge,

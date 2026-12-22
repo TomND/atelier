@@ -262,6 +262,8 @@ pub fn check_proof(proof: Proof, facts: &Facts, now: u64) -> Result<Checked, Str
     if target.is_empty() || target.chars().count() > 1_000 || target.contains(char::is_control) {
         return Err(format!("a {kind} proof needs one line that says what it is"));
     }
+    // A pull request is checked as one, whatever it is called.
+    let kind = if web_link(&target) && crate::prs::PrRef::parse(&target).is_ok() { "pr".to_owned() } else { kind };
     let mut proof = Proof { kind, target, checked_ms: None, checked_by: None };
     let verified = |proof: Proof| Checked::Verified(Proof { checked_ms: Some(now), checked_by: Some(CHECKER.into()), ..proof });
     match proof.kind.as_str() {

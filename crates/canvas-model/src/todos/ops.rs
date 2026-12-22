@@ -562,6 +562,11 @@ fn clean_link(kind: LinkKind, target: &str) -> Result<(String, String), String> 
     }
 }
 
+/// Why a step is not put in review: nobody would look at it there.
+fn nothing_to_review(id: &str) -> String {
+    format!("{id} is a step without a pending pull request: nobody would look at it in review. Close it with proof: atelier todo done {id} --proof KIND:TARGET, or give its open pull request: atelier todo submit {id} --pr URL")
+}
+
 /// A pull request's key (`github.com/o/r#12`) from its link, for matching.
 pub(super) fn pr_key(text: &str) -> Option<String> {
     crate::prs::PrRef::parse(text).ok().map(|p| p.key())
@@ -610,12 +615,49 @@ impl TodoBook {
     /// it is kept (the service's size budget); its refusal changes nothing.
     pub fn apply_checked(&mut self, op: TodoOp, actor: &Actor, ctx: &Ctx, check: impl FnOnce(&TodoBook) -> Result<(), String>) -> Result<Applied, String> {
         let mut next = self.clone();
+        let applied = next.apply_here(op, actor, ctx)?;
+        check(&next)?;
+        *self = next;
+        Ok(applied)
+    }
+
+    /// Applies groups of operations on one copy of the book: a change of many
+    /// todos costs one copy and one `check`, not one for each. Each group is
+    /// all or nothing; a refused one says why and the others stay. When
+    /// `check` refuses the book, nothing changes.
+    pub fn apply_groups(&mut self, groups: Vec<Vec<TodoOp>>, actor: &Actor, ctx: &Ctx, check: impl FnOnce(&TodoBook) -> Result<(), String>) -> Result<Vec<Result<Vec<Applied>, String>>, String> {
+        let mut next = self.clone();
+        let mut kept: Vec<&Vec<TodoOp>> = Vec::new();
+        let mut results = Vec::new();
+        for group in &groups {
+            let result: Result<Vec<Applied>, String> = group.iter().map(|op| next.apply_here(op.clone(), actor, ctx)).collect();
+            if result.is_ok() {
+                kept.push(group);
+            } else {
+                // Half of it may be in the copy: the kept ones again on a new one.
+                next = self.clone();
+                for op in kept.iter().flat_map(|g| g.iter()) {
+                    next.apply_here(op.clone(), actor, ctx)?;
+                }
+            }
+            results.push(result);
+        }
+        if !kept.is_empty() {
+            check(&next)?;
+            *self = next;
+        }
+        Ok(results)
+    }
+
+    /// One operation on this very book (a refusal may leave half of it: only for a copy).
+    fn apply_here(&mut self, op: TodoOp, actor: &Actor, ctx: &Ctx) -> Result<Applied, String> {
+        let next = self;
         let mut applied = next.run(op, actor, ctx)?;
         // Columns whose ranks grew long are spread again.
         let changed: BTreeSet<&str> = applied.changed.iter().map(String::as_str).collect();
         let columns: BTreeSet<(String, Status, bool)> = next.todos.iter().filter(|t| changed.contains(t.id.as_str())).map(|t| (t.board.clone(), t.status, t.level == Level::Goal)).collect();
         for (board, status, goal) in columns {
-            next.tidy_ranks(&board, status, goal, &mut applied);
+            next.tidy_ranks(&board, status, goal);
         }
         next.rev += 1;
         let mut seen = BTreeSet::new();
@@ -626,8 +668,6 @@ impl TodoBook {
             todo.updated_ms = ctx.now;
             todo.archived_ms = None;
         }
-        check(&next)?;
-        *self = next;
         Ok(applied)
     }
 
@@ -698,9 +738,11 @@ impl TodoBook {
         rank_between(last, None)
     }
 
-    /// Spreads a column's ranks evenly again once one grew long.
-    fn tidy_ranks(&mut self, board: &str, status: Status, goal: bool, out: &mut Applied) {
-        let mut column: Vec<&Todo> = self.todos.iter().filter(|t| in_column(t, board, status, goal) && t.archived_ms.is_none()).collect();
+    /// Spreads a column's ranks evenly again once one grew long; the archived
+    /// ones too: new todos come after them. That is no change of the todos:
+    /// their time and their place in the archive stay.
+    fn tidy_ranks(&mut self, board: &str, status: Status, goal: bool) {
+        let mut column: Vec<&Todo> = self.todos.iter().filter(|t| in_column(t, board, status, goal)).collect();
         if !column.iter().any(|t| t.rank.len() > 24 || !valid_rank(&t.rank)) {
             return;
         }
@@ -712,7 +754,6 @@ impl TodoBook {
                 todo.rank = rank.clone();
             }
         }
-        out.changed.extend(ids.iter().cloned());
     }
 
     /// Moves todo `i` to `to` at the end of its column; the done time,
@@ -788,7 +829,7 @@ impl TodoBook {
     }
 
     /// `id` waits for `target`, directly or through other todos.
-    fn waits_for(&self, id: &str, target: &str) -> bool {
+    pub(super) fn waits_for(&self, id: &str, target: &str) -> bool {
         let (mut stack, mut seen) = (vec![id.to_owned()], BTreeSet::new());
         while let Some(current) = stack.pop() {
             if same_id(&current, target) {
@@ -1090,12 +1131,18 @@ impl TodoBook {
         let done_when = rules::clean_done(&new.done_when, &[])?;
         let policy = self.policy(&board);
         let why = new.why.as_deref().map(|w| clean_text(w, "reason")).transpose()?;
+        // Not asked for as a proposal: the answer says why it is one.
+        let mut because = String::new();
         let (status, proposal) = if new.propose || new.status == Some(Status::Proposed) {
             if !actor.is_person() && why.is_none() && requested_by.is_none() {
                 return Err("a proposal needs a reason: say why it is worth doing (--why)".into());
             }
             (Status::Proposed, Some(Proposal { why: why.unwrap_or_default(), ms: now }))
         } else if let Entry::Proposal(reason) = entry {
+            because = format!(" It is a proposal because {reason}.");
+            if level == Level::Step && parent.is_none() {
+                because.push_str(" To add a step to work on now, give its goal, request or step: --parent ID.");
+            }
             (Status::Proposed, Some(Proposal { why: why.unwrap_or(reason), ms: now }))
         } else if !actor.is_person() && policy.agent_adds == AddPolicy::Proposed {
             let why = why.unwrap_or_else(|| "added by an agent (this board makes agents' todos proposals)".into());
@@ -1156,7 +1203,7 @@ impl TodoBook {
         if status == Status::Proposed {
             let why = self.todos[i].proposal.as_ref().map(|p| p.why.clone()).unwrap_or_default();
             out.events.push(self.event("todo.proposed", i, actor, serde_json::json!({ "why": why })));
-            out.message = format!("Proposed {id} “{}” on {board_name:?}: the user accepts or declines it.", self.todos[i].title);
+            out.message = format!("Proposed {id} “{}” on {board_name:?}: the user accepts or declines it.{because}", self.todos[i].title);
         } else {
             if let (false, Some(asked)) = (actor.is_person(), &self.todos[i].requested_by) {
                 let text = format!("recorded for {}: {}", asked.person, asked.link);
@@ -1310,6 +1357,9 @@ impl TodoBook {
         if status != from {
             may(&self.todos[i], actor, ctx, Ask::Move(status))?;
             self.not_held_by_another(i, actor, ctx)?;
+            if status == Status::InReview && !actor.is_person() && !self.judged(&self.todos[i]) && self.todos[i].pending_prs().is_empty() {
+                return Err(nothing_to_review(&id));
+            }
         }
         if to.board.is_some() || to.after.is_some() || to.before.is_some() || to.rank.is_some() {
             may(&self.todos[i], actor, ctx, Ask::Edit)?;
@@ -1353,7 +1403,7 @@ impl TodoBook {
             };
             self.todos[i].rank = rank;
         }
-        self.tidy_ranks(&board, status, goal, out);
+        self.tidy_ranks(&board, status, goal);
         if status != from {
             if from == Status::Proposed && status.open() {
                 out.events.push(self.event("todo.accepted", i, actor, serde_json::json!({ "from": from.word(), "to": status.word() })));
@@ -1619,6 +1669,14 @@ impl TodoBook {
                     return Err(format!("{id} is claimed by {}: only that session (or the user) submits it", claim.by.label()));
                 }
                 let pr = pr.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(|p| clean_link(LinkKind::Pr, p)).transpose()?;
+                let judged = self.judged(&self.todos[i]);
+                if !judged {
+                    let seen = |url: &str| self.todos[i].pull_requests().iter().any(|(known, checked)| *checked && Some(known.key()) == pr_key(url));
+                    let given = pr.as_ref().is_some_and(|(url, _)| !seen(url));
+                    if !given && self.todos[i].pending_prs().is_empty() {
+                        return Err(nothing_to_review(&id));
+                    }
+                }
                 let summary = optional(summary.as_deref(), "summary")?;
                 let todo = &mut self.todos[i];
                 if let Some((url, short)) = &pr
@@ -1629,13 +1687,16 @@ impl TodoBook {
                     }
                     todo.links.push(Link { kind: LinkKind::Pr, target: url.clone(), title: short.clone() });
                 }
+                if pr.is_some() && todo.closed_pr() {
+                    todo.blocked = None;
+                }
                 if let Some(summary) = summary {
                     record(todo, actor, now, LogKind::Note, format!("submitted: {summary}"));
                 }
                 self.set_status(i, Status::InReview, None, actor, now);
                 let url = pr.as_ref().map(|(url, _)| url.clone()).unwrap_or_default();
                 out.events.push(self.event("todo.submitted", i, actor, json!({ "from": status.word(), "to": "in_review", "pr": url })));
-                out.message = format!("{id} is in review{}: the user marks it done (or its merged pull request does).", pr.map(|(_, short)| format!(" with {short}")).unwrap_or_default());
+                out.message = format!("{id} is in review{}: {}.", pr.map(|(_, short)| format!(" with {short}")).unwrap_or_default(), if judged { "the user judges it" } else { "it closes when its pull request is merged" });
             }
             TodoOp::Done { note, proof, .. } => {
                 may(&self.todos[i], actor, ctx, Ask::Close)?;
@@ -1808,7 +1869,7 @@ impl TodoBook {
             self.todos.push(todo);
         }
         for (status, goal) in statuses {
-            self.tidy_ranks(&board, status, goal, out);
+            self.tidy_ranks(&board, status, goal);
         }
         let count = |test: &dyn Fn(Status) -> bool| self.todos.iter().filter(|t| added.contains(&t.id) && test(t.status)).count();
         let board_name = self.board(&board).map(|b| b.name.clone()).unwrap_or_default();
