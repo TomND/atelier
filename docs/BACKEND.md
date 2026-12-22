@@ -553,7 +553,7 @@ pages; it does not act on requests yet.
 
 | Where | Addition | An older peer |
 |---|---|---|
-| `ServiceMsg::Works { json }` | `works::Msg`: `{"kind": "page", …}` (`WorksPage`: every factory of `canvas`, a small projection, never the stores; a window ignores the page of another canvas) or `{"kind": "answer", "request", "ok", "message"}` to the window that asked. A page waiting in a client's outbox is replaced by a newer one; an answer never is | a client without `CAP_WORKS` gets none and stays connected |
+| `ServiceMsg::Works { json }` | `works::Msg`: `{"kind": "page", …}` (`WorksPage`: every factory of `canvas`, a small projection, never the stores; each window gets the page of its own canvas, `more` counts the groups that did not fit; a page of another canvas marks the one shown as old) or `{"kind": "answer", "request", "ok", "message"}` to the window that asked. A page waiting in a client's outbox is replaced by a newer one; an answer never is | a client without `CAP_WORKS` gets none and stays connected |
 | `ClientMsg::Bus` | `{"action": "works", "request": <uuid>, "op": <works::Op>}` and `{"action": "sources", "request": <uuid>, "op": <works::SourceOp>}` | ignores unknown actions |
 | `Request` / `Response` | `SourceTickets { canvas, source }` and `SourceTicket { canvas, source, key }`, with answers of the same names | answers "does not support …" (this one too, until sources are there) |
 | `bus::Snapshot` | `rounds` (`RoundSummary`), `sources` (`SourceSummary`; absent: no sources) | absent |

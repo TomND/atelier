@@ -14,8 +14,10 @@ data! {
         pub canvas: String,
         /// The service's clock when it was sent (not a change of the page).
         pub sent_ms: u64,
-        /// At most 50, by name.
+        /// At most 50: connected factories, then plain groups, each by name.
         pub factories: Vec<FactoryPage>,
+        /// Groups that did not fit (connected factories come first).
+        pub more: u32,
         pub unconnected: Vec<Unconnected>,
     }
 
@@ -47,6 +49,12 @@ data! {
         /// One sentence.
         pub summary: String,
         pub fresh: Fresh,
+        /// What could not be read, a sentence each: with one, an empty list
+        /// of what went wrong does not say "nothing".
+        pub gaps: Vec<String>,
+        /// The todo book could not be read: requests, goals, results and
+        /// ideas are not known.
+        pub todos_unknown: bool,
         /// The open rounds, newest first (2).
         pub rounds: Vec<RoundView>,
         /// Finished work outside a round (20).

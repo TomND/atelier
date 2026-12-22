@@ -113,20 +113,25 @@ pub fn wish_key(report: &Report) -> String {
     format!("{}/{kind}:{id}", report.factory)
 }
 
-/// The thread of equal alerts: the same factory and title, where a number
-/// is as good as another ("Disk 97 % full", "Disk 99 % full").
+/// What makes a number before it a measure.
+const UNITS: [&str; 18] = ["%", "s", "ms", "sec", "seconds", "min", "minutes", "h", "hours", "days", "kb", "mb", "gb", "tb", "kib", "mib", "gib", "fps"];
+
+/// The thread of equal alerts: the same factory and title, where a measure
+/// is as good as another ("Disk 97 % full", "Disk 99 % full"). Any other
+/// number says which thing it is about ("Server 1 down", "Server 2 down")
+/// and stays: an alert in a thread of its own is always seen.
 pub fn alert_thread(report: &Report) -> String {
     let mut text = format!("{}\n{}\n", report.factory, report.kind);
-    let mut number = false;
-    for c in report.title.chars() {
-        if c.is_ascii_digit() {
-            if !number {
-                text.push('#');
-            }
-            number = true;
-        } else if !(number && matches!(c, '.' | ',')) {
-            number = false;
-            text.extend(c.to_lowercase());
+    let words: Vec<String> = report.title.split_whitespace().map(str::to_lowercase).collect();
+    for (i, word) in words.iter().enumerate() {
+        let after = word.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ','));
+        let number = word.starts_with(|c: char| c.is_ascii_digit());
+        let unit = |w: &str| UNITS.contains(&w.trim_end_matches(['.', ',', ':', ';', ')']));
+        let measure = number && if after.is_empty() { words.get(i + 1).is_some_and(|w| unit(w)) } else { unit(after) };
+        text.push(' ');
+        text.push_str(if measure { "#" } else { word });
+        if measure {
+            text.push_str(after);
         }
     }
     format!("alert:{:08x}", fnv(text.as_bytes()))

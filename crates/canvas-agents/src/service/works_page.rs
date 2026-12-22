@@ -15,15 +15,16 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use canvas_common::protocol::{Activity, CAP_WORKS, SessionSummary};
-use canvas_model::bus::{BusState, RouteGroup, Routing};
+use canvas_model::bus::{BusState, Local, PassiveSpec, PassiveState, RouteGroup, Routing};
 use canvas_model::reports::clean_line;
 use canvas_model::todos::{Level, Status, Todo, TodoBook};
 use canvas_model::works::{
-    AnsweredView, Ask, AskKind, FactoryPage, Finding, FindingLevel, Fresh, GoalLine, GoalView, Lane, LoopKind, LoopSource, LoopState, LoopView, Msg, NeedKind, NeedView, NoteState, PageSource, ReadyView, RequestView,
-    RuleView, RunState, RunView, TileBody, TileKind, TileView, Unconnected, VerdictKind, WorksPage, tiles,
+    AnsweredView, Ask, AskKind, FactoryPage, Finding, FindingLevel, Fresh, GoalLine, GoalView, Lane, LinkView, LoopKind, LoopSource, LoopState, LoopView, Msg, NeedKind, NeedView, NoteState, PageSource, PageTarget, ReadyView, RequestView,
+    RuleView, RunState, RunView, TileBody, TileKind, TileView, Unconnected, VerdictKind, WorksPage, WrongView, tiles,
 };
 
-use super::{Shared, lock, works};
+use super::factory_watch::{self, Watch};
+use super::{Client, Shared, lock, works};
 use crate::paths::now_ms;
 use crate::protocol::ServiceMsg;
 use crate::works::input::PageInput;
@@ -42,11 +43,16 @@ const MAX_FACTORIES: usize = 50;
 const MAX_LONG: usize = 50;
 const MAX_SHORT: usize = 20;
 const MAX_ROUNDS: usize = 2;
+/// All of it can be read: it is cut only when the whole page is too large.
+const MAX_WRONG: usize = 200;
 const MAX_LOOPS: usize = 100;
 const MAX_TILES: usize = 24;
 const MAX_STAGES: usize = 12;
 /// A rules file larger than this is not read.
 const MAX_RULES: u64 = 256 * 1024;
+
+/// The page of each canvas that a window shows.
+pub(super) type Pages = HashMap<String, Sent>;
 
 /// The page as it was sent last.
 #[derive(Default)]
@@ -98,6 +104,10 @@ fn without_times(page: &WorksPage) -> WorksPage {
         for link in &mut f.health.links {
             link.seen_ms = 0;
         }
+        // The window counts it from the next run (`calm::late_ms`).
+        for l in &mut f.loops {
+            l.late_ms = 0;
+        }
     }
     page
 }
@@ -108,14 +118,38 @@ pub(super) fn wake(shared: &Shared) {
     let _ = shared.works_wake.try_send(());
 }
 
-/// The page for a client that just connected.
-pub(super) fn message(shared: &Shared) -> ServiceMsg {
-    let made = lock(&shared.works).made_ms;
+/// The canvas of a window (until it told: the one opened last).
+fn routing_of(shared: &Shared, client: u64) -> Routing {
+    let own = lock(&shared.window_routing).get(&client).cloned();
+    let last = lock(&shared.routing).clone();
+    // Two windows on one canvas: what was told last is the newest.
+    own.filter(|r| r.canvas != last.canvas).unwrap_or(last)
+}
+
+/// A todo change of a window whose canvas is not the one the service works
+/// with: refused, never applied to the book of another canvas.
+pub(super) fn other_canvas(shared: &Shared, client: &Client, value: &serde_json::Value) -> bool {
+    if value["action"].as_str() != Some("todos") {
+        return false;
+    }
+    let Some(own) = lock(&shared.window_routing).get(&client.id).map(|r| r.canvas.clone()) else { return false };
+    let served = lock(&shared.routing).canvas.clone();
+    if own.is_empty() || own == served {
+        return false;
+    }
+    client.send(ServiceMsg::Error { id: None, message: "Todo change refused: another window opened another canvas, and the service works with that one now. Nothing was changed.".into() });
+    true
+}
+
+/// The page for a window that just connected or opened another canvas.
+pub(super) fn message(shared: &Shared, client: u64) -> ServiceMsg {
+    let routing = routing_of(shared, client);
+    let made = lock(&shared.works).get(&routing.canvas).map_or(0, |s| s.made_ms);
     if now_ms().saturating_sub(made) > POLL.as_millis() as u64 + 1_000 {
         // Nobody looked at it until now.
-        make(shared);
+        make(shared, &routing);
     }
-    lock(&shared.works).message()
+    lock(&shared.works).entry(routing.canvas).or_default().message()
 }
 
 pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
@@ -125,21 +159,31 @@ pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
             return;
         }
         let started = Instant::now();
-        let watched = lock(&shared.clients).values().any(|c| c.caps() & CAP_WORKS != 0);
-        if watched && make(&shared) {
-            let message = lock(&shared.works).message();
-            shared.broadcast(message);
+        let clients: Vec<Arc<Client>> = lock(&shared.clients).values().filter(|c| c.caps() & CAP_WORKS != 0).cloned().collect();
+        let mut canvases: BTreeMap<String, (Routing, Vec<Arc<Client>>)> = BTreeMap::new();
+        for client in clients {
+            let routing = routing_of(&shared, client.id);
+            canvases.entry(routing.canvas.clone()).or_insert_with(|| (routing, Vec::new())).1.push(client);
+        }
+        lock(&shared.works).retain(|canvas, _| canvases.contains_key(canvas));
+        for (canvas, (routing, clients)) in canvases {
+            if make(&shared, &routing) {
+                let message = lock(&shared.works).entry(canvas).or_default().message();
+                clients.iter().for_each(|c| {
+                    c.send(message.clone());
+                });
+            }
         }
         std::thread::sleep(GAP.saturating_sub(started.elapsed()));
     }
 }
 
 /// Makes the page as it is now: true when it changed enough to go out.
-fn make(shared: &Shared) -> bool {
+fn make(shared: &Shared, routing: &Routing) -> bool {
     let now = now_ms();
-    let routing = lock(&shared.routing).clone();
-    let inputs = inputs(shared, &routing, now);
-    let mut sent = lock(&shared.works);
+    let inputs = inputs(shared, routing, now);
+    let mut pages = lock(&shared.works);
+    let sent = pages.entry(routing.canvas.clone()).or_default();
     let page = page(&routing.canvas, &inputs, &mut sent.files, now);
     sent.take(page, now)
 }
@@ -147,11 +191,16 @@ fn make(shared: &Shared) -> bool {
 /// What the Keeper gives, and the groups it says nothing of.
 fn inputs(shared: &Shared, routing: &Routing, now: u64) -> Vec<PageInput> {
     let mut inputs = works::page_inputs(shared, now);
+    // The Keeper may know factories of other canvases too.
+    inputs.retain(|i| i.key == canvas_model::works::key(&routing.canvas, &i.group));
     let others: Vec<&RouteGroup> = routing.groups.iter().filter(|g| !inputs.iter().any(|i| i.group == g.id)).collect();
     if others.is_empty() {
         return inputs;
     }
-    let book = super::todos::view(shared, routing).unwrap_or_default();
+    // A canvas without an id has no book; one that cannot be read is not an empty one.
+    let book = if crate::doc::valid_canvas_id(&routing.canvas) { super::todos::view_of(shared, routing) } else { Some(TodoBook::default()) };
+    let watch = factory_watch::load(&shared.instance.home);
+    let local = Local::now();
     let bus = lock(&shared.bus).clone();
     let sessions: HashMap<String, SessionSummary> = routing
         .members
@@ -161,7 +210,7 @@ fn inputs(shared: &Shared, routing: &Routing, now: u64) -> Vec<PageInput> {
             lock(&shared.sessions).get(&native).cloned().map(|s| (id.clone(), s))
         })
         .collect();
-    let more: Vec<PageInput> = others.into_iter().map(|g| group_input(routing, g, &bus, &sessions, &book, now)).collect();
+    let more: Vec<PageInput> = others.into_iter().map(|g| group_input(routing, g, &Known { bus: &bus, sessions: &sessions, book: book.as_ref(), watch: &watch, local }, now)).collect();
     inputs.extend(more);
     inputs
 }
@@ -177,16 +226,51 @@ fn connected(input: &PageInput) -> bool {
     matches!(input.source, PageSource::Engine | PageSource::Watched)
 }
 
-/// The page of a group that has no factory: what works in it, and when its
-/// passive agents and automations run.
-fn group_input(routing: &Routing, group: &RouteGroup, bus: &BusState, sessions: &HashMap<String, SessionSummary>, book: &TodoBook, now: u64) -> PageInput {
+/// What the service knows of the groups that have no factory.
+struct Known<'a> {
+    bus: &'a BusState,
+    sessions: &'a HashMap<String, SessionSummary>,
+    /// `None`: it cannot be read.
+    book: Option<&'a TodoBook>,
+    watch: &'a Watch,
+    local: Local,
+}
+
+/// When a passive agent's own clock wakes it next (0: it has none, or it is
+/// paused or has ended), and when that is too late.
+fn due(spec: &PassiveSpec, state: &PassiveState, local: &Local, now: u64) -> (u64, u64) {
+    if spec.paused || state.status == "done" {
+        return (0, 0);
+    }
+    if spec.every_minutes > 0 {
+        let every = u64::from(spec.every_minutes) * 60_000;
+        let next = if state.last_every_ms > 0 { state.last_every_ms + every } else { 0 };
+        return (next, (every / 4).max(600_000));
+    }
+    let Some(at) = canvas_model::bus::parse_hhmm(&spec.daily_at) else { return (0, 0) };
+    let minutes = u64::from(local.hour) * 60 + u64::from(local.minute);
+    let midnight = (now - now % 60_000).saturating_sub(minutes * 60_000);
+    let today = midnight + u64::from(at) * 60_000;
+    (if state.last_daily == local.date() { today + DAY } else { today }, DAY / 4)
+}
+
+/// The page of a group that has no factory: what works in it, when its
+/// passive agents and automations run, and what went wrong with them.
+fn group_input(routing: &Routing, group: &RouteGroup, known: &Known, now: u64) -> PageInput {
+    let Known { bus, sessions, watch, local, .. } = known;
+    let none = TodoBook::default();
+    let book = known.book.unwrap_or(&none);
     let boards = book.group_board_ids(&group.id);
     let todos: Vec<Todo> = book.todos.iter().filter(|t| boards.contains(&t.board)).cloned().collect();
-    let mut runs = Vec::new();
+    let (mut runs, mut failed, mut wrong, mut gaps) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    if known.book.is_none() {
+        gaps.push("The todo book cannot be read.".to_owned());
+    }
     for (id, _) in routing.members.iter().filter(|(_, g)| **g == group.id) {
-        let Some(session) = sessions.get(id).filter(|s| s.activity == Activity::Working) else { continue };
+        let Some(session) = sessions.get(id).filter(|s| matches!(s.activity, Activity::Working | Activity::Failed)) else { continue };
         let todo = book.claimed_by_session(id);
-        runs.push(RunView {
+        let list = if session.activity == Activity::Working { &mut runs } else { &mut failed };
+        list.push(RunView {
             id: id.clone(),
             title: routing.names.get(id).cloned().unwrap_or_else(|| session.name.clone()),
             agent: routing.agent_of(id).unwrap_or_default(),
@@ -202,10 +286,16 @@ fn group_input(routing: &Routing, group: &RouteGroup, bus: &BusState, sessions: 
     for spec in routing.passive.iter().filter(|p| p.group == group.id && !p.canvas_wide) {
         let state = bus.passive.get(&spec.key).cloned().unwrap_or_default();
         let every = u64::from(spec.every_minutes) * 60_000;
-        let due = if spec.every_minutes > 0 { every } else if spec.daily_at.is_empty() { 0 } else { DAY };
-        let grace = (due / 4).max(600_000);
-        let late = if due > 0 && state.last_run_ms > 0 { now.saturating_sub(state.last_run_ms + due + grace) } else { 0 };
+        let ended = state.status == "done";
+        let (next, grace) = due(spec, &state, local, now);
+        // Its clock can go on while no run comes of it: the last run counts too.
+        let after_last = state.last_run_ms + if every > 0 { every } else { DAY };
+        let expected = if next > 0 { next.min(after_last) } else { after_last };
+        let late = if grace == 0 || state.last_run_ms == 0 { 0 } else { now.saturating_sub(expected + grace) };
         let mut when = Vec::new();
+        if ended {
+            when.push("ended".to_owned());
+        }
         if spec.every_minutes > 0 {
             when.push(format!("every {}", canvas_common::paths::format_age(0, every)));
         }
@@ -215,12 +305,21 @@ fn group_input(routing: &Routing, group: &RouteGroup, bus: &BusState, sessions: 
         if !spec.subscribe.is_empty() {
             when.push("on events".into());
         }
+        let failures = state.failures;
+        let target = PageTarget::Loop { id: spec.key.clone() };
+        if failures > 0 && !ended {
+            let why = clean_line(&state.last_error, 200);
+            let right = if failures > 1 { format!("{failures} times in a row") } else { String::new() };
+            wrong.push(WrongView { id: format!("loop:{}", spec.key), text: if why.is_empty() { format!("{} failed.", spec.name) } else { format!("{} failed: {why}", spec.name) }, right, at_ms: state.last_run_ms, target });
+        } else if late > 0 && state.last_run_ms > 0 {
+            wrong.push(WrongView { id: format!("loop:{}", spec.key), text: format!("{} did not run when it should.", spec.name), right: String::new(), at_ms: state.last_run_ms, target });
+        }
         loops.push(LoopView {
             id: spec.key.clone(),
             name: spec.name.clone(),
             source: LoopSource::Passive,
             state: match () {
-                _ if spec.paused => LoopState::Paused,
+                _ if spec.paused || ended => LoopState::Paused,
                 _ if state.failures > 0 => LoopState::Failed,
                 _ if state.last_run_ms == 0 => LoopState::New,
                 _ if late > 0 => LoopState::Late,
@@ -229,16 +328,36 @@ fn group_input(routing: &Routing, group: &RouteGroup, bus: &BusState, sessions: 
             late_ms: late,
             schedule: when.join(", "),
             last_ms: state.last_run_ms,
-            next_ms: if every > 0 && state.last_run_ms > 0 { state.last_run_ms + every } else { 0 },
+            next_ms: next,
             grace_ms: grace,
             last: if state.failures > 0 { state.last_error } else { state.headline },
             ..LoopView::default()
         });
     }
+    let mut unseen = 0;
     for auto in routing.automations.iter().filter(|a| a.group == group.id) {
-        // Its scheduler runs it: its own page has its results.
-        loops.push(LoopView { id: auto.name.clone(), name: auto.name.clone(), source: LoopSource::Automation, kind: LoopKind::Unknown, state: LoopState::Unknown, ..LoopView::default() });
+        // Its scheduler runs it: whether it was on time is not known here.
+        let seen = watch.automations.get(&auto.name).cloned().unwrap_or_default();
+        unseen += u32::from(seen.consecutive == 0 && seen.last_exit.is_none());
+        if seen.consecutive > 0 {
+            let why = clean_line(&seen.headline, 200);
+            let right = if seen.consecutive > 1 { format!("{} times in a row", seen.consecutive) } else { String::new() };
+            wrong.push(WrongView { id: format!("loop:{}", auto.name), text: if why.is_empty() { format!("{} failed.", auto.name) } else { format!("{} failed: {why}", auto.name) }, right, at_ms: seen.notified_ms, target: PageTarget::Loop { id: auto.name.clone() } });
+        }
+        loops.push(LoopView {
+            id: auto.name.clone(),
+            name: auto.name.clone(),
+            source: LoopSource::Automation,
+            kind: LoopKind::Unknown,
+            state: if seen.consecutive > 0 { LoopState::Failed } else { LoopState::Unknown },
+            last: seen.headline,
+            ..LoopView::default()
+        });
     }
+    if unseen > 0 {
+        gaps.push(if unseen == 1 { "The result of one automation is not known.".to_owned() } else { format!("The results of {unseen} automations are not known.") });
+    }
+    wrong.extend(failed.iter().map(|r: &RunView| WrongView { id: format!("run:{}", r.id), text: format!("{} stopped with an error.", r.title), right: String::new(), at_ms: r.seen_ms, target: PageTarget::Run { id: r.id.clone() } }));
     let folder = group.folder.clone().unwrap_or_default();
     PageInput {
         key: canvas_model::works::key(&routing.canvas, &group.id),
@@ -249,6 +368,10 @@ fn group_input(routing: &Routing, group: &RouteGroup, bus: &BusState, sessions: 
         unconnected: unconnected(&group.id, &group.name, &folder),
         folder,
         runs,
+        failed,
+        wrong,
+        gaps,
+        todos_unknown: known.book.is_none(),
         loops,
         todos,
         ..PageInput::default()
@@ -274,7 +397,8 @@ fn unconnected(group: &str, name: &str, folder: &str) -> Option<Unconnected> {
 /// The whole page, within its size.
 fn page(canvas: &str, inputs: &[PageInput], files: &mut Files, now: u64) -> WorksPage {
     let mut sorted: Vec<&PageInput> = inputs.iter().collect();
-    sorted.sort_by_key(|i| (i.name.to_lowercase(), i.key.clone()));
+    // What is cut is a plain group before it is a factory.
+    sorted.sort_by_key(|i| (!connected(i), i.name.to_lowercase(), i.key.clone()));
     let factories = sorted
         .iter()
         .take(MAX_FACTORIES)
@@ -285,7 +409,7 @@ fn page(canvas: &str, inputs: &[PageInput], files: &mut Files, now: u64) -> Work
         })
         .collect();
     files.forget();
-    let mut page = WorksPage { canvas: canvas.to_owned(), sent_ms: 0, factories, unconnected: sorted.iter().filter_map(|i| i.unconnected.clone()).collect() };
+    let mut page = WorksPage { canvas: canvas.to_owned(), sent_ms: 0, more: sorted.len().saturating_sub(MAX_FACTORIES) as u32, factories, unconnected: sorted.iter().filter_map(|i| i.unconnected.clone()).collect() };
     fit(&mut page);
     page
 }
@@ -293,7 +417,7 @@ fn page(canvas: &str, inputs: &[PageInput], files: &mut Files, now: u64) -> Work
 /// Cuts a page that is too large: first what tiles show, then what was
 /// handled, then the runs. The totals still count everything.
 fn fit(page: &mut WorksPage) {
-    let steps: [fn(&mut FactoryPage); 3] = [
+    let steps: [fn(&mut FactoryPage); 4] = [
         |f| {
             for tile in f.tiles.iter_mut().filter(|t| t.body != TileBody::Page) {
                 tile.body = TileBody::None;
@@ -305,6 +429,7 @@ fn fit(page: &mut WorksPage) {
             f.runs.clear();
             f.failed.truncate(3);
         },
+        |f| f.wrong.truncate(MAX_SHORT),
     ];
     for step in steps {
         if json(page).len() <= MAX_JSON {
@@ -356,7 +481,8 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
             note.try_it = try_it.clone();
         }
     }
-    let in_round = |id: &str| input.rounds.iter().any(|r| r.notes.iter().any(|n| n.todo == id));
+    // Only what a round of this page shows: the rest is ready beside it.
+    let in_round = |id: &str| rounds.iter().any(|r| r.notes.iter().any(|n| n.todo == id));
 
     let open_asks: Vec<&Ask> = input.asks.iter().filter(|a| a.answer.is_none() && !a.withdrawn).collect();
     let asked = |id: &str| open_asks.iter().any(|a| !id.is_empty() && a.new.todo == id);
@@ -510,7 +636,7 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
 
     let (needs, needs_total) = cut(&needs, MAX_LONG);
     let (ready, ready_total) = cut(&ready, MAX_SHORT);
-    let (wrong, wrong_total) = cut(&wrong, MAX_SHORT);
+    let (wrong, wrong_total) = cut(&wrong, MAX_WRONG);
     let (handled, handled_total) = cut(&input.handled, MAX_LONG);
     let (requests, requests_total) = cut(&requests, MAX_LONG);
     let (runs, runs_total) = cut(&input.runs, MAX_LONG);
@@ -518,6 +644,10 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
     let (waits, waits_total) = cut(&input.waits, MAX_LONG);
     let mut health = input.health.clone();
     health.repairs.truncate(MAX_SHORT);
+    if input.source == PageSource::Engine && !health.links.iter().any(|l| l.name == "keeper") {
+        // Nobody says that the Keeper is alive: that is not a good sign.
+        health.links.push(LinkView { name: "keeper".into(), ..LinkView::default() });
+    }
     FactoryPage {
         id: input.key.clone(),
         group: input.group.clone(),
@@ -528,6 +658,8 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         state: input.state,
         summary: input.summary.clone(),
         fresh: input.fresh,
+        gaps: input.gaps.clone(),
+        todos_unknown: input.todos_unknown,
         rounds,
         ready,
         ready_total,
@@ -780,9 +912,8 @@ fn pictures_inside(folder: &Path, body: TileBody) -> Result<TileBody, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use canvas_model::bus::{PassiveSpec, PassiveState};
     use canvas_model::todos::{Actor, Board, Proposal};
-    use canvas_model::works::{NewAsk, TileSpec, WrongView};
+    use canvas_model::works::{NewAsk, TileSpec};
 
     fn input() -> PageInput {
         PageInput { key: "paint".into(), group: "g1".into(), name: "Paint app".into(), source: PageSource::Engine, state: RunState::Running, ..PageInput::default() }
@@ -863,9 +994,9 @@ mod tests {
 
     #[test]
     fn bad_news_is_never_cut_in_silence() {
-        let input = PageInput { wrong: (0..80).map(|i| WrongView { id: format!("w{i}"), text: "It failed.".into(), at_ms: i, ..WrongView::default() }).collect(), ..input() };
+        let input = PageInput { wrong: (0..250).map(|i| WrongView { id: format!("w{i}"), text: "It failed.".into(), at_ms: i, ..WrongView::default() }).collect(), ..input() };
         let page = project(&input, 1_000);
-        assert_eq!((page.wrong.len(), page.wrong_total, page.wrong[0].id.as_str()), (20, 80, "w79"));
+        assert_eq!((page.wrong.len(), page.wrong_total, page.wrong[0].id.as_str()), (200, 250, "w249"));
     }
 
     #[test]
@@ -899,7 +1030,11 @@ mod tests {
         bus.passive.insert("k".into(), PassiveState { last_run_ms: 1, ..PassiveState::default() });
         let sessions = [("s1".to_owned(), SessionSummary { activity: Activity::Working, ..Default::default() }), ("s2".to_owned(), SessionSummary { activity: Activity::Idle, ..Default::default() })].into();
         let book = TodoBook { boards: vec![Board { id: "b".into(), canvas_groups: vec!["g1".into()], ..Board::default() }], todos: vec![Todo { board: "b".into(), created_by: Actor::agent("s1", "Main work"), ..todo("TB-1", Level::Step, Status::InReview) }], ..TodoBook::default() };
-        let input = group_input(&routing, &routing.groups[0], &bus, &sessions, &book, 2 * 3_600_000);
+        let watch = Watch::default();
+        let known = |book| Known { bus: &bus, sessions: &sessions, book, watch: &watch, local: Local { year: 2026, month: 11, day: 12, hour: 2, minute: 0 } };
+        let unread = project(&group_input(&routing, &routing.groups[0], &known(None), 2 * 3_600_000), 2 * 3_600_000);
+        assert!(unread.todos_unknown && unread.gaps.iter().any(|g| g == "The todo book cannot be read.") && unread.gaps.len() == 2, "{:?}", unread.gaps);
+        let input = group_input(&routing, &routing.groups[0], &known(Some(&book)), 2 * 3_600_000);
         assert!(!connected(&input));
         let page = project(&input, 2 * 3_600_000);
         assert_eq!((page.source, page.state, page.runs.len(), page.runs[0].title.as_str()), (PageSource::Group, RunState::Running, 1, "Main work"));
@@ -958,7 +1093,9 @@ mod tests {
         let routing = Routing { canvas: "c1".into(), groups: vec![RouteGroup { id: "g1".into(), name: "Todo bot".into(), folder: None }], passive: vec![PassiveSpec { key: "k".into(), name: "Triage".into(), group: "g1".into(), ..spec }], ..Routing::default() };
         let mut bus = BusState::default();
         bus.passive.insert("k".into(), state);
-        group_input(&routing, &routing.groups[0], &bus, &HashMap::new(), &TodoBook::default(), now)
+        let (watch, book, minutes) = (Watch::default(), TodoBook::default(), now / 60_000);
+        let local = Local { year: 2026, month: 11, day: 12, hour: (minutes / 60 % 24) as u16, minute: (minutes % 60) as u16 };
+        group_input(&routing, &routing.groups[0], &Known { bus: &bus, sessions: &HashMap::new(), book: Some(&book), watch: &watch, local }, now)
     }
 
     const HOUR: u64 = 3_600_000;
@@ -989,6 +1126,11 @@ mod tests {
         let old = || PassiveState { last_run_ms: HOUR, last_every_ms: HOUR, ..PassiveState::default() };
         assert_eq!(next(PassiveSpec { paused: true, ..hourly() }, old()), (0, LoopState::Paused, 0));
         assert_eq!(next(hourly(), PassiveState { status: "done".into(), ..old() }), (0, LoopState::Paused, 0), "it has ended");
+        // Daily at 10:00: today, and tomorrow once it ran.
+        let daily = || PassiveSpec { daily_at: "10:00".into(), ..PassiveSpec::default() };
+        let ran = |last_daily: &str| PassiveState { last_run_ms: 8 * HOUR, last_daily: last_daily.into(), ..PassiveState::default() };
+        assert_eq!(next(daily(), ran("2026-11-11")).0, 10 * HOUR);
+        assert_eq!(next(daily(), ran("2026-11-12")).0, 34 * HOUR);
     }
 
     #[test]
@@ -1020,7 +1162,7 @@ mod tests {
         let mut inputs: Vec<PageInput> = (0..60).map(group).collect();
         inputs.push(PageInput { name: "Zebra".into(), ..input() });
         let page = page("c1", &inputs, &mut Files::default(), 1_000);
-        assert_eq!((page.factories.len(), page.factories[0].name.as_str()), (50, "Zebra"));
+        assert_eq!((page.factories.len(), page.factories[0].name.as_str(), page.more), (50, "Zebra", 11));
     }
 
     #[test]

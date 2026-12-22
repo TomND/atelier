@@ -7,7 +7,7 @@
 
 use canvas_common::paths::format_age;
 
-use super::{DoneState, FactoryPage, FindingLevel, Fresh, LinkState, NeedKind, NeedView, NoteState, NoteView, PageSource, ReadyView, RunState, WrongView};
+use super::{DoneState, FactoryPage, FindingLevel, Fresh, LinkState, LoopView, NeedKind, NeedView, NoteState, NoteView, PageSource, ReadyView, RunState, WrongView};
 use crate::reports::clean_line;
 
 /// Most lines of a list on the calm view.
@@ -56,8 +56,11 @@ pub fn news(page: &FactoryPage, now: u64) -> News {
         && let Some(keeper) = page.health.links.iter().find(|l| l.name == "keeper")
     {
         let silent = now.saturating_sub(keeper.seen_ms);
-        if keeper.state == LinkState::Bad || keeper.old_after_ms > 0 && silent > keeper.old_after_ms {
-            return News::Late { since_ms: silent };
+        let late = keeper.old_after_ms > 0 && silent > keeper.old_after_ms;
+        if late || !matches!(keeper.state, LinkState::Ok | LinkState::Late) {
+            // Off, or a word of a newer version: nothing says that the page is of now.
+            let known = keeper.seen_ms > 0 && keeper.state != LinkState::Unknown || late && keeper.seen_ms > 0;
+            return if known { News::Late { since_ms: silent } } else { News::Unknown };
         }
     }
     News::Fresh
@@ -143,6 +146,25 @@ impl NeedKind {
     }
 }
 
+/// Starts of words that say: this costs money, takes something away or
+/// makes it public.
+const GRAVE: [&str; 24] = [
+    "buy", "purchas", "pay", "paid", "money", "cost", "price", "credit", "subscri", "euro", "dollar", "delet", "remov", "eras", "wipe", "discard", "overwrit", "purg", "publish", "releas", "deploy", "upload", "submit", "merge",
+];
+
+impl NeedView {
+    /// A choice that a person may give at a glance. An approval, one with a
+    /// difference or with no way back, and one about money, deletion or
+    /// publishing is read first: in doubt it is not simple.
+    pub fn simple(&self) -> bool {
+        let grave = |text: &str| {
+            let text = text.to_lowercase();
+            text.contains(['€', '$', '£']) || text.split(|c: char| !c.is_alphanumeric()).any(|w| GRAVE.iter().any(|g| w.starts_with(g)))
+        };
+        matches!(self.kind, NeedKind::Decide | NeedKind::Do) && self.undo && self.difference.is_empty() && ![&self.title, &self.reason, &self.no_answer].into_iter().chain(&self.choices).any(|t| grave(t))
+    }
+}
+
 /// The mark of a line of a goal's "done when".
 pub fn done_glyph(state: DoneState) -> &'static str {
     match state {
@@ -151,6 +173,13 @@ pub fn done_glyph(state: DoneState) -> &'static str {
         DoneState::Open => "○",
         _ => "?",
     }
+}
+
+/// How late a loop is at `now`: counted here, so the page does not change
+/// with every second that a loop is late.
+pub fn late_ms(l: &LoopView, now: u64) -> u64 {
+    let due = if l.next_ms > 0 { now.saturating_sub(l.next_ms.saturating_add(l.grace_ms)) } else { 0 };
+    due.max(l.late_ms)
 }
 
 /// The factory's word for a round.
@@ -173,6 +202,10 @@ pub struct Calm {
     pub needs_more: u32,
     pub wrong: Vec<WrongView>,
     pub wrong_more: u32,
+    /// What could not be read: the list of what went wrong may be short.
+    pub gaps: Vec<String>,
+    /// What needs the person is not fully known.
+    pub needs_unknown: bool,
     pub handled: String,
     pub goals: String,
 }
@@ -276,6 +309,7 @@ pub fn calm(page: &FactoryPage, now: u64) -> Calm {
             RunState::Stopped => Some("The factory is stopped.".to_owned()),
             RunState::Paused => Some("The factory is paused.".to_owned()),
             RunState::Unknown => Some("? The state of the factory is not known.".to_owned()),
+            _ if page.todos_unknown => Some("? The todo book cannot be read. What needs you is not fully known.".to_owned()),
             _ => None,
         },
     };
@@ -313,6 +347,7 @@ pub fn calm(page: &FactoryPage, now: u64) -> Calm {
     let rest = page.goals.iter().filter(|g| g.rests).count();
     let move_ = page.goals.len() - rest;
     let goals = match (move_, rest) {
+        (0, 0) if page.todos_unknown => "not known.".to_owned(),
         (0, 0) => "No goal is written yet.".to_owned(),
         (m, 0) => format!("{m} move{}.", if m == 1 { "s" } else { "" }),
         (0, r) => format!("{r} rest{}.", if r == 1 { "s" } else { "" }),
@@ -328,6 +363,8 @@ pub fn calm(page: &FactoryPage, now: u64) -> Calm {
         needs_more: needs - page.needs.len().min(LINES) as u32,
         wrong_more: wrong - wrongs.len().min(LINES) as u32,
         wrong: wrongs.into_iter().take(LINES).collect(),
+        gaps: page.gaps.iter().map(|g| clean_line(g, 200)).collect(),
+        needs_unknown: page.todos_unknown,
         handled,
         goals,
     }
@@ -362,13 +399,13 @@ fn brief(page: &FactoryPage, calm: &Calm, news: News, cut: Cut) -> String {
         News::Unknown => out.push("What follows can be old.".into()),
     }
     // A list: at most `most` lines, and how many are left out.
-    let mut list = |heading: &str, lines: Vec<String>, total: u32, most: usize, tail: &str| {
+    let mut list = |heading: &str, lines: Vec<String>, total: u32, most: usize, tail: &str, none: &str| {
         let mut part = vec![format!("## {heading}")];
         let shown = lines.len().min(most);
         part.extend(lines.iter().take(shown).map(|l| format!("- {}", words(l, cut.line))));
         let more = total - shown as u32;
         if total == 0 && tail.is_empty() {
-            part.push("nothing".into());
+            part.push(none.into());
         } else if more > 0 {
             part.push(format!("and {more} more"));
         }
@@ -380,18 +417,24 @@ fn brief(page: &FactoryPage, calm: &Calm, news: News, cut: Cut) -> String {
     for round in &calm.rounds {
         let lines: Vec<String> = round.ready.iter().map(|n| format!("▷ {} (ready to try)", n.words)).collect();
         let total = round.ready.len() as u32 + round.ready_more;
-        list(&round.title, lines, total, cut.ready, if round.counts.is_empty() && total == 0 { "no notes yet" } else { &round.counts });
+        list(&round.title, lines, total, cut.ready, if round.counts.is_empty() && total == 0 { "no notes yet" } else { &round.counts }, "nothing");
     }
     if !calm.ready.is_empty() {
-        list("Ready for you", calm.ready.iter().map(|r| format!("▷ {}", r.title)).collect(), calm.ready.len() as u32 + calm.ready_more, cut.ready, "");
+        list("Ready for you", calm.ready.iter().map(|r| format!("▷ {}", r.title)).collect(), calm.ready.len() as u32 + calm.ready_more, cut.ready, "", "nothing");
     }
     let needs = calm.needs.iter().map(|n| {
         let choices: Vec<String> = n.choices.iter().enumerate().map(|(i, c)| format!("{} {}", i + 1, clean_line(c, 60))).collect();
         if choices.is_empty() { n.title.clone() } else { format!("{} [{}]", n.title, choices.join(" / ")) }
     });
-    list("Needs you", needs.collect(), calm.needs.len() as u32 + calm.needs_more, cut.needs, "");
+    list("Needs you", needs.collect(), calm.needs.len() as u32 + calm.needs_more, cut.needs, "", if calm.needs_unknown { "not known" } else { "nothing" });
+    // What could not be read is said at every length.
+    let unread = match calm.gaps.len() {
+        0 => String::new(),
+        1 => format!("? {}", calm.gaps[0]),
+        n => format!("? {n} parts are not known."),
+    };
     let wrong = calm.wrong.iter().map(|w| if w.right.is_empty() { w.text.clone() } else { format!("{} ({})", w.text, w.right) });
-    list("Went wrong", wrong.collect(), calm.wrong.len() as u32 + calm.wrong_more, cut.wrong, "");
+    list("Went wrong", wrong.collect(), calm.wrong.len() as u32 + calm.wrong_more, cut.wrong, &unread, "nothing");
     if cut.handled {
         out.push(format!("## Handled without you\n{}", calm.handled));
     }

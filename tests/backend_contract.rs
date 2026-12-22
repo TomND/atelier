@@ -358,6 +358,16 @@ fn the_factory_page_reaches_only_clients_that_show_it() {
     };
     let page = next_page(&with, 15, &|p| !p.unconnected.is_empty()).expect("the page with the new group");
     assert_eq!((page.unconnected[0].name.as_str(), page.unconnected[0].group.as_str()), ("Weekly digest", "g1"));
+    // A second window opens another canvas: each gets the page of its own.
+    let other = open(CAP_WORKS);
+    let second = Routing { canvas: "c2".into(), groups: vec![RouteGroup { id: "g2".into(), name: "Paint app".into(), folder: None }], ..Default::default() };
+    other.tx.send(ClientMsg::Routing { json: serde_json::to_string(&second).unwrap() }).unwrap();
+    assert!(next_page(&other, 15, &|p| p.canvas == "c2" && p.factories.len() == 1).is_some());
+    let mut changed = routing.clone();
+    changed.groups.push(RouteGroup { id: "g3".into(), name: "Todo bot".into(), folder: None });
+    with.tx.send(ClientMsg::Routing { json: serde_json::to_string(&changed).unwrap() }).unwrap();
+    assert!(next_page(&with, 15, &|p| { assert_eq!(p.canvas, "c1"); p.factories.len() == 2 }).is_some());
+    assert!(next_page(&other, 3, &|p| p.canvas != "c2").is_none(), "never the page of the other window");
     assert!(next_page(&without, 3, &|_| true).is_none(), "a client without CAP_WORKS never gets it");
     let gone = loop {
         if let Err(e) = without.rx.try_recv() {

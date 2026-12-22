@@ -761,6 +761,22 @@ pub(super) fn view(shared: &Shared, routing: &Routing) -> Option<TodoBook> {
     hub.unreadable.is_none().then(|| hub.book.clone())
 }
 
+/// The book of any canvas, also of one that is not the routed one: the book
+/// held stays as it is, nothing is written (`None`: it cannot be read).
+pub(super) fn view_of(shared: &Shared, routing: &Routing) -> Option<TodoBook> {
+    if lock(&shared.routing).canvas == routing.canvas {
+        return view(shared, routing);
+    }
+    if !crate::doc::valid_canvas_id(&routing.canvas) {
+        return None;
+    }
+    let hub = lock(&shared.todos);
+    if hub.canvas == routing.canvas {
+        return hub.unreadable.is_none().then(|| hub.book.clone());
+    }
+    hub.load_book(&shared.instance.home, &routing.canvas).ok().map(|l| l.book)
+}
+
 /// What tells whether the book clients get changed (the canvas and the
 /// book's change count), without copying it.
 pub(super) fn stamp(shared: &Shared, routing: &Routing) -> Option<(String, u64)> {
