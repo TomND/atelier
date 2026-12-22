@@ -194,13 +194,15 @@ fn detail(app: &App, page: &FactoryPage, need: &NeedView, rows: &mut Rows) {
     }
     let mut all = buttons(need, true, rows.width);
     let ask = matches!(need.kind, NeedKind::Decide | NeedKind::Approve | NeedKind::Do | NeedKind::Unknown);
-    if ask {
+    if ask && !need.choices_only {
         all.push(Button::new("Ask back", Action::AskBack(need.id.clone())));
     }
     press(app, subject(need), all, rows);
     if ask {
         let undo = if need.undo { "You can undo this." } else { "This cannot be undone." };
         rows.whole(&if need.no_answer.is_empty() { undo.to_owned() } else { format!("With no answer: \"{}\" {undo}", clean_all(&need.no_answer)) }, fg(MUTED));
+    }
+    if ask && !need.choices_only {
         rows.gap();
         match app.works.notes.get(&need.id) {
             Some(note) => {
@@ -213,7 +215,8 @@ fn detail(app: &App, page: &FactoryPage, need: &NeedView, rows: &mut Rows) {
     rows.gap();
     // Who asks is the service's word, whatever the title says.
     let by = if need.by.is_empty() { "Asked by: not known".to_owned() } else { format!("Asked by {}", clean(&need.by)) };
-    rows.text(&format!("{by}, {} ago", format_age(need.at_ms, data::now(app))), fg(GRAY));
+    let age = if need.at_ms > 0 { format!(", {} ago", format_age(need.at_ms, data::now(app))) } else { String::new() };
+    rows.text(&format!("{by}{age}"), fg(GRAY));
     if need.holds_up > 0 {
         rows.text(&format!("Holds up {} step{}", need.holds_up, if need.holds_up == 1 { "" } else { "s" }), fg(GRAY));
     }

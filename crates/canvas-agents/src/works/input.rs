@@ -21,6 +21,9 @@ pub struct PageInput {
     pub fresh: Fresh,
     pub rounds: Vec<RoundView>,
     pub asks: Vec<Ask>,
+    /// Questions about tickets, which their source keeps (the service adds
+    /// them; one that is in `asks` too, by its key, is not shown twice).
+    pub source_asks: Vec<NeedView>,
     pub wrong: Vec<WrongView>,
     /// What could not be read, a sentence each (`FactoryPage::gaps`).
     pub gaps: Vec<String>,

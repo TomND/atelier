@@ -210,6 +210,8 @@ data! {
         pub difference: Vec<String>,
         /// The hard limits that a yes opens (`Unknown` is one): it is read first.
         pub stakes: Vec<Stake>,
+        /// It takes one of its choices only: no note, no question back.
+        pub choices_only: bool,
     }
 
     pub struct AnsweredView {

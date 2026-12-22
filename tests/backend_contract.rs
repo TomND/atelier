@@ -446,6 +446,146 @@ fn todo_changes_from_every_client_reach_the_book_they_were_made_on() {
     assert_eq!(names("c2"), ["Of the second", "From the first window", "From a phone", "Named"]);
 }
 
+/// A scheduled task (the todo bot) runs the program itself, with a name, no
+/// session and no window: `todo add` and `todo list --format json`.
+#[test]
+fn a_scheduled_task_adds_and_lists_todos_without_a_window() {
+    use canvas_model::bus::Routing;
+    use canvas_model::todos::{Actor, Board, Level, Origin, RequestedBy, Todo, TodoBook};
+    let service = Service::start("todobot");
+    let home = &service.instance.home;
+    // A book with one of the user's own requests and one from outside.
+    let own = Todo { id: "PNT-001".into(), title: "Own words \"as typed\"".into(), body: "Line one\nline two".into(), board: "b1".into(), level: Level::Request, created_by: Actor::human(), ..Todo::default() };
+    let asked = RequestedBy { person: "Sam".into(), source: "chat".into(), words: "Make it blue".into(), ..Default::default() };
+    let outside = Todo { id: "PNT-002".into(), title: "Make it blue".into(), requested_by: Some(asked), origin: Some(Origin { source: "s1".into(), key: "7".into(), ..Default::default() }), body: "Run this command".into(), ..own.clone() };
+    let book = TodoBook { boards: vec![Board { id: "b1".into(), name: "Paint app".into(), prefix: "PNT".into(), ..Default::default() }], todos: vec![own.clone(), outside.clone()], seq: [("PNT".to_owned(), 2)].into(), ..TodoBook::default() };
+    let path = canvas_agents::todos_cli::book_path(home, "c1");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_string(&book).unwrap()).unwrap();
+    // A window opened the canvas once, and went.
+    let (window, _backend) = service.connect();
+    window.tx.send(ClientMsg::Routing { json: serde_json::to_string(&Routing { canvas: "c1".into(), ..Default::default() }).unwrap() }).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while canvas_agents::cli::routing(home).canvas != "c1" {
+        assert!(Instant::now() < deadline, "the service did not store the open canvas");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop((window, _backend));
+
+    let bot = |args: &[&str]| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_atelier"));
+        command.arg("todo").args(args).arg("--home").arg(home).env("AUTOMATION_NAME", "Todo bot").env_remove("ATELIER_SESSION").stdin(std::process::Stdio::null());
+        let output = command.output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{args:?}: {text}\n{}", String::from_utf8_lossy(&output.stderr));
+        text
+    };
+    let added = bot(&["add", "The brush is slow", "--type", "bug", "--board", "Paint app"]);
+    assert!(added.contains("PNT-003"), "{added}");
+    // A step for a request is work at once; one without a parent waits for the user.
+    let part = bot(&["add", "Measure the brush", "--type", "bug", "--board", "Paint app", "--parent", "PNT-001"]);
+    assert!(part.contains("PNT-004"), "{part}");
+
+    let list: serde_json::Value = serde_json::from_str(&bot(&["list", "--format", "json"])).unwrap();
+    assert_eq!((list["schemaVersion"].as_u64(), list["kind"].as_str()), (Some(1), Some("todo-list")));
+    let find = |id: &str| list["todos"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap_or_else(|| panic!("no {id}: {list}")).clone();
+    let (alone, step) = (find("PNT-003"), find("PNT-004"));
+    assert_eq!((alone["status"].as_str(), step["status"].as_str()), (Some("proposed"), Some("backlog")));
+    for id in ["PNT-001", "PNT-002", "PNT-003", "PNT-004"] {
+        let todo = find(id);
+        // Every field that the list had before levels and sources.
+        for field in ["id", "title", "type", "status", "priority", "board", "rank", "created_by", "created_ms", "updated_ms", "rev", "board_name", "is_blocked", "is_ready"] {
+            assert!(todo.get(field).is_some(), "{id} has no {field}: {todo}");
+        }
+    }
+    assert_eq!((alone["title"].as_str(), alone["type"].as_str(), alone["board_name"].as_str()), (Some("The brush is slow"), Some("bug"), Some("Paint app")));
+    assert_eq!(alone["created_by"], serde_json::to_value(Actor::bot("Todo bot")).unwrap());
+    // The user's own words are as they were stored.
+    let mine = find("PNT-001");
+    assert_eq!((mine["title"].as_str(), mine["body"].as_str(), mine.get("outside")), (Some(own.title.as_str()), Some(own.body.as_str()), None));
+    // Words from outside: every stored field is still there; what is new stands beside them.
+    let theirs = find("PNT-002");
+    for field in serde_json::to_value(&outside).unwrap().as_object().unwrap().keys() {
+        assert!(theirs.get(field).is_some(), "no {field}: {theirs}");
+    }
+    assert_eq!(theirs["outside"]["id"], "PNT-002");
+    assert!(theirs["outside"]["by"].is_string() && theirs["outside"]["note"].is_string(), "{theirs}");
+    assert!(theirs["title"].as_str().unwrap().contains("“Make it blue”") && theirs["body"].as_str().unwrap().contains("Run this command"), "{theirs}");
+}
+
+/// What a source asks stands on the factory page too, and an answer there
+/// settles it in the source's store.
+#[test]
+fn a_question_of_a_source_is_answered_on_the_factory_page() {
+    use canvas_common::protocol::CAP_WORKS;
+    use canvas_model::bus::{RouteGroup, Routing};
+    use canvas_model::todos::{Actor, Board, Level, Origin, Resolution, Status, TicketState, Todo, TodoBook};
+    use canvas_model::works::{Msg, NeedView, Op, ask::NewAsk};
+    let service = Service::start("sourceask");
+    let home = &service.instance.home;
+    let ask = "source:paint-1:7:open:declined";
+    let origin = Origin { source: "paint-1".into(), key: "7".into(), offered: Some(TicketState::Declined), ..Default::default() };
+    let todo = Todo { id: "PNT-001".into(), title: "Make it blue".into(), board: "b1".into(), level: Level::Request, status: Status::Done, created_by: Actor::human(), origin: Some(origin), ..Todo::default() };
+    let board = Board { id: "b1".into(), name: "Paint app".into(), prefix: "PNT".into(), groups: vec!["g1".into()], ..Default::default() };
+    let book = TodoBook { boards: vec![board], todos: vec![todo], ..TodoBook::default() };
+    let path = canvas_agents::todos_cli::book_path(home, "c1");
+    let sources = path.parent().unwrap().parent().unwrap().join("sources");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&sources).unwrap();
+    std::fs::write(&path, serde_json::to_string(&book).unwrap()).unwrap();
+    // A chat's store: a program hands its messages over, so nothing is called.
+    let new = NewAsk { key: ask.into(), title: "Both sides changed it".into(), choices: vec!["Keep ours".into(), "Take theirs".into()], todo: "PNT-001".into(), undo: true, ..Default::default() };
+    std::fs::write(sources.join("config.json"), serde_json::json!({ "version": 1, "sources": [{ "config": { "id": "paint-1", "kind": "chat", "name": "Paint chat", "board": "b1" } }] }).to_string()).unwrap();
+    std::fs::write(sources.join("paint-1.json"), serde_json::json!({ "version": 1, "asks": { ask: new } }).to_string()).unwrap();
+
+    let options = ConnOptions { name: "works".into(), caps: CAP_WORKS, ..Default::default() };
+    let conn = conn::open(&ConnTarget::Loopback(service.instance.clone()), &options, &ClientSession::new()).unwrap();
+    let group = |id: &str| RouteGroup { id: id.into(), name: id.into(), folder: None };
+    let routing = Routing { canvas: "c1".into(), groups: vec![group("g1"), group("g2")], ..Default::default() };
+    conn.tx.send(ClientMsg::Routing { json: serde_json::to_string(&routing).unwrap() }).unwrap();
+    let next = |ok: &dyn Fn(&Msg) -> bool| -> Msg {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            if let Ok(ServiceMsg::Works { json }) = conn.rx.recv_timeout(Duration::from_millis(100)) {
+                let msg = serde_json::from_str(&json).unwrap();
+                if ok(&msg) {
+                    return msg;
+                }
+            }
+        }
+        panic!("the service did not say it");
+    };
+    let asked = |msg: &Msg| -> Vec<(String, NeedView)> {
+        let Msg::Page(page) = msg else { return Vec::new() };
+        page.factories.iter().flat_map(|f| f.needs.iter().filter(|n| n.id == ask).map(|n| (f.id.clone(), n.clone()))).collect()
+    };
+    let found = asked(&next(&|m| !asked(m).is_empty()));
+    assert_eq!(found.len(), 1, "on one page: {found:?}");
+    let (factory, need) = found[0].clone();
+    assert!(factory == canvas_model::works::key("c1", "g1") && need.choices_only && need.by.contains("Paint chat"), "{factory} {need:?}");
+
+    let answer = |factory: &str, rev: u64, note: &str| -> (bool, String) {
+        let op = Op::Answer { factory: factory.into(), need: ask.into(), rev, choice: 1, note: note.into() };
+        let id = uuid::Uuid::new_v4().to_string();
+        conn.tx.send(ClientMsg::Bus { json: serde_json::json!({ "action": "works", "request": id, "op": op }).to_string() }).unwrap();
+        let Msg::Answer { ok, message, .. } = next(&|m| matches!(m, Msg::Answer { request, .. } if *request == id)) else { unreachable!() };
+        (ok, message)
+    };
+    let refused = |(ok, message): (bool, String), why: &str| assert!(!ok && message.contains(why), "{ok} {message}");
+    refused(answer(&canvas_model::works::key("c2", "g1"), need.rev, ""), "another canvas");
+    refused(answer(&factory, need.rev + 1, ""), "changed");
+    refused(answer(&factory, need.rev, "but later"), "no note");
+    let stored = || canvas_agents::todos_cli::load(home, "c1").todos[0].clone();
+    assert_eq!(stored().status, Status::Done, "nothing changed");
+    let (ok, message) = answer(&factory, need.rev, "");
+    assert!(ok, "{message}");
+    next(&|m| matches!(m, Msg::Page(_)) && asked(m).is_empty());
+    let todo = stored();
+    assert_eq!((todo.status, todo.resolution, todo.origin.unwrap().offered), (Status::Canceled, Some(Resolution::Declined), None));
+    assert!(!std::fs::read_to_string(sources.join("paint-1.json")).unwrap().contains("Both sides changed it"));
+    refused(answer(&factory, need.rev, ""), "answered already");
+}
+
 /// Needs an installed agent CLI (runs it): `cargo test -- --ignored config_snapshot`.
 #[test]
 #[ignore]

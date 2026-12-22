@@ -151,6 +151,18 @@ fn only_a_simple_choice_is_answered_in_the_calm_view() {
 }
 
 #[test]
+fn a_question_that_takes_choices_only_offers_nothing_else() {
+    let ask = NeedView { choices_only: true, at_ms: 0, by: "the source “Paint issues”".into(), ..need("source:s1:7:open:done", NeedKind::Decide) };
+    let (mut app, sent) = shown(vec![with_needs(vec![ask])]);
+    go(&mut app, Screen::Needs, "source:s1:7:open:done");
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("Asked by the source “Paint issues”") && !text.contains(" ago") && !text.contains("Ask back") && !text.contains("Add a note"), "{text}");
+    key(&mut app, KeyCode::Char('2'));
+    let sent = ops(&sent);
+    assert_eq!((sent.len(), sent[0].0["need"].as_str(), sent[0].0["choice"].as_u64()), (1, Some("source:s1:7:open:done"), Some(1)));
+}
+
+#[test]
 fn a_form_stays_with_its_factory() {
     let (mut app, sent) = shown(vec![demo::paint_app(), demo::todo_bot()]);
     run(&mut app, Action::AddNote("r2".into()));

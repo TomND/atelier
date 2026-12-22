@@ -19,11 +19,12 @@ use canvas_model::bus::{BusState, Local, PassiveSpec, PassiveState, RouteGroup, 
 use canvas_model::reports::clean_line;
 use canvas_model::todos::{Level, Status, Todo, TodoBook};
 use canvas_model::works::{
-    AnsweredView, Ask, AskKind, FactoryPage, Finding, FindingLevel, Fresh, GoalLine, GoalView, Lane, LinkView, LoopKind, LoopSource, LoopState, LoopView, Msg, NeedKind, NeedView, NoteState, PageSource, PageTarget, ReadyView, RequestView,
+    AnsweredView, Ask, AskKind, FactoryPage, Finding, FindingLevel, Fresh, GoalLine, GoalView, Lane, LinkView, LoopKind, LoopSource, LoopState, LoopView, Msg, NeedKind, NeedView, NoteState, Op, PageSource, PageTarget, ReadyView, RequestView,
     RuleView, RunState, RunView, TileBody, TileKind, TileView, Unconnected, VerdictKind, WorksPage, WrongView, tiles,
 };
 
 use super::factory_watch::{self, Watch};
+use super::sources::Questions;
 use super::{Client, Shared, lock, works};
 use crate::paths::now_ms;
 use crate::protocol::ServiceMsg;
@@ -113,7 +114,6 @@ fn without_times(page: &WorksPage) -> WorksPage {
 }
 
 /// Something on the page changed: it goes out soon.
-#[allow(dead_code)] // The Keeper calls it.
 pub(super) fn wake(shared: &Shared) {
     let _ = shared.works_wake.try_send(());
 }
@@ -173,8 +173,72 @@ fn make(shared: &Shared, routing: &Routing) -> bool {
     sent.take(page, now)
 }
 
-/// What the Keeper gives, and the groups it says nothing of.
+/// Every group's input, with what the sources ask about its requests.
 fn inputs(shared: &Shared, routing: &Routing, now: u64) -> Vec<PageInput> {
+    let mut inputs = group_inputs(shared, routing, now);
+    if crate::doc::valid_canvas_id(&routing.canvas) {
+        source_needs(&mut inputs, super::sources::questions(shared, &routing.canvas).as_deref());
+    }
+    inputs
+}
+
+/// Puts each question of a source on the page of the group whose todos have
+/// its request: on one page, and not beside the same ask of the Keeper.
+/// `None`: the sources cannot be read.
+fn source_needs(inputs: &mut [PageInput], sources: Option<&[Questions]>) {
+    let Some(sources) = sources else {
+        inputs.iter_mut().for_each(|i| i.gaps.push("The sources of requests cannot be read.".into()));
+        return;
+    };
+    let mut order: Vec<usize> = (0..inputs.len()).collect();
+    order.sort_by_key(|i| !connected(&inputs[*i]));
+    for source in sources {
+        let name = clean_line(&source.name, 80);
+        if source.unknown {
+            for input in inputs.iter_mut().filter(|i| i.todos.iter().any(|t| t.board == source.board)) {
+                input.gaps.push(format!("What the source “{name}” asks is not known: it cannot be read."));
+            }
+        }
+        for ask in &source.asks {
+            if inputs.iter().any(|i| i.asks.iter().any(|a| a.new.key == ask.key)) {
+                continue;
+            }
+            let Some(at) = order.iter().find(|i| inputs[**i].todos.iter().any(|t| t.id == ask.todo)) else { continue };
+            let asked = Ask { id: ask.key.clone(), rev: super::sources::rev_of(ask), by: format!("the source “{name}”"), new: ask.clone(), ..Ask::default() };
+            inputs[*at].source_asks.push(NeedView { choices_only: true, ..ask_need(&asked).1 });
+        }
+    }
+}
+
+/// A window's operation on a factory (`{"action": "works", "request": …,
+/// "op": …}`). Taken here: the answer to a question that a source keeps. All
+/// others are the Keeper's (false: nothing was done).
+pub(super) fn action(shared: &Shared, client: &Client, value: &serde_json::Value) -> bool {
+    if value["action"].as_str() != Some("works") {
+        return false;
+    }
+    let Ok(Op::Answer { factory, need, rev, choice, note }) = serde_json::from_value::<Op>(value["op"].clone()) else { return false };
+    if !need.starts_with("source:") {
+        return false;
+    }
+    let routing = lock(&shared.routing).clone();
+    let result = match () {
+        _ if !routing.groups.iter().any(|g| canvas_model::works::key(&routing.canvas, &g.id) == factory) => Err("Another window opened another canvas, and the service works with that one now. Nothing was changed.".to_owned()),
+        _ if !note.trim().is_empty() => Err("This question takes no note. Nothing was changed.".to_owned()),
+        _ => super::sources::answer_on_page(shared, &routing.canvas, &need, rev, choice),
+    };
+    let (ok, message) = match result {
+        Ok(message) => (true, message),
+        Err(why) => (false, why),
+    };
+    let answer = Msg::Answer { request: value["request"].as_str().unwrap_or_default().to_owned(), ok, message };
+    client.send(ServiceMsg::Works { json: serde_json::to_string(&answer).unwrap_or_default() });
+    wake(shared);
+    true
+}
+
+/// What the Keeper gives, and the groups it says nothing of.
+fn group_inputs(shared: &Shared, routing: &Routing, now: u64) -> Vec<PageInput> {
     let mut inputs = works::page_inputs(shared, now);
     // The Keeper may know factories of other canvases too.
     inputs.retain(|i| i.key == canvas_model::works::key(&routing.canvas, &i.group));
@@ -509,6 +573,8 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
             _ => {}
         }
     }
+    // Beside the request's own state: it can still be judged.
+    needs.extend(input.source_asks.iter().map(|n| (u8::from(n.kind == NeedKind::Approve), n.clone())));
     needs.extend(input.messages.iter().map(|m| (4, NeedView { kind: NeedKind::Message, ..m.clone() })));
     needs.extend(input.loops.iter().filter(|l| l.keep_it).map(|l| {
         (
@@ -955,6 +1021,30 @@ mod tests {
         // PA-2 is what "early" asks about; PA-5 is judged by the factory's checker.
         assert_eq!(ids, ["early", "late", "go", "PA-4", "PA-3", "m", "l"]);
         assert_eq!((page.needs_total, page.needs[4].reason.as_str()), (7, "It is slow."));
+    }
+
+    #[test]
+    fn a_question_of_a_source_stands_on_one_page_one_time() {
+        let ask = |key: &str, todo: &str| NewAsk { key: key.into(), title: "It has two states".into(), choices: vec!["Keep ours".into(), "Take theirs".into()], todo: todo.into(), undo: true, ..NewAsk::default() };
+        let shared = || vec![Todo { board: "b".into(), ..todo("P-1", Level::Request, Status::InReview) }];
+        let plain = PageInput { key: "g2".into(), group: "g2".into(), source: PageSource::Group, todos: shared(), ..PageInput::default() };
+        let mut inputs = vec![plain, PageInput { todos: shared(), ..input() }];
+        let source = |asks: Vec<NewAsk>, unknown: bool| [Questions { name: "Paint issues".into(), board: "b".into(), asks, unknown }];
+        source_needs(&mut inputs, Some(&source(vec![ask("source:s1:7:open:done", "P-1"), ask("source:s1:8:open:done", "P-9")], false)));
+        assert_eq!(inputs.iter().map(|i| i.source_asks.len()).collect::<Vec<_>>(), [0, 1], "the factory's page before a plain group's");
+        let page = project(&inputs[1], 1_000);
+        let need = page.needs.iter().find(|n| n.id == "source:s1:7:open:done").unwrap();
+        assert!(need.choices_only && need.rev > 0 && need.by.contains("Paint issues") && need.todo == "P-1", "{need:?}");
+        assert_eq!(page.ready.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["P-1"], "the request can still be judged");
+        // Once the Keeper has the same ask, only its own shows.
+        let taken = Ask { id: "a1".into(), new: ask("source:s1:7:open:done", "P-1"), ..Ask::default() };
+        let mut inputs = vec![PageInput { todos: shared(), asks: vec![taken], ..input() }];
+        source_needs(&mut inputs, Some(&source(vec![ask("source:s1:7:open:done", "P-1")], false)));
+        assert_eq!(project(&inputs[0], 1_000).needs.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["a1"]);
+        // What cannot be read is not "nothing".
+        source_needs(&mut inputs, Some(&source(Vec::new(), true)));
+        source_needs(&mut inputs, None);
+        assert_eq!(inputs[0].gaps.len(), 2, "{:?}", inputs[0].gaps);
     }
 
     #[test]

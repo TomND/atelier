@@ -686,6 +686,25 @@ fn a_person_approves_the_exact_text_of_a_comment_with_links() {
 }
 
 #[test]
+fn an_answer_on_the_factory_page_settles_the_question_as_it_was_seen() {
+    let stage = both_changed();
+    let seen = questions_of(&lock(&stage.hub)).unwrap().remove(0);
+    let ask = seen.asks[0].clone();
+    assert_eq!((seen.unknown, ask.todo.as_str()), (false, "WRK-001"));
+    let answer = |rev: u64| stage.world(|w| answer_seen(&stage.hub, &stage.home.0, w, &ask.key, rev, 1));
+    assert!(answer(rev_of(&ask) + 1).unwrap_err().contains("changed"));
+    assert_eq!(stage.open_asks().len(), 1);
+    answer(rev_of(&ask)).unwrap();
+    assert_eq!((stage.todo("WRK-001").status, stage.open_asks().len()), (Status::Canceled, 0));
+    assert!(answer(rev_of(&ask)).unwrap_err().contains("answered already"));
+    // A store that cannot be read is not one without questions.
+    lock(&stage.hub).boards.get_mut(&stage.source).unwrap().locked = Some((SourceState::Newer, "newer".into()));
+    assert!(questions_of(&lock(&stage.hub)).unwrap()[0].unknown);
+    lock(&stage.hub).locked = Some((SourceState::Newer, "newer".into()));
+    assert_eq!(questions_of(&lock(&stage.hub)), None);
+}
+
+#[test]
 fn a_comment_with_links_holds_only_public_web_pages() {
     let links: Vec<String> = [
         "https://example.org/pr/4", "C:\\work\\a.txt", "/home/ana/b", "file:///x", "http://localhost:8080/x", "http://192.168.0.7/x", "http://[::1]/x", "https://build.internal/7", "https://nas/x", "https://ana:pw@example.org/x",

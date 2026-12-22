@@ -704,6 +704,15 @@ when only times moved. `.canvas/factory.yaml` of a group that is no factory come
 as `unconnected`. HTML tiles and pictures are read by the client with `ReadBytes`
 when they are on its screen, once for each version.
 
+**Questions of sources** stay in their source's store and also stand on the page
+(`works_page::source_needs`): on the page of the first group, connected factories
+first, whose todos have the ask's request; one whose `key` the Keeper has among
+its asks too is not shown twice. `NeedView::choices_only` says that such a
+question takes no note and no question back. Its answer is `works` `answer` with
+the ask's key (`source:…`) as `need`: `works_page::action` takes these, refuses
+one for a group of another canvas or for a question that changed (`rev`), and
+settles it as Tasks does (`sources::link::answered`).
+
 **Questions of agents**: `atelier ask` posts the inbox event `canvas.ask` (`{"op":
 "new" \| "list" \| "show" \| "withdraw", …}`), as `atelier todo` does.
 
