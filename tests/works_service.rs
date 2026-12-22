@@ -97,7 +97,7 @@ fn a_worker_lives_through_a_restart_of_the_service_and_starts_once() {
     let routing = json!({ "canvas": CANVAS, "groups": [{ "id": "g1", "name": "Paint", "folder": folder.display().to_string() }], "members": {}, "names": {}, "no_messages": [], "passive": [] });
     conn.tx.send(ClientMsg::Routing { json: routing.to_string() }).unwrap();
     send(&conn, json!({ "action": "todos", "op": { "op": "add_board", "name": "Paint", "prefix": "PNT", "parent": null, "groups": ["g1"], "x": null, "y": null } }));
-    send(&conn, json!({ "action": "todos", "op": { "op": "add", "board": "PNT", "title": "Paint the fence blue", "status": "todo" } }));
+    send(&conn, json!({ "action": "todos", "op": { "op": "add", "board": "PNT", "title": "Paint the fence blue", "status": "todo", "level": "step" } }));
     let fingerprint = world::to_approve(&folder).unwrap().2;
     send(&conn, json!({ "action": "works", "request": "one", "op": { "op": "connect", "group": "g1", "fingerprint": fingerprint } }));
 
