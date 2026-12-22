@@ -6,7 +6,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -54,6 +54,8 @@ pub(super) struct Works {
     waiting: Mutex<Option<Receiver<Job>>>,
     busy: OnceLock<Arc<AtomicBool>>,
     now: Mutex<Arc<Factories>>,
+    /// Rises when more than times changed in `now`.
+    version: AtomicU64,
     /// Wakes the thread of the watch entry.
     watch: (Sender<()>, Receiver<()>),
 }
@@ -61,7 +63,7 @@ pub(super) struct Works {
 impl Default for Works {
     fn default() -> Works {
         let (jobs, waiting) = unbounded();
-        Works { jobs, waiting: Mutex::new(Some(waiting)), busy: OnceLock::new(), now: Mutex::new(Arc::new(Factories { unread: "the factories are not read yet".into(), ..Factories::default() })), watch: bounded(1) }
+        Works { jobs, waiting: Mutex::new(Some(waiting)), busy: OnceLock::new(), now: Mutex::new(Arc::new(Factories { unread: "the factories are not read yet".into(), ..Factories::default() })), version: AtomicU64::new(0), watch: bounded(1) }
     }
 }
 
@@ -74,7 +76,7 @@ pub(super) fn run(shared: Arc<Shared>) {
     let _ = shared.works.busy.set(host.busy.clone());
     let mut next = Instant::now();
     loop {
-        *lock(&shared.works.now) = Arc::new(host.all());
+        publish(&shared, &host);
         // Without a factory the thread sleeps.
         let job = if host.any() { jobs.recv_deadline(next) } else { jobs.recv().map_err(|_| RecvTimeoutError::Disconnected) };
         let done = catch_unwind(AssertUnwindSafe(|| match job {
@@ -99,6 +101,15 @@ pub(super) fn run(shared: Arc<Shared>) {
             }
             Err(_) => log(&shared.instance, "factories: an error in Atelier ended one job"),
         }
+    }
+}
+
+/// What the page reads, after each tick and each job.
+fn publish(shared: &Shared, host: &Host) {
+    let new = Arc::new(host.all());
+    let old = std::mem::replace(&mut *lock(&shared.works.now), new.clone());
+    if !new.same(&old) {
+        shared.works.version.fetch_add(1, Ordering::Relaxed);
     }
 }
 
