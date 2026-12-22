@@ -695,7 +695,7 @@ fn starting_a_session_on_a_todo_opens_the_new_session_dialog_prefilled() {
     rig.app.doc.groups[0].h = 40;
     flows::run(&mut rig.app, Action::StartSession("WI-004".into()));
     let Some(Modal::NewSession(dialog)) = rig.app.modals.last() else { panic!("the new-session dialog") };
-    assert_eq!(dialog.prompt.text, "Work on WI-004 (Docs for the Tasks space). Run `atelier todo show WI-004`, then `atelier todo claim WI-004`.");
+    assert_eq!(dialog.prompt.text, "Work on WI-004: read it with `atelier todo show WI-004`, then run `atelier todo claim WI-004`.");
     assert_eq!(dialog.name.text, "WI-004 Docs for the Tasks space");
     assert_eq!(dialog.group.as_deref(), Some("g-demo"), "the board's linked group");
     assert_eq!(dialog.at.map(|(x, y)| rig.app.doc.group_at(x, y).map(|g| g.id.clone())), Some(Some("g-demo".into())));
@@ -704,7 +704,13 @@ fn starting_a_session_on_a_todo_opens_the_new_session_dialog_prefilled() {
     rig.app.modals.clear();
     flows::run(&mut rig.app, Action::StartSession("DEC-003".into()));
     let Some(Modal::NewSession(dialog)) = rig.app.modals.last() else { panic!("the new-session dialog") };
-    assert!(dialog.prompt.text.starts_with("Work on DEC-003 (Crash when a chunk header is truncated)."));
+    assert!(dialog.prompt.text.starts_with("Work on DEC-003: read it with `atelier todo show DEC-003`"));
+    // Words from outside are in no prompt and in no name.
+    rig.app.modals.clear();
+    flows::run(&mut rig.app, Action::StartSession("DEC-009".into()));
+    let Some(Modal::NewSession(dialog)) = rig.app.modals.last() else { panic!("the new-session dialog") };
+    assert!(!dialog.prompt.text.contains("save files"), "{}", dialog.prompt.text);
+    assert_eq!(dialog.name.text, "DEC-009");
 }
 
 #[test]

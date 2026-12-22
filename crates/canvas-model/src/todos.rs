@@ -28,6 +28,7 @@ mod export;
 mod levels;
 mod markdown;
 mod ops;
+pub mod outside;
 mod people;
 mod rules;
 #[cfg(test)]
