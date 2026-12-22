@@ -69,6 +69,8 @@ data! {
         pub outside: bool,
         /// Its steps that are not closed.
         pub open_steps: u32,
+        /// Its steps that are done, as the todo book has them.
+        pub closed_steps: u32,
         /// It is finished and waits for a person's judgement.
         pub in_review: bool,
         /// A person's last verdict was "not right", and nothing came after it.
@@ -152,6 +154,18 @@ data! {
         pub planned: Option<String>,
         /// Requests: it had steps, so without open ones it is finished.
         pub had_steps: bool,
+        /// Requests: how many steps the plans gave it since a person judged it,
+        /// and how many were done before that; the text (its hash) for
+        /// which a person heard that there is no step, and the one that a
+        /// person accepted with its only step; how many full plans had no room
+        /// for it.
+        pub steps: u32,
+        pub steps_before: u32,
+        pub no_step: Option<String>,
+        pub accepted: Option<String>,
+        pub left_out: u32,
+        /// Requests: why the person judges what the only step did.
+        pub judge_why: String,
         pub maker_run: Option<String>,
         /// The standing approval that the last maker used.
         pub used: Option<String>,
@@ -173,6 +187,8 @@ data! {
         /// person was asked; and what became another thing after the yes.
         pub thing: Thing,
         pub yes_thing: Thing,
+        /// The question said that the yes is for the step's request, too.
+        pub yes_ends: bool,
         pub changed: String,
         /// Needs that a person took away.
         pub waived: Vec<String>,

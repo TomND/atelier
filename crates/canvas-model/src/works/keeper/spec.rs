@@ -197,11 +197,13 @@ pub struct PlannerSpec {
     pub every_ms: u64,
     pub min_gap_ms: u64,
     pub limit_ms: u64,
+    /// Steps of one plan at most; more is a part of the approval.
+    pub steps: u32,
 }
 
 impl Default for PlannerSpec {
     fn default() -> Self {
-        PlannerSpec { agent: None, prompt: None, every_ms: 2 * HOUR, min_gap_ms: 2 * MIN, limit_ms: PLANNER_LIMIT_MS }
+        PlannerSpec { agent: None, prompt: None, every_ms: 2 * HOUR, min_gap_ms: 2 * MIN, limit_ms: PLANNER_LIMIT_MS, steps: 12 }
     }
 }
 

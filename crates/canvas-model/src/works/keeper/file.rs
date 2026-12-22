@@ -564,6 +564,7 @@ fn planner(r: &mut Reader, top: &mut Block, base: &FactoryFile, more: &mut Engin
             spec.every_ms = r.time(&mut block, "every").unwrap_or(2 * HOUR);
             spec.min_gap_ms = r.time(&mut block, "min_gap").unwrap_or(2 * MIN);
             spec.limit_ms = r.time(&mut block, "limit").unwrap_or(PLANNER_LIMIT_MS);
+            spec.steps = r.count(&mut block, "steps", 1, 100).unwrap_or(spec.steps);
             r.end(block, "`planner`");
         }
     }

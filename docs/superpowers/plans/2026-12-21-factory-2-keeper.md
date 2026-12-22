@@ -122,6 +122,9 @@ The runner reserves 4 KiB for the result when it claims, writes the result over 
 | Result `blocked` | the reason is shown and goes to the Planner, once for each reason |
 | Result `deferred` | held for 30 minutes or the named time `until_ms` (at most 24 h); no try and no failure, for a loop too, which keeps its freedom. 8 times in a row, or 3 days: a question about the step, an alert about the loop |
 | How often one action is asked about | once. A yes is for the text, the limits, the action and the pull request (its head, its branch, its failed checks), and holds over tries, new plans and restarts until the action has happened: its end is then no question. When one of them changes, one new question says what changed. What nobody can read is no change. A standing approval asks nothing, also not at the end |
+| A request with one step | is judged once. What its step did is shown with the request; an answer about a hard limit of the step, or a yes to its start, says that it is for the request too |
+| The Planner finds no step for a request | the todo book says whether it had steps: then it goes to the person's review. Else one question for each text; when the Planner finds none again, the request itself goes to review |
+| More requests than a plan has steps | `planner.steps`, default 12. The rest waits for the next plan without a question; after 3 full plans without a step for it, it counts as one without a step |
 | Pace of the budget | an even line from nothing at the reset to the cap at the next one. Slow: the use is before it by more than 7 % of the window at its start, going to nothing at its end, or the cap comes before the next samples; back at half of that, two samples in a row |
 | "Long wait" | 24 h (`limits.long_wait`), counted from the first entry into the queue; a retry and a restart do not reset it |
 | Samples of usage | an approved `meter` program prints `{"used": 0.42, "resets_ms": …}`; a sample is old after 15 minutes. No meter: "usage unknown", the reserve cannot be kept, and only a limit message stops work |
@@ -1362,6 +1365,7 @@ planner:                            # new; a text is short for { agent: <text> }
   every: 2h                         # interval; default 2h
   min_gap: 2m                       # default 2m; the back-off doubles it up to 2h
   limit: 10m                        # default 10m
+  steps: 12                         # P  steps of one plan, 1 to 100; the rest comes in the next plan; default 12
 
 stages:                             # default: one stage "work" with the first agent, limit 1
   - id: build                       # letters, digits, "-"; mandatory

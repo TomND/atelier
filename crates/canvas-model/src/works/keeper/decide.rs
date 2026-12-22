@@ -920,7 +920,8 @@ pub(super) fn new_stage(rec: &mut ItemRec) {
 pub(super) fn again(rec: &mut ItemRec, item: &WorkItem, facts: &Facts, why: &str) {
     new_stage(rec);
     (rec.finished, rec.finished_lane, rec.asked, rec.blocked) = (None, None, None, None);
-    (rec.yes, rec.used) = (None, None);
+    (rec.yes, rec.used, rec.accepted) = (None, None, None);
+    (rec.steps, rec.steps_before) = (0, item.closed_steps);
     rec.changed.clear();
     rec.passed.clear();
     rec.planned = None;

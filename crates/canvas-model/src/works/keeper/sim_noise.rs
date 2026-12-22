@@ -6,10 +6,12 @@ use crate::works::{Lane, QueueAct};
 
 use super::{HOUR, MIN};
 use super::lanes::{LaneHint, Thing};
+use super::planner::PlanWhy;
+use super::queue::ItemRec;
 use super::sim::{Sim, good, push, sim};
 use super::standing::StandingAction;
 use super::state::{Outcome, Role, What, Why};
-use super::talk::{Report, Word};
+use super::talk::{PlannedStep, Report, Word};
 
 fn merge() -> StandingAction {
     StandingAction::MergeAfter { target: "main".into(), check: "tests".into() }
@@ -301,4 +303,198 @@ fn a_loop_that_is_put_off_did_not_fail() {
     }
     assert!(s.alerts().iter().any(|a| a.contains("puts itself off") && a.contains("the shop is closed")), "{:?}", s.alerts());
     assert_eq!((s.state.loops["L"].freedom, s.state.loops["L"].results.iter().filter(|r| r.word == crate::works::LoopWord::Failed).count()), (3, 0));
+}
+
+// ----- what the Planner did not plan
+
+/// The Planner answers, as often as it runs, and the person says "Good".
+fn planned(s: &mut Sim, ms: u64, plan: impl Fn(&[String]) -> Vec<(String, String)>) {
+    let end = s.clock.wall_ms + ms;
+    while s.clock.wall_ms < end {
+        s.wait(MIN);
+        for id in s.active() {
+            let run = &s.state.runs[&id];
+            if run.role != Role::Planner {
+                s.end(&id, Outcome::Good, Some(good()));
+                continue;
+            }
+            let requests: Vec<String> = run.whys.iter().filter_map(|w| if let PlanWhy::Request(id) = w { Some(id.clone()) } else { None }).collect();
+            let steps = plan(&requests).into_iter().map(|(title, parent)| PlannedStep { title, parent, ..PlannedStep::default() }).collect();
+            s.end(&id, Outcome::Good, Some(Report { result: Word::Done, steps, line: "nothing is missing".into(), ..Report::default() }));
+        }
+    }
+}
+
+fn lose_what_the_state_knew(s: &mut Sim, id: &str) {
+    s.state.items.insert(id.into(), ItemRec::default());
+}
+
+#[test]
+fn the_book_shows_that_a_request_had_steps() {
+    let mut s = sim().stage("build", 1);
+    s.unit("R", Level::Request);
+    s.tick();
+    s.plan(&[("Draw", "R"), ("Paint", "R")]);
+    lose_what_the_state_knew(&mut s, "R");
+    for _ in 0..200 {
+        planned(&mut s, 5 * MIN, |_| vec![]);
+        s.facts.items.retain(|i| !(i.in_review && i.level == Level::Step));
+    }
+    assert_eq!((questions(&s), s.item("R").in_review), (0, true), "{:?}", s.asks());
+}
+
+#[test]
+fn a_request_without_a_step_is_one_question() {
+    for words in ["", "just look again"] {
+        let mut s = sim().stage("build", 1);
+        s.unit("R", Level::Request);
+        planned(&mut s, 10 * MIN, |_| vec![]);
+        assert_eq!(s.asks(), ["R: the Planner found no step"]);
+        s.answer(Some(0).filter(|_| words.is_empty()), words);
+        planned(&mut s, 3 * HOUR, |_| vec![]);
+        // The Planner looked again: now the person has the request itself.
+        assert_eq!((questions(&s), s.item("R").in_review), (1, true), "{:?}", s.asks());
+        // Another text is another request.
+        let item = s.item("R");
+        (item.in_review, item.not_right, item.text_hash) = (false, true, "other".into());
+        planned(&mut s, 3 * HOUR, |_| vec![]);
+        assert_eq!(questions(&s), 2);
+    }
+}
+
+#[test]
+fn more_requests_than_a_plan_has_steps_wait_for_the_next_plan() {
+    // It wants a step for each, and gives as many as it may, or all.
+    for most in [12, 100] {
+        let mut s = sim().stage("build", 4);
+        for n in 0..30 {
+            s.unit(&format!("R{n}"), Level::Request);
+        }
+        let done = std::cell::RefCell::new(std::collections::BTreeSet::new());
+        planned(&mut s, 5 * HOUR, |requests| {
+            let new: Vec<String> = requests.iter().filter(|id| !done.borrow().contains(*id)).take(most).cloned().collect();
+            // The first 12 come into the book.
+            done.borrow_mut().extend(new.iter().take(12).cloned());
+            new.into_iter().map(|id| (format!("Do {id}"), id)).collect()
+        });
+        assert_eq!((questions(&s), s.facts.items.iter().filter(|i| i.in_review && i.level == Level::Request).count()), (0, 30), "{:?}", s.asks());
+    }
+}
+
+#[test]
+fn a_plan_that_is_always_full_does_not_hide_a_request() {
+    let mut s = sim().stage("build", 1);
+    s.unit("G", Level::Goal);
+    s.unit("R", Level::Request);
+    let n = std::cell::Cell::new(0);
+    planned(&mut s, 30 * MIN, |_| {
+        n.set(n.get() + 1);
+        (0..12).map(|i| (format!("Goal step {} {i}", n.get()), "G".to_owned())).collect()
+    });
+    assert_eq!(s.asks(), ["R: the Planner found no step"]);
+}
+
+#[test]
+fn the_number_of_steps_is_in_the_file() {
+    let mut s = sim().stage("build", 1);
+    let text = |more: &str| format!("name: A
+agents: {{ w: {{ program: claude }} }}
+planner: {{ {more} }}
+");
+    let file = |more: &str| super::file::parse(&text(more)).file.unwrap();
+    assert_eq!((file("").more.planner.steps, file("steps: 2").more.planner.steps), (12, 2));
+    assert!(super::file::parse(&text("steps: 0")).file.is_none() && super::file::parse(&text("steps: 101")).file.is_none());
+    s.facts.file.more.planner.steps = 2;
+    s.unit("R", Level::Request);
+    s.tick();
+    s.plan(&[("A", "R"), ("B", "R"), ("C", "R")]);
+    assert_eq!(s.facts.items.iter().filter(|i| i.level == Level::Step).count(), 2);
+}
+
+// ----- one result, one judgement
+
+/// A request with one step that says this at its end; the Planner adds nothing.
+fn one_step(report: Report) -> Sim {
+    let mut s = sim().stage("build", 1);
+    s.unit("R", Level::Request);
+    s.tick();
+    s.plan(&[("R", "R")]);
+    s.play_report(report);
+    planned(&mut s, 10 * MIN, |_| vec![]);
+    s
+}
+
+fn judged(s: &Sim) -> Vec<&str> {
+    s.effects.iter().filter_map(|(_, w)| if let What::Todo(ops) = w { ops.iter().find_map(|op| if let TodoOp::Submit { id, .. } = op { Some(id.as_str()) } else { None }) } else { None }).collect()
+}
+
+#[test]
+fn a_request_with_one_step_is_judged_once() {
+    // Shown, or not clear: the person judges the request, with its words.
+    for undo in [Some(true), None] {
+        let mut report = good();
+        (report.line, report.hint.undo) = ("the button is blue".into(), undo);
+        let mut s = one_step(report);
+        assert_eq!((questions(&s), judged(&s)), (0, vec!["R"]), "{undo:?} {:?}", s.asks());
+        assert!(s.item("R").in_review);
+        let (_, What::Todo(ops)) = s.effects_with("submit:R")[0] else { panic!() };
+        assert!(matches!(&ops[0], TodoOp::Submit { summary: Some(text), proof, .. } if text.contains("the button is blue") && !proof.is_empty()), "{ops:?}");
+        // Not right: it is planned again, and judged again.
+        (s.item("R").in_review, s.item("R").not_right) = (false, true);
+        let once = std::cell::Cell::new(true);
+        planned(&mut s, 20 * MIN, |r| r.iter().filter(|_| once.take()).map(|id| ("Green".to_owned(), id.clone())).collect());
+        assert_eq!((s.item("R").in_review, judged(&s)), (true, vec!["R", "R"]));
+    }
+}
+
+#[test]
+fn an_answer_about_the_only_step_is_for_its_request_too() {
+    let mut report = good();
+    report.hint.money = true;
+    let mut s = one_step(report);
+    assert_eq!(s.asks(), ["R: is this right?"]);
+    assert!(last_reason(&s).contains("only step"), "{}", last_reason(&s));
+    s.answer(Some(0), "");
+    planned(&mut s, 10 * MIN, |_| vec![]);
+    assert_eq!((s.has("R"), questions(&s), judged(&s).len()), (false, 1, 0));
+    assert_eq!(s.effects_with("accepted:R").len(), 1);
+}
+
+#[test]
+fn a_yes_to_the_only_step_ends_its_request_too() {
+    let mut s = sim().stage("build", 1);
+    s.unit("R", Level::Request);
+    s.tick();
+    let id = s.active()[0].clone();
+    let step = PlannedStep { title: "Merge".into(), parent: "R".into(), hint: LaneHint { publishes: true, ..LaneHint::default() }, ..PlannedStep::default() };
+    s.end(&id, Outcome::Good, Some(Report { result: Word::Done, steps: vec![step], ..Report::default() }));
+    s.wait(MIN);
+    assert_eq!(s.asks(), ["Start this? Merge"]);
+    assert!(last_reason(&s).contains("only step"), "{}", last_reason(&s));
+    s.answer(Some(0), "");
+    s.play_report(merged());
+    planned(&mut s, 10 * MIN, |_| vec![]);
+    assert_eq!((s.facts.items.len(), questions(&s), judged(&s).len()), (0, 1, 0), "{:?}", s.asks());
+}
+
+#[test]
+fn a_request_with_more_steps_is_judged_after_its_merge() {
+    // Build it, then merge it: one yes for the merge, one word for the result.
+    let mut s = sim().stage("build", 1);
+    s.unit("R", Level::Request);
+    s.tick();
+    let id = s.active()[0].clone();
+    let steps = vec![
+        PlannedStep { title: "Build".into(), parent: "R".into(), ..PlannedStep::default() },
+        PlannedStep { title: "Merge".into(), parent: "R".into(), needs: vec!["#1".into()], hint: LaneHint { publishes: true, ..LaneHint::default() }, ..PlannedStep::default() },
+    ];
+    s.end(&id, Outcome::Good, Some(Report { result: Word::Done, steps, ..Report::default() }));
+    s.tick();
+    s.play_report(good());
+    s.facts.items.retain(|i| !(i.in_review && i.title == "Build"));
+    s.wait(MIN);
+    s.answer(Some(0), "");
+    s.play_report(merged());
+    planned(&mut s, 10 * MIN, |_| vec![]);
+    assert_eq!((questions(&s), s.item("R").in_review), (1, true));
 }

@@ -27,6 +27,7 @@ planner:                            # new; a text is short for { agent: <text> }
   every: 2h                         # interval; default 2h
   min_gap: 2m                       # default 2m; the back-off doubles it up to 2h
   limit: 10m                        # default 10m
+  steps: 12                         # P  steps of one plan, 1 to 100; the rest comes in the next plan; default 12
 
 stages:                             # default: one stage "work" with the first agent, limit 1
   - id: build                       # letters, digits, "-"; mandatory

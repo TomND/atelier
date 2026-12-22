@@ -13,7 +13,7 @@ use crate::reports::show_exact;
 use crate::works::LoopRun;
 
 use super::file::inside;
-use super::spec::{EngineFile, EngineSpec, Program, Watch};
+use super::spec::{EngineFile, EngineSpec, PlannerSpec, Program, Watch};
 use super::standing::Standing;
 
 data! {
@@ -182,7 +182,12 @@ pub fn parts(file: &EngineFile, hashes: &BTreeMap<String, String>) -> Vec<TrustP
     }
     let starts = file.more.starts;
     let whole = [("starts_per_hour", starts.per_hour.to_string()), ("starts_per_day", starts.per_day.to_string()), ("folders", list(&file.more.folders)), ("never_stop", list(&file.more.never_stop)), ("status", word(file.base.status.as_deref().unwrap_or_default())), ("send", list(&file.base.brief.send))];
-    add("factory", whole.map(|(key, value)| format!("{key} {value}")).to_vec());
+    let mut whole = whole.map(|(key, value)| format!("{key} {value}")).to_vec();
+    // Only when the file says another number: an approval from before stays.
+    if file.more.planner.steps != PlannerSpec::default().steps {
+        whole.push(format!("plan_steps {}", file.more.planner.steps));
+    }
+    add("factory", whole);
     for control in &file.base.controls {
         add(&format!("control {}", control.id), vec![format!("name {}", word(&control.name)), format!("file {} {:?}", word(&control.file), control.does)]);
     }
@@ -391,6 +396,7 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, hashes: &BTreeM
     // Fewer starts count at once, more of them only after the approval.
     let starts = &mut file.more.starts;
     (starts.per_hour, starts.per_day) = (starts.per_hour.min(old.more.starts.per_hour), starts.per_day.min(old.more.starts.per_day));
+    file.more.planner.steps = file.more.planner.steps.min(old.more.planner.steps);
     file.more.never_stop = old.more.never_stop.clone();
     file.base.controls = old.base.controls.clone();
     file.base.status = old.base.status.clone();
@@ -496,6 +502,19 @@ mod tests {
         assert_eq!((now.file.more.starts.per_hour, now.file.more.starts.per_day), (old.more.starts.per_hour, 10));
         let lines = now.difference.unwrap().1;
         assert!(lines.iter().any(|l| l.contains("starts_per_hour") && l.contains("150")), "{lines:?}");
+    }
+
+    #[test]
+    fn a_larger_plan_needs_the_approval_and_a_smaller_one_counts_at_once() {
+        let old = file(FULL);
+        let approval = approve(&old);
+        for (steps, counts) in [(5, 5), (40, 12)] {
+            let mut live = old.clone();
+            live.more.planner.steps = steps;
+            let now = effective(&live, Some(&approval), &BTreeMap::new());
+            assert_eq!(now.file.more.planner.steps, counts);
+            assert!(now.difference.unwrap().1.iter().any(|l| l.contains("plan_steps") && l.contains(&steps.to_string())));
+        }
     }
 
     #[test]
