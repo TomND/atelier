@@ -3,7 +3,8 @@
 //! service is killed and one file is damaged; once the computer sleeps for
 //! three days, and once the disk is full for an hour. It runs in a job of its
 //! own: `cargo test --test works_long -- --ignored --nocapture`.
-//! `LONG_DAYS=2` is a short look on a developer's computer.
+//! `LONG_DAYS=2` is a short look on a developer's computer, and `LONG_WHOLE=1`
+//! damages nothing.
 
 mod factory_room;
 
@@ -174,7 +175,7 @@ fn thirty_days() {
                 killed = true;
                 largest = largest.max(window.largest);
                 kill(&room);
-                let mend = damage(&room, day);
+                let mend = if std::env::var_os("LONG_WHOLE").is_some() { None } else { damage(&room, day) };
                 window = room.start(&[]);
                 window.until("the factories after a restart", |window| (window.page.factories.len() == ALL.len()).then_some(()));
                 if day == 9 {
