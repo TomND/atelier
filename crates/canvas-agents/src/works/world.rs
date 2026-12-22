@@ -299,6 +299,14 @@ impl World {
         file.more.resources.keys().map(of).collect()
     }
 
+    /// What a window offers for an approval; the whole file, when none is approved.
+    fn to_offer(&self, approval: Option<&Approval>, difference: Option<(String, Vec<String>)>) -> Option<(String, Vec<String>)> {
+        if approval.is_some() {
+            return difference;
+        }
+        to_approve(&self.folder).ok().map(|(.., fingerprint)| (fingerprint, vec!["nothing is approved: look at the whole file".into()]))
+    }
+
     /// All that the core does not get from the engine itself.
     pub fn facts(&self, state: &KeeperState, clock: &Clock) -> Result<Facts, String> {
         if !self.folder.is_dir() {
@@ -308,7 +316,7 @@ impl World {
         let approval = self.trust.get()?;
         let now = effective(&file, approval.as_ref(), &self.hashes(&file, approval.as_ref(), false)?);
         *lock(&self.file) = now.file.clone();
-        *lock(&self.different) = now.difference;
+        *lock(&self.different) = self.to_offer(approval.as_ref(), now.difference);
         let todos = self.outside.book()?;
         let items = book::items(&todos, &self.reg.group, clock.wall_ms);
         self.measure(state, &now.file);
@@ -412,7 +420,7 @@ impl World {
         let approval = self.trust.get()?;
         let now = effective(&file, approval.as_ref(), &self.hashes(&file, approval.as_ref(), false)?);
         *lock(&self.file) = now.file.clone();
-        *lock(&self.different) = now.difference;
+        *lock(&self.different) = self.to_offer(approval.as_ref(), now.difference);
         Ok(now.file)
     }
 

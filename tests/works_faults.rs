@@ -12,7 +12,7 @@ use canvas_common::paths::Instance;
 use canvas_common::protocol::ClientMsg;
 use canvas_core::conn::{self, Conn};
 use canvas_model::todos::{Status, TodoBook};
-use canvas_model::works::keeper::state::{Engine, KeeperState, Outcome, Phase};
+use canvas_model::works::keeper::state::{Engine, KeeperState, Outcome, Phase, What};
 use canvas_model::works::key;
 use canvas_sys::process;
 use serde_json::{Value, json};
@@ -48,7 +48,8 @@ impl Factory {
     /// A copy of this program with another name.
     fn copy(&self, name: &str) -> PathBuf {
         let path = self.root.join("bin").join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-        if std::fs::hard_link(EXE, &path).is_err() {
+        // A second copy to a link would write into this program itself.
+        if !path.exists() && std::fs::hard_link(EXE, &path).is_err() {
             std::fs::copy(EXE, &path).unwrap();
         }
         path
@@ -161,12 +162,13 @@ impl Factory {
         (pid, process::identity(pid).expect("the worker runs"))
     }
 
-    /// All todos are handed in or done, and nothing is on its way.
+    /// All todos are handed in or done, and nothing is on its way but the
+    /// brief, which waits for its page.
     fn finished(&self) -> KeeperState {
         self.until("the end of the work", || {
             let book = self.book()?;
             book.todos.iter().all(|todo| matches!(todo.status, Status::InReview | Status::Done)).then_some(())?;
-            self.state().filter(|state| state.outbox.is_empty() && !state.runs.values().any(|run| run.active()))
+            self.state().filter(|state| state.outbox.iter().all(|effect| matches!(effect.what, What::Brief(_))) && !state.runs.values().any(|run| run.active()))
         })
     }
 

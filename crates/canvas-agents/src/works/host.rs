@@ -780,9 +780,14 @@ fn approval(home: &Path, key: &str) -> Result<Option<Approval>, String> {
 fn step(reg: &Registration, open: &mut Open, clock: &Clock) {
     let facts = open.factory.hands().facts(open.factory.state(), clock);
     open.unread = facts.as_ref().err().cloned().unwrap_or_default();
+    let approved = facts.as_ref().map_or(true, |facts| facts.approved);
     open.tick = open.factory.tick(facts, clock);
     if open.tick.lost {
         return;
+    }
+    // The state only knows that it was approved once.
+    if !approved {
+        open.tick.health.insert(0, NOT_APPROVED.into());
     }
     let (state, summary) = words(open.factory.state(), &open.tick);
     let word = serde_json::to_value(state).ok().and_then(|word| word.as_str().map(str::to_owned)).unwrap_or_default();
@@ -804,6 +809,8 @@ fn step(reg: &Registration, open: &mut Open, clock: &Clock) {
     }
 }
 
+const NOT_APPROVED: &str = "This factory is not approved, so it starts nothing: look at its file and approve it.";
+
 /// The state in one word and one line.
 fn words(state: &KeeperState, tick: &Tick) -> (RunState, String) {
     let active = state.runs.values().filter(|run| run.active()).count();
@@ -815,7 +822,7 @@ fn words(state: &KeeperState, tick: &Tick) -> (RunState, String) {
         Course::HandedOver { to, .. } => (RunState::Stopped, format!("{to} runs this factory.")),
         Course::Paused { by: who, why, .. } => (RunState::Paused, format!("Paused{}: {runs} to finish. {why}", by(who)).trim().to_owned()),
         Course::Running if !tick.health.is_empty() => (RunState::Held, tick.health[0].clone()),
-        Course::Running if !state.approved => (RunState::Held, "Nobody approved this factory yet.".into()),
+        Course::Running if !state.approved => (RunState::Held, NOT_APPROVED.into()),
         Course::Running if active > 0 => (RunState::Running, format!("{runs}.")),
         Course::Running => (RunState::Idle, "Nothing to do.".into()),
     }
@@ -1022,11 +1029,13 @@ mod tests {
         let mut host = self::host(&desks);
         host.tick();
         let view = host.views().remove(0);
-        assert!(!view.keeper.unwrap().approved && view.health.iter().any(|line| line.contains("approve it again")), "{:?}", view.health);
-        let fingerprint = to_approve(&desks.temp.join("g1")).unwrap().2;
+        assert!(!view.facts.unwrap().approved && view.state == RunState::Held && view.health.iter().any(|line| line.contains("approve it again")), "{:?}", view.health);
+        // The window can offer it.
+        let (fingerprint, _) = view.to_approve.unwrap();
+        assert_eq!(fingerprint, to_approve(&desks.temp.join("g1")).unwrap().2);
         assert!(host.op("a", &Op::Approve { factory: key, fingerprint }, &Via::Window, &Actor::human(), "c1").ok);
         host.tick();
-        assert!(host.views()[0].keeper.as_ref().unwrap().approved);
+        assert!(host.views()[0].facts.as_ref().unwrap().approved);
     }
 
     #[test]

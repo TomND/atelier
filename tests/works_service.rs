@@ -128,7 +128,7 @@ fn a_worker_lives_through_a_restart_of_the_service_and_starts_once() {
     assert_eq!(sandbox.workers(), [pid]);
     assert_eq!(state().unwrap()["runs"].as_object().unwrap().len(), 1);
     // What the Keeper changed in the book is in its log.
-    let log = std::fs::read_to_string(sandbox.instance.home.join("todos").join(CANVAS).join("log.jsonl")).unwrap();
+    let log = std::fs::read_to_string(canvas_agents::todos_cli::todos_dir(&sandbox.instance.home, CANVAS).join("log.jsonl")).unwrap();
     assert!(log.contains("\"factory\""), "{log}");
     sandbox.stop(&conn);
 }

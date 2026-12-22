@@ -197,7 +197,7 @@ mod tests {
         // A window that a run opens is the run's.
         assert_eq!(super::run_of(&temp, helper.0.id()), Some("own".into()));
         std::fs::remove_dir_all(&own).unwrap();
-        std::fs::remove_dir_all(spawn::record_path(&own)).or_else(|_| std::fs::remove_file(spawn::record_path(&own))).unwrap();
+        let _ = std::fs::remove_file(spawn::record_path(&own));
         assert_eq!(super::run_of(&temp, helper.0.id()), None);
         // Another process started the helper, and it has no word of the run.
         let of_runner = spawn::live_runner(&foreign).unwrap().unwrap();
