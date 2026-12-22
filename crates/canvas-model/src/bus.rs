@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::works::{RoundSummary, SourceState, SourceSummary};
+
 /// Events may trigger passive runs that emit events; chains stop here.
 pub const MAX_HOP: u32 = 3;
 /// Bursts of events within this window become one run.
@@ -271,6 +273,12 @@ pub struct Snapshot {
     /// ran before, and from older services).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore: Option<RestoreView>,
+    /// The open rounds of the canvas's factories (none from older services).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rounds: Vec<RoundSummary>,
+    /// The connected ticket sources (none from older services).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sources: Option<Vec<SourceSummary>>,
 }
 
 /// What a service restored when it started (`atelier config restore`): the
@@ -721,7 +729,7 @@ impl BusState {
         for mail in &self.mailbox {
             *mailbox.entry(mail.to.clone()).or_insert(0) += 1;
         }
-        Snapshot { passive, mailbox, recent: self.recent.iter().cloned().collect(), effects: self.effects.iter().filter(|e| e.alive(now)).cloned().collect(), prs: None, reviews: None, todos: None, vm: None, restore: None }
+        Snapshot { passive, mailbox, recent: self.recent.iter().cloned().collect(), effects: self.effects.iter().filter(|e| e.alive(now)).cloned().collect(), prs: None, reviews: None, todos: None, vm: None, restore: None, rounds: Vec::new(), sources: None }
     }
 }
 
