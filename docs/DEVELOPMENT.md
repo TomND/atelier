@@ -94,7 +94,38 @@ same instance name. What a home holds:
 | `bus/` | `inbox/` (event and request files), `answers/`, `routing.json`, `state.json` |
 | `canvas-agents/<canvas id>/` | canvas-wide agents, `prs/registry.json`, `reviews/book.json`, `todos/book.json` |
 | `reports/` | the reports inbox and its `spool/` (`canvas-agents/src/reports.rs`) |
+| `backups/` | copies of the stores before an update (*Back to an older version*), backups of the canvas |
 | `notebook/`, `uploads/`, `crash.log` | the default notebook root, remote uploads, the GUI's crash log |
+
+### Back to an older version
+
+Before a service writes in a home where another build ran last, it copies the
+stores to `<home>/backups/update-<date>-<ms>/` (`canvas-agents/src/update_copy.rs`):
+the canvas, the settings, the windows' preferences, the todo books, the
+registers of pull requests and reviews, the state of the reports and of the
+bus, and the automations. The first copy and the newest five stay. The move
+of the home from before the rename makes `backups/rename-<date>-<ms>/`. Not
+copied: reports, notes and uploads (no version writes over them), the runs of
+factories, a canvas outside the home, and `remote/` and `vm/` (secrets).
+
+An older version opens the canvas, the settings, the notes and the reports as
+they are now. It shows the todos and refuses to change them, because it does
+not know all that is in the book: "the todo book was written by a newer
+atelier". It does not run factories. The state of the reports loses what only
+the newer version knows (what is archived, and "less of this"). To work with
+the older version as before the update:
+
+1. Disconnect each factory (or stop its workers), then `atelier service stop`.
+2. Copy the content of the copy over the home. What was added to the canvas
+   and to the todo boards after the update is then not there; keep a copy of
+   the home if you want it back.
+3. Only for a version from before the rename: rename `~/.atelier` to the old
+   folder name, and use the `rename-…` copy.
+4. Install the older version and start it.
+
+The next update copies and migrates again. `atelier selftest update` does all
+of this with the real older programs on GitHub's machines (the `[update]` jobs
+of `part.yml`).
 
 ### The demo
 

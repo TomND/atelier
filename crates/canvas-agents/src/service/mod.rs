@@ -434,6 +434,13 @@ pub fn run(instance: Instance) -> Result<()> {
 impl Agents {
     fn start(host: Arc<Host>) -> Arc<dyn HostApp> {
         let instance = host.instance.clone();
+        // Before anything is read into memory or written: the way back.
+        let copied = crate::update_copy::before_first_write(&instance.home, now_ms());
+        match &copied {
+            Ok(Some(copy)) => log(&instance, &format!("another build ran here last: its files are copied to {}", copy.display())),
+            Ok(None) => {}
+            Err(error) => log(&instance, &format!("the files of the build that ran here last could not be copied: {error:#}")),
+        }
         crate::agents::copilot::set_sessions_dir(instance.sessions_dir.clone());
         let (index_tx, index_rx) = bounded::<()>(1);
         let (bus_tx, bus_rx) = unbounded::<crate::bus::Event>();
@@ -523,6 +530,12 @@ impl Agents {
         }
         if let Err(error) = crate::cli::install_cli(&instance.home) {
             log(&instance, &format!("cannot install the atelier command: {error:#}"));
+        }
+        // Not after a failed copy: the next start tries again.
+        if copied.is_ok()
+            && let Err(error) = crate::update_copy::remember(&instance.home)
+        {
+            log(&instance, &format!("cannot write which build ran here: {error:#}"));
         }
         // This service's copies of group skill folders: none of its terminals runs yet
         // (other instances sharing the home keep theirs).

@@ -1810,6 +1810,12 @@ automations apply --yes` (renames the `CopilotCanvas-Tunnel` task) and pair
 again only if `doctor` says so. On a Mac: replace *Copilot Canvas.app* with
 *Atelier.app*, open it, then `atelier automations apply --yes` and, if the
 service starts at login, `atelier service install`.
+
+Programs that still name `~/.copilot-canvas` work too: the folder keeps the
+deprecated command in `cli`, and as a home (`--home`, the variable) it means
+`~/.atelier`. Before each update the new version copies its files to
+`~/.atelier/backups`; the way back to an older version is in
+docs/DEVELOPMENT.md (*Back to an older version*).
 <!-- rename:keep-end -->
 
 ## Limitations
