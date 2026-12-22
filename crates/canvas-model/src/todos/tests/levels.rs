@@ -423,3 +423,44 @@ fn others_still_do_the_work_on_a_request() {
     book.apply(TodoOp::Done { id: "DEC-003".into(), note: None, proof: vec![proof("test:x")] }, &s1, &ctx()).unwrap();
     assert_eq!(status(&book, "DEC-003"), Status::InReview, "a step to show is the person's to judge");
 }
+
+#[test]
+fn an_old_book_becomes_steps_and_the_person_lifts_some() {
+    let mut book: TodoBook = serde_json::from_str(r#"{"boards":[{"id":"b","name":"B","prefix":"BB"}],"todos":[
+        {"id":"BB-001","board":"b","title":"Old","status":"backlog","labels":["owner"],"updated_ms":5,"created_by":{"kind":"human"}},
+        {"id":"BB-002","board":"b","title":"Done","status":"done","labels":["owner"]},
+        {"id":"BB-003","board":"b","title":"Other","status":"todo","labels":["owner"]}]}"#).unwrap();
+    assert_eq!(book.version, 1, "no version: the first one");
+    let created = book.todos[0].created_by.clone();
+    book.migrate(NOW);
+    assert_eq!((book.version, book.todos[0].level, &book.todos[0].created_by, book.todos[0].updated_ms), (2, Level::Step, &created, 5));
+    assert_eq!(book.archive(NOW + 1, |_| ARCHIVE_DAYS), 0, "the clock starts at the migration");
+    assert!(book.candidates().is_empty(), "none before the person gives labels");
+    let labels = TodoOp::Candidates { labels: vec!["Owner".into()] };
+    assert!(book.apply(labels.clone(), &agent("s1"), &ctx()).is_err());
+    book.apply(labels, &you(), &ctx()).unwrap();
+    assert_eq!(book.candidates().len(), 2, "open ones only");
+    book.apply(TodoOp::SetLevel { id: "BB-001".into(), level: Level::Request }, &you(), &ctx()).unwrap();
+    book.apply(TodoOp::KeepSteps { ids: vec!["BB-003".into()] }, &you(), &ctx()).unwrap();
+    assert!(book.candidates().is_empty());
+    let once = book.clone();
+    book.migrate(NOW + 9);
+    assert_eq!(book, once, "a migrated book stays as it is");
+}
+
+#[test]
+fn only_the_service_follows_a_ticket() {
+    let mut book = book();
+    let service = Ctx { via: Via::Service, ..ctx() };
+    book.apply(TodoOp::Add(Box::new(NewTodo { board: "Decomps".into(), title: "Ask".into(), level: Some(Level::Request), ..Default::default() })), &you(), &ctx()).unwrap();
+    let id = book.todos.last().unwrap().id.clone();
+    let origin = |key: &str| Some(Origin { source: "s".into(), key: key.into(), ..Default::default() });
+    let change = |title: Option<&str>, origin: Option<Origin>| TodoOp::SourceChanged { id: id.clone(), title: title.map(str::to_owned), body: None, origin, suggestion: None };
+    assert!(book.apply(change(None, origin("4")), &you(), &ctx()).unwrap_err().contains("only Atelier"));
+    assert!(book.apply(change(Some("New"), None), &Actor::bot("Atelier"), &service).unwrap_err().contains("not linked"));
+    book.apply(change(None, origin("4")), &Actor::bot("Atelier"), &service).unwrap();
+    book.apply(change(Some("New words"), None), &Actor::bot("Atelier"), &service).unwrap();
+    assert!(book.apply(change(None, origin("5")), &Actor::bot("Atelier"), &service).unwrap_err().contains("another ticket"));
+    let todo = book.todo(&id).unwrap();
+    assert_eq!((todo.title.as_str(), todo.origin.as_ref().map(|o| o.key.as_str())), ("New words", Some("4")));
+}

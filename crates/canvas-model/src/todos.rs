@@ -46,7 +46,7 @@ pub use work::{DoneLine, DoneState, Lane, Level, MAX_APPLIED, Migration, Origin,
 /// The book's format version. Bump it when a change adds data an older
 /// version would drop on its next write (it reads unknown fields as
 /// nothing): the service refuses to change a book of a newer version.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// `schemaVersion` of `atelier todo … --format json`.
 pub const SCHEMA_VERSION: u32 = 1;
 /// Longest title (characters).
@@ -1195,7 +1195,7 @@ impl TodoBook {
     /// In review, and a person judges it: a goal, a request, or a step to
     /// show.
     pub fn waits_for_verdict(&self, todo: &Todo) -> bool {
-        todo.status == Status::InReview && (todo.level.peoples() || todo.lane == Some(Lane::Show))
+        todo.status == Status::InReview && (todo.level.peoples() || todo.lane == Some(Lane::Show) || self.version < 2)
     }
 
     /// What waits for the user: proposals (oldest first), what they judge,

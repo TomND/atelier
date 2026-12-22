@@ -47,7 +47,6 @@ impl TodoBook {
             return;
         }
         self.version = VERSION;
-        self.rev += 1;
         self.migration = Some(Migration { ms: now, ..Default::default() });
     }
 

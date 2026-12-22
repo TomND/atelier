@@ -475,7 +475,7 @@ fn claimant(actor: &Actor, session: Option<&str>, ctx: &Ctx) -> Result<Actor, St
 }
 
 /// A title: one line, spaces collapsed, at most [`MAX_TITLE`] characters.
-fn clean_title(text: &str) -> Result<String, String> {
+pub(super) fn clean_title(text: &str) -> Result<String, String> {
     let title = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if title.is_empty() {
         return Err("a todo needs a title".into());
@@ -510,7 +510,7 @@ pub(super) fn clean_text(text: &str, what: &str) -> Result<String, String> {
     Ok(text)
 }
 
-fn clean_body(text: &str) -> Result<String, String> {
+pub(super) fn clean_body(text: &str) -> Result<String, String> {
     let body = text.trim_start_matches('\u{feff}').replace("\r\n", "\n").trim_end().to_owned();
     if body.len() > MAX_BODY {
         return Err(format!("the body is larger than {} KB: put the details in a note and link it", MAX_BODY / 1024));
@@ -1031,7 +1031,8 @@ impl TodoBook {
             | TodoOp::Merge { .. }
             | TodoOp::NotNow { .. }
             | TodoOp::AddProof { .. }
-            | TodoOp::SetDone { .. }) => return people::run(self, op, actor, ctx),
+            | TodoOp::SetDone { .. }
+            | TodoOp::SourceChanged { .. }) => return people::run(self, op, actor, ctx),
             other => self.run_todo(other, actor, ctx, &mut out)?,
         }
         Ok(out)
@@ -1382,8 +1383,6 @@ impl TodoBook {
     fn run_todo(&mut self, op: TodoOp, actor: &Actor, ctx: &Ctx, out: &mut Applied) -> Result<(), String> {
         let now = ctx.now;
         let id = match &op {
-            // Its rules come with the part that uses it.
-            TodoOp::SourceChanged { .. } => return Err("not supported yet".into()),
             TodoOp::SetMirror { path } => return self.set_mirror(path.as_deref(), actor, out),
             TodoOp::Import { board, prefix, text } => return self.import(board, prefix.as_deref(), text, actor, ctx, out),
             other => other.todo_id().map(str::to_owned).ok_or_else(|| format!("{} is not a todo operation", other.word()))?,

@@ -35,12 +35,14 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use canvas_host::server::Client;
 use canvas_model::prs::PrRef;
 use canvas_model::todos::{self, Actor, Applied, Ctx, Facts, Level, SCHEMA_VERSION, Status, TodoBook, TodoOp, Via};
 use serde_json::json;
 
+mod migrate;
 pub(super) mod upkeep;
 
 use super::{Shared, lock, log};
@@ -60,6 +62,9 @@ const MAX_BOOK_BYTES: usize = 16 * 1024 * 1024;
 /// could not be removed after it was read).
 const SERVED: usize = 512;
 
+/// How long an old book that could not be copied waits for the next try.
+const COPY_AGAIN: Duration = Duration::from_secs(60);
+
 /// The routed canvas's book, held by the service, its only writer.
 #[derive(Default)]
 pub(super) struct Hub {
@@ -69,8 +74,9 @@ pub(super) struct Hub {
     /// Why the stored book cannot be read: changes are refused (never an
     /// empty book written over it) and clients get none until it reads again.
     unreadable: Option<String>,
-    /// Why the stored book must not be written: a newer version wrote it
-    /// (clients get it; changes are refused).
+    /// Why the stored book must not be written: a newer version wrote it, or
+    /// it is an old one that could not be copied (clients get it; changes
+    /// are refused).
     newer: Option<String>,
     /// The ids of the requests served last.
     served: VecDeque<String>,
@@ -81,6 +87,9 @@ pub(super) struct Hub {
     generation: u64,
     /// The unreadable book file's size and time when it was read.
     unreadable_stamp: Option<(u64, Option<std::time::SystemTime>)>,
+    /// When an old book could not be copied (so it was not migrated): tried
+    /// again after [`COPY_AGAIN`].
+    copy_tried: Option<Instant>,
     /// What applied changes left to write: written once the hub's lock is
     /// released ([`flush`], [`Writes::write`]), so a slow disk never holds
     /// up the bus snapshot, a connecting client or a launch (R2-C-02).
@@ -202,16 +211,26 @@ impl Hub {
     /// place where the service reads a book, for the canvas it holds
     /// ([`Hub::open`]) and for every other ([`Hub::change`]): what must
     /// happen to an old book before it is used (a copy, a migration)
-    /// belongs here, so no write can go around it.
-    fn load_book(&self, home: &Path, canvas: &str) -> Result<Loaded, String> {
+    /// belongs here, so no write can go around it. An old book is copied,
+    /// migrated and left to be written; without a copy it stays as it is and
+    /// refuses changes.
+    fn load_book(&mut self, home: &Path, canvas: &str) -> Result<Loaded, String> {
         if !crate::doc::valid_canvas_id(canvas) {
             return Ok(Loaded { book: TodoBook::default(), refuses: None });
         }
         // A change of this canvas not written yet is what its book is now (R3-B-03).
-        let book = match self.unwritten_book(&crate::todos_cli::book_path(home, canvas)) {
-            Some(text) => serde_json::from_str::<TodoBook>(text).map_err(|e| e.to_string())?,
-            None => crate::todos_cli::try_load(home, canvas)?,
+        let path = crate::todos_cli::book_path(home, canvas);
+        let (mut book, bytes) = match self.unwritten_book(&path) {
+            Some(text) => (serde_json::from_str::<TodoBook>(text).map_err(|e| e.to_string())?, text.clone().into_bytes()),
+            None => crate::todos_cli::try_read(home, canvas)?,
         };
+        if book.version < todos::VERSION {
+            if let Err(why) = migrate::copy_and_migrate(&path, &bytes, &mut book, now_ms()) {
+                return Ok(Loaded { book, refuses: Some(why) });
+            }
+            let text = serde_json::to_string_pretty(&book).map_err(|e| e.to_string())?;
+            self.pending.books.insert(path, text);
+        }
         // A newer version's book is shown but never written (this one would drop what it does not know).
         let refuses = newer_book(&book);
         Ok(Loaded { book, refuses })
@@ -222,7 +241,8 @@ impl Hub {
     /// it was read again on every call, at least once a second).
     fn open(&mut self, home: &Path, canvas: &str) {
         let stamp = || std::fs::metadata(crate::todos_cli::book_path(home, canvas)).ok().map(|m| (m.len(), m.modified().ok()));
-        if self.canvas == canvas && (self.unreadable.is_none() || self.unreadable_stamp == stamp()) {
+        let copy_again = self.copy_tried.is_some_and(|at| at.elapsed() >= COPY_AGAIN);
+        if self.canvas == canvas && !copy_again && (self.unreadable.is_none() || self.unreadable_stamp == stamp()) {
             return;
         }
         if self.canvas != canvas {
@@ -233,6 +253,7 @@ impl Hub {
             Ok(Loaded { book, refuses }) => (book, None, refuses),
             Err(why) => (TodoBook::default(), Some(why), None),
         };
+        self.copy_tried = (self.newer.is_some() && self.book.version < todos::VERSION).then(Instant::now);
         self.unreadable_stamp = if self.unreadable.is_some() { stamp() } else { None };
         self.generation += 1;
         self.saved = serde_json::to_string_pretty(&self.book).unwrap_or_default();
@@ -353,8 +374,11 @@ pub(crate) fn with_book<R>(shared: &Shared, canvas: &str, f: impl FnOnce(&mut To
 /// [`with_book`] without the windows: the answer of `f`, whether the book
 /// held changed, and what could not be written.
 fn change_book<R>(hub: &Mutex<Hub>, writer: &Mutex<()>, home: &Path, canvas: &str, f: impl FnOnce(&mut TodoBook) -> Result<R, String>) -> Result<(R, bool, Vec<String>), String> {
-    let (result, shown) = lock(hub).change(home, canvas, f)?;
-    Ok((result, shown, flush_hub(hub, writer)))
+    let changed = lock(hub).change(home, canvas, f);
+    // A book that was migrated on the way is written even when `f` refused.
+    let errors = flush_hub(hub, writer);
+    let (result, shown) = changed?;
+    Ok((result, shown, errors))
 }
 
 /// A temporary file next to `path`, flushed, then renamed over it: a crash
@@ -902,7 +926,6 @@ pub(super) fn canvas_digest(shared: &Shared, routing: &Routing) -> String {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::time::{Duration, Instant};
 
     use super::super::prs::PollError;
     use super::upkeep::{Upkeep, archive_pass};
@@ -1452,21 +1475,126 @@ mod tests {
         let _ = std::fs::remove_dir_all(home);
     }
 
+    const OLD: &str = r#"{"version":1,"boards":[{"id":"b","name":"B","prefix":"BB"}],"todos":[{"id":"BB-001","board":"b","title":"Old","status":"todo"}]}"#;
+
+    fn copies(home: &Path, canvas: &str) -> Vec<PathBuf> {
+        let dir = std::fs::read_dir(crate::todos_cli::todos_dir(home, canvas)).unwrap();
+        dir.flatten().map(|f| f.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("book.v1.") && n.to_string_lossy().ends_with(".json"))).collect()
+    }
+
     #[test]
-    fn a_write_never_makes_an_old_book_look_migrated() {
+    fn an_old_book_is_copied_then_migrated_and_restores() {
         let home = temp_home();
-        // Older than any version there was, for the canvas held and another.
-        for canvas in ["c1", "c2"] {
-            let path = crate::todos_cli::book_path(&home, canvas);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, r#"{"version":0}"#).unwrap();
+        let path = crate::todos_cli::book_path(&home, "c1");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for round in 1..=2 {
+            std::fs::write(&path, OLD).unwrap(); // the second time: the copy put back
+            let mut hub = Hub::default();
+            hub.open(&home, "c1");
+            assert!(hub.write_now().is_empty());
+            assert_eq!((hub.book.version, hub.newer.is_none()), (2, true));
+            let copies = copies(&home, "c1");
+            assert_eq!(copies.len(), 1, "round {round}: the same bytes are not copied twice");
+            assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), OLD);
+            assert_eq!(crate::todos_cli::load(&home, "c1").version, 2, "stored at once");
         }
-        let (hub, writer) = held(&home);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn without_a_copy_the_old_book_is_not_touched() {
+        let home = temp_home();
+        std::fs::write(home.join("file"), "").unwrap();
+        let blocked = home.join("file").join("book.json"); // a file where the folder should be: the copy cannot be written
+        let mut book: TodoBook = serde_json::from_str(OLD).unwrap();
+        assert!(migrate::copy_and_migrate(&blocked, OLD.as_bytes(), &mut book, NOW).is_err());
+        assert_eq!(book.version, 1);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// The two ways to a book: the canvas held (c1) and a closed one (c2).
+    fn old_books(home: &Path) -> (Mutex<Hub>, Mutex<()>) {
+        for canvas in ["c1", "c2"] {
+            let path = crate::todos_cli::book_path(home, canvas);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, OLD).unwrap();
+        }
+        held(home)
+    }
+
+    #[test]
+    fn a_write_to_an_old_book_copies_and_migrates_it_first() {
+        let home = temp_home();
+        let (hub, writer) = old_books(&home);
         for canvas in ["c1", "c2"] {
             change_book(&hub, &writer, &home, canvas, |book| board(book, "Decomps")).unwrap();
             let stored = crate::todos_cli::load(&home, canvas);
-            assert_eq!((stored.version, stored.boards.len()), (0, 1), "{canvas}");
+            assert_eq!((stored.version, stored.boards.len(), stored.migration.is_some()), (2, 2, true), "{canvas}");
+            let copies = copies(&home, canvas);
+            assert_eq!(copies.len(), 1, "{canvas}");
+            assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), OLD, "{canvas}");
         }
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_write_that_is_refused_still_leaves_the_migrated_book() {
+        let home = temp_home();
+        let (hub, writer) = old_books(&home);
+        assert!(change_book(&hub, &writer, &home, "c2", |_| Err::<(), _>("no".to_owned())).is_err());
+        assert_eq!((crate::todos_cli::load(&home, "c2").version, copies(&home, "c2").len()), (2, 1));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// The copy cannot be written: a folder has the name of its temporary file.
+    fn block_copies(home: &Path, canvas: &str) -> PathBuf {
+        let today = todos::date(now_ms());
+        let folder = crate::todos_cli::todos_dir(home, canvas).join(format!("book.v1.{today}.{}.tmp", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn without_a_copy_a_write_is_refused_and_the_file_keeps_its_bytes() {
+        let home = temp_home();
+        let blocks = ["c1", "c2"].map(|canvas| block_copies(&home, canvas));
+        let (hub, writer) = old_books(&home);
+        for canvas in ["c1", "c2"] {
+            let refused = change_book(&hub, &writer, &home, canvas, |book| board(book, "Decomps")).map(|_| ()).unwrap_err();
+            assert!(refused.contains("copied before") && refused.ends_with("nothing was changed"), "{canvas}: {refused}");
+            assert_eq!(std::fs::read_to_string(crate::todos_cli::book_path(&home, canvas)).unwrap(), OLD, "{canvas}");
+            assert!(copies(&home, canvas).is_empty(), "{canvas}");
+        }
+        let shown = state(&hub).0;
+        assert_eq!((shown.version, shown.todos.len()), (1, 1), "the old book is shown");
+        // The way is free again: the closed one at the next write, the held one after a while.
+        for folder in blocks {
+            std::fs::remove_dir(folder).unwrap();
+        }
+        change_book(&hub, &writer, &home, "c2", |book| board(book, "Decomps")).unwrap();
+        assert!(change_book(&hub, &writer, &home, "c1", |book| board(book, "Decomps")).is_err(), "not tried at every call");
+        lock(&hub).copy_tried = Instant::now().checked_sub(COPY_AGAIN);
+        change_book(&hub, &writer, &home, "c1", |book| board(book, "Decomps")).unwrap();
+        for canvas in ["c1", "c2"] {
+            assert_eq!((crate::todos_cli::load(&home, canvas).version, copies(&home, canvas).len()), (2, 1), "{canvas}");
+        }
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_copy_is_never_written_over() {
+        let home = temp_home();
+        let path = crate::todos_cli::book_path(&home, "c1");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let other = OLD.replace("Old", "Other");
+        for bytes in [OLD, other.as_str()] {
+            let mut book: TodoBook = serde_json::from_str(bytes).unwrap();
+            let copy = migrate::copy_and_migrate(&path, bytes.as_bytes(), &mut book, NOW).unwrap();
+            assert_eq!(std::fs::read_to_string(copy).unwrap(), bytes);
+        }
+        let mut texts: Vec<String> = copies(&home, "c1").iter().map(|p| std::fs::read_to_string(p).unwrap()).collect();
+        texts.sort();
+        assert_eq!(texts, [OLD.to_owned(), other]);
         let _ = std::fs::remove_dir_all(home);
     }
 

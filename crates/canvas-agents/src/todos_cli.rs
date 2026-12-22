@@ -134,10 +134,15 @@ pub fn load(home: &Path, canvas: &str) -> TodoBook {
 /// file cannot be read or is not a book this version understands (it must
 /// then never be overwritten with an empty one).
 pub fn try_load(home: &Path, canvas: &str) -> std::result::Result<TodoBook, String> {
+    try_read(home, canvas).map(|(book, _)| book)
+}
+
+/// The same with the file's bytes (none: there is no file yet).
+pub(crate) fn try_read(home: &Path, canvas: &str) -> std::result::Result<(TodoBook, Vec<u8>), String> {
     let path = book_path(home, canvas);
     match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("the todo book {} cannot be read ({e}): fix or move it (is this atelier older than the one that wrote it?)", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(TodoBook::default()),
+        Ok(bytes) => serde_json::from_slice(&bytes).map(|book| (book, bytes)).map_err(|e| format!("the todo book {} cannot be read ({e}): fix or move it (is this atelier older than the one that wrote it?)", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((TodoBook::default(), Vec::new())),
         Err(e) => Err(format!("the todo book {} cannot be read: {e}", path.display())),
     }
 }

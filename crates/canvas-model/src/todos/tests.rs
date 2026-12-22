@@ -738,7 +738,7 @@ fn operations_travel_as_json_and_old_books_still_read() {
     assert_eq!(serde_json::from_str::<TodoOp>(r#"{"op":"check","id":"A-1","index":0}"#).unwrap(), TodoOp::Check { id: "A-1".into(), index: 0, done: true });
     assert!(serde_json::from_str::<TodoOp>(r#"{"op":"explode"}"#).is_err());
     let old: TodoBook = serde_json::from_str(r#"{"boards":[{"id":"b","name":"B","prefix":"BB"}],"todos":[{"id":"BB-001","title":"t","board":"b","later":1}]}"#).unwrap();
-    assert_eq!((old.version, old.todos[0].status, old.todos[0].kind, old.boards[0].w), (VERSION, Status::Backlog, TodoType::Feature, BOARD_W));
+    assert_eq!((old.version, old.todos[0].status, old.todos[0].kind, old.boards[0].w), (1, Status::Backlog, TodoType::Feature, BOARD_W));
     let json = serde_json::to_value(&old.todos[0]).unwrap();
     assert!(json.get("blocked").is_none() && json.get("claimed_by").is_none() && json["type"] == "feature", "empty fields stay out: {json}");
 }

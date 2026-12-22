@@ -4,7 +4,7 @@
 
 use serde_json::json;
 
-use super::ops::{clean_labels, record};
+use super::ops::{clean_body, clean_labels, clean_title, record};
 use super::rules::{self, Ask, may};
 use super::*;
 
@@ -94,6 +94,42 @@ pub(super) fn run(book: &mut TodoBook, op: TodoOp, actor: &Actor, ctx: &Ctx) -> 
             let ids = ids.iter().map(|id| book.todo_id(id)).collect::<Result<Vec<_>, _>>()?;
             book.settle(&ids);
             out.message = format!("{} old todo(s) stay steps.", ids.len());
+        }
+        TodoOp::SourceChanged { id, title, body, origin, suggestion } => {
+            if ctx.via != Via::Service {
+                return Err("only Atelier itself takes over what changed at a source".into());
+            }
+            let i = book.index(&id)?;
+            let id = book.todos[i].id.clone();
+            if book.todos[i].level != Level::Request {
+                return Err(format!("{id} is not a request: only a request is linked to a ticket"));
+            }
+            let (title, body) = (title.map(|t| clean_title(&t)).transpose()?, body.map(|b| clean_body(&b)).transpose()?);
+            let todo = &mut book.todos[i];
+            if let Some(new) = &origin
+                && todo.origin.as_ref().is_some_and(|old| (&old.source, &old.key) != (&new.source, &new.key))
+            {
+                return Err(format!("{id} is linked to another ticket"));
+            }
+            if todo.origin.is_none() && origin.is_none() && (title.is_some() || body.is_some()) {
+                return Err(format!("{id} is not linked to a ticket"));
+            }
+            let words = (title.as_ref().is_some_and(|t| *t != todo.title), body.as_ref().is_some_and(|b| *b != todo.body));
+            todo.title = title.unwrap_or_else(|| std::mem::take(&mut todo.title));
+            todo.body = body.unwrap_or_else(|| std::mem::take(&mut todo.body));
+            todo.origin = origin.or_else(|| todo.origin.take());
+            todo.suggestion = suggestion.or_else(|| todo.suggestion.take());
+            let what = match words {
+                (true, true) => "the title and the text changed at the source",
+                (true, false) => "the title changed at the source",
+                (false, true) => "the text changed at the source",
+                (false, false) => "",
+            };
+            if !what.is_empty() {
+                record(&mut book.todos[i], actor, ctx.now, LogKind::History, what.into());
+            }
+            out.message = format!("{id} follows its ticket.");
+            out.changed.push(id);
         }
         other => return Err(format!("{} is not a todo operation", other.word())),
     }
