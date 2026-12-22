@@ -186,6 +186,11 @@ mod tests {
         let of = |title: &str| alert_thread(&Report { title: title.into(), ..report("alert") });
         assert_eq!(of("Disk 97 % full"), of("disk 100 % full"));
         assert_eq!(of("Took 1.5 s"), of("Took 12 s"));
+        assert_eq!(of("Disk 97% full"), of("Disk 9% full"));
+        // A number that says which one is no measure.
+        assert_ne!(of("Server 1 down"), of("Server 2 down"));
+        assert_ne!(of("Run 17 failed after 3 min"), of("Run 18 failed after 3 min"));
+        assert_ne!(of("api-1 is down"), of("api-2 is down"));
         assert_ne!(of("Disk 97 % full"), of("Memory 97 % full"));
         assert_ne!(of("Disk 97 % full"), alert_thread(&Report { factory: "todo".into(), ..report("alert") }));
         assert!(of("x").starts_with("alert:") && of("x").len() == 14);

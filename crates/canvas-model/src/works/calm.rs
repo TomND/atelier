@@ -494,6 +494,20 @@ mod tests {
     }
 
     #[test]
+    fn a_keeper_that_is_off_or_not_known_is_not_of_now() {
+        let with = |state: LinkState, seen_ms: u64| {
+            let link = LinkView { name: "keeper".into(), state, seen_ms, old_after_ms: 120_000, ..Default::default() };
+            news(&FactoryPage { health: crate::works::HealthView { links: vec![link], ..Default::default() }, ..page() }, 1_000_000)
+        };
+        assert_eq!(with(LinkState::Ok, 990_000), News::Fresh);
+        assert_eq!(with(LinkState::Late, 990_000), News::Fresh, "late, but within its time");
+        assert_eq!(with(LinkState::Off, 990_000), News::Late { since_ms: 10_000 });
+        assert_eq!(with(LinkState::Unknown, 990_000), News::Unknown);
+        assert_eq!(with(LinkState::Bad, 0), News::Unknown, "never seen: no age is told");
+        assert_eq!(with(LinkState::Ok, 0), News::Unknown);
+    }
+
+    #[test]
     fn old_status_never_counts_ready_work() {
         let p = FactoryPage { fresh: Fresh::At { ms: 0, old_after_ms: 900_000 }, rounds: vec![round("Monday", 1, 3)], ..page() };
         assert_eq!(calm(&p, 900_001).headline, "? Status is old. The last news is 15m old.");
