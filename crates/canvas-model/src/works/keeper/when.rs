@@ -159,3 +159,84 @@ pub fn every_due(last_ms: Option<u64>, every_ms: u64, clock: &Clock) -> Option<u
 pub(crate) fn since(now_ms: u64, then_ms: u64) -> u64 {
     now_ms.saturating_sub(then_ms).min(400 * DAY)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(text: &str, offset_min: i32) -> Clock {
+        Clock { wall_ms: (parse_local(text).unwrap() - i64::from(offset_min) * MIN as i64) as u64, mono_ms: 0, offset_min }
+    }
+
+    #[test]
+    fn a_clock_change_never_repeats_a_slot() {
+        // The hour from 2 to 3 comes two times on 25 October 2026.
+        let cron = Cron::parse("30 2 * * *").unwrap();
+        let first = cron.due(Some("2026-10-24T02:30"), &at("2026-10-25T02:30", 120)).unwrap();
+        assert_eq!(first, "2026-10-25T02:30");
+        assert_eq!(cron.due(Some(&first), &at("2026-10-25T02:30", 60)), None, "the same local time an hour later");
+        assert_eq!(cron.due(Some(&first), &at("2026-10-26T02:30", 60)).as_deref(), Some("2026-10-26T02:30"));
+        // It does not come at all on 29 March 2026: the run is late, not lost.
+        assert_eq!(cron.due(Some("2026-03-28T02:30"), &at("2026-03-29T03:00", 120)).as_deref(), Some("2026-03-29T02:30"));
+    }
+
+    #[test]
+    fn a_week_away_is_one_run() {
+        let cron = Cron::parse("0 3 * * *").unwrap();
+        let slot = cron.due(Some("2026-12-01T03:00"), &at("2026-12-08T12:00", 60)).unwrap();
+        assert_eq!(slot, "2026-12-08T03:00");
+        assert_eq!(cron.due(Some(&slot), &at("2026-12-08T12:01", 60)), None);
+        let clock = at("2026-12-08T12:00", 0);
+        assert_eq!(every_due(Some(clock.wall_ms - 7 * DAY), DAY, &clock), Some(clock.wall_ms));
+        assert_eq!(every_due(Some(clock.wall_ms), DAY, &clock), None);
+    }
+
+    #[test]
+    fn a_wrong_clock_does_not_stop_it_for_ever() {
+        let clock = at("2026-12-08T12:00", 0);
+        assert!(every_due(Some(clock.wall_ms + 300 * DAY), DAY, &clock).is_some());
+        assert_eq!(every_due(Some(clock.wall_ms + MIN), DAY, &clock), None);
+        assert!(Cron::parse("0 3 * * *").unwrap().due(Some("2031-01-01T03:00"), &clock).is_some());
+    }
+
+    #[test]
+    fn cron_refuses_what_it_does_not_know() {
+        for bad in ["", "* * * *", "60 * * * *", "* 24 * * *", "* * 0 * *", "* * * 13 *", "* * * * 8", "*/0 * * * *", "5-2 * * * *", "@daily", "a * * * *", "-1 * * * *", "1,, * * * *", "+1 * * * *"] {
+            assert!(Cron::parse(bad).is_err(), "{bad}");
+        }
+        for good in ["* * * * *", "*/5 0-6 1,15 * 1-5", "0 0 29 2 *", "0 9 * * 7"] {
+            assert!(Cron::parse(good).is_ok(), "{good}");
+        }
+    }
+
+    #[test]
+    fn a_cron_that_never_occurs_ends() {
+        let never = Cron::parse("0 0 31 2 *").unwrap();
+        let clock = at("2026-12-08T12:00", 0);
+        assert_eq!((never.due(None, &clock), never.next_ms(&clock)), (None, None));
+    }
+
+    #[test]
+    fn days_of_the_month_and_of_the_week() {
+        // 8 December 2026 is a Tuesday.
+        let due = |cron: &str| Cron::parse(cron).unwrap().due(None, &at("2026-12-08T12:00", 0)).unwrap();
+        assert_eq!(due("0 3 * * 1"), "2026-12-07T03:00");
+        assert_eq!(due("0 3 * * 7"), "2026-12-06T03:00");
+        assert_eq!(due("0 3 * * 0"), "2026-12-06T03:00");
+        assert_eq!(due("0 3 1 * 1"), "2026-12-07T03:00", "one of the two days is enough");
+        assert_eq!(due("*/20 * * * *"), "2026-12-08T12:00");
+        assert_eq!(due("0 0 29 2 *"), "2024-02-29T00:00");
+        let next = Cron::parse("0 3 * * 1").unwrap().next_ms(&at("2026-12-08T12:00", 60)).unwrap();
+        assert_eq!(next, at("2026-12-14T03:00", 60).wall_ms);
+    }
+
+    #[test]
+    fn local_times_are_checked() {
+        assert_eq!(parse_local("1970-01-02T00:00"), Some(DAY as i64));
+        for bad in ["2026-02-31T00:00", "2026-12-08 12:00", "2026-12-08", "", "2026-12-08T25:00"] {
+            assert_eq!(parse_local(bad), None, "{bad}");
+        }
+        assert_eq!(slot(parse_local("2026-12-08T12:34").unwrap() / MIN as i64), "2026-12-08T12:34");
+        assert_eq!(local_day(&at("2026-12-08T00:10", 60)), "2026-12-08");
+    }
+}

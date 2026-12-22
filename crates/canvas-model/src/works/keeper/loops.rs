@@ -85,3 +85,63 @@ pub fn freedom_after(rec: &mut LoopRecord, failed: bool) -> Option<u8> {
     rec.freedom = freedom(rec) - 1;
     Some(rec.freedom)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::HOUR;
+    use super::*;
+
+    const NOW: u64 = 1_800_000_000_000;
+
+    fn result(at_ms: u64, word: LoopWord) -> LoopResult {
+        LoopResult { at_ms, word, ..LoopResult::default() }
+    }
+
+    #[test]
+    fn late_then_missed() {
+        let t = Timing { interval_ms: Some(HOUR), grace_ms: grace(HOUR, None), due_ms: Some(NOW), last_ms: Some(NOW - HOUR), ..Timing::default() };
+        assert_eq!(t.grace_ms, 15 * MIN);
+        let at = |after: u64| state(&t, NOW + after);
+        assert_eq!((at(0), at(1), at(15 * MIN), at(15 * MIN + 1)), (LoopState::OnTime, LoopState::Late, LoopState::Late, LoopState::Missed));
+        assert_eq!((grace(10 * MIN, None), grace(HOUR, Some(5))), (10 * MIN, 5));
+        assert_eq!(state(&Timing { paused: true, ..t.clone() }, NOW + DAY), LoopState::Paused);
+        assert_eq!(state(&Timing { last_failed: true, ..t.clone() }, NOW + DAY), LoopState::Failed);
+        assert_eq!(state(&Timing { event: true, ..t }, NOW + DAY), LoopState::OnTime);
+        assert_eq!(state(&Timing::default(), NOW), LoopState::New);
+    }
+
+    #[test]
+    fn keep_it_is_asked_once_and_only_for_makers() {
+        let mut rec = LoopRecord::default();
+        for n in 0..49 {
+            record(&mut rec, result(NOW + n * 12 * HOUR, LoopWord::Nothing));
+        }
+        let later = NOW + 30 * DAY;
+        assert!(!keep_it(&rec, LoopKind::Maker, later), "49 times");
+        record(&mut rec, result(NOW + 49 * 12 * HOUR, LoopWord::Failed));
+        record(&mut rec, result(NOW + 50 * 12 * HOUR, LoopWord::Nothing));
+        assert!(keep_it(&rec, LoopKind::Maker, later) && !keep_it(&rec, LoopKind::Maker, NOW + 13 * DAY));
+        assert!(!keep_it(&rec, LoopKind::Watcher, later), "a watcher that finds nothing is good");
+        rec.keep_asked = true;
+        assert!(!keep_it(&rec, LoopKind::Maker, later));
+        record(&mut rec, result(later, LoopWord::Found));
+        assert_eq!((rec.nothing_in_a_row, rec.nothing_since_ms, rec.keep_asked), (0, None, false));
+    }
+
+    #[test]
+    fn history_has_limits() {
+        let mut rec = LoopRecord::default();
+        for n in 0..500 {
+            record(&mut rec, LoopResult { number: Some(if n == 499 { f64::NAN } else { n as f64 }), ..result(n, LoopWord::Found) });
+        }
+        assert_eq!((rec.results.len(), rec.numbers.len(), rec.last_ms), (MAX_LOOP_RESULTS, MAX_LOOP_NUMBERS, Some(499)));
+        assert_eq!(rec.numbers.last(), Some(&(498, 498.0)), "a number that is none is not kept");
+    }
+
+    #[test]
+    fn freedom_falls_and_never_rises_by_itself() {
+        let mut rec = LoopRecord { freedom: 3, ..LoopRecord::default() };
+        assert_eq!((freedom_after(&mut rec, false), freedom_after(&mut rec, true), freedom_after(&mut rec, true), freedom_after(&mut rec, true)), (None, Some(2), Some(1), None));
+        assert_eq!(freedom(&LoopRecord::default()), 1, "not set is the least");
+    }
+}
