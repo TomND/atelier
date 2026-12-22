@@ -27,7 +27,9 @@ fn short(page: &WorksPage) -> String {
 
 /// Reads messages until `done` finds what it looks for.
 fn until<T>(conn: &Conn, page: &mut WorksPage, what: &str, done: impl Fn(&WorksPage, Option<&Msg>) -> Option<T>) -> Result<T> {
-    let end = Instant::now() + Duration::from_secs(90);
+    // The Planner looks at a request again 2 minutes after its last plan
+    // (`min_gap`), and only then the result is ready.
+    let end = Instant::now() + Duration::from_secs(240);
     let mut message = None;
     loop {
         if let Some(found) = done(page, message.as_ref()) {

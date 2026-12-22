@@ -109,6 +109,7 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub fn run(options: Options) -> Result<()> {
+    canvas_core::paths::build_ahead();
     let home = options.instance.home.clone();
     let target = conn::ConnTarget::parse(options.remote.as_deref(), &options.instance)?;
     // Remote clients ask the service for everything; local ones run the backend in-process

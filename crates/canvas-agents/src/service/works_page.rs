@@ -160,17 +160,8 @@ pub(super) fn routing_for(shared: &Shared, canvas: &str) -> Option<Routing> {
     lock(&shared.window_routing).values().find(|r| r.canvas == canvas).cloned()
 }
 
-/// The page for a window that just connected or opened another canvas.
-pub(super) fn message(shared: &Shared, client: &Client) -> ServiceMsg {
-    let routing = routing_of(shared, client.id);
-    let made = lock(&shared.works_pages).get(&routing.canvas).map_or(0, |s| s.made_ms);
-    if now_ms().saturating_sub(made) > POLL.as_millis() as u64 + 1_000 {
-        // Nobody looked at it until now.
-        make(shared, &routing);
-    }
-    lock(&shared.works_pages).entry(routing.canvas).or_default().message(super::who::nameless(client))
-}
-
+/// Makes the pages, and sends each window the one of its canvas: also to a
+/// window that just connected or opened another canvas ([`wake`]).
 pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
     let mut told = Told::default();
     loop {

@@ -230,6 +230,7 @@ fn real_main() -> Result<i32> {
         canvas_sys::env::adopt_login_environment();
     }
     let service_exe = use_sibling_service();
+    paths::build_ahead();
     os::set_app_id();
     // System fonts load while the service connects and the window comes up.
     let fonts = std::thread::Builder::new().name("fonts".into()).spawn(text::load)?;
