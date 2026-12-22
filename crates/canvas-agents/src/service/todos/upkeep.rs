@@ -179,7 +179,11 @@ pub(super) fn leave_pass(hub: &mut Hub, home: &Path, now: u64, boards: &BTreeSet
     let path = crate::todos_cli::todos_dir(home, &hub.canvas).join(LEFT);
     let lines: String = left.iter().filter_map(|todo| serde_json::to_string(todo).ok()).map(|line| line + "\n").collect();
     let kept = canvas_common::clock::room().and_then(|()| {
-        let mut file = std::fs::File::options().create(true).append(true).open(&path)?;
+        let mut file = std::fs::File::options().create(true).read(true).append(true).open(&path)?;
+        // A line that a crash cut off ends here, else the first new one is lost with it.
+        if super::closed::is_cut(&mut file)? {
+            std::io::Write::write_all(&mut file, b"\n")?;
+        }
         std::io::Write::write_all(&mut file, lines.as_bytes())?;
         file.sync_all()
     });

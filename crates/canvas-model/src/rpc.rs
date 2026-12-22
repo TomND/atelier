@@ -243,6 +243,13 @@ pub enum Request {
     SourceTickets { canvas: String, source: String },
     /// One ticket whole (`Response::SourceTicket`).
     SourceTicket { canvas: String, source: String, key: String },
+    /// What left a canvas's todo book for the file beside it, the newest
+    /// first, in short and a page at a time (`Response::ClosedTodos`): those
+    /// that have `find` in their text (empty: all). `before`: the
+    /// `ClosedPage::next` of the page before.
+    ClosedTodos { canvas: String, find: String, before: Option<u64> },
+    /// One of them whole, with its family in short (`Response::ClosedTodo`).
+    ClosedTodo { canvas: String, id: String },
 }
 
 /// Largest file an upload writes.
@@ -292,6 +299,10 @@ pub enum Response {
     SourceTickets(Vec<crate::works::Ticket>),
     /// One ticket (`Request::SourceTicket`; `None`: the store has none with that key).
     SourceTicket(Option<Box<crate::works::Ticket>>),
+    /// A page of what left the todo book (`Request::ClosedTodos`).
+    ClosedTodos(crate::todos::ClosedPage),
+    /// One of it (`Request::ClosedTodo`; `None`: the file has none with that id).
+    ClosedTodo(Option<Box<crate::todos::ClosedTodo>>),
 }
 
 /// An open pairing code (`Request::PairCode`).
@@ -524,6 +535,8 @@ impl Request {
             Request::VmPackStatus => "VM pack check",
             Request::SourceTickets { .. } => "source tickets",
             Request::SourceTicket { .. } => "source ticket",
+            Request::ClosedTodos { .. } => "archive of closed todos",
+            Request::ClosedTodo { .. } => "closed todo",
         }
     }
 
@@ -600,6 +613,8 @@ impl Request {
                 | Request::Tails { .. }
                 | Request::DocBackup { .. }
                 | Request::PrepareGroup { .. }
+                | Request::ClosedTodos { .. }
+                | Request::ClosedTodo { .. }
                 | Request::Info
         )
     }
@@ -1260,6 +1275,20 @@ mod tests {
         // And the new ones follow at once.
         assert_eq!(postcard::to_stdvec(&Request::SourceTickets { canvas: String::new(), source: String::new() }).unwrap(), [67, 0, 0]);
         assert_eq!(postcard::to_stdvec(&Response::SourceTickets(vec![])).unwrap(), [30, 0]);
+        assert_eq!(postcard::to_stdvec(&Request::ClosedTodos { canvas: String::new(), find: String::new(), before: None }).unwrap(), [69, 0, 0, 0]);
+        assert_eq!(postcard::to_stdvec(&Response::ClosedTodo(None)).unwrap(), [33, 0]);
+    }
+    #[test]
+    fn requests_for_the_archive_round_trip_and_wait_apart_from_the_quick_ones() {
+        for request in [Request::ClosedTodos { canvas: "c1".into(), find: "crash".into(), before: Some(7) }, Request::ClosedTodo { canvas: "c1".into(), id: "DEC-002".into() }] {
+            let json = serde_json::to_string(&request).unwrap();
+            assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), request, "{json}");
+            assert!(request.is_quick() && request.is_bulky() && !request.is_service_state(), "a large file");
+        }
+        let todo = crate::todos::Todo { id: "DEC-002".into(), title: "Crash".into(), ..Default::default() };
+        for reply in [Response::ClosedTodos(crate::todos::ClosedPage { todos: vec![todo.clone()], next: Some(7) }), Response::ClosedTodo(Some(Box::new(crate::todos::ClosedTodo { todo: todo.clone(), family: vec![todo] }))), Response::ClosedTodo(None)] {
+            assert_eq!(serde_json::from_str::<Response>(&serde_json::to_string(&reply).unwrap()).unwrap(), reply);
+        }
     }
     #[test]
     fn source_requests_round_trip_and_old_services_say_so() {
