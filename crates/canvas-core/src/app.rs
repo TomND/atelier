@@ -51,7 +51,7 @@ pub enum AppEvent {
     MigrateDone(Result<Vec<String>, String>),
     /// The terminal service was restarted (new build); `mouse`: Copilot's mouse
     /// setting was switched back on.
-    ServiceRestarted { result: Result<Conn, String>, mouse: bool },
+    ServiceRestarted { result: Result<crate::replace::Replaced, String>, mouse: bool },
     /// A dropped connection was re-established (or reconnecting gave up).
     Reconnected(Result<Conn, String>),
     /// Log tails for the automation info page: (path, text).
@@ -349,6 +349,8 @@ pub struct App {
     /// Where the service is (reconnects go there); `None`: never reconnect.
     pub target: Option<crate::conn::ConnTarget>,
     pub conn_options: crate::conn::ConnOptions,
+    /// Sessions of a service that was replaced and did not come back yet.
+    pub resume_later: Vec<String>,
     /// A reconnect is in progress.
     pub reconnecting: bool,
     /// The local service was stopped on purpose (`atelier service stop`):
@@ -624,6 +626,7 @@ impl App {
             connected: true,
             target: None,
             conn_options: crate::conn::ConnOptions::default(),
+            resume_later: Vec::new(),
             reconnecting: false,
             service_stopped: false,
             connected_at: std::time::SystemTime::now(),
@@ -1281,6 +1284,11 @@ impl App {
             self.notify("Reconnected to bring the terminal list back in step with the service.", false);
         } else {
             self.notify("Reconnected to the terminal service.", false);
+        }
+        let later = std::mem::take(&mut self.resume_later);
+        if !later.is_empty() {
+            let count = self.resume_terminals(&later);
+            self.notify(format!("Reconnected to the terminal service; resumed {count} session(s)."), false);
         }
     }
 

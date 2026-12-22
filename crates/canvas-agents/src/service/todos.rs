@@ -71,8 +71,8 @@ const COPY_AGAIN: Duration = Duration::from_secs(60);
 #[derive(Default)]
 pub(super) struct Hub {
     canvas: String,
-    book: TodoBook,
-    saved: String,
+    book: Book,
+    saved: Text,
     /// Why the stored book cannot be read: changes are refused (never an
     /// empty book written over it) and clients get none until it reads again.
     unreadable: Option<String>,
@@ -99,7 +99,45 @@ pub(super) struct Hub {
     /// Book texts taken to be written and not written yet, by file: a
     /// canvas opened again meanwhile is read from here, not from its old
     /// file (R3-B-03).
-    writing: BTreeMap<PathBuf, String>,
+    writing: BTreeMap<PathBuf, Text>,
+}
+
+/// The text of a book is some MB: what was saved, what waits and what is
+/// being written share it, so that a write needs no more memory.
+type Text = Arc<String>;
+
+/// The book held, which all readers share: some thousand todos are some MB. A
+/// change is made in a copy, never in the book that somebody reads: one of a
+/// window, a command or the service in one, one of a factory still in more
+/// (`works::book` copies for each step of it). `DerefMut` copies only while
+/// somebody reads the book.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Book(Arc<TodoBook>);
+
+impl Book {
+    pub(super) fn shared(self) -> Arc<TodoBook> {
+        self.0
+    }
+}
+
+impl From<TodoBook> for Book {
+    fn from(book: TodoBook) -> Self {
+        Book(Arc::new(book))
+    }
+}
+
+impl std::ops::Deref for Book {
+    type Target = TodoBook;
+
+    fn deref(&self) -> &TodoBook {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Book {
+    fn deref_mut(&mut self) -> &mut TodoBook {
+        Arc::make_mut(&mut self.0)
+    }
 }
 
 /// Files applied changes leave to write, in order: each canvas's book text
@@ -108,7 +146,7 @@ pub(super) struct Hub {
 /// switched while a write waited) are both written (R3-B-03).
 #[derive(Default)]
 pub(super) struct Writes {
-    books: BTreeMap<PathBuf, String>,
+    books: BTreeMap<PathBuf, Text>,
     mirrors: BTreeMap<PathBuf, (String, u64)>,
     log: Vec<(PathBuf, String)>,
 }
@@ -120,7 +158,7 @@ impl Writes {
 
     /// Writes them; answers what could not be written (books that could
     /// not be written are handed back to be written with the next change).
-    fn write(self) -> (Vec<String>, Vec<(PathBuf, String)>) {
+    fn write(self) -> (Vec<String>, Vec<(PathBuf, Text)>) {
         let mut errors = Vec::new();
         let mut unwritten = Vec::new();
         for (path, text) in self.books {
@@ -154,7 +192,7 @@ impl Hub {
 
     /// The books taken were written (or `unwritten` could not be: they
     /// wait with the next change, unless a newer text of theirs does).
-    fn written(&mut self, taken: &BTreeMap<PathBuf, String>, unwritten: Vec<(PathBuf, String)>) {
+    fn written(&mut self, taken: &BTreeMap<PathBuf, Text>, unwritten: Vec<(PathBuf, Text)>) {
         for (path, text) in taken {
             if self.writing.get(path) == Some(text) {
                 self.writing.remove(path);
@@ -166,7 +204,7 @@ impl Hub {
     }
 
     /// The text of `path` not written yet (waiting, or being written), if any.
-    fn unwritten_book(&self, path: &Path) -> Option<&String> {
+    fn unwritten_book(&self, path: &Path) -> Option<&Text> {
         self.pending.books.get(path).or_else(|| self.writing.get(path))
     }
 
@@ -223,7 +261,7 @@ impl Hub {
         // A change of this canvas not written yet is what its book is now (R3-B-03).
         let path = crate::todos_cli::book_path(home, canvas);
         let (mut book, bytes) = match self.unwritten_book(&path) {
-            Some(text) => (serde_json::from_str::<TodoBook>(text).map_err(|e| e.to_string())?, text.clone().into_bytes()),
+            Some(text) => (serde_json::from_str::<TodoBook>(text).map_err(|e| e.to_string())?, text.as_bytes().to_vec()),
             None => crate::todos_cli::try_read(home, canvas)?,
         };
         if book.version < todos::VERSION {
@@ -231,7 +269,7 @@ impl Hub {
                 return Ok(Loaded { book, refuses: Some(why) });
             }
             let text = serde_json::to_string_pretty(&book).map_err(|e| e.to_string())?;
-            self.pending.books.insert(path, text);
+            self.pending.books.insert(path, text.into());
         }
         // A newer version's book is shown but never written (this one would drop what it does not know).
         let refuses = newer_book(&book);
@@ -252,18 +290,18 @@ impl Hub {
         }
         self.canvas = canvas.to_owned();
         (self.book, self.unreadable, self.newer) = match self.load_book(home, canvas) {
-            Ok(Loaded { book, refuses }) => (book, None, refuses),
-            Err(why) => (TodoBook::default(), Some(why), None),
+            Ok(Loaded { book, refuses }) => (book.into(), None, refuses),
+            Err(why) => (Book::default(), Some(why), None),
         };
         self.copy_tried = (self.newer.is_some() && self.book.version < todos::VERSION).then(Instant::now);
         self.unreadable_stamp = if self.unreadable.is_some() { stamp() } else { None };
         self.generation += 1;
-        self.saved = serde_json::to_string_pretty(&self.book).unwrap_or_default();
+        self.saved = serde_json::to_string_pretty(&*self.book).unwrap_or_default().into();
     }
 
     /// Writes the book when it changed (atomically).
     fn save(&mut self, home: &Path) -> Result<(), String> {
-        let text = serde_json::to_string_pretty(&self.book).map_err(|e| e.to_string())?;
+        let text = serde_json::to_string_pretty(&*self.book).map_err(|e| e.to_string())?;
         self.store(home, text)
     }
 
@@ -271,21 +309,21 @@ impl Hub {
     /// could not read): atomically and flushed to the disk before it
     /// replaces the old file, once the lock is released ([`flush`]).
     fn store(&mut self, home: &Path, text: String) -> Result<(), String> {
-        if !crate::doc::valid_canvas_id(&self.canvas) || self.unreadable.is_some() || self.newer.is_some() || text == self.saved {
+        if !crate::doc::valid_canvas_id(&self.canvas) || self.unreadable.is_some() || self.newer.is_some() || text == *self.saved {
             return Ok(());
         }
         let path = crate::todos_cli::book_path(home, &self.canvas);
-        self.pending.books.insert(path, text.clone());
-        self.saved = text;
+        self.saved = text.into();
+        self.pending.books.insert(path, self.saved.clone());
         Ok(())
     }
 
     /// The book of `canvas`, the one held or another's, under the same rules
     /// as for a change.
-    fn read(&mut self, home: &Path, canvas: &str) -> Result<TodoBook, String> {
+    fn read(&mut self, home: &Path, canvas: &str) -> Result<Book, String> {
         if self.canvas != canvas {
             let Loaded { book, refuses } = self.load_book(home, canvas)?;
-            return refuses.map_or(Ok(book), Err);
+            return refuses.map_or(Ok(book.into()), Err);
         }
         self.open(home, canvas);
         match self.unreadable.as_ref().or(self.newer.as_ref()) {
@@ -314,29 +352,29 @@ impl Hub {
             self.book.clone()
         } else {
             match self.load_book(home, canvas) {
-                Ok(Loaded { book, refuses: None }) => book,
+                Ok(Loaded { book, refuses: None }) => book.into(),
                 Ok(Loaded { refuses: Some(why), .. }) | Err(why) => return Err(format!("{why}; nothing was changed")),
             }
         };
-        let mut next = book.clone();
+        let mut next = TodoBook::clone(&book);
         let result = f(&mut next)?;
-        if next == book {
+        if next == *book {
             return Ok((result, false));
         }
         let text = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
         let budget = self.budget.unwrap_or(MAX_BOOK_BYTES);
-        if text.len() > budget && text.len() > serde_json::to_string_pretty(&book).map_err(|e| e.to_string())?.len() {
+        if text.len() > budget && text.len() > serde_json::to_string_pretty(&*book).map_err(|e| e.to_string())?.len() {
             return Err(too_large(budget));
         }
         if let Some(mirror) = next.settings.mirror.clone() {
             self.pending.mirrors.insert(PathBuf::from(mirror), (todos::mirror_markdown(&next), now_ms()));
         }
         if held {
-            self.book = next;
+            self.book = next.into();
             self.generation += 1;
             self.store(home, text)?;
         } else {
-            self.pending.books.insert(path, text);
+            self.pending.books.insert(path, text.into());
         }
         Ok((result, held))
     }
@@ -387,7 +425,7 @@ pub(crate) fn with_book<R>(shared: &Shared, canvas: &str, f: impl FnOnce(&mut To
 }
 
 /// The book of any canvas as it is now, only to read.
-pub(super) fn read_book(shared: &Shared, canvas: &str) -> Result<TodoBook, String> {
+pub(super) fn read_book(shared: &Shared, canvas: &str) -> Result<Book, String> {
     lock(&shared.todos).read(&shared.instance.home, canvas)
 }
 
@@ -689,13 +727,17 @@ pub(super) fn apply(hub: &mut Hub, home: &Path, routing: &Routing, op: TodoOp, a
     let logged = op.clone();
     // The book's text, checked against the size budget before the change is kept (a change that shrinks it always is).
     let (old, budget, mut text) = (hub.saved.len(), hub.budget.unwrap_or(MAX_BOOK_BYTES), None);
-    let mut result = hub.book.apply_checked(op, actor, &ctx, |next| {
+    let result = hub.book.applied(op, actor, &ctx, |next| {
         let new = serde_json::to_string_pretty(next).map_err(|e| e.to_string())?;
         if new.len() > budget && new.len() > old {
             return Err(too_large(budget));
         }
         text = Some(new);
         Ok(())
+    });
+    let mut result = result.map(|(next, applied)| {
+        hub.book = next.into();
+        applied
     });
     let mut events = Vec::new();
     if let Ok(applied) = &mut result {
@@ -723,13 +765,19 @@ fn apply_groups(hub: &mut Hub, home: &Path, routing: &Routing, groups: Vec<Vec<T
     let line = via_line(Via::Service, None);
     let ctx = Ctx { now, groups: group_names(routing), sessions: session_names(routing), via: Via::Service, facts, ..Default::default() };
     let (old, budget, mut text) = (hub.saved.len(), hub.budget.unwrap_or(MAX_BOOK_BYTES), None);
-    let results = hub.book.apply_groups(groups.clone(), actor, &ctx, |next| {
+    let results = hub.book.applied_groups(groups.clone(), actor, &ctx, |next| {
         let new = serde_json::to_string_pretty(next).map_err(|e| e.to_string())?;
         if new.len() > budget && new.len() > old {
             return Err(too_large(budget));
         }
         text = Some(new);
         Ok(())
+    });
+    let results = results.map(|(next, results)| {
+        if let Some(next) = next {
+            hub.book = next.into();
+        }
+        results
     });
     if let Some(text) = text {
         hub.generation += 1;
@@ -1044,7 +1092,7 @@ fn log_merged(shared: &Shared, events: &[Event]) {
 
 /// The routed canvas's book for clients (`None`: the canvas has no id, or
 /// its stored book cannot be read).
-pub(super) fn view(shared: &Shared, routing: &Routing) -> Option<TodoBook> {
+pub(super) fn view(shared: &Shared, routing: &Routing) -> Option<Book> {
     if !crate::doc::valid_canvas_id(&routing.canvas) {
         return None;
     }
@@ -1055,7 +1103,7 @@ pub(super) fn view(shared: &Shared, routing: &Routing) -> Option<TodoBook> {
 
 /// The book of any canvas, also of one that is not the routed one: the book
 /// held stays as it is, nothing is written (`None`: it cannot be read).
-pub(super) fn view_of(shared: &Shared, routing: &Routing) -> Option<TodoBook> {
+pub(super) fn view_of(shared: &Shared, routing: &Routing) -> Option<Book> {
     if lock(&shared.routing).canvas == routing.canvas {
         return view(shared, routing);
     }
@@ -1069,8 +1117,8 @@ pub(super) fn view_of(shared: &Shared, routing: &Routing) -> Option<TodoBook> {
     // Only read: an old book is migrated when it is opened, not when it is looked at.
     let path = crate::todos_cli::book_path(&shared.instance.home, &routing.canvas);
     match hub.unwritten_book(&path) {
-        Some(text) => serde_json::from_str(text).ok(),
-        None => crate::todos_cli::try_load(&shared.instance.home, &routing.canvas).ok(),
+        Some(text) => serde_json::from_str::<TodoBook>(text).ok().map(Book::from),
+        None => crate::todos_cli::try_load(&shared.instance.home, &routing.canvas).ok().map(Book::from),
     }
 }
 
@@ -1198,7 +1246,7 @@ mod tests {
         assert!(answer.ok && hub.book.find_board("Agents board").unwrap().canvas_groups.is_empty(), "{answer:?}");
         // Stored and logged (refusals too); the book survives reopening.
         let stored = crate::todos_cli::load(&home, "c1");
-        assert_eq!(stored, hub.book);
+        assert_eq!(stored, *hub.book);
         let lines = log_lines(&home);
         assert_eq!(lines.iter().map(|l| (l["op"]["op"].as_str().unwrap_or_default().to_owned(), l["ok"].as_bool().unwrap())).collect::<Vec<_>>(), [("add_board".to_owned(), true), ("add".to_owned(), true), ("accept".to_owned(), true), ("claim".to_owned(), true), ("delete".to_owned(), false), ("note".to_owned(), true), ("add_board".to_owned(), true)]);
         assert_eq!(lines[4]["actor"]["session"], "s1");
@@ -1519,6 +1567,7 @@ mod tests {
         assert!(hub.book.boards.iter().any(|b| b.name == "On c2"));
         // Taken to be written (a slow disk): opening c1 meanwhile still reads the change.
         let writes = hub.take_writes();
+        assert!(writes.books.iter().all(|(path, text)| Arc::ptr_eq(text, &hub.writing[path])), "one text, not one for each place");
         hub.open(&home, "c1");
         assert!(hub.book.boards.iter().any(|b| b.name == "On c1"), "read from the write under way");
         let taken = writes.books.clone();
@@ -1556,7 +1605,7 @@ mod tests {
         let refused = applied(&mut hub, &home, &r, TodoOp::Update(Box::new(todos::TodoUpdate { id: "DEC-1".into(), body: Some("x".repeat(2_000)), ..Default::default() })), &you, run()).result.unwrap_err();
         assert!(refused.contains("would grow beyond"), "{refused}");
         assert_eq!(hub.book, book, "refused: nothing changed");
-        assert_eq!(crate::todos_cli::load(&home, "c1"), book, "nor stored");
+        assert_eq!(crate::todos_cli::load(&home, "c1"), *book, "nor stored");
         // Over the budget (a smaller one now), changes that do not grow it still go through.
         hub.budget = Some(10);
         assert!(applied(&mut hub, &home, &r, add("More"), &you, run()).result.is_err());
@@ -1598,7 +1647,7 @@ mod tests {
     }
 
     /// The book held and its generation, under one lock (two in one statement wait for each other).
-    fn state(hub: &Mutex<Hub>) -> (TodoBook, u64) {
+    fn state(hub: &Mutex<Hub>) -> (Book, u64) {
         let hub = lock(hub);
         (hub.book.clone(), hub.generation)
     }
@@ -1609,6 +1658,29 @@ mod tests {
 
     fn todo(book: &mut TodoBook, title: &str) -> Result<(), String> {
         book.apply(TodoOp::Add(Box::new(todos::NewTodo { board: "Decomps".into(), title: title.into(), ..Default::default() })), &Actor::human(), &Ctx::at(NOW)).map(|_| ())
+    }
+
+    #[test]
+    fn a_book_that_somebody_reads_stays_as_it_is() {
+        let (home, mut hub) = (temp_home(), Hub::default());
+        hub.open(&home, "c1");
+        let add = |name: &str| TodoOp::AddBoard { name: name.into(), prefix: None, parent: None, groups: vec![], x: None, y: None };
+        let run = || Run { now: NOW, ..Default::default() };
+        assert!(apply(&mut hub, &home, &routing(), add("Decomps"), &Actor::human(), run()).result.is_ok());
+        hub.change(&home, "c1", |book| todo(book, "One")).unwrap();
+        (hub.book.todos[0].level, hub.book.todos[0].status) = (Level::Step, Status::Todo);
+        let read = |hub: &mut Hub| hub.read(&home, "c1").unwrap().shared();
+        let first = read(&mut hub);
+        assert!(Arc::ptr_eq(&first, &read(&mut hub)), "two readers, one book");
+        let old = TodoBook::clone(&first);
+        // By a window, by a factory, and by the pass that puts old steps away.
+        assert!(apply(&mut hub, &home, &routing(), add("Second"), &Actor::human(), run()).result.is_ok());
+        hub.change(&home, "c1", |book| todo(book, "Two")).unwrap();
+        assert!(archive_pass(&mut hub, &home, NOW + 400 * 86_400_000, &|_| 1).is_some());
+        assert_eq!(*first, old);
+        let now = read(&mut hub);
+        assert!(now.boards.len() == 2 && now.todos.len() == 2 && now.todos.iter().any(|t| t.archived_ms.is_some()));
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]
@@ -1655,7 +1727,7 @@ mod tests {
         });
         let stored = crate::todos_cli::load(&home, "c2");
         assert_eq!(stored.todos.len(), 100);
-        assert_eq!(lock(&hub).book, stored, "and the open book has them");
+        assert_eq!(*lock(&hub).book, stored, "and the open book has them");
         let _ = std::fs::remove_dir_all(home);
     }
 
@@ -1761,7 +1833,7 @@ mod tests {
         let mut hub = Hub::default();
         assert_eq!(hub.load_book(&home, "c1").ok().map(|l| (l.book.rev, l.refuses)), Some((3, None)));
         // What waits to be written is the book, whichever way it is asked for.
-        hub.pending.books.insert(path, r#"{"version":1,"rev":4}"#.into());
+        hub.pending.books.insert(path, r#"{"version":1,"rev":4}"#.to_owned().into());
         assert_eq!(hub.change(&home, "c1", |book| Ok(book.rev)), Ok((4, false)), "closed");
         hub.open(&home, "c1");
         assert_eq!(hub.change(&home, "c1", |book| Ok(book.rev)), Ok((4, false)), "open");

@@ -86,6 +86,9 @@ pub struct Start {
     #[serde(rename = "loop")]
     pub of_loop: String,
     pub pid: u32,
+    /// Asked only for what its first report did not say.
+    #[serde(default)]
+    pub words: bool,
 }
 
 pub struct Room {

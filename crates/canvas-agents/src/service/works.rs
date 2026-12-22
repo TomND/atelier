@@ -83,7 +83,9 @@ pub(super) fn run(shared: Arc<Shared>) {
     let exe = home.join("cli").join(canvas_sys::host::exe_name("atelier"));
     let mut host = Host::new(&home, &exe, &shared.instance.name, Arc::new(Desks(shared.clone())));
     let _ = shared.works.busy.set(host.busy.clone());
-    let mut next = Instant::now();
+    let (mut next, mut looked) = (Instant::now(), Instant::now());
+    let mut back = canvas_sys::memory::GiveBack::default();
+    let mut took = Vec::new();
     loop {
         publish(&shared, &host);
         // Without a factory the thread sleeps.
@@ -97,6 +99,16 @@ pub(super) fn run(shared: Arc<Shared>) {
             Err(_) => {
                 host.tick();
                 next = Instant::now() + canvas_common::clock::wait(TICK);
+                // Each look reads the book and makes a page: large pieces, soon free again.
+                if looked.elapsed() >= canvas_common::clock::wait(Duration::from_secs(60)) {
+                    looked = Instant::now();
+                    if let Some(time) = back.over(8 << 20) {
+                        canvas_common::clock::note("trim", || {
+                            took.push(time.as_micros().to_string());
+                            took.join(" ")
+                        });
+                    }
+                }
                 canvas_common::clock::note("heap", || canvas_sys::memory::heap().map_or_else(String::new, |(held, kept)| format!("{held} {kept}\n")));
                 None
             }
@@ -341,7 +353,7 @@ impl Outside for Desk {
         {
             return Ok(book.clone());
         }
-        let book = Arc::new(todos::read_book(&self.shared, &self.canvas)?);
+        let book = todos::read_book(&self.shared, &self.canvas)?.shared();
         read.insert(self.canvas.clone(), (Instant::now(), stamp, book.clone()));
         Ok(book)
     }
@@ -360,10 +372,12 @@ impl Outside for Desk {
             let known = !said.key.is_empty() && crate::works::book::knows(book, &self.group, &said.key);
             let made: Vec<TodoEvent> = change(book).inspect_err(|_| refused = true)?;
             let events: Vec<Event> = made.iter().map(|event| Event { canvas: self.canvas.clone(), ..todos::bus_event(book, &routing, &Actor::bot(KEEPER), event, 0) }).collect();
-            Ok((known, events))
+            // A step that a loop found again is not in the book a second time: the log says so.
+            let again: Vec<bool> = said.ops.iter().enumerate().map(|(n, op)| matches!(op["op"].as_str(), Some("propose" | "add")) && op["from"].is_string() && !crate::works::book::made(book, &format!("{}#{}", said.key, n + 1))).collect();
+            Ok((known, events, again))
         });
         lock(&self.shared.works.books).remove(&self.canvas);
-        let ((known, events), open) = match done {
+        let ((known, events, again), open) = match done {
             Ok(done) => done,
             Err(why) if refused => {
                 todos::log_lines_of(&self.shared, &self.canvas, line(&why, false));
@@ -373,7 +387,12 @@ impl Outside for Desk {
         };
         untold.events.extend(events);
         if !known {
-            untold.lines.extend(line("", true));
+            untold.lines.extend(line("", true).into_iter().zip(again).map(|(mut line, again)| {
+                if again {
+                    line["message"] = "not made: the book has it already, or a person said no to it".into();
+                }
+                line
+            }));
         }
         if let Some(why) = open {
             return Err(BookError::Now(format!("the change waits for the disk and is written with the next try: {why}")));

@@ -270,8 +270,8 @@ fn source_needs(inputs: &mut [PageInput], sources: Option<&[Questions]>) {
 /// What the Keeper gives, and the groups it says nothing of.
 fn group_inputs(shared: &Shared, routing: &Routing, now: u64) -> Vec<PageInput> {
     // A canvas without an id has no book; one that cannot be read is not an empty one.
-    let book = if crate::doc::valid_canvas_id(&routing.canvas) { super::todos::view_of(shared, routing) } else { Some(TodoBook::default()) };
-    let (mut inputs, unread) = works_input::page_inputs(shared, &routing.canvas, book.as_ref(), now);
+    let book = if crate::doc::valid_canvas_id(&routing.canvas) { super::todos::view_of(shared, routing) } else { Some(Default::default()) };
+    let (mut inputs, unread) = works_input::page_inputs(shared, &routing.canvas, book.as_deref(), now);
     let watch = factory_watch::load(&shared.instance.home);
     let local = Local::now();
     let bus = lock(&shared.bus).clone();
@@ -283,7 +283,7 @@ fn group_inputs(shared: &Shared, routing: &Routing, now: u64) -> Vec<PageInput> 
             lock(&shared.sessions).get(&native).cloned().map(|s| (id.clone(), s))
         })
         .collect();
-    let known = Known { bus: &bus, sessions: &sessions, book: book.as_ref(), watch: &watch, local };
+    let known = Known { bus: &bus, sessions: &sessions, book: book.as_deref(), watch: &watch, local };
     last_reports(&mut inputs, lock(&shared.reports).reports());
     for input in &mut inputs {
         // Passive agents and automations of the group work beside its factory.

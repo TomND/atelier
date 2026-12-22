@@ -12,6 +12,8 @@ mod factory_room;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use canvas_agents::works::store::{self, Loaded};
@@ -29,6 +31,9 @@ const BOT: usize = 72;
 /// Each two hours comes a part of the day's requests, as from a person who is
 /// there. All at once would be more than the 60 starts that an hour may have.
 const ROUNDS: usize = 6;
+/// So many questions a day may a factory ask, without those before a merge.
+/// Measured: 0 (software), 4 (todo-bot) and 0 (notes-digest).
+const QUESTIONS: usize = 10;
 const MB: u64 = 1 << 20;
 
 /// A fault of the product that its owner knows and has not corrected yet. The
@@ -52,7 +57,7 @@ const FAULTS: &[Fault] = &[];
 /// Faults that were here and are corrected: at its end the month does the
 /// same again, and they must not come back.
 type Again = fn(&Room, &mut Window, &mut Seen, &mut Time) -> bool;
-const CORRECTED: [(&str, Again); 3] = [("the steps of a plan are lost when another factory has the same run number", same_number), ("an endless question after a lost state", lost_state), ("a question for each request that a full plan has no room for", full_plan)];
+const CORRECTED: [(&str, Again); 4] = [("the steps of a plan are lost when another factory has the same run number", same_number), ("an endless question after a lost state", lost_state), ("a question for each request that a full plan has no room for", full_plan), ("a watcher proposes the same thing again while its proposal waits", same_proposal)];
 
 /// Lines of "went wrong" that are true: what the month itself does causes
 /// them. (part of the text, the event that must be there, why)
@@ -79,6 +84,10 @@ struct Seen {
     asked: BTreeMap<String, Instant>,
     /// The titles of all questions, and how often each "found no step" came.
     questions: BTreeSet<String>,
+    /// The questions of this day by factory and sort: their ids.
+    today: BTreeMap<(String, &'static str), BTreeSet<String>>,
+    /// The questions before each merge, by its step.
+    merges: BTreeMap<(String, String), BTreeSet<String>>,
     /// The titles of steps that waited for a review.
     reviewed: BTreeSet<String>,
     no_step: BTreeMap<String, usize>,
@@ -93,6 +102,7 @@ struct Seen {
 impl Seen {
     fn morning(&mut self, day: usize) {
         self.wrong.clear();
+        self.today.clear();
         self.events.retain(|event, at| *event == "always" || *at + 1 >= day);
         self.events.insert("always", day);
     }
@@ -131,6 +141,16 @@ fn work(window: &mut Window, seen: &mut Seen) {
         for need in &factory.needs {
             // One answer; again when the question still stands after a while (an
             // answer can be lost with a damaged file).
+            let sort = match need.kind {
+                NeedKind::Proposal => "proposals",
+                _ if need.title.starts_with("Start this?") => "to start",
+                _ if need.title.ends_with(": is this right?") => "is this right",
+                _ => "others",
+            };
+            seen.today.entry((factory.group.clone(), sort)).or_default().insert(need.id.clone());
+            if sort == "to start" {
+                seen.merges.entry((factory.group.clone(), need.todo.clone())).or_default().insert(need.id.clone());
+            }
             let key = format!("{}:{}:{}", factory.group, need.id, need.rev);
             if seen.asked.get(&key).is_some_and(|at| at.elapsed() < Duration::from_secs(20)) {
                 continue;
@@ -140,7 +160,18 @@ fn work(window: &mut Window, seen: &mut Seen) {
             } else if need.title.ends_with(NO_STEP) {
                 *seen.no_step.entry(need.title.clone()).or_default() += 1;
             }
-            seen.questions.insert(need.title.clone());
+            // The person mended factory.yaml while the work ran: nobody can say who changed the rules,
+            // so its result is a question. For the only step of a request that is its verdict.
+            let rules = seen.events.contains_key("rules") && need.reason.contains("it changes the rules");
+            if let Some(title) = need.title.strip_suffix(": is this right?").filter(|title| seen.told.iter().any(|(_, told)| told == title)) {
+                println!("    a question for the result of {title:?}: {:?}", need.reason);
+                if rules && need.reason.contains("the only step of your request") {
+                    seen.judged.entry(title.to_owned()).or_default().insert(need.id.clone());
+                }
+            }
+            if !rules {
+                seen.questions.insert(need.title.clone());
+            }
             if need.kind == NeedKind::Review {
                 if factory.group == "todo-bot" && seen.told.iter().any(|(_, title)| *title == need.title) {
                     println!("    a step has its own review: {}", steps_of(&seen.home, &factory.id, &need.todo));
@@ -251,6 +282,61 @@ fn same_number(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut Tim
     panic!("the two factories never planned with the same number");
 }
 
+/// One open line, and nobody is there to accept it.
+fn same_proposal(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut Time) -> bool {
+    let end = Instant::now() + Duration::from_secs(300);
+    while !is_idle(window) {
+        assert!(Instant::now() < end, "it does not come to rest: {}", serde_json::to_string_pretty(&window.page).unwrap());
+        work(window, seen);
+    }
+    let line = "a line that waits for a yes";
+    let file = room.folder("todo-bot").join("requests.md");
+    std::fs::write(&file, format!("{}- [ ] {line}\n", std::fs::read_to_string(&file).unwrap())).unwrap();
+    let key = room.key("todo-bot");
+    let looks = || room.starts().iter().filter(|start| start.factory == key && start.role == "loop").count();
+    for _ in 0..3 {
+        let before = looks();
+        time.sleep(31 * MIN);
+        window.until("one more look at the file", |_| (looks() > before).then_some(()));
+        // Its report is read, and the page shows what came of it.
+        let end = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < end {
+            window.take();
+        }
+    }
+    let count = window.page.factories.iter().flat_map(|one| &one.needs).filter(|need| need.kind == NeedKind::Proposal && need.title == line).count();
+    println!("    {count} equal proposals after 3 looks");
+    assert!(count > 0, "no proposal: {}", serde_json::to_string_pretty(&window.page).unwrap());
+    count > 1
+}
+
+/// A person writes in factory.yaml while the only step of a request runs: one
+/// question says so, and its answer is the verdict of the request.
+fn rules_while_it_runs(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut Time) {
+    time.sleep(2 * HOUR);
+    let title = "a request while the rules change";
+    let (hold, file) = (room.clock().with_file_name("log").join("hold"), room.folder("todo-bot").join(".canvas").join("factory.yaml"));
+    std::fs::write(&hold, "").unwrap();
+    let (before, key) = (room.starts().len(), room.key("todo-bot"));
+    window.tell("todo-bot", title);
+    seen.told.push(("todo-bot", title.into()));
+    window.until("the work of the request", |_| room.starts()[before..].iter().any(|start| start.factory == key && start.role == "maker").then_some(()));
+    let old = std::fs::read(&file).unwrap();
+    std::fs::write(&file, [old.as_slice(), b"\n# A person was here.\n"].concat()).unwrap();
+    seen.events.insert("rules", usize::MAX - 1);
+    std::fs::remove_file(hold).unwrap();
+    let end = Instant::now() + Duration::from_secs(120);
+    while !(seen.judged.contains_key(title) && is_idle(window)) {
+        assert!(Instant::now() < end, "no end: {}", serde_json::to_string_pretty(&window.page).unwrap());
+        work(window, seen);
+    }
+    // Not also ready for a second verdict.
+    assert_eq!(seen.judged[title].len(), 1, "{:?}", seen.judged[title]);
+    assert!(seen.judged[title].iter().all(|id| id.starts_with('q')), "it was no question: {:?}", seen.judged[title]);
+    println!("    the rules changed while it ran: one question, and it was the verdict");
+    std::fs::write(&file, old).unwrap();
+}
+
 /// More requests at once than one plan has steps.
 fn full_plan(_: &Room, window: &mut Window, seen: &mut Seen, time: &mut Time) -> bool {
     time.sleep(2 * HOUR);
@@ -305,6 +391,9 @@ fn damage(room: &Room, seen: &mut Seen, day: usize) -> Option<(PathBuf, Vec<u8>)
     std::fs::write(&path, [&old[..old.len() / 2], b"\xff\xfe\x00"].concat()).unwrap();
     println!("    damaged: {}", path.display());
     seen.events.insert("damage", day);
+    if day % 5 == 2 {
+        seen.events.insert("rules", day);
+    }
     // The service has the version before of its own files; a person mends the others.
     matches!(day % 5, 2 | 4).then_some((path, old))
 }
@@ -331,6 +420,42 @@ fn forty_five_days_in_one_process() {
     life(45, false);
 }
 
+/// Looks ten times a second how much memory the service has: a burst between
+/// two looks is not seen.
+struct Peak {
+    most: Arc<AtomicU64>,
+    end: Arc<AtomicBool>,
+}
+
+impl Peak {
+    fn new(room: &Room) -> Self {
+        let (most, end) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
+        let (file, seen, over) = (room.instance.home.join("reports").join("service.json"), most.clone(), end.clone());
+        std::thread::spawn(move || {
+            while !over.load(Ordering::Relaxed) {
+                // While the service starts again there is none.
+                let pid = std::fs::read(&file).ok().and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok()).and_then(|info| info["pid"].as_u64());
+                if let Some(pid) = pid {
+                    seen.fetch_max(process::process_usage(Some(pid as u32)).private, Ordering::Relaxed);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        Peak { most, end }
+    }
+
+    /// The most since the last call.
+    fn take(&self) -> u64 {
+        self.most.swap(0, Ordering::Relaxed)
+    }
+}
+
+impl Drop for Peak {
+    fn drop(&mut self) {
+        self.end.store(true, Ordering::Relaxed);
+    }
+}
+
 /// What can hold the memory of the service: its own files say how large it is.
 fn holds(room: &Room, window: &Window) -> String {
     let read = |path: PathBuf| std::fs::read(path).ok().and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok()).unwrap_or_default();
@@ -342,9 +467,16 @@ fn holds(room: &Room, window: &Window) -> String {
         parts.iter().take(5).map(|(bytes, name)| format!("{name} ({} KB)", bytes / 1024)).collect::<Vec<_>>().join(", ")
     };
     let mut lines = vec![match std::fs::read_to_string(room.clock().with_extension("heap")).ok().and_then(|text| text.trim().split_once(' ').and_then(|(held, kept)| Some((held.parse::<u64>().ok()?, kept.parse::<u64>().ok()?)))) {
-        Some((held, kept)) => format!("the service holds {} KB, the C library keeps {} KB that are free", held / 1024, kept / 1024),
+        Some((held, kept)) => format!("the service holds {} KB, the C library counts {} KB as free (a part can be back with the system)", held / 1024, kept / 1024),
         None => "what the C library keeps is not known here".into(),
     }];
+    // Of the service that runs now: it writes the file anew.
+    if let Ok(text) = std::fs::read_to_string(room.clock().with_extension("trim")) {
+        let mut took: Vec<u64> = text.split(' ').filter_map(|us| us.parse().ok()).collect();
+        took.sort_unstable();
+        lines.push(format!("memory given back {} times: half took under {} us, the longest {} us", took.len(), took[took.len() / 2], took[took.len() - 1]));
+        assert!(took[took.len() / 2] < 20_000, "to give memory back holds the factories up: {took:?} us");
+    }
     lines.push(format!("page now {} KB", serde_json::to_string(&window.page).unwrap().len() / 1024));
     let home = &room.instance.home;
     lines.push(format!("book: {}", parts(&read(home.join("canvas-agents").join(CANVAS).join("todos").join("book.json")))));
@@ -372,11 +504,14 @@ fn life(days: usize, hard: bool) {
     let mut window = room.start(&[]);
     let mut seen = Seen { home: room.instance.home.clone(), ..Seen::default() };
     seen.morning(0);
+    // Some reports do not say everything.
+    std::fs::write(room.clock().with_file_name("log").join("forget"), "").unwrap();
     for fault in FAULTS {
         println!("KNOWN FAULT: {}\n    {}\n    owner: {}, told {}\n    the month goes around it: {}", fault.name, fault.sequence, fault.owner, fault.told, fault.around);
     }
     ALL.iter().for_each(|name| window.approve(name));
-    let mut each: Vec<u64> = Vec::new();
+    let (mut each, mut peaks): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
+    let peak = Peak::new(&room);
     let (mut early, mut largest, begin) = (0, 0, Instant::now());
     let first = service_of(&room);
     for day in 0..days {
@@ -439,13 +574,23 @@ fn life(days: usize, hard: bool) {
         assert!(hard || pid == first, "the service started again");
         let usage = process::process_usage(Some(pid));
         let memory = usage.private;
+        // The limit counts for the end of the day; the peak shows the bursts.
+        let most = peak.take().max(memory);
+        peaks.push(most);
         if day == 5.min(days - 1) {
             early = memory;
         }
         let stores: Vec<u64> = ALL.iter().map(|name| size(&dir(&room.instance.home, &room.key(name))) / 1024).collect();
         let rest: Vec<u64> = ["canvas-agents", "bus", "reports"].iter().map(|name| size(&room.instance.home.join(name)) / 1024).collect();
-        println!("day {day}: {} s, {} runs, memory {} MB, CPU {} s since its start, stores {stores:?} KB, todos, bus and reports {rest:?} KB, page {} KB, book {} KB, wrong {}", begin.elapsed().as_secs(), room.starts().len(), memory / MB, usage.cpu_ms / 1000, window.largest.max(largest) / 1024, std::fs::metadata(room.instance.home.join("canvas-agents").join(CANVAS).join("todos").join("book.json")).map_or(0, |meta| meta.len() / 1024), seen.wrong.len());
+        println!("day {day}: {} s, {} runs, memory {} MB (peak of the day {} MB), CPU {} s since its start, stores {stores:?} KB, todos, bus and reports {rest:?} KB, page {} KB, book {} KB, wrong {}", begin.elapsed().as_secs(), room.starts().len(), memory / MB, most / MB, usage.cpu_ms / 1000, window.largest.max(largest) / 1024, std::fs::metadata(room.instance.home.join("canvas-agents").join(CANVAS).join("todos").join("book.json")).map_or(0, |meta| meta.len() / 1024), seen.wrong.len());
+        println!("    questions of the day: {:?}", seen.today.iter().map(|((factory, sort), ids)| format!("{factory}, {sort}: {}", ids.len())).collect::<Vec<_>>());
         println!("{}", holds(&room, &window));
+        for name in ALL {
+            let count: usize = seen.today.iter().filter(|((factory, sort), _)| factory == name && *sort != "to start").map(|(_, ids)| ids.len()).sum();
+            assert!(count <= QUESTIONS, "{name} asked {count} questions on day {day}: {:?}", seen.today);
+        }
+        let twice: Vec<_> = seen.merges.iter().filter(|(_, ids)| ids.len() > 1).collect();
+        assert!(twice.is_empty(), "more than one question before one merge, on day {day}: {twice:?}");
         each.push(memory);
         assert!(memory < early + 50 * MB || day <= 5, "the service grew from {} to {} MB", early / MB, memory / MB);
         assert!(stores.iter().all(|kb| *kb < 64 * 1024), "{stores:?}");
@@ -454,6 +599,7 @@ fn life(days: usize, hard: bool) {
         time.sleep_until(next);
     }
     println!("memory of each day in MB: {:?}", each.iter().map(|bytes| bytes / MB).collect::<Vec<_>>());
+    println!("peak of each day in MB: {:?}", peaks.iter().map(|bytes| bytes / MB).collect::<Vec<_>>());
     if days >= 40 && !hard {
         let mean = |days: &[u64]| days.iter().sum::<u64>() / days.len() as u64;
         let (before, last) = (mean(&each[days - 20..days - 10]), mean(&each[days - 10..]));
@@ -486,7 +632,11 @@ fn life(days: usize, hard: bool) {
     // Each step once at each stage.
     let starts = room.starts();
     let mut once: BTreeMap<(String, String, String), usize> = BTreeMap::new();
-    for start in starts.iter().filter(|start| !start.item.is_empty()) {
+    let words: Vec<_> = starts.iter().filter(|start| start.words).map(|start| (&start.factory, &start.item)).collect();
+    println!("{} reports went back once for what they did not say", words.len());
+    assert!(!words.is_empty(), "no report went back, but some said not everything");
+    assert_eq!(words.iter().collect::<BTreeSet<_>>().len(), words.len(), "a report went back two times: {words:?}");
+    for start in starts.iter().filter(|start| !start.item.is_empty() && !start.words) {
         *once.entry((start.factory.clone(), start.item.clone(), start.stage.clone())).or_default() += 1;
     }
     let twice: Vec<_> = once.iter().filter(|(_, n)| **n > 1).collect();
@@ -506,7 +656,21 @@ fn life(days: usize, hard: bool) {
         assert_eq!(count, days, "briefs of {name}: {:?}", seen.briefs.keys());
     }
     assert_eq!(seen.digests.len(), days, "one digest a day");
+    // Each line of the file was done once, also when the loop saw it open two times.
+    let mut lines: BTreeMap<String, usize> = BTreeMap::new();
+    for entry in std::fs::read_dir(room.folder("todo-bot").join("results")).unwrap().flatten() {
+        let text = std::fs::read_to_string(entry.path()).unwrap();
+        if let Some(title) = text.lines().next().and_then(|line| line.strip_prefix("# ")).filter(|title| title.starts_with("a line of day ")) {
+            *lines.entry(title.to_owned()).or_default() += 1;
+        }
+    }
+    assert_eq!(lines.len(), month, "a line a day: {lines:?}");
+    let twice: Vec<_> = lines.iter().filter(|(_, n)| **n != 1).collect();
+    assert!(twice.is_empty(), "a line was done two times: {twice:?}");
 
+    if hard {
+        rules_while_it_runs(&room, &mut window, &mut seen, &mut time);
+    }
     for (name, again) in CORRECTED.iter().filter(|_| hard) {
         assert!(!again(&room, &mut window, &mut seen, &mut time), "it is back: {name}");
         println!("corrected, and tried again: {name}");

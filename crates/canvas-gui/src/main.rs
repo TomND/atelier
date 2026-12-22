@@ -28,16 +28,17 @@ mod webpane;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use canvas_core::app::{App, AppEvent};
 use canvas_core::conn::{self, Conn, ConnOptions, ConnTarget};
 use canvas_core::dialogs::{Action, Confirm, Modal};
 use canvas_core::paths::{self, Instance};
-use canvas_core::protocol::{CAP_IMAGES, CAP_NOTIFY, CAP_REPORTS, CAP_WORKS, ClientMsg, ServiceMsg};
+use canvas_core::protocol::{CAP_IMAGES, CAP_NOTIFY, CAP_REPORTS, CAP_WORKS};
 use canvas_core::prefs::PrefsFile;
 use canvas_core::remote::RemoteBackend;
+use canvas_core::replace;
 use canvas_core::rpc::Backend;
 use crossbeam_channel::Receiver;
 use winit::event_loop::EventLoop;
@@ -265,6 +266,8 @@ fn real_main() -> Result<i32> {
     let outdated = !target.is_remote() && conn.outdated();
     // Terminals of a replaced service (resumed), or the question to ask.
     let mut resume = Vec::new();
+    // Why the old service stayed.
+    let mut kept = None;
     let mut ask: Option<(u32, bool)> = None;
     if target.is_remote() {
         // Remote clients never restart or upgrade the service.
@@ -272,10 +275,13 @@ fn real_main() -> Result<i32> {
             bail!("{} speaks protocol {} and this client {}; update this client", target.describe(), conn.protocol, canvas_core::protocol::PROTOCOL);
         }
     } else if conn.protocol_mismatch || outdated {
-        let (alive, running) = probe(&conn)?;
+        let (alive, running) = replace::sessions(&conn)?;
         if alive == 0 {
-            conn = restart(&instance, conn, &target, &conn_options, &session)?;
-            resume = running;
+            let replaced = replace::replace(&instance, Some(conn), 0, || conn::open(&target, &conn_options, &session))?;
+            (conn, resume, kept) = (replaced.conn, running, replaced.kept);
+            if let Some(why) = kept.as_ref().filter(|_| conn.protocol_mismatch) {
+                bail!("the terminal service is still the old version: {why}; run `atelier service stop`, then reopen");
+            }
         } else {
             // Ask in the window; a fresh connection replaces the probed one.
             ask = Some((alive, conn.protocol_mismatch));
@@ -297,6 +303,9 @@ fn real_main() -> Result<i32> {
     if !resume.is_empty() {
         let count = app.resume_terminals(&resume);
         app.notify(format!("Terminal service updated; resumed {count} session(s)."), false);
+    }
+    if let Some(why) = &kept {
+        app.notify(replace::Replaced::notice(why), true);
     }
     if mouse_restored {
         app.notify("Copilot's mouse setting was off (forced by the old service); it is on again, so the wheel scrolls smoothly.", false);
@@ -330,39 +339,4 @@ fn real_main() -> Result<i32> {
     let mut shell = shell::Shell::new(first, options, proxy, fonts, opener);
     event_loop.run_app(&mut shell)?;
     Ok(shell.exit_code)
-}
-
-/// Asks the running service how many sessions it runs (and which).
-fn probe(conn: &Conn) -> Result<(u32, Vec<String>)> {
-    conn.tx.send(ClientMsg::Stats)?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut running: Vec<String> = Vec::new();
-    while Instant::now() < deadline {
-        match conn.rx.recv_timeout(Duration::from_millis(200)) {
-            Ok(ServiceMsg::Stats(stats)) => return Ok((stats.alive, running)),
-            Ok(ServiceMsg::Terminals(infos)) => {
-                for info in infos {
-                    running.retain(|id| *id != info.id);
-                    if info.alive {
-                        running.push(info.id);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    bail!("the running terminal service did not answer")
-}
-
-/// Stops an idle service of another build and starts this build's.
-fn restart(instance: &Instance, conn: Conn, target: &ConnTarget, options: &ConnOptions, session: &Arc<conn::ClientSession>) -> Result<Conn> {
-    conn::shutdown_for_restart(&conn.tx)?;
-    drop(conn);
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < deadline && conn::try_connect(instance).is_ok() {
-        std::thread::sleep(Duration::from_millis(300));
-    }
-    let conn = conn::open(target, options, session)?;
-    anyhow::ensure!(!conn.protocol_mismatch, "the terminal service is still the old version");
-    Ok(conn)
 }
