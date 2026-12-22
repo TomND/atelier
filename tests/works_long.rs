@@ -210,6 +210,8 @@ fn lost_state(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut Time
 
 /// Two factories of one canvas plan with the same run number on the same day.
 fn same_number(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut Time) -> bool {
+    // How many numbers the loop of the bot takes before its Planner starts.
+    let mut lead = 1;
     for n in 0..5 {
         time.sleep(2 * HOUR);
         let before = room.starts().len();
@@ -219,9 +221,9 @@ fn same_number(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut Tim
             Loaded::Good(state) => state,
             _ => panic!("{} is not whole", path.display()),
         });
-        let next = states.iter().map(|state| state.next_run).max().unwrap() + 1;
-        for (path, state) in paths.iter().zip(&mut states) {
-            state.next_run = next;
+        let next = states.iter().map(|state| state.next_run).max().unwrap() + 10;
+        for ((path, state), lead) in paths.iter().zip(&mut states).zip([0, lead]) {
+            state.next_run = next - lead;
             store::save(path, state).unwrap();
         }
         *window = room.start(&[]);
@@ -236,8 +238,9 @@ fn same_number(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut Tim
         // The first plan of each.
         let plans = titles.each_ref().map(|(name, _)| room.starts()[before..].iter().find(|start| start.factory == room.key(name) && start.role == "planner").unwrap().run.clone());
         if plans[0] != plans[1] {
-            // A loop took the number first.
             println!("    {plans:?} are not the same number: again");
+            let number = |run: &String| run[1..].parse::<u64>().unwrap();
+            lead = (lead + number(&plans[1])).saturating_sub(number(&plans[0])).min(9);
             continue;
         }
         let book: serde_json::Value = serde_json::from_slice(&std::fs::read(room.instance.home.join("canvas-agents").join(CANVAS).join("todos").join("book.json")).unwrap()).unwrap();
