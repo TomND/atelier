@@ -314,7 +314,9 @@ fn what_the_person_does_on_the_page_happens_as_it_was_shown() {
     window.does(json!({ "op": "tell", "factory": factory, "kind": "task", "text": "Make the fence blue" }));
     drop(window);
     let mut window = sandbox.window();
-    window.conn.tx.send(ClientMsg::Routing { json: routing(CANVAS, "g1", "Paint", &folder) }).unwrap();
+    let mut own: Value = serde_json::from_str(&routing(CANVAS, "g1", "Paint", &folder)).unwrap();
+    own["groups"].as_array_mut().unwrap().push(json!({ "id": "g3", "name": "Ideas", "folder": sandbox.root.join("home").display().to_string() }));
+    window.conn.tx.send(ClientMsg::Routing { json: own.to_string() }).unwrap();
     let ask = window.factory("the question", |page| page.needs.iter().find(|need| need.kind == NeedKind::Decide).cloned());
     // A question back reaches an agent, and its answer the person; the ask stays.
     assert_eq!(ask.id, "q1");
@@ -337,9 +339,11 @@ fn what_the_person_does_on_the_page_happens_as_it_was_shown() {
     let theirs = second.until("the file of the second one", |page| page.unconnected.iter().find(|one| one.group == "g2" && !one.fingerprint.is_empty()).cloned());
     second.does(json!({ "op": "connect", "group": "g2", "fingerprint": theirs.fingerprint }));
     second.until("the second factory", |page| page.factories.iter().find(|one| one.group == "g2" && one.name == "Todo bot" && one.source == PageSource::Engine).map(|_| ()));
-    window.does(json!({ "op": "round_start", "factory": factory, "title": "Second look" }));
-    let round = window.factory("the round on the first canvas", |page| page.rounds.iter().find(|round| round.title == "Second look").cloned());
-    window.does(json!({ "op": "round_end", "factory": factory, "round": round.id }));
+    // Its other group has no factory: only the window's own canvas knows it.
+    let plain = key(CANVAS, "g3");
+    window.does(json!({ "op": "round_start", "factory": plain, "title": "Second look" }));
+    let round = window.until("the round on the first canvas", |page| page.factories.iter().find(|one| one.group == "g3")?.rounds.iter().find(|round| round.title == "Second look").cloned());
+    window.does(json!({ "op": "round_end", "factory": plain, "round": round.id }));
 
     // "Not right": only for what was seen, and the words reach an agent.
     let not_right = |rev: u64| json!({ "op": "verdict", "id": ready.id, "verdict": "not_right", "comment": words, "rev": rev });
