@@ -6,6 +6,7 @@
 //! move, a frame repaints only that layer. So does the working glow's layer
 //! ([`paint_glow`]): the lit dots around working sessions, over the grid.
 
+use canvas_core::group_cards::CardKind;
 use canvas_core::loops;
 use canvas_core::paint;
 use canvas_core::view::{Border, BoxKind, CanvasModel, EdgeKind, LoopModel, Motion, WRect};
@@ -66,8 +67,9 @@ pub(crate) fn rgb(c: Color) -> [u8; 3] {
 }
 
 /// The canvas of a frame; animations (loop dots, the working glow) at
-/// `clock_ms`. Returns the glow layer's fingerprint ([`glow_print`]).
-pub fn paint(p: &mut Painter, grid: &Grid, model: &CanvasModel, clock_ms: u64) -> u64 {
+/// `clock_ms`, the groups' tiles and frames `cards` (0 to 1) of the way faded
+/// in. Returns the glow layer's fingerprint ([`glow_print`]).
+pub fn paint(p: &mut Painter, grid: &Grid, model: &CanvasModel, clock_ms: u64, cards: f32) -> u64 {
     let area = model.area;
     let clip = [area.x as f32 * grid.cell_w, area.y as f32 * grid.cell_h, area.right() as f32 * grid.cell_w, area.bottom() as f32 * grid.cell_h];
     let cx = Ctx { model, grid, clip, dpi: grid.scale };
@@ -119,7 +121,12 @@ pub fn paint(p: &mut Painter, grid: &Grid, model: &CanvasModel, clock_ms: u64) -
                 p.text(layer, Spec::ui(family, label_px * 0.9).italic(true).fit(width), x, y + (uy - label_px * 1.2) / 2.0, rgb(paint::MUTED), clip);
             }
         }
-        if model.scale >= 0.35 {
+        let card = model.cards.iter().find(|c| c.group == group.id);
+        if let Some(card) = card {
+            crate::group_cards::paint(p, &cx, card, cards);
+        }
+        let far = card.is_some_and(|c| matches!(c.kind, CardKind::Tile | CardKind::Outline));
+        if model.scale >= 0.35 && !far {
             // The resize corner.
             let s = (0.9 * ux.min(uy)).clamp(5.0 * cx.dpi, 12.0 * cx.dpi);
             let (x1, y1) = (r[0] + r[2] - 3.0 * cx.dpi, r[1] + r[3] - 3.0 * cx.dpi);
@@ -941,6 +948,32 @@ pub(crate) fn box_levels(boxes: &[canvas_core::view::BoxModel]) -> Vec<usize> {
     levels
 }
 
+/// A canvas of 120 x 40 cells with nothing on it.
+#[cfg(test)]
+pub(crate) fn empty_model(scale: f32) -> CanvasModel {
+    CanvasModel {
+        area: ratatui::layout::Rect::new(0, 0, 120, 40),
+        origin: (0.0, 0.0),
+        scale,
+        grid: true,
+        groups: Vec::new(),
+        cards: Vec::new(),
+        edges: Vec::new(),
+        boxes: Vec::new(),
+        loops: Vec::new(),
+        pulses: Vec::new(),
+        halo: None,
+        rubber: None,
+        empty: false,
+        tick: 0,
+        effects: Vec::new(),
+        motion: Motion::Reduced,
+        clock_ms: 0,
+        frozen: false,
+        glow: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -993,25 +1026,9 @@ mod tests {
 
     fn loop_model(motion: Motion, scale: f32) -> CanvasModel {
         CanvasModel {
-            area: ratatui::layout::Rect::new(0, 0, 120, 40),
-            origin: (0.0, 0.0),
-            scale,
-            grid: true,
-            groups: Vec::new(),
-            cards: Vec::new(),
-            edges: Vec::new(),
-            boxes: Vec::new(),
             loops: vec![LoopModel { id: "s".into(), rect: WRect::new(2.0, 2.0, 30.0, 4.0), halo: false, changed_ms: None, ending: false, seed: loops::seed("s"), interrupted: false }],
-            pulses: Vec::new(),
-            halo: None,
-            rubber: None,
-            empty: false,
-            tick: 0,
-            effects: Vec::new(),
             motion,
-            clock_ms: 0,
-            frozen: false,
-            glow: None,
+            ..empty_model(scale)
         }
     }
 

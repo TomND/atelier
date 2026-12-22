@@ -13,6 +13,7 @@ use ratatui::style::{Color, Modifier, Style};
 
 use crate::app::{App, Drag};
 use crate::doc::{Node, NodeKind};
+use crate::group_cards::CardKind;
 use crate::paint::{
     self, ACCENT, BoxSet, DASHED, FAINT, GROUP_COLORS, HEAVY, LIGHT, MUTED, PANEL, ROUND, SELECT, TEXT, fill, fg, outline, put, put_sym,
     truncate,
@@ -428,7 +429,10 @@ pub fn draw_canvas(app: &mut App, buf: &mut Buffer, area: Rect) {
             }
             cx = end + 1;
         }
-        put_sym(buf, x + w - 1, y + h - 1, "◢", fg(color), clip);
+        // A tile has no corner to pull.
+        if !far {
+            put_sym(buf, x + w - 1, y + h - 1, "◢", fg(color), clip);
+        }
     }
 
     // What the groups' tiles and frames say.
@@ -1054,6 +1058,7 @@ pub fn paint_model(model: &CanvasModel, buf: &mut Buffer) {
     } else {
         2
     };
+    let far = model.cards.iter().any(|c| matches!(c.kind, CardKind::Tile | CardKind::Outline));
     let at = |wx: f32, wy: f32| {
         let (x, y) = model.to_screen(wx, wy);
         (x.round() as i32, y.round() as i32)
@@ -1094,7 +1099,9 @@ pub fn paint_model(model: &CanvasModel, buf: &mut Buffer) {
             let (cx, _) = at(chip.rect.x, chip.rect.y);
             put(buf, cx, y, &chip.label, chip_style(chip.lit, chip.attention, group.color), clip);
         }
-        put_sym(buf, x + w - 1, y + h - 1, "◢", fg(group.color), clip);
+        if !far {
+            put_sym(buf, x + w - 1, y + h - 1, "◢", fg(group.color), clip);
+        }
     }
     for card in &model.cards {
         crate::group_cards::draw_cells(card, cells(card.rect, 6, 2), buf, clip);
