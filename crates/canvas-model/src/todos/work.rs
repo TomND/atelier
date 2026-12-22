@@ -144,6 +144,35 @@ pub struct WorkRefs {
     pub loop_id: String,
 }
 
+/// Longest id of a goal, round or loop.
+pub const MAX_REF: usize = 120;
+
+impl WorkRefs {
+    /// The id of a goal, round or loop as stored: one short line.
+    pub fn check(name: &str, id: &str) -> Result<String, String> {
+        let id = id.trim();
+        if id.chars().count() > MAX_REF || id.contains(char::is_control) {
+            return Err(format!("--{name} is one id of at most {MAX_REF} characters"));
+        }
+        Ok(id.to_owned())
+    }
+
+    /// Every id is one ([`WorkRefs::check`]).
+    pub fn validate(&self) -> Result<(), String> {
+        self.fields().into_iter().try_for_each(|(name, id)| WorkRefs::check(name, id).map(|_| ()))
+    }
+
+    /// The front matter's keys with their ids (also the empty ones).
+    pub fn fields(&self) -> [(&'static str, &str); 3] {
+        [("goal", &self.goal), ("round", &self.round), ("loop", &self.loop_id)]
+    }
+
+    /// The front matter of a note that belongs to them.
+    pub fn front_matter(&self) -> Vec<(String, String)> {
+        self.fields().into_iter().filter(|(_, id)| !id.is_empty()).map(|(name, id)| (name.to_owned(), id.to_owned())).collect()
+    }
+}
+
 /// The state of a ticket at its source.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]

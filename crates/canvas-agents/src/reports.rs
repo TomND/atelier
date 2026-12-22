@@ -434,7 +434,7 @@ fn stored_report(s: &Submission, routing: &Routing, now: u64) -> Report {
         preview: reports::preview(s.format, &s.body),
         size: s.body.len() as u64,
         read_ms: 0,
-        work: Default::default(),
+        work: s.work.clone(),
     }
 }
 
@@ -463,7 +463,7 @@ pub fn file_report(report: &Report, body: &str, routing: &Routing, date: &str) -
         agent: routing.agent_of(&report.source),
         session: Some(report.source.clone()),
         created: crate::paths::format_rfc3339_ms(report.created_ms),
-        extra: vec![("report".to_owned(), report.id.clone())],
+        extra: std::iter::once(("report".to_owned(), report.id.clone())).chain(report.work.front_matter()).collect(),
     };
     let text = notebook::new_note_text(kind, body, &note);
     let dir = folder.join(crate::doc::HUMAN_OUTPUTS).join("reports");
@@ -488,6 +488,8 @@ pub struct PublishArgs {
     pub session: Option<String>,
     pub thread: Option<String>,
     pub source: Option<String>,
+    /// `--goal`, `--round`, `--loop` (empty: from the step being worked on).
+    pub work: canvas_model::todos::WorkRefs,
 }
 
 /// What became of a published report.
@@ -614,7 +616,7 @@ pub fn publish(home: &Path, args: PublishArgs, who: &Identity, wait: Duration) -
         pr: args.pr.clone().map(|p| p.trim().to_owned()).unwrap_or_default(),
         links,
         thread: args.thread.clone().map(|t| t.trim().to_owned()).unwrap_or_default(),
-        work: Default::default(),
+        work: crate::work_context::resolve(home, args.work.clone(), &crate::work_context::env),
     };
     submission.validate()?;
     let file = spool(home, &submission)?;
@@ -989,6 +991,11 @@ mod tests {
         assert!(again.ends_with("2026-10-31-q3-plan-review-2.md"));
         assert_eq!(canvas_model::notebook::markdown_meta(&std::fs::read_to_string(&again).unwrap()).get("agent"), Some("opencode"));
         assert_eq!(canvas_model::notebook::markdown_meta(&std::fs::read_to_string(&note).unwrap()).get("agent"), None);
+        // What it belongs to is front matter too; without ids no key is written.
+        let work = canvas_model::todos::WorkRefs { goal: "BRD-001".into(), loop_id: "tests".into(), ..Default::default() };
+        let filed = std::fs::read_to_string(file_report(&Report { work, ..report.clone() }, "body", &routing, "2026-10-31").unwrap().unwrap()).unwrap();
+        let meta = canvas_model::notebook::markdown_meta(&filed);
+        assert_eq!((meta.get("goal"), meta.get("round"), meta.get("loop")), (Some("BRD-001"), None, Some("tests")), "{filed}");
         let untitled = Report { title: "???".into(), ..report.clone() };
         assert!(file_report(&untitled, "x", &routing, "2026-10-31").unwrap().unwrap().ends_with("2026-10-31-report.md"));
         assert_eq!(file_report(&Report { format: Format::Message, ..report.clone() }, "x", &routing, "d").unwrap(), None);

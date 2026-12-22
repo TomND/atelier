@@ -1,0 +1,369 @@
+//! Tests of the four views: the tab bar, People, Intake and Sources.
+
+use canvas_model::todos::{Level, Migration, Todo, VerdictKind};
+use canvas_model::works::RoundSummary;
+use canvas_model::works::sources::{SourceOp, SourceState, SourceSummary};
+
+use super::*;
+
+/// The whole screen as text.
+fn text(buf: &Buffer) -> String {
+    row_text(buf, buf.area)
+}
+
+/// A letter or a digit typed while the main area has the keyboard.
+fn press(app: &mut App, c: char) {
+    if app.modals.is_empty() {
+        app.set_focus(Focus::Canvas);
+    }
+    key(app, KeyCode::Char(c));
+}
+
+/// The demo canvas with `book` as the service's, on People, drawn once.
+fn with_book(book: TodoBook) -> Rig {
+    let mut rig = rig(crate::demo::demo_doc("."), false);
+    rig.app.bus.todos = Some(book);
+    rig.app.switch_space(Space::Tasks);
+    render(&mut rig.app, W, 50);
+    rig
+}
+
+/// Goal G > R1 (in review); R2, recorded by an agent for "Sam", has no goal;
+/// R3 is in round r1; a step with a label; an archived request; a proposed
+/// step "Idea".
+fn people_book() -> TodoBook {
+    let mut book = TodoBook::default();
+    let (you, bot, ctx) = (Actor::human(), Actor::agent("s9", "Listener"), Ctx::at(1_000));
+    book.apply(TodoOp::AddBoard { name: "Board".into(), prefix: Some("BRD".into()), parent: None, groups: vec![], x: None, y: None }, &you, &ctx).unwrap();
+    let new = |title: &str, level: Level| NewTodo { board: "Board".into(), title: title.into(), level: Some(level), ..Default::default() };
+    let mut add = |new: NewTodo, by: &Actor| book.apply(TodoOp::Add(Box::new(new)), by, &ctx).unwrap().created.unwrap();
+    let goal = add(new("G", Level::Goal), &you);
+    let one = add(NewTodo { parent: Some(goal), status: Some(Status::InReview), ..new("R1", Level::Request) }, &you);
+    let two = add(new("R2", Level::Request), &you);
+    add(NewTodo { round: Some("r1".into()), ..new("R3", Level::Request) }, &you);
+    add(NewTodo { parent: Some(one), labels: vec!["owner".into()], ..new("Old step", Level::Step) }, &you);
+    let old = add(new("Old request", Level::Request), &you);
+    add(NewTodo { propose: true, why: Some("Saves time".into()), ..new("Idea", Level::Step) }, &bot);
+    for todo in &mut book.todos {
+        if todo.id == two {
+            todo.created_by = bot.clone();
+            todo.requested_by = Some(canvas_model::todos::RequestedBy { person: "Sam".into(), source: "chat".into(), link: "https://chat.example/1".into(), words: "Please".into() });
+        } else if todo.id == old {
+            todo.archived_ms = Some(2_000);
+        }
+    }
+    book
+}
+
+/// Selects the row of the todo with this title.
+fn select(app: &mut App, title: &str) {
+    let id = book(app).unwrap().todos.iter().find(|t| t.title == title).unwrap().id.clone();
+    super::super::views::pick(app, Pick::Todo(id), false);
+}
+
+fn submit_prompt(app: &mut App, words: &str) {
+    assert!(matches!(app.modals.last(), Some(Modal::Tasks(d)) if matches!(**d, Dialog::Prompt(_))), "a prompt is open");
+    typed(app, words);
+    key(app, KeyCode::Enter);
+}
+
+fn submit_form(app: &mut App, title: &str) {
+    assert!(matches!(app.modals.last(), Some(Modal::Tasks(d)) if matches!(**d, Dialog::NewTodo(_))), "the form is open");
+    typed(app, title);
+    key(app, KeyCode::Enter);
+    assert!(app.modals.is_empty());
+}
+
+/// Answers the dialog that is open, if any: a reason, or the first of a list.
+fn finish_dialog(app: &mut App) {
+    match app.modals.last() {
+        Some(Modal::Tasks(d)) if matches!(**d, Dialog::Prompt(_)) => submit_prompt(app, "Not needed"),
+        Some(_) => key(app, KeyCode::Enter),
+        None => {}
+    }
+    assert!(app.modals.is_empty());
+}
+
+/// The operations sent since the last call.
+fn sent_ops(rig: &Rig) -> Vec<TodoOp> {
+    ops(&rig.sent).into_iter().map(|op| serde_json::from_value(op).unwrap()).collect()
+}
+
+/// The source operations sent since the last call.
+fn sent_sources(rig: &Rig) -> Vec<(String, SourceOp)> {
+    rig.sent
+        .try_iter()
+        .filter_map(|m| if let ClientMsg::Bus { json } = m { serde_json::from_str::<serde_json::Value>(&json).ok() } else { None })
+        .filter(|v| v["action"] == "sources")
+        .map(|v| (v["request"].as_str().unwrap().to_owned(), serde_json::from_value(v["op"].clone()).unwrap()))
+        .collect()
+}
+
+#[test]
+fn tasks_opens_on_people_and_keys_switch() {
+    let mut rig = served();
+    assert_eq!(rig.app.tasks.view, View::People);
+    for (key, view) in [('2', View::Agents), ('3', View::Intake), ('4', View::Sources), ('1', View::People)] {
+        press(&mut rig.app, key);
+        render(&mut rig.app, W, 50);
+        assert_eq!(rig.app.tasks.view, view);
+    }
+    assert!(rig.sent.try_recv().is_err(), "looking changes nothing");
+}
+
+#[test]
+fn a_todo_opens_where_it_lives() {
+    let mut rig = served();
+    let book = rig.app.bus.todos.clone().unwrap();
+    let find = |f: &dyn Fn(&Todo) -> bool| book.todos.iter().find(|t| f(t)).unwrap().id.clone();
+    for (id, view) in [
+        (find(&|t| t.level == Level::Goal), View::People),
+        (find(&|t| t.level == Level::Step && t.status == Status::Todo), View::Agents),
+        (find(&|t| t.status == Status::Proposed), View::Intake),
+    ] {
+        rig.app.navigate(Space::Tasks, NavTarget::Todo(id.clone()));
+        assert_eq!((rig.app.tasks.view, rig.app.tasks.selected.as_deref()), (view, Some(id.as_str())));
+    }
+}
+
+#[test]
+fn the_board_shows_steps_and_finds_those_without_a_parent() {
+    let mut rig = served();
+    run(&mut rig.app, Action::Show(View::Agents));
+    render(&mut rig.app, W, 50);
+    let book = rig.app.bus.todos.clone().unwrap();
+    let request = book.todos.iter().find(|t| t.level == Level::Request).unwrap();
+    assert!(rig.app.tasks.scene.card(&request.id).is_none());
+    let orphan = book.orphans()[0].id.clone();
+    run(&mut rig.app, Action::Orphans(true));
+    render(&mut rig.app, W, 50);
+    assert!(rig.app.tasks.scene.card(&orphan).is_some());
+    let area = rig.app.layout.canvas;
+    assert!(board_at(&rig.app, area.x + 5, area.y + 5));
+    run(&mut rig.app, Action::Show(View::People));
+    assert!(!board_at(&rig.app, area.x + 5, area.y + 5), "a trackpad scrolls a list, it does not pan the hidden board");
+}
+
+#[test]
+fn the_board_finds_steps_in_review_that_wait_for_nobody() {
+    let mut rig = served();
+    let book = rig.app.bus.todos.as_mut().unwrap();
+    let ids: Vec<String> = book.todos.iter().filter(|t| t.level == Level::Step && t.status == Status::Todo).map(|t| t.id.clone()).take(2).collect();
+    book.todos.iter_mut().find(|t| t.id == ids[0]).unwrap().status = Status::InReview;
+    run(&mut rig.app, Action::Show(View::Agents));
+    // In words on a wide screen, short on a small one, and never left out.
+    for (width, words) in [(340, "1 step in review waits for nobody"), (260, "1 stuck"), (200, "1 stuck"), (150, "1 stuck")] {
+        let shown = text(&render(&mut rig.app, width, 50));
+        assert!(shown.contains(words), "{width}: {shown}");
+    }
+    run(&mut rig.app, Action::Stuck(true));
+    render(&mut rig.app, 200, 50);
+    assert!(rig.app.tasks.scene.card(&ids[0]).is_some() && rig.app.tasks.scene.card(&ids[1]).is_none());
+}
+
+#[test]
+fn an_older_service_keeps_the_old_screen() {
+    let mut rig = served();
+    let book = rig.app.bus.todos.as_mut().unwrap();
+    book.version = 1;
+    let request = book.todos.iter().find(|t| t.level == Level::Request && t.status.open()).unwrap().id.clone();
+    let shown = text(&render(&mut rig.app, W, 50));
+    assert!(!shown.contains("1 People") && rig.app.tasks.scene.card(&request).is_some());
+}
+
+#[test]
+fn people_lists_rounds_goals_and_requests() {
+    // goal G > R1; R2 has no goal; R3 is in round r1; a step, a proposal and an archived todo stay out.
+    let book = people_book();
+    let rounds = [RoundSummary { id: "r1".into(), label: "Review 7".into(), ..Default::default() }];
+    let rows = people::rows(&book, &rounds);
+    let id = |title: &str| book.todos.iter().find(|t| t.title == title).unwrap().id.clone();
+    assert_eq!(rows, [
+        people::Row::Round { id: "r1".into(), label: "Review 7".into(), open: 1 }, people::Row::Request(id("R3")),
+        people::Row::Goal(id("G")), people::Row::Request(id("R1")),
+        people::Row::NoGoal, people::Row::Request(id("R2")),
+    ]);
+    assert_eq!(people::rows(&TodoBook::default(), &[]), []);
+}
+
+#[test]
+fn accept_and_not_right_send_a_verdict() {
+    let mut rig = with_book(people_book());
+    select(&mut rig.app, "R1");
+    press(&mut rig.app, 'x');
+    submit_prompt(&mut rig.app, "  ");
+    assert!(sent_ops(&rig).is_empty(), "it asks what is not right");
+    submit_prompt(&mut rig.app, "Too dark");
+    assert!(matches!(&sent_ops(&rig)[..], [TodoOp::Verdict { verdict: VerdictKind::NotRight, comment: Some(c), .. }] if c == "Too dark"));
+    press(&mut rig.app, 'a');
+    assert!(matches!(&sent_ops(&rig)[..], [TodoOp::Verdict { verdict: VerdictKind::Good, .. }]));
+}
+
+#[test]
+fn a_new_todo_here_is_a_request_under_the_goal() {
+    let mut rig = with_book(people_book());
+    select(&mut rig.app, "G");
+    press(&mut rig.app, 'n');
+    submit_form(&mut rig.app, "Faster");
+    assert!(matches!(&sent_ops(&rig)[..], [TodoOp::Add(new)] if new.level == Some(Level::Request) && new.parent.is_some()));
+}
+
+#[test]
+fn an_agents_words_are_marked() {
+    let mut rig = with_book(people_book()); // R2 was recorded by an agent for "Sam"
+    let shown = text(&render(&mut rig.app, 120, 40));
+    assert!(shown.contains("Sam") && shown.contains("recorded by"));
+    assert!(text(&render(&mut rig.app, 60, 20)).contains("R1"), "narrow: titles stay readable");
+}
+
+#[test]
+fn intake_answers_a_proposal_in_four_ways() {
+    for (key, check) in [
+        ('a', (|op| matches!(op, TodoOp::Accept { .. })) as fn(&TodoOp) -> bool),
+        ('l', |op| matches!(op, TodoOp::NotNow { .. })),
+        ('d', |op| matches!(op, TodoOp::Decline { .. })),
+        ('m', |op| matches!(op, TodoOp::Merge { .. })),
+    ] {
+        let mut rig = with_book(people_book()); // one proposal, "Idea"
+        run(&mut rig.app, Action::Show(View::Intake));
+        select(&mut rig.app, "Idea");
+        press(&mut rig.app, key);
+        finish_dialog(&mut rig.app); // decline: a reason; merge: the first request in the list
+        let ops = sent_ops(&rig);
+        assert!(ops.len() == 1 && check(&ops[0]), "{key}: {ops:?}");
+        let shown = render(&mut rig.app, W, 40);
+        assert!(!row_text(&shown, rig.app.tasks.body_rect).contains("Idea"), "{key}: it leaves the list");
+    }
+}
+
+#[test]
+fn an_old_books_steps_are_lifted_from_one_list() {
+    let mut book = people_book();
+    book.migration = Some(Migration { ms: 1, ..Default::default() });
+    let mut rig = with_book(book);
+    run(&mut rig.app, Action::Show(View::Intake));
+    assert!(text(&render(&mut rig.app, W, 40)).contains("Which old todos are yours?"));
+    run(&mut rig.app, Action::Op(Box::new(TodoOp::Candidates { labels: vec!["owner".into()] })));
+    let shown = text(&render(&mut rig.app, W, 40));
+    assert!(shown.contains("Lift to request") && shown.contains("Leave all as steps"));
+}
+
+#[test]
+fn sources_says_what_is_connected() {
+    let mut rig = with_book(people_book());
+    run(&mut rig.app, Action::Show(View::Sources));
+    assert!(text(&render(&mut rig.app, W, 40)).contains("No source is connected"));
+    rig.app.bus.sources = Some(vec![SourceSummary { id: "s".into(), name: "Team chat".into(), kind: "chat".into(), state: SourceState::Failed, error: "not signed in".into(), ..Default::default() }]);
+    let shown = text(&render(&mut rig.app, W, 40));
+    assert!(shown.contains("! failed") && shown.contains("not signed in"), "a word and a glyph, not only a colour");
+}
+
+fn demo_source() -> SourceSummary {
+    SourceSummary { id: "s".into(), name: "Issues".into(), kind: "github".into(), state: SourceState::Ok, items: 2, ..Default::default() }
+}
+
+#[test]
+fn a_source_is_connected_checked_and_changed_from_its_buttons() {
+    let mut rig = with_book(people_book());
+    run(&mut rig.app, Action::Show(View::Sources));
+    // An older service cannot: it says so and sends nothing.
+    press(&mut rig.app, 'c');
+    assert!(rig.app.modals.is_empty() && rig.app.notice.as_ref().is_some_and(|n| n.error));
+    rig.app.bus.sources = Some(vec![]);
+    let shown = text(&render(&mut rig.app, W, 40));
+    assert!(shown.contains("To connect one") && shown.contains("Connect…"));
+    press(&mut rig.app, 'c');
+    key(&mut rig.app, KeyCode::Enter);
+    assert!(!rig.app.modals.is_empty() && sent_sources(&rig).is_empty(), "it says what is missing");
+    typed(&mut rig.app, "GitHub");
+    key(&mut rig.app, KeyCode::Tab);
+    typed(&mut rig.app, "o/r");
+    key(&mut rig.app, KeyCode::Enter);
+    let sent = sent_sources(&rig);
+    assert!(rig.app.modals.is_empty());
+    assert_eq!(sent[0].1, SourceOp::Connect { kind: "github".into(), name: "o/r".into(), target: "o/r".into(), board: book(&rig.app).unwrap().boards[0].id.clone() });
+    // The answer to it is shown, another's is not.
+    let answer = |request: &str| serde_json::json!({ "kind": "answer", "request": request, "ok": false, "message": "no such repository" }).to_string();
+    rig.app.notice = None;
+    answered(&mut rig.app, &answer("other"));
+    assert!(rig.app.notice.is_none());
+    answered(&mut rig.app, &answer(&sent[0].0));
+    assert!(rig.app.notice.as_ref().is_some_and(|n| n.error && n.text.contains("no such repository")));
+    // One connected: each button and its key.
+    rig.app.bus.sources = Some(vec![demo_source()]);
+    let shown = text(&render(&mut rig.app, W, 40));
+    for part in ["✓ up to date", "Check now", "Send back: off", "Sort: off", "Tickets"] {
+        assert!(shown.contains(part), "{part} in\n{shown}");
+    }
+    press(&mut rig.app, 'k');
+    press(&mut rig.app, 's');
+    let id = || "s".to_owned();
+    assert_eq!(sent_sources(&rig).into_iter().map(|s| s.1).collect::<Vec<_>>(), [SourceOp::CheckNow { source: id() }, SourceOp::SetSort { source: id(), on: true }]);
+    // Send back writes where others read: it asks, and Cancel is chosen.
+    press(&mut rig.app, 'b');
+    key(&mut rig.app, KeyCode::Enter);
+    assert!(sent_sources(&rig).is_empty() && rig.app.modals.is_empty());
+    press(&mut rig.app, 'b');
+    key(&mut rig.app, KeyCode::Left);
+    key(&mut rig.app, KeyCode::Enter);
+    assert_eq!(sent_sources(&rig)[0].1, SourceOp::SetWriteBack { source: id(), on: true });
+}
+
+#[test]
+fn a_ticket_is_used_from_its_row() {
+    use canvas_model::works::Ticket;
+    let mut rig = with_book(people_book());
+    run(&mut rig.app, Action::Show(View::Sources));
+    rig.app.bus.sources = Some(vec![demo_source()]);
+    let ticket = |key: &str, todo: Option<&str>| Ticket { key: key.into(), title: format!("Ticket {key}"), todo: todo.map(str::to_owned), ..Default::default() };
+    rig.app.tasks.tickets = Some(("s".into(), Tickets::Got(vec![ticket("41", Some("BRD-002")), ticket("42", None)])));
+    let shown = text(&render(&mut rig.app, W, 40));
+    assert!(shown.contains("→ BRD-002") && shown.contains("Ticket 42"), "{shown}");
+    for _ in 0..3 {
+        rig.app.set_focus(Focus::Canvas);
+        key(&mut rig.app, KeyCode::Down);
+    }
+    press(&mut rig.app, 'u');
+    assert_eq!(sent_sources(&rig)[0].1, SourceOp::Use { source: "s".into(), key: "42".into() });
+}
+
+#[test]
+fn a_goal_moves_and_its_order_is_kept() {
+    let mut book = people_book();
+    book.apply(TodoOp::Add(Box::new(NewTodo { board: "Board".into(), title: "Second".into(), level: Some(Level::Goal), ..Default::default() })), &Actor::human(), &Ctx::at(3_000)).unwrap();
+    let mut rig = with_book(book);
+    select(&mut rig.app, "Second");
+    rig.app.set_focus(Focus::Canvas);
+    rig.app.on_input(vec![InputEvent::Key(crate::input::KeyEvent::new(KeyCode::Up, Modifiers::SHIFT))]);
+    assert_eq!(super::book(&rig.app).unwrap().goals().iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), ["Second", "G"]);
+    assert!(matches!(&sent_ops(&rig)[..], [TodoOp::Move { status: None, .. }]));
+}
+
+#[test]
+fn a_long_list_follows_the_selection_and_scrolls() {
+    let mut book = people_book();
+    for i in 0..80 {
+        book.apply(TodoOp::Add(Box::new(NewTodo { board: "Board".into(), title: format!("Ask {i:02}"), level: Some(Level::Request), ..Default::default() })), &Actor::human(), &Ctx::at(5_000 + i)).unwrap();
+    }
+    let mut rig = with_book(book);
+    rig.app.set_focus(Focus::Canvas);
+    assert!(!text(&render(&mut rig.app, W, 30)).contains("Ask 79"));
+    key(&mut rig.app, KeyCode::End);
+    assert!(text(&render(&mut rig.app, W, 30)).contains("Ask 79"));
+    key(&mut rig.app, KeyCode::Home);
+    render(&mut rig.app, W, 30);
+    assert_eq!(rig.app.tasks.list_scroll, 0);
+    let area = rig.app.tasks.body_rect;
+    mouse(&mut rig.app, MouseEventKind::ScrollDown, (area.x as i32 + 5, area.y as i32 + 5));
+    scroll(&mut rig.app, area.x + 5, area.y + 5, 2);
+    assert_eq!(rig.app.tasks.list_scroll, 5);
+}
+
+#[test]
+fn narrow_tabs_are_numbers_but_the_open_one() {
+    let mut rig = with_book(people_book());
+    render(&mut rig.app, 60, 20);
+    let bar = rig.app.tasks.body_rect;
+    let shown = text(&render(&mut rig.app, 60, 20));
+    assert!(bar.width < 60 && shown.contains("1 People") && !shown.contains("2 Agents"), "{shown}");
+}

@@ -357,6 +357,12 @@ pub struct Actor { pub kind: ActorKind /* Human | Agent | Bot */, pub session: O
 
 (Exact field names may grow; serde `snake_case`, unknown-safe defaults.)
 
+Since book version 2 a `Todo` also has `level` (goal, request, step),
+`requested_by`, `done_when`, `proof`, `verdict`, `lane`, `try_it`, `round`,
+`later_ms`, `archived_ms`, `origin` and `suggestion` (`todos/work.rs`; the
+design: `superpowers/specs/2026-12-21-factory-design.md`). A goal has no
+parent, a request may have a goal, a step a goal, a request or a step.
+
 - A todo's board may be a sub-board (`parent` set): it is drawn in that
   swimlane of the parent board. Sub-boards share the parent's prefix.
 - Ids: `<PREFIX>-<seq, at least 3 digits>`, assigned by the book, never
@@ -378,19 +384,31 @@ pub struct Actor { pub kind: ActorKind /* Human | Agent | Bot */, pub session: O
   link/unlink, relate/unrelate, submit, done, cancel, reopen, delete, set
   mirror, import, edit/remove check item (`edit_check`, `remove_check`:
   people only; appended for the phone).
-- **Policy**: humans (and the TODO bot, which runs without a session) may do
-  everything. Agents may add (status Proposed when the board's policy says so,
-  else Backlog or the asked Backlog/Todo), propose, update fields, claim (only
-  for themselves) and release their own claims, note, check, link, relate,
-  submit (→ In review), move between Backlog/Todo/In progress/In review, and
-  create boards (linked to their group) or link a board to their own group;
-  they may not accept, decline or delete todos, change, move or delete boards, set the
-  mirror, import, or close (Done/Canceled) and reopen unless
-  `agents_may_close` (never cancel a proposal). A claim by another live
-  session is refused unless a human forces it; a claim of a session that is
-  gone or stopped may be taken over by anyone. Claiming moves Backlog and Todo
-  to In progress; releasing In progress moves it back to Todo. WIP limits
-  are soft (a warning).
+- **Policy** (`todos/rules.rs`, one set for every path): a person (a window,
+  the phone, a command with `--as-me`) may do everything. Nobody else creates,
+  accepts, judges, closes, lifts or merges goals and requests, or answers a
+  proposal. A command without a name works on steps as a person does; agents
+  and automations add steps (Proposed when the board's policy says so),
+  propose, record a person's words as a request (with a web link, in Backlog,
+  marked as recorded), change and claim steps, and close them with a proof.
+  A step with `lane: show` goes to In review for the person. Agents create
+  boards (linked to their group) or link a board to their own group; they may
+  not change, move or delete boards, set the mirror or import. A claim by
+  another live session is refused unless a person forces it; a claim of a
+  session that is gone or stopped may be taken over by anyone. Claiming moves
+  Backlog and Todo to In progress; releasing In progress moves it back to
+  Todo. WIP limits are soft (a warning). `agents_may_close` is read and kept,
+  and has no effect any more.
+- **Archive**: `TodoBook::archive` marks steps in Backlog or Todo that nobody
+  changed for 14 days (`ARCHIVE_DAYS`); not claimed, blocked, with an open
+  child, or waited for by an open todo. Any change brings them back.
+- **In review**: a step is submitted with a pull request that can still be
+  merged; without one it is refused (`done --proof` closes it). Steps in review
+  that nothing closes any more (`TodoBook::stuck`) are in one list: `todo list
+  --stuck`, the agents' digests, and a count with *Show* on the Agents view.
+- Only a person lowers a proven line of a goal's "done when" or takes its proof
+  away. *Merge* points the todos that waited for the merged one to the one that
+  remains, without a circle.
 - Import: `import_markdown(text, board, prefix)` reads the owner's TODOs.md
   format (`- [ ] **WI-019: [[WI-019 - Title]]** - text`, `- [x] … Done DATE in \`hash\``,
   `(bot: blocked DATE: reason …)`, `### WI-nnn - Title` sections → body,
@@ -420,16 +438,17 @@ pub struct Actor { pub kind: ActorKind /* Human | Agent | Bot */, pub session: O
   gains an optional `data` (JSON) for `--format json`.
 - Clients get the book as `bus::Snapshot::todos: Option<TodoBook>`.
 - Applied ops emit bus events `todo.created`, `todo.proposed`, `todo.accepted`,
-  `todo.status` (`from`, `to`), `todo.claimed`, `todo.submitted`, `todo.done`
+  `todo.status` (`from`, `to`), `todo.claimed`, `todo.submitted`, `todo.verdict`, `todo.done`
   in the group of the board's first linked canvas group, never back to the
   actor's own session.
 - `pr.merged` for a pull request linked to a todo that is In progress or In
-  review moves it to Done (as Bot "pull request merged"); only events from
+  review moves it to Done (as Bot "pull request merged"), when no other linked
+  pull request is open or unknown; only events from
   the service itself (the PR monitor, session history) count, never inbox files.
 - The mirror file, when set, is rewritten after every change.
 - Group catalogs: `bus::ensure_catalog` (the `EnsureCatalog` request and each
   group passive run) gives an existing `events.yaml` without `todo.*` events
-  the seven default ones (`bus::upgrade_catalog`: lines inserted after its
+  the eight default ones (`bus::upgrade_catalog`: lines inserted after its
   last event, only when the result reads as the same catalog plus them).
 - Digests: `group-context.md` gains `# Todos` (boards linked to the group:
   counts, up to 20 open todos), `canvas-context.md` gains a per-board summary.
@@ -476,6 +495,18 @@ merged PR's).
 
 ### 3.4 Tasks space UI (canvas-core `tasks/`)
 
+- **Views** (`views.rs`; keys `1` to `4`, a tab bar with counts): *People*
+  (`people.rs`), *Agents* (the todo canvas below, steps only), *Intake*
+  (`intake.rs`) and *Sources* (`sources.rs`). Tasks opens on People; a todo
+  opens in the view it lives in (a proposal: Intake; a goal or request:
+  People; a step: Agents), a board and a badge on Agents. A book of version 1
+  (an older service) has no tab bar and shows the board with every todo. The
+  lists are `views::Line`s: one drawing, scrolling and selection for all; a
+  state is always a mark and a word, never only a colour.
+- **Sources** sends `{"action": "sources", "request", "op": <SourceOp>}` and
+  shows the service's answer; the tickets come from `Request::SourceTickets`.
+  *Send back* asks first.
+
 - **Sidebar**: NEEDS YOU (proposed, in review, stale claims: claimed by a
   session that is gone or stopped), READY (boards linked to the last viewed
   group, else all), CLAIMED BY SESSIONS, BOARDS (tree, `+ New board`); `/`
@@ -496,7 +527,7 @@ merged PR's).
   column, `A` / `D` accept / decline a proposal, `E` edits the body, `R`
   renames, `Del` cancels (asks).
   Board title chips: `◫ group`, `✎ notes`; board menu: new todo, rename,
-  prefix, WIP, agent policy (agents' todos as proposals; agents may close),
+  prefix, WIP, agent policy (agents' todos as proposals),
   link canvas groups, link notes folder, new swimlane, mirror, export, delete
   (empty boards only).
 - **Details** (right pane, `RightDetail::Todo`): fields with pickers (type,

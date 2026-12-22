@@ -147,7 +147,7 @@ pub fn ctx(app: &App) -> Ctx {
     let sessions = app.doc.nodes.iter().filter(|n| n.kind == NodeKind::Session);
     let live: BTreeSet<String> = sessions.clone().filter(|n| !session_gone(app, &n.id)).map(|n| n.id.clone()).collect();
     let names: BTreeMap<String, String> = sessions.map(|n| (n.id.clone(), n.name.clone())).collect();
-    Ctx { now: crate::paths::now_ms(), group: None, groups: group_names(app), live: Some(live), sessions: names }
+    Ctx { now: crate::paths::now_ms(), group: None, groups: group_names(app), live: Some(live), sessions: names, ..Default::default() }
 }
 
 /// Applies an operation as you: on the window's book at once, then sent to
@@ -279,7 +279,7 @@ pub fn goto_items(app: &App) -> Vec<GoItem> {
     let Some(book) = book(app) else { return Vec::new() };
     let mut items = Vec::new();
     for board in &book.boards {
-        let open = book.todos.iter().filter(|t| t.board == board.id && t.status.open()).count();
+        let open = book.todos.iter().filter(|t| t.board == board.id && t.status.open() && t.archived_ms.is_none()).count();
         let place = match board.parent.as_deref().and_then(|p| book.board(p)) {
             Some(parent) => format!("swimlane of {}", parent.name),
             None => format!("board · {}", board.prefix),

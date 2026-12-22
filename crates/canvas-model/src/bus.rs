@@ -924,6 +924,9 @@ events:
   - name: todo.done
     when: A todo was marked done, by the user or because its pull request was merged (sent automatically).
     data: id, title, board, from, to, by
+  - name: todo.verdict
+    when: The user judged a goal, a request or a step they were shown - good, or not right with a comment (sent automatically).
+    data: id, title, verdict, comment, round, by
 # Canvas effects shown on the sending session's box when these events arrive
 # (fireworks, attention, sparkle, alert; atelier effect sets them by hand).
 effects:
@@ -1234,8 +1237,8 @@ mod tests {
         assert_eq!(parse_hhmm("25:00"), None);
         let catalog = parse_catalog(DEFAULT_CATALOG);
         assert!(catalog.iter().any(|e| e.name == "pr.pushed" && e.when.contains("git push")));
-        assert_eq!(catalog.len(), 28);
-        assert!(catalog.iter().filter(|e| e.name.starts_with("todo.")).count() == 7 && catalog.iter().any(|e| e.name == "todo.done" && e.when.contains("merged")));
+        assert_eq!(catalog.len(), 29);
+        assert!(catalog.iter().filter(|e| e.name.starts_with("todo.")).count() == 8 && catalog.iter().any(|e| e.name == "todo.done" && e.when.contains("merged")));
         let effects = crate::effects::catalog_effects(DEFAULT_CATALOG);
         assert_eq!(effects.iter().map(|(e, k)| format!("{e}={}", k.name)).collect::<Vec<_>>(), ["pr.approved=fireworks", "pr.changes_requested=attention", "pr.review_requested=attention"]);
         assert!(effects.iter().all(|(e, _)| catalog.iter().any(|c| &c.name == e)), "mapped events are in the catalog");
@@ -1261,9 +1264,9 @@ mod tests {
         let new = upgrade_catalog(old).expect("upgraded");
         let head = "# My group's events.\nevents:\n  - name: pr.merged\n    when: A pull request merged.\n    data: pr\n  # mine:\n  - name: deploy.done\n    when: Deployed.\n  - name: todo.created\n    when: ";
         assert!(new.starts_with(head), "{new}");
-        assert!(new.ends_with("    data: id, title, board, from, to, by\n\n# Effects below.\neffects:\n  pr.merged: fireworks\n"), "{new}");
+        assert!(new.ends_with("    data: id, title, verdict, comment, round, by\n\n# Effects below.\neffects:\n  pr.merged: fireworks\n"), "{new}");
         let names: Vec<String> = parse_catalog(&new).into_iter().map(|e| e.name).collect();
-        assert_eq!(names, ["pr.merged", "deploy.done", "todo.created", "todo.proposed", "todo.accepted", "todo.status", "todo.claimed", "todo.submitted", "todo.done"]);
+        assert_eq!(names, ["pr.merged", "deploy.done", "todo.created", "todo.proposed", "todo.accepted", "todo.status", "todo.claimed", "todo.submitted", "todo.done", "todo.verdict"]);
         let effects = |text: &str| crate::effects::catalog_effects(text).into_iter().map(|(k, v)| (k, v.name)).collect::<Vec<_>>();
         assert_eq!(effects(&new), effects(old));
         let todo_lines: String = DEFAULT_CATALOG.lines().skip_while(|l| !l.contains("todo.created")).take_while(|l| !l.starts_with('#')).map(|l| format!("{l}\n")).collect();

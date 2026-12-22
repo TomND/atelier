@@ -1,18 +1,18 @@
 # tasks-demo-25 (150x40 cells)
 ## cells (the TUI screen)
  ◆ Atelier   ◫  ✎  ☑  ◈   DEMO · native shells   + New   ▢ Single   ?   ⏻ Quit                                                          3 sessions
-    ☑ TASKS                      │▌                                                   │┌─────────────────────────────────────────────────────────────┐
-▌☑  / filter        all types ▾  │  ┌─ Canvas App · WI ──────────────────┐ ┌─ Decomps ││ ▦ Canvas App · WI   ≡                                       │
-                                 │  │ Prop 1  Back 1  Todo 2  Prog 1/2   │ │ Prop 1  B││ 1 of 6 done · ⚑ 1 blocked                                   │
- ◷  NEEDS YOU 3                  │  │ Rev 1  Done 1                      │ │ Rev 0  Do││ Groups   Canvas project                                     │
-     ◇ WI-006 Show tod… proposed │  │ ███░░░░░░░░░░░░░░░░░ 1/6           │ │ ███░░░░░░││ Agents   add todos directly, never close them               │
- ⧉   ◇ DEC-007 Cache d… proposed │  │ ⚑ 1 blocked                        │ │ ⚑ 1 block││ Proposed 1                                                  │
-     ◎ WI-003 Todo bo… in review │  │                                    │ │          ││ Backlog  1                                                  │
+    ☑ TASKS                      │▌1  2 Agents 10  3  4          1 no parent ·  Show  │┌─────────────────────────────────────────────────────────────┐
+▌☑  / filter        all types ▾  │                                                    ││ ▦ Canvas App · WI   ≡                                       │
+                                 │  ┌─ Canvas App · WI ──────────────────┐ ┌─ Decomps ││ 1 of 6 done · ⚑ 1 blocked                                   │
+ ◷  NEEDS YOU 3                  │  │ Prop 1  Back 1  Todo 2  Prog 1/2   │ │ Prop 1  B││ Groups   Canvas project                                     │
+     ◇ WI-006 Show tod… proposed │  │ Rev 1  Done 1                      │ │ Rev 0  Do││ Agents   add todos directly                                 │
+ ⧉   ◇ DEC-007 Cache d… proposed │  │ ███░░░░░░░░░░░░░░░░░ 1/6           │ │ ███░░░░░░││ Proposed 1                                                  │
+     ◎ WI-003 Todo bo… in review │  │ ⚑ 1 blocked                        │ │ ⚑ 1 block││ Backlog  1                                                  │
  ⌁                               │  │                                    │ │          ││ Todo     2                                                  │
     READY 3                      │  │                                    │ │          ││ In prog… 1/2                                                │
  ✦   ✱ DEC-003 Crash when a… !!! │  │                                    │ │          ││ In revi… 1                                                  │
-     ✚ DEC-005 Parse the com… !! │  └────────────────────────────────────◢ └──────────││ Done     1                                                  │
- ◈   ¶ WI-004 Docs for the Ta… ! │                                                    ││  + New todo   + New board                                   │
+     ✚ DEC-005 Parse the com… !! │  │                                    │ │          ││ Done     1                                                  │
+ ◈   ¶ WI-004 Docs for the Ta… ! │  └────────────────────────────────────◢ └──────────││  + New todo   + New board                                   │
                                  │                                                    ││                                                             │
  ⇄  CLAIMED BY SESSIONS 2        │                                                    ││ KEYS                                                        │
      ◫ Build session canvas      │                                                    ││ Click · arrows      select a card (details here)            │
@@ -21,8 +21,8 @@
  ✉     ✚ WI-003 Todo … In review │                                                    ││ N · A · D · Del     new · accept · decline · cancel         │
                                  │                                                    ││ E · R               edit body · rename                      │
     BOARDS 2                     │                                                    ││ Drag title · ◢      move · resize a board                   │
-     ▦ Canvas App · WI         5 │                                                    ││ Wheel · Ctrl+arrows pan (Shift+wheel: sideways)             │
-     ▦ Decomps · DEC           3 │                                                    ││ + - · Alt+wheel · F zoom · fit all boards                   │
+     ▦ Canvas App · WI         7 │                                                    ││ Wheel · Ctrl+arrows pan (Shift+wheel: sideways)             │
+     ▦ Decomps · DEC           4 │                                                    ││ + - · Alt+wheel · F zoom · fit all boards                   │
        └ Parser                2 │                                                    ││ / · right-click     filter · menus                          │
      + New board                 │                                                    ││                                                             │
                                  │                                                    ││                                                             │
