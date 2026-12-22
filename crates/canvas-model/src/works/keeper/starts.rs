@@ -11,7 +11,7 @@ use super::ends::{CHANGED, NO_YES, ONLY_START};
 use super::guards::holds;
 use super::lanes::{hard_limit, is_act, since_yes, stake_words, stakes, yes_for};
 use super::planner::{self, PlanWhy};
-use super::queue::{Chosen, ItemClass, ItemRec, NeedState, QueueView, Waits, WorkItem, bad_need, chosen, circles, order, resource_wait};
+use super::queue::{Chosen, ItemClass, ItemRec, NeedState, QueueView, Waits, WorkItem, bad_need, chosen, circles, helpers, order, resource_wait};
 use super::resources::{self, Free};
 use super::standing::{Standing, StandingAction, covers, reserve};
 use super::state::{AskWhy, LoopDue, Phase, Role, RunRec, Stop, What};
@@ -101,13 +101,14 @@ impl Core<'_> {
     /// A run more for this item, when the mode has so many places. The person
     /// never waits behind the factory's own runs, also not behind those that
     /// began before the mode changed: one run of the person's work, and the
-    /// extra ones of live work, need none of the places.
+    /// extra ones of live work, need none of the places. What that work needs
+    /// is the same.
     fn fits(&self, program: &str, max: u32, item: Option<&WorkItem>) -> bool {
         if self.using(program) < max {
             return true;
         }
-        let of_person = |i: &WorkItem| i.owner || i.class == ItemClass::Live;
-        let live = |i: &WorkItem| i.class == ItemClass::Live && self.s.live.is_some();
+        let of_person = |i: &WorkItem| i.owner || i.class == ItemClass::Live || self.helps.contains_key(&i.id);
+        let live = |i: &WorkItem| (i.class == ItemClass::Live || self.helps.get(&i.id) == Some(&ItemClass::Live)) && self.s.live.is_some();
         let Some(item) = item.filter(|i| of_person(i)) else { return false };
         let extra = if self.s.live.is_some() { self.file().more.live.extra } else { 0 };
         let (mut lives, mut owns) = (0, 0);
@@ -264,12 +265,13 @@ impl Core<'_> {
                 None
             };
             if let Some(why) = why.filter(|w| !running.contains(w)) {
-                planner::add(&mut self.s.planner, why);
+                let add = if item.owner { planner::add_persons } else { planner::add };
+                add(&mut self.s.planner, why);
             }
         }
         let questions: BTreeSet<String> = facts.asks.questions().into_iter().map(|(id, ..)| id).filter(|id| !self.s.waits_for(&format!("back:{id}"))).collect();
         for why in questions.iter().map(|id| PlanWhy::Question(id.clone())).filter(|w| !running.contains(w)) {
-            planner::add(&mut self.s.planner, why);
+            planner::add_persons(&mut self.s.planner, why);
         }
         self.s.planner.due.retain(|w| !matches!(w, PlanWhy::Question(id) if !questions.contains(id)));
         // A reason about something that is closed says nothing, except its end.
@@ -286,7 +288,8 @@ impl Core<'_> {
         let Some(mut whys) = planner::due(&self.s, self.f, self.c) else { return };
         if self.plans_rest() {
             // Only what the person waits for; the rest is still due after it.
-            whys.retain(|w| matches!(w, PlanWhy::Question(_)) || w.item().and_then(|id| self.item(id)).is_some_and(|i| i.owner && i.class != ItemClass::Goal));
+            let helps = helpers(&self.f.items, &self.s.items);
+            whys.retain(|w| matches!(w, PlanWhy::Question(_)) || w.item().and_then(|id| self.item(id)).is_some_and(|i| i.owner && i.class != ItemClass::Goal || helps.contains_key(&i.id)));
             if whys.is_empty() {
                 return;
             }
@@ -330,6 +333,8 @@ impl Core<'_> {
         let halted = self.halted();
         let live = self.s.live.is_some();
         let modes = self.modes();
+        self.helps = helpers(&facts.items, &self.s.items);
+        let helps = self.helps.clone();
         let coming = self.s.outbox.iter().filter_map(|e| if let What::Steps { steps, .. } = &e.what { Some((1..=steps.len()).map(|n| format!("{}#{n}", e.key)).collect::<Vec<_>>()) } else { None }).flatten();
         let mut view = QueueView {
             now_ms: self.c.wall_ms,
@@ -371,7 +376,7 @@ impl Core<'_> {
         let who_of = |item: &WorkItem, rec: &ItemRec| {
             if rec.settings.exempt {
                 2
-            } else if item.owner || matches!(item.class, ItemClass::Care | ItemClass::Live) {
+            } else if item.owner || matches!(item.class, ItemClass::Care | ItemClass::Live) || helps.contains_key(&item.id) {
                 0
             } else {
                 1
@@ -392,7 +397,9 @@ impl Core<'_> {
                 continue;
             }
             view.budgets = by_who[who_of(item, &rec)].clone();
-            let mut wait = super::queue::waits(item, &rec, file, &view);
+            // Live work waits for it: it is not too long for the live time.
+            let as_live = (helps.get(&item.id) == Some(&ItemClass::Live) && item.class != ItemClass::Care).then(|| WorkItem { class: ItemClass::Live, ..item.clone() });
+            let mut wait = super::queue::waits(as_live.as_ref().unwrap_or(item), &rec, file, &view);
             if old.contains(&item.id) && (wait.for_a_place() || matches!(wait, Waits::BadNeed { .. })) {
                 // First the old question goes: two of them could get two answers.
                 wait = Waits::NeedsAnswer;
@@ -429,12 +436,14 @@ impl Core<'_> {
             let Some(item) = self.item(id).filter(|i| i.level == Level::Step) else { continue };
             let Some(rec) = self.s.items.get(id).cloned() else { continue };
             let class = class_of(item);
+            // A place that is kept for goals is not kept from what live work needs.
+            let first = matches!(class, ItemClass::Goal | ItemClass::Live) || live && helps.get(id) == Some(&ItemClass::Live);
             let uses = file.more.stages.get(&rec.stage).map(|s| s.uses.clone()).unwrap_or_default();
             if *wait == Waits::Ready {
                 let one = used.entry(rec.stage.clone()).or_default();
                 let limit = file.stage(&rec.stage).map_or(0, |s| s.limit);
                 let (all, goals) = (one.all, one.goals);
-                let reserved = goal_ready.contains_key(&rec.stage) && goals == 0 && !matches!(class, ItemClass::Goal | ItemClass::Live);
+                let reserved = goal_ready.contains_key(&rec.stage) && goals == 0 && !first;
                 let care = class == ItemClass::Care && file.more.care_places > 0;
                 let extra = if class == ItemClass::Live { file.more.live.extra } else { 0 };
                 let turn = self.s.goal_turn.contains(&rec.stage) && class != ItemClass::RoundNote;
@@ -443,7 +452,7 @@ impl Core<'_> {
                 let pool_kept = file.pools_of(&rec.stage).any(|p| {
                     let (all, goals) = pools.get(p.id.as_str()).map_or((0, 0), |u| (u.all, u.goals));
                     let turn = self.s.goal_turn.contains(&turn_of(&p.id)) && class != ItemClass::RoundNote;
-                    goal_ready_in.contains(p.id.as_str()) && goals == 0 && !matches!(class, ItemClass::Goal | ItemClass::Live) && (if p.limit > 1 { all + 1 >= p.limit } else { turn })
+                    goal_ready_in.contains(p.id.as_str()) && goals == 0 && !first && (if p.limit > 1 { all + 1 >= p.limit } else { turn })
                 });
                 *wait = if full {
                     Waits::StageFull
@@ -451,7 +460,7 @@ impl Core<'_> {
                     Waits::PoolFull(pool.name.clone())
                 } else if !care && (pool_kept || (reserved && (if limit > 1 { all + 1 >= limit } else { turn }))) {
                     Waits::PlaceForGoals
-                } else if class == ItemClass::Finding && (owner_waits.contains(&rec.stage) || findings >= share.max(1) || (share == 0 && others)) {
+                } else if class == ItemClass::Finding && !helps.contains_key(id) && (owner_waits.contains(&rec.stage) || findings >= share.max(1) || (share == 0 && others)) {
                     Waits::Share
                 } else {
                     // Two runs of this moment can want the same thing.
@@ -504,7 +513,7 @@ impl Core<'_> {
                 }
             }
             if wait.for_a_place() {
-                if item.owner {
+                if item.owner || helps.contains_key(id) {
                     owner_waits.insert(rec.stage.clone());
                 }
                 others |= class != ItemClass::Finding && matches!(wait, Waits::Ready | Waits::StageFull | Waits::PoolFull(_) | Waits::PlaceForGoals);

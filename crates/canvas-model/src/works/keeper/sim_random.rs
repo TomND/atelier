@@ -746,6 +746,7 @@ impl World {
     fn check(&mut self, before: &KeeperState, actions: &[Action], repaired: bool) {
         self.little_noise(before, actions);
         let (state, facts, file) = (&self.s.state, &self.s.facts, &self.s.facts.file);
+        let helps = super::queue::helpers(&facts.items, &state.items);
         assert!(state.seq > before.seq);
         let active: Vec<(&String, &super::state::RunRec)> = state.runs.iter().filter(|(_, r)| r.active()).collect();
         let new: Vec<(&String, &super::state::RunRec)> = active.iter().copied().filter(|(id, _)| !before.runs.contains_key(*id)).collect();
@@ -753,6 +754,8 @@ impl World {
         for (id, run) in &new {
             if let Some(item) = run.item.as_ref().and_then(|i| facts.items.iter().find(|x| x.id == *i)) {
                 let class = if item.class == ItemClass::Live && self.live.until.is_none() { ItemClass::Request } else { item.class };
+                // What live work needs may take the place of a goal, and has no place more.
+                let class = if self.live.until.is_some() && class != ItemClass::Live && helps.get(&item.id) == Some(&ItemClass::Live) { ItemClass::Goal } else { class };
                 self.class.insert((*id).clone(), class);
             }
             assert!(!facts.runs.contains_key(*id), "{id} is a new number");
@@ -870,7 +873,7 @@ impl World {
         // The reserve is the owner's until the reset, also when the meter stops.
         let sample = before.budgets.get("claude").and_then(|b| b.samples.last()).filter(|s| s.used >= 0.95 && s.at_ms <= self.s.clock.wall_ms && s.resets_ms.is_some_and(|r| r > self.s.clock.wall_ms));
         for (id, run) in &new {
-            let owner = run.item.as_ref().and_then(|i| facts.items.iter().find(|x| x.id == *i)).is_none_or(|i| i.owner || matches!(i.class, ItemClass::Care | ItemClass::Live));
+            let owner = run.item.as_ref().and_then(|i| facts.items.iter().find(|x| x.id == *i)).is_none_or(|i| i.owner || matches!(i.class, ItemClass::Care | ItemClass::Live) || helps.contains_key(&i.id));
             assert!(sample.is_none() || owner || facts.meters.contains_key("claude"), "{id} takes from the reserve");
         }
         // No loop keeps a thing for itself while a step waits only for things.
@@ -1029,7 +1032,9 @@ impl World {
             }
         }
         // The person's work waits for a place only behind work of the person.
-        let of_person = |i: &WorkItem| i.owner || i.class == ItemClass::Live;
+        // What it needs is the same.
+        let helps = super::queue::helpers(&facts.items, &state.items);
+        let of_person = |i: &WorkItem| i.owner || i.class == ItemClass::Live || helps.contains_key(&i.id);
         let busy = state.runs.values().filter(|r| r.active() && !r.care).filter_map(|r| item_of(r.item.as_deref()?)).any(of_person);
         for (id, wait) in waits(state, facts, &self.s.clock) {
             assert!(busy || !item_of(&id).is_some_and(of_person) || !matches!(&wait, Waits::Budget(why, _) if why.contains("every place") || why.contains("even use")), "{id} is the person's and waits behind the factory's work: {wait:?}");
@@ -1037,7 +1042,7 @@ impl World {
         // In a pause of the budget only the person's requests are planned.
         let rests = state.budgets.get("claude").is_some_and(|b| b.rests(&file.base.budget, &file.more.budget.get("claude").cloned().unwrap_or_default(), &self.s.clock));
         for (id, run) in state.runs.iter().filter(|(id, r)| rests && r.role == Role::Planner && !before.runs.contains_key(*id)) {
-            assert!(run.whys.iter().all(|w| matches!(w, super::planner::PlanWhy::Question(_)) || w.item().and_then(item_of).is_some_and(|i| i.owner)), "{id} plans work that waits for the budget: {run:?}");
+            assert!(run.whys.iter().all(|w| matches!(w, super::planner::PlanWhy::Question(_)) || w.item().and_then(item_of).is_some_and(|i| i.owner || helps.contains_key(&i.id))), "{id} plans work that waits for the budget: {run:?}");
         }
         // A stage without places waits for no place of the mode.
         let slow = state.budgets.get("claude").is_some_and(|b| b.mode(&file.base.budget, &self.s.clock) == BudgetMode::Slow);

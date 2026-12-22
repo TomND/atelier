@@ -12,7 +12,7 @@ use super::ends::MAX_ASKED_AGAIN;
 use super::guards::{self, GuardLevel};
 use super::lanes::{LaneHint, stakes, yes_for};
 use super::planner::{self, PlanWhy};
-use super::queue::{ItemRec, Waits, WorkItem};
+use super::queue::{ItemClass, ItemRec, Waits, WorkItem};
 use super::record::HandItem;
 use super::spec::{AlertKind, EngineFile};
 use super::standing::{Standing, StandingAction, reserve};
@@ -62,6 +62,8 @@ pub(super) struct Core<'a> {
     pub now: u64,
     pub kills: Vec<(String, Why)>,
     pub starts: Vec<String>,
+    /// What the person's work needs ([`super::queue::helpers`]).
+    pub helps: BTreeMap<String, ItemClass>,
     /// After a restart: what the restart ended may start again at once.
     pub repair: bool,
     /// Fold keys of the alerts that are true now.
@@ -70,7 +72,7 @@ pub(super) struct Core<'a> {
 
 impl<'a> Core<'a> {
     pub fn new(state: &KeeperState, facts: &'a Facts, clock: &'a Clock) -> Self {
-        Core { s: state.clone(), f: facts, c: clock, now: state.active_ms, kills: Vec::new(), starts: Vec::new(), repair: false, raised: BTreeSet::new() }
+        Core { s: state.clone(), f: facts, c: clock, now: state.active_ms, kills: Vec::new(), starts: Vec::new(), helps: BTreeMap::new(), repair: false, raised: BTreeSet::new() }
     }
 
     pub fn file(&self) -> &'a EngineFile {
@@ -742,7 +744,7 @@ impl<'a> Core<'a> {
             let limit = facts.file.more.limits.long_wait_ms;
             let Some(item) = self.item(id) else { continue };
             // A pause for the even use of the budget is no trouble.
-            let rests = matches!(wait, Waits::Budget(..)) && !item.owner && self.s.items.get(id).and_then(|r| super::queue::chosen(&r.settings, &r.stage, &facts.file, &self.modes())).is_some_and(|with| self.rests(&with.program));
+            let rests = matches!(wait, Waits::Budget(..)) && !item.owner && !self.helps.contains_key(id) && self.s.items.get(id).and_then(|r| super::queue::chosen(&r.settings, &r.stage, &facts.file, &self.modes())).is_some_and(|with| self.rests(&with.program));
             let Some(rec) = self.s.items.get_mut(id) else { continue };
             if rests {
                 (rec.queued_ms, rec.long_told_ms) = (None, None);

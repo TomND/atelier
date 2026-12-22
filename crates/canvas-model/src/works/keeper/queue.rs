@@ -510,14 +510,47 @@ pub fn resource_wait(uses: &[String], view: &QueueView) -> Option<Waits> {
     })
 }
 
+/// Open work that open work of the person needs, also over several steps, with
+/// the class of what needs it. The person waits for it too, so it has the
+/// order and the place of the budget of the person's work, and nothing else.
+pub fn helpers(items: &[WorkItem], recs: &BTreeMap<String, ItemRec>) -> BTreeMap<String, ItemClass> {
+    let by_id: BTreeMap<&str, &WorkItem> = items.iter().map(|i| (i.id.as_str(), i)).collect();
+    let made: BTreeMap<&str, &str> = items.iter().filter(|i| !i.made_by.is_empty()).map(|i| (i.made_by.as_str(), i.id.as_str())).collect();
+    let nothing = ItemRec::default();
+    let rec_of = |id: &str| recs.get(id).unwrap_or(&nothing);
+    let mut helps: BTreeMap<String, ItemClass> = BTreeMap::new();
+    for class in [ItemClass::Live, ItemClass::Request] {
+        // What a person put aside or holds does not wait for anything.
+        let begin = |i: &&WorkItem| if class == ItemClass::Live { i.class == class } else { i.owner && i.class != ItemClass::Goal };
+        let waits = |i: &&WorkItem| {
+            let rec = rec_of(&i.id);
+            !i.in_review && rec.finished.is_none() && rec.aside.is_none() && rec.hold.is_none()
+        };
+        let mut look: Vec<&str> = items.iter().filter(begin).filter(waits).map(|i| i.id.as_str()).collect();
+        while let Some(item) = look.pop().and_then(|id| by_id.get(id)) {
+            let rec = rec_of(&item.id);
+            let needs = item.needs.iter().filter(|(id, state)| *state == NeedState::Open && !rec.waived.contains(id)).map(|(id, _)| id.as_str());
+            let after = rec.after.iter().filter_map(|key| made.get(key.as_str()).copied());
+            // A goal or a request ends with its steps.
+            let steps = items.iter().filter(|i| item.level != Level::Step && helps.contains_key(&item.id) && i.parent.as_ref() == Some(&item.id)).map(|i| i.id.as_str());
+            let next: Vec<&str> = needs.chain(after).chain(steps).filter(|id| by_id.contains_key(id) && !helps.contains_key(*id)).collect();
+            helps.extend(next.iter().map(|id| ((*id).to_owned(), class)));
+            look.extend(next);
+        }
+    }
+    helps
+}
+
 /// The order of work, as places in `items`. Without live mode, a live item is
 /// a request like the others.
 pub fn order(items: &[WorkItem], recs: &BTreeMap<String, ItemRec>, live: bool) -> Vec<usize> {
     let mut all: Vec<usize> = (0..items.len()).collect();
+    let helps = helpers(items, recs);
     all.sort_by_cached_key(|n| {
         let item = &items[*n];
         let rec = recs.get(&item.id);
-        let class = if item.class == ItemClass::Live && !live { ItemClass::Request } else { item.class };
+        let class = helps.get(&item.id).map_or(item.class, |helps| item.class.min(*helps));
+        let class = if class == ItemClass::Live && !live { ItemClass::Request } else { class };
         let goal = if class == ItemClass::Goal { item.goal_rank } else { 0 };
         let place = rec.and_then(|r| r.place).unwrap_or(0);
         let priority = rec.map_or(0, |r| r.settings.priority);

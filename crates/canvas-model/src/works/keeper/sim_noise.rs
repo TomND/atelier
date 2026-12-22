@@ -8,7 +8,7 @@ use super::{HOUR, MIN};
 use super::budget::Sample;
 use super::lanes::{LaneHint, Thing};
 use super::planner::PlanWhy;
-use super::queue::{ItemClass, ItemRec};
+use super::queue::{ItemClass, ItemRec, NeedState};
 use super::sim::{Sim, good, push, sim};
 use super::standing::StandingAction;
 use super::state::{KeeperState, Outcome, Role, What, Why};
@@ -756,6 +756,65 @@ fn a_pause_for_the_even_use_of_the_week_is_no_trouble() {
         s.tick();
     }
     assert!(works(&s, "A"), "{}", s.waits("A"));
+}
+
+#[test]
+fn many_reasons_do_not_hide_a_request_of_the_person_in_a_pause() {
+    for units in [false, true] {
+        let mut s = mode(4, 0);
+        s.facts.file.more.planner.agent = s.facts.file.base.agents.keys().next().cloned();
+        s.unit("G", Level::Goal);
+        s.busy(HOUR);
+        week_at(&mut s, 0.8);
+        assert_eq!(s.state.budgets["claude"].mode, BudgetMode::Slow);
+        for n in 0..70 {
+            if units {
+                s.unit(&format!("U{n}"), Level::Request).owner = false;
+            } else {
+                s.add(&format!("S{n}"), ItemClass::Goal);
+            }
+        }
+        s.tick();
+        // Closed work leaves its results as reasons.
+        s.facts.items.retain(|i| !i.id.starts_with('S'));
+        s.tick();
+        assert!(s.state.planner.due.len() >= 60, "{:?}", s.state.planner.due);
+        s.unit("R", Level::Request);
+        s.busy(HOUR);
+        assert!(s.state.runs.values().any(|r| r.role == Role::Planner && r.whys.contains(&PlanWhy::Request("R".into()))), "{units}: {:?}", s.state.planner.due);
+    }
+}
+
+#[test]
+fn what_the_persons_work_needs_does_not_wait_for_the_even_use() {
+    let mut s = mode(4, 0);
+    week_at(&mut s, 0.8);
+    for id in ["FAR", "NEAR", "OTHER"] {
+        s.add(id, ItemClass::Goal);
+    }
+    s.item("NEAR").needs = vec![("FAR".into(), NeedState::Open)];
+    person(&mut s, "MINE");
+    s.item("MINE").needs = vec![("NEAR".into(), NeedState::Open)];
+    s.tick();
+    assert!(works(&s, "FAR") && !works(&s, "OTHER"), "{} / {}", s.waits("FAR"), s.waits("OTHER"));
+    // It has the one place of the person, and gives no other right.
+    person(&mut s, "NEXT");
+    s.tick();
+    assert!(s.waits("NEXT").contains("every place"), "{}", s.waits("NEXT"));
+    // What the person holds waits for nothing.
+    let mut s = mode(4, 0);
+    week_at(&mut s, 0.8);
+    s.add("G", ItemClass::Goal);
+    person(&mut s, "MINE");
+    s.item("MINE").needs = vec![("G".into(), NeedState::Open)];
+    s.state.items.entry("MINE".into()).or_default().aside = Some("by you".into());
+    s.tick();
+    assert!(!works(&s, "G"));
+    // The same for live work.
+    s.add("L", ItemClass::Live).needs = vec![("G".into(), NeedState::Open)];
+    s.facts.live_request = Some("L".into());
+    s.tick();
+    assert!(works(&s, "G"), "{}", s.waits("G"));
 }
 
 #[test]
