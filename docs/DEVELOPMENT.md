@@ -181,7 +181,7 @@ computer was awake for `awake` ms, and time goes `rate` times as fast. A test
 writes the file again to let the computer sleep. While `<file>.full` exists, no
 file can be written: the disk is full. `tests/works_long.rs` uses it for the
 three example factories, in jobs of their own in `ci.yml` (`[month]` in a commit
-message runs them for a `factory-*` branch): `thirty_days` has a kill and a
+message runs them for a `factory-*` branch, `[day]` only their first day): `thirty_days` has a kill and a
 damaged file each day, a sleep of three days and a full disk;
 `twenty_days_in_one_process` (Windows) and `forty_five_days_in_one_process`
 (Linux) have none of these and look at the memory: each day prints what holds

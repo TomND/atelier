@@ -126,15 +126,46 @@ fn context(group: &str, now_ms: u64) -> canvas_model::todos::Ctx {
     canvas_model::todos::Ctx { group: Some(group.to_owned()), via: Via::Service, ..canvas_model::todos::Ctx::at(now_ms) }
 }
 
-/// The key of a change as the book keeps it. Each factory counts its own runs,
-/// and all factories of a canvas share one book: without the group, "r7:steps"
-/// of one would be known already from another, and its steps would be lost.
-pub fn own_key(group: &str, key: &str) -> String {
-    if key.is_empty() { String::new() } else { format!("{group}/{key}") }
+/// Whether the book has the change `key` of `group`. It keeps each one as
+/// `<group>/<key> <mark of its content>`: each factory counts its own runs, and
+/// all factories of a canvas share one book.
+pub fn knows(book: &TodoBook, group: &str, key: &str) -> bool {
+    kept(book, group, key).is_some()
+}
+
+/// The mark of the content that the book has for this key.
+fn kept<'a>(book: &'a TodoBook, group: &str, key: &str) -> Option<&'a str> {
+    let own = format!("{group}/{key}");
+    book.applied.iter().find_map(|entry| entry.rsplit_once(' ').filter(|(known, _)| *known == own).map(|(_, mark)| mark))
+}
+
+/// What the book keeps of a change (`None`: it has exactly this one, a repeat).
+/// The same key for something else is an error: nothing is lost without a word.
+fn entry(book: &TodoBook, group: &str, key: &str, content: &serde_json::Value) -> Result<Option<String>, String> {
+    if key.is_empty() {
+        return Err("a change made once needs a key".into());
+    }
+    let mark: String = Sha256::digest(content.to_string().as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    match kept(book, group, key) {
+        None => Ok(Some(format!("{group}/{key} {mark}"))),
+        Some(known) if known == mark => Ok(None),
+        Some(_) => Err(format!("the todo book has another change with the key {key} already, so this one was not made")),
+    }
+}
+
+/// The highest run whose change is in the book: a factory that lost all that it
+/// knew does not count from 1 again.
+pub fn last_run(book: &TodoBook, group: &str) -> u64 {
+    let number = |key: &str| key.strip_prefix('r')?.split([':', '#']).next()?.parse::<u64>().ok();
+    let boards = book.group_board_ids(group);
+    let applied = book.applied.iter().filter_map(|entry| number(entry.strip_prefix(group)?.strip_prefix('/')?.split(' ').next()?));
+    let made = book.todos.iter().filter(|todo| boards.contains(&todo.board)).filter_map(|todo| number(&todo.made.as_ref()?.key));
+    applied.chain(made).max().unwrap_or(0)
 }
 
 /// The Keeper's change, at most once for each key.
 pub fn change(book: &mut TodoBook, group: &str, key: &str, ops: Vec<TodoOp>, now_ms: u64) -> Result<Vec<TodoEvent>, String> {
+    let Some(entry) = entry(book, group, key, &serde_json::json!(ops))? else { return Ok(Vec::new()) };
     // The person judges what the Keeper hands in: a step says so with its lane.
     let ops: Vec<TodoOp> = ops
         .into_iter()
@@ -150,15 +181,12 @@ pub fn change(book: &mut TodoBook, group: &str, key: &str, ops: Vec<TodoOp>, now
     // proof, and it can close a request. All else is the Keeper's own word.
     let answered = matches!(ops[..], [TodoOp::Done { .. }]) && key.starts_with("accepted:") || matches!(ops[..], [TodoOp::Cancel { .. }]) && key.starts_with("cancel:");
     let actor = if answered { Actor::human() } else { Actor::bot(KEEPER) };
-    book.apply_once(&own_key(group, key), ops, &actor, &context(group, now_ms))
+    book.apply_once(&entry, ops, &actor, &context(group, now_ms))
 }
 
 /// New steps, all or none, at most once for each key.
 pub fn add_steps(book: &mut TodoBook, group: &str, key: &str, steps: &[PlannedStep], propose: bool, by: &str, now_ms: u64) -> Result<Vec<TodoEvent>, String> {
-    let own = own_key(group, key);
-    if book.applied.contains(&own) {
-        return Ok(Vec::new());
-    }
+    let Some(entry) = entry(book, group, key, &serde_json::json!([steps, propose, by]))? else { return Ok(Vec::new()) };
     let (actor, ctx) = (Actor::bot(KEEPER), context(group, now_ms));
     let mut next = book.clone();
     let mut events = Vec::new();
@@ -195,7 +223,7 @@ pub fn add_steps(book: &mut TodoBook, group: &str, key: &str, steps: &[PlannedSt
         }
     }
     // Remembers the key.
-    next.apply_once(&own, Vec::new(), &actor, &ctx)?;
+    next.apply_once(&entry, Vec::new(), &actor, &ctx)?;
     *book = next;
     Ok(events)
 }
@@ -345,6 +373,29 @@ mod tests {
         for (group, parent) in ["g1", "g2"].iter().zip(&parents) {
             assert_eq!(items(&book, group, NOW).iter().filter(|item| item.parent.as_ref() == Some(parent) && item.made_by == "r7:steps#1").count(), 1);
         }
+    }
+
+    #[test]
+    fn a_repeat_is_quiet_and_another_change_with_its_key_is_refused() {
+        let mut book = book();
+        let parent = add(&mut book, &Actor::human(), NewTodo { level: Some(Level::Request), ..new("Request") });
+        let step = |title: &str| [PlannedStep { title: title.into(), parent: parent.clone(), ..PlannedStep::default() }];
+        let note = |text: &str| vec![TodoOp::Note { id: parent.clone(), text: text.into() }];
+        assert_eq!(last_run(&book, "g1"), 0);
+        add_steps(&mut book, "g1", "r7:steps", &step("One"), false, "planner", NOW).unwrap();
+        change(&mut book, "g1", "r9:note", note("Told."), NOW).unwrap();
+        let before = book.clone();
+        assert!(add_steps(&mut book, "g1", "r7:steps", &step("One"), false, "planner", NOW + 5).unwrap().is_empty());
+        assert!(change(&mut book, "g1", "r9:note", note("Told."), NOW + 5).unwrap().is_empty());
+        for refused in [add_steps(&mut book, "g1", "r7:steps", &step("Two"), false, "planner", NOW), change(&mut book, "g1", "r9:note", note("Else."), NOW)] {
+            assert!(refused.unwrap_err().contains("another change with the key r"));
+        }
+        assert_eq!(book, before);
+        assert!(knows(&book, "g1", "r7:steps") && !knows(&book, "g2", "r7:steps") && !knows(&book, "g1", "r7"));
+        assert_eq!((last_run(&book, "g1"), last_run(&book, "g2")), (9, 0));
+        // Also when the keys are gone: the steps say who made them.
+        book.applied.clear();
+        assert_eq!(last_run(&book, "g1"), 7);
     }
 
     #[test]

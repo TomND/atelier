@@ -357,7 +357,7 @@ impl Outside for Desk {
         let mut untold = lock(&self.untold);
         let line = |message: &str, ok: bool| said.ops.iter().map(|op| json!({ "ms": now_ms(), "actor": said.by, "via": { "factory": self.group }, "key": said.key, "op": op, "ok": ok, "message": message })).collect::<Vec<_>>();
         let done = todos::with_book_on_disk(&self.shared, &self.canvas, |book| {
-            let known = !said.key.is_empty() && book.applied.contains(&crate::works::book::own_key(&self.group, &said.key));
+            let known = !said.key.is_empty() && crate::works::book::knows(book, &self.group, &said.key);
             let made: Vec<TodoEvent> = change(book).inspect_err(|_| refused = true)?;
             let events: Vec<Event> = made.iter().map(|event| Event { canvas: self.canvas.clone(), ..todos::bus_event(book, &routing, &Actor::bot(KEEPER), event, 0) }).collect();
             Ok((known, events))

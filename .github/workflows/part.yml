@@ -5,7 +5,7 @@
 # self-test and its parity suite on Windows ([selftest] with [linux] runs the
 # parity suite on X11 too, with [gui] also the GUI bench). [faults] repeats the
 # fault tests of the factories, [month] is the long run of the example
-# factories, [first] starts many services on Linux and connects to each once,
+# factories, [day] is one day of it, [first] starts many services on Linux and connects to each once,
 # [update] updates real packages on each system and goes back to the old ones.
 # [speed] compares the GUI bench with main.
 # Each has an instance and a home
@@ -200,7 +200,7 @@ jobs:
   # The three example factories in one service for 30 days of a fast clock
   # (tests/works_long.rs), with a kill and a damaged file each day.
   factory-month:
-    if: contains(github.event.head_commit.message, '[month]')
+    if: contains(github.event.head_commit.message, '[month]') || contains(github.event.head_commit.message, '[day]')
     strategy:
       fail-fast: false
       matrix:
@@ -228,6 +228,8 @@ jobs:
         env:
           ATELIER_SECRETS: file
           CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+          # Empty: all days.
+          LONG_DAYS: ${{ !contains(github.event.head_commit.message, '[month]') && '1' || '' }}
           RUST_BACKTRACE: "1"
         run: cargo test --no-default-features --test works_long ${{ matrix.life }} -- --ignored --nocapture
 
