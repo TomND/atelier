@@ -394,12 +394,12 @@ fn a_worker_that_computes_shows_it() {
     let t = Sandbox::new();
     let dir = t.prepare(json!({"spin_ms": 13_000}));
     t.start(&dir);
-    let cpu = t.until("processor time in the beat", || match spawn::look(&dir) {
-        RunFact::Live(beat) if beat.cpu_ms > 0 => Some(beat.cpu_ms),
+    // The first beat comes at the start, and has only the start of the program.
+    t.until("processor time in the beat", || match spawn::look(&dir) {
+        RunFact::Live(beat) if beat.cpu_ms > 100 => Some(()),
         RunFact::Live(_) | RunFact::Unclaimed => None,
         other => panic!("{other:?}"),
     });
-    assert!(cpu > 100, "{cpu}");
 }
 
 #[test]
