@@ -193,7 +193,7 @@ impl<'a> Core<'a> {
         let good_runs = self.s.budgets.get(&run.program).map_or(0, |b| b.good);
         let limit_name = run.program.clone();
         let mut often = 0;
-        if matches!(run.again, Some(Again::Unclear(_))) && flags.is_empty() && run.kill != Some(Why::NoYes) && !(outcome == Outcome::Good && report.is_some_and(|r| r.result != Word::Deferred)) {
+        if matches!(run.again, Some(Again::Unclear(_))) && flags.is_empty() && run.kill != Some(Why::NoYes) && !(outcome == Outcome::Good && report.is_some_and(|r| matches!(r.result, Word::Done | Word::Partial | Word::Blocked | Word::Failed))) {
             // The work was done before: only the words are missing.
             let facts = self.f;
             if let Some(rec) = self.s.items.get_mut(item) {

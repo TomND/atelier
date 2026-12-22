@@ -893,7 +893,7 @@ fn a_report_without_proof_goes_back_to_its_worker_one_time() {
 
 #[test]
 fn a_worker_that_does_not_say_it_is_not_asked_again() {
-    let ways: [(Outcome, Option<Report>); 5] = [(Outcome::Good, Some(forgetful(false, false))), (Outcome::Good, None), (Outcome::Crashed("it fell over".into()), None), (Outcome::OverTime, None), (Outcome::Interrupted, None)];
+    let ways: [(Outcome, Option<Report>); 6] = [(Outcome::Good, Some(Report { result: Word::Nothing, ..good() })), (Outcome::Good, Some(forgetful(false, false))), (Outcome::Good, None), (Outcome::Crashed("it fell over".into()), None), (Outcome::OverTime, None), (Outcome::Interrupted, None)];
     for (outcome, report) in ways {
         // In a request it goes on, and nobody is asked.
         let mut s = in_work(Level::Request);
