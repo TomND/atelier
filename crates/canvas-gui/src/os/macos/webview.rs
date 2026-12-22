@@ -33,7 +33,7 @@
 //!   under the note's root navigate the app (`webpane::link_action`);
 //!   in-page `#fragment`s scroll; in the scripts view an app link counts
 //!   only once per click into the page (`webpane::AppLinks`);
-//! - the app's keys (⌘1/2/3, ⌘P, ⌘[ / ⌘], ⌘E, ⌘W, ⌘S, ⌘F, ⌘N, ⇧⌘[ / ⇧⌘],
+//! - the app's keys (⌘1 to ⌘4, ⌘P, ⌘[ / ⌘], ⌘E, ⌘W, ⌘S, ⌘F, ⌘N, ⇧⌘[ / ⇧⌘],
 //!   ⌃⌘N, F6, Ctrl+], Esc) go to the canvas, the rest stays in the page
 //!   (⌘C copies its selection through the Edit menu);
 //! - *Print / PDF* saves the page as a PDF in Downloads under a name no file
@@ -449,7 +449,7 @@ fn forwarded(key: &KeyEvent) -> bool {
         KeyCode::Char('n') if app && m == Modifiers::ALT => true,
         // ⇧⌘[ / ⇧⌘] the tabs.
         KeyCode::Tab | KeyCode::BackTab if app && ctrl => true,
-        KeyCode::Char('1' | '2' | '3' | 'p' | 'e' | 'w' | 's' | 'f' | 'n') if app && ctrl => true,
+        KeyCode::Char('1' | '2' | '3' | '4' | 'p' | 'e' | 'w' | 's' | 'f' | 'n') if app && ctrl => true,
         _ => false,
     }
 }

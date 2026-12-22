@@ -744,7 +744,7 @@ impl App {
             notified_at: HashMap::new(),
             new_window_requested: false,
             bus: crate::bus::Snapshot::default(),
-            works: crate::works::State::default(),
+            works: crate::works::State::new(demo),
             routing_sent: String::new(),
             routing_check_at: Instant::now(),
             pulses: Vec::new(),
@@ -2364,8 +2364,7 @@ impl App {
             ServiceMsg::Reports { json } => self.on_reports(&json),
             ServiceMsg::Works { json } => {
                 crate::tasks::answered(self, &json);
-                self.works.canvas = self.doc.canvas_id.clone().unwrap_or_default();
-                self.works.on_message(&json, Instant::now());
+                crate::works::data::on_works(self, &json);
             }
             ServiceMsg::Ready { .. }
             | ServiceMsg::Ready8 { .. }
@@ -2926,9 +2925,10 @@ impl App {
         self.tick_inspector();
         self.tick_recent();
         self.visual_tick();
-        // The Notebook and Tasks spaces (autosave, polling), whichever shows.
+        // The Notebook, Tasks and Factory spaces (autosave, polling), whichever shows.
         crate::notebook::tick(self);
         crate::tasks::tick(self);
+        crate::works::tick(self);
         // A burst of arrow-key moves ends a second after the last one (one undo step).
         self.tick_undo();
         // Failed automations pulse until their next good run. Loop dots: the

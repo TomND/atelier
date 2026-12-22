@@ -205,7 +205,7 @@ pub fn run(options: Options) -> Result<()> {
     let _ = execute!(std::io::stdout(), EnableMouseCapture, EnableFocusChange, EnableBracketedPaste);
     // macOS and Linux: terminals that speak the kitty keyboard protocol
     // (kitty, Ghostty, WezTerm, foot, iTerm2) report the keys legacy VT
-    // cannot tell apart, Ctrl+1/2/3 (the spaces) among them; others ignore it.
+    // cannot tell apart, Ctrl+1 to Ctrl+4 (the spaces) among them; others ignore it.
     #[cfg(unix)]
     let _ = execute!(std::io::stdout(), ratatui::crossterm::event::PushKeyboardEnhancementFlags(ratatui::crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
 

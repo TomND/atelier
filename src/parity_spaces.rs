@@ -588,7 +588,7 @@ fn spaces_check(sb: &Sandbox, gui: &mut Gui) -> Result<String> {
     gui.chord('1', &["ctrl"])?;
     gui.wait_tree("the canvas", 10, |t| !t["canvas"].is_null())?;
     let tabs = gui.tree()?["hits"].as_array().map(|h| h.iter().filter(|h| h["hit"].as_str().is_some_and(|s| s.contains("Toolbar(Space("))).count()).unwrap_or(0);
-    anyhow::ensure!(tabs == 3, "three toolbar tabs, found {tabs}");
+    anyhow::ensure!(tabs == 4, "four toolbar tabs, found {tabs}");
     let at = hit(gui, "Space(Notebook)").context("the ✎ tab")?;
     gui.click(at, &[])?;
     gui.wait("the Notebook (its tab)", 10, notebook)?;
@@ -622,7 +622,7 @@ fn spaces_check(sb: &Sandbox, gui: &mut Gui) -> Result<String> {
     gui.wait_tree("forward to the session (Alt+→)", 10, |t| !t["canvas"].is_null() && t["selection"] == stopped)?;
     std::thread::sleep(Duration::from_millis(500));
     anyhow::ensure!(launches(sb) == before, "a jump started a session");
-    Ok("3 toolbar tabs; ✎ tab, Ctrl+3, Ctrl+2, Ctrl+1; Go to a note, a todo, a session (viewed, not started), a group; Alt+← ×2, Alt+, back, Alt+. and Alt+→ forward".into())
+    Ok("4 toolbar tabs; ✎ tab, Ctrl+3, Ctrl+2, Ctrl+1; Go to a note, a todo, a session (viewed, not started), a group; Alt+← ×2, Alt+, back, Alt+. and Alt+→ forward".into())
 }
 
 /// A 4 × 4 green PNG.

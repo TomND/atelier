@@ -385,7 +385,7 @@ pub enum WebKey {
     Forward(KeyEvent),
 }
 
-/// The keys the page hands to the canvas: Esc, F6, Ctrl+], Ctrl+1/2/3,
+/// The keys the page hands to the canvas: Esc, F6, Ctrl+], Ctrl+1 to Ctrl+4,
 /// Ctrl+P, Alt+←/→ and Alt+, / Alt+. (back, forward), Ctrl+E, Ctrl+W,
 /// Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+N, Ctrl+Shift+N, Ctrl+S, Ctrl+F, Alt+N.
 /// Everything else stays in the page (scrolling, selection, Ctrl+C). `vk`
@@ -405,7 +405,7 @@ pub fn web_key(vk: u32, ch: Option<char>, ctrl: bool, shift: bool, alt: bool) ->
     }
     let forward = |code| Some(WebKey::Forward(KeyEvent::new(code, mods)));
     let letter = (0x41..=0x5A).contains(&vk).then(|| (vk as u8 as char).to_ascii_lowercase());
-    let digit = (0x31..=0x33).contains(&vk).then_some(vk as u8 as char);
+    let digit = (0x31..=0x34).contains(&vk).then_some(vk as u8 as char);
     let ctrl_only = ctrl && !alt;
     match vk {
         VK_ESCAPE => Some(WebKey::Escape),
