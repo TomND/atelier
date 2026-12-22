@@ -121,6 +121,8 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
         Job::Op { client, request, op, canvas } => {
             let reply = host.op(&request, &op, &Via::Window, &Actor::human(), &canvas);
             answer(&client, request, reply);
+            // A round or a tile is on the page and not in the view of the engine.
+            works_page::wake(shared);
         }
         Job::Request { event, name, canvas, group } => {
             let (via, by) = if event.source.is_empty() { (Via::Terminal, Actor::human()) } else { (Via::Agent(event.source.clone()), Actor::agent(&event.source, &name)) };
