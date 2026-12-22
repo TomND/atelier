@@ -45,6 +45,7 @@ data! {
     pub struct Sample {
         pub at_ms: u64,
         /// 0 to 1.
+        #[serde(with = "crate::works::finite::share")]
         pub used: f32,
         pub resets_ms: Option<u64>,
     }
@@ -352,7 +353,7 @@ fn reset_time(line: &str, clock: &Clock) -> Option<u64> {
             if digits > 0 {
                 number = word[..digits].parse().ok().filter(|n| *n < 10_000);
             }
-            let unit = match word[digits..].as_bytes().first() {
+            let unit = match word.as_bytes().get(digits) {
                 None => continue,
                 Some(b'd') => DAY,
                 Some(b'h') => HOUR,

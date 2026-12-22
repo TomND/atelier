@@ -896,7 +896,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_check_stage_names_a_stage_that_exists_and_not_itself() {
-        assert_eq!(wrong("stages:\n  - { id: a, agent: w }\n  - { id: b, agent: w, checks: a }\n"), []);
+        assert!(wrong("stages:\n  - { id: a, agent: w }\n  - { id: b, agent: w, checks: a }\n").is_empty());
         assert_eq!(wrong("stages:\n  - { id: a, agent: w }\n  - { id: b, agent: w, checks: c }\n"), [5]);
         assert_eq!(wrong("stages:\n  - { id: a, agent: w }\n  - { id: b, agent: w, checks: b }\n"), [5]);
         assert_eq!(wrong("stages:\n  - { id: a, agent: w }\n  - { id: b, agent: w, checks: a }\n  - { id: c, agent: w, checks: b }\n"), [6]);
@@ -906,7 +906,7 @@ pub(crate) mod tests {
     fn exactly_one_of_every_cron_event() {
         let with = |when: &str| wrong(&format!("loops:\n  - {{ id: a, kind: maker, why: W, {when} run: {{ program: [x] }} }}\n"));
         for good in ["every: 1h,", "cron: '0 3 * * *',", "event: works.step.done,"] {
-            assert_eq!(with(good), [], "{good}");
+            assert!(with(good).is_empty(), "{good}");
         }
         for bad in ["", "every: 1h, event: x,", "cron: '@daily',", "every: 5s,"] {
             assert_eq!(with(bad), [4], "{bad}");
@@ -967,7 +967,7 @@ pub(crate) mod tests {
     #[test]
     fn loops_that_wait_for_each_other_are_an_error() {
         let one = |id: &str, after: &str| format!("  - {{ id: {id}, kind: maker, why: W, every: 1h, after: [{after}], run: {{ program: [x] }} }}\n");
-        assert_eq!(wrong(&format!("loops:\n{}{}{}", one("a", ""), one("b", "a"), one("c", "a, b"))), []);
+        assert!(wrong(&format!("loops:\n{}{}{}", one("a", ""), one("b", "a"), one("c", "a, b"))).is_empty());
         assert_eq!(wrong(&format!("loops:\n{}{}{}", one("a", ""), one("b", "c"), one("c", "b"))), [5]);
         assert_eq!(wrong(&format!("loops:\n{}", one("a", "a"))), [4]);
     }
@@ -983,7 +983,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_model_that_is_not_in_the_list_of_its_agent_is_an_error() {
-        assert_eq!(wrong("stages:\n  - { id: a, agent: w, model: sonnet, effort: low }\n"), []);
+        assert!(wrong("stages:\n  - { id: a, agent: w, model: sonnet, effort: low }\n").is_empty());
         assert_eq!(wrong("stages:\n  - { id: a, agent: w, model: opus }\n"), [4]);
         assert_eq!(wrong("stages:\n  - { id: a, agent: w, effort: high }\n"), [4]);
         assert_eq!(wrong("budget: { programs: { claude: { modes: { slow: { model: opus } } } } }\n"), [3]);
