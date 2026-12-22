@@ -282,6 +282,7 @@ impl Core<'_> {
         if choice != Some(0) {
             // No, or the person's own words: an earlier yes is over too.
             rec.yes = None;
+            rec.changed.clear();
         }
         let finished = asked.why == AskWhy::Finished;
         let kind = kind_of(rec, self.f.items.iter().find(|i| i.id == id));
@@ -315,7 +316,10 @@ impl Core<'_> {
                 self.effect(&key, What::Todo(vec![TodoOp::Cancel { id, reason: Some(note("You cancelled it.")), resolution: None::<Resolution> }]));
             }
             (_, Some(1)) => rec.aside = Some(note("by you")),
-            (AskWhy::Start, Some(0)) => rec.yes = Some(asked.yes_for.clone()),
+            (AskWhy::Start, Some(0)) => {
+                (rec.yes, rec.yes_thing) = (Some(asked.yes_for.clone()), asked.thing.clone());
+                rec.changed.clear();
+            }
             (AskWhy::Need, Some(0)) => rec.waived.extend(self.f.items.iter().filter(|i| i.id == id).flat_map(|i| i.needs.iter().map(|(n, _)| n.clone()))),
             // The person's own words, and no choice: they are not a yes.
             (AskWhy::Start | AskWhy::Need, _) => {

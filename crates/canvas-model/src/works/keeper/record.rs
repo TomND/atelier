@@ -230,7 +230,7 @@ impl Handover {
                     (rec.finished, rec.finished_lane) = (Some(key.clone()), Some(Lane::Ask));
                 }
                 let new = NewAsk { key: key.clone(), kind: AskKind::Decide, title: ask.title, reason: ask.reason, choices: ask.choices, no_answer: "It waits.".into(), todo: item.id.clone(), ..NewAsk::default() };
-                state.asked.insert(key, AskedRec { new, why: ask.why, of: item.id, active_ms: state.active_ms, yes_for: String::new() });
+                state.asked.insert(key, AskedRec { new, why: ask.why, of: item.id, active_ms: state.active_ms, yes_for: String::new(), ..AskedRec::default() });
             }
         }
         let all = self.order.len() as i64;

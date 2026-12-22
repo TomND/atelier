@@ -1,14 +1,14 @@
 //! What the end of a run means: for its item, its loop, the Planner, its
 //! agent program and the standing approval that it used.
 
-use crate::todos::{Level, TodoOp};
-use crate::works::{AskKind, Lane, LoopResult, LoopRun, LoopWord, NewAsk};
+use crate::todos::{Level, TodoOp, TodoUpdate};
+use crate::works::{AskKind, Lane, LoopResult, LoopRun, LoopWord, NewAsk, Proof};
 
 use super::budget::Fault;
 use super::decide::{Core, new_stage, next_stage};
-use super::lanes::{LaneHint, settle};
+use super::lanes::{LaneHint, is_act, settle, since_yes, stakes};
 use super::planner::{self, PlanWhy};
-use super::queue::ItemRec;
+use super::queue::{ItemRec, WorkItem};
 use super::spec::AlertKind;
 use super::standing::{LogLine, Standing, StandingAction, place_mismatch};
 use super::state::{AskWhy, Failure, LoopDue, Outcome, Phase, Role, RunRec, What, Why};
@@ -17,6 +17,8 @@ use super::{HOUR, MIN, SECOND, loops, resources};
 
 /// How the reason of a run begins that a person's no stopped.
 pub(super) const NO_YES: &str = "you took your yes back while it worked";
+/// The same when what the yes was for became another thing.
+pub(super) const CHANGED: &str = "it was stopped while it worked";
 /// A continued conversation that fails so early did not continue.
 const EARLY_MS: u64 = 60 * SECOND;
 /// Partial results in a row without a new proof, and in all: then it is a try.
@@ -117,10 +119,12 @@ impl Core<'_> {
             let end = if *outcome == Outcome::Good { "it was finished before the stop reached it" } else { "it can have done a part" };
             format!("it had worked for {minutes} min, and {end}: look at the run {id}{said}")
         };
+        let changed = self.s.items.get(&item).map(|rec| rec.changed.clone()).unwrap_or_default();
         if let Some(rec) = self.s.items.get_mut(&item).filter(|_| *outcome != Outcome::Good) {
-            rec.last = Some(Again::Interrupted(format!("{NO_YES}: {did}")));
+            rec.last = Some(Again::Interrupted(format!("{}: {did}", if changed.is_empty() { NO_YES } else { CHANGED })));
         }
-        self.alert(&format!("no:{id}"), AlertKind::Wrong, format!("\"{name}\" was stopped, because you said no: {did}"));
+        let why = if changed.is_empty() { "you said no".to_owned() } else { format!("your yes was for another thing ({changed})") };
+        self.alert(&format!("no:{id}"), AlertKind::Wrong, format!("\"{name}\" was stopped, because {why}: {did}"));
     }
 
     /// What it says about its agent program.
@@ -343,10 +347,11 @@ impl Core<'_> {
         rec.seen = rec.seen.and(facts.seen.get(id).unwrap_or(&Default::default()));
         rec.suggested = report.lane.or(rec.suggested);
         (rec.maker_run, rec.said, rec.blocked) = (Some(id.to_owned()), line, None);
+        rec.used = run.standing.clone();
         (rec.last, rec.partial, rec.partial_all) = (None, 0, 0);
         match check {
             Some(check) => (rec.stage, rec.crashed_resume) = (check, false),
-            None => self.go_on(item, &run.stage, None, run.standing.as_deref()),
+            None => self.go_on(item, &run.stage, None),
         }
     }
 
@@ -377,11 +382,11 @@ impl Core<'_> {
             rec.passed.insert(run.stage.clone(), hash);
             rec.last = None;
         }
-        self.go_on(item, &maker, Some(&report.hint), None);
+        self.go_on(item, &maker, Some(&report.hint));
     }
 
     /// The next stage, or the end.
-    fn go_on(&mut self, item: &str, stage: &str, checker: Option<&LaneHint>, approval: Option<&str>) {
+    fn go_on(&mut self, item: &str, stage: &str, checker: Option<&LaneHint>) {
         let facts = self.f;
         let Some(todo) = self.item(item) else { return };
         let next = next_stage(facts, todo, stage);
@@ -391,17 +396,32 @@ impl Core<'_> {
             new_stage(rec);
             return;
         }
-        let approval = approval.and_then(|id| facts.standing.iter().find(|s| s.id == id));
-        let (lane, why) = lane(rec, checker, todo.goal.is_some() || todo.owner, &self.s.learned, approval);
+        let approval = rec.used.as_ref().and_then(|id| facts.standing.iter().find(|s| s.id == *id));
+        let (mut lane, why) = lane(rec, checker, todo.goal.is_some() || todo.owner, &self.s.learned, approval);
+        let mut why = why.to_owned();
+        // One unchanged action is one question: what a person said yes to, or
+        // what a standing approval covers, has happened now.
+        let all = checker.map_or_else(|| rec.hint.clone(), |c| join(&rec.hint, c));
+        let mut happened = approval.is_some_and(|by| all.action.as_ref() == Some(&by.action) && stakes(&[&all], &rec.seen, approval).is_empty() && !all.new_feature && !all.changes_decision && !all.large);
+        if let Some(yes) = &rec.yes {
+            let new = since_yes(yes, &all, &rec.seen, &todo.text_hash, true);
+            if new.is_empty() {
+                happened |= is_act(yes);
+                // The result of other work is still to judge.
+                lane = if lane == Lane::Do { lane } else { Lane::Show };
+            } else if lane != Lane::Do {
+                why = format!("this is new since your yes to the start: {}", new.join(", and "));
+            }
+        } else if !rec.changed.is_empty() {
+            why = format!("{why}, and this changed since your yes: {}", rec.changed);
+        }
+        if happened {
+            lane = Lane::Do;
+        }
         let (said, proofs) = (super::cut(&rec.said, 300), rec.proofs.clone());
         let title = super::cut(&todo.title, 90);
         let key = match lane {
-            Lane::Do => {
-                let key = format!("done:{item}:{}", self.s.seq);
-                let proof = proofs.into_iter().rev().take(20).collect();
-                self.effect(&key, What::Todo(vec![TodoOp::Done { id: item.to_owned(), note: Some(said), proof }]));
-                key
-            }
+            Lane::Do => self.close(todo, said),
             Lane::Ask | Lane::Unknown => {
                 let new = NewAsk { kind: AskKind::Decide, title: format!("{title}: is this right?"), reason: format!("{said}\n\nYou decide, because {why}."), choices: vec!["Accept".into(), "Not right".into(), "Cancel it".into()], no_answer: "It waits.".into(), todo: item.to_owned(), proof: proofs.into_iter().rev().take(20).collect(), ..NewAsk::default() };
                 self.ask_item(AskWhy::Finished, item, new)
@@ -412,6 +432,26 @@ impl Core<'_> {
             (rec.finished, rec.finished_lane) = (Some(key), Some(if lane == Lane::Unknown { Lane::Ask } else { lane }));
         }
         planner::add(&mut self.s.planner, PlanWhy::Result(item.to_owned()));
+    }
+
+    /// The Keeper closes a step itself.
+    fn close(&mut self, item: &WorkItem, said: String) -> String {
+        let key = format!("done:{}:{}", item.id, self.s.seq);
+        let rec = self.s.items.get(&item.id);
+        let mut proof: Vec<Proof> = rec.map(|rec| rec.proofs.iter().rev().take(20).cloned().collect()).unwrap_or_default();
+        if proof.is_empty() {
+            // The book wants something that shows it: the words of the run.
+            let run = rec.and_then(|rec| rec.maker_run.clone()).unwrap_or_default();
+            proof.push(Proof { kind: "report".into(), target: super::cut(&format!("the run {run}: {}", said.replace(char::is_control, " ")), 300), ..Proof::default() });
+        }
+        let mut ops = Vec::new();
+        if item.lane == Some(Lane::Show) {
+            // Else the book still waits for a person's judgement.
+            ops.push(TodoOp::Update(Box::new(TodoUpdate { id: item.id.clone(), lane: Some(Lane::Do), ..TodoUpdate::default() })));
+        }
+        ops.push(TodoOp::Done { id: item.id.clone(), note: Some(said), proof });
+        self.effect(&key, What::Todo(ops));
+        key
     }
 
     pub fn submit(&mut self, item: &str, said: String) -> String {
@@ -595,6 +635,6 @@ fn lane(rec: &ItemRec, checker: Option<&LaneHint>, inside: bool, learned: &super
 }
 
 /// What an item is, for the learning of lanes.
-pub(super) fn kind_of(rec: &ItemRec, item: Option<&super::queue::WorkItem>) -> String {
+pub(super) fn kind_of(rec: &ItemRec, item: Option<&WorkItem>) -> String {
     if rec.hint.kind.is_empty() { item.filter(|i| i.level == Level::Step).map(|i| i.kind.clone()).unwrap_or_default() } else { rec.hint.kind.clone() }
 }

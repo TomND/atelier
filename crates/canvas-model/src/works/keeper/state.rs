@@ -10,7 +10,7 @@ use crate::works::{ControlAct, LoopAct, LoopRecord, LoopResult, NewAsk, QueueAct
 use super::asks::{Asks, Taken};
 use super::budget::{Fault, ProgramBudget, Sample};
 use super::guards::GuardRec;
-use super::lanes::{Learned, Seen};
+use super::lanes::{Learned, Seen, Thing};
 use super::planner::{PlanWhy, PlannerRec};
 use super::queue::{ItemRec, WorkItem};
 use super::record::HandItem;
@@ -283,6 +283,8 @@ data! {
         pub active_ms: u64,
         /// What a yes is for ([`super::lanes::yes_for`]), when it was asked.
         pub yes_for: String,
+        /// What its action worked on then.
+        pub thing: Thing,
     }
 
     /// What is true now. `items` must be complete: without a readable todo

@@ -9,7 +9,7 @@ use crate::todos::{Actor, ActorKind, Level};
 use crate::works::{Lane, Proof, QueueAct};
 
 use super::budget::Places;
-use super::lanes::{LaneHint, Seen};
+use super::lanes::{LaneHint, Seen, Thing};
 use super::resources::Free;
 use super::spec::{EngineFile, ModeSpec};
 use super::talk::{Again, StepSettings};
@@ -79,6 +79,8 @@ data! {
         pub made_by: String,
         /// What a person said last about its result.
         pub verdict: Option<Judged>,
+        /// What its action works on, when somebody can say it.
+        pub thing: Thing,
     }
 
     /// *Good* or *Not right*, with the person's own words. They tell a worker
@@ -148,6 +150,8 @@ data! {
         /// Requests: it had steps, so without open ones it is finished.
         pub had_steps: bool,
         pub maker_run: Option<String>,
+        /// The standing approval that the last maker used.
+        pub used: Option<String>,
         /// (agent, conversation id) of the last maker.
         pub session: Option<(String, String)>,
         pub last: Option<Again>,
@@ -162,6 +166,11 @@ data! {
         /// The clear yes of a person to its start, and to exactly what
         /// ([`super::lanes::yes_for`]): it counts while that stays the same.
         pub yes: Option<String>,
+        /// What its action works on, as it was last known; the same when the
+        /// person was asked; and what became another thing after the yes.
+        pub thing: Thing,
+        pub yes_thing: Thing,
+        pub changed: String,
         /// Needs that a person took away.
         pub waived: Vec<String>,
         /// The bad needs that the Planner saw, and those that a person was asked about.
