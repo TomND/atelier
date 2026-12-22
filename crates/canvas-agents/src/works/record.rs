@@ -385,6 +385,8 @@ fn settle(list: &mut Vec<Difference>, to: &mut Vec<Difference>, old: impl Fn(&Di
 
 #[cfg(test)]
 mod tests {
+    use canvas_model::todos::Actor;
+    use canvas_model::works::keeper::KEEPER;
     use canvas_model::works::keeper::queue::{ItemClass, WorkItem};
     use canvas_model::works::keeper::state::{Beat, Outcome};
     use canvas_model::works::{AgentSpec, StageSpec};
@@ -429,6 +431,10 @@ mod tests {
                         facts.runs.insert(id, RunFact::Live(Beat::default()));
                     }
                     Action::Apply(effect) => {
+                        // As in the real world, a question is there once it is asked.
+                        if let What::Ask(new) = &effect.what {
+                            facts.asks.add(new.clone(), &Actor::bot(KEEPER), &clock).unwrap();
+                        }
                         facts.done.insert(effect.key);
                     }
                     Action::Kill(..) => {}
