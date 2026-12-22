@@ -245,10 +245,19 @@ pub(super) fn record(dir: &Path, own: &Claim) -> io::Result<bool> {
     let path = record_path(dir);
     super::make_dir(path.parent().unwrap_or(dir))?;
     let first = link_new(&path, own)?;
-    if !first && holds(dir, own)? == Hold::Mine {
-        std::fs::remove_file(dir.join(CLAIM))?;
+    if !first {
+        if holds(dir, own)? == Hold::Mine {
+            std::fs::remove_file(dir.join(CLAIM))?;
+        }
+        return Ok(false);
     }
-    Ok(first)
+    // A runner before this one took its record away after it wrote the result.
+    if dir.join(RESULT).try_exists().unwrap_or(true) {
+        std::fs::remove_file(dir.join(CLAIM))?;
+        forget(dir);
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 /// Takes the record away: nothing of the run runs any more, and its result is written.
@@ -727,6 +736,22 @@ mod tests {
             }
         }
         assert_eq!(look(&dir), RunFact::Dead);
+    }
+
+    #[test]
+    fn a_run_with_a_result_gets_no_second_runner() {
+        let temp = Temp::new("late-runner");
+        let dir = run_in(&temp);
+        prepare(&dir, &RunSpec::default(), "").unwrap();
+        let own = mine(false);
+        assert!(claim(&dir, &own).unwrap() && record(&dir, &own).unwrap());
+        // The claim was deleted; the runner wrote its result and ended.
+        std::fs::write(dir.join(RESULT), "{}").unwrap();
+        std::fs::remove_file(dir.join(CLAIM)).unwrap();
+        forget(&dir);
+        let late = Claim { at_ms: 7, ..mine(false) };
+        assert!(claim(&dir, &late).unwrap() && !record(&dir, &late).unwrap());
+        assert!(!dir.join(CLAIM).exists() && !record_path(&dir).exists());
     }
 
     #[test]

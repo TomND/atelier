@@ -511,6 +511,9 @@ fn a_claim_that_is_deleted_ends_its_worker_and_lets_no_second_one_start() {
     t.gone(&agent);
     t.gone(&child);
     assert!(matches!(t.wait(&dir), RunFact::Result(Outcome::Interrupted, ..) | RunFact::Dead));
+    // A runner that comes only now does not start it again either.
+    let status = std::process::Command::new(EXE).arg("works-run").arg(&dir).status().unwrap();
+    assert!(status.success());
     std::thread::sleep(Duration::from_millis(1_000));
     assert_eq!(t.lines("agent.txt").len(), 1);
 }
@@ -552,17 +555,18 @@ fn a_dead_run_with_a_damaged_order_names_what_is_left() {
     // A list of programs that live on: then no job ends the rest on Windows.
     let dir = t.prepare_with(family(&t), |spec| spec.never_stop = vec!["nothing".into()]);
     t.start(&dir);
-    let child = t.process("child.txt");
+    let family = [t.process("agent.txt"), t.process("child.txt")];
     std::thread::sleep(Duration::from_millis(2_300));
     let claim = t.claim(&dir);
     std::fs::write(dir.join("run.json"), "").unwrap();
     assert!(process::kill_if(claim.pid, &claim.identity));
     t.until("the end of the runner", || (!process::is(claim.pid, &claim.identity)).then_some(()));
     std::thread::sleep(Duration::from_millis(300));
-    if child.runs() {
-        assert!(matches!(spawn::look(&dir), RunFact::Unknown(why) if why.contains(&child.pid.to_string()) && why.contains("End these yourself")), "{:?}", spawn::look(&dir));
-        assert!(child.runs(), "nothing was ended");
-        process::kill_if(child.pid, &child.identity);
+    for one in family.iter().filter(|one| one.runs()) {
+        assert!(matches!(spawn::look(&dir), RunFact::Unknown(why) if why.contains(&one.pid.to_string()) && why.contains("End these yourself")), "{:?}", spawn::look(&dir));
+        assert!(one.runs(), "nothing was ended");
+        process::kill_if(one.pid, &one.identity);
+        t.gone(one);
     }
     t.until("the end of the run", || (spawn::look(&dir) == RunFact::Dead).then_some(()));
 }
