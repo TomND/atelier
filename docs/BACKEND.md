@@ -755,6 +755,34 @@ the ask's key (`source:…`) as `need`: `works_input::action` takes these, refus
 one for a group of another canvas or for a question that changed (`rev`), and
 settles it as Tasks does (`sources::link::answered`).
 
+**Who may do what with a factory** (`works/host.rs::allowed`): only a window
+connects, approves, answers, grants, resumes, ends an emergency or takes a
+factory over. A command or a session may only make things safer (pause, stop,
+hold) and send a request, which is a proposal. A command without a session is
+"a command", never the person. *Stop now* first ends the runs that are known,
+with no todos and no disk, and names what still lives.
+
+This is a rule between programs that keep to it, no wall. A window proves itself
+with the service's token (`run/`), and each program of the same user can read
+that file, so a worker that wants to can open such a connection. Two things make
+it harder: the service looks whether the process of the connection is one of a
+run (its runner is above it, or has seen it) and then treats it as an agent; and
+each operation of a window is in the service's log with its process. A program
+that leaves the process tree of its runner is not found, and a connection over
+TCP has no process.
+
+**What a run changed** (`works/changes.rs`) comes from two looks with git, before
+and after it. Files that git ignores, and changes outside the repository of the
+group's folder, are not seen. So "no changes" is no proof: a page that shows
+changes says it (`works::UNSEEN_CHANGES`).
+
+**"Merge when the checks pass"** (`works/passed.rs`): the service asks GitHub
+itself (`gh pr view`), each minute while a step waits. An answer counts for 3
+minutes. The pull request must be open, of the repository of the group's folder,
+and to the approved branch, and the named check must have ended with success. All
+else is "not passed", also Azure DevOps. The name of a check stage works too:
+then its last good result for the same text of the todo counts.
+
 **Questions of agents**: `atelier ask` posts the inbox event `canvas.ask` (`{"op":
 "new" \| "list" \| "show" \| "withdraw", …}`), as `atelier todo` does.
 

@@ -1,7 +1,7 @@
 //! Health: whether the factory is alive, what repaired it, its budget, and
 //! the two switches that stop it.
 
-use canvas_model::works::{BudgetMode, ControlAct, FactoryPage, LinkState, LinkView, Op, PageSource, PageTarget, RunView, calm};
+use canvas_model::works::{BudgetMode, ControlAct, FactoryPage, LinkState, LinkView, Op, PageSource, PageTarget, RunView, UNSEEN_CHANGES, calm};
 
 use super::overview::{NORMAL, WIDE, controls, run_line};
 use super::rows::{Button, Item, Rows, Tone, clean, columns};
@@ -185,6 +185,12 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         right.heading("KEPT PLACES", None, None);
         right.text(&page.health.kept_places, fg(TEXT));
     }
+    if page.source == PageSource::Engine {
+        right.gap();
+        right.heading("FROM ANOTHER ENGINE", None, None);
+        right.text("Did another engine run this factory? Its handover file says what it did.", fg(MUTED));
+        right.buttons(vec![Button::new("Take over", Action::TakeOver)]);
+    }
     if page.live_until_ms > now {
         right.gap();
         right.heading("YOU WORK ALONG", None, None);
@@ -249,5 +255,7 @@ pub(crate) fn facts(run: &RunView, now: u64) -> Vec<String> {
         fact("Try", format!("{} of {}", run.tries, run.of));
     }
     fact("Error", clean(&run.error));
+    // Whatever is said of a run, this is not in it.
+    lines.extend([String::new(), UNSEEN_CHANGES.to_owned()]);
     lines
 }

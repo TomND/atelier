@@ -131,6 +131,8 @@ pub struct State {
     /// Operations without an answer yet: request → the operation. They stay
     /// after the wait, so that the same one goes out with the same id.
     pub(crate) unanswered: BTreeMap<String, String>,
+    /// Answers that need more room than a notice, until nothing else is open.
+    pub(crate) said: Vec<(bool, String)>,
     /// The page changed places under the person's hand, then.
     pub(crate) moved: Option<Instant>,
     /// Notes that go with the answers to asks (by ask).
@@ -263,6 +265,8 @@ pub enum Action {
     /// Lets the factory do something without asking for some days: a dialog
     /// says all of it first.
     Grant { need: String, rev: u64, days: u64 },
+    /// Asks for the handover file of another engine.
+    TakeOver,
     /// Ends a standing approval, or declines one (its id).
     EndStanding(String),
 }
@@ -274,7 +278,7 @@ impl Action {
         use Action::*;
         matches!(
             self,
-            Answer { .. } | AskBack(_) | NeedNote(_) | Reopen(_) | Propose { .. } | Good(_) | NotRight(_) | EndRound(_) | Undo(_) | Loop { .. } | LoopFeedback(_) | PinTile { .. } | Control(_) | StopNow(_) | Send(_) | Grant { .. } | EndStanding(_)
+            Answer { .. } | AskBack(_) | NeedNote(_) | Reopen(_) | Propose { .. } | Good(_) | NotRight(_) | EndRound(_) | Undo(_) | Loop { .. } | LoopFeedback(_) | PinTile { .. } | Control(_) | StopNow(_) | Send(_) | Grant { .. } | TakeOver | EndStanding(_)
         )
     }
 }
@@ -451,6 +455,11 @@ pub fn run(app: &mut App, action: Action) {
             data::send(app, op);
         }
         Action::Grant { need, rev, days } => needs::grant(app, &need, rev, days),
+        Action::TakeOver => {
+            if ready(app) {
+                form(app, forms::Form::take_over());
+            }
+        }
         Action::EndStanding(id) => {
             if ready(app) {
                 data::send(app, Op::Standing { factory, id, act: StandingAct::End });

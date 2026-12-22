@@ -101,7 +101,7 @@ fn a_worker_lives_through_a_restart_of_the_service_and_starts_once() {
     // JSON is YAML too, and quotes a path of Windows.
     let agent = json!({ "program": claude.display().to_string(), "args": ["-p", "work"] });
     std::fs::write(folder.join(".canvas").join("factory.yaml"), format!("name: Paint app\nagents:\n  builder: {agent}\nstages:\n  - {{ id: build, name: Build, agent: builder, limit: 1 }}\n")).unwrap();
-    let worker = json!({ "append": sandbox.root.join("workers").display().to_string(), "sleep_ms": 12_000, "report": { "result": "done", "line": "It is blue." } });
+    let worker = json!({ "append": sandbox.root.join("workers").display().to_string(), "sleep_ms": 12_000, "report": { "result": "done", "line": "It is blue.", "proof": [{ "kind": "test", "target": "looked" }], "hint": { "undo": true } } });
 
     let conn = sandbox.start(&worker);
     let routing = json!({ "canvas": CANVAS, "groups": [{ "id": "g1", "name": "Paint", "folder": folder.display().to_string() }], "members": {}, "names": {}, "no_messages": [], "passive": [] });
@@ -113,6 +113,8 @@ fn a_worker_lives_through_a_restart_of_the_service_and_starts_once() {
 
     let pid = sandbox.until("the worker", || sandbox.workers().first().copied());
     let identity = canvas_sys::process::identity(pid).expect("the worker runs");
+    let log = std::fs::read_to_string(sandbox.instance.log_path()).unwrap();
+    assert!(log.contains("factories: connect") && log.contains(&format!("process {}", std::process::id())), "{log}");
     sandbox.stop(&conn);
     drop(conn);
     assert_eq!(canvas_sys::process::identity(pid), Some(identity), "the worker lives on");
@@ -125,5 +127,8 @@ fn a_worker_lives_through_a_restart_of_the_service_and_starts_once() {
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(sandbox.workers(), [pid]);
     assert_eq!(state().unwrap()["runs"].as_object().unwrap().len(), 1);
+    // What the Keeper changed in the book is in its log.
+    let log = canvas_agents::todos_cli::todos_dir(&sandbox.instance.home, CANVAS).join("log.jsonl");
+    sandbox.until("the Keeper's line", || std::fs::read_to_string(&log).ok()?.contains("\"key\":\"submit:PNT-001").then_some(()));
     sandbox.stop(&conn);
 }

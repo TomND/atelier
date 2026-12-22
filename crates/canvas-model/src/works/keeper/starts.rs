@@ -25,6 +25,11 @@ struct Used {
     goals: u32,
 }
 
+/// The next turn in a pool with one place, in `goal_turn` (a stage has no `:`).
+fn turn_of(pool: &str) -> String {
+    format!("pool:{pool}")
+}
+
 /// The name of a program in the waiting line.
 fn line_of(program: &str) -> String {
     format!("program:{program}")
@@ -293,6 +298,8 @@ impl Core<'_> {
         let by_who = [places(self, Who::Owner), places(self, Who::Other), places(self, Who::Exempt)];
         let standing = self.standing();
         let mut used: BTreeMap<String, Used> = BTreeMap::new();
+        // By pool: the runs of all its stages together.
+        let mut pools: BTreeMap<&str, Used> = BTreeMap::new();
         let mut findings = 0;
         for run in self.active().filter(|r| r.item.is_some()) {
             findings += u32::from(run.finding);
@@ -300,9 +307,14 @@ impl Core<'_> {
                 let one = used.entry(run.stage.clone()).or_default();
                 one.all += 1;
                 one.goals += u32::from(run.goal);
+                for pool in file.pools_of(&run.stage) {
+                    let one = pools.entry(&pool.id).or_default();
+                    one.all += 1;
+                    one.goals += u32::from(run.goal);
+                }
             }
         }
-        let share = (file.base.stages.iter().map(|s| s.limit).sum::<u32>() as f32 * file.base.limits.findings_share).floor() as u32;
+        let share = (file.all_places() as f32 * file.base.limits.findings_share).floor() as u32;
         let running: BTreeSet<String> = self.active().filter_map(|r| r.item.clone()).collect();
         let sorted = order(&facts.items, &self.s.items, live);
         let class_of = |item: &WorkItem| if item.class == ItemClass::Live && !live { ItemClass::Request } else { item.class };
@@ -341,6 +353,8 @@ impl Core<'_> {
         }
         // A goal's step that waits only for a place.
         let mut goal_ready: BTreeMap<String, bool> = BTreeMap::new();
+        // The same for a pool, when nothing but the pool can stop that step.
+        let mut goal_ready_in: BTreeSet<&str> = BTreeSet::new();
         for (id, wait) in &list {
             if *wait == Waits::Ready
                 && let (Some(item), Some(rec)) = (self.item(id), self.s.items.get(id))
@@ -350,6 +364,10 @@ impl Core<'_> {
                 && matches!(self.places(&with.program, [Who::Owner, Who::Other, Who::Exempt][who_of(item, rec)]), Places::Up(max) if self.using(&with.program) < max)
             {
                 goal_ready.insert(rec.stage.clone(), true);
+                let room = used.get(&rec.stage).map_or(0, |u| u.all) < file.stage(&rec.stage).map_or(0, |s| s.limit);
+                if room && file.pools_of(&rec.stage).all(|p| pools.get(p.id.as_str()).map_or(0, |u| u.all) < p.limit) {
+                    goal_ready_in.extend(file.more.pools.iter().filter(|p| p.stages.contains(&rec.stage)).map(|p| p.id.as_str()));
+                }
             }
         }
         // Then the places, in the order of work.
@@ -371,9 +389,17 @@ impl Core<'_> {
                 let extra = if class == ItemClass::Live { file.more.live.extra } else { 0 };
                 let turn = self.s.goal_turn.contains(&rec.stage) && class != ItemClass::RoundNote;
                 let full = if care { self.caring() >= self.care_places() } else { all >= limit + extra };
+                let pool_full = file.pools_of(&rec.stage).find(|p| !care && pools.get(p.id.as_str()).map_or(0, |u| u.all) >= p.limit + extra);
+                let pool_kept = file.pools_of(&rec.stage).any(|p| {
+                    let (all, goals) = pools.get(p.id.as_str()).map_or((0, 0), |u| (u.all, u.goals));
+                    let turn = self.s.goal_turn.contains(&turn_of(&p.id)) && class != ItemClass::RoundNote;
+                    goal_ready_in.contains(p.id.as_str()) && goals == 0 && !matches!(class, ItemClass::Goal | ItemClass::Live) && (if p.limit > 1 { all + 1 >= p.limit } else { turn })
+                });
                 *wait = if full {
                     Waits::StageFull
-                } else if !care && reserved && (if limit > 1 { all + 1 >= limit } else { turn }) {
+                } else if let Some(pool) = pool_full {
+                    Waits::PoolFull(pool.name.clone())
+                } else if !care && (pool_kept || (reserved && (if limit > 1 { all + 1 >= limit } else { turn }))) {
                     Waits::PlaceForGoals
                 } else if class == ItemClass::Finding && (owner_waits.contains(&rec.stage) || findings >= share.max(1) || (share == 0 && others)) {
                     Waits::Share
@@ -399,6 +425,16 @@ impl Core<'_> {
                             let one = used.entry(rec.stage.clone()).or_default();
                             one.all += 1;
                             one.goals += u32::from(class == ItemClass::Goal);
+                            for pool in file.more.pools.iter().filter(|p| p.stages.contains(&rec.stage)) {
+                                let one = pools.entry(&pool.id).or_default();
+                                one.all += 1;
+                                one.goals += u32::from(class == ItemClass::Goal);
+                                if pool.limit == 1 && class == ItemClass::Goal {
+                                    self.s.goal_turn.remove(&turn_of(&pool.id));
+                                } else if pool.limit == 1 && goal_ready_in.contains(pool.id.as_str()) {
+                                    self.s.goal_turn.insert(turn_of(&pool.id));
+                                }
+                            }
                         }
                         if limit == 1 && !care {
                             if class == ItemClass::Goal {
@@ -421,7 +457,7 @@ impl Core<'_> {
                 if item.owner {
                     owner_waits.insert(rec.stage.clone());
                 }
-                others |= class != ItemClass::Finding && matches!(wait, Waits::Ready | Waits::StageFull | Waits::PlaceForGoals);
+                others |= class != ItemClass::Finding && matches!(wait, Waits::Ready | Waits::StageFull | Waits::PoolFull(_) | Waits::PlaceForGoals);
             }
             // What only waits for the end of runs keeps its place in the line
             // for each thing, so that work with one thing does not pass it for ever.

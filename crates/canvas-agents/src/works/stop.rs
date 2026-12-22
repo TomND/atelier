@@ -39,6 +39,18 @@ pub struct StopReport {
 }
 
 impl StopReport {
+    fn count(&mut self, runs: BTreeMap<PathBuf, Result<Standing, String>>) {
+        for (dir, end) in runs {
+            match end {
+                Ok(Standing::Works) => self.stopped += 1,
+                Ok(Standing::Ended) => self.gone += 1,
+                Ok(Standing::Waits) => self.never += 1,
+                Ok(Standing::Over) => {}
+                Err(why) => self.failed.push(open(&dir, &why)),
+            }
+        }
+    }
+
     /// Nothing runs, and nothing starts.
     pub fn all(&self) -> bool {
         self.failed.is_empty() && self.no_file.is_none()
@@ -76,6 +88,91 @@ pub fn set(home: &Path, key: Option<&str>) -> io::Result<()> {
     canvas_sys::fs::write_private(&path, format!("emergency stop at {} (Unix ms)\n", super::now_ms()).as_bytes())
 }
 
+/// Where the engine keeps a person's "stop now" beside its state: the folder
+/// of the factory, or, when that disk does not work, the group's folder.
+pub(super) fn now_files(dir: &Path, folder: &Path) -> [PathBuf; 2] {
+    [dir.join("stopped-now"), folder.join(".canvas").join("factory.stopped")]
+}
+
+/// Keeps the stop in one of [`now_files`], or deletes both.
+pub(super) fn keep_now(dir: &Path, folder: &Path, on: bool) -> Result<(), String> {
+    let files = now_files(dir, folder);
+    if !on {
+        for path in &files {
+            match std::fs::remove_file(path) {
+                Err(e) if !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Err(format!("The stop in {} cannot be deleted, and a restart stops the factory again: {e}", path.display())),
+                _ => {}
+            }
+        }
+        return Ok(());
+    }
+    let mut why = Vec::new();
+    for path in &files {
+        match canvas_sys::fs::write_private(path, format!("stopped at {} (Unix ms); resume the factory in a window\n", super::now_ms()).as_bytes()) {
+            Ok(()) => return Ok(()),
+            Err(e) => why.push(format!("{}: {e}", path.display())),
+        }
+    }
+    Err(why.join("; "))
+}
+
+/// Before one factory's emergency ends: each other factory gets a stop file
+/// of its own in the place of the one for all.
+pub(super) fn keep_for_others(home: &Path, key: &str) -> Result<(), String> {
+    if !super::is_there(&file(home, None)) {
+        return Ok(());
+    }
+    let cannot = |e: io::Error| format!("the emergency stop stays, because it cannot be kept for the other factories: {e}");
+    let mut keys: Vec<String> = super::connected(home).map_err(cannot)?.into_iter().map(|reg| reg.key).collect();
+    keys.extend(folders(home, None).map_err(cannot)?.iter().filter_map(|dir| Some(dir.file_name()?.to_str()?.to_owned())));
+    keys.sort();
+    keys.dedup();
+    keys.iter().filter(|other| *other != key).try_for_each(|other| set(home, Some(other)).map_err(cannot))
+}
+
+/// Ends the runs of a factory that has no engine now; no stop file for the
+/// runners, and no approved program.
+pub(super) fn end_runs(home: &Path, key: &str) -> StopReport {
+    let (mut runs, mut report) = (BTreeMap::new(), StopReport::default());
+    let mut unread = pass(home, Some(key), &mut runs);
+    let end = Instant::now() + LIMIT / 2;
+    while (runs.values().any(Result::is_err) || !unread.is_empty()) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+        unread = pass(home, Some(key), &mut runs);
+    }
+    report.failed = unread;
+    report.count(runs);
+    report
+}
+
+/// The service is stopped on purpose, also when none answers: nothing starts
+/// it again. Gives a line for each run that still lives.
+pub fn service_stopped(instance: &canvas_common::paths::Instance) -> io::Result<Vec<String>> {
+    let old = canvas_common::stopped::read(instance).filter(|old| old.pid != 0);
+    let stopped = canvas_common::stopped::Stopped { stopped_ms: super::now_ms(), by: "atelier service stop".into(), ..old.unwrap_or_default() };
+    canvas_common::stopped::write(instance, &stopped)?;
+    let mut lines = Vec::new();
+    for dir in folders(&instance.home, None)? {
+        let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        match spawn::all(&dir) {
+            Ok(runs) => lines.extend(runs.iter().filter_map(|run| {
+                let living = spawn::living(run);
+                let standing = spawn::standing(run);
+                let text = match standing {
+                    Ok(Standing::Works) => "works".to_owned(),
+                    Err(e) => format!("cannot be read ({e})"),
+                    Ok(_) if !living.is_empty() => "has ended, but not all of its processes".to_owned(),
+                    Ok(_) => return None,
+                };
+                let list = living.iter().map(|p| format!("{} ({})", p.pid, p.name)).collect::<Vec<_>>().join(", ");
+                Some(format!("The run {} of {name} {text}: {}", run.file_name().unwrap_or_default().to_string_lossy(), if list.is_empty() { "no process of it is known" } else { &list }))
+            })),
+            Err(e) => lines.push(format!("The runs of {name} cannot be listed: {e}")),
+        }
+    }
+    Ok(lines)
+}
+
 /// Stops all factories of a data home, or one.
 pub fn emergency(home: &Path, factory: Option<&str>) -> StopReport {
     let mut report = StopReport { no_file: set(home, factory).err().map(|e| e.to_string()), ..StopReport::default() };
@@ -98,15 +195,7 @@ pub fn emergency(home: &Path, factory: Option<&str>) -> StopReport {
         report.programs = programs.into_iter().filter_map(|program| program.join().unwrap_or_else(|_| Some(Err("it could not be run".into())))?.err()).collect();
     });
     report.failed = unread;
-    for (dir, end) in runs {
-        match end {
-            Ok(Standing::Works) => report.stopped += 1,
-            Ok(Standing::Ended) => report.gone += 1,
-            Ok(Standing::Waits) => report.never += 1,
-            Ok(Standing::Over) => {}
-            Err(why) => report.failed.push(open(&dir, &why)),
-        }
-    }
+    report.count(runs);
     report
 }
 
@@ -251,6 +340,50 @@ mod tests {
         assert!(!spawn::claim(&dir, &Claim { v: 1, pid: 1, ..Claim::default() }).unwrap());
         assert!(report.to_string().starts_with("All runs are stopped"));
         assert_eq!(emergency(&temp, None).never, 0, "it is over");
+    }
+
+    #[test]
+    fn a_stop_is_kept_on_the_disk_that_works() {
+        let temp = Temp::new("stop-kept");
+        let (dir, folder) = (temp.join("factory"), temp.join("Paint app"));
+        std::fs::create_dir_all(folder.join(".canvas")).unwrap();
+        // The folder of the factory is a file, so nothing can be in it.
+        std::fs::write(&dir, "").unwrap();
+        keep_now(&dir, &folder, true).unwrap();
+        assert!(now_files(&dir, &folder)[1].is_file());
+        keep_now(&dir, &folder, false).unwrap();
+        assert!(!now_files(&dir, &folder)[1].exists());
+        std::fs::remove_dir(folder.join(".canvas")).unwrap();
+        assert!(keep_now(&dir, &folder, true).is_err());
+    }
+
+    #[test]
+    fn the_end_of_one_emergency_is_not_the_end_for_the_others() {
+        let temp = Temp::new("stop-others");
+        for key in ["paint-app-1", "todo-bot-1"] {
+            std::fs::create_dir_all(super::super::dir(&temp, key)).unwrap();
+        }
+        set(&temp, None).unwrap();
+        keep_for_others(&temp, "paint-app-1").unwrap();
+        assert!(file(&temp, Some("todo-bot-1")).is_file() && !file(&temp, Some("paint-app-1")).exists());
+        // It cannot be kept: then the one for all stays.
+        std::fs::remove_file(file(&temp, Some("todo-bot-1"))).unwrap();
+        std::fs::create_dir(file(&temp, Some("todo-bot-1"))).unwrap();
+        assert!(keep_for_others(&temp, "paint-app-1").is_err());
+    }
+
+    #[test]
+    fn a_service_that_does_not_run_is_stopped_on_purpose_too() {
+        let temp = Temp::new("stop-service");
+        let instance = canvas_common::paths::Instance { name: "test".into(), home: temp.join("home"), sessions_dir: temp.join("sessions") };
+        assert_eq!(service_stopped(&instance).unwrap(), Vec::<String>::new());
+        assert!(canvas_common::stopped::read(&instance).unwrap().by.contains("service stop"));
+        let (dir, me) = (run(&instance.home, "r1"), std::process::id());
+        run(&instance.home, "r2");
+        let claim = Claim { v: 1, pid: me, identity: canvas_sys::process::identity(me).unwrap(), ..Claim::default() };
+        assert!(spawn::claim(&dir, &claim).unwrap());
+        let lines = service_stopped(&instance).unwrap();
+        assert!(lines.len() == 1 && lines[0].contains("The run r1 of paint-app-1 works") && lines[0].contains(&me.to_string()), "{lines:?}");
     }
 
     #[test]

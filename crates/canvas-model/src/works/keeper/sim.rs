@@ -10,7 +10,7 @@ use super::budget::{Fault, HoldWhy};
 use super::decide::{decide, waits};
 use super::planner::is_unit;
 use super::queue::{ItemClass, NeedState, WorkItem, order};
-use super::spec::{EngineFile, GuardSpec, LoopMore, ResourceSpec, StageMore, Watch};
+use super::spec::{EngineFile, GuardSpec, LoopMore, PoolSpec, ResourceSpec, StageMore, Watch};
 use super::standing::{Standing, StandingAction, grant, propose};
 use super::state::{Act, Action, Beat, Facts, KeeperState, Outcome, PersonAct, Role, RunFact, RunRec, Stop, What, Why};
 use super::talk::{PlannedStep, Report, Word};
@@ -86,6 +86,12 @@ impl Sim {
             stage.checks = Some(of.into());
         }
         s
+    }
+
+    /// One limit for several stages.
+    pub fn pool<const N: usize>(mut self, id: &str, limit: u32, stages: [&str; N]) -> Self {
+        self.facts.file.more.pools.push(PoolSpec { id: id.into(), name: id.into(), limit, stages: stages.map(str::to_owned).to_vec() });
+        self
     }
 
     pub fn stage_more(&mut self, id: &str) -> &mut StageMore {

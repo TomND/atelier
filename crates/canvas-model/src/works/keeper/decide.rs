@@ -695,7 +695,8 @@ impl<'a> Core<'a> {
         for stage in facts.file.base.stages.iter().filter(|s| s.checks.is_none()) {
             let used = self.s.runs.values().filter(|r| r.active() && !r.care && r.item.is_some() && r.stage == stage.id).count();
             let ready = facts.items.iter().any(|i| wait_of.get(i.id.as_str()).is_some_and(|w| w.for_a_place()) && self.s.items.get(&i.id).is_some_and(|r| r.stage == stage.id));
-            if used < stage.limit as usize && !ready && self.guard_of(&stage.id).is_none() {
+            let full = facts.file.pools_of(&stage.id).any(|p| self.s.runs.values().filter(|r| r.active() && !r.care && r.item.is_some() && p.stages.contains(&r.stage)).count() >= p.limit as usize);
+            if used < stage.limit as usize && !full && !ready && self.guard_of(&stage.id).is_none() {
                 free.push(stage.id.clone());
             }
         }
