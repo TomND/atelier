@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::todos::Level;
 use crate::works::{Ask, AskKind, BudgetMode, ControlAct, Lane, LoopAct, LoopRun, NewAsk, QueueAct};
 
-use super::budget::{Fault, Sample};
+use super::budget::{Fault, Places, Sample, Who};
 use super::decide::{decide, waits};
 use super::lanes::LaneHint;
 use super::queue::{ItemClass, NeedState, Waits};
@@ -613,7 +613,11 @@ impl World {
             let goal_waits = facts.items.iter().any(|i| i.class == ItemClass::Goal && i.level == Level::Step && state.items[&i.id].stage == stage.id && matches!(wait_of.get(i.id.as_str()), Some(Waits::StageFull | Waits::PlaceForGoals)));
             let goal_runs = here.iter().any(|(_, r)| r.goal);
             let taken = new.iter().any(|(id, r)| r.item.is_some() && r.stage == stage.id && !r.care && !matches!(class_of(id), ItemClass::Goal | ItemClass::Live));
-            assert!(!(stage.limit > 1 && goal_waits && !goal_runs && taken && all >= stage.limit), "no place stays for goals at {}", stage.id);
+            // Only when the goal's program has a place for it, too.
+            let all_places = file.base.stages.iter().map(|s| s.limit).sum::<u32>() + 1;
+            let using = active.iter().filter(|(_, r)| r.program == "claude" && !r.care && !matches!(r.role, Role::Probe | Role::Planner)).count() as u32;
+            let room = state.budgets.get("claude").is_none_or(|b| matches!(b.places(all_places, Who::Other, &file.base.budget, &Default::default(), &self.s.clock), Places::Up(n) if n > using));
+            assert!(!(room && stage.limit > 1 && goal_waits && !goal_runs && taken && all >= stage.limit), "no place stays for goals at {}", stage.id);
         }
         assert!(active.iter().filter(|(_, r)| r.care).count() as u32 <= file.more.care_places);
 

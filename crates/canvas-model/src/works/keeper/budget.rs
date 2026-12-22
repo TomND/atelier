@@ -125,6 +125,18 @@ pub enum Places {
     None { why: String, until_ms: Option<u64> },
 }
 
+impl Sample {
+    /// The time of its reset, when it can be true.
+    fn reset(&self) -> Option<u64> {
+        self.resets_ms.filter(|r| *r > self.at_ms && r - self.at_ms <= 32 * DAY)
+    }
+
+    /// Its window is over: it says nothing about the new one.
+    fn over(&self, clock: &Clock) -> bool {
+        self.reset().is_some_and(|r| r <= clock.wall_ms)
+    }
+}
+
 impl ProgramBudget {
     /// Keeps a sample (a meter that repeats its answer adds nothing).
     pub fn sample(&mut self, sample: Sample) {
@@ -139,7 +151,16 @@ impl ProgramBudget {
     }
 
     fn fresh(&self, clock: &Clock) -> Option<&Sample> {
-        self.samples.last().filter(|s| clock.wall_ms.abs_diff(s.at_ms) <= SAMPLE_OLD_MS)
+        self.samples.last().filter(|s| clock.wall_ms.abs_diff(s.at_ms) <= SAMPLE_OLD_MS && !s.over(clock))
+    }
+
+    /// The last sample when it says that the share is used up: that stays true
+    /// until the reset, also when the meter does not answer any more.
+    fn full(&self, cap: f32, clock: &Clock) -> Option<&Sample> {
+        let last = self.samples.last().filter(|s| s.used >= cap && !s.over(clock))?;
+        let until = last.reset().unwrap_or(last.at_ms.saturating_add(WINDOWS_MS[0]));
+        // An end that is far away comes from a wrong clock.
+        (until > clock.wall_ms && until - clock.wall_ms <= 32 * DAY).then_some(last)
     }
 
     /// The share that is used, when it is known.
@@ -148,15 +169,22 @@ impl ProgramBudget {
     }
 
     /// Samples → mode. The speed is the used share ÷ the part of the window
-    /// that passed. A program without samples stays as it is.
+    /// that passed. Without new samples the mode stays until the last known
+    /// reset, and not longer.
     pub fn pace(&mut self, spec: &BudgetSpec, more: &BudgetMore, clock: &Clock) {
         self.end_override(spec, more, clock);
-        let Some(sample) = self.fresh(clock).cloned() else { return };
+        let Some(sample) = self.fresh(clock).cloned() else {
+            let last = self.samples.iter().rev().find_map(|s| s.reset());
+            if self.mode == BudgetMode::Slow && last.is_none_or(|r| r <= clock.wall_ms) {
+                (self.mode, self.calm) = (BudgetMode::Normal, 0);
+            }
+            return;
+        };
         if sample.at_ms == self.paced_ms {
             return;
         }
         self.paced_ms = sample.at_ms;
-        let Some(left) = sample.resets_ms.filter(|r| *r > sample.at_ms && r - sample.at_ms <= 32 * DAY).map(|r| r - sample.at_ms) else { return };
+        let Some(left) = sample.reset().map(|r| r - sample.at_ms) else { return };
         let previous = self.samples.iter().rev().nth(1).and_then(|s| s.resets_ms);
         if previous.is_some_and(|p| sample.resets_ms.is_some_and(|r| r > p + HOUR)) {
             // A new window.
@@ -234,8 +262,7 @@ impl ProgramBudget {
         }
         let cap = self.cap(spec, more);
         if who != Who::Owner
-            && let Some(sample) = self.fresh(clock)
-            && sample.used >= cap
+            && let Some(sample) = self.full(cap, clock)
         {
             return Places::None { why: format!("{:.0} % is used, and the rest stays for you", sample.used * 100.0), until_ms: sample.resets_ms.filter(|r| *r > now) };
         }
@@ -615,8 +642,7 @@ mod tests {
         b.now += 16 * MIN;
         b.pace_now();
         assert_eq!((b.b.mode, b.b.used(&at(b.now))), (BudgetMode::Slow, None), "nobody knows that it is better");
-        b.b.samples[1].used = 1.0;
-        assert_eq!(b.places_for(Who::Other, b.now), Places::Up(1), "and an old full sample holds nothing");
+        assert_eq!(b.places_for(Who::Other, b.now), Places::Up(1));
     }
 
     fn turbo() -> Override {

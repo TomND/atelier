@@ -453,6 +453,10 @@ fn finished_work_that_a_person_must_accept() {
     assert_eq!(s.asks(), ["A: is this right?"]);
     assert_eq!(s.waits("A"), "it waits for your verdict");
     s.answer(Some(1), "too small");
+    // "Not right" is not a yes to spend money once more.
+    s.tick();
+    assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
+    s.answer(Some(0), "");
     assert_eq!(s.start().again, Some(Again::CheckFailed("a person says: too small".into())));
     // It is about money: the end is the person's again.
     s.play_report(good());
@@ -1222,6 +1226,7 @@ fn an_action_that_nobody_knows_asks() {
 fn the_away_default_of_a_merge_needs_its_check_and_is_counted() {
     let merge = super::standing::StandingAction::MergeAfter { target: "main".into(), check: "tests".into() };
     let mut s = sim().no_planner().stage("build", 1).step("A").approve(merge.clone());
+    s.auto = true;
     s.state.items.entry("A".into()).or_default().hint.action = Some(merge);
     let new = NewAsk { kind: crate::works::AskKind::Decide, title: "Merge it now?".into(), choices: vec!["Yes".into(), "No".into()], default_choice: Some(0), default_after_ms: HOUR, undo: true, todo: "A".into(), ..NewAsk::default() };
     s.facts.asks.add(new, &crate::todos::Actor::agent("s1", ""), &s.clock).unwrap();
@@ -1231,7 +1236,7 @@ fn the_away_default_of_a_merge_needs_its_check_and_is_counted() {
     let before = s.facts.standing[0].used.len();
     s.wait(MIN);
     assert_eq!(s.effects_with("taken:").len(), 1);
-    assert!(s.facts.standing[0].used.iter().skip(before).any(|u| u.run.starts_with("ask:")), "the use is counted: {:?}", s.facts.standing[0].used);
+    assert!(s.facts.standing[0].used.iter().skip(before).any(|u| u.run.starts_with("away:")), "the use is counted: {:?}", s.facts.standing[0].used);
 }
 
 #[test]
@@ -1295,6 +1300,7 @@ fn a_step_and_what_was_made_for_it_do_not_wait_for_each_other() {
     // The same circle from the book: it is shown, and a person is asked.
     let mut s = sim().no_planner().stage("build", 1).step("A").step("B");
     s.state.items.entry("A".into()).or_default().after = vec!["r1:steps#1".into()];
+    s.state.steps.insert("r1:steps#1".into(), PlannedStep::default());
     (s.item("B").made_by, s.item("B").parent, s.item("B").needs) = ("r1:steps#1".into(), Some("A".into()), vec![("A".into(), NeedState::Open)]);
     s.tick();
     s.tick();
@@ -1362,4 +1368,50 @@ fn no_place_waits_for_a_goal_without_a_budget() {
     let mut s = s.goal_step("G").request("R2");
     s.tick();
     assert_eq!(s.active().len(), 2, "G: {}, R2: {}", s.waits("G"), s.waits("R2"));
+}
+
+#[test]
+fn a_step_whose_description_is_lost_asks_first() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.item("A").made_by = "r1:steps#1".into();
+    s.wait(MIN);
+    assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
+    assert_eq!(s.facts.asks.list[0].new.stakes, [crate::works::Stake::Unknown]);
+}
+
+#[test]
+fn an_ask_names_every_stake() {
+    use crate::works::Stake;
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    let hint = &mut s.state.items.entry("A".into()).or_default().hint;
+    (hint.money, hint.rights, hint.action) = (true, true, Some(push("origin", "main")));
+    s.tick();
+    s.tick();
+    let ask = &s.facts.asks.list[0].new;
+    assert_eq!(ask.stakes, [Stake::Money, Stake::Rights, Stake::Publish]);
+    assert!(ask.reason.contains("money") && ask.reason.contains("rights") && ask.reason.contains("push main to origin"), "{}", ask.reason);
+}
+
+#[test]
+fn what_code_saw_at_an_earlier_stage_still_counts() {
+    let mut s = sim().no_planner().stage("build", 1).stage("polish", 1).step("A");
+    let first = s.start().id;
+    s.facts.seen.insert(first.clone(), super::lanes::Seen { changed_rules: true, ..Default::default() });
+    let mut report = good();
+    (report.lane, report.hint.undo, report.hint.restores) = (Some(Lane::Show), Some(true), true);
+    s.end(&first, Outcome::Good, Some(report.clone()));
+    s.tick();
+    s.play_report(report);
+    assert_eq!(s.asks(), ["A: is this right?"]);
+}
+
+#[test]
+fn words_of_a_person_end_an_earlier_yes() {
+    let mut s = about_money();
+    s.answer(Some(0), "");
+    s.play_report(Report { result: Word::Blocked, line: "no card".into(), ..Report::default() });
+    assert_eq!(s.asks(), ["A is blocked"]);
+    s.answer(None, "stop, do not pay");
+    s.wait(MIN);
+    assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
 }

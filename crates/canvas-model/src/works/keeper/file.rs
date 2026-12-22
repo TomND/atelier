@@ -66,6 +66,16 @@ impl Block {
         let at = self.entries.iter().position(|(k, ..)| k == key)?;
         Some(self.entries.remove(at).2).filter(|n| n.value != Value::Null)
     }
+
+    /// The line of a key that is there and says nothing.
+    fn empty(&self, key: &str) -> Option<u32> {
+        let says = |n: &Node| match &n.value {
+            Value::Null => false,
+            Value::Scalar { text, .. } => !text.trim().is_empty(),
+            _ => true,
+        };
+        self.entries.iter().find(|(k, _, n)| k == key && !says(n)).map(|(_, line, _)| *line)
+    }
 }
 
 #[derive(Default)]
@@ -128,8 +138,21 @@ impl Reader {
         self.texts_at(block, key).into_iter().map(|(_, t)| t).collect()
     }
 
+    /// Like `text_at`, for a value that somebody relies on (a limit, a guard):
+    /// without a value it would be gone, and nobody would know it.
+    fn value_at(&mut self, block: &mut Block, key: &str) -> Option<(u32, String)> {
+        self.not_empty(block, key);
+        self.text_at(block, key)
+    }
+
+    fn not_empty(&mut self, block: &Block, key: &str) {
+        if let Some(line) = block.empty(key) {
+            self.error(line, format!("`{key}` has no value: write one, or take the line away"));
+        }
+    }
+
     fn number(&mut self, block: &mut Block, key: &str, low: f64, high: f64) -> Option<f64> {
-        let (line, text) = self.text_at(block, key)?;
+        let (line, text) = self.value_at(block, key)?;
         match text.trim().parse::<f64>() {
             Ok(n) if n.is_finite() && (low..=high).contains(&n) => Some(n),
             _ => {
@@ -140,7 +163,7 @@ impl Reader {
     }
 
     fn count(&mut self, block: &mut Block, key: &str, low: u32, high: u32) -> Option<u32> {
-        let (line, text) = self.text_at(block, key)?;
+        let (line, text) = self.value_at(block, key)?;
         match text.trim().parse::<u32>() {
             Ok(n) if (low..=high).contains(&n) => Some(n),
             _ => {
@@ -152,7 +175,7 @@ impl Reader {
 
     /// `30m`, `2h`, `1d`, at most a year.
     fn time(&mut self, block: &mut Block, key: &str) -> Option<u64> {
-        let (line, text) = self.text_at(block, key)?;
+        let (line, text) = self.value_at(block, key)?;
         // Nine digits at most: a longer number would not fit.
         match Some(text.trim()).filter(|t| t.len() <= 12).and_then(parse_duration) {
             Some(ms) if (SECOND..=366 * super::DAY).contains(&ms) => Some(ms),
@@ -164,7 +187,7 @@ impl Reader {
     }
 
     fn flag(&mut self, block: &mut Block, key: &str) -> bool {
-        let Some((line, text)) = self.text_at(block, key) else { return false };
+        let Some((line, text)) = self.value_at(block, key) else { return false };
         match text.as_str() {
             "true" | "True" => true,
             "false" | "False" => false,
@@ -283,6 +306,9 @@ pub fn parse(text: &str) -> Parsed {
     }
     let mut r = Reader::default();
     let mut top = r.block(Some(root), "the file");
+    for key in ["guards", "limits", "budget", "never_stop", "emergency", "live"] {
+        r.not_empty(&top, key);
+    }
     for (key, most) in [("loops", MAX_LOOPS), ("stages", MAX_STAGES), ("agents", 100), ("resources", 100), ("tiles", 100), ("controls", 100), ("alerts", 100)] {
         if let Some((_, line, node)) = top.entries.iter().find(|(k, ..)| k == key) {
             let n = match &node.value {
@@ -614,6 +640,7 @@ fn guards(r: &mut Reader, top: &mut Block, base: &mut FactoryFile, more: &mut En
     let node = top.take("guards");
     let mut block = r.block(node, "`guards`");
     base.guards = Guards { disk_free_gb: r.number(&mut block, "disk_free_gb", 0.0, 1e6), memory_free_gb: r.number(&mut block, "memory_free_gb", 0.0, 1e6) };
+    r.not_empty(&block, "more");
     let mut seen = BTreeSet::new();
     for (id, floor, watch) in [("disk", base.guards.disk_free_gb, Watch::Disk(String::new())), ("memory", base.guards.memory_free_gb, Watch::Memory)] {
         if let Some(floor) = floor {
@@ -624,6 +651,9 @@ fn guards(r: &mut Reader, top: &mut Block, base: &mut FactoryFile, more: &mut En
     for node in r.list(&mut block, "more") {
         let mut guard = r.block(Some(node), "a guard");
         let line = guard.line;
+        for key in ["disk", "program", "start", "stages", "except"] {
+            r.not_empty(&guard, key);
+        }
         let Some(id) = r.id(&mut guard, &mut seen) else { continue };
         let limit = r.time(&mut guard, "limit");
         let mut watch: Vec<Watch> = Vec::new();
@@ -665,6 +695,7 @@ fn guards(r: &mut Reader, top: &mut Block, base: &mut FactoryFile, more: &mut En
 fn budget(r: &mut Reader, top: &mut Block, base: &mut FactoryFile, more: &mut EngineSpec) {
     let node = top.take("budget");
     let mut block = r.block(node, "`budget`");
+    r.not_empty(&block, "programs");
     let turbo_until = r.text_at(&mut block, "turbo_until").and_then(|(line, t)| {
         let good = is_local_time(&t);
         if !good {
@@ -676,6 +707,7 @@ fn budget(r: &mut Reader, top: &mut Block, base: &mut FactoryFile, more: &mut En
     let node = block.take("programs");
     for (program, line, node) in r.block(node, "`programs`").entries {
         let mut p = r.block(Some(node), "a program's budget");
+        r.not_empty(&p, "meter");
         let node = p.take("meter");
         let mut spec = BudgetMore { meter: r.program(node, "`meter`"), cap: r.number(&mut p, "cap", 0.0, 1.0).map(|n| n as f32), modes: Vec::new() };
         let models: Vec<String> = base.agents.iter().filter(|(_, a)| a.program == program).filter_map(|(id, _)| more.agents.get(id)).flat_map(|a| a.models.clone()).collect();

@@ -4,15 +4,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::works::{BudgetMode, LoopRun, NewAsk};
+use crate::works::{BudgetMode, LoopRun, NewAsk, Stake};
 
 use super::asks::AwayFacts;
 use super::budget::HoldWhy;
+use super::ends::MAX_ASKED_AGAIN;
 use super::guards::{self, GuardLevel};
+use super::lanes::{LaneHint, stakes, yes_for};
 use super::planner::{self, PlanWhy};
 use super::queue::{ItemRec, Waits, WorkItem};
+use super::record::HandItem;
 use super::spec::{AlertKind, EngineFile};
-use super::standing::{Standing, reserve};
+use super::standing::{Standing, StandingAction, reserve};
 use super::state::{Action, AlertRec, AskWhy, AskedRec, Beat, Effect, Engine, Facts, KeeperState, LoopDue, Outcome, Phase, Role, RunFact, STATE_VERSION, Stop, What, Why};
 use super::when::{Cron, every_due, local_minute, slot};
 use super::{Clock, HOUR, MIN, brief, live, resources, slow};
@@ -22,6 +25,8 @@ use crate::todos::Level;
 const MAX_TICK_MS: u64 = 5_000;
 /// A runner that did not come after this time is started again.
 const START_AGAIN_MS: u64 = 30_000;
+/// Closed items of which something is remembered.
+const MAX_CLOSED: usize = 500;
 /// A stopped run whose folder is gone, or that still lives, after this time.
 const KILL_LATE_MS: u64 = 10 * MIN;
 /// A run of which nobody knows how it is: a person hears it after this time.
@@ -156,17 +161,31 @@ impl<'a> Core<'a> {
         let open: BTreeSet<&str> = facts.items.iter().map(|i| i.id.as_str()).collect();
         let gone: Vec<String> = self.s.items.keys().filter(|id| !open.contains(id.as_str())).cloned().collect();
         for id in gone {
-            self.s.items.remove(&id);
+            if let Some(rec) = self.s.items.remove(&id) {
+                let known = HandItem::of(&id, &rec, &self.s.asked);
+                if known.says_something() {
+                    self.s.closed.insert(id.clone(), (self.s.seq, known));
+                }
+            }
             planner::add(&mut self.s.planner, PlanWhy::Result(id));
         }
         for item in &facts.items {
             let new = !self.s.items.contains_key(&item.id);
             let planned = if new && !item.made_by.is_empty() { self.s.steps.remove(&item.made_by) } else { None };
+            let closed = if new { self.s.closed.remove(&item.id) } else { None };
             let pending = self.s.items.get(&item.id).and_then(|r| r.finished.clone()).is_some_and(|key| self.s.waits_for(&key));
             let rec = self.s.items.entry(item.id.clone()).or_default();
             if let Some(step) = planned {
                 (rec.settings, rec.hint, rec.not_before_ms) = (step.settings, step.hint, step.not_before_ms);
                 rec.suggested = step.lane;
+            } else if let Some((_, known)) = closed {
+                // It begins again, with what is known of it, and without the
+                // yes that it had.
+                (rec.settings, rec.aside, rec.hold, rec.not_before_ms) = (known.settings, known.aside, known.hold, known.not_before_ms);
+                (rec.hint, rec.seen) = (known.hint.unwrap_or_else(unknown_hint), known.seen);
+            } else if new && !item.made_by.is_empty() {
+                // The Planner or a loop made it, and what it said of it is lost.
+                rec.hint = unknown_hint();
             }
             // The book did what it was told, and the item is open: a person
             // opened it again, or it was "not right".
@@ -185,6 +204,13 @@ impl<'a> Core<'a> {
                     new_stage(rec);
                 }
             }
+        }
+    }
+
+    fn forget_closed(&mut self) {
+        while self.s.closed.len() > MAX_CLOSED {
+            let Some(oldest) = self.s.closed.iter().min_by_key(|(_, (seq, _))| *seq).map(|(id, _)| id.clone()) else { break };
+            self.s.closed.remove(&oldest);
         }
     }
 
@@ -268,11 +294,17 @@ impl<'a> Core<'a> {
                         let may = self.halted().is_none();
                         if let Some(run) = self.s.runs.get_mut(&id) {
                             run.asked_active = self.now;
-                            if run.kill.is_none() && !may {
+                            run.asked_again += 1;
+                            // Its place is for others, until it is tried again.
+                            let lost = run.asked_again >= MAX_ASKED_AGAIN;
+                            if run.kill.is_none() && (!may || lost) {
                                 (run.kill, run.kill_active) = (Some(Why::NotStarted), self.now);
                             }
                             if run.kill.is_none() {
                                 self.starts.push(id);
+                            } else if lost {
+                                let of = if run.program.is_empty() { run.loop_id.clone().unwrap_or_default() } else { run.program.clone() };
+                                self.alert(&format!("runner:{of}"), AlertKind::Wrong, format!("the runner of {of} does not come: it was started {} times", MAX_ASKED_AGAIN + 1));
                             }
                         }
                     }
@@ -387,7 +419,7 @@ impl<'a> Core<'a> {
         let paused = self.s.loops.get(id).is_some_and(|r| r.paused);
         if self.file().loop_spec(id).is_some() && !self.s.retired.contains(id) && !paused {
             let since_ms = self.c.wall_ms;
-            self.s.due.entry(id.to_owned()).or_insert(LoopDue { since_ms, again: false });
+            self.s.due.entry(id.to_owned()).or_insert(LoopDue { since_ms, ..LoopDue::default() });
         }
     }
 
@@ -463,14 +495,21 @@ impl<'a> Core<'a> {
     fn away(&mut self) {
         let mut asks = self.f.asks.clone();
         asks.seen = std::mem::take(&mut self.s.ask_seen);
-        let mut hints = BTreeMap::new();
+        let standing = self.standing();
+        let mut away = AwayFacts::default();
         for ask in asks.list.iter().filter(|a| super::asks::is_open(a) && a.new.default_choice.is_some()) {
             // Only work that somebody described.
-            if let Some(rec) = self.s.items.get(&ask.new.todo).filter(|r| r.maker_run.is_some() || r.hint != Default::default()) {
-                hints.insert(ask.id.clone(), rec.hint.clone());
+            let Some(rec) = self.s.items.get(&ask.new.todo).filter(|r| r.maker_run.is_some() || r.hint != Default::default()) else { continue };
+            away.hints.insert(ask.id.clone(), rec.hint.clone());
+            // The use that it has already, also when that was the last one.
+            let run = away_run(&ask.id);
+            let has = standing.iter().find(|s| s.active(self.c.wall_ms) && Some(&s.action) == rec.hint.action.as_ref() && s.used.iter().any(|u| u.run == run));
+            if let Some(item) = self.item(&ask.new.todo)
+                && let Some(by) = self.approval(item, rec, &standing, has)
+            {
+                away.approvals.insert(ask.id.clone(), by.clone());
             }
         }
-        let away = AwayFacts { hints, standing: self.f.standing.clone() };
         let taken = if self.halted().is_none() {
             asks.take_defaults(&away, self.c, self.now)
         } else {
@@ -483,7 +522,22 @@ impl<'a> Core<'a> {
         asks.seen.retain(|id, _| list.iter().any(|a| a.id == *id && (super::asks::is_open(a) || taken.iter().any(|t| t.ask == *id))));
         self.s.ask_seen = asks.seen;
         for one in taken {
-            self.effect(&format!("taken:{}", one.ask), What::Taken(one));
+            if let Some(by) = &one.by_approval {
+                // The use is in the log, and counted, before it is taken.
+                let run = away_run(&one.ask);
+                if !self.f.standing.iter().any(|s| s.id == *by && s.used.iter().any(|u| u.run == run)) {
+                    let item = self.f.asks.get(&one.ask).map(|a| a.new.todo.clone()).unwrap_or_default();
+                    let key = format!("{run}:standing");
+                    if !self.f.refused.contains_key(&key)
+                        && !self.s.waits_for(&key)
+                        && let Ok(line) = reserve(&mut self.standing(), by, &item, &run, self.c.wall_ms)
+                    {
+                        self.effect(&key, What::StandingLog(line));
+                    }
+                    continue;
+                }
+            }
+            self.effect(&format!("taken:{}:{}", one.ask, one.rev), What::Taken(one));
         }
     }
 
@@ -673,7 +727,22 @@ impl<'a> Core<'a> {
         let word = serde_json::to_value(why).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
         let key = format!("ask:{word}:{of}:{}", self.s.seq);
         (new.key, new.title, new.reason) = (key.clone(), super::cut(&new.title, crate::works::ask::MAX_ASK_TITLE), super::cut(&new.reason, crate::works::ask::MAX_ASK_REASON));
-        self.s.asked.insert(key.clone(), AskedRec { new: new.clone(), why, of: of.to_owned(), active_ms: self.now });
+        // What a yes would open, from what the Keeper knows itself.
+        let mut yes = String::new();
+        if matches!(why, AskWhy::Start | AskWhy::Finished)
+            && let Some(rec) = self.s.items.get(of)
+        {
+            for stake in stakes(&[&rec.hint], &rec.seen, None) {
+                if !new.stakes.contains(&stake) {
+                    new.stakes.push(stake);
+                }
+            }
+            yes = yes_for(&rec.hint, self.item(of).map(|i| i.text_hash.as_str()).unwrap_or_default());
+        }
+        if why == AskWhy::Offer {
+            new.stakes = vec![Stake::Rules];
+        }
+        self.s.asked.insert(key.clone(), AskedRec { new: new.clone(), why, of: of.to_owned(), active_ms: self.now, yes_for: yes });
         self.effect(&key, What::Ask(new));
         key
     }
@@ -691,6 +760,7 @@ impl<'a> Core<'a> {
             let Some(oldest) = self.s.steps.keys().min_by_key(|k| made(k)).cloned() else { break };
             self.s.steps.remove(&oldest);
         }
+        self.forget_closed();
         let over = self.s.acts.len().saturating_sub(MAX_ACTS);
         self.s.acts.drain(..over);
         // Nobody waits for the ask of a closed item.
@@ -738,6 +808,16 @@ impl<'a> Core<'a> {
     }
 }
 
+/// The name of a taken default in the log of its standing approval.
+fn away_run(ask: &str) -> String {
+    format!("away:{ask}")
+}
+
+/// Nobody can say what the work does: it is asked first.
+pub(super) fn unknown_hint() -> LaneHint {
+    LaneHint { action: Some(StandingAction::Unknown), ..LaneHint::default() }
+}
+
 /// The one stage that does this kind of action.
 pub(super) fn role_stage<'a>(facts: &'a Facts, item: &WorkItem) -> Option<&'a str> {
     facts.file.more.roles.get(&item.kind).map(String::as_str).filter(|id| facts.file.stage(id).is_some())
@@ -776,6 +856,7 @@ pub(super) fn new_stage(rec: &mut ItemRec) {
 pub(super) fn again(rec: &mut ItemRec, item: &WorkItem, facts: &Facts, why: &str) {
     new_stage(rec);
     (rec.finished, rec.finished_lane, rec.asked, rec.blocked) = (None, None, None, None);
+    rec.yes = None;
     rec.passed.clear();
     rec.planned = None;
     rec.last = Some(super::talk::Again::CheckFailed(super::cut(why, 1_000)));

@@ -149,8 +149,9 @@ data! {
         pub after: Vec<String>,
         /// The key of the ask that it waits for.
         pub asked: Option<String>,
-        /// A person approved it as it is described.
-        pub approved: bool,
+        /// The clear yes of a person to its start, and to exactly what
+        /// ([`super::lanes::yes_for`]): it counts while that stays the same.
+        pub yes: Option<String>,
         /// Needs that a person took away.
         pub waived: Vec<String>,
         /// The bad needs that the Planner saw, and those that a person was asked about.
@@ -312,10 +313,27 @@ pub fn chosen(settings: &StepSettings, stage: &str, file: &EngineFile, modes: &B
     Some(Chosen { agent, program: base.program.clone(), model, effort, folder: settings.folder.clone().filter(|f| file.more.folders.contains(f)), limit_ms: settings.limit_ms.unwrap_or_else(|| file.stage_limit_ms(stage)) })
 }
 
-/// The items that wait for each other in a circle (and those between two circles).
-pub fn circles(items: &[WorkItem]) -> BTreeSet<String> {
+/// The items that wait for each other in a circle (and those between two
+/// circles): by their needs, by the steps that were made for them, and a goal
+/// or request by its open steps.
+pub fn circles(items: &[WorkItem], recs: &BTreeMap<String, ItemRec>) -> BTreeSet<String> {
     let ids: BTreeSet<&str> = items.iter().map(|i| i.id.as_str()).collect();
-    let edges: Vec<(&str, &str)> = items.iter().flat_map(|i| i.needs.iter().filter(|(n, state)| *state == NeedState::Open && ids.contains(n.as_str())).map(|(n, _)| (i.id.as_str(), n.as_str()))).collect();
+    let made: BTreeMap<&str, &str> = items.iter().filter(|i| !i.made_by.is_empty()).map(|i| (i.made_by.as_str(), i.id.as_str())).collect();
+    let units: BTreeSet<&str> = items.iter().filter(|i| i.level != Level::Step && !i.in_review).map(|i| i.id.as_str()).collect();
+    let nothing = ItemRec::default();
+    let mut edges: Vec<(&str, &str)> = Vec::new();
+    for item in items {
+        let rec = recs.get(&item.id).unwrap_or(&nothing);
+        // Finished work waits for a person, not for other work.
+        if !item.in_review && rec.finished.is_none() {
+            edges.extend(item.needs.iter().filter(|(n, state)| *state == NeedState::Open && ids.contains(n.as_str()) && !rec.waived.contains(n)).map(|(n, _)| (item.id.as_str(), n.as_str())));
+            edges.extend(rec.after.iter().filter_map(|key| made.get(key.as_str())).map(|step| (item.id.as_str(), *step)));
+        }
+        // The goal or request above it ends after it.
+        if let Some(parent) = item.parent.as_deref().filter(|p| units.contains(p) && !item.in_review) {
+            edges.push((parent, item.id.as_str()));
+        }
+    }
     // Takes away what waits for nothing; then, the other way round, what
     // nothing waits for.
     let trim = |left: BTreeSet<&str>, edges: &[(usize, usize)], names: &[&str]| -> Vec<bool> {
@@ -594,7 +612,7 @@ roles: { merge: release }
     fn needs_in_a_circle_are_bad_needs() {
         let open = NeedState::Open;
         let items = [step("A").needs("B", open), step("B").needs("C", open), step("C").needs("A", open), step("D").needs("A", open), step("E").needs("E", open), step("F")];
-        let circles = circles(&items);
+        let circles = circles(&items, &BTreeMap::new());
         assert_eq!(circles.iter().map(String::as_str).collect::<Vec<_>>(), ["A", "B", "C", "E"]);
         let view = QueueView { circles, ..view() };
         assert_eq!(waits(&items[0], &rec(), &file(), &view).words(), "it waits for B, which waits for it");
@@ -606,7 +624,7 @@ roles: { merge: release }
     #[test]
     fn a_long_chain_is_no_circle_and_is_fast() {
         let items: Vec<WorkItem> = (0..5_000).map(|n| step(&format!("S{n}")).needs(&format!("S{}", n + 1), NeedState::Open)).collect();
-        assert!(circles(&items).is_empty());
+        assert!(circles(&items, &BTreeMap::new()).is_empty());
     }
 
     fn ordered(items: &[WorkItem], recs: &BTreeMap<String, ItemRec>, live: bool) -> Vec<String> {
