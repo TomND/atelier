@@ -332,6 +332,10 @@ data! {
         pub events: Vec<String>,
         /// Todos that a person closed with a verdict in the last days.
         pub judged: Vec<WorkItem>,
+        /// The highest run number that the todo book knows of this factory
+        /// (0: none). New runs come after it, also when their folders and the
+        /// state are lost.
+        pub last_run: u64,
     }
 
     /// Something that somebody did in a window, with a command or a message.
