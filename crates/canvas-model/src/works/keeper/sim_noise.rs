@@ -11,7 +11,7 @@ use super::planner::PlanWhy;
 use super::queue::{ItemClass, ItemRec};
 use super::sim::{Sim, good, push, sim};
 use super::standing::StandingAction;
-use super::state::{Outcome, Role, What, Why};
+use super::state::{KeeperState, Outcome, Role, What, Why};
 use super::talk::{PlannedStep, Report, Word};
 
 fn merge() -> StandingAction {
