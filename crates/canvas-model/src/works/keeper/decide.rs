@@ -89,7 +89,9 @@ impl<'a> Core<'a> {
         }
         self.repair = !start;
         self.s.version = STATE_VERSION;
-        self.s.seq += 1;
+        // Keys of effects have this number, and the todo book remembers them:
+        // a state that begins anew must not use one again.
+        self.s.seq = (self.s.seq + 1).max(self.c.wall_ms);
         self.time();
         self.outbox();
         self.sync_items();
@@ -125,7 +127,7 @@ impl<'a> Core<'a> {
         self.s.last_mono_ms = self.c.mono_ms;
         self.s.active_ms += passed;
         self.now = self.s.active_ms;
-        let known = self.f.runs.keys().chain(self.s.runs.keys()).map(|id| KeeperState::run_number(id)).max().unwrap_or(0);
+        let known = self.f.runs.keys().chain(self.s.runs.keys()).map(|id| KeeperState::run_number(id)).max().unwrap_or(0).max(self.f.last_run);
         self.s.next_run = self.s.next_run.max(known + 1);
         self.s.approved |= self.f.approved;
     }
@@ -138,7 +140,11 @@ impl<'a> Core<'a> {
             if !self.s.waits_for(key) {
                 continue;
             }
-            self.s.outbox.retain(|e| e.key != *key);
+            let refused = self.s.outbox.iter().position(|e| e.key == *key).map(|at| self.s.outbox.remove(at));
+            if let Some(Effect { what: what @ What::Steps { .. }, .. }) = refused {
+                self.refused_steps(key, what, why);
+                continue;
+            }
             for rec in self.s.items.values_mut() {
                 if rec.finished.as_ref() == Some(key) {
                     (rec.finished, rec.finished_lane) = (None, None);
@@ -149,16 +155,39 @@ impl<'a> Core<'a> {
                     rec.aside = Some("the use of its standing approval could not be logged".into());
                 }
             }
-            // Steps that the book did not take were never there: they do not
-            // count for the one judgement of their request.
-            let lost: Vec<String> = self.s.steps.keys().filter(|k| k.rsplit_once('#').is_some_and(|(of, _)| of == key)).cloned().collect();
-            for step in lost.iter().filter_map(|k| self.s.steps.remove(k)) {
-                if let Some(rec) = self.s.items.get_mut(&step.parent) {
-                    rec.steps = rec.steps.saturating_sub(1);
-                    rec.had_steps &= rec.steps > 0;
-                }
-            }
             self.alert(&format!("effect:{key}"), AlertKind::Wrong, format!("something could not be done: {why}"));
+        }
+    }
+
+    /// New steps that the todo book did not take: a plan or a finding is not
+    /// forgotten. They go out one time more with a key that is new for sure;
+    /// after that their parent waits for the person, who hears what is missing.
+    fn refused_steps(&mut self, key: &str, what: What, why: &str) {
+        const AGAIN: &str = ":again:";
+        let What::Steps { steps, .. } = &what else { return };
+        let next = (!key.contains(AGAIN)).then(|| format!("{key}{AGAIN}{}", self.s.seq));
+        for (n, step) in steps.iter().enumerate() {
+            let made = format!("{key}#{}", n + 1);
+            let settings = self.s.steps.remove(&made);
+            if let Some(next) = &next {
+                let new = format!("{next}#{}", n + 1);
+                self.s.items.values_mut().flat_map(|r| &mut r.after).filter(|a| **a == made).for_each(|a| *a = new.clone());
+                self.s.steps.extend(settings.map(|step| (new, step)));
+            } else if let Some(rec) = self.s.items.get_mut(&step.parent) {
+                // They were never there: they do not count for the one
+                // judgement of their request.
+                rec.steps = rec.steps.saturating_sub(1);
+                rec.had_steps &= rec.steps > 0;
+                rec.after.retain(|a| *a != made);
+                rec.aside = Some(super::cut(&format!("the todo book does not take its new steps: {why}"), 200));
+            }
+        }
+        match next {
+            Some(next) => self.effect(&next, what),
+            None => {
+                let titles = steps.iter().map(|s| super::cut(&s.title, 60)).collect::<Vec<_>>().join("; ");
+                self.alert(&format!("effect:{key}"), AlertKind::Wrong, format!("{} new steps are not in the todo book ({}): {why}", steps.len(), super::cut(&titles, 300)));
+            }
         }
     }
 
