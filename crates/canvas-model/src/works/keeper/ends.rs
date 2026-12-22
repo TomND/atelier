@@ -153,6 +153,9 @@ impl<'a> Core<'a> {
             budget.probe = None;
         }
         match outcome {
+            // A run from before the limit says what is known. When the program
+            // is to be tried again, only the run that tries it decides.
+            Outcome::Fault(Fault::Limit { .. }) if !probe && budget.hold.as_ref().is_some_and(|h| h.until_ms.is_none_or(|until| until <= clock.wall_ms)) => {}
             Outcome::Fault(fault) => budget.hit(fault, clock),
             Outcome::Interrupted if probe && (never_came(run) || (run.kill.is_none() && !self.repair)) => {
                 budget.hold = None;
