@@ -517,7 +517,8 @@ fn judge(sb: &Sandbox, gui: &mut Gui, title: &str, words: &str) -> Result<()> {
     gui.wait("what is not right", 10, |t| t.contains("What is not right with"))?;
     gui.send(words)?;
     gui.key("Enter", &[])?;
-    wait_book(sb, "the verdict at the service", |b| find(b).and_then(|t| t.verdict).is_some_and(|v| v.kind == canvas_model::todos::VerdictKind::NotRight && v.comment == words))
+    wait_book(sb, "the verdict at the service", |b| find(b).and_then(|t| t.verdict).is_some_and(|v| v.kind == canvas_model::todos::VerdictKind::NotRight && v.comment == words))?;
+    Ok(())
 }
 
 fn people_check(sb: &Sandbox, gui: &mut Gui) -> Result<String> {
