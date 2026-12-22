@@ -1579,7 +1579,7 @@ impl Win {
                 let r = |r: Rect| json!([r.x, r.y, r.width, r.height]);
                 tree["spaces"] = json!({
                     "notebook": { "scroll": notebook.scroll, "info_scroll": notebook.info_scroll, "tab_scroll": notebook.tab().map(|t| t.scroll), "first_line": notebook.tab().map(|t| t.editor.first_visible_line()) },
-                    "tasks": { "pan": [tasks.pan.0, tasks.pan.1], "zoom": tasks.zoom, "side_scroll": tasks.side_scroll, "detail_scroll": tasks.detail_scroll },
+                    "tasks": { "view": tasks.view.label().to_lowercase(), "pan": [tasks.pan.0, tasks.pan.1], "zoom": tasks.zoom, "side_scroll": tasks.side_scroll, "detail_scroll": tasks.detail_scroll },
                     "works": { "factory": works.factory, "screen": format!("{:?}", works.screen).to_lowercase(), "working": works.working, "selected": works.selected.get(&works.screen), "scroll": works.scroll.get(&works.screen) },
                     "sidebar": r(layout.sidebar), "main": r(layout.canvas), "panel": r(layout.terms),
                 });

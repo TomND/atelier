@@ -1,7 +1,7 @@
 # demo-25 (150x40 cells)
 ## cells (the TUI screen)
  ◆ Atelier   ◫  ✎  ☑  ◈   DEMO · native shells   + New   ▢ Single   Show all nodes   −   +   F   ?   ⏻ Quit                             3 sessions
-    SESSIONS                     │▌╌ ▣ Canv… ☑5 ╌╌┐ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·│┌─────────────────────────────────────────────────────────────┐
+    SESSIONS                     │▌╌ ▣ Canv… ☑7 ╌╌┐ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·│┌─────────────────────────────────────────────────────────────┐
 ▌▤  / filter…                    │╎nothing needs …╎                                   ││ Build session canvas                                        │
                                  │└╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·││ ■ stopped                                                   │
  ◷  ▾ ▣ Canvas project         3 │                                                    ││                                                             │
@@ -44,7 +44,7 @@
 view cursor=none modal=none banner=None
 canvas area=34,1 52x38 origin=-2,-1 scale=0.25 grid=true tick=0 empty=false
 group g-demo "Canvas project (1 selected)" icon=▣ members=4 rect=0,0 70x15 color=#56b4e9 style=[fg #56b4e9 +DIM] selected=false drop_target=false automations=false folder=false
-  chip " ☑5 " action=Tasks(OpenGroup("g-demo")) rect=42,0 16x4 fixed=true lit=true attention=true
+  chip " ☑7 " action=Tasks(OpenGroup("g-demo")) rect=42,0 16x4 fixed=true lit=true attention=true
 card g-demo Tile rect=0,0 70x15
   row "nothing needs y…" action=None
   row "✓ 1 done · ○ 3 …" action=None

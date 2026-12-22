@@ -201,7 +201,7 @@ REPORTS (the canvas inbox, Reports in the activity bar; see the canvas-reports s
   atelier report publish (--markdown FILE|- | --html FILE|- | --message TEXT) [--title TITLE]
                  [--kind info|ok|warn|alert|queued|delivered|failed] [--pr URL] [--link TITLE=URL]…
                  [--session NAME|ID] [--thread KEY] [--source NAME]
-                 [--goal ID] [--loop ID] [--round ID] [--asked REQUEST]
+                 [--goal ID|none] [--round ID|none] [--loop ID|none] [--asked REQUEST]
                                         publish a report or a short message (at most 2 MiB; links are
                                         http(s) or mailto). Inside a canvas session it comes from that
                                         session; elsewhere name the producer with --source. Prints
@@ -232,9 +232,9 @@ NOTES (the canvas notebook; see the canvas-notes skill)
                                         agents, the default) or human-outputs (for you); a session in no
                                         group with a folder: the notebook's Inbox
   atelier note new --title TITLE (--md FILE|- | --html FILE|-) [--audience ai|human]
-                 [--folder REL] [--name FILE] [--goal ID] [--loop ID] [--round ID]
+                 [--folder REL] [--name FILE] [--goal ID|none] [--round ID|none] [--loop ID|none]
                                         write a note there with its provenance (author ai, agent, session,
-                                        created; audience ai unless the option or the note says human);
+                                        created, and the goal, round and loop of the step being worked on; audience ai unless the option or the note says human);
                                         never overwrites (adds -2, -3); prints its path
   atelier note list [--audience ai|human] [--internal] [--format json]
                                         the notes of this session's group, newest first (--internal: also
@@ -244,24 +244,37 @@ TODOS (the canvas's todo boards, the Tasks space; see the canvas-todos skill)
   atelier todo prime             the boards linked to this session's group, its claims, what is
                                         ready, the rules and the commands (agents: run it first)
   atelier todo boards [--tree] [--format json]
-  atelier todo list [--board B] [--status S] [--type T] [--mine] [--all] [--format json]
-                                        open todos of this group's boards (--all: every board, done too)
+  atelier todo list [--board B] [--status S] [--type T] [--level goal|request|step]
+                 [--mine] [--all] [--archived] [--stuck] [--format json]
+                                        open todos of this group's boards (--all: every board, done too;
+                                        --archived: the steps nobody touched for 14 days)
   atelier todo show ID [--format json] · todo ready [--board B] [--format json]
-  atelier todo add TITLE --type T [--board B] [--priority P] [--status backlog|todo] [--body FILE|-]
-                 [--parent ID] [--label L]… [--check TEXT]…     a todo the user asked for
-  atelier todo propose TITLE --type T --why TEXT [--board B] [--discovered-from ID] [--priority P]
-                 [--body FILE|-]                                 your own idea: the user accepts or declines it
+  atelier todo add TITLE --type T [--level goal|request|step] [--parent ID] [--board B] [--priority P]
+                 [--status backlog|todo] [--body FILE|-] [--label L]… [--check TEXT]… [--discovered-from ID]
+                 [--done-when TEXT]… [--round ID] [--lane do|show|ask] [--try-it TEXT] [--as-me]
+                 [--requested-by NAME --source KIND --link URL --words TEXT]
+                                        a step needs a parent (a goal, a request or a step); goals and
+                                        requests are yours: --requested-by records what a person asked
+  atelier todo propose TITLE --type T --why TEXT [--level L] [--parent ID] [--board B] [--discovered-from ID]
+                 [--priority P] [--body FILE|-]                  your own idea: the user accepts or declines it
   atelier todo update ID [--title T] [--type T] [--priority P] [--blocked WHY|none] [--blocker yes|no]
-                 [--body FILE|-] [--label L|-L]…
+                 [--body FILE|-] [--label L|-L]… [--parent ID|none] [--lane L] [--try-it TEXT|none]
+                 [--round ID|none] [--done-when TEXT]…
   atelier todo move ID --status S [--board B]
   atelier todo claim ID [--session NAME|ID] [--force] · todo release ID · todo note ID TEXT
                                         (--session: you assign it to a session of the canvas)
   atelier todo check ID N [--undo] · todo check ID --add TEXT
   atelier todo link ID (--pr URL | --note PATH | --session ID | --url URL | --file PATH)
   atelier todo relate ID (--blocked-by ID | --related ID | --duplicate-of ID)
-  atelier todo submit ID [--pr URL] [--summary FILE|-]    finished: in review until done
-  atelier todo accept ID [--status backlog|todo|in_progress|in_review] · decline ID [--reason TEXT]
-                 · done ID · cancel ID [--reason TEXT] · reopen ID · delete ID   (you; agents never close todos)
+  atelier todo submit ID [--pr URL] [--summary FILE|-]    in review: a step needs a pull request, its merge closes it
+  atelier todo done ID [--proof KIND:TARGET]… [--note TEXT] · proof ID KIND:TARGET · cancel ID [--reason TEXT]
+                                        agents close steps with proof (test:…, file:…, report:…, a merged
+                                        pull request's link) and cancel them with a reason
+  atelier todo line ID N open|partly|proven [--proof KIND:TARGET]   line N of done-when of a goal
+  atelier todo verdict ID good|not-right [--comment TEXT] · level ID goal|request|step · merge ID --into ID
+                 · later ID [--days N] · accept ID [--status backlog|todo|in_progress|in_review]
+                 · decline ID [--reason TEXT] · reopen ID · delete ID
+                                        yours: outside the window say so with --as-me
   atelier todo board add NAME [--prefix P] [--parent B] · todo board link B [--group NAME|ID]
   atelier todo board unlink B --group NAME|ID · todo board delete B [--with-todos]
                                         (you; a board goes with its swimlanes; one holding todos only with
@@ -384,7 +397,7 @@ fn parse() -> Result<Args> {
             "--canvas" => args.canvas = Some(PathBuf::from(value("--canvas")?)),
             "--cwd" => args.cwd = Some(PathBuf::from(value("--cwd")?)),
             "--remote" => args.remote = Some(value("--remote")?),
-            "--yes" | "--force" | "--parity" | "--stress" | "--hardening" | "--prompt" | "--golden" | "--update" | "--paste" | "--plain" | "--kitty" | "--keys" | "--raw" | "--effects" | "--loops" | "--pulse" | "--unread" | "--sent" | "--qr" | "--mine" | "--tree" | "--all" | "--internal" | "--undo" | "--with-todos" | "--detach" | "--lite" | "--self-check" | "--keep" | "--clone" | "--prepare" | "--start" | "--discard" | "--real" | "--dry-run" | "--soak" | "--no-undo" | "--working" => {
+            "--yes" | "--force" | "--parity" | "--stress" | "--hardening" | "--prompt" | "--golden" | "--update" | "--paste" | "--plain" | "--kitty" | "--keys" | "--raw" | "--effects" | "--loops" | "--pulse" | "--unread" | "--sent" | "--qr" | "--mine" | "--as-me" | "--archived" | "--stuck" | "--tree" | "--all" | "--internal" | "--undo" | "--with-todos" | "--detach" | "--lite" | "--self-check" | "--keep" | "--clone" | "--prepare" | "--start" | "--discard" | "--real" | "--dry-run" | "--soak" | "--no-undo" | "--working" => {
                 args.flags.push(arg.trim_start_matches("--").to_owned())
             }
             "--" => {

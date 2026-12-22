@@ -890,7 +890,7 @@ mod tests {
         assert!(todos.starts_with("---\nname: canvas-todos\ndescription: Work with the Atelier todo boards"));
         let description = todos.lines().nth(2).unwrap().strip_prefix("description: ").expect("a description line");
         assert!(description.contains("Use when") && !description.contains('"') && !description.contains(": "), "one plain front-matter value: {description}");
-        for text in ["todo prime", "todo ready", "todo claim ID", "todo note ID", "todo check ID N", "todo submit ID --pr URL", "never run `todo done`", "todo add", "todo propose", "--why", "--discovered-from ID", "never edit", "mirror", "--blocked", "todo release ID", "--format json"] {
+        for text in ["todo prime", "todo ready", "todo claim ID", "todo note ID", "todo check ID N", "todo submit ID --pr URL", "todo done ID --proof", "todo line ID N proven", "todo add", "todo propose", "--why", "--discovered-from ID", "never edit", "mirror", "--blocked", "todo release ID", "--format json"] {
             assert!(todos.contains(text), "canvas-todos documents {text}");
         }
         for skill in ["canvas-events", "canvas-passive"] {

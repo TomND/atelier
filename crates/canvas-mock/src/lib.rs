@@ -997,7 +997,7 @@ fn todo_ctx(mock: &Mock) -> canvas_model::todos::Ctx {
     drop(doc);
     let mut live: BTreeSet<String> = lock(&mock.terms).values().filter(|t| t.info.alive).map(|t| t.info.id.clone()).collect();
     live.extend(lock(&mock.sessions).values().filter(|s| s.live).map(|s| s.id.clone()));
-    canvas_model::todos::Ctx { now: now_ms(), group: None, groups, live: Some(live), sessions }
+    canvas_model::todos::Ctx { now: now_ms(), group: None, groups, live: Some(live), sessions, ..Default::default() }
 }
 
 fn rpc(mock: &Mock, request: Request) -> Response {

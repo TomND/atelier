@@ -558,7 +558,7 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let names: Vec<String> = bus::parse_catalog(&text).into_iter().map(|e| e.name).collect();
         assert_eq!(names.first().map(String::as_str), Some("deploy.done"));
-        assert!(names.iter().filter(|n| n.starts_with("todo.")).count() == 7 && text.ends_with("effects:\n  deploy.done: fireworks\n"), "{text}");
+        assert!(names.iter().filter(|n| n.starts_with("todo.")).count() == 8 && text.ends_with("effects:\n  deploy.done: fireworks\n"), "{text}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

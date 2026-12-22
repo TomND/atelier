@@ -86,8 +86,7 @@ notes for agents dimmed.
 ";
 
 const USAGE: &str = "usage: atelier note path [--audience ai|human]
-       atelier note new --title TITLE (--md FILE|- | --html FILE|-) [--audience ai|human] [--folder REL] [--name FILE]
-                        [--goal ID] [--loop ID] [--round ID]
+       atelier note new --title TITLE (--md FILE|- | --html FILE|-) [--audience ai|human] [--folder REL] [--name FILE] [--goal ID|none] [--round ID|none] [--loop ID|none]
        atelier note list [--audience ai|human] [--internal] [--format json]";
 
 /// Notes listed at most.
@@ -185,7 +184,7 @@ pub fn execute(home: &Path, words: &[&str], options: &[(String, String)], flags:
             Ok(dir.display().to_string())
         }
         ["new"] => {
-            check_args("new", options, flags, &["title", "md", "html", "audience", "folder", "name"], &[])?;
+            check_args("new", options, flags, &["title", "md", "html", "audience", "folder", "name", "goal", "round", "loop"], &[])?;
             Ok(new_note(home, options, caller, stdin)?.display().to_string())
         }
         ["list"] => {
@@ -245,14 +244,6 @@ fn file_name(name: &str, kind: Kind) -> Result<(String, String)> {
     }
 }
 
-/// The note's `goal`, `loop` and `round`: the options, else what the session
-/// works on.
-fn work_fields(home: &Path, options: &[(String, String)], caller: &Caller) -> Result<Vec<(String, String)>> {
-    let who = crate::reports::Identity { session: caller.session.clone(), ..crate::reports::Identity::from_env() };
-    let work = crate::reports::work_refs(home, &who, option(options, "goal"), option(options, "loop"), option(options, "round"))?;
-    Ok([("goal", work.goal), ("loop", work.loop_id), ("round", work.round)].into_iter().filter(|(_, id)| !id.is_empty()).map(|(k, id)| (k.to_owned(), id)).collect())
-}
-
 fn new_note(home: &Path, options: &[(String, String)], caller: &Caller, stdin: &mut dyn Read) -> Result<PathBuf> {
     let title = option(options, "title").map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
     if title.is_empty() {
@@ -273,6 +264,11 @@ fn new_note(home: &Path, options: &[(String, String)], caller: &Caller, stdin: &
         Some(name) => file_name(name, kind)?,
         None => (notebook::safe_name(&title, "note"), if kind == Kind::Html { "html".to_owned() } else { "md".to_owned() }),
     };
+    let given = |name: &str| canvas_model::todos::WorkRefs::check(name, option(options, name).unwrap_or_default()).map_err(|e| anyhow::anyhow!(e));
+    let given = canvas_model::todos::WorkRefs { goal: given("goal")?, round: given("round")?, loop_id: given("loop")? };
+    // The session is the caller's; the step and the loop are the environment's.
+    let env = |name: &str| if name == "ATELIER_SESSION" { Some(caller.session.clone()) } else { crate::work_context::env(name) };
+    let work = crate::work_context::resolve(home, given, &env);
     let dirs = NoteDirs::of(home, caller);
     let note = NewNote {
         title,
@@ -281,7 +277,7 @@ fn new_note(home: &Path, options: &[(String, String)], caller: &Caller, stdin: &
         agent: Some(caller.agent.clone()).filter(|a| !a.is_empty()).or_else(|| dirs.agent.clone()),
         session: Some(caller.session.clone()).filter(|s| !s.is_empty()),
         created: crate::paths::rfc3339_now(),
-        extra: work_fields(home, options, caller)?,
+        extra: work.front_matter(),
     };
     let text = notebook::new_note_text(kind, &body, &note);
     crate::notebook::create_new(&dirs.dir(audience).join(folder), &stem, &ext, text.as_bytes())
@@ -542,5 +538,25 @@ mod tests {
         assert!(hidden[0]["rel"].as_str().unwrap().contains(".hidden"));
         assert!(internal(&["path"], &[]).unwrap_err().to_string().contains("note path does not take --internal"));
         std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn a_note_says_what_it_belongs_to() {
+        let home = std::env::temp_dir().join(format!("cc-notes-work-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        let options = |kind: &str, file: &Path| -> Vec<(String, String)> { [("title", "Plan"), (kind, file.to_str().unwrap()), ("goal", "BRD-001"), ("loop", "tests")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+        for (kind, body, expected) in [("md", "Text\n", ["goal: BRD-001", "loop: tests"]), ("html", "<html><head></head><body>x</body></html>", ["<meta name=\"canvas-goal\" content=\"BRD-001\">", "<meta name=\"canvas-loop\" content=\"tests\">"])] {
+            let file = home.join(format!("body.{kind}"));
+            std::fs::write(&file, body).unwrap();
+            let path = execute(&home, &["new"], &options(kind, &file), &[], &Caller::default(), &mut std::io::empty()).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(expected.iter().all(|e| text.contains(e)) && !text.contains("round"), "{text}");
+            let read = notebook::classify("plan", &notebook::note_meta(if kind == "md" { Kind::Markdown } else { Kind::Html }, &text), Place::Notes).work;
+            assert_eq!((read.goal.as_str(), read.round.as_str(), read.loop_id.as_str()), ("BRD-001", "", "tests"));
+        }
+        let mut long = options("md", &home.join("body.md"));
+        long[2].1 = "x".repeat(121);
+        assert!(execute(&home, &["new"], &long, &[], &Caller::default(), &mut std::io::empty()).unwrap_err().to_string().contains("--goal"));
+        let _ = std::fs::remove_dir_all(home);
     }
 }

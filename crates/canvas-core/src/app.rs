@@ -2379,7 +2379,10 @@ impl App {
             ServiceMsg::Placements { term, placements } => self.views.entry(term).or_default().set_placements(placements),
             ServiceMsg::Notification { term, title, body } => self.on_notification(&term, &title, &body),
             ServiceMsg::Reports { json } => self.on_reports(&json),
-            ServiceMsg::Works { json } => crate::works::data::on_works(self, &json),
+            ServiceMsg::Works { json } => {
+                crate::tasks::answered(self, &json);
+                crate::works::data::on_works(self, &json);
+            }
             ServiceMsg::Ready { .. }
             | ServiceMsg::Ready8 { .. }
             | ServiceMsg::Heartbeat { .. }

@@ -624,7 +624,7 @@ pub fn file_report(report: &Report, body: &str, routing: &Routing, date: &str) -
         agent: routing.agent_of(&report.source),
         session: Some(report.source.clone()),
         created: crate::paths::format_rfc3339_ms(report.created_ms),
-        extra: vec![("report".to_owned(), report.id.clone())],
+        extra: std::iter::once(("report".to_owned(), report.id.clone())).chain(report.work.front_matter()).collect(),
     };
     let text = notebook::new_note_text(kind, body, &note);
     let dir = folder.join(crate::doc::HUMAN_OUTPUTS).join("reports");
@@ -751,23 +751,31 @@ impl Identity {
     }
 }
 
-/// What a report or a note belongs to: the options, else what this session
-/// works on. A goal that no todo book has is refused.
+/// What a report or an ask belongs to: the options (`none`: nothing), else
+/// what this session works on ([`crate::work_context`]). A goal that no todo
+/// book has is refused.
 pub fn work_refs(home: &Path, who: &Identity, goal: Option<&str>, loop_id: Option<&str>, round: Option<&str>) -> Result<WorkRefs> {
-    let given = |option: Option<&str>, own: &str| option.map(str::trim).filter(|o| !o.is_empty()).unwrap_or(own).to_owned();
-    let mut work = WorkRefs { goal: given(goal, ""), loop_id: given(loop_id, &who.loop_id), round: given(round, &who.round) };
-    if work.goal.is_empty() && who.step.is_empty() && who.session.is_empty() {
-        return Ok(work);
+    use canvas_model::works::{ENV_LOOP, ENV_STEP};
+    let given = |option: Option<&str>| option.map(str::trim).unwrap_or_default().to_owned();
+    let env = |name: &str| match name {
+        ENV_STEP => Some(who.step.clone()),
+        ENV_LOOP => Some(who.loop_id.clone()),
+        "ATELIER_SESSION" => Some(who.session.clone()),
+        _ => None,
+    };
+    let (goal, round) = (given(goal), given(round));
+    let mut work = crate::work_context::resolve(home, WorkRefs { goal: goal.clone(), loop_id: given(loop_id), round: round.clone() }, &env);
+    if work.round.is_empty() && round.is_empty() {
+        work.round = who.round.clone();
     }
-    let books = crate::todos_cli::stored_books(home);
-    if !work.goal.is_empty() {
-        if !books.iter().any(|b| b.todo(&work.goal).is_some_and(|t| t.level == Level::Goal)) {
-            bail!("--goal {}: there is no goal with this id (list them with `atelier todo list`)", work.goal);
-        }
-        return Ok(work);
+    let books = || crate::todos_cli::stored_books(home);
+    if goal.is_empty() && work.goal.is_empty() && !(who.step.is_empty() && who.session.is_empty()) {
+        // The step may be on another canvas than the one opened last.
+        let claimed = |b: &TodoBook| b.claimed_by_session(&who.session).map(|t| t.id.clone());
+        work.goal = books().iter().find_map(|b| goal_of(b, &who.step).or_else(|| goal_of(b, &claimed(b)?))).unwrap_or_default();
+    } else if !goal.is_empty() && !work.goal.is_empty() && !books().iter().any(|b| b.todo(&work.goal).is_some_and(|t| t.level == Level::Goal)) {
+        bail!("--goal {}: there is no goal with this id (list them with `atelier todo list`)", work.goal);
     }
-    let claimed = |b: &TodoBook| b.todos.iter().find(|t| !who.session.is_empty() && t.claimed_by.as_ref().is_some_and(|c| c.by.session.as_deref() == Some(&who.session))).map(|t| t.id.clone());
-    work.goal = books.iter().find_map(|b| goal_of(b, &who.step).or_else(|| goal_of(b, &claimed(b)?))).unwrap_or_default();
     Ok(work)
 }
 
@@ -1355,6 +1363,11 @@ mod tests {
         assert!(again.ends_with("2026-10-31-q3-plan-review-2.md"));
         assert_eq!(canvas_model::notebook::markdown_meta(&std::fs::read_to_string(&again).unwrap()).get("agent"), Some("opencode"));
         assert_eq!(canvas_model::notebook::markdown_meta(&std::fs::read_to_string(&note).unwrap()).get("agent"), None);
+        // What it belongs to is front matter too; without ids no key is written.
+        let work = canvas_model::todos::WorkRefs { goal: "BRD-001".into(), loop_id: "tests".into(), ..Default::default() };
+        let filed = std::fs::read_to_string(file_report(&Report { work, ..report.clone() }, "body", &routing, "2026-10-31").unwrap().unwrap()).unwrap();
+        let meta = canvas_model::notebook::markdown_meta(&filed);
+        assert_eq!((meta.get("goal"), meta.get("round"), meta.get("loop")), (Some("BRD-001"), None, Some("tests")), "{filed}");
         let untitled = Report { title: "???".into(), ..report.clone() };
         assert!(file_report(&untitled, "x", &routing, "2026-10-31").unwrap().unwrap().ends_with("2026-10-31-report.md"));
         assert_eq!(file_report(&Report { format: Format::Message, ..report.clone() }, "x", &routing, "d").unwrap(), None);

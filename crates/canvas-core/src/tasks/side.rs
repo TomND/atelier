@@ -47,12 +47,12 @@ pub(crate) fn rows(app: &App, book: &TodoBook) -> Vec<Row> {
     let filter = filter(app);
     let mut rows = Vec::new();
     // NEEDS YOU.
-    let needs: Vec<_> = book.needs_you(|s| book::session_gone(app, s)).into_iter().filter(|n| filter.matches(n.todo)).collect();
+    let needs: Vec<_> = book.needs_you(crate::paths::now_ms(), |s| book::session_gone(app, s)).into_iter().filter(|n| filter.matches(n.todo)).collect();
     rows.push(Row::Head { text: "NEEDS YOU".into(), count: needs.len(), gold: !needs.is_empty() });
     for need in &needs {
         let (mark, color, note) = match need.need {
             Need::Proposed => ("◇", ATTENTION, "proposed".to_owned()),
-            Need::InReview => ("◎", BLUE, "in review".to_owned()),
+            Need::InReview => ("◎", BLUE, if need.todo.level.peoples() { "look at it" } else { "in review" }.to_owned()),
             Need::StaleClaim => ("⚠", NEGATIVE, format!("{} gone", book::session_name(app, need.todo))),
         };
         rows.push(todo_row(need.todo, Some((mark, color)), 0, note));
@@ -217,7 +217,7 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
                 hits.push((rect, Hit::Do(Action::ViewSession(id.clone()))));
             }
             Row::Board { id, depth } => {
-                if let Some((board, open)) = b.and_then(|b| b.board(id).map(|x| (x, b.todos.iter().filter(|t| t.board == *id && t.status.open()).count()))) {
+                if let Some((board, open)) = b.and_then(|b| b.board(id).map(|x| (x, b.todos.iter().filter(|t| t.board == *id && t.status.open() && t.archived_ms.is_none()).count()))) {
                     let color = crate::paint::GROUP_COLORS[board.color as usize % crate::paint::GROUP_COLORS.len()];
                     let label = if *depth == 0 { format!("▦ {} · {}", board.name, board.prefix) } else { format!("  └ {}", board.name) };
                     let count = format!("{open}");

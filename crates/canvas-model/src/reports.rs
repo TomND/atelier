@@ -339,6 +339,7 @@ impl Submission {
                 }
             }
         }
+        self.work.validate().map_err(|e| anyhow::anyhow!(e))?;
         if self.links.len() > MAX_LINKS {
             bail!("a report carries at most {MAX_LINKS} links ({} given)", self.links.len());
         }

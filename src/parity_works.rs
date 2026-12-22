@@ -1,5 +1,5 @@
 //! The parity suite's checks of the Factory space on the sandbox canvas
-//! (rows 65, 65c): the sandbox's group has a `factory.yaml` that nobody
+//! (rows 66, 66c): the sandbox's group has a `factory.yaml` that nobody
 //! approved, so the page shows the group's own work and offers the file. No
 //! factory runs in the sandbox; a page with one is in the self-test (the
 //! demo's) and in the snapshots `works-*`.
@@ -44,7 +44,7 @@ fn screens(gui: &mut Gui) -> Result<()> {
 }
 
 pub(super) fn rows(sb: &Sandbox, gui: &mut Gui, rows: &mut Vec<Row>) {
-    check(rows, "65", "New: the Factory space (Ctrl+4): a group's calm page and working view, every screen from the sidebar, a factory.yaml that waits for approval; looking starts nothing", "factory_page_calm_and_working", || {
+    check(rows, "66", "New: the Factory space (Ctrl+4): a group's calm page and working view, every screen from the sidebar, a factory.yaml that waits for approval; looking starts nothing", "factory_page_calm_and_working", || {
         write_file(sb)?;
         let before = launches(sb);
         gui.canvas_focus()?;
@@ -58,7 +58,7 @@ pub(super) fn rows(sb: &Sandbox, gui: &mut Gui, rows: &mut Vec<Row>) {
 }
 
 pub(super) fn late_rows(sb: &Sandbox, rows: &mut Vec<Row>) {
-    check(rows, "65c", "New: the Factory space in remote mode: the page through the service (--remote loopback)", "remote_factory_page", || {
+    check(rows, "66c", "New: the Factory space in remote mode: the page through the service (--remote loopback)", "remote_factory_page", || {
         write_file(sb)?;
         let before = launches(sb);
         let mut gui = sb.start(&["--remote", "loopback"], "gui-remote-works.log")?;

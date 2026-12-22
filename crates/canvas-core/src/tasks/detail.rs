@@ -3,13 +3,13 @@
 //! pickers, the actions, proposal, checklist, body, links, relations and
 //! log. With nothing selected the pane shows the selected board and the keys.
 
-use canvas_model::todos::{LinkKind, LogKind, Status, Todo, TodoBook, TodoOp, TodoUpdate};
+use canvas_model::todos::{DoneState, Level, LinkKind, LogKind, Status, Todo, TodoBook, TodoOp, TodoUpdate, VerdictKind};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
 use super::book::{self, book, type_color, type_glyph};
-use super::{Action, Ask, Hit};
+use super::{Action, Ask, Hit, View, canvas, people, views};
 use crate::app::App;
 use crate::dialogs::Hit as AppHit;
 use crate::input::MouseEventKind;
@@ -183,7 +183,7 @@ pub fn draw_info(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u1
     let width = area.width.saturating_sub(4) as usize;
     let mut out = Out { rows: Vec::new(), width };
     let board = app.tasks.board.clone().or_else(|| book(app).and_then(|b| b.boards.iter().find(|x| x.parent.is_none())).map(|x| x.id.clone()));
-    if let Some(bv) = board.as_deref().and_then(|id| book(app).and_then(|b| b.board_view(id))) {
+    if let Some(bv) = board.as_deref().and_then(|id| book(app).and_then(|b| b.board_view(id, canvas::filter(app).levels()))) {
         let board = bv.board;
         out.line(vec![seg(format!("▦ {}", board.name), bold(TEXT)), seg(format!(" · {}", board.prefix), fg(MUTED)), seg("  ", fg(TEXT)), link(" ≡ ", fg(GRAY).bg(PANEL_HI), act(Action::BoardMenu(board.id.clone())))]);
         let (done, all) = bv.progress();
@@ -193,7 +193,7 @@ pub fn draw_info(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u1
         out.field("Agents", vec![seg(match board.policy.agent_adds {
             canvas_model::todos::AddPolicy::Direct => "add todos directly",
             canvas_model::todos::AddPolicy::Proposed => "propose todos",
-        }, fg(TEXT)), seg(if board.policy.agents_may_close { ", may close them" } else { ", never close them" }, fg(TEXT))]);
+        }, fg(TEXT))]);
         if app.bus.vm.is_some() {
             out.field("Sessions", vec![seg(if board.policy.start_on_vm { format!("start on a {} VM", crate::vms::VM_GLYPH) } else { "start on this machine".to_owned() }, fg(TEXT))]);
         }
@@ -215,22 +215,51 @@ pub fn draw_info(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u1
         out.wrap(if book(app).is_some() { "No board selected." } else { "The todo boards are not loaded yet." }, fg(MUTED), None);
     }
     out.head("KEYS", None);
-    for (keys, what) in [
-        ("Click · arrows", "select a card (details here)"),
-        ("Enter · Space", "details · peek"),
-        ("Drag a card", "another column, lane, board, place"),
-        ("N · A · D · Del", "new · accept · decline · cancel"),
-        ("E · R", "edit body · rename"),
-        ("Drag title · ◢", "move · resize a board"),
-        ("Wheel · Ctrl+arrows", "pan (Shift+wheel: sideways)"),
-        ("+ - · Alt+wheel · F", "zoom · fit all boards"),
-        ("/ · right-click", "filter · menus"),
-    ] {
-        out.line(vec![seg(format!("{:<20}", app.key_policy.label(keys)), fg(TEXT)), seg(what, fg(MUTED))]);
+    let keys: &[(&str, &str)] = match views::shown(app) {
+        Some(View::People) => &[
+            ("1 2 3 4", "People · Agents · Intake · Sources"),
+            ("Up · Down · Enter", "select · details here"),
+            ("A · X", "accept as done · not right"),
+            ("N · G", "new request · new goal"),
+            ("Shift+Up · Down", "move a goal"),
+            ("E · R · Del", "edit body · rename · cancel"),
+            ("/ · right-click", "filter · menus"),
+        ],
+        Some(View::Intake) => &[
+            ("1 2 3 4", "People · Agents · Intake · Sources"),
+            ("Up · Down · Enter", "select · details here"),
+            ("A · L", "accept · not now (7 days)"),
+            ("M · D", "merge · decline"),
+            ("/ · right-click", "filter · menus"),
+        ],
+        Some(View::Sources) => &[
+            ("1 2 3 4", "People · Agents · Intake · Sources"),
+            ("Up · Down · Enter", "select · its tickets"),
+            ("C · K", "connect · check now"),
+            ("B · S", "send back · sort"),
+            ("U", "use a ticket: makes a request"),
+        ],
+        Some(View::Agents) | None => BOARD_KEYS,
+    };
+    for (keys, what) in keys {
+        out.line(vec![seg(format!("{:<20}", app.key_policy.label(keys)), fg(TEXT)), seg(*what, fg(MUTED))]);
     }
     paint(app, buf, area, out);
     None
 }
+
+/// The keys of the board.
+const BOARD_KEYS: &[(&str, &str)] = &[
+    ("Click · arrows", "select a card (details here)"),
+    ("Enter · Space", "details · peek"),
+    ("Drag a card", "another column, lane, board, place"),
+    ("N · A · D · Del", "new · accept · decline · cancel"),
+    ("E · R", "edit body · rename"),
+    ("Drag title · ◢", "move · resize a board"),
+    ("Wheel · Ctrl+arrows", "pan (Shift+wheel: sideways)"),
+    ("+ - · Alt+wheel · F", "zoom · fit all boards"),
+    ("/ · right-click", "filter · menus"),
+];
 
 /// A todo's details.
 fn todo_lines(app: &App, b: &TodoBook, todo: &Todo, out: &mut Out) {
@@ -239,6 +268,11 @@ fn todo_lines(app: &App, b: &TodoBook, todo: &Todo, out: &mut Out) {
     let status = b.root(&todo.board).map(|r| r.status_name(todo.status)).unwrap_or_else(|| todo.status.label().to_owned());
     // The header: id, type, blocker; its menu and close.
     let mut head = vec![seg(format!("{} ", type_glyph(todo.kind)), bold(color)), seg(id.clone(), bold(TEXT)), seg(format!(" · {}", todo.kind.word()), fg(GRAY))];
+    let levels = views::shown(app).is_some();
+    let peoples = levels && matches!(todo.level, Level::Goal | Level::Request);
+    if levels {
+        head.push(seg(format!(" · {}", todo.level.word()), fg(ACCENT)));
+    }
     if todo.blocker {
         head.push(seg(" · ‼ blocker", bold(NEGATIVE)));
     }
@@ -249,6 +283,9 @@ fn todo_lines(app: &App, b: &TodoBook, todo: &Todo, out: &mut Out) {
     head.push(link(" ✕ ", fg(GRAY).bg(PANEL_HI), act(Action::CloseDetail)));
     out.line(head);
     out.wrap(&todo.title, bold(TEXT), Some(act(Action::Ask(Ask::RenameTodo(id.clone())))));
+    if levels {
+        asked_lines(todo, out);
+    }
     out.blank();
     let picker = |text: String, action: Action| link(format!("{text} ▾"), fg(TEXT).bg(PANEL_HI), act(action));
     let status_style = if todo.status == Status::Proposed { bold(ATTENTION) } else { fg(TEXT) };
@@ -265,6 +302,15 @@ fn todo_lines(app: &App, b: &TodoBook, todo: &Todo, out: &mut Out) {
         None => lane.name.clone(),
     });
     out.field("Board", vec![link(lane.unwrap_or_else(|| todo.board.clone()), fg(ACCENT), act(Action::OpenBoard(todo.board.clone())))]);
+    if levels && todo.level != Level::Goal {
+        let label = if peoples { "Goal" } else { "For" };
+        let change = link(" change… ", fg(ACCENT).bg(PANEL_HI), act(Action::ChangeGoal(id.clone())));
+        out.field(label, match todo.parent.as_deref().map(|p| (p, b.todo(p))) {
+            Some((_, Some(parent))) => vec![link(format!("{} {}", parent.id, truncate(&parent.title, out.width.saturating_sub(32))), fg(ACCENT), Hit::Todo(parent.id.clone())), seg(" ", fg(TEXT)), change],
+            Some((gone, None)) => vec![seg(format!("{gone} (gone) "), fg(MUTED)), change],
+            None => vec![seg("none ", fg(TEXT)), change],
+        });
+    }
     if let Some(claim) = &todo.claimed_by {
         let name = book::session_name(app, todo);
         let mut value = match claim.by.session.clone() {
@@ -296,12 +342,30 @@ fn todo_lines(app: &App, b: &TodoBook, todo: &Todo, out: &mut Out) {
     out.blank();
     let (proposal, closed) = (todo.status == Status::Proposed, todo.status.closed());
     let mut buttons: Vec<(String, Hit, bool)> = Vec::new();
-    if proposal {
+    if proposal && levels {
+        let other = if peoples { ("Accept as step", Level::Step) } else { ("Accept as request", Level::Request) };
+        buttons.push(("Accept".into(), act(Action::AcceptAs { id: id.clone(), level: None }), true));
+        buttons.push((other.0.into(), act(Action::AcceptAs { id: id.clone(), level: Some(other.1) }), false));
+        buttons.push(("Not now".into(), act(Action::NotNow(id.clone())), false));
+        buttons.push(("Merge…".into(), act(Action::MergeInto(id.clone())), false));
+        buttons.push(("Decline…".into(), act(Action::Ask(Ask::Decline(id.clone()))), false));
+    } else if proposal {
         buttons.push(("Accept".into(), op(TodoOp::Accept { id: id.clone(), status: None }), true));
         buttons.push(("Decline".into(), op(TodoOp::Decline { id: id.clone(), reason: None }), false));
     }
+    let judge = levels && !proposal && !closed && (peoples || b.waits_for_verdict(todo));
+    if judge {
+        buttons.push(("Accept as done".into(), act(Action::Accept(id.clone())), true));
+        buttons.push(("Not right…".into(), act(Action::NotRight(id.clone())), false));
+        if todo.level == Level::Request {
+            buttons.push(("Change goal…".into(), act(Action::ChangeGoal(id.clone())), false));
+        }
+        if todo.level == Level::Goal {
+            buttons.push(("New request".into(), act(Action::NewRequest(Some(id.clone()))), false));
+        }
+    }
     if !proposal && !closed {
-        buttons.push(("Start a session on this…".into(), act(Action::StartSession(id.clone())), !proposal));
+        buttons.push(("Start a session on this…".into(), act(Action::StartSession(id.clone())), !judge));
         // Only with a VM pack: VM sessions are optional.
         if app.bus.vm.is_some() {
             buttons.push(("Start on VM…".into(), act(Action::StartOnVm(id.clone())), false));
@@ -314,7 +378,8 @@ fn todo_lines(app: &App, b: &TodoBook, todo: &Todo, out: &mut Out) {
     if todo.claimed_by.is_some() {
         buttons.push(("Release".into(), op(TodoOp::Release { id: id.clone() }), false));
     }
-    if !proposal && !closed {
+    // The result of a goal or request is accepted, not closed by hand.
+    if !proposal && !closed && !peoples {
         buttons.push(("Done".into(), op(TodoOp::Done { id: id.clone(), note: None, proof: vec![] }), false));
     }
     if !closed {
@@ -324,7 +389,100 @@ fn todo_lines(app: &App, b: &TodoBook, todo: &Todo, out: &mut Out) {
         buttons.push(("Reopen".into(), op(TodoOp::Reopen { id: id.clone() }), false));
     }
     out.buttons(buttons);
+    if levels {
+        chain_lines(b, todo, out);
+    }
     more_lines(app, b, todo, out);
+}
+
+/// Whose words a todo holds, and how to try the result.
+fn asked_lines(todo: &Todo, out: &mut Out) {
+    if let Some(asked) = &todo.requested_by {
+        if !asked.words.trim().is_empty() {
+            out.blank();
+            out.wrap(&format!("“{}”", asked.words.trim()), fg(TEXT), None);
+        }
+        let from: Vec<&str> = [asked.person.as_str(), asked.source.as_str()].into_iter().filter(|t| !t.is_empty()).collect();
+        let mut line = vec![seg(from.join(" · "), fg(MUTED))];
+        if crate::links::is_url(&asked.link) {
+            line.push(seg(" ", fg(TEXT)));
+            line.push(link(format!("↗ {}", asked.link), fg(BLUE).add_modifier(Modifier::UNDERLINED), act(Action::OpenUrl(asked.link.clone()))));
+        }
+        out.line(line);
+    }
+    if !todo.created_by.is_person() && todo.requested_by.is_some() {
+        out.line(vec![seg(format!("recorded by {}", todo.created_by.label()), fg(MUTED))]);
+    }
+    if let Some(ticket) = &todo.origin {
+        let state = if ticket.missing { " · the source no longer has it" } else if ticket.not_sent { " · not sent back yet" } else { "" };
+        out.line(vec![seg(format!("ticket {}{state}", ticket.key), fg(MUTED))]);
+    }
+    if let Some(try_it) = &todo.try_it {
+        out.blank();
+        out.wrap(&format!("Try it: {try_it}"), bold(TEXT), Some(act(Action::Ask(Ask::TryIt(todo.id.clone())))));
+    }
+}
+
+/// What it is done by: the lines of a goal, its requests and steps, the
+/// proofs and the last verdict.
+fn chain_lines(b: &TodoBook, todo: &Todo, out: &mut Out) {
+    let id = &todo.id;
+    let checked = |by: bool| if by { "checked by Atelier" } else { "not checked by Atelier" };
+    if let Some(verdict) = &todo.verdict {
+        let (mark, word, style) = match verdict.kind {
+            VerdictKind::Good => ("✓", "good", bold(ACCENT)),
+            VerdictKind::NotRight => ("✗", "not right", bold(NEGATIVE)),
+            VerdictKind::Unknown => ("?", "unknown", bold(GRAY)),
+        };
+        out.head("LAST VERDICT", None);
+        out.line(vec![seg(format!("{mark} {word}"), style), seg(format!(" · {} · {}", verdict.by.label(), date(verdict.ms)), fg(MUTED))]);
+        if !verdict.comment.is_empty() {
+            out.wrap(&verdict.comment, fg(TEXT), None);
+        }
+    }
+    if todo.level == Level::Goal {
+        let proven = todo.done_when.iter().filter(|l| l.state == DoneState::Proven).count();
+        out.head(&format!("DONE WHEN {proven}/{}", todo.done_when.len()), Some(("+ add", act(Action::Ask(Ask::AddDone(id.clone()))))));
+        for line in &todo.done_when {
+            let (mark, word) = match line.state {
+                DoneState::Open => ("○", "open"),
+                DoneState::Partly => ("◐", "partly"),
+                DoneState::Proven => ("✓", "proven"),
+                DoneState::Unknown => ("?", "unknown"),
+            };
+            out.wrap(&format!("{mark} {word}: {}", line.text), fg(TEXT), None);
+            if let Some(proof) = &line.proof {
+                out.wrap(&format!("  {} {} · {}", proof.kind, proof.target, checked(proof.checked())), fg(MUTED), None);
+            }
+        }
+    }
+    let mut children: Vec<&Todo> = b.todos.iter().filter(|t| t.parent.as_deref() == Some(id.as_str())).collect();
+    children.sort_by_key(|t| (t.level == Level::Step, t.status.closed(), t.created_ms));
+    let (requests, steps): (Vec<&Todo>, Vec<&Todo>) = children.into_iter().partition(|t| t.level == Level::Request);
+    for (title, list) in [("REQUESTS", requests), ("STEPS", steps)] {
+        if list.is_empty() {
+            continue;
+        }
+        let done = list.iter().filter(|t| t.status == Status::Done).count();
+        let all = list.iter().filter(|t| !matches!(t.status, Status::Canceled | Status::Proposed)).count();
+        out.head(&format!("{title} {done}/{all}"), None);
+        for child in list.iter().take(60) {
+            let (mark, word) = people::state(child, people::steps(b, &child.id));
+            let archived = if child.archived_ms.is_some() { " · in the archive" } else { "" };
+            out.line(vec![seg(format!("{mark} "), fg(GRAY)), link(child.id.clone(), bold(ACCENT), Hit::Todo(child.id.clone())), seg(format!(" {}", truncate(&child.title, out.width.saturating_sub(24))), fg(TEXT)), seg(format!(" · {word}{archived}"), fg(MUTED))]);
+        }
+        if list.len() > 60 {
+            out.line(vec![seg(format!("… {} more", list.len() - 60), fg(MUTED))]);
+        }
+    }
+    if !todo.proof.is_empty() {
+        out.head("PROOF", None);
+        for proof in &todo.proof {
+            let hit = crate::links::is_url(&proof.target).then(|| act(Action::OpenUrl(proof.target.clone())));
+            out.wrap(&format!("{} {}", proof.kind, proof.target), fg(TEXT), hit);
+            out.line(vec![seg(format!("  {}", checked(proof.checked())), fg(MUTED))]);
+        }
+    }
 }
 
 /// The proposal, checklist, body, links, relations and log.
