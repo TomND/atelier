@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use super::engine::{Factory, Tick};
 use super::lock::{Engine, Held, Owner};
 use super::outward::StatusFile;
-use super::world::{Outside, Store, World, to_approve};
+use super::world::{Others, Outside, Store, World, to_approve};
 use super::{Registration, connected, dir, now_ms, root, set_connected, spawn};
 
 /// Requests whose answers are kept.
@@ -110,6 +110,8 @@ pub struct Host {
     instance: String,
     service: Arc<dyn Service>,
     factories: BTreeMap<String, (Registration, One)>,
+    /// The last known use of resources of each factory: id → until (0: until its run ends).
+    uses: BTreeMap<String, BTreeMap<String, u64>>,
     /// Why the list cannot be read: then nothing runs.
     unlisted: Option<(String, u64)>,
     answers: Store<Vec<(String, Reply)>>,
@@ -123,7 +125,7 @@ pub struct Host {
 impl Host {
     pub fn new(home: &Path, exe: &Path, instance: &str, service: Arc<dyn Service>) -> Host {
         let (answers, _) = Store::open(root(home).join("answers.json"));
-        let mut host = Host { home: home.to_owned(), exe: exe.to_owned(), instance: instance.to_owned(), service, factories: BTreeMap::new(), unlisted: None, answers, watch: String::new(), busy: Arc::default(), started: Instant::now() };
+        let mut host = Host { home: home.to_owned(), exe: exe.to_owned(), instance: instance.to_owned(), service, factories: BTreeMap::new(), uses: BTreeMap::new(), unlisted: None, answers, watch: String::new(), busy: Arc::default(), started: Instant::now() };
         host.list();
         host
     }
@@ -208,6 +210,7 @@ impl Host {
             }
         }
         if let One::Runs(mut open) = one {
+            open.factory.hands().others(self.others(clock.wall_ms));
             let ran = catch_unwind(AssertUnwindSafe(|| {
                 step(&reg, &mut open, &clock);
                 open
@@ -222,7 +225,25 @@ impl Host {
                 self.service.log(&format!("factory {key}: {why}"));
             }
         }
+        if let One::Runs(open) = &one {
+            // One that is held keeps what it had: its runs can still live.
+            self.uses.insert(key.to_owned(), uses(open.factory.state()));
+        }
         self.factories.insert(key.to_owned(), (reg, one));
+    }
+
+    /// What the factories use that are in the list now (the one that asks is not).
+    fn others(&self, now_ms: u64) -> Others {
+        let mut others = Others::default();
+        for (key, (reg, _)) in &self.factories {
+            match self.uses.get(key) {
+                Some(uses) => others.used.extend(uses.iter().filter(|(_, until)| **until == 0 || **until > now_ms).map(|(id, _)| (id.clone(), format!("the factory {}", reg.name)))),
+                // It did not run in this service yet.
+                None if spawn::may_live(&dir(&self.home, key)) => others.unknown = Some(format!("the factory {}, perhaps", reg.name)),
+                None => {}
+            }
+        }
+        others
     }
 
     /// An event on the bus, for the loops of its group.
@@ -547,6 +568,11 @@ fn health(open: &Open) -> Vec<String> {
     lines
 }
 
+/// The resources that a run or a person of this factory has.
+fn uses(state: &KeeperState) -> BTreeMap<String, u64> {
+    state.resources.iter().filter(|(_, rec)| rec.run.is_some() || rec.owner_until_ms.is_some()).map(|(id, rec)| (id.clone(), if rec.run.is_some() { 0 } else { rec.owner_until_ms.unwrap_or_default() })).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -685,6 +711,35 @@ mod tests {
         assert_eq!((third.views()[0].reg.key.clone(), third.views()[0].state), (key.clone(), RunState::Idle));
         assert!(third.op("d", &Op::Disconnect { factory: key }, &Via::Window, &Actor::human(), "c1").ok);
         assert!(!third.any() && connected(&desks.temp.join("home")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn two_factories_share_one_screen() {
+        let desks = desks("host-screen");
+        for group in ["g1", "g2"] {
+            std::fs::write(desks.temp.join(group).join(".canvas").join(FILE), "name: Paint app\nresources:\n  - { id: screen, name: The screen }\n").unwrap();
+        }
+        let mut host = host(&desks);
+        let (one, two) = (connect(&mut host, &desks, "g1"), connect(&mut host, &desks, "g2"));
+        host.tick();
+        assert_eq!(host.others(now_ms()), Others::default());
+        let until = now_ms() + 60_000;
+        let reply = host.op("claim", &control(&one, ControlAct::Claim { resource: "screen".into(), until_ms: until }), &Via::Window, &Actor::human(), "c1");
+        assert!(reply.ok, "{reply:?}");
+        assert!(host.others(now_ms()).used["screen"].contains("Paint"));
+        assert!(host.others(until + 1).used.is_empty(), "a claim ends by its time");
+        // Also while the factory itself does not run.
+        desks.desks["g1"].panics.store(true, Ordering::Relaxed);
+        host.tick();
+        assert_eq!(host.views().iter().find(|view| view.reg.key == one).unwrap().state, RunState::Failed);
+        assert!(host.others(now_ms()).used.contains_key("screen"));
+        // One that never ran here, and has the record of a live run.
+        host.uses.remove(&two);
+        assert_eq!(host.others(now_ms()).unknown, None);
+        let live = dir(&desks.temp.join("home"), &two).join("live");
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::write(live.join("r1.json"), "{").unwrap();
+        assert!(host.others(now_ms()).unknown.is_some());
     }
 
     #[test]

@@ -180,6 +180,8 @@ pub struct World {
     hashed: Mutex<Option<Hashed>>,
     /// What is different from the approved file, readable.
     different: Mutex<Vec<String>>,
+    /// What other factories of this service use.
+    others: Mutex<Others>,
     /// The looks at the folder before and after the runs of makers.
     looks: Arc<Mutex<Looks>>,
     /// Conversation ids by run.
@@ -207,6 +209,7 @@ impl World {
             slow: Arc::default(),
             hashed: Mutex::default(),
             different: Mutex::default(),
+            others: Mutex::default(),
             looks: Arc::default(),
             sessions: Mutex::default(),
             older: a.into_iter().chain(b).map(|why| format!("An older version of a file is used: {why}")).collect(),
@@ -217,6 +220,24 @@ impl World {
 
     fn place(&self) -> Place<'_> {
         Place { home: &self.home, key: &self.reg.key, folder: &self.folder }
+    }
+
+    /// Before each tick: what other factories use.
+    pub fn others(&self, others: Others) {
+        *lock(&self.others) = others;
+    }
+
+    /// The resources of `file`. One that nobody looked at yet is not free.
+    fn resources(&self, file: &EngineFile, measured: &BTreeMap<String, ResourceFact>) -> BTreeMap<String, ResourceFact> {
+        let others = lock(&self.others);
+        let of = |id: &String| {
+            let mut fact = measured.get(id).cloned().unwrap_or_else(|| ResourceFact { outside: Some("somebody, perhaps: nobody looked yet".into()), ready: None });
+            if let Some(by) = others.used.get(id).or(others.unknown.as_ref()) {
+                fact.outside = Some(by.clone());
+            }
+            (id.clone(), fact)
+        };
+        file.more.resources.keys().map(of).collect()
     }
 
     /// All that the core does not get from the engine itself.
@@ -247,7 +268,7 @@ impl World {
             sessions: self.conversations(state),
             seen,
             guards: slow.guards.clone(),
-            resources: slow.resources.clone(),
+            resources: self.resources(&now.file, &slow.resources),
             meters: slow.meters.clone(),
             stop: self.stop(),
             asks: self.asks.get()?,
@@ -742,6 +763,16 @@ fn read_text(path: &Path) -> Result<String, String> {
 
 const GB: f64 = (1u64 << 30) as f64;
 
+/// The resources that other factories use: equal ids are one resource.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Others {
+    /// Resource → who has it.
+    pub used: BTreeMap<String, String>,
+    /// A factory with live runs of which nobody can say what they use: then
+    /// it can be any resource.
+    pub unknown: Option<String>,
+}
+
 fn measured(file: &EngineFile, folder: &Path, dir: &Path, active: &[PathBuf], meters: bool) -> Slow {
     let mut new = Slow::default();
     let run = |program: &Program| {
@@ -931,7 +962,7 @@ mod tests {
             panic!("{first:?}");
         }
         let id = lock(&t.desk.book).todos[0].id.clone();
-        let done = effect("d1", What::Todo(vec![TodoOp::Done { id: id.clone(), note: None, proof: vec![] }]));
+        let done = effect("accepted:d1", What::Todo(vec![TodoOp::Done { id: id.clone(), note: None, proof: vec![] }]));
         assert_eq!((t.world.apply(&done), t.world.apply(&done)), (Applied::Done, Applied::Done));
         assert!(matches!(t.world.apply(&effect("d2", What::Todo(vec![TodoOp::Done { id: "PNT-99".into(), note: None, proof: vec![] }]))), Applied::Refused(_)));
         *lock(&t.desk.away) = true;
@@ -1013,6 +1044,21 @@ mod tests {
         }
         assert!(factory.state().runs.is_empty() && !factory.state().approved);
         assert!(t.temp.join("home").join("works").join("paint-app-1").join("state.json").is_file());
+    }
+
+    #[test]
+    fn a_resource_that_nobody_looked_at_or_that_another_factory_uses_is_not_free() {
+        let t = test("world-resource");
+        let file = file::parse("name: Paint app\nresources:\n  - { id: screen, name: The screen }\n  - { id: phone, name: The phone }\n").file.unwrap();
+        assert_eq!(file.more.resources.len(), 2);
+        assert!(t.world.resources(&file, &BTreeMap::new()).values().all(|fact| fact.outside.is_some()));
+        let free: BTreeMap<String, ResourceFact> = ["screen", "phone"].map(|id| (id.to_owned(), ResourceFact::default())).into();
+        assert_eq!(t.world.resources(&file, &free), free);
+        t.world.others(Others { used: [("screen".to_owned(), "Todo bot".to_owned())].into(), unknown: None });
+        let now = t.world.resources(&file, &free);
+        assert_eq!((now["screen"].outside.as_deref(), now["phone"].outside.as_deref()), (Some("Todo bot"), None));
+        t.world.others(Others { used: BTreeMap::new(), unknown: Some("Todo bot".into()) });
+        assert!(t.world.resources(&file, &free).values().all(|fact| fact.outside.is_some()));
     }
 
     #[test]

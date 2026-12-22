@@ -189,6 +189,12 @@ pub(super) fn record_path(dir: &Path) -> PathBuf {
     dir.parent().and_then(Path::parent).unwrap_or(dir).join(LIVE).join(name)
 }
 
+/// Whether a run of the factory in `dir` can live: it has a record, or nobody
+/// can read whether it has one.
+pub fn may_live(dir: &Path) -> bool {
+    entries(&dir.join(LIVE)).map_or(true, |records| !records.is_empty())
+}
+
 /// Makes the folder of a run: the prompt first, `run.json` last and whole.
 /// A folder that somebody has claimed is refused.
 pub fn prepare(dir: &Path, spec: &RunSpec, prompt: &str) -> io::Result<()> {
