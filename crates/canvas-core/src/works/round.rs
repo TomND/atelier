@@ -150,7 +150,9 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         }
         if !page.ready.is_empty() {
             rows.gap();
-            rows.links(&format!("{} more results are ready, outside a round.", page.ready_total.max(page.ready.len() as u32)), vec![("open", show(Screen::Needs, ""))]);
+            let n = page.ready_total.max(page.ready.len() as u32);
+            let words = if n == 1 { "1 more result is ready, outside a round.".to_owned() } else { format!("{n} more results are ready, outside a round.") };
+            rows.links(&words, vec![("open", show(Screen::Needs, ""))]);
         }
         rows
     };

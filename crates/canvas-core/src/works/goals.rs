@@ -58,7 +58,8 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         left.item(Item {
             id: goal.id.clone(),
             tone: if goal.rests { Tone::Dim } else { Tone::Plain },
-            text: format!("{}. {}", i + 1, clean(&goal.title)),
+            glyph: ["1", "2", "3", "4", "5", "6", "7", "8", "9"].get(i).copied().unwrap_or("·"),
+            text: goal.title.clone(),
             detail: state(goal),
             open: Some(show(Screen::Goals, &goal.id)),
             ..Item::default()

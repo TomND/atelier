@@ -56,8 +56,8 @@ pub fn draw_tile(app: &App, page: &FactoryPage, tile: &TileView, width: u16) -> 
     }
     let mut rows = Rows::new(width);
     // The title in quotes: it is the factory's word, not the page's.
-    let title = truncate(&clean(&tile.title), (width as usize).saturating_sub(34).max(10));
-    rows.framed(format!("tile:{}", tile.id), &format!("\"{title}\" from this factory, {age}"), inner);
+    let title = truncate(&clean(&tile.title), (width as usize).saturating_sub(28).max(10));
+    rows.framed(format!("tile:{}", tile.id), &format!("\"{title}\" from this factory"), &age, inner);
     rows
 }
 

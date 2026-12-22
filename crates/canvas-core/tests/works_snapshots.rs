@@ -206,7 +206,7 @@ fn a_file_that_waits_for_approval() {
     page.unconnected = vec![Unconnected {
         group: "g-digest".into(),
         name: "Weekly digest".into(),
-        path: r"C:\work\digest\factory.yaml".into(),
+        path: r"C:\work\digest\.canvas\factory.yaml".into(),
         fingerprint: "f1".into(),
         parts: vec!["Program: python digest.py --week".into(), r"Folder: C:\work\digest".into(), "Control: Hold new work (creates HOLD)".into()],
         findings: vec![Finding { line: 9, text: "write why this loop exists".into(), ..Default::default() }],
@@ -240,6 +240,11 @@ fn the_inbox_of_a_factory() {
     show(&mut app, Screen::Outbox, "");
     check_at("outbox-filed", &mut app, BIG);
     app.switch_space(Space::Canvas);
+    // The inbox has the real clock.
+    if let Some(inbox) = app.reports.inbox.as_mut() {
+        let at = canvas_core::paths::now_ms() - 7_200_000;
+        inbox.reports.iter_mut().for_each(|r| (r.created_ms, r.stored_ms) = (at, at));
+    }
     app.doc.ui.sidebar_visible = true;
     app.side_view = canvas_core::side::SideView::Reports;
     check_at("reports-inbox-factory", &mut app, BIG);

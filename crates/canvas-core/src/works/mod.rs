@@ -603,6 +603,10 @@ fn page_rows(app: &App, width: u16) -> rows::Rows {
     if matches!(data::condition(app), data::Condition::Offline { .. } | data::Condition::Waiting) {
         head.disarm(off.unwrap_or("There is no connection."));
     }
+    if let Some(why) = off.filter(|_| app.works.screen == Screen::Round) {
+        // The factory's own controls (Health, the working view) stay.
+        head.disarm(why);
+    }
     head.gap();
     if let Some(why) = off {
         head.heading(&data::said(app, page), None, None);

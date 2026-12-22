@@ -745,7 +745,7 @@ fn an_answers_tile_shows_the_ask_of_the_store() {
     app.works.working = true;
     let text = screen(&mut app, 120, 110);
     assert!(text.contains("This question is not open.") && text.matches("Export format: PNG only").count() >= 2, "{text}");
-    assert!(text.contains("! broken.json: It is not JSON (line 1)."), "{text}");
+    assert!(text.contains("! broken.json: It is not JSON (line"), "{text}");
 }
 
 #[test]

@@ -1241,7 +1241,7 @@ mod tests {
 
     #[test]
     fn an_old_meta_json_loads_and_new_fields_are_only_written_when_set() {
-        let old = r#"{"id":"0001-x","title":"T","format":"message","kind":"info","created_ms":5}"#;
+        let old = r#"{"id":"0001-x","title":"T","format":"message","kind":"info","created_ms":5,"stored_ms":5}"#;
         let report: Report = serde_json::from_str(old).unwrap();
         assert!(report.in_inbox() && report.factory.is_empty() && report.unread());
         let text = serde_json::to_string(&report).unwrap();

@@ -79,7 +79,7 @@ pub fn calm(app: &App, page: &FactoryPage, width: u16) -> Rows {
         more(&mut rows, round.ready_more, Screen::Round);
         let ready = round.ready.len() as u32 + round.ready_more;
         // Where a line has no room for its state, the count says it.
-        let counts = if narrow && ready > 0 { [format!("▷ {ready} {}", NoteState::Ready.word()), round.counts.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ") } else { round.counts.clone() };
+        let counts = if narrow && ready > 0 { [format!("▷ {ready} ready"), round.counts.clone()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ") } else { round.counts.clone() };
         if !counts.is_empty() {
             rows.text(&counts, fg(GRAY));
         } else if ready == 0 {

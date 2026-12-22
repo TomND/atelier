@@ -49,7 +49,7 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let mut rows = Rows::new(width);
     let threads = threads(app, page);
     let unread = threads.iter().filter(|t| t.unread > 0).count();
-    rows.heading("IN YOUR INBOX", Some(threads.len() as u32), None);
+    rows.heading("IN YOUR INBOX", app.reports.inbox.as_ref().map(|_| threads.len() as u32), None);
     if app.reports.inbox.is_none() {
         rows.text("The inbox has not come yet.", fg(GRAY));
     } else if threads.is_empty() {

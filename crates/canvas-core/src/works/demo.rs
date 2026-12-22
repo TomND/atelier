@@ -363,7 +363,7 @@ pub fn everything_wrong() -> FactoryPage {
             .map(|i| WrongView {
                 id: format!("w{i}"),
                 text: ["The disk is full", "The check of the main branch fails since 2 days", "3 loops did not run", "claude: the usage limit is reached", "factory.yaml line 12: \"limit\" is not a number. The last good version is active."][i].into(),
-                right: ["now", "2d ago", "", "again in 3h", ""][i].into(),
+                right: ["1h ago", "2d ago", "", "again in 3h", ""][i].into(),
                 at_ms: ago((i as u64 + 1) * HOUR),
                 target: PageTarget::Health,
             })

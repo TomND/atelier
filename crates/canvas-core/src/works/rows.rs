@@ -447,12 +447,12 @@ impl Rows {
 
     /// `inner` (4 cells narrower than these rows) in a frame with a title,
     /// as one selectable item.
-    pub fn framed(&mut self, id: String, title: &str, inner: Rows) {
+    pub fn framed(&mut self, id: String, title: &str, foot: &str, inner: Rows) {
         let top = self.lines.len();
         let w = self.width.saturating_sub(2) as usize;
         let edge = fg(GRAY);
-        let title = truncate(&clean(title), w.saturating_sub(6));
-        let bar = "─".repeat(w.saturating_sub(5 + text_width(&title)));
+        let (title, foot) = (truncate(&clean(title), w.saturating_sub(6)), truncate(&clean(foot), w.saturating_sub(6)));
+        let bar = "─".repeat(w.saturating_sub(4 + text_width(&title)));
         self.lines.push(Line { spans: vec![Span { x: 1, text: format!("┌ {title} {bar}┐"), style: edge }], ..Line::default() });
         for line in inner.lines {
             let mut spans = vec![Span { x: 1, text: "│".into(), style: edge }];
@@ -460,7 +460,7 @@ impl Rows {
             spans.push(Span { x: self.width.saturating_sub(2), text: "│".into(), style: edge });
             self.lines.push(Line { spans, targets: line.targets.into_iter().map(|t| Target { x: t.x + 2, ..t }).collect() });
         }
-        self.lines.push(Line { spans: vec![Span { x: 1, text: format!("└{}┘", "─".repeat(w.saturating_sub(2))), style: edge }], ..Line::default() });
+        self.lines.push(Line { spans: vec![Span { x: 1, text: format!("└{} {foot} ┘", "─".repeat(w.saturating_sub(4 + text_width(&foot)))), style: edge }], ..Line::default() });
         self.places.push(Place { id, open: None, top, bottom: self.lines.len(), x: 0, w: self.width });
     }
 
