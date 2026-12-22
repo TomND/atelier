@@ -599,7 +599,8 @@ impl Core<'_> {
             rec.sender_told = Some((program.clone(), holds));
             let minute = (self.c.offset_min as i64) + (until / super::MIN) as i64;
             let text = format!("This waits: {program} cannot work before {}. It goes on by itself then.", super::when::slot(minute).replace('T', " "));
-            self.effect(&format!("tell:{to}:{program}:{holds}"), What::TellSender { item: to, text });
+            // The time is in the key: after a new record the text can be another.
+            self.effect(&format!("tell:{to}:{program}:{holds}:{minute}"), What::TellSender { item: to, text });
         }
     }
 }
