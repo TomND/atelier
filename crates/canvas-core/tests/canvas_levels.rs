@@ -162,3 +162,71 @@ fn a_title_counts_the_selected_boxes_inside() {
     at(&mut app, LEVELS[2]);
     assert_eq!(names(&mut app), ["Team (2 selected)", "Inner (1 selected)"]);
 }
+
+/// One frame of a client on its canvas.
+fn frame(app: &mut App, gpu: bool) {
+    if gpu {
+        model(app);
+    } else {
+        screen(app);
+    }
+}
+
+#[test]
+fn five_thousand_runs_add_no_node() {
+    for gpu in [false, true] {
+        let (mut app, sent) = open(doc(), gpu, Some(factory(5_000)));
+        for level in LEVELS {
+            at(&mut app, level);
+            let (nodes, text) = (app.doc.nodes.len(), serde_json::to_string(&app.doc).unwrap());
+            for _ in 0..20 {
+                frame(&mut app, gpu);
+            }
+            assert_eq!((app.doc.nodes.len(), serde_json::to_string(&app.doc).unwrap()), (nodes, text), "{:?}", level.0);
+        }
+        assert!(sent.try_recv().is_err(), "nothing is sent");
+    }
+}
+
+#[test]
+fn five_thousand_runs_make_the_same_model() {
+    let words = |text: &str| -> String { text.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ") };
+    for level in &LEVELS[1..] {
+        let [few, many] = [50, 5_000].map(|runs| {
+            let (mut app, _) = open(doc(), true, Some(factory(runs)));
+            at(&mut app, *level);
+            model(&mut app)
+        });
+        let rows = |m: &CanvasModel| m.cards.iter().map(|c| c.rows.len()).collect::<Vec<_>>();
+        assert_eq!(rows(&few), rows(&many), "{:?}", level.0);
+        // What differs is a number.
+        let dump = |m: &CanvasModel| m.dump().lines().filter(|l| l.starts_with("  row")).map(words).collect::<Vec<_>>();
+        assert_eq!(dump(&few), dump(&many), "{:?}", level.0);
+    }
+}
+
+#[test]
+fn five_thousand_runs_keep_the_frame_time() {
+    for gpu in [false, true] {
+        for level in &LEVELS[1..] {
+            let mut apps = [50, 5_000].map(|runs| {
+                let (mut app, _) = open(doc(), gpu, Some(factory(runs)));
+                at(&mut app, *level);
+                app
+            });
+            let mut times = [Vec::new(), Vec::new()];
+            for _ in 0..41 {
+                for (app, times) in apps.iter_mut().zip(&mut times) {
+                    let start = std::time::Instant::now();
+                    frame(app, gpu);
+                    times.push(start.elapsed());
+                }
+            }
+            let [few, many] = times.map(|mut t| {
+                t.sort();
+                t[t.len() / 2].as_secs_f64() * 1000.0
+            });
+            assert!(many <= few * 1.5 + 2.0, "{:?} (gpu {gpu}): {many:.2} ms with 5,000 runs, {few:.2} ms with 50", level.0);
+        }
+    }
+}

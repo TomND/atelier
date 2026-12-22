@@ -1485,6 +1485,16 @@ impl Win {
                 }
                 json!({ "ok": true })
             }
+            // A page of factories as the service would send it (invented, for tests).
+            "works" => match serde_json::from_value(command["page"].clone()) {
+                Ok(page) => {
+                    self.app.works.page = Some(page);
+                    self.app.works.arrived = Some(Instant::now());
+                    self.app.needs_draw = true;
+                    json!({ "ok": true })
+                }
+                Err(error) => json!({ "ok": false, "error": error.to_string() }),
+            },
             "text" => {
                 self.raw_input(vec![InputEvent::Text(command["text"].as_str().unwrap_or_default().to_owned())]);
                 json!({ "ok": true })

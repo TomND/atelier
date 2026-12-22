@@ -242,6 +242,7 @@ pub struct SideRow {
     pub collapsed: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CanvasHit {
     Node(String),
     GroupTitle(String),
