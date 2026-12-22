@@ -17,6 +17,7 @@ pub mod lock;
 pub mod making;
 pub mod outward;
 pub mod person;
+pub mod record;
 pub mod runner;
 pub mod secrets;
 pub mod small;

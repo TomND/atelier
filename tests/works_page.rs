@@ -32,10 +32,9 @@ impl Sandbox {
     }
 
     /// The service, and a window that shows factory pages.
-    fn start(&self) -> Window {
-        let copilot = self.root.join("copilot").display().to_string();
-        // Only a program with ATELIER_FAKE_WORKER works; each agent has its own.
-        let env = [("COPILOT_HOME", copilot.as_str()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_SELFTEST", "1"), ("ATELIER_FAKE_WORKER", "{}")];
+    fn start(&self, worker: &Value) -> Window {
+        let (copilot, worker) = (self.root.join("copilot").display().to_string(), worker.to_string());
+        let env = [("COPILOT_HOME", copilot.as_str()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_SELFTEST", "1"), ("ATELIER_FAKE_WORKER", worker.as_str())];
         conn::spawn_service_exe(Path::new(EXE), &self.instance, &env).unwrap();
         let end = Instant::now() + Duration::from_secs(60);
         let options = ConnOptions { caps: CAP_WORKS, ..ConnOptions::default() };
@@ -134,11 +133,11 @@ fn from_the_approval_on_the_page_to_good() {
     // It does not say that its work is easy to undo, so the person is asked.
     let build = json!({ "append": sandbox.root.join("builds").display().to_string(), "report": { "result": "done", "line": "The fence is blue." } });
     // JSON is YAML too, and quotes a path of Windows.
-    let agent = |worker: &Value| json!({ "program": program.display().to_string(), "args": ["-p", "work"], "env": { "ATELIER_FAKE_WORKER": worker.to_string() } });
-    let file = format!("name: Paint app\nagents:\n  planner: {}\n  builder: {}\nplanner: {{ agent: planner, min_gap: 1s }}\nstages:\n  - {{ id: build, name: Build, agent: builder, limit: 1 }}\n", agent(&plan), agent(&build));
+    let agent = |name: &str| json!({ "program": program.display().to_string(), "args": ["-p", name] });
+    let file = format!("name: Paint app\nagents:\n  planner: {}\n  builder: {}\nplanner: {{ agent: planner, min_gap: 1s }}\nstages:\n  - {{ id: build, name: Build, agent: builder, limit: 1 }}\n", agent("plan"), agent("build"));
     std::fs::write(folder.join(".canvas").join("factory.yaml"), file).unwrap();
 
-    let mut window = sandbox.start();
+    let mut window = sandbox.start(&json!({ "of": { "plan": plan, "build": build } }));
     let routing = json!({ "canvas": CANVAS, "groups": [{ "id": "g1", "name": "Paint", "folder": folder.display().to_string() }], "members": {}, "names": {}, "no_messages": [], "passive": [] });
     window.conn.tx.send(ClientMsg::Routing { json: routing.to_string() }).unwrap();
     window.send(json!({ "action": "todos", "op": { "op": "add_board", "name": "Paint", "prefix": "PNT", "parent": null, "groups": ["g1"], "x": null, "y": null } }));

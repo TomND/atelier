@@ -13,10 +13,15 @@ use canvas_model::works::keeper::Clock;
 use canvas_model::works::keeper::decide::decide;
 use canvas_model::works::keeper::record::{self, Handover};
 use canvas_model::works::keeper::repair::repair;
-use canvas_model::works::keeper::state::{Action, Effect, Facts, KeeperState, PersonAct, Phase, RunFact, RunRec, STATE_VERSION};
+use canvas_model::works::keeper::spec::AlertKind;
+use canvas_model::works::keeper::state::{Act, Action, Effect, Engine as Course, Facts, KeeperState, PersonAct, Phase, Role, RunFact, RunRec, STATE_VERSION, What};
+use canvas_model::works::{ControlAct, QueueAct};
+use serde::{Deserialize, Serialize};
 
+use super::record::{Decided, subject};
 use super::spawn;
 use super::store::{Loaded, Stamped, StateStore, WriteError};
+use super::world::is_person;
 
 /// A state in which only the time moved is written this often.
 const SAVE_MS: u64 = 30_000;
@@ -68,6 +73,79 @@ pub trait Hands {
     fn apply(&self, effect: &Effect) -> Applied;
     /// The folders of all runs of the factory.
     fn all(&self) -> io::Result<Vec<PathBuf>>;
+    /// The starts of the last hours, also of the time before a restart.
+    fn starts(&self) -> Result<Starts, String>;
+    fn keep_starts(&self, starts: &Starts) -> Result<(), String>;
+    /// Each decision, for the record.
+    fn record(&self, _tick: &Decided) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// More starts of one step, loop or planner than this in [`QUICK_MS`] are a
+/// fault, whatever the reason is: then nothing of it starts until a person
+/// says so. A loop of a program can come each minute.
+const QUICK: usize = 10;
+const QUICK_LOOP: usize = 15;
+const QUICK_MS: u64 = 10 * 60_000;
+/// And of one step in [`SLOW_MS`].
+const SLOW: usize = 30;
+const SLOW_MS: u64 = 6 * 60 * 60_000;
+
+/// The starts that really happened, by what they were for. The core does not
+/// know it: this limit holds when the core or a fact is wrong.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Starts {
+    /// Subject → its runs and when they started.
+    list: BTreeMap<String, Vec<(String, u64)>>,
+    /// Subject → why nothing of it starts.
+    held: BTreeMap<String, String>,
+}
+
+impl Starts {
+    /// Counts the start of `run`; an error when `of` started too often. A run
+    /// that is started again (its runner did not come) counts once.
+    fn add(&mut self, of: &str, run: &str, now_ms: u64) -> Result<(), String> {
+        if let Some(why) = self.held.get(of) {
+            return Err(why.clone());
+        }
+        // The clock can have been set back: such a time counts too.
+        self.list.values_mut().for_each(|runs| runs.retain(|(_, at)| now_ms.abs_diff(*at) < SLOW_MS));
+        self.list.retain(|_, runs| !runs.is_empty());
+        let runs = self.list.entry(of.to_owned()).or_default();
+        if runs.iter().any(|(id, _)| id == run) {
+            return Ok(());
+        }
+        let quick = runs.iter().filter(|(_, at)| now_ms.abs_diff(*at) < QUICK_MS).count();
+        let most = if of.starts_with("loop ") { QUICK_LOOP } else { QUICK };
+        let much = if quick >= most { Some((quick, "10 minutes")) } else { (of.starts_with("step ") && runs.len() >= SLOW).then_some((runs.len(), "6 hours")) };
+        if let Some((times, time)) = much {
+            let why = format!("The {of} started {times} times in {time}, so nothing of it starts any more. Look at its last runs, then resume the factory.");
+            self.held.insert(of.to_owned(), why.clone());
+            return Err(why);
+        }
+        runs.push((run.to_owned(), now_ms));
+        Ok(())
+    }
+
+    /// A person says that it may start again (`None`: all). Whether something changed.
+    fn release(&mut self, of: Option<&str>) -> bool {
+        let gone: Vec<String> = self.held.keys().filter(|key| of.is_none_or(|of| of == key.as_str())).cloned().collect();
+        gone.iter().for_each(|key| drop((self.held.remove(key), self.list.remove(key))));
+        !gone.is_empty()
+    }
+}
+
+/// Whose starts are counted together.
+fn counted(run: &RunRec) -> String {
+    let (of, _) = subject(run);
+    match run.role {
+        Role::Maker | Role::Checker => format!("step {of}"),
+        Role::Loop => format!("loop {of}"),
+        Role::Planner => "planner".into(),
+        Role::Probe => format!("test of {of}"),
+    }
 }
 
 /// What a person must know of the engine itself, one line for each.
@@ -90,6 +168,8 @@ pub struct Factory<H> {
     repaired: bool,
     /// Why the state cannot be used: then nothing is decided and nothing written.
     refused: Option<String>,
+    /// There was no state file.
+    new: bool,
     /// The state is the one before the last: said until a person can have seen it.
     older: Option<String>,
     lost: bool,
@@ -116,6 +196,7 @@ impl<H: Hands> Factory<H> {
     /// `loaded`: what [`StateStore::open`] gave; `owner`: of this start
     /// (`lock::Owner::id`).
     pub fn open(dir: &Path, loaded: Loaded<KeeperState>, owner: &str, hands: H) -> Factory<H> {
+        let new = matches!(loaded, Loaded::None);
         let (state, older, refused) = match loaded {
             Loaded::None => (KeeperState { version: STATE_VERSION, ..KeeperState::default() }, None, None),
             Loaded::Good(state) => (state, None, None),
@@ -130,6 +211,7 @@ impl<H: Hands> Factory<H> {
             saved_mono_ms: 0,
             repaired: false,
             refused,
+            new,
             older,
             lost: false,
             acts: Vec::new(),
@@ -193,9 +275,15 @@ impl<H: Hands> Factory<H> {
             Err(e) if !self.repaired => return self.report(vec![format!("The runs cannot be listed, and nothing starts: {e}")]),
             Err(e) => {
                 self.trouble.push(format!("The runs cannot be listed: {e}"));
-                self.look()
+                let mut runs = self.others.clone();
+                runs.extend(self.look());
+                runs
             }
         };
+        // Runs without a state: it was lost, and with it a pause or a stop.
+        if self.new && !self.repaired && !self.others.is_empty() && self.state.engine == Course::Running {
+            self.state.engine = Course::Paused { by: "Atelier".into(), why: "the file with the state of the factory is gone; look at the todos, then resume".into(), since_ms: clock.wall_ms };
+        }
         facts.acts.extend(self.acts.iter().cloned());
         facts.events.extend(self.events.iter().cloned());
         facts.done.extend(self.done.iter().cloned());
@@ -215,8 +303,10 @@ impl<H: Hands> Factory<H> {
                 Err(WriteError::Disk(why)) => return self.report(vec![format!("The state cannot be written. New work waits. ({why})")]),
             }
         }
+        let recorded = self.hands.record(&Decided { before: &self.state, after: &next, facts: &facts, clock, actions: &actions });
         self.state = next;
         self.repaired = true;
+        self.release(&facts);
         self.acts.clear();
         self.events.clear();
         self.done.clear();
@@ -226,7 +316,9 @@ impl<H: Hands> Factory<H> {
         let state = &self.state;
         let mut actions = actions;
         actions.extend(std::mem::take(&mut self.waiting).into_iter().filter(|id| !state.emergency && state.runs.get(id).is_some_and(|run| run.phase == Phase::Intended && run.kill.is_none())).map(Action::Start).filter(|start| !actions.contains(start)).collect::<Vec<_>>());
-        let trouble = self.play(actions, &facts);
+        let mut trouble = self.play(actions, &facts, clock);
+        // The factory works on without its record.
+        trouble.extend(recorded.err());
         self.facts = Some(Arc::new(facts));
         let report = self.report(trouble.clone());
         self.trouble = trouble;
@@ -324,7 +416,7 @@ impl<H: Hands> Factory<H> {
 
     fn look(&self) -> BTreeMap<String, RunFact> {
         let mut runs = BTreeMap::new();
-        for (id, _) in self.state.runs.iter().filter(|(_, rec)| rec.active()) {
+        for (id, rec) in self.state.runs.iter().filter(|(_, rec)| rec.active()) {
             if let Some(why) = self.unprepared.get(id) {
                 runs.insert(id.clone(), RunFact::Result(canvas_model::works::keeper::state::Outcome::Failed(why.clone()), None, Vec::new()));
                 continue;
@@ -334,14 +426,64 @@ impl<H: Hands> Factory<H> {
             // After a start of the engine: with new approvals and settings, a
             // new run is made in its place.
             let fact = if !self.repaired && fact == RunFact::Unclaimed { self.hands.void(&dir) } else { fact };
-            let fact = if fact == RunFact::Void && self.waiting.contains(id) { RunFact::Unclaimed } else { fact };
+            let fact = match fact {
+                RunFact::Void if self.waiting.contains(id) => RunFact::Unclaimed,
+                // It had a runner. Without its folder and its record nobody
+                // can say that the worker is gone; a stop by a person ends it.
+                RunFact::Void if rec.seen && rec.kill.is_none() => RunFact::Unknown("its folder and its record are gone; if its worker does not run any more, stop the factory and resume it".into()),
+                fact => fact,
+            };
             runs.insert(id.clone(), fact);
         }
         runs
     }
 
+    /// Why the run may not start: too many starts, or nobody can say how many.
+    fn held(&self, id: &str) -> Option<String> {
+        let of = counted(self.state.runs.get(id)?);
+        match self.hands.starts() {
+            Ok(starts) => starts.held.get(&of).cloned(),
+            Err(why) => Some(format!("Nothing starts, because the list of the last starts cannot be read: {why}")),
+        }
+    }
+
+    /// Counts a start that comes now.
+    fn count(&self, id: &str, clock: &Clock) -> Result<(), String> {
+        let of = self.state.runs.get(id).map(counted).ok_or("the state does not know the run")?;
+        let mut starts = self.hands.starts()?;
+        let may = starts.add(&of, id, clock.wall_ms);
+        self.hands.keep_starts(&starts).map_err(|why| format!("The run {id} waits: {why}"))?;
+        if let Err(text) = &may {
+            let fold = format!("starts:{of}");
+            self.hands.apply(&Effect { key: format!("alert:{fold}:{}", clock.wall_ms), what: What::Alert { fold, kind: AlertKind::Wrong, text: text.clone() } });
+        }
+        may
+    }
+
+    /// What a person did ends a hold for too many starts.
+    fn release(&mut self, facts: &Facts) {
+        let mut free: Vec<Option<String>> = Vec::new();
+        for act in facts.acts.iter().filter(|act| is_person(&act.by)) {
+            match &act.act {
+                Act::Control(ControlAct::Resume) => free.push(None),
+                Act::Queue { item, act: QueueAct::Release | QueueAct::First } => free.push(Some(format!("step {item}"))),
+                _ => {}
+            }
+        }
+        if free.is_empty() {
+            return;
+        }
+        let done = self.hands.starts().and_then(|mut starts| {
+            let changed = free.iter().fold(false, |changed, of| starts.release(of.as_deref()) || changed);
+            if changed { self.hands.keep_starts(&starts) } else { Ok(()) }
+        });
+        if let Err(why) = done {
+            self.trouble.push(format!("The hold for too many starts cannot be ended: {why}"));
+        }
+    }
+
     /// Does the actions; gives what did not work.
-    fn play(&mut self, actions: Vec<Action>, facts: &Facts) -> Vec<String> {
+    fn play(&mut self, actions: Vec<Action>, facts: &Facts, clock: &Clock) -> Vec<String> {
         let mut trouble = Vec::new();
         for action in actions {
             match action {
@@ -361,9 +503,18 @@ impl<H: Hands> Factory<H> {
                 },
                 Action::Start(id) => {
                     let dir = self.run_dir(&id);
+                    if let Some(why) = self.held(&id) {
+                        trouble.push(why);
+                        self.waiting.insert(id);
+                        continue;
+                    }
                     match self.hands.prepare(&dir, &id, &self.state, facts) {
                         Ok(()) => {
-                            if let Err(e) = self.hands.start(&dir) {
+                            // On the disk before the start.
+                            if let Err(why) = self.count(&id, clock) {
+                                trouble.push(why);
+                                self.waiting.insert(id);
+                            } else if let Err(e) = self.hands.start(&dir) {
                                 trouble.push(format!("The run {id} cannot be started: {e}"));
                             }
                         }
@@ -475,8 +626,8 @@ mod tests {
 
     use canvas_model::works::keeper::queue::{ItemClass, WorkItem};
     use canvas_model::works::keeper::spec::EngineFile;
-    use canvas_model::works::keeper::state::{Act, Beat};
-    use canvas_model::works::{AgentSpec, ControlAct, StageSpec};
+    use canvas_model::works::keeper::state::Beat;
+    use canvas_model::works::{AgentSpec, StageSpec};
     use canvas_model::todos::Actor;
 
     use super::*;
@@ -492,6 +643,10 @@ mod tests {
         no_program: Cell<bool>,
         /// How often a run cannot be made yet.
         not_yet: Cell<u32>,
+        /// Each run is over at the next look.
+        ends: Cell<bool>,
+        starts: RefCell<Starts>,
+        alerts: RefCell<Vec<String>>,
         disk: RefCell<Option<KeeperState>>,
     }
 
@@ -506,7 +661,7 @@ mod tests {
             }
             if self.not_yet.get() > 0 {
                 self.not_yet.set(self.not_yet.get() - 1);
-                return Err(if self.not_yet.get() % 2 == 0 { NotMade::Soon } else { NotMade::Later("the file changes".into()) });
+                return Err(if self.not_yet.get().is_multiple_of(2) { NotMade::Soon } else { NotMade::Later("the file changes".into()) });
             }
             self.runs.borrow_mut().entry(id(dir)).or_insert(RunFact::Unclaimed);
             Ok(())
@@ -517,6 +672,9 @@ mod tests {
             Ok(())
         }
         fn look(&self, dir: &Path) -> RunFact {
+            if self.ends.get() && matches!(self.runs.borrow().get(&id(dir)), Some(RunFact::Live(_))) {
+                return RunFact::Dead;
+            }
             self.runs.borrow().get(&id(dir)).cloned().unwrap_or(RunFact::Void)
         }
         fn void(&self, dir: &Path) -> RunFact {
@@ -540,8 +698,18 @@ mod tests {
             *self.disk.borrow_mut() = Some(state.clone());
             Ok(())
         }
-        fn apply(&self, _: &Effect) -> Applied {
+        fn apply(&self, effect: &Effect) -> Applied {
+            if let What::Alert { fold, .. } = &effect.what {
+                self.alerts.borrow_mut().push(fold.clone());
+            }
             Applied::Done
+        }
+        fn starts(&self) -> Result<Starts, String> {
+            Ok(self.starts.borrow().clone())
+        }
+        fn keep_starts(&self, starts: &Starts) -> Result<(), String> {
+            *self.starts.borrow_mut() = starts.clone();
+            Ok(())
         }
         fn all(&self) -> io::Result<Vec<PathBuf>> {
             if self.unlisted.get() {
@@ -672,7 +840,15 @@ mod tests {
         world.runs.borrow_mut().insert("r7".into(), RunFact::Live(Beat::default()));
         world.runs.borrow_mut().insert("r9".into(), RunFact::Unclaimed);
         let mut t = engine(&world);
-        assert_eq!(t.started(), "r10");
+        for _ in 0..5 {
+            t.tick();
+        }
+        // The state is lost, and with it perhaps a pause: a person says go.
+        assert_eq!(world.count("start"), 0);
+        assert!(matches!(t.factory.state().engine, Course::Paused { .. }));
+        t.factory.act(PersonAct { id: "go".into(), by: Actor::human(), act: Act::Control(ControlAct::Resume) });
+        t.tick();
+        assert!(t.factory.state().runs.contains_key("r10"), "{:?}", t.factory.state().runs);
         let log = world.log();
         assert!(log.contains(&"void r9".to_owned()) && log.contains(&"kill r7".to_owned()), "{log:?}");
     }
@@ -709,6 +885,78 @@ mod tests {
         world.other_engine.set(false);
         assert!(t.tick().lost);
         assert_eq!(world.log(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_step_that_ends_at_once_does_not_start_for_ever() {
+        let world = World::default();
+        let mut t = engine(&world);
+        world.ends.set(true);
+        // Two hours, and a restart of the engine in the middle.
+        for n in 0..7_200 {
+            if n == 3_600 {
+                t.factory = open_with(&world, "two");
+            }
+            t.tick();
+        }
+        let starts = world.log.borrow().iter().filter(|line| line.starts_with("start ")).count();
+        assert!((1..=SLOW).contains(&starts), "{starts} starts");
+    }
+
+    #[test]
+    fn too_many_starts_are_held_until_a_person_says_go() {
+        let mut starts = Starts::default();
+        for n in 0..QUICK as u64 {
+            assert_eq!(starts.add("step A", &format!("r{n}"), 1_000 + n), Ok(()));
+        }
+        assert_eq!(starts.add("step A", "r3", 2_000), Ok(()), "the same run again");
+        let why = starts.add("step A", "r90", 2_000).unwrap_err();
+        assert!(why.contains("10 times in 10 minutes"), "{why}");
+        // Time does not end it, and others start.
+        assert!(starts.add("step A", "r91", 10 * SLOW_MS).is_err());
+        assert_eq!(starts.add("step B", "r92", 2_000), Ok(()));
+        assert!(!starts.release(Some("step B")) && starts.release(Some("step A")));
+        assert_eq!(starts.add("step A", "r93", 2_000), Ok(()));
+        // Slowly, for a step.
+        for n in 1..SLOW as u64 {
+            assert_eq!(starts.add("step A", &format!("s{n}"), 2_000 + n * 11 * 60_000), Ok(()), "{n}");
+        }
+        assert!(starts.add("step A", "s99", 2_000 + 330 * 60_000).unwrap_err().contains("6 hours"));
+        // A loop each minute is no fault.
+        for n in 0..300 {
+            assert_eq!(starts.add("loop links", &format!("l{n}"), n * 60_000), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_held_step_starts_after_a_person_resumed_and_the_alert_comes_once() {
+        let world = World::default();
+        let mut t = engine(&world);
+        let mut full = Starts::default();
+        (0..QUICK).for_each(|n| full.add("step A", &format!("x{n}"), t.clock.wall_ms).unwrap());
+        *world.starts.borrow_mut() = full;
+        for _ in 0..10 {
+            t.tick();
+        }
+        assert_eq!((world.count("start"), world.alerts.borrow().iter().filter(|fold| *fold == "starts:step A").count()), (0, 1));
+        assert!(t.tick().health.iter().any(|line| line.contains("nothing of it starts")));
+        t.factory.act(PersonAct { id: "go".into(), by: Actor::human(), act: Act::Control(ControlAct::Resume) });
+        t.started();
+    }
+
+    #[test]
+    fn a_run_whose_folder_and_record_are_gone_is_not_over() {
+        let world = World::default();
+        let mut t = engine(&world);
+        let run = t.started();
+        t.tick();
+        world.runs.borrow_mut().remove(&run);
+        world.log();
+        for _ in 0..600 {
+            t.tick();
+        }
+        assert_eq!(world.count("start"), 0, "its worker can still live");
+        assert!(t.factory.state().runs[&run].active());
     }
 
     #[test]

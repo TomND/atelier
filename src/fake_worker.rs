@@ -46,13 +46,18 @@ struct Worker {
     /// The report of the first, second, … start as `append` counts them; the
     /// last one is for all the others too.
     reports: Vec<serde_json::Value>,
+    /// Another one for each agent: the first own argument that has one here.
+    of: std::collections::BTreeMap<String, serde_json::Value>,
     /// Reports "done" with the value of this variable in its line.
     report_env: Option<String>,
     exit: i32,
 }
 
 pub fn run(text: &str, args: &[String]) -> Result<()> {
-    let worker: Worker = serde_json::from_str(text)?;
+    let mut worker: Worker = serde_json::from_str(text)?;
+    if let Some(own) = args.iter().find_map(|arg| worker.of.remove(arg)) {
+        worker = serde_json::from_value(own)?;
+    }
     if let Some(file) = &worker.append {
         std::fs::File::options().create(true).append(true).open(file)?.write_all(format!("{}\n", std::process::id()).as_bytes())?;
     }

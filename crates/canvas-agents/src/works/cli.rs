@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::{helpers, secrets, stop};
 use crate::prs_cli;
 
-const USAGE: &str = "usage: atelier factory status (--format json) · factory request TEXT · factory pause | resume | stop · factory hold TODO WHY (each with --factory NAME when there is more than one) · factory stop --emergency [FACTORY] · factory export FILE · factory import FILE · factory helper PID · factory secret set NAME (the value on standard input)";
+const USAGE: &str = "usage: atelier factory status (--format json) · factory request TEXT · factory pause | resume | stop · factory hold TODO WHY (each with --factory NAME when there is more than one) · factory stop --emergency [FACTORY] · factory export FILE · factory import FILE · factory replay FILE · factory helper PID · factory secret set NAME (the value on standard input)";
 
 pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String>, json: bool) -> Result<()> {
     let flag = |name: &str| flags.iter().any(|f| f == name);
@@ -55,6 +55,12 @@ pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String
                 bail!("{file} cannot be written ({e}): the handover is above");
             }
             println!("{}\nThe handover is in {file}.", answer.message);
+            Ok(())
+        }
+        // Only reads: the past is decided again, and nothing starts.
+        ["replay", file] => {
+            let open = std::fs::File::open(file).with_context(|| format!("{file} cannot be read"))?;
+            println!("{}", super::record::replay(std::io::BufReader::new(open)).map_err(anyhow::Error::msg)?);
             Ok(())
         }
         ["import", file] => {
@@ -134,6 +140,17 @@ mod tests {
         for bad in [&["request"][..], &["hold", "PNT-1"], &["start"], &[]] {
             assert!(request(bad, None).is_none());
         }
+    }
+
+    #[test]
+    fn replay_writes_no_file() {
+        let temp = Temp::new("cli-replay");
+        let file = temp.join("record.jsonl");
+        std::fs::write(&file, "{\"record\":1}\n{\"clock\":{\"wall_ms\":1000,\"mono_ms\":1000}}\n").unwrap();
+        run(&temp, &["replay", &file.to_string_lossy()], &[], None, false).unwrap();
+        assert!(run(&temp, &["replay", &temp.join("none").to_string_lossy()], &[], None, false).is_err());
+        let there: Vec<_> = std::fs::read_dir(&*temp).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(there, ["record.jsonl"]);
     }
 
     #[test]

@@ -28,9 +28,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::changes::{self, Shot};
-use super::engine::{Applied, Hands, NotMade, Runs};
+use super::engine::{Applied, Hands, NotMade, Runs, Starts};
 use super::making::{self, Place};
 use super::person::Doing;
+use super::record::{Decided, Recorder};
 use super::store::{self, Loaded, WriteError};
 use super::{Registration, args, book, is_there, outward, small, spawn};
 
@@ -180,6 +181,8 @@ pub struct World {
     outside: Arc<dyn Outside>,
     trust: Store<Option<Approval>>,
     asks: Store<Asks>,
+    starts: Store<Starts>,
+    recorder: Mutex<Recorder>,
     live: Mutex<Live>,
     /// The approved version of this tick.
     file: Mutex<EngineFile>,
@@ -203,6 +206,7 @@ impl World {
         let (runs, state) = Runs::open(exe, &dir);
         let (trust, a) = Store::open(dir.join("trust.json"));
         let (asks, b) = Store::open(dir.join("asks.json"));
+        let (starts, c) = Store::open(dir.join("starts.json"));
         let world = World {
             home: home.to_owned(),
             folder: PathBuf::from(&reg.folder),
@@ -211,6 +215,8 @@ impl World {
             outside,
             trust,
             asks,
+            starts,
+            recorder: Mutex::new(Recorder::new(&dir)),
             live: Mutex::default(),
             file: Mutex::default(),
             slow: Arc::default(),
@@ -219,7 +225,7 @@ impl World {
             others: Mutex::default(),
             looks: Arc::default(),
             sessions: Mutex::default(),
-            older: a.into_iter().chain(b).map(|why| format!("An older version of a file is used: {why}")).collect(),
+            older: a.into_iter().chain(b).chain(c).map(|why| format!("An older version of a file is used: {why}")).collect(),
             dir,
         };
         (world, state)
@@ -730,6 +736,18 @@ impl Hands for World {
 
     fn all(&self) -> io::Result<Vec<PathBuf>> {
         self.runs.all()
+    }
+
+    fn starts(&self) -> Result<Starts, String> {
+        self.starts.get()
+    }
+
+    fn keep_starts(&self, starts: &Starts) -> Result<(), String> {
+        self.starts.change(None, |kept| *kept = starts.clone()).map(drop)
+    }
+
+    fn record(&self, tick: &Decided) -> Result<(), String> {
+        lock(&self.recorder).add(tick).map_err(|e| format!("The record of the decisions cannot be written: {e}"))
     }
 
     fn apply(&self, effect: &Effect) -> Applied {
