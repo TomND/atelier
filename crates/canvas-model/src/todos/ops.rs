@@ -610,7 +610,6 @@ impl TodoBook {
         for (board, status) in columns {
             next.tidy_ranks(&board, status, &mut applied);
         }
-        next.version = VERSION;
         next.rev += 1;
         let mut seen = BTreeSet::new();
         applied.changed.retain(|id| seen.insert(id.clone()));

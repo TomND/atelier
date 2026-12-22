@@ -71,6 +71,7 @@ data! {
         /// Oldest first, at most [`MAX_LOOP_RESULTS`].
         pub results: Vec<LoopResult>,
         /// (time, number), oldest first, at most [`MAX_LOOP_NUMBERS`].
+        #[serde(with = "crate::works::finite::pairs")]
         pub numbers: Vec<(u64, f64)>,
         /// The last planned time it ran for (never twice for one).
         pub last_slot: String,

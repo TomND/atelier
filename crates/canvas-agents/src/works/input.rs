@@ -28,6 +28,8 @@ pub struct PageInput {
     pub stages: Vec<StageView>,
     pub runs: Vec<RunView>,
     pub failed: Vec<RunView>,
+    /// How many runs are finished (`FactoryPage::finished_total`).
+    pub finished_total: u32,
     pub waits: Vec<WaitView>,
     pub loops: Vec<LoopView>,
     pub controls: Vec<ControlView>,
