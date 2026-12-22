@@ -483,7 +483,7 @@ mod tests {
         assert_eq!(overview.ready[0], "DEC-003", "urgent first");
         assert!(overview.claimed.contains(&"WI-002".to_owned()) && !overview.claimed.contains(&"DEC-002".to_owned()), "claimed by sessions (you are not one)");
         assert_eq!(overview.groups, [TodoGroupCounts { group: "g-demo".into(), open: 5, in_progress: 1, proposed: 1 }]);
-        assert!(!super::overview(None, &canvas(&doc)).loaded, "an older service sends no book");
+        assert!(!super::overview(None, &canvas(&doc), 5).loaded, "an older service sends no book");
     }
 
     #[test]

@@ -321,9 +321,9 @@ fn chain() -> TodoBook {
 
 /// The people's list: every goal and request that is accepted, with what
 /// only a person may change about it.
-fn peoples(book: &TodoBook) -> Vec<(String, String, Level, bool, Option<Verdict>, Option<String>, String, String)> {
-    let mut list: Vec<_> = book.todos.iter().filter(|t| t.level != Level::Step && t.status != Status::Proposed).map(|t| (t.id.clone(), t.title.clone(), t.level, t.status.closed(), t.verdict.clone(), t.parent.clone(), t.rank.clone(), t.board.clone())).collect();
-    list.sort_by(|a, b| a.0.cmp(&b.0));
+fn peoples(book: &TodoBook) -> Vec<String> {
+    let mut list: Vec<_> = book.todos.iter().filter(|t| t.level != Level::Step && t.status != Status::Proposed).map(|t| format!("{:?}", (&t.id, &t.title, t.level, t.status.closed(), &t.verdict, &t.parent, &t.rank, &t.board))).collect();
+    list.sort();
     list
 }
 
@@ -382,8 +382,9 @@ fn no_operation_lets_others_touch_the_peoples_list() {
             assert_eq!(peoples(&book), peoples(&start), "{actor:?} {:?} {op:?}", ctx.via);
             assert_eq!(status(&book, "DEC-004"), Status::Proposed, "{actor:?} {op:?}");
             if result.is_ok() {
-                // What goes through is a proposal, or a proposer's own wording of one.
-                assert!(matches!(op, TodoOp::Add(_)) || op.todo_id() == Some("DEC-004") && matches!(op, TodoOp::Update(_)), "{actor:?} {:?} {op:?}", ctx.via);
+                // What goes through is a proposal, a proposer's own wording of one, or a move to where it is.
+                let stays = matches!(op, TodoOp::Move { id, status: Some(s), .. } if status(&start, id) == *s);
+                assert!(stays || matches!(op, TodoOp::Add(_)) || op.todo_id() == Some("DEC-004") && matches!(op, TodoOp::Update(_)), "{actor:?} {:?} {op:?}", ctx.via);
             }
         }
         // The same through the way that applies several at once.

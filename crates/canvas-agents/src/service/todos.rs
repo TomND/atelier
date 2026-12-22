@@ -478,7 +478,7 @@ fn bus_event(book: &TodoBook, routing: &Routing, actor: &Actor, event: &todos::T
 }
 
 /// One line of `log.jsonl`, kept to write once the lock is released.
-fn append_log(hub: &mut Hub, home: &Path, canvas: &str, actor: &Actor, via: &serde_json::Value, op: &TodoOp, result: &Result<Applied, String>, now: u64) {
+fn append_log(hub: &mut Hub, home: &Path, canvas: &str, (actor, via): (&Actor, &serde_json::Value), op: &TodoOp, result: &Result<Applied, String>, now: u64) {
     let path = crate::todos_cli::todos_dir(home, canvas).join("log.jsonl");
     let mut op = serde_json::to_value(op).unwrap_or_default();
     // An import's text is in the file it came from.
@@ -623,7 +623,7 @@ pub(super) fn apply(hub: &mut Hub, home: &Path, routing: &Routing, op: TodoOp, a
     };
     if let Some(why) = refused {
         let result = Err(why);
-        append_log(hub, home, &routing.canvas, actor, &line, &op, &result, now);
+        append_log(hub, home, &routing.canvas, (actor, &line), &op, &result, now);
         return Outcome { result, events: Vec::new() };
     }
     // A canvas-wide agent's group is its frame: it has none for boards (it names them).
@@ -656,7 +656,7 @@ pub(super) fn apply(hub: &mut Hub, home: &Path, routing: &Routing, op: TodoOp, a
         }
         events = applied.events.iter().map(|e| bus_event(&hub.book, routing, actor, e, hop)).collect();
     }
-    append_log(hub, home, &routing.canvas, actor, &line, &logged, &result, now);
+    append_log(hub, home, &routing.canvas, (actor, &line), &logged, &result, now);
     Outcome { result, events }
 }
 

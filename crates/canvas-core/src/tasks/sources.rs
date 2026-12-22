@@ -113,7 +113,7 @@ pub(super) fn lines(app: &App, width: usize) -> Vec<Line> {
             ],
         ));
         if let Some((_, tickets)) = app.tasks.tickets.as_ref().filter(|(of, _)| *of == source.id) {
-            ticket_lines(app, source, tickets, wide, &mut out);
+            ticket_lines(source, tickets, wide, &mut out);
         }
         out.push(Line::default());
     }
@@ -123,7 +123,7 @@ pub(super) fn lines(app: &App, width: usize) -> Vec<Line> {
     out
 }
 
-fn ticket_lines(app: &App, source: &SourceSummary, tickets: &Tickets, wide: usize, out: &mut Vec<Line>) {
+fn ticket_lines(source: &SourceSummary, tickets: &Tickets, wide: usize, out: &mut Vec<Line>) {
     let list = match tickets {
         Tickets::Asked => return out.push(Line::of(vec![text("   Reading the tickets…", fg(MUTED))])),
         Tickets::Failed(why) => return views::words(out, 3, wide, &format!("The tickets could not be read: {why}"), fg(NEGATIVE)),

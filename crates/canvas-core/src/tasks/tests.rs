@@ -297,7 +297,7 @@ fn arrows_walk_cards_columns_and_lanes() {
     assert_eq!((done.column, done.card), (5, None), "Done shows no cards");
     assert_eq!(layout::step(&grid, &done, Dir::Right), Err(1));
     assert_eq!(layout::step(&grid, &at("DEC-007"), Dir::Left), Err(-1));
-    let filtered = layout::grid(&book, "decomps", &Filter { text: "", kind: Some(TodoType::Bug) }).unwrap();
+    let filtered = layout::grid(&book, "decomps", &Filter { text: "", kind: Some(TodoType::Bug), ..Default::default() }).unwrap();
     assert_eq!(filtered.cells.iter().flatten().flatten().collect::<Vec<_>>(), ["DEC-003"]);
 }
 

@@ -1,6 +1,6 @@
 //! Tests of the four views: the tab bar, People, Intake and Sources.
 
-use canvas_model::todos::{Level, Migration, VerdictKind};
+use canvas_model::todos::{Level, Migration, Todo, VerdictKind};
 use canvas_model::works::RoundSummary;
 use canvas_model::works::sources::{SourceOp, SourceState, SourceSummary};
 
@@ -147,9 +147,11 @@ fn the_board_shows_steps_and_finds_those_without_a_parent() {
 #[test]
 fn an_older_service_keeps_the_old_screen() {
     let mut rig = served();
-    rig.app.bus.todos.as_mut().unwrap().version = 1;
+    let book = rig.app.bus.todos.as_mut().unwrap();
+    book.version = 1;
+    let request = book.todos.iter().find(|t| t.level == Level::Request && t.status.open()).unwrap().id.clone();
     let shown = text(&render(&mut rig.app, W, 50));
-    assert!(!shown.contains("1 People") && !rig.app.tasks.scene.cards.is_empty());
+    assert!(!shown.contains("1 People") && rig.app.tasks.scene.card(&request).is_some());
 }
 
 #[test]
