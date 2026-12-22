@@ -271,8 +271,8 @@ impl KeyPolicy {
         // Longer phrases first (several share their keys). Ctrl+] and F6 are
         // the same keys on a Mac (Control stays Control there).
         for (from, to) in [
-            ("Ctrl+1/2/3 · Ctrl+P · Alt+N", "⌘1/2/3 · ⌘P · ⌃⌘N"),
-            ("Ctrl+1 Canvas · Ctrl+2 Notebook · Ctrl+3 Tasks", "⌘1 Canvas · ⌘2 Notebook · ⌘3 Tasks"),
+            ("Ctrl+1…4 · Ctrl+P · Alt+N", "⌘1…4 · ⌘P · ⌃⌘N"),
+            ("Ctrl+1 Canvas · Ctrl+2 Notebook · Ctrl+3 Tasks · Ctrl+4 Factory", "⌘1 Canvas · ⌘2 Notebook · ⌘3 Tasks · ⌘4 Factory"),
             ("Alt+← back · Alt+→ forward", "⌘[ back · ⌘] forward"),
             ("Alt+, back · Alt+. forward", "⌘[ back · ⌘] forward"),
             ("Alt+←/→ or Alt+, / Alt+.", "⌘[ / ⌘]"),
@@ -335,7 +335,7 @@ impl KeyPolicy {
                 // ⌘N: a new note in the Notebook, else a new window (the GUI
                 // decides); ⇧⌘N always a new window.
                 KeyCode::Char('n' | 'N') if !rest.contains(Modifiers::CONTROL) => app(KeyCode::Char('n'), Modifiers::CONTROL | (if shift { Modifiers::SHIFT } else { Modifiers::NONE })),
-                // ⌘1/2/3 the spaces, ⌘P Go to, ⌘S, ⌘F, ⌘Z…: Command is Ctrl.
+                // ⌘1 to ⌘4 the spaces, ⌘P Go to, ⌘S, ⌘F, ⌘Z…: Command is Ctrl.
                 KeyCode::Char(c) => app(KeyCode::Char(c.to_ascii_lowercase()), rest.union(Modifiers::CONTROL)),
                 other => app(other, rest.union(Modifiers::CONTROL)),
             };
@@ -623,7 +623,7 @@ mod tests {
         let key = |c: char, m: Modifiers| mac.key(KeyEvent::new(KeyCode::Char(c), m));
         assert_eq!(key('c', Modifiers::SUPER), KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL).from(KeySource::App));
         assert_eq!(key('Z', Modifiers::SUPER | Modifiers::SHIFT), KeyEvent::new(KeyCode::Char('z'), Modifiers::CONTROL | Modifiers::SHIFT).from(KeySource::App));
-        // ⌘1/2/3 the spaces, ⌘P Go to; ⌃⌘ + a digit or letter is Windows' Alt.
+        // ⌘1 to ⌘4 the spaces, ⌘P Go to; ⌃⌘ + a digit or letter is Windows' Alt.
         assert_eq!(key('3', Modifiers::SUPER), KeyEvent::new(KeyCode::Char('3'), Modifiers::CONTROL).from(KeySource::App));
         assert_eq!(key('p', Modifiers::SUPER), KeyEvent::new(KeyCode::Char('p'), Modifiers::CONTROL).from(KeySource::App));
         assert_eq!(key('5', Modifiers::SUPER | Modifiers::CONTROL), KeyEvent::new(KeyCode::Char('5'), Modifiers::ALT).from(KeySource::App));
@@ -641,7 +641,7 @@ mod tests {
         assert!(!mac.alt_shortcut(&mac.key(KeyEvent::new(KeyCode::Left, Modifiers::ALT))));
         assert!(KeyPolicy::CtrlApp.alt_shortcut(&KeyEvent::new(KeyCode::Left, Modifiers::ALT)));
         // Hints and help name the Mac's keys; Ctrl+] stays (Control is Control there).
-        assert_eq!(mac.label("Ctrl+1/2/3 · Ctrl+P · Alt+N"), "⌘1/2/3 · ⌘P · ⌃⌘N");
+        assert_eq!(mac.label("Ctrl+1…4 · Ctrl+P · Alt+N"), "⌘1…4 · ⌘P · ⌃⌘N");
         assert_eq!(mac.label("Alt+←/→ or Alt+, / Alt+."), "⌘[ / ⌘]");
         assert_eq!(mac.label("F6 · Ctrl+]"), "F6 · Ctrl+]");
         assert_eq!(mac.label("Ctrl+P finds one · Alt+N quick note"), "⌘P finds one · ⌃⌘N quick note");

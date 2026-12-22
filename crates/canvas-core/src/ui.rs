@@ -51,12 +51,19 @@ pub fn render(app: &mut App, buf: &mut Buffer, screen: Rect, overlay: Option<&mu
     let bar = Rect::new(0, body.y, crate::ui_side::BAR_W, body.height);
     // The Reports inbox needs room for titles and who sent them.
     let wanted = if app.side_view == crate::side::SideView::Reports { app.doc.ui.sidebar_width.max(46) } else { app.doc.ui.sidebar_width };
+    // The factory page keeps its room on a small screen (your width stays as it is).
+    let wanted = if space == Space::Works && screen.width < 100 { wanted.min(20) } else { wanted };
     let sidebar_w = if app.doc.ui.sidebar_visible { wanted.clamp(18, body.width / 2) } else { 0 };
     let sidebar = Rect::new(bar.right(), body.y, sidebar_w, body.height);
     let rest_x = bar.right() + if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
     let rest_w = body.width - rest_x;
-    // The Notebook and Tasks always have their own panel on the right.
-    let want_terms = space != Space::Canvas || !app.visible_terminals().is_empty() || app.selection.last().is_some() || app.selected_group.is_some() || app.right_detail.is_some();
+    // The Notebook and Tasks always have their own panel on the right, the
+    // factory page never has one: it takes the whole width.
+    let want_terms = match space {
+        Space::Notebook | Space::Tasks => true,
+        Space::Works => !app.visible_terminals().is_empty() || app.right_detail.is_some(),
+        Space::Canvas => !app.visible_terminals().is_empty() || app.selection.last().is_some() || app.selected_group.is_some() || app.right_detail.is_some(),
+    };
     let term_w = if want_terms { (rest_w as u32 * app.doc.ui.terminal_percent as u32 / 100) as u16 } else { 0 }.min(rest_w.saturating_sub(20));
     let canvas_w = rest_w - term_w - if term_w > 0 { 1 } else { 0 };
     let canvas = Rect::new(rest_x, body.y, canvas_w, body.height);
@@ -96,6 +103,7 @@ pub fn render(app: &mut App, buf: &mut Buffer, screen: Rect, overlay: Option<&mu
             let cursor = match space {
                 Space::Notebook => crate::notebook::draw_side(app, buf, sidebar),
                 Space::Tasks => crate::tasks::draw_side(app, buf, sidebar),
+                Space::Works => crate::works::draw_side(app, buf, sidebar),
                 Space::Canvas => None,
             };
             if app.focus == Focus::Sidebar {
@@ -117,10 +125,11 @@ pub fn render(app: &mut App, buf: &mut Buffer, screen: Rect, overlay: Option<&mu
         Space::Canvas if gpu => view.canvas = Some(crate::ui_canvas::canvas_model(app, canvas)),
         Space::Canvas => crate::ui_canvas::draw_canvas(app, buf, canvas),
         // Drawn from cells in both front ends (the GPU client has no canvas model there).
-        Space::Notebook | Space::Tasks => {
+        Space::Notebook | Space::Tasks | Space::Works => {
             app.layout.space_areas.push(canvas);
             let cursor = match space {
                 Space::Notebook => crate::notebook::draw_main(app, buf, canvas),
+                Space::Works => crate::works::draw_main(app, buf, canvas),
                 _ => crate::tasks::draw_main(app, buf, canvas),
             };
             if app.focus == Focus::Canvas {
@@ -140,7 +149,7 @@ pub fn render(app: &mut App, buf: &mut Buffer, screen: Rect, overlay: Option<&mu
     let cursor = draw_terminals(app, buf, terms, &mut view);
     phase(app, "terminals");
     // Plain-text URLs and paths: terminals first (Ctrl+click), then everything
-    // else but what the Notebook and Tasks draw (they register their own).
+    // else but what the other spaces draw (they register their own).
     // (Gpu mode scanned each terminal before blanking its grid.)
     let inners: Vec<Rect> = app.layout.tiles.iter().map(|(_, _, inner)| *inner).collect();
     let style = app.info.path_style();
@@ -225,7 +234,7 @@ fn toolbar_buttons_width(app: &App) -> i32 {
     labels.iter().map(|l| crate::paint::text_width(l) as i32 + 1).sum::<i32>() + agents + vms
 }
 
-/// The space tabs are compact (`◫ ✎ ☑`) unless their full form leaves the
+/// The space tabs are compact (`◫ ✎ ☑ ◈`) unless their full form leaves the
 /// status counts room for a few parts.
 pub fn compact_tabs(app: &App, width: u16) -> bool {
     let full: i32 = Space::ALL.iter().map(|s| crate::paint::text_width(&space_tab_label(*s, false)) as i32).sum::<i32>() + 2;
@@ -250,7 +259,7 @@ fn hidden_area_counts(app: &App) -> (usize, usize) {
 fn draw_toolbar(app: &mut App, buf: &mut Buffer, area: Rect) {
     fill(buf, area.x as i32, area.y as i32, area.width as i32, 1, Style::default().bg(PANEL), area);
     let mut x = put(buf, 1, area.y as i32, "◆ Atelier", bold(ACCENT).bg(PANEL), area) + 2;
-    // The space tabs: the session canvas, the notebook, the todo boards.
+    // The space tabs: the session canvas, the notebook, the todo boards, the factories.
     let compact = compact_tabs(app, area.width);
     for space in Space::ALL {
         let active = space == app.space;
@@ -259,7 +268,8 @@ fn draw_toolbar(app: &mut App, buf: &mut Buffer, area: Rect) {
         app.layout.hits.push((Rect::new(x as u16, area.y, (end - x).max(0) as u16, 1), Hit::Toolbar(Action::Space(space))));
         x = end;
     }
-    x += 2;
+    // One cell less when the last button would be cut by it.
+    x += if x + 2 + toolbar_buttons_width(app) - 2 > area.right() as i32 { 1 } else { 2 };
     if app.demo {
         x = put(buf, x, area.y as i32, "DEMO · native shells", fg(ATTENTION).bg(PANEL), area) + 2;
     }
@@ -920,6 +930,7 @@ fn draw_terminals(app: &mut App, buf: &mut Buffer, area: Rect, view_model: &mut 
                 app.layout.space_areas.push(area);
                 crate::tasks::draw_info(app, buf, area)
             }
+            Space::Works => None,
         };
         return cursor.filter(|_| app.space_has_keys());
     }
@@ -1229,9 +1240,11 @@ fn draw_status(app: &mut App, buf: &mut Buffer, area: Rect) {
     } else {
         let hints = match app.focus {
             Focus::Terminal => "Typing goes to the terminal · Ctrl+] or F6 back to canvas · Ctrl+F6 / Ctrl+Shift+F6 recent sessions · drag to copy · Ctrl+V paste · Alt+V image · Ctrl+click links · Shift+PgUp history · click canvas to leave",
+            _ if app.space_has_keys() && app.space == Space::Works && app.render_mode == RenderMode::Gpu => "N next that needs you · 1-4 answer · / tell the factory · V view · Alt+← back · Alt+→ forward · ? help",
+            _ if app.space_has_keys() && app.space == Space::Works => "N next that needs you · 1-4 answer · / tell the factory · V view · Alt+, back · Alt+. forward · ? help",
             // The GUI gets Alt+← / Alt+→; in a terminal Alt+, / Alt+. (Windows Terminal keeps Alt+arrows for its panes).
-            _ if app.space_has_keys() && app.render_mode == RenderMode::Gpu => "Ctrl+1 Canvas · Ctrl+2 Notebook · Ctrl+3 Tasks · Alt+← back · Alt+→ forward · Ctrl+P go to · F6 focus · Alt+1…9 views · ? help",
-            _ if app.space_has_keys() => "Ctrl+1 Canvas · Ctrl+2 Notebook · Ctrl+3 Tasks · Alt+, back · Alt+. forward · Ctrl+P go to · F6 focus · Alt+1…9 views · ? help",
+            _ if app.space_has_keys() && app.render_mode == RenderMode::Gpu => "Ctrl+1 Canvas · Ctrl+2 Notebook · Ctrl+3 Tasks · Ctrl+4 Factory · Alt+← back · Alt+→ forward · Ctrl+P go to · F6 focus · Alt+1…9 views · ? help",
+            _ if app.space_has_keys() => "Ctrl+1 Canvas · Ctrl+2 Notebook · Ctrl+3 Tasks · Ctrl+4 Factory · Alt+, back · Alt+. forward · Ctrl+P go to · F6 focus · Alt+1…9 views · ? help",
             Focus::Sidebar if app.side_view == crate::side::SideView::Reports => "↑↓ move · Enter read · Space read/unread · Del delete · Esc back · Alt+1…9 views · ? help",
             Focus::Sidebar if app.side_view != crate::side::SideView::Sessions => "↑↓ move · Enter open/edit · Space enable/disable · Del remove · Esc back · Alt+1…9 views · ? help",
             Focus::Sidebar => "click view · double-click/Enter start · ] [ or Ctrl+F6 recent · ←→ collapse · / filter · Tab canvas · Alt+1…9 views · ? help",

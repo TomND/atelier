@@ -1,6 +1,6 @@
 # notebook-conflict (150x40 cells)
 ## cells (the TUI screen)
- ◆ Atelier   ◫  ✎  ☑    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   ?   ⏻ Quit                                                 3 sessions
+ ◆ Atelier   ◫  ✎  ☑  ◈    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   ?   ⏻ Quit                                              3 sessions
     ✎ EXPLORER                   │▌ ● Overview.md* ×                                  │┌─────────────────────────────────────────────────────────────┐
 ▌✎  + Capture  + Note  ⟳         │ Notebook › Overview.md   Rendered │ Source │ Live  ││ NOTE INFO                                                   │
      Human │ All │ AI            │ ● For you · written by you (inferred)              ││                                                             │
@@ -39,7 +39,7 @@
                                  │                                                    ││                                                             │
                                  │                                                    ││                                                             │
     [ ] Show internal files      │                                                    │└─────────────────────────────────────────────────────────────┘
- Ctrl+1 Canvas · Ctrl+2 Notebook · Ctrl+3 Tasks · Alt+, back · Alt+. forward · Ctrl+P go to · F6 focus · Alt+1…9 views · ? help
+ Ctrl+1 Canvas · Ctrl+2 Notebook · Ctrl+3 Tasks · Ctrl+4 Factory · Alt+, back · Alt+. forward · Ctrl+P go to · F6 focus · Alt+1…9 views · ? help
 ## gpu view model
 view cursor=37,8 modal=none banner=None
 canvas none
