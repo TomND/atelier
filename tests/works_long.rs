@@ -274,7 +274,20 @@ fn damage(room: &Room, seen: &mut Seen, day: usize) -> Option<(PathBuf, Vec<u8>)
 #[test]
 #[ignore = "runs for a long time: it has a job of its own"]
 fn thirty_days() {
-    let days: usize = std::env::var("LONG_DAYS").ok().and_then(|days| days.parse().ok()).unwrap_or(30);
+    life(30, true);
+}
+
+/// A real service runs for weeks. Nothing is killed or damaged, so its memory
+/// is that of all these days; the todo book has its full size after 14.
+#[test]
+#[ignore = "runs for a long time: it has a job of its own"]
+fn twenty_days_in_one_process() {
+    life(20, false);
+}
+
+/// `hard`: with a kill and a damaged file each day, a long sleep and a full disk.
+fn life(days: usize, hard: bool) {
+    let days: usize = std::env::var("LONG_DAYS").ok().and_then(|days| days.parse().ok()).unwrap_or(days);
     let room = Room::new(&ALL);
     let mut time = room.time();
     let mut window = room.start(&[]);
@@ -285,6 +298,7 @@ fn thirty_days() {
     }
     ALL.iter().for_each(|name| window.approve(name));
     let (mut early, mut largest, begin) = (0, 0, Instant::now());
+    let first = service_of(&room);
     for day in 0..days {
         let morning = time.now();
         seen.morning(day);
@@ -293,7 +307,7 @@ fn thirty_days() {
         let line = format!("a line of day {day}");
         let file = room.folder("todo-bot").join("requests.md");
         std::fs::write(&file, format!("{}- [ ] {line}\n", std::fs::read_to_string(&file).unwrap_or_default())).unwrap();
-        let (mut rounds, mut killed) = (0, false);
+        let (mut rounds, mut killed) = (0, !hard);
         let end = Instant::now() + Duration::from_secs(600);
         loop {
             work(&mut window, &mut seen);
@@ -342,6 +356,7 @@ fn thirty_days() {
             }
         }
         let pid = service_of(&room);
+        assert!(hard || pid == first, "the service started again");
         let usage = process::process_usage(Some(pid));
         let memory = usage.private;
         if day == 5.min(days - 1) {
@@ -389,7 +404,7 @@ fn thirty_days() {
     assert!(starts.len() * 30 >= 5_000 * days, "only {} runs", starts.len());
 
     // The days of the long sleep have no brief of their own; the day after it has one.
-    let (month, days) = (days, days + usize::from(days > 9));
+    let (month, days) = (days, days + usize::from(hard && days > 9));
     // Each request came to its result, once.
     for (_, title) in &seen.told {
         assert_eq!(seen.judged.get(title).map_or(0, BTreeSet::len), 1, "{title}");
@@ -403,7 +418,7 @@ fn thirty_days() {
     assert_eq!(seen.digests.len(), days, "one digest a day");
 
     // Last, because they leave questions: each known fault is still there.
-    for fault in FAULTS {
+    for fault in FAULTS.iter().filter(|_| hard) {
         assert!((fault.happens)(&room, &mut window, &mut seen, &mut time), "corrected: take {:?} out of FAULTS", fault.name);
         println!("still there: {}", fault.name);
     }
@@ -421,6 +436,10 @@ fn thirty_days() {
         }
         assert!(Instant::now() < end, "processes left: {left:?}");
         std::thread::sleep(Duration::from_millis(200));
+    }
+    if !hard {
+        println!("{month} days in one process, with {} known faults", FAULTS.len());
+        return;
     }
     match (month, FAULTS.len()) {
         (30.., 0) => println!("PROOF: a whole month without a known fault"),

@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use canvas_model::todos::{self, Actor};
 use canvas_model::works::keeper::Clock;
+use canvas_model::works::keeper::queue::WorkItem;
 use canvas_model::works::keeper::spec::EngineFile;
 use canvas_model::works::keeper::trust::Approval;
 use canvas_model::works::keeper::watched;
@@ -867,6 +868,16 @@ fn approval(home: &Path, key: &str) -> Result<Option<Approval>, String> {
     super::world::trust(&dir(home, key)).0.get()
 }
 
+/// The runs whose folders stay: each one that the state names (that of a step
+/// that is open or waits for the person, one that failed, an effect or an
+/// alert), an open question, an open todo, or a line of Health. `None`: all.
+fn named_runs(state: &KeeperState, asks: &[Ask], items: &[WorkItem], lines: &[String]) -> Option<BTreeSet<String>> {
+    let open: Vec<&Ask> = asks.iter().filter(|ask| is_open(ask)).collect();
+    let text = [serde_json::to_string(state).ok()?, serde_json::to_string(&open).ok()?, serde_json::to_string(items).ok()?, lines.join("\n")].join("\n");
+    let run = |word: &&str| word.strip_prefix('r').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    Some(text.split(|c: char| !c.is_ascii_alphanumeric()).filter(run).map(str::to_owned).collect())
+}
+
 fn step(reg: &Registration, open: &mut Open, clock: &Clock) {
     let facts = open.factory.hands().facts(open.factory.state(), clock);
     open.unread = facts.as_ref().err().cloned().unwrap_or_default();
@@ -887,16 +898,18 @@ fn step(reg: &Registration, open: &mut Open, clock: &Clock) {
     if open.cleaned_ms.is_none_or(|at| clock.mono_ms.saturating_sub(at) >= CLEAN_UP_MS) && open.factory.knows_its_runs() {
         open.cleaned_ms = Some(clock.mono_ms);
         let (dir, before) = (open.factory.hands().dir().to_owned(), clock.wall_ms.saturating_sub(KEEP_RUNS_MS));
-        // A run that the state or a line for a person names anywhere stays.
         let state = open.factory.state();
-        let named = serde_json::to_string(state).map(|text| text + &open.factory.stray_ids()).unwrap_or_default();
+        let items = open.factory.facts().map(|facts| facts.items.clone()).unwrap_or_default();
+        // Without the questions nobody knows what a person still has to see.
+        let Ok(asks) = open.factory.hands().asks() else { return };
+        let named = named_runs(state, &asks, &items, &[open.factory.stray_ids(), open.tick.health.join("\n"), open.unread.clone()]);
         // The state is on the disk: what these changed is counted.
         let active: BTreeSet<String> = state.runs.iter().filter(|(_, run)| run.active()).map(|(id, _)| id.clone()).collect();
         let key = reg.key.clone();
         let work = move || {
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 super::world::drop_looks(&dir, &active);
-                spawn::clean_up(&dir, before, KEEP, &|run| named.is_empty() || named.contains(&format!("\"{run}\"")))
+                spawn::clean_up(&dir, before, KEEP, &|run| named.as_ref().is_none_or(|named| named.contains(run)))
             }));
         };
         if let Err(e) = std::thread::Builder::new().name("works-clean".into()).spawn(work) {
@@ -1059,6 +1072,28 @@ mod tests {
 
     fn control(key: &str, act: ControlAct) -> Op {
         Op::Control { factory: key.into(), act }
+    }
+
+    #[test]
+    fn a_run_that_a_person_can_still_need_is_named_and_stays() {
+        use canvas_model::works::keeper::queue::ItemRec;
+        let mut state = KeeperState::default();
+        state.items.insert("PNT-1".into(), ItemRec { maker_run: Some("r1".into()), finished: Some("r1:done".into()), ..ItemRec::default() });
+        state.runs.insert("r2".into(), RunRec::default());
+        let ask = |id: &str, reason: &str| Ask { id: id.into(), new: NewAsk { reason: reason.into(), ..NewAsk::default() }, ..Ask::default() };
+        let asks = [ask("q1", "The log is in runs/r3/out.log."), Ask { withdrawn: true, ..ask("q2", "See r4.") }];
+        let items = [WorkItem { id: "PNT-2".into(), made_by: "r5:steps#1".into(), ..WorkItem::default() }];
+        let named = named_runs(&state, &asks, &items, &[" \"r6\"".into(), "The run r7 cannot be read.".into()]).unwrap();
+        assert_eq!(named.iter().map(String::as_str).collect::<Vec<_>>(), ["r1", "r2", "r3", "r5", "r6", "r7"], "an answered question needs nothing");
+        // Far beyond each limit, only the others go.
+        let home = Temp::new("named-runs");
+        let factory = home.join("works").join("paint-app-1");
+        for n in 1..=9 {
+            spawn::prepare(&factory.join("runs").join(format!("r{n}")), &spawn::RunSpec::default(), "").unwrap();
+        }
+        spawn::clean_up(&factory, u64::MAX, spawn::Keep { last: 0, runs: 0, bytes: 0 }, &|run| named.contains(run)).unwrap();
+        let left: Vec<String> = spawn::all(&factory).unwrap().iter().map(|dir| dir.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, ["r1", "r2", "r3", "r5", "r6", "r7"]);
     }
 
     #[test]

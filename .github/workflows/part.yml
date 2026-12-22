@@ -202,6 +202,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-24.04]
+        life: [thirty_days, twenty_days_in_one_process]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     steps:
@@ -222,7 +223,7 @@ jobs:
           ATELIER_SECRETS: file
           CARGO_PROFILE_DEV_OPT_LEVEL: "1"
           RUST_BACKTRACE: "1"
-        run: cargo test --no-default-features --test works_long -- --ignored --nocapture
+        run: cargo test --no-default-features --test works_long ${{ matrix.life }} -- --ignored --nocapture
 
   linux:
     if: contains(github.event.head_commit.message, '[linux]')

@@ -1459,6 +1459,31 @@ mod tests {
         assert!(sent.take(at(61_500, 2), 61_500), "a new run goes out at once");
     }
 
+    #[test]
+    fn fifty_quiet_factories_give_one_sign_of_life_a_minute() {
+        let mut sent = Sent::default();
+        // Each second of ten minutes another factory looks at its two runs.
+        let mut seen = vec![0; 50];
+        let (mut messages, mut largest) = (0, 0);
+        for second in 0..600_u64 {
+            let now = 1_000 + second * 1_000;
+            seen[(second % 50) as usize] = now;
+            let factory = |n: usize| {
+                let runs = (0..2).map(|i| RunView { id: format!("r{i}"), title: "A run with a title of some length, as agents write them".into(), stage: "Build".into(), seen_ms: seen[n], ..RunView::default() }).collect();
+                let todos = (0..20).map(|i| todo(&format!("P-{i}"), Level::Request, Status::InProgress)).collect();
+                PageInput { key: format!("factory-{n}"), group: format!("g{n}"), name: format!("Factory {n}"), runs, todos, ..input() }
+            };
+            if sent.take(page("c1", &(0..50).map(factory).collect::<Vec<_>>(), &mut Files::default(), now), now) {
+                messages += 1;
+                let ServiceMsg::Works { json } = sent.message() else { panic!("no page") };
+                largest = largest.max(json.len());
+            }
+        }
+        assert_eq!((sent.page.factories.len(), messages), (50, 10), "one for all of them, not one for each");
+        println!("the page of 50 factories: {} KB", largest / 1024);
+        assert!(largest < MAX_JSON, "{largest}");
+    }
+
     /// A group with one passive agent, as the service knows it.
     fn passive(spec: PassiveSpec, state: PassiveState, now: u64) -> PageInput {
         let routing = Routing { canvas: "c1".into(), groups: vec![RouteGroup { id: "g1".into(), name: "Todo bot".into(), folder: None }], passive: vec![PassiveSpec { key: "k".into(), name: "Triage".into(), group: "g1".into(), ..spec }], ..Routing::default() };
