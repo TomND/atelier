@@ -140,12 +140,12 @@ impl Hub {
     fn not_sent(&mut self, env: &Env, id: &str, error: SourceError, wrote: bool) {
         let Some(at) = self.outbox.iter().position(|o| o.id == id) else { return };
         let (source, key) = (self.outbox[at].source.clone(), self.outbox[at].key.clone());
-        let Some(stored) = self.source_mut(&source) else { return };
-        let interval = interval_ms(&stored.config);
         if matches!(error, SourceError::Limited { .. } | SourceError::SignIn(_)) && self.outbox[at].step == Step::Sending {
             // It surely did not arrive.
             self.outbox[at].step = Step::Planned;
         }
+        let Some(stored) = self.source_mut(&source) else { return };
+        let interval = interval_ms(&stored.config);
         match error {
             SourceError::NoAccess(why) if wrote => {
                 stored.read_only = if why.is_empty() { "this account may not write there".into() } else { contract::clean_line(&why, 300) };

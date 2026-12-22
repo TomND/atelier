@@ -508,7 +508,7 @@ an argument or an instruction.
 | `Todo` | `origin` (source, ticket, the state both sides had, `offered`, `missing`, `not_sent`), `requested_by`, `suggestion` | leaves them out |
 | bus inbox | `{"type": "canvas.intake", "data": {"source", "id", "person", "link", "text", "request"}}` (`atelier intake add`), answered in `<home>/bus/answers/`. Only these fields are read | an ordinary event nobody subscribes to |
 
-**The store** is `<home>/canvas-agents/<canvas id>/sources/`: `sources.json`
+**The store** is `<home>/canvas-agents/<canvas id>/sources/`: `config.json`
 (what is connected, the switches), `<source id>.json` (tickets and how far
 they are read), `outbox.json` (what waits to be sent back) and `intake.json`
 (the message ids that were taken). Files are written whole. A file of a newer
