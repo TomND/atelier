@@ -1,6 +1,6 @@
 //! Tests of the four views: the tab bar, People, Intake and Sources.
 
-use canvas_model::todos::{Level, Link, LinkKind, Migration, Origin, Suggestion, TicketState, Todo, VerdictKind};
+use canvas_model::todos::{Level, Link, LinkKind, Migration, Origin, Suggestion, TicketState, Todo, TodoUpdate, VerdictKind};
 use canvas_model::works::RoundSummary;
 use canvas_model::works::ask::{AskKind, NewAsk};
 use canvas_model::works::sources::{SourceOp, SourceState, SourceSummary};
@@ -447,6 +447,141 @@ impl crate::rpc::Backend for OneTicket {
             other => Err(anyhow::anyhow!("no {}", other.name())),
         }
     }
+}
+
+/// A service whose archive has these, the newest first, two on a page; it
+/// counts what it was asked.
+struct ArchiveOf(Vec<Todo>, std::sync::Mutex<Vec<String>>);
+
+impl crate::rpc::Backend for ArchiveOf {
+    fn call(&self, request: crate::rpc::Request) -> anyhow::Result<crate::rpc::Response> {
+        use crate::rpc::{Request, Response};
+        self.1.lock().unwrap().push(request.name().to_owned());
+        match request {
+            Request::ClosedTodos { find, before, .. } => {
+                let from = before.unwrap_or(0) as usize;
+                let part: Vec<&Todo> = self.0.iter().skip(from).take(2).collect();
+                let next = (from + 2 < self.0.len()).then_some(from as u64 + 2);
+                Ok(Response::ClosedTodos(canvas_model::todos::ClosedPage { todos: part.into_iter().filter(|t| t.title.to_lowercase().contains(&find.to_lowercase())).map(Todo::brief).collect(), next }))
+            }
+            Request::ClosedTodo { id, .. } => {
+                let todo = self.0.iter().find(|t| t.id == id).cloned();
+                Ok(Response::ClosedTodo(todo.map(|todo| Box::new(canvas_model::todos::ClosedTodo { family: self.0.iter().filter(|t| t.id != todo.id && (t.parent.as_ref() == Some(&todo.id) || todo.parent.as_ref() == Some(&t.id))).map(Todo::brief).collect(), todo }))))
+            }
+            other => Err(anyhow::anyhow!("no {}", other.name())),
+        }
+    }
+}
+
+/// The people's book, with ids up to BRD-040 given out and three todos in the
+/// archive: request BRD-030 with step BRD-031, and BRD-032.
+fn with_an_archive() -> (Rig, std::sync::Arc<ArchiveOf>) {
+    let mut book = people_book();
+    book.seq.insert("BRD".into(), 40);
+    let board = book.boards[0].id.clone();
+    book.left.insert(board.clone(), canvas_model::todos::Left { steps: 2, asked: 1, ..Default::default() });
+    let old = |id: &str, title: &str| Todo { id: id.into(), title: title.into(), board: board.clone(), status: Status::Done, body: format!("All the words of {title}."), done_ms: Some(1_700_000_000_000), ..Default::default() };
+    let request = Todo { level: Level::Request, links: vec![Link { kind: LinkKind::Url, target: "https://example.com/door".into(), ..Default::default() }], log: vec![canvas_model::todos::LogEntry { ms: 1_700_000_000_000, text: "The hinge was new".into(), ..Default::default() }], checklist: vec![canvas_model::todos::CheckItem { text: "Try the lock".into(), done: true }], ..old("BRD-030", "Paint the door") };
+    let step = Todo { parent: Some("BRD-030".into()), ..old("BRD-031", "Buy paint") };
+    let service = std::sync::Arc::new(ArchiveOf(vec![old("BRD-032", "Clean the floor"), step, request], Default::default()));
+    let mut rig = with_book(book);
+    rig.app.backend = service.clone();
+    (rig, service)
+}
+
+fn hit_of(app: &App, action: &Action) -> Option<Rect> {
+    app.layout.hits.iter().find(|(_, h)| *h == crate::dialogs::Hit::Tasks(Hit::Do(action.clone()))).map(|(r, _)| *r)
+}
+
+#[test]
+fn the_sidebar_looks_in_the_archive_only_when_asked_and_a_page_at_a_time() {
+    let (mut rig, service) = with_an_archive();
+    let shown = text(&render(&mut rig.app, W, 50));
+    assert!(shown.contains("▣ ARCHIVE 3") && shown.contains("Look in the archive…"), "{shown}");
+    assert!(service.1.lock().unwrap().is_empty(), "nothing is read before");
+    // The filter first finds what is on the boards; the archive on request.
+    rig.app.tasks.filter = TextInput::new("paint");
+    let shown = text(&render(&mut rig.app, W, 50));
+    assert!(shown.contains("Also in the archive…") && !shown.contains("BRD-031"), "{shown}");
+    let at = hit_of(&rig.app, &Action::Archive).expect("the row");
+    click(&mut rig.app, (at.x as i32 + 2, at.y as i32));
+    let waits = text(&render(&mut rig.app, W, 50));
+    assert!(waits.contains("Looking in the archive…"), "{waits}");
+    receive_one(&mut rig);
+    let shown = text(&render(&mut rig.app, W, 50));
+    assert!(shown.contains("▣ BRD-031 Buy paint") && !shown.contains("BRD-030") && shown.contains("Look further back…"), "{shown}");
+    flows::run(&mut rig.app, Action::Archive);
+    receive_one(&mut rig);
+    let shown = text(&render(&mut rig.app, W, 50));
+    assert!(shown.contains("BRD-031") && shown.contains("▣ BRD-030") && !shown.contains("Look further back"), "{shown}");
+    assert_eq!(service.1.lock().unwrap().len(), 2, "one question for each page");
+    // Another text: what was found does not stand for it.
+    rig.app.tasks.filter = TextInput::new("floor");
+    let shown = text(&render(&mut rig.app, W, 50));
+    assert!(!shown.contains("▣ BRD-031") && shown.contains("Also in the archive…"), "{shown}");
+    // A service that cannot say it: the reason, and another try.
+    rig.app.backend = std::sync::Arc::new(crate::rpc::Offline);
+    flows::run(&mut rig.app, Action::Archive);
+    receive_one(&mut rig);
+    let shown = text(&render(&mut rig.app, W, 50));
+    assert!(shown.contains("⚠ no backend") && shown.contains("Try again…"), "{shown}");
+}
+
+#[test]
+fn an_archived_todo_opens_whole_only_to_read_and_comes_back_on_one_press() {
+    let (mut rig, _) = with_an_archive();
+    let view = rig.app.tasks.view;
+    flows::show_todo(&mut rig.app, "BRD-030", true);
+    receive_one(&mut rig);
+    let buf = render(&mut rig.app, W, 60);
+    let pane = rig.app.layout.terms;
+    let shown = row_text(&buf, pane);
+    for part in ["BRD-030", "▣ Archived · only to read", "Paint the door", "Status   Done", "All the words of Paint the door.", "https://example.com/door", "Try the lock", "The hinge was new", "STEPS 1/1", "BRD-031", "Open again", "No work starts"] {
+        assert!(shown.contains(part), "{part} in\n{shown}");
+    }
+    assert_eq!((rig.app.tasks.view, rig.app.tasks.selected.as_deref()), (view, None), "the view stays, and no key of the lists changes it");
+    // Nothing in the pane changes it but Open again.
+    let changes: Vec<_> = rig.app.layout.hits.iter().filter(|(r, _)| r.x >= pane.x && r.y >= pane.y).filter_map(|(_, h)| if let crate::dialogs::Hit::Tasks(Hit::Do(action)) = h { Some(action.clone()) } else { None }).filter(|a| !matches!(a, Action::CloseDetail | Action::OpenUrl(_) | Action::OpenAgain(_))).collect();
+    assert!(changes.is_empty(), "{changes:?}");
+    assert!(ops(&rig.sent).is_empty());
+    let at = hit_of(&rig.app, &Action::OpenAgain("BRD-030".into())).expect("the button");
+    click(&mut rig.app, (at.x as i32 + 1, at.y as i32));
+    // A second press, before the answer.
+    flows::run(&mut rig.app, Action::OpenAgain("BRD-030".into()));
+    let sent = ops(&rig.sent);
+    assert_eq!((sent.len(), &sent[0]["op"], &sent[0]["id"]), (1, &"reopen".into(), &"BRD-030".into()));
+    assert!(row_text(&render(&mut rig.app, W, 60), pane).contains("Opening it again…"));
+    // Refused: it can be tried again.
+    super::super::refused(&mut rig.app);
+    render(&mut rig.app, W, 60);
+    assert!(hit_of(&rig.app, &Action::OpenAgain("BRD-030".into())).is_some());
+    // The service's next book has it: its details, and work starts only on a press.
+    let mut book = book(&rig.app).unwrap().clone();
+    let board = book.boards[0].id.clone();
+    book.left.clear();
+    book.todos.push(Todo { id: "BRD-030".into(), title: "Paint the door".into(), board, level: Level::Request, status: Status::Todo, blocked: Some(canvas_model::todos::OPENED_AGAIN.into()), ..Default::default() });
+    let came = receive(&mut rig.app, Some(book));
+    rig.app.bus.todos = came;
+    let shown = row_text(&render(&mut rig.app, W, 60), pane);
+    assert!(!shown.contains("Archived") && shown.contains("Let work start") && shown.contains("⚑ opened again"), "{shown}");
+    let start = Action::Op(Box::new(TodoOp::Update(Box::new(TodoUpdate { id: "BRD-030".into(), blocked: Some("none".into()), ..Default::default() }))));
+    let at = hit_of(&rig.app, &start).expect("the button");
+    click(&mut rig.app, (at.x as i32 + 1, at.y as i32));
+    assert_eq!(super::super::book(&rig.app).unwrap().todo("BRD-030").unwrap().blocked, None);
+}
+
+#[test]
+fn an_archived_todo_that_cannot_be_read_says_why() {
+    let (mut rig, _) = with_an_archive();
+    flows::show_todo(&mut rig.app, "BRD-039", true);
+    receive_one(&mut rig);
+    let shown = text(&render(&mut rig.app, W, 50));
+    assert!(shown.contains("not in the archive"), "{shown}");
+    rig.app.backend = std::sync::Arc::new(crate::rpc::Offline);
+    flows::show_todo(&mut rig.app, "BRD-030", true);
+    receive_one(&mut rig);
+    let shown = text(&render(&mut rig.app, W, 50));
+    assert!(shown.contains("The archive cannot be read") && shown.contains("Try again"), "{shown}");
 }
 
 /// Waits for the answer that a thread of the app sends, and runs it.

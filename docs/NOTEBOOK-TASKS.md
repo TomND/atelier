@@ -402,6 +402,12 @@ parent, a request may have a goal, a step a goal, a request or a step.
 - **Archive**: `TodoBook::archive` marks steps in Backlog or Todo that nobody
   changed for 14 days (`ARCHIVE_DAYS`); not claimed, blocked, with an open
   child, or waited for by an open todo. Any change brings them back.
+- **What left the book** (`closed.jsonl`, see BACKEND.md): `tasks/archive.rs`
+  asks the service on a thread, only on request: the sidebar's ▣ ARCHIVE rows
+  search it for the text of the filter, and a todo that is not in the book
+  opens in the right pane with `▣ Archived`, without anything that changes it
+  but *Open again*. The window does not change its own book for that: the
+  service's next book shows the family.
 - **In review**: a step is submitted with a pull request that can still be
   merged; without one it is refused (`done --proof` closes it). Steps in review
   that nothing closes any more (`TodoBook::stuck`) are in one list: `todo list

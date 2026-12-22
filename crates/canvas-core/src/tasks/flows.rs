@@ -7,7 +7,7 @@ use canvas_model::todos::{AddPolicy, AgentPolicy, Level, LinkKind, Priority, Sta
 use super::book::{self, book, type_glyph};
 use super::forms::{Ask, Checks, NewTodoForm};
 use super::layout::Chip;
-use super::{Action, Dialog, View, canvas, intake, people, sources, views};
+use super::{Action, Dialog, View, archive, canvas, intake, people, sources, views};
 use crate::app::{App, AppEvent};
 use crate::dialogs::{Action as AppAction, Confirm, MenuItem, Modal, TextInput};
 use crate::doc::{GRID_X, NodeKind};
@@ -161,6 +161,10 @@ pub fn run(app: &mut App, action: Action) {
         Action::ConnectSource => sources::connect(app),
         Action::SendBack { source, on } => sources::send_back(app, &source, on),
         Action::RemoveSource(id) => sources::remove(app, &id),
+        Action::Archive => archive::look(app),
+        Action::ArchiveUnder(id) => archive::under(app, &id),
+        Action::ShowArchived(id) => archive::show(app, &id),
+        Action::OpenAgain(id) => archive::open_again(app, &id),
     }
     app.needs_draw = true;
 }
@@ -212,6 +216,9 @@ pub fn select_todo(app: &mut App, id: &str, details: bool, reveal_card: bool) {
 
 /// Shows a todo where it lives: its view, selected, with its details.
 pub fn show_todo(app: &mut App, id: &str, reveal_card: bool) {
+    if book(app).is_some_and(|b| b.may_have_left(id)) {
+        return archive::show(app, id);
+    }
     if let Some(book) = book(app) {
         let (view, parent) = (views::for_todo(book, id), book.todo(id).is_some_and(|t| t.parent.is_some()));
         let stuck = book.todo(id).is_some_and(|t| book.is_stuck(t));
