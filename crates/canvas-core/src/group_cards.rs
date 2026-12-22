@@ -840,19 +840,33 @@ impl App {
         self.summary_by(node, |id| by_id.get(id).copied())?.agents.iter().find(|a| Some(&a.key) == node.agent_key.as_ref())?.finished_ms
     }
 
+    /// Whether anything at all was used last so long ago that a group could
+    /// rest: without that no box needs its group (large canvases, each frame).
+    fn any_old_use(&self, now: u64) -> bool {
+        let old = |at: u64| at > 0 && now.checked_sub(at).is_some_and(|ago| ago >= REST_AFTER_MS);
+        let by_id = std::cell::OnceCell::new();
+        let last = |node: &Node| {
+            if node.kind == NodeKind::Agent && node.parent.as_ref().is_some_and(|p| !self.sessions.contains_key(p)) {
+                self.last_use(node, by_id.get_or_init(|| self.by_id()))
+            } else {
+                self.last_use(node, &HashMap::new())
+            }
+        };
+        self.works.page.iter().flat_map(|p| &p.factories).any(|p| old(p.last_activity_ms)) || self.doc.nodes.iter().any(|n| last(n).is_some_and(old))
+    }
+
     /// The groups that rest at `now`, with when they were used last: nothing
     /// in them (the groups in them too) was used, ran or changed for
     /// [`REST_AFTER_MS`]. A box that needs you does not end the rest; it is
     /// drawn all the same.
     pub fn resting_groups(&self, now: u64) -> HashMap<String, u64> {
-        self.resting_among(&self.doc.groups_by_node(), now)
-    }
-
-    /// [`App::resting_groups`] with the group of every box (`Doc::groups_by_node`).
-    fn resting_among(&self, by_node: &HashMap<&str, &Group>, now: u64) -> HashMap<String, u64> {
-        if self.demo || self.doc.groups.is_empty() {
+        if let Some(known) = &self.levels.resting {
+            return known.clone();
+        }
+        if self.demo || self.doc.groups.is_empty() || !self.any_old_use(now) {
             return HashMap::new();
         }
+        let by_node = self.doc.groups_by_node();
         // Each group's newest use; a use counts for the groups around it too.
         let mut used: HashMap<String, u64> = HashMap::new();
         let mut count = |group: &Group, at: u64| {
@@ -925,8 +939,11 @@ impl App {
         if level == Level::Near || self.doc.groups.is_empty() {
             return Vec::new();
         }
+        let resting = self.resting_groups(now);
+        if level == Level::Middle && resting.is_empty() && !self.doc.groups.iter().any(|g| self.is_factory(&g.id)) {
+            return Vec::new();
+        }
         let by_node = self.doc.groups_by_node();
-        let resting = self.resting_among(&by_node, now);
         let framed = self.framed_groups();
         let offset = self.drag_offset();
         let (_, dragged) = crate::ui_canvas::dragged(self);

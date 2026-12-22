@@ -76,7 +76,7 @@ pub fn connect(instance: &Instance, root: &Path, doc: &Doc) -> Result<()> {
         std::thread::sleep(Duration::from_millis(100));
     };
     let routes: Vec<Value> = doc.groups.iter().map(|g| json!({ "id": g.id, "name": g.name, "folder": g.folder })).collect();
-    conn.tx.send(ClientMsg::Routing { json: json!({ "canvas": canvas, "groups": routes }).to_string() })?;
+    conn.tx.send(ClientMsg::Routing { json: json!({ "canvas": canvas, "groups": routes, "members": {}, "names": {}, "no_messages": [], "passive": [] }).to_string() })?;
     let mut page = WorksPage::default();
     for (group, _) in &groups {
         let print = until(&conn, &mut page, "the file of an example", |page, _| page.unconnected.iter().find(|one| one.group == *group && !one.fingerprint.is_empty()).map(|one| one.fingerprint.clone()))?;

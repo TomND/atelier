@@ -696,7 +696,7 @@ fn perf_canvas(instance: &Instance, root: &Path, options: &Options, file: &str) 
     let rested = Instant::now();
     std::thread::sleep(Duration::from_secs(10));
     let after = perf(&ui, false)?;
-    let rest = json!({ "window_mb": after["private_mb"], "service_mb": service_mb(instance), "cpu_percent_of_one_core": cpu_percent(&before, &after, rested.elapsed()) });
+    let rest = json!({ "window_mb": after["private_mb"], "service_mb": service_mb(instance), "frames": after["perf"]["presented"], "cpu_percent_of_one_core": cpu_percent(&before, &after, rested.elapsed()) });
     ui.request(json!({ "cmd": "quit" }))?;
     let _ = ui.wait_exit(Duration::from_secs(10));
     Ok(json!({
