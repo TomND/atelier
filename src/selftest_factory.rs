@@ -46,7 +46,11 @@ pub(super) fn first_factory_steps<U: Ui>(instance: &Instance, work: &Path, args:
     let words: Vec<String> = ["--instance", &own.name, "--home", &text(&home), "--sessions-dir", &text(&own.sessions_dir), "--cwd", &text(&folder), "--canvas", &text(&canvas)].iter().map(|word| (*word).to_owned()).collect();
     let remote = args.iter().position(|word| word == "--remote").map(|at| args[at..].iter().take(2).cloned().collect::<Vec<_>>()).unwrap_or_default();
     let worker = serde_json::json!({ "play": text(&log) }).to_string();
-    let mut env = env.to_vec();
+    // An agent home without automations: they would be a group already.
+    let empty = home.join("agent-home");
+    std::fs::create_dir_all(&empty)?;
+    let mut env: Vec<(&str, &Path)> = env.iter().copied().filter(|(name, _)| *name != "COPILOT_HOME").collect();
+    env.push(("COPILOT_HOME", &empty));
     env.push((crate::fake_worker::ENV, Path::new(&worker)));
     let result = run(&own, &folder, &canvas, &[words, remote].concat(), &env, start);
     let stopped = super::stop_test_service(&own);
