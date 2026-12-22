@@ -414,6 +414,7 @@ pub(super) fn change_book<R>(hub: &Mutex<Hub>, writer: &Mutex<()>, home: &Path, 
 /// A temporary file next to `path`, flushed, then renamed over it: a crash
 /// leaves the old book or the new one, never a torn or empty file.
 fn write_durable(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    canvas_common::clock::room()?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }

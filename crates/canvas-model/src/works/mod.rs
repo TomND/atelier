@@ -52,6 +52,7 @@ pub mod calm;
 pub mod file;
 pub mod keeper;
 mod finite;
+pub mod examples;
 pub mod loops;
 pub mod ops;
 pub mod page;

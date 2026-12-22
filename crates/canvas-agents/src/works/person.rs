@@ -505,6 +505,7 @@ mod tests {
             Op::Standing { .. } => "standing.json",
             // No window sends it yet, and the service refuses it.
             Op::ConnectTask { .. } => "nothing",
+            Op::Example { .. } => "the folder of the group",
         }
     }
 

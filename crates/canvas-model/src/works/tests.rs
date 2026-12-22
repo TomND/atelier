@@ -157,6 +157,7 @@ fn ops_round_trip() {
     for act in [QueueAct::Hold { why: t("later"), until_ms: Some(9) }, QueueAct::Release, QueueAct::Aside { why: t("later") }, QueueAct::First, QueueAct::Last, QueueAct::Exempt { on: true }] {
         round_trip(Op::Queue { factory: f(), todo: t("DIG-001"), act });
     }
+    round_trip(Op::Example { group: "g1".into(), id: "todo-bot".into() });
     round_trip(Op::TakeOver { factory: f(), handover: serde_json::json!({ "format": 1 }) });
     for op in [
         Op::Answer { factory: f(), need: t("a1"), rev: 2, choice: 1, note: t("n") },

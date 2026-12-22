@@ -153,7 +153,7 @@ impl Host {
 
     fn clock(&self) -> Clock {
         // Not from 0: 0 is "never" for a duration.
-        Clock { wall_ms: now_ms(), mono_ms: 1_000 + self.started.elapsed().as_millis() as u64, offset_min: canvas_sys::host::local_offset_minutes() }
+        Clock { wall_ms: now_ms(), mono_ms: 1_000 + canvas_common::clock::mono_ms(self.started), offset_min: canvas_sys::host::local_offset_minutes() }
     }
 
     fn list(&mut self) {
@@ -793,7 +793,7 @@ fn factory_of(op: &Op) -> Option<&str> {
         | Op::Standing { factory, .. }
         | Op::Queue { factory, .. }
         | Op::TakeOver { factory, .. } => Some(factory),
-        Op::Connect { .. } => None,
+        Op::Connect { .. } | Op::Example { .. } => None,
     }
 }
 

@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use canvas_model::works::keeper::spec::EngineSpec;
 use canvas_model::works::keeper::{file, watched};
 use canvas_model::works::{ControlView, FactoryFile, FactoryPage, Finding, FindingLevel, Fresh, LoopRun, LoopSource, LoopState, LoopView, PageSource, RunState, StageView, WorksPage};
 
@@ -53,19 +54,27 @@ pub fn check(dir: &Path) -> Vec<Finding> {
     };
     let mut found = parsed.findings;
     if let Some(file) = &parsed.file {
-        named(dir, &text, &file.base, &mut found);
+        named(dir, &text, &file.base, &file.more, &mut found);
     }
     found.sort_by_key(|f| f.line);
     found
 }
 
 /// The files that the factory's file names.
-fn named(dir: &Path, text: &str, file: &FactoryFile, found: &mut Vec<Finding>) {
+fn named(dir: &Path, text: &str, file: &FactoryFile, more: &EngineSpec, found: &mut Vec<Finding>) {
     let line = |name: &str| text.lines().position(|l| l.contains(name)).map_or(0, |n| n as u32 + 1);
     let mut wrong = |name: &str, level: FindingLevel, words: String| found.push(Finding { level, line: line(name), text: words });
     for rules in &file.rules {
         if let Err(error) = works_page::inside(dir, rules) {
             wrong(rules, FindingLevel::Error, format!("rules {rules}: {error}"));
+        }
+    }
+    let stages = more.stages.iter().map(|(id, stage)| (format!("stages.{id}"), &stage.prompt));
+    for (of, prompt) in stages.chain([("planner".to_owned(), &more.planner.prompt)]) {
+        if let Some(prompt) = prompt
+            && let Err(error) = works_page::inside(dir, prompt)
+        {
+            wrong(prompt, FindingLevel::Error, format!("{of}.prompt {prompt}: {error}"));
         }
     }
     for l in &file.loops {
@@ -244,6 +253,8 @@ tiles:
             ("why", "    why: Readers found dead links.\n", "", 8, "why"),
             ("prompt", "prompts/links.md", "prompts/gone.md", 13, "not there"),
             ("outside", "ai-docs/RULES.md", "../RULES.md", 2, "folder"),
+            ("stage", "limit: 2 }", "limit: 2, prompt: prompts/write.md }", 6, "stages.write.prompt"),
+            ("planner", "tiles:", "planner: { prompt: prompts/plan.md }\ntiles:", 14, "planner.prompt"),
         ] {
             let dir = dir(name, &DIGEST.replacen(from, to, 1));
             let found = check(&dir);

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use canvas_host::server::Client;
-use canvas_model::todos::{Actor, TodoBook, TodoEvent};
+use canvas_model::todos::{Actor, Ctx, TodoBook, TodoEvent, TodoOp};
 use canvas_model::reports::{Format, SUBMISSION_VERSION, Submission};
 use canvas_model::works::keeper::KEEPER;
 use canvas_model::works::{ASK_REQUEST, FactoryPage, Msg, Op, calm};
@@ -90,7 +90,7 @@ pub(super) fn run(shared: Arc<Shared>) {
             }
             Err(_) => {
                 host.tick();
-                next = Instant::now() + TICK;
+                next = Instant::now() + canvas_common::clock::wait(TICK);
                 None
             }
         }));
@@ -123,7 +123,13 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
             // Any program of this user can open this connection; a run of a factory is no person.
             let run = client.peer_pid.and_then(|pid| crate::works::helpers::run_of(&shared.instance.home, pid));
             let (via, by) = run.map_or((Via::Window, Actor::human()), |run| (Via::Agent(run.clone()), Actor::agent(&run, "")));
-            let reply = host.op(&request, &op, &via, &by, &canvas);
+            let reply = match &*op {
+                Op::Example { group, id } if via == Via::Window => example(shared, &canvas, group, id).into(),
+                op => host.op(&request, op, &via, &by, &canvas),
+            };
+            if let (Op::Connect { group, .. }, true) = (&*op, reply.ok) {
+                board(shared, &canvas, group);
+            }
             let who = match client.peer_pid {
                 Some(pid) => format!("the process {pid} ({})", crate::works::helpers::name_of(pid)),
                 None => "the network".into(),
@@ -149,6 +155,28 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
 /// delete the variable that names its session. So it is never a person.
 fn sender(source: &str, name: &str) -> (Via, Actor) {
     if source.is_empty() { (Via::Terminal, Actor::bot("a command")) } else { (Via::Agent(source.to_owned()), Actor::agent(source, name)) }
+}
+
+/// Copies an example into the folder of a group.
+fn example(shared: &Shared, canvas: &str, group: &str, id: &str) -> Result<String, String> {
+    let (folder, _) = folder_of(shared, canvas, group).ok_or("the group has no folder: give it one on the canvas first")?;
+    crate::works_examples::copy(&folder, id)
+}
+
+/// A factory keeps its requests and steps on the todo board of its group: a
+/// group without one gets one when it is connected.
+fn board(shared: &Shared, canvas: &str, group: &str) {
+    let name = works_page::routing_for(shared, canvas).and_then(|routing| Some(routing.group(group)?.name.clone())).unwrap_or_default();
+    let made = todos::with_book(shared, canvas, |book| {
+        if book.default_board(Some(group)).is_some() {
+            return Ok(());
+        }
+        let add = TodoOp::AddBoard { name: name.clone(), prefix: None, parent: None, groups: vec![group.to_owned()], x: None, y: None };
+        book.apply(add, &Actor::human(), &Ctx::at(now_ms())).map(drop)
+    });
+    if let Err(why) = made {
+        log(&shared.instance, &format!("factories: the group {group:?} gets no todo board: {why}"));
+    }
 }
 
 /// An operation for the log: its kind, its factory and what it is about.
@@ -249,15 +277,20 @@ pub(super) fn shutdown(shared: &Shared) {
 /// The service, for the host.
 struct Desks(Arc<Shared>);
 
+/// The folder and the name of a group of a canvas that a window shows.
+fn folder_of(shared: &Shared, canvas: &str, group: &str) -> Option<(PathBuf, String)> {
+    let routing = works_page::routing_for(shared, canvas)?;
+    let found = routing.group(group)?;
+    Some((PathBuf::from(found.folder.clone()?), found.name.clone()))
+}
+
 impl Service for Desks {
     fn outside(&self, reg: &Registration) -> Arc<dyn Outside> {
         Arc::new(Desk { shared: self.0.clone(), canvas: reg.canvas.clone(), group: reg.group.clone(), read: Mutex::default(), untold: Mutex::default() })
     }
 
     fn group(&self, canvas: &str, group: &str) -> Option<(PathBuf, String)> {
-        let routing = works_page::routing_for(&self.0, canvas)?;
-        let found = routing.group(group)?;
-        Some((PathBuf::from(found.folder.clone()?), found.name.clone()))
+        folder_of(&self.0, canvas, group)
     }
 
     fn registration(&self, canvas: &str, key: &str) -> Option<Registration> {

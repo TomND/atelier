@@ -63,6 +63,7 @@ pub fn calm(app: &App, page: &FactoryPage, width: u16) -> Rows {
         rows.buttons(vec![Button::new("Make it a factory", Action::Add)]);
         rows.gap();
     }
+    super::examples::rows(app, page, &mut rows);
     for round in &calm.rounds {
         rows.heading(&round.title.to_uppercase(), None, Some((&format!("open all {}", round.total), show(Screen::Round, ""))));
         for note in &round.ready {

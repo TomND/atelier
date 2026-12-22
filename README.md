@@ -1289,6 +1289,12 @@ you can decide.
   not; the page never sends one again by itself. An answer that cannot be taken
   back asks first.
 - **Tell the factory** (`/`, the last line): a task, a question or a rule.
+- **Start with an example**: the page of a group with a folder and no factory
+  offers three (*Software*, *Todo bot*, *Notes digest*;
+  [examples/factories](examples/factories)). A press and a yes copy its files
+  into the folder. No file that is there is changed, and nothing starts before
+  you approve the file. A group without a todo board gets one when you connect
+  its factory: requests and steps are kept there.
 - **`.canvas/factory.yaml`** in the group's folder describes a factory. It can
   start programs, so nothing in it runs until you approve its programs, folders
   and controls on the page.
@@ -1712,7 +1718,7 @@ atelier bench [--terminals N] [--seconds S] [--json FILE]
 atelier bench --client gui     the GPU client's latency, frame cost, idle CPU, memory, first paint
 atelier selftest               end-to-end UI test in a hidden console (demo shells only; its
                                       last step, a box on a VM, uses local sandboxes, never a cloud)
-atelier selftest --client gui  the same 48 steps against the GPU client (over its test hooks)
+atelier selftest --client gui  the same 49 steps against the GPU client (over its test hooks)
 atelier selftest --client gui --parity
                                       one GUI check per row of the parity matrix (docs/PARITY.md)
 atelier kitty-demo             print a small test image (iTerm2 inline image; the GPU client shows it)

@@ -55,6 +55,8 @@ struct Worker {
     said: Vec<(String, serde_json::Value)>,
     /// Reports "done" with the value of this variable in its line.
     report_env: Option<String>,
+    /// Plays its part in any factory, and logs its start in this folder ([`crate::fake_part`]).
+    play: Option<std::path::PathBuf>,
     exit: i32,
 }
 
@@ -127,6 +129,9 @@ pub fn run(text: &str, args: &[String]) -> Result<()> {
         std::hint::black_box((0..10_000u64).fold(0, u64::wrapping_add));
     }
     std::thread::sleep(Duration::from_millis(worker.sleep_ms));
+    if let Some(log) = &worker.play {
+        crate::fake_part::play(log)?;
+    }
     if let Some(name) = &worker.report_env {
         let line = std::env::var(name)?;
         std::fs::write(run_dir()?.join("report.json"), serde_json::json!({"result": "done", "line": line}).to_string())?;
@@ -140,7 +145,7 @@ pub fn run(text: &str, args: &[String]) -> Result<()> {
     std::process::exit(worker.exit)
 }
 
-fn run_dir() -> Result<std::path::PathBuf> {
+pub fn run_dir() -> Result<std::path::PathBuf> {
     std::env::var_os("ATELIER_RUN_DIR").map(Into::into).context("ATELIER_RUN_DIR is not set")
 }
 

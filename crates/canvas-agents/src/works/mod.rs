@@ -109,7 +109,7 @@ pub(crate) fn make_dir(dir: &Path) -> io::Result<()> {
 
 /// Wall time in Unix milliseconds.
 pub(crate) fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or_default()
+    canvas_common::clock::wall_ms()
 }
 
 #[cfg(all(test, unix))]

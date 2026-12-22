@@ -345,6 +345,7 @@ pub fn create_private(path: &Path) -> io::Result<std::fs::File> {
 /// (`NAME.<random>.tmp` next to it) renamed over it.
 pub fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
     use std::io::Write;
+    crate::clock::room()?;
     let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?.to_string_lossy().into_owned();
     let temp = path.with_file_name(format!("{name}.{}.tmp", crate::paths::hex(&crate::protocol::nonce()[..8])));
     let written = create_private(&temp).and_then(|mut file| {

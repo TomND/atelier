@@ -40,4 +40,5 @@ pub mod vm;
 pub mod vscode;
 pub mod works;
 pub mod works_check;
+pub mod works_examples;
 pub mod works_skill;

@@ -1,0 +1,102 @@
+//! The stand-in worker that plays its part in any factory: it reads the
+//! folder of its run as an agent does, and does what the prompt of an example
+//! factory asks for (`examples/factories`), in the simplest way. The log has
+//! one JSON line for each start, so a test counts real starts.
+
+use std::io::Write;
+use std::path::Path;
+use std::process::Command;
+
+use anyhow::{Context, Result, ensure};
+use canvas_model::works::{ENV_LOOP, ENV_STEP, ENV_WORKS};
+use serde_json::{Value, json};
+
+/// `log`: a folder outside the factory.
+pub fn play(log: &Path) -> Result<()> {
+    let dir = crate::fake_worker::run_dir()?;
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).with_context(|| format!("{name} of the run"));
+    let (run, prompt): (Value, String) = (serde_json::from_str(&read("run.json")?)?, read("prompt.md")?);
+    let task: Value = read("task.json").ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    let env = |name: &str| std::env::var(name).unwrap_or_default();
+    let (factory, role) = (env(ENV_WORKS), run["role"].as_str().unwrap_or_default().to_owned());
+    let line = json!({ "factory": factory, "run": run["id"], "dir": dir, "role": role, "stage": run["stage"], "item": env(ENV_STEP), "loop": env(ENV_LOOP), "pid": std::process::id() });
+    append(&log.join("starts.jsonl"), &line.to_string())?;
+    let known = log.join(format!("known-{factory}"));
+    if let ("maker", Some(parent)) = (role.as_str(), task["parent"].as_str()) {
+        append(&known, parent)?;
+    }
+    let report = match role.as_str() {
+        "planner" => plan(&known, task["text"].as_str().unwrap_or_default(), prompt.contains("`merge`"))?,
+        "checker" => json!({ "result": "done", "verdict": true, "line": "It does what the step asks.", "proof": [{ "kind": "test", "target": "the stand-in looked at it" }], "hint": { "undo": true } }),
+        "loop" if prompt.contains("requests.md") => next_request()?,
+        "loop" if prompt.contains("report publish") => digest()?,
+        "loop" => json!({ "result": "nothing", "line": "Nothing new." }),
+        "maker" => make(&env(ENV_STEP), &task, if prompt.contains("the lane `do`") { "do" } else { "show" })?,
+        _ => return Ok(()),
+    };
+    std::fs::write(dir.join("report.json"), report.to_string())?;
+    Ok(())
+}
+
+fn append(file: &Path, line: &str) -> Result<()> {
+    std::fs::File::options().create(true).append(true).open(file)?.write_all(format!("{line}\n").as_bytes()).with_context(|| file.display().to_string())
+}
+
+/// One step for each goal and request that has none open and none done, as far as a plan has
+/// room (12 steps); with `merge` a second
+/// one that waits for it and needs a yes. `known` has each parent that a step was done for: a
+/// plan can be lost with the state, so it is not in there.
+fn plan(known: &Path, text: &str, merge: bool) -> Result<Value> {
+    let planned = std::fs::read_to_string(known).unwrap_or_default();
+    let mut steps: Vec<Value> = Vec::new();
+    for open in text.lines().filter_map(|line| serde_json::from_str::<Value>(line.strip_prefix("- ")?).ok()) {
+        let (Some(id), Some(level)) = (open["id"].as_str(), open["level"].as_str()) else { continue };
+        if !matches!(level, "goal" | "request") || open["in_review"] == true || open["open_steps"].as_u64().unwrap_or_default() > 0 || planned.lines().any(|line| line == id) || steps.len() > 10 - usize::from(merge) {
+            continue;
+        }
+        let title = open["title"].as_str().unwrap_or_default();
+        steps.push(json!({ "title": title, "text": format!("Do it: {title}"), "parent": id, "kind": "work" }));
+        if merge {
+            let last = format!("#{}", steps.len());
+            steps.push(json!({ "title": format!("Merge: {title}"), "text": "Merge it.", "parent": id, "kind": "merge", "needs": [last], "hint": { "publishes": true } }));
+        }
+    }
+    Ok(json!({ "result": "done", "line": format!("{} steps", steps.len()), "steps": steps }))
+}
+
+/// A small file as the work of the step, and the tick in `requests.md`.
+fn make(step: &str, task: &Value, lane: &str) -> Result<Value> {
+    ensure!(!step.is_empty(), "a worker without a step");
+    let title = task["title"].as_str().unwrap_or_default();
+    std::fs::create_dir_all("results")?;
+    let file = format!("results/{step}.md");
+    append(Path::new(&file), &format!("# {title}\n\nDone."))?;
+    if let Ok(text) = std::fs::read_to_string("requests.md") {
+        let (open, done) = (format!("- [ ] {title}"), format!("- [x] {title}\n"));
+        std::fs::write("requests.md", text.lines().map(|line| if line == open { done.clone() } else { format!("{line}\n") }).collect::<String>())?;
+    }
+    let mut hint = json!({ "undo": true, "proof": true });
+    if task["kind"] == "merge" {
+        hint["publishes"] = true.into();
+    }
+    Ok(json!({ "result": "done", "line": format!("{title}: it is in {file}."), "proof": [{ "kind": "file", "target": file }], "lane": lane, "hint": hint }))
+}
+
+fn next_request() -> Result<Value> {
+    let text = std::fs::read_to_string("requests.md")?;
+    Ok(match text.lines().find_map(|line| line.trim().strip_prefix("- [ ] ")) {
+        Some(title) => json!({ "result": "found", "line": title, "steps": [{ "title": title, "text": title, "kind": "request-line" }] }),
+        None => json!({ "result": "nothing", "line": "No open line." }),
+    })
+}
+
+/// Publishes with the command that a worker has on its `PATH`.
+fn digest() -> Result<Value> {
+    let mut names: Vec<String> = std::fs::read_dir("notes")?.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    std::fs::write("digest.md", format!("# Notes digest\n\n{}\n", names.iter().map(|name| format!("- {name}")).collect::<Vec<_>>().join("\n")))?;
+    let done = Command::new("atelier").args(["report", "publish", "--markdown", "digest.md", "--title", "Notes digest"]).output().context("atelier is not on the PATH of a worker")?;
+    ensure!(done.status.success(), "report publish: {}", String::from_utf8_lossy(&done.stderr));
+    println!("{}", String::from_utf8_lossy(&done.stdout));
+    Ok(json!({ "result": "found", "line": format!("{} notes in the digest.", names.len()), "number": names.len() }))
+}

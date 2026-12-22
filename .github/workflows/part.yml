@@ -4,7 +4,8 @@
 # runs the end-to-end self-test on each of these systems, [gui] the GUI's
 # self-test and its parity suite on Windows ([selftest] with [linux] runs the
 # parity suite on X11 too, with [gui] also the GUI bench). [faults] repeats the
-# fault tests of the factories. Each has an instance and a home
+# fault tests of the factories, [month] is the long run of the example
+# factories. Each has an instance and a home
 # folder of its own, only on the runner. The full suite (ci.yml) runs on the
 # branch that joins the parts.
 name: part
@@ -192,6 +193,34 @@ jobs:
         if: ${{ !cancelled() && contains(github.event.head_commit.message, '[gui]') }}
         timeout-minutes: 15
         run: CANVAS_GUI_TEST_VISIBLE=1 target/release/atelier bench --client gui --json "$RUNNER_TEMP/bench-gui-macos.json"
+
+  # The three example factories in one service for 30 days of a fast clock
+  # (tests/works_long.rs), with a kill and a damaged file each day.
+  factory-month:
+    if: contains(github.event.head_commit.message, '[month]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: factory-month
+      - name: system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends pkg-config libssl-dev \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libfontconfig1-dev
+      # Without libghostty: no terminal is drawn here.
+      - name: a month
+        env:
+          ATELIER_SECRETS: file
+          RUST_BACKTRACE: "1"
+        run: cargo test --no-default-features --test works_long -- --ignored --nocapture
 
   linux:
     if: contains(github.event.head_commit.message, '[linux]')

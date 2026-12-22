@@ -1494,6 +1494,8 @@ pub(crate) const SIDEBAR: (u16, u16) = (3, 33);
 #[path = "selftest_spaces.rs"]
 mod spaces;
 
+#[path = "selftest_factory.rs"]
+mod factory;
 #[path = "selftest_vm.rs"]
 mod vm;
 
@@ -1694,7 +1696,7 @@ pub fn run(remote: Option<&str>, client: Client) -> Result<()> {
     result
 }
 
-/// The 48 steps (the last six on canvases of their own; the upgrade from the
+/// The 49 steps (the last seven on canvases of their own; the upgrade from the
 /// build before the rename only without `--remote`; the last, a box on a VM,
 /// on the VM lane's local sandboxes, skipped without git), against any front
 /// end (client: its name in the service log; start: launches it with the
@@ -1754,6 +1756,10 @@ fn scenario<U: Ui>(instance: &Instance, work: &Path, remote: Option<&str>, clien
     // CANVAS_SELFTEST_ONLY=vm: only the VM step (while working on it).
     if std::env::var("CANVAS_SELFTEST_ONLY").is_ok_and(|only| only == "vm") {
         return vm::vm_steps(instance, &args, &env, &start);
+    }
+    // The same for the first factory.
+    if std::env::var("CANVAS_SELFTEST_ONLY").is_ok_and(|only| only == "factory") {
+        return factory::first_factory_steps(instance, work, &args, &env, &start);
     }
     let started = Instant::now();
     let mut ui = start(&args, &env)?;
@@ -2176,6 +2182,7 @@ fn scenario<U: Ui>(instance: &Instance, work: &Path, remote: Option<&str>, clien
     if remote.is_none() {
         legacy_service_steps(instance, work, &env, &start)?;
     }
+    factory::first_factory_steps(instance, work, &args, &env, &start)?;
     vm::vm_steps(instance, &args, &env, &start)?;
     println!(
         "PASS in {:.1}s (first paint incl. service start: {} ms)",
