@@ -1,0 +1,785 @@
+//! The decision core: state, facts and a clock in; a new state and actions
+//! out. The caller saves the state first and does the actions after that, so
+//! a crash at any moment loses nothing and does nothing twice.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::works::{BudgetMode, LoopRun, NewAsk};
+
+use super::asks::AwayFacts;
+use super::budget::HoldWhy;
+use super::guards::{self, GuardLevel};
+use super::planner::{self, PlanWhy};
+use super::queue::{ItemRec, Waits, WorkItem};
+use super::spec::{AlertKind, EngineFile};
+use super::standing::{Standing, reserve};
+use super::state::{Action, AlertRec, AskWhy, AskedRec, Beat, Effect, Engine, Facts, KeeperState, LoopDue, Outcome, Phase, Role, RunFact, STATE_VERSION, Stop, What, Why};
+use super::when::{Cron, every_due, local_minute, slot};
+use super::{Clock, HOUR, MIN, brief, live, resources, slow};
+use crate::todos::Level;
+
+/// One tick counts at most this much: the rest was sleep.
+const MAX_TICK_MS: u64 = 5_000;
+/// A runner that did not come after this time is started again.
+const START_AGAIN_MS: u64 = 30_000;
+/// A stopped run whose folder is gone, or that still lives, after this time.
+const KILL_LATE_MS: u64 = 10 * MIN;
+/// A run of which nobody knows how it is: a person hears it after this time.
+const UNKNOWN_MS: u64 = 5 * MIN;
+/// Less processor time than this is no progress.
+const CPU_MS: u64 = 500;
+/// The time in which failures of different items are a storm.
+const STORM_MS: u64 = 15 * MIN;
+const REPEAT_MS: u64 = 4 * HOUR;
+const MAX_ENDED: usize = 50;
+const MAX_ACTS: usize = 200;
+/// Planned steps that the book did not show yet.
+const MAX_PLANNED: usize = 500;
+
+/// One decision.
+pub fn decide(state: &KeeperState, facts: &Facts, clock: &Clock) -> (KeeperState, Vec<Action>) {
+    Core::new(state, facts, clock).run(true)
+}
+
+/// Why each open item does not run now, in the order of work.
+pub fn waits(state: &KeeperState, facts: &Facts, clock: &Clock) -> Vec<(String, Waits)> {
+    let mut core = Core::new(state, facts, clock);
+    core.sync_items();
+    core.queue(false)
+}
+
+/// The work of one decision.
+pub(super) struct Core<'a> {
+    pub s: KeeperState,
+    pub f: &'a Facts,
+    pub c: &'a Clock,
+    /// Active time now.
+    pub now: u64,
+    pub kills: Vec<(String, Why)>,
+    pub starts: Vec<String>,
+    /// Fold keys of the alerts that are true now.
+    raised: BTreeSet<String>,
+}
+
+impl<'a> Core<'a> {
+    pub fn new(state: &KeeperState, facts: &'a Facts, clock: &'a Clock) -> Self {
+        Core { s: state.clone(), f: facts, c: clock, now: state.active_ms, kills: Vec::new(), starts: Vec::new(), raised: BTreeSet::new() }
+    }
+
+    pub fn file(&self) -> &'a EngineFile {
+        &self.f.file
+    }
+
+    pub fn item(&self, id: &str) -> Option<&'a WorkItem> {
+        self.f.items.iter().find(|i| i.id == id)
+    }
+
+    /// `start`: new runs may start (not in a repair).
+    pub fn run(mut self, start: bool) -> (KeeperState, Vec<Action>) {
+        if self.s.version > STATE_VERSION {
+            // A newer version wrote it: it is not ours to change.
+            return (self.s, Vec::new());
+        }
+        self.s.version = STATE_VERSION;
+        self.s.seq += 1;
+        self.time();
+        self.outbox();
+        self.sync_items();
+        self.stop_files();
+        self.acts();
+        self.runs();
+        self.answers();
+        self.storm();
+        self.guards();
+        self.resources();
+        self.budgets();
+        self.live();
+        self.away();
+        self.ends_of_runs();
+        self.due_loops();
+        self.plan_reasons();
+        if start {
+            self.start_loops();
+            self.start_planner();
+            let waits = self.queue(true);
+            self.look(&waits);
+        }
+        self.alerts();
+        self.brief();
+        self.forget();
+        self.finish()
+    }
+
+    fn time(&mut self) {
+        let passed = self.c.mono_ms.saturating_sub(self.s.last_mono_ms).min(MAX_TICK_MS);
+        self.s.last_mono_ms = self.c.mono_ms;
+        self.s.active_ms += passed;
+        self.now = self.s.active_ms;
+        let known = self.f.runs.keys().chain(self.s.runs.keys()).map(|id| KeeperState::run_number(id)).max().unwrap_or(0);
+        self.s.next_run = self.s.next_run.max(known + 1);
+        self.s.approved |= self.f.approved;
+    }
+
+    /// Done effects go; what can never be done is told.
+    fn outbox(&mut self) {
+        let facts = self.f;
+        self.s.outbox.retain(|e| !facts.done.contains(&e.key));
+        for (key, why) in &facts.refused {
+            if !self.s.waits_for(key) {
+                continue;
+            }
+            self.s.outbox.retain(|e| e.key != *key);
+            for rec in self.s.items.values_mut() {
+                if rec.finished.as_ref() == Some(key) {
+                    (rec.finished, rec.finished_lane) = (None, None);
+                    rec.aside = Some(super::cut(&format!("the todo book does not take its end: {why}"), 200));
+                }
+                if rec.logged.as_ref().is_some_and(|(_, _, k)| k == key) {
+                    rec.logged = None;
+                    rec.aside = Some("the use of its standing approval could not be logged".into());
+                }
+            }
+            self.alert(&format!("effect:{key}"), AlertKind::Wrong, format!("something could not be done: {why}"));
+        }
+    }
+
+    /// Puts an effect out, once for each key.
+    pub fn effect(&mut self, key: &str, what: What) {
+        if !self.s.waits_for(key) && !self.f.done.contains(key) {
+            self.s.outbox.push(Effect { key: key.to_owned(), what });
+        }
+    }
+
+    /// The records follow the todo book.
+    pub fn sync_items(&mut self) {
+        let facts = self.f;
+        let open: BTreeSet<&str> = facts.items.iter().map(|i| i.id.as_str()).collect();
+        let gone: Vec<String> = self.s.items.keys().filter(|id| !open.contains(id.as_str())).cloned().collect();
+        for id in gone {
+            self.s.items.remove(&id);
+            planner::add(&mut self.s.planner, PlanWhy::Result(id));
+        }
+        for item in &facts.items {
+            let new = !self.s.items.contains_key(&item.id);
+            let planned = if new && !item.made_by.is_empty() { self.s.steps.remove(&item.made_by) } else { None };
+            let pending = self.s.items.get(&item.id).and_then(|r| r.finished.clone()).is_some_and(|key| self.s.waits_for(&key));
+            let rec = self.s.items.entry(item.id.clone()).or_default();
+            if let Some(step) = planned {
+                (rec.settings, rec.hint, rec.not_before_ms) = (step.settings, step.hint, step.not_before_ms);
+                rec.suggested = step.lane;
+            }
+            // The book did what it was told, and the item is open: a person
+            // opened it again, or it was "not right".
+            if rec.finished.is_some() && rec.finished_lane != Some(crate::works::Lane::Ask) && !pending && !item.in_review {
+                again(rec, item, facts, "the person opened it again");
+            }
+            if item.level != Level::Step {
+                continue;
+            }
+            let role = role_stage(facts, item);
+            let fits = facts.file.stage(&rec.stage).is_some() && role.is_none_or(|r| r == rec.stage || facts.file.check_of(r) == Some(&rec.stage));
+            if !fits {
+                let first = first_stage(facts, item);
+                if rec.stage != first {
+                    rec.stage = first;
+                    new_stage(rec);
+                }
+            }
+        }
+    }
+
+    fn stop_files(&mut self) {
+        if self.f.stop != Stop::Emergency {
+            self.s.emergency_ended = false;
+        } else if !self.s.emergency_ended {
+            self.s.emergency = true;
+        }
+        if self.s.emergency {
+            self.alert("emergency", AlertKind::Emergency, "the emergency stop is on: nothing runs until you end it".into());
+        }
+    }
+
+    /// Why nothing new starts.
+    pub fn halted(&self) -> Option<String> {
+        if self.s.emergency {
+            return Some("the emergency stop is on".into());
+        }
+        match &self.s.engine {
+            Engine::HandedOver { to, .. } => return Some(format!("{to} runs this factory now")),
+            Engine::Stopped { by, .. } => return Some(format!("the factory is stopped by {by}")),
+            _ => {}
+        }
+        match self.f.stop {
+            Stop::Now | Stop::Emergency => return Some("the stop file is there".into()),
+            Stop::Pause => return Some("the pause file is there".into()),
+            Stop::No => {}
+        }
+        match &self.s.engine {
+            Engine::Paused { by, why, .. } if why.is_empty() => Some(format!("the factory is paused by {by}")),
+            Engine::Paused { why, .. } => Some(format!("the factory is paused: {why}")),
+            _ => None,
+        }
+    }
+
+    /// Runs end too.
+    pub fn ends_all(&self) -> Option<Why> {
+        if self.s.emergency {
+            Some(Why::Emergency)
+        } else if matches!(self.s.engine, Engine::Stopped { .. }) || matches!(self.f.stop, Stop::Now) {
+            Some(Why::Stop)
+        } else {
+            None
+        }
+    }
+
+    /// Takes the facts of the runs over.
+    fn runs(&mut self) {
+        let facts = self.f;
+        for (run, session) in &facts.sessions {
+            if let Some(rec) = self.s.runs.get(run).filter(|r| r.role == Role::Maker)
+                && let Some(item) = rec.item.as_ref().and_then(|i| self.s.items.get_mut(i))
+                && item.stage == rec.stage
+                && rec.active()
+            {
+                item.session = Some((rec.agent.clone(), session.clone()));
+            }
+        }
+        let mut ids: Vec<String> = facts.runs.keys().chain(self.s.runs.keys()).cloned().collect();
+        ids.sort_by_key(|id| (KeeperState::run_number(id), id.clone()));
+        ids.dedup();
+        for id in ids {
+            let fact = facts.runs.get(&id);
+            if !self.s.runs.get(&id).is_some_and(|r| r.active()) {
+                if matches!(fact, Some(RunFact::Live(_) | RunFact::Unknown(_))) {
+                    self.kills.push((id, Why::Unknown));
+                }
+                continue;
+            }
+            let seen = self.s.runs.get(&id).is_some_and(|r| r.seen);
+            match fact {
+                Some(RunFact::Unknown(why)) => self.unknown(&id, why, false),
+                // It had a runner, so it can still have one: it does not start
+                // again and is not over.
+                Some(RunFact::Unclaimed) if seen => self.unknown(&id, "its claim is gone", true),
+                None if seen => self.unknown(&id, "its folder is gone", true),
+                Some(RunFact::Unclaimed) => {
+                    let late = self.s.runs.get(&id).is_some_and(|r| self.now.saturating_sub(r.asked_active) > START_AGAIN_MS);
+                    if late {
+                        let may = self.halted().is_none();
+                        if let Some(run) = self.s.runs.get_mut(&id) {
+                            run.asked_active = self.now;
+                            if run.kill.is_none() && !may {
+                                (run.kill, run.kill_active) = (Some(Why::NotStarted), self.now);
+                            }
+                            if run.kill.is_none() {
+                                self.starts.push(id);
+                            }
+                        }
+                    }
+                }
+                Some(RunFact::Live(beat)) => self.beat(&id, beat),
+                Some(RunFact::Void) => self.end_run(&id, Outcome::Interrupted, None, &[]),
+                Some(RunFact::Dead) => {
+                    self.ran(&id);
+                    self.end_run(&id, Outcome::Interrupted, None, &[]);
+                }
+                Some(RunFact::Result(outcome, report, flags)) => {
+                    self.ran(&id);
+                    self.end_run(&id, outcome.clone(), report.as_ref(), flags);
+                }
+                // No news. A stopped run whose folder is gone has ended.
+                None => {
+                    if self.s.runs.get(&id).is_some_and(|r| r.kill.is_some() && self.now.saturating_sub(r.kill_active) > KILL_LATE_MS) {
+                        self.end_run(&id, Outcome::Interrupted, None, &[]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// It has, or had, a runner.
+    fn ran(&mut self, id: &str) {
+        let now = self.now;
+        let Some(run) = self.s.runs.get_mut(id) else { return };
+        run.seen = true;
+        if run.phase == Phase::Intended {
+            (run.phase, run.started_active, run.beat_active_ms) = (Phase::Running, now, now);
+        }
+        if run.unknown_since.take().is_some() {
+            // It is not its fault that nobody saw its progress.
+            run.unknown.clear();
+            run.beat_active_ms = now;
+        }
+    }
+
+    /// Nobody can say how it is. It keeps its place and its things; with
+    /// `stop` it is ended when that stays so.
+    fn unknown(&mut self, id: &str, why: &str, stop: bool) {
+        let now = self.now;
+        let Some(run) = self.s.runs.get_mut(id) else { return };
+        run.seen = true;
+        if run.phase == Phase::Intended {
+            (run.phase, run.started_active, run.beat_active_ms) = (Phase::Running, now, now);
+        }
+        run.unknown = super::cut(why, 200);
+        let since = *run.unknown_since.get_or_insert(now);
+        if now.saturating_sub(since) < UNKNOWN_MS {
+            return;
+        }
+        if stop && run.kill.is_none() {
+            (run.kill, run.kill_active) = (Some(Why::Unknown), now);
+        }
+        let text = format!("nobody can say how the run {id} is: {}", run.unknown);
+        self.alert(&format!("unknown:{id}"), AlertKind::Wrong, text);
+    }
+
+    fn beat(&mut self, id: &str, beat: &Beat) {
+        self.ran(id);
+        let now = self.now;
+        let Some(run) = self.s.runs.get_mut(id) else { return };
+        // Small steps add up: the last counted beat stays until then.
+        if beat.bytes > run.beat.bytes || beat.cpu_ms >= run.beat.cpu_ms + CPU_MS || beat.helpers >= run.beat.helpers + CPU_MS {
+            (run.beat, run.beat_active_ms) = (beat.clone(), now);
+        } else if beat.cpu_ms < run.beat.cpu_ms || beat.helpers < run.beat.helpers {
+            // A helper ended: its time is no longer in the sum.
+            run.beat = beat.clone();
+        }
+    }
+
+    /// Many different failures in a short time are one trouble.
+    fn storm(&mut self) {
+        let now = self.now;
+        self.s.failures.retain(|f| now.saturating_sub(f.active_ms) < slow::FAILURE_KEEP_MS);
+        let limit = self.file().more.limits.storm as usize;
+        let failed: BTreeSet<&str> = self.s.failures.iter().filter(|f| now.saturating_sub(f.active_ms) < STORM_MS).map(|f| f.item.as_str()).collect();
+        if limit > 0 && failed.len() >= limit && self.s.engine == Engine::Running {
+            let last = self.s.failures.last().map(|f| super::cut(&f.text, 80)).unwrap_or_default();
+            let why = format!("{} different steps failed in a short time (the last: {last})", failed.len());
+            self.s.engine = Engine::Paused { by: "the factory".into(), why, since_ms: self.c.wall_ms };
+        }
+        if let Engine::Paused { by, why, .. } = &self.s.engine
+            && by == "the factory"
+        {
+            let text = format!("the factory paused itself: {why}");
+            self.alert("storm", AlertKind::Paused, text);
+        }
+    }
+
+    fn guards(&mut self) {
+        let facts = self.f;
+        for spec in &facts.file.more.guards {
+            let rec = self.s.guards.entry(spec.id.clone()).or_default();
+            guards::step(rec, spec, facts.guards.get(&spec.id).copied().flatten(), self.now);
+            let level = rec.level;
+            let start = spec.start.as_ref().filter(|_| guards::start_now(rec, self.now));
+            if let Some(id) = start {
+                self.loop_due(id);
+            }
+            if level == GuardLevel::Floor {
+                self.alert(&format!("guard:{}", spec.id), AlertKind::Guard, format!("{} is below its floor of {}: no new work starts", spec.id, spec.floor));
+            }
+        }
+        self.s.guards.retain(|id, _| facts.file.more.guards.iter().any(|g| g.id == *id));
+    }
+
+    /// A loop should run (once, however often this is said).
+    pub fn loop_due(&mut self, id: &str) {
+        let paused = self.s.loops.get(id).is_some_and(|r| r.paused);
+        if self.file().loop_spec(id).is_some() && !self.s.retired.contains(id) && !paused {
+            let since_ms = self.c.wall_ms;
+            self.s.due.entry(id.to_owned()).or_insert(LoopDue { since_ms, again: false });
+        }
+    }
+
+    fn resources(&mut self) {
+        let facts = self.f;
+        for (id, spec) in &facts.file.more.resources {
+            let fact = facts.resources.get(id).cloned().unwrap_or_default();
+            // A run that is over has nothing.
+            let has = self.s.resources.get(id).and_then(|r| r.run.clone());
+            if has.is_some_and(|run| !self.s.runs.get(&run).is_some_and(|r| r.active())) {
+                self.s.resources.entry(id.clone()).or_default().run = None;
+            }
+            let rec = self.s.resources.entry(id.clone()).or_default();
+            let repair = resources::see(rec, &fact, self.now);
+            let used = rec.run.is_some() || fact.outside.is_some();
+            rec.held_since = if used { rec.held_since.or(Some(self.now)) } else { None };
+            let person = resources::needs_a_person(rec, self.now);
+            if let Some(repair) = spec.repair.as_ref().filter(|_| repair) {
+                self.loop_due(repair);
+            }
+            if person {
+                self.alert(&format!("resource:{id}"), AlertKind::Wrong, format!("{} is not ready, and its repair did not help", spec.name));
+            }
+        }
+        self.s.resources.retain(|id, rec| facts.file.more.resources.contains_key(id) || rec.run.is_some());
+    }
+
+    fn budgets(&mut self) {
+        let facts = self.f;
+        let programs: BTreeSet<&str> = facts.file.base.agents.values().map(|a| a.program.as_str()).collect();
+        for program in programs {
+            let more = facts.file.more.budget.get(program).cloned().unwrap_or_default();
+            let probe = self.s.budgets.get(program).and_then(|b| b.probe.clone());
+            let lost = probe.is_some_and(|run| !self.s.runs.get(&run).is_some_and(|r| r.active()));
+            let budget = self.s.budgets.entry(program.to_owned()).or_default();
+            if lost {
+                budget.probe = None;
+            }
+            if let Some(sample) = facts.meters.get(program) {
+                budget.sample(sample.clone());
+            }
+            budget.pace(&facts.file.base.budget, &more, self.c);
+            if budget.hold.as_ref().is_some_and(|h| h.why == HoldWhy::Login) {
+                self.alert(&format!("login:{program}"), AlertKind::Login, format!("{program} is not signed in: sign in, and its work goes on"));
+            }
+        }
+    }
+
+    fn live(&mut self) {
+        let ended = live::update(&mut self.s, self.f, self.c);
+        self.clean_up(ended);
+    }
+
+    /// The one step after a live time.
+    pub fn clean_up(&mut self, ended: Option<(String, super::talk::PlannedStep)>) {
+        if let Some((key, step)) = ended {
+            self.new_steps(&key, vec![step], false, "keeper");
+        }
+    }
+
+    /// New todos. The settings of each stay here until the book has it.
+    pub fn new_steps(&mut self, key: &str, steps: Vec<super::talk::PlannedStep>, propose: bool, by: &str) {
+        if steps.is_empty() || self.f.done.contains(key) {
+            return;
+        }
+        for (n, step) in steps.iter().enumerate() {
+            self.s.steps.insert(format!("{key}#{}", n + 1), step.clone());
+        }
+        self.effect(key, What::Steps { steps, propose, by: by.into() });
+    }
+
+    /// Defaults that the owner allowed, when the owner does not answer.
+    fn away(&mut self) {
+        let mut asks = self.f.asks.clone();
+        asks.seen = std::mem::take(&mut self.s.ask_seen);
+        let mut hints = BTreeMap::new();
+        for ask in asks.list.iter().filter(|a| super::asks::is_open(a) && a.new.default_choice.is_some()) {
+            // Only work that somebody described.
+            if let Some(rec) = self.s.items.get(&ask.new.todo).filter(|r| r.maker_run.is_some() || r.hint != Default::default()) {
+                hints.insert(ask.id.clone(), rec.hint.clone());
+            }
+        }
+        let away = AwayFacts { hints, standing: self.f.standing.clone() };
+        let taken = if self.halted().is_none() {
+            asks.take_defaults(&away, self.c, self.now)
+        } else {
+            asks.list.iter().filter(|a| super::asks::is_open(a)).for_each(|a| {
+                asks.seen.entry(a.id.clone()).or_insert(self.now);
+            });
+            Vec::new()
+        };
+        let list = &asks.list;
+        asks.seen.retain(|id, _| list.iter().any(|a| a.id == *id && (super::asks::is_open(a) || taken.iter().any(|t| t.ask == *id))));
+        self.s.ask_seen = asks.seen;
+        for one in taken {
+            self.effect(&format!("taken:{}", one.ask), What::Taken(one));
+        }
+    }
+
+    /// Which runs the Keeper ends.
+    fn ends_of_runs(&mut self) {
+        let all = self.ends_all();
+        let ids: Vec<String> = self.s.runs.iter().filter(|(_, r)| r.active()).map(|(id, _)| id.clone()).collect();
+        for id in ids {
+            let Some(run) = self.s.runs.get(&id) else { continue };
+            if run.kill.is_none() {
+                let closed = match (&run.item, &run.loop_id) {
+                    (Some(item), _) => self.s.items.get(item).is_none_or(|r| r.stage != run.stage || r.finished.is_some()),
+                    (_, Some(id)) => self.file().loop_spec(id).is_none() || self.s.retired.contains(id),
+                    _ => false,
+                };
+                let quiet = match run.role {
+                    Role::Maker | Role::Checker => self.file().quiet_ms(&run.stage),
+                    _ => super::QUIET_MS,
+                };
+                let running = run.phase == Phase::Running;
+                let why = if let Some(why) = all {
+                    Some(why)
+                } else if closed {
+                    Some(Why::Closed)
+                } else if running && self.now.saturating_sub(run.started_active) >= run.limit_ms {
+                    Some(Why::OverTime)
+                } else if running && run.unknown_since.is_none() && self.now.saturating_sub(run.beat_active_ms) >= quiet {
+                    Some(Why::NoProgress)
+                } else {
+                    None
+                };
+                if let Some(why) = why
+                    && let Some(run) = self.s.runs.get_mut(&id)
+                {
+                    (run.kill, run.kill_active) = (Some(why), self.now);
+                }
+            }
+            let Some(run) = self.s.runs.get(&id) else { continue };
+            if let Some(why) = run.kill {
+                let late = self.now.saturating_sub(run.kill_active) > KILL_LATE_MS;
+                self.kills.push((id.clone(), why));
+                if late {
+                    self.alert(&format!("kill:{id}"), AlertKind::Wrong, format!("the run {id} was stopped and still lives"));
+                }
+            }
+        }
+        self.starts.retain(|id| !self.kills.iter().any(|(k, _)| k == id));
+    }
+
+    fn due_loops(&mut self) {
+        let facts = self.f;
+        self.s.due.retain(|id, _| facts.file.loop_spec(id).is_some());
+        if matches!(self.s.engine, Engine::HandedOver { .. }) {
+            return;
+        }
+        for spec in &facts.file.base.loops {
+            let rec = self.s.loops.entry(spec.id.clone()).or_default();
+            if self.s.retired.contains(&spec.id) || spec.run == LoopRun::Unknown {
+                self.s.due.remove(&spec.id);
+                continue;
+            }
+            if rec.paused {
+                continue;
+            }
+            let runs = self.s.runs.values().any(|r| r.active() && r.loop_id.as_ref() == Some(&spec.id));
+            let mut due = spec.event.as_ref().is_some_and(|e| facts.events.contains(e));
+            if let Some(every) = spec.every_ms {
+                due |= !runs && every_due(rec.last_ms, every, self.c).is_some();
+            }
+            if let Some(cron) = spec.cron.as_deref().and_then(|c| Cron::parse(c).ok()) {
+                if rec.last_slot.is_empty() {
+                    // A new loop waits for its first planned time.
+                    rec.last_slot = slot(local_minute(self.c) - 1);
+                }
+                if let Some(slot) = cron.due(Some(&rec.last_slot), self.c) {
+                    rec.last_slot = slot;
+                    due = true;
+                }
+            }
+            if due {
+                self.loop_due(&spec.id);
+            }
+        }
+    }
+
+    /// What the queue shows besides the runs: places without work, long waits.
+    fn look(&mut self, waits: &[(String, Waits)]) {
+        let facts = self.f;
+        let now = self.now;
+        let halted = self.halted().is_some();
+        for (id, wait) in waits {
+            let limit = facts.file.more.limits.long_wait_ms;
+            let Some(item) = self.item(id) else { continue };
+            let Some(rec) = self.s.items.get_mut(id) else { continue };
+            if wait.for_a_place() {
+                rec.queued_ms.get_or_insert(self.c.wall_ms);
+            }
+            let theirs = matches!(wait, Waits::Running | Waits::Hold(_) | Waits::Aside(_) | Waits::NeedsAnswer | Waits::Verdict | Waits::Book | Waits::Time(_));
+            let long = !theirs && !halted && rec.queued_ms.is_some_and(|q| self.c.wall_ms.saturating_sub(q) >= limit);
+            super::queue::tell_long_wait(rec, self.c.wall_ms, limit);
+            if long {
+                self.alert(&format!("long:{id}"), AlertKind::LongWait, format!("\"{}\" waits very long: {}", super::cut(&item.title, 80), wait.words()));
+            }
+        }
+        let wait_of: BTreeMap<&str, &Waits> = waits.iter().map(|(id, w)| (id.as_str(), w)).collect();
+        // A goal that nobody works on, and that does not wait for a person.
+        let idle = facts.items.iter().any(|goal| {
+            let steps = facts.items.iter().filter(|i| i.level == Level::Step && i.goal.as_ref() == Some(&goal.id));
+            goal.level == Level::Goal && self.plannable(goal) && steps.filter_map(|s| wait_of.get(s.id.as_str())).all(|w| matches!(w, Waits::Step(_) | Waits::BadNeed { .. } | Waits::Planner(_) | Waits::NotApproved(_)))
+        });
+        let steps = facts.items.iter().filter(|i| i.level == Level::Step);
+        let moves = steps.filter_map(|s| wait_of.get(s.id.as_str())).filter(|w| w.for_a_place() || matches!(w, Waits::Running | Waits::Guard(_) | Waits::Time(_))).count();
+        let plannable = facts.items.iter().any(|i| planner::is_unit(i) && self.plannable(i));
+        let mut free = Vec::new();
+        for stage in facts.file.base.stages.iter().filter(|s| s.checks.is_none()) {
+            let used = self.s.runs.values().filter(|r| r.active() && !r.care && r.item.is_some() && r.stage == stage.id).count();
+            let ready = facts.items.iter().any(|i| wait_of.get(i.id.as_str()).is_some_and(|w| w.for_a_place()) && self.s.items.get(&i.id).is_some_and(|r| r.stage == stage.id));
+            if used < stage.limit as usize && !ready && self.guard_of(&stage.id).is_none() {
+                free.push(stage.id.clone());
+            }
+        }
+        (self.s.planner.empty_queue, self.s.planner.free_place) = (plannable && moves == 0, plannable && !free.is_empty());
+        let old = std::mem::take(&mut self.s.slow.free_since);
+        if !halted && idle {
+            self.s.slow.free_since = free.into_iter().map(|id| (id.clone(), old.get(&id).copied().unwrap_or(now))).collect();
+        }
+        if !halted
+            && let Some((text, new)) = slow::follow(&mut self.s, facts, self.c)
+        {
+            if new && plannable {
+                planner::add(&mut self.s.planner, PlanWhy::Slow);
+            }
+            self.alert("slow", AlertKind::Slow, format!("the factory is slow: {text}"));
+        }
+    }
+
+    /// The Planner can do something for this goal or request.
+    pub fn plannable(&self, item: &WorkItem) -> bool {
+        !item.in_review && self.s.items.get(&item.id).is_none_or(|r| r.finished.is_none() && r.aside.is_none() && r.hold.is_none() && r.asked.is_none())
+    }
+
+    /// Something that a person should know, folded by its key. It is told
+    /// again after its time while it is still true.
+    pub fn alert(&mut self, fold: &str, kind: AlertKind, text: String) {
+        self.raised.insert(fold.to_owned());
+        let now = self.c.wall_ms;
+        let repeat = self.repeat_ms(kind);
+        let known = self.s.alerts.contains_key(fold);
+        let rec = self.s.alerts.entry(fold.to_owned()).or_insert(AlertRec { kind, since_ms: now, told_ms: now, ..AlertRec::default() });
+        // A time in the future comes from a wrong clock.
+        rec.told_ms = rec.told_ms.min(now);
+        (rec.kind, rec.text, rec.on) = (kind, super::cut(&text, 400), true);
+        if !known || now - rec.told_ms >= repeat {
+            rec.told_ms = now;
+            let what = What::Alert { fold: fold.to_owned(), kind, text: rec.text.clone() };
+            let key = format!("alert:{fold}:{}", self.s.seq);
+            self.effect(&key, what);
+        }
+    }
+
+    fn repeat_ms(&self, kind: AlertKind) -> u64 {
+        let specs = &self.file().more.alerts;
+        specs.iter().filter(|a| a.kinds.contains(&kind) || a.kinds.contains(&AlertKind::All)).map(|a| a.repeat_ms).filter(|ms| *ms > 0).min().unwrap_or(REPEAT_MS)
+    }
+
+    fn alerts(&mut self) {
+        let now = self.c.wall_ms;
+        let raised = std::mem::take(&mut self.raised);
+        let old: Vec<String> = self.s.alerts.iter().filter(|(fold, a)| !raised.contains(*fold) && now.abs_diff(a.told_ms) >= self.repeat_ms(a.kind)).map(|(f, _)| f.clone()).collect();
+        for fold in old {
+            self.s.alerts.remove(&fold);
+        }
+        for (fold, rec) in &mut self.s.alerts {
+            rec.on = raised.contains(fold);
+        }
+    }
+
+    fn brief(&mut self) {
+        if let Some(day) = brief::due(&self.s, self.file().base.brief.at_minutes, self.c) {
+            self.s.brief_day = day.clone();
+            self.effect(&format!("brief:{day}"), What::Brief(day));
+        }
+    }
+
+    /// Asks a person, and remembers what the answer is for.
+    pub fn ask(&mut self, why: AskWhy, of: &str, mut new: NewAsk) -> String {
+        let word = serde_json::to_value(why).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+        let key = format!("ask:{word}:{of}:{}", self.s.seq);
+        (new.key, new.title, new.reason) = (key.clone(), super::cut(&new.title, crate::works::ask::MAX_ASK_TITLE), super::cut(&new.reason, crate::works::ask::MAX_ASK_REASON));
+        self.s.asked.insert(key.clone(), AskedRec { new: new.clone(), why, of: of.to_owned(), active_ms: self.now });
+        self.effect(&key, What::Ask(new));
+        key
+    }
+
+    /// Old things go.
+    fn forget(&mut self) {
+        let mut ended: Vec<String> = self.s.runs.iter().filter(|(_, r)| !r.active()).map(|(id, _)| id.clone()).collect();
+        ended.sort_by_key(|id| KeeperState::run_number(id));
+        let over = ended.len().saturating_sub(MAX_ENDED);
+        for id in ended.into_iter().take(over) {
+            self.s.runs.remove(&id);
+        }
+        while self.s.steps.len() > MAX_PLANNED {
+            let made = |key: &str| key.split([':', '#']).next().map_or(0, KeeperState::run_number);
+            let Some(oldest) = self.s.steps.keys().min_by_key(|k| made(k)).cloned() else { break };
+            self.s.steps.remove(&oldest);
+        }
+        let over = self.s.acts.len().saturating_sub(MAX_ACTS);
+        self.s.acts.drain(..over);
+        // Nobody waits for the ask of a closed item.
+        let lost: Vec<String> = self.s.asked.iter().filter(|(key, a)| !matches!(a.why, AskWhy::Keep | AskWhy::Offer) && self.s.items.get(&a.of).is_none_or(|r| r.asked.as_ref() != Some(*key) && r.finished.as_ref() != Some(*key))).map(|(k, _)| k.clone()).collect();
+        for key in lost {
+            self.s.asked.remove(&key);
+            if self.s.waits_for(&key) {
+                self.s.outbox.retain(|e| e.key != key);
+            }
+            // Also when it did not go out: that is not known for sure.
+            self.effect(&format!("withdraw:{key}"), What::Withdraw(key));
+        }
+    }
+
+    fn finish(self) -> (KeeperState, Vec<Action>) {
+        let mut actions: Vec<Action> = self.kills.into_iter().map(|(id, why)| Action::Kill(id, why)).collect();
+        actions.extend(self.s.outbox.iter().cloned().map(Action::Apply));
+        actions.extend(self.starts.into_iter().map(Action::Start));
+        (self.s, actions)
+    }
+
+    /// The approvals with the uses that are on their way to the log.
+    pub fn standing(&self) -> Vec<Standing> {
+        let mut list = self.f.standing.clone();
+        for effect in &self.s.outbox {
+            if let What::StandingLog(line) = &effect.what
+                && line.outcome.is_none()
+            {
+                let _ = reserve(&mut list, &line.approval, &line.item, &line.run, line.at_ms);
+            }
+        }
+        list
+    }
+
+    /// The mode in which a program works (for the settings of a run).
+    pub fn modes(&self) -> BTreeMap<String, super::spec::ModeSpec> {
+        let file = self.file();
+        self.s.budgets.iter().map(|(program, budget)| (program.clone(), budget.mode_spec(&file.base.budget, &file.more.budget.get(program).cloned().unwrap_or_default(), self.c))).collect()
+    }
+
+    /// Sets a person's mode; `Normal` without more ends the choice.
+    pub fn set_mode(&mut self, program: &str, over: super::budget::Override) {
+        let plain = over.mode == BudgetMode::Normal && over.cap.is_none() && over.until_ms.is_none() && !over.until_reset;
+        self.s.budgets.entry(program.to_owned()).or_default().over = (!plain).then_some(over);
+    }
+}
+
+/// The one stage that does this kind of action.
+pub(super) fn role_stage<'a>(facts: &'a Facts, item: &WorkItem) -> Option<&'a str> {
+    facts.file.more.roles.get(&item.kind).map(String::as_str).filter(|id| facts.file.stage(id).is_some())
+}
+
+/// Stages that make something, in the order of the file. A stage that is
+/// another kind's own is not in the way of the rest.
+fn makers(facts: &Facts) -> Vec<&str> {
+    let all: Vec<&str> = facts.file.base.stages.iter().filter(|s| s.checks.is_none()).map(|s| s.id.as_str()).collect();
+    let common: Vec<&str> = all.iter().copied().filter(|id| !facts.file.more.roles.values().any(|r| r == id)).collect();
+    if common.is_empty() { all.into_iter().take(1).collect() } else { common }
+}
+
+pub(super) fn first_stage(facts: &Facts, item: &WorkItem) -> String {
+    role_stage(facts, item).or_else(|| makers(facts).first().copied()).unwrap_or_default().to_owned()
+}
+
+/// The stage after `stage` (a maker's), for this item.
+pub(super) fn next_stage(facts: &Facts, item: &WorkItem, stage: &str) -> Option<String> {
+    if role_stage(facts, item).is_some() {
+        return None;
+    }
+    let all = makers(facts);
+    let at = all.iter().position(|s| *s == stage)?;
+    all.get(at + 1).map(|s| (*s).to_owned())
+}
+
+/// A new part of the work begins: the failures of the last one do not count.
+pub(super) fn new_stage(rec: &mut ItemRec) {
+    (rec.tries, rec.partial, rec.partial_all, rec.interrupted, rec.limits) = (0, 0, 0, 0, 0);
+    (rec.replanned, rec.crashed_resume) = (false, false);
+    (rec.session, rec.last, rec.logged, rec.deferred) = (None, None, None, None);
+}
+
+/// Finished work begins again.
+pub(super) fn again(rec: &mut ItemRec, item: &WorkItem, facts: &Facts, why: &str) {
+    new_stage(rec);
+    (rec.finished, rec.finished_lane, rec.asked, rec.blocked) = (None, None, None, None);
+    rec.passed.clear();
+    rec.planned = None;
+    rec.last = Some(super::talk::Again::CheckFailed(super::cut(why, 1_000)));
+    if item.level == Level::Step {
+        rec.stage = first_stage(facts, item);
+    }
+}

@@ -14,6 +14,7 @@ pub mod env;
 pub mod fs;
 pub mod host;
 pub mod ipc;
+pub mod memory;
 pub mod net;
 pub mod open;
 pub mod process;

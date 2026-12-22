@@ -1,0 +1,428 @@
+//! What the decision core remembers, sees and answers.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::todos::{Actor, TodoOp};
+use crate::works::{ControlAct, LoopAct, LoopRecord, LoopResult, NewAsk, QueueAct};
+
+use super::asks::{Asks, Taken};
+use super::budget::{Fault, ProgramBudget, Sample};
+use super::guards::GuardRec;
+use super::lanes::{Learned, Seen};
+use super::planner::{PlanWhy, PlannerRec};
+use super::queue::{ItemRec, WorkItem};
+use super::resources::{ResourceFact, ResourceRec};
+use super::slow::SlowRec;
+use super::spec::{AlertKind, EngineFile};
+use super::standing::{LogLine, Standing};
+use super::talk::{Again, PlannedStep, Report};
+
+/// What a run is for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    #[default]
+    Maker,
+    Checker,
+    Planner,
+    Loop,
+    /// One small question that shows whether an agent program works again.
+    Probe,
+}
+
+/// Where a run is. `Intended` is on disk before the runner starts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    #[default]
+    Intended,
+    Running,
+    Ended(Outcome),
+}
+
+data! {
+    /// Signs of life of a run; each number only grows.
+    pub struct Beat {
+        /// Bytes of output.
+        pub bytes: u64,
+        /// Processor time of its process tree.
+        pub cpu_ms: u64,
+        /// Processor time of its live declared helpers.
+        pub helpers: u64,
+    }
+}
+
+/// How a run ended.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// The program ended well; the report says what came of it.
+    Good,
+    Failed(String),
+    Crashed(String),
+    Fault(Fault),
+    /// The computer or the runner stopped.
+    Interrupted,
+    /// Somebody stopped it.
+    Stopped,
+    NoProgress,
+    OverTime,
+}
+
+/// What the run folder says about a run.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
+pub enum RunFact {
+    /// No runner has it yet.
+    Unclaimed,
+    /// It can never start.
+    Void,
+    Live(Beat),
+    /// Its runner is gone and left no result.
+    Dead,
+    /// With the flags of the check program.
+    Result(Outcome, Option<Report>, Vec<String>),
+    /// Nobody can say it now, and why ("the claim cannot be read", "processes
+    /// of the run still run"). It counts as alive.
+    Unknown(String),
+}
+
+/// The version of [`KeeperState`]; a newer one is never read or overwritten.
+pub const STATE_VERSION: u32 = 1;
+
+/// Whether the factory works.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Engine {
+    #[default]
+    Running,
+    /// Runs finish, nothing new starts. The Planner still reads the owner's
+    /// requests.
+    Paused { by: String, why: String, since_ms: u64 },
+    /// Runs end too.
+    Stopped { by: String, since_ms: u64 },
+    /// Another engine runs the factory.
+    HandedOver { to: String, since_ms: u64 },
+}
+
+/// Why the Keeper ends a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    NoProgress,
+    OverTime,
+    /// The factory was stopped.
+    Stop,
+    Emergency,
+    /// Its item is closed, or is at another stage.
+    Closed,
+    /// Its runner never came, and nothing may start now.
+    NotStarted,
+    /// The state does not know it.
+    Unknown,
+}
+
+data! {
+    /// All that the Keeper remembers. It is on disk before each action.
+    pub struct KeeperState {
+        pub version: u32,
+        /// Grows with each decision.
+        pub seq: u64,
+        /// The engine that writes it.
+        pub owner: String,
+        pub engine: Engine,
+        /// Stays until a person ends it, also after a restart.
+        pub emergency: bool,
+        /// A person ended it, and its stop file is still there.
+        pub emergency_ended: bool,
+        /// A person approved the factory at least once.
+        pub approved: bool,
+        pub items: BTreeMap<String, ItemRec>,
+        pub runs: BTreeMap<String, RunRec>,
+        pub loops: BTreeMap<String, LoopRecord>,
+        /// Loops that should run and did not start yet.
+        pub due: BTreeMap<String, LoopDue>,
+        /// Loops that a person ended for good.
+        pub retired: BTreeSet<String>,
+        /// By agent program.
+        pub budgets: BTreeMap<String, ProgramBudget>,
+        pub resources: BTreeMap<String, ResourceRec>,
+        pub guards: BTreeMap<String, GuardRec>,
+        pub planner: PlannerRec,
+        pub live: Option<Live>,
+        /// The request of the last live time: it does not start another one.
+        pub live_last: String,
+        pub learned: Learned,
+        /// Failures of the last minutes.
+        pub failures: Vec<Failure>,
+        /// By fold key.
+        pub alerts: BTreeMap<String, AlertRec>,
+        /// Effects that are not done yet, oldest first.
+        pub outbox: Vec<Effect>,
+        /// Planned steps that no item has yet, by `<effect key>#<n>`.
+        pub steps: BTreeMap<String, PlannedStep>,
+        /// Asks that something waits for, by their key.
+        pub asked: BTreeMap<String, AskedRec>,
+        /// Ask → active time when it was first seen.
+        pub ask_seen: BTreeMap<String, u64>,
+        /// Ids of acts that were done (the last ones).
+        pub acts: Vec<String>,
+        /// Time that the engine really ran.
+        pub active_ms: u64,
+        pub last_mono_ms: u64,
+        /// Stages with one place where the next turn is a goal's.
+        pub goal_turn: BTreeSet<String>,
+        /// The local day of the last brief.
+        pub brief_day: String,
+        pub next_run: u64,
+        pub slow: SlowRec,
+    }
+
+    pub struct RunRec {
+        pub phase: Phase,
+        pub item: Option<String>,
+        pub loop_id: Option<String>,
+        pub role: Role,
+        pub stage: String,
+        /// The agent of the file ("" for a program) and what it runs with.
+        pub agent: String,
+        pub program: String,
+        pub model: Option<String>,
+        pub effort: Option<String>,
+        pub folder: Option<String>,
+        pub limit_ms: u64,
+        pub uses: Vec<String>,
+        /// It has a care place, outside the limits.
+        pub care: bool,
+        /// Its item is a goal's.
+        pub goal: bool,
+        /// Its item is an audit finding.
+        pub finding: bool,
+        pub started_ms: u64,
+        pub started_active: u64,
+        /// Active time when its start was last asked for.
+        pub asked_active: u64,
+        pub beat: Beat,
+        /// Active time of its last progress.
+        pub beat_active_ms: u64,
+        /// The standing approval that it uses.
+        pub standing: Option<String>,
+        pub kill: Option<Why>,
+        pub kill_active: u64,
+        /// The conversation to continue.
+        pub resume: Option<String>,
+        pub again: Option<Again>,
+        /// Planner: why it runs.
+        pub whys: Vec<PlanWhy>,
+        /// Loops: the start that it takes the place of.
+        pub due: Option<LoopDue>,
+        /// A runner had it: it never starts a second time.
+        pub seen: bool,
+        /// Active time since which nobody can say how it is, and why.
+        pub unknown_since: Option<u64>,
+        pub unknown: String,
+    }
+
+    pub struct LoopDue {
+        pub since_ms: u64,
+        /// It was interrupted and runs once more.
+        pub again: bool,
+    }
+
+    /// The owner is here.
+    pub struct Live {
+        pub until_active: u64,
+        pub since_ms: u64,
+        pub request: String,
+    }
+
+    pub struct Failure {
+        pub active_ms: u64,
+        pub item: String,
+        pub text: String,
+    }
+
+    pub struct AlertRec {
+        pub kind: AlertKind,
+        pub text: String,
+        pub since_ms: u64,
+        pub told_ms: u64,
+        /// What it says is still true.
+        pub on: bool,
+    }
+
+    pub struct AskedRec {
+        pub new: NewAsk,
+        pub why: AskWhy,
+        /// The item, loop or kind of work that waits.
+        pub of: String,
+        pub active_ms: u64,
+    }
+
+    /// What is true now. `items` must be complete: without a readable todo
+    /// book there is no decision, because an item that is missing is closed.
+    pub struct Facts {
+        /// The effective file: only approved commands.
+        pub file: EngineFile,
+        /// What is not approved, readable.
+        pub waits: Vec<String>,
+        pub approved: bool,
+        /// Open todos: goals, requests and steps. Read after `done`, so that
+        /// what an effect did is in them.
+        pub items: Vec<WorkItem>,
+        /// Every run that the state has as not ended, and folders of others.
+        pub runs: BTreeMap<String, RunFact>,
+        /// Conversation ids, by run, as soon as they are known.
+        pub sessions: BTreeMap<String, String>,
+        /// What code saw of a finished run.
+        pub seen: BTreeMap<String, Seen>,
+        pub resources: BTreeMap<String, ResourceFact>,
+        pub guards: BTreeMap<String, Option<f64>>,
+        /// By agent program.
+        pub meters: BTreeMap<String, Sample>,
+        /// The todo that the owner wants now.
+        pub live_request: Option<String>,
+        /// The stop files. For the end of an emergency stop the engine deletes
+        /// the file and gives the person's act.
+        pub stop: Stop,
+        pub acts: Vec<PersonAct>,
+        pub asks: Asks,
+        /// With each use whose log line is done.
+        pub standing: Vec<Standing>,
+        /// (item, check) that passed outside the stages.
+        pub passed: Vec<(String, String)>,
+        /// Keys of effects that are done.
+        pub done: BTreeSet<String>,
+        /// Effects that can never be done, and why.
+        pub refused: BTreeMap<String, String>,
+        /// Kinds of events since the last tick.
+        pub events: Vec<String>,
+    }
+
+    /// Something that somebody did in a window, with a command or a message.
+    pub struct PersonAct {
+        /// Done once for each id.
+        pub id: String,
+        pub by: Actor,
+        pub act: Act,
+    }
+
+    /// An effect goes out until its key is in [`Facts::done`]. Doing it a
+    /// second time with the same key changes nothing.
+    pub struct Effect {
+        pub key: String,
+        pub what: What,
+    }
+}
+
+/// Why the Keeper asks: it says what an answer does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskWhy {
+    /// May it start?
+    #[default]
+    Start,
+    /// Its tries are used.
+    Failed,
+    /// Is the finished work right?
+    Finished,
+    /// It waits for something that will not come.
+    Need,
+    Blocked,
+    /// The Planner found no step for a request.
+    Empty,
+    /// "Keep this loop?"
+    Keep,
+    /// "This kind of work one lane down?"
+    Offer,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stop {
+    #[default]
+    No,
+    Pause,
+    Now,
+    Emergency,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Act {
+    #[default]
+    Nothing,
+    Control(ControlAct),
+    Loop { id: String, act: LoopAct },
+    Queue { item: String, act: QueueAct },
+    /// *Good* or *Not right*.
+    Verdict { item: String, good: bool, comment: String },
+    /// The answer to "one lane down?".
+    Offer { kind: String, accept: bool },
+    /// An agent program was signed in, or a person says "try again".
+    TryNow { program: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
+pub enum Action {
+    /// Start the runner of this run (a second start is harmless).
+    Start(String),
+    /// End this run. One that no runner has yet is made void.
+    Kill(String, Why),
+    Apply(Effect),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
+pub enum What {
+    Todo(Vec<TodoOp>),
+    Ask(NewAsk),
+    Taken(Taken),
+    Alert { fold: String, kind: AlertKind, text: String },
+    /// The brief of this local day.
+    Brief(String),
+    LoopEvent { id: String, result: LoopResult },
+    /// The line, and the use (or its outcome) in the approval.
+    StandingLog(LogLine),
+    /// A message to whoever sent the request.
+    TellSender { item: String, text: String },
+    /// New todos, all in one change of the book. Todo n (from 1) gets
+    /// `<key>#<n>` as its [`WorkItem::made_by`]; `#n` in its needs is such a
+    /// step. `propose`: only proposals. `by`: "planner" or the loop.
+    Steps { steps: Vec<PlannedStep>, propose: bool, by: String },
+    /// The approval ends.
+    StandingEnd { id: String, why: String },
+    /// The ask with this key is taken back: nothing waits for it any more.
+    Withdraw(String),
+}
+
+impl Default for What {
+    fn default() -> Self {
+        What::Todo(Vec::new())
+    }
+}
+
+impl RunRec {
+    /// It has not ended, as far as the state knows.
+    pub fn active(&self) -> bool {
+        !matches!(self.phase, Phase::Ended(_))
+    }
+}
+
+impl KeeperState {
+    /// The number of a run id (`r12`).
+    pub(crate) fn run_number(id: &str) -> u64 {
+        id.strip_prefix('r').and_then(|n| n.parse().ok()).unwrap_or(0)
+    }
+
+    /// Whether an effect still waits.
+    pub(crate) fn waits_for(&self, key: &str) -> bool {
+        self.outbox.iter().any(|e| e.key == key)
+    }
+}

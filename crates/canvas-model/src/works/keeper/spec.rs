@@ -1,0 +1,265 @@
+//! The parts of `factory.yaml` that only the Keeper needs. The base types
+//! ([`FactoryFile`]) are shared with the windows; these are not.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::works::{BudgetMode, FactoryFile};
+
+use super::{HOUR, LOOP_LIMIT_MS, MIN, PLANNER_LIMIT_MS, QUIET_MS, RUN_LIMIT_MS};
+
+data! {
+    /// The whole file as it is understood.
+    pub struct EngineFile {
+        pub base: FactoryFile,
+        pub more: EngineSpec,
+    }
+
+    /// Settings beside the base file; agents, stages and loops by their id.
+    pub struct EngineSpec {
+        pub agents: BTreeMap<String, AgentMore>,
+        pub stages: BTreeMap<String, StageMore>,
+        pub loops: BTreeMap<String, LoopMore>,
+        pub planner: PlannerSpec,
+        /// Approved folders outside the group's folder.
+        pub folders: Vec<String>,
+        /// Kind of action → the only stage that does it.
+        pub roles: BTreeMap<String, String>,
+        pub resources: BTreeMap<String, ResourceSpec>,
+        pub guards: Vec<GuardSpec>,
+        /// Places outside the limits, only for repair work.
+        pub care_places: u32,
+        /// By agent program.
+        pub budget: BTreeMap<String, BudgetMore>,
+        pub live: LiveSpec,
+        pub limits: MoreLimits,
+        pub alerts: Vec<AlertSpec>,
+        pub emergency: Option<Program>,
+        /// Names of programs that a clean-up leaves alone.
+        pub never_stop: Vec<String>,
+    }
+
+    /// A program with its arguments, and how long it may take.
+    pub struct Program {
+        pub program: Vec<String>,
+        pub limit_ms: u64,
+    }
+
+    pub struct AgentMore {
+        /// Models that a step or a mode may choose, the cheapest first.
+        pub models: Vec<String>,
+        pub efforts: Vec<String>,
+        pub effort: Option<String>,
+        pub add_folders: Vec<String>,
+        /// Names of tools.
+        pub denied: Vec<String>,
+        pub env: BTreeMap<String, String>,
+        /// Variable → name in the store.
+        pub secrets: BTreeMap<String, String>,
+        pub prompt_by: PromptBy,
+        pub priority: Priority,
+    }
+
+    pub struct StageMore {
+        /// A template (a file).
+        pub prompt: Option<String>,
+        /// Reads a finished run and can flag it.
+        pub check: Option<Program>,
+        /// One-user resources.
+        pub uses: Vec<String>,
+        /// Waits while a person works along.
+        pub long: bool,
+        pub limit_ms: u64,
+        pub model: Option<String>,
+        pub effort: Option<String>,
+    }
+
+    pub struct LoopMore {
+        /// Loops whose good result comes first.
+        pub after: Vec<String>,
+        pub uses: Vec<String>,
+        pub long: bool,
+        pub care: bool,
+        pub limit_ms: u64,
+    }
+
+    pub struct ResourceSpec {
+        pub id: String,
+        pub name: String,
+        /// While one of these programs runs outside the factory, it is in use.
+        pub outside: Vec<String>,
+        pub ready: Option<Program>,
+        /// The loop that repairs it.
+        pub repair: Option<String>,
+    }
+
+    pub struct GuardSpec {
+        pub id: String,
+        pub watch: Watch,
+        pub floor: f64,
+        /// `None`: 1.5 × the floor.
+        pub early: Option<f64>,
+        /// Empty: all.
+        pub stages: Vec<String>,
+        pub except: Vec<String>,
+        /// The loop that runs at the early level.
+        pub start: Option<String>,
+        /// Its loop also runs while a person works along.
+        pub urgent: bool,
+    }
+
+    pub struct BudgetMore {
+        pub meter: Option<Program>,
+        /// `None`: 1 minus the reserve.
+        pub cap: Option<f32>,
+        pub modes: Vec<(BudgetMode, ModeSpec)>,
+    }
+
+    pub struct ModeSpec {
+        pub places: Option<u32>,
+        pub planner_every_ms: Option<u64>,
+        pub model: Option<String>,
+    }
+
+    pub struct AlertSpec {
+        pub kinds: Vec<AlertKind>,
+        pub run: Program,
+        pub repeat_ms: u64,
+    }
+}
+
+words! {
+    /// What an alert is about (`all` only in the file).
+    pub enum AlertKind {
+        All,
+        Wrong,
+        Paused,
+        Login,
+        Guard,
+        LongWait,
+        Slow,
+        Emergency,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptBy {
+    #[default]
+    File,
+    Stdin,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Priority {
+    #[default]
+    Low,
+    Normal,
+}
+
+/// What a guard looks at.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Watch {
+    /// Free space of a drive (GB); empty: the drive of the group's folder.
+    Disk(String),
+    /// Free memory (GB).
+    #[default]
+    Memory,
+    /// Memory that can still be promised (GB).
+    Commit,
+    /// A program that prints a number.
+    Check(Program),
+}
+
+/// Who plans, and how often.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PlannerSpec {
+    /// The parser puts the first agent here.
+    pub agent: Option<String>,
+    pub prompt: Option<String>,
+    pub every_ms: u64,
+    pub min_gap_ms: u64,
+    pub limit_ms: u64,
+}
+
+impl Default for PlannerSpec {
+    fn default() -> Self {
+        PlannerSpec { agent: None, prompt: None, every_ms: 2 * HOUR, min_gap_ms: 2 * MIN, limit_ms: PLANNER_LIMIT_MS }
+    }
+}
+
+/// How long the person counts as here, and the places that this adds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LiveSpec {
+    pub for_ms: u64,
+    pub extra: u32,
+}
+
+impl Default for LiveSpec {
+    fn default() -> Self {
+        LiveSpec { for_ms: 45 * MIN, extra: 1 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MoreLimits {
+    pub long_wait_ms: u64,
+    /// Different items that fail in a short time pause the factory.
+    pub storm: u32,
+}
+
+impl Default for MoreLimits {
+    fn default() -> Self {
+        MoreLimits { long_wait_ms: 24 * HOUR, storm: 4 }
+    }
+}
+
+/// `value`, or `other` when it is not set (0).
+fn or(value: u64, other: u64) -> u64 {
+    if value == 0 { other } else { value }
+}
+
+impl EngineFile {
+    pub fn stage(&self, id: &str) -> Option<&crate::works::StageSpec> {
+        self.base.stages.iter().find(|s| s.id == id)
+    }
+
+    /// The stage that checks the work of `id`.
+    pub fn check_of(&self, id: &str) -> Option<&str> {
+        self.base.stages.iter().find(|s| s.checks.as_deref() == Some(id)).map(|s| s.id.as_str())
+    }
+
+    pub fn loop_spec(&self, id: &str) -> Option<&crate::works::LoopSpec> {
+        self.base.loops.iter().find(|l| l.id == id)
+    }
+
+    /// No progress for this long stops a run of the stage.
+    pub fn quiet_ms(&self, stage: &str) -> u64 {
+        or(self.stage(stage).map_or(0, |s| s.quiet_ms), QUIET_MS)
+    }
+
+    pub fn stage_limit_ms(&self, stage: &str) -> u64 {
+        or(self.more.stages.get(stage).map_or(0, |s| s.limit_ms), RUN_LIMIT_MS)
+    }
+
+    pub fn loop_limit_ms(&self, id: &str) -> u64 {
+        or(self.more.loops.get(id).map_or(0, |l| l.limit_ms), LOOP_LIMIT_MS)
+    }
+
+    /// The program of an agent of the file.
+    pub fn program_of(&self, agent: &str) -> Option<&str> {
+        self.base.agents.get(agent).map(|a| a.program.as_str())
+    }
+
+    /// The agent that plans; `None`: nobody plans.
+    pub fn planner_agent(&self) -> Option<&str> {
+        let named = self.more.planner.agent.as_deref()?;
+        self.base.agents.contains_key(named).then_some(named)
+    }
+}

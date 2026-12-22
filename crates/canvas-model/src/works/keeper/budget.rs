@@ -1,0 +1,698 @@
+//! The budget of each agent program: modes, limits of use, sign-in.
+//!
+//! The Keeper never buys use. A share stays for the person, and one small run
+//! (the probe) shows that a program works again before the others start.
+
+use serde::{Deserialize, Serialize};
+
+use crate::works::{BudgetMode, BudgetSpec};
+
+use super::spec::{BudgetMore, ModeSpec};
+use super::when::{local_day, parse_local};
+use super::{Clock, DAY, HOUR, MIN};
+
+/// Why an agent program refused to work. Never the step's fault.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fault {
+    /// Its limit of use is reached.
+    Limit { resets_ms: Option<u64> },
+    /// It is not signed in.
+    Login,
+}
+
+/// A sample says nothing after this time.
+pub const SAMPLE_OLD_MS: u64 = 15 * MIN;
+/// A reset later than this is not believed (the longest known window is a week).
+const MAX_RESET_MS: u64 = 8 * DAY;
+/// How often a program that is not signed in is tried.
+const LOGIN_PROBE_MS: u64 = 15 * MIN;
+/// The longest wait before the next probe, whatever time a message named: a
+/// message that was understood wrongly must not stop a program for days.
+const PROBE_MAX_MS: u64 = 5 * HOUR;
+/// The waits after limits that name no time.
+const BACK_OFF_MS: [u64; 5] = [30 * MIN, HOUR, 2 * HOUR, 4 * HOUR, 5 * HOUR];
+/// Too fast above the first, calm again below the second.
+const FAST: f64 = 1.15;
+const CALM: f64 = 1.0;
+/// Calm samples in a row before the slow mode ends.
+const CALM_SAMPLES: u32 = 2;
+/// The windows that agent programs count their use in.
+const WINDOWS_MS: [u64; 4] = [5 * HOUR, DAY, 7 * DAY, 31 * DAY];
+const MAX_SAMPLES: usize = 50;
+/// A message about a limit is one of the last lines of the output.
+const TAIL_LINES: usize = 3;
+
+data! {
+    /// What a meter said.
+    pub struct Sample {
+        pub at_ms: u64,
+        /// 0 to 1.
+        #[serde(with = "crate::works::finite::share")]
+        pub used: f32,
+        pub resets_ms: Option<u64>,
+    }
+
+    /// A person's choice over the pace.
+    pub struct Override {
+        pub mode: BudgetMode,
+        pub until_ms: Option<u64>,
+        pub until_reset: bool,
+        /// The reset that ends it, when it was known.
+        pub reset_ms: Option<u64>,
+        pub cap: Option<f32>,
+        pub by: String,
+    }
+
+    /// The program does not work now.
+    pub struct HoldRec {
+        pub why: HoldWhy,
+        /// Then the probe may run. (For a sign-in: the next try, not an end.)
+        pub until_ms: Option<u64>,
+    }
+}
+
+words! {
+    pub enum HoldWhy { Limit, Login, }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProgramBudget {
+    /// The mode of the pace: normal or slow.
+    pub mode: BudgetMode,
+    pub over: Option<Override>,
+    /// Oldest first.
+    pub samples: Vec<Sample>,
+    pub hold: Option<HoldRec>,
+    /// The run that tries whether it works again.
+    pub probe: Option<String>,
+    pub backoff: u32,
+    /// Holds so far: a sender is told once for each.
+    pub holds: u32,
+    /// Runs that ended well.
+    pub good: u64,
+    /// The longest time to a reset that was seen: it tells the window.
+    pub longest_ms: u64,
+    /// Calm samples in a row, and the sample that was counted last.
+    pub calm: u32,
+    pub paced_ms: u64,
+}
+
+impl Default for ProgramBudget {
+    fn default() -> Self {
+        ProgramBudget { mode: BudgetMode::Normal, over: None, samples: Vec::new(), hold: None, probe: None, backoff: 0, holds: 0, good: 0, longest_ms: 0, calm: 0, paced_ms: 0 }
+    }
+}
+
+/// For whom a place is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Who {
+    /// Work of the person: the reserve is for it.
+    Owner,
+    Planner,
+    Other,
+    /// A person took the slow mode away for this step.
+    Exempt,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Places {
+    /// Runs of this program at the same time.
+    Up(u32),
+    /// First one small run must show that it works.
+    ProbeFirst,
+    None { why: String, until_ms: Option<u64> },
+}
+
+impl ProgramBudget {
+    /// Keeps a sample (a meter that repeats its answer adds nothing).
+    pub fn sample(&mut self, sample: Sample) {
+        if !sample.used.is_finite() || self.samples.last().is_some_and(|l| l.at_ms == sample.at_ms) {
+            return;
+        }
+        // After a clock that went back, samples "from the future" are dropped.
+        self.samples.retain(|s| s.at_ms < sample.at_ms);
+        self.samples.push(sample);
+        let over = self.samples.len().saturating_sub(MAX_SAMPLES);
+        self.samples.drain(..over);
+    }
+
+    fn fresh(&self, clock: &Clock) -> Option<&Sample> {
+        self.samples.last().filter(|s| clock.wall_ms.abs_diff(s.at_ms) <= SAMPLE_OLD_MS)
+    }
+
+    /// The share that is used, when it is known.
+    pub fn used(&self, clock: &Clock) -> Option<f32> {
+        self.fresh(clock).map(|s| s.used)
+    }
+
+    /// Samples → mode. The speed is the used share ÷ the part of the window
+    /// that passed. A program without samples stays as it is.
+    pub fn pace(&mut self, spec: &BudgetSpec, more: &BudgetMore, clock: &Clock) {
+        self.end_override(spec, more, clock);
+        let Some(sample) = self.fresh(clock).cloned() else { return };
+        if sample.at_ms == self.paced_ms {
+            return;
+        }
+        self.paced_ms = sample.at_ms;
+        let Some(left) = sample.resets_ms.filter(|r| *r > sample.at_ms && r - sample.at_ms <= 32 * DAY).map(|r| r - sample.at_ms) else { return };
+        let previous = self.samples.iter().rev().nth(1).and_then(|s| s.resets_ms);
+        if previous.is_some_and(|p| sample.resets_ms.is_some_and(|r| r > p + HOUR)) {
+            // A new window.
+            (self.mode, self.calm) = (BudgetMode::Normal, 0);
+        }
+        self.longest_ms = self.longest_ms.max(left);
+        let window = WINDOWS_MS.into_iter().find(|w| self.longest_ms <= w + w / 50).unwrap_or(WINDOWS_MS[3]);
+        let passed = (1.0 - left as f64 / window as f64).clamp(0.02, 1.0);
+        let speed = f64::from(sample.used) / passed;
+        if speed > FAST {
+            (self.mode, self.calm) = (BudgetMode::Slow, 0);
+        } else if speed < CALM {
+            self.calm += 1;
+            if self.calm >= CALM_SAMPLES {
+                self.mode = BudgetMode::Normal;
+            }
+        } else {
+            self.calm = 0;
+        }
+    }
+
+    fn end_override(&mut self, spec: &BudgetSpec, more: &BudgetMore, clock: &Clock) {
+        let (now, resets) = (clock.wall_ms, self.fresh(clock).and_then(|s| s.resets_ms));
+        let cap = self.cap(spec, more);
+        let used = self.used(clock);
+        let Some(over) = &mut self.over else { return };
+        if over.until_reset && over.reset_ms.is_none() {
+            over.reset_ms = resets.filter(|r| *r > now);
+        }
+        let timed = over.until_ms.is_some_and(|until| until <= now) || (over.until_reset && over.reset_ms.is_some_and(|r| r <= now));
+        if timed || (over.cap.is_some() && used.is_some_and(|used| used >= cap)) {
+            self.over = None;
+        }
+    }
+
+    /// The mode that counts now.
+    pub fn mode(&self, spec: &BudgetSpec, clock: &Clock) -> BudgetMode {
+        if let Some(over) = &self.over {
+            return over.mode;
+        }
+        if spec.turbo_until.as_deref().and_then(parse_local).is_some_and(|until| clock.local_ms() < until) {
+            return BudgetMode::Turbo;
+        }
+        if self.mode == BudgetMode::Slow { BudgetMode::Slow } else { BudgetMode::Normal }
+    }
+
+    /// The settings of the mode that counts now.
+    pub fn mode_spec(&self, spec: &BudgetSpec, more: &BudgetMore, clock: &Clock) -> ModeSpec {
+        let mode = self.mode(spec, clock);
+        more.modes.iter().find(|(m, _)| *m == mode).map(|(_, s)| s.clone()).unwrap_or_default()
+    }
+
+    /// No work of the factory above this share. The reserve is safe from all
+    /// settings.
+    fn cap(&self, spec: &BudgetSpec, more: &BudgetMore) -> f32 {
+        let chosen = self.over.as_ref().and_then(|o| o.cap.or((o.mode == BudgetMode::Turbo).then_some(1.0)));
+        chosen.or(more.cap).unwrap_or(1.0).min(1.0 - spec.reserve)
+    }
+
+    /// `max`: the places of all stages and loops that use the program.
+    pub fn places(&self, max: u32, who: Who, spec: &BudgetSpec, more: &BudgetMore, clock: &Clock) -> Places {
+        let now = clock.wall_ms;
+        if let Some(hold) = &self.hold {
+            // An end that is far away comes from a wrong clock.
+            let until = hold.until_ms.filter(|until| *until > now && until - now <= MAX_RESET_MS);
+            return match (hold.why, until) {
+                (_, None) => Places::ProbeFirst,
+                (HoldWhy::Login, Some(_)) => Places::None { why: "it is not signed in".into(), until_ms: None },
+                (_, until_ms) => Places::None { why: "its limit of use is reached".into(), until_ms },
+            };
+        }
+        let mode = self.mode(spec, clock);
+        if mode == BudgetMode::Hold {
+            return Places::None { why: "you hold it".into(), until_ms: self.over.as_ref().and_then(|o| o.until_ms) };
+        }
+        let cap = self.cap(spec, more);
+        if who != Who::Owner
+            && let Some(sample) = self.fresh(clock)
+            && sample.used >= cap
+        {
+            return Places::None { why: format!("{:.0} % is used, and the rest stays for you", sample.used * 100.0), until_ms: sample.resets_ms.filter(|r| *r > now) };
+        }
+        let places = self.mode_spec(spec, more, clock).places.unwrap_or(if mode == BudgetMode::Slow { 1 } else { max }).min(max);
+        match who {
+            Who::Exempt => Places::Up(max),
+            // The person never waits behind the factory's own work.
+            Who::Owner => Places::Up(places.saturating_add(1).min(max.max(1))),
+            // The Planner is one run beside the places.
+            Who::Planner => Places::Up(max.max(1)),
+            Who::Other if places == 0 => Places::None { why: "no places in this mode".into(), until_ms: None },
+            Who::Other => Places::Up(places),
+        }
+    }
+
+    /// A run ended because of the program.
+    pub fn hit(&mut self, fault: &Fault, clock: &Clock) {
+        let now = clock.wall_ms;
+        // Other runs that end for the same reason are not a new trouble.
+        let running = self.hold.as_ref().is_some_and(|h| h.until_ms.is_some_and(|until| until > now));
+        let hold = match fault {
+            Fault::Login => HoldRec { why: HoldWhy::Login, until_ms: Some(now + LOGIN_PROBE_MS) },
+            Fault::Limit { resets_ms } => {
+                let known = resets_ms.filter(|r| *r > now && r - now <= MAX_RESET_MS);
+                if running && known.is_none() {
+                    return;
+                }
+                let until = known.unwrap_or_else(|| {
+                    let wait = BACK_OFF_MS[(self.backoff as usize).min(BACK_OFF_MS.len() - 1)];
+                    self.backoff = self.backoff.saturating_add(1);
+                    now + wait
+                });
+                HoldRec { why: HoldWhy::Limit, until_ms: Some(until.min(now + PROBE_MAX_MS)) }
+            }
+        };
+        if self.hold.is_none() {
+            self.holds = self.holds.saturating_add(1);
+        }
+        self.hold = Some(hold);
+    }
+
+    /// A person says "try again", or a new sign-in was seen.
+    pub fn try_now(&mut self) {
+        if let Some(hold) = &mut self.hold {
+            hold.until_ms = None;
+        }
+    }
+
+    /// The probe answered.
+    pub fn worked(&mut self) {
+        // Limits that end are resets.
+        if self.hold.as_ref().is_some_and(|h| h.why == HoldWhy::Limit) && self.over.as_ref().is_some_and(|o| o.until_reset) {
+            self.over = None;
+        }
+        (self.hold, self.probe, self.backoff) = (None, None, 0);
+    }
+}
+
+/// How the lines begin with which a program refuses to work, in lower case and
+/// without a word such as `Error:` before it. Another text of a program costs
+/// one try of a step, not more, so the lists are short.
+struct Words {
+    program: &'static str,
+    limit: &'static [&'static str],
+    login: &'static [&'static str],
+}
+
+const WORDS: [Words; 3] = [
+    // The installed Claude Code (its own texts, December 2026).
+    Words {
+        program: "claude",
+        limit: &["you've hit your", "claude ai usage limit reached", "claude usage limit reached", "usage limit reached", "spend limit reached", "credit balance is too low", "your credit balance is too low", "you're out of usage credits", "out of usage credits"],
+        login: &["please run /login", "failed to authenticate", "not logged in", "oauth session expired", "oauth token expired", "oauth token revoked", "oauth token has expired", "invalid api key", "login expired"],
+    },
+    // GitHub's documentation of Copilot CLI's sign-in and of rate limits.
+    Words {
+        program: "copilot",
+        limit: &["you have exceeded your", "you've exceeded your", "you have no quota", "quota exceeded", "you've hit a rate limit", "you have hit a rate limit", "sorry, you've hit a rate limit", "you've hit your"],
+        login: &["no authentication information found", "start copilot and run the /login command", "not logged in"],
+    },
+    // The installed OpenCode (its own texts, December 2026).
+    Words { program: "opencode", limit: &["usage limit reached", "free usage exceeded", "insufficient_quota", "usage_limit_reached"], login: &["providerautherror", "loadapikeyerror"] },
+];
+
+/// The message of `line` without `Error:`, a status number (`429`) or a length
+/// of time (`5 hour`) before it. A list mark or a quote stays: then the line
+/// is a text about the message.
+fn message(line: &str) -> &str {
+    let mut rest = line.trim();
+    while let Some(after) = ["error:", "api error:"].iter().find_map(|word| rest.strip_prefix(word)) {
+        rest = after.trim_start();
+    }
+    let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(0);
+    if digits > 0 {
+        rest = rest[digits..].trim_start_matches([' ', '-']);
+        rest = ["hour ", "day ", "week "].iter().find_map(|unit| rest.strip_prefix(unit)).unwrap_or(rest);
+    }
+    rest
+}
+
+/// Whether a run without a report ended because of its program's limit or
+/// sign-in. `tail` is the end of its output: only a message of the program
+/// itself in the last lines counts, because a step can be about limits. The
+/// exit code says nothing: a program can end well after such a message.
+pub fn fault(program: &str, tail: &str, clock: &Clock) -> Option<Fault> {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program).to_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    let words = WORDS.iter().find(|w| w.program == name)?;
+    let lines: Vec<String> = tail.lines().rev().filter(|l| !l.trim().is_empty()).take(TAIL_LINES).map(|l| l.to_lowercase().replace('’', "'")).collect();
+    let find = |list: &[&str]| lines.iter().position(|line| list.iter().any(|w| message(line).starts_with(w)));
+    match (find(words.limit), find(words.login)) {
+        // The later message is the reason; the lines are from the end.
+        (Some(limit), login) if login.is_none_or(|login| limit <= login) => {
+            // The time stands in the same line or in the next two.
+            let resets_ms = (0..=limit.min(2)).find_map(|n| reset_time(&lines[limit - n], clock));
+            Some(Fault::Limit { resets_ms })
+        }
+        (_, Some(_)) => Some(Fault::Login),
+        _ => None,
+    }
+}
+
+/// `…|1800003600`, `resets 3pm`, `resets Dec 24, 3:30pm`, `reset in 2 hours 5
+/// minutes` → Unix milliseconds.
+fn reset_time(line: &str, clock: &Clock) -> Option<u64> {
+    let believed = |ms: u64| Some(ms).filter(|ms| *ms > clock.wall_ms && ms - clock.wall_ms <= MAX_RESET_MS);
+    if let Some(seconds) = line.split('|').skip(1).find_map(|p| p.trim().split(|c: char| !c.is_ascii_digit()).next().filter(|d| d.len() == 10)?.parse::<u64>().ok()) {
+        return believed(seconds * 1_000);
+    }
+    let rest = line.split_once("resets").or_else(|| line.split_once("reset "))?.1;
+    let words: Vec<&str> = rest.split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')')).map(|w| w.trim_matches(|c: char| !c.is_ascii_alphanumeric())).filter(|w| !w.is_empty()).take(12).collect();
+    let mut words = words.into_iter().skip_while(|w| matches!(*w, "at" | "on" | "it" | "will")).peekable();
+    if words.next_if_eq(&"in").is_some() {
+        let mut wait = 0u64;
+        let mut number: Option<u64> = None;
+        for word in words {
+            let digits = word.find(|c: char| !c.is_ascii_digit()).unwrap_or(word.len());
+            if digits > 0 {
+                number = word[..digits].parse().ok().filter(|n| *n < 10_000);
+            }
+            let unit = match word.as_bytes().get(digits) {
+                None => continue,
+                Some(b'd') => DAY,
+                Some(b'h') => HOUR,
+                Some(b'm') => MIN,
+                Some(b's') => 1_000,
+                Some(_) => break,
+            };
+            wait += number.take().unwrap_or(0) * unit;
+        }
+        return Some(wait).filter(|w| *w > 0).and_then(|w| believed(clock.wall_ms + w));
+    }
+    const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    let today = local_day(clock);
+    let (mut year, mut date) = (today[..4].parse::<i64>().ok()?, today[5..].to_owned());
+    let mut dated = false;
+    if let Some(month) = words.peek().and_then(|w| MONTHS.iter().position(|m| w.starts_with(m) && w.is_ascii())) {
+        words.next();
+        let day: u32 = words.next()?.trim_end_matches(|c: char| c.is_ascii_alphabetic()).parse().ok()?;
+        date = format!("{:02}-{day:02}", month + 1);
+        dated = true;
+    }
+    let words = &mut words.skip_while(|w| *w == "at");
+    let minutes = match words.next() {
+        Some(word) => time_of_day(word, words.next()),
+        None => None,
+    };
+    if minutes.is_none() && !dated {
+        return None;
+    }
+    let minutes = minutes.unwrap_or(0);
+    let at = |year: i64| parse_local(&format!("{year}-{date}T{:02}:{:02}", minutes / 60, minutes % 60)).and_then(|local| u64::try_from(local - i64::from(clock.offset_min) * MIN as i64).ok());
+    let mut ms = at(year)?;
+    if ms <= clock.wall_ms {
+        ms = if dated {
+            year += 1;
+            at(year)?
+        } else {
+            ms + DAY
+        };
+    }
+    believed(ms)
+}
+
+/// `3pm`, `3:30pm`, `3 pm`, `15:30` → minutes of the day.
+fn time_of_day(word: &str, next: Option<&str>) -> Option<u32> {
+    let half = |w: &str| if w.starts_with("am") { Some(0) } else if w.starts_with("pm") { Some(12) } else { None };
+    let end = word.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(word.len());
+    let (time, suffix) = word.split_at(end);
+    let (hour, minute) = time.split_once(':').unwrap_or((time, "0"));
+    let (hour, minute): (u32, u32) = (hour.parse().ok()?, minute.parse().ok()?);
+    let hour = match half(suffix).or_else(|| suffix.is_empty().then(|| next.and_then(half)).flatten()) {
+        Some(add) if (1..=12).contains(&hour) => hour % 12 + add,
+        None if time.contains(':') && suffix.is_empty() => hour,
+        _ => return None,
+    };
+    (hour < 24 && minute < 60).then_some(hour * 60 + minute)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 2027-01-15 08:00 UTC, local time UTC+1.
+    const NOW: u64 = 1_800_000_000_000;
+
+    fn at(wall_ms: u64) -> Clock {
+        Clock { wall_ms, mono_ms: 0, offset_min: 60 }
+    }
+
+    struct B {
+        b: ProgramBudget,
+        spec: BudgetSpec,
+        more: BudgetMore,
+        now: u64,
+        resets: Option<u64>,
+    }
+
+    impl B {
+        /// `after`: time since the start of the window.
+        fn sample(&mut self, used: f32, after: u64) {
+            self.now = NOW + after;
+            self.b.sample(Sample { at_ms: self.now, used, resets_ms: self.resets });
+        }
+
+        fn pace_now(&mut self) {
+            self.b.pace(&self.spec, &self.more, &at(self.now));
+        }
+
+        fn places_for(&self, who: Who, now: u64) -> Places {
+            self.b.places(4, who, &self.spec, &self.more, &at(now))
+        }
+    }
+
+    fn budget() -> B {
+        B { b: ProgramBudget::default(), spec: BudgetSpec::default(), more: BudgetMore::default(), now: NOW, resets: None }
+    }
+
+    /// A window that began now and lasts so long.
+    fn with_window(ms: u64) -> B {
+        let mut b = B { resets: Some(NOW + ms), ..budget() };
+        b.sample(0.0, 1);
+        b.pace_now();
+        b
+    }
+
+    #[test]
+    fn speed_against_the_time_left_with_hysteresis() {
+        let mut b = with_window(5 * HOUR); // the window resets in 5 h and lasts 5 h
+        b.sample(0.10, HOUR);
+        b.pace_now();
+        assert_eq!(b.b.mode, BudgetMode::Normal, "10 % after 20 % of the time");
+        b.sample(0.50, 2 * HOUR);
+        b.pace_now();
+        assert_eq!(b.b.mode, BudgetMode::Slow, "at this speed the end comes too early");
+        b.sample(0.51, 3 * HOUR);
+        b.pace_now();
+        b.pace_now();
+        assert_eq!(b.b.mode, BudgetMode::Slow, "not back at once");
+        b.sample(0.52, 4 * HOUR);
+        b.pace_now();
+        assert_eq!(b.b.mode, BudgetMode::Normal);
+    }
+
+    #[test]
+    fn one_small_test_before_all_start_again() {
+        let mut b = budget();
+        b.b.hit(&Fault::Limit { resets_ms: Some(NOW + HOUR) }, &at(NOW));
+        assert!(matches!(b.places_for(Who::Other, NOW), Places::None { until_ms: Some(t), .. } if t == NOW + HOUR));
+        assert_eq!(b.places_for(Who::Other, NOW + HOUR + MIN), Places::ProbeFirst);
+        assert_eq!(b.places_for(Who::Owner, NOW + HOUR + MIN), Places::ProbeFirst);
+        b.b.worked();
+        assert_eq!(b.places_for(Who::Other, NOW + HOUR + MIN), Places::Up(4));
+    }
+
+    #[test]
+    fn a_limit_message_is_found_for_each_program() {
+        let limit = |program: &str, tail: &str| match fault(program, tail, &at(NOW)) {
+            Some(Fault::Limit { resets_ms }) => resets_ms,
+            other => panic!("{program}: {other:?}"),
+        };
+        // 3pm local is 14:00 UTC; it is 9:00 local now.
+        assert_eq!(limit("claude", include_str!("testdata/limits/claude-reset.txt")), Some(NOW + 6 * HOUR));
+        assert_eq!(limit("C:\\bin\\claude.exe", include_str!("testdata/limits/claude-epoch.txt")), Some(NOW + HOUR));
+        assert_eq!(limit("claude", include_str!("testdata/limits/claude-none.txt")), None);
+        assert_eq!(limit("opencode", include_str!("testdata/limits/opencode-reset.txt")), Some(NOW + 2 * HOUR + 5 * MIN));
+        assert_eq!(limit("opencode", include_str!("testdata/limits/opencode-none.txt")), None);
+        assert_eq!(limit("copilot", include_str!("testdata/limits/copilot-reset.txt")), Some(NOW + 15 * HOUR));
+        assert_eq!(limit("copilot", include_str!("testdata/limits/copilot-none.txt")), None);
+        for (program, tail) in [("claude", include_str!("testdata/limits/claude-login.txt")), ("opencode", include_str!("testdata/limits/opencode-login.txt")), ("copilot", include_str!("testdata/limits/copilot-login.txt"))] {
+            assert_eq!(fault(program, tail, &at(NOW)), Some(Fault::Login), "{program}");
+        }
+        assert_eq!(fault("my-tool", "usage limit reached", &at(NOW)), None, "a program whose words nobody knows");
+    }
+
+    #[test]
+    fn reset_times() {
+        let time = |text: &str| reset_time(text, &at(NOW)).map(|ms| (ms - NOW) / MIN);
+        for (text, minutes) in [("resets 3:30pm (europe/berlin)", 390), ("resets at 10:15", 75), ("resets 8am", 23 * 60), ("resets 12am", 15 * 60), ("resets jan 16, 3pm", 30 * 60), ("resets jan 16 at 9am", 24 * 60), ("reset in 2h 5m", 125), ("resets in 45 minutes.", 45)] {
+            assert_eq!(time(text), Some(minutes), "{text}");
+        }
+        for text in ["resets soon", "resets", "resets 25pm", "resets jan 14", "resets feb 31", "reset in a while", "resets jan 30, 3pm", "resets märz 3"] {
+            assert_eq!(time(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn text_about_limits_in_the_task_is_no_limit() {
+        let tail = format!("usage limit reached\n{}", "a line of work\n".repeat(41));
+        assert_eq!(fault("claude", &tail, &at(NOW)), None);
+        for tail in [
+            "Claude AI usage limit reached|1800003600\nI wrote this message in the notes.\nThe tests pass.\nOne step is left.\nIt stopped here.",
+            "Now the page says \"You've hit your usage limit\".",
+            "The step: show \"usage limit reached\" in red.",
+            "- not logged in: show the sign-in page",
+        ] {
+            for program in ["claude", "copilot", "opencode"] {
+                assert_eq!(fault(program, tail, &at(NOW)), None, "{program}: {tail}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_limit_is_tried_early() {
+        let mut b = budget();
+        b.b.hit(&Fault::Limit { resets_ms: Some(NOW + 7 * DAY) }, &at(NOW));
+        assert!(matches!(b.places_for(Who::Other, NOW + 4 * HOUR), Places::None { until_ms: Some(t), .. } if t == NOW + 5 * HOUR));
+        assert_eq!(b.places_for(Who::Other, NOW + 5 * HOUR + MIN), Places::ProbeFirst);
+    }
+
+    #[test]
+    fn a_limit_without_a_time_backs_off() {
+        let mut b = budget();
+        let mut now = NOW;
+        for wait in [30 * MIN, HOUR, 2 * HOUR, 4 * HOUR, 5 * HOUR, 5 * HOUR] {
+            b.b.hit(&Fault::Limit { resets_ms: None }, &at(now));
+            // A second run that ends for the same reason changes nothing.
+            b.b.hit(&Fault::Limit { resets_ms: None }, &at(now + MIN));
+            assert_eq!(b.b.hold.as_ref().unwrap().until_ms, Some(now + wait));
+            now += wait;
+            assert_eq!(b.places_for(Who::Other, now), Places::ProbeFirst);
+        }
+        assert_eq!(b.b.holds, 1, "one trouble");
+    }
+
+    #[test]
+    fn a_reset_time_in_the_past_or_over_8_days_is_not_believed() {
+        for resets in [NOW - 1, NOW + 9 * DAY] {
+            let mut b = budget();
+            b.b.hit(&Fault::Limit { resets_ms: Some(resets) }, &at(NOW));
+            assert_eq!(b.b.hold.unwrap().until_ms, Some(NOW + 30 * MIN));
+        }
+        let mut b = budget();
+        b.b.hit(&Fault::Limit { resets_ms: Some(NOW + HOUR) }, &at(NOW));
+        assert_eq!(b.places_for(Who::Other, NOW - 30 * DAY), Places::ProbeFirst, "a clock that went back a month does not hold for a month");
+    }
+
+    #[test]
+    fn a_login_fault_is_its_own_pause() {
+        let mut b = budget();
+        b.b.hit(&Fault::Login, &at(NOW));
+        assert!(matches!(b.places_for(Who::Owner, NOW), Places::None { until_ms: None, .. }), "no end time");
+        assert_eq!(b.places_for(Who::Other, NOW + 15 * MIN), Places::ProbeFirst);
+        b.b.hit(&Fault::Login, &at(NOW + 15 * MIN));
+        assert!(matches!(b.places_for(Who::Other, NOW + 16 * MIN), Places::None { .. }));
+        b.b.try_now();
+        assert_eq!(b.places_for(Who::Other, NOW + 16 * MIN), Places::ProbeFirst);
+        assert_eq!(b.b.backoff, 0);
+    }
+
+    #[test]
+    fn an_old_sample_is_unknown_and_not_low() {
+        let mut b = with_window(5 * HOUR);
+        b.sample(0.6, HOUR);
+        b.pace_now();
+        assert_eq!((b.b.mode, b.b.used(&at(b.now))), (BudgetMode::Slow, Some(0.6)));
+        b.now += 16 * MIN;
+        b.pace_now();
+        assert_eq!((b.b.mode, b.b.used(&at(b.now))), (BudgetMode::Slow, None), "nobody knows that it is better");
+        b.b.samples[1].used = 1.0;
+        assert_eq!(b.places_for(Who::Other, b.now), Places::Up(1), "and an old full sample holds nothing");
+    }
+
+    fn turbo() -> Override {
+        Override { mode: BudgetMode::Turbo, by: "you".into(), ..Override::default() }
+    }
+
+    #[test]
+    fn turbo_ends_at_its_time_or_after_a_reset() {
+        let mut b = budget();
+        b.b.over = Some(Override { until_ms: Some(NOW + HOUR), ..turbo() });
+        b.pace_now();
+        assert_eq!(b.b.mode(&b.spec, &at(b.now)), BudgetMode::Turbo);
+        b.now += HOUR;
+        b.pace_now();
+        assert_eq!(b.b.over, None);
+        let mut b = with_window(5 * HOUR);
+        b.b.over = Some(Override { until_reset: true, ..turbo() });
+        b.pace_now();
+        assert!(b.b.over.is_some());
+        b.now += 5 * HOUR;
+        b.pace_now();
+        assert_eq!(b.b.over, None);
+        let mut b = budget();
+        b.b.over = Some(Override { until_reset: true, ..turbo() });
+        b.b.hit(&Fault::Limit { resets_ms: None }, &at(NOW));
+        b.b.worked();
+        assert_eq!(b.b.over, None, "with no meter, the end of a limit is the reset");
+        b.spec.turbo_until = Some("2027-01-15T10:00:00".into());
+        assert_eq!(b.b.mode(&b.spec, &at(NOW)), BudgetMode::Turbo, "it is 9:00 local");
+        assert_eq!(b.b.mode(&b.spec, &at(NOW + HOUR)), BudgetMode::Normal);
+    }
+
+    #[test]
+    fn an_override_ends_at_its_cap() {
+        let mut b = with_window(5 * HOUR);
+        b.b.over = Some(Override { cap: Some(0.5), ..turbo() });
+        b.sample(0.4, HOUR);
+        b.pace_now();
+        assert!(b.b.over.is_some());
+        b.sample(0.5, HOUR + MIN);
+        b.pace_now();
+        assert_eq!((b.b.over.is_none(), b.b.mode), (true, BudgetMode::Slow));
+    }
+
+    #[test]
+    fn the_reserve_is_only_for_the_owner_in_each_mode() {
+        for mode in [BudgetMode::Normal, BudgetMode::Turbo, BudgetMode::Slow] {
+            let mut b = with_window(5 * HOUR);
+            b.sample(0.96, 4 * HOUR);
+            b.b.over = Some(Override { mode, cap: Some(1.0), ..turbo() });
+            for who in [Who::Other, Who::Planner, Who::Exempt] {
+                assert!(matches!(b.places_for(who, b.now), Places::None { until_ms: Some(_), .. }), "{mode:?} {who:?}");
+            }
+            assert!(matches!(b.places_for(Who::Owner, b.now), Places::Up(n) if n > 0), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn the_mode_gives_places_model_and_planner_interval() {
+        let mut b = budget();
+        let slow = ModeSpec { places: Some(2), planner_every_ms: Some(4 * HOUR), model: Some("small".into()) };
+        b.more.modes = vec![(BudgetMode::Slow, slow.clone())];
+        assert_eq!((b.places_for(Who::Other, NOW), b.b.mode_spec(&b.spec, &b.more, &at(NOW))), (Places::Up(4), ModeSpec::default()));
+        b.b.mode = BudgetMode::Slow;
+        assert_eq!((b.places_for(Who::Other, NOW), b.places_for(Who::Owner, NOW)), (Places::Up(2), Places::Up(3)));
+        assert_eq!(b.b.mode_spec(&b.spec, &b.more, &at(NOW)), slow);
+        b.more.modes.clear();
+        assert_eq!(b.places_for(Who::Other, NOW), Places::Up(1), "one place when the file says nothing");
+    }
+
+    #[test]
+    fn an_exempt_step_ignores_slow_but_never_a_limit() {
+        let mut b = budget();
+        b.b.mode = BudgetMode::Slow;
+        assert_eq!(b.places_for(Who::Exempt, NOW), Places::Up(4));
+        b.b.hit(&Fault::Limit { resets_ms: None }, &at(NOW));
+        assert!(matches!(b.places_for(Who::Exempt, NOW), Places::None { .. }));
+    }
+}

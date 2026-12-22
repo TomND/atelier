@@ -1,0 +1,47 @@
+{
+  "at": 1800000000000,
+  "state": "running",
+  "summary": "Two workers",
+  "stages": [
+    {
+      "id": "build",
+      "name": "Build",
+      "running": 1,
+      "limit": 2
+    }
+  ],
+  "runs": [
+    {
+      "id": "r1",
+      "title": "Draw the palette",
+      "stage": "build",
+      "since_ms": 1799999999995
+    }
+  ],
+  "waits": [
+    {
+      "id": "APP-2",
+      "title": "Round brush",
+      "why": "every place is in use",
+      "since_ms": 1799999999991
+    }
+  ],
+  "loops": [
+    {
+      "id": "links",
+      "name": "Broken links",
+      "kind": "watcher",
+      "state": "late",
+      "late_ms": 7
+    }
+  ],
+  "requests": [
+    {
+      "id": "APP-1",
+      "title": "A round brush",
+      "done": 1,
+      "of": 3
+    }
+  ],
+  "more": 4
+}

@@ -1,0 +1,261 @@
+//! What people do, and what their answers mean.
+
+use crate::todos::{Actor, Resolution, TodoOp};
+use crate::works::{AskKind, BudgetMode, ControlAct, Lane, LoopAct, NewAsk};
+
+use super::budget::Override;
+use super::decide::{Core, again};
+use super::ends::kind_of;
+use super::lanes::Offer;
+use super::planner::{self, PlanWhy};
+use super::state::{Act, AskWhy, AskedRec, Engine, LoopDue, Stop, What};
+use super::talk::Again;
+use super::{is_person, live, queue};
+
+impl Core<'_> {
+    pub fn acts(&mut self) {
+        let facts = self.f;
+        for one in &facts.acts {
+            if self.s.acts.contains(&one.id) {
+                continue;
+            }
+            self.s.acts.push(one.id.clone());
+            let person = is_person(&one.by);
+            match &one.act {
+                Act::Control(act) => self.control(act, &one.by, person),
+                Act::Queue { item, act } => {
+                    let now = self.c.wall_ms;
+                    if let Some(rec) = self.s.items.get_mut(item) {
+                        // What is not allowed changes nothing: the service told it.
+                        let _ = queue::act(rec, act, &one.by, now);
+                    }
+                }
+                _ if !person => {}
+                Act::Loop { id, act } => self.loop_act(id, *act),
+                Act::Verdict { item, good, comment } => self.verdict(item, *good, comment),
+                Act::Offer { kind, accept } => self.offer_answer(kind, *accept),
+                Act::TryNow { program } => {
+                    if let Some(budget) = self.s.budgets.get_mut(program) {
+                        budget.try_now();
+                    }
+                }
+                Act::Nothing => {}
+            }
+        }
+    }
+
+    fn control(&mut self, act: &ControlAct, by: &Actor, person: bool) {
+        let since_ms = self.c.wall_ms;
+        let handed = matches!(self.s.engine, Engine::HandedOver { .. });
+        match act {
+            // Less work is always allowed.
+            ControlAct::Pause if self.s.engine == Engine::Running => self.s.engine = Engine::Paused { by: by.label(), why: String::new(), since_ms },
+            ControlAct::StopNow if !handed => self.s.engine = Engine::Stopped { by: by.label(), since_ms },
+            _ if !person => {}
+            ControlAct::Resume if !handed => {
+                self.s.engine = Engine::Running;
+                // The person knows what failed.
+                self.s.failures.clear();
+                self.s.alerts.remove("storm");
+            }
+            ControlAct::EndLive => {
+                let ended = live::end(&mut self.s, self.f);
+                self.clean_up(ended);
+            }
+            ControlAct::EndEmergency if self.s.emergency => {
+                self.s.emergency = false;
+                self.s.emergency_ended = self.f.stop == Stop::Emergency;
+            }
+            ControlAct::Budget { agent, mode, until_ms, until_reset, cap } if *mode != BudgetMode::Unknown => {
+                self.set_mode(agent, Override { mode: *mode, until_ms: *until_ms, until_reset: *until_reset, reset_ms: None, cap: *cap, by: by.label() });
+            }
+            ControlAct::Claim { resource, until_ms } if self.file().more.resources.contains_key(resource) => {
+                self.s.resources.entry(resource.clone()).or_default().owner_until_ms = Some(*until_ms);
+            }
+            ControlAct::Release { resource } => {
+                if let Some(rec) = self.s.resources.get_mut(resource) {
+                    rec.owner_until_ms = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn loop_act(&mut self, id: &str, act: LoopAct) {
+        if self.file().loop_spec(id).is_none() {
+            return;
+        }
+        let rec = self.s.loops.entry(id.to_owned()).or_default();
+        match act {
+            LoopAct::Run => {
+                // Also when it is paused.
+                let since_ms = self.c.wall_ms;
+                self.s.due.entry(id.to_owned()).or_insert(LoopDue { since_ms, again: false });
+            }
+            LoopAct::Pause => {
+                rec.paused = true;
+                self.s.due.remove(id);
+            }
+            LoopAct::Resume => rec.paused = false,
+            LoopAct::Retire => {
+                self.s.retired.insert(id.to_owned());
+                self.s.due.remove(id);
+            }
+            LoopAct::Keep => (rec.keep_asked, rec.nothing_in_a_row, rec.nothing_since_ms) = (false, 0, None),
+            LoopAct::Up => rec.freedom = (super::loops::freedom(rec) + 1).min(3),
+            LoopAct::Down => rec.freedom = super::loops::freedom(rec).saturating_sub(1).max(1),
+            LoopAct::Unknown => {}
+        }
+    }
+
+    /// *Good* or *Not right* about finished work.
+    fn verdict(&mut self, id: &str, good: bool, comment: &str) {
+        let Some(rec) = self.s.items.get(id) else { return };
+        let (kind, lane) = (kind_of(rec, self.item(id)), rec.finished_lane.unwrap_or(Lane::Show));
+        self.learn(&kind, lane, good);
+        if !good {
+            self.begin_again(id, comment);
+        }
+    }
+
+    fn begin_again(&mut self, id: &str, comment: &str) {
+        let facts = self.f;
+        let why = if comment.trim().is_empty() { "a person says that it is not right".to_owned() } else { format!("a person says: {comment}") };
+        if let (Some(item), Some(rec)) = (self.item(id), self.s.items.get_mut(id)) {
+            // An end that is on its way to the todo book does not go there.
+            let stale = rec.finished.take();
+            again(rec, item, facts, &why);
+            // The person wants it done once more.
+            rec.approved = true;
+            self.s.outbox.retain(|e| Some(&e.key) != stale.as_ref());
+        }
+    }
+
+    fn learn(&mut self, kind: &str, lane: Lane, good: bool) {
+        if let Some(Offer { kind, from, to }) = self.s.learned.answer(kind, lane, good) {
+            let word = |lane: Lane| match lane {
+                Lane::Do => "done without you",
+                Lane::Show => "shown to you",
+                _ => "asked first",
+            };
+            let new = NewAsk { kind: AskKind::Approve, title: format!("Work of the kind {}: {} from now on?", super::cut(&kind, 40), word(to)), reason: format!("The last results were all good. Until now this work is {}.", word(from)), choices: vec!["Yes".into(), "No".into()], no_answer: "It stays as it is.".into(), undo: true, about: format!("lane:{kind}"), ..NewAsk::default() };
+            self.ask(AskWhy::Offer, &kind, new);
+        }
+    }
+
+    fn offer_answer(&mut self, kind: &str, accept: bool) {
+        if accept {
+            self.s.learned.accept(kind);
+        } else if let Some(rec) = self.s.learned.kinds.get_mut(kind) {
+            // Not now: the next ten good answers may ask again.
+            (rec.offered, rec.good) = (None, 0);
+        }
+    }
+
+    /// Answers to the asks that something waits for.
+    pub fn answers(&mut self) {
+        let facts = self.f;
+        let asked: Vec<(String, AskedRec)> = self.s.asked.iter().map(|(k, a)| (k.clone(), a.clone())).collect();
+        for (key, rec) in asked {
+            let Some(ask) = facts.asks.by_key(&key) else {
+                if !self.s.waits_for(&key) {
+                    // It got lost: ask again, with a new key.
+                    self.s.asked.remove(&key);
+                    self.ask_once_more(&key, &rec);
+                }
+                continue;
+            };
+            if super::asks::is_open(ask) {
+                continue;
+            }
+            self.s.asked.remove(&key);
+            let (choice, text) = ask.answer.as_ref().map_or((Some(1), String::new()), |a| (a.choice, a.text.trim().to_owned()));
+            match rec.why {
+                AskWhy::Keep => match choice {
+                    Some(0) => self.loop_act(&rec.of, LoopAct::Keep),
+                    Some(1) if ask.answer.is_some() => self.loop_act(&rec.of, LoopAct::Retire),
+                    _ => {}
+                },
+                AskWhy::Offer => self.offer_answer(&rec.of, choice == Some(0) && ask.answer.is_some()),
+                _ if self.s.items.get(&rec.of).is_some_and(|r| r.asked.as_ref() == Some(&key)) => self.answer_item(&rec, choice, &text, ask.answer.is_none()),
+                _ => {}
+            }
+        }
+        // An item never waits for an ask that nobody knows.
+        let known = &self.s.asked;
+        for rec in self.s.items.values_mut() {
+            if rec.asked.as_ref().is_some_and(|key| !known.contains_key(key)) {
+                rec.asked = None;
+            }
+        }
+    }
+
+    fn ask_once_more(&mut self, old: &str, rec: &AskedRec) {
+        let key = self.ask(rec.why, &rec.of, rec.new.clone());
+        if let Some(item) = self.s.items.get_mut(&rec.of)
+            && item.asked.as_deref() == Some(old)
+        {
+            if item.finished.as_deref() == Some(old) {
+                item.finished = Some(key.clone());
+            }
+            item.asked = Some(key);
+        }
+    }
+
+    fn answer_item(&mut self, asked: &AskedRec, choice: Option<u8>, text: &str, withdrawn: bool) {
+        let id = asked.of.clone();
+        let planner = self.file().planner_agent().is_some();
+        let seq = self.s.seq;
+        let Some(rec) = self.s.items.get_mut(&id) else { return };
+        rec.asked = None;
+        let finished = asked.why == AskWhy::Finished;
+        let kind = kind_of(rec, self.f.items.iter().find(|i| i.id == id));
+        let note = |start: &str| if text.is_empty() { start.to_owned() } else { format!("a person says: {text}") };
+        match (asked.why, choice) {
+            _ if withdrawn && !finished => rec.aside = Some("its question was taken back".into()),
+            // Without a question the work goes to the person's review.
+            (AskWhy::Finished, _) if withdrawn => {
+                let said = rec.said.clone();
+                let key = self.submit(&id, said);
+                if let Some(rec) = self.s.items.get_mut(&id) {
+                    (rec.finished, rec.finished_lane) = (Some(key), Some(Lane::Show));
+                }
+            }
+            (AskWhy::Finished, Some(0)) => {
+                let key = format!("done:{id}:{seq}");
+                (rec.finished, rec.finished_lane) = (Some(key.clone()), Some(Lane::Do));
+                self.effect(&key, What::Todo(vec![TodoOp::Done { id: id.clone(), note: Some(note("Accepted.")), proof: Vec::new() }]));
+                self.learn(&kind, Lane::Ask, true);
+            }
+            (AskWhy::Finished, Some(1) | None) => {
+                self.learn(&kind, Lane::Ask, false);
+                self.begin_again(&id, text);
+            }
+            (_, Some(2)) => {
+                let key = format!("cancel:{id}:{seq}");
+                (rec.finished, rec.finished_lane) = (Some(key.clone()), Some(Lane::Do));
+                self.effect(&key, What::Todo(vec![TodoOp::Cancel { id, reason: Some(note("You cancelled it.")), resolution: None::<Resolution> }]));
+            }
+            (_, Some(1)) => rec.aside = Some(note("by you")),
+            (AskWhy::Start, Some(_)) => rec.approved = true,
+            (AskWhy::Need, Some(_)) => rec.waived.extend(self.f.items.iter().filter(|i| i.id == id).flat_map(|i| i.needs.iter().map(|(n, _)| n.clone()))),
+            // The person's own words, and no choice: they are not a yes.
+            (AskWhy::Start | AskWhy::Need, None) => {
+                rec.last = Some(Again::Failed(note("")));
+                if planner {
+                    (rec.planning, rec.blocked) = (true, Some(note("")));
+                    planner::add(&mut self.s.planner, PlanWhy::Blocked(id));
+                } else {
+                    rec.aside = Some(super::cut(&note(""), 200));
+                }
+            }
+            (_, _) => {
+                // Try again, or plan it again, with what the person said.
+                (rec.tries, rec.replanned, rec.partial, rec.partial_all, rec.planned) = (0, false, 0, 0, None);
+                if !text.is_empty() {
+                    rec.last = Some(Again::Failed(note("")));
+                }
+            }
+        }
+    }
+}

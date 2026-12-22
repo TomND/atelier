@@ -5,6 +5,7 @@ mod automations_probe;
 mod bench;
 mod fake_copilot;
 mod fake_gh;
+mod fake_worker;
 mod golden;
 mod gui_bench;
 mod hardening;
@@ -596,7 +597,13 @@ fn real_main() -> Result<()> {
         let code = canvas_agents::launcher::launch(Path::new(file), args.flags.iter().any(|f| f == "detach"))?;
         std::process::exit(code);
     }
-    // So does the paste probe.
+    // The process above one worker of a factory reads only its run folder.
+    if let [first, dir, rest @ ..] = args.command.as_slice()
+        && first == "works-run"
+    {
+        std::process::exit(canvas_agents::works::runner::run(Path::new(dir), rest.first().is_some_and(|word| word == "contained")));
+    }
+    // The paste probe touches no data folder either.
     if args.command.first().map(String::as_str) == Some("paste-probe") {
         let flag = |name: &str| args.flags.iter().any(|f| f == name);
         let flags: Vec<&str> = ["plain", "kitty", "keys", "raw"].into_iter().filter(|f| flag(f)).collect();
