@@ -159,6 +159,8 @@ impl Recorder {
             clean(&self.dir)?;
         }
         if self.last.is_none() {
+            // Also after an error: a part that is too large gets no line more.
+            self.turn()?;
             self.told = waiting(tick.before);
         }
         let did = dids(tick.before, tick.after, tick.actions, &mut self.told);
@@ -196,11 +198,21 @@ impl Recorder {
         let size = file.metadata()?.len();
         drop(file);
         if size > MAX_BYTES {
-            std::fs::rename(&path, self.dir.join(OLD))?;
+            self.turn()?;
         } else {
             (self.last, self.quiet) = (Some(now), quiet);
         }
         Ok(())
+    }
+
+    /// A part that is too large becomes the old one.
+    fn turn(&self) -> io::Result<()> {
+        let path = self.dir.join(RECORD);
+        match std::fs::metadata(&path) {
+            Ok(meta) if meta.len() > MAX_BYTES => std::fs::rename(&path, self.dir.join(OLD)).map_err(|e| io::Error::new(e.kind(), format!("it is full, and its old part cannot be replaced, so nothing more is recorded: {e}"))),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -481,6 +493,24 @@ mod tests {
         let tick = Decided { before: &state, after: &state, facts: &facts, clock: &clock, actions: &[] };
         assert!(Recorder::new(&temp).add(&tick, || Err("locked".into())).is_err());
         assert!(!temp.join(RECORD).exists());
+    }
+
+    #[test]
+    fn a_full_record_that_cannot_turn_does_not_grow() {
+        let temp = Temp::new("record-full");
+        std::fs::File::create(temp.join(RECORD)).unwrap().set_len(MAX_BYTES + 1).unwrap();
+        std::fs::create_dir_all(temp.join(OLD).join("x")).unwrap();
+        let (state, facts, clock) = (KeeperState::default(), facts(), Clock::default());
+        let tick = Decided { before: &state, after: &state, facts: &facts, clock: &clock, actions: &[] };
+        let mut recorder = Recorder::new(&temp);
+        for _ in 0..3 {
+            let why = recorder.add(&tick, || Ok(Redactor::new(&[]))).unwrap_err();
+            assert!(why.to_string().contains("nothing more is recorded"), "{why}");
+        }
+        assert_eq!(std::fs::metadata(temp.join(RECORD)).unwrap().len(), MAX_BYTES + 1);
+        std::fs::remove_dir_all(temp.join(OLD)).unwrap();
+        recorder.add(&tick, || Ok(Redactor::new(&[]))).unwrap();
+        assert!(std::fs::metadata(temp.join(RECORD)).unwrap().len() < MAX_BYTES);
     }
 
     #[test]

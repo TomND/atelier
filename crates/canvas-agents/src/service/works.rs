@@ -120,11 +120,19 @@ fn publish(shared: &Shared, host: &Host) {
 fn handle(shared: &Shared, host: &mut Host, job: Job) {
     match job {
         Job::Op { client, request, op, canvas } => {
-            let reply = host.op(&request, &op, &Via::Window, &Actor::human(), &canvas);
+            // Any program of this user can open this connection; a run of a factory is no person.
+            let run = client.peer_pid.and_then(|pid| crate::works::helpers::run_of(&shared.instance.home, pid));
+            let (via, by) = run.map_or((Via::Window, Actor::human()), |run| (Via::Agent(run.clone()), Actor::agent(&run, "")));
+            let reply = host.op(&request, &op, &via, &by, &canvas);
+            let who = match client.peer_pid {
+                Some(pid) => format!("the process {pid} ({})", crate::works::helpers::name_of(pid)),
+                None => "the network".into(),
+            };
+            log(&shared.instance, &format!("factories: {} from {:?} through {who}: {}", word_of(&op), client.name, if reply.ok { "done" } else { &reply.message }));
             answer(&client, request, reply);
         }
         Job::Request { event, name, canvas, group } => {
-            let (via, by) = if event.source.is_empty() { (Via::Terminal, Actor::human()) } else { (Via::Agent(event.source.clone()), Actor::agent(&event.source, &name)) };
+            let (via, by) = sender(&event.source, &name);
             let reply = if event.kind == ASK_REQUEST { host.ask(&event.data, &by, &canvas, &group) } else { host.request(event.kind.trim_start_matches(REQUESTS), &event.data, &via, &by, &canvas, &group) };
             let answer = Answer { ok: reply.ok, message: reply.message, state: String::new(), data: reply.data };
             write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &answer);
@@ -133,6 +141,20 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
         Job::Watch(why) => host.watch = why,
         Job::End(_) => {}
     }
+}
+
+/// Who gave a command. Without a session nobody can say it: a worker can
+/// delete the variable that names its session. So it is never a person.
+fn sender(source: &str, name: &str) -> (Via, Actor) {
+    if source.is_empty() { (Via::Terminal, Actor::bot("a command")) } else { (Via::Agent(source.to_owned()), Actor::agent(source, name)) }
+}
+
+/// An operation for the log: its kind, its factory and what it is about.
+fn word_of(op: &Op) -> String {
+    let value = serde_json::to_value(op).unwrap_or_default();
+    let text = |field: &str| value[field].as_str().unwrap_or_default().to_owned();
+    let act = value["act"].as_str().map(str::to_owned).unwrap_or_else(|| value["act"].as_object().map(|_| value["act"].to_string()).unwrap_or_default());
+    [text("op"), text("factory"), text("need"), text("id"), text("todo"), act].into_iter().filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 fn answer(client: &Client, request: String, reply: Reply) {
@@ -399,6 +421,14 @@ mod tests {
         let event = |kind: &str| Event { kind: kind.into(), ..Event::default() };
         assert!(["works.pause", "works.request", "canvas.ask"].iter().all(|kind| is_request(&event(kind))));
         assert!(["works.answer", "works.loop", "pr.merged", "works."].iter().all(|kind| !is_request(&event(kind))));
+    }
+
+    #[test]
+    fn a_command_without_a_session_is_no_person() {
+        let (via, by) = sender("", "");
+        assert_eq!((via, by.kind), (Via::Terminal, canvas_model::todos::ActorKind::Bot));
+        assert_eq!(sender("s1", "One"), (Via::Agent("s1".into()), Actor::agent("s1", "One")));
+        assert_eq!(word_of(&Op::Approve { factory: "paint-app-1".into(), fingerprint: "x".into() }), "approve paint-app-1");
     }
 
     #[test]

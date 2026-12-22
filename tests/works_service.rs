@@ -113,6 +113,8 @@ fn a_worker_lives_through_a_restart_of_the_service_and_starts_once() {
 
     let pid = sandbox.until("the worker", || sandbox.workers().first().copied());
     let identity = canvas_sys::process::identity(pid).expect("the worker runs");
+    let log = std::fs::read_to_string(sandbox.instance.log_path()).unwrap();
+    assert!(log.contains("factories: connect") && log.contains(&format!("process {}", std::process::id())), "{log}");
     sandbox.stop(&conn);
     drop(conn);
     assert_eq!(canvas_sys::process::identity(pid), Some(identity), "the worker lives on");
@@ -125,5 +127,8 @@ fn a_worker_lives_through_a_restart_of_the_service_and_starts_once() {
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(sandbox.workers(), [pid]);
     assert_eq!(state().unwrap()["runs"].as_object().unwrap().len(), 1);
+    // What the Keeper changed in the book is in its log.
+    let log = std::fs::read_to_string(sandbox.instance.home.join("todos").join(CANVAS).join("log.jsonl")).unwrap();
+    assert!(log.contains("\"factory\""), "{log}");
     sandbox.stop(&conn);
 }

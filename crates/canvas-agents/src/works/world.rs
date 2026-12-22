@@ -15,7 +15,7 @@ use canvas_model::works::keeper::asks::Asks;
 use canvas_model::works::keeper::budget::Sample;
 use canvas_model::works::keeper::lanes::Seen;
 use canvas_model::works::keeper::resources::ResourceFact;
-use canvas_model::works::keeper::spec::{AlertKind, EngineFile, Program, Watch};
+use canvas_model::works::keeper::spec::{AlertKind, EngineFile, MAX_STARTS, Program, Watch};
 use canvas_model::works::keeper::standing::{self, LogLine, Standing, StandingAction};
 use canvas_model::works::keeper::state::{Act, Effect, Facts, KeeperState, Role, RunFact, RunRec, Stop, What};
 use canvas_model::works::keeper::trust::{Approval, effective, files_to_hash, fingerprint, parts};
@@ -223,9 +223,14 @@ impl World {
     pub fn open(home: &Path, reg: &Registration, exe: &Path, outside: Arc<dyn Outside>) -> (World, Loaded<KeeperState>) {
         let dir = super::dir(home, &reg.key);
         let (runs, state) = Runs::open(exe, &dir);
-        let (trust, a) = Store::open(dir.join("trust.json"));
+        let (trust, a) = trust(&dir);
         let (asks, b) = Store::open(dir.join("asks.json"));
         let (starts, c) = Store::open(dir.join("starts.json"));
+        // An answer that a person took back can be in the older one.
+        let state = match (state, &b) {
+            (Loaded::Good(state), Some(why)) => Loaded::Previous(state, format!("the questions: {why}")),
+            (state, _) => state,
+        };
         let world = World {
             home: home.to_owned(),
             folder: PathBuf::from(&reg.folder),
@@ -244,7 +249,7 @@ impl World {
             others: Mutex::default(),
             looks: Arc::default(),
             sessions: Mutex::default(),
-            older: a.into_iter().chain(b).chain(c).map(|why| format!("An older version of a file is used: {why}")).collect(),
+            older: b.into_iter().chain(c).map(|why| format!("An older version of a file is used: {why}")).chain(a).collect(),
             dir,
         };
         (world, state)
@@ -335,6 +340,8 @@ impl World {
             }
             Op::Control { act: ControlAct::Named { id }, .. } => self.named(id).map(|text| (text, None)),
             Op::Control { act: ControlAct::EndEmergency, .. } => {
+                // The others may not know the emergency yet; it goes on for them.
+                super::stop::keep_for_others(&self.home, &self.reg.key)?;
                 for dir in [super::root(&self.home), self.dir.clone()] {
                     match std::fs::remove_file(dir.join(super::STOP)) {
                         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(format!("the stop file in {} cannot be deleted: {e}", dir.display())),
@@ -682,6 +689,24 @@ impl World {
     }
 }
 
+/// The approval. An older one can give a power that a person took back, so
+/// it is none, and the person approves again.
+pub(super) fn trust(dir: &Path) -> (Store<Option<Approval>>, Option<String>) {
+    let (store, older) = Store::<Option<Approval>>::open(dir.join("trust.json"));
+    if older.is_some()
+        && let Ok(kept) = lock(&store.kept).as_mut()
+    {
+        kept.value = None;
+    }
+    (store, older.map(|why| format!("The approval is damaged, and an older one is not used: look at the file of the factory and approve it again ({why}).")))
+}
+
+/// The starts of agents of all factories of the data home. Read each time: no
+/// factory has its own copy.
+fn home_starts(home: &Path) -> Store<Starts> {
+    Store::open(super::root(home).join("starts.json")).0
+}
+
 /// `Later` when a store cannot be written.
 fn stored(done: Result<(), String>) -> Applied {
     done.map_or_else(Applied::Later, |()| Applied::Done)
@@ -764,6 +789,39 @@ impl Hands for World {
 
     fn keep_starts(&self, starts: &Starts) -> Result<(), String> {
         self.starts.change(None, |kept| *kept = starts.clone()).map(drop)
+    }
+
+    fn home_add(&self, run: &str, now_ms: u64) -> Result<(), String> {
+        let run = format!("{}/{run}", self.reg.key);
+        home_starts(&self.home).change(None, |starts| starts.add_agent("All factories together", &run, now_ms, &MAX_STARTS))?.unwrap_or(Ok(()))
+    }
+
+    fn home_held(&self) -> Result<Option<String>, String> {
+        home_starts(&self.home).get().map(|starts| starts.all_held().cloned())
+    }
+
+    fn home_release(&self) -> Result<(), String> {
+        let store = home_starts(&self.home);
+        if store.get()?.all_held().is_some() {
+            store.change(None, |starts| starts.release(None))?;
+        }
+        Ok(())
+    }
+
+    fn keep_stop(&self, on: bool) -> Result<(), String> {
+        super::stop::keep_now(&self.dir, &self.folder, on)
+    }
+
+    fn kept_stop(&self) -> bool {
+        super::stop::now_files(&self.dir, &self.folder).iter().any(|path| is_there(path))
+    }
+
+    fn living(&self, dir: &Path) -> Vec<String> {
+        spawn::living(dir).iter().map(|p| format!("{} ({})", p.pid, p.name)).collect()
+    }
+
+    fn pause(&self) {
+        std::thread::sleep(Duration::from_millis(50));
     }
 
     fn record(&self, tick: &Decided) -> Result<(), String> {
