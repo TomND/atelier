@@ -3,13 +3,16 @@
 //! it once. No network, no real `gh`.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use canvas_common::paths::Instance;
 use canvas_common::protocol::{CAP_WORKS, ClientMsg, ServiceMsg};
 use canvas_core::conn::{self, ClientSession, Conn, ConnOptions, ConnTarget};
+use canvas_core::remote::RemoteBackend;
 use canvas_model::bus::Snapshot;
+use canvas_model::rpc::{Backend, Request, Response};
 use canvas_model::works::Msg;
 use canvas_model::works::sources::{SourceOp, SourceSummary};
 use serde_json::{Value, json};
@@ -24,6 +27,8 @@ struct Sandbox {
 /// The service's side of a test, with what it said last.
 struct Window {
     conn: Conn,
+    /// The backend over this connection, as a remote window has it.
+    backend: Arc<RemoteBackend>,
     snapshot: Snapshot,
     answers: Vec<(String, bool, String)>,
 }
@@ -70,8 +75,9 @@ impl Sandbox {
         let env = [("COPILOT_HOME", home.as_str()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_SELFTEST", "1"), ("ATELIER_GH", gh.as_str()), ("ATELIER_FAKE_PRS", prs.as_str()), ("ATELIER_SOURCE_POLL_SECS", poll_secs)];
         conn::spawn_service_exe(Path::new(env!("CARGO_BIN_EXE_atelier")), &self.instance, &env).unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
+        let backend = RemoteBackend::new();
         // As a real window: only one that reads the factory's messages gets answers.
-        let options = ConnOptions { caps: CAP_WORKS, ..Default::default() };
+        let options = ConnOptions { caps: CAP_WORKS, rpc: Some(backend.clone()), ..Default::default() };
         let conn = loop {
             match conn::open(&ConnTarget::Local(self.instance.clone()), &options, &ClientSession::new()) {
                 Ok(conn) => break conn,
@@ -81,7 +87,7 @@ impl Sandbox {
                 }
             }
         };
-        let mut window = Window { conn, snapshot: Snapshot::default(), answers: Vec::new() };
+        let mut window = Window { conn, backend, snapshot: Snapshot::default(), answers: Vec::new() };
         let routing = json!({ "canvas": CANVAS, "groups": [{ "id": "g1", "name": "Paint", "folder": null }], "members": {}, "names": {}, "no_messages": [], "passive": [] });
         window.conn.tx.send(ClientMsg::Routing { json: routing.to_string() }).unwrap();
         window.todo(json!({ "op": "add_board", "name": "Work", "prefix": "WRK", "groups": ["g1"] }));
@@ -242,26 +248,11 @@ fn a_window_that_only_looks_causes_no_call() {
     let mut window = sandbox.start("3600");
     let source = window.connect();
     let calls = sandbox.calls();
-    let mut texts = 0;
-    for id in 0..40u64 {
-        let request: canvas_model::rpc::Request = if id % 2 == 0 {
-            canvas_model::rpc::Request::SourceTickets { canvas: CANVAS.into(), source: source.clone() }
-        } else {
-            canvas_model::rpc::Request::SourceTicket { canvas: CANVAS.into(), source: source.clone(), key: "1".into() }
-        };
-        window.conn.tx.send(ClientMsg::Rpc { id: 7_000 + id, json: serde_json::to_string(&request).unwrap() }).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            assert!(Instant::now() < deadline, "no answer");
-            if let Ok(ServiceMsg::RpcReply { id: got, json }) = window.conn.rx.recv_timeout(Duration::from_millis(200))
-                && got == 7_000 + id
-            {
-                assert!(json.contains("Paint the door"), "{json}");
-                texts += usize::from(json.contains("grey"));
-                break;
-            }
-        }
+    for _ in 0..20 {
+        let Response::SourceTickets(list) = window.backend.call(Request::SourceTickets { canvas: CANVAS.into(), source: source.clone() }).unwrap() else { panic!("no list") };
+        assert_eq!(list.iter().map(|t| (t.key.as_str(), t.text.as_str())).collect::<Vec<_>>(), [("1", ""), ("2", "")], "a list has no texts");
+        let Response::SourceTicket(Some(ticket)) = window.backend.call(Request::SourceTicket { canvas: CANVAS.into(), source: source.clone(), key: "1".into() }).unwrap() else { panic!("no ticket") };
+        assert_eq!((ticket.title.as_str(), ticket.text.as_str()), ("Paint the door", "The door is still grey."));
     }
-    assert_eq!(texts, 20, "the list has no texts, the ticket has");
     assert_eq!(sandbox.calls(), calls);
 }
