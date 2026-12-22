@@ -360,6 +360,10 @@ impl Outside for Desk {
         Ok(())
     }
 
+    fn pull_request(&self, pr: &canvas_model::prs::PrRef) -> Result<String, String> {
+        super::prs::view(pr, crate::works::passed::FIELDS)
+    }
+
     fn event(&self, kind: &str, data: serde_json::Value) {
         let _ = self.shared.bus_tx.send(Event { kind: kind.to_owned(), group: self.group.clone(), source_name: KEEPER.to_owned(), canvas: self.canvas.clone(), data, ..Event::default() });
     }

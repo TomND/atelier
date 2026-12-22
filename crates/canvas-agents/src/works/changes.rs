@@ -162,7 +162,7 @@ fn list(top: &Path, dir: &Path, files: &mut BTreeSet<String>) -> Result<(), Stri
     Ok(())
 }
 
-fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
+pub(super) fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
     let exe = crate::service::find_on_path(&canvas_sys::host::exe_name("git")).ok_or("git was not found")?;
     // A look takes no lock away from a worker and starts no program of the repository.
     let program: Vec<String> = [exe.to_string_lossy().into_owned()].into_iter().chain(["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false"].iter().chain(args).map(|arg| (*arg).to_owned())).collect();

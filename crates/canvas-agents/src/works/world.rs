@@ -30,6 +30,7 @@ use sha2::{Digest, Sha256};
 use super::changes::{self, Shot};
 use super::engine::{Applied, Hands, NotMade, Runs, Starts, Whose};
 use super::making::{self, Place};
+use super::passed::{self, Wanted};
 use super::record::{Decided, Recorder};
 use super::store::{self, Loaded, WriteError};
 use super::{Registration, args, book, is_there, outward, small, spawn};
@@ -45,6 +46,9 @@ const MAX_APPLIED: usize = 500;
 const MAX_HASHED: u64 = 64 << 20;
 const SLOW_EVERY: Duration = Duration::from_secs(10);
 const METER_EVERY: Duration = Duration::from_secs(60);
+/// How often the forge is asked, and how old its answer may be.
+const PASSED_EVERY: Duration = Duration::from_secs(60);
+const PASSED_OLD: Duration = Duration::from_secs(3 * 60);
 const SMALL_LIMIT_MS: u64 = 10_000;
 
 /// Why the todo book did not change.
@@ -83,6 +87,11 @@ pub trait Outside: Send + Sync {
     /// [`Outside::change`] with a line in the log of the book.
     fn change_as(&self, change: &mut Change, _said: &Said) -> Result<(), BookError> {
         self.change(change)
+    }
+    /// The state and the checks of a pull request, as the forge says it
+    /// ([`passed::FIELDS`]). It can take a minute.
+    fn pull_request(&self, _pr: &canvas_model::prs::PrRef) -> Result<String, String> {
+        Err("nobody can ask the forge".into())
     }
     /// An event for the group.
     fn event(&self, kind: &str, data: serde_json::Value);
@@ -154,6 +163,17 @@ struct Slow {
     failed: BTreeMap<String, String>,
 }
 
+/// The checks that passed, and when the forge was asked.
+#[derive(Default)]
+struct Passed {
+    busy: bool,
+    at: Option<Instant>,
+    /// What was asked: an answer to another question says nothing.
+    of: Vec<Wanted>,
+    list: Vec<(String, String)>,
+    unknown: Vec<String>,
+}
+
 #[derive(Default)]
 struct Looks {
     /// Runs with a thread that looks.
@@ -213,6 +233,7 @@ pub struct World {
     others: Mutex<Others>,
     /// The looks at the folder before and after the runs of makers.
     looks: Arc<Mutex<Looks>>,
+    passed: Arc<Mutex<Passed>>,
     /// Conversation ids by run.
     sessions: Mutex<BTreeMap<String, String>>,
     older: Vec<String>,
@@ -248,6 +269,7 @@ impl World {
             different: Mutex::default(),
             others: Mutex::default(),
             looks: Arc::default(),
+            passed: Arc::default(),
             sessions: Mutex::default(),
             older: b.into_iter().chain(c).map(|why| format!("An older version of a file is used: {why}")).chain(a).collect(),
             dir,
@@ -296,8 +318,10 @@ impl World {
             looks.told = looks.seen.keys().cloned().collect();
             looks.seen.clone()
         };
+        let passed = self.passed(passed::wanted(state, &todos));
         let slow = lock(&self.slow);
         Ok(Facts {
+            passed,
             live_request: book::live_request(&todos, &items),
             items,
             waits: now.waits,
@@ -478,6 +502,7 @@ impl World {
         lines.extend(lock(&self.live).broken.clone());
         lines.extend(lock(&self.different).iter().flat_map(|(_, lines)| lines).map(|line| format!("Not approved yet, so the approved version runs: {line}")));
         lines.extend(lock(&self.looks).failed.values().cloned());
+        lines.extend(lock(&self.passed).unknown.iter().cloned());
         lines.extend(lock(&self.slow).failed.iter().map(|(what, why)| format!("{what}: {why}")));
         lines
     }
@@ -557,6 +582,35 @@ impl World {
             }
         }
         known.clone()
+    }
+
+    /// The checks that passed, not older than [`PASSED_OLD`]. The forge is
+    /// asked on a thread, and only while a step waits for a check.
+    fn passed(&self, wanted: Vec<Wanted>) -> Vec<(String, String)> {
+        let mut now = lock(&self.passed);
+        if wanted.is_empty() {
+            *now = Passed { busy: now.busy, ..Passed::default() };
+            return Vec::new();
+        }
+        let same = now.of == wanted;
+        let known = if same && now.at.is_some_and(|at| at.elapsed() < PASSED_OLD) { now.list.clone() } else { Vec::new() };
+        if now.busy || same && now.at.is_some_and(|at| at.elapsed() < PASSED_EVERY) {
+            return known;
+        }
+        now.busy = true;
+        drop(now);
+        let (values, outside, folder) = (self.passed.clone(), self.outside.clone(), self.folder.clone());
+        let work = move || {
+            // The age counts from the question.
+            let at = Instant::now();
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| passed::look(&folder, &wanted, |pr| outside.pull_request(pr))));
+            let (list, unknown) = done.unwrap_or_else(|_| (Vec::new(), vec!["The checks are not known: an error in Atelier.".into()]));
+            *lock(&values) = Passed { busy: false, at: Some(at), of: wanted, list, unknown };
+        };
+        if std::thread::Builder::new().name("works-passed".into()).spawn(work).is_err() {
+            lock(&self.passed).busy = false;
+        }
+        known
     }
 
     fn look_before(&self, id: &str, file: &EngineFile) {
