@@ -3,8 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use canvas_model::todos::{Actor, ActorKind, Level, Made, NewTodo, RelKind, Status, Todo, TodoBook, TodoEvent, TodoOp};
-use canvas_model::todos::VerdictKind;
+use canvas_model::todos::{Actor, ActorKind, Lane, Level, Made, NewTodo, RelKind, Status, Todo, TodoBook, TodoEvent, TodoOp, TodoUpdate, VerdictKind, Via};
 use canvas_model::works::keeper::KEEPER;
 use canvas_model::works::keeper::queue::{ItemClass, NeedState, WorkItem};
 use canvas_model::works::keeper::talk::PlannedStep;
@@ -103,12 +102,27 @@ pub fn live_request(book: &TodoBook, items: &[WorkItem]) -> Option<String> {
 }
 
 fn context(group: &str, now_ms: u64) -> canvas_model::todos::Ctx {
-    canvas_model::todos::Ctx { group: Some(group.to_owned()), ..canvas_model::todos::Ctx::at(now_ms) }
+    canvas_model::todos::Ctx { group: Some(group.to_owned()), via: Via::Service, ..canvas_model::todos::Ctx::at(now_ms) }
 }
 
 /// The Keeper's change, at most once for each key.
 pub fn change(book: &mut TodoBook, group: &str, key: &str, ops: Vec<TodoOp>, now_ms: u64) -> Result<Vec<TodoEvent>, String> {
-    book.apply_once(key, ops, &Actor::bot(KEEPER), &context(group, now_ms))
+    // The person judges what the Keeper hands in: a step says so with its lane.
+    let ops: Vec<TodoOp> = ops
+        .into_iter()
+        .flat_map(|op| {
+            let shown = match &op {
+                TodoOp::Submit { id, pr: None, .. } if book.todo(id).is_some_and(|todo| !book.judged(todo)) => Some(TodoOp::Update(Box::new(TodoUpdate { id: id.clone(), lane: Some(Lane::Show), ..TodoUpdate::default() }))),
+                _ => None,
+            };
+            shown.into_iter().chain([op])
+        })
+        .collect();
+    // A person answered "accept it" or "cancel it" in a window; that needs no
+    // proof, and it can close a request. All else is the Keeper's own word.
+    let answered = matches!(ops[..], [TodoOp::Done { .. }]) && key.starts_with("accepted:") || matches!(ops[..], [TodoOp::Cancel { .. }]) && key.starts_with("cancel:");
+    let actor = if answered { Actor::human() } else { Actor::bot(KEEPER) };
+    book.apply_once(key, ops, &actor, &context(group, now_ms))
 }
 
 /// New steps, all or none, at most once for each key.
@@ -217,6 +231,9 @@ mod tests {
         let step = add(&mut book, &agent, NewTodo { parent: Some(request.clone()), ..new("Step") });
         let of_goal = add(&mut book, &agent, NewTodo { parent: Some(goal.clone()), ..new("For the goal") });
         let found = add(&mut book, &agent, new("Found"));
+        // Without a parent it is a proposal, until a person accepts it.
+        assert!(!items(&book, "g1", NOW).iter().any(|item| item.id == found));
+        todo(&mut book, &found).status = Status::Todo;
         let from_ticket = add(&mut book, &you, new("Ticket"));
         todo(&mut book, &from_ticket).origin = Some(Origin::default());
         let all = items(&book, "g1", NOW);
@@ -256,6 +273,25 @@ mod tests {
         assert_eq!(hash(&book), before);
         todo(&mut book, &id).body = "more".into();
         assert_ne!(hash(&book), before);
+    }
+
+    #[test]
+    fn a_persons_answer_closes_what_the_keeper_cannot() {
+        let mut book = book();
+        let id = add(&mut book, &Actor::human(), NewTodo { level: Some(Level::Request), ..new("Request") });
+        let done = || vec![TodoOp::Done { id: id.clone(), note: Some("Accepted.".into()), proof: vec![] }];
+        assert!(change(&mut book, "g1", "r1:done", done(), NOW).is_err());
+        change(&mut book, "g1", &format!("accepted:{id}:4"), done(), NOW).unwrap();
+        assert_eq!(todo(&mut book, &id).status, Status::Done);
+    }
+
+    #[test]
+    fn a_finished_step_can_be_shown_to_the_person() {
+        let mut book = book();
+        let request = add(&mut book, &Actor::human(), NewTodo { level: Some(Level::Request), ..new("Request") });
+        let step = add(&mut book, &Actor::human(), NewTodo { level: Some(Level::Step), parent: Some(request), ..new("Step") });
+        change(&mut book, "g1", "submit:1", vec![TodoOp::Submit { id: step.clone(), pr: None, summary: Some("It is blue.".into()) }], NOW).unwrap();
+        assert_eq!((todo(&mut book, &step).status, todo(&mut book, &step).lane), (Status::InReview, Some(Lane::Show)));
     }
 
     #[test]

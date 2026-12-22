@@ -9,12 +9,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use canvas_model::todos::Actor;
+use canvas_model::todos::{self, Actor};
 use canvas_model::works::keeper::Clock;
 use canvas_model::works::keeper::asks::{Asks, is_open};
 use canvas_model::works::keeper::standing::StandingAction;
 use canvas_model::works::keeper::state::{Act, Engine as Course, KeeperState, PersonAct, RunRec};
-use canvas_model::works::{ControlAct, NewAsk, Op, QueueAct, RunState, WatchedStatus, key};
+use canvas_model::works::{ControlAct, NewAsk, Op, QueueAct, RunState, TellKind, WatchedStatus, key};
 use serde_json::{Value, json};
 
 use super::engine::{Factory, Tick};
@@ -250,7 +250,7 @@ impl Host {
             }
             Err(why) => self.service.log(&format!("the answers to requests: {why}")),
         }
-        let reply = Reply::from(allowed(op, via).and_then(|()| self.done(request, op, by, canvas)));
+        let reply = Reply::from(allowed(op, via).and_then(|()| self.done(request, op, via, by, canvas)));
         let kept = self.answers.change(None, |known| {
             known.push((request.to_owned(), reply.clone()));
             let over = known.len().saturating_sub(MAX_ANSWERS);
@@ -262,13 +262,17 @@ impl Host {
         reply
     }
 
-    fn done(&mut self, request: &str, op: &Op, by: &Actor, canvas: &str) -> Result<String, String> {
+    fn done(&mut self, request: &str, op: &Op, via: &Via, by: &Actor, canvas: &str) -> Result<String, String> {
         match op {
             Op::Connect { group, fingerprint } => return self.connect(canvas, group, fingerprint, by),
             Op::Disconnect { factory } => return self.disconnect(factory),
             _ => {}
         }
         let key = factory_of(op).unwrap_or_default().to_owned();
+        if let Op::Tell { kind, text, .. } = op {
+            let from = if *via == Via::Window { todos::Via::Window } else { todos::Via::Command { as_me: false } };
+            return self.runs(&key)?.factory.hands().tell(text, *kind == TellKind::Live, by, from, now_ms());
+        }
         let (message, act) = self.runs(&key)?.factory.hands().op(op, by, now_ms())?;
         let Some(act) = act else { return Ok(message) };
         if matches!(act, Act::Nothing) {
@@ -362,7 +366,7 @@ impl Host {
             "pause" => control(ControlAct::Pause),
             "resume" => control(ControlAct::Resume),
             "stop" => control(ControlAct::StopNow),
-            "request" => Op::Tell { factory: key.clone(), kind: canvas_model::works::TellKind::Task, text: text("text") },
+            "request" => Op::Tell { factory: key.clone(), kind: TellKind::Task, text: text("text") },
             "hold" => Op::Queue { factory: key.clone(), todo: text("todo"), act: QueueAct::Hold { why: text("why"), until_ms: None } },
             "standing" => {
                 let only = serde_json::from_value(data["only"].clone()).unwrap_or_default();
@@ -549,7 +553,7 @@ mod tests {
 
     use canvas_model::todos::{Ctx, TodoBook, TodoOp};
     use canvas_model::works::ops::StandingAct;
-    use canvas_model::works::{LoopAct, TellKind};
+    use canvas_model::works::LoopAct;
 
     use super::super::world::{BookError, Change, FILE};
     use super::*;

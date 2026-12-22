@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use canvas_model::todos::{Actor, ActorKind, Ctx, Level, NewTodo, TodoBook, TodoEvent, TodoOp};
+use canvas_model::todos::{Actor, ActorKind, Ctx, Level, NewTodo, TodoBook, TodoEvent, TodoOp, Via};
 use canvas_model::works::keeper::asks::Asks;
 use canvas_model::works::keeper::budget::Sample;
 use canvas_model::works::keeper::lanes::Seen;
@@ -21,7 +21,7 @@ use canvas_model::works::keeper::state::{Act, Effect, Facts, KeeperState, Role, 
 use canvas_model::works::keeper::trust::{Approval, effective, files_to_hash, fingerprint, parts};
 use canvas_model::works::keeper::{Clock, KEEPER, file};
 use canvas_model::works::ops::StandingAct;
-use canvas_model::works::{Ask, ControlAct, Finding, NewAsk, Op, TellKind};
+use canvas_model::works::{Ask, ControlAct, Finding, NewAsk, Op};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -178,6 +178,8 @@ pub struct World {
     file: Mutex<EngineFile>,
     slow: Arc<Mutex<Slow>>,
     hashed: Mutex<Option<Hashed>>,
+    /// What is different from the approved file, readable.
+    different: Mutex<Vec<String>>,
     /// The looks at the folder before and after the runs of makers.
     looks: Arc<Mutex<Looks>>,
     /// Conversation ids by run.
@@ -204,6 +206,7 @@ impl World {
             file: Mutex::default(),
             slow: Arc::default(),
             hashed: Mutex::default(),
+            different: Mutex::default(),
             looks: Arc::default(),
             sessions: Mutex::default(),
             older: a.into_iter().chain(b).map(|why| format!("An older version of a file is used: {why}")).collect(),
@@ -225,6 +228,7 @@ impl World {
         let approval = self.trust.get()?;
         let now = effective(&file, approval.as_ref(), &self.hashes(&file, approval.as_ref(), false)?);
         *lock(&self.file) = now.file.clone();
+        *lock(&self.different) = now.difference.map(|(_, lines)| lines).unwrap_or_default();
         let todos = self.outside.book()?;
         let items = book::items(&todos, &self.reg.group, clock.wall_ms);
         self.measure(state, &now.file);
@@ -276,7 +280,6 @@ impl World {
                 self.with_standing(done)??;
                 told("Done.")
             }
-            Op::Tell { kind, text, .. } => self.tell(text, *kind == TellKind::Live, by, now_ms).map(|text| (text, None)),
             Op::Control { act: ControlAct::Named { .. }, .. } => Err("this version cannot use a control of the file yet".into()),
             Op::Control { act: ControlAct::EndEmergency, .. } => {
                 for dir in [super::root(&self.home), self.dir.clone()] {
@@ -320,14 +323,15 @@ impl World {
         self.with_standing(|list| standing::propose(list, action, only, why, by))?
     }
 
-    /// A new request in the group's board.
-    pub fn tell(&self, text: &str, live: bool, by: &Actor, now_ms: u64) -> Result<String, String> {
+    /// A new request in the group's board; from a command or a session it is a
+    /// proposal that a person accepts.
+    pub fn tell(&self, text: &str, live: bool, by: &Actor, via: Via, now_ms: u64) -> Result<String, String> {
         let text = text.trim();
         let title: String = text.lines().next().unwrap_or_default().chars().take(120).collect();
         if title.is_empty() {
             return Err("the request has no text".into());
         }
-        let ctx = Ctx { group: Some(self.reg.group.clone()), ..Ctx::at(now_ms) };
+        let ctx = Ctx { group: Some(self.reg.group.clone()), via, ..Ctx::at(now_ms) };
         let mut made = None;
         let mut add = |book: &mut TodoBook| -> Result<Vec<TodoEvent>, String> {
             let board = book.default_board(Some(&self.reg.group)).ok_or("the group has no todo board")?.id.clone();
@@ -335,7 +339,7 @@ impl World {
             let applied = book.apply(TodoOp::Add(Box::new(new)), by, &ctx)?;
             if let Some(todo) = applied.created.as_ref().and_then(|id| book.todos.iter_mut().find(|todo| todo.id == *id)) {
                 // Only a person says that a person waits.
-                todo.live = live && is_person(by);
+                todo.live = live && is_person(by) && via == Via::Window;
             }
             made = applied.created;
             Ok(applied.events)
@@ -367,6 +371,7 @@ impl World {
     pub fn health(&self) -> Vec<String> {
         let mut lines = self.older.clone();
         lines.extend(lock(&self.live).broken.clone());
+        lines.extend(lock(&self.different).iter().map(|line| format!("Not approved yet, so the approved version runs: {line}")));
         lines.extend(lock(&self.looks).failed.values().cloned());
         lines.extend(lock(&self.slow).failed.iter().map(|(what, why)| format!("{what}: {why}")));
         lines
@@ -981,18 +986,18 @@ mod tests {
         std::fs::write(folder.join(".canvas").join(FILE), yaml("--another")).unwrap();
         let now = facts(&t).unwrap();
         assert_eq!(now.file.base.agents["builder"].args, ["--one"]);
-        assert!(!now.waits.is_empty());
+        assert!(t.world.health().iter().any(|line| line.contains("Not approved yet") && line.contains("--another")), "{:?}", t.world.health());
     }
 
     #[test]
     fn a_request_goes_to_the_board_with_its_sender_and_only_a_person_waits() {
         let t = test("world-tell");
-        let tell = |by: &Actor| t.world.tell("Make it red\nand big", true, by, t.clock.wall_ms).unwrap();
+        let tell = |by: &Actor| t.world.tell("Make it red\nand big", true, by, Via::Window, t.clock.wall_ms).unwrap();
         tell(&Actor::agent("s1", "One"));
         let last = || lock(&t.desk.book).todos.last().cloned().unwrap();
         assert_eq!((last().title.as_str(), last().live), ("Make it red", false));
         tell(&Actor::human());
-        assert!(last().live && t.world.tell("  ", false, &Actor::human(), 1).is_err());
+        assert!(last().live && t.world.tell("  ", false, &Actor::human(), Via::Window, 1).is_err());
     }
 
     #[test]
