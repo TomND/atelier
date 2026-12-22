@@ -1303,6 +1303,8 @@ mod tests {
         let file = t.temp.join("Paint app").join(".canvas").join(FILE);
         let named = |stage: &str| lock(&t.desk.book).todos[0].stage = Some(stage.into());
         named("work");
+        assert_eq!(facts(&t).unwrap().items[0].stage, None, "a request has no stage");
+        lock(&t.desk.book).todos[0].level = canvas_model::todos::Level::Step;
         let one = facts(&t).unwrap().items.remove(0);
         assert_eq!((one.stage.as_deref(), one.needs.len()), (Some("work"), 1), "a file with no agent has no stage");
         std::fs::write(&file, "name: Paint app\nagents: { w: { program: claude } }\nstages: [{ id: build, agent: w }, { id: look, agent: w, checks: build }]\nroles: { merge: build }\n").unwrap();
