@@ -1254,6 +1254,24 @@ atelier todo mirror [--out FILE | --set FILE|off]       that format (--set: rewr
   files or a TODOs.md mirror. Passive sessions are told to propose what they
   find and never close todos.
 
+### Requests from outside
+
+A canvas can follow the issues of a GitHub repository, and take messages of a
+chat. The service reads issues with `gh` and the sign-in this computer has;
+nothing becomes a todo until you use it.
+
+```text
+atelier source list [--format json]     the connected sources, their state and switches
+atelier intake add --source NAME --id MESSAGE-ID --person NAME --link URL (--text TEXT | --stdin)
+                                        a chat message becomes one proposal in the intake
+```
+
+Two switches for each source are off until you turn them on: *Send back*
+(your closed request closes the issue, with one fixed comment) and *Sort* (an agent
+without tools suggests a goal or a duplicate). Connecting, using and the
+switches are yours, in a window; no command does them. (The screen for it is
+not part of this build yet.)
+
 ## Automations (scheduled tasks from manifests)
 
 Atelier manages scheduled automations (Windows Task Scheduler;

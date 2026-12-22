@@ -453,6 +453,10 @@ parent, a request may have a goal, a step a goal, a request or a step.
 - Digests: `group-context.md` gains `# Todos` (boards linked to the group:
   counts, up to 20 open todos), `canvas-context.md` gains a per-board summary.
 
+- Outside boards and chat messages (`service/sources/`): a person's *Use*
+  makes a request with an `origin`; `atelier intake add` makes a proposal.
+  See BACKEND.md, "Sources and the intake on the wire".
+
 ### 3.3 CLI (`atelier todo …`, `todos_cli.rs`)
 
 ```
@@ -505,7 +509,13 @@ merged PR's).
   state is always a mark and a word, never only a colour.
 - **Sources** sends `{"action": "sources", "request", "op": <SourceOp>}` and
   shows the service's answer; the tickets come from `Request::SourceTickets`.
-  *Send back* asks first.
+  *Send back* asks first. Under a source stand its state with the fault, and
+  each question with its whole text and a button for each answer (Enter opens
+  it as a dialog). A ticket whose words changed has *≠ New text…* (`N`): the
+  dialog shows both texts whole; *Take* and *Keep* send the digest
+  (`Ticket::words`) of the text that showed. The request's details have the
+  same questions, what the source says, who handed the words over, and
+  *Comment with links…*.
 
 - **Sidebar**: NEEDS YOU (proposed, in review, stale claims: claimed by a
   session that is gone or stopped), READY (boards linked to the last viewed

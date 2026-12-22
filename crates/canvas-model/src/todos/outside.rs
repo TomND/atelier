@@ -78,7 +78,7 @@ pub(super) fn check(id: &str, by: &str) -> String {
 pub(super) fn read_by(by: &str) -> Option<RequestedBy> {
     let mut asked = RequestedBy::default();
     let mut rest = by;
-    for (word, field) in [("by ", &mut asked.person), ("in ", &mut asked.source), ("at ", &mut asked.link)] {
+    for (word, field) in [("by ", &mut asked.person), ("in ", &mut asked.source), ("at ", &mut asked.link), ("handed over by ", &mut asked.via)] {
         if let Some((text, after)) = rest.strip_prefix(word).and_then(take_quote) {
             *field = text.to_owned();
             rest = after.trim_start();
@@ -95,6 +95,7 @@ pub(super) fn read_by(by: &str) -> Option<RequestedBy> {
     }
     asked.person = asked.person.chars().take(200).collect();
     asked.source = asked.source.chars().take(200).collect();
+    asked.via = asked.via.chars().take(200).collect();
     if !super::rules::web_link(&asked.link) {
         asked.link.clear();
     }
@@ -122,6 +123,9 @@ impl Todo {
                     parts.push(format!("{word} {}", quote(text)));
                 }
             }
+        }
+        if let Some(via) = self.requested_by.as_ref().map(|r| r.via.as_str()).filter(|v| !v.trim().is_empty()) {
+            parts.push(format!("handed over by {}", quote(via)));
         }
         if let Some(origin) = &self.origin {
             parts.push(format!("ticket {} of the source {}", quote(&origin.key), quote(&origin.source)));

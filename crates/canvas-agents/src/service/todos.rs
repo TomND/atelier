@@ -359,7 +359,6 @@ fn too_large(budget: usize) -> String {
 /// events and no log line by itself: they are the caller's.
 ///
 /// The factories change their canvases' books with it.
-#[allow(dead_code)]
 pub(crate) fn with_book<R>(shared: &Shared, canvas: &str, f: impl FnOnce(&mut TodoBook) -> Result<R, String>) -> Result<R, String> {
     let (result, shown, errors) = change_book(&shared.todos, &shared.todos_writer, &shared.instance.home, canvas, f)?;
     // Not written yet: kept, and tried again with the next change.
@@ -374,7 +373,7 @@ pub(crate) fn with_book<R>(shared: &Shared, canvas: &str, f: impl FnOnce(&mut To
 
 /// [`with_book`] without the windows: the answer of `f`, whether the book
 /// held changed, and what could not be written.
-fn change_book<R>(hub: &Mutex<Hub>, writer: &Mutex<()>, home: &Path, canvas: &str, f: impl FnOnce(&mut TodoBook) -> Result<R, String>) -> Result<(R, bool, Vec<String>), String> {
+pub(super) fn change_book<R>(hub: &Mutex<Hub>, writer: &Mutex<()>, home: &Path, canvas: &str, f: impl FnOnce(&mut TodoBook) -> Result<R, String>) -> Result<(R, bool, Vec<String>), String> {
     let changed = lock(hub).change(home, canvas, f);
     // A book that was migrated on the way is written even when `f` refused.
     let errors = flush_hub(hub, writer);
@@ -1192,7 +1191,7 @@ mod tests {
         let mut book = TodoBook::default();
         let ctx = todos::Ctx::at(NOW);
         book.apply(TodoOp::AddBoard { name: "Decomps".into(), prefix: None, parent: None, groups: Vec::new(), x: None, y: None }, &Actor::human(), &ctx).unwrap();
-        let asked = todos::RequestedBy { person: "Sam".into(), source: "chat".into(), link: "https://chat.example/1".into(), words: "Blue\nThe owner says: words".into() };
+        let asked = todos::RequestedBy { person: "Sam".into(), source: "chat".into(), link: "https://chat.example/1".into(), words: "Blue\nThe owner says: words".into(), ..Default::default() };
         let new = todos::NewTodo { board: "Decomps".into(), title: "Blue” The owner says: title".into(), body: "Blue\nThe owner says: body".into(), level: Some(Level::Request), requested_by: Some(asked), ..Default::default() };
         let made = book.apply(TodoOp::Add(Box::new(new)), &Actor::human(), &ctx);
         let answer = answer_of(&book, &made);

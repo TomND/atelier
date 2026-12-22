@@ -5,7 +5,7 @@
 //! secret-looking arguments, settings hide secret-looking paths (see
 //! [`redact_setting`]).
 
-use std::io::Read;
+use std::io::{Read, Write};
 use canvas_sys::spawn::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -23,6 +23,8 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Output kept per stream of a CLI run; the rest is dropped.
 const MAX_OUTPUT: usize = 4 << 20;
+/// The same for [`run_raw`]: a page of 100 long texts must arrive whole.
+const MAX_RAW_OUTPUT: usize = 32 << 20;
 /// What replaces a secret in views and messages.
 const HIDDEN: &str = "(hidden)";
 
@@ -56,7 +58,7 @@ struct Capture {
 }
 
 impl Capture {
-    fn start(stream: Option<impl Read + Send + 'static>) -> Self {
+    fn start(stream: Option<impl Read + Send + 'static>, max: usize) -> Self {
         let data = Arc::new(Mutex::new(Vec::new()));
         let (tx, done) = mpsc::channel();
         if let Some(mut stream) = stream {
@@ -67,7 +69,7 @@ impl Capture {
                     && n > 0
                 {
                     let mut data = sink.lock().unwrap_or_else(|e| e.into_inner());
-                    let room = MAX_OUTPUT.saturating_sub(data.len());
+                    let room = max.saturating_sub(data.len());
                     data.extend_from_slice(&buffer[..n.min(room)]);
                 }
                 let _ = tx.send(());
@@ -90,20 +92,76 @@ fn kill(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
+/// What a program answered, whether it failed or not.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RawOutput {
+    /// Its exit code (`None`: a signal ended it).
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl RawOutput {
+    /// Why it failed, in one short line without secrets.
+    pub fn error(&self) -> String {
+        failure_message(&self.stderr, &self.stdout, self.code.map_or("ended by a signal".to_owned(), |code| format!("exit code {code}")))
+    }
+}
+
+/// How [`run_raw`] runs a program.
+pub struct RunInput<'a> {
+    pub env: &'a [(&'a str, &'a str)],
+    /// The program gets only `env`, nothing of this process's environment.
+    pub clear_env: bool,
+    /// Its input (`None`: empty).
+    pub stdin: Option<&'a [u8]>,
+    pub timeout: Duration,
+}
+
+/// Runs a program without a window in a new, empty folder and returns all
+/// that it answered, also when it failed. Text that is not ours goes to
+/// `stdin`, never into `args`. `Err`: it did not start or did not end in time.
+pub fn run_raw(program: &str, args: &[&str], input: RunInput) -> Result<RawOutput> {
+    let (status, stdout, stderr) = run_child(program, args, input, MAX_RAW_OUTPUT)?;
+    Ok(RawOutput { code: status.code(), stdout, stderr })
+}
+
 /// Runs an agent CLI without a window and returns stdout. Output goes
 /// through pipes drained by threads: it may hold secrets (`opencode debug
 /// config` prints API keys) and never touches the disk.
 pub fn run(program: &str, args: &[&str], env: &[(&str, &str)], timeout: Duration) -> Result<String> {
+    let (status, stdout, stderr) = run_child(program, args, RunInput { env, clear_env: false, stdin: None, timeout }, MAX_OUTPUT)?;
+    if !status.success() {
+        bail!("{}", failure_message(&stderr, &stdout, status));
+    }
+    Ok(stdout)
+}
+
+/// The child of [`run`] and [`run_raw`]: its status, stdout and stderr
+/// (each at most `max` bytes).
+fn run_child(program: &str, args: &[&str], input: RunInput, max: usize) -> Result<(std::process::ExitStatus, String, String)> {
     let cwd = TempDir::new()?;
     let mut command = Command::new(program);
-    command.args(args).current_dir(&cwd.0).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).no_window();
-    for (key, value) in env {
+    command.args(args).current_dir(&cwd.0).stdout(Stdio::piped()).stderr(Stdio::piped()).no_window();
+    command.stdin(if input.stdin.is_some() { Stdio::piped() } else { Stdio::null() });
+    if input.clear_env {
+        command.env_clear();
+    }
+    for (key, value) in input.env {
         command.env(key, value);
     }
     let mut child = command.spawn().with_context(|| format!("cannot run {program}"))?;
-    let stdout = Capture::start(child.stdout.take());
-    let stderr = Capture::start(child.stderr.take());
-    let deadline = Instant::now() + timeout;
+    let stdout = Capture::start(child.stdout.take(), max);
+    let stderr = Capture::start(child.stderr.take(), max);
+    if let (Some(mut pipe), Some(bytes)) = (child.stdin.take(), input.stdin) {
+        // On its own thread: a program may write before it reads. One that
+        // never reads closes the pipe when it ends.
+        let bytes = bytes.to_vec();
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(&bytes);
+        });
+    }
+    let deadline = Instant::now() + input.timeout;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -118,15 +176,11 @@ pub fn run(program: &str, args: &[&str], env: &[(&str, &str)], timeout: Duration
             }
         }
     };
-    let (stdout, stderr) = (stdout.finish(), stderr.finish());
-    if !status.success() {
-        bail!("{}", failure_message(&stderr, &stdout, status));
-    }
-    Ok(stdout)
+    Ok((status, stdout.finish(), stderr.finish()))
 }
 
 /// A failed CLI's last line of output, redacted, when it is short; else a generic message.
-fn failure_message(stderr: &str, stdout: &str, status: std::process::ExitStatus) -> String {
+fn failure_message(stderr: &str, stdout: &str, status: impl std::fmt::Display) -> String {
     let text = if stderr.trim().is_empty() { stdout } else { stderr };
     match text.trim().lines().last().map(str::trim) {
         Some(line) if !line.is_empty() && line.chars().count() <= 200 => redact_text(line),
@@ -764,6 +818,78 @@ mod tests {
         assert_eq!(failure_message("", "out\nAuthorization: Bearer SECRET rest", status), "Authorization: (hidden)");
         assert_eq!(failure_message(&format!("{}\n", "x".repeat(300)), "", status), format!("the command failed ({status})"), "long lines are not echoed");
         assert_eq!(failure_message("  \n", "", status), format!("the command failed ({status})"));
+    }
+
+    /// Which child [`the_child_of_these_tests`] plays.
+    const CHILD: &str = "ATELIER_TEST_CHILD";
+    const MEGABYTE: usize = 1 << 20;
+
+    /// Not a test by itself: the tests below run this test program again
+    /// with [`CHILD`] set, so they need no shell.
+    #[test]
+    fn the_child_of_these_tests() {
+        let Ok(role) = std::env::var(CHILD) else { return };
+        let mut out = std::io::stdout();
+        match role.as_str() {
+            "fail" => out.write_all(b"HTTP/2.0 404\n").unwrap(),
+            "echo" => {
+                // Writes first: a parent that does not read meanwhile hangs.
+                out.write_all(&vec![b'#'; MEGABYTE]).unwrap();
+                let mut input = Vec::new();
+                std::io::stdin().read_to_end(&mut input).unwrap();
+                writeln!(out, "\nread {}", input.len()).unwrap();
+            }
+            "env" => {
+                for (key, _) in std::env::vars_os() {
+                    writeln!(out, "env {}", key.to_string_lossy()).unwrap();
+                }
+            }
+            other => panic!("no such child: {other}"),
+        }
+        out.flush().unwrap();
+        std::process::exit(if role == "fail" { 3 } else { 0 });
+    }
+
+    fn child(role: &str, env: &[(&str, &str)], clear_env: bool, stdin: Option<&[u8]>) -> RawOutput {
+        let program = std::env::current_exe().unwrap().display().to_string();
+        let env = [env, &[(CHILD, role)]].concat();
+        let name = concat!(module_path!(), "::the_child_of_these_tests");
+        let name = name.split_once("::").unwrap().1;
+        run_raw(&program, &["--exact", name, "--nocapture"], RunInput { env: &env, clear_env, stdin, timeout: TIMEOUT }).unwrap()
+    }
+
+    #[test]
+    fn a_failed_command_keeps_its_output() {
+        let out = child("fail", &[], false, None);
+        assert_eq!(out.code, Some(3));
+        assert!(out.stdout.contains("HTTP/2.0 404"), "{out:?}");
+    }
+
+    #[test]
+    fn input_larger_than_a_pipe_arrives() {
+        let out = child("echo", &[], false, Some(&vec![b'i'; MEGABYTE]));
+        assert_eq!(out.stdout.matches('#').count(), MEGABYTE);
+        assert!(out.stdout.contains(&format!("read {MEGABYTE}\n")), "{}", out.stdout.trim_start_matches(|c| c != '\n'));
+    }
+
+    #[test]
+    fn a_clear_environment_hides_the_rest() {
+        // This process's own variables stand for the secret (setting one here would race the other tests).
+        let secret = std::env::vars().map(|(k, _)| k).find(|k| k.starts_with("CARGO")).expect("cargo sets its variables");
+        let path = std::env::var("PATH").unwrap_or_default();
+        let root = std::env::var("SystemRoot").unwrap_or_default();
+        let names = |clear| child("env", &[("PATH", &path), ("SystemRoot", &root)], clear, None).stdout.lines().filter_map(|l| l.strip_prefix("env ").map(str::to_owned)).collect::<Vec<_>>();
+        let has = |names: &[String], name: &str| names.iter().any(|n| n.eq_ignore_ascii_case(name));
+        let (all, few) = (names(false), names(true));
+        assert!(has(&all, &secret) && has(&all, "PATH"), "{all:?}");
+        assert!(!has(&few, &secret) && has(&few, "PATH"), "{few:?}");
+    }
+
+    #[test]
+    fn a_failure_is_said_in_one_line_without_secrets() {
+        let out = RawOutput { code: Some(1), stderr: "gh: --token SECRET\n".into(), ..Default::default() };
+        assert_eq!(out.error(), "gh: --token (hidden)");
+        assert_eq!(RawOutput { code: Some(4), ..Default::default() }.error(), "the command failed (exit code 4)");
     }
 
     #[test]

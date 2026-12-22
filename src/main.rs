@@ -5,6 +5,7 @@ mod automations_probe;
 mod bench;
 mod fake_copilot;
 mod fake_gh;
+mod fake_issues;
 mod golden;
 mod gui_bench;
 mod hardening;
@@ -33,7 +34,7 @@ mod uia;
 #[path = "uia_none.rs"]
 mod uia;
 
-use canvas_agents::{automations, cli, factory_cli, index, prs_cli, reports, reviews_cli, scheduler, service, vscode};
+use canvas_agents::{automations, cli, factory_cli, index, prs_cli, reports, reviews_cli, scheduler, service, sources_cli, vscode};
 #[cfg(test)]
 use canvas_agents::{bus, copilot_cfg};
 use canvas_common::{paths, protocol};
@@ -281,6 +282,12 @@ PULL REQUESTS (a canvas-wide PR coordinator follows them; see the canvas-prs ski
   atelier pr list [--format json]
                                         tracked pull requests, their monitor and follow-ups
 
+SOURCES (outside boards and chats; a person connects, uses and removes them in a window)
+  atelier source list [--format json]   the connected sources, their state and switches
+  atelier intake add --source NAME --id MESSAGE-ID --person NAME --link URL (--text TEXT | --stdin)
+                                        a message of a chat becomes one proposal in the intake: the same
+                                        id is the same message; a person accepts or declines it
+
 REVIEW FOLLOW-UPS (a canvas-wide agent messages the authors of PRs you reviewed; canvas-review-followup skill)
   atelier review handoff --pr URL --author NAME [--author-id ID] --results FILE|- [--notes FILE]
                  [--outcome approved|changes-requested|commented] [--title T] [--link TITLE=URL]… [--session NAME|ID]
@@ -379,7 +386,7 @@ fn parse() -> Result<Args> {
             "--canvas" => args.canvas = Some(PathBuf::from(value("--canvas")?)),
             "--cwd" => args.cwd = Some(PathBuf::from(value("--cwd")?)),
             "--remote" => args.remote = Some(value("--remote")?),
-            "--yes" | "--force" | "--parity" | "--stress" | "--hardening" | "--prompt" | "--golden" | "--update" | "--paste" | "--plain" | "--kitty" | "--keys" | "--raw" | "--effects" | "--loops" | "--pulse" | "--unread" | "--sent" | "--qr" | "--mine" | "--as-me" | "--archived" | "--stuck" | "--tree" | "--all" | "--internal" | "--undo" | "--with-todos" | "--detach" | "--lite" | "--self-check" | "--keep" | "--clone" | "--prepare" | "--start" | "--discard" | "--real" | "--dry-run" | "--soak" => {
+            "--yes" | "--force" | "--parity" | "--stress" | "--hardening" | "--prompt" | "--golden" | "--update" | "--paste" | "--plain" | "--kitty" | "--keys" | "--raw" | "--effects" | "--loops" | "--pulse" | "--unread" | "--sent" | "--qr" | "--mine" | "--as-me" | "--archived" | "--stuck" | "--tree" | "--all" | "--internal" | "--undo" | "--with-todos" | "--detach" | "--lite" | "--self-check" | "--keep" | "--clone" | "--prepare" | "--start" | "--discard" | "--real" | "--dry-run" | "--soak" | "--stdin" => {
                 args.flags.push(arg.trim_start_matches("--").to_owned())
             }
             "--" => {
@@ -734,6 +741,26 @@ fn real_main() -> Result<()> {
             Ok(())
         }
         ["pr", ..] => bail!("usage: atelier pr track URL [--session NAME|ID] [--title T] · pr untrack URL · pr check [URL] · pr dispatch URL --key KEY [--event TYPE] TEXT · pr list [--format json] (see atelier --help)"),
+        ["intake", "add"] => {
+            let text = if flag("stdin") {
+                use std::io::Read;
+                // No more than could be a message.
+                let mut bytes = Vec::new();
+                std::io::stdin().take(1 << 20).read_to_end(&mut bytes)?;
+                String::from_utf8_lossy(&bytes).into_owned()
+            } else {
+                option("text").unwrap_or_default()
+            };
+            let message = sources_cli::Message { source: option("source").unwrap_or_default(), id: option("id").unwrap_or_default(), person: option("person").unwrap_or_default(), link: option("link").unwrap_or_default(), text };
+            println!("{}", sources_cli::add(&instance.home, &message)?);
+            Ok(())
+        }
+        ["intake", ..] => bail!("usage: atelier intake add --source NAME --id MESSAGE-ID --person NAME --link URL (--text TEXT | --stdin)"),
+        ["source"] | ["source", "list"] => {
+            println!("{}", sources_cli::list(&instance.home, option("format").is_some_and(|f| f.eq_ignore_ascii_case("json")))?);
+            Ok(())
+        }
+        ["source", ..] => bail!("usage: atelier source list [--format json] (a person connects, uses and removes sources in a window)"),
         ["review", "handoff"] => reviews_cli::handoff(
             &instance.home,
             reviews_cli::HandoffArgs {

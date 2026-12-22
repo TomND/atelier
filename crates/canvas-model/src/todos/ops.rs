@@ -399,13 +399,11 @@ pub enum TodoOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         proof: Option<Proof>,
     },
-    /// The ticket of a linked request changed at its source (only the service).
+    /// What the service knows about the ticket of a request (only the
+    /// service). It has no place for the ticket's words: a person takes new
+    /// ones ([`TodoOp::Update`]), and until then agents read the accepted ones.
     SourceChanged {
         id: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        title: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        body: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         origin: Option<Origin>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

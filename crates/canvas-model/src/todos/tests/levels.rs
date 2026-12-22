@@ -58,7 +58,7 @@ pub(super) fn bot() -> Actor {
 }
 
 fn asked() -> RequestedBy {
-    RequestedBy { person: "Sam".into(), source: "chat".into(), link: "https://chat.example/1".into(), words: "Make it blue".into() }
+    RequestedBy { person: "Sam".into(), source: "chat".into(), link: "https://chat.example/1".into(), words: "Make it blue".into(), ..Default::default() }
 }
 
 #[test]
@@ -455,13 +455,33 @@ fn only_the_service_follows_a_ticket() {
     let service = Ctx { via: Via::Service, ..ctx() };
     book.apply(TodoOp::Add(Box::new(NewTodo { board: "Decomps".into(), title: "Ask".into(), level: Some(Level::Request), ..Default::default() })), &you(), &ctx()).unwrap();
     let id = book.todos.last().unwrap().id.clone();
-    let origin = |key: &str| Some(Origin { source: "s".into(), key: key.into(), ..Default::default() });
-    let change = |title: Option<&str>, origin: Option<Origin>| TodoOp::SourceChanged { id: id.clone(), title: title.map(str::to_owned), body: None, origin, suggestion: None };
-    assert!(book.apply(change(None, origin("4")), &you(), &ctx()).unwrap_err().contains("only Atelier"));
-    assert!(book.apply(change(Some("New"), None), &Actor::bot("Atelier"), &service).unwrap_err().contains("not linked"));
-    book.apply(change(None, origin("4")), &Actor::bot("Atelier"), &service).unwrap();
-    book.apply(change(Some("New words"), None), &Actor::bot("Atelier"), &service).unwrap();
-    assert!(book.apply(change(None, origin("5")), &Actor::bot("Atelier"), &service).unwrap_err().contains("another ticket"));
-    let todo = book.todo(&id).unwrap();
-    assert_eq!((todo.title.as_str(), todo.origin.as_ref().map(|o| o.key.as_str())), ("New words", Some("4")));
+    let origin = |key: &str, uid: &str, new_text| Origin { source: "s".into(), key: key.into(), uid: uid.into(), new_text, ..Default::default() };
+    let change = |origin: Option<Origin>, suggestion: Option<Suggestion>| TodoOp::SourceChanged { id: id.clone(), origin, suggestion };
+    let bot = Actor::bot("Atelier");
+    assert!(book.apply(change(Some(origin("4", "", false)), None), &you(), &ctx()).unwrap_err().contains("only Atelier"));
+    book.apply(change(Some(origin("4", "", false)), None), &bot, &service).unwrap();
+    book.apply(change(Some(origin("4", "u4", false)), None), &bot, &service).unwrap();
+    for other in [origin("5", "u4", false), origin("4", "u5", false), origin("4", "", false)] {
+        assert!(book.apply(change(Some(other), None), &bot, &service).unwrap_err().contains("another ticket"));
+    }
+    // It has nothing to say about the words, and it is no work on the todo.
+    book.todos.last_mut().unwrap().archived_ms = Some(7);
+    let old = book.todo(&id).unwrap().clone();
+    let later = Ctx { now: NOW + 9, ..service.clone() };
+    for _ in 0..2 {
+        book.apply(change(Some(origin("4", "u4", true)), Some(Suggestion::default())), &bot, &later).unwrap();
+    }
+    let new = book.todo(&id).unwrap().clone();
+    assert_eq!((new.log.len(), new.rev), (old.log.len() + 1, book.rev), "said once");
+    assert!(new.log.last().unwrap().text.contains("a new text at its source"));
+    assert_eq!(new.origin, Some(origin("4", "u4", true)));
+    assert_eq!(Todo { origin: old.origin.clone(), log: old.log.clone(), suggestion: None, rev: old.rev, ..new }, old);
+    // Words in the operation of an older program are not read.
+    let text = format!(r#"{{"op":"source_changed","id":"{id}","title":"New words","body":"New words"}}"#);
+    book.apply(serde_json::from_str(&text).unwrap(), &bot, &later).unwrap();
+    assert!(!serde_json::to_string(&book).unwrap().contains("New words"));
+    // Where the person made another level of it, the link stays and follows.
+    book.todos.last_mut().unwrap().level = Level::Step;
+    book.apply(change(Some(origin("4", "u4", false)), None), &bot, &later).unwrap();
+    assert!(book.apply(change(None, Some(Suggestion::default())), &bot, &later).is_err());
 }

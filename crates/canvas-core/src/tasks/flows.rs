@@ -156,6 +156,8 @@ pub fn run(app: &mut App, action: Action) {
             sources::send(app, &op);
         }
         Action::Tickets(id) => sources::tickets(app, &id),
+        Action::NewText { source, key } => sources::new_text(app, &source, &key),
+        Action::Question(ask) => sources::question(app, &ask),
         Action::ConnectSource => sources::connect(app),
         Action::SendBack { source, on } => sources::send_back(app, &source, on),
         Action::RemoveSource(id) => sources::remove(app, &id),
