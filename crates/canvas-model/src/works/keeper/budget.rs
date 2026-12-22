@@ -30,6 +30,8 @@ const LOGIN_PROBE_MS: u64 = 15 * MIN;
 /// The longest wait before the next probe, whatever time a message named: a
 /// message that was understood wrongly must not stop a program for days.
 const PROBE_MAX_MS: u64 = 5 * HOUR;
+/// So much less use than the sample before it: the limit was reset.
+const FALL: f32 = 0.05;
 /// The waits after limits that name no time.
 const BACK_OFF_MS: [u64; 5] = [30 * MIN, HOUR, 2 * HOUR, 4 * HOUR, 5 * HOUR];
 /// How far the use may be before its line, as a share of the window: this much
@@ -215,6 +217,18 @@ impl ProgramBudget {
         }
         // After a clock that went back, samples "from the future" are dropped.
         self.samples.retain(|s| s.at_ms < sample.at_ms);
+        // A use never goes back by itself: the program was reset, also before
+        // its named time. One small run shows whether it works again. The meter
+        // has one window and the limit can be of another, so only the fall
+        // counts, one time, and not a low use.
+        if let Some(before) = self.samples.last().map(|s| s.used).filter(|used| used - sample.used >= FALL) {
+            if self.hold.as_ref().is_some_and(|h| h.why == HoldWhy::Limit) {
+                self.try_now();
+            }
+            if sample.used < before / 2.0 && self.over.as_ref().is_some_and(|o| o.until_reset) {
+                self.over = None;
+            }
+        }
         self.samples.push(sample);
         let over = self.samples.len().saturating_sub(MAX_SAMPLES);
         self.samples.drain(..over);
@@ -1021,6 +1035,51 @@ mod tests {
         b.b.hit(&Fault::Limit { resets_ms: Some(NOW + 7 * DAY) }, &at(NOW));
         assert!(matches!(b.places_for(Who::Other, NOW + 4 * HOUR), Places::None { until_ms: Some(t), .. } if t == NOW + 5 * HOUR));
         assert_eq!(b.places_for(Who::Other, NOW + 5 * HOUR + MIN), Places::ProbeFirst);
+    }
+
+    #[test]
+    fn a_limit_that_is_reset_early_is_tried_at_once() {
+        let resets = NOW + 3 * DAY;
+        let see = |b: &mut ProgramBudget, minute: u64, used: f32| b.sample(Sample { at_ms: NOW + minute * MIN, used, resets_ms: Some(resets) });
+        let places = |b: &ProgramBudget, minute: u64| b.places(4, Who::Other, &BudgetSpec::default(), &BudgetMore::default(), &at(NOW + minute * MIN));
+        let held = || {
+            let mut b = ProgramBudget::default();
+            see(&mut b, 0, 1.0);
+            b.hit(&Fault::Limit { resets_ms: Some(resets) }, &at(NOW + MIN));
+            assert!(matches!(places(&b, 2), Places::None { .. }));
+            b
+        };
+        // The same reset time, and much less use.
+        let mut b = held();
+        see(&mut b, 85, 0.0);
+        assert_eq!(places(&b, 85), Places::ProbeFirst);
+        // It still does not work: the next samples do not try it each minute.
+        b.hit(&Fault::Limit { resets_ms: Some(resets) }, &at(NOW + 86 * MIN));
+        for minute in 87..100 {
+            see(&mut b, minute, 0.0);
+            assert!(matches!(places(&b, minute), Places::None { .. }));
+        }
+        // The limit of another window: the use of the week stays as it was.
+        let mut b = ProgramBudget::default();
+        see(&mut b, 0, 0.40);
+        b.hit(&Fault::Limit { resets_ms: Some(NOW + 4 * HOUR) }, &at(NOW + MIN));
+        for (minute, used) in [(2, 0.41), (3, 0.40), (4, 0.42)] {
+            see(&mut b, minute, used);
+            assert!(matches!(places(&b, minute), Places::None { .. }), "{used}");
+        }
+        // Nobody signs in because of a meter.
+        let mut b = ProgramBudget::default();
+        see(&mut b, 0, 1.0);
+        b.hit(&Fault::Login, &at(NOW + MIN));
+        see(&mut b, 2, 0.0);
+        assert!(matches!(places(&b, 2), Places::None { .. }));
+        // "Until the reset" ends with it.
+        let mut b = held();
+        b.over = Some(Override { mode: BudgetMode::Hold, until_reset: true, reset_ms: Some(resets), ..Override::default() });
+        see(&mut b, 80, 0.94);
+        assert!(b.over.is_some());
+        see(&mut b, 85, 0.0);
+        assert!(b.over.is_none());
     }
 
     #[test]
