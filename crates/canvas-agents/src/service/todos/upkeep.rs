@@ -171,7 +171,7 @@ pub(super) fn leave_pass(hub: &mut Hub, home: &Path, now: u64, boards: &BTreeSet
     if hub.unreadable.is_some() || hub.newer.is_some() || boards.is_empty() {
         return None;
     }
-    let mut next = hub.book.clone();
+    let mut next = TodoBook::clone(&hub.book);
     let left = next.leave(now, boards);
     if left.is_empty() {
         return None;
@@ -190,7 +190,7 @@ pub(super) fn leave_pass(hub: &mut Hub, home: &Path, now: u64, boards: &BTreeSet
     if let Err(e) = kept {
         return Some(format!("closed todos stay in the book: {} cannot be written: {e}", path.display()));
     }
-    hub.book = next;
+    hub.book = next.into();
     hub.generation += 1;
     let text = format!("{} todo{} that a factory closed long ago went to {}", left.len(), if left.len() == 1 { "" } else { "s" }, path.display());
     Some(match hub.save(home) {
