@@ -854,14 +854,17 @@ impl Doc {
 
     /// The group of every box (`group_of` for each, in one pass).
     pub fn groups_by_node(&self) -> HashMap<&str, &Group> {
+        self.nodes.iter().zip(self.group_places()).filter_map(|(n, g)| Some((n.id.as_str(), &self.groups[g?]))).collect()
+    }
+
+    /// The place in `groups` of each node's group, in the order of `nodes`.
+    pub fn group_places(&self) -> Vec<Option<usize>> {
         let by_id: HashMap<&str, &Node> = self.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-        self.nodes
-            .iter()
-            .filter_map(|n| {
-                let (cx, cy) = self.anchor(n, |id| by_id.get(id).copied()).center();
-                self.group_at(cx, cy).map(|g| (n.id.as_str(), g))
-            })
-            .collect()
+        let place = |n: &Node| {
+            let (cx, cy) = self.anchor(n, |id| by_id.get(id).copied()).center();
+            self.groups.iter().enumerate().filter(|(_, g)| g.rect().contains(cx, cy)).min_by_key(|(_, g)| (g.w as i64) * (g.h as i64)).map(|(i, _)| i)
+        };
+        self.nodes.iter().map(place).collect()
     }
 
     /// Smallest group containing the point (where a box centred there belongs).

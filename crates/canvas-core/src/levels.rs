@@ -5,13 +5,14 @@
 //! A window can lock its level (`UiPrefs::level_lock`). A level only changes
 //! what is drawn and clicked: it never writes to the document.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use canvas_model::works::{FactoryPage, PageSource};
 
 use crate::app::{App, Drag};
-use crate::doc::Group;
+use crate::doc::{Group, Node};
 use crate::status::Status;
 use crate::view::RenderMode;
 
@@ -78,6 +79,8 @@ pub struct State {
     scale: Option<f32>,
     /// The groups that rest, while a frame is made (`None`: between frames).
     pub(crate) resting: Option<HashMap<String, u64>>,
+    /// The group of each box (`Doc::group_places`), while a frame is made.
+    pub(crate) places: Option<Vec<Option<usize>>>,
 }
 
 /// Where the GUI opens a canvas from far whose exact scale nobody kept: just
@@ -94,7 +97,7 @@ impl State {
         if scale.is_some() && shown == Some(Level::Middle) && doc.ui.level_lock.is_none() {
             doc.view.zoom = doc.view.zoom.min(1);
         }
-        State { shown, scale, resting: None }
+        State { shown, scale, resting: None, places: None }
     }
 }
 
@@ -174,6 +177,20 @@ impl App {
         found
     }
 
+    /// The place in the document's groups of each box's group. One look serves a whole frame.
+    fn places(&self) -> Cow<'_, [Option<usize>]> {
+        match &self.levels.places {
+            Some(known) => Cow::Borrowed(known.as_slice()),
+            None => Cow::Owned(self.doc.group_places()),
+        }
+    }
+
+    /// Every box in a group, with that group.
+    pub(crate) fn boxes_in_groups(&self) -> impl Iterator<Item = (&Node, &Group)> {
+        let places = self.places();
+        self.doc.nodes.iter().enumerate().filter_map(move |(i, node)| Some((node, self.doc.groups.get((*places.get(i)?)?)?)))
+    }
+
     /// The groups inside a factory's frame: from the middle the frame stands
     /// for them too, so they are neither drawn nor clicked.
     pub(crate) fn framed_groups(&self) -> HashSet<String> {
@@ -198,34 +215,37 @@ impl App {
     /// middle a factory's boxes and those of a group that rests, but there not
     /// a box that needs you or is selected. Boxes being dragged stay in the hand, also
     /// over a tile. The document is never changed.
-    pub fn level_conceals(&self) -> HashMap<String, String> {
+    pub fn level_conceals(&self) -> HashMap<&str, &str> {
+        self.doc.nodes.iter().zip(self.shown_by()).filter_map(|(node, group)| Some((node.id.as_str(), group?))).collect()
+    }
+
+    /// As [`App::level_conceals`], in the order of the document's boxes
+    /// (empty: every box shows itself).
+    pub(crate) fn shown_by(&self) -> Vec<Option<&str>> {
         let level = self.canvas_level();
         let resting = if level == Level::Middle { self.resting_groups(self.visual_now()) } else { HashMap::new() };
-        let shown_by: HashMap<&str, &str> = match level {
-            Level::Near => return HashMap::new(),
+        // For each group: what stands for its boxes, and whether that is a group that rests.
+        let by_group: Vec<Option<(&str, bool)>> = match level {
+            Level::Near => return Vec::new(),
             Level::Middle => {
                 let frame = |g| self.factory_around(g).or_else(|| resting.contains_key(&g.id).then_some(g));
-                self.doc.groups.iter().filter_map(|g| Some((g.id.as_str(), frame(g)?.id.as_str()))).collect()
+                self.doc.groups.iter().map(|g| frame(g).map(|f| (f.id.as_str(), resting.contains_key(&f.id)))).collect()
             }
-            Level::Far => self.doc.groups.iter().map(|g| (g.id.as_str(), g.id.as_str())).collect(),
+            Level::Far => self.doc.groups.iter().map(|g| Some((g.id.as_str(), false))).collect(),
         };
-        if shown_by.is_empty() {
-            return HashMap::new();
+        if by_group.iter().all(Option::is_none) {
+            return Vec::new();
         }
         let dragged: HashSet<String> = match &self.drag {
             Some(Drag::Nodes { ids, .. }) => self.doc.nodes_moving_with(ids).into_iter().collect(),
             _ => HashSet::new(),
         };
-        self.doc
-            .groups_by_node()
-            .into_iter()
-            .filter(|(id, _)| !dragged.contains(*id))
-            .filter_map(|(id, group)| Some((id.to_owned(), (*shown_by.get(group.id.as_str())?).to_owned())))
-            .filter(|(id, group)| {
-                let shows = || self.selection.contains(id) || self.doc.node(id).is_some_and(|n| self.node_status(n) == Status::Waiting);
-                !(resting.contains_key(group) && shows())
-            })
-            .collect()
+        let shown = |(node, place): (&Node, &Option<usize>)| {
+            let (group, rests) = (*by_group.get((*place)?)?)?;
+            let shows = || self.selection.contains(&node.id) || self.node_status(node) == Status::Waiting;
+            (!dragged.contains(&node.id) && !(rests && shows())).then_some(group)
+        };
+        self.doc.nodes.iter().zip(self.places().iter()).map(shown).collect()
     }
 
     /// A group whose boxes are not drawn at this level: its tile, frame or
@@ -730,8 +750,8 @@ mod tests {
         app.works.page = Some(canvas_model::works::WorksPage { factories, ..Default::default() });
     }
 
-    fn sorted(map: HashMap<String, String>) -> Vec<(String, String)> {
-        let mut out: Vec<_> = map.into_iter().collect();
+    fn sorted(map: HashMap<&str, &str>) -> Vec<(String, String)> {
+        let mut out: Vec<_> = map.into_iter().map(|(id, group)| (id.to_owned(), group.to_owned())).collect();
         out.sort();
         out
     }

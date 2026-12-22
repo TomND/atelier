@@ -78,7 +78,7 @@ pub fn head(_app: &App, page: &FactoryPage, width: u16) -> Rows {
     let mut rows = Rows::new(width);
     rows.title("Loops", Vec::new());
     if !page.loops.is_empty() {
-        rows.text(&loop_counts(page), fg(TEXT));
+        rows.part_text(&loop_counts(page), fg(TEXT));
     }
     rows
 }

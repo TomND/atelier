@@ -1,22 +1,22 @@
  ◆ Atelier   ◫  ✎  ☑  ◈   + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   ?
     FACTORIES          │▌Weekly digest                  [ Calm ]  Working view
-▌▤ ▎? Weekly digest    │ ? Status is old. The last news is 47m old.
-    ▶ Paint app     ◆1 │
- ◷  ○ Todo bot         │ WHAT IT SAID 47m AGO
-    + Add a factory    │ READY FOR YOU 1                                   open
- ⧉                     │ ▷ The digest of this week
-    THIS FACTORY       │ NEEDS YOU
- ⌁ ▎Overview           │ nothing
-    Feedback round     │ WENT WRONG
+▌▤ ▎? Weekly digest    │
+    ▶ Paint app     ◆1 │ ? Status is old. The last news is 47m old.
+ ◷  ○ Todo bot         │
+    + Add a factory    │ WHAT IT SAID 47m AGO
+ ⧉                     │ READY FOR YOU 1                                   open
+    THIS FACTORY       │ ▷ The digest of this week
+ ⌁ ▎Overview           │
+    Feedback round     │ NEEDS YOU
  ✦  Needs you          │ nothing
-    Goals              │ HANDLED WITHOUT YOU
- ◈  Loops              │ nothing
-    Rules & skills     │ Goals: No goal is written yet.          Goals · Health
+    Goals              │
+ ◈  Loops              │ WENT WRONG
+    Rules & skills     │ nothing
  ⇄  Outbox             │
-    Health             │
- ≡                     │
+    Health             │ HANDLED WITHOUT YOU
+ ≡                     │ nothing
     MADE FROM          │
- ✉   factory.yaml +    │
+ ✉   factory.yaml +    │ Goals: No goal is written yet.          Goals · Health
      its status file   │
                        │
                        │

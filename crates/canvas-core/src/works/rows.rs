@@ -160,6 +160,8 @@ pub struct Item {
     pub detail: String,
     /// At the right, else on a row of its own.
     pub right: String,
+    /// After `right`, as a link: what `open` does.
+    pub link: &'static str,
     pub buttons: Vec<Button>,
     /// Enter and a click (only views).
     pub open: Option<Action>,
@@ -187,6 +189,8 @@ struct Target {
 struct Line {
     spans: Vec<Span>,
     targets: Vec<Target>,
+    /// An empty line that goes first when there is little room.
+    soft: bool,
 }
 
 /// Where an item is.
@@ -228,9 +232,41 @@ impl Rows {
 
     pub fn gap(&mut self) {
         // Never two in a row, and none at the top.
-        if self.lines.last().is_some_and(|l| !l.spans.is_empty()) {
-            self.lines.push(Line::default());
+        match self.lines.last_mut() {
+            Some(last) if last.spans.is_empty() => last.soft = false,
+            Some(_) => self.lines.push(Line::default()),
+            None => {}
         }
+    }
+
+    /// An empty line where there is room for one ([`Rows::fit`]).
+    pub fn air(&mut self) {
+        if self.lines.last().is_some_and(|l| !l.spans.is_empty()) {
+            self.lines.push(Line { soft: true, ..Line::default() });
+        }
+    }
+
+    /// Without the empty lines of [`Rows::air`] when all of it is higher than `height`.
+    pub fn fit(mut self, height: usize) -> Rows {
+        if self.lines.len() <= height {
+            return self;
+        }
+        // The new place of each line, and of the end.
+        let mut at = vec![0];
+        for line in &self.lines {
+            at.push(at[at.len() - 1] + usize::from(!line.soft));
+        }
+        self.lines.retain(|l| !l.soft);
+        for place in &mut self.places {
+            (place.top, place.bottom) = (at[place.top], at[place.bottom]);
+        }
+        for (line, _) in &mut self.headings {
+            *line = at[*line];
+        }
+        for (_, from, to) in &mut self.rule_at {
+            (*from, *to) = (at[*from], at[*to]);
+        }
+        self
     }
 
     pub fn rule(&mut self) {
@@ -269,6 +305,25 @@ impl Rows {
         for l in wrap(text, self.room()) {
             self.lines.push(Line { spans: vec![Span { x: 1, text: l, style }], ..Line::default() });
         }
+    }
+
+    /// Parts with " · " between them. A line ends only after a part: a mark
+    /// stays with its number and its word.
+    fn parts(&mut self, start: &str, parts: &[String], style: Style) {
+        let mut line = start.to_owned();
+        for (i, part) in parts.iter().enumerate() {
+            let part = clean(part);
+            let part = if i + 1 < parts.len() { format!("{part} ·") } else { part };
+            if !line.trim().is_empty() && text_width(&line) + 1 + text_width(&part) > self.room() {
+                self.paragraph(line.trim_end(), style);
+                line.clear();
+            }
+            if !line.is_empty() && !line.ends_with(' ') {
+                line.push(' ');
+            }
+            line.push_str(&part);
+        }
+        self.paragraph(&line, style);
     }
 
     /// The words of an agent or of someone outside, with their lines: a bar
@@ -343,12 +398,27 @@ impl Rows {
     pub fn link(&mut self, text: &str, action: Action) {
         let text = truncate(&clean(text), self.room());
         let w = text_width(&text) as u16;
-        self.lines.push(Line { spans: vec![Span { x: 1, text, style: fg(ACCENT) }], targets: vec![Target { x: 1, w, action, button: false }] });
+        self.lines.push(Line { spans: vec![Span { x: 1, text, style: fg(ACCENT) }], targets: vec![Target { x: 1, w, action, button: false }], ..Line::default() });
     }
 
     /// A text (it wraps) with links after it, at the right edge when they fit there.
     pub fn links(&mut self, text: &str, links: Vec<(&str, Action)>) {
         self.text(text, fg(GRAY));
+        self.links_after(links);
+    }
+
+    /// As [`Rows::links`], for a text of parts that are not broken: "✗ 1 missed".
+    pub fn part_links(&mut self, start: &str, parts: &[String], links: Vec<(&str, Action)>) {
+        self.parts(start, parts, fg(GRAY));
+        self.links_after(links);
+    }
+
+    /// Text of parts that are not broken.
+    pub fn part_text(&mut self, parts: &[String], style: Style) {
+        self.parts("", parts, style);
+    }
+
+    fn links_after(&mut self, links: Vec<(&str, Action)>) {
         let all: usize = links.iter().map(|(t, _)| text_width(t) + 3).sum::<usize>().saturating_sub(3);
         let end = self.lines.last().and_then(|l| l.spans.last()).map_or(1, |s| s.x as usize + text_width(&s.text));
         let edge = self.width.saturating_sub(1) as usize;
@@ -418,7 +488,17 @@ impl Rows {
         let x = if item.glyph.is_empty() { 1usize } else { 3 };
         let room = edge.saturating_sub(x);
         let text = clean(&item.text);
-        let right = if item.busy.is_empty() { truncate(&clean(&item.right), room) } else { item.busy.clone() };
+        let link = if item.busy.is_empty() { item.link } else { "" };
+        let gap = if link.is_empty() { "" } else { "   " };
+        let right = if item.busy.is_empty() { truncate(&clean(&item.right), room.saturating_sub(text_width(link) + gap.len())) + gap + link } else { item.busy.clone() };
+        let right_at = |x: usize, style: Style| {
+            let words = right[..right.len() - link.len()].trim_end().to_owned();
+            let mut spans = vec![Span { x: x as u16, text: words, style }];
+            if !link.is_empty() {
+                spans.push(Span { x: (x + text_width(&right) - text_width(link)) as u16, text: link.to_owned(), style: fg(ACCENT) });
+            }
+            spans
+        };
         let (title_w, right_w) = (text_width(&text), text_width(&right));
         // Beside the title: whole when there is little room, else the title
         // may take a second line for it.
@@ -435,14 +515,14 @@ impl Rows {
                     line.spans.push(Span { x: 1, text: item.glyph.to_owned(), style: bold(item.tone.color()) });
                 }
                 if beside {
-                    line.spans.push(Span { x: (edge - right_w) as u16, text: right.clone(), style: fg(GRAY) });
+                    line.spans.extend(right_at(edge - right_w, fg(GRAY)));
                 }
             }
             line.spans.push(Span { x: x as u16, text: l, style });
             self.lines.push(line);
         }
         if !right.is_empty() && !beside {
-            self.lines.push(Line { spans: vec![Span { x: x as u16, text: right, style: fg(MUTED) }], ..Line::default() });
+            self.lines.push(Line { spans: right_at(x, fg(MUTED)), ..Line::default() });
         }
         let detail = clean(&item.detail);
         let buttons = if item.busy.is_empty() { &item.buttons[..] } else { &[] };
@@ -492,7 +572,7 @@ impl Rows {
             let mut spans = vec![Span { x: 1, text: "│".into(), style: edge }];
             spans.extend(line.spans.into_iter().map(|s| Span { x: s.x + 2, ..s }));
             spans.push(Span { x: self.width.saturating_sub(2), text: "│".into(), style: edge });
-            self.lines.push(Line { spans, targets: line.targets.into_iter().map(|t| Target { x: t.x + 2, ..t }).collect() });
+            self.lines.push(Line { spans, targets: line.targets.into_iter().map(|t| Target { x: t.x + 2, ..t }).collect(), ..Line::default() });
         }
         self.lines.push(Line { spans: vec![Span { x: 1, text: format!("└{} {foot} ┘", "─".repeat(w.saturating_sub(4 + text_width(&foot)))), style: edge }], ..Line::default() });
         self.places.push(Place { id, open: None, top, bottom: self.lines.len(), x: 0, w: self.width });
@@ -569,6 +649,7 @@ pub fn columns(left: Rows, right: Rows, gap: u16) -> Rows {
     for _ in 0..height {
         let mut line = l.next().unwrap_or_default();
         let other = r.next().unwrap_or_default();
+        line.soft = false;
         line.spans.extend(other.spans.into_iter().map(|s| Span { x: s.x + shift, ..s }));
         line.targets.extend(other.targets.into_iter().map(|t| Target { x: t.x + shift, ..t }));
         out.lines.push(line);
@@ -739,6 +820,42 @@ mod tests {
                 assert!(app.layout.hits.iter().all(|(r, _)| r.intersection(area) == *r));
             }
         }
+    }
+
+    #[test]
+    fn empty_lines_go_first_and_everything_keeps_its_place() {
+        let mut rows = Rows::new(40);
+        rows.heading("ONE", None, None);
+        rows.text("nothing", Style::default());
+        rows.air();
+        rows.heading("TWO", None, None);
+        rows.item(Item { id: "a".into(), text: "first".into(), open: Some(say("a")), ..Item::default() });
+        rows.gap();
+        rows.heading("THREE", None, None);
+        assert_eq!(rows.clone().fit(7).plain(), [" ONE", " nothing", "", " TWO", " first", "", " THREE"]);
+        let small = rows.fit(6);
+        assert_eq!(small.plain(), [" ONE", " nothing", " TWO", " first", "", " THREE"]);
+        assert_eq!((small.places[0].top, small.places[0].bottom), (3, 4));
+        assert_eq!(small.headings.iter().map(|(l, _)| *l).collect::<Vec<_>>(), [0, 2, 5]);
+    }
+
+    #[test]
+    fn a_line_ends_between_parts_never_in_one() {
+        let parts = ["✓ 1 on time", "✗ 1 missed", "○ 1 new"].map(str::to_owned);
+        for width in 14..50 {
+            let mut rows = Rows::new(width);
+            rows.part_links("LOOPS", &parts, vec![("open", say("o"))]);
+            let text = rows.plain().join("\n");
+            assert!(parts.iter().all(|p| text.contains(p.as_str())), "width {width}:\n{text}");
+        }
+    }
+
+    #[test]
+    fn a_link_stands_apart_in_its_colour() {
+        let mut rows = Rows::new(90);
+        rows.item(Item { id: "1".into(), text: "A faster start".into(), right: "Build · 9m".into(), link: "view", open: Some(say("o")), ..Item::default() });
+        assert!(rows.plain()[0].ends_with("Build · 9m   view"), "{:?}", rows.plain());
+        assert!(rows.lines[0].spans.iter().any(|s| s.text == "view" && s.style == fg(ACCENT)));
     }
 
     #[test]
