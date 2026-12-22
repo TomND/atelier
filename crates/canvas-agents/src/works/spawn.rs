@@ -246,14 +246,15 @@ pub(super) fn record(dir: &Path, own: &Claim) -> io::Result<bool> {
     super::make_dir(path.parent().unwrap_or(dir))?;
     let first = link_new(&path, own)?;
     if !first {
-        if holds(dir, own)? == Hold::Mine {
-            std::fs::remove_file(dir.join(CLAIM))?;
+        // An error here must not look like "no record": the first one works.
+        if matches!(holds(dir, own), Ok(Hold::Mine)) {
+            let _ = std::fs::remove_file(dir.join(CLAIM));
         }
         return Ok(false);
     }
     // A runner before this one took its record away after it wrote the result.
     if dir.join(RESULT).try_exists().unwrap_or(true) {
-        std::fs::remove_file(dir.join(CLAIM))?;
+        let _ = std::fs::remove_file(dir.join(CLAIM));
         forget(dir);
         return Ok(false);
     }
