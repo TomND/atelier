@@ -209,7 +209,7 @@ fn global_keys_go_to_the_canvas_the_rest_stays_in_the_page() {
     assert_eq!(web_key(VK_F6, None, false, false, false), fwd(KeyCode::F(6), Modifiers::NONE));
     assert_eq!(web_key(VK_F6, None, true, true, false), fwd(KeyCode::F(6), c | s));
     assert_eq!(web_key(0xDD, Some(']'), true, false, false), fwd(KeyCode::Char(']'), c));
-    for (vk, ch) in [(0x31, '1'), (0x32, '2'), (0x33, '3')] {
+    for (vk, ch) in [(0x31, '1'), (0x32, '2'), (0x33, '3'), (0x34, '4')] {
         assert_eq!(web_key(vk, Some(ch), true, false, false), fwd(KeyCode::Char(ch), c));
     }
     assert_eq!(web_key(b'P' as u32, Some('p'), true, false, false), fwd(KeyCode::Char('p'), c));

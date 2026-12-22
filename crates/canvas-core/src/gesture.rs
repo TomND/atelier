@@ -268,6 +268,7 @@ impl App {
         match self.space {
             Space::Notebook => crate::notebook::scroll(self, x, y, -rows),
             Space::Tasks => crate::tasks::scroll(self, x, y, -rows),
+            Space::Works => crate::works::scroll(self, x, y, -rows),
             Space::Canvas => {}
         }
     }
