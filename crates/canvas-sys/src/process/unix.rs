@@ -104,6 +104,26 @@ pub fn terminate_started(pid: u32, started: u64) -> bool {
     signal_started(pid, started, libc::SIGTERM).unwrap_or(false)
 }
 
+/// Whether no process of this number runs, and the system says so; `false`
+/// also when it does not tell (another user's process, perhaps one of ours
+/// that became root).
+pub fn ended(pid: u32) -> bool {
+    if !signallable(pid) {
+        return false;
+    }
+    // SAFETY: signal 0 on a checked pid only asks.
+    if unsafe { libc::kill(pid as i32, 0) } != 0 {
+        return io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    }
+    super::os::zombie(pid)
+}
+
+/// The value that the variable `name` had when `pid` started (`None`: not
+/// set, or not readable).
+pub fn started_with(pid: u32, name: &str) -> Option<String> {
+    super::os::environment(pid)?.iter().find_map(|line| Some(line.strip_prefix(name)?.strip_prefix('=')?.to_owned()))
+}
+
 /// Takes the end of the child `pid` when it has ended (an orphan that came to
 /// this process as its subreaper), so that it leaves the process table. Never
 /// for a child that a `std::process::Child` waits for.

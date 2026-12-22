@@ -24,6 +24,29 @@ pub fn is(pid: u32, identity: &str) -> bool {
     !identity.is_empty() && self::identity(pid).as_deref() == Some(identity)
 }
 
+/// What is known about the process that had an identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Life {
+    Runs,
+    /// It ended, or its number is another process's now.
+    Gone,
+    /// The system does not say it: whoever waits for its end waits on.
+    Unknown,
+}
+
+/// [`is`] for a decision that must not take "I cannot read it" for "it ended".
+pub fn life(pid: u32, identity: &str) -> Life {
+    if pid == 0 || identity.is_empty() {
+        return Life::Unknown;
+    }
+    match self::identity(pid) {
+        Some(now) if now == identity => Life::Runs,
+        Some(_) => Life::Gone,
+        None if super::ended(pid) => Life::Gone,
+        None => Life::Unknown,
+    }
+}
+
 /// Kills `pid` alone while it still is the process with `identity`; `false`
 /// when it is gone or another process now. The start time is read first, so
 /// the kill itself checks once more that the process is the one compared.
@@ -88,6 +111,40 @@ mod tests {
         assert_ne!(of_child.unwrap(), mine);
         assert!(!wrong, "another process's identity ends nothing");
         assert!(right);
+    }
+
+    #[test]
+    fn an_unknown_process_is_not_a_gone_one() {
+        let me = std::process::id();
+        assert_eq!((life(me, &identity(me).unwrap()), life(me, "1")), (Life::Runs, Life::Gone));
+        assert_eq!((life(0, "1"), life(me, "")), (Life::Unknown, Life::Unknown));
+        let mut child = child("rest");
+        let (pid, before) = (child.id(), identity(child.id()).unwrap());
+        assert_eq!(life(pid, &before), Life::Runs);
+        child.kill().unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        // Not reaped yet: a zombie on Unix, an open handle on Windows.
+        while life(pid, &before) != Life::Gone && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let unreaped = life(pid, &before);
+        child.wait().unwrap();
+        assert_eq!((unreaped, life(pid, &before)), (Life::Gone, Life::Gone));
+    }
+
+    /// The environment that a process started with (not on Windows).
+    #[cfg(unix)]
+    #[test]
+    fn the_start_environment_of_a_process() {
+        let mut child = std::process::Command::new("sleep").arg("20").env("CANVAS_TEST_NAME", "a value=1").spawn().unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut value = None;
+        while value.is_none() && Instant::now() < end {
+            value = crate::process::started_with(child.id(), "CANVAS_TEST_NAME");
+        }
+        let other = crate::process::started_with(child.id(), "CANVAS_TEST");
+        let _ = (child.kill(), child.wait());
+        assert_eq!((value.as_deref(), other), (Some("a value=1"), None));
     }
 
     #[test]

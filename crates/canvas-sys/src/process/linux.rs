@@ -84,6 +84,17 @@ pub fn process_argv(pid: u32) -> Option<Vec<String>> {
     Some(bytes.split(|&b| b == 0).map(|arg| String::from_utf8_lossy(arg).into_owned()).collect())
 }
 
+/// It ended, and its parent has not reaped it.
+pub fn zombie(pid: u32) -> bool {
+    stat(pid).is_some_and(|(_, fields)| matches!(fields.first().map(String::as_str), Some("Z" | "X" | "x")))
+}
+
+/// `NAME=value` lines that `pid` started with.
+pub fn environment(pid: u32) -> Option<Vec<String>> {
+    let bytes = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    Some(bytes.split(|&b| b == 0).map(|line| String::from_utf8_lossy(line).into_owned()).collect())
+}
+
 pub fn usage(pid: u32) -> super::Usage {
     // SAFETY: sysconf has no preconditions.
     let page = match unsafe { libc::sysconf(libc::_SC_PAGESIZE) } {
