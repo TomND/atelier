@@ -2017,6 +2017,7 @@ fn main_rows(sb: &Sandbox, gui: &mut Gui, rows: &mut Vec<Row>) {
     });
     spaces::rows(sb, gui, rows);
     skills::rows(sb, gui, rows);
+    works::rows(sb, gui, rows);
 }
 
 /// The new-session dialog (opened with `n` unless `opened`) with `name`
@@ -2256,6 +2257,7 @@ fn late_rows(sb: &Sandbox, rows: &mut Vec<Row>) {
 
     reports::late_rows(sb, rows);
     spaces::late_rows(sb, rows);
+    works::late_rows(sb, rows);
     visual::rows(sb, rows);
     layout::rows(sb, rows);
     subagents::rows(sb, rows);
@@ -2292,6 +2294,8 @@ pub(crate) mod reports;
 mod spaces;
 #[path = "parity_skills.rs"]
 mod skills;
+#[path = "parity_works.rs"]
+mod works;
 
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();

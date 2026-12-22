@@ -178,7 +178,7 @@ pub(super) fn asks_of<'a>(app: &'a App, todo: &str) -> impl Iterator<Item = &'a 
 pub(super) fn notes(app: &App, todo: &Todo) -> Vec<&'static str> {
     let Some(origin) = &todo.origin else { return Vec::new() };
     let asked = asks_of(app, &todo.id).next().is_some();
-    [(asked, "◆ a question for you"), (origin.new_text, "≠ new text"), (origin.missing, "? missing there")].into_iter().filter(|(on, _)| *on).map(|(_, words)| words).collect()
+    [(asked, "◆ a question for you"), (origin.new_text, "≠ new text"), (origin.same_id, "≠ two messages have this id"), (origin.missing, "? missing there")].into_iter().filter(|(on, _)| *on).map(|(_, words)| words).collect()
 }
 
 /// The source of a todo's ticket, as windows know it.

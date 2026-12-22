@@ -8,6 +8,9 @@
 //!   a report folder appears by an atomic rename, so readers (the
 //!   in-process backend of a local client, `report list`) never see half of one.
 //! - `state.json`: read state and reports refused after they were queued.
+//! - Reports of a connected factory: only a few reach the inbox
+//!   (`canvas_model::reports_route`); the others are filed as read, equal
+//!   alerts fold into one thread, and what nobody read for a week is archived.
 //! - `service.json`: the running service (the CLI waits for it to store a
 //!   report, or says "queued" at once when no service runs).
 //!
@@ -15,16 +18,18 @@
 //! newest [`KEEP_READ`]; unread ones are never removed automatically (a
 //! full inbox refuses new reports instead, loudly).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context as _, Result, bail};
 use canvas_model::bus::Routing;
 use canvas_model::reports::{
     self, Content, Format, KEEP_READ, KEEP_READ_DAYS, Link, MAX_BODY, MAX_UNREAD, Rejected, Report, SNAPSHOT_ITEMS, SUBMISSION_VERSION, Snapshot, Submission,
 };
+use canvas_model::reports_route::{self as route, Place, Wish, Wishes};
+use canvas_model::todos::{ActorKind, Level, TodoBook, WorkRefs};
 use serde::{Deserialize, Serialize};
 
 use crate::paths::now_ms;
@@ -66,6 +71,56 @@ struct State {
     read: BTreeMap<String, u64>,
     #[serde(default)]
     rejected: Vec<Rejected>,
+    /// Report id → when it was archived unread.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    archived: BTreeMap<String, u64>,
+    /// Thread of equal alerts → when it called last.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    called: BTreeMap<String, u64>,
+    /// What the person wants less of, or always.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    wishes: Wishes,
+}
+
+/// What the service knows of factories when it stores reports.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Context {
+    /// Group → its connected factory's key.
+    pub factories: BTreeMap<String, String>,
+    /// Session → the goal of the step it works on.
+    pub goals: BTreeMap<String, String>,
+    /// Requests that a person made.
+    pub asked: BTreeSet<String>,
+}
+
+impl Context {
+    pub fn of(factories: BTreeMap<String, String>, book: &TodoBook) -> Context {
+        let mut context = Context { factories, ..Context::default() };
+        for todo in &book.todos {
+            if todo.level == Level::Request && (todo.created_by.kind == ActorKind::Human || todo.requested_by.as_ref().is_some_and(|r| !r.person.is_empty())) {
+                context.asked.insert(todo.id.clone());
+            }
+            if let Some(session) = todo.claimed_by.as_ref().and_then(|c| c.by.session.clone())
+                && let Some(goal) = goal_of(book, &todo.id)
+            {
+                context.goals.insert(session, goal);
+            }
+        }
+        context
+    }
+}
+
+/// The goal a todo works for: itself or the nearest one above it.
+pub fn goal_of(book: &TodoBook, id: &str) -> Option<String> {
+    let mut at = book.todo(id)?;
+    // A book with a circle of parents ends the search too.
+    for _ in 0..32 {
+        if at.level == Level::Goal {
+            return Some(at.id.clone());
+        }
+        at = book.todo(at.parent.as_deref()?)?;
+    }
+    None
 }
 
 #[derive(Serialize, Deserialize)]
@@ -107,6 +162,7 @@ fn load(home: &Path) -> (Vec<Report>, State) {
     let state: State = std::fs::read(state_path(home)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     for report in &mut reports {
         report.read_ms = state.read.get(&report.id).copied().unwrap_or(0);
+        report.archived_ms = state.archived.get(&report.id).copied().unwrap_or(0);
     }
     (reports, state)
 }
@@ -115,20 +171,29 @@ fn sort(reports: &mut [Report]) {
     reports.sort_by(|a, b| b.created_ms.cmp(&a.created_ms).then_with(|| b.id.cmp(&a.id)));
 }
 
-fn snapshot_of(version: u64, reports: &[Report], rejected: &[Rejected]) -> Snapshot {
+fn snapshot_of(version: u64, reports: &[Report], state: &State) -> Snapshot {
+    // Filed and archived reports take only the room that the inbox leaves.
+    let mut shown: Vec<Report> = reports.iter().filter(|r| r.in_inbox()).chain(reports.iter().filter(|r| !r.in_inbox())).take(SNAPSHOT_ITEMS).cloned().collect();
+    sort(&mut shown);
     Snapshot {
         version,
-        reports: reports.iter().take(SNAPSHOT_ITEMS).cloned().collect(),
+        reports: shown,
         total: reports.len() as u32,
-        unread: reports.iter().filter(|r| r.unread()).count() as u32,
-        rejected: rejected.to_vec(),
+        unread: reports.iter().filter(|r| waits(r)).count() as u32,
+        rejected: state.rejected.clone(),
+        rules: state.wishes.clone(),
     }
+}
+
+/// It stands unread in the inbox.
+fn waits(report: &Report) -> bool {
+    report.unread() && report.in_inbox()
 }
 
 /// The inbox as stored now (`Request::Reports`; read only).
 pub fn read_snapshot(home: &Path) -> Snapshot {
     let (reports, state) = load(home);
-    snapshot_of(0, &reports, &state.rejected)
+    snapshot_of(0, &reports, &state)
 }
 
 /// One stored report's body (`Request::ReportContent`; read only).
@@ -145,6 +210,9 @@ pub fn content(home: &Path, id: &str) -> Result<Content> {
 #[derive(Debug, Default, PartialEq)]
 pub struct Ingested {
     pub stored: Vec<Report>,
+    /// Those of them that call the person (a filed report and an alert that
+    /// called a short time ago do not).
+    pub calls: Vec<Report>,
     pub rejected: Vec<Rejected>,
     /// Submissions that could not be written (kept for a later try): (id, why).
     pub failed: Vec<(String, String)>,
@@ -177,18 +245,21 @@ impl Store {
     pub fn open(home: &Path, now: u64) -> Self {
         let (reports, mut state) = load(home);
         state.read.retain(|id, _| reports.iter().any(|r| &r.id == id));
+        state.archived.retain(|id, _| reports.iter().any(|r| &r.id == id));
+        state.called.retain(|thread, _| reports.iter().any(|r| &r.thread == thread));
         let mut store = Store { home: home.to_owned(), reports, state, version: 1, retry: BTreeMap::new() };
         if let Ok(entries) = std::fs::read_dir(items_dir(home)) {
             for entry in entries.flatten().filter(|e| e.file_name().to_string_lossy().starts_with('.')) {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }
+        store.archive(now);
         store.retain(now);
         store
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        snapshot_of(self.version, &self.reports, &self.state.rejected)
+        snapshot_of(self.version, &self.reports, &self.state)
     }
 
     pub fn reports(&self) -> &[Report] {
@@ -196,7 +267,7 @@ impl Store {
     }
 
     fn unread(&self) -> usize {
-        self.reports.iter().filter(|r| r.unread()).count()
+        self.reports.iter().filter(|r| waits(r)).count()
     }
 
     fn save_state(&self) -> Result<()> {
@@ -222,7 +293,7 @@ impl Store {
     }
 
     /// Stores the reports waiting in the spool (oldest first).
-    pub fn ingest(&mut self, routing: &Routing, now: u64) -> Ingested {
+    pub fn ingest(&mut self, routing: &Routing, context: &Context, now: u64) -> Ingested {
         let mut done = Ingested::default();
         let spool = spool_dir(&self.home);
         let Ok(entries) = std::fs::read_dir(&spool) else { return done };
@@ -272,7 +343,8 @@ impl Store {
                 let _ = std::fs::remove_file(&file);
                 continue;
             }
-            let report = stored_report(&submission, routing, now);
+            let mut report = stored_report(&submission, routing, context, now);
+            let calls = self.route(&mut report, context, now);
             match self.write(&report, &submission.body) {
                 Ok(()) => {
                     let _ = std::fs::remove_file(&file);
@@ -282,6 +354,12 @@ impl Store {
                         Ok(Some(note)) => done.filed.push((report.id.clone(), Ok(note))),
                         Ok(None) => {}
                         Err(error) => done.filed.push((report.id.clone(), Err(format!("{error:#}")))),
+                    }
+                    if report.read_ms != 0 {
+                        self.state.read.insert(report.id.clone(), report.read_ms);
+                    }
+                    if calls {
+                        done.calls.push(report.clone());
                     }
                     self.reports.push(report.clone());
                     done.stored.push(report);
@@ -294,10 +372,75 @@ impl Store {
         }
         if done.changed() {
             sort(&mut self.reports);
+            self.archive(now);
             self.retain(now);
             self.changed();
         }
         done
+    }
+
+    /// Puts a report of a factory where it belongs: filed as read, or in the
+    /// inbox, an alert in the thread of its equals. Answers whether it calls
+    /// the person.
+    fn route(&mut self, report: &mut Report, context: &Context, now: u64) -> bool {
+        let wish = self.state.wishes.get(&route::wish_key(report)).copied();
+        let asked = !report.asked.is_empty() && context.asked.contains(&report.asked);
+        let read = now.max(1);
+        match route::place(report, asked, wish) {
+            Place::Filed => {
+                report.filed = true;
+                report.read_ms = read;
+                return false;
+            }
+            Place::Inbox(route::Why::Alert) => {}
+            Place::Inbox(_) => return true,
+        }
+        report.thread = route::alert_thread(report);
+        // One of them is unread at most: the newest.
+        let mut waited = false;
+        for earlier in self.reports.iter_mut().filter(|r| r.thread == report.thread && r.unread()) {
+            waited |= earlier.archived_ms == 0;
+            earlier.read_ms = read;
+            self.state.read.insert(earlier.id.clone(), read);
+        }
+        let calls = route::calls_again(self.state.called.get(&report.thread).copied().unwrap_or(0), now, wish);
+        if calls {
+            self.state.called.insert(report.thread.clone(), now);
+        } else if !waited {
+            report.read_ms = read;
+        }
+        calls
+    }
+
+    /// Inbox reports of factories that nobody read for a week leave the
+    /// inbox. Nothing is deleted. True when some did.
+    pub fn archive(&mut self, now: u64) -> bool {
+        let mut changed = false;
+        for report in self.reports.iter_mut().filter(|r| route::to_archive(r, now)) {
+            report.archived_ms = now;
+            self.state.archived.insert(report.id.clone(), now);
+            changed = true;
+        }
+        if changed {
+            self.changed();
+        }
+        changed
+    }
+
+    /// The person wants less of something, or always sees it (`None`: as the
+    /// rules say). It counts from the next report on.
+    pub fn wish(&mut self, key: &str, wish: Option<Wish>) -> bool {
+        let key = reports::clean_line(key, 200);
+        let before = self.state.wishes.get(&key).copied();
+        if key.is_empty() || before == wish || wish == Some(Wish::Unknown) {
+            return false;
+        }
+        match wish {
+            Some(wish) => self.state.wishes.insert(key, wish),
+            None => self.state.wishes.remove(&key),
+        };
+        self.changed();
+        true
     }
 
     /// Records a refused submission (for the waiting CLI and the inbox).
@@ -367,6 +510,7 @@ impl Store {
         }
         self.reports.retain(|r| !gone.contains(&r.id));
         self.state.read.retain(|id, _| !gone.contains(id));
+        self.state.archived.retain(|id, _| !gone.contains(id));
         // Refused ones can be dismissed the same way.
         let before = self.state.rejected.len();
         self.state.rejected.retain(|r| !ids.contains(&r.id));
@@ -377,17 +521,19 @@ impl Store {
     }
 
     /// Read reports older than [`KEEP_READ_DAYS`] or beyond the newest
-    /// [`KEEP_READ`] go; unread ones always stay. Answers the removed ids.
+    /// [`KEEP_READ`] go, and so do filed and archived ones beyond as many
+    /// more; unread ones of the inbox always stay. Answers the removed ids.
     pub fn retain(&mut self, now: u64) -> Vec<String> {
         let cutoff = now.saturating_sub(KEEP_READ_DAYS * 86_400_000);
-        let mut kept_read = 0;
+        let (mut kept_read, mut kept_filed) = (0, 0);
         let mut drop = Vec::new();
         for report in &self.reports {
-            if report.unread() {
+            if waits(report) {
                 continue;
             }
-            kept_read += 1;
-            if report.created_ms < cutoff || kept_read > KEEP_READ {
+            let kept = if report.in_inbox() { &mut kept_read } else { &mut kept_filed };
+            *kept += 1;
+            if report.created_ms < cutoff || *kept > KEEP_READ {
                 drop.push(report.id.clone());
             }
         }
@@ -400,7 +546,7 @@ impl Store {
 
 /// The stored form of a checked submission: its source resolved through the
 /// canvas's routing (the box's name and group when it is on the canvas).
-fn stored_report(s: &Submission, routing: &Routing, now: u64) -> Report {
+fn stored_report(s: &Submission, routing: &Routing, context: &Context, now: u64) -> Report {
     let fallback = |default: &str| -> String {
         let named = reports::clean_line(&s.source_name, 80);
         if named.is_empty() { default.to_owned() } else { named }
@@ -415,6 +561,17 @@ fn stored_report(s: &Submission, routing: &Routing, now: u64) -> Report {
     } else {
         (fallback("outside the canvas"), "external", String::new())
     };
+    let factory = if s.source.is_empty() && s.passive.is_empty() {
+        // The Keeper publishes without a session and names its factory.
+        context.factories.values().find(|key| **key == s.factory && !s.factory.is_empty()).cloned()
+    } else {
+        context.factories.get(&group).cloned()
+    };
+    // Work of an agent belongs to the goal of the step it has.
+    let mut work = s.work.clone();
+    if work.goal.is_empty() {
+        work.goal = context.goals.get(&s.source).cloned().unwrap_or_default();
+    }
     Report {
         id: s.id.clone(),
         title: reports::clean_title(&s.title),
@@ -434,7 +591,11 @@ fn stored_report(s: &Submission, routing: &Routing, now: u64) -> Report {
         preview: reports::preview(s.format, &s.body),
         size: s.body.len() as u64,
         read_ms: 0,
-        work: s.work.clone(),
+        work,
+        asked: reports::clean_line(&s.asked, 80),
+        factory: factory.unwrap_or_default(),
+        filed: false,
+        archived_ms: 0,
     }
 }
 
@@ -488,8 +649,11 @@ pub struct PublishArgs {
     pub session: Option<String>,
     pub thread: Option<String>,
     pub source: Option<String>,
-    /// `--goal`, `--round`, `--loop` (empty: from the step being worked on).
-    pub work: canvas_model::todos::WorkRefs,
+    pub goal: Option<String>,
+    pub loop_id: Option<String>,
+    pub round: Option<String>,
+    /// The request of a person that it answers.
+    pub asked: Option<String>,
 }
 
 /// What became of a published report.
@@ -497,6 +661,8 @@ pub struct PublishArgs {
 pub enum Outcome {
     /// In the inbox now.
     Stored { id: String, title: String },
+    /// Stored, but not in the inbox (why).
+    Filed { id: String, title: String, why: String },
     /// Kept in the spool until a service stores it (why it was not stored yet).
     Queued { id: String, title: String, why: String, file: PathBuf },
 }
@@ -505,6 +671,7 @@ impl Outcome {
     pub fn describe(&self) -> String {
         match self {
             Outcome::Stored { id, title } => format!("Report stored in the Atelier inbox: “{title}” ({id}). It shows as unread in Reports."),
+            Outcome::Filed { id, title, why } => format!("Report filed: “{title}” ({id}). {why}"),
             Outcome::Queued { id, title, why, file } => format!(
                 "Report queued, not stored yet: “{title}” ({id}). {why}; it is kept in {} and appears in Reports when the service takes it (check with `atelier report list`).",
                 file.display()
@@ -560,13 +727,56 @@ pub struct Identity {
     pub passive: String,
     /// `AUTOMATION_NAME`: a scheduled automation's name (a fallback source name).
     pub automation: String,
+    /// What a worker of a factory works on (`ATELIER_WORKS`, `ATELIER_STEP`,
+    /// `ATELIER_LOOP`, `ATELIER_ROUND`).
+    pub factory: String,
+    pub step: String,
+    pub loop_id: String,
+    pub round: String,
 }
 
 impl Identity {
     pub fn from_env() -> Self {
         let env = |name: &str| canvas_common::env::var(name).map(|v| v.trim().to_owned()).unwrap_or_default();
-        Identity { session: env("ATELIER_SESSION"), passive: env("ATELIER_PASSIVE"), automation: env("AUTOMATION_NAME") }
+        use canvas_model::works::{ENV_LOOP, ENV_ROUND, ENV_STEP, ENV_WORKS};
+        Identity {
+            session: env("ATELIER_SESSION"),
+            passive: env("ATELIER_PASSIVE"),
+            automation: env("AUTOMATION_NAME"),
+            factory: env(ENV_WORKS),
+            step: env(ENV_STEP),
+            loop_id: env(ENV_LOOP),
+            round: env(ENV_ROUND),
+        }
     }
+}
+
+/// What a report or an ask belongs to: the options (`none`: nothing), else
+/// what this session works on ([`crate::work_context`]). A goal that no todo
+/// book has is refused.
+pub fn work_refs(home: &Path, who: &Identity, goal: Option<&str>, loop_id: Option<&str>, round: Option<&str>) -> Result<WorkRefs> {
+    use canvas_model::works::{ENV_LOOP, ENV_STEP};
+    let given = |option: Option<&str>| option.map(str::trim).unwrap_or_default().to_owned();
+    let env = |name: &str| match name {
+        ENV_STEP => Some(who.step.clone()),
+        ENV_LOOP => Some(who.loop_id.clone()),
+        "ATELIER_SESSION" => Some(who.session.clone()),
+        _ => None,
+    };
+    let (goal, round) = (given(goal), given(round));
+    let mut work = crate::work_context::resolve(home, WorkRefs { goal: goal.clone(), loop_id: given(loop_id), round: round.clone() }, &env);
+    if work.round.is_empty() && round.is_empty() {
+        work.round = who.round.clone();
+    }
+    let books = || crate::todos_cli::stored_books(home);
+    if goal.is_empty() && work.goal.is_empty() && !(who.step.is_empty() && who.session.is_empty()) {
+        // The step may be on another canvas than the one opened last.
+        let claimed = |b: &TodoBook| b.claimed_by_session(&who.session).map(|t| t.id.clone());
+        work.goal = books().iter().find_map(|b| goal_of(b, &who.step).or_else(|| goal_of(b, &claimed(b)?))).unwrap_or_default();
+    } else if !goal.is_empty() && !work.goal.is_empty() && !books().iter().any(|b| b.todo(&work.goal).is_some_and(|t| t.level == Level::Goal)) {
+        bail!("--goal {}: there is no goal with this id (list them with `atelier todo list`)", work.goal);
+    }
+    Ok(work)
 }
 
 /// Checks a report, spools it for the service and, when the service runs,
@@ -600,6 +810,7 @@ pub fn publish(home: &Path, args: PublishArgs, who: &Identity, wait: Duration) -
     let kind = args.kind.as_deref().map(|k| k.trim().to_ascii_lowercase()).unwrap_or_else(|| "info".into());
     reports::check_kind(&kind)?;
     let links: Vec<Link> = args.links.iter().map(|l| reports::parse_link(l)).collect::<Result<_>>()?;
+    let work = work_refs(home, who, args.goal.as_deref(), args.loop_id.as_deref(), args.round.as_deref())?;
     let now = now_ms();
     let submission = Submission {
         version: SUBMISSION_VERSION,
@@ -616,7 +827,9 @@ pub fn publish(home: &Path, args: PublishArgs, who: &Identity, wait: Duration) -
         pr: args.pr.clone().map(|p| p.trim().to_owned()).unwrap_or_default(),
         links,
         thread: args.thread.clone().map(|t| t.trim().to_owned()).unwrap_or_default(),
-        work: crate::work_context::resolve(home, args.work.clone(), &crate::work_context::env),
+        work,
+        asked: args.asked.clone().map(|a| a.trim().to_owned()).unwrap_or_default(),
+        factory: String::new(),
     };
     submission.validate()?;
     let file = spool(home, &submission)?;
@@ -629,7 +842,11 @@ pub fn publish(home: &Path, args: PublishArgs, who: &Identity, wait: Duration) -
     let deadline = Instant::now() + wait;
     loop {
         if stored.is_file() {
-            return Ok(Outcome::Stored { id, title });
+            let meta = std::fs::read(&stored).ok().and_then(|b| serde_json::from_slice::<Report>(&b).ok());
+            return Ok(match meta.filter(|r| r.filed) {
+                Some(report) => Outcome::Filed { id, title, why: why_filed(&report) },
+                None => Outcome::Stored { id, title },
+            });
         }
         if let Ok(bytes) = std::fs::read(&answer) {
             let _ = std::fs::remove_file(&answer);
@@ -641,6 +858,17 @@ pub fn publish(home: &Path, args: PublishArgs, who: &Identity, wait: Duration) -
             return Ok(Outcome::Queued { id, title, why, file });
         }
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Why a factory's report is not in the inbox, for the agent that published it.
+fn why_filed(report: &Report) -> String {
+    let place = [("goal", &report.work.goal), ("loop", &report.work.loop_id), ("round", &report.work.round)].into_iter().find(|(_, id)| !id.is_empty());
+    let place = place.map_or("It is on the factory's Outbox page".to_owned(), |(what, id)| format!("It is with the {what} {id}"));
+    if report.asked.is_empty() {
+        format!("{place}. Only the brief, alerts and reports a person asked for (--asked REQUEST) go to the inbox.")
+    } else {
+        format!("{place}. --asked {}: no person made a request with this id, so it did not go to the inbox.", report.asked)
     }
 }
 
@@ -675,6 +903,9 @@ pub struct Notice {
     pub pr: String,
     pub links: Vec<Link>,
     pub thread: String,
+    /// The factory it is from (the Keeper's: a brief has the thread
+    /// `reports_route::brief_thread`).
+    pub factory: String,
 }
 
 /// Spools a [`Notice`] (cleaned to fit the inbox's rules).
@@ -696,7 +927,8 @@ pub fn notice(home: &Path, notice: Notice, now: u64) -> Result<String> {
         pr: if reports::parse_link(&format!("PR={}", notice.pr)).is_ok() { notice.pr } else { String::new() },
         links,
         thread: notice.thread.chars().take(120).collect(),
-        work: Default::default(),
+        factory: notice.factory,
+        ..Default::default()
     };
     submission.validate()?;
     spool(home, &submission)?;
@@ -811,7 +1043,7 @@ mod tests {
         assert!(list(&home, false, 10).unwrap().contains("2 queued"));
         // The service starts later and takes both.
         let mut store = Store::open(&home, now_ms());
-        let done = store.ingest(&routing(), now_ms());
+        let done = store.ingest(&routing(), &Context::default(), now_ms());
         assert_eq!(done.stored.len(), 2, "{done:?}");
         assert!(std::fs::read_dir(spool_dir(&home)).unwrap().count() == 0, "the spool is empty again");
         let snapshot = store.snapshot();
@@ -836,7 +1068,7 @@ mod tests {
         let service = std::thread::spawn(move || {
             let mut store = Store::open(&ingest_home, now_ms());
             for _ in 0..250 {
-                store.ingest(&routing(), now_ms());
+                store.ingest(&routing(), &Context::default(), now_ms());
                 let snapshot = store.snapshot();
                 if snapshot.total >= 1 && !snapshot.rejected.is_empty() {
                     break;
@@ -878,7 +1110,7 @@ mod tests {
         let old = submit(now - 40 * day, "old");
         let older_unread = submit(now - 90 * day, "old but unread");
         let fresh = submit(now - day, "fresh");
-        assert_eq!(store.ingest(&routing(), now).stored.len(), 3);
+        assert_eq!(store.ingest(&routing(), &Context::default(), now).stored.len(), 3);
         assert_eq!(store.reports()[0].source_kind, "passive");
         assert_eq!(store.reports()[0].source_name, "Rollout tracker");
         assert!(store.mark(&[old.clone(), fresh.clone()], true, now));
@@ -906,9 +1138,149 @@ mod tests {
         let s = Submission { version: SUBMISSION_VERSION, id: reports::new_id(5), title: "one more".into(), format: Format::Message, kind: "info".into(), body: "x".into(), ..Default::default() };
         std::fs::create_dir_all(spool_dir(&home)).unwrap();
         std::fs::write(spool_dir(&home).join(format!("{}.json", s.id)), serde_json::to_vec(&s).unwrap()).unwrap();
-        let done = store.ingest(&Routing::default(), 2_000);
+        let done = store.ingest(&Routing::default(), &Context::default(), 2_000);
         assert!(done.stored.is_empty() && done.rejected[0].reason.contains("unread reports (at most 1000)"), "{done:?}");
         assert_eq!(store.reports().len(), MAX_UNREAD, "nothing was dropped");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// The group of `routing()`'s session box-1 as a connected factory.
+    fn factory() -> Context {
+        let group = routing().members["box-1"].clone();
+        Context { factories: [(group, "paint".to_owned())].into(), asked: ["PA-7".to_owned()].into(), ..Context::default() }
+    }
+
+    fn spool_with(home: &Path, id_ms: u64, change: impl FnOnce(&mut Submission)) -> String {
+        let mut s = Submission { version: SUBMISSION_VERSION, id: reports::new_id(id_ms), title: "Work".into(), format: Format::Message, kind: "info".into(), body: "Work".into(), created_ms: id_ms, source: "box-1".into(), ..Default::default() };
+        change(&mut s);
+        spool(home, &s).unwrap();
+        s.id
+    }
+
+    #[test]
+    fn a_factorys_reports_are_filed_unless_a_person_asked() {
+        let home = home("factory");
+        let day = 86_400_000;
+        let now = 100 * day;
+        let mut store = Store::open(&home, now);
+        let plain = spool_with(&home, now, |_| {});
+        let asked = spool_with(&home, now + 1, |s| s.asked = "PA-7".into());
+        let claimed = spool_with(&home, now + 2, |s| s.asked = "PA-8".into());
+        let outside = spool_with(&home, now + 3, |s| s.source = String::new());
+        let sneaky = spool_with(&home, now + 4, |s| {
+            s.thread = "brief:paint".into();
+            s.factory = "paint".into();
+        });
+        let brief = spool_with(&home, now + 5, |s| {
+            s.source = String::new();
+            s.thread = "brief:paint".into();
+            s.factory = "paint".into();
+        });
+        let done = store.ingest(&routing(), &factory(), now);
+        assert_eq!(done.stored.len(), 6, "{done:?}");
+        assert_eq!(done.calls.iter().map(|r| r.id.clone()).collect::<Vec<_>>(), [asked.clone(), outside.clone(), brief.clone()]);
+        let snapshot = store.snapshot();
+        assert_eq!((snapshot.total, snapshot.unread), (6, 3));
+        for id in [&plain, &claimed, &sneaky] {
+            let report = snapshot.reports.iter().find(|r| &r.id == id).unwrap();
+            assert!(report.filed && !report.unread(), "{id}: an older client shows it as read");
+            if *id == claimed {
+                assert!(why_filed(report).contains("no person made a request"), "{}", why_filed(report));
+            }
+        }
+        // Kept after a restart; the unread ones go to the archive after a week, the one from outside stays.
+        let store = Store::open(&home, now + 7 * day);
+        let snapshot = store.snapshot();
+        assert_eq!(snapshot.unread, 1);
+        assert!(snapshot.reports.iter().filter(|r| r.archived_ms > 0).map(|r| &r.id).eq([&brief, &asked]));
+        assert!(Store::open(&home, now + 7 * day).snapshot().reports.iter().find(|r| r.id == outside).unwrap().in_inbox());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn twenty_nine_equal_alerts_are_one_row() {
+        let home = home("alerts");
+        let hour = 3_600_000;
+        let now = 1_000 * hour;
+        let mut store = Store::open(&home, now);
+        let alert = |home: &Path, at: u64, n: u64| spool_with(home, at, |s| { s.kind = "alert".into(); s.title = format!("Disk {} % full", 70 + n); });
+        let mut calls = 0;
+        for n in 0..29 {
+            alert(&home, now + n, n);
+            calls += store.ingest(&routing(), &factory(), now + n).calls.len();
+        }
+        let snapshot = store.snapshot();
+        assert_eq!((calls, snapshot.total, snapshot.unread), (1, 29, 1), "one call, one unread row");
+        assert!(snapshot.reports.iter().all(|r| r.thread == snapshot.reports[0].thread && r.thread.starts_with("alert:")));
+        assert!(snapshot.reports[0].unread(), "the newest");
+        // Read: the same alert is silent for a day, then it calls again. A restart does not change that.
+        store.mark_all_read(now + hour);
+        let mut store = Store::open(&home, now + hour);
+        alert(&home, now + 2 * hour, 1);
+        assert_eq!((store.ingest(&routing(), &factory(), now + 2 * hour).calls.len(), store.snapshot().unread), (0, 0));
+        alert(&home, now + 25 * hour, 1);
+        assert_eq!((store.ingest(&routing(), &factory(), now + 25 * hour).calls.len(), store.snapshot().unread), (1, 1));
+        // "Less of this" never hides an alert: it calls once a week.
+        let key = route::wish_key(&store.snapshot().reports[0]);
+        assert!(store.wish(&key, Some(Wish::Less)) && !store.wish(&key, Some(Wish::Less)));
+        store.mark_all_read(now + 26 * hour);
+        alert(&home, now + 60 * hour, 1);
+        let done = store.ingest(&routing(), &factory(), now + 60 * hour);
+        assert!(done.calls.is_empty() && !done.stored[0].filed);
+        alert(&home, now + 200 * hour, 1);
+        assert_eq!(store.ingest(&routing(), &factory(), now + 200 * hour).calls.len(), 1);
+        assert_eq!(store.snapshot().rules.get(&key), Some(&Wish::Less));
+        assert!(store.wish(&key, None) && store.snapshot().rules.is_empty());
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_wish_changes_where_the_next_report_goes() {
+        let home = home("wish");
+        let mut store = Store::open(&home, 1_000);
+        spool_with(&home, 1_000, |s| s.work.loop_id = "nightly".into());
+        store.ingest(&routing(), &factory(), 1_000);
+        assert!(store.reports()[0].filed);
+        assert!(store.wish("paint/loop:nightly", Some(Wish::Always)));
+        spool_with(&home, 2_000, |s| s.work.loop_id = "nightly".into());
+        assert_eq!(store.ingest(&routing(), &factory(), 2_000).calls.len(), 1);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn an_old_meta_json_loads_and_new_fields_are_only_written_when_set() {
+        let old = r#"{"id":"0001-x","title":"T","format":"message","kind":"info","created_ms":5,"stored_ms":5}"#;
+        let report: Report = serde_json::from_str(old).unwrap();
+        assert!(report.in_inbox() && report.factory.is_empty() && report.unread());
+        let text = serde_json::to_string(&report).unwrap();
+        for new in ["factory", "asked", "filed", "archived_ms", "goal", "\"loop\""] {
+            assert!(!text.contains(new), "{new}: {text}");
+        }
+    }
+
+    #[test]
+    fn an_agent_on_a_step_gets_its_goal() {
+        use canvas_model::todos::{Actor, Claim, Todo};
+        let home = home("goal");
+        let canvas = "0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f";
+        assert!(crate::doc::valid_canvas_id(canvas));
+        let goal = Todo { id: "PA-1".into(), level: Level::Goal, ..Todo::default() };
+        let step = Todo { id: "PA-2".into(), level: Level::Step, parent: Some("PA-1".into()), claimed_by: Some(Claim { by: Actor::agent("box-1", ""), ms: 1 }), ..Todo::default() };
+        let other = Todo { id: "PA-3".into(), level: Level::Goal, ..Todo::default() };
+        let book = TodoBook { todos: vec![goal, step, other], ..TodoBook::default() };
+        let path = crate::todos_cli::book_path(&home, canvas);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, serde_json::to_string(&book).unwrap()).unwrap();
+        let on_step = Identity { session: "box-1".into(), ..Default::default() };
+        assert_eq!(work_refs(&home, &on_step, None, None, None).unwrap().goal, "PA-1");
+        assert_eq!(work_refs(&home, &on_step, Some("PA-3"), None, None).unwrap().goal, "PA-3", "the option wins");
+        let worker = Identity { step: "PA-2".into(), loop_id: "nightly".into(), ..Default::default() };
+        let work = work_refs(&home, &worker, None, None, Some("r1")).unwrap();
+        assert_eq!((work.goal.as_str(), work.loop_id.as_str(), work.round.as_str()), ("PA-1", "nightly", "r1"));
+        let error = work_refs(&home, &on_step, Some("PA-99"), None, None).unwrap_err().to_string();
+        assert!(error.starts_with("--goal PA-99: there is no goal with this id"), "{error}");
+        assert!(work_refs(&home, &on_step, Some("PA-2"), None, None).is_err(), "a step is no goal");
+        assert_eq!(Context::of(BTreeMap::new(), &book).goals.get("box-1").map(String::as_str), Some("PA-1"));
         let _ = std::fs::remove_dir_all(home);
     }
 
@@ -943,7 +1315,7 @@ mod tests {
         let message = spool_one(&home, Format::Message, "PR 7 merged", "PR 7 merged", "box-1");
         let outside = spool_one(&home, Format::Markdown, "External", "# External\n", "");
         let mut store = Store::open(&home, now_ms());
-        let done = store.ingest(&routing, now_ms());
+        let done = store.ingest(&routing, &Context::default(), now_ms());
         let after = crate::bus::Local::now().date();
         assert_eq!(done.stored.len(), 5, "{done:?}");
         let filed: Vec<(&str, PathBuf)> = done.filed.iter().map(|(id, note)| (id.as_str(), note.clone().unwrap())).collect();
@@ -969,7 +1341,7 @@ mod tests {
         std::fs::write(&blocker, "a file").unwrap();
         routing.groups[0].folder = Some(blocker.join("sub").display().to_string());
         let stuck = spool_one(&home, Format::Markdown, "Still stored", "x", "box-1");
-        let done = store.ingest(&routing, now_ms());
+        let done = store.ingest(&routing, &Context::default(), now_ms());
         assert_eq!(done.stored.len(), 1);
         assert!(matches!(&done.filed[..], [(id, Err(why))] if *id == stuck && why.contains("cannot create")), "{done:?}");
         assert!(store.snapshot().reports.iter().any(|r| r.id == stuck));

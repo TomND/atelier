@@ -418,7 +418,7 @@ defaults:
 | `ClientMsg::Routing` (`bus::Routing`) | `notebook_root` (the canvas setting, trimmed; absent for the default) for `atelier note` and report filing | ignores it |
 | `ClientPrefs` | `space` (`notebook` or `tasks`; absent: the canvas) | — (the client's own file) |
 | `Request` / `Response` | the ten notebook requests and their answers, appended at the end of the enums; `NotebookList::root` and `NoteWrite::base` may be left out (`None`) | answers "does not support this request (update it)"; the explorer says the notebook is not available |
-| `ClientMsg::Bus` | `{"action": "todos", "op": <TodoOp>}` from windows and phones (`todos::client_action`), applied at once (not on the bus loop's next pass) as you; then every client gets the new book. A refusal goes back to that client only, as `ServiceMsg::Error { id: None, message: "Todo change refused: …" }` followed by the book as it is (its optimistic change is undone); an operation the service cannot read is refused the same way | ignores unknown actions |
+| `ClientMsg::Bus` | `{"action": "todos", "op": <TodoOp>}` from windows and phones (`todos::client_action`), applied at once (not on the bus loop's next pass) as you, on the book of the canvas opened last (the one every client is shown); with `"canvas": ID` (the Factory space sends it) it is refused when that is another canvas; then every client gets the new book. A refusal goes back to that client only, as `ServiceMsg::Error { id: None, message: "Todo change refused: …" }` followed by the book as it is (its optimistic change is undone); an operation the service cannot read is refused the same way | ignores unknown actions |
 | bus inbox | requests `{"type": "canvas.todo", "source": <session>, "data": {"op": …, "request": <uuid>, "bot": <automation>, "via": {"as_me": <bool>, "cwd": <folder>, "terminal": <bool>}}}` (`atelier todo …`; without `via`: a command without a name), intercepted by the bus loop, never routed to agents, applied as their sender; a session not on the routed canvas is refused | routes it as an ordinary event nobody subscribes to; the command then says the change is handed over |
 | `<home>/bus/answers/<request>.json` | `{ok, message, state: "applied" \| "refused", data}`; `data` is the `--format json` answer (`{"schemaVersion": 1, "kind": "todo-change", "ok", "message", "warnings", "id", "created", "changed"}` plus the `todo` or `board` it names). `data` is optional: `pr` and `review` answers leave it out | — |
 | `ServiceMsg::Bus` (`bus::Snapshot`) | `todos`: the routed canvas's whole `TodoBook` | absent from older services and while the routed canvas has no id: Tasks shows "Waiting for the todo boards from the service…" |
@@ -552,13 +552,13 @@ an argument or an instruction.
 | `ServiceMsg::Works` | `Msg::Answer {request, ok, message}` to that window (only with `CAP_WORKS`) | is not sent |
 | `ServiceMsg::Bus` (`bus::Snapshot`) | `sources`: one `SourceSummary` for each source of the routed canvas, with its open questions (`asks`); absent without one | ignores it |
 | `Request` / `Response` | `SourceTickets` (the newest 100 open and every linked ticket, without text and comments), `SourceTicket` (one whole; `words` is the digest that `take_text` and `keep_text` send back). Both read the store: looking causes no call to the source | answers "does not support this request (update it)" |
-| `Todo` | `origin` (source, ticket, its lasting id `uid`, the state both sides had, `offered`, `missing`, `not_sent`, `new_text`), `requested_by` (`via`: who handed the words over), `suggestion` | leaves them out |
+| `Todo` | `origin` (source, ticket, its lasting id `uid`, the state both sides had, `offered`, `missing`, `not_sent`, `new_text`, `same_id`), `requested_by` (`via`: who handed the words over), `suggestion` | leaves them out |
 | bus inbox | `{"type": "canvas.intake", "data": {"source", "id", "person", "link", "text", "request"}}` (`atelier intake add`), answered in `<home>/bus/answers/`. Only these fields are read | an ordinary event nobody subscribes to |
 
 **The store** is `<home>/canvas-agents/<canvas id>/sources/`: `config.json`
 (what is connected, the switches), `<source id>.json` (tickets and how far
 they are read), `outbox.json` (what waits to be sent back) and `intake.json`
-(the message ids that were taken). Files are written whole, only when something
+(the messages that were taken: id, digest and todo). Files are written whole, only when something
 in them changed, and never with the hub's lock held. A file of a newer
 version, or one that cannot be read, is never written and its source stops.
 
@@ -591,6 +591,21 @@ it is posted: after a stop at any point there is one comment. It has no link:
 a link can be private although its address looks public. For links a person
 approves the exact text in an ask (`propose_comment`), for one comment.
 
+**Each end and its public sentence** (`link::stand_of`, `link::End`; a new
+status or resolution does not compile without its row):
+
+| The request | The ticket | The one comment |
+|---|---|---|
+| done | done | Done. The request for this ticket was closed. |
+| canceled | declined | Closed. The request for this ticket will not be done. |
+| declined | declined | Declined. The request for this ticket was closed. |
+| obsolete | declined | Closed. The request for this ticket is not needed any more. |
+| canceled, the book does not say why | declined | Closed. The request for this ticket ended without a result. |
+| joined with another one (*Merge*, a duplicate) that is open | stays open | none |
+| joined with another one that ended | as that one | This ticket was joined with another request. + the sentence of that one |
+| a duplicate, but nobody knows of which one | stays open | none |
+| deleted, or its source is removed | stays as it is | none |
+
 **Questions.** What only a person can decide (two states, the exact text of a
 comment) is kept with its source as a `NewAsk` and shown in Tasks. Its key
 stands for the exact text or the two states, so an answer (`answer`) counts
@@ -601,8 +616,12 @@ only for what the person saw. A question that is out of date goes by itself.
 a title or a text. The mark and the quote that agents read come from
 `todos::outside` only, also in the input of the sorting agent.
 
-**The intake.** A message becomes one proposal by a bot; the same id is the
-same message, also after its proposal was deleted. `via` always says who handed
+**The intake.** A message becomes one proposal by a bot. The same id with the
+same words from the same sender is the same message, also after its proposal
+was deleted. Any program can send an id first, so other words or another sender
+under a known id make a proposal of their own: nothing is left out. All of them
+get a mark (`origin.same_id`), and a connected chat shows a point with
+*I looked at them*. `via` always says who handed
 it over (the session, or "a program on this computer"), and a session's message
 is that agent's proposal, not the chat's. The bus event says who asked and who
 handed it over, not the words. At most 200 of one chat
@@ -671,12 +690,12 @@ The contracts of factories (design:
 [superpowers/specs/2026-12-21-factory-design.md](superpowers/specs/2026-12-21-factory-design.md)).
 **Types here, behaviour in the service:** `canvas_model::works` and
 `canvas_model::todos` are pure data with checks and texts, the same for
-every client; what a factory does is in `canvas-agents`. The service does not
-send pages or act on requests yet.
+every client; what a factory does is in `canvas-agents`. The service sends
+pages; it does not act on requests yet.
 
 | Where | Addition | An older peer |
 |---|---|---|
-| `ServiceMsg::Works { json }` | `works::Msg`: `{"kind": "page", …}` (`WorksPage`: every factory of `canvas`, a small projection, never the stores; a window ignores the page of another canvas) or `{"kind": "answer", "request", "ok", "message"}` to the window that asked. A page waiting in a client's outbox is replaced by a newer one; an answer never is | a client without `CAP_WORKS` gets none and stays connected |
+| `ServiceMsg::Works { json }` | `works::Msg`: `{"kind": "page", …}` (`WorksPage`: every factory of `canvas`, a small projection, never the stores; each window gets the page of its own canvas, `more` counts the groups that did not fit; a page of another canvas marks the one shown as old) or `{"kind": "answer", "request", "ok", "message"}` to the window that asked. A page waiting in a client's outbox is replaced by a newer one; an answer never is | a client without `CAP_WORKS` gets none and stays connected |
 | `ClientMsg::Bus` | `{"action": "works", "request": <uuid>, "op": <works::Op>}` and `{"action": "sources", "request": <uuid>, "op": <works::SourceOp>}` | ignores unknown actions |
 | `Request` / `Response` | `SourceTickets { canvas, source }` and `SourceTicket { canvas, source, key }`, with answers of the same names | answers "does not support …" (this one too, until sources are there) |
 | `bus::Snapshot` | `rounds` (`RoundSummary`), `sources` (`SourceSummary`; absent: no sources) | absent |
@@ -693,6 +712,35 @@ the change), another one's from its file. One lock covers every book, so a
 canvas opened meanwhile reads the change. Every book is read by one function,
 `Hub::load_book`, open or not: a migration belongs there. A refusal, a book of a newer version
 or one that cannot be read changes nothing.
+
+**The page** (`service/works_page.rs`): the thread `works-page` looks every 2 s
+while a client with `CAP_WORKS` is there (and at once on `wake`). It takes what
+each factory gives (`works::page_inputs`) and, for a group without one, its
+sessions, passive agents and automations; cuts every list to its limit with the
+total beside it; reads tiles and rules (only files inside the group's folder,
+again only when size or time changed); and keeps the JSON under 512 KiB. A page
+goes out when something changed, at most every 500 ms, and at most once a minute
+when only times moved. `.canvas/factory.yaml` of a group that is no factory comes
+as `unconnected`. HTML tiles and pictures are read by the client with `ReadBytes`
+when they are on its screen, once for each version.
+
+**Questions of sources** stay in their source's store and also stand on the page
+(`works_page::source_needs`): on the page of the first group, connected factories
+first, whose todos have the ask's request; one whose `key` the Keeper has among
+its asks too is not shown twice. `NeedView::choices_only` says that such a
+question takes no note and no question back. Its answer is `works` `answer` with
+the ask's key (`source:…`) as `need`: `works_page::action` takes these, refuses
+one for a group of another canvas or for a question that changed (`rev`), and
+settles it as Tasks does (`sources::link::answered`).
+
+**Questions of agents**: `atelier ask` posts the inbox event `canvas.ask` (`{"op":
+"new" \| "list" \| "show" \| "withdraw", …}`), as `atelier todo` does.
+
+**Reports of a factory** (`canvas_model::reports_route`): for a connected factory
+the inbox takes the brief, asked reports, alerts (one call for one alert) and what
+the person always wants; the rest is stored with `filed`, already read. The
+person's rules are bus requests: `{"action": "reports", "op": "wish", "key",
+"wish": "less" \| "always" \| null}`.
 
 Clients keep the last page in `App::works` (`page`, `arrived`,
 `service_now()`: the service's clock, for ages). `Action::OpenWorks` selects
@@ -1047,6 +1095,8 @@ connections and counts the processes.
   `the_inbox_reaches_clients_that_show_it_and_read_state_is_the_services`
   checks that only `CAP_REPORTS` clients get `ServiceMsg::Reports` and that a
   read by one client reaches the other.
+  `the_factory_page_reaches_only_clients_that_show_it` does the same for
+  `CAP_WORKS` and `ServiceMsg::Works`.
   `skill_sources_answer_the_same_locally_and_remotely` lists a temporary
   repository's project skills, a group skill folder (and a missing one), the
   canvas plugin the service wrote and a canvas library both ways.

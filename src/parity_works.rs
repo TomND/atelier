@@ -1,0 +1,162 @@
+//! The parity suite's checks of the Factory space on the sandbox canvas
+//! (rows 66, 66b, 66c): the sandbox's group has a `factory.yaml` that nobody
+//! approved, so the page shows the group's own work and offers the file. No
+//! factory runs in the sandbox; a page with one is in the self-test (the
+//! demo's) and in the snapshots `works-*`. Row 66b gives the window an invented
+//! page with an HTML tile, as the service would send it.
+
+use std::io::ErrorKind;
+use std::net::TcpListener;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
+
+use super::{Gui, Kind, Row, Sandbox, check, check_kind};
+use crate::selftest::{SIDEBAR, Ui};
+
+fn launches(sb: &Sandbox) -> usize {
+    std::fs::read_to_string(sb.instance.log_path()).unwrap_or_default().matches("launched ").count()
+}
+
+fn write_file(sb: &Sandbox) -> Result<()> {
+    let dir = sb.group_folder.join(".canvas");
+    std::fs::create_dir_all(&dir)?;
+    // A program that would be seen in the service's log if anything started it.
+    std::fs::write(dir.join("factory.yaml"), "name: Parity factory\nagents:\n  writer: { program: claude, args: [], cwd: . }\n")?;
+    Ok(())
+}
+
+fn click_side(gui: &Gui, needle: &str) -> Result<()> {
+    let (x, y) = gui.driver.find_in(needle, SIDEBAR.0, SIDEBAR.1).with_context(|| format!("{needle:?} in the sidebar\n{}", gui.screen()))?;
+    gui.click((x as f64 + 0.5, y as f64 + 0.5), &[])
+}
+
+/// Every screen of the group's page, by click; nothing starts.
+fn screens(gui: &mut Gui) -> Result<()> {
+    gui.chord('4', &["ctrl"])?;
+    gui.wait("the Factory space with the group", 15, |t| t.contains("FACTORIES") && t.contains("not a factory yet"))?;
+    for (name, text) in [("Goals", "Goals"), ("Loops", "Loops"), ("Rules & skills", "RULES"), ("Outbox", "IN YOUR INBOX"), ("Health", "Health"), ("Needs you", "Nothing needs you."), ("Overview", "WENT WRONG")] {
+        click_side(gui, name)?;
+        gui.wait(&format!("the screen {name}"), 10, |t| t.contains(text))?;
+    }
+    gui.chord('v', &[])?;
+    gui.wait("the working view", 10, |t| t.contains("[ Working view ]"))?;
+    gui.chord('v', &[])?;
+    gui.wait("the calm view", 10, |t| t.contains("[ Calm ]"))
+}
+
+pub(super) fn rows(sb: &Sandbox, gui: &mut Gui, rows: &mut Vec<Row>) {
+    check(rows, "66", "New: the Factory space (Ctrl+4): a group's calm page and working view, every screen from the sidebar, a factory.yaml that waits for approval; looking starts nothing", "factory_page_calm_and_working", || {
+        write_file(sb)?;
+        let before = launches(sb);
+        gui.canvas_focus()?;
+        let result = screens(gui).and_then(|()| gui.wait("the file that waits", 15, |t| t.contains("approve")));
+        gui.chord('1', &["ctrl"])?;
+        result?;
+        std::thread::sleep(Duration::from_millis(500));
+        anyhow::ensure!(launches(sb) == before, "the Factory space started something");
+        Ok("eight screens, both views, the file offered, nothing launched".into())
+    });
+
+    let only = Kind::Only("GUI only: the TUI shows the page as text (snapshot works-tiles)");
+    check_kind(rows, "66b", "New: an HTML tile of a factory in the GUI's web view: its own styles inside the tile's frame; scripts never run, nothing is fetched; a dialog hides it", "factory_html_tile", only, || {
+        let result = html_tile(sb, gui);
+        // Back on the canvas whatever failed, without the invented page.
+        let _ = gui.canvas_focus();
+        let _ = gui.chord('1', &["ctrl"]);
+        let _ = gui.req(json!({ "cmd": "works", "page": {} }));
+        result
+    });
+}
+
+/// The web view's state once `ok`. The service sends its own page when
+/// something changes, so the invented one is given again until then.
+fn web_state(gui: &Gui, page: &Value, what: &str, ok: impl Fn(&Value) -> bool) -> Result<Value> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let given = gui.req(json!({ "cmd": "works", "page": page }))?;
+        anyhow::ensure!(given["ok"] == true, "the page: {given}");
+        std::thread::sleep(Duration::from_millis(150));
+        let state = gui.req(json!({ "cmd": "webview" }))?;
+        if ok(&state) {
+            return Ok(state);
+        }
+        anyhow::ensure!(Instant::now() < deadline, "timed out waiting for {what}: {state}\n{}", gui.screen());
+    }
+}
+
+fn html_tile(sb: &Sandbox, gui: &mut Gui) -> Result<String> {
+    // Anything the tile tried to fetch would reach this listener.
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    let file = sb.root.join("parity-tile.html");
+    std::fs::write(
+        &file,
+        format!(
+            r#"<html><head><title>Parity tile</title><style>h1{{color:#ff00ff}}</style></head><body><h1 id="t">Parity tile</h1>
+<script>document.title='SCRIPT-RAN';fetch('http://127.0.0.1:{port}/fetch')</script><img src="http://127.0.0.1:{port}/img.png" onerror="document.title='ONERROR-RAN'"></body></html>"#
+        ),
+    )?;
+    gui.canvas_focus()?;
+    gui.chord('4', &["ctrl"])?;
+    gui.wait("the Factory space", 15, |t| t.contains("FACTORIES"))?;
+    // The one that shows stays the one that shows: the page takes its key.
+    let shown = gui.wait_tree("the group's page", 15, |t| t["spaces"]["works"]["factory"].as_str().is_some_and(|f| !f.is_empty()))?;
+    let tile = json!({ "id": "page", "title": "Parity tile", "kind": "html", "source": "page.html", "path": file, "rev": "1", "body": { "is": "page" } });
+    let factory = json!({ "id": shown["spaces"]["works"]["factory"], "group": "g-parity", "name": "Paint app", "source": "group", "tiles": [tile] });
+    let page = json!({ "sent_ms": 60_000, "factories": [factory] });
+    web_state(gui, &page, "the page", |_| true)?;
+    if shown["spaces"]["works"]["working"] != true {
+        gui.chord('v', &[])?;
+    }
+    gui.wait_tree("the working view", 10, |t| t["spaces"]["works"]["working"] == true)?;
+    for _ in 0..30 {
+        if gui.tree()?["spaces"]["works"]["selected"] == "tile:page" {
+            break;
+        }
+        web_state(gui, &page, "the page", |_| true)?;
+        gui.key("Down", &[])?;
+    }
+    gui.wait_tree("the tile selected", 5, |t| t["spaces"]["works"]["selected"] == "tile:page")?;
+    // All of the tile is on screen (it is the last thing on the page).
+    gui.key("End", &[])?;
+    let is_tile = |s: &Value| s["report"].as_str().is_some_and(|r| r.starts_with("works/") && r.ends_with("/page/1"));
+    web_state(gui, &page, "the tile in the web view", |s| is_tile(s) && s["visible"] == true && s["loads"].as_u64().unwrap_or(0) >= 1)?;
+    let tree = gui.tree()?;
+    let side = |r: &Value, i: usize| r[i].as_f64().unwrap_or(-1.0);
+    let (pane, main) = (&tree["html"]["rect"], &tree["spaces"]["main"]);
+    anyhow::ensure!(side(pane, 0) > side(main, 0) && side(pane, 1) > side(main, 1) && side(pane, 0) + side(pane, 2) < side(main, 0) + side(main, 2) && side(pane, 1) + side(pane, 3) < side(main, 1) + side(main, 3), "the view {pane} is inside the page {main}");
+    let seen = gui.req(json!({ "cmd": "webview", "eval": "JSON.stringify({title: document.title, scripts: document.scripts.length, h1: document.getElementById('t').textContent, color: getComputedStyle(document.getElementById('t')).color})" }))?;
+    let seen: Value = serde_json::from_str(seen["result"].as_str().unwrap_or("{}"))?;
+    anyhow::ensure!(seen["h1"] == "Parity tile" && seen["color"] == "rgb(255, 0, 255)", "the tile's page: {seen}");
+    anyhow::ensure!(seen["scripts"] == 0 && seen["title"] != "SCRIPT-RAN" && seen["title"] != "ONERROR-RAN", "a script ran: {seen}");
+    gui.chord('?', &[])?;
+    gui.wait_tree("a dialog", 10, |t| t["modals"].as_u64().unwrap_or(0) > 0)?;
+    web_state(gui, &page, "the view hidden under a dialog", |s| s["visible"] == false)?;
+    gui.key("Esc", &[])?;
+    web_state(gui, &page, "the view back", |s| is_tile(s) && s["visible"] == true)?;
+    gui.chord('v', &[])?;
+    web_state(gui, &page, "no view on the calm view", |s| s["visible"] == false)?;
+    match listener.accept() {
+        Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+        Ok((_, from)) => anyhow::bail!("the tile reached the network ({from})"),
+        Err(e) => anyhow::bail!("listener: {e}"),
+    }
+    Ok("its own style inside the frame, 0 scripts, 0 connections, hidden by a dialog and on the calm view".into())
+}
+
+pub(super) fn late_rows(sb: &Sandbox, rows: &mut Vec<Row>) {
+    check(rows, "66c", "New: the Factory space in remote mode: the page through the service (--remote loopback)", "remote_factory_page", || {
+        write_file(sb)?;
+        let before = launches(sb);
+        let mut gui = sb.start(&["--remote", "loopback"], "gui-remote-works.log")?;
+        gui.wait("the canvas over TCP", 25, |t| t.contains("Parity group"))?;
+        screens(&mut gui)?;
+        anyhow::ensure!(launches(sb) == before, "the remote Factory space started something");
+        let _ = gui.req(json!({ "cmd": "quit" }));
+        let _ = gui.driver.wait_exit(Duration::from_secs(10));
+        Ok("over loopback TCP: eight screens and both views, nothing launched".into())
+    });
+}

@@ -1,0 +1,25 @@
+ ◆ Atelier   ◫  ✎  ☑  ◈   + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   ?
+    FACTORIES          │▌Paint app                       Calm  [ Working view ]
+▌▤ ▎▶ Paint app     ◆1 │ ▶ Running · 3 agents · budget 55 %
+    ○ Todo bot         │ [Pause new work]
+ ◷  ▶ Weekly digest    │ Check is full: 6 wait and the limit is 2. New work
+    + Add a factory    │ waits for it.
+ ⧉                     │
+    THIS FACTORY       │ ○ Plan  0 of 2 run · 4 wait
+ ⌁ ▎Overview           │ ▶ Build  1 of 2 run · 1 wait
+    Feedback round  ▷3 │ ▶ Check  ◆ full  2 of 2 run · 6 wait, 1 failed
+ ✦  Needs you       ◆1 │ ○ Done  10 today
+    Goals              │ LOOPS ✓ 1 on time · ◔ 1 late · ✗ 1 missed · Ⅱ 1 paused
+ ◈  Loops           ✗1 │ · ○ 1 new                                         open
+    Rules & skills     │
+ ⇄  Outbox             │ RUNNING NOW 3
+    Health             │ ▶ The dark theme hides the grid             Build · 9m
+ ≡                     │ ▶ The color picker closes too early        Check · 12m
+    MADE FROM          │ ▶ Broken links                              Check · 2m
+ ✉   factory.yaml      │ WAITING, AND WHY 7
+                       │ ◷ Export to SVG                        needs an answer
+                       │ ◷ Zoom with the wheel                    Check is full
+                       │ ◷ Faster start: measure                  Check is full
+                       │─ ▼ below: NEEDS YOU 1 · YOUR REQUESTS 2 · TILES OF TH…─
+                       │ / Tell the factory…                Do it now ▾  [Send]
+ N next that needs you · 1-4 answer · / tell the factory · V view · Alt+, back…

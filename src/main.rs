@@ -3,9 +3,11 @@
 mod agent_prompt;
 mod automations_probe;
 mod bench;
+mod factory_preview;
 mod fake_copilot;
 mod fake_gh;
 mod fake_issues;
+mod fake_worker;
 mod golden;
 mod gui_bench;
 mod hardening;
@@ -200,14 +202,30 @@ REPORTS (the canvas inbox, Reports in the activity bar; see the canvas-reports s
   atelier report publish (--markdown FILE|- | --html FILE|- | --message TEXT) [--title TITLE]
                  [--kind info|ok|warn|alert|queued|delivered|failed] [--pr URL] [--link TITLE=URL]…
                  [--session NAME|ID] [--thread KEY] [--source NAME]
-                 [--goal ID|none] [--round ID|none] [--loop ID|none]
+                 [--goal ID|none] [--round ID|none] [--loop ID|none] [--asked REQUEST]
                                         publish a report or a short message (at most 2 MiB; links are
                                         http(s) or mailto). Inside a canvas session it comes from that
                                         session; elsewhere name the producer with --source. Prints
                                         whether it was stored or queued (the service is not running);
-                                        exits non-zero with the reason when it is refused
+                                        exits non-zero with the reason when it is refused. A report from a
+                                        factory goes to the inbox only when it is an alert or answers a
+                                        request of yours (--asked); else it is filed with its goal or loop
   atelier report list [--unread] [--limit N]
                                         stored, queued and refused reports
+
+ASKS (a question to you from an agent of a factory; you answer on the Factory page)
+  atelier ask TITLE --why TEXT --no-answer TEXT [--kind decide|approve|do] [--choice TEXT]…
+                 [--recommend N] [--no-undo] [--goal ID] [--step ID] [--round ID]
+                                        ask one thing only a person can settle: 2 to 4 choices, why it
+                                        matters and what happens while nobody answers
+  atelier ask list [--format json] · ask show ID · ask withdraw ID
+
+FACTORIES (a group whose agents work without you; see the canvas-factory skill)
+  atelier factory check [DIR] [--format json]
+                                        every mistake in .canvas/factory.yaml and in the files it names
+                                        (exit code 1 with an error); starts nothing
+  atelier factory preview [DIR] [--screen S] [--working] [--size 120x40]
+                                        the factory's page as text, without live data
 
 NOTES (the canvas notebook; see the canvas-notes skill)
   atelier note path [--audience ai|human]
@@ -386,7 +404,7 @@ fn parse() -> Result<Args> {
             "--canvas" => args.canvas = Some(PathBuf::from(value("--canvas")?)),
             "--cwd" => args.cwd = Some(PathBuf::from(value("--cwd")?)),
             "--remote" => args.remote = Some(value("--remote")?),
-            "--yes" | "--force" | "--parity" | "--stress" | "--hardening" | "--prompt" | "--golden" | "--update" | "--paste" | "--plain" | "--kitty" | "--keys" | "--raw" | "--effects" | "--loops" | "--pulse" | "--unread" | "--sent" | "--qr" | "--mine" | "--as-me" | "--archived" | "--stuck" | "--tree" | "--all" | "--internal" | "--undo" | "--with-todos" | "--detach" | "--lite" | "--self-check" | "--keep" | "--clone" | "--prepare" | "--start" | "--discard" | "--real" | "--dry-run" | "--soak" | "--stdin" => {
+            "--yes" | "--force" | "--parity" | "--stress" | "--hardening" | "--prompt" | "--golden" | "--update" | "--paste" | "--plain" | "--kitty" | "--keys" | "--raw" | "--effects" | "--loops" | "--pulse" | "--unread" | "--sent" | "--qr" | "--mine" | "--as-me" | "--archived" | "--stuck" | "--tree" | "--all" | "--internal" | "--undo" | "--with-todos" | "--detach" | "--lite" | "--self-check" | "--keep" | "--clone" | "--prepare" | "--start" | "--discard" | "--real" | "--dry-run" | "--soak" | "--stdin" | "--no-undo" | "--working" => {
                 args.flags.push(arg.trim_start_matches("--").to_owned())
             }
             "--" => {
@@ -607,7 +625,13 @@ fn real_main() -> Result<()> {
         let code = canvas_agents::launcher::launch(Path::new(file), args.flags.iter().any(|f| f == "detach"))?;
         std::process::exit(code);
     }
-    // So does the paste probe.
+    // The process above one worker of a factory reads only its run folder.
+    if let [first, dir, rest @ ..] = args.command.as_slice()
+        && first == "works-run"
+    {
+        std::process::exit(canvas_agents::works::runner::run(Path::new(dir), rest.first().is_some_and(|word| word == "contained")));
+    }
+    // The paste probe touches no data folder either.
     if args.command.first().map(String::as_str) == Some("paste-probe") {
         let flag = |name: &str| args.flags.iter().any(|f| f == name);
         let flags: Vec<&str> = ["plain", "kitty", "keys", "raw"].into_iter().filter(|f| flag(f)).collect();
@@ -713,7 +737,10 @@ fn real_main() -> Result<()> {
                 session: option("session"),
                 thread: option("thread"),
                 source: option("source"),
-                work: canvas_model::todos::WorkRefs { goal: option("goal").unwrap_or_default(), round: option("round").unwrap_or_default(), loop_id: option("loop").unwrap_or_default() },
+                goal: option("goal"),
+                loop_id: option("loop"),
+                round: option("round"),
+                asked: option("asked"),
             };
             let outcome = reports::publish(&instance.home, args, &reports::Identity::from_env(), std::time::Duration::from_secs(10))?;
             println!("{}", outcome.describe());
@@ -725,6 +752,17 @@ fn real_main() -> Result<()> {
             Ok(())
         }
         ["report", ..] => bail!("usage: atelier report publish (--markdown FILE | --html FILE | --message TEXT) [--title T] [options] · report list (see atelier --help)"),
+        ["factory", "check", dir @ ..] if dir.len() < 2 => {
+            if !canvas_agents::works_check::run(&instance.home, dir.first().copied(), args.rest.iter().any(|(k, v)| k == "format" && v == "json"))? {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+        ["factory", "preview", dir @ ..] if dir.len() < 2 => {
+            let option = |name: &str| args.rest.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+            factory_preview::run(&instance.home, dir.first().copied(), option("screen"), args.flags.iter().any(|f| f == "working"), option("size"))
+        }
+        ["ask", words @ ..] => canvas_agents::asks_cli::run(&instance.home, words, &args.rest, &args.flags),
         ["todo", words @ ..] => {
             // The global --canvas FILE is `todo export`'s output; other verbs leave it to the client.
             let options = canvas_agents::todos_cli::options_with_canvas(words, &args.rest, args.canvas.as_deref());

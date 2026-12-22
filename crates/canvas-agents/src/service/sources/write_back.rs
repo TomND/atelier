@@ -64,14 +64,10 @@ fn public_link(link: &str) -> Option<String> {
     (host.contains('.') && !local && !address).then_some(link)
 }
 
-/// The words of the one comment. Nothing of the request goes out by itself:
-/// a link can be private although its address looks public.
-pub(super) fn result_comment(state: TicketState) -> &'static str {
-    if state == TicketState::Declined { "Declined. The request for this ticket was closed." } else { "Done. The request for this ticket was closed." }
-}
-
 /// The comment with web links that a person can approve; `None`: there is no
-/// link that fits.
+/// link that fits. Without that the comment is a fixed sentence
+/// (`link::End::sentence`): a link can be private although its address looks
+/// public.
 pub(super) fn linked_comment(links: &[String]) -> Option<String> {
     let mut text = "Done. Result:".to_owned();
     let mut found: Vec<String> = Vec::new();
@@ -93,7 +89,9 @@ impl Hub {
             hash.update([0]);
         }
         out.id = hash.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect();
-        if self.outbox.iter().any(|o| o.id == out.id) {
+        if let Some(old) = self.outbox.iter_mut().find(|o| o.id == out.id) {
+            // It ended in another way before the comment left: that is said.
+            old.comment = out.comment;
             return;
         }
         // An older state that did not leave yet is not sent any more.

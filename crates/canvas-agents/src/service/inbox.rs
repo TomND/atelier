@@ -4,18 +4,25 @@
 //! connect and on every change); phones that are away get a notification
 //! for each new report (`push.rs`). Clients change the read state with bus
 //! requests (`{"action": "reports", "op": "read" | "unread" | "read_all" |
-//! "delete", "ids": […]}`), which older services ignore.
+//! "delete", "ids": […]}`, and `"op": "wish", "key": …, "wish": "less" |
+//! "always" | null`), which older services ignore.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use canvas_model::reports_route::Wish;
+
 use super::{Shared, lock, log};
 use crate::paths::now_ms;
 use crate::protocol::ServiceMsg;
+use crate::reports::Context;
 
 /// How often the spool is looked at.
 const POLL: Duration = Duration::from_millis(250);
+
+/// How often reports that nobody read are looked for.
+const ARCHIVE_EVERY: Duration = Duration::from_secs(600);
 
 /// The inbox as a message for clients.
 pub(super) fn message(shared: &Shared) -> ServiceMsg {
@@ -28,10 +35,17 @@ pub(super) fn run(shared: Arc<Shared>) {
     if let Err(error) = crate::reports::announce_service(&home) {
         log(&shared.instance, &format!("reports: cannot announce the service to the CLI ({error:#}); reports will say queued"));
     }
+    let mut archived = std::time::Instant::now();
     loop {
         std::thread::sleep(POLL);
         if shared.shutting_down.load(Ordering::Relaxed) {
             return;
+        }
+        if archived.elapsed() >= ARCHIVE_EVERY {
+            archived = std::time::Instant::now();
+            if lock(&shared.reports).archive(now_ms()) {
+                shared.broadcast(message(&shared));
+            }
         }
         // Nothing spooled (nearly always): no lock is taken. Else the routing
         // is copied (launches and the bus take its lock) and the store is held
@@ -40,7 +54,11 @@ pub(super) fn run(shared: Arc<Shared>) {
             continue;
         }
         let routing = lock(&shared.routing).clone();
-        let done = lock(&shared.reports).ingest(&routing, now_ms());
+        let now = now_ms();
+        let factories = super::works_page::factories(&shared, now);
+        // Only a factory's reports ask what the todo book says.
+        let context = if factories.is_empty() { Context::default() } else { Context::of(factories, &super::todos::view(&shared, &routing).unwrap_or_default()) };
+        let done = lock(&shared.reports).ingest(&routing, &context, now);
         for report in &done.stored {
             log(&shared.instance, &format!("report {} stored: {:?} from {} ({}, {}, {} bytes)", report.id, report.title, report.source_name, report.format.label(), report.kind, report.size));
         }
@@ -59,7 +77,7 @@ pub(super) fn run(shared: Arc<Shared>) {
         if done.changed() {
             shared.broadcast(message(&shared));
         }
-        super::push::reports(&shared, &done.stored);
+        super::push::reports(&shared, &done.calls);
     }
 }
 
@@ -76,6 +94,11 @@ pub(super) fn action(shared: &Shared, value: &serde_json::Value) -> bool {
             "read" => store.mark(&ids, true, now),
             "unread" => store.mark(&ids, false, now),
             "read_all" => store.mark_all_read(now),
+            // A word that this version does not know changes nothing.
+            "wish" => match (value["key"].as_str(), serde_json::from_value::<Option<Wish>>(value["wish"].clone())) {
+                (Some(key), Ok(wish)) => store.wish(key, wish),
+                _ => false,
+            },
             "delete" => {
                 let gone = store.delete(&ids);
                 if !gone.is_empty() {

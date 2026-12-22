@@ -21,7 +21,12 @@ pub struct PageInput {
     pub fresh: Fresh,
     pub rounds: Vec<RoundView>,
     pub asks: Vec<Ask>,
+    /// Questions about tickets, which their source keeps (the service adds
+    /// them; one that is in `asks` too, by its key, is not shown twice).
+    pub source_asks: Vec<NeedView>,
     pub wrong: Vec<WrongView>,
+    /// What could not be read, a sentence each (`FactoryPage::gaps`).
+    pub gaps: Vec<String>,
     pub handled: Vec<HandledView>,
     /// The weekly check: ids of `handled`.
     pub check: Vec<String>,
@@ -46,6 +51,8 @@ pub struct PageInput {
     pub tiles: Vec<TileSpec>,
     /// Tiles on the calm view (ids).
     pub pinned: Vec<String>,
+    /// The todo book could not be read: `todos` says nothing.
+    pub todos_unknown: bool,
     /// The group's todos.
     pub todos: Vec<Todo>,
     /// Waiting messages.

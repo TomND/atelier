@@ -31,6 +31,8 @@ pub const REST_AFTER_MS: u64 = 604_800_000;
 /// A subagent box that ended this long ago goes on the shelf (a day).
 pub const SHELF_AFTER_MS: u64 = 86_400_000;
 
+const TODOS_UNKNOWN: &str = "? the todos cannot be read";
+
 /// Runs named in a goal's lane; the others are a number.
 const LANE_RUNS: usize = 4;
 
@@ -281,6 +283,11 @@ impl Facts<'_> {
         self.page.into_iter().chain(self.inner.iter().copied())
     }
 
+    /// A factory whose todos cannot be read: what waits there is not known.
+    fn todos_unknown(&self) -> bool {
+        self.pages().any(|p| p.todos_unknown)
+    }
+
     fn boxes_in(&self, status: Status) -> usize {
         self.boxes.iter().filter(|b| b.status == status).count()
     }
@@ -321,6 +328,8 @@ impl Facts<'_> {
         let news = std::iter::once(self.news()).chain(self.inner.iter().map(|p| self.news_of(p))).find(|n| *n != News::Fresh);
         if let Some(text) = news.as_ref().and_then(News::text) {
             add(text, "?".into(), fg(GRAY), PageTarget::Health);
+        } else if self.todos_unknown() {
+            add(TODOS_UNKNOWN.into(), "?".into(), fg(GRAY), PageTarget::None);
         }
         let failed = self.failed();
         if failed > 0 {
@@ -371,6 +380,9 @@ impl Facts<'_> {
         if needs > 0 {
             let style = bold(ATTENTION);
             return Some(Line { wide: vec![(format!("◆ {}", need_text(needs)), style)], short: Some(("◆", needs.to_string(), style)), action: self.open(PageTarget::None) });
+        }
+        if *news == News::Fresh && self.todos_unknown() {
+            return Some(Line { wide: vec![(TODOS_UNKNOWN.into(), fg(GRAY))], short: None, action: self.open(PageTarget::None) });
         }
         // With old status, or none, nobody knows whether something waits.
         (*news == News::Fresh && self.boxes_in(Status::Unknown) == 0).then(|| Line { wide: vec![("nothing needs you".into(), fg(MUTED))], short: None, action: None })
@@ -547,7 +559,7 @@ pub fn tile_rows(facts: &Facts, cols: u16, rows: u16) -> Vec<CardRow> {
         out.extend(facts.marks_row(cols));
         // What that row says, and the calm line when a line is cut off.
         let news = facts.news();
-        let said = [facts.needs_line(&news).filter(|_| facts.needs() > 0 || lines.len() > rows as usize), facts.emergency_line(), facts.news_line(&news)];
+        let said = [facts.needs_line(&news).filter(|_| facts.needs() > 0 || facts.todos_unknown() || lines.len() > rows as usize), facts.emergency_line(), facts.news_line(&news)];
         let said: Vec<_> = said.into_iter().flatten().map(|l| l.wide).collect();
         lines.retain(|l| !said.contains(&l.wide));
     }
@@ -1000,7 +1012,7 @@ impl App {
         let mut facts = Facts {
             page: self.factory_of(&group.id),
             now: self.works.service_now(),
-            connected: self.connected && !blind,
+            connected: self.connected && !blind && (self.demo || crate::works::data::is_now(self)),
             sent_ms: self.works.page.as_ref().map_or(0, |p| p.sent_ms),
             blind,
             ..Facts::default()
@@ -1164,6 +1176,16 @@ mod tests {
         page.needs = vec![NeedView { id: "n".into(), node: "a".into(), ..Default::default() }];
         let f = Facts { boxes: vec![boxed("a", Status::Waiting), boxed("b", Status::Waiting)], ..facts(&page) };
         assert_eq!(f.needs(), 2);
+    }
+
+    #[test]
+    fn todos_that_cannot_be_read_show_at_every_size() {
+        let page = FactoryPage { needs_total: 0, todos_unknown: true, ..paint_app() };
+        let f = facts(&page);
+        assert_eq!(texts(&tile_rows(&f, 40, 9))[0], TODOS_UNKNOWN);
+        assert_eq!(texts(&tile_rows(&f, 40, 1)), [TODOS_UNKNOWN]);
+        assert_eq!(texts(&tile_rows(&f, 6, 1)), ["?"]);
+        assert!(texts(&frame_rows(&f, 60, 9))[0].starts_with(TODOS_UNKNOWN));
     }
 
     #[test]

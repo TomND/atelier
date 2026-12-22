@@ -18,6 +18,8 @@ pub(crate) enum Row {
     Gap,
     Head(&'static str),
     Factory { id: String, glyph: &'static str, name: String, right: String, shown: bool },
+    /// A group's file that waits for an approval.
+    Connect { group: String, name: String },
     Add,
     Screen { screen: Screen, name: String, right: String, shown: bool },
     /// A dim line.
@@ -30,6 +32,7 @@ impl Row {
             Row::Factory { id, .. } => Some(Action::Show { factory: id.clone(), screen: Screen::Overview, item: String::new() }),
             Row::Screen { screen, .. } => Some(Action::Show { factory: String::new(), screen: *screen, item: String::new() }),
             Row::Add => Some(Action::Add),
+            Row::Connect { group, .. } => Some(Action::Connect(group.clone())),
             _ => None,
         }
     }
@@ -66,6 +69,12 @@ pub(crate) fn rows(app: &App) -> Vec<Row> {
             right: count(app, page, Screen::Needs),
             shown: current.is_some_and(|c| c.id == page.id),
         });
+    }
+    for file in app.works.page.iter().flat_map(|p| &p.unconnected) {
+        rows.push(Row::Connect { group: file.group.clone(), name: canvas_model::reports::clean_line(&file.name, 60) });
+    }
+    if let Some(more) = app.works.page.as_ref().map(|p| p.more).filter(|n| *n > 0) {
+        rows.push(Row::Note(format!("and {more} more group{}: not shown", if more == 1 { "" } else { "s" })));
     }
     rows.push(Row::Add);
     let Some(page) = current else { return rows };
@@ -135,6 +144,7 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, area: Rect) {
                 continue;
             }
             Row::Add => (false, "+ ", "Add a factory".to_owned(), ""),
+            Row::Connect { name, .. } => (false, "◇", name.clone(), "approve"),
             Row::Factory { glyph, name, right, shown, .. } => (*shown, *glyph, name.clone(), right.as_str()),
             Row::Screen { name, right, shown, .. } => (*shown, "", name.clone(), right.as_str()),
         };

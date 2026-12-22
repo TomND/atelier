@@ -147,6 +147,15 @@ pub(crate) fn try_read(home: &Path, canvas: &str) -> std::result::Result<(TodoBo
     }
 }
 
+/// The stored books of every canvas: the one the service routes first.
+/// Those that cannot be read are left out.
+pub fn stored_books(home: &Path) -> Vec<TodoBook> {
+    let routed = crate::cli::routing(home).canvas;
+    let mut canvases: Vec<String> = std::fs::read_dir(home.join("canvas-agents")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|c| crate::doc::valid_canvas_id(c)).collect();
+    canvases.sort_by_key(|c| (*c != routed, c.clone()));
+    canvases.iter().filter(|c| book_path(home, c).is_file()).filter_map(|c| try_load(home, c).ok()).collect()
+}
+
 /// Who runs the command (from the environment the canvas sets).
 #[derive(Clone, Debug, Default)]
 pub struct Caller {

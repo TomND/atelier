@@ -1079,7 +1079,7 @@ mod tests {
         use canvas_model::reports::{Report, Snapshot};
         let mut state = online();
         let report = |id: &str, title: &str| Report { id: id.into(), title: title.into(), kind: "info".into(), source: "a".into(), source_name: "old name".into(), ..Default::default() };
-        let inbox = |reports: Vec<Report>| ServiceMsg::Reports { json: serde_json::to_string(&Snapshot { version: 1, total: reports.len() as u32, unread: 0, reports, rejected: Vec::new() }).unwrap() };
+        let inbox = |reports: Vec<Report>| ServiceMsg::Reports { json: serde_json::to_string(&Snapshot { version: 1, total: reports.len() as u32, unread: 0, reports, rejected: Vec::new(), rules: Default::default() }).unwrap() };
         let effects = state.on_service(inbox(vec![report("1", "Brief")]), 0);
         assert_eq!(effects, [Effect::Emit(CoreEvent::Reports)], "the first inbox is not news");
         assert_eq!(state.reports_overview().threads[0].latest.source_name, "Fix flaky test", "named by its box on this canvas");
@@ -1160,6 +1160,31 @@ mod tests {
         assert_eq!((status(&state, &proposal), status(&state, "WI-010")), (Some(TodoStatus::Proposed), None));
         state.on_disconnected(ConnState::Offline, String::new());
         assert!(state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None, proof: vec![] }, 11).unwrap_err().contains("Offline"));
+    }
+
+    /// The phone has no screen for tickets: their fields change nothing for it.
+    #[test]
+    fn a_request_with_a_ticket_opens_and_ends_like_any_other() {
+        use crate::model::TodoStatus;
+        use canvas_model::todos::{Origin, RequestedBy, Suggestion, TicketState};
+        use canvas_model::works::{ask::NewAsk, sources::SourceSummary};
+        let mut state = online();
+        let mut book = canvas_model::todos::demo_book();
+        let plain = book.clone();
+        let todo = book.todos.iter_mut().find(|t| t.id == "WI-009").unwrap();
+        todo.requested_by = Some(RequestedBy { person: "Sam".into(), source: "github".into(), link: "https://example.org/41".into(), words: "Words".into(), via: "session Fixer (s1)".into() });
+        todo.origin = Some(Origin { source: "paint-1".into(), key: "41".into(), base: TicketState::Open, offered: Some(TicketState::Declined), missing: true, not_sent: true, uid: "9".into(), new_text: true, same_id: true });
+        todo.suggestion = Some(Suggestion { goal: Some("WI-008".into()), duplicate_of: Some("WI-001".into()) });
+        let source = SourceSummary { id: "paint-1".into(), asks: vec![NewAsk { key: "source:same:paint-1:x".into(), title: "?".into(), todo: "WI-009".into(), ..Default::default() }], ..Default::default() };
+        let mut other = online();
+        other.on_service(book_message(&plain), 0);
+        state.on_service(ServiceMsg::Bus { json: serde_json::to_string(&bus::Snapshot { todos: Some(book), sources: Some(vec![source]), ..Default::default() }).unwrap() }, 0);
+        assert!(state.todos_overview(0).loaded);
+        assert_eq!(state.todos_overview(0), other.todos_overview(0));
+        assert_eq!(state.todo_detail("WI-009", 0), other.todo_detail("WI-009", 0));
+        let (_, effects) = state.todo_op(TodoOp::Done { id: "WI-009".into(), note: None, proof: vec![] }, 1).unwrap();
+        assert!(matches!(sent(&effects)[0], ClientMsg::Bus { json } if json.contains("WI-009") && !json.contains("origin")));
+        assert_eq!(state.todo_detail("WI-009", 1).map(|d| d.item.status), Some(TodoStatus::Done));
     }
 
     /// A bus snapshot from the service with its todo book.
