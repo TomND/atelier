@@ -492,6 +492,55 @@ from one build). Agents get `ATELIER_AGENT` and
 `ATELIER_SESSION_AGENT` from the service that launches them
 (docs/AGENT-PROVIDERS.md).
 
+## Sources and the intake on the wire
+
+A source is an outside board (`github`: the issues of one repository) or a
+chat whose messages a program hands over (`service/sources/`). Text from
+outside is data: it is cut, cleaned of control characters, and never becomes
+an argument or an instruction.
+
+| Where | Addition | An older peer |
+|---|---|---|
+| `ClientMsg::Bus` | `{"action": "sources", "request": <uuid>, "op": <SourceOp>}` from windows only (`connect`, `remove`, `set_write_back`, `set_sort`, `check_now`, `use`); the same text in a file of the bus inbox does nothing | ignores unknown actions |
+| `ServiceMsg::Works` | `Msg::Answer {request, ok, message}` to that window (only with `CAP_WORKS`) | is not sent |
+| `ServiceMsg::Bus` (`bus::Snapshot`) | `sources`: one `SourceSummary` for each source of the routed canvas; absent without one | ignores it |
+| `Request` / `Response` | `SourceTickets` (the newest 100 open and every linked ticket, without text and comments), `SourceTicket` (one whole). Both read the store: looking causes no call to the source | answers "does not support this request (update it)" |
+| `Todo` | `origin` (source, ticket, the state both sides had, `offered`, `missing`, `not_sent`), `requested_by`, `suggestion` | leaves them out |
+| bus inbox | `{"type": "canvas.intake", "data": {"source", "id", "person", "link", "text", "request"}}` (`atelier intake add`), answered in `<home>/bus/answers/`. Only these fields are read | an ordinary event nobody subscribes to |
+
+**The store** is `<home>/canvas-agents/<canvas id>/sources/`: `sources.json`
+(what is connected, the switches), `<source id>.json` (tickets and how far
+they are read), `outbox.json` (what waits to be sent back) and `intake.json`
+(the message ids that were taken). Files are written whole. A file of a newer
+version, or one that cannot be read, is never written and its source stops.
+
+**Reading.** Only the routed canvas's sources are read, every 5 minutes, with
+`gh` of the service's machine and the sign-in it has there. A limit that the
+source names is waited for; a failure waits longer each time, at most an hour. A ticket that
+is not found is `missing`: its request stays as it is. The source owns a
+request's title and text, Atelier all the rest.
+
+**States.** Changed only outside: the request shows the offer (`offered`),
+nothing closes by itself. Changed only here: it is sent when *Send back* is
+on, else the card says so (`not_sent`). Changed on both sides: a person is
+asked once.
+
+**Sending back** is off until a person turns it on, and then only for what
+changes after that. A look, the state and one comment go out, each noted in
+the outbox before the next. The comment holds "Done." or "Declined.", at most
+5 public web links, and a mark that is looked for before it is posted: after a
+stop at any point there is one comment.
+
+**The intake.** A message becomes one proposal by a bot; the same id is the
+same message, also after its proposal was deleted. At most 200 of one chat
+wait.
+
+**The sorting agent** is off by default (*Sort*, for each source). It
+suggests a goal and a possible duplicate for a waiting request, and only ids
+that it was given count. It runs without tools, settings and MCP servers, with
+a short list of environment variables, for at most 60 s, at most 20 times an
+hour, and not at all when the program's help does not list the flags for that.
+
 ## Per-client preferences
 
 The view (position, zoom), panels (sidebar width and visibility, terminal

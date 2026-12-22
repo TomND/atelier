@@ -35,14 +35,12 @@ pub(super) fn program() -> Result<PathBuf, String> {
 
 /// An answer of the API, whatever its status.
 #[derive(Clone, Debug, Default, PartialEq)]
-#[allow(dead_code)] // the ticket source reads it
 pub(super) struct Reply {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: String,
 }
 
-#[allow(dead_code)]
 impl Reply {
     /// A header by name, in any case.
     pub fn header(&self, name: &str) -> Option<&str> {
@@ -52,7 +50,6 @@ impl Reply {
 
 /// Reads what `gh api --include` prints: the status line, the headers, an
 /// empty line, the body. `None`: it is no such answer.
-#[allow(dead_code)]
 pub(super) fn parse_reply(stdout: &str) -> Option<Reply> {
     let (first, mut rest) = stdout.split_once('\n')?;
     let mut words = first.split_whitespace();
@@ -75,13 +72,11 @@ pub(super) fn parse_reply(stdout: &str) -> Option<Reply> {
 
 /// The API of a GitHub host. `Err`: no answer came (not signed in, no
 /// network, no program); a refusal of the server is a [`Reply`].
-#[allow(dead_code)]
 pub(super) trait Api: Send {
     fn call(&self, host: &str, method: &str, path: &str, body: Option<&Value>) -> Result<Reply, String>;
 }
 
 /// [`Api`] through the user's `gh`.
-#[allow(dead_code)]
 pub(super) struct Gh;
 
 /// The arguments of one call: never any text of a ticket.

@@ -324,7 +324,6 @@ fn too_large(budget: usize) -> String {
 /// events and no log line by itself: they are the caller's.
 ///
 /// The factories change their canvases' books with it.
-#[allow(dead_code)]
 pub(crate) fn with_book<R>(shared: &Shared, canvas: &str, f: impl FnOnce(&mut TodoBook) -> Result<R, String>) -> Result<R, String> {
     let (result, shown, errors) = change_book(&shared.todos, &shared.todos_writer, &shared.instance.home, canvas, f)?;
     // Not written yet: kept, and tried again with the next change.
@@ -339,7 +338,7 @@ pub(crate) fn with_book<R>(shared: &Shared, canvas: &str, f: impl FnOnce(&mut To
 
 /// [`with_book`] without the windows: the answer of `f`, whether the book
 /// held changed, and what could not be written.
-fn change_book<R>(hub: &Mutex<Hub>, writer: &Mutex<()>, home: &Path, canvas: &str, f: impl FnOnce(&mut TodoBook) -> Result<R, String>) -> Result<(R, bool, Vec<String>), String> {
+pub(super) fn change_book<R>(hub: &Mutex<Hub>, writer: &Mutex<()>, home: &Path, canvas: &str, f: impl FnOnce(&mut TodoBook) -> Result<R, String>) -> Result<(R, bool, Vec<String>), String> {
     let (result, shown) = lock(hub).change(home, canvas, f)?;
     Ok((result, shown, flush_hub(hub, writer)))
 }

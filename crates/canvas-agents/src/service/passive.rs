@@ -1013,6 +1013,11 @@ pub(super) fn bus_loop(shared: Arc<Shared>, incoming: Receiver<Event>) {
                 }
                 continue;
             }
+            // A chat's message (atelier intake add): the same.
+            if super::sources::intake::is_request(&event) {
+                super::sources::intake::request(&shared, &routing, &event, now);
+                continue;
+            }
             // A merged pull request finishes its todos (never on an inbox file's word).
             let finished = if index < from_channel { super::todos::merged(&shared, &routing, &event, now) } else { Vec::new() };
             let tracked = super::prs::observe(&shared, &routing, &event, now);
@@ -1204,6 +1209,7 @@ fn light_view(shared: &Shared, routing: &Routing, state: &BusState, now: u64) ->
     let mut view = state.snapshot(routing, now);
     view.prs = super::prs::view(shared, routing);
     view.reviews = super::reviews::view(shared, routing);
+    view.sources = super::sources::view(shared, routing);
     view.vm = crate::vm::view(&shared.instance.home);
     view.restore = shared.restore.view();
     (view, super::todos::stamp(shared, routing))

@@ -12,6 +12,7 @@ mod prs;
 mod reviews;
 mod push;
 pub mod restore;
+pub(crate) mod sources;
 mod todos;
 mod works;
 pub use canvas_host::{keys, term};
@@ -346,6 +347,8 @@ pub struct Agents {
     reports: Mutex<crate::reports::Store>,
     /// The routed canvas's tracked pull requests (`prs.rs`).
     prs: Mutex<prs::Hub>,
+    /// The routed canvas's outside boards (`sources/`). Never held while the todo book changes.
+    sources: Mutex<sources::Hub>,
     /// The routed canvas's review follow-ups (`reviews.rs`).
     reviews: Mutex<reviews::Hub>,
     /// The routed canvas's todo boards (`todos.rs`).
@@ -452,6 +455,7 @@ impl Agents {
             remote: crate::remote::Registry::new(&instance.home),
             reports: Mutex::new(crate::reports::Store::open(&instance.home, now_ms())),
             prs: Mutex::new(prs::Hub::default()),
+            sources: Mutex::new(sources::Hub::default()),
             reviews: Mutex::new(reviews::Hub::default()),
             todos: Mutex::new(todos::Hub::default()),
             todos_writer: Mutex::new(()),
@@ -507,6 +511,7 @@ impl Agents {
         server::spawn_named("bus", { let a = agents.clone(); move || passive::bus_loop(a, bus_rx) });
         server::spawn_named("reports", { let a = agents.clone(); move || inbox::run(a) });
         server::spawn_named("prs", { let a = agents.clone(); move || prs::run(a) });
+        server::spawn_named("sources", { let a = agents.clone(); move || sources::run(a) });
         // What ran before a restart starts again (no client needed); then the running set is kept.
         server::spawn_named("restore", { let a = agents.clone(); move || restore::run(a) });
         // VM sessions: launches, the manager, the satellites' terminals and the thin lane (idle without a VM pack).
@@ -973,7 +978,7 @@ impl HostApp for Agents {
             ClientMsg::Bus { json } => {
                 // Inbox requests travel as bus requests (older services ignore them);
                 // todo operations are applied at once, as you.
-                let handled = serde_json::from_str::<serde_json::Value>(&json).is_ok_and(|value| inbox::action(self, &value) || todos::action(self, client, &value) || restore::action(self, &value));
+                let handled = serde_json::from_str::<serde_json::Value>(&json).is_ok_and(|value| inbox::action(self, &value) || todos::action(self, client, &value) || sources::action(self, client, &value) || restore::action(self, &value));
                 if !handled {
                     passive::action(self, &json, &self.bus_tx);
                 }

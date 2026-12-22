@@ -434,6 +434,10 @@ pub struct Actor { pub kind: ActorKind /* Human | Agent | Bot */, pub session: O
 - Digests: `group-context.md` gains `# Todos` (boards linked to the group:
   counts, up to 20 open todos), `canvas-context.md` gains a per-board summary.
 
+- Outside boards and chat messages (`service/sources/`): a person's *Use*
+  makes a request with an `origin`; `atelier intake add` makes a proposal.
+  See BACKEND.md, "Sources and the intake on the wire".
+
 ### 3.3 CLI (`atelier todo …`, `todos_cli.rs`)
 
 ```
