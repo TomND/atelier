@@ -552,13 +552,13 @@ an argument or an instruction.
 | `ServiceMsg::Works` | `Msg::Answer {request, ok, message}` to that window (only with `CAP_WORKS`) | is not sent |
 | `ServiceMsg::Bus` (`bus::Snapshot`) | `sources`: one `SourceSummary` for each source of the routed canvas, with its open questions (`asks`); absent without one | ignores it |
 | `Request` / `Response` | `SourceTickets` (the newest 100 open and every linked ticket, without text and comments), `SourceTicket` (one whole; `words` is the digest that `take_text` and `keep_text` send back). Both read the store: looking causes no call to the source | answers "does not support this request (update it)" |
-| `Todo` | `origin` (source, ticket, its lasting id `uid`, the state both sides had, `offered`, `missing`, `not_sent`, `new_text`), `requested_by` (`via`: who handed the words over), `suggestion` | leaves them out |
+| `Todo` | `origin` (source, ticket, its lasting id `uid`, the state both sides had, `offered`, `missing`, `not_sent`, `new_text`, `same_id`), `requested_by` (`via`: who handed the words over), `suggestion` | leaves them out |
 | bus inbox | `{"type": "canvas.intake", "data": {"source", "id", "person", "link", "text", "request"}}` (`atelier intake add`), answered in `<home>/bus/answers/`. Only these fields are read | an ordinary event nobody subscribes to |
 
 **The store** is `<home>/canvas-agents/<canvas id>/sources/`: `config.json`
 (what is connected, the switches), `<source id>.json` (tickets and how far
 they are read), `outbox.json` (what waits to be sent back) and `intake.json`
-(the message ids that were taken). Files are written whole, only when something
+(the messages that were taken: id, digest and todo). Files are written whole, only when something
 in them changed, and never with the hub's lock held. A file of a newer
 version, or one that cannot be read, is never written and its source stops.
 
@@ -591,6 +591,21 @@ it is posted: after a stop at any point there is one comment. It has no link:
 a link can be private although its address looks public. For links a person
 approves the exact text in an ask (`propose_comment`), for one comment.
 
+**Each end and its public sentence** (`link::stand_of`, `link::End`; a new
+status or resolution does not compile without its row):
+
+| The request | The ticket | The one comment |
+|---|---|---|
+| done | done | Done. The request for this ticket was closed. |
+| canceled | declined | Closed. The request for this ticket will not be done. |
+| declined | declined | Declined. The request for this ticket was closed. |
+| obsolete | declined | Closed. The request for this ticket is not needed any more. |
+| canceled, the book does not say why | declined | Closed. The request for this ticket ended without a result. |
+| joined with another one (*Merge*, a duplicate) that is open | stays open | none |
+| joined with another one that ended | as that one | This ticket was joined with another request. + the sentence of that one |
+| a duplicate, but nobody knows of which one | stays open | none |
+| deleted, or its source is removed | stays as it is | none |
+
 **Questions.** What only a person can decide (two states, the exact text of a
 comment) is kept with its source as a `NewAsk` and shown in Tasks. Its key
 stands for the exact text or the two states, so an answer (`answer`) counts
@@ -601,8 +616,12 @@ only for what the person saw. A question that is out of date goes by itself.
 a title or a text. The mark and the quote that agents read come from
 `todos::outside` only, also in the input of the sorting agent.
 
-**The intake.** A message becomes one proposal by a bot; the same id is the
-same message, also after its proposal was deleted. `via` always says who handed
+**The intake.** A message becomes one proposal by a bot. The same id with the
+same words from the same sender is the same message, also after its proposal
+was deleted. Any program can send an id first, so other words or another sender
+under a known id make a proposal of their own: nothing is left out. All of them
+get a mark (`origin.same_id`), and a connected chat shows a point with
+*I looked at them*. `via` always says who handed
 it over (the session, or "a program on this computer"), and a session's message
 is that agent's proposal, not the chat's. The bus event says who asked and who
 handed it over, not the words. At most 200 of one chat
@@ -619,7 +638,8 @@ hour, and not at all when the program's help does not list the flags for that.
 The view (position, zoom), panels (sidebar width and visibility, terminal
 share, tiled mode, collapsed groups), the recent tile order, the selected
 box and the space it shows (`space`: `notebook` or `tasks`; not written for
-the canvas) belong to each client. They live in the client's own data folder:
+the canvas), the GUI's scale and the canvas's level (`scale`, `level`: a
+restart shows what showed before) belong to each client. They live in the client's own data folder:
 `<home>\prefs\<instance>-<document key>.json`, written 400 ms after a change
 and on quit. The first time a client opens a document it starts from the
 document's own (legacy) fields. Patches never carry them, so two windows on

@@ -337,7 +337,8 @@ pub(super) fn todo_cli_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<(
     anyhow::ensure!(out.contains("proposal"), "a request from an unnamed command: {out}");
     let (ok, out) = run(&["todo", "add", "Selftest ask", "--type", "feature", "--board", "STB", "--level", "request", "--as-me"], &[])?;
     anyhow::ensure!(ok && out.contains("STB-003"), "a request of yours: {out}");
-    let (ok, out) = run(&["todo", "done", "STB-003"], &[("AUTOMATION_NAME", "Night bot")])?;
+    // (With a proof: without one the command itself refuses, before the rule.)
+    let (ok, out) = run(&["todo", "done", "STB-003", "--proof", "test:selftest"], &[("AUTOMATION_NAME", "Night bot")])?;
     anyhow::ensure!(!ok && out.contains("only the user"), "an automation closed a request: {out}");
     let (ok, out) = run(&["todo", "done", "STB-001", "--proof", "test:selftest"], &[("ATELIER_SESSION", PR_OWNER_ID)])?;
     anyhow::ensure!(ok, "done with a proof: {out}");

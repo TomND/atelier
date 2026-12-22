@@ -1839,13 +1839,12 @@ fn scenario<U: Ui>(instance: &Instance, work: &Path, remote: Option<&str>, clien
     ui.screenshot("context-menu")?;
     ui.send(b"\x1b")?;
     ui.wait("menu closed", Duration::from_secs(5), |t| !t.contains("Remove from canvas"))?;
-    let (zx, zy) = ui.locate(" − ", (60, 120))?;
-    ui.click(zx + 1, zy)?;
+    let (zx, zy) = zoom_button(&ui, "−")?;
+    ui.click(zx, zy)?;
     ui.wait("zoomed out", Duration::from_secs(5), |t| t.contains("zoom 50%"))?;
     ui.screenshot("zoom-50")?;
-    // The zoom-in button follows zoom-out (" + " alone also matches "+ New").
-    let (zx, zy) = ui.locate(" −   + ", (60, 140))?;
-    ui.click(zx + 5, zy)?;
+    let (zx, zy) = zoom_button(&ui, "+")?;
+    ui.click(zx, zy)?;
     ui.wait("zoomed in", Duration::from_secs(5), |t| t.contains("zoom 100%"))?;
 
     step("new session dialog: folder prefilled, its model shown (a choice is remembered), Enter creates and launches");
@@ -1946,14 +1945,21 @@ fn scenario<U: Ui>(instance: &Instance, work: &Path, remote: Option<&str>, clien
     ui.send(b"\x1b1")?;
     ui.wait("loop markers in the sidebar", Duration::from_secs(10), |t| t.contains("↻ Morning triage") && t.contains("↻ Watch builds"))?;
     anyhow::ensure!(!ui.text().contains("↻ Cron job"), "a disabled automation does not loop");
-    anyhow::ensure!(ui.text().contains("↻"), "zoomed out: the ↻ icon marks looping boxes");
+    // From far the group's tile stands for its boxes: it counts the two that loop (not the disabled one).
+    ui.send(b"f")?;
+    zoom_to(&mut ui, 25)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ui.find_in("↻ 2", CANVAS.0, CANVAS.1).is_none() {
+        anyhow::ensure!(Instant::now() < deadline, "zoomed out: no ↻ on the canvas marks the looping boxes\n--- screen ---\n{}", ui.text());
+        std::thread::sleep(Duration::from_millis(100));
+    }
     // Zoom in until 100 % (the TUI steps 25 → 50 → 100 %; the GUI from wherever fitting left it).
     for _ in 0..4 {
         if ui.text().contains("zoom 100%") {
             break;
         }
-        let (zx, zy) = ui.find(" −   +   ?").context("zoom buttons")?;
-        ui.click(zx + 5, zy)?;
+        let (zx, zy) = zoom_button(&ui, "+")?;
+        ui.click(zx, zy)?;
         std::thread::sleep(Duration::from_millis(150));
     }
     ui.wait("zoom 100%", Duration::from_secs(5), |t| t.contains("zoom 100%"))?;
@@ -2730,6 +2736,17 @@ fn geometry(doc: &Doc) -> Geometry {
     nodes.sort();
     groups.sort();
     (nodes, groups)
+}
+
+/// The middle of the toolbar's ` − ` or ` + `, whatever stands beside it (the
+/// toolbar is the first row; ` + New ` also has a plus).
+fn zoom_button<U: Ui>(ui: &U, sign: &str) -> Result<(u16, u16)> {
+    let text = ui.text();
+    let bar = text.lines().next().unwrap_or_default();
+    let label = format!(" {sign} ");
+    let found = bar.match_indices(&label).map(|(at, _)| at).find(|at| !bar[at + label.len()..].starts_with("New"));
+    let at = found.with_context(|| format!("no {label:?} button in the toolbar\n{text}"))?;
+    Ok((crate::client::paint::text_width(&bar[..at]) as u16 + 1, 0))
 }
 
 /// Steps the canvas zoom with `+` / `-` until the status bar shows `pct` %.

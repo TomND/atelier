@@ -288,6 +288,20 @@ impl Gui {
         if self.box_center(name).is_err() {
             self.send("f")?;
         }
+        // A canvas so large that all of it is seen from far shows tiles: the
+        // box is found by its name and looked at from nearer.
+        if self.box_center(name).is_err() {
+            spaces::go_to(self, name)?;
+            self.canvas_focus()?;
+            self.send("c")?;
+            for _ in 0..4 {
+                if self.box_center(name).is_ok() {
+                    break;
+                }
+                self.send("+")?;
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
         let (found, rect) = self.find_box(name)?;
         let id = found["id"].as_str().unwrap_or_default().to_owned();
         let at = self.box_center(name)?;

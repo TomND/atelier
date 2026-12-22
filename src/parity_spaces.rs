@@ -154,7 +154,7 @@ fn tasks(t: &str) -> bool {
 }
 
 /// Ctrl+P, a query, Enter (from the canvas's keyboard: a terminal keeps Ctrl+P).
-fn go_to(gui: &mut Gui, query: &str) -> Result<()> {
+pub(super) fn go_to(gui: &mut Gui, query: &str) -> Result<()> {
     gui.canvas_focus()?;
     gui.chord('p', &["ctrl"])?;
     gui.wait("Go to", 10, |t| t.contains("Go to ─"))?;

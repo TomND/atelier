@@ -139,6 +139,30 @@ fn a_group_in_a_group_is_not_covered() {
     assert_eq!(model.boxes.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["z"]);
 }
 
+/// A group with one row of boxes is a tile two cells high: it still says what needs you, and a click finds it.
+#[test]
+fn a_tile_of_two_rows_says_one_thing() {
+    let mut doc = doc();
+    doc.nodes.retain(|n| n.id == "p");
+    doc.groups.truncate(1);
+    doc.groups[0].h = 9;
+    for needs in [false, true] {
+        for gpu in [false, true] {
+            let page = FactoryPage { needs_total: 2, goals: Vec::new(), stages: Vec::new(), ..factory(0) };
+            let (mut app, _) = open(doc.clone(), gpu, needs.then_some(page));
+            at(&mut app, LEVELS[2]);
+            let cards = model(&mut app).cards;
+            let says = if needs { "◆ 2 need you" } else { "○ 1 quiet" };
+            assert_eq!(texts(&cards[0]), [says]);
+            if !gpu {
+                let rows = screen(&mut app);
+                assert!(rows[0].contains("Team") && rows[1].contains(&format!(" {says} ")), "{:?}", &rows[..2]);
+            }
+            assert_eq!(app.card_row_at(3, 1).is_some(), needs, "gpu {gpu}");
+        }
+    }
+}
+
 #[test]
 fn near_has_no_cards() {
     for gpu in [false, true] {

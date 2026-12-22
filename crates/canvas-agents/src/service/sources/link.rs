@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use canvas_model::bus::Event;
-use canvas_model::todos::{Actor, ActorKind, Applied, Ctx, Level, LogEntry, LogKind, NewTodo, Origin, RequestedBy, Resolution, Status, Todo, TodoBook, TodoOp, TodoUpdate, Via, outside};
+use canvas_model::todos::{Actor, ActorKind, Applied, Ctx, Level, LogEntry, LogKind, NewTodo, Origin, RelKind, RequestedBy, Resolution, Status, Todo, TodoBook, TodoOp, TodoUpdate, Via, outside};
 use canvas_model::works::ask::{AskKind, NewAsk};
 use canvas_model::works::sources::{Ticket, TicketState};
 use serde::{Deserialize, Serialize};
@@ -54,7 +54,7 @@ pub(super) fn raise(hub: &Mutex<Hub>, home: &std::path::Path, ask: NewAsk) -> Re
 
 /// The source in the key of an ask.
 fn source_of(ask: &str) -> Option<&str> {
-    let rest = ask.strip_prefix(COMMENT).or_else(|| ask.strip_prefix("source:"))?;
+    let rest = ask.strip_prefix(COMMENT).or_else(|| ask.strip_prefix(SAME_ID)).or_else(|| ask.strip_prefix("source:"))?;
     rest.split_once(':').map(|(source, _)| source)
 }
 
@@ -85,12 +85,93 @@ pub(super) struct Link {
     pub approved: String,
 }
 
-/// A request's state as its source would say it.
-pub(super) fn state_of(todo: &Todo) -> TicketState {
-    match (todo.status, todo.resolution) {
-        (Status::Done, _) => TicketState::Done,
-        (Status::Canceled, _) => TicketState::Declined,
-        _ => TicketState::Open,
+/// The ways a request ends that its source hears about: each has a state and
+/// one fixed public sentence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum End {
+    Done,
+    /// A person canceled it.
+    WontDo,
+    /// A person said no to it.
+    Declined,
+    Obsolete,
+    /// The book does not say why (an old or odd one).
+    Unsaid,
+}
+
+impl End {
+    #[cfg(test)]
+    pub const ALL: [End; 5] = [End::Done, End::WontDo, End::Declined, End::Obsolete, End::Unsaid];
+
+    /// The state that the ticket gets (a source knows only these two ends).
+    pub fn state(self) -> TicketState {
+        match self {
+            End::Done => TicketState::Done,
+            End::WontDo | End::Declined | End::Obsolete | End::Unsaid => TicketState::Declined,
+        }
+    }
+
+    /// What everybody can read there. Nothing of the request is in it.
+    pub fn sentence(self) -> &'static str {
+        match self {
+            End::Done => "Done. The request for this ticket was closed.",
+            End::WontDo => "Closed. The request for this ticket will not be done.",
+            End::Declined => "Declined. The request for this ticket was closed.",
+            End::Obsolete => "Closed. The request for this ticket is not needed any more.",
+            End::Unsaid => "Closed. The request for this ticket ended without a result.",
+        }
+    }
+}
+
+/// Where a request stands. A joined one (a duplicate) did not end: it follows
+/// the request it was joined with, and its ticket stays open so long.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Stand {
+    pub end: Option<End>,
+    pub joined: bool,
+    /// When it ended.
+    pub ms: Option<u64>,
+}
+
+impl Stand {
+    pub fn state(self) -> TicketState {
+        self.end.map_or(TicketState::Open, End::state)
+    }
+
+    /// The one public comment; `None`: it did not end, so nothing is said.
+    pub fn comment(self) -> Option<String> {
+        let sentence = self.end?.sentence();
+        Some(if self.joined { format!("This ticket was joined with another request. {sentence}") } else { sentence.to_owned() })
+    }
+}
+
+/// Every status and resolution has its row here: a new one does not compile
+/// before somebody says what the source hears.
+pub(super) fn stand_of(book: &TodoBook, todo: &Todo) -> Stand {
+    let (mut at, mut joined) = (todo, false);
+    let mut seen = BTreeSet::from([todo.id.as_str()]);
+    loop {
+        let end = match at.status {
+            Status::Proposed | Status::Backlog | Status::Todo | Status::InProgress | Status::InReview => return Stand { joined, ..Default::default() },
+            Status::Done => End::Done,
+            Status::Canceled => match at.resolution {
+                Some(Resolution::WontDo) => End::WontDo,
+                Some(Resolution::Declined) => End::Declined,
+                Some(Resolution::Obsolete) => End::Obsolete,
+                Some(Resolution::Done) | None => End::Unsaid,
+                Some(Resolution::Duplicate) => {
+                    joined = true;
+                    let other = at.relations.iter().rev().filter(|r| r.kind == RelKind::DuplicateOf).find_map(|r| book.todo(&r.id));
+                    match other.filter(|t| seen.insert(&t.id)) {
+                        Some(other) => at = other,
+                        // Nobody knows with which one: nothing is said.
+                        None => return Stand { joined, ..Default::default() },
+                    }
+                    continue;
+                }
+            },
+        };
+        return Stand { end: Some(end), joined, ms: at.done_ms };
     }
 }
 
@@ -285,6 +366,9 @@ pub(super) fn propose_comment(hub: &Mutex<Hub>, home: &std::path::Path, world: &
     if request.ours != TicketState::Open {
         return Err(format!("{} is closed: its comment was made then", request.id));
     }
+    if request.stand.joined {
+        return Err(format!("{} was joined with another request: its comment has no link", request.id));
+    }
     let text = write_back::linked_comment(&request.links).ok_or_else(|| format!("{} has no public web link", request.id))?;
     {
         let mut hub = lock(hub);
@@ -314,6 +398,35 @@ pub(super) fn propose_comment(hub: &Mutex<Hub>, home: &std::path::Path, world: &
 /// How the key of an ask of [`propose_comment`] begins. No source has the id
 /// `comment`: an id ends in a number of its own.
 const COMMENT: &str = "source:comment:";
+/// The same for a point about two messages with one id ([`same_id`]).
+const SAME_ID: &str = "source:same:";
+
+/// Two messages of a chat came with one id: the person looks at both.
+pub(super) fn same_id(source: &str, name: &str, uid: &str, todo: &str, others: &[String]) -> NewAsk {
+    let others = others.iter().rev().take(5).cloned().collect::<Vec<_>>().join(", ");
+    NewAsk {
+        key: format!("{SAME_ID}{source}:{uid}"),
+        kind: AskKind::Do,
+        title: format!("Two messages of “{}” have one id", contract::clean_line(name, 40)),
+        reason: format!("{todo} came with the same message id as {others}, but with other words or from another sender. One of them can be false. Nothing was left out: look at each of them."),
+        choices: vec!["I looked at them".into()],
+        no_answer: "All of them stay.".into(),
+        todo: todo.to_owned(),
+        ..Default::default()
+    }
+}
+
+/// The person looked at the messages with one id: the point goes.
+fn seen_same_id(hub: &Mutex<Hub>, home: &std::path::Path, ask: &str) -> Result<String, String> {
+    {
+        let mut hub = lock(hub);
+        let held = source_of(ask).and_then(|source| hub.boards.get_mut(source)).ok_or(GONE)?;
+        held.board.asks.remove(ask).ok_or("this was answered already")?;
+        held.dirty = true;
+    }
+    flush(hub, home)?;
+    Ok("Noted. The messages stay as they are.".into())
+}
 
 /// The key of an ask about a comment: it stands for the exact text.
 fn comment_key(source: &str, key: &str, text: &str) -> String {
@@ -340,7 +453,7 @@ struct Linked {
     id: String,
     origin: Origin,
     ours: TicketState,
-    done_ms: Option<u64>,
+    stand: Stand,
     title: String,
     body: String,
     links: Vec<String>,
@@ -351,7 +464,8 @@ fn linked(book: &TodoBook, source: &str) -> Vec<Linked> {
     let of = |t: &Todo| {
         let origin = t.origin.clone().filter(|o| o.source == source)?;
         let links = t.links.iter().map(|l| l.target.clone()).chain(t.proof.iter().map(|p| p.target.clone())).collect();
-        Some(Linked { id: t.id.clone(), origin, ours: state_of(t), done_ms: t.done_ms, title: t.title.clone(), body: t.body.clone(), links, group: book.event_group(&t.board).unwrap_or_default().to_owned() })
+        let stand = stand_of(book, t);
+        Some(Linked { id: t.id.clone(), origin, ours: stand.state(), stand, title: t.title.clone(), body: t.body.clone(), links, group: book.event_group(&t.board).unwrap_or_default().to_owned() })
     };
     book.todos.iter().filter_map(of).collect()
 }
@@ -445,11 +559,15 @@ fn settle(hub: &mut Hub, world: &World, source: &str, requests: &[Linked]) -> (V
         }
         if link.ours != request.ours {
             link.ours = request.ours;
-            link.since_ms = request.done_ms.unwrap_or(world.now);
+            link.since_ms = request.stand.ms.unwrap_or(world.now);
         }
-        if request.ours != TicketState::Open {
+        if request.ours != TicketState::Open || request.stand.joined {
             // Its comment is made now: a later yes is for no comment.
             link.proposed.clear();
+        }
+        if request.stand.joined {
+            // The yes was for the result of this request, not of the other one.
+            link.approved.clear();
         }
         if !link.proposed.is_empty() {
             open.insert(comment_key(source, key, &link.proposed));
@@ -504,7 +622,7 @@ fn settle(hub: &mut Hub, world: &World, source: &str, requests: &[Linked]) -> (V
         hub.unplan(source, &key);
     }
     for (key, request, state, since_ms, approved) in plans {
-        let comment = (state != TicketState::Open).then(|| approved.unwrap_or_else(|| write_back::result_comment(state).to_owned()));
+        let comment = approved.or_else(|| request.stand.comment());
         let uid = hub.ticket(source, &key).map(|t| t.uid.clone()).unwrap_or_default();
         hub.plan(write_back::Outgoing { source: source.to_owned(), key, uid, base: request.origin.base, state, comment, ..Default::default() }, &request.id, since_ms);
     }
@@ -520,7 +638,7 @@ fn question(name: &str, source: &str, request: &Linked, base: TicketState, ours:
         key: question_key(source, &request.origin.key, base, theirs),
         kind: AskKind::Decide,
         title: format!("{} has two states", outside::quote(&contract::clean_line(&request.title, 80))),
-        reason: format!("{} is {} here and {} in “{}”.", request.id, word(ours), word(theirs), contract::clean_line(name, 80)),
+        reason: format!("{} {} {} here and {} in “{}”.", request.id, if request.stand.joined { "was joined with another request. It is" } else { "is" }, word(ours), word(theirs), contract::clean_line(name, 80)),
         choices: vec!["Keep ours".into(), "Take theirs".into()],
         no_answer: "Both sides stay as they are.".into(),
         undo: true,
@@ -544,6 +662,9 @@ pub(super) fn answered(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, 
     }
     if let Some(rest) = ask.strip_prefix(COMMENT) {
         return comment_answered(hub, home, rest, choice);
+    }
+    if ask.starts_with(SAME_ID) {
+        return if choice == 0 { seen_same_id(hub, home, ask) } else { Err("not one of the choices".into()) };
     }
     // A ticket's key may hold a colon; the ids and states around it do not.
     let parts = ask.strip_prefix("source:").and_then(|rest| rest.split_once(':')).and_then(|(source, rest)| {

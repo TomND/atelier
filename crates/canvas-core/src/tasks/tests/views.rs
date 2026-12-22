@@ -510,6 +510,19 @@ fn a_suggested_goal_shows_in_intake() {
 }
 
 #[test]
+fn messages_with_one_id_say_so() {
+    let mut book = people_book();
+    let todo = book.todos.iter_mut().find(|t| t.title == "Idea").unwrap();
+    todo.origin = Some(Origin { source: "chat:team".into(), key: "m-1".into(), same_id: true, ..Default::default() });
+    let id = todo.id.clone();
+    let mut rig = with_book(book);
+    run(&mut rig.app, Action::Show(View::Intake));
+    assert!(text(&render(&mut rig.app, W, 40)).contains("≠ two messages have this id"));
+    run(&mut rig.app, Action::Select(id));
+    assert!(detail_text(&mut rig).contains("≠ Another message came with the same id"));
+}
+
+#[test]
 fn a_goal_moves_and_its_order_is_kept() {
     let mut book = people_book();
     book.apply(TodoOp::Add(Box::new(NewTodo { board: "Board".into(), title: "Second".into(), level: Some(Level::Goal), ..Default::default() })), &Actor::human(), &Ctx::at(3_000)).unwrap();

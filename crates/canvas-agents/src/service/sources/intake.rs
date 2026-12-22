@@ -9,8 +9,9 @@ use std::sync::Mutex;
 use canvas_model::bus::{Event, Routing};
 use canvas_model::todos::{Actor, Level, NewTodo, Origin, RequestedBy, Status, TodoOp};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
-use super::link::{World, board_for, events, service, todo_of};
+use super::link::{World, board_for, events, same_id, service};
 use super::{CHAT, Hub, contract, flush};
 use crate::prs_cli::{Answer, write_answer};
 use crate::service::{Shared, lock, log};
@@ -27,7 +28,28 @@ const MAX_CHATS: usize = 50;
 #[serde(default)]
 pub(super) struct Taken {
     pub version: u32,
-    pub chats: BTreeMap<String, VecDeque<(String, String)>>,
+    pub chats: BTreeMap<String, VecDeque<Seen>>,
+}
+
+/// A message that was taken.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Seen {
+    pub id: String,
+    pub todo: String,
+    /// What came under the id, and from whom ([`print`]).
+    pub print: String,
+}
+
+/// Stands for a message and who handed it over. An id alone proves nothing:
+/// any program can send one before the true message comes.
+fn print(message: &Message, by: &Deliverer) -> String {
+    let mut hash = Sha256::new();
+    for part in [&message.person, &message.link, &message.text, &by.session] {
+        hash.update(part);
+        hash.update([0]);
+    }
+    hash.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect()
 }
 
 /// The origin of a chat's todos. The colon keeps it apart from the ids of
@@ -59,32 +81,41 @@ impl Deliverer {
     }
 }
 
-/// Takes one message: the todo's words for the sender, once for each id.
+/// Takes one message: the todo's words for the sender, once for each id, its
+/// words and its sender. Other words or another sender under a known id make a
+/// proposal of their own, and all of them say so.
 pub(super) fn take(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, message: &Message, by: &Deliverer) -> Result<String, String> {
     let message = message.checked()?;
-    let origin = origin_of(&message.source);
-    let (known, board) = {
+    let (origin, uid) = (origin_of(&message.source), print(&message, by));
+    let (known, mut others, chat) = {
         let hub = lock(hub);
         if let Some((_, why)) = &hub.locked {
             return Err(format!("{why}; nothing was changed"));
         }
-        let known = hub.taken.chats.get(&origin).and_then(|ids| ids.iter().find(|(id, _)| *id == message.id)).map(|(_, todo)| todo.clone());
+        let same: Vec<&Seen> = hub.taken.chats.get(&origin).into_iter().flatten().filter(|s| s.id == message.id).collect();
+        let known = same.iter().find(|s| s.print == uid).map(|s| s.todo.clone());
+        let others: Vec<String> = same.iter().map(|s| s.todo.clone()).collect();
         if known.is_none() && !hub.taken.chats.contains_key(&origin) && hub.taken.chats.len() >= MAX_CHATS {
             return Err(format!("messages of {MAX_CHATS} chats were taken already: use the name of one of them"));
         }
-        let board = hub.sources.iter().find(|s| s.config.kind == CHAT && s.config.name.eq_ignore_ascii_case(&message.source)).map(|s| s.config.board.clone());
-        (known, board.unwrap_or_default())
+        let chat = hub.sources.iter().find(|s| s.config.kind == CHAT && s.config.name.eq_ignore_ascii_case(&message.source)).map(|s| s.config.clone());
+        (known, others, chat)
     };
     if let Some(todo) = known {
         return Ok(format!("{todo}: already in the intake."));
     }
-    let mut done = (String::new(), String::new(), Vec::new());
+    let board = chat.as_ref().map(|c| c.board.clone()).unwrap_or_default();
+    let (mut done, mut group) = ((String::new(), String::new(), Vec::new()), String::new());
     world.book.change(&mut |book| {
         // The store may have missed it (a stop between the two).
-        if let Some(todo) = todo_of(book, &origin, &message.id) {
-            done = (todo.id.clone(), format!("{}: already in the intake.", todo.id), Vec::new());
+        let same: Vec<(String, Origin)> = book.todos.iter().filter_map(|t| Some((t.id.clone(), t.origin.clone().filter(|o| o.source == origin && o.key == message.id)?))).collect();
+        if let Some((id, _)) = same.iter().find(|(_, o)| o.uid == uid) {
+            done = (id.clone(), format!("{id}: already in the intake."), Vec::new());
             return Ok(());
         }
+        others.extend(same.iter().map(|(id, _)| id.clone()));
+        others.sort();
+        others.dedup();
         let waiting = book.todos.iter().filter(|t| t.status == Status::Proposed && t.origin.as_ref().is_some_and(|o| o.source == origin)).count();
         if waiting >= MAX_WAITING {
             return Err(format!("{MAX_WAITING} messages wait in the intake already: a person must look at them first"));
@@ -99,27 +130,35 @@ pub(super) fn take(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, mess
             propose: true,
             level: Some(Level::Request),
             requested_by: Some(requested_by),
-            origin: Some(Origin { source: origin.clone(), key: message.id.clone(), ..Default::default() }),
+            origin: Some(Origin { source: origin.clone(), key: message.id.clone(), uid: uid.clone(), same_id: !others.is_empty(), ..Default::default() }),
             ..Default::default()
         };
         let actor = by.actor(&message.source);
         let applied = book.apply(TodoOp::Add(Box::new(new)), &actor, &service(world.now))?;
         let id = applied.created.clone().ok_or("the proposal was not made")?;
         let mut sent = events(world, book, &applied, &actor);
+        for (other, origin) in same.into_iter().filter(|(_, o)| !o.same_id) {
+            // Only a mark: without it the message is still there.
+            let _ = book.apply(TodoOp::SourceChanged { id: other, origin: Some(Origin { same_id: true, ..origin }), suggestion: None }, &actor, &service(world.now));
+        }
+        group = book.todo(&id).and_then(|t| book.event_group(&t.board)).unwrap_or_default().to_owned();
         // Agents hear that something waits and from whom, not the words.
         let mark = book.todo(&id).map(|t| t.outside_mark()).unwrap_or_default();
         for data in sent.iter_mut().filter_map(|e| e.data.as_object_mut()) {
             data.insert("title".into(), mark.clone().into());
         }
-        done = (id.clone(), format!("{id}: in the intake; a person accepts or declines it."), sent);
+        let twice = if others.is_empty() { String::new() } else { format!(" Its message id came before, with other words or from another sender ({}): a person looks at each of them.", others.join(", ")) };
+        done = (id.clone(), format!("{id}: in the intake; a person accepts or declines it.{twice}"), sent);
         Ok(())
     })?;
     let (id, answer, sent) = done;
+    let is_new = !sent.is_empty();
     sent.into_iter().for_each(world.emit);
+    let point = chat.filter(|_| is_new && !others.is_empty()).map(|c| same_id(&c.id, &c.name, &uid, &id, &others));
     {
         let mut hub = lock(hub);
         let ids = hub.taken.chats.entry(origin).or_default();
-        ids.push_back((message.id.clone(), id));
+        ids.push_back(Seen { id: message.id.clone(), todo: id, print: uid });
         while ids.len() > MAX_IDS {
             ids.pop_front();
         }
@@ -127,6 +166,10 @@ pub(super) fn take(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, mess
     }
     // The proposal is there; its todo finds it again.
     let _ = flush(hub, home);
+    if let Some(point) = point {
+        // The proposals have the mark also without it.
+        let _ = world.asks.raise(&group, point);
+    }
     Ok(answer)
 }
 

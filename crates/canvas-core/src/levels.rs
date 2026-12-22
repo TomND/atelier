@@ -74,6 +74,26 @@ pub fn next_level(shown: Option<Level>, scale: f32) -> Level {
 pub struct State {
     /// The level of the last frame (`None`: nothing drawn yet).
     pub shown: Option<Level>,
+    /// The GUI's scale of the last run (`None`: none is known).
+    scale: Option<f32>,
+}
+
+/// Where the GUI opens a canvas from far whose exact scale nobody kept: just
+/// above the limit under which tiles stand for the boxes.
+const UNKNOWN_FAR_SCALE: f32 = 0.34;
+
+impl State {
+    /// The level and the scale that this client's last run left.
+    pub fn saved(prefs: &crate::sync::ClientPrefs, doc: &mut crate::doc::Doc) -> State {
+        let shown = prefs.level.as_deref().and_then(Level::from_word);
+        let scale = prefs.scale.filter(|s| s.is_finite() && *s > 0.0);
+        // The GUI showed boxes at less than the TUI's half: the TUI, which has
+        // no step between, shows them at a half and not a tile.
+        if scale.is_some() && shown == Some(Level::Middle) && doc.ui.level_lock.is_none() {
+            doc.view.zoom = doc.view.zoom.min(1);
+        }
+        State { shown, scale }
+    }
 }
 
 impl App {
@@ -95,6 +115,21 @@ impl App {
             },
             RenderMode::Gpu => next_level(self.levels.shown, self.scale_f()),
         }
+    }
+
+    /// The GUI's canvas as its last run left it: the same scale and the same
+    /// level, so no box that showed is behind a tile after a restart. Without
+    /// a kept scale, the nearest step's.
+    pub fn open_gpu(&mut self) {
+        self.render_mode = RenderMode::Gpu;
+        let zoom = (self.doc.view.zoom as usize).min(crate::app::ZOOMS.len() - 1);
+        let (n, d) = crate::app::ZOOMS[zoom];
+        let scale = match self.levels.scale.take() {
+            Some(scale) => scale,
+            None if zoom == 2 && self.levels.shown.is_none() => UNKNOWN_FAR_SCALE,
+            None => n as f32 / d as f32,
+        };
+        self.set_scale(scale);
     }
 
     /// The level this window is locked to (its own preference).
@@ -291,6 +326,49 @@ mod input_tests {
 
     fn launched(sent: &Receiver<ClientMsg>) -> usize {
         sent.try_iter().filter(|m| matches!(m, ClientMsg::Launch { .. })).count()
+    }
+
+    /// A person who had boxes finds them again after a restart, a reattach or
+    /// in the other client.
+    #[test]
+    fn a_restart_keeps_the_scale_and_the_level() {
+        let home = std::env::temp_dir().join(format!("cc-levels-{}", uuid::Uuid::new_v4()));
+        let path = crate::prefs::PrefsFile::path(&home, "default", "k");
+        let start = |gpu: bool| {
+            let (tx, _sent) = crossbeam_channel::bounded(64);
+            let (_service, service_rx) = crossbeam_channel::bounded(1);
+            let (app_tx, _app_rx) = crossbeam_channel::unbounded();
+            let mut app = App::new(crate::conn::Conn::detached(tx, service_rx), std::sync::Arc::new(crate::rpc::Offline), crate::sync::Opened::detached(fixture::doc()), false, ".".into(), app_tx, Some(path.clone()));
+            if gpu {
+                app.open_gpu();
+            }
+            app
+        };
+        // Each scale with the level it is reached from: (first scale, scale, level).
+        for (from, scale, level) in [(1.0, 1.0, Level::Near), (1.0, 0.56, Level::Near), (1.0, 0.7, Level::Near), (0.5, 0.36, Level::Middle), (0.5, 0.29, Level::Middle), (0.25, 0.33, Level::Far), (0.25, 0.2, Level::Far)] {
+            let mut app = start(true);
+            app.levels.shown = None;
+            for s in [from, scale] {
+                app.set_scale(s);
+                app.settle_level();
+            }
+            app.save_prefs();
+            let mut again = start(true);
+            assert_eq!((again.view_scale, again.settle_level()), (scale, level), "{from} → {scale}");
+            // The TUI has three steps: it never opens with tiles where boxes were.
+            let tui = start(false);
+            assert_eq!(tui.canvas_level() == Level::Far, level == Level::Far, "{from} → {scale}: {}", tui.doc.view.zoom);
+        }
+        // The TUI's own choice stays; a file of an older version opens with boxes.
+        let mut tui = start(false);
+        tui.doc.view.zoom = 2;
+        tui.save_prefs();
+        assert_eq!((start(false).canvas_level(), start(true).canvas_level()), (Level::Far, Level::Far));
+        let mut old: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("level");
+        std::fs::write(&path, old.to_string()).unwrap();
+        assert_eq!(start(true).canvas_level(), Level::Middle);
+        let _ = std::fs::remove_dir_all(home);
     }
 
     /// The middle of the screen cell at a world point.

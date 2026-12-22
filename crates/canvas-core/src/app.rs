@@ -558,6 +558,7 @@ impl App {
         let mut doc = opened.doc;
         let mut prefs = prefs.map(PrefsFile::new);
         let mut space = crate::spaces::Space::Canvas;
+        let mut levels = crate::levels::State::default();
         // Canvas changes the last run could not send: replayed where the canvas
         // still holds what they were made from, then their file goes (R3-C-02).
         let mut replayed = None;
@@ -565,6 +566,7 @@ impl App {
             let loaded = file.load().unwrap_or_else(|| ClientPrefs::of(&doc));
             space = loaded.space.as_deref().and_then(crate::spaces::Space::parse).unwrap_or_default();
             loaded.apply(&mut doc);
+            levels = crate::levels::State::saved(&loaded, &mut doc);
             if let Some(unsent) = file.load_unsent() {
                 file.clear_unsent();
                 if unsent.key == replica.key {
@@ -647,7 +649,7 @@ impl App {
             selection,
             selected_group: None,
             flash: None,
-            levels: crate::levels::State::default(),
+            levels,
             drag: None,
             modals: Vec::new(),
             notice: None,
@@ -983,6 +985,8 @@ impl App {
         let mut prefs = ClientPrefs::of(&self.doc);
         // The canvas is the default space (not written).
         prefs.space = (self.space != crate::spaces::Space::Canvas).then(|| self.space.key().to_owned());
+        prefs.scale = (self.render_mode == RenderMode::Gpu).then_some(self.view_scale);
+        prefs.level = Some(self.canvas_level().word().to_owned());
         if let Some(Err(error)) = self.prefs.as_mut().map(|file| file.save(&prefs)) {
             self.save_error = Some(format!("cannot save the view: {error:#}"));
         }

@@ -2,6 +2,7 @@
 //! temporary home and a board in memory.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 
 use canvas_model::bus::Event;
 use canvas_model::todos::{Actor, Ctx, Level, LinkKind, NewTodo, Origin, Priority, Resolution, Status, Suggestion, Todo, TodoBook, TodoOp, TodoUpdate};
@@ -9,7 +10,7 @@ use canvas_model::works::ask::{AskKind, NewAsk};
 
 use super::contract::{MemoryBoard, ticket};
 use super::intake::Deliverer;
-use super::link::{Asks, Book, World, answered, decide_text, digest, propose_comment, raise, reconcile, use_ticket};
+use super::link::{Asks, Book, End, World, answered, decide_text, digest, propose_comment, raise, reconcile, use_ticket};
 use super::tests::{CANVAS, Home, NOW, connect};
 use super::*;
 use crate::service::todos;
@@ -583,7 +584,7 @@ fn a_reopened_request_opens_the_ticket() {
     // Closed another way: a new result, a new comment.
     stage.cancel("WRK-001");
     stage.turn();
-    assert_eq!((stage.board.ticket("1").state, stage.board.ticket("1").comments[1].text.as_str()), (TicketState::Declined, write_back::result_comment(TicketState::Declined)));
+    assert_eq!((stage.board.ticket("1").state, stage.board.ticket("1").comments[1].text.as_str()), (TicketState::Declined, End::WontDo.sentence()));
 }
 
 #[test]
@@ -597,6 +598,130 @@ fn a_state_that_changed_again_before_it_left_is_not_sent() {
     stage.person(TodoOp::Reopen { id: "WRK-001".into() });
     stage.turn();
     assert_eq!((stage.writes(), lock(&stage.hub).outbox.len()), ((0, 0), 0));
+}
+
+fn close(id: &str, resolution: Resolution) -> TodoOp {
+    TodoOp::Cancel { id: id.into(), reason: Some("Local words".into()), resolution: Some(resolution) }
+}
+
+fn finish(id: &str) -> TodoOp {
+    TodoOp::Done { id: id.into(), note: None, proof: vec![] }
+}
+
+fn drag(id: &str, status: Status) -> TodoOp {
+    TodoOp::Move { id: id.into(), status: Some(status), board: None, after: None, before: None, rank: None }
+}
+
+fn join(id: &str, into: &str) -> TodoOp {
+    TodoOp::Merge { id: id.into(), into: into.into() }
+}
+
+fn delete(id: &str) -> TodoOp {
+    TodoOp::Delete { id: id.into() }
+}
+
+/// Request WRK-001 of ticket 1, and two requests of the person: WRK-002 and WRK-003.
+fn with_others() -> Stage {
+    let stage = Stage::new(1);
+    stage.use_it("1").unwrap();
+    for title in ["Paint the house", "Paint the street"] {
+        stage.person(TodoOp::Add(Box::new(NewTodo { board: "work".into(), title: title.into(), level: Some(Level::Request), ..Default::default() })));
+    }
+    stage.switch(true);
+    stage.turn();
+    stage
+}
+
+/// Each way a request can end, and what everybody reads at the source then.
+#[test]
+fn each_end_says_only_what_is_true() {
+    use Resolution::{Declined, Done, Duplicate, Obsolete, WontDo};
+    let (one, two, three) = ("WRK-001", "WRK-002", "WRK-003");
+    let (open, done, declined) = (TicketState::Open, TicketState::Done, TicketState::Declined);
+    let will_not = "Closed. The request for this ticket will not be done.";
+    let ends: Vec<(&str, Vec<TodoOp>, TicketState, Option<&str>)> = vec![
+        ("done", vec![finish(one)], done, Some(DONE)),
+        ("moved to done", vec![drag(one, Status::Done)], done, Some(DONE)),
+        ("canceled", vec![close(one, WontDo)], declined, Some(will_not)),
+        ("moved to canceled", vec![drag(one, Status::Canceled)], declined, Some(will_not)),
+        ("declined", vec![close(one, Declined)], declined, Some("Declined. The request for this ticket was closed.")),
+        ("obsolete", vec![close(one, Obsolete)], declined, Some("Closed. The request for this ticket is not needed any more.")),
+        ("canceled as done", vec![close(one, Done)], declined, Some("Closed. The request for this ticket ended without a result.")),
+        ("deleted", vec![delete(one)], open, None),
+        ("joined", vec![join(one, two)], open, None),
+        ("joined, the other one is in work", vec![join(one, two), drag(two, Status::InProgress)], open, None),
+        ("joined, the other one is done", vec![join(one, two), finish(two)], done, Some("This ticket was joined with another request. Done. The request for this ticket was closed.")),
+        ("joined, the other one is canceled", vec![join(one, two), close(two, WontDo)], declined, Some("This ticket was joined with another request. Closed. The request for this ticket will not be done.")),
+        ("joined twice", vec![join(one, two), join(two, three)], open, None),
+        ("joined twice, the last one is done", vec![join(one, two), join(two, three), finish(three)], done, Some("This ticket was joined with another request. Done. The request for this ticket was closed.")),
+        ("joined, the other one is deleted", vec![join(one, two), delete(two)], open, None),
+        ("a duplicate of nobody knows what", vec![close(one, Duplicate)], open, None),
+    ];
+    for (name, ops, state, comment) in ends {
+        let stage = with_others();
+        for op in ops {
+            stage.person(op);
+        }
+        for _ in 0..3 {
+            stage.turn();
+        }
+        let told = stage.board.ticket("1");
+        assert_eq!((told.state, told.comments.iter().map(|c| c.text.as_str()).collect::<Vec<_>>()), (state, comment.into_iter().collect()), "{name}");
+    }
+    let sentences: BTreeSet<&str> = End::ALL.into_iter().map(End::sentence).collect();
+    assert_eq!(sentences.len(), End::ALL.len(), "each end has its own");
+}
+
+#[test]
+fn a_joined_request_speaks_when_the_other_one_ends() {
+    let stage = with_others();
+    stage.person(join("WRK-001", "WRK-002"));
+    stage.turn();
+    let origin = stage.origin("WRK-001");
+    assert_eq!((stage.writes(), origin.base, origin.not_sent, stage.asks.borrow().len()), ((0, 0), TicketState::Open, false, 0));
+    stage.done("WRK-002");
+    stage.turn();
+    assert_eq!((stage.writes(), stage.board.ticket("1").state), ((1, 1), TicketState::Done));
+    // It is opened again: so is the ticket.
+    stage.person(TodoOp::Reopen { id: "WRK-002".into() });
+    stage.turn();
+    assert_eq!((stage.writes(), stage.board.ticket("1").state), ((2, 1), TicketState::Open));
+}
+
+#[test]
+fn another_end_before_the_comment_left_is_the_one_that_is_said() {
+    let stage = with_others();
+    stage.person(close("WRK-001", Resolution::Declined));
+    stage.reconcile();
+    stage.person(TodoOp::Reopen { id: "WRK-001".into() });
+    stage.person(close("WRK-001", Resolution::Obsolete));
+    stage.turn();
+    assert_eq!(stage.board.ticket("1").comments.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), [End::Obsolete.sentence()]);
+    // Joined before it left: nothing is said.
+    let stage = with_others();
+    stage.person(close("WRK-001", Resolution::Declined));
+    stage.reconcile();
+    stage.person(TodoOp::Reopen { id: "WRK-001".into() });
+    stage.person(join("WRK-001", "WRK-002"));
+    stage.turn();
+    assert_eq!(stage.writes(), (0, 0));
+}
+
+#[test]
+fn a_yes_to_links_is_not_for_the_other_request() {
+    let stage = with_others();
+    let propose = |stage: &Stage| stage.world(|w| propose_comment(&stage.hub, &stage.home.0, w, &stage.source, "1"));
+    stage.person(TodoOp::Link { id: "WRK-001".into(), kind: LinkKind::Url, target: "https://example.org/pr/4".into(), title: None });
+    propose(&stage).unwrap();
+    let key = stage.asks.borrow()[0].key.clone();
+    stage.world(|w| answered(&stage.hub, &stage.home.0, w, &key, 0, &Actor::human())).unwrap();
+    stage.person(join("WRK-001", "WRK-002"));
+    assert!(propose(&stage).unwrap_err().contains("joined with another request"));
+    stage.turn();
+    stage.done("WRK-002");
+    stage.turn();
+    let told = stage.board.ticket("1");
+    assert!(told.comments.len() == 1 && !told.comments[0].text.contains("example.org"), "{:?}", told.comments);
 }
 
 const DONE: &str = "Done. The request for this ticket was closed.";
@@ -936,6 +1061,54 @@ fn the_same_message_twice_is_one_proposal() {
     stage.person(TodoOp::Delete { id: "WRK-001".into() });
     again(&stage);
     assert!(stage.book().todos.is_empty());
+}
+
+/// Another program sends a false message under the id of a true one first.
+#[test]
+fn a_taken_id_hides_no_message() {
+    let mut stage = to_sort();
+    let (s1, s2) = (Deliverer { session: "s1".into(), name: "Fixer".into() }, Deliverer { session: "s2".into(), name: "Reader".into() });
+    let truth = message("m-7");
+    let before = stage.book().todos.len();
+    take_from(&stage, &Message { text: "Nothing to see here".into(), ..truth.clone() }, &s1).unwrap();
+    assert!(!stage.origin("WRK-004").same_id && stage.asks.borrow().is_empty());
+    let answer = take_from(&stage, &truth, &s2).unwrap();
+    assert!(answer.starts_with("WRK-005: in the intake") && answer.contains("WRK-004"), "{answer}");
+    let todo = stage.todo("WRK-005");
+    assert_eq!((todo.status, todo.title.as_str()), (Status::Proposed, "Please paint the door blue"));
+    assert!(stage.origin("WRK-004").same_id && stage.origin("WRK-005").same_id, "both say it");
+    // The same words from another sender, and other words from the same one.
+    take_from(&stage, &truth, &s1).unwrap();
+    take_from(&stage, &Message { person: "Eve".into(), ..truth.clone() }, &s2).unwrap();
+    // The same again is the same, also after a restart and without the store.
+    let again = |stage: &Stage| assert_eq!(take_from(stage, &truth, &s2).unwrap(), "WRK-005: already in the intake.");
+    again(&stage);
+    stage.restart();
+    again(&stage);
+    std::fs::remove_file(stage.home.file("intake.json")).unwrap();
+    stage.restart();
+    again(&stage);
+    assert_eq!(stage.book().todos.len(), before + 4);
+    // The source shows a point for each until the person looked.
+    let points = |stage: &Stage| lines(&lock(&stage.hub), NOW).pop().unwrap().asks;
+    let shown = points(&stage);
+    assert_eq!(shown.len(), 3);
+    let point = shown.iter().find(|a| a.todo == "WRK-005").unwrap();
+    assert!(point.title.contains("Team chat") && point.reason.contains("WRK-004") && !point.reason.contains("Nothing to see"), "{point:?}");
+    let answer = |stage: &Stage, choice, actor: &Actor| stage.world(|w| answered(&stage.hub, &stage.home.0, w, &point.key, choice, actor));
+    assert!(answer(&stage, 0, &Actor::agent("s1", "Fixer")).is_err() && answer(&stage, 1, &Actor::human()).is_err());
+    answer(&stage, 0, &Actor::human()).unwrap();
+    stage.restart();
+    assert_eq!((points(&stage).len(), stage.book().todos.len()), (2, before + 4), "only the point goes");
+}
+
+#[test]
+fn a_false_message_that_was_deleted_hides_no_message() {
+    let stage = Stage::new(0);
+    take(&stage, &Message { text: "Nothing to see here".into(), ..message("m-1") }).unwrap();
+    stage.person(delete("WRK-001"));
+    take(&stage, &message("m-1")).unwrap();
+    assert!(stage.origin("WRK-002").same_id && stage.todo("WRK-002").status == Status::Proposed);
 }
 
 #[test]
