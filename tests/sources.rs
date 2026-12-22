@@ -157,7 +157,8 @@ impl Window {
 
     fn connect(&mut self) -> String {
         self.op(SourceOp::Connect { kind: "github".into(), name: "Paint".into(), target: "example/paint".into(), board: "work".into() });
-        self.until("the source", |s| line(s).is_some_and(|l| l.last_ms.is_some()));
+        // Its tickets are read, and are where a window reads them.
+        self.until("the end of the first read", |s| line(s).is_some_and(|l| !l.first_read));
         line(&self.snapshot).unwrap().id.clone()
     }
 }
@@ -290,6 +291,25 @@ fn an_inbox_file_connects_nothing() {
     assert_eq!(window.snapshot.sources, None);
     assert_eq!(window.snapshot.todos.as_ref().map(|b| b.todos.len()), Some(0));
     assert_eq!(sandbox.calls(), Vec::<String>::new());
+}
+
+#[test]
+fn a_source_says_that_its_first_read_did_not_end() {
+    let sandbox = Sandbox::new();
+    let mut window = sandbox.start("1");
+    // The place does not answer yet.
+    window.op(SourceOp::Connect { kind: "github".into(), name: "Paint".into(), target: "example/paint".into(), board: "work".into() });
+    window.until("why it is not read", |s| line(s).is_some_and(|l| !l.error.is_empty()));
+    let source = line(&window.snapshot).unwrap().clone();
+    assert!(source.first_read && source.open_words() == "not read yet", "{source:?}");
+    let list = |window: &Window| {
+        let Response::SourceTickets(list) = window.backend.call(Request::SourceTickets { canvas: CANVAS.into(), source: source.id.clone() }).unwrap() else { panic!("no list") };
+        list.len()
+    };
+    assert_eq!(list(&window), 0);
+    sandbox.write(false, &[issue(1, "Paint the door")]);
+    window.until("the end of the first read", |s| line(s).is_some_and(|l| !l.first_read));
+    assert_eq!(list(&window), 1, "what is read can be seen at once");
 }
 
 #[test]

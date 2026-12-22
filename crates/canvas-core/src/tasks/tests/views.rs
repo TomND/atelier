@@ -310,6 +310,52 @@ fn a_source_is_connected_checked_and_changed_from_its_buttons() {
     assert_eq!(sent_sources(&rig)[0].1, SourceOp::SetWriteBack { source: id(), on: true });
 }
 
+/// A service that has these tickets.
+struct TheseTickets(Vec<canvas_model::works::Ticket>);
+
+impl crate::rpc::Backend for TheseTickets {
+    fn call(&self, request: crate::rpc::Request) -> anyhow::Result<crate::rpc::Response> {
+        match request {
+            crate::rpc::Request::SourceTickets { .. } => Ok(crate::rpc::Response::SourceTickets(self.0.clone())),
+            other => Err(anyhow::anyhow!("no {}", other.name())),
+        }
+    }
+}
+
+#[test]
+fn a_first_read_is_no_empty_source_and_its_tickets_come_by_themselves() {
+    let mut rig = with_book(people_book());
+    let source = |first_read: bool, last_ms: Option<u64>, state: SourceState| SourceSummary { first_read, last_ms, state, items: 0, ..demo_source() };
+    let came = |rig: &mut Rig, source: SourceSummary| {
+        let snapshot = canvas_model::bus::Snapshot { todos: rig.app.bus.todos.clone(), sources: Some(vec![source]), ..Default::default() };
+        rig.app.on_bus(&serde_json::to_string(&snapshot).unwrap());
+    };
+    rig.app.backend = std::sync::Arc::new(TheseTickets(Vec::new()));
+    run(&mut rig.app, Action::Show(View::Sources));
+    came(&mut rig, source(true, None, SourceState::Checking));
+    run(&mut rig.app, Action::Tickets("s".into()));
+    receive_one(&mut rig);
+    let shown = text(&render(&mut rig.app, W, 40));
+    assert!(shown.contains("first read in progress") && shown.contains("The first read is still in progress"), "{shown}");
+    assert!(!shown.contains("No tickets") && !shown.contains("0 open"), "{shown}");
+    came(&mut rig, source(true, None, SourceState::NoAccess));
+    let shown = text(&render(&mut rig.app, W, 40));
+    assert!(shown.contains("not read yet") && shown.contains("The first read did not end") && !shown.contains("in progress"), "{shown}");
+    // The read ends: the list that shows is asked for again, without a key.
+    let ticket = canvas_model::works::Ticket { key: "41".into(), title: "Paint the door".into(), ..Default::default() };
+    rig.app.backend = std::sync::Arc::new(TheseTickets(vec![ticket]));
+    came(&mut rig, SourceSummary { items: 1, ..source(false, Some(5), SourceState::Ok) });
+    receive_one(&mut rig);
+    let shown = text(&render(&mut rig.app, W, 40));
+    assert!(shown.contains("Paint the door") && shown.contains("1 open") && !shown.contains("irst read"), "{shown}");
+    // Read, and really empty.
+    rig.app.backend = std::sync::Arc::new(TheseTickets(Vec::new()));
+    came(&mut rig, source(false, Some(6), SourceState::Ok));
+    receive_one(&mut rig);
+    let shown = text(&render(&mut rig.app, W, 40));
+    assert!(shown.contains("No tickets.") && shown.contains("0 open"), "{shown}");
+}
+
 #[test]
 fn a_ticket_is_used_from_its_row() {
     use canvas_model::works::Ticket;

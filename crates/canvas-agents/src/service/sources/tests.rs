@@ -87,6 +87,52 @@ fn a_pass_stores_new_and_changed_tickets() {
     assert_eq!((line.state, line.items, line.last_ms, line.next_ms), (SourceState::Ok, 3, Some(LATER), Some(LATER + 300_000)));
 }
 
+/// Windows read the tickets from the disk: "read" is said only when they are there.
+#[test]
+fn the_first_read_ends_when_its_tickets_are_stored() {
+    let home = Home::new();
+    let hub = std::sync::Arc::new(home.hub());
+    let source = connect(&hub, &home, "paint");
+    let board = MemoryBoard::new(vec![ticket("1", NOW - DAY_MS)]);
+    let line = |hub: &Mutex<Hub>| lines(&lock(hub), NOW).pop().unwrap();
+    let shown = || stored_tickets(&home.0, CANVAS, &source).len();
+    assert!(line(&hub).first_read && line(&hub).open_words() == "first read in progress");
+    let (seen, other) = (std::sync::Arc::new(Mutex::new(Vec::new())), hub.clone());
+    let calls = seen.clone();
+    board.during(move |_| lock(&calls).push(lines(&lock(&other), NOW).pop().unwrap()));
+    // The disk takes nothing: the tickets are known here, but no window can see them.
+    let file = home.file(&format!("{source}.json"));
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir_all(file.join("in the way")).unwrap();
+    home.pass(&hub, &board, &source, NOW);
+    assert!(lock(&seen).iter().all(|l| l.first_read && l.state == SourceState::Checking) && !lock(&seen).is_empty());
+    let failed = line(&hub);
+    assert!(failed.first_read && failed.last_ms.is_none() && failed.state == SourceState::Failed && failed.error.contains("cannot save"), "{failed:?}");
+    assert_eq!((failed.open_words().as_str(), shown()), ("1 open so far, not read yet", 0));
+    std::fs::remove_dir_all(&file).unwrap();
+    home.pass(&hub, &board, &source, LATER);
+    assert_eq!((line(&hub).first_read, line(&hub).open_words().as_str(), shown()), (false, "1 open", 1));
+    // It stays read: after a restart, and when a later look fails.
+    let again = home.hub();
+    assert!(!line(&again).first_read);
+    board.fail_next("changes_since", SourceError::Failed("502".into()));
+    home.pass(&again, &board, &source, LATER + 300_000);
+    assert!(!line(&again).first_read && line(&again).state == SourceState::Failed);
+}
+
+#[test]
+fn a_long_first_read_says_so_until_its_end() {
+    let home = Home::new();
+    let hub = home.hub();
+    let source = connect(&hub, &home, "paint");
+    let board = MemoryBoard::new((1..=1_050).map(|n| ticket(&n.to_string(), NOW - DAY_MS)).collect());
+    home.pass(&hub, &board, &source, NOW);
+    let line = || lines(&lock(&hub), NOW).pop().unwrap();
+    assert!(line().first_read && line().open_words() == "1000 open so far, first read in progress", "{}", line().open_words());
+    home.pass(&hub, &board, &source, LATER);
+    assert_eq!((line().first_read, line().open_words().as_str()), (false, "1050 open"));
+}
+
 #[test]
 fn only_the_time_of_a_ticket_is_no_change() {
     let home = Home::new();
