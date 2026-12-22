@@ -62,7 +62,7 @@ pub use forms::{Ask, Checks, ChecksFor, ConnectForm, NewText, NewTodoForm, Picke
 pub use intake::NOT_NOW_DAYS;
 pub use sources::{TicketText, Tickets};
 pub use views::{Pick, View};
-pub(crate) use sources::answered;
+pub(crate) use sources::{answered, came as sources_came};
 
 /// This window's Tasks space (`App::tasks`).
 #[derive(Clone, Debug)]
@@ -108,6 +108,8 @@ pub struct State {
     pub(crate) source_pick: Option<Pick>,
     /// The tickets that show, and their source.
     pub tickets: Option<(String, Tickets)>,
+    /// Counts how often they were asked for: only the last answer shows.
+    tickets_turn: u64,
     /// Requests of the Sources view the service has not answered yet.
     pub(crate) source_requests: Vec<String>,
     /// How far the text of the open dialog scrolls, as last drawn.
@@ -168,6 +170,7 @@ impl Default for State {
             source_pick: None,
             tickets: None,
             source_requests: Vec::new(),
+            tickets_turn: 0,
             text_end: 0,
             body_rect: Rect::default(),
             press: None,

@@ -71,7 +71,7 @@ fn state_line(source: &SourceSummary) -> Vec<views::Piece> {
 }
 
 fn facts(source: &SourceSummary, now: u64) -> String {
-    let mut out = vec![format!("{} open", source.items)];
+    let mut out = vec![source.open_words()];
     if source.linked > 0 {
         out.push(format!("{} used by requests", source.linked));
     }
@@ -190,6 +190,8 @@ fn ticket_lines(app: &App, source: &SourceSummary, tickets: &Tickets, wide: usiz
     let list = match tickets {
         Tickets::Asked => return out.push(Line::of(vec![text("   Reading the tickets…", fg(MUTED))])),
         Tickets::Failed(why) => return views::words(out, 3, wide, &format!("The tickets could not be read: {why}"), fg(NEGATIVE)),
+        // Not "none": nobody knows that before the first read ended.
+        Tickets::Got(list) if source.first_read && list.is_empty() => return views::words(out, 3, wide, first_read(source), fg(ATTENTION)),
         Tickets::Got(list) if list.is_empty() => return out.push(Line::of(vec![text("   No tickets.", fg(MUTED))])),
         Tickets::Got(list) => list,
     };
@@ -213,6 +215,28 @@ fn ticket_lines(app: &App, source: &SourceSummary, tickets: &Tickets, wide: usiz
         }
         pieces.push(text(format!(" {}", ticket.title), fg(TEXT)));
         out.push(Line::row(Pick::Ticket(ticket.key.clone()), pieces).right(state.to_owned()));
+    }
+    if source.first_read {
+        views::words(out, 3, wide, first_read(source), fg(ATTENTION));
+    }
+}
+
+/// Why the list of tickets is not whole yet.
+fn first_read(source: &SourceSummary) -> &'static str {
+    match source.state {
+        SourceState::Failed | SourceState::NoAccess | SourceState::SignIn => "The first read did not end: there can be more tickets than the list shows.",
+        SourceState::Waiting => "◔ The first read waits for the limit of the source. More tickets come here by themselves.",
+        _ => "◔ The first read is still in progress. The tickets come here by themselves.",
+    }
+}
+
+/// The service sent its sources: the tickets that show are asked for again
+/// when their source was read since (`before`: what was known of it).
+pub(crate) fn came(app: &mut App, before: &[SourceSummary]) {
+    let Some(id) = app.tasks.tickets.as_ref().map(|(id, _)| id.clone()) else { return };
+    let read = |all: &[SourceSummary]| all.iter().find(|s| s.id == id).map(|s| (s.last_ms, s.first_read));
+    if read(all(app)).is_some_and(|now| Some(now) != read(before)) {
+        ask_tickets(app, &id);
     }
 }
 
@@ -324,6 +348,9 @@ pub(super) fn tickets(app: &mut App, id: &str) {
 fn ask_tickets(app: &mut App, id: &str) {
     let canvas = app.doc.canvas_id.clone().unwrap_or_default();
     let (backend, tx, source) = (app.backend.clone(), app.app_tx.clone(), id.to_owned());
+    // An older answer that comes late does not replace a newer one.
+    app.tasks.tickets_turn += 1;
+    let turn = app.tasks.tickets_turn;
     std::thread::spawn(move || {
         let got = match backend.call(Request::SourceTickets { canvas, source: source.clone() }) {
             Ok(Response::SourceTickets(list)) => Tickets::Got(list),
@@ -332,7 +359,7 @@ fn ask_tickets(app: &mut App, id: &str) {
             Err(e) => Tickets::Failed(format!("{e:#}")),
         };
         let _ = tx.send(AppEvent::Run(Box::new(move |app: &mut App| {
-            if let Some((_, shown)) = app.tasks.tickets.as_mut().filter(|(of, _)| *of == source) {
+            if let Some((_, shown)) = app.tasks.tickets.as_mut().filter(|(of, _)| *of == source && turn == app.tasks.tickets_turn) {
                 *shown = got;
                 app.needs_draw = true;
             }

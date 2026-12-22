@@ -93,8 +93,24 @@ data! {
         pub missing: usize,
         pub error: String,
         pub config: SourceConfig,
+        /// Its open tickets were never read to the end (or not stored yet): a
+        /// list without tickets does not say that it has none.
+        pub first_read: bool,
         /// What a person is asked about its tickets (`SourceOp::Answer`).
         pub asks: Vec<NewAsk>,
+    }
+}
+
+impl SourceSummary {
+    /// Its open tickets in words: never "0 open" before the first read ended.
+    pub fn open_words(&self) -> String {
+        let read = match self.state {
+            _ if !self.first_read => return format!("{} open", self.items),
+            SourceState::Failed | SourceState::NoAccess | SourceState::SignIn => "not read yet",
+            SourceState::Waiting => "first read waits for the limit",
+            _ => "first read in progress",
+        };
+        if self.items > 0 { format!("{} open so far, {read}", self.items) } else { read.to_owned() }
     }
 }
 
