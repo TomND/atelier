@@ -1492,8 +1492,10 @@ mod tests {
             };
             if sent.take(page("c1", &(0..50).map(factory).collect::<Vec<_>>(), &mut Files::default(), now), now) {
                 messages += 1;
-                let ServiceMsg::Works { json } = sent.message() else { panic!("no page") };
-                largest = largest.max(json.len());
+                for look_only in [false, true] {
+                    let ServiceMsg::Works { json } = sent.message(look_only) else { panic!("no page") };
+                    largest = largest.max(json.len());
+                }
             }
         }
         assert_eq!((sent.page.factories.len(), messages), (50, 10), "one for all of them, not one for each");
