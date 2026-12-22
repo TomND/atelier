@@ -12,7 +12,7 @@ use canvas_model::works::{LinkView, Msg, Op};
 use super::{Shared, lock, sources, works, works_page};
 use crate::protocol::ServiceMsg;
 use crate::works::host::View;
-use crate::works::input::{Around, PageInput, offer, rounds, there, watch_link};
+use crate::works::input::{Around, Offer, PageInput, offer, rounds, there, watch_link};
 use crate::works::{person, watch};
 
 /// The connected factories: group → key. (None while the list is not read.)
@@ -37,15 +37,18 @@ fn input(home: &Path, view: &View, book: Option<&TodoBook>, watch: &LinkView, no
     let folder = Path::new(&view.reg.folder);
     let offer = view.to_approve.as_ref().map(|_| offer(folder)).unwrap_or_default();
     let spec = view.facts.as_ref().map(|facts| &facts.file).or(view.file.as_deref());
-    PageInput::of_factory(view, &Around { book, person: &person::read(home, &view.reg.key), offer: &offer, there: &there(folder, spec), watch, now })
+    PageInput::of_factory(view, &Around { book, person: &person::read(home, &view.reg.key), offer: &offer, there: &there(folder, spec), watch, handled_since_ms: None, now })
 }
 
-/// One factory of any canvas, open or not (`None`: it is not connected).
-pub(super) fn page_input(shared: &Shared, key: &str, book: &TodoBook, now: u64) -> Option<PageInput> {
+/// One factory of any canvas, open or not, with what was handled since the
+/// brief before this one (`None`: it is not connected, or its last look failed).
+pub(super) fn for_brief(shared: &Shared, key: &str, book: &TodoBook, now: u64) -> Option<PageInput> {
     let home = &shared.instance.home;
     let factories = works::factories(shared);
-    let view = factories.list.iter().find(|view| view.reg.key == key)?;
-    Some(input(home, view, Some(book), &watch_link(watch::last(home), now), now))
+    let view = factories.list.iter().find(|view| view.reg.key == key && view.facts.is_some() && view.unread.is_empty() && view.asks.is_ok())?;
+    let person = person::read(home, key).ok()?;
+    let watch = watch_link(watch::last(home), now);
+    Some(PageInput::of_factory(view, &Around { book: Some(book), person: &Ok(person), offer: &Offer::default(), there: &BTreeMap::new(), watch: &watch, handled_since_ms: Some(now.saturating_sub(canvas_model::works::keeper::DAY)), now }))
 }
 
 /// What a group without a factory keeps too: its questions and its rounds.

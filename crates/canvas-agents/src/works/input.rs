@@ -101,6 +101,8 @@ pub struct Around<'a> {
     pub there: &'a BTreeMap<String, Option<bool>>,
     /// The entry of the system that starts Atelier again.
     pub watch: &'a LinkView,
+    /// What was handled since then (`None`: since the last brief was due).
+    pub handled_since_ms: Option<u64>,
     pub now: u64,
 }
 
@@ -155,7 +157,7 @@ impl PageInput {
             (_, Some(status)) => status.loops.clone(),
             _ => Vec::new(),
         };
-        let handled = if source == PageSource::Engine { handled(&todos, view.keeper.as_deref(), base.brief.at_minutes, &view.clock) } else { Vec::new() };
+        let handled = if source == PageSource::Engine { handled(&todos, view.keeper.as_deref(), around.handled_since_ms.unwrap_or_else(|| last_brief(base.brief.at_minutes, &view.clock))) } else { Vec::new() };
         PageInput {
             key: view.reg.key.clone(),
             group: view.reg.group.clone(),
@@ -257,9 +259,8 @@ fn last_brief(at_minutes: u32, clock: &Clock) -> u64 {
     u64::try_from((at - i64::from(clock.offset_min)) * MIN as i64).unwrap_or(0)
 }
 
-/// What the factory finished without the person since the last brief.
-fn handled(todos: &[Todo], state: Option<&KeeperState>, at_minutes: u32, clock: &Clock) -> Vec<HandledView> {
-    let since = last_brief(at_minutes, clock);
+/// What the factory finished without the person since then.
+fn handled(todos: &[Todo], state: Option<&KeeperState>, since: u64) -> Vec<HandledView> {
     let mut list: Vec<HandledView> = todos
         .iter()
         .filter(|todo| todo.done_ms.is_some_and(|at| at >= since) && person::by_factory(todo))
@@ -745,7 +746,7 @@ mod tests {
     fn page(view: &View, book: Option<&TodoBook>, person: Person, offer: &Offer, now: u64) -> PageInput {
         let there = [("out/PAUSE".to_owned(), Some(true))].into();
         let watch = LinkView { name: "watch entry".into(), state: LinkState::Ok, ..LinkView::default() };
-        PageInput::of_factory(view, &Around { book, person: &Ok(person), offer, there: &there, watch: &watch, now })
+        PageInput::of_factory(view, &Around { book, person: &Ok(person), offer, there: &there, watch: &watch, handled_since_ms: None, now })
     }
 
     fn plain(view: &View) -> PageInput {

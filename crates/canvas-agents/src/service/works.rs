@@ -12,11 +12,14 @@ use std::time::{Duration, Instant, SystemTime};
 
 use canvas_host::server::Client;
 use canvas_model::todos::{Actor, TodoBook, TodoEvent};
+use canvas_model::reports::{Format, SUBMISSION_VERSION, Submission};
 use canvas_model::works::keeper::KEEPER;
-use canvas_model::works::{ASK_REQUEST, Msg, Op};
+use canvas_model::works::{ASK_REQUEST, FactoryPage, Msg, Op, calm};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
+use sha2::{Digest, Sha256};
 
 use super::{Shared, lock, log, todos, works_page};
+use crate::reports;
 use crate::bus::{Event, Routing};
 use crate::paths::now_ms;
 use crate::protocol::ServiceMsg;
@@ -295,6 +298,48 @@ impl Outside for Desk {
     fn event(&self, kind: &str, data: serde_json::Value) {
         let _ = self.shared.bus_tx.send(Event { kind: kind.to_owned(), group: self.group.clone(), source_name: KEEPER.to_owned(), canvas: self.canvas.clone(), data, ..Event::default() });
     }
+
+    fn brief(&self, day: &str, words: u32) -> Result<bool, String> {
+        let (now, home) = (now_ms(), &self.shared.instance.home);
+        let Some(page) = self.page(now) else { return Ok(false) };
+        let report = brief(&canvas_model::works::key(&self.canvas, &self.group), &page.name, day, calm::brief_markdown(&page, now, words), now)?;
+        // A crash after the last try can leave it there already.
+        if reports::items_dir(home).join(&report.id).exists() || reports::spool_dir(home).join(format!("{}.json", report.id)).exists() {
+            return Ok(true);
+        }
+        reports::spool(home, &report).map(|_| true).map_err(|e| format!("{e:#}"))
+    }
+}
+
+impl Desk {
+    /// The factory page of this group for its brief (`None`: not everything
+    /// can be read now).
+    fn page(&self, now: u64) -> Option<FactoryPage> {
+        let key = canvas_model::works::key(&self.canvas, &self.group);
+        works_page::for_brief(&self.shared, &self.canvas, &key, &self.book().ok()?, now)
+    }
+}
+
+/// The brief of one day as a report. Its id is made from the day and the
+/// factory, so a second try is the same report.
+fn brief(key: &str, name: &str, day: &str, text: String, now: u64) -> Result<Submission, String> {
+    let at = canvas_common::paths::parse_rfc3339_ms(&format!("{day}T00:00:00Z")).ok_or_else(|| format!("{day:?} is no day"))?;
+    let mark: String = Sha256::digest(format!("brief\0{key}")).iter().take(4).map(|byte| format!("{byte:02x}")).collect();
+    let report = Submission {
+        version: SUBMISSION_VERSION,
+        id: format!("{at:013}-{mark}"),
+        title: canvas_model::reports::clean_title(&format!("Brief of {name}, {day}")),
+        format: Format::Markdown,
+        kind: "info".into(),
+        body: text,
+        created_ms: now,
+        source_name: KEEPER.into(),
+        thread: format!("brief:{key}"),
+        factory: key.into(),
+        ..Submission::default()
+    };
+    report.validate().map_err(|e| format!("{e:#}"))?;
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -306,6 +351,16 @@ mod tests {
         let event = |kind: &str| Event { kind: kind.into(), ..Event::default() };
         assert!(["works.pause", "works.request", "canvas.ask"].iter().all(|kind| is_request(&event(kind))));
         assert!(["works.answer", "works.loop", "pr.merged", "works."].iter().all(|kind| !is_request(&event(kind))));
+    }
+
+    #[test]
+    fn a_brief_of_a_day_is_one_report() {
+        let of = |key: &str, day: &str, now: u64| brief(key, "Paint app", day, "Nothing needs you.\n".into(), now).unwrap();
+        let first = of("paint-app-1", "2027-01-15", 5);
+        assert_eq!((first.id.clone(), first.title.as_str()), (of("paint-app-1", "2027-01-15", 9).id, "Brief of Paint app, 2027-01-15"));
+        assert_ne!(first.id, of("paint-app-1", "2027-01-16", 5).id);
+        assert_ne!(first.id, of("todo-bot-1", "2027-01-15", 5).id);
+        assert!(brief("paint-app-1", "Paint app", "soon", "x".into(), 5).is_err());
     }
 
     #[test]

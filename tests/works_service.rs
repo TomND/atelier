@@ -52,7 +52,12 @@ impl Sandbox {
             if Instant::now() >= end {
                 let read = |path: PathBuf| std::fs::read_to_string(path).unwrap_or_default();
                 let works = dir(&self.instance.home, &key(CANVAS, "g1"));
-                panic!("timed out: {what}\nstatus: {}\nstate: {}\nanswers: {}", read(works.join("status.json")), read(works.join("state.json")), read(works.with_file_name("answers.json")));
+                let mut said = format!("timed out: {what}\nstatus: {}\nanswers: {}\nlog: {}", read(works.join("status.json")), read(works.with_file_name("answers.json")), read(self.instance.log_path()));
+                // The first run says why there are more.
+                for file in ["run.json", "claim", "child.json", "tree.json", "result.json", "report.json", "out.log", "before.json"] {
+                    said += &format!("\nr1/{file}: {}", read(works.join("runs").join("r1").join(file)).chars().take(1_500).collect::<String>());
+                }
+                panic!("{said}\nstate: {}", read(works.join("state.json")));
             }
             std::thread::sleep(Duration::from_millis(100));
         }

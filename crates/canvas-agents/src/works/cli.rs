@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 use super::{helpers, secrets, stop};
 use crate::prs_cli;
 
-const USAGE: &str = "usage: atelier factory status · factory request TEXT · factory pause | resume | stop · factory hold TODO WHY (each with --factory NAME when there is more than one) · factory stop --emergency [FACTORY] · factory export FILE · factory import FILE · factory helper PID · factory secret set NAME (the value on standard input)";
+const USAGE: &str = "usage: atelier factory status (--format json) · factory request TEXT · factory pause | resume | stop · factory hold TODO WHY (each with --factory NAME when there is more than one) · factory stop --emergency [FACTORY] · factory export FILE · factory import FILE · factory helper PID · factory secret set NAME (the value on standard input)";
 
-pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String>) -> Result<()> {
+pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String>, json: bool) -> Result<()> {
     let flag = |name: &str| flags.iter().any(|f| f == name);
     match words {
         ["stop", rest @ ..] if flag("emergency") && rest.len() < 2 => {
@@ -64,7 +64,14 @@ pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String
         }
         _ => {
             let (kind, data) = request(words, factory).context(USAGE)?;
-            say(prs_cli::ask(home, &kind, data)?)
+            let answer = prs_cli::ask(home, &kind, data)?;
+            if let Some(data) = answer.as_ref().filter(|answer| answer.ok && json).and_then(|answer| answer.data.as_ref()) {
+                println!("{}", serde_json::to_string_pretty(data)?);
+                return Ok(());
+            }
+            // Half an answer must not look like JSON to a program.
+            anyhow::ensure!(!json || answer.is_some(), "the service gave no answer");
+            say(answer)
         }
     }
 }
@@ -86,13 +93,14 @@ fn of(factory: Option<String>) -> String {
 /// The request to the service: its kind and its data.
 fn request(words: &[&str], factory: Option<String>) -> Option<(String, Value)> {
     let mut data = match words {
-        ["status" | "pause" | "resume" | "stop"] => json!({}),
+        ["list" | "status" | "pause" | "resume" | "stop"] => json!({}),
         ["request", text @ ..] if !text.is_empty() => json!({ "text": text.join(" ") }),
         ["hold", todo, why @ ..] if !why.is_empty() => json!({ "todo": todo, "why": why.join(" ") }),
         _ => return None,
     };
     data["factory"] = of(factory).into();
-    Some((format!("works.{}", words[0]), data))
+    let verb = if words[0] == "list" { "status" } else { words[0] };
+    Some((format!("works.{verb}"), data))
 }
 
 /// The key of a factory by its key or name. The names come from the list of
@@ -122,7 +130,7 @@ mod tests {
     fn a_command_becomes_a_request() {
         let (kind, data) = request(&["request", "Make", "it red"], Some("Paint app".into())).unwrap();
         assert_eq!((kind.as_str(), data["text"].as_str(), data["factory"].as_str()), ("works.request", Some("Make it red"), Some("Paint app")));
-        assert_eq!(request(&["pause"], None).unwrap().0, "works.pause");
+        assert_eq!((request(&["pause"], None).unwrap().0, request(&["list"], None).unwrap().0), ("works.pause".into(), "works.status".into()));
         for bad in [&["request"][..], &["hold", "PNT-1"], &["start"], &[]] {
             assert!(request(bad, None).is_none());
         }

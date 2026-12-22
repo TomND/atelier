@@ -174,6 +174,14 @@ fn make(shared: &Shared, routing: &Routing) -> bool {
     sent.take(page, now)
 }
 
+/// The page that a factory's brief is written from, also while no window shows
+/// its canvas. `None`: it is not known now, so the brief has to wait.
+pub(super) fn for_brief(shared: &Shared, canvas: &str, key: &str, book: &TodoBook, now: u64) -> Option<FactoryPage> {
+    let mut inputs = [works_input::for_brief(shared, key, book, now)?];
+    source_needs(&mut inputs, super::sources::questions(shared, canvas).as_deref());
+    Some(project(&inputs[0], now))
+}
+
 /// Every group's input, with what the sources ask about its requests.
 fn inputs(shared: &Shared, routing: &Routing, now: u64) -> Vec<PageInput> {
     let mut inputs = group_inputs(shared, routing, now);
