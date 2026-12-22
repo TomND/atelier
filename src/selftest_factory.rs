@@ -33,6 +33,16 @@ fn press<U: Ui>(ui: &mut U, label: &str, range: (u16, u16), then: &str, done: im
     }
 }
 
+/// Types a line and then presses Enter, as a person does. The window takes
+/// text that comes at once as pasted, and an Enter right behind it as a part of
+/// it; so Enter comes after `end`, the end of the text, is on the screen.
+fn enter<U: Ui>(ui: &mut U, text: &str, end: &str) -> Result<()> {
+    ui.send(text.as_bytes())?;
+    ui.wait(text, SECS, |t| t.contains(end))?;
+    std::thread::sleep(Duration::from_millis(100));
+    ui.send(b"\r")
+}
+
 pub(super) fn first_factory_steps<U: Ui>(instance: &Instance, work: &Path, args: &[String], env: &[(&str, &Path)], start: &impl Fn(&[String], &[(&str, &Path)]) -> Result<U>) -> Result<()> {
     step("the first factory: an empty canvas, a new group with a folder; the Factory space says what a factory is and offers three examples; one is copied, read, approved, gets a request and shows its result; no file is edited by hand");
     let home = instance.home.join("first-factory");
@@ -109,10 +119,9 @@ fn run<U: Ui>(instance: &Instance, folder: &Path, canvas: &Path, words: &[String
     ui.click(x + 2, y)?;
     ui.wait("the name of the group", SECS, |t| t.contains("New group"))?;
     ui.send(b"\x15")?;
-    ui.send(b"Helper\r")?;
+    enter(&mut ui, "Helper", "Helper")?;
     ui.wait("the folder of the group", SECS, |t| t.contains("Folder for “Helper”"))?;
-    ui.send(folder.display().to_string().as_bytes())?;
-    ui.send(b"\r")?;
+    enter(&mut ui, &folder.display().to_string(), &format!("work{}helper", std::path::MAIN_SEPARATOR))?;
     let end = Instant::now() + SECS;
     while !super::load(canvas).is_ok_and(|doc| doc.groups.iter().any(|g| g.name == "Helper" && g.folder.as_deref().is_some_and(|f| Path::new(f).ends_with("helper")))) {
         ensure!(Instant::now() < end, "the group has no folder\n{}", ui.text());
@@ -152,9 +161,7 @@ fn run<U: Ui>(instance: &Instance, folder: &Path, canvas: &Path, words: &[String
     ui.wait("the factory", WORK, |t| t.contains("Todo bot") && t.contains("factory.yaml") && !t.contains("not a factory yet"))?;
 
     ui.send(b"/")?;
-    ui.send(b"List the birthdays")?;
-    ui.wait("the request in the line", SECS, |t| t.contains("List the birthdays"))?;
-    ui.send(b"\r")?;
+    enter(&mut ui, "List the birthdays", "List the birthdays")?;
     // The loop's proposal can stand there too. The request has one step, so the
     // person judges the request alone.
     let (x, y) = ui.locate("Needs you", SIDEBAR)?;
