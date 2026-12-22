@@ -73,7 +73,12 @@ impl Asks {
 
     /// Open questions of the Keeper that it does not know (any more).
     pub fn old_questions(&self, known: &BTreeMap<String, super::state::AskedRec>) -> Vec<&Ask> {
-        self.list.iter().filter(|a| a.by == KEEPER && a.new.key.starts_with(KEEPER_KEYS) && is_open(a) && !known.contains_key(&a.new.key)).collect()
+        self.of_the_keeper().into_iter().filter(|a| is_open(a) && !known.contains_key(&a.new.key)).collect()
+    }
+
+    /// The questions that the Keeper asked itself.
+    pub fn of_the_keeper(&self) -> Vec<&Ask> {
+        self.list.iter().filter(|a| a.by == KEEPER && a.new.key.starts_with(KEEPER_KEYS)).collect()
     }
 
     /// Adds an ask, or counts an equal one of the same asker. Returns its id.

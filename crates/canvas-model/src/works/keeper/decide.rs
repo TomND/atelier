@@ -62,13 +62,15 @@ pub(super) struct Core<'a> {
     pub now: u64,
     pub kills: Vec<(String, Why)>,
     pub starts: Vec<String>,
+    /// After a restart: what the restart ended may start again at once.
+    pub repair: bool,
     /// Fold keys of the alerts that are true now.
     raised: BTreeSet<String>,
 }
 
 impl<'a> Core<'a> {
     pub fn new(state: &KeeperState, facts: &'a Facts, clock: &'a Clock) -> Self {
-        Core { s: state.clone(), f: facts, c: clock, now: state.active_ms, kills: Vec::new(), starts: Vec::new(), raised: BTreeSet::new() }
+        Core { s: state.clone(), f: facts, c: clock, now: state.active_ms, kills: Vec::new(), starts: Vec::new(), repair: false, raised: BTreeSet::new() }
     }
 
     pub fn file(&self) -> &'a EngineFile {
@@ -85,6 +87,7 @@ impl<'a> Core<'a> {
             // A newer version wrote it: it is not ours to change.
             return (self.s, Vec::new());
         }
+        self.repair = !start;
         self.s.version = STATE_VERSION;
         self.s.seq += 1;
         self.time();
@@ -541,6 +544,13 @@ impl<'a> Core<'a> {
         }
     }
 
+    /// A person said yes to this work, or gave an approval for it, and took
+    /// that back.
+    fn yes_is_over(&self, run: &super::state::RunRec) -> bool {
+        let said = run.yes.is_some() && run.item.as_ref().and_then(|i| self.s.items.get(i)).is_none_or(|r| r.yes != run.yes);
+        said || run.standing.as_ref().is_some_and(|id| self.f.standing.iter().any(|s| s.id == *id && s.ended_ms.is_some()))
+    }
+
     /// Which runs the Keeper ends.
     fn ends_of_runs(&mut self) {
         let all = self.ends_all();
@@ -562,6 +572,8 @@ impl<'a> Core<'a> {
                     Some(why)
                 } else if closed {
                     Some(Why::Closed)
+                } else if self.yes_is_over(run) {
+                    Some(Why::NoYes)
                 } else if running && self.now.saturating_sub(run.started_active) >= run.limit_ms {
                     Some(Why::OverTime)
                 } else if running && run.unknown_since.is_none() && self.now.saturating_sub(run.beat_active_ms) >= quiet {

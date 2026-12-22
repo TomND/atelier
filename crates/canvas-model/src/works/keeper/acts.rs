@@ -1,7 +1,7 @@
 //! What people do, and what their answers mean.
 
 use crate::todos::{Actor, Resolution, TodoOp};
-use crate::works::{AskKind, BudgetMode, ControlAct, Lane, LoopAct, NewAsk};
+use crate::works::{AskKind, BudgetMode, ControlAct, Lane, LoopAct, NewAsk, QueueAct};
 
 use super::budget::Override;
 use super::decide::{Core, again};
@@ -10,7 +10,7 @@ use super::lanes::Offer;
 use super::planner::{self, PlanWhy};
 use super::state::{Act, AskWhy, AskedRec, Engine, LoopDue, Stop, What};
 use super::talk::Again;
-use super::{is_person, live, queue};
+use super::{KEEPER_KEYS, is_person, live, queue};
 
 impl Core<'_> {
     pub fn acts(&mut self) {
@@ -28,6 +28,10 @@ impl Core<'_> {
                     if let Some(rec) = self.s.items.get_mut(item) {
                         // What is not allowed changes nothing: the service told it.
                         let _ = queue::act(rec, act, &one.by, now);
+                        if person && matches!(act, QueueAct::Aside { .. }) {
+                            // "Not now" is no yes.
+                            rec.yes = None;
+                        }
                     }
                 }
                 _ if !person => {}
@@ -152,15 +156,40 @@ impl Core<'_> {
     }
 
     /// The Keeper's open questions that nothing waits for: another engine had
-    /// the factory, or a person took an answer back. They are withdrawn; an
-    /// answer that was taken back is not a yes any more.
+    /// the factory, or a person took an answer back. They are withdrawn.
     fn old_questions(&mut self) {
         let facts = self.f;
         for ask in facts.asks.old_questions(&self.s.asked) {
+            self.effect(&format!("withdraw:{}:{}", ask.new.key, ask.rev), What::Withdraw(ask.new.key.clone()));
+        }
+    }
+
+    /// A person took an answer back, or gave another one after it, or answered
+    /// a question that nothing waits for: what the step may do is not sure any
+    /// more, and is asked again.
+    fn other_answers(&mut self) {
+        let facts = self.f;
+        let ours = facts.asks.of_the_keeper();
+        self.s.heard.retain(|key, _| ours.iter().any(|a| a.new.key == *key));
+        let mut last_words = Vec::new();
+        for ask in ours {
+            if ask.withdrawn || self.s.asked.contains_key(&ask.new.key) || self.s.heard.get(&ask.new.key) == Some(&ask.rev) {
+                continue;
+            }
+            let known = self.s.heard.insert(ask.new.key.clone(), ask.rev).is_some();
             if let Some(rec) = self.s.items.get_mut(&ask.new.todo) {
                 rec.yes = None;
             }
-            self.effect(&format!("withdraw:{}:{}", ask.new.key, ask.rev), What::Withdraw(ask.new.key.clone()));
+            // "Not now" and "Cancel it" need no new question; a yes does.
+            if known
+                && ask.new.key.starts_with(&format!("{KEEPER_KEYS}start:"))
+                && let Some(answer) = ask.answer.as_ref().filter(|a| matches!(a.choice, Some(1 | 2)))
+            {
+                last_words.push((AskedRec { new: ask.new.clone(), why: AskWhy::Start, of: ask.new.todo.clone(), ..AskedRec::default() }, answer.choice, answer.text.trim().to_owned()));
+            }
+        }
+        for (asked, choice, text) in last_words {
+            self.answer_item(&asked, choice, &text, false);
         }
     }
 
@@ -182,6 +211,7 @@ impl Core<'_> {
                 continue;
             }
             self.s.asked.remove(&key);
+            self.s.heard.insert(key.clone(), ask.rev);
             if ask.answer.as_ref().is_some_and(|a| a.taken) {
                 // Nobody but a person answers a question of the Keeper.
                 self.ask_once_more(&key, &rec);
@@ -196,9 +226,14 @@ impl Core<'_> {
                 },
                 AskWhy::Offer => self.offer_answer(&rec.of, choice == Some(0) && ask.answer.is_some()),
                 _ if self.s.items.get(&rec.of).is_some_and(|r| r.asked.as_ref() == Some(&key)) => self.answer_item(&rec, choice, &text, ask.answer.is_none()),
-                _ => {}
+                _ => {
+                    if let Some(item) = self.s.items.get_mut(&rec.of).filter(|_| choice != Some(0)) {
+                        item.yes = None;
+                    }
+                }
             }
         }
+        self.other_answers();
         // An item never waits for an ask that nobody knows.
         let known = &self.s.asked;
         for rec in self.s.items.values_mut() {
