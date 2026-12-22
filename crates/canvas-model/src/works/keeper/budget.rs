@@ -196,13 +196,14 @@ impl Price {
     }
 
     /// Of one run in a millisecond, with a margin. What is missing at `least`
-    /// time counts with [`UNKNOWN`]. The meter can hide half a percent: after a
-    /// short time that is more than the margin, and takes its place.
+    /// time counts with [`UNKNOWN`]. The meter can hide one percent (it may round down): runs
+    /// are not cheap before the measured time is long enough to say it.
     fn of_one(&self, least: u64, window: u64) -> f64 {
-        let missing = least.saturating_sub(self.ms) as f64 / window as f64 * UNKNOWN;
-        let hidden = 0.005 * (self.ms as f64 / least.max(1) as f64).min(1.0);
-        let seen = self.used as f64 + missing * ALL;
-        (seen * MARGIN).max(seen + hidden * ALL) / self.ms.max(least).max(1) as f64
+        let unknown = UNKNOWN * ALL / window as f64;
+        let used = self.used as f64;
+        let known = (used + unknown * least.saturating_sub(self.ms) as f64) / self.ms.max(least).max(1) as f64;
+        let most = (used + 0.01 * ALL) / self.ms.max(1) as f64;
+        (known * MARGIN).max(most.min(unknown * MARGIN))
     }
 }
 
@@ -728,6 +729,11 @@ mod tests {
 
     /// The same with so many places in the slow mode.
     fn week_with(slow: Option<u32>, each: f64, wants: fn(u64) -> u32, meter: fn(u64) -> bool) -> Week {
+        week_read(slow, each, wants, meter, f64::round)
+    }
+
+    /// `whole`: how the meter makes whole percents.
+    fn week_read(slow: Option<u32>, each: f64, wants: fn(u64) -> u32, meter: fn(u64) -> bool, whole: fn(f64) -> f64) -> Week {
         const STEP: u64 = 5 * MIN;
         let mut b = with_window(7 * DAY);
         b.more.modes = slow.map(|places| (BudgetMode::Slow, ModeSpec { places: Some(places), ..ModeSpec::default() })).into_iter().collect();
@@ -736,7 +742,7 @@ mod tests {
         for n in 1..(7 * DAY / STEP) {
             let (after, hour) = (n * STEP, n * STEP / HOUR);
             if meter(hour) {
-                b.sample((used * 100.0).round() as f32 / 100.0, after);
+                b.sample(whole(used * 100.0) as f32 / 100.0, after);
             }
             b.now = NOW + after;
             b.pace_now();
@@ -833,12 +839,22 @@ mod tests {
     }
 
     #[test]
+    fn a_meter_that_rounds_down_does_not_make_runs_cheap() {
+        // One run in the first hours, and the meter still says 0 %.
+        for each in [0.0047, 0.0064] {
+            let week = week_read(Some(0), each, |h| if h < 2 { 1 } else { 5 }, |h| h < 1, f64::floor);
+            println!("rounded down, then silent, 5 x {:.2} % an hour: {week:?}", each * 100.0);
+            assert!(week.used <= 0.98 && week.used >= 0.3 && week.longest_pause <= 24.0, "{each}: {week:?}");
+        }
+    }
+
+    #[test]
     fn the_time_alone_does_not_change_the_state() {
         // The state is written when it changes: not in each look.
         let mut b = with_window(7 * DAY);
+        b.runs = 2;
         b.sample(0.05, 5 * HOUR);
         b.pace_now();
-        b.runs = 2;
         for silent in [MIN, 8 * HOUR] {
             b.now = NOW + 5 * HOUR + silent;
             b.pace_now();
@@ -849,7 +865,7 @@ mod tests {
             }
             assert_eq!(b.b, before, "{silent}");
         }
-        assert_eq!(b.b.work(b.now), 2 * (8 * HOUR + 20_000 - MIN), "and no work is lost");
+        assert_eq!(b.b.work(b.now), 2 * (8 * HOUR + 20_000), "and no work is lost");
     }
 
     #[test]

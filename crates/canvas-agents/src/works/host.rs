@@ -18,8 +18,7 @@ use canvas_model::works::keeper::watched;
 use canvas_model::works::keeper::asks::{Asks, is_open};
 use canvas_model::works::keeper::standing::StandingAction;
 use canvas_model::works::keeper::state::{Act, Engine as Course, Facts, KeeperState, PersonAct, RunFact, RunRec};
-use canvas_model::works::ops::StandingAct;
-use canvas_model::works::{Ask, ControlAct, Finding, LoopAct, NewAsk, Op, QueueAct, RunState, TellKind, WatchedStatus, key};
+use canvas_model::works::{Ask, ControlAct, Finding, NewAsk, Op, QueueAct, RunState, TellKind, WatchedStatus, key};
 use serde_json::{Value, json};
 
 use super::engine::{Factory, Tick};
@@ -62,25 +61,12 @@ pub const WHERE: &str = "This connection does not say which program it is, so it
 pub fn allowed(op: &Op, via: &Via) -> Result<(), String> {
     match (via, op) {
         (Via::Window, _) => Ok(()),
-        (Via::Network, op) => if gives_power(op) { Err(WHERE.into()) } else { Ok(()) },
+        (Via::Network, op) => if op.decides() { Err(WHERE.into()) } else { Ok(()) },
         (_, Op::Control { act: ControlAct::Pause | ControlAct::StopNow, .. }) => Ok(()),
         (_, Op::Tell { .. }) => Ok(()),
         // The core allows an agent only its own step.
         (_, Op::Queue { act: QueueAct::Hold { .. }, .. }) => Ok(()),
         _ => Err("only a person can do this, in a window of Atelier that no agent started".into()),
-    }
-}
-
-/// What decides for the person or lets the factory do more. To resume after a
-/// stop is one of these too, but only the host knows of the stop.
-fn gives_power(op: &Op) -> bool {
-    match op {
-        Op::Answer { .. } | Op::Approve { .. } | Op::Connect { .. } | Op::ConnectTask { .. } | Op::TakeOver { .. } | Op::Example { .. } => true,
-        Op::Offer { accept, .. } => *accept,
-        Op::Standing { act, .. } => matches!(act, StandingAct::Grant { .. }),
-        Op::Loop { act, .. } => *act == LoopAct::Up,
-        Op::Control { act, .. } => *act == ControlAct::EndEmergency,
-        _ => false,
     }
 }
 
@@ -784,7 +770,7 @@ fn same_map<T>(a: &BTreeMap<String, T>, b: &BTreeMap<String, T>, same: impl Fn(&
 /// The number of a guard and the beat of a run change at each look: what the
 /// Keeper makes of them is in its state.
 fn same_facts(a: &Facts, b: &Facts) -> bool {
-    equal!(Facts, a, b, [file waits approved items judged sessions seen resources meters live_request stop acts asks standing passed done refused events], not [runs guards])
+    equal!(Facts, a, b, [file waits approved items judged sessions seen resources meters live_request stop acts asks standing passed done refused events last_run], not [runs guards])
         && same_map(&a.runs, &b.runs, |x, y| matches!((x, y), (RunFact::Live(_), RunFact::Live(_))) || x == y)
         && same_map(&a.guards, &b.guards, |x, y| x.is_some() == y.is_some())
 }
@@ -967,6 +953,8 @@ mod tests {
 
     use canvas_model::todos::{Ctx, Level, NewTodo, Status, TodoBook, TodoOp};
     use canvas_model::works::keeper::state::Beat;
+    use canvas_model::works::LoopAct;
+    use canvas_model::works::ops::StandingAct;
 
     use super::super::world::{BookError, Change, FILE};
     use super::*;

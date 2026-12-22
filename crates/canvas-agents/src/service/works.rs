@@ -83,7 +83,9 @@ pub(super) fn run(shared: Arc<Shared>) {
     let exe = home.join("cli").join(canvas_sys::host::exe_name("atelier"));
     let mut host = Host::new(&home, &exe, &shared.instance.name, Arc::new(Desks(shared.clone())));
     let _ = shared.works.busy.set(host.busy.clone());
-    let mut next = Instant::now();
+    let (mut next, mut looked) = (Instant::now(), Instant::now());
+    let mut back = canvas_sys::memory::GiveBack::default();
+    let mut took = Vec::new();
     loop {
         publish(&shared, &host);
         // Without a factory the thread sleeps.
@@ -97,6 +99,16 @@ pub(super) fn run(shared: Arc<Shared>) {
             Err(_) => {
                 host.tick();
                 next = Instant::now() + canvas_common::clock::wait(TICK);
+                // Each look reads the book and makes a page: large pieces, soon free again.
+                if looked.elapsed() >= canvas_common::clock::wait(Duration::from_secs(60)) {
+                    looked = Instant::now();
+                    if let Some(time) = back.over(8 << 20) {
+                        canvas_common::clock::note("trim", || {
+                            took.push(time.as_micros().to_string());
+                            took.join(" ")
+                        });
+                    }
+                }
                 canvas_common::clock::note("heap", || canvas_sys::memory::heap().map_or_else(String::new, |(held, kept)| format!("{held} {kept}\n")));
                 None
             }
@@ -357,7 +369,7 @@ impl Outside for Desk {
         let mut untold = lock(&self.untold);
         let line = |message: &str, ok: bool| said.ops.iter().map(|op| json!({ "ms": now_ms(), "actor": said.by, "via": { "factory": self.group }, "key": said.key, "op": op, "ok": ok, "message": message })).collect::<Vec<_>>();
         let done = todos::with_book_on_disk(&self.shared, &self.canvas, |book| {
-            let known = !said.key.is_empty() && book.applied.contains(&said.key);
+            let known = !said.key.is_empty() && crate::works::book::knows(book, &self.group, &said.key);
             let made: Vec<TodoEvent> = change(book).inspect_err(|_| refused = true)?;
             let events: Vec<Event> = made.iter().map(|event| Event { canvas: self.canvas.clone(), ..todos::bus_event(book, &routing, &Actor::bot(KEEPER), event, 0) }).collect();
             Ok((known, events))

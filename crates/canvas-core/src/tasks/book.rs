@@ -49,6 +49,7 @@ pub(crate) struct Pending {
 /// moment. Changes it refuses come with an error first ([`refused`]).
 pub fn receive(app: &mut App, served: Option<TodoBook>) -> Option<TodoBook> {
     app.tasks.book_gen += 1;
+    super::archive::came(app, served.as_ref());
     expire(app);
     if app.tasks.pending.is_empty() || served.is_none() {
         app.tasks.pending.clear();
@@ -76,6 +77,7 @@ fn rebase(app: &mut App, mut book: TodoBook) -> TodoBook {
 /// book as it is): the pending changes go and the window shows the
 /// service's last book at once.
 pub fn refused(app: &mut App) {
+    super::archive::refused(app);
     app.tasks.pending.clear();
     if let Some(served) = app.tasks.served.take() {
         app.bus.todos = Some(served);

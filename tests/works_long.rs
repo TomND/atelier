@@ -52,7 +52,7 @@ const FAULTS: &[Fault] = &[];
 /// Faults that were here and are corrected: at its end the month does the
 /// same again, and they must not come back.
 type Again = fn(&Room, &mut Window, &mut Seen, &mut Time) -> bool;
-const CORRECTED: [(&str, Again); 2] = [("an endless question after a lost state", lost_state), ("a question for each request that a full plan has no room for", full_plan)];
+const CORRECTED: [(&str, Again); 3] = [("the steps of a plan are lost when another factory has the same run number", same_number), ("an endless question after a lost state", lost_state), ("a question for each request that a full plan has no room for", full_plan)];
 
 /// Lines of "went wrong" that are true: what the month itself does causes
 /// them. (part of the text, the event that must be there, why)
@@ -208,6 +208,49 @@ fn lost_state(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut Time
     asked(seen) >= 2
 }
 
+/// Two factories of one canvas plan with the same run number on the same day.
+fn same_number(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut Time) -> bool {
+    // How many numbers the loop of the bot takes before its Planner starts.
+    let mut lead = 1;
+    for n in 0..5 {
+        time.sleep(2 * HOUR);
+        let before = room.starts().len();
+        kill(room);
+        let paths = ["software", "todo-bot"].map(|name| dir(&room.instance.home, &room.key(name)).join("state.json"));
+        let mut states = paths.clone().map(|path| match store::load::<KeeperState>(&path, STATE_VERSION) {
+            Loaded::Good(state) => state,
+            _ => panic!("{} is not whole", path.display()),
+        });
+        let next = states.iter().map(|state| state.next_run).max().unwrap() + 10;
+        for ((path, state), lead) in paths.iter().zip(&mut states).zip([0, lead]) {
+            state.next_run = next - lead;
+            store::save(path, state).unwrap();
+        }
+        *window = room.start(&[]);
+        window.until("the factories after a restart", |window| (window.page.factories.len() == ALL.len()).then_some(()));
+        let titles = ["software", "todo-bot"].map(|name| (name, format!("{name} with the number of another, try {n}")));
+        titles.iter().for_each(|(name, title)| window.tell(name, title));
+        let end = Instant::now() + Duration::from_secs(300);
+        while !titles.iter().all(|(_, title)| seen.judged.contains_key(title)) {
+            assert!(Instant::now() < end, "no end: {}", serde_json::to_string_pretty(&window.page).unwrap());
+            work(window, seen);
+        }
+        // The first plan of each.
+        let plans = titles.each_ref().map(|(name, _)| room.starts()[before..].iter().find(|start| start.factory == room.key(name) && start.role == "planner").unwrap().run.clone());
+        if plans[0] != plans[1] {
+            println!("    {plans:?} are not the same number: again");
+            let number = |run: &String| run[1..].parse::<u64>().unwrap();
+            lead = (lead + number(&plans[1])).saturating_sub(number(&plans[0])).min(9);
+            continue;
+        }
+        let book: serde_json::Value = serde_json::from_slice(&std::fs::read(room.instance.home.join("canvas-agents").join(CANVAS).join("todos").join("book.json")).unwrap()).unwrap();
+        let made = |title: &String| book["todos"].as_array().unwrap().iter().any(|todo| todo["title"] == title.as_str() && todo["made"]["key"].as_str().is_some_and(|key| key.starts_with(&format!("{}:", plans[0]))));
+        println!("    both planned with {}", plans[0]);
+        return !titles.iter().all(|(_, title)| made(title)) || titles.iter().any(|(name, title)| *name == "todo-bot" && seen.reviewed.contains(title));
+    }
+    panic!("the two factories never planned with the same number");
+}
+
 /// More requests at once than one plan has steps.
 fn full_plan(_: &Room, window: &mut Window, seen: &mut Seen, time: &mut Time) -> bool {
     time.sleep(2 * HOUR);
@@ -299,9 +342,16 @@ fn holds(room: &Room, window: &Window) -> String {
         parts.iter().take(5).map(|(bytes, name)| format!("{name} ({} KB)", bytes / 1024)).collect::<Vec<_>>().join(", ")
     };
     let mut lines = vec![match std::fs::read_to_string(room.clock().with_extension("heap")).ok().and_then(|text| text.trim().split_once(' ').and_then(|(held, kept)| Some((held.parse::<u64>().ok()?, kept.parse::<u64>().ok()?)))) {
-        Some((held, kept)) => format!("the service holds {} KB, the C library keeps {} KB that are free", held / 1024, kept / 1024),
+        Some((held, kept)) => format!("the service holds {} KB, the C library counts {} KB as free (a part can be back with the system)", held / 1024, kept / 1024),
         None => "what the C library keeps is not known here".into(),
     }];
+    // Of the service that runs now: it writes the file anew.
+    if let Ok(text) = std::fs::read_to_string(room.clock().with_extension("trim")) {
+        let mut took: Vec<u64> = text.split(' ').filter_map(|us| us.parse().ok()).collect();
+        took.sort_unstable();
+        lines.push(format!("memory given back {} times: half took under {} us, the longest {} us", took.len(), took[took.len() / 2], took[took.len() - 1]));
+        assert!(took[took.len() / 2] < 20_000, "to give memory back holds the factories up: {took:?} us");
+    }
     lines.push(format!("page now {} KB", serde_json::to_string(&window.page).unwrap().len() / 1024));
     let home = &room.instance.home;
     lines.push(format!("book: {}", parts(&read(home.join("canvas-agents").join(CANVAS).join("todos").join("book.json")))));

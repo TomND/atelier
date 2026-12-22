@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
 
-use crate::paths::{Instance, build_id};
+use crate::paths::{self, Instance, build_id};
 use crate::pipe;
 use crate::protocol::{self, CAP_ACK, CAP_COMPRESS, CAP_FRAME8, CAP_REQUESTS_ONLY, ClientInfo, ClientMsg, Input, PROTOCOL, PROTOCOL_MIN, SERVICE_ACKS, ServiceMsg};
 use crate::sync::Opened;
@@ -376,6 +376,11 @@ impl Conn {
 
 /// Connects to `target` as `session`.
 pub fn open(target: &ConnTarget, options: &ConnOptions, session: &Arc<ClientSession>) -> Result<Conn> {
+    // The first message names the build. A service closes a TCP connection that
+    // says nothing for 5 s, so the program is hashed before there is one.
+    if target.is_remote() {
+        build_id();
+    }
     match target {
         ConnTarget::Local(instance) => open_local(instance, options, session),
         ConnTarget::Loopback(instance) => open_loopback(instance, options, session),
@@ -630,6 +635,11 @@ pub fn service_answers(instance: &Instance) -> bool {
 }
 
 fn open_pipe(instance: &Instance, options: &ConnOptions, session: &Arc<ClientSession>) -> Result<Conn> {
+    // The same for the pipe. Without a service there is nobody who waits: its
+    // start comes first, and the program is hashed beside it.
+    if !paths::build_known() && service_answers(instance) {
+        build_id();
+    }
     let (pipe, legacy) = connect_endpoint(instance, Duration::from_secs(2))?;
     let token = canvas_sys::token::read_token(&instance.token_path())?;
     let conn = match establish(pipe_halves(pipe)?, &token, None, options, session, false, true, None) {
@@ -652,6 +662,7 @@ fn open_local(instance: &Instance, options: &ConnOptions, session: &Arc<ClientSe
     }
     may_start(instance, options)?;
     spawn_service(instance)?;
+    build_id();
     wait_started(instance, || open_pipe(instance, options, session))
 }
 
@@ -1068,7 +1079,7 @@ pub fn spawn_service_exe(exe: &Path, instance: &Instance, env: &[(&str, &str)]) 
     }
     // Linux with a user manager: a transient systemd unit of its own.
     let args: Vec<std::ffi::OsString> = command.get_args().map(|a| a.to_owned()).collect();
-    let unit = format!("atelier-{}", instance.name);
+    let unit = instance.user_unit();
     if canvas_sys::spawn::start_user_unit(&unit, exe, &args, &instance.home, env, &instance.home.join("run")).unwrap_or(false) {
         return Ok(());
     }

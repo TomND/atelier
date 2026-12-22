@@ -11,7 +11,7 @@ use super::planner::PlanWhy;
 use super::queue::{ItemClass, ItemRec};
 use super::sim::{Sim, good, push, sim};
 use super::standing::StandingAction;
-use super::state::{Outcome, Role, What, Why};
+use super::state::{KeeperState, Outcome, Role, What, Why};
 use super::talk::{PlannedStep, Report, Word};
 
 fn merge() -> StandingAction {
@@ -448,6 +448,75 @@ fn a_request_with_one_step_is_judged_once() {
     }
 }
 
+/// The todo book does not take the new steps that wait, and says why.
+fn refuse(s: &mut Sim) -> String {
+    let key = s.state.outbox.iter().find(|e| matches!(e.what, What::Steps { .. })).expect("steps on their way").key.clone();
+    s.facts.refused.insert(key.clone(), "the board is locked".into());
+    s.tick();
+    key
+}
+
+#[test]
+fn a_plan_that_the_book_did_not_take_goes_out_again() {
+    let mut s = sim().stage("build", 1);
+    s.unit("R", Level::Request);
+    s.tick();
+    s.auto = false;
+    s.plan(&[("Draw", "R")]);
+    let first = refuse(&mut s);
+    // The same steps with another key, and nobody is told.
+    let again = s.effects_with(&format!("{first}:again")).first().map(|(k, _)| k.clone()).expect("they go out again");
+    assert_eq!((s.alerts().len(), s.state.items["R"].steps, s.state.steps.len()), (0, 1, 1));
+    // The person hears it, and it is not planned without an end.
+    assert_eq!(refuse(&mut s), again);
+    assert_eq!((s.state.items["R"].steps, s.state.items["R"].had_steps, s.state.steps.len()), (0, false, 0));
+    assert_eq!(s.alerts(), ["1 new steps are not in the todo book (Draw): the board is locked"]);
+    assert!(s.waits("R").contains("does not take its new steps"), "{}", s.waits("R"));
+}
+
+#[test]
+fn a_step_waits_for_the_new_key_of_what_was_made_for_it() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.tick();
+    s.auto = false;
+    s.state.items.get_mut("A").unwrap().after = vec!["r9:steps#1".into()];
+    let step = PlannedStep { title: "First".into(), parent: "A".into(), ..PlannedStep::default() };
+    s.state.steps.insert("r9:steps#1".into(), step.clone());
+    s.state.outbox.push(super::state::Effect { key: "r9:steps".into(), what: What::Steps { steps: vec![step], propose: false, by: "planner".into() } });
+    refuse(&mut s);
+    let after = s.state.items["A"].after.clone();
+    assert!(after.len() == 1 && after[0].starts_with("r9:steps:again:") && s.state.steps.contains_key(&after[0]), "{after:?}");
+}
+
+#[test]
+fn a_finding_that_the_book_did_not_take_is_not_forgotten() {
+    let mut s = sim();
+    s.add_loop("look", Some(HOUR));
+    s.tick();
+    s.auto = false;
+    let found = PlannedStep { title: "The door squeaks".into(), ..PlannedStep::default() };
+    s.play_report(Report { result: Word::Found, line: "one".into(), steps: vec![found], ..Report::default() });
+    refuse(&mut s);
+    assert_eq!(s.alerts(), Vec::<String>::new());
+    refuse(&mut s);
+    assert!(s.alerts().iter().any(|a| a.contains("The door squeaks")), "{:?}", s.alerts());
+}
+
+#[test]
+fn a_state_that_begins_anew_uses_no_key_again() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.tick();
+    let (before, run) = (s.state.seq, KeeperState::run_number(&s.active()[0]));
+    // The state and the folders of the runs are gone; the todo book is there.
+    s.wait(MIN);
+    s.facts.runs.clear();
+    s.facts.last_run = run;
+    s.state = KeeperState { approved: true, ..KeeperState::default() };
+    s.tick();
+    assert!(s.state.seq > before + 1_000, "{} {before}", s.state.seq);
+    assert!(s.state.next_run > run + 1 && s.active().iter().all(|id| KeeperState::run_number(id) > run), "{:?}", s.active());
+}
+
 #[test]
 fn an_answer_about_the_only_step_is_for_its_request_too() {
     let mut report = good();
@@ -564,7 +633,7 @@ fn a_new_engine_does_not_ask_again_about_a_request_without_a_step() {
     s.unit("R", Level::Request);
     planned(&mut s, 5 * HOUR, |_| Vec::new());
     assert_eq!(s.asks().len(), 1, "{:?}", s.asks());
-    let mut state = super::state::KeeperState { engine: super::state::Engine::Paused { by: "you".into(), why: String::new(), since_ms: 0 }, seq: s.state.seq, next_run: s.state.next_run, approved: true, ..Default::default() };
+    let mut state = KeeperState { engine: super::state::Engine::Paused { by: "you".into(), why: String::new(), since_ms: 0 }, seq: s.state.seq, next_run: s.state.next_run, approved: true, ..Default::default() };
     super::record::Handover::from_state(&s.state, &s.facts).unwrap().into_state(&mut state, &s.facts, &s.clock).unwrap();
     let hash = s.item("R").text_hash.clone();
     assert_eq!(state.items["R"].no_step, Some(hash));

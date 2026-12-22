@@ -45,6 +45,50 @@ pub fn heap() -> Option<(u64, u64)> {
     None
 }
 
+/// Gives freed memory back to the system, for glibc, which else keeps much of
+/// it. Nothing to do elsewhere.
+#[derive(Default)]
+pub struct GiveBack {
+    /// What the program had in memory after the last time.
+    after: u64,
+}
+
+impl GiveBack {
+    /// Walks through the heap and gives the free pages back, only when the
+    /// program has `more` bytes more in memory than after the last time: one
+    /// that is quiet does nothing. The time that it took, when it did.
+    pub fn over(&mut self, more: u64) -> Option<std::time::Duration> {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        {
+            if resident()? <= self.after + more {
+                return None;
+            }
+            let start = std::time::Instant::now();
+            // SAFETY: no preconditions; it only gives back pages that nobody uses.
+            unsafe { libc::malloc_trim(0) };
+            let took = start.elapsed();
+            self.after = resident()?;
+            Some(took)
+        }
+        #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+        {
+            let _ = (self.after, more);
+            None
+        }
+    }
+}
+
+/// The memory of this program that no file stands behind.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn resident() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let mut pages = text.split(' ').skip(1).map(|word| word.parse::<u64>().ok());
+    let (all, shared) = (pages.next()??, pages.next()??);
+    // SAFETY: no preconditions.
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    Some(all.saturating_sub(shared) * u64::try_from(page).ok()?)
+}
+
 #[cfg(windows)]
 mod os {
     fn status() -> Option<windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX> {
@@ -160,5 +204,10 @@ mod tests {
             assert!(super::heap().unwrap().0 > before + (32 << 20));
             drop(block);
         }
+        let mut back = super::GiveBack::default();
+        if cfg!(all(target_os = "linux", target_env = "gnu")) {
+            assert!(back.over(0).is_some(), "the first time");
+        }
+        assert_eq!(back.over(1 << 40), None, "nothing new to give back");
     }
 }

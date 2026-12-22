@@ -13,6 +13,9 @@ const DAY: u64 = 86_400_000;
 /// How the reason starts that the service gives a step in review whose pull
 /// request was closed without a merge.
 pub const CLOSED_PR: &str = "its pull request was closed without a merge";
+/// Why a todo waits that came back from the file of what left the book: a
+/// factory works on what is open, and opening again starts no work.
+pub const OPENED_AGAIN: &str = "opened again from the archive: no work starts until you say so";
 
 /// How many closed todos left the book: counts stay right with it. `asked`
 /// are requests, which the board of the agents does not show.
@@ -25,15 +28,50 @@ pub struct Left {
     pub canceled_asked: u32,
 }
 
+/// Some of what left the book, in short ([`Todo::brief`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClosedPage {
+    pub todos: Vec<Todo>,
+    /// Where the next page starts (`None`: that was all).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<u64>,
+}
+
+/// A todo that left the book, whole.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClosedTodo {
+    pub todo: Todo,
+    /// Those that left with it (what is over and under it), in short.
+    pub family: Vec<Todo>,
+}
+
+impl Todo {
+    /// What a row of a list shows of it.
+    pub fn brief(&self) -> Todo {
+        Todo { id: self.id.clone(), title: self.title.clone(), kind: self.kind, status: self.status, resolution: self.resolution, priority: self.priority, board: self.board.clone(), parent: self.parent.clone(), level: self.level, created_by: self.created_by.clone(), created_ms: self.created_ms, updated_ms: self.updated_ms, done_ms: self.done_ms, rev: self.rev, origin: self.origin.clone(), ..Todo::default() }
+    }
+}
+
 impl Left {
-    fn add(&mut self, todo: &Todo) {
-        let count = match (todo.status == Status::Canceled, todo.level == Level::Step) {
+    fn of(&mut self, todo: &Todo) -> &mut u32 {
+        match (todo.status == Status::Canceled, todo.level == Level::Step) {
             (false, true) => &mut self.steps,
             (false, false) => &mut self.asked,
             (true, true) => &mut self.canceled_steps,
             (true, false) => &mut self.canceled_asked,
-        };
-        *count += 1;
+        }
+    }
+
+    fn add(&mut self, todo: &Todo) {
+        *self.of(todo) += 1;
+    }
+
+    /// It came back.
+    fn remove(&mut self, todo: &Todo) {
+        let count = self.of(todo);
+        *count = count.saturating_sub(1);
     }
 
     /// (done, canceled) of the steps, or of all.
@@ -147,6 +185,52 @@ impl TodoBook {
         self.left.clear();
         self.todos.iter_mut().for_each(|t| t.left = None);
         ids
+    }
+
+    /// Puts `closed` in the book again, to stay: a family that left it
+    /// ([`TodoBook::leave`]), as its lines in the file say. What is in the
+    /// book already stays as it is, and the counts go down by what comes in.
+    /// Each keeps its id, its state and its relations. One whose board was
+    /// deleted goes to the board with the letters of its id, else to that of
+    /// its goal. Answers the ids that came in, in the order of the file.
+    pub(super) fn bring_back(&mut self, closed: &[Todo]) -> Result<Vec<String>, String> {
+        // The newest line of each, at the place of its first.
+        let mut family: Vec<Todo> = Vec::new();
+        for todo in closed.iter().filter(|t| self.todo(&t.id).is_none()) {
+            match family.iter_mut().find(|t| t.id == todo.id) {
+                Some(older) => *older = todo.clone(),
+                None => family.push(todo.clone()),
+            }
+        }
+        if self.todos.len() + family.len() > MAX_TODOS {
+            return Err(format!("a canvas has at most {MAX_TODOS} todos, and {} would come back", family.len()));
+        }
+        let ids: Vec<String> = family.iter().map(|t| t.id.clone()).collect();
+        for todo in &mut family {
+            if let Some(left) = self.left.get_mut(&todo.board) {
+                left.remove(todo);
+            }
+            let parent = todo.parent.as_deref().and_then(|p| self.todos.iter().position(|t| same_id(&t.id, p)));
+            if let Some(goal) = parent.map(|i| &mut self.todos[i]).filter(|t| t.level == Level::Goal)
+                && let Some(left) = &mut goal.left
+            {
+                left.remove(todo);
+                goal.left.take_if(|left| *left == Left::default());
+                goal.rev = self.rev + 1;
+            }
+            if parent.is_none() && todo.parent.as_deref().is_some_and(|p| !ids.iter().any(|id| same_id(id, p))) {
+                // Its goal was deleted meanwhile: as for every todo under a deleted one.
+                todo.parent = None;
+            }
+            if self.board(&todo.board).is_none() {
+                let prefix = parse_id(&todo.id).map(|(prefix, _)| prefix);
+                let own = self.boards.iter().find(|b| b.parent.is_none() && Some(&b.prefix) == prefix.as_ref()).map(|b| b.id.clone());
+                todo.board = own.or_else(|| parent.map(|i| self.todos[i].board.clone())).ok_or_else(|| format!("the board of {} was deleted: make a board with the letters {} first", todo.id, prefix.unwrap_or_default()))?;
+            }
+        }
+        self.left.retain(|_, left| *left != Left::default());
+        self.todos.extend(family);
+        Ok(ids)
     }
 
     /// Makes a book of an earlier version one of this version. Every todo is
