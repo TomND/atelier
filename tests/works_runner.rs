@@ -461,9 +461,22 @@ fn a_claim_that_cannot_be_read_is_a_live_run() {
     let (fact, kill) = (spawn::look(&dir), spawn::kill(&dir));
     assert!(unknown(&fact), "{fact:?}");
     assert!(kill.is_err(), "never Ok without a kill");
-    std::thread::sleep(Duration::from_millis(2_500));
+    std::thread::sleep(Duration::from_millis(5_500));
     assert!(agent.runs(), "the runner does not stop because of a bad read");
     readable(&dir.join("claim"), &text);
+    // Damaged in one step: at no moment the claim is not there.
+    let damaged = dir.join("damaged");
+    std::fs::write(&damaged, "{").unwrap();
+    std::fs::rename(&damaged, dir.join("claim")).unwrap();
+    assert!(unknown(&spawn::look(&dir)));
+    std::thread::sleep(Duration::from_millis(5_500));
+    assert!(agent.runs(), "nor because of a damaged claim");
+    // Away for a moment, as when a program restores the files.
+    std::fs::remove_file(dir.join("claim")).unwrap();
+    std::thread::sleep(Duration::from_millis(1_200));
+    std::fs::write(dir.join("claim"), &text).unwrap();
+    std::thread::sleep(Duration::from_millis(5_500));
+    assert!(agent.runs(), "nor because the claim was away for a moment");
     assert!(matches!(spawn::look(&dir), RunFact::Live(_)));
     spawn::kill(&dir).unwrap();
     assert!(!agent.runs());
