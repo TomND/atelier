@@ -293,12 +293,21 @@ pub(super) fn rows(sb: &Sandbox, rows: &mut Vec<Row>) {
             gui.wait_tree(level, 5, |t| t["canvas"]["level"] == level)
         };
         let texts = |tree: &Value| tree["canvas"]["cards"][0]["rows"].as_array().map(|r| r.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+        // The box in the middle of the view (the rows before left another place there).
+        let (x, y) = gui.driver.locate("Fresh one", crate::selftest::SIDEBAR)?;
+        gui.click((x as f64 + 0.5, y as f64 + 0.5), &[])?;
+        gui.canvas_focus()?;
         let near = at(&mut gui, "+", "near")?;
         anyhow::ensure!(near["canvas"]["cards"].as_array().is_some_and(Vec::is_empty) && named(&boxes(&near), "Fresh one").is_some(), "near: boxes and no cards");
-        let middle = at(&mut gui, "-", "middle")?;
+        // The whole group in view, then its frame.
+        gui.send("f")?;
+        std::thread::sleep(Duration::from_millis(400));
+        at(&mut gui, "-", "middle")?;
+        // (The boxes fly into the frame for a moment. The Automations group beside it is no factory: its boxes stay.)
+        const INSIDE: [&str; 8] = ["Fresh one", "Unused 5 days", "Unused 20 days", "Unused 90 days", "Parent", "Child A", "Child B", "Watcher"];
+        let middle = gui.wait_tree("the frame stands for the group's boxes", 5, |t| INSIDE.iter().all(|name| named(&boxes(t), name).is_none()))?;
         let rows = texts(&middle);
         anyhow::ensure!(middle["canvas"]["cards"][0]["kind"] == "Frame" && rows.contains("Cache the fonts") && rows.contains("38 finished"), "the frame:\n{rows}");
-        anyhow::ensure!(boxes(&middle).is_empty(), "the frame stands for the group's boxes");
         let _ = gui.png(0, "visual-factory-middle");
         // Locked, the level stays while the zoom changes.
         gui.send("l")?;

@@ -43,7 +43,8 @@ pub(crate) fn paint(p: &mut Painter, cx: &Ctx, card: &GroupCard, shown: f32) {
     let from = r[0] + pad(cols) as f32 * cell_w;
     for (i, row) in card.rows.iter().enumerate() {
         let y = r[1] + (card.first_row(rows) + i as i32) as f32 * cell_h;
-        if y + cell_h > bottom + 1.0 || from + cell_w > right {
+        // (A tile two cells high has its one row on the bottom edge.)
+        if y + cell_h > r[1] + r[3] + 0.5 || from + cell_w > right {
             break;
         }
         let mut x = from;

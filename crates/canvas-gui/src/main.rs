@@ -39,7 +39,6 @@ use canvas_core::protocol::{CAP_IMAGES, CAP_NOTIFY, CAP_REPORTS, CAP_WORKS, Clie
 use canvas_core::prefs::PrefsFile;
 use canvas_core::remote::RemoteBackend;
 use canvas_core::rpc::Backend;
-use canvas_core::view::RenderMode;
 use crossbeam_channel::Receiver;
 use winit::event_loop::EventLoop;
 
@@ -185,11 +184,9 @@ impl Launch {
         let (app_tx, app_rx) = crossbeam_channel::unbounded();
         let mut app = App::new(conn, backend, opened, self.demo, self.cwd.clone(), app_tx, Some(prefs));
         app.doc_request = (self.canvas.clone(), self.demo);
-        app.render_mode = RenderMode::Gpu;
         app.pointer_policy = os::POINTER_POLICY;
         app.key_policy = os::KEY_POLICY;
-        let zoom = canvas_core::app::ZOOMS[(app.doc.view.zoom as usize).min(2)];
-        app.view_scale = zoom.0 as f32 / zoom.1 as f32;
+        app.open_gpu();
         let mut platform = platform::GuiPlatform::default();
         platform.index.store(index, std::sync::atomic::Ordering::Relaxed);
         if self.test_hooks {
