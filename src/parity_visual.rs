@@ -302,10 +302,11 @@ pub(super) fn rows(sb: &Sandbox, rows: &mut Vec<Row>) {
         // The whole group in view, then its frame.
         gui.send("f")?;
         std::thread::sleep(Duration::from_millis(400));
-        let middle = at(&mut gui, "-", "middle")?;
+        at(&mut gui, "-", "middle")?;
+        // (The boxes fly into the frame for a moment.)
+        let middle = gui.wait_tree("the frame stands for the group's boxes", 5, |t| boxes(t).is_empty())?;
         let rows = texts(&middle);
         anyhow::ensure!(middle["canvas"]["cards"][0]["kind"] == "Frame" && rows.contains("Cache the fonts") && rows.contains("38 finished"), "the frame:\n{rows}");
-        anyhow::ensure!(boxes(&middle).is_empty(), "the frame stands for the group's boxes");
         let _ = gui.png(0, "visual-factory-middle");
         // Locked, the level stays while the zoom changes.
         gui.send("l")?;

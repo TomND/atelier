@@ -538,7 +538,8 @@ from one build). Agents get `ATELIER_AGENT` and
 The view (position, zoom), panels (sidebar width and visibility, terminal
 share, tiled mode, collapsed groups), the recent tile order, the selected
 box and the space it shows (`space`: `notebook` or `tasks`; not written for
-the canvas) belong to each client. They live in the client's own data folder:
+the canvas), the GUI's scale and the canvas's level (`scale`, `level`: a
+restart shows what showed before) belong to each client. They live in the client's own data folder:
 `<home>\prefs\<instance>-<document key>.json`, written 400 ms after a change
 and on quit. The first time a client opens a document it starts from the
 document's own (legacy) fields. Patches never carry them, so two windows on

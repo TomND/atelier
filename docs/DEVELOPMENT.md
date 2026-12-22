@@ -849,7 +849,8 @@ README *Performance* and docs/GUI.md §4 when they change.
 to the same branch cancels the older run. `part.yml` is the fast check for the
 branches of one part of a large change (`factory-*`): clippy and the tests on
 Windows, and what the commit message asks for: `[mac]` and `[linux]` the same
-there, `[selftest]` a release build and `selftest` on each of these systems,
+there, `[selftest]` a release build and `selftest` on each of these systems (on Linux
+the GUI's `--parity` on X11 too),
 `[gui]` `selftest --client gui` and its `--parity` on Windows.
 
 | Job | Runner | Steps |
