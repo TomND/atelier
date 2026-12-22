@@ -906,6 +906,7 @@ mod tests {
     use canvas_model::works::keeper::queue::{ItemClass, WorkItem};
     use canvas_model::works::keeper::spec::EngineFile;
     use canvas_model::works::keeper::state::{Beat, Outcome};
+    use canvas_model::works::keeper::talk::{Report, Word};
     use canvas_model::works::{AgentSpec, StageSpec};
 
     use super::*;
@@ -1254,7 +1255,8 @@ mod tests {
         let mut t = engine(&world);
         let run = t.started();
         world.busy.set(true);
-        world.runs.borrow_mut().insert(run, RunFact::Result(Outcome::Good, None, Vec::new()));
+        let report = Report { result: Word::Done, line: "It is blue.".into(), ..Report::default() };
+        world.runs.borrow_mut().insert(run, RunFact::Result(Outcome::Good, Some(report), Vec::new()));
         let waits = |tick: Tick| tick.health.iter().any(|line| line.contains("the disk is busy"));
         let told = (0..10).any(|_| waits(t.tick()));
         assert_eq!((told, world.tried.borrow().values().max().copied()), (true, Some(TELL_LATE)));
