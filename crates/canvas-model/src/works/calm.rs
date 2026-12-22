@@ -514,7 +514,7 @@ mod tests {
         assert!(brief_markdown(&p, 0, 150).contains("- factory.yaml line 12: \"limit\" is not a number. The last good version is active."));
         assert_eq!(calm(&p, 0).headline, "One thing went wrong.");
         let p = FactoryPage { wrong: wrongs(30), ..page() };
-        let text = brief_markdown(&p, 0, 20);
+        let text = brief_markdown(&p, 0, 17);
         assert!(text.contains("## Went wrong\n- Problem 0\n") && text.contains("and 29 more"), "{text}");
     }
 

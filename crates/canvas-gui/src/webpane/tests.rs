@@ -233,7 +233,7 @@ fn global_keys_go_to_the_canvas_the_rest_stays_in_the_page() {
         (b'A' as u32, Some('a'), true, false, false),
         (b'P' as u32, Some('p'), true, true, false),
         (b'E' as u32, Some('e'), true, false, true),
-        (0x34, Some('4'), true, false, false),
+        (0x35, Some('5'), true, false, false),
         (0x31, Some('1'), true, true, false),
         (0x39, Some('9'), true, false, true),
         (VK_TAB, None, false, false, false),

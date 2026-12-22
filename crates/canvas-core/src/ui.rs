@@ -268,7 +268,8 @@ fn draw_toolbar(app: &mut App, buf: &mut Buffer, area: Rect) {
         app.layout.hits.push((Rect::new(x as u16, area.y, (end - x).max(0) as u16, 1), Hit::Toolbar(Action::Space(space))));
         x = end;
     }
-    x += 2;
+    // One cell less when the last button would be cut by it.
+    x += if x + 2 + toolbar_buttons_width(app) - 2 > area.right() as i32 { 1 } else { 2 };
     if app.demo {
         x = put(buf, x, area.y as i32, "DEMO · native shells", fg(ATTENTION).bg(PANEL), area) + 2;
     }
