@@ -546,7 +546,7 @@ impl<H: Hands> Factory<H> {
             return;
         }
         let done = self.hands.starts().and_then(|mut starts| {
-            let changed = free.iter().fold(false, |changed, of| starts.release(of.as_deref()) || changed);
+            let changed = free.iter().filter(|of| starts.release(of.as_deref())).count() > 0;
             if changed { self.hands.keep_starts(&starts) } else { Ok(()) }
         });
         if let Err(why) = done {
