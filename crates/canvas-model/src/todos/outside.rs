@@ -76,6 +76,11 @@ impl Todo {
         if self.from_outside() { format!("[{}] {}", self.outside_mark(), quote(&self.title)) } else { one_line(&self.title) }
     }
 
+    /// Its title in a sentence: always quoted, and marked when it is from outside.
+    pub fn said(&self) -> String {
+        if self.from_outside() { self.title_for_agents() } else { format!("“{}”", one_line(&self.title)) }
+    }
+
     /// One of its longer texts for an agent: the user's as it is, one from
     /// outside as the mark and a quote.
     pub fn text_for_agents(&self, text: &str) -> String {

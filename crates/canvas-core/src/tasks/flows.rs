@@ -458,15 +458,22 @@ pub fn ask(app: &mut App, what: Ask) {
     }
 }
 
-/// The first prompt of a session started on a todo.
-pub fn start_prompt(id: &str, title: &str) -> String {
-    format!("Work on {id} ({title}). Run `atelier todo show {id}`, then `atelier todo claim {id}`.")
+/// The first prompt of a session started on a todo: only its id, because
+/// its title can be the words of somebody else (`todo show` says whose).
+pub fn start_prompt(id: &str) -> String {
+    format!("Work on {id}: read it with `atelier todo show {id}`, then run `atelier todo claim {id}`.")
 }
 
 /// The first prompt of a session started on a todo on a VM: it works on its
 /// own branch there, so it ends with a pull request it submits.
-pub fn vm_start_prompt(id: &str, title: &str) -> String {
-    format!("Work on {id} ({title}). Run `atelier todo prime`, `atelier todo show {id}`, then `atelier todo claim {id}`. When it is done, push this branch, open a pull request and submit it with `atelier todo submit {id} --pr URL`.")
+pub fn vm_start_prompt(id: &str) -> String {
+    format!("Work on {id}: run `atelier todo prime`, read it with `atelier todo show {id}`, then run `atelier todo claim {id}`. When it is done, push this branch, open a pull request and submit it with `atelier todo submit {id} --pr URL`.")
+}
+
+/// A todo's title for the name of its session and branch, which agents
+/// read; empty for one from outside.
+fn own_title(todo: &canvas_model::todos::Todo) -> String {
+    if todo.from_outside() { String::new() } else { canvas_model::todos::outside::one_line(&todo.title) }
 }
 
 /// A free spot for a new session box in a group.
@@ -489,15 +496,15 @@ pub fn start_session(app: &mut App, id: &str) {
 }
 
 fn open_session_dialog(app: &mut App, id: &str) {
-    let Some((id, title, group)) = book(app).and_then(|b| b.todo(id).map(|t| (t.id.clone(), t.title.clone(), b.event_group(&t.board).map(str::to_owned)))) else {
+    let Some((id, title, group)) = book(app).and_then(|b| b.todo(id).map(|t| (t.id.clone(), own_title(t), b.event_group(&t.board).map(str::to_owned)))) else {
         return app.notify(format!("There is no todo {id}."), true);
     };
     let group = group.filter(|g| app.doc.group(g).is_some());
     let at = group.as_deref().and_then(|g| group_slot(app, g));
     app.open_new_session(at, None);
     if let Some(Modal::NewSession(dialog)) = app.modals.last_mut() {
-        dialog.name = TextInput::new(&format!("{id} {title}").chars().take(60).collect::<String>());
-        dialog.prompt = TextInput::new(&start_prompt(&id, &title));
+        dialog.name = TextInput::new(format!("{id} {title}").chars().take(60).collect::<String>().trim_end());
+        dialog.prompt = TextInput::new(&start_prompt(&id));
         if group.is_some() {
             dialog.group = group;
         }
@@ -508,7 +515,7 @@ fn open_session_dialog(app: &mut App, id: &str) {
 /// after the todo (`atelier/DEC-031-short-title`) and a first prompt that
 /// ends with a pull request; only with a VM pack.
 pub fn start_on_vm(app: &mut App, id: &str) {
-    let Some(title) = book(app).and_then(|b| b.todo(id).map(|t| t.title.clone())) else {
+    let Some(title) = book(app).and_then(|b| b.todo(id).map(own_title)) else {
         return app.notify(format!("There is no todo {id}."), true);
     };
     open_session_dialog(app, id);
@@ -519,7 +526,7 @@ pub fn start_on_vm(app: &mut App, id: &str) {
         vm.on_vm = true;
         vm.branch = TextInput::new(&canvas_model::vm::branch_for_todo(id, &title));
         vm.branch_edited = true;
-        dialog.prompt = TextInput::new(&vm_start_prompt(id, &title));
+        dialog.prompt = TextInput::new(&vm_start_prompt(id));
     }
 }
 
@@ -570,9 +577,9 @@ pub fn spec_note(app: &mut App, id: &str) {
             use canvas_model::notebook::{Kind, NewNote, Saved, new_note_text};
             let info = backend.notebook_info(setting.as_deref(), canvas.as_deref()).map_err(|e| format!("{e:#}"))?;
             let path = spec_note_path(&info.root, &todo.id, &todo.title);
-            let title = format!("{} - {}", todo.id, todo.title);
+            let title = format!("{} - {}", todo.id, if todo.from_outside() { canvas_model::todos::outside::quote(&todo.title) } else { todo.title.clone() });
             let note = NewNote { title, created: crate::paths::rfc3339_now(), extra: vec![("todo".into(), todo.id.clone())], ..Default::default() };
-            let text = new_note_text(Kind::Markdown, &todo.body, &note);
+            let text = new_note_text(Kind::Markdown, &todo.text_for_agents(&todo.body), &note);
             let mut roots = vec![info.root.clone()];
             roots.extend(mounts);
             // A note there already (a conflict for a new one) is linked as it is.

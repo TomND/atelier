@@ -714,7 +714,7 @@ fn answer_of(book: &TodoBook, result: &Result<Applied, String>) -> Answer {
             });
             if let Some(id) = id.as_deref() {
                 if let Some(todo) = book.todo(id) {
-                    data["todo"] = serde_json::to_value(todo).unwrap_or_default();
+                    data["todo"] = book.json_for_agents(todo);
                 } else if let Some(board) = book.board(id) {
                     data["board"] = serde_json::to_value(board).unwrap_or_default();
                 }
@@ -1163,7 +1163,7 @@ mod tests {
         assert_eq!((events[0].kind.as_str(), events[0].data["id"].as_str(), events[0].data["by"].as_str(), events[0].group.as_str()), ("todo.done", Some("DEC-001"), Some("pull request merged"), "g1"));
         let done = hub.book.todo("DEC-001").unwrap();
         assert_eq!((done.status, done.claimed_by.is_none()), (todos::Status::Done, true));
-        assert!(done.log.iter().any(|l| l.text == "Its pull request was merged: https://github.com/o/r/pull/4"));
+        assert!(done.log.iter().any(|l| l.text == "Its pull request was merged: https://github.com/O/R/pull/4"));
         assert_eq!(hub.book.todo("DEC-002").unwrap().status, todos::Status::Todo);
         assert!(std::fs::read_to_string(&mirror).unwrap().contains("- [x] **DEC-001: [[DEC-001 - Load the file]]**"), "the mirror is rewritten");
         assert!(finish_merged(&mut hub, &home, &r, &merged, &PrFacts::default(), NOW).is_empty(), "once");
@@ -1220,10 +1220,10 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!((value["ok"].as_bool(), value["todo"]["id"].as_str(), value["todo"]["title"].as_str()), (Some(true), Some("DEC-001"), Some("Crash on load")));
         let agent = crate::todos_cli::Caller { session: "s1".into(), bot: String::new() };
-        let error = crate::todos_cli::execute(&home, &["done", "DEC-1"], &opts(&[("proof", "test:cargo test")]), &[], &agent, &mut std::io::empty()).unwrap_err().to_string();
-        assert!(error.starts_with("Atelier refused: DEC-001 is a proposal: the user accepts or declines it"), "{error}");
+        let error = crate::todos_cli::execute(&home, &["delete", "DEC-1"], &[], &[], &agent, &mut std::io::empty()).unwrap_err().to_string();
+        assert!(error.starts_with("Atelier refused: agents may not delete todos"), "{error}");
         server.join().unwrap();
-        assert!(crate::todos_cli::execute(&home, &["list"], &[], &[], &you, &mut std::io::empty()).unwrap().contains("DEC-001  proposed · bug  Crash on load"));
+        assert!(crate::todos_cli::execute(&home, &["list"], &[], &[], &you, &mut std::io::empty()).unwrap().contains("DEC-001  backlog · bug  Crash on load"));
         let _ = std::fs::remove_dir_all(home);
     }
 

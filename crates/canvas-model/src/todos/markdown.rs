@@ -14,6 +14,7 @@
 //! and `- [?]` proposals under `## Proposed`, which the importer reads back.
 
 use super::ops::date;
+use super::outside::{one_line, quote};
 use super::*;
 
 /// What [`import_markdown`] found.
@@ -453,18 +454,24 @@ fn split_body(body: &str) -> (String, String) {
     (first.split_whitespace().collect::<Vec<_>>().join(" "), rest.trim().to_owned())
 }
 
-/// One todo as a TODOs.md item.
-fn item_line(todo: &Todo) -> String {
+/// One todo as a TODOs.md item; one from outside after a line that says so,
+/// with its title and text quoted (the import leaves that line out).
+fn item_line(book: &TodoBook, todo: &Todo) -> String {
+    let outside = todo.from_outside();
+    let title = if outside { quote(&todo.title) } else { one_line(&todo.title) };
     let mark = match todo.status {
         Status::Done => 'x',
         Status::Canceled => '-',
         Status::Proposed => '?',
         _ => ' ',
     };
-    let mut line = format!("- [{mark}] **{id}: [[{id} - {title}]]**", id = todo.id, title = todo.title.replace(['[', ']', '|'], ""));
+    let mut line = format!("- [{mark}] **{id}: [[{id} - {title}]]**", id = todo.id, title = title.replace(['[', ']', '|'], ""));
     let (mut text, _) = split_body(&todo.body);
     if text.is_empty() && todo.status == Status::Proposed {
         text = todo.proposal.as_ref().map(|p| p.why.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+    }
+    if outside && !text.is_empty() {
+        text = quote(&text);
     }
     let mut notes: Vec<String> = Vec::new();
     if matches!(todo.level, Level::Goal | Level::Request) {
@@ -482,6 +489,7 @@ fn item_line(todo: &Todo) -> String {
     if let Some(claim) = todo.claimed_by.as_ref().filter(|_| !todo.status.closed()) {
         notes.push(format!("claimed by {}", claim.by.label()));
     }
+    notes.extend(book.under_outside(todo));
     if let Some(blocked) = &todo.blocked {
         notes.push(format!("blocked: {blocked}"));
     }
@@ -500,7 +508,7 @@ fn item_line(todo: &Todo) -> String {
         line.push_str(" - ");
         line.push_str(&text);
     }
-    line
+    if outside { format!("> {} is {}:\n{line}", todo.id, todo.outside_mark()) } else { line }
 }
 
 /// The book in the owner's TODOs.md format (a generated file): each board
@@ -535,7 +543,7 @@ pub fn mirror_markdown(book: &TodoBook) -> String {
             }
             out.push('\n');
             for todo in todos {
-                out.push_str(&item_line(todo));
+                out.push_str(&item_line(book, todo));
                 out.push('\n');
             }
         }
@@ -545,7 +553,7 @@ pub fn mirror_markdown(book: &TodoBook) -> String {
         proposed.sort_by_key(|t| (t.proposal.as_ref().map_or(t.created_ms, |p| p.ms), t.created_ms));
         out.push_str("\n## Proposed\n\n");
         for todo in proposed {
-            out.push_str(&item_line(todo));
+            out.push_str(&item_line(book, todo));
             out.push('\n');
         }
     }
@@ -553,7 +561,8 @@ pub fn mirror_markdown(book: &TodoBook) -> String {
     if !details.is_empty() {
         out.push_str("\n## Detailed requirements\n");
         for (todo, rest) in details {
-            out.push_str(&format!("\n### {} - {}\n\n{rest}\n", todo.id, todo.title));
+            let title = if todo.from_outside() { quote(&todo.title) } else { one_line(&todo.title) };
+            out.push_str(&format!("\n### {} - {title}\n\n{}\n", todo.id, todo.text_for_agents(&rest)));
         }
     }
     let relations: Vec<String> = book.todos.iter().flat_map(|t| t.relations.iter().map(move |r| format!("- {} {} {}", t.id, r.kind.label(), r.id))).collect();

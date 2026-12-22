@@ -196,7 +196,7 @@ fn agents_never_accept_decline_delete_reopen_or_close_without_proof() {
         TodoOp::Link { id: "DEC-001".into(), kind: LinkKind::Url, target: "https://example.com/spec".into(), title: None },
         TodoOp::Relate { id: "DEC-001".into(), kind: RelKind::Related, other: "DEC-002".into() },
         TodoOp::LinkBoard { board: "Parser".into(), group: "g1".into(), unlink: false },
-        TodoOp::Move { id: "DEC-001".into(), status: Some(Status::InReview), board: Some("Parser".into()), after: None, before: None, rank: None },
+        TodoOp::Move { id: "DEC-001".into(), status: Some(Status::InProgress), board: Some("Parser".into()), after: None, before: None, rank: None },
     ] {
         let word = op.word();
         book.apply(op, &bot, &ctx()).unwrap_or_else(|e| panic!("agents may {word}: {e}"));
@@ -395,7 +395,7 @@ fn moves_change_status_board_and_order() {
     // A column whose ranks grew long is spread again.
     book.todos.iter_mut().find(|t| t.id == "DEC-003").unwrap().rank = "V".repeat(30);
     let made = add(&mut book, NewTodo { status: Some(Status::Todo), ..new("Decomps", "E") }, &you()).unwrap();
-    assert_eq!(made.changed, ["DEC-005"], "that is no change of the others");
+    assert_eq!(made.changed, ["DEC-004"], "that is no change of the others");
     book.apply(place("DEC-004", None, Some("DEC-003")), &you(), &ctx()).unwrap();
     assert_eq!(order(&book), ["E", "C"]);
     assert!(book.todos.iter().all(|t| t.rank.len() <= 2 && valid_rank(&t.rank)), "{:?}", book.todos.iter().map(|t| &t.rank).collect::<Vec<_>>());

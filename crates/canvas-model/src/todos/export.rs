@@ -21,8 +21,9 @@ fn card_text(book: &TodoBook, todo: &Todo, lane: Option<&str>) -> String {
     if todo.blocker {
         head.push_str(" · ‼ blocker");
     }
-    let mut lines = vec![head, String::new(), format!("**{}**", todo.title)];
+    let mut lines = vec![head, String::new(), format!("**{}**", todo.title_for_agents())];
     let mut badges = Vec::new();
+    badges.extend(book.under_outside(todo));
     if let Some(lane) = lane {
         badges.push(format!("lane: {lane}"));
     }
@@ -130,7 +131,7 @@ fn digest_line(book: &TodoBook, todo: &Todo) -> String {
     if todo.priority != Priority::None {
         kind.push(todo.priority.word().to_owned());
     }
-    let mut line = format!("- {} [{}] ({}) {}", todo.id, state.join(", "), kind.join(", "), todo.title);
+    let mut line = format!("- {} [{}] ({}) {}", todo.id, state.join(", "), kind.join(", "), todo.title_for_agents());
     if todo.blocker {
         line.push_str(" ‼");
     }
@@ -138,6 +139,9 @@ fn digest_line(book: &TodoBook, todo: &Todo) -> String {
         let mut why: Vec<String> = todo.blocked.iter().cloned().collect();
         why.extend(book.blockers(todo).iter().map(|b| format!("waits for {}", b.id)));
         line.push_str(&format!(" ⚑ blocked: {}", why.join("; ")));
+    }
+    if let Some(under) = book.under_outside(todo) {
+        line.push_str(&format!(" · {under}"));
     }
     line
 }

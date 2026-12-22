@@ -928,7 +928,7 @@ fn spec_notes_live_in_the_notebooks_todos_folder() {
     assert_eq!(flows::spec_note_path(r"C:\Users\me\notebook\", "DEC-031", "Fix: the loader?"), r"C:\Users\me\notebook\Todos\DEC-031 - Fix- the loader.md");
     assert_eq!(flows::spec_note_path("/home/me/notebook", "WI-002", "Glide"), "/home/me/notebook/Todos/WI-002 - Glide.md");
     assert_eq!(flows::join(r"D:\Notes", &["Todos", "Backlog.md"]), r"D:\Notes\Todos\Backlog.md");
-    assert_eq!(flows::start_prompt("DEC-031", "Fix it"), "Work on DEC-031 (Fix it). Run `atelier todo show DEC-031`, then `atelier todo claim DEC-031`.");
+    assert_eq!(flows::start_prompt("DEC-031"), "Work on DEC-031: read it with `atelier todo show DEC-031`, then run `atelier todo claim DEC-031`.");
     // A todo with its note opens it; without one, the backend is asked on a thread (here: none).
     let mut rig = served();
     agents_view(&mut rig);

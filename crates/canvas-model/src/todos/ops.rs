@@ -786,7 +786,7 @@ impl TodoBook {
         let todo = &self.todos[i];
         let mut data = serde_json::json!({
             "id": todo.id,
-            "title": todo.title,
+            "title": todo.title_for_agents(),
             "type": todo.kind.word(),
             "priority": todo.priority.word(),
             "status": todo.status.word(),
@@ -797,6 +797,12 @@ impl TodoBook {
         });
         if let (Some(data), serde_json::Value::Object(extra)) = (data.as_object_mut(), extra) {
             data.extend(extra);
+        }
+        if self.outside_of(todo).is_some() {
+            data["outside"] = super::outside::OUTSIDE.into();
+            if let Some(why) = data["why"].as_str().map(|w| todo.text_for_agents(w)) {
+                data["why"] = why.into();
+            }
         }
         TodoEvent { kind: kind.into(), board: todo.board.clone(), data }
     }
@@ -1203,14 +1209,14 @@ impl TodoBook {
         if status == Status::Proposed {
             let why = self.todos[i].proposal.as_ref().map(|p| p.why.clone()).unwrap_or_default();
             out.events.push(self.event("todo.proposed", i, actor, serde_json::json!({ "why": why })));
-            out.message = format!("Proposed {id} “{}” on {board_name:?}: the user accepts or declines it.{because}", self.todos[i].title);
+            out.message = format!("Proposed {id} {} on {board_name:?}: the user accepts or declines it.{because}", self.todos[i].said());
         } else {
             if let (false, Some(asked)) = (actor.is_person(), &self.todos[i].requested_by) {
                 let text = format!("recorded for {}: {}", asked.person, asked.link);
                 record(&mut self.todos[i], actor, now, LogKind::History, text);
             }
             out.events.push(self.event("todo.created", i, actor, serde_json::json!({})));
-            out.message = format!("Created {id} “{}” on {board_name:?} ({}).", self.todos[i].title, status.label());
+            out.message = format!("Created {id} {} on {board_name:?} ({}).", self.todos[i].said(), status.label());
         }
         if status == Status::InProgress {
             out.warnings.extend(self.wip_warning(&board));
@@ -1439,7 +1445,7 @@ impl TodoBook {
         };
         let i = self.index(&id)?;
         let id = self.todos[i].id.clone();
-        let title = self.todos[i].title.clone();
+        let title = self.todos[i].said();
         let board = self.todos[i].board.clone();
         let status = self.todos[i].status;
         let optional = rules::optional;
@@ -1458,7 +1464,7 @@ impl TodoBook {
                     out.warnings.extend(self.wip_warning(&board));
                 }
                 out.events.push(self.event("todo.accepted", i, actor, json!({ "from": status.word(), "to": to.word() })));
-                out.message = format!("Accepted {id} “{title}” ({}).", to.label());
+                out.message = format!("Accepted {id} {title} ({}).", to.label());
             }
             TodoOp::Decline { reason, .. } => {
                 may(&self.todos[i], actor, ctx, Ask::Decide)?;
@@ -1473,7 +1479,7 @@ impl TodoBook {
                 let mut event = self.status_event(i, status, actor);
                 event.data["resolution"] = "declined".into();
                 out.events.push(event);
-                out.message = format!("Declined {id} “{title}”.");
+                out.message = format!("Declined {id} {title}.");
             }
             TodoOp::Claim { force, session, .. } => {
                 if status == Status::Proposed {
@@ -1519,9 +1525,9 @@ impl TodoBook {
                 }
                 out.events.push(self.event("todo.claimed", i, actor, extra));
                 out.message = if mine {
-                    format!("Claimed {id} “{title}”: it is yours and {}. Note progress with todo note / todo check; when it is finished: todo submit {id} --pr URL.", to.label().to_lowercase())
+                    format!("Claimed {id} {title}: it is yours and {}. Note progress with todo note / todo check; when it is finished: todo submit {id} --pr URL.", to.label().to_lowercase())
                 } else {
-                    format!("Claimed {id} “{title}” for {}: it is {} (that session works on it; tell it so if it does not know yet).", claimant.label(), to.label().to_lowercase())
+                    format!("Claimed {id} {title} for {}: it is {} (that session works on it; tell it so if it does not know yet).", claimant.label(), to.label().to_lowercase())
                 };
             }
             TodoOp::Release { .. } => {
@@ -1731,7 +1737,7 @@ impl TodoBook {
                     if self.todos[i].level.peoples() {
                         self.keep_verdict(i, VerdictKind::Good, None, actor, now, out);
                     }
-                    out.message = format!("Done: {id} “{title}”.");
+                    out.message = format!("Done: {id} {title}.");
                 }
             }
             TodoOp::Cancel { reason, resolution, .. } => {
@@ -1756,7 +1762,7 @@ impl TodoBook {
                 let mut event = self.status_event(i, status, actor);
                 event.data["resolution"] = resolution.word().into();
                 out.events.push(event);
-                out.message = format!("Canceled {id} “{title}” ({}).", resolution.word().replace('_', " "));
+                out.message = format!("Canceled {id} {title} ({}).", resolution.word().replace('_', " "));
             }
             TodoOp::Reopen { .. } => {
                 may(&self.todos[i], actor, ctx, Ask::Reopen)?;
@@ -1769,12 +1775,12 @@ impl TodoBook {
                 // It is open again: "good" is no longer true.
                 self.todos[i].verdict.take_if(|v| v.kind == VerdictKind::Good);
                 out.events.push(self.status_event(i, status, actor));
-                out.message = format!("Reopened {id} “{title}” ({}).", to.label());
+                out.message = format!("Reopened {id} {title} ({}).", to.label());
             }
             TodoOp::Delete { .. } => {
                 may(&self.todos[i], actor, ctx, Ask::Delete)?;
                 self.remove_todos(std::slice::from_ref(&id), out);
-                out.message = format!("Deleted {id} “{title}” (its id is never used again).");
+                out.message = format!("Deleted {id} {title} (its id is never used again).");
                 return Ok(());
             }
             other => return Err(format!("{} is not a todo operation", other.word())),

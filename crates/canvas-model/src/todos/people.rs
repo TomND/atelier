@@ -287,13 +287,13 @@ impl TodoBook {
             }
         }
         let old = self.todos[i].clone();
-        let mut text = format!("the same ask, merged: {id} “{}”", old.title);
+        let mut text = format!("the same ask, merged: {id} {}", old.said());
         if let Some(asked) = &old.requested_by {
             let who = [asked.person.as_str(), asked.source.as_str(), asked.link.as_str()].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", ");
-            text.push_str(&format!("\nAsked by {who}: {}", asked.words));
+            text.push_str(&format!("\nAsked by {who}: {}", old.text_for_agents(&asked.words)));
         }
         if !old.body.is_empty() {
-            text.push_str(&format!("\n{}", old.body));
+            text.push_str(&format!("\n{}", old.text_for_agents(&old.body)));
         }
         if text.chars().count() > MAX_TEXT {
             text = text.chars().take(MAX_TEXT - 1).collect::<String>() + "…";
@@ -325,7 +325,7 @@ impl TodoBook {
         let mut event = self.status_event(i, from, actor);
         event.data["resolution"] = Resolution::Duplicate.word().into();
         out.events.push(event);
-        out.message = format!("Merged {id} into {into} “{}”.", self.todos[to].title);
+        out.message = format!("Merged {id} into {into} {}.", self.todos[to].said());
         let waited = std::mem::take(&mut out.changed);
         out.changed.extend([id, into]);
         out.changed.extend(children);
