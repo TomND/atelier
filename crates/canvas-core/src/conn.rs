@@ -670,7 +670,7 @@ fn wait_started(instance: &Instance, mut attempt: impl FnMut() -> Result<Conn>) 
     let deadline = Instant::now() + START_TIMEOUT;
     let mut last = None;
     while Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(80));
+        std::thread::sleep(Duration::from_millis(20));
         match attempt() {
             Ok(conn) => return Ok(conn),
             Err(error) => last = Some(error),
