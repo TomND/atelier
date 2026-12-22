@@ -304,6 +304,12 @@ impl World {
                 self.s.facts.items.retain(|i| i.id != some);
                 let (state, _) = decide(&self.s.state, &self.s.facts, &self.s.clock);
                 self.s.state.items = state.items.clone();
+                for (id, run) in state.runs.iter().filter(|(_, r)| r.active()) {
+                    // What starts in this moment, too.
+                    if let Some(class) = run.item.as_ref().and_then(|i| self.s.facts.items.iter().find(|x| x.id == *i)).map(|i| i.class) {
+                        self.class.entry(id.clone()).or_insert(class);
+                    }
+                }
                 self.reopen(state, item);
             }
             50 => self.hand_over(),
@@ -319,6 +325,14 @@ impl World {
                 let other = self.dice.pick(&ids).cloned().unwrap_or_default();
                 if other != some && self.s.item(&some).level == Level::Step && self.s.item(&other).level == Level::Step {
                     self.s.item(&some).needs.push((other, NeedState::Open));
+                }
+            }
+            63..66 => {
+                // A person takes an answer back.
+                let answered: Vec<(String, String)> = self.s.facts.asks.list.iter().filter(|a| a.by == super::KEEPER && a.answer.is_some()).map(|a| (a.id.clone(), a.new.todo.clone())).collect();
+                if let Some((id, todo)) = self.dice.pick(&answered).cloned() {
+                    self.s.facts.asks.reopen(&id, &crate::todos::Actor::human()).unwrap();
+                    self.no(&todo);
                 }
             }
             62 => self.s.facts.passed.push((some, "tests".into())),

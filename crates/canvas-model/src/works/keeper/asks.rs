@@ -71,6 +71,11 @@ impl Asks {
         self.list.iter().rev().find(|a| a.new.key == key && a.by == KEEPER)
     }
 
+    /// Open questions of the Keeper that it does not know (any more).
+    pub fn old_questions(&self, known: &BTreeMap<String, super::state::AskedRec>) -> Vec<&Ask> {
+        self.list.iter().filter(|a| a.by == KEEPER && a.new.key.starts_with(KEEPER_KEYS) && is_open(a) && !known.contains_key(&a.new.key)).collect()
+    }
+
     /// Adds an ask, or counts an equal one of the same asker. Returns its id.
     /// The stakes only grow: those of the earlier text and of `about` stay.
     pub fn add(&mut self, mut new: NewAsk, by: &Actor, clock: &Clock) -> Result<String, String> {
