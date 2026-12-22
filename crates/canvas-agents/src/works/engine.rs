@@ -103,7 +103,8 @@ pub struct Factory<H> {
     /// Folders of runs that the state does not have as active.
     others: BTreeMap<String, RunFact>,
     others_mono_ms: Option<u64>,
-    /// Runs whose folder comes a little later.
+    /// Runs that are not made yet and are tried again: they have no folder,
+    /// and that does not mean that they are over.
     waiting: BTreeSet<String>,
     /// The facts of the last decision, with its runs.
     facts: Option<Arc<Facts>>,
@@ -333,6 +334,7 @@ impl<H: Hands> Factory<H> {
             // After a start of the engine: with new approvals and settings, a
             // new run is made in its place.
             let fact = if !self.repaired && fact == RunFact::Unclaimed { self.hands.void(&dir) } else { fact };
+            let fact = if fact == RunFact::Void && self.waiting.contains(id) { RunFact::Unclaimed } else { fact };
             runs.insert(id.clone(), fact);
         }
         runs
@@ -368,7 +370,10 @@ impl<H: Hands> Factory<H> {
                         Err(NotMade::Soon) => {
                             self.waiting.insert(id);
                         }
-                        Err(NotMade::Later(why)) => trouble.push(format!("The run {id} waits: {why}")),
+                        Err(NotMade::Later(why)) => {
+                            trouble.push(format!("The run {id} waits: {why}"));
+                            self.waiting.insert(id);
+                        }
                         // A runner of an earlier start can still come.
                         Err(NotMade::Never(why)) => match self.hands.void(&dir) {
                             RunFact::Void | RunFact::Dead => {
@@ -485,6 +490,8 @@ mod tests {
         other_engine: Cell<bool>,
         unlisted: Cell<bool>,
         no_program: Cell<bool>,
+        /// How often a run cannot be made yet.
+        not_yet: Cell<u32>,
         disk: RefCell<Option<KeeperState>>,
     }
 
@@ -497,6 +504,10 @@ mod tests {
             if self.no_program.get() {
                 return Err(NotMade::Never("The program claude was not found.".into()));
             }
+            if self.not_yet.get() > 0 {
+                self.not_yet.set(self.not_yet.get() - 1);
+                return Err(if self.not_yet.get() % 2 == 0 { NotMade::Soon } else { NotMade::Later("the file changes".into()) });
+            }
             self.runs.borrow_mut().entry(id(dir)).or_insert(RunFact::Unclaimed);
             Ok(())
         }
@@ -506,7 +517,7 @@ mod tests {
             Ok(())
         }
         fn look(&self, dir: &Path) -> RunFact {
-            self.runs.borrow().get(&id(dir)).cloned().unwrap_or(RunFact::Unclaimed)
+            self.runs.borrow().get(&id(dir)).cloned().unwrap_or(RunFact::Void)
         }
         fn void(&self, dir: &Path) -> RunFact {
             self.log.borrow_mut().push(format!("void {}", id(dir)));
@@ -698,6 +709,17 @@ mod tests {
         world.other_engine.set(false);
         assert!(t.tick().lost);
         assert_eq!(world.log(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_run_that_is_made_a_little_later_is_the_same_run() {
+        let world = World::default();
+        let mut t = engine(&world);
+        world.not_yet.set(4);
+        for _ in 0..8 {
+            t.tick();
+        }
+        assert_eq!((world.count("start"), t.factory.state().runs.len()), (1, 1), "{:?}", t.factory.state().runs);
     }
 
     #[test]
