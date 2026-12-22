@@ -217,7 +217,7 @@ fn fill(home: &mut Home, old: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>> {
     ensure!(home.cli(old, &["config", "client", "tui"])?.ok);
     ensure!(home.cli(old, &["note", "new", "--title", "The colour", "--md", &note.display().to_string()])?.ok);
     for title in ["The first coat is dry", "The second coat is dry"] {
-        ensure!(home.cli(old, &["report", "publish", "--message", "Look at it.", "--title", title])?.ok);
+        ensure!(home.cli(old, &["report", "publish", "--source", "A script", "--message", "Look at it.", "--title", title])?.ok);
     }
     let one = reports::read_snapshot(&home.instance.home).reports.first().map(|report| report.id.clone()).context("a report")?;
     send(&conn, json!({ "action": "reports", "op": "read", "ids": [one] }))?;
@@ -320,7 +320,7 @@ fn files(root: &Path, old: &Path) -> Result<()> {
     op(&conn, json!({ "op": "add", "board": "PNT", "title": "The house is blue", "status": "todo", "level": "goal", "done_when": ["The fence is blue"], "lane": "do" }))?;
     let goal = until("the goal", MINUTE, || home.todo("The house is blue"))?;
     send(&conn, json!({ "action": "reports", "op": "wish", "key": "paint-app|alert", "wish": "less" }))?;
-    ensure!(home.cli(&new, &["report", "publish", "--message", "Both coats.", "--title", "All is dry", "--goal", goal["id"].as_str().unwrap_or_default()])?.ok);
+    ensure!(home.cli(&new, &["report", "publish", "--source", "A script", "--message", "Both coats.", "--title", "All is dry", "--goal", goal["id"].as_str().unwrap_or_default()])?.ok);
     until("the canvas on the disk", MINUTE, || read(&home.instance.home.join("canvas.json")).ok().filter(|doc| doc["nodes"].as_array().is_some_and(|nodes| nodes.len() == 3)))?;
     home.stop(conn)?;
     let after = all_files(&home);
@@ -405,7 +405,7 @@ fn names(old: &Path) -> Result<()> {
         ensure!(ran.ok && ran.text.contains(version.trim()) && ran.text.contains("deprecated"), "{}: {}", program.display(), ran.text);
         for (m, env) in [vec![], vec![(format!("{}HOME", legacy::ENV_PREFIX), before.as_path())]].iter().enumerate() {
             let title = format!("From an older script {n}{m}");
-            ensure!(bare(program, &["report", "publish", "--message", "Hello.", "--title", &title], env)?.ok);
+            ensure!(bare(program, &["report", "publish", "--source", "A script", "--message", "Hello.", "--title", &title], env)?.ok);
             ensure!(reports::read_snapshot(&after).reports.iter().any(|report| report.title == title), "{title:?} is in {}", after.display());
         }
         ensure!(bare(program, &["todo", "list", "--home", &before.display().to_string()], &[])?.text.contains("Paint the fence blue"));
@@ -559,7 +559,8 @@ fn unit(p: &mut Package) -> Result<()> {
     let conn = p.home.conn()?;
     p.home.stop(conn)?;
     watch::remove(&p.home.instance, scheduler::get())?;
-    ensure!(p.home.cli(&p.app, &["service", "install"])?.ok);
+    // systemd forgets the unit that a client started a moment after its end; it has the same name.
+    until("the unit", MINUTE, || p.home.cli(&p.app, &["service", "install"]).ok().filter(|said| said.ok))?;
     let name = scheduler::systemd::service_unit::file_name(&p.home.instance.name);
     let systemctl = |words: &[&str]| said(Command::new("systemctl").arg("--user").args(words));
     ensure!(systemctl(&["import-environment", "ATELIER_FAKE_COPILOT", "ATELIER_FAKE_WORKER"])?.ok);
