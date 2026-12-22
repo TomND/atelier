@@ -16,14 +16,15 @@ data! {
         pub clock: Clock,
         pub facts: Facts,
     }
+}
 
-    /// One line of the record: what changed since the line before it.
-    struct Line {
-        clock: Clock,
-        facts: Map<String, Value>,
-        /// Facts that are empty now.
-        gone: Vec<String>,
-    }
+/// One line of the record: what changed since the line before it.
+#[derive(Serialize, Deserialize)]
+struct Line {
+    clock: Clock,
+    facts: Map<String, Value>,
+    /// Facts that are empty now.
+    gone: Vec<String>,
 }
 
 fn fields(facts: &Facts) -> Map<String, Value> {

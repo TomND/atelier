@@ -47,7 +47,8 @@ fn falls_fast(rec: &GuardRec, spec: &GuardSpec) -> bool {
     let (Some((from, before)), Some((to, now))) = (rec.history.iter().max_by(|a, b| a.1.total_cmp(&b.1)), rec.history.last()) else { return false };
     // Two values close together say nothing about a speed.
     let took = to.saturating_sub(*from);
-    if took < MIN || now >= before {
+    // A value under this one after the highest: it rises again.
+    if took < MIN || now >= before || rec.history.iter().any(|(at, value)| at > from && value < now) {
         return false;
     }
     let left = (now - spec.floor) / ((before - now) / took as f64);

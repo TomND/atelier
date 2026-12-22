@@ -340,6 +340,7 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, parts: &[TrustP
 mod tests {
     use super::super::file::parse;
     use super::super::file::tests::{FULL, REFERENCE};
+    use super::super::spec::GuardSpec;
     use super::*;
 
     fn file(text: &str) -> EngineFile {
@@ -449,7 +450,9 @@ mod tests {
 
     #[test]
     fn every_command_of_the_file_is_a_part() {
-        let base = file(REFERENCE);
+        let mut base = file(REFERENCE);
+        // The guard of the reference watches a disk; one with a program too.
+        base.more.guards.push(GuardSpec { id: "heat".into(), watch: Watch::Check(Program { program: vec!["heat".into()], limit_ms: 1 }), ..GuardSpec::default() });
         let json = serde_json::to_value(&base).unwrap();
         let mut found = Vec::new();
         programs(&json, String::new(), &mut found);
