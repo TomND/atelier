@@ -349,7 +349,7 @@ pub(super) fn new_text(app: &mut App, source: &str, key: &str) {
     std::thread::spawn(move || {
         let got = match backend.call(Request::SourceTicket { canvas, source: source.clone(), key: key.clone() }) {
             Ok(Response::SourceTicket(Some(ticket))) if ticket.words.is_empty() => TicketText::Failed("the service is older than this window: restart it after updating Atelier".into()),
-            Ok(Response::SourceTicket(Some(ticket))) => TicketText::Got(Box::new(ticket)),
+            Ok(Response::SourceTicket(Some(ticket))) => TicketText::Got(ticket),
             Ok(Response::SourceTicket(None)) => TicketText::Failed("the source has no such ticket".into()),
             Ok(Response::Error(why)) => TicketText::Failed(why),
             Ok(_) => TicketText::Failed("an answer this window cannot read".into()),

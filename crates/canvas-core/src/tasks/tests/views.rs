@@ -397,7 +397,7 @@ struct OneTicket(canvas_model::works::Ticket);
 impl crate::rpc::Backend for OneTicket {
     fn call(&self, request: crate::rpc::Request) -> anyhow::Result<crate::rpc::Response> {
         match request {
-            crate::rpc::Request::SourceTicket { source, key, .. } if source == "s" && key == self.0.key => Ok(crate::rpc::Response::SourceTicket(Some(self.0.clone()))),
+            crate::rpc::Request::SourceTicket { source, key, .. } if source == "s" && key == self.0.key => Ok(crate::rpc::Response::SourceTicket(Some(Box::new(self.0.clone())))),
             other => Err(anyhow::anyhow!("no {}", other.name())),
         }
     }

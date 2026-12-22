@@ -958,7 +958,7 @@ fn a_flood_stops_at_200() {
     stage
         .change(&mut |book| {
             for n in 0..200 {
-                book.apply(TodoOp::Add(Box::new(NewTodo { board: "work".into(), title: format!("Message {n}"), propose: true, ..Default::default() })), &Actor::bot("Team chat"), &Ctx::at(NOW))?;
+                book.apply(TodoOp::Add(Box::new(NewTodo { board: "work".into(), title: format!("Message {n}"), propose: true, why: Some("Asked".into()), ..Default::default() })), &Actor::bot("Team chat"), &Ctx::at(NOW))?;
             }
             for (n, todo) in book.todos.iter_mut().enumerate() {
                 todo.origin = Some(Origin { source: intake::origin_of("Team chat"), key: format!("old-{n}"), ..Default::default() });
