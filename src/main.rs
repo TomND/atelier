@@ -251,7 +251,7 @@ TODOS (the canvas's todo boards, the Tasks space; see the canvas-todos skill)
   atelier todo done ID [--proof KIND:TARGET]… [--note TEXT] · proof ID KIND:TARGET · cancel ID [--reason TEXT]
                                         agents close steps with proof (test:…, file:…, report:…, a merged
                                         pull request's link) and cancel them with a reason
-  atelier todo line ID N open|partly|proven [--proof KIND:TARGET]   line N of a goal's "done when"
+  atelier todo line ID N open|partly|proven [--proof KIND:TARGET]   line N of done-when of a goal
   atelier todo verdict ID good|not-right [--comment TEXT] · level ID goal|request|step · merge ID --into ID
                  · later ID [--days N] · accept ID [--status backlog|todo|in_progress|in_review]
                  · decline ID [--reason TEXT] · reopen ID · delete ID
