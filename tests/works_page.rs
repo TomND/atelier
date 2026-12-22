@@ -288,6 +288,7 @@ fn only_a_known_person_gives_power() {
     let options = ConnOptions { rpc: Some(backend.clone()), ..ConnOptions::default() };
     let admin = conn::open(&ConnTarget::Local(sandbox.instance.clone()), &options, &ClientSession::new()).unwrap();
     let code = (&*backend as &dyn Backend).pair_code(Some("Test-phone".into())).unwrap().code;
+    let code = canvas_common::pairing::normalize_code(&code).unwrap();
     drop(admin);
     let addr = format!("127.0.0.1:{port}");
     let (id, secret) = conn::pair(&addr, &code, "Test-phone").unwrap();
