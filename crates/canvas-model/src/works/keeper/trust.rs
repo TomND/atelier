@@ -187,6 +187,10 @@ pub fn parts(file: &EngineFile, hashes: &BTreeMap<String, String>) -> Vec<TrustP
     if file.more.planner.steps != PlannerSpec::default().steps {
         whole.push(format!("plan_steps {}", file.more.planner.steps));
     }
+    let free: Vec<String> = file.base.stages.iter().filter(|s| file.more.stages.get(&s.id).is_some_and(|m| m.without_place)).map(|s| format!("{}, limit {}", s.id, s.limit)).collect();
+    if !free.is_empty() {
+        whole.push(format!("stages_without_places {}", list(&free)));
+    }
     add("factory", whole);
     for control in &file.base.controls {
         add(&format!("control {}", control.id), vec![format!("name {}", word(&control.name)), format!("file {} {:?}", word(&control.file), control.does)]);
@@ -354,6 +358,13 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, hashes: &BTreeM
             keep(format!("the check program of stage {id}"), false);
         }
     }
+    for spec in &file.base.stages {
+        // With more runs at a time it is not what was approved.
+        let approved = old.more.stages.get(&spec.id).is_some_and(|s| s.without_place) && old.stage(&spec.id).is_some_and(|s| spec.limit <= s.limit);
+        if let Some(stage) = file.more.stages.get_mut(&spec.id) {
+            stage.without_place &= approved;
+        }
+    }
     for (id, resource) in &mut file.more.resources {
         let before = old.more.resources.get(id).and_then(|r| r.ready.clone());
         let known = resource.ready.is_none() || before.is_some();
@@ -502,6 +513,24 @@ mod tests {
         assert_eq!((now.file.more.starts.per_hour, now.file.more.starts.per_day), (old.more.starts.per_hour, 10));
         let lines = now.difference.unwrap().1;
         assert!(lines.iter().any(|l| l.contains("starts_per_hour") && l.contains("150")), "{lines:?}");
+    }
+
+    #[test]
+    fn a_stage_without_a_budget_place_needs_the_approval() {
+        let text = |places: &str, limit: u32| file(&format!("name: A\nagents: {{ w: {{ program: claude }} }}\nstages:\n  - {{ id: write, agent: w }}\n  - {{ id: bench, agent: w, limit: {limit}{places} }}\n"));
+        let without = |file: &EngineFile| file.more.stages["bench"].without_place;
+        let (old, new) = (text("", 1), text(", places: false", 1));
+        assert!(!without(&old) && without(&new) && !without(&text(", places: true", 1)));
+        let now = effective(&new, Some(&approve(&old)), &BTreeMap::new());
+        assert!(!without(&now.file), "not before the approval");
+        assert!(now.difference.unwrap().1.iter().any(|l| l.contains("bench")));
+        let now = effective(&new, Some(&approve(&new)), &BTreeMap::new());
+        assert!(without(&now.file) && now.difference.is_none() && now.waits.is_empty());
+        // More of them at a time is more power, and nothing when it is taken back.
+        let more = effective(&text(", places: false", 5), Some(&approve(&new)), &BTreeMap::new());
+        assert!(!without(&more.file) && more.difference.is_some());
+        assert!(!without(&effective(&old, Some(&approve(&new)), &BTreeMap::new()).file));
+        assert_eq!(print(&old), print(&text(", places: true", 1)), "an approval from before stays");
     }
 
     #[test]

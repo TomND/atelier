@@ -116,6 +116,7 @@ The runner reserves 4 KiB for the result when it claims, writes the result over 
 | "Long work" in live mode | stages and loops with `long: true` |
 | "Extra places" in live mode | `live.extra`, default 1, only for owner steps |
 | One limit for several stages | `pools`: at most `limit` runs in all its `stages` together, whatever the mix. The budget places cannot say this (they count an agent program with its loops, and give the owner one more), and a resource has one user. Each stage keeps its own `limit`. Care work is outside, live work gets `live.extra`, as for a stage. The places go in the order of work, so a step keeps its turn in every stage. The last place (or each second turn, with one place) stays for a goal when a goal's step in any of the stages waits only for the pool and no goal works in it |
+| Work that must not wait for a budget place | `stages[].places: false`, approved with the stage's limit. Its runs do not count in the `places` of the mode and wait for none. The stage's limit, its resources, its pools, the start limits, the reserve, a hold and a limit message stay; in the slow mode it is counted as other work |
 | "Early level", "fast fall" of a guard | early: 1.5 × the floor; fast fall: the floor would be reached in 10 minutes at the speed of the last 5 |
 | Return from a guard | above the early level for 2 minutes |
 | Result `partial` | same item, same stage, continued conversation. 3 in a row without a new proof count as a try |
@@ -1378,6 +1379,8 @@ stages:                             # default: one stage "work" with the first a
     check: { program: [python, tools/look.py, "{run}"], limit: 1m }   # P  new  flags a run; default: none
     uses: [screen]                  # new  one-user resources; default: none
     long: false                     # new  waits in live mode; default false
+    places: true                    # P  new  false: its runs take no place of the budget's mode (`places`), because a thing
+                                    # with one user limits them already; Slow, the reserve and the start limits stay; default true
     model: sonnet                   # new  one of the agent's `models`
     effort: high                    # new  one of the agent's `efforts`
   - { id: check, name: Check, agent: builder, checks: build }   # checks: the stage whose work it checks

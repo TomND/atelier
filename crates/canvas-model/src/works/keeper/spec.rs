@@ -83,6 +83,10 @@ data! {
         pub uses: Vec<String>,
         /// Waits while a person works along.
         pub long: bool,
+        /// Its runs take no place of the budget's mode (`places: false`): a
+        /// thing with one user limits them already. Slow and the reserve hold
+        /// them as other work. A part of the approval, with its limit.
+        pub without_place: bool,
         pub limit_ms: u64,
         pub model: Option<String>,
         pub effort: Option<String>,

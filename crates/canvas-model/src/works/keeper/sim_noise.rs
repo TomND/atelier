@@ -2,12 +2,13 @@
 //! what nobody needs to decide twice comes one time.
 
 use crate::todos::{Level, TodoOp};
-use crate::works::{Lane, QueueAct};
+use crate::works::{BudgetMode, ControlAct, Lane, QueueAct};
 
 use super::{HOUR, MIN};
+use super::budget::Sample;
 use super::lanes::{LaneHint, Thing};
 use super::planner::PlanWhy;
-use super::queue::ItemRec;
+use super::queue::{ItemClass, ItemRec};
 use super::sim::{Sim, good, push, sim};
 use super::standing::StandingAction;
 use super::state::{Outcome, Role, What, Why};
@@ -497,4 +498,62 @@ fn a_request_with_more_steps_is_judged_after_its_merge() {
     s.play_report(merged());
     planned(&mut s, 10 * MIN, |_| vec![]);
     assert_eq!((questions(&s), s.item("R").in_review), (1, true));
+}
+
+// ----- a stage without a place of the budget
+
+/// Two writers have every place of the budget; the bench is free.
+fn bench() -> Sim {
+    use super::spec::{BudgetMore, ModeSpec};
+    let mut s = sim().no_planner().stage("write", 4).stage("bench", 1).resource("rig");
+    s.facts.file.more.roles.insert("measure".into(), "bench".into());
+    s.stage_more("bench").uses = vec!["rig".into()];
+    s.stage_more("bench").without_place = true;
+    let modes = vec![(BudgetMode::Normal, ModeSpec { places: Some(2), ..ModeSpec::default() })];
+    s.facts.file.more.budget.insert("claude".into(), BudgetMore { modes, ..BudgetMore::default() });
+    for id in ["A", "B", "C"] {
+        s.add(id, ItemClass::Goal);
+    }
+    s.tick();
+    assert_eq!(s.active().len(), 2, "the places of the mode");
+    for id in ["M", "N"] {
+        s.add(id, ItemClass::Goal).kind = "measure".into();
+    }
+    s
+}
+
+#[test]
+fn a_stage_without_a_place_never_waits_for_the_writers() {
+    let mut s = bench();
+    assert_eq!((s.started_at("bench"), s.active().len()), (vec!["M".to_owned()], 3));
+    // Its own limit and its thing stay; and it takes no place from a writer.
+    assert!(s.waits("N").contains("rig"), "{}", s.waits("N"));
+    s.stage_more("bench").uses.clear();
+    s.tick();
+    assert_eq!(s.started_at("bench").len(), 1, "its limit is 1: {}", s.waits("N"));
+    let writer = s.active()[0].clone();
+    s.end(&writer, Outcome::Good, Some(good()));
+    s.wait(MIN);
+    assert_eq!(s.active().len(), 3, "C has the place of A, beside the bench");
+    // The thing is in use outside.
+    let mut s = bench();
+    s.facts.resources.entry("rig".into()).or_default().outside = Some("another program".into());
+    assert!(s.started_at("bench").is_empty());
+}
+
+#[test]
+fn slow_the_reserve_and_a_limit_hold_a_stage_without_a_place() {
+    let sample = |s: &Sim, used: f32| Sample { at_ms: s.clock.wall_ms, used, resets_ms: Some(s.clock.wall_ms + 4 * HOUR) };
+    for used in [0.7, 0.96] {
+        let mut s = bench();
+        let now = sample(&s, used);
+        s.facts.meters.insert("claude".into(), now);
+        assert!(s.started_at("bench").is_empty(), "{used}: {}", s.waits("M"));
+    }
+    let mut s = bench();
+    s.control(ControlAct::Budget { agent: "claude".into(), mode: BudgetMode::Hold, until_ms: None, until_reset: false, cap: None });
+    assert!(s.started_at("bench").is_empty());
+    let mut s = bench();
+    s.state.budgets.entry("claude".into()).or_default().hit(&super::budget::Fault::Limit { resets_ms: None }, &s.clock);
+    assert!(s.started_at("bench").is_empty());
 }

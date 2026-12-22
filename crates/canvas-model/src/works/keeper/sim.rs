@@ -33,7 +33,7 @@ pub struct Sim {
     acts: u32,
     made: u32,
     /// The parent of each step that the book ever had.
-    parents: BTreeMap<String, String>,
+    pub parents: BTreeMap<String, String>,
 }
 
 /// A run with its id.

@@ -640,8 +640,9 @@ fn stages(r: &mut Reader, top: &mut Block, base: &mut FactoryFile, more: &mut En
         if let Some((line, stage)) = &checked {
             checks.push((*line, id.clone(), stage.clone()));
         }
+        let without_place = block.entries.iter().any(|(key, ..)| key == "places") && !r.flag(&mut block, "places");
         let node = block.take("check");
-        let mut extra = StageMore { prompt: r.path(&mut block, "prompt"), check: r.program(node, "`check`"), uses: uses(r, &mut block, more), long: r.flag(&mut block, "long"), limit_ms: r.time(&mut block, "run_limit").unwrap_or(RUN_LIMIT_MS), model: None, effort: None };
+        let mut extra = StageMore { prompt: r.path(&mut block, "prompt"), check: r.program(node, "`check`"), uses: uses(r, &mut block, more), long: r.flag(&mut block, "long"), without_place, limit_ms: r.time(&mut block, "run_limit").unwrap_or(RUN_LIMIT_MS), model: None, effort: None };
         let lists = more.agents.get(&agent).cloned().unwrap_or_default();
         if let Some((line, model)) = r.text_at(&mut block, "model") {
             r.one_of(line, "model", &model, &lists.models, &agent);
