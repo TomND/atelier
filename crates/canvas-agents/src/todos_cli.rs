@@ -760,7 +760,7 @@ fn list(place: &Place, caller: &Caller, args: &Args) -> Result<String> {
 }
 
 /// Whether a todo has `text` (small letters) in its id, its words, its links or its log.
-fn mentions(todo: &Todo, text: &str) -> bool {
+pub(crate) fn mentions(todo: &Todo, text: &str) -> bool {
     let words = [&todo.id, &todo.title, &todo.body].into_iter().chain(&todo.labels).chain(todo.requested_by.iter().map(|r| &r.words)).chain(todo.verdict.iter().map(|v| &v.comment));
     let more = todo.links.iter().flat_map(|l| [&l.target, &l.title]).chain(todo.proof.iter().map(|p| &p.target)).chain(todo.log.iter().map(|l| &l.text));
     words.chain(more).any(|one| one.to_lowercase().contains(text))

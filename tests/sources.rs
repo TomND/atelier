@@ -327,3 +327,34 @@ fn a_window_that_only_looks_causes_no_call() {
     }
     assert_eq!(sandbox.calls(), calls);
 }
+
+/// The archive of closed todos (`closed.jsonl`): a window reads it through the
+/// service, and the person opens a request of it again.
+#[test]
+fn a_window_reads_the_archive_and_opens_a_request_again() {
+    use canvas_model::todos::{Left, OPENED_AGAIN, Status, Todo, TodoBook, VERSION};
+    let sandbox = Sandbox::new();
+    let folder = sandbox.instance.home.join("canvas-agents").join(CANVAS).join("todos");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut book = TodoBook { version: VERSION, ..Default::default() };
+    book.seq.insert("WRK".into(), 2);
+    book.left.insert("work".into(), Left { steps: 1, asked: 1, ..Default::default() });
+    std::fs::write(folder.join("book.json"), serde_json::to_string(&book).unwrap()).unwrap();
+    let closed = |id: &str, title: &str| Todo { id: id.into(), title: title.into(), board: "work".into(), status: Status::Done, body: "All the words.".into(), ..Default::default() };
+    let request = Todo { level: canvas_model::todos::Level::Request, ..closed("WRK-001", "Paint the door") };
+    let step = Todo { parent: Some("WRK-001".into()), ..closed("WRK-002", "Buy paint") };
+    let lines: String = [&request, &step].iter().map(|t| serde_json::to_string(t).unwrap() + "\n").collect();
+    std::fs::write(folder.join("closed.jsonl"), &lines).unwrap();
+    let mut window = sandbox.start("60");
+    let Response::ClosedTodos(page) = window.backend.call(Request::ClosedTodos { canvas: CANVAS.into(), find: "paint".into(), before: None }).unwrap() else { panic!("no page") };
+    assert_eq!(page.todos.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["WRK-002", "WRK-001"]);
+    let Response::ClosedTodo(Some(one)) = window.backend.call(Request::ClosedTodo { canvas: CANVAS.into(), id: "WRK-001".into() }).unwrap() else { panic!("no todo") };
+    assert_eq!((&one.todo, one.family.len()), (&request, 1));
+    window.todo(json!({ "op": "reopen", "id": "WRK-001" }));
+    window.until("the request and its step", |s| s.todos.as_ref().is_some_and(|b| b.todos.len() == 2));
+    let shown = window.snapshot.todos.clone().unwrap();
+    let request = shown.todo("WRK-001").unwrap();
+    assert_eq!((request.status, request.blocked.as_deref(), request.body.as_str()), (Status::Todo, Some(OPENED_AGAIN), "All the words."));
+    assert_eq!((shown.todo("WRK-002").unwrap().status, shown.left.len()), (Status::Done, 0));
+    assert_eq!(std::fs::read_to_string(folder.join("closed.jsonl")).unwrap(), lines, "the file only grows");
+}

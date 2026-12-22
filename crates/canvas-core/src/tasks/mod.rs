@@ -42,6 +42,7 @@ use crate::modals::Outcome;
 use crate::spaces::{GoItem, NavTarget, Space};
 use crate::ui_modals::Ctx;
 
+mod archive;
 mod book;
 mod canvas;
 mod detail;
@@ -137,6 +138,8 @@ pub struct State {
     pub(crate) links: std::cell::RefCell<book::Links>,
     /// The sidebar's rows as last drawn.
     pub(crate) side: Vec<side::Row>,
+    /// What was asked of the archive.
+    pub(crate) archive: archive::Archive,
     /// The body being edited (todo id, editor) and where it was drawn.
     pub(crate) body: Option<(String, crate::editor::Editor)>,
     pub(crate) body_area: Rect,
@@ -183,6 +186,7 @@ impl Default for State {
             served: None,
             links: Default::default(),
             side: Vec::new(),
+            archive: Default::default(),
             body: None,
             body_area: Rect::default(),
             demo: OnceLock::new(),
@@ -293,6 +297,14 @@ pub enum Action {
     /// Sends results back to a source, or stops it (on: asks first).
     SendBack { source: String, on: bool },
     RemoveSource(String),
+    /// Looks in the archive for the text of the filter, or for more of it.
+    Archive,
+    /// What is in the archive under a todo.
+    ArchiveUnder(String),
+    /// Asks the service again for a todo of the archive.
+    ShowArchived(String),
+    /// Brings a todo back from the archive, with its family; starts nothing.
+    OpenAgain(String),
 }
 
 /// Click targets the module registers (`dialogs::Hit::Tasks`).

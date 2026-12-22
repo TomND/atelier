@@ -3,14 +3,14 @@
 //! pickers, the actions, proposal, checklist, body, links, relations and
 //! log. With nothing selected the pane shows the selected board and the keys.
 
-use canvas_model::todos::{DoneState, Level, LinkKind, LogKind, Status, Todo, TodoBook, TodoOp, TodoUpdate, VerdictKind};
+use canvas_model::todos::{ClosedTodo, DoneState, Level, LinkKind, LogKind, OPENED_AGAIN, Status, Todo, TodoBook, TodoOp, TodoUpdate, VerdictKind, same_id};
 use canvas_model::works::sources::{SourceOp, TicketState};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
 use super::book::{self, book, type_color, type_glyph};
-use super::{Action, Ask, Hit, View, canvas, people, sources, views};
+use super::{Action, Ask, Hit, View, archive, canvas, people, sources, views};
 use crate::app::App;
 use crate::dialogs::Hit as AppHit;
 use crate::input::MouseEventKind;
@@ -161,15 +161,30 @@ pub fn scroll(app: &mut App, rows: i32) {
 
 /// `RightDetail::Todo(id)`.
 pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect, id: &str) -> Option<(u16, u16)> {
+    // Closed long ago (also while this window showed it): the archive has it.
+    if book(app).is_some_and(|b| b.may_have_left(id)) && app.tasks.archive.shown.as_ref().is_none_or(|(of, _)| of != id) {
+        archive::ask(app, id);
+    }
     let width = area.width.saturating_sub(4) as usize;
     let mut out = Out { rows: Vec::new(), width };
     match book(app).map(|b| (b, b.todo(id))) {
         Some((b, Some(todo))) => todo_lines(app, b, todo, &mut out),
         Some((b, None)) => {
-            let gone = b.may_have_left(id);
-            out.line(vec![seg(format!("☑ {id}"), bold(TEXT)), seg("   ", fg(TEXT)), link(" ✕ ", fg(GRAY).bg(PANEL_HI), act(Action::CloseDetail))]);
-            out.blank();
-            out.wrap(&if gone { format!("This todo is not on the boards any more. If it was closed long ago, it is in the archive: `atelier todo show {id}` shows all of it.") } else { "This todo is not on the canvas's boards (any more).".into() }, fg(MUTED), None);
+            let shown = app.tasks.archive.shown.as_ref().filter(|(of, _)| of == id && b.may_have_left(id)).map(|(_, got)| got);
+            if let Some(archive::Got::Here(Some(closed))) = shown {
+                closed_lines(app, b, closed, &mut out);
+            } else {
+                out.line(vec![seg(format!("☑ {id}"), bold(TEXT)), seg("   ", fg(TEXT)), link(" ✕ ", fg(GRAY).bg(PANEL_HI), act(Action::CloseDetail))]);
+                out.blank();
+                match shown {
+                    Some(archive::Got::Asked) => out.wrap("Looking in the archive…", fg(MUTED), None),
+                    Some(archive::Got::Failed(why)) => {
+                        out.wrap(&format!("⚠ The archive cannot be read: {why}"), fg(ATTENTION), None);
+                        out.buttons(vec![("Try again".into(), act(Action::ShowArchived(id.to_owned())), true)]);
+                    }
+                    _ => out.wrap("This todo is not on the canvas's boards (any more), and not in the archive.", fg(MUTED), None),
+                }
+            }
         }
         None => {
             out.line(vec![seg(format!("☑ {id}"), bold(TEXT))]);
@@ -268,6 +283,83 @@ const BOARD_KEYS: &[(&str, &str)] = &[
     ("/ · right-click", "filter · menus"),
 ];
 
+/// A todo of the archive: all of it, only to read, and *Open again*.
+fn closed_lines(app: &App, b: &TodoBook, closed: &ClosedTodo, out: &mut Out) {
+    let (todo, id) = (&closed.todo, closed.todo.id.clone());
+    let kind = format!("{} {} · {} · {}", type_glyph(todo.kind), id, todo.kind.word(), todo.level.word());
+    let gap = " ".repeat(out.width.saturating_sub(text_width(&kind) + 4).max(1));
+    out.line(vec![seg(kind, bold(TEXT)), seg(gap, fg(TEXT)), link(" ✕ ", fg(GRAY).bg(PANEL_HI), act(Action::CloseDetail))]);
+    out.line(vec![seg(format!("{} Archived", archive::GLYPH), bold(ATTENTION)), seg(" · only to read", fg(MUTED))]);
+    out.wrap(&todo.title, bold(TEXT), None);
+    // What it names, on the boards or in the archive: a small book for the parts below.
+    let named = |t: &&Todo| {
+        let of = |x: &Todo, id: &str| x.parent.iter().chain(x.relations.iter().map(|r| &r.id)).any(|other| same_id(other, id));
+        of(todo, &t.id) || of(t, &id)
+    };
+    let mut near = TodoBook { version: b.version, boards: b.boards.clone(), seq: b.seq.clone(), left: b.left.clone(), todos: b.todos.iter().filter(named).cloned().collect(), ..Default::default() };
+    let family: Vec<Todo> = closed.family.iter().filter(|t| b.todo(&t.id).is_none()).cloned().collect();
+    let with = family.len();
+    near.todos.extend(family);
+    near.todos.push(todo.clone());
+    let from = out.rows.len();
+    asked_lines(app, todo, out);
+    out.blank();
+    let status = b.root(&todo.board).map(|r| r.status_name(todo.status)).unwrap_or_else(|| todo.status.label().to_owned());
+    let when = todo.done_ms.map(|ms| format!(" · {}", date(ms))).unwrap_or_default();
+    let how = todo.resolution.filter(|_| todo.status == Status::Canceled).map(|r| format!(" ({})", r.word().replace('_', " "))).unwrap_or_default();
+    out.field("Status", vec![seg(format!("{status}{how}"), fg(TEXT)), seg(when, fg(MUTED))]);
+    out.field("Priority", vec![seg(todo.priority.word(), fg(TEXT))]);
+    out.field("Board", vec![seg(b.board(&todo.board).map_or("(deleted)", |x| x.name.as_str()), fg(TEXT))]);
+    if let Some(parent) = &todo.parent {
+        let title = near.todo(parent).map(|p| truncate(&p.title, out.width.saturating_sub(24))).unwrap_or_default();
+        out.field(if todo.level == Level::Request { "Goal" } else { "For" }, vec![link(format!("{parent} {title}"), fg(ACCENT), Hit::Todo(parent.clone()))]);
+    }
+    if let Some(why) = &todo.blocked {
+        out.field("Blocked", vec![seg(format!("⚑ {why}"), fg(TEXT))]);
+    }
+    out.field("Created", vec![seg(format!("{} · {}", todo.created_by.label(), date(todo.created_ms)), fg(MUTED))]);
+    if !todo.labels.is_empty() {
+        out.field("Labels", vec![seg(todo.labels.join(", "), fg(TEXT))]);
+    }
+    let buttons = out.rows.len() + 1;
+    out.blank();
+    if archive::opening(app, &id) {
+        out.line(vec![seg("Opening it again…", fg(MUTED))]);
+    } else {
+        out.buttons(vec![("Open again".into(), act(Action::OpenAgain(id.clone())), true)]);
+    }
+    let family = match with {
+        0 => "It comes back to the boards.".to_owned(),
+        1 => "It comes back to the boards with the todo that left with it.".into(),
+        n => format!("It comes back to the boards with the {n} todos that left with it."),
+    };
+    out.wrap(&format!("{family} No work starts until you say so."), fg(MUTED), None);
+    let after = out.rows.len();
+    chain_lines(&near, todo, out);
+    more_lines(app, &near, todo, out);
+    for row in out.rows[from..buttons].iter_mut() {
+        only_to_read(row);
+    }
+    for row in out.rows[after..].iter_mut() {
+        only_to_read(row);
+    }
+}
+
+/// Takes away what would change the todo: a click that only looks stays.
+fn only_to_read(row: &mut Vec<Seg>) {
+    row.retain_mut(|piece| {
+        let looks = match &piece.hit {
+            None | Some(Hit::Todo(_)) => true,
+            Some(Hit::Do(action)) => matches!(action, Action::OpenUrl(_) | Action::OpenNote(_) | Action::ViewSession(_) | Action::ArchiveUnder(_)),
+            Some(_) => false,
+        };
+        if !looks {
+            piece.hit = None;
+        }
+        looks || piece.style.bg != Some(PANEL_HI)
+    });
+}
+
 /// A todo's details.
 fn todo_lines(app: &App, b: &TodoBook, todo: &Todo, out: &mut Out) {
     let id = todo.id.clone();
@@ -349,6 +441,9 @@ fn todo_lines(app: &App, b: &TodoBook, todo: &Todo, out: &mut Out) {
     out.blank();
     let (proposal, closed) = (todo.status == Status::Proposed, todo.status.closed());
     let mut buttons: Vec<(String, Hit, bool)> = Vec::new();
+    if !closed && todo.blocked.as_deref() == Some(OPENED_AGAIN) {
+        buttons.push(("Let work start".into(), op(TodoOp::Update(Box::new(TodoUpdate { id: id.clone(), blocked: Some("none".into()), ..Default::default() }))), true));
+    }
     if proposal && levels {
         let other = if peoples { ("Accept as step", Level::Step) } else { ("Accept as request", Level::Request) };
         buttons.push(("Accept".into(), act(Action::AcceptAs { id: id.clone(), level: None }), true));
@@ -518,7 +613,7 @@ fn chain_lines(b: &TodoBook, todo: &Todo, out: &mut Out) {
             out.line(vec![seg(format!("… {} more", list.len() - 60), fg(MUTED))]);
         }
         if left > 0 {
-            out.wrap(&format!("{left} closed long ago are in the archive: `atelier todo list --archived`"), fg(MUTED), None);
+            out.wrap(&format!("{} {left} closed long ago: look in the archive…", archive::GLYPH), fg(ACCENT), Some(act(Action::ArchiveUnder(id.clone()))));
         }
     }
     if !todo.proof.is_empty() {
@@ -592,7 +687,7 @@ fn more_lines(app: &App, b: &TodoBook, todo: &Todo, out: &mut Out) {
     let related = |kind: &str, other: &str| -> Vec<Seg> {
         match b.todo(other) {
             Some(t) => vec![seg(format!("{kind} "), fg(MUTED)), link(t.id.clone(), bold(ACCENT), Hit::Todo(t.id.clone())), seg(format!(" {} · {}", t.title, t.status.label().to_lowercase()), fg(if t.status.closed() { MUTED } else { TEXT }))],
-            None if b.may_have_left(other) => vec![seg(format!("{kind} "), fg(MUTED)), link(other.to_owned(), bold(ACCENT), Hit::Todo(other.to_owned())), seg(" (closed long ago, or deleted)", fg(MUTED))],
+            None if b.may_have_left(other) => vec![seg(format!("{kind} "), fg(MUTED)), link(other.to_owned(), bold(ACCENT), Hit::Todo(other.to_owned())), seg(" (in the archive, or deleted)", fg(MUTED))],
             None => vec![seg(format!("{kind} {other} (gone)"), fg(MUTED))],
         }
     };

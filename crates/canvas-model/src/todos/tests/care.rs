@@ -209,3 +209,103 @@ fn what_a_factory_closed_long_ago_leaves_the_book_and_the_counts_stay() {
     assert_eq!((whole.todos.len(), whole.blocking("DEC-004").len(), whole.chain("DEC-004").len()), (12, 0, 3));
     assert_eq!(counts(&whole)[1].1, counts(&book)[1].1);
 }
+
+/// Goal 1 > request 2 (done, "good") > steps 3 (done) and 4 (canceled), and
+/// request 5 (open) that is related to 2; 2 to 4 left the book. Answers the
+/// book, the book of before, and what left.
+fn with_a_family_that_left() -> (TodoBook, TodoBook, Vec<Todo>) {
+    let mut book = book();
+    let you = you();
+    for (level, title, parent) in [(Level::Goal, "Goal", None), (Level::Request, "Old", Some("DEC-001")), (Level::Step, "a", Some("DEC-002")), (Level::Step, "b", Some("DEC-002")), (Level::Request, "New", Some("DEC-001"))] {
+        add(&mut book, at(level, title, parent), &you).unwrap();
+    }
+    book.apply(TodoOp::Relate { id: "DEC-005".into(), kind: RelKind::Related, other: "DEC-002".into() }, &you, &ctx()).unwrap();
+    book.apply(blocked_by("DEC-004", "DEC-003"), &you, &ctx()).unwrap();
+    for (id, status) in [("DEC-002", Status::Done), ("DEC-003", Status::Done), ("DEC-004", Status::Canceled)] {
+        let i = book.index(id).unwrap();
+        book.set_status(i, status, None, &you, ctx().now);
+    }
+    book.todos[1].verdict = Some(Verdict { kind: VerdictKind::Good, by: you.clone(), ms: ctx().now, comment: String::new() });
+    book.todos[1].live = true;
+    let before = book.clone();
+    let left = book.leave(before.todos[1].updated_ms + (LEAVE_DAYS + 1) * 86_400_000, &[before.todos[0].board.clone()].into());
+    assert_eq!(left.len(), 3);
+    (book, before, left)
+}
+
+fn open_again(id: &str, closed: &[Todo], via: Via) -> (TodoOp, Ctx) {
+    (TodoOp::Reopen { id: id.into() }, Ctx { now: 9_000_000_000, via, facts: Facts { closed: closed.to_vec(), ..Default::default() }, ..ctx() })
+}
+
+#[test]
+fn what_left_the_book_comes_back_whole_and_once_and_starts_no_work() {
+    let (mut book, before, left) = with_a_family_that_left();
+    // The file can hold a line twice, the older one first.
+    let mut older = left[0].clone();
+    older.title = "An older line".into();
+    let lines = [vec![older], left.clone()].concat();
+    let (op, ctx) = open_again("dec-2", &lines, Via::Window);
+    let made = book.apply(op.clone(), &you(), &ctx).unwrap();
+    assert!(made.message.contains("again from the archive with 2 todos of its family"), "{}", made.message);
+    assert_eq!(made.changed, ["DEC-002", "DEC-003", "DEC-004"]);
+    let todo = |id: &str| book.todo(id).unwrap().clone();
+    let request = todo("DEC-002");
+    assert_eq!((request.title.as_str(), request.status, request.verdict.is_none(), request.live, request.parent.as_deref()), ("Old", Status::Todo, true, false, Some("DEC-001")));
+    assert_eq!(request.blocked.as_deref(), Some(OPENED_AGAIN), "a factory works on what is open and not blocked");
+    assert!(!book.ready(None).iter().any(|t| t.id == "DEC-002"));
+    let last = request.log.last().unwrap();
+    assert!(last.by.is_person() && last.text.contains("opened again from the archive"), "{last:?}");
+    // The steps are as they were, but for the time of the change.
+    for id in ["DEC-003", "DEC-004"] {
+        let (now, then) = (todo(id), before.todo(id).unwrap());
+        assert_eq!(now, Todo { rev: now.rev, updated_ms: 9_000_000_000, ..then.clone() });
+    }
+    assert_eq!((book.left.len(), book.todo("DEC-001").unwrap().left), (0, None), "nobody counts them twice");
+    assert_eq!(book.todos.len(), before.todos.len());
+    assert_eq!(book.todo("DEC-005").unwrap().relations, before.todo("DEC-005").unwrap().relations);
+    // A second press: nothing is doubled.
+    let once = book.clone();
+    assert!(book.apply(op, &you(), &ctx).is_err());
+    assert_eq!(book, once);
+    // Closed again, it does not leave at once.
+    let i = book.index("DEC-002").unwrap();
+    book.set_status(i, Status::Done, None, &you(), 9_000_000_000);
+    assert!(book.leave(9_000_000_000 + 86_400_000, &[request.board].into()).is_empty());
+}
+
+#[test]
+fn only_the_owner_opens_what_left_the_book() {
+    let (mut book, _, left) = with_a_family_that_left();
+    let before = book.clone();
+    for (who, via) in [(agent("s1"), Via::Command { as_me: false }), (bot(), Via::Service), (you(), Via::Command { as_me: false })] {
+        // A step too: its request would come with it.
+        for id in ["DEC-002", "DEC-003"] {
+            let (op, ctx) = open_again(id, &left, via);
+            book.apply(op, &who, &ctx).unwrap_err();
+            assert_eq!(book, before, "{who:?}");
+        }
+    }
+    let (op, ctx) = open_again("DEC-003", &left, Via::Command { as_me: true });
+    book.apply(op, &you(), &ctx).unwrap();
+    assert_eq!((book.todo("DEC-003").unwrap().status, book.todo("DEC-002").unwrap().status), (Status::Todo, Status::Done), "the one that was named");
+    // Not in the file: as for every id that is not there.
+    let (op, ctx) = open_again("DEC-099", &left, Via::Window);
+    assert!(book.apply(op, &you(), &ctx).unwrap_err().contains("no todo DEC-099"));
+}
+
+#[test]
+fn it_comes_back_also_when_its_goal_or_its_board_was_deleted() {
+    let (mut book, _, left) = with_a_family_that_left();
+    book.apply(TodoOp::Delete { id: "DEC-001".into() }, &you(), &ctx()).unwrap();
+    let elsewhere: Vec<Todo> = left.iter().map(|t| Todo { board: "gone".into(), ..t.clone() }).collect();
+    let (op, ctx) = open_again("DEC-002", &elsewhere, Via::Window);
+    let mut without = book.clone();
+    book.apply(op.clone(), &you(), &ctx).unwrap();
+    let request = book.todo("DEC-002").unwrap();
+    assert_eq!((request.parent.as_deref(), book.board(&request.board).is_some()), (None, true));
+    assert_eq!(book.todo("DEC-003").unwrap().parent.as_deref(), Some("DEC-002"));
+    without.boards.clear();
+    let before = without.clone();
+    assert!(without.apply(op, &you(), &ctx).unwrap_err().contains("the board of DEC-002 was deleted"));
+    assert_eq!(without, before);
+}

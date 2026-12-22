@@ -14,6 +14,7 @@ mod push;
 pub mod restore;
 pub(crate) mod sources;
 mod todos;
+pub(crate) use todos::closed as closed_todos;
 mod works;
 mod who;
 mod works_input;
