@@ -16,7 +16,7 @@ todos](#notes-and-todos)) and the `atelier` command on
 `PATH` (events, messages, passive status, reports, pull requests, review
 follow-ups, notes, todos), plus the canvas skills (`canvas-events`,
 `canvas-passive`, `canvas-reports`, `canvas-prs`, `canvas-review-followup`,
-`canvas-todos`, `canvas-notes`; plugin 1.6.0).
+`canvas-todos`, `canvas-notes`, `canvas-factory`; plugin 1.6.0).
 
 ## At a glance
 

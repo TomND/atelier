@@ -4,7 +4,7 @@
 use canvas_model::works::{DoneState, FactoryPage, GoalView, LoopState, calm};
 
 use super::overview::{NORMAL, run_line, show};
-use super::rows::{Button, Item, Rows, Tone, clean, columns};
+use super::rows::{Button, Item, Rows, Tone, columns};
 use super::{Action, Screen};
 use crate::app::App;
 use crate::paint::{ATTENTION, GRAY, MUTED, TEXT, bold, fg};

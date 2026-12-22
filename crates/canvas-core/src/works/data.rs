@@ -43,6 +43,9 @@ pub enum Condition {
 
 /// A message of the service; one this version cannot read changes nothing.
 pub fn on_works(app: &mut App, json: &str) {
+    if app.demo {
+        return;
+    }
     match serde_json::from_str(json) {
         // The page of another canvas says nothing about this window's.
         Ok(Msg::Page(page)) if page.canvas != app.doc.canvas_id.as_deref().unwrap_or_default() => return,
@@ -95,6 +98,13 @@ pub(crate) fn condition_at(app: &App, at: Instant) -> Condition {
 /// Follows the connection: when it went away, and since when a new one is
 /// silent.
 pub(crate) fn tick(app: &mut App) {
+    if app.demo && app.works.page.is_none() {
+        // The demo canvas has its own factories, with a clock that stands.
+        app.works.page = Some(super::demo::page());
+        app.works.freeze(super::demo::NOW);
+        app.side_rows_key = 0;
+        app.needs_draw = true;
+    }
     if !app.connected {
         if app.works.link.lost.is_none() {
             app.works.link.lost = Some(now(app));

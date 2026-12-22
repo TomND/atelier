@@ -430,7 +430,8 @@ behaviour, shortcuts, and agent-specific details.
 | **Dusty sessions** | Sessions you have not used for a while (started, typed into, or agent activity; looking at one does not count) gather dust: the TUI dims them, the GUI drains their colour and adds specks and a cobweb that grow with age (from *Settings › Dust unused sessions after*: off / 1 / 3 (default) / 7 / 14 days; medium from 14 days, heavy from 60), and the status line and the sidebar show **unused 12d**. Anything important (working, needs you, done · review, failed, open elsewhere, looping, passive sessions, an effect) is never dusty. The canvas menu's *Select unused sessions* selects them for a cleanup; nothing is ever removed automatically |
 | **Effects** | Passive sessions (and sessions) can put an effect on a box of their group until you click it: **fireworks** (an approved pull request), **attention** (a pulsing beacon: review requested, changes requested, comments), **sparkle** (a short success), **alert** (`atelier effect`, below). The service keeps them, so every window and the TUI show them, also after a restart. A click on the effect (or its box) clears it everywhere and only selects the box. GUI: fireworks bursts and rings at 12.5 frames/s, only while in view; *Settings › Effects*: on, reduced motion (still rings and badges) or off (badges only); the default follows Windows' *Show animations*. TUI: a badge (✦ ◉ ✧ ▲) on the box |
 | **Group chips, folders and badges** | Each group has a folder (asked when you create the group; suggested `<notebook>/Groups/<group name>`, the notebook being `~/.atelier/notebook` on the service's machine unless *Settings › Notebook folder* names another; folders chosen before stay where they are) with `ai-docs/` and `human-outputs/`. The group's title row has its chips: **⟲ N passive** (see [Passive sessions](#passive-sessions-and-events)), **✎ Notes** (opens the Notebook at the group's folder; **✎ Set folder…** before one is chosen) and **☑ 4 · 2▸ · 1◇** (the boards linked to the group: open · in progress · proposed, in gold while proposals wait; **☑ +** when no board is linked, which offers to create or link one). When the row is narrow the least important chip goes compact first (**✎**, **☑4**, **☑+**, **⟲ 1**), then chips that only offer to set something up give way, then the title is shortened; the chips stay clickable at every zoom while the title shows. The group menu has *Open notes*, *Open todo board*, *Link notes folder…*, *Link todo boards…*, *Open AI docs folder* and *Open human outputs folder*; the group's details panel has NOTES (*Open notes*, the folder, AI docs, human outputs, *Change folder…*), TODOS (*Open todo board* with its counts and *Link todo boards…*, or *Create or link a todo board…*) and SKILLS (its skill folders and their skills, a click opens the Skills view there; *Edit skill folders…*); the sidebar's **◧** row under the group keeps its menu (AI docs, outputs, the group folder, `GOALS.md`, change folder). A session that claimed a todo shows **☑ DEC-031** on its box (the TUI on its bottom border, at 50 % at the end of its last row, none on one-line boxes; the GUI as a pill on its bottom edge from 30 % zoom; decks show none); a click opens the card in Tasks. In remote mode (any `--remote`, `loopback` included) folders open in VS Code through the server's tunnel or in the canvas's **folder browser** (subfolders and files; Enter or a click opens a file in the read-only viewer, Backspace goes up, *Copy path*), never in Explorer on the service's machine. Sessions launched in the group may use both folders (`--add-dir`; OpenCode: `external_directory`) and get the group instructions (see [Notebook](#notebook)) |
-| **Spaces** | A window shows one of three spaces: the session canvas, the **Notebook** and **Tasks**. The toolbar's tabs **◫ Canvas · ✎ Notebook · ☑ Tasks** (compact **◫ ✎ ☑** when the toolbar is narrow) or **Ctrl+1/2/3** switch; each window remembers its space in its own preferences. The frame stays: toolbar, activity bar (slot 1 is the space's sidebar), sidebar, main area, right pane (the space's own panel; a terminal only while you are in it), status bar; *Show all nodes* and the toolbar's − + are the canvas's. Every jump between spaces (chips, badges, links between notes and todos, Go to) is recorded: **Alt+←** / **Alt+→**, or **Alt+,** / **Alt+.** (Windows Terminal keeps Alt+arrows for its panes), and the GUI's mouse back and forward buttons (also while a terminal has the keyboard) go back and forward (100 places per window, in memory). **Ctrl+P** opens **Go to**: one fuzzy search over groups, sessions, the notes this window has listed or opened, boards and todos; Enter goes there. These keys work outside terminals and dialogs (in a terminal they reach the agent); `?` shows the keys of the space you are in. No space ever starts a session by viewing |
+| **Spaces** | A window shows one of four spaces: the session canvas, the **Notebook**, **Tasks** and **Factory**. The toolbar's tabs **◫ Canvas · ✎ Notebook · ☑ Tasks · ◈ Factory** (compact **◫ ✎ ☑ ◈** when the toolbar is narrow) or **Ctrl+1/2/3/4** switch; each window remembers its space in its own preferences. The frame stays: toolbar, activity bar (slot 1 is the space's sidebar), sidebar, main area, right pane (the space's own panel; a terminal only while you are in it), status bar; *Show all nodes* and the toolbar's − + are the canvas's. Every jump between spaces (chips, badges, links between notes and todos, Go to) is recorded: **Alt+←** / **Alt+→**, or **Alt+,** / **Alt+.** (Windows Terminal keeps Alt+arrows for its panes), and the GUI's mouse back and forward buttons (also while a terminal has the keyboard) go back and forward (100 places per window, in memory). **Ctrl+P** opens **Go to**: one fuzzy search over groups, sessions, the notes this window has listed or opened, boards and todos; Enter goes there. These keys work outside terminals and dialogs (in a terminal they reach the agent); `?` shows the keys of the space you are in. No space ever starts a session by viewing |
+| **Factory** | A group whose agents work without you gets a page (**◈ Factory**, `Ctrl+4`). The calm view says in one sentence how it is, then what is ready for you, what needs you, what went wrong (always there, also when it is nothing) and how much was handled without you; `V` shows the working view with stages, runs, waits and tiles. When the news is old, or there is no connection, the page says so first, dims the rest and takes no answers. Looking never starts anything. See [Factories](#factories) |
 | **Notebook** | Notes on the service's machine, under one root folder per canvas (`~/.atelier/notebook` by default, with `Groups/`, `Inbox/` and `Todos/`; *Settings › Notebook folder*). The explorer (the sidebar, ✎ EXPLORER) shows it as a tree listed as you open folders, with each group folder outside it (**◫ group**), **Canvas (canvas-wide)** (the canvas-wide agents' folder), extra folders (*Settings › Notebook mounts…*: mounted, never moved) and **Reports** (the inbox; a report opens in the report viewer). A folder that is a group's shows **◫** (and **☑** when that group has a linked board). Notes are marked **●** for you or **◇** for agents, the agents' dimmed and italic; **Human \| All \| AI** (click a segment, or **Alt+H**; All to start with) hides the other audience and says how many it hides (**3 AI hidden**), and folders holding only hidden notes go too; `/` filters names; *Show internal files* shows the canvas's own files (`.canvas`, `events.yaml`, the instructions file, names starting with `.`, `.trash`). **+ Capture**, **+ Note** (Ctrl+N: a note in the selected folder; `.md` is added unless the name ends in a Markdown, HTML or text extension), **⟳** lists the open folders again (they are also listed again every 5 s while the Notebook shows); F2 renames, Del moves a note or folder to its root's `.trash` (asks first); right-click: *New note…*, *New folder…*, *Rename…*, *Move to…*, *Delete*, *Copy path*, *Open externally* (remote: VS Code through the tunnel, or the viewer), *Mark reviewed*, *Show group on canvas* |
 | **Note provenance** | Every note says whom it is for (`audience`: `human` or `ai`; `you`, `user` and `agent` are read too) and who wrote it (`author`: `human`, `ai` or `mixed`), plus `agent`, `source_session`, `created`, `reviewed` and `title`: Markdown in front matter (flat `key: value` lines between `---` lines at the very start), HTML as `<meta name="canvas-audience" content="human">`. Without an `audience` it is inferred: in a folder named `ai-docs` or `.canvas` (the deepest one decides) or the canvas-wide folder, for agents; in `human-outputs` or Reports, for you; HTML files, and everything else, for you. The author is inferred the same way (an agent in those folders, else you). The info panel says *(inferred)*. Editing an agent's note writes `author: mixed` (with your first change; undoing that change takes the line back too); *Mark reviewed* writes `reviewed: true` (HTML notes get the meta tag); unknown keys and their order are kept |
 | **Reading notes** | Notes open in tabs (at most 20; Ctrl+Tab / Ctrl+Shift+Tab or Ctrl+PgDn / Ctrl+PgUp, Ctrl+W or a middle-click closes). The header has the breadcrumb, the **Rendered \| Source \| Live** switch (Live for Markdown; text files are Source only and read only), the provenance pill (*● For you · ◇ written by OpenCode · session Fix flaky test · 2h ago · ✓ reviewed (inferred)*) and buttons: *View session* (views its box, never starts it), *Mark reviewed*, *Print / PDF* (GUI), *Open externally*, *Ask agent to revise…* (sends the note's path and what to change to a session of the note's group, typed in when it is idle, like `atelier send`) and, for HTML notes in the GUI, *Scripts: off* / *on*. Rendered Markdown has tables, task lists, strikethrough and footnotes; `[[Note]]` opens that note (a missing one offers to create it), a todo id such as `DEC-031` opens the todo in Tasks, a web link asks before the browser. The GUI renders in its locked-down WebView2 view: Markdown in the notebook's reading look; an HTML note served from the notebook's folders with the pictures and styles it links relatively in its folder and below (a whole page keeps its author's look, a fragment gets the reading look), its scripts only when you allowed them for that file (see [Safety](#safety)); pictures (up to 1.4 MB) as a page. The TUI, and the GUI without WebView2, show formatted text |
@@ -508,7 +509,7 @@ behaviour, shortcuts, and agent-specific details.
 | VM sessions (only with a VM pack) | the new-session dialog's **Run on** (a click switches This machine / ☁ VM); top bar **☁ VMs** (its panel); a VM box's menu **☁ VM details…**, **Suspend VM** / **Resume VM**; in its details **Update from main**, **Delete VM…**; *Settings › Run new sessions on* | on *Run on*: Space, Enter or ←→ switch; typing into a suspended VM box resumes it |
 | Talk to a canvas agent (its chat; never beside a run in progress) | double-click its ◎ box or sidebar row; **Chat**; **Message…** | Enter |
 | Select unused (dusty) sessions | canvas menu › *Select unused sessions* | then Del removes them from the canvas |
-| Switch space: canvas, Notebook, Tasks | toolbar tabs **◫ Canvas** · **✎ Notebook** · **☑ Tasks** | **Ctrl+1** · **Ctrl+2** · **Ctrl+3** |
+| Switch space: canvas, Notebook, Tasks, Factory | toolbar tabs **◫ Canvas** · **✎ Notebook** · **☑ Tasks** · **◈ Factory** | **Ctrl+1** · **Ctrl+2** · **Ctrl+3** · **Ctrl+4** |
 | Back / forward between places (spaces, notes, todos, boxes) | the mouse's back and forward buttons (GUI) | **Alt+←** / **Alt+→**, or **Alt+,** / **Alt+.** |
 | Go to a group, session, note, board or todo (never starts anything) | — | **Ctrl+P**, type, Enter |
 | Quick note into the notebook's Inbox | Notebook explorer **+ Capture** | **Alt+N** (every space) |
@@ -520,16 +521,17 @@ behaviour, shortcuts, and agent-specific details.
 | New todo · accept / decline · edit body · rename · cancel | right-click a card; the details' buttons | `N` · `A` / `D` · `E` · `R` · Del (asks) |
 | Move a todo (status, swimlane, board, order) | drag the card | arrows select, Enter details, Space peeks |
 | Todo canvas: pan, zoom, every board | drag the background, wheel; Alt+wheel; corner **− + Fit** | Ctrl+arrows; `+` `-`; `F` |
+| Factory: next question · answer · Good / Not right · calm or working view · tell the factory | the buttons on the page | `N` · `1`-`4` · `G` / `B` · `V` · `/` |
 | Help | toolbar `?` | `?` |
 
 While a terminal has focus, every key goes to Copilot (including Ctrl+G,
 Ctrl+Q and Ctrl+Z). Only **Ctrl+]** and **F6** are reserved, plus **Ctrl+F6** /
 **Ctrl+Shift+F6** (recent sessions; the agents do not use them, and Windows
 Terminal and the console host pass them on), Ctrl+C while text is selected
-and Ctrl+V (paste), as in Windows Terminal. The space keys (Ctrl+1/2/3,
+and Ctrl+V (paste), as in Windows Terminal. The space keys (Ctrl+1/2/3/4,
 Alt+←/→, Alt+, / Alt+., Ctrl+P, Alt+N) reach the agent there too; leave the
 terminal first (the GUI's mouse back and forward buttons work anyway). The
-TUI on macOS and Linux gets Ctrl+1/2/3 from terminals that speak the kitty
+TUI on macOS and Linux gets Ctrl+1/2/3/4 from terminals that speak the kitty
 keyboard protocol (Ghostty, kitty, WezTerm, foot, iTerm2), which it asks
 for; elsewhere the toolbar's tabs and Go to switch spaces.
 
@@ -588,7 +590,7 @@ folder).
   and alert after 3.
 - **Events**: sessions launched from the canvas get the `canvas-events`,
   `canvas-passive`, `canvas-reports`, `canvas-prs`, `canvas-review-followup`,
-  `canvas-todos` and `canvas-notes` skills (`--plugin-dir
+  `canvas-todos`, `canvas-notes` and `canvas-factory` skills (`--plugin-dir
   ~/.atelier/plugin`, plugin 1.6.0) and the `atelier` CLI on `PATH` (the
   demo's shells get the command too). `git push`, PR creation/update/merge/comments
   (git, `gh`, `az repos`, ADO MCP tools) are also **detected from session
@@ -1222,6 +1224,50 @@ atelier todo mirror [--out FILE | --set FILE|off]       that format (--set: rewr
   files or a TODOs.md mirror. Passive sessions are told to propose what they
   find and never close todos.
 
+## Factories
+
+A **factory** is a canvas group whose work goes on without you. The
+**Factory** space (`Ctrl+4`) is where you read what it did and answer what only
+you can decide.
+
+- **The page** has a calm view (a few lines) and a working view (`V`). The
+  sidebar has its other screens: the open round, *Needs you*, *Goals*, *Loops*,
+  *Rules & skills*, *Outbox* and *Health*. Each state has a sign or a word, never
+  only a colour. A group with no factory has the page too, made from its
+  sessions, passive agents and automations.
+- **Answers** go out once. The line shows *sending…*, then *sent ✓*, or says why
+  not; the page never sends one again by itself. An answer that cannot be taken
+  back asks first.
+- **Tell the factory** (`/`, the last line): a task, a question or a rule.
+- **`.canvas/factory.yaml`** in the group's folder describes a factory. It can
+  start programs, so nothing in it runs until you approve its programs, folders
+  and controls on the page.
+- **Tiles** show a small data file (at most 1 MiB) in a frame that names the
+  factory, below the page's own parts. An agent adds tiles; only you put one on
+  the calm view (two at most).
+
+  | Tile | Data |
+  |---|---|
+  | `number` | `{"value": 25.4, "unit": "ms", "limit": 28, "text": "…"}` |
+  | `graph` | CSV, the last column that is a number; or `{"values": […], "unit", "limit"}` |
+  | `table` | CSV with a header line; or a list of objects |
+  | `list` | one line each; or `[{"state": "ok\|late\|bad\|open", "text", "right"}]` |
+  | `progress` | `{"done": 3, "of": 5, "text": "…"}` |
+  | `text` | Markdown |
+  | `gallery` | `[{"path", "title"}]`, paths in the group's folder |
+  | `compare` | `{"before": {"path" or "text"}, "after": {…}}` |
+  | `answers` | `{"ask": "<ask id>"}`: shows that question |
+  | `html` | an HTML file: no script runs, nothing loads from the network |
+
+- **Questions from agents**: `atelier ask` (below). Only a person answers, on the
+  page; there is no command for it.
+- **Reports**: of a connected factory only the brief, reports you asked for,
+  alerts and what you said you always want come to the inbox. Everything else is
+  filed with its goal, loop or round (*Outbox* lists it). Groups that are no
+  factory work as before.
+
+The skill `canvas-factory` teaches agents all this.
+
 ## Automations (scheduled tasks from manifests)
 
 Atelier manages scheduled automations (Windows Task Scheduler;
@@ -1605,6 +1651,9 @@ atelier service restart [--yes]
                                       (Windows: the Atelier-Service task; macOS: its LaunchAgent; Linux:
                                       its systemd unit; else as `service start`); --yes while sessions run
 atelier note path|new|list …   notes with their provenance in the canvas notebook (Notebook, above)
+atelier ask TITLE --why TEXT --no-answer TEXT [--kind decide|approve|do] [--choice TEXT]…
+               [--recommend N] [--no-undo] [--goal ID] [--step ID] [--round ID]
+atelier ask list [--format json] | show ID | withdraw ID     (questions to you, on the Factory page)
 atelier todo prime|boards|list|show|ready|add|propose|update|move|claim|release|note|check|link|
                relate|submit|accept|decline|done|cancel|reopen|delete|board|import|mirror|export …
                                       the canvas's todo boards (Todos, above; atelier --help)
@@ -1612,7 +1661,7 @@ atelier bench [--terminals N] [--seconds S] [--json FILE]
 atelier bench --client gui     the GPU client's latency, frame cost, idle CPU, memory, first paint
 atelier selftest               end-to-end UI test in a hidden console (demo shells only; its
                                       last step, a box on a VM, uses local sandboxes, never a cloud)
-atelier selftest --client gui  the same 47 steps against the GPU client (over its test hooks)
+atelier selftest --client gui  the same 48 steps against the GPU client (over its test hooks)
 atelier selftest --client gui --parity
                                       one GUI check per row of the parity matrix (docs/PARITY.md)
 atelier kitty-demo             print a small test image (iTerm2 inline image; the GPU client shows it)

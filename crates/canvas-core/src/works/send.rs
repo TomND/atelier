@@ -75,6 +75,9 @@ fn blocked(app: &mut App) -> bool {
 /// Sends an operation. False: it did not go out (a notice says why), or the
 /// same one is still on its way.
 pub fn send(app: &mut App, op: Op) -> bool {
+    if app.demo && super::demo::answer(app, &op) {
+        return true;
+    }
     let subject = subject(&op);
     if blocked(app) || !busy(app, &subject).is_empty() {
         return false;

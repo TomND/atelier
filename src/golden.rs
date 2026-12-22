@@ -715,6 +715,13 @@ fn demo_shots(shots: &mut Shots) -> Result<()> {
     ui.send(b"\x1b1")?;
     ui.wait("the demo boards", Duration::from_secs(10), |t| t.contains("☑ TASKS") && t.contains("Canvas App · WI") && t.contains("WI-006"))?;
     shots.shot(&ui, "tasks-board", &|_: &GuiDriver| vec![status_figures()]);
+    // The demo's factories (their clock stands).
+    ui.send(&crate::selftest::ctrl_digit(4))?;
+    ui.wait("the calm factory page", Duration::from_secs(10), |t| t.contains("FACTORIES") && t.contains("WENT WRONG"))?;
+    shots.shot(&ui, "factory-calm", &|_: &GuiDriver| vec![status_figures()]);
+    ui.send(b"v")?;
+    ui.wait("its working view", Duration::from_secs(10), |t| t.contains("[ Working view ]"))?;
+    shots.shot(&ui, "factory-working", &|_: &GuiDriver| vec![status_figures()]);
     let root = sb.instance.home.join("notebook");
     std::fs::create_dir_all(&root)?;
     std::fs::write(root.join("Golden note.md"), "# Golden note\n\n- [[Plan]] for **today**, see WI-003\n- [ ] a task\n\n> A quote.\n")?;

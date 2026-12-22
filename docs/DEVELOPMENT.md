@@ -304,7 +304,7 @@ OpenCode; docs/AGENT-PROVIDERS.md).
 
 1. The text: constants in `crates/canvas-agents/src/cli.rs` (`EVENTS_SKILL`,
    `PASSIVE_SKILL`, `REPORTS_SKILL`, `PRS_SKILL`, `REVIEW_SKILL`) and
-   `todos_cli::SKILL`, `notes_cli::SKILL`. Front matter: `name` and a
+   `todos_cli::SKILL`, `notes_cli::SKILL`, `works_skill::SKILL`. Front matter: `name` and a
    one-line `description` that says "Use when …", with no double quotes and
    no `: ` inside it (a plain YAML value; the tests check it for two skills).
 2. A new skill: one more entry in `cli.rs:write_plugin`'s `files` array
@@ -313,7 +313,7 @@ OpenCode; docs/AGENT-PROVIDERS.md).
    in `CLAUDE_PLUGIN`, and where the docs name it (README *Passive sessions
    and events*, docs/AGENT-PROVIDERS.md). It went to 1.2.0 with `canvas-prs`,
    to 1.3.0 with `canvas-todos` and `canvas-notes`, to 1.4.0 with the rename to Atelier, to
-   1.5.0 with the lines on VM sessions, and to 1.6.0 for factories.
+   1.5.0 with the lines on VM sessions, and to 1.6.0 with `canvas-factory`.
 4. Tests: `cli.rs` test `effects_are_checked_and_posted_for_the_service`
    writes the plugin and checks each skill's contract (the commands and rules
    it must mention, and which skills point at which). Add the new skill's
@@ -459,10 +459,10 @@ buttons never start a session except an explicit Start / Resume.
 | 1 | an open dialog (`modal_key`) | every key |
 | 2 | recent sessions (`recent_key`) | Ctrl+F6, Ctrl+Shift+F6 (also from a terminal), `]` `[` |
 | 3 | a terminal with the keyboard (`terminal_key`) | everything: F6 and Ctrl+] leave it; Ctrl+C copies a selection, Ctrl+V pastes, Shift+PgUp/PgDn scroll; the rest goes to the program |
-| 4 | spaces (`spaces.rs:space_key`) | Ctrl+1/2/3, Alt+← / Alt+→, Alt+, / Alt+., Ctrl+P |
+| 4 | spaces (`spaces.rs:space_key`) | Ctrl+1/2/3/4, Alt+← / Alt+→, Alt+, / Alt+., Ctrl+P |
 | 5 | quick capture | Alt+N |
 | 6 | activity bar | Alt+1 … Alt+9 |
-| 7 | the Notebook or Tasks module (`space_has_keys`) | its main area and sidebar |
+| 7 | the Notebook, Tasks or Factory module (`space_has_keys`) | its main area and sidebar |
 | 8 | a list view of the sidebar | arrows, Enter, Space, Del, A, Esc, Tab |
 | 9 | Ctrl+Q, the sidebar filter, then single keys | q, F6, ?, /, b, n, s, i, v, a, Ctrl+Z/Y, t, o, f, g, k, h, j, r, x, + -, Del, Esc |
 | 10 | the Sessions sidebar, then the canvas | arrows, Enter (the explicit start), Tab, Home / c |
@@ -512,9 +512,9 @@ GUI draws those cells crisply (`canvas-gui/src/chrome.rs`).
   helper (`src/parity.rs`), which right-clicks a free cell of the title row:
   a new chip moves what is free.
 
-### The Notebook and Tasks spaces
+### The Notebook, Tasks and Factory spaces
 
-`spaces.rs`: `Space { Canvas, Notebook, Tasks }`, the navigation `History`,
+`spaces.rs`: `Space { Canvas, Notebook, Tasks, Works }` (`Works` is the Factory space), the navigation `History`,
 `App::navigate` (the one way to jump between places), Go to (`GoTo`,
 `goto_items`) and `space_key`. The two modules, `notebook/` and `tasks/`,
 expose the same hooks from their `mod.rs`: `run(app, Action)` (from
@@ -528,6 +528,14 @@ canvas model there); `events.rs` hands them keys and mouse while
 `space_has_keys`. The notebook's files go through the backend requests
 (`Note*`), the todo book through the service's hub (above). Design and
 behaviour: docs/NOTEBOOK-TASKS.md.
+
+`works/` (the Factory space) has the same hooks. It draws from the last page
+of the service (`works/data.rs`: its age, the connection) and never from
+stores. Each screen makes `Rows` (`rows.rs`: lines, items, buttons that wrap,
+frames), so its text can be printed without a window (`works::text`).
+`send.rs` sends each request once and marks its line; `pages.rs` has the web view
+of an HTML tile, inside the tile's frame. `demo.rs` has the example pages of the
+demo, the tests and the snapshots `works-*`.
 
 ### The GPU client
 

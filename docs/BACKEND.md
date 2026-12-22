@@ -548,8 +548,8 @@ The contracts of factories (design:
 [superpowers/specs/2026-12-21-factory-design.md](superpowers/specs/2026-12-21-factory-design.md)).
 **Types here, behaviour in the service:** `canvas_model::works` and
 `canvas_model::todos` are pure data with checks and texts, the same for
-every client; what a factory does is in `canvas-agents`. The service does not
-send pages or act on requests yet.
+every client; what a factory does is in `canvas-agents`. The service sends
+pages; it does not act on requests yet.
 
 | Where | Addition | An older peer |
 |---|---|---|
@@ -570,6 +570,26 @@ the change), another one's from its file. One lock covers every book, so a
 canvas opened meanwhile reads the change. Every book is read by one function,
 `Hub::load_book`, open or not: a migration belongs there. A refusal, a book of a newer version
 or one that cannot be read changes nothing.
+
+**The page** (`service/works_page.rs`): the thread `works-page` looks every 2 s
+while a client with `CAP_WORKS` is there (and at once on `wake`). It takes what
+each factory gives (`works::page_inputs`) and, for a group without one, its
+sessions, passive agents and automations; cuts every list to its limit with the
+total beside it; reads tiles and rules (only files inside the group's folder,
+again only when size or time changed); and keeps the JSON under 512 KiB. A page
+goes out when something changed, at most every 500 ms, and at most once a minute
+when only times moved. `.canvas/factory.yaml` of a group that is no factory comes
+as `unconnected`. HTML tiles and pictures are read by the client with `ReadBytes`
+when they are on its screen, once for each version.
+
+**Questions of agents**: `atelier ask` posts the inbox event `canvas.ask` (`{"op":
+"new" \| "list" \| "show" \| "withdraw", …}`), as `atelier todo` does.
+
+**Reports of a factory** (`canvas_model::reports_route`): for a connected factory
+the inbox takes the brief, asked reports, alerts (one call for one alert) and what
+the person always wants; the rest is stored with `filed`, already read. The
+person's rules are bus requests: `{"action": "reports", "op": "wish", "key",
+"wish": "less" \| "always" \| null}`.
 
 Clients keep the last page in `App::works` (`page`, `arrived`,
 `service_now()`: the service's clock, for ages). `Action::OpenWorks` selects
@@ -924,6 +944,8 @@ connections and counts the processes.
   `the_inbox_reaches_clients_that_show_it_and_read_state_is_the_services`
   checks that only `CAP_REPORTS` clients get `ServiceMsg::Reports` and that a
   read by one client reaches the other.
+  `the_factory_page_reaches_only_clients_that_show_it` does the same for
+  `CAP_WORKS` and `ServiceMsg::Works`.
   `skill_sources_answer_the_same_locally_and_remotely` lists a temporary
   repository's project skills, a group skill folder (and a missing one), the
   canvas plugin the service wrote and a canvas library both ways.

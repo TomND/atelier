@@ -21,6 +21,20 @@ pub fn of(factories: Vec<FactoryPage>) -> WorksPage {
     WorksPage { sent_ms: NOW, factories, ..Default::default() }
 }
 
+/// An answer in the demo stays in its window. False: not an answer.
+pub(super) fn answer(app: &mut crate::app::App, op: &Op) -> bool {
+    let Op::Answer { factory, need, choice, .. } = op else { return false };
+    let Some(page) = app.works.page.as_mut().and_then(|p| p.factories.iter_mut().find(|f| f.id == *factory)) else { return false };
+    let Some(at) = page.needs.iter().position(|n| n.id == *need) else { return false };
+    let asked = page.needs.remove(at);
+    page.needs_total = page.needs_total.saturating_sub(1);
+    let answer = asked.choices.get(usize::from(*choice)).cloned().unwrap_or_default();
+    page.answered.insert(0, AnsweredView { id: asked.id, title: asked.title, answer, at_ms: NOW, undo: false });
+    app.notify("Answered in the demo: nothing is sent.", false);
+    app.side_rows_key = 0;
+    true
+}
+
 fn ago(ms: u64) -> u64 {
     NOW - ms
 }

@@ -1,6 +1,6 @@
 //! The self-test's steps for the spaces (docs/NOTEBOOK-TASKS.md), through
 //! the same [`Ui`] as every step (the TUI and the GUI alike): switching
-//! between the canvas, the Notebook and Tasks (toolbar tabs, Ctrl+1/2/3),
+//! between the canvas, the Notebook, Tasks and Factory (toolbar tabs, Ctrl+1/2/3/4),
 //! the navigation history (Alt+, / Alt+.), Go to (Ctrl+P), the Notebook
 //! (quick capture, typing and saving, the explorer, the Human | All | AI
 //! filter, Source / Live / Rendered), Tasks (the demo boards: accepting a
@@ -97,6 +97,7 @@ pub(super) fn steps<U: Ui>(ui: &mut U, instance: &Instance, canvas: &Path, clien
     filter_steps(ui, canvas)?;
     goto_steps(ui, instance, &note)?;
     tasks_steps(ui, instance)?;
+    works_steps(ui, instance)?;
     ui.send(&ctrl_digit(1))?;
     ui.wait("the canvas", SECS, on_canvas)?;
     super::back_to_terminal(ui)
@@ -259,6 +260,39 @@ fn tasks_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
     ui.send(b"\r")?;
     ui.wait("a card's details (Enter)", SECS, |t| t.contains("Status   ") && t.contains("Priority "))?;
     anyhow::ensure!(launches(instance) == before, "Tasks started a session");
+    Ok(())
+}
+
+/// The demo's factories: every screen, the working view, an answer (it stays
+/// in the demo) and a line for the factory. Looking starts nothing.
+fn works_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
+    step("the Factory space (Ctrl+4): the calm page and the working view; its screens from the sidebar; an answer moves the question to Answered today; / takes a line for the factory; Alt+, goes back; nothing starts");
+    let before = launches(instance);
+    let here = |t: &str| t.contains("FACTORIES");
+    ui.send(&ctrl_digit(4))?;
+    ui.wait("the calm page (Ctrl+4)", SECS, |t| here(t) && t.contains("One thing needs you.") && t.contains("WENT WRONG 1"))?;
+    ui.send(b"v")?;
+    ui.wait("the working view (V)", SECS, |t| t.contains("[ Working view ]") && t.contains("LOOPS"))?;
+    ui.send(b"v")?;
+    ui.wait("the calm page again", SECS, |t| t.contains("[ Calm ]"))?;
+    for (name, text) in [("Goals", "YOUR GOALS"), ("Loops", "WATCHERS"), ("Rules & skills", "RULES"), ("Outbox", "IN YOUR INBOX"), ("Health", "System watch"), ("Needs you", "QUEUE 1")] {
+        let (x, y) = ui.locate(name, SIDEBAR)?;
+        ui.click(x + 1, y)?;
+        ui.wait(&format!("the screen {name}"), SECS, |t| here(t) && t.contains(text))?;
+    }
+    // The page came a moment ago: a press for what stood there before does not count.
+    std::thread::sleep(Duration::from_millis(900));
+    let (x, y) = ui.find_in("[1 PNG only]", 0, u16::MAX).with_context(|| format!("the first answer\n{}", ui.text()))?;
+    ui.click(x + 2, y)?;
+    ui.wait("the answer under Answered today", SECS, |t| t.contains("Export format: PNG only, or also SVG?: PNG only") || t.contains("ANSWERED TODAY 2"))?;
+    ui.send(b"/")?;
+    ui.send(b"Make the brush smaller")?;
+    ui.wait("a line for the factory", SECS, |t| t.contains("Make the brush smaller"))?;
+    ui.send(ESC_KEY)?;
+    ui.send(b"\x1b,")?;
+    ui.wait("back (Alt+,)", SECS, |t| !t.contains("ANSWERED TODAY"))?;
+    std::thread::sleep(Duration::from_millis(500));
+    anyhow::ensure!(launches(instance) == before, "the Factory space started a session");
     Ok(())
 }
 
