@@ -150,3 +150,39 @@ fn a_step_without_a_parent_says_why_it_waits() {
     let made = add(&mut book, NewTodo { propose: true, why: Some("Useful".into()), ..at(Level::Step, "Idea", None) }, &agent("s1")).unwrap();
     assert!(!made.message.contains("--parent"), "it was meant as a proposal: {}", made.message);
 }
+
+#[test]
+fn what_a_factory_closed_long_ago_leaves_the_book() {
+    const DAY: u64 = 86_400_000;
+    let mut book = book();
+    let made = |title: &str, parent: Option<&str>| at(Level::Step, title, parent);
+    add(&mut book, at(Level::Goal, "Goal", None), &you()).unwrap(); // 1
+    add(&mut book, at(Level::Request, "Closed", None), &you()).unwrap(); // 2
+    add(&mut book, at(Level::Request, "Open", None), &you()).unwrap(); // 3
+    add(&mut book, made("a", Some("DEC-002")), &bot()).unwrap(); // 4
+    add(&mut book, made("b", Some("DEC-003")), &bot()).unwrap(); // 5
+    add(&mut book, made("c", None), &bot()).unwrap(); // 6
+    add(&mut book, at(Level::Step, "By a person", None), &you()).unwrap(); // 7
+    add(&mut book, at(Level::Step, "Waits", None), &you()).unwrap(); // 8
+    book.apply(blocked_by("DEC-008", "DEC-006"), &you(), &ctx()).unwrap();
+    for todo in &mut book.todos[3..6] {
+        todo.made = Some(Made { key: format!("r1:steps#{}", todo.title), kind: "work".into() });
+    }
+    for todo in &mut book.todos {
+        if !["DEC-003", "DEC-008"].contains(&todo.id.as_str()) {
+            todo.status = Status::Done;
+        }
+    }
+    let (board, last) = (book.todos[0].board.clone(), book.todos.iter().map(|t| t.updated_ms).max().unwrap());
+    let ids = |todos: &[Todo]| todos.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+    let ours: BTreeSet<String> = [board].into();
+    let before = book.clone();
+    assert!(book.leave(last + LEAVE_DAYS * DAY - DAY, &ours).is_empty() && book.leave(last + 99 * DAY, &BTreeSet::new()).is_empty());
+    assert_eq!(book, before, "nothing to do: no new book");
+    assert_eq!(ids(&book.leave(last + LEAVE_DAYS * DAY, &ours)), ["DEC-004"], "not under an open request, and not when something waits for it");
+    assert_eq!(ids(&book.leave(last + LEAVE_OLD_DAYS * DAY, &ours)), ["DEC-002", "DEC-007"], "a goal stays");
+    book.todos.iter_mut().find(|t| t.id == "DEC-008").unwrap().status = Status::Done;
+    assert_eq!(ids(&book.leave(last + LEAVE_OLD_DAYS * DAY, &ours)), ["DEC-006", "DEC-008"]);
+    let new = add(&mut book, at(Level::Step, "New", None), &you()).unwrap().created.unwrap();
+    assert_eq!(new, "DEC-009", "an id is never used again");
+}

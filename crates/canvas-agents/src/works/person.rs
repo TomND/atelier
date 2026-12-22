@@ -317,8 +317,8 @@ mod tests {
     }
 
     impl Outside for Desk {
-        fn book(&self) -> Result<TodoBook, String> {
-            Ok(self.book.lock().unwrap().clone())
+        fn book(&self) -> Result<std::sync::Arc<TodoBook>, String> {
+            Ok(std::sync::Arc::new(self.book.lock().unwrap().clone()))
         }
         fn change(&self, change: &mut Change) -> Result<(), BookError> {
             if self.away {

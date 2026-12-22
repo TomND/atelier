@@ -279,6 +279,20 @@ impl Hub {
         Ok(())
     }
 
+    /// The book of `canvas`, the one held or another's, under the same rules
+    /// as for a change.
+    fn read(&mut self, home: &Path, canvas: &str) -> Result<TodoBook, String> {
+        if self.canvas != canvas {
+            let Loaded { book, refuses } = self.load_book(home, canvas)?;
+            return refuses.map_or(Ok(book), Err);
+        }
+        self.open(home, canvas);
+        match self.unreadable.as_ref().or(self.newer.as_ref()) {
+            Some(why) => Err(why.clone()),
+            None => Ok(self.book.clone()),
+        }
+    }
+
     /// Changes the book of `canvas`, the one held or another's: `f` gets a
     /// copy, kept only when it answers `Ok` (what it leaves to write waits
     /// for the flush). The hub's lock is the one lock of every book: a
@@ -369,6 +383,11 @@ pub(crate) fn with_book<R>(shared: &Shared, canvas: &str, f: impl FnOnce(&mut To
         super::passive::send_snapshot_now(shared, None);
     }
     Ok(result)
+}
+
+/// The book of any canvas as it is now, only to read.
+pub(super) fn read_book(shared: &Shared, canvas: &str) -> Result<TodoBook, String> {
+    lock(&shared.todos).read(&shared.instance.home, canvas)
 }
 
 /// [`with_book`] for a caller that repeats its change until it is on the
@@ -1088,7 +1107,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::super::prs::PollError;
-    use super::upkeep::{Upkeep, archive_pass};
+    use super::upkeep::{LEFT, Upkeep, archive_pass, leave_pass};
     use super::*;
     use canvas_model::todos::Level;
     use crate::bus::{PassiveSpec, RouteGroup};
@@ -1968,6 +1987,26 @@ mod tests {
         assert_eq!(archive_pass(&mut hub, &home, later, &|_| 14).as_deref(), Some("1 step nobody touched for 14 days went to the archive"));
         assert!(!upkeep.archive_due(later + 3_600_000));
         assert_eq!(archive_pass(&mut hub, &home, later, &|_| 14), None, "after a restart on the same day: nothing to say");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn what_a_factory_closed_goes_to_a_file_before_it_leaves_the_book() {
+        let (home, _, mut hub) = in_review(&[Level::Step, Level::Step], "https://github.com/o/r/pull/4");
+        for todo in &mut hub.book.todos {
+            (todo.status, todo.made) = (Status::Done, Some(todos::Made { key: "r1:steps#1".into(), ..Default::default() }));
+        }
+        let (boards, later) = (hub.book.boards.iter().map(|b| b.id.clone()).collect(), NOW + (todos::LEAVE_DAYS + 1) * 86_400_000);
+        let file = crate::todos_cli::todos_dir(&home, &hub.canvas).join(LEFT);
+        std::fs::create_dir_all(&file).unwrap();
+        assert!(leave_pass(&mut hub, &home, later, &boards).unwrap().contains("stay in the book"));
+        assert_eq!(hub.book.todos.len(), 2, "without the file nothing leaves");
+        std::fs::remove_dir(&file).unwrap();
+        let old = hub.book.todos.clone();
+        assert!(leave_pass(&mut hub, &home, later, &boards).unwrap().starts_with("2 todos"));
+        let kept: Vec<todos::Todo> = std::fs::read_to_string(&file).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert!(hub.book.todos.is_empty() && kept == old);
+        assert_eq!(leave_pass(&mut hub, &home, later, &boards), None);
         let _ = std::fs::remove_dir_all(home);
     }
 

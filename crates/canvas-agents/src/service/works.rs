@@ -4,6 +4,7 @@
 //! One thread owns the factories. Windows and the bus loop only leave a job
 //! for it, so no disk or process work of a factory holds them up.
 
+use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -59,6 +60,9 @@ pub(super) struct Works {
     now: Mutex<Arc<Factories>>,
     /// Rises when more than times changed in `now`.
     version: AtomicU64,
+    /// The book of each canvas as it was read last, one for all its factories:
+    /// when, and of which file.
+    books: Mutex<HashMap<String, (Instant, Stamp, Arc<TodoBook>)>>,
     /// Wakes the thread of the watch entry.
     watch: (Sender<()>, Receiver<()>),
 }
@@ -66,7 +70,7 @@ pub(super) struct Works {
 impl Default for Works {
     fn default() -> Works {
         let (jobs, waiting) = unbounded();
-        Works { jobs, waiting: Mutex::new(Some(waiting)), busy: OnceLock::new(), now: Mutex::new(Arc::new(Factories { unread: "the factories are not read yet".into(), ..Factories::default() })), version: AtomicU64::new(0), watch: bounded(1) }
+        Works { jobs, waiting: Mutex::new(Some(waiting)), busy: OnceLock::new(), now: Mutex::new(Arc::new(Factories { unread: "the factories are not read yet".into(), ..Factories::default() })), version: AtomicU64::new(0), books: Mutex::default(), watch: bounded(1) }
     }
 }
 
@@ -286,7 +290,7 @@ fn folder_of(shared: &Shared, canvas: &str, group: &str) -> Option<(PathBuf, Str
 
 impl Service for Desks {
     fn outside(&self, reg: &Registration) -> Arc<dyn Outside> {
-        Arc::new(Desk { shared: self.0.clone(), canvas: reg.canvas.clone(), group: reg.group.clone(), read: Mutex::default(), untold: Mutex::default() })
+        Arc::new(Desk { shared: self.0.clone(), canvas: reg.canvas.clone(), group: reg.group.clone(), untold: Mutex::default() })
     }
 
     fn group(&self, canvas: &str, group: &str) -> Option<(PathBuf, String)> {
@@ -316,8 +320,6 @@ struct Desk {
     shared: Arc<Shared>,
     canvas: String,
     group: String,
-    /// The book as it was read last: when, and of which file.
-    read: Mutex<Option<(Instant, Stamp, TodoBook)>>,
     /// What is told once the book is on the disk.
     untold: Mutex<Untold>,
 }
@@ -329,19 +331,19 @@ struct Untold {
 }
 
 impl Outside for Desk {
-    fn book(&self) -> Result<TodoBook, String> {
+    fn book(&self) -> Result<Arc<TodoBook>, String> {
         let path = crate::todos_cli::book_path(&self.shared.instance.home, &self.canvas);
         // A book that is gone is not a book without todos.
         let stamp = std::fs::metadata(&path).and_then(|meta| Ok((meta.modified()?, meta.len()))).map_err(|e| format!("the todo book of the canvas cannot be read: {e}"))?;
-        let mut read = lock(&self.read);
-        if let Some((at, of, book)) = read.as_ref()
+        let mut read = lock(&self.shared.works.books);
+        if let Some((at, of, book)) = read.get(&self.canvas)
             && *of == stamp
             && at.elapsed() < BOOK_OLD
         {
             return Ok(book.clone());
         }
-        let book = todos::with_book(&self.shared, &self.canvas, |book| Ok(book.clone()))?;
-        *read = Some((Instant::now(), stamp, book.clone()));
+        let book = Arc::new(todos::read_book(&self.shared, &self.canvas)?);
+        read.insert(self.canvas.clone(), (Instant::now(), stamp, book.clone()));
         Ok(book)
     }
 
@@ -361,7 +363,7 @@ impl Outside for Desk {
             let events: Vec<Event> = made.iter().map(|event| Event { canvas: self.canvas.clone(), ..todos::bus_event(book, &routing, &Actor::bot(KEEPER), event, 0) }).collect();
             Ok((known, events))
         });
-        *lock(&self.read) = None;
+        lock(&self.shared.works.books).remove(&self.canvas);
         let ((known, events), open) = match done {
             Ok(done) => done,
             Err(why) if refused => {
@@ -412,7 +414,7 @@ impl Desk {
     /// can be read now).
     fn page(&self, now: u64) -> Option<FactoryPage> {
         let key = canvas_model::works::key(&self.canvas, &self.group);
-        works_page::for_brief(&self.shared, &self.canvas, &key, &self.book().ok()?, now)
+        works_page::for_brief(&self.shared, &self.canvas, &key, &*self.book().ok()?, now)
     }
 }
 

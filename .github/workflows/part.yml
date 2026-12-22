@@ -216,9 +216,11 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends pkg-config libssl-dev \
             libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libfontconfig1-dev
       # Without libghostty: no terminal is drawn here.
+      # Optimised a little: the work of a month, not of the debug build.
       - name: a month
         env:
           ATELIER_SECRETS: file
+          CARGO_PROFILE_DEV_OPT_LEVEL: "1"
           RUST_BACKTRACE: "1"
         run: cargo test --no-default-features --test works_long -- --ignored --nocapture
 

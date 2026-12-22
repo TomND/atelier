@@ -926,9 +926,9 @@ mod tests {
     }
 
     impl Outside for Desk {
-        fn book(&self) -> Result<TodoBook, String> {
+        fn book(&self) -> Result<Arc<TodoBook>, String> {
             assert!(!self.panics.load(Ordering::Relaxed), "a test panics on purpose");
-            if self.away.load(Ordering::Relaxed) { Err("the todo book cannot be read".into()) } else { Ok(self.book.lock().unwrap().clone()) }
+            if self.away.load(Ordering::Relaxed) { Err("the todo book cannot be read".into()) } else { Ok(Arc::new(self.book.lock().unwrap().clone())) }
         }
         fn change(&self, change: &mut Change) -> Result<(), BookError> {
             change(&mut self.book.lock().unwrap()).map(drop).map_err(BookError::Refused)

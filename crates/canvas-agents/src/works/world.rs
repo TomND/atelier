@@ -81,7 +81,7 @@ impl Said {
 /// What the service does for a factory.
 pub trait Outside: Send + Sync {
     /// The todo book of the factory's canvas.
-    fn book(&self) -> Result<TodoBook, String>;
+    fn book(&self) -> Result<Arc<TodoBook>, String>;
     /// `Ok` only when the book has it on the disk. Until then it is `Now`, and
     /// a change with a key is safe to repeat.
     fn change(&self, change: &mut Change) -> Result<(), BookError>;
@@ -1114,8 +1114,8 @@ mod tests {
     }
 
     impl Outside for Desk {
-        fn book(&self) -> Result<TodoBook, String> {
-            if *lock(&self.away) { Err("the todo book cannot be read".into()) } else { Ok(lock(&self.book).clone()) }
+        fn book(&self) -> Result<Arc<TodoBook>, String> {
+            if *lock(&self.away) { Err("the todo book cannot be read".into()) } else { Ok(Arc::new(lock(&self.book).clone())) }
         }
         fn change(&self, change: &mut Change) -> Result<(), BookError> {
             if *lock(&self.away) {
