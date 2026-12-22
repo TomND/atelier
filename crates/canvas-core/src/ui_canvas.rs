@@ -13,6 +13,7 @@ use ratatui::style::{Color, Modifier, Style};
 
 use crate::app::{App, Drag};
 use crate::doc::{Node, NodeKind};
+use crate::group_cards::CardKind;
 use crate::paint::{
     self, ACCENT, BoxSet, DASHED, FAINT, GROUP_COLORS, HEAVY, LIGHT, MUTED, PANEL, ROUND, SELECT, TEXT, fill, fg, outline, put, put_sym,
     truncate,
@@ -347,6 +348,7 @@ fn hidden_badge(frame: &VisualFrame, id: &str) -> Option<Hidden> {
 
 pub fn draw_canvas(app: &mut App, buf: &mut Buffer, area: Rect) {
     let clip = area;
+    let far = app.settle_level() == crate::levels::Level::Far;
     let frame = app.visual_frame();
     app.prepare_effects();
     // Dot grid anchored to world coordinates so it moves with panning. It is
@@ -390,7 +392,8 @@ pub fn draw_canvas(app: &mut App, buf: &mut Buffer, area: Rect) {
         *member_counts.entry(group.id.as_str()).or_default() += 1;
     }
     let mut chip_hits: Vec<(ratatui::layout::Rect, crate::dialogs::Hit)> = Vec::new();
-    let mut groups: Vec<&crate::doc::Group> = app.doc.groups.iter().collect();
+    let framed = app.framed_groups();
+    let mut groups: Vec<&crate::doc::Group> = app.doc.groups.iter().filter(|g| !framed.contains(&g.id)).collect();
     groups.sort_by_key(|g| std::cmp::Reverse((g.w as i64) * (g.h as i64)));
     for group in groups {
         let (x, y, w, h) = app.group_screen(group);
@@ -404,13 +407,13 @@ pub fn draw_canvas(app: &mut App, buf: &mut Buffer, area: Rect) {
         outline(buf, x, y, w, h, if selected { &HEAVY } else { &DASHED }, style, clip);
         let members = member_counts.get(group.id.as_str()).copied().unwrap_or(0);
         let icon = group_icon(group);
-        let title = format!(" {icon} {} · {members} ", group.name);
+        let title = format!(" {icon} {} · {members} ", app.group_title(group, &frame.concealed));
         // Chips on the title row: passive sessions and folders (compact when narrow).
         let chips = app.fit_group_chips(group, paint::text_width(&title) as i32, w);
         let chips_w = crate::folders::chips_width(&chips);
         put(buf, x + 2, y, &truncate(&title, (w - 4 - chips_w).max(0) as usize), Style::default().fg(color).add_modifier(Modifier::BOLD), clip);
         // Family names above each row of automation boxes.
-        if group.is_automations() && app.doc.view.zoom == 0 {
+        if group.is_automations() && app.doc.view.zoom == 0 && !far {
             for (fx, fy, family) in app.family_labels(group) {
                 let (sx, sy) = app.to_screen(fx, fy);
                 if sy > y && sy < y + h - 1 {
@@ -426,7 +429,17 @@ pub fn draw_canvas(app: &mut App, buf: &mut Buffer, area: Rect) {
             }
             cx = end + 1;
         }
-        put_sym(buf, x + w - 1, y + h - 1, "◢", fg(color), clip);
+        // A tile has no corner to pull.
+        if !far {
+            put_sym(buf, x + w - 1, y + h - 1, "◢", fg(color), clip);
+        }
+    }
+
+    // What the groups' tiles and frames say.
+    for card in app.cards(app.visual_now()) {
+        if let Some(group) = app.doc.group(&card.group) {
+            crate::group_cards::draw_cells(&card, app.group_screen(group), buf, clip);
+        }
     }
 
     app.layout.hits.extend(chip_hits);
@@ -764,7 +777,7 @@ fn draw_empty_hint(buf: &mut Buffer, area: Rect) {
 /// Everything that moves with the current drag (for the Gpu visual offset):
 /// what the document moves (`Doc::nodes_moving_with`, a group drag's set
 /// decided when it started), each box once.
-fn dragged(app: &App) -> (HashSet<String>, HashSet<String>) {
+pub(crate) fn dragged(app: &App) -> (HashSet<String>, HashSet<String>) {
     match &app.drag {
         Some(Drag::Nodes { ids, .. }) => (app.doc.nodes_moving_with(ids).into_iter().collect(), HashSet::new()),
         Some(Drag::Group { nodes, groups, .. }) => (nodes.iter().cloned().collect(), groups.iter().cloned().collect()),
@@ -803,6 +816,7 @@ fn chip_models(app: &App, group: &crate::doc::Group, rect: WRect, title: &str, s
 /// `area`, plus stacks, hidden subsessions, effects and transitions.
 /// Registers the chips' click targets.
 pub fn canvas_model(app: &mut App, area: Rect) -> CanvasModel {
+    let far = app.settle_level() == crate::levels::Level::Far;
     let frame = app.visual_frame();
     app.prepare_effects();
     let scale = app.scale_f();
@@ -818,6 +832,7 @@ pub fn canvas_model(app: &mut App, area: Rect) -> CanvasModel {
         scale,
         grid: !(matches!(app.drag, Some(Drag::Pan { moved: true, .. })) || app.pan_quiet_until.is_some() || app.glide.is_some()),
         groups: Vec::new(),
+        cards: app.cards(app.visual_now()),
         edges: Vec::new(),
         boxes: Vec::new(),
         loops: Vec::new(),
@@ -857,7 +872,8 @@ pub fn canvas_model(app: &mut App, area: Rect) -> CanvasModel {
         *member_counts.entry(group.id.as_str()).or_default() += 1;
     }
     let mut chip_hits: Vec<(Rect, crate::dialogs::Hit)> = Vec::new();
-    let mut groups: Vec<&crate::doc::Group> = app.doc.groups.iter().collect();
+    let framed = app.framed_groups();
+    let mut groups: Vec<&crate::doc::Group> = app.doc.groups.iter().filter(|g| !framed.contains(&g.id)).collect();
     groups.sort_by_key(|g| std::cmp::Reverse((g.w as i64) * (g.h as i64)));
     for group in groups {
         let mut rect = WRect::from(group.rect());
@@ -873,7 +889,8 @@ pub fn canvas_model(app: &mut App, area: Rect) -> CanvasModel {
         let style = if selected || target { Style::default().fg(color).add_modifier(Modifier::BOLD) } else { fg(color).add_modifier(Modifier::DIM) };
         let members = member_counts.get(group.id.as_str()).copied().unwrap_or(0);
         let icon = group_icon(group);
-        let chips = chip_models(app, group, rect, &format!(" {icon} {} · {members} ", group.name), scale);
+        let name = app.group_title(group, &frame.concealed);
+        let chips = chip_models(app, group, rect, &format!(" {icon} {name} · {members} "), scale);
         for chip in &chips {
             // Clickable where the chip covers whole cells.
             let (sx, sy) = model.to_screen(chip.rect.x, chip.rect.y);
@@ -884,7 +901,7 @@ pub fn canvas_model(app: &mut App, area: Rect) -> CanvasModel {
                 chip_hits.push((cell, crate::dialogs::Hit::Toolbar(chip.action.clone())));
             }
         }
-        let families = if group.is_automations() {
+        let families = if group.is_automations() && !far {
             let (dx, dy) = (rect.x - group.x as f32, rect.y - group.y as f32);
             app.family_labels(group).into_iter().map(|(x, y, family)| (x as f32 + dx, y as f32 + dy, family)).collect()
         } else {
@@ -893,7 +910,7 @@ pub fn canvas_model(app: &mut App, area: Rect) -> CanvasModel {
         model.groups.push(GroupModel {
             id: group.id.clone(),
             rect,
-            name: group.name.clone(),
+            name,
             icon,
             members,
             color,
@@ -1041,6 +1058,7 @@ pub fn paint_model(model: &CanvasModel, buf: &mut Buffer) {
     } else {
         2
     };
+    let far = model.cards.iter().any(|c| matches!(c.kind, CardKind::Tile | CardKind::Outline));
     let at = |wx: f32, wy: f32| {
         let (x, y) = model.to_screen(wx, wy);
         (x.round() as i32, y.round() as i32)
@@ -1081,7 +1099,12 @@ pub fn paint_model(model: &CanvasModel, buf: &mut Buffer) {
             let (cx, _) = at(chip.rect.x, chip.rect.y);
             put(buf, cx, y, &chip.label, chip_style(chip.lit, chip.attention, group.color), clip);
         }
-        put_sym(buf, x + w - 1, y + h - 1, "◢", fg(group.color), clip);
+        if !far {
+            put_sym(buf, x + w - 1, y + h - 1, "◢", fg(group.color), clip);
+        }
+    }
+    for card in &model.cards {
+        crate::group_cards::draw_cells(card, cells(card.rect, 6, 2), buf, clip);
     }
     let screen_box = |r: WRect| cells(r, 4, 1);
     for edge in &model.edges {

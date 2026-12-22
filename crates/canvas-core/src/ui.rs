@@ -306,6 +306,13 @@ fn draw_toolbar(app: &mut App, buf: &mut Buffer, area: Rect) {
         x = toolbar_button(app, buf, x, " Show all nodes ", Action::FitAll, area);
         x = toolbar_button(app, buf, x, " − ", Action::Zoom(1), area);
         x = toolbar_button(app, buf, x, " + ", Action::Zoom(-1), area);
+        let (label, lock) = (app.level_label(), app.level_toggle());
+        // Where the row is full it yields to Quit (`L` and the canvas menu lock too).
+        let new_window = if app.render_mode == crate::view::RenderMode::Gpu { " ⧉ " } else { "" };
+        let rest: i32 = [&label, " ? ", new_window, " ⏻ Quit "].iter().map(|l| crate::paint::text_width(l) as i32 + 1).sum();
+        if x + rest - 1 <= area.right() as i32 {
+            x = toolbar_button(app, buf, x, &label, Action::LockLevel(lock), area);
+        }
     }
     let mut x = toolbar_button(app, buf, x, " ? ", Action::Help, area);
     if app.render_mode == crate::view::RenderMode::Gpu {
@@ -724,7 +731,7 @@ fn draw_sidebar(app: &mut App, buf: &mut Buffer, area: Rect) {
     app.side_scroll = app.side_scroll.min(total.saturating_sub(visible));
     app.layout.sidebar_rows.clear();
     let width = area.right() as i32;
-    let concealed = app.concealed_now();
+    let (stacked_boxes, hidden_boxes) = app.conceal_maps();
     for (i, row) in app.side_rows.iter().enumerate().skip(app.side_scroll).take(visible) {
         let y = list_top as i32 + (i - app.side_scroll) as i32;
         app.layout.sidebar_rows.push((y as u16, i));
@@ -822,7 +829,7 @@ fn draw_sidebar(app: &mut App, buf: &mut Buffer, area: Rect) {
                 let passive = node.is_some_and(|n| n.passive.is_some());
                 let sub = !agent && !passive && node.is_some_and(|n| n.parent.is_some());
                 // Stacked or hidden subsessions are listed dimmed.
-                let tucked = concealed.contains_key(id.as_str());
+                let tucked = stacked_boxes.contains_key(id.as_str()) || hidden_boxes.contains_key(id.as_str());
                 let mut end = x;
                 if agent {
                     end = put(buf, end, y, "◇", fg(MUTED).bg(bg), area) + 1;
@@ -850,7 +857,7 @@ fn draw_sidebar(app: &mut App, buf: &mut Buffer, area: Rect) {
                     end = put(buf, end, y, "↗", fg(crate::paint::PURPLE).bg(bg), area) + 1;
                 }
                 // An unused session shows how long ago it was used; a hidden box says so.
-                let hidden = matches!(concealed.get(id.as_str()), Some(crate::visual::Conceal::Hidden(_)));
+                let hidden = hidden_boxes.contains_key(id.as_str());
                 let age = if hidden { Some(" hidden".to_owned()) } else { node.and_then(|n| app.dust_of(n, status)).map(|(_, last)| format!(" {}", crate::paths::format_age(last, app.visual_now()))) };
                 let style = match status.attention() {
                     _ if is_selected => bold(SELECT).bg(bg),

@@ -159,6 +159,8 @@ pub enum Action {
     GroupDefaults(String),
     FitAll,
     Zoom(i32),
+    /// Lock the canvas to a level, or let it follow the zoom (`None`).
+    LockLevel(Option<crate::levels::Level>),
     ToggleTiled,
     CloseTile(String),
     Detach,

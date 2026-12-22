@@ -9,6 +9,7 @@ mod chrome;
 mod crashlog;
 mod effects;
 mod gpu;
+mod group_cards;
 mod hooks;
 mod images;
 mod input;
