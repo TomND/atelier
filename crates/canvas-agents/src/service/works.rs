@@ -35,7 +35,7 @@ const END_WAIT: Duration = Duration::from_secs(5);
 /// The start of the events that are requests to a factory.
 const REQUESTS: &str = "works.";
 /// Those a command can send; other `works.` events are news.
-const VERBS: [&str; 7] = ["status", "request", "pause", "resume", "stop", "hold", "standing"];
+const VERBS: [&str; 9] = ["status", "request", "pause", "resume", "stop", "hold", "standing", "export", "import"];
 
 enum Job {
     /// From a window.

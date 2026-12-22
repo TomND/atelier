@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use canvas_model::todos::{Actor, ActorKind, Ctx, Level, NewTodo, TodoBook, TodoEvent, TodoOp, Via};
 use canvas_model::works::keeper::asks::Asks;
@@ -19,6 +19,7 @@ use canvas_model::works::keeper::spec::{AlertKind, EngineFile, Program, Watch};
 use canvas_model::works::keeper::standing::{self, LogLine, Standing, StandingAction};
 use canvas_model::works::keeper::state::{Act, Effect, Facts, KeeperState, Role, RunFact, RunRec, Stop, What};
 use canvas_model::works::keeper::trust::{Approval, effective, files_to_hash, fingerprint, parts};
+use canvas_model::works::keeper::watched::{self, FileAct};
 use canvas_model::works::keeper::{Clock, KEEPER, file};
 use canvas_model::works::ops::StandingAct;
 use canvas_model::works::{Ask, ControlAct, Finding, NewAsk, Op};
@@ -153,7 +154,7 @@ impl Looks {
 /// The file of the factory, as it was read last.
 #[derive(Default)]
 struct Live {
-    stamp: Option<(std::time::SystemTime, u64)>,
+    stamp: Option<Stamp>,
     file: Option<EngineFile>,
     findings: Vec<Finding>,
     /// Why the file of now is not used.
@@ -301,7 +302,7 @@ impl World {
                 self.with_standing(done)??;
                 told("Done.")
             }
-            Op::Control { act: ControlAct::Named { .. }, .. } => Err("this version cannot use a control of the file yet".into()),
+            Op::Control { act: ControlAct::Named { id }, .. } => self.named(id).map(|text| (text, None)),
             Op::Control { act: ControlAct::EndEmergency, .. } => {
                 for dir in [super::root(&self.home), self.dir.clone()] {
                     match std::fs::remove_file(dir.join(super::STOP)) {
@@ -317,6 +318,50 @@ impl World {
             Op::Offer { kind, accept, .. } => Ok((String::new(), Some(Act::Offer { kind: kind.clone(), accept: *accept }))),
             _ => Err("this version cannot do that yet".into()),
         }
+    }
+
+    /// A control of the file: it makes or deletes its one approved file.
+    fn named(&self, id: &str) -> Result<String, String> {
+        let file = self.live_file()?;
+        let approval = self.trust.get()?.ok_or("nobody approved this factory yet")?;
+        let (path, make) = match watched::control(&file.base, &approval, id)? {
+            FileAct::Create(path) => (path, true),
+            FileAct::Delete(path) => (path, false),
+        };
+        let full = within(&self.folder, &path)?;
+        let done = if make { std::fs::File::options().write(true).create_new(true).open(&full).map(drop) } else { std::fs::remove_file(&full) };
+        match done {
+            Ok(()) => Ok(format!("{path} is {}.", if make { "made" } else { "deleted" })),
+            Err(e) if make && e.kind() == io::ErrorKind::AlreadyExists => Ok(format!("{path} is there already.")),
+            Err(e) if !make && e.kind() == io::ErrorKind::NotFound => Ok(format!("{path} is gone already.")),
+            Err(e) => Err(format!("{path} cannot be {}: {e}", if make { "made" } else { "deleted" })),
+        }
+    }
+
+    /// The status file of the program that runs this factory, when a person
+    /// approved that another program does.
+    pub fn watches(&self) -> Result<Option<String>, String> {
+        Ok(self.trust.get()?.and_then(|approval| approval.file.base.status))
+    }
+
+    /// The file that is valid now, for a factory that is only watched.
+    pub fn look_at_file(&self) -> Result<EngineFile, String> {
+        let file = self.live_file()?;
+        let approval = self.trust.get()?;
+        let now = effective(&file, approval.as_ref(), &self.hashes(&file, approval.as_ref(), false)?);
+        *lock(&self.file) = now.file.clone();
+        *lock(&self.different) = now.difference;
+        Ok(now.file)
+    }
+
+    /// The text of the status file and its stamp; `None`: it is as `known`.
+    pub fn status_text(&self, path: &str, known: Option<Stamp>) -> Result<Option<(String, Stamp)>, String> {
+        let full = within(&self.folder, path)?;
+        let stamp = std::fs::metadata(&full).and_then(|meta| Ok((meta.modified()?, meta.len()))).map_err(|e| format!("{path} cannot be read: {e}"))?;
+        if known == Some(stamp) {
+            return Ok(None);
+        }
+        read_text(&full).map(|text| Some((text, stamp))).map_err(|e| format!("{path} cannot be read: {e}"))
     }
 
     /// Exactly the file that the person saw.
@@ -769,6 +814,20 @@ fn read_text(path: &Path) -> Result<String, String> {
 
 const GB: f64 = (1u64 << 30) as f64;
 
+/// The time and the size of a file.
+pub type Stamp = (SystemTime, u64);
+
+/// `path` in `folder`; one that a link leads out of it is refused.
+fn within(folder: &Path, path: &str) -> Result<PathBuf, String> {
+    let full = folder.join(file::inside(path)?);
+    let real = |path: &Path| std::fs::canonicalize(path).map_err(|e| format!("{} cannot be read: {e}", path.display()));
+    let found = match std::fs::symlink_metadata(&full) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => real(full.parent().unwrap_or(folder))?,
+        _ => real(&full)?,
+    };
+    if found.starts_with(real(folder)?) { Ok(full) } else { Err(format!("{path} leads out of the folder of the factory, to {}", found.display())) }
+}
+
 /// The resources that other factories use: equal ids are one resource.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Others {
@@ -1064,6 +1123,46 @@ mod tests {
         assert_eq!(answer(rev).unwrap().0, "Answered.");
         assert_eq!(*lock(&t.desk.events), ["works.answer"]);
         assert!(t.world.asks().unwrap()[0].answer.is_some());
+    }
+
+    #[test]
+    fn a_control_makes_and_deletes_its_one_approved_file() {
+        let t = test("world-control");
+        let folder = t.temp.join("Paint app");
+        let write = |stop: &str| std::fs::write(folder.join(".canvas").join(FILE), format!("name: Paint app\ncontrols:\n  - {{ id: stop, name: Stop, file: {stop}, does: create }}\n  - {{ id: go, name: Go, file: STOP, does: delete }}\n")).unwrap();
+        let press = |id: &str| t.world.op(&Op::Control { factory: String::new(), act: ControlAct::Named { id: id.into() } }, &Actor::human(), 1).map(|(text, act)| (text, act.is_none()));
+        write("STOP");
+        assert!(press("stop").is_err() && !folder.join("STOP").exists(), "nobody approved it");
+        let seen = to_approve(&folder).unwrap().2;
+        t.world.op(&Op::Approve { factory: String::new(), fingerprint: seen }, &Actor::human(), 1).unwrap();
+        for text in ["STOP is made.", "STOP is there already."] {
+            assert_eq!(press("stop"), Ok((text.into(), true)));
+            assert!(folder.join("STOP").is_file());
+        }
+        // Text that another program wrote there stays.
+        std::fs::write(folder.join("STOP"), "why").unwrap();
+        press("stop").unwrap();
+        assert_eq!(std::fs::read_to_string(folder.join("STOP")).unwrap(), "why");
+        for text in ["STOP is deleted.", "STOP is gone already."] {
+            assert_eq!(press("go"), Ok((text.into(), true)));
+        }
+        assert!(press("other").is_err());
+        // Another path is another control.
+        write("todos.json");
+        assert!(press("stop").unwrap_err().contains("not approved") && !folder.join("todos.json").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leads_out_of_the_folder_is_refused() {
+        let temp = Temp::new("world-link");
+        let folder = temp.join("in");
+        std::fs::create_dir_all(temp.join("out")).unwrap();
+        std::fs::create_dir_all(folder.join("sub")).unwrap();
+        std::os::unix::fs::symlink(temp.join("out"), folder.join("link")).unwrap();
+        std::os::unix::fs::symlink(temp.join("out").join("new"), folder.join("file")).unwrap();
+        assert!(within(&folder, "sub/STOP").is_ok());
+        assert!(within(&folder, "link/STOP").is_err() && within(&folder, "file").is_err() && within(&folder, "../out").is_err());
     }
 
     #[test]
