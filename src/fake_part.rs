@@ -38,14 +38,15 @@ fn append(file: &Path, line: &str) -> Result<()> {
     std::fs::File::options().create(true).append(true).open(file)?.write_all(format!("{line}\n").as_bytes()).with_context(|| file.display().to_string())
 }
 
-/// One step for each goal and request that has none yet; with `merge` a second
+/// One step for each goal and request that has none yet, as far as a plan has
+/// room (12 steps); with `merge` a second
 /// one that waits for it and needs a yes. All that is planned is in `known`.
 fn plan(known: &Path, text: &str, merge: bool) -> Result<Value> {
     let planned = std::fs::read_to_string(known).unwrap_or_default();
     let mut steps: Vec<Value> = Vec::new();
     for open in text.lines().filter_map(|line| serde_json::from_str::<Value>(line.strip_prefix("- ")?).ok()) {
         let (Some(id), Some(level)) = (open["id"].as_str(), open["level"].as_str()) else { continue };
-        if !matches!(level, "goal" | "request") || open["in_review"] == true || planned.lines().any(|line| line == id) || steps.len() > 10 {
+        if !matches!(level, "goal" | "request") || open["in_review"] == true || planned.lines().any(|line| line == id) || steps.len() > 10 - usize::from(merge) {
             continue;
         }
         let title = open["title"].as_str().unwrap_or_default();

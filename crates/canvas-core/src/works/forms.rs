@@ -52,6 +52,8 @@ pub enum What {
     Note(String),
     Round,
     Goal,
+    /// The handover file of another engine.
+    TakeOver,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -115,6 +117,11 @@ impl Form {
     pub fn goal() -> Form {
         let fields = vec![entry("Goal", "What a person can do then", ""), entry("Done when", "One line that can be proven", ""), entry("and", "", ""), entry("and", "", "")];
         Form::new(What::Goal, "New goal", "Agents work on it. Each line of \"done when\" needs a proof.", fields, "Make the goal")
+    }
+
+    pub fn take_over() -> Form {
+        let text = "The factory goes on where another engine ended. It is paused after that, and you look at it first.";
+        Form::new(What::TakeOver, "Take over from another engine", text, vec![entry("Its handover file", "The path on this computer", "")], "Read it")
     }
 
     fn value(&self, i: usize) -> String {
@@ -209,13 +216,27 @@ fn submit(app: &mut App, form: &mut Form) -> Outcome {
                 What::NotRight(_) => "Say what is not right.",
                 What::Note(_) => "Write what you see.",
                 What::Goal => "Write the goal.",
+                What::TakeOver => "Which file?",
                 _ => "Write something first.",
             }
             .into(),
         );
         return Outcome::Keep;
     }
+    if form.what == What::TakeOver {
+        return match handover(&factory, &first, data::now(app)) {
+            Ok(confirm) => {
+                super::confirm(app, confirm);
+                Outcome::Close
+            }
+            Err(why) => {
+                form.error = Some(why);
+                Outcome::Keep
+            }
+        };
+    }
     let sent = match &form.what {
+        What::TakeOver => false,
         What::NeedNote(need) => {
             if first.trim().is_empty() {
                 app.works.notes.remove(need);
@@ -252,6 +273,39 @@ fn submit(app: &mut App, form: &mut Form) -> Outcome {
     }
 }
 
+const MAX_HANDOVER: u64 = 4 << 20;
+
+/// Reads a handover file and says what is in it: only then a person can take
+/// it over, and exactly what was read goes out.
+fn handover(factory: &str, path: &str, now: u64) -> Result<Confirm, String> {
+    let path = std::path::Path::new(path.trim().trim_matches('"'));
+    let meta = std::fs::metadata(path).map_err(|e| format!("This file cannot be read: {e}"))?;
+    if !meta.is_file() || meta.len() > MAX_HANDOVER {
+        return Err("This is not a handover file.".into());
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("This file cannot be read: {e}"))?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| "This is not a handover file: it is not JSON.")?;
+    let (from, of) = (value["from"].as_str().unwrap_or_default(), value["factory"].as_str().unwrap_or_default());
+    if value["format"].as_u64().is_none() || of.is_empty() {
+        return Err("This is not a handover file: it names no factory.".into());
+    }
+    let count = |name: &str| value[name].as_array().map_or(0, Vec::len);
+    let made = match value["at_ms"].as_u64().filter(|at| *at > 0) {
+        Some(at) => format!("Made: {} ago", crate::paths::format_age(at, now)),
+        None => "Made: not known".into(),
+    };
+    let lines = vec![
+        path.display().to_string(),
+        format!("Factory in the file: {of}"),
+        format!("From: {}", if from.is_empty() { "not known" } else { from }),
+        made,
+        format!("Pieces of work: {} · loops: {}", count("items"), count("loops")),
+        String::new(),
+        "This factory takes them over and is paused. It starts nothing until you resume it.".into(),
+    ];
+    Ok(Confirm::new("Take this over?", lines, "Take over", Action::Send(Op::TakeOver { factory: factory.to_owned(), handover: value })))
+}
+
 /// A request that the service refused or did not answer: its words come
 /// back, with the reason.
 pub(super) fn give_back(app: &mut App, pending: &super::send::Pending, why: &str) {
@@ -279,7 +333,16 @@ pub(super) fn give_back(app: &mut App, pending: &super::send::Pending, why: &str
 /// Words that came back show when nothing else is open: never on top of
 /// something the person does now, and never lost.
 pub(super) fn show_kept(app: &mut App) {
-    if app.works.kept.is_empty() || !app.modals.is_empty() {
+    if !app.modals.is_empty() {
+        return;
+    }
+    if !app.works.said.is_empty() {
+        let (ok, text) = app.works.said.remove(0);
+        super::info(app, if ok { "Done" } else { "Not done" }, text.lines().map(str::to_owned).collect());
+        app.needs_draw = true;
+        return;
+    }
+    if app.works.kept.is_empty() {
         return;
     }
     if let Some(at) = app.works.kept.iter().position(|f| app.works.factory(&f.factory).is_some()) {

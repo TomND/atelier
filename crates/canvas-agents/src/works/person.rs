@@ -499,7 +499,7 @@ mod tests {
             Op::RoundStart { .. } | Op::RoundNote { .. } | Op::RoundEnd { .. } | Op::PinTile { .. } | Op::LoopFeedback { .. } => "person.json",
             // The todo book, or asks.json for a choice; then the engine.
             Op::Undo { .. } => "the todo book",
-            Op::Loop { .. } | Op::Control { .. } | Op::Offer { .. } | Op::Queue { .. } => "state.json",
+            Op::Loop { .. } | Op::Control { .. } | Op::Offer { .. } | Op::Queue { .. } | Op::TakeOver { .. } => "state.json",
             Op::Connect { .. } | Op::Disconnect { .. } => "factories.json",
             Op::Approve { .. } => "approval.json",
             Op::Standing { .. } => "standing.json",

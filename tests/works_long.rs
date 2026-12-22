@@ -19,8 +19,8 @@ use serde_json::json;
 
 const ALL: [&str; 3] = ["software", "todo-bot", "notes-digest"];
 /// Told on each day: a software request is three runs, one of the bot one.
-const SOFTWARE: usize = 26;
-const BOT: usize = 60;
+const SOFTWARE: usize = 30;
+const BOT: usize = 72;
 /// How often the bot's loop is due on a day.
 const ROUNDS: usize = 20;
 const MB: u64 = 1 << 20;
@@ -34,7 +34,7 @@ struct Seen {
     /// Briefs by title: the ids of their reports.
     briefs: BTreeMap<String, BTreeSet<String>>,
     digests: BTreeSet<String>,
-    asked: BTreeSet<String>,
+    asked: BTreeMap<String, Instant>,
     wrong: BTreeSet<String>,
 }
 
@@ -58,13 +58,21 @@ fn work(window: &mut Window, seen: &mut Seen) {
         }
         for ready in &factory.ready {
             // One verdict for each: the page still shows it until the next one comes.
-            if seen.judged.entry(ready.title.clone()).or_default().insert(ready.id.clone()) {
+            let now = Instant::now();
+            if seen.judged.entry(ready.title.clone()).or_default().insert(ready.id.clone()) || seen.asked.get(&ready.id).is_some_and(|at| at.elapsed() > Duration::from_secs(20)) {
+                seen.asked.insert(ready.id.clone(), now);
                 window.todo(json!({ "op": "verdict", "id": ready.id, "verdict": "good" }));
             }
         }
         for need in &factory.needs {
-            if !seen.asked.insert(format!("{}:{}:{}", factory.group, need.id, need.rev)) {
+            // One answer; again when the question still stands after a while (an
+            // answer can be lost with a damaged file).
+            let key = format!("{}:{}:{}", factory.group, need.id, need.rev);
+            if seen.asked.get(&key).is_some_and(|at| at.elapsed() < Duration::from_secs(20)) {
                 continue;
+            }
+            if seen.asked.insert(key, Instant::now()).is_some() {
+                println!("    asked again: {} {:?}", factory.group, need.title);
             }
             match need.kind {
                 NeedKind::Proposal => window.todo(json!({ "op": "accept", "id": need.todo })),

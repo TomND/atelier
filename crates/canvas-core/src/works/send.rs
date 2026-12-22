@@ -167,20 +167,31 @@ pub fn send_todo(app: &mut App, factory: &str, subject: &str, op: TodoOp) -> boo
     true
 }
 
+/// A notice has one line: more goes into a dialog with all of it (what still
+/// runs after a stop, what a handover did not have).
+fn long(message: &str) -> bool {
+    message.trim().lines().count() > 1 || message.chars().count() > 110
+}
+
 /// The service's answer to a request of this window.
 pub(crate) fn on_answer(app: &mut App, request: &str, ok: bool, message: &str) {
     let late = app.works.unanswered.remove(request).is_some() && !app.works.pending.contains_key(request);
     if late {
         // The person was told that nothing came: now it is known.
-        let said = super::rows::clean(message);
+        let said = message.trim();
         let head = if ok { "The service did what you sent before." } else { "The service refused what you sent before." };
-        app.notify(format!("{head} {said}").trim_end().to_owned(), !ok);
+        let text = format!("{head} {said}").trim_end().to_owned();
+        if long(&text) {
+            app.works.said.push((ok, text));
+        } else {
+            app.notify(super::rows::clean(&text), !ok);
+        }
         app.needs_draw = true;
         return;
     }
     let Some(pending) = app.works.pending.get_mut(request) else { return };
     app.needs_draw = true;
-    let message = super::rows::clean(message);
+    let (whole, message) = (message.to_owned(), super::rows::clean(message));
     if ok {
         pending.done = Some(Instant::now());
         match &pending.what {
@@ -190,11 +201,17 @@ pub(crate) fn on_answer(app: &mut App, request: &str, ok: bool, message: &str) {
             }
             _ => {}
         }
-        if !message.is_empty() {
+        if long(&whole) {
+            app.works.said.push((true, whole));
+        } else if !message.is_empty() {
             app.notify(message, false);
         }
     } else if let Some(pending) = app.works.pending.remove(request) {
-        app.notify(if message.is_empty() { "The service refused it.".into() } else { message.clone() }, true);
+        if long(&whole) {
+            app.works.said.push((false, whole));
+        } else {
+            app.notify(if message.is_empty() { "The service refused it.".into() } else { message.clone() }, true);
+        }
         forms::give_back(app, &pending, &message);
     }
 }

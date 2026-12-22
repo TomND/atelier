@@ -205,6 +205,41 @@ fn a_standing_approval_is_granted_with_its_scope_and_its_end() {
 }
 
 #[test]
+fn a_long_answer_shows_all_of_it() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    run(&mut app, Action::StopNow(true));
+    let request = ops(&sent)[0].1.clone();
+    answer(&mut app, &request, false, "It is not stopped yet.\nStill there: the process 4711 (paintd)\nStill there: the process 4712 (node)");
+    tick(&mut app);
+    let text = screen(&mut app, 120, 40);
+    assert!(["Not done", "It is not stopped yet.", "4711 (paintd)", "4712 (node)"].iter().all(|part| text.contains(part)), "{text}");
+}
+
+#[test]
+fn a_handover_is_read_shown_and_then_sent() {
+    let file = std::env::temp_dir().join(format!("cc-handover-{}.json", uuid::Uuid::new_v4()));
+    let given = serde_json::json!({ "format": 1, "factory": "Paint app", "from": "the old program", "items": [{ "id": "PNT-1" }], "loops": [] });
+    std::fs::write(&file, given.to_string()).unwrap();
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    let give = |app: &mut App, path: &str| {
+        run(app, Action::TakeOver);
+        type_(app, path);
+        key(app, KeyCode::Enter);
+        screen(app, 120, 40)
+    };
+    assert!(give(&mut app, "no such file").contains("cannot be read"));
+    app.modals.clear();
+    let text = give(&mut app, &file.display().to_string());
+    assert!(text.contains("From: the old program") && text.contains("Pieces of work: 1") && ops(&sent).is_empty(), "{text}");
+    // What was read goes out, also when the file changed after that.
+    std::fs::remove_file(&file).unwrap();
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    let op = ops(&sent)[0].0.clone();
+    assert_eq!((op["op"].as_str(), &op["handover"]), (Some("take_over"), &given));
+}
+
+#[test]
 fn a_question_shows_its_whole_reason() {
     let mut ask = need("ask-1", NeedKind::Approve);
     ask.reason = format!("{}and then it deletes all of it.", "word ".repeat(150));
