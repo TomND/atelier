@@ -184,6 +184,7 @@ impl Factory {
         let log = std::fs::read_to_string(todos_cli::todos_dir(&self.instance.home, CANVAS).join("log.jsonl")).unwrap_or_default();
         let mut lines: Vec<String> = log.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).filter(|line| line["key"].as_str().is_some_and(|key| !key.is_empty())).map(|line| format!("{} {}", line["key"], line["op"])).collect();
         let all = lines.len();
+        assert!(all > 0, "{what}: no line of the Keeper\n{log}");
         lines.sort();
         lines.dedup();
         assert_eq!(lines.len(), all, "{what}\n{log}");
