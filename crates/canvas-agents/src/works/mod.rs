@@ -11,6 +11,7 @@ pub mod input;
 pub mod lock;
 pub mod runner;
 pub mod secrets;
+pub mod sources;
 pub mod spawn;
 pub mod store;
 mod tree;
