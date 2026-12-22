@@ -147,6 +147,16 @@ fn from_the_approval_on_the_page_to_good() {
     window.conn.tx.send(ClientMsg::Routing { json: routing.to_string() }).unwrap();
     window.send(json!({ "action": "todos", "op": { "op": "add_board", "name": "Paint", "prefix": "PNT", "parent": null, "groups": ["g1"], "x": null, "y": null } }));
 
+    // A round needs no factory.
+    window.until("the group", |page| page.factories.first().map(|_| ()));
+    let factory = key(CANVAS, "g1");
+    let (ok, message) = window.op(json!({ "op": "round_start", "factory": factory, "title": "First look" }));
+    assert!(ok, "{message}");
+    let round = window.factory("the round", |page| page.rounds.iter().find(|round| round.title == "First look").cloned());
+    let (ok, message) = window.op(json!({ "op": "round_end", "factory": factory, "round": round.id }));
+    assert!(ok, "{message}");
+    window.factory("the end of the round", |page| page.rounds.is_empty().then_some(()));
+
     // The group shows what its file asks for, and nothing runs before a yes.
     let offer = window.until("the file on the page", |page| page.unconnected.iter().find(|one| one.group == "g1" && !one.fingerprint.is_empty()).cloned());
     assert!(offer.parts.iter().any(|part| part.contains("builder") && part.contains("claude")), "{:?}", offer.parts);
@@ -173,7 +183,6 @@ fn from_the_approval_on_the_page_to_good() {
     window.factory("the factory", |page| (page.source == PageSource::Engine && page.state == RunState::Idle && page.name == "Paint app").then_some(()));
     assert!(window.page.unconnected.is_empty());
 
-    let factory = key(CANVAS, "g1");
     let (ok, message) = window.op(json!({ "op": "tell", "factory": factory, "kind": "task", "text": "Make the fence blue" }));
     assert!(ok, "{message}");
     // Planned, built, and asked: the worker's own word is not enough.
