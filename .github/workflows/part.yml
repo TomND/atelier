@@ -3,7 +3,8 @@
 # [mac], on Linux when it has [linux]. [selftest] also builds the release and
 # runs the end-to-end self-test on each of these systems, [gui] the GUI's
 # self-test and its parity suite on Windows ([selftest] with [linux] runs the
-# parity suite on X11 too). Each has an instance and a home
+# parity suite on X11 too). [faults] repeats the fault tests of the factories.
+# Each has an instance and a home
 # folder of its own, only on the runner. The full suite (ci.yml) runs on the
 # branch that joins the parts.
 name: part
@@ -62,6 +63,11 @@ jobs:
         if: matrix.what == 'test'
         timeout-minutes: 40
         run: cargo test --workspace --no-fail-fast
+      - name: fault tests four more times
+        if: ${{ matrix.what == 'test' && contains(github.event.head_commit.message, '[faults]') }}
+        timeout-minutes: 15
+        shell: bash
+        run: for i in 1 2 3 4; do cargo test --test works_faults || exit 1; done
       # The one real entry in a scheduler, with a name of its own; the test
       # removes it again.
       - name: watch entry in the Task Scheduler
@@ -160,6 +166,11 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 40
         run: cargo test --workspace --no-fail-fast
+      - name: fault tests four more times
+        if: ${{ contains(github.event.head_commit.message, '[faults]') }}
+        timeout-minutes: 15
+        shell: bash
+        run: for i in 1 2 3 4; do cargo test --test works_faults || exit 1; done
       - name: watch entry in launchd
         if: ${{ !cancelled() }}
         timeout-minutes: 8
@@ -212,6 +223,11 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 40
         run: cargo test --workspace --no-fail-fast
+      - name: fault tests four more times
+        if: ${{ contains(github.event.head_commit.message, '[faults]') }}
+        timeout-minutes: 15
+        shell: bash
+        run: for i in 1 2 3 4; do cargo test --test works_faults || exit 1; done
       - name: watch entry in systemd and in cron
         if: ${{ !cancelled() }}
         timeout-minutes: 15
