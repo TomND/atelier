@@ -15,7 +15,7 @@ use crate::app::{App, CanvasHit};
 use crate::dialogs::Action;
 use crate::doc::{Group, Node, NodeKind};
 use crate::levels::Level;
-use crate::paint::{self, ACCENT, ATTENTION, FINISHED, GRAY, MUTED, NEGATIVE, PANEL, TEXT, bold, fg, text_width};
+use crate::paint::{self, ACCENT, ATTENTION, FINISHED, GRAY, LOOP, MUTED, NEGATIVE, PANEL, TEXT, bold, fg, text_width};
 use crate::paths::format_age;
 use crate::status::Status;
 use crate::view::{RenderMode, WRect};
@@ -100,6 +100,8 @@ pub struct BoxFact {
     pub id: String,
     pub name: String,
     pub status: Status,
+    /// It repeats on a schedule that is active now ([`App::node_loop`]).
+    pub looping: bool,
 }
 
 /// What is known of a group: a factory's page, or only its boxes.
@@ -330,6 +332,13 @@ impl Facts<'_> {
         Some(Line { wide: joined(items), short: Some((worst.glyph(), n.to_string(), fg(loop_color(worst)))), action: self.open(target) })
     }
 
+    /// The boxes that repeat: near, each has its own ↻.
+    fn looping_line(&self) -> Option<Line> {
+        let n = self.boxes.iter().filter(|b| b.looping).count();
+        let style = fg(LOOP);
+        (n > 0).then(|| Line { wide: vec![(format!("↻ {n} looping"), style)], short: Some(("↻", n.to_string(), style)), action: None })
+    }
+
     fn boxes_line(&self) -> Option<Line> {
         // (rank, mark, word, colour, how many); those that wait have their own row.
         let mut kinds: Vec<(&'static str, &'static str, Color, usize)> = Vec::new();
@@ -373,8 +382,10 @@ impl Facts<'_> {
         let fresh = news == News::Fresh;
         let mut out: Vec<Option<Line>> = vec![self.needs_line(&news), self.emergency_line(), self.news_line(&news)];
         if fresh {
-            out.extend([self.stages_line(), self.goals_line(), self.loops_line(cols)]);
+            out.extend([self.stages_line(), self.goals_line()]);
         }
+        // A factory's loops with their states, else the boxes that loop.
+        out.push(self.loops_line(cols).filter(|_| fresh).or_else(|| self.looping_line()));
         out.push(self.boxes_line());
         if self.passive > 0 {
             let text = format!("◎ {} passive", self.passive);
@@ -404,8 +415,16 @@ impl Line {
 
 /// What a tile says in `rows` rows of `cols` cells: what needs the person
 /// first, so it is the last thing that goes when the tile is small.
+/// "nothing needs you" gives its row to a fact when there is no room for all.
 pub fn tile_rows(facts: &Facts, cols: u16, rows: u16) -> Vec<CardRow> {
-    facts.lines(cols as usize).into_iter().filter_map(|l| l.row(cols)).take(rows as usize).collect()
+    let calm = facts.needs() == 0 && facts.needs_line(&facts.news()).is_some();
+    let mut out: Vec<CardRow> = facts.lines(cols as usize).into_iter().filter_map(|l| l.row(cols)).collect();
+    // (Narrow rows have no calm line.)
+    if calm && cols >= NARROW && out.len() > rows as usize {
+        out.remove(0);
+    }
+    out.truncate(rows as usize);
+    out
 }
 
 /// A goal's lane: its runs at work.
@@ -574,6 +593,7 @@ pub fn frame_rows(facts: &Facts, cols: u16, rows: u16) -> Vec<CardRow> {
             l.wide.insert(0, ("↻ ".into(), fg(TEXT)));
             l
         })
+        .or_else(|| facts.looping_line())
         .and_then(|l| l.row(cols))
         .into_iter()
         .collect();
@@ -613,6 +633,9 @@ fn outline_rows(facts: &Facts, cols: u16, rows: u16) -> Vec<CardRow> {
     }
     let n = facts.boxes.len() + facts.shelf.agents;
     wide.push((boxes_text(n), fg(GRAY)));
+    if let Some(loops) = facts.looping_line() {
+        wide.extend(loops.wide);
+    }
     let short = if needs > 0 { ("◆", needs.to_string(), bold(ATTENTION)) } else { ("▢", n.to_string(), fg(GRAY)) };
     let line = Line { wide: joined(wide), short: Some(short), action: facts.open(PageTarget::None) };
     line.row(cols).into_iter().take(rows as usize).collect()
@@ -835,7 +858,7 @@ impl App {
                 continue;
             }
             facts.passive += usize::from(node.kind == NodeKind::Session && node.passive.is_some());
-            facts.boxes.push(BoxFact { id: node.id.clone(), name: node.name.clone(), status: self.node_status(node) });
+            facts.boxes.push(BoxFact { id: node.id.clone(), name: node.name.clone(), status: self.node_status(node), looping: self.node_loop(node).is_some() });
         }
         facts
     }
@@ -854,7 +877,7 @@ mod tests {
     }
 
     fn boxed(id: &str, status: Status) -> BoxFact {
-        BoxFact { id: id.into(), name: id.into(), status }
+        BoxFact { id: id.into(), name: id.into(), status, looping: false }
     }
 
     /// An invented factory: two stages, three goals, five runs, five loops.
@@ -948,6 +971,32 @@ mod tests {
         let f = Facts { boxes: vec![boxed("a", Status::Working), boxed("b", Status::Waiting), boxed("c", Status::Working), boxed("d", Status::Stopped)], passive: 1, ..Default::default() };
         assert_eq!(texts(&tile_rows(&f, 30, 6)), ["◆ 1 needs you", "▶ 2 working · ○ 1 quiet", "◎ 1 passive"]);
         assert_eq!(texts(&tile_rows(&f, 6, 6)), ["◆1", "▶2", "◎1"]);
+    }
+
+    /// Near, a looping box has its own ↻: the tile, the frame and the outline that stand for it say it too.
+    #[test]
+    fn looping_boxes_are_counted_where_they_are_not_drawn() {
+        fn looped(id: &str) -> BoxFact {
+            BoxFact { looping: true, ..boxed(id, Status::Idle) }
+        }
+        fn of(page: &FactoryPage) -> Facts<'_> {
+            Facts { boxes: vec![looped("a")], ..facts(page) }
+        }
+        let mut f = Facts { boxes: vec![looped("a"), boxed("b", Status::Idle), looped("c")], ..Default::default() };
+        assert_eq!(texts(&tile_rows(&f, 30, 6)), ["nothing needs you", "↻ 2 looping", "○ 3 quiet"]);
+        // A low tile: the calm line goes first, what needs you never.
+        assert_eq!(texts(&tile_rows(&f, 30, 1)), ["↻ 2 looping"]);
+        assert_eq!(texts(&tile_rows(&f, 6, 1)), ["↻2"]);
+        assert_eq!(texts(&outline_rows(&f, 30, 1)), ["3 boxes · ↻ 2 looping"]);
+        f.boxes.push(boxed("d", Status::Waiting));
+        assert_eq!(texts(&tile_rows(&f, 30, 2)), ["◆ 1 needs you", "↻ 2 looping"]);
+        // A factory's own loops say more; without them, or with old status, the boxes do.
+        let page = paint_app();
+        assert!(!texts(&tile_rows(&of(&page), 30, 9)).iter().any(|t| t.contains("looping")));
+        for page in [FactoryPage { loops: Vec::new(), ..paint_app() }, FactoryPage { fresh: Fresh::Unknown, ..paint_app() }] {
+            assert!(texts(&tile_rows(&of(&page), 30, 9)).contains(&"↻ 1 looping".to_owned()));
+            assert!(texts(&frame_rows(&of(&page), 60, 9)).contains(&"↻ 1 looping".to_owned()));
+        }
     }
 
     #[test]

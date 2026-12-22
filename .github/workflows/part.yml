@@ -1,6 +1,10 @@
 # A fast check for the branches of one part of a large change (`factory-*`):
 # clippy and the tests on Windows, and on macOS when the commit message has
-# [mac]. The full suite (ci.yml) runs on the branch that joins the parts.
+# [mac], on Linux when it has [linux]. [selftest] also builds the release and
+# runs the end-to-end self-test on each of these systems, [gui] the GUI's
+# self-test and its parity suite on Windows. Each has an instance and a home
+# folder of its own, only on the runner. The full suite (ci.yml) runs on the
+# branch that joins the parts.
 name: part
 
 on:
@@ -19,6 +23,7 @@ env:
   ZIG_VERSION: "0.17.0"
   ZIG_SHA256: "b5663f69581dcf391293fbf16c06cb80d81d806545ce618b4d0bab7f0eb8c428"
   ZIG_SHA256_MACOS: "b607e9b9234790a008116ae5bdb71c6243b84b9fb42a53a9e70fde41c06c536a"
+  ZIG_SHA256_LINUX: "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026"
 
 jobs:
   windows:
@@ -71,10 +76,52 @@ jobs:
           name: snapshots
           path: snapshots.patch
 
+  windows-selftest:
+    if: contains(github.event.head_commit.message, '[selftest]') || contains(github.event.head_commit.message, '[gui]')
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: part-selftest
+          cache-on-failure: true
+      - id: cache
+        uses: actions/cache@v6
+        with:
+          path: target/ghostty
+          key: ghostty-${{ hashFiles('crates/ghostty-vt-sys/vendor/CHECKSUMS.sha256') }}
+      - name: build libghostty-vt
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\zig.zip"
+          Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/zig-x86_64-windows-$env:ZIG_VERSION.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $env:ZIG_SHA256) { throw "Zig checksum mismatch" }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          $env:ZIG = "$env:RUNNER_TEMP\zig-x86_64-windows-$env:ZIG_VERSION\zig.exe"
+          cargo xtask build-ghostty
+      - name: release build
+        id: build
+        run: cargo build --release
+      - name: TUI self-test
+        if: contains(github.event.head_commit.message, '[selftest]')
+        timeout-minutes: 20
+        run: target\release\atelier.exe selftest
+      # Offscreen on WARP, as in ci.yml.
+      - name: GUI self-test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(github.event.head_commit.message, '[gui]') }}
+        timeout-minutes: 20
+        run: target\release\atelier.exe selftest --client gui
+      - name: GUI parity suite
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && contains(github.event.head_commit.message, '[gui]') }}
+        timeout-minutes: 30
+        run: target\release\atelier.exe selftest --client gui --parity
+
   macos:
     if: contains(github.event.head_commit.message, '[mac]')
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 100
     env:
       ATELIER_SECRETS: file
     steps:
@@ -103,3 +150,53 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 40
         run: cargo test --workspace --no-fail-fast
+      - name: TUI self-test
+        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[selftest]') }}
+        timeout-minutes: 40
+        run: |
+          cargo build --release
+          target/release/atelier selftest
+
+  linux:
+    if: contains(github.event.head_commit.message, '[linux]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      ATELIER_SECRETS: file
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: part-linux
+          cache-on-failure: true
+      - id: cache
+        uses: actions/cache@v6
+        with:
+          path: target/ghostty
+          key: part-ghostty-linux-${{ hashFiles('crates/ghostty-vt-sys/vendor/CHECKSUMS.sha256') }}
+      - name: build libghostty-vt
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          curl -sSfL "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz" -o "$RUNNER_TEMP/zig.tar.xz"
+          echo "$ZIG_SHA256_LINUX  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          ZIG="$RUNNER_TEMP/zig-x86_64-linux-$ZIG_VERSION/zig" cargo xtask build-ghostty --target x86_64-unknown-linux-gnu
+      - name: system packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends pkg-config libssl-dev \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libvulkan-dev mesa-vulkan-drivers libfontconfig1-dev xvfb xauth xclip
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 40
+        run: cargo test --workspace --no-fail-fast
+      # Copy and paste use the X11 clipboard (xclip) of a virtual display.
+      - name: TUI self-test
+        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[selftest]') }}
+        timeout-minutes: 40
+        run: |
+          cargo build --release
+          xvfb-run -a target/release/atelier selftest
