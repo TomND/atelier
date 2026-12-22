@@ -1,6 +1,6 @@
 # vms-panel (130x40 cells)
 ## cells (the TUI screen)
- ◆ Atelier   ◫  ✎  ☑  ◈    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ☁ VMs 1   ▢ Single   Show all nodes   −   +   N   ?   ⏻ Quit
+ ◆ Atelier   ◫  ✎  ☑  ◈    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ☁ VMs 1   ▢ Single   Show all nodes   −   +   ?   ⏻ Quit
     SESSIONS                     │▌·     ·     ·     ·     ·     ·     ·     │┌──────────────────────────────────────────────────┐
 ▌▤  / filter…                    │  ╭ ☁ Fix the flaky test ──────╮           ││ ☁ VMs                                            │
                                  │  │ ■ stopped                  │           ││ Pack       contoso (provider aca)                │
