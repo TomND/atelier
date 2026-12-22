@@ -327,7 +327,10 @@ pub fn calm(page: &FactoryPage, now: u64) -> Calm {
         }
     });
     // An old count is not a fact of now.
-    let sub = if news == News::Fresh { facts.next().unwrap_or(summary) } else { String::new() };
+    let sub = match news {
+        News::Fresh => facts.next().unwrap_or(if page.todos_unknown { String::new() } else { summary }),
+        _ => String::new(),
+    };
 
     let handled_total = total(page.handled.len(), page.handled_total);
     let no_proof = page.handled.iter().filter(|h| h.proof.trim().is_empty()).count();
@@ -548,6 +551,18 @@ mod tests {
         assert_eq!(with(LinkState::Unknown, 990_000), News::Unknown);
         assert_eq!(with(LinkState::Bad, 0), News::Unknown, "never seen: no age is told");
         assert_eq!(with(LinkState::Ok, 0), News::Unknown);
+    }
+
+    #[test]
+    fn what_was_not_read_is_never_nothing() {
+        let p = FactoryPage { todos_unknown: true, gaps: vec!["The todo book cannot be read.".into()], summary: "All requests are done.".into(), ..page() };
+        let c = calm(&p, 0);
+        assert_eq!((c.headline.as_str(), c.sub.as_str(), c.goals.as_str()), ("? The todo book cannot be read. What needs you is not fully known.", "", "not known."));
+        let text = brief_markdown(&p, 0, 150);
+        assert!(text.contains("## Needs you\nnot known") && text.contains("## Went wrong\n? The todo book cannot be read."), "{text}");
+        // What is known to be wrong is still said.
+        let c = calm(&FactoryPage { wrong: wrongs(1), ..p }, 0);
+        assert_eq!((c.wrong.len(), c.gaps.len(), c.sub.as_str()), (1, 1, "One thing went wrong."));
     }
 
     #[test]

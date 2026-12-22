@@ -11,12 +11,20 @@
  ✦  Needs you                    │ ? Planner                                                      not known · AI, short
     Goals                        │ ? Workers                                               not known · 3, one task each
  ◈  Loops                        │
-    Rules & skills               │ LAST START AND REPAIRS                    │ BUDGET
- ⇄  Outbox                       │ ✓ A worker stopped: continued     2h ago  │ claude · on hold
-   ▎Health                       │ ✓ Usage limit: waited 22m         6h ago  │ ▇▇▇▇▇▇▇▇▇▇ 100 % used, 5 % kept for you
- ≡                               │                                           │ the limit is reached, for 3h more
-    MADE FROM                    │ RUNS THAT FAILED 2                        │
- ✉   factory.yaml                │ 2 of 410 runs                             │ GUARDS
+    Rules & skills               │ WENT WRONG 23
+ ⇄  Outbox                       │ ✗ The disk is full                                                            1h ago
+   ▎Health                       │ ✗ The check of the main branch fails since 2 days                             2d ago
+ ≡                               │ ✗ 3 loops did not run
+    MADE FROM                    │ ✗ claude: the usage limit is reached                                     again in 3h
+ ✉   factory.yaml                │ ✗ factory.yaml line 12: "limit" is not a number. The last good version is active.
+                                 │ and 18 more that did not fit
+                                 │
+                                 │ LAST START AND REPAIRS                    │ BUDGET
+                                 │ ✓ A worker stopped: continued     2h ago  │ claude · on hold
+                                 │ ✓ Usage limit: waited 22m         6h ago  │ ▇▇▇▇▇▇▇▇▇▇ 100 % used, 5 % kept for you
+                                 │                                           │ the limit is reached, for 3h more
+                                 │ RUNS THAT FAILED 2                        │
+                                 │ 2 of 410 runs                             │ GUARDS
                                  │▎✗ Dark theme          Build · try 2 of 3  │ ! disk        0 GB free · holds new work
                                  │▎  The test "dark grid" fails.             │ ! memory
                                  │                                           │   3 of 4 GB free · holds new work
@@ -26,14 +34,6 @@
                                  │ ▶ The color picker closes too early       │
                                  │   Check · 12m                             │
                                  │ ▶ Broken links                Check · 2m  │
-                                 │
-                                 │
-                                 │
-                                 │
-                                 │
-                                 │
-                                 │
-                                 │
                                  │
                                  │──────────────────────────────────────────────────────────────────────────────────────
                                  │ / Tell the factory: a task, a question or a rule                 Do it now ▾  [Send]

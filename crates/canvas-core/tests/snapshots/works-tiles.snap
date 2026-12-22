@@ -55,7 +55,7 @@
                                  │ │ [Show on the calm view]              │  │ [Show on the calm view]              │
                                  │ └────────────────────────────── 1h ago ┘  └────────────────────────────── 1h ago ┘
                                  │ ┌ "Report of the…" from this factory ──┐  ┌ "NEEDS YOU 3" from this factory ─────┐
-                                 │ │ An HTML page of the factory.         │  │ ! broken.json: It is not JSON (line  │
+                                 │ │ The page is on its way.              │  │ ! broken.json: It is not JSON (line  │
                                  │ │ [Show on the calm view]              │  │ 1).                                  │
                                  │ └────────────────────────────── 1h ago ┘  │ [Show on the calm view]              │
                                  │                                           └────────────────────────────── 1h ago ┘

@@ -15,7 +15,7 @@
  ⇄  Outbox                       │                                                │ [Up one level]
     Health                       │ ■ found · □ nothing · ! failed · ✗ did not     │
  ≡                               │ run                                            │ LAST RESULT
-    MADE FROM                    │                                                │ nothing: all 412 tests pass
+    MADE FROM                    │                                                │ │ nothing: all 412 tests pass
  ✉   factory.yaml                │                                                │
                                  │                                                │ MEASURES
                                  │                                                │ 25.4 ms  ▂▃▁▃▃▄▆▇  limit 28

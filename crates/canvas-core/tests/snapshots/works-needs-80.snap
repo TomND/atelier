@@ -9,10 +9,10 @@
  ⌁  Overview           │ ──────────────────────────────────────────────────────
     Feedback round  ▷3 │ DECIDE
  ✦ ▎Needs you       ◆1 │ Export format: PNG only, or also SVG?
-    Goals              │ The library for SVG adds 2 MB to the app.
+    Goals              │ │ The library for SVG adds 2 MB to the app.
  ◈  Loops           ✗1 │
     Rules & skills     │ [1 PNG only] [2 Both ★ recommended] [Ask back]
- ⇄  Outbox             │ With no answer: PNG only stays. You can undo this.
+ ⇄  Outbox             │ With no answer: "PNG only stays." You can undo this.
     Health             │
  ≡                     │ [Add a note to your answer]
     MADE FROM          │

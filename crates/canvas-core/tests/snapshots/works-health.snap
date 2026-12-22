@@ -8,24 +8,24 @@
     THIS FACTORY                 │ ✓ Planner                                                             ok · AI, short
  ⌁  Overview                     │ ✓ Workers                                                      ok · 3, one task each
     Feedback round            ▷3 │
- ✦  Needs you                 ◆1 │ LAST START AND REPAIRS                    │ BUDGET
-    Goals                        │ ✓ A worker stopped: continued     2h ago  │ claude · normal
- ◈  Loops                     ✗1 │ ✓ Usage limit: waited 22m         6h ago  │ ▇▇▇▇▇▇░░░░ 55 % used, 5 % kept for you
-    Rules & skills               │                                           │
- ⇄  Outbox                       │ RUNS THAT FAILED 2                        │ GUARDS
-   ▎Health                       │ 2 of 410 runs                             │ ✓ disk                       120 GB free
- ≡                               │▎✗ Dark theme          Build · try 2 of 3  │ ! memory
-    MADE FROM                    │▎  The test "dark grid" fails.             │   3 of 4 GB free · holds new work
- ✉   factory.yaml                │                                           │
+ ✦  Needs you                 ◆1 │ WENT WRONG 1
+    Goals                        │▎✗ The nightly check did not run                                          again in 2h
+ ◈  Loops                     ✗1 │
+    Rules & skills               │ LAST START AND REPAIRS                    │ BUDGET
+ ⇄  Outbox                       │ ✓ A worker stopped: continued     2h ago  │ claude · normal
+   ▎Health                       │ ✓ Usage limit: waited 22m         6h ago  │ ▇▇▇▇▇▇░░░░ 55 % used, 5 % kept for you
+ ≡                               │                                           │
+    MADE FROM                    │ RUNS THAT FAILED 2                        │ GUARDS
+ ✉   factory.yaml                │ 2 of 410 runs                             │ ✓ disk                       120 GB free
+                                 │ ✗ Dark theme          Build · try 2 of 3  │ ! memory
+                                 │   The test "dark grid" fails.             │   3 of 4 GB free · holds new work
+                                 │                                           │
                                  │ RUNNING NOW 3                             │
                                  │ ▶ The dark theme hides the grid           │
                                  │   Build · 9m                              │
                                  │ ▶ The color picker closes too early       │
                                  │   Check · 12m                             │
                                  │ ▶ Broken links                Check · 2m  │
-                                 │
-                                 │
-                                 │
                                  │
                                  │
                                  │
