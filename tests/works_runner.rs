@@ -352,24 +352,26 @@ fn the_check_program_reads_the_run_and_can_flag_it() {
 fn a_program_of_never_stop_lives_on() {
     let t = Sandbox::new();
     for (n, how) in ["good", "limit", "kill"].into_iter().enumerate() {
-        let (daemon, plain) = (format!("daemon{n}.txt"), format!("plain{n}.txt"));
-        let sleep = if how == "good" { 3_000 } else { 40_000 };
-        // The worker starts a second one, and that one starts the daemon.
-        let below = json!({"append": t.file(&plain), "sleep_ms": 40_000, "child_program": t.daemon, "child": {"append": t.file(&daemon), "sleep_ms": 40_000}});
+        let (daemon, plain, served) = (format!("daemon{n}.txt"), format!("plain{n}.txt"), format!("served{n}.txt"));
+        let sleep = if how == "good" { 6_000 } else { 40_000 };
+        // The worker starts a second one, that one starts the daemon, and the daemon has a child.
+        let below = json!({"append": t.file(&plain), "sleep_ms": 40_000, "child_program": t.daemon, "child": {"append": t.file(&daemon), "sleep_ms": 40_000, "child_program": t.claude, "child": {"append": t.file(&served), "sleep_ms": 40_000}}});
         let dir = t.prepare_with(json!({"sleep_ms": sleep, "child": below}), |spec| {
             spec.never_stop = vec!["paintd".into()];
             if how == "limit" {
-                spec.limit_ms = 3_000;
+                spec.limit_ms = 6_000;
             }
         });
         t.start(&dir);
-        let (daemon, plain) = (t.process(&daemon), t.process(&plain));
+        let (daemon, plain, served) = (t.process(&daemon), t.process(&plain), t.process(&served));
+        // The runner has seen all of them.
+        std::thread::sleep(Duration::from_millis(2_300));
         if how == "kill" {
             spawn::kill(&dir).unwrap();
         }
         t.wait(&dir);
         t.gone(&plain);
-        assert!(daemon.runs(), "{how}");
+        assert!(daemon.runs() && served.runs(), "{how}: with all that it started");
     }
 }
 
@@ -429,4 +431,215 @@ fn a_program_at_its_limit_is_a_fault_and_no_crash() {
     let t = Sandbox::new();
     let (_, end) = t.run(json!({"print": "You've hit your usage limit", "exit": 1}), |_| {});
     assert_eq!(end, RunFact::Result(Outcome::Fault(Fault::Limit { resets_ms: None }), None, vec![]));
+}
+
+/// Puts a folder in the place of a file: every read of it fails, and not
+/// because nothing is there. Gives the old text for [`readable`].
+fn unreadable(path: &Path) -> Vec<u8> {
+    let text = std::fs::read(path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    std::fs::create_dir(path).unwrap();
+    text
+}
+
+fn readable(path: &Path, text: &[u8]) {
+    std::fs::remove_dir(path).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn unknown(fact: &RunFact) -> bool {
+    matches!(fact, RunFact::Unknown(why) if !why.is_empty())
+}
+
+#[test]
+fn a_claim_that_cannot_be_read_is_a_live_run() {
+    let t = Sandbox::new();
+    let dir = t.prepare(family(&t));
+    t.start(&dir);
+    let agent = t.process("agent.txt");
+    let text = unreadable(&dir.join("claim"));
+    let (fact, kill) = (spawn::look(&dir), spawn::kill(&dir));
+    assert!(unknown(&fact), "{fact:?}");
+    assert!(kill.is_err(), "never Ok without a kill");
+    std::thread::sleep(Duration::from_millis(2_500));
+    assert!(agent.runs(), "the runner does not stop because of a bad read");
+    readable(&dir.join("claim"), &text);
+    assert!(matches!(spawn::look(&dir), RunFact::Live(_)));
+    spawn::kill(&dir).unwrap();
+    assert!(!agent.runs());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_that_another_program_locks_is_a_live_run() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let t = Sandbox::new();
+    let dir = t.prepare(family(&t));
+    t.start(&dir);
+    let agent = t.process("agent.txt");
+    for file in ["claim", "run.json"] {
+        let lock = std::fs::File::options().read(true).share_mode(0).open(dir.join(file)).unwrap();
+        let (fact, kill) = (spawn::look(&dir), spawn::kill(&dir));
+        assert!(kill.is_err() && agent.runs(), "{file}");
+        assert!(unknown(&fact) || file == "run.json" && matches!(fact, RunFact::Live(_)), "{file}: {fact:?}");
+        drop(lock);
+    }
+    spawn::kill(&dir).unwrap();
+    assert!(!agent.runs());
+}
+
+#[test]
+fn a_result_that_cannot_be_read_is_no_dead_run() {
+    let t = Sandbox::new();
+    let (dir, end) = t.run(json!({}), |_| {});
+    assert!(good()(&end));
+    let text = unreadable(&dir.join("result.json"));
+    assert!(unknown(&spawn::look(&dir)), "{:?}", spawn::look(&dir));
+    readable(&dir.join("result.json"), &text);
+    assert!(good()(&spawn::look(&dir)));
+}
+
+#[test]
+fn a_claim_that_is_deleted_ends_its_worker_and_lets_no_second_one_start() {
+    let t = Sandbox::new();
+    let dir = t.prepare(family(&t));
+    t.start(&dir);
+    let (agent, child) = (t.process("agent.txt"), t.process("child.txt"));
+    std::fs::remove_file(dir.join("claim")).unwrap();
+    assert!(!matches!(spawn::look(&dir), RunFact::Unclaimed | RunFact::Void | RunFact::Dead), "it still works");
+    t.start(&dir);
+    t.gone(&agent);
+    t.gone(&child);
+    assert!(matches!(t.wait(&dir), RunFact::Result(Outcome::Interrupted, ..) | RunFact::Dead));
+    std::thread::sleep(Duration::from_millis(1_000));
+    assert_eq!(t.lines("agent.txt").len(), 1);
+}
+
+#[test]
+fn an_emptied_folder_ends_its_worker() {
+    let t = Sandbox::new();
+    let dir = t.prepare(family(&t));
+    t.start(&dir);
+    let agent = t.process("agent.txt");
+    t.until("the files to go", || {
+        std::fs::read_dir(&dir).unwrap().flatten().for_each(|file| drop(std::fs::remove_file(file.path())));
+        (!dir.join("claim").exists()).then_some(())
+    });
+    t.gone(&agent);
+    assert!(!matches!(spawn::look(&dir), RunFact::Live(_)));
+}
+
+#[test]
+fn a_run_whose_order_cannot_be_read_is_not_killed() {
+    let t = Sandbox::new();
+    let dir = t.prepare(family(&t));
+    t.start(&dir);
+    let agent = t.process("agent.txt");
+    let text = std::fs::read(dir.join("run.json")).unwrap();
+    std::fs::write(dir.join("run.json"), &text[..text.len() / 2]).unwrap();
+    assert!(spawn::kill(&dir).is_err() && agent.runs(), "nobody knows what it must not stop");
+    std::fs::write(dir.join("run.json"), &text).unwrap();
+    spawn::kill(&dir).unwrap();
+    assert!(!agent.runs());
+}
+
+/// Only where another user's process can be named: nobody can end it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_with_a_process_that_does_not_end_is_not_dead() {
+    let t = Sandbox::new();
+    if process::current_user_id().unwrap() == process::process_user_id(1).unwrap() {
+        eprintln!("not for the user of the first process");
+        return;
+    }
+    let dir = t.prepare(family(&t));
+    t.start(&dir);
+    let _agent = t.process("agent.txt");
+    let claim = t.claim(&dir);
+    t.until("the tree on the disk", || std::fs::read_to_string(dir.join("child.json")).ok());
+    assert!(process::kill_if(claim.pid, &claim.identity));
+    t.until("the end of the runner", || (!process::is(claim.pid, &claim.identity)).then_some(()));
+    std::fs::write(dir.join("tree.json"), json!({"at_ms": 0, "processes": [{"pid": 1, "identity": process::identity(1), "name": "init"}]}).to_string()).unwrap();
+    assert!(unknown(&spawn::look(&dir)), "{:?}", spawn::look(&dir));
+}
+
+#[test]
+fn a_check_whose_answer_has_no_place_does_not_pass() {
+    let t = Sandbox::new();
+    let dir = t.prepare_with(json!({}), |spec| spec.check = Some(Program { program: [t.claude.to_str().unwrap(), "works-check", "{run}", "No picture"].map(str::to_owned).to_vec(), limit_ms: 20_000 }));
+    // The answer cannot be written there.
+    std::fs::create_dir(dir.join("check.json")).unwrap();
+    std::fs::write(dir.join("check.json").join("x"), "").unwrap();
+    t.start(&dir);
+    assert_eq!(t.wait(&dir), RunFact::Result(Outcome::Good, None, vec!["No picture".into()]));
+    // A result that says nothing about a check, as an older runner wrote it.
+    std::fs::write(dir.join("result.json"), r#"{"v":1,"outcome":"good"}"#).unwrap();
+    assert_eq!(spawn::look(&dir), RunFact::Result(Outcome::Good, None, vec!["the check did not run".into()]));
+}
+
+#[test]
+fn a_limit_is_seen_also_after_a_good_exit_and_not_beside_a_report() {
+    let t = Sandbox::new();
+    let limit = "You've hit your usage limit";
+    let (_, end) = t.run(json!({"print": limit}), |_| {});
+    assert_eq!(end, RunFact::Result(Outcome::Fault(Fault::Limit { resets_ms: None }), None, vec![]));
+    let (_, end) = t.run(json!({"print": limit, "sleep_ms": 40_000}), |spec| spec.limit_ms = 2_000);
+    assert_eq!(end, RunFact::Result(Outcome::Fault(Fault::Limit { resets_ms: None }), None, vec![]));
+    let (_, end) = t.run(json!({"print": limit, "report": {"result": "done", "line": "Wrote the text about limits."}}), |_| {});
+    assert!(matches!(end, RunFact::Result(Outcome::Good, Some(_), _)), "{end:?}");
+}
+
+#[test]
+fn a_secret_in_a_report_or_a_flag_is_not_kept() {
+    let t = Sandbox::new();
+    // Written with an escape in JSON.
+    let value = "s3\"cret\\value";
+    secrets::set(&t.root.join("home"), "tracker", value).unwrap();
+    let (dir, end) = t.run(json!({"report_env": "TRACKER_KEY"}), |spec| spec.secrets = vec![("TRACKER_KEY".into(), "tracker".into())]);
+    let RunFact::Result(Outcome::Good, Some(report), _) = end else { panic!("{end:?}") };
+    assert_eq!(report.line, "[secret tracker]");
+    let text = std::fs::read_to_string(dir.join("report.json")).unwrap();
+    assert!(!text.contains("cret\\\\value") && !text.contains(value), "{text}");
+}
+
+/// The command of a worker can start the service, and that service has other
+/// runs: neither belongs to the run.
+#[test]
+fn the_service_and_the_runners_of_other_runs_live_on() {
+    let t = Sandbox::new();
+    let home = t.root.join("home");
+    for who in ["service", "runner"] {
+        let (root, below) = (format!("{who}.txt"), format!("{who}-below.txt"));
+        let dir = t.prepare_with(json!({"apart": {"append": t.file(&root), "sleep_ms": 40_000, "child": {"append": t.file(&below), "sleep_ms": 40_000}}, "sleep_ms": 5_000}), |spec| {
+            // Without a job that ends all with the runner: cargo's job keeps the service in it.
+            spec.never_stop = vec!["nothing".into()];
+        });
+        t.start(&dir);
+        let (root, below) = (t.process(&root), t.process(&below));
+        if who == "service" {
+            std::fs::create_dir_all(home.join("reports")).unwrap();
+            std::fs::write(home.join("reports").join("service.json"), json!({"pid": root.pid, "started_ms": process::process_start_ms(root.pid)}).to_string()).unwrap();
+        } else {
+            let live = home.join("works").join("todo-bot-1").join("live");
+            std::fs::create_dir_all(&live).unwrap();
+            std::fs::write(live.join("r1.json"), json!({"v": 1, "pid": root.pid, "identity": root.identity, "at_ms": 1}).to_string()).unwrap();
+        }
+        assert!(good()(&t.wait(&dir)));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(root.runs() && below.runs(), "{who}");
+    }
+}
+
+#[test]
+fn a_line_about_a_process_of_another_run_makes_it_no_helper() {
+    let t = Sandbox::new();
+    let (one, other) = (t.prepare(json!({"append": t.file("one.txt"), "sleep_ms": 5_000})), t.prepare(json!({"append": t.file("other.txt"), "sleep_ms": 40_000})));
+    t.start(&one);
+    t.process("one.txt");
+    std::thread::sleep(Duration::from_millis(1_200));
+    t.start(&other);
+    let neighbour = t.process("other.txt");
+    std::fs::write(one.join("helpers.json"), json!({"pid": neighbour.pid, "identity": neighbour.identity}).to_string() + "\n").unwrap();
+    assert!(good()(&t.wait(&one)));
+    assert!(neighbour.runs());
 }

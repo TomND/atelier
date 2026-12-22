@@ -615,8 +615,11 @@ mod tests {
             for bad in ["", "--continue", "ses_", "1234"] {
                 assert!(resume(bad).is_err(), "{program}: {bad}");
             }
-            spawn::prepare(&first, &RunSpec { cwd: t.temp.display().to_string(), ..RunSpec::default() }, "").unwrap();
-            assert!(resume(id).is_err(), "a folder that is not allowed any more");
+            let site = t.folder.join("site");
+            for bad in [t.temp.display().to_string(), t.folder.join("..").display().to_string(), site.join("..").join("..").display().to_string(), t.folder.join("gone").display().to_string()] {
+                spawn::prepare(&first, &RunSpec { cwd: bad.clone(), ..RunSpec::default() }, "").unwrap();
+                assert!(resume(id).is_err(), "{bad} is not allowed any more");
+            }
         }
         let mut t = paint("claude");
         t.file.base.agents.get_mut("builder").unwrap().args = vec!["--resume=x".into()];

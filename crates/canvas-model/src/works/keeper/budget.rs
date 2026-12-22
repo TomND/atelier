@@ -528,6 +528,24 @@ mod tests {
     fn text_about_limits_in_the_task_is_no_limit() {
         let tail = format!("usage limit reached\n{}", "a line of work\n".repeat(41));
         assert_eq!(fault("claude", Some(1), &tail, &at(NOW)), None);
+        for tail in [
+            "Claude AI usage limit reached|1800003600\nI wrote this message in the notes.\nThe tests pass.\nOne step is left.\nIt stopped here.",
+            "Now the page says \"You've hit your usage limit\".",
+            "The step: show \"usage limit reached\" in red.",
+            "- not logged in: show the sign-in page",
+        ] {
+            for program in ["claude", "copilot", "opencode"] {
+                assert_eq!(fault(program, Some(1), tail, &at(NOW)), None, "{program}: {tail}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_limit_is_tried_early() {
+        let mut b = budget();
+        b.b.hit(&Fault::Limit { resets_ms: Some(NOW + 7 * DAY) }, &at(NOW));
+        assert!(matches!(b.places_for(Who::Other, NOW + 4 * HOUR), Places::None { until_ms: Some(t), .. } if t == NOW + 5 * HOUR));
+        assert_eq!(b.places_for(Who::Other, NOW + 5 * HOUR + MIN), Places::ProbeFirst);
     }
 
     #[test]

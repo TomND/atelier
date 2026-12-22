@@ -27,6 +27,9 @@ struct Worker {
     child_program: Option<String>,
     /// Starts one in a session of its own, and names it as a helper of the run.
     helper: Option<serde_json::Value>,
+    /// Starts one as the service is started (in no job of the run where the
+    /// system allows it), and names it to nobody.
+    apart: Option<serde_json::Value>,
     print: Option<String>,
     /// Prints this many bytes in lines.
     print_bytes: usize,
@@ -40,6 +43,8 @@ struct Worker {
     sleep_ms: u64,
     /// Written to `report.json` of the run folder: an object, or a text as it is.
     report: Option<serde_json::Value>,
+    /// Reports "done" with the value of this variable in its line.
+    report_env: Option<String>,
     exit: i32,
 }
 
@@ -57,12 +62,17 @@ pub fn run(text: &str, args: &[String]) -> Result<()> {
     if let Some(child) = &worker.child {
         below(child).spawn()?;
     }
-    if let Some(helper) = &worker.helper {
-        let mut command = below(helper);
+    let apart = |what: &serde_json::Value| {
+        let mut command = below(what);
         command.stdout(Stdio::null()).stderr(Stdio::null());
         // A job that lets nothing go keeps it below the run, which is right too.
-        let child = command.spawn_flags(DETACHED | NO_WINDOW | BREAKAWAY).spawn().or_else(|_| command.spawn_flags(DETACHED | NO_WINDOW).spawn())?;
-        helpers::add(&run_dir()?, child.id()).map_err(anyhow::Error::msg)?;
+        command.spawn_flags(DETACHED | NO_WINDOW | BREAKAWAY).spawn().or_else(|_| command.spawn_flags(DETACHED | NO_WINDOW).spawn())
+    };
+    if let Some(helper) = &worker.helper {
+        helpers::add(&run_dir()?, apart(helper)?.id()).map_err(anyhow::Error::msg)?;
+    }
+    if let Some(other) = &worker.apart {
+        apart(other)?;
     }
     let mut out = std::io::stdout();
     if let Some(text) = &worker.print {
@@ -90,6 +100,10 @@ pub fn run(text: &str, args: &[String]) -> Result<()> {
         std::hint::black_box((0..10_000u64).fold(0, u64::wrapping_add));
     }
     std::thread::sleep(Duration::from_millis(worker.sleep_ms));
+    if let Some(name) = &worker.report_env {
+        let line = std::env::var(name)?;
+        std::fs::write(run_dir()?.join("report.json"), serde_json::json!({"result": "done", "line": line}).to_string())?;
+    }
     match &worker.report {
         None => {}
         Some(serde_json::Value::String(text)) => std::fs::write(run_dir()?.join("report.json"), text)?,
