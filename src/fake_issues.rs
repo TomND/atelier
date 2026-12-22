@@ -50,7 +50,7 @@ pub fn answer(dir: &Path, method: &str, path: &str, body: &str) -> Result<String
         Ok(reply("200 OK", &Value::Array(items.into_iter().skip(size * (page - 1)).take(size).collect())))
     };
     if method == "GET" && rest.is_empty() {
-        return Ok(reply("200 OK", &json!({ "full_name": format!("{owner}/{repo}") })));
+        return Ok(reply("200 OK", &json!({ "id": 42, "full_name": format!("{owner}/{repo}") })));
     }
     if method == "GET" && rest == ["issues"] {
         let since = query("since").and_then(parse_rfc3339_ms).unwrap_or(0);

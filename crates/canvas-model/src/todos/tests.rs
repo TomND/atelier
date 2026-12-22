@@ -944,7 +944,7 @@ fn proof() -> Proof {
 }
 
 fn origin() -> Origin {
-    Origin { source: "s1".into(), key: "42".into(), base: TicketState::Open, offered: Some(TicketState::Declined), missing: true, not_sent: true }
+    Origin { source: "s1".into(), key: "42".into(), base: TicketState::Open, offered: Some(TicketState::Declined), missing: true, not_sent: true, uid: "9001".into(), new_text: true }
 }
 
 fn suggestion() -> Suggestion {
@@ -956,7 +956,7 @@ fn work_fields_round_trip() {
     let todo = Todo {
         id: "DEC-001".into(),
         level: Level::Request,
-        requested_by: Some(RequestedBy { person: "Sam".into(), source: "chat".into(), link: "https://example.com/1".into(), words: "Please fix it".into() }),
+        requested_by: Some(RequestedBy { person: "Sam".into(), source: "chat".into(), link: "https://example.com/1".into(), words: "Please fix it".into(), via: "session Fixer".into() }),
         done_when: vec![DoneLine { text: "It loads".into(), state: DoneState::Partly, proof: Some(proof()) }],
         proof: vec![proof()],
         archived_ms: Some(1),

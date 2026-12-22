@@ -11,7 +11,7 @@ use canvas_model::todos::{Actor, Ctx, Level, NewTodo, Origin, RequestedBy, Statu
 use serde::{Deserialize, Serialize};
 
 use super::link::{World, board_for, events, todo_of};
-use super::{CHAT, Hub, contract};
+use super::{CHAT, Hub, contract, flush};
 use crate::prs_cli::{Answer, write_answer};
 use crate::service::{Shared, lock, log};
 use crate::sources_cli::{Message, REQUEST};
@@ -36,8 +36,31 @@ pub(super) fn origin_of(chat: &str) -> String {
     format!("{CHAT}:{}", chat.to_lowercase())
 }
 
+/// Who handed a message over. Any program can, so the proposal always says it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Deliverer {
+    /// The session whose terminal ran the command (empty: none is known).
+    pub session: String,
+    pub name: String,
+}
+
+impl Deliverer {
+    fn words(&self) -> String {
+        match (contract::clean_line(&self.name, 80), contract::clean_line(&self.session, 80)) {
+            (_, session) if session.is_empty() => "a program on this computer".into(),
+            (name, session) if name.is_empty() => format!("session {session}"),
+            (name, session) => format!("session {name} ({session})"),
+        }
+    }
+
+    /// An agent's proposal is the agent's, whatever chat it names.
+    fn actor(&self, chat: &str) -> Actor {
+        if self.session.is_empty() || !chat.is_empty() { Actor::bot(chat) } else { Actor::agent(&self.session, &self.name) }
+    }
+}
+
 /// Takes one message: the todo's words for the sender, once for each id.
-pub(super) fn take(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, message: &Message) -> Result<String, String> {
+pub(super) fn take(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, message: &Message, by: &Deliverer) -> Result<String, String> {
     let message = message.checked()?;
     let origin = origin_of(&message.source);
     let (known, board) = {
@@ -68,24 +91,24 @@ pub(super) fn take(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, mess
         }
         let first = message.text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
         let title = contract::clean_line(first, 80);
-        let asker = RequestedBy { person: message.person.clone(), source: message.source.clone(), link: message.link.clone(), words: message.text.clone() };
+        let asker = RequestedBy { person: message.person.clone(), source: message.source.clone(), link: message.link.clone(), words: message.text.clone() , ..Default::default() };
         let new = NewTodo {
             board: board_for(book, &board)?,
             body: if title == message.text.trim() { String::new() } else { message.text.clone() },
             title,
             propose: true,
-            why: Some(format!("{} asked in {}", message.person, message.source)),
+            why: Some(format!("{} asked in {}, as {} says", message.person, message.source, by.words())),
             level: Some(Level::Request),
             requested_by: Some(asker.clone()),
             ..Default::default()
         };
-        let actor = Actor::bot(&message.source);
+        let actor = by.actor(&message.source);
         let applied = book.apply(TodoOp::Add(Box::new(new)), &actor, &Ctx::at(world.now))?;
         let id = applied.created.clone().ok_or("the proposal was not made")?;
         let mut sent = events(world, book, &applied, &actor);
         // Agents hear that something waits, not the words of a stranger.
         for data in sent.iter_mut().filter_map(|e| e.data.as_object_mut()) {
-            data.insert("title".into(), format!("A request from {}", message.source).into());
+            data.insert("title".into(), format!("A request from {}, handed over by {}", message.source, by.words()).into());
             data.remove("why");
         }
         if let Some(todo) = book.todos.iter_mut().find(|t| t.id == id) {
@@ -97,14 +120,17 @@ pub(super) fn take(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, mess
     })?;
     let (id, answer, sent) = done;
     sent.into_iter().for_each(world.emit);
-    let mut hub = lock(hub);
-    let ids = hub.taken.chats.entry(origin).or_default();
-    ids.push_back((message.id.clone(), id));
-    while ids.len() > MAX_IDS {
-        ids.pop_front();
+    {
+        let mut hub = lock(hub);
+        let ids = hub.taken.chats.entry(origin).or_default();
+        ids.push_back((message.id.clone(), id));
+        while ids.len() > MAX_IDS {
+            ids.pop_front();
+        }
+        hub.taken_dirty = true;
     }
     // The proposal is there; its todo finds it again.
-    let _ = hub.save(home);
+    let _ = flush(hub, home);
     Ok(answer)
 }
 
@@ -116,7 +142,12 @@ pub(in crate::service) fn is_request(event: &Event) -> bool {
 /// the bus by themselves.
 pub(in crate::service) fn request(shared: &Shared, routing: &Routing, event: &Event, now: u64) {
     let result = match serde_json::from_value::<Message>(event.data.clone()) {
-        Ok(message) => super::with_world(shared, &routing.canvas, now, |world| take(&shared.sources, &shared.instance.home, world, &message)),
+        Ok(message) => super::with_world(shared, &routing.canvas, now, |world| {
+            let by = Deliverer { session: event.source.clone(), name: routing.names.get(&event.source).cloned().unwrap_or_default() };
+            // The hop goes on, so agents that answer each other come to an end.
+            let emit = |e: Event| (world.emit)(Event { hop: event.hop, ..e });
+            take(&shared.sources, &shared.instance.home, &World { canvas: world.canvas, now: world.now, book: world.book, asks: world.asks, emit: &emit }, &message, &by)
+        }),
         Err(_) => Err("not a message this service knows".into()),
     };
     let (ok, message) = match result {

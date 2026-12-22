@@ -180,6 +180,9 @@ fn ops_round_trip() {
         SourceOp::SetSort { source: t("s1"), on: false },
         SourceOp::CheckNow { source: t("s1") },
         SourceOp::Use { source: t("s1"), key: t("42") },
+        SourceOp::TakeText { source: t("s1"), key: t("42"), words: t("ab12") },
+        SourceOp::KeepText { source: t("s1"), key: t("42"), words: t("ab12") },
+        SourceOp::ProposeComment { source: t("s1"), key: t("42") },
     ] {
         round_trip(op);
     }

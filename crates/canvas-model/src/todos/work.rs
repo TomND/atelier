@@ -43,6 +43,10 @@ pub struct RequestedBy {
     /// The original words.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub words: String,
+    /// Who handed them over to Atelier (a session, a program); empty: Atelier
+    /// read them at the source itself.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub via: String,
 }
 
 /// How far a line of "done when" is.
@@ -175,6 +179,14 @@ pub struct Origin {
     /// The state here was not written to the source yet.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub not_sent: bool,
+    /// The ticket's lasting id at the source: another ticket under the same
+    /// key is not this one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub uid: String,
+    /// The ticket's title or text changed after a person accepted it. The
+    /// todo keeps the accepted words until a person takes the new ones.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub new_text: bool,
 }
 
 /// What the sorting of outside asks suggests (a person decides).

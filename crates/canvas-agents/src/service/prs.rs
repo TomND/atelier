@@ -515,6 +515,11 @@ pub(super) enum PollError {
     Failed(String),
 }
 
+/// The Azure CLI's file names on this system (on Windows it is a script).
+fn az_names() -> &'static [&'static str] {
+    &["az.cmd", "az.exe", "az.bat"]
+}
+
 /// The Azure CLI: `env` names it, else the first of `names` on PATH.
 fn program(env: &str, names: &[&str]) -> Option<PathBuf> {
     canvas_common::env::var_os(env).map(PathBuf::from).filter(|p| p.is_file()).or_else(|| names.iter().find_map(|n| super::find_on_path(n)))
@@ -560,7 +565,7 @@ pub(super) fn poll(pr: &PrRef) -> Result<Poll, PollError> {
             prs::parse_github(&view, &inline).map_err(PollError::Failed)
         }
         prs::Host::Ado => {
-            let az = program("ATELIER_AZ", &["az.cmd", "az.exe", "az.bat"]).ok_or_else(|| PollError::Unavailable("az (Azure CLI with the azure-devops extension) is not installed on the service's machine".into()))?;
+            let az = program("ATELIER_AZ", az_names()).ok_or_else(|| PollError::Unavailable("az (Azure CLI with the azure-devops extension) is not installed on the service's machine".into()))?;
             let id = pr.number.to_string();
             let common = ["--org", pr.server.as_str(), "--output", "json", "--only-show-errors"];
             let show = run_cli("az", &az, &[&["repos", "pr", "show", "--id", &id][..], &common[..]].concat())?;
@@ -705,6 +710,7 @@ mod tests {
         assert!(matches!(classify("gh", "Alternatively, populate the GH_TOKEN environment variable"), PollError::Unavailable(why) if why.contains("gh auth login")));
         assert!(matches!(classify("az", "ERROR: Please run 'az login' to setup account."), PollError::Unavailable(why) if why.contains("az login")));
         assert!(matches!(classify("az", "ERROR: 'repos' is misspelled or not recognized by the system."), PollError::Unavailable(why) if why.contains("azure-devops")));
+        assert_eq!(az_names()[0], if cfg!(windows) { "az.cmd" } else { "az" }, "the name of az is this system's");
         assert!(matches!(classify("gh", "GraphQL: Could not resolve to a PullRequest"), PollError::Failed(_)));
         assert_eq!(allow_of(&routing(), "kw"), Vec::<String>::new(), "read-only by default");
     }

@@ -62,6 +62,11 @@ data! {
         pub missing: bool,
         /// The request that uses it.
         pub todo: Option<String>,
+        /// Its lasting id at the source (its key can be used again).
+        pub uid: String,
+        /// A digest of the title and text in this answer, for `take_text` and
+        /// `keep_text` (only in the answer for one ticket).
+        pub words: String,
     }
 
     pub struct TicketComment {
@@ -154,4 +159,12 @@ pub enum SourceOp {
     CheckNow { source: String },
     /// Makes a linked request from a ticket.
     Use { source: String, key: String },
+    /// The request takes the ticket's new title and text. `words` is the
+    /// digest of what the person saw (`Ticket::words`): other words are refused.
+    TakeText { source: String, key: String, words: String },
+    /// The request keeps its accepted text; the new one is not offered again.
+    KeepText { source: String, key: String, words: String },
+    /// Asks the person about the exact text of a result comment with the
+    /// request's web links. Without a yes the comment has no link.
+    ProposeComment { source: String, key: String },
 }

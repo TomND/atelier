@@ -168,7 +168,7 @@ fn line(snapshot: &Snapshot) -> Option<&SourceSummary> {
 
 fn issue(number: u64, title: &str) -> Value {
     json!({
-        "number": number, "title": title, "body": "The door is still grey.", "user": { "login": "ana" }, "state": "open", "state_reason": null, "labels": [], "comments": 0,
+        "id": 7_000 + number, "number": number, "title": title, "body": "The door is still grey.", "user": { "login": "ana" }, "state": "open", "state_reason": null, "labels": [], "comments": 0,
         "updated_at": "2026-12-01T10:00:00Z", "html_url": format!("https://github.com/example/paint/issues/{number}"),
     })
 }
@@ -205,7 +205,7 @@ fn a_board_is_connected_used_closed_and_told() {
     let fixture = sandbox.read();
     assert_eq!((fixture["issues"][0]["state"].as_str(), fixture["issues"][0]["state_reason"].as_str()), (Some("closed"), Some("completed")));
     assert_eq!(fixture["comments"].as_array().unwrap().len(), 1);
-    assert!(fixture["comments"][0][1]["body"].as_str().unwrap().starts_with("Done.\n\n<!-- atelier:"));
+    assert!(fixture["comments"][0][1]["body"].as_str().unwrap().starts_with("Done. The request for this ticket was closed.\n\n<!-- atelier:"));
     let calls = sandbox.calls();
     assert_eq!((calls.iter().filter(|c| c.contains("PATCH")).count(), calls.iter().filter(|c| c.contains("POST")).count()), (1, 1), "{calls:?}");
     assert!(!calls.iter().any(|c| c.contains("REFUSED") || c.contains("grey") || c.contains("door")), "no text in an argument: {calls:?}");

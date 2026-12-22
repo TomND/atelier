@@ -1235,7 +1235,7 @@ atelier intake add --source NAME --id MESSAGE-ID --person NAME --link URL (--tex
 ```
 
 Two switches for each source are off until you turn them on: *Send back*
-(your closed request closes the issue, with one comment) and *Sort* (an agent
+(your closed request closes the issue, with one fixed comment) and *Sort* (an agent
 without tools suggests a goal or a duplicate). Connecting, using and the
 switches are yours, in a window; no command does them. (The screen for it is
 not part of this build yet.)

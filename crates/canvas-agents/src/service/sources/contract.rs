@@ -35,12 +35,17 @@ pub enum SourceError {
     Missing,
     /// The rate limit: no call before this time.
     Limited { until_ms: u64 },
+    /// The place or the ticket is another one than the person chose.
+    Changed(String),
     /// Anything else: tried again later.
     Failed(String),
 }
 
 /// One connected board. Every text it answers went through [`clean`].
 pub trait Connection: Send {
+    /// The lasting id of the place itself: another one under the same name
+    /// has another id.
+    fn identity(&self) -> Result<String, SourceError>;
     /// Open tickets, page by page (from 1).
     fn list(&self, page: u32) -> Result<Page, SourceError>;
     /// One ticket with its comments.
@@ -117,7 +122,7 @@ mod testing {
 
     /// An open ticket that changed at `updated_ms`.
     pub fn ticket(key: &str, updated_ms: u64) -> Ticket {
-        Ticket { key: key.into(), title: format!("Ticket {key}"), text: format!("Text of {key}"), author: "ana".into(), url: format!("https://example.org/{key}"), updated_ms, ..Default::default() }
+        Ticket { key: key.into(), title: format!("Ticket {key}"), text: format!("Text of {key}"), author: "ana".into(), url: format!("https://example.org/{key}"), updated_ms, uid: format!("u{key}"), ..Default::default() }
     }
 
     type During = Box<dyn FnMut(&str) + Send>;
@@ -129,6 +134,8 @@ mod testing {
         calls: Vec<String>,
         fail: Vec<(String, SourceError)>,
         during: Option<During>,
+        /// Another place has the name now.
+        replaced: bool,
     }
 
     /// A board in memory. Clones are the same board.
@@ -171,6 +178,11 @@ mod testing {
             f(self.state().tickets.iter_mut().find(|t| t.key == key).expect("the ticket"));
         }
 
+        /// Another board gets the name of this one.
+        pub fn replace(&self) {
+            self.state().replaced = true;
+        }
+
         pub fn add(&self, ticket: Ticket) {
             self.state().tickets.push(ticket);
         }
@@ -206,6 +218,11 @@ mod testing {
     }
 
     impl Connection for MemoryBoard {
+        fn identity(&self) -> Result<String, SourceError> {
+            self.call("identity", "")?;
+            Ok(if self.state().replaced { "another".into() } else { format!("memory/{:p}", Arc::as_ptr(&self.0)) })
+        }
+
         fn list(&self, page: u32) -> Result<Page, SourceError> {
             self.call("list", &page.to_string())?;
             Ok(Self::page(self.state().tickets.iter().filter(|t| t.state == TicketState::Open).cloned().collect(), page))
@@ -258,7 +275,9 @@ mod testing {
         let board = make(vec![with("1", 3_000, TicketState::Open), with("2", 1_000, TicketState::Done), with("3", 2_000, TicketState::Declined), with("4", 4_000, TicketState::Open)]);
         let keys = |page: &Page| page.tickets.iter().map(|t| t.key.clone()).collect::<Vec<_>>();
 
+        assert!(!board.identity().unwrap().is_empty() && board.identity() == board.identity());
         let open = board.list(1).unwrap();
+        assert!(open.tickets.iter().all(|t| !t.uid.is_empty() && board.get(&t.key).unwrap().uid == t.uid) && open.tickets[0].uid != open.tickets[1].uid, "a lasting id, everywhere the same");
         let mut listed = keys(&open);
         listed.sort();
         assert_eq!((listed, open.full), (vec!["1".to_owned(), "4".to_owned()], false), "open tickets only");

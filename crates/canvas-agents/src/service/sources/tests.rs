@@ -17,9 +17,7 @@ impl Home {
 
     /// The hub as the service reads it from the disk.
     pub fn hub(&self) -> Mutex<Hub> {
-        let mut hub = Hub::default();
-        hub.open(&self.0, CANVAS);
-        Mutex::new(hub)
+        Mutex::new(Hub::load(&self.0, CANVAS))
     }
 
     fn pass(&self, hub: &Mutex<Hub>, board: &MemoryBoard, source: &str, now: u64) -> Vec<Change> {
@@ -40,9 +38,8 @@ impl Drop for Home {
 
 pub(super) fn connect(hub: &Mutex<Hub>, home: &Home, name: &str) -> String {
     let op = SourceOp::Connect { kind: "memory".into(), name: name.into(), target: format!("example/{name}"), board: "Work".into() };
-    let mut hub = lock(hub);
-    hub.change(&home.0, op, NOW, &|_| Ok(())).unwrap();
-    hub.sources.last().unwrap().config.id.clone()
+    change(hub, &home.0, op, NOW, &|_| Ok(())).unwrap();
+    lock(hub).sources.last().unwrap().config.id.clone()
 }
 
 /// A request uses the ticket.
@@ -202,7 +199,7 @@ fn a_limited_source_makes_no_call_until_the_reset() {
     home.pass(&hub, &a, &one, NOW);
     assert_eq!((state(&hub, &one), a.calls().len()), (SourceState::Waiting, 1));
     // The button does not go around it either.
-    assert!(lock(&hub).change(&home.0, SourceOp::CheckNow { source: one.clone() }, NOW, &|_| Ok(())).unwrap_err().contains("10 min"));
+    assert!(change(&hub, &home.0, SourceOp::CheckNow { source: one.clone() }, NOW, &|_| Ok(())).unwrap_err().contains("10 min"));
     home.pass(&hub, &a, &one, NOW + 599_999);
     assert_eq!(a.calls().len(), 1);
     home.pass(&hub, &b, &two, NOW + 1);
@@ -240,7 +237,7 @@ fn removing_a_source_during_a_call_keeps_it_removed() {
     let (other, path, id) = (hub.clone(), home.0.clone(), source.clone());
     // The lock is free while the call runs, or this would never return.
     board.during(move |_| {
-        let _ = lock(&other).change(&path, SourceOp::Remove { source: id.clone() }, NOW, &|_| Ok(()));
+        let _ = change(&other, &path, SourceOp::Remove { source: id.clone() }, NOW, &|_| Ok(()));
     });
     assert_eq!(home.pass(&hub, &board, &source, NOW), []);
     assert_eq!(board.calls().len(), 1, "no further call");
@@ -255,11 +252,11 @@ fn another_canvas_during_a_call_gets_nothing_of_this_one() {
     let source = connect(&hub, &home, "paint");
     let board = MemoryBoard::new(vec![ticket("1", NOW)]);
     let (other, path) = (hub.clone(), home.0.clone());
-    board.during(move |_| lock(&other).open(&path, "c2"));
+    board.during(move |_| open(&other, &path, "c2"));
     assert_eq!(home.pass(&hub, &board, &source, NOW), []);
     assert!(lock(&hub).sources.is_empty() && !sources_dir(&home.0, "c2").exists());
     // Back again, it is read as if nothing had been.
-    lock(&hub).open(&home.0, CANVAS);
+    open(&hub, &home.0, CANVAS);
     let board = MemoryBoard::new(vec![ticket("1", NOW)]);
     assert_eq!(tickets(&home.pass(&hub, &board, &source, NOW)), ["1"]);
 }
@@ -278,8 +275,8 @@ fn a_newer_store_is_not_written() {
         std::fs::write(&path, newer.to_string()).unwrap();
         let hub = home.hub();
         assert_eq!(home.pass(&hub, &board, &source, NOW), []);
-        let _ = lock(&hub).change(&home.0, SourceOp::CheckNow { source: source.clone() }, NOW, &|_| Ok(()));
-        let _ = lock(&hub).save(&home.0);
+        let _ = change(&hub, &home.0, SourceOp::CheckNow { source: source.clone() }, NOW, &|_| Ok(()));
+        flush(&hub, &home.0).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), newer.to_string(), "{name}");
         let line = &lines(&lock(&hub), NOW)[0];
         assert!(line.state == SourceState::Newer && line.error.contains("update Atelier"), "{line:?}");
@@ -289,7 +286,7 @@ fn a_newer_store_is_not_written() {
     // A damaged file is left alone too.
     std::fs::write(home.file("config.json"), "{ half").unwrap();
     let hub = home.hub();
-    assert!(lock(&hub).change(&home.0, SourceOp::Remove { source }, NOW, &|_| Ok(())).unwrap_err().contains("damaged"));
+    assert!(change(&hub, &home.0, SourceOp::Remove { source }, NOW, &|_| Ok(())).unwrap_err().contains("damaged"));
     assert_eq!(std::fs::read_to_string(home.file("config.json")).unwrap(), "{ half");
 }
 
@@ -324,7 +321,7 @@ fn a_long_list_is_read_in_several_passes_and_kept_within_its_size() {
     let source = connect(&hub, &home, "paint");
     let board = MemoryBoard::new((0..1_150).map(|n| ticket(&n.to_string(), NOW - DAY_MS)).collect());
     home.pass(&hub, &board, &source, NOW);
-    assert_eq!((board.calls().len(), lines(&lock(&hub), NOW)[0].items), (PAGES as usize, 1_000));
+    assert_eq!((board.count("list"), lines(&lock(&hub), NOW)[0].items), (PAGES as usize, 1_000));
     // The rest comes a minute later, also after a restart.
     let hub = home.hub();
     home.pass(&hub, &board, &source, NOW + MINUTE_MS);
@@ -342,7 +339,7 @@ fn a_quiet_source_stops_reading_an_old_bulk_edit() {
     home.pass(&hub, &board, &source, NOW + 26 * HOUR_MS);
     let calls = board.calls().len();
     home.pass(&hub, &board, &source, NOW + 26 * HOUR_MS + 300_000);
-    assert_eq!(board.calls().len(), calls + 1, "one page: nothing is new");
+    assert_eq!(board.calls().len(), calls + 2, "the board's identity and one page: nothing is new");
 }
 
 #[test]
@@ -365,15 +362,131 @@ fn a_source_starts_with_every_switch_off() {
     let home = Home::new();
     let hub = home.hub();
     let op = |target: &str, name: &str| SourceOp::Connect { kind: "github".into(), name: name.into(), target: target.into(), board: String::new() };
-    let mut hub = lock(&hub);
     for (target, name) in [("example", "Paint"), ("example/paint --x", "Paint"), ("example/paint", " \u{202e}")] {
-        assert!(hub.change(&home.0, op(target, name), NOW, &check).is_err(), "{target:?} {name:?}");
+        assert!(change(&hub, &home.0, op(target, name), NOW, &check).is_err(), "{target:?} {name:?}");
     }
-    assert!(hub.change(&home.0, SourceOp::Connect { kind: "smoke".into(), name: "x".into(), target: "a/b".into(), board: String::new() }, NOW, &check).unwrap_err().contains("no connection"));
-    assert!(hub.sources.is_empty());
-    hub.change(&home.0, op("example/paint", "Paint"), NOW, &check).unwrap();
-    assert!(hub.change(&home.0, op("Example/Paint", "Other"), NOW, &check).unwrap_err().contains("connected already"));
-    let line = &lines(&hub, NOW)[0];
+    assert!(change(&hub, &home.0, SourceOp::Connect { kind: "smoke".into(), name: "x".into(), target: "a/b".into(), board: String::new() }, NOW, &check).unwrap_err().contains("no connection"));
+    assert!(lock(&hub).sources.is_empty());
+    change(&hub, &home.0, op("example/paint", "Paint"), NOW, &check).unwrap();
+    for same in ["Example/Paint", "https://github.com/example/paint", "https://www.github.com/Example/paint/issues/", " example/paint.git "] {
+        assert!(change(&hub, &home.0, op(same, "Other"), NOW, &check).unwrap_err().contains("connected already"), "{same}");
+    }
+    let line = &lines(&lock(&hub), NOW)[0];
     assert!(!line.config.write_back && !line.config.sort && line.config.every_secs == 300 && valid_id(&line.id));
-    assert!(hub.change(&home.0, SourceOp::Remove { source: "nobody".into() }, NOW, &check).is_err());
+    assert!(change(&hub, &home.0, SourceOp::Remove { source: "nobody".into() }, NOW, &check).is_err());
+}
+
+// ---------- the place and the tickets are the ones that were chosen ----------
+
+#[test]
+fn another_place_under_the_same_name_is_not_read() {
+    let home = Home::new();
+    let hub = home.hub();
+    let source = connect(&hub, &home, "paint");
+    let board = MemoryBoard::new(vec![ticket("1", NOW - DAY_MS)]);
+    home.pass(&hub, &board, &source, NOW);
+    let old = lock(&hub).boards[&source].board.tickets.clone();
+    board.replace();
+    board.edit("1", |t| {
+        t.title = "Words of another place".into();
+        t.updated_ms = NOW + 1;
+    });
+    // Also after a restart: the id is in the store.
+    for hub in [hub, home.hub()] {
+        home.pass(&hub, &board, &source, LATER);
+        let line = lines(&lock(&hub), LATER).remove(0);
+        assert!(line.state == SourceState::Failed && line.error.contains("another place"), "{line:?}");
+        assert_eq!(lock(&hub).boards[&source].board.tickets, old);
+    }
+    assert_eq!(board.count("list"), 1);
+}
+
+#[test]
+fn another_ticket_under_the_same_key_is_not_taken() {
+    let home = Home::new();
+    let hub = home.hub();
+    let source = connect(&hub, &home, "paint");
+    let board = MemoryBoard::new(vec![ticket("1", NOW - DAY_MS), ticket("2", NOW - DAY_MS)]);
+    home.pass(&hub, &board, &source, NOW);
+    for key in ["1", "2"] {
+        board.edit(key, |t| {
+            t.title = "New words".into();
+            t.updated_ms = NOW + 1;
+        });
+    }
+    board.edit("1", |t| t.uid = "u900".into());
+    assert_eq!(tickets(&home.pass(&hub, &board, &source, LATER)), ["2"]);
+    let hub = lock(&hub);
+    assert_eq!((hub.ticket(&source, "1").unwrap().title.as_str(), hub.ticket(&source, "2").unwrap().title.as_str()), ("Ticket 1", "New words"));
+    let line = &lines(&hub, LATER)[0];
+    assert!(line.state == SourceState::Failed && line.error.contains("ticket 1 is another one"), "{line:?}");
+}
+
+#[test]
+fn one_place_under_two_names_is_read_once() {
+    let home = Home::new();
+    let hub = home.hub();
+    let (one, two) = (connect(&hub, &home, "paint"), connect(&hub, &home, "colour"));
+    let board = MemoryBoard::new(vec![ticket("1", NOW)]);
+    home.pass(&hub, &board, &one, NOW);
+    home.pass(&hub, &board, &two, NOW);
+    let found = lines(&lock(&hub), NOW);
+    assert_eq!((found[0].state, found[1].state, found[1].items), (SourceState::Ok, SourceState::Failed, 0));
+    assert!(found[1].error.contains("same place as “paint”"), "{:?}", found[1]);
+}
+
+// ---------- the store's files ----------
+
+#[test]
+fn a_pass_that_finds_nothing_new_writes_no_tickets() {
+    let home = Home::new();
+    let hub = home.hub();
+    let source = connect(&hub, &home, "paint");
+    let board = MemoryBoard::new(vec![ticket("1", NOW - 5_000)]);
+    home.pass(&hub, &board, &source, NOW);
+    home.pass(&hub, &board, &source, LATER);
+    let file = home.file(&format!("{source}.json"));
+    std::fs::remove_file(&file).unwrap();
+    home.pass(&hub, &board, &source, LATER + 300_000);
+    assert!(!file.exists(), "nothing changed, so nothing was written");
+    board.edit("1", |t| t.updated_ms = LATER);
+    home.pass(&hub, &board, &source, LATER + 600_000);
+    assert!(file.exists());
+}
+
+#[test]
+fn a_slow_disk_does_not_hold_the_lock() {
+    let home = Home::new();
+    let hub = Arc::new(home.hub());
+    let source = connect(&hub, &home, "paint");
+    // As if a file were being written for long.
+    let slow = lock(&WRITER);
+    let (other, path) = (hub.clone(), home.0.clone());
+    let writer = std::thread::spawn(move || change(&other, &path, SourceOp::SetSort { source, on: true }, NOW, &|_| Ok(())).unwrap());
+    let seen = || hub.try_lock().is_ok_and(|hub| hub.sources[0].config.sort);
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    while !seen() && std::time::Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (free, waits) = (seen(), !writer.is_finished());
+    drop(slow);
+    writer.join().unwrap();
+    assert!(free, "windows read the sources meanwhile");
+    assert!(waits, "the answer comes when it is on the disk");
+    assert!(lock(&home.hub()).sources[0].config.sort);
+}
+
+#[test]
+fn what_could_not_be_written_is_written_later() {
+    let home = Home::new();
+    let hub = home.hub();
+    let source = connect(&hub, &home, "paint");
+    let config = home.file("config.json");
+    std::fs::remove_file(&config).unwrap();
+    std::fs::create_dir_all(config.join("in the way")).unwrap();
+    let sort = |on| change(&hub, &home.0, SourceOp::SetSort { source: source.clone(), on }, NOW, &|_| Ok(()));
+    assert!(sort(true).unwrap_err().contains("cannot save"));
+    std::fs::remove_dir_all(&config).unwrap();
+    flush(&hub, &home.0).unwrap();
+    assert!(lock(&home.hub()).sources[0].config.sort);
 }

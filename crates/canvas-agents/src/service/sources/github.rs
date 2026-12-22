@@ -106,6 +106,7 @@ fn ticket(issue: &Value) -> Option<Ticket> {
         state: state(issue),
         labels: labels.map(|l| clean_line(l.as_str().unwrap_or_else(|| text(&l["name"])), contract::MAX_NAME)).filter(|l| !l.is_empty()).take(contract::MAX_LABELS).collect(),
         updated_ms: time(&issue["updated_at"]),
+        uid: issue["id"].as_u64().map(|id| id.to_string()).unwrap_or_default(),
         ..Default::default()
     })
 }
@@ -169,6 +170,11 @@ fn may_not_write(error: SourceError) -> SourceError {
 }
 
 impl Connection for GitHub {
+    fn identity(&self) -> Result<String, SourceError> {
+        let id = self.call("GET", "", None, false)?["id"].as_u64().ok_or_else(|| SourceError::Failed("the source gave the repository no id".into()))?;
+        Ok(format!("{}/{id}", self.host))
+    }
+
     fn list(&self, page: u32) -> Result<Page, SourceError> {
         self.page(&format!("issues?state=open&sort=created&direction=asc&per_page={PER_PAGE}&page={page}"))
     }
@@ -263,7 +269,7 @@ mod tests {
 
     fn issue(number: u64, updated_ms: u64) -> Value {
         json!({
-            "number": number, "title": format!("Ticket {number}"), "body": format!("Text of {number}"), "user": { "login": "ana" }, "state": "open", "state_reason": null,
+            "id": 7_000 + number, "number": number, "title": format!("Ticket {number}"), "body": format!("Text of {number}"), "user": { "login": "ana" }, "state": "open", "state_reason": null,
             "labels": [{ "name": "bug" }], "comments": 0, "updated_at": format_rfc3339_ms(updated_ms), "html_url": format!("https://github.com/example/paint/issues/{number}"),
         })
     }
@@ -308,7 +314,7 @@ mod tests {
                 return Ok(not_found());
             }
             Ok(match (method, &words[3..]) {
-                ("GET", []) => reply(200, &[], json!({ "full_name": data.renamed.as_deref().unwrap_or("example/paint") })),
+                ("GET", []) => reply(200, &[], json!({ "id": 42, "full_name": data.renamed.as_deref().unwrap_or("example/paint") })),
                 ("GET", ["issues"]) => {
                     let mut found = data.issues.clone();
                     if query("state").as_deref() == Some("open") {

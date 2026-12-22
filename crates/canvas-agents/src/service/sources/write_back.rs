@@ -1,20 +1,22 @@
 //! What goes out: a state and one result comment, only for a source whose
 //! switch is on. What is to be sent is on the disk before the first call,
 //! and its id, made from the request itself, marks the comment: after a stop
-//! at any point the rest is done once.
+//! at any point the rest is done once. The comment is a fixed sentence;
+//! links are in it only when a person approved the exact text.
 
 use std::sync::Mutex;
 
+use canvas_model::works::ask::MAX_ASK_REASON;
 use canvas_model::works::sources::{SourceState, TicketState};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::contract::{self, Connection, SourceError};
 use super::rules::wait_ms;
-use super::{Change, Env, Hub, interval_ms, with_board};
+use super::{Change, Env, Hub, Stop, Took, another_ticket, flush, interval_ms, same_place, with_board};
 use crate::service::lock;
 
-/// Links in one comment.
+/// Links in one comment that a person approves.
 const MAX_LINKS: usize = 5;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -39,6 +41,8 @@ pub(super) struct Outgoing {
     pub id: String,
     pub source: String,
     pub key: String,
+    /// The lasting id of the ticket that the request uses.
+    pub uid: String,
     /// The state both sides had, and the new one.
     pub base: TicketState,
     pub state: TicketState,
@@ -60,36 +64,41 @@ fn public_link(link: &str) -> Option<String> {
     (host.contains('.') && !local && !address).then_some(link)
 }
 
-/// The words of the one comment: the state and the request's web links.
-/// Nothing else of the request goes out.
-pub(super) fn result_comment(state: TicketState, links: &[String]) -> String {
-    let word = if state == TicketState::Declined { "Declined." } else { "Done." };
+/// The words of the one comment. Nothing of the request goes out by itself:
+/// a link can be private although its address looks public.
+pub(super) fn result_comment(state: TicketState) -> &'static str {
+    if state == TicketState::Declined { "Declined. The request for this ticket was closed." } else { "Done. The request for this ticket was closed." }
+}
+
+/// The comment with web links that a person can approve; `None`: there is no
+/// link that fits.
+pub(super) fn linked_comment(links: &[String]) -> Option<String> {
+    let mut text = "Done. Result:".to_owned();
     let mut found: Vec<String> = Vec::new();
     for link in links.iter().filter_map(|l| public_link(l)) {
-        if found.len() < MAX_LINKS && !found.contains(&link) {
+        if found.len() < MAX_LINKS && !found.contains(&link) && text.chars().count() + 1 + link.chars().count() <= MAX_ASK_REASON {
+            text = format!("{text} {link}");
             found.push(link);
         }
     }
-    if found.is_empty() { word.to_owned() } else { format!("{word} Result: {}", found.join(" ")) }
+    (!found.is_empty()).then_some(text)
 }
 
 impl Hub {
-    /// Plans a state of ours for the source, once.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn plan(&mut self, source: &str, key: &str, todo: &str, base: TicketState, state: TicketState, since_ms: u64, links: &[String]) {
+    /// Plans a state of ours for the source, once (`todo` has it since `since_ms`).
+    pub(super) fn plan(&mut self, mut out: Outgoing, todo: &str, since_ms: u64) {
         let mut hash = Sha256::new();
-        for part in [self.canvas.as_str(), source, key, todo, &format!("{state:?}"), &since_ms.to_string()] {
+        for part in [self.canvas.as_str(), &out.source, &out.key, todo, &format!("{:?}", out.state), &since_ms.to_string()] {
             hash.update(part);
             hash.update([0]);
         }
-        let id: String = hash.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect();
-        if self.outbox.iter().any(|o| o.id == id) {
+        out.id = hash.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect();
+        if self.outbox.iter().any(|o| o.id == out.id) {
             return;
         }
         // An older state that did not leave yet is not sent any more.
-        self.unplan(source, key);
-        let comment = (state != TicketState::Open).then(|| result_comment(state, links));
-        self.outbox.push(Outgoing { id, source: source.to_owned(), key: key.to_owned(), base, state, comment, ..Default::default() });
+        self.unplan(&out.source, &out.key);
+        self.outbox.push(out);
     }
 
     /// Drops what was not begun, or refused, for a ticket.
@@ -126,14 +135,27 @@ impl Hub {
         }
     }
 
-    /// Notes a step, on the disk before anything follows from it.
-    fn note(&mut self, env: &Env, id: &str, step: Step) -> Result<(), String> {
+    /// Whether the request has another state than the one on its way.
+    fn changed_again(&self, out: &Outgoing) -> bool {
+        self.boards.get(&out.source).and_then(|h| h.board.links.get(&out.key)).is_some_and(|l| l.ours != out.state)
+    }
+
+    fn step(&mut self, id: &str, step: Step) {
         if step == Step::Done {
-            self.outbox.retain(|o| o.id != id);
+            if let Some(at) = self.outbox.iter().position(|o| o.id == id) {
+                let out = self.outbox.remove(at);
+                if let Some(held) = self.boards.get_mut(&out.source)
+                    && let Some(link) = held.board.links.get_mut(&out.key)
+                    && !link.approved.is_empty()
+                {
+                    // An approved text is for one comment.
+                    link.approved.clear();
+                    held.dirty = true;
+                }
+            }
         } else if let Some(out) = self.outbox.iter_mut().find(|o| o.id == id) {
             (out.step, out.failures, out.next_ms) = (step, 0, 0);
         }
-        self.save(env.home)
     }
 
     /// A call for `id` failed. `wrote`: it was a change, not a look.
@@ -146,6 +168,9 @@ impl Hub {
         }
         let Some(stored) = self.source_mut(&source) else { return };
         let interval = interval_ms(&stored.config);
+        if let SourceError::Changed(why) = &error {
+            (stored.state, stored.error) = (SourceState::Failed, contract::clean_line(why, 300));
+        }
         match error {
             SourceError::NoAccess(why) if wrote => {
                 stored.read_only = if why.is_empty() { "this account may not write there".into() } else { contract::clean_line(&why, 300) };
@@ -171,92 +196,142 @@ impl Hub {
                 out.next_ms = env.now + wait_ms(out.failures, interval);
             }
         }
-        let _ = self.save(env.home);
     }
 }
 
-/// Sends one state: a look, the state, the comment, each noted before the
-/// next. The lock is free while a call runs, and the switch is looked at
-/// before each change. Answers what the look found.
-pub(super) fn send(hub: &Mutex<Hub>, env: &Env, id: &str) -> Vec<Change> {
-    let (mut out, config) = {
-        let mut hub = lock(hub);
-        // On the disk before the first call.
-        if hub.save(env.home).is_err() {
-            return Vec::new();
+/// Notes a step, on the disk before anything follows from it.
+fn note(hub: &Mutex<Hub>, env: &Env, id: &str, step: Step) -> Result<(), String> {
+    lock(hub).step(id, step);
+    flush(hub, env.home)
+}
+
+/// Notes that a call failed (`wrote`: it was a change, not a look).
+fn failed(hub: &Mutex<Hub>, env: &Env, id: &str, error: SourceError, wrote: bool) {
+    lock(hub).not_sent(env, id, error, wrote);
+    let _ = flush(hub, env.home);
+}
+
+/// What a look before a change found.
+struct Look {
+    theirs: TicketState,
+    moved: bool,
+    changes: Vec<Change>,
+}
+
+/// Why nothing more is to be done now.
+enum Halt {
+    /// It is over, or not its time: what the look found.
+    Rest(Vec<Change>),
+    Error { error: SourceError, wrote: bool },
+}
+
+impl From<Stop> for Halt {
+    fn from(stop: Stop) -> Self {
+        match stop {
+            Stop::Gone => Halt::Rest(Vec::new()),
+            Stop::Error(error) => Halt::Error { error, wrote: false },
         }
-        let Some(out) = hub.may_send(env, id).cloned() else { return Vec::new() };
-        let Some(config) = hub.source(&out.source).map(|s| s.config.clone()) else { return Vec::new() };
+    }
+}
+
+/// Reads the ticket before a change of it. The place and the ticket must be
+/// the ones that the request uses. `take`: what it says now is kept.
+fn look(hub: &Mutex<Hub>, env: &Env, out: &Outgoing, connection: &dyn Connection, take: bool) -> Result<Look, Halt> {
+    same_place(hub, env, &out.source, connection, false)?;
+    let found = connection.get(&out.key).map_err(Stop::Error)?;
+    let (theirs, moved) = (found.state, found.moved_to.is_some());
+    if false && !moved && (out.uid.is_empty() || found.uid != out.uid) {
+        return Err(Stop::Error(another_ticket(&out.key)).into());
+    }
+    let took = if take {
+        with_board(hub, env, &out.source, |held| {
+            let took = held.board.take(found, true);
+            held.dirty |= took.stored;
+            took
+        })?
+    } else {
+        Took::default()
+    };
+    if took.other {
+        return Err(Stop::Error(another_ticket(&out.key)).into());
+    }
+    let (source, key) = (out.source.clone(), out.key.clone());
+    let change = if moved { Change::Missing { source, key } } else { Change::Ticket { source, key } };
+    Ok(Look { theirs, moved, changes: if took.news { vec![change] } else { Vec::new() } })
+}
+
+/// Sends one state: a look, the state, a look, the comment, each change noted
+/// before it. The lock is free while a call runs, and the switch is looked at
+/// before each change. Answers what a look found.
+pub(super) fn send(hub: &Mutex<Hub>, env: &Env, id: &str) -> Vec<Change> {
+    match send_steps(hub, env, id) {
+        Ok(()) => Vec::new(),
+        Err(Halt::Rest(changes)) => changes,
+        Err(Halt::Error { error, wrote }) => {
+            failed(hub, env, id, error, wrote);
+            Vec::new()
+        }
+    }
+}
+
+fn send_steps(hub: &Mutex<Hub>, env: &Env, id: &str) -> Result<(), Halt> {
+    let rest = || Halt::Rest(Vec::new());
+    // On the disk before the first call.
+    flush(hub, env.home).map_err(|_| rest())?;
+    let (out, config) = {
+        let hub = lock(hub);
+        let out = hub.may_send(env, id).cloned().ok_or_else(rest)?;
+        let config = hub.source(&out.source).map(|s| s.config.clone()).ok_or_else(rest)?;
         (out, config)
     };
-    let connection = match (env.connect)(&config) {
-        Ok(connection) => connection,
-        Err(why) => {
-            lock(hub).not_sent(env, id, SourceError::Failed(why), false);
-            return Vec::new();
-        }
-    };
-    if out.step != Step::StateSent {
-        match state_first(hub, env, &out, connection.as_ref()) {
-            Ok(None) => out.step = Step::StateSent,
-            Ok(Some(changes)) => return changes,
-            Err((error, wrote)) => {
-                lock(hub).not_sent(env, id, error, wrote);
-                return Vec::new();
-            }
-        }
+    let connection = (env.connect)(&config).map_err(|why| Halt::Error { error: SourceError::Failed(why), wrote: false })?;
+    let late = out.step == Step::StateSent;
+    if !late {
+        send_state(hub, env, &out, connection.as_ref())?;
     }
     if let Some(comment) = &out.comment {
-        if lock(hub).may_send(env, id).is_none() {
-            return Vec::new();
+        // Late: much can have happened since the state was sent. At once: a
+        // board may still answer with the old state, which says nothing.
+        let found = look(hub, env, &out, connection.as_ref(), late)?;
+        if found.moved || (false && late && found.theirs != out.state) || lock(hub).changed_again(&out) {
+            // "Done." is not true any more.
+            let _ = note(hub, env, id, Step::Done);
+            return Err(Halt::Rest(found.changes));
         }
-        if let Err(error) = connection.comment(&out.key, comment, id) {
-            lock(hub).not_sent(env, id, error, true);
-            return Vec::new();
-        }
+        lock(hub).may_send(env, id).ok_or_else(rest)?;
+        connection.comment(&out.key, comment, id).map_err(|error| Halt::Error { error, wrote: true })?;
     }
-    let _ = lock(hub).note(env, id, Step::Done);
-    Vec::new()
+    let _ = note(hub, env, id, Step::Done);
+    Ok(())
 }
 
-/// The look and the state. `Ok(None)`: the state is there and noted;
-/// `Ok(Some(…))`: nothing more is to be done now.
-fn state_first(hub: &Mutex<Hub>, env: &Env, out: &Outgoing, connection: &dyn Connection) -> Result<Option<Vec<Change>>, (SourceError, bool)> {
-    let found = connection.get(&out.key).map_err(|e| (e, false))?;
-    let (theirs, moved) = (found.state, found.moved_to.is_some());
-    let Ok(changed) = with_board(hub, env, &out.source, |board| board.take(found, true)) else { return Ok(Some(Vec::new())) };
-    if moved || (theirs != out.state && theirs != out.base) {
+/// The look and the state. `Ok`: the state is there, and that is noted.
+fn send_state(hub: &Mutex<Hub>, env: &Env, out: &Outgoing, connection: &dyn Connection) -> Result<(), Halt> {
+    let rest = || Halt::Rest(Vec::new());
+    let found = look(hub, env, out, connection, true)?;
+    if found.moved || (found.theirs != out.state && found.theirs != out.base) {
         // They moved first: nothing is written, the person is asked.
-        let _ = lock(hub).note(env, &out.id, Step::Done);
-        let (source, key) = (out.source.clone(), out.key.clone());
-        return Ok(Some(if !changed {
-            Vec::new()
-        } else if moved {
-            vec![Change::Missing { source, key }]
-        } else {
-            vec![Change::Ticket { source, key }]
-        }));
+        let _ = note(hub, env, &out.id, Step::Done);
+        return Err(Halt::Rest(found.changes));
     }
-    if theirs != out.state {
-        {
-            let mut hub = lock(hub);
-            if hub.boards.get(&out.source).and_then(|h| h.board.links.get(&out.key)).is_some_and(|l| l.ours != out.state) {
-                // The request changed again after a try that failed.
-                let _ = hub.note(env, &out.id, Step::Done);
-                return Ok(Some(Vec::new()));
-            }
-            if hub.may_send(env, &out.id).is_none() || hub.note(env, &out.id, Step::Sending).is_err() {
-                return Ok(Some(Vec::new()));
-            }
+    if found.theirs != out.state {
+        if lock(hub).changed_again(out) {
+            // The request changed again after a try that failed.
+            let _ = note(hub, env, &out.id, Step::Done);
+            return Err(rest());
         }
-        connection.set_state(&out.key, out.state).map_err(|e| (e, true))?;
+        lock(hub).may_send(env, &out.id).ok_or_else(rest)?;
+        note(hub, env, &out.id, Step::Sending).map_err(|_| rest())?;
+        lock(hub).may_send(env, &out.id).ok_or_else(rest)?;
+        connection.set_state(&out.key, out.state).map_err(|error| Halt::Error { error, wrote: true })?;
     }
     // Our own change is no news.
-    let _ = with_board(hub, env, &out.source, |board| {
-        if let Some(ticket) = board.tickets.get_mut(&out.key) {
+    with_board(hub, env, &out.source, |held| {
+        if let Some(ticket) = held.board.tickets.get_mut(&out.key) {
+            held.dirty |= ticket.state != out.state;
             ticket.state = out.state;
         }
-    });
+    })?;
     // Not noted: the state is looked at again before the comment.
-    if lock(hub).note(env, &out.id, Step::StateSent).is_err() { Ok(Some(Vec::new())) } else { Ok(None) }
+    note(hub, env, &out.id, Step::StateSent).map_err(|_| rest())
 }

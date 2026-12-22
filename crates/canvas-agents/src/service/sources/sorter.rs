@@ -15,7 +15,7 @@ use canvas_model::todos::{Level, Status, Suggestion, Todo, TodoBook};
 use serde_json::{Value, json};
 
 use super::link::{World, touch};
-use super::{CHAT, HOUR_MS, Hub, contract, intake};
+use super::{CHAT, HOUR_MS, Hub, contract, flush, intake};
 use crate::agents::config::{RunInput, run_raw};
 use crate::service::lock;
 
@@ -165,8 +165,8 @@ pub(super) fn turn(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, run:
             held.board.sorted.insert(item.id.clone());
             held.dirty = true;
         }
-        let _ = hub.save(home);
     }
+    let _ = flush(hub, home);
     if let Ok(Some(suggestion)) = answer
         && suggestion != Suggestion::default()
     {

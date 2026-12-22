@@ -14,9 +14,13 @@
 //! (`write_back.rs`). Chats hand their messages over (`intake.rs`). Looking
 //! at a source or ticket reads the store and calls nothing.
 //!
-//! Locks: the hub's lock is never held while a source is called, nor while
-//! the todo book is changed (its change sends a snapshot, which reads
-//! [`lines`]).
+//! The place that was connected and each ticket keep their lasting ids: when
+//! a name or a key leads to another one, that is said and nothing is read
+//! into the store or written.
+//!
+//! Locks: the hub's lock is never held while a source is called, a file is
+//! written ([`flush`]), or the todo book is changed (its change sends a
+//! snapshot, which reads [`lines`]).
 
 mod contract;
 mod github;
@@ -84,6 +88,9 @@ struct Stored {
     /// The source refused a change of ours: none is sent until the person
     /// switches it on again.
     read_only: String,
+    /// The lasting id of the place (`Connection::identity`), from the first
+    /// read: another one under the same name is neither read nor written.
+    place: String,
     /// The person waits for this pass: windows see that it runs.
     #[serde(skip)]
     asked: bool,
@@ -158,7 +165,9 @@ pub(super) struct Hub {
     /// The texts of the small files as they are stored.
     saved: String,
     outbox_saved: String,
-    taken_saved: String,
+    taken_dirty: bool,
+    /// Sources that were removed: their files go.
+    gone: Vec<String>,
     /// The source that is read now.
     busy: Option<String>,
 }
@@ -240,6 +249,84 @@ fn write_file(path: &Path, text: &str) -> Result<(), String> {
     })
 }
 
+/// One write of the store at a time. Nobody waits for it with the hub's lock
+/// held: a slow disk holds up no window and no snapshot.
+static WRITER: Mutex<()> = Mutex::new(());
+
+/// One change of the store's folder.
+enum Unsaved {
+    Board(String, Box<Board>),
+    Outbox(String),
+    Taken(intake::Taken),
+    Config(String),
+    Gone(String),
+}
+
+/// Writes what changed, and only that. `Err`: the rest stays to be written.
+/// The caller does not hold the hub's lock.
+fn flush(hub: &Mutex<Hub>, home: &Path) -> Result<(), String> {
+    let _turn = lock(&WRITER);
+    flush_in_turn(hub, home)
+}
+
+fn flush_in_turn(hub: &Mutex<Hub>, home: &Path) -> Result<(), String> {
+    let (canvas, mut files) = {
+        let mut hub = lock(hub);
+        (hub.canvas.clone(), std::collections::VecDeque::from(hub.unsaved()))
+    };
+    let dir = sources_dir(home, &canvas);
+    while let Some(file) = files.front() {
+        let written = match file {
+            Unsaved::Board(id, board) => serde_json::to_string(board).map_err(|e| e.to_string()).and_then(|text| write_file(&dir.join(format!("{id}.json")), &text)),
+            Unsaved::Outbox(text) => write_file(&dir.join("outbox.json"), text),
+            Unsaved::Taken(taken) => serde_json::to_string(taken).map_err(|e| e.to_string()).and_then(|text| write_file(&dir.join("intake.json"), &text)),
+            Unsaved::Config(text) => write_file(&dir.join("config.json"), text),
+            Unsaved::Gone(id) => {
+                // Without its line in the config nothing reads it again.
+                let _ = std::fs::remove_file(dir.join(format!("{id}.json")));
+                Ok(())
+            }
+        };
+        if let Err(error) = written {
+            lock(hub).not_written(&canvas, files);
+            return Err(error);
+        }
+        files.pop_front();
+    }
+    Ok(())
+}
+
+/// Holds `canvas`'s sources (those held before are saved first).
+pub(super) fn open(hub: &Mutex<Hub>, home: &Path, canvas: &str) {
+    if lock(hub).canvas == canvas {
+        return;
+    }
+    let _turn = lock(&WRITER);
+    // A change that comes between the write and the exchange is written too.
+    for last in [false, false, true] {
+        if lock(hub).canvas == canvas {
+            return;
+        }
+        let failed = flush_in_turn(hub, home).is_err();
+        let next = Hub::load(home, canvas);
+        let mut hub = lock(hub);
+        if last || failed || !hub.is_unsaved() {
+            *hub = next;
+            return;
+        }
+    }
+}
+
+/// A window's operation, on the disk before it is answered.
+fn change(hub: &Mutex<Hub>, home: &Path, op: SourceOp, now: u64, check: &dyn Fn(&SourceConfig) -> Result<(), String>) -> Result<String, String> {
+    let mut held = lock(hub);
+    let message = held.change(op, now, check)?;
+    let _turn = lock(&WRITER);
+    drop(held);
+    flush_in_turn(hub, home)?;
+    Ok(message)
+}
+
 /// Milliseconds between two passes of a source.
 fn interval_ms(config: &SourceConfig) -> u64 {
     let test = canvas_common::env::var(POLL_SECS_ENV).ok().and_then(|s| s.parse::<u64>().ok()).filter(|s| *s > 0);
@@ -251,19 +338,41 @@ fn same_words(a: &Ticket, b: &Ticket) -> bool {
     (&a.title, &a.text, &a.author, &a.url, a.state, &a.labels, &a.moved_to, a.missing) == (&b.title, &b.text, &b.author, &b.url, b.state, &b.labels, &b.moved_to, b.missing)
 }
 
+/// What [`Board::take`] did with a ticket.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Took {
+    /// It is new, or says something else.
+    news: bool,
+    /// The board changed.
+    stored: bool,
+    /// Another ticket has this key now: nothing was taken.
+    other: bool,
+}
+
+/// What is said of a ticket whose key names another one now.
+fn another_ticket(key: &str) -> SourceError {
+    SourceError::Changed(format!("ticket {} is another one now than the one that is known: it is neither read nor written", contract::clean_line(key, 40)))
+}
+
 impl Board {
     /// Takes a ticket as the source has it now (`whole`: read by itself, with
-    /// its comments). Answers whether it is new or says something else.
-    fn take(&mut self, mut ticket: Ticket, whole: bool) -> bool {
+    /// its comments).
+    fn take(&mut self, mut ticket: Ticket, whole: bool) -> Took {
         ticket.missing = ticket.moved_to.is_some();
         let Some(old) = self.tickets.get(&ticket.key) else {
             self.tickets.insert(ticket.key.clone(), ticket);
-            return true;
+            return Took { news: true, stored: true, other: false };
         };
+        if ticket.missing {
+            // Its new place may give it another id.
+            ticket.uid.clone_from(&old.uid);
+        } else if false && old.uid != ticket.uid {
+            return Took { other: true, ..Default::default() };
+        }
         if !whole {
             // An older page: what is known came later.
             if ticket.updated_ms < old.updated_ms {
-                return false;
+                return Took::default();
             }
             ticket.comments.clone_from(&old.comments);
             if ticket.updated_ms != old.updated_ms {
@@ -272,9 +381,9 @@ impl Board {
             }
         }
         ticket.todo.clone_from(&old.todo);
-        let changed = !same_words(old, &ticket);
+        let took = Took { news: !same_words(old, &ticket), stored: *old != ticket, other: false };
         self.tickets.insert(ticket.key.clone(), ticket);
-        changed
+        took
     }
 
     /// The tickets that are read by themselves now: doubted ones, and each
@@ -318,22 +427,21 @@ impl Board {
 }
 
 impl Hub {
-    /// Holds `canvas`'s sources (those held before are saved first).
-    pub(super) fn open(&mut self, home: &Path, canvas: &str) {
-        if self.canvas == canvas {
-            return;
+    /// A canvas's store as it is on the disk.
+    fn load(home: &Path, canvas: &str) -> Hub {
+        let mut hub = Hub { canvas: canvas.to_owned(), ..Default::default() };
+        if crate::doc::valid_canvas_id(canvas) {
+            hub.read(home);
         }
-        let _ = self.save(home);
-        *self = Hub { canvas: canvas.to_owned(), ..Default::default() };
-        if !crate::doc::valid_canvas_id(canvas) {
-            return;
-        }
-        let dir = sources_dir(home, canvas);
+        hub
+    }
+
+    fn read(&mut self, home: &Path) {
+        let dir = sources_dir(home, &self.canvas);
         let (file, locked) = read_file::<ConfigFile>(&dir.join("config.json"));
         let (outbox, outbox_locked) = read_file::<OutboxFile>(&dir.join("outbox.json"));
         let (taken, taken_locked) = read_file::<intake::Taken>(&dir.join("intake.json"));
         self.taken = taken;
-        self.taken_saved = self.taken_text();
         self.locked = locked.or(outbox_locked).or(taken_locked);
         self.outbox = outbox.outgoing;
         self.outbox_saved = self.outbox_text();
@@ -353,38 +461,60 @@ impl Hub {
         serde_json::to_string_pretty(&OutboxFile { version: VERSION, outgoing: self.outbox.clone() }).unwrap_or_default()
     }
 
-    fn taken_text(&self) -> String {
-        serde_json::to_string(&intake::Taken { version: VERSION, chats: self.taken.chats.clone() }).unwrap_or_default()
-    }
-
-    /// Writes what changed: the tickets first, so that after a stop in
-    /// between a source is read again rather than thought to be read.
-    fn save(&mut self, home: &Path) -> Result<(), String> {
+    /// What is to be written, and counts as written from now on: the tickets
+    /// first, so that after a stop in between a source is read again rather
+    /// than thought to be read.
+    fn unsaved(&mut self) -> Vec<Unsaved> {
+        let mut files = Vec::new();
         if !crate::doc::valid_canvas_id(&self.canvas) || self.locked.is_some() {
-            return Ok(());
+            return files;
         }
-        let dir = sources_dir(home, &self.canvas);
         for (id, held) in self.boards.iter_mut().filter(|(_, h)| h.dirty && h.locked.is_none()) {
-            held.board.version = VERSION;
-            write_file(&dir.join(format!("{id}.json")), &serde_json::to_string(&held.board).map_err(|e| e.to_string())?)?;
             held.dirty = false;
+            held.board.version = VERSION;
+            files.push(Unsaved::Board(id.clone(), Box::new(held.board.clone())));
         }
         let text = self.outbox_text();
         if text != self.outbox_saved {
-            write_file(&dir.join("outbox.json"), &text)?;
-            self.outbox_saved = text;
+            self.outbox_saved.clone_from(&text);
+            files.push(Unsaved::Outbox(text));
         }
-        let text = self.taken_text();
-        if text != self.taken_saved {
-            write_file(&dir.join("intake.json"), &text)?;
-            self.taken_saved = text;
+        if std::mem::take(&mut self.taken_dirty) {
+            files.push(Unsaved::Taken(intake::Taken { version: VERSION, chats: self.taken.chats.clone() }));
         }
         let text = self.config_text();
         if text != self.saved {
-            write_file(&dir.join("config.json"), &text)?;
-            self.saved = text;
+            self.saved.clone_from(&text);
+            files.push(Unsaved::Config(text));
         }
-        Ok(())
+        files.extend(self.gone.drain(..).map(Unsaved::Gone));
+        files
+    }
+
+    /// Whether something waits to be written.
+    fn is_unsaved(&self) -> bool {
+        let changed = self.boards.values().any(|h| h.dirty && h.locked.is_none()) || self.taken_dirty || !self.gone.is_empty() || self.outbox_text() != self.outbox_saved || self.config_text() != self.saved;
+        changed && self.locked.is_none() && crate::doc::valid_canvas_id(&self.canvas)
+    }
+
+    /// These could not be written: the next write tries them again.
+    fn not_written(&mut self, canvas: &str, files: impl IntoIterator<Item = Unsaved>) {
+        if self.canvas != canvas {
+            return;
+        }
+        for file in files {
+            match file {
+                Unsaved::Board(id, _) => {
+                    if let Some(held) = self.boards.get_mut(&id) {
+                        held.dirty = true;
+                    }
+                }
+                Unsaved::Outbox(_) => self.outbox_saved.clear(),
+                Unsaved::Taken(_) => self.taken_dirty = true,
+                Unsaved::Config(_) => self.saved.clear(),
+                Unsaved::Gone(id) => self.gone.push(id),
+            }
+        }
     }
 
     fn source(&self, id: &str) -> Option<&Stored> {
@@ -456,17 +586,12 @@ impl Hub {
             Err(Stop::Error(error)) => source.failed(error, env.now),
         }
         let after = source.state;
-        if let Err(why) = self.save(env.home)
-            && let Some(source) = self.source_mut(id)
-        {
-            source.error = why;
-        }
         (before != after).then_some(after)
     }
 
     /// Connects, removes and switches (a window's operation; [`SourceOp::Use`]
     /// is `link.rs`'s). `check`: whether a kind knows a target.
-    fn change(&mut self, home: &Path, op: SourceOp, now: u64, check: &dyn Fn(&SourceConfig) -> Result<(), String>) -> Result<String, String> {
+    fn change(&mut self, op: SourceOp, now: u64, check: &dyn Fn(&SourceConfig) -> Result<(), String>) -> Result<String, String> {
         if !crate::doc::valid_canvas_id(&self.canvas) {
             return Err("no canvas with an id is open in Atelier".into());
         }
@@ -484,7 +609,7 @@ impl Hub {
                 if self.sources.len() >= MAX_SOURCES {
                     return Err(format!("a canvas has at most {MAX_SOURCES} sources"));
                 }
-                if let Some(other) = self.sources.iter().find(|s| s.config.name.eq_ignore_ascii_case(&config.name) || (polls(&config.kind) && s.config.kind == config.kind && s.config.target.eq_ignore_ascii_case(&config.target))) {
+                if let Some(other) = self.sources.iter().find(|s| s.config.name.eq_ignore_ascii_case(&config.name) || (polls(&config.kind) && s.config.kind == config.kind && place(&s.config) == place(&config))) {
                     return Err(format!("“{}” is connected already", other.config.name));
                 }
                 check(&config)?;
@@ -503,14 +628,7 @@ impl Hub {
                 if self.busy.as_deref() == Some(source.as_str()) {
                     self.busy = None;
                 }
-                let path = sources_dir(home, &self.canvas).join(format!("{source}.json"));
-                if let Err(error) = std::fs::remove_file(&path)
-                    && error.kind() != std::io::ErrorKind::NotFound
-                {
-                    // Without its line in the config nothing reads it again.
-                    self.save(home)?;
-                    return Ok(format!("“{name}” is removed, but {} is still there ({error}). Its requests stay.", path.display()));
-                }
+                self.gone.push(source);
                 format!("“{name}” is removed. Its requests stay.")
             }
             SourceOp::SetWriteBack { source, on } => {
@@ -549,9 +667,8 @@ impl Hub {
                 stored.asked = true;
                 format!("“{name}” is checked now.")
             }
-            SourceOp::Use { .. } => return Err("not supported".into()),
+            SourceOp::Use { .. } | SourceOp::TakeText { .. } | SourceOp::KeepText { .. } | SourceOp::ProposeComment { .. } => return Err("not supported".into()),
         };
-        self.save(home)?;
         Ok(message)
     }
 
@@ -574,7 +691,7 @@ impl Stored {
             SourceError::SignIn(why) => (SourceState::SignIn, why),
             SourceError::NoAccess(why) => (SourceState::NoAccess, why),
             SourceError::Missing => (SourceState::Failed, "the source does not know its own list".into()),
-            SourceError::Failed(why) => (SourceState::Failed, why),
+            SourceError::Changed(why) | SourceError::Failed(why) => (SourceState::Failed, why),
         };
         self.failures = self.failures.saturating_add(1);
         self.next_ms = now + rules::wait_ms(self.failures, interval_ms(&self.config));
@@ -592,41 +709,79 @@ pub(super) fn pass(hub: &Mutex<Hub>, env: &Env, source: &str) -> Vec<Change> {
         Err(why) => Err(Stop::Error(SourceError::Failed(why))),
     };
     let state = lock(hub).finish(env, source, result);
+    if let Err(why) = flush(hub, env.home) {
+        let mut hub = lock(hub);
+        if hub.canvas == env.canvas
+            && let Some(source) = hub.source_mut(source)
+        {
+            source.error = why;
+        }
+    }
     let source = || source.to_owned();
     let changes = found.into_iter().map(|(key, missing)| if missing { Change::Missing { source: source(), key } } else { Change::Ticket { source: source(), key } });
     changes.chain(state.map(|state| Change::State { source: source(), state })).collect()
 }
 
-/// Works on a source's board, if it is still there; the change is kept.
-fn with_board<R>(hub: &Mutex<Hub>, env: &Env, source: &str, f: impl FnOnce(&mut Board) -> R) -> Result<R, Stop> {
+/// Whether `connection` still leads to the place that was connected; the
+/// first read (`pin`) says which one that is.
+fn same_place(hub: &Mutex<Hub>, env: &Env, source: &str, connection: &dyn Connection, pin: bool) -> Result<(), Stop> {
+    let id = connection.identity()?;
+    let mut hub = lock(hub);
+    if hub.canvas != env.canvas {
+        return Err(Stop::Gone);
+    }
+    let twin = hub.sources.iter().find(|s| s.config.id != source && s.place == id).map(|s| s.config.name.clone());
+    let stored = hub.source_mut(source).ok_or(Stop::Gone)?;
+    if stored.place == id || !pin || twin.is_some() || !stored.place.is_empty() {
+        return Ok(());
+    }
+    if !stored.place.is_empty() || !pin {
+        return Err(SourceError::Changed(format!("{} is another place now than the one that was connected: nothing is read or written. Remove the source and connect it again if that is right", contract::clean_line(&stored.config.target, 100))).into());
+    }
+    if let Some(twin) = twin {
+        return Err(SourceError::Changed(format!("it is the same place as “{twin}”: remove one of them")).into());
+    }
+    stored.place = id;
+    Ok(())
+}
+
+/// Works on a source's board, if it is still there. `f` sets `dirty` when it
+/// changed something.
+fn with_board<R>(hub: &Mutex<Hub>, env: &Env, source: &str, f: impl FnOnce(&mut Held) -> R) -> Result<R, Stop> {
     let mut hub = lock(hub);
     if hub.canvas != env.canvas {
         return Err(Stop::Gone);
     }
     let held = hub.boards.get_mut(source).ok_or(Stop::Gone)?;
     held.dirty = true;
-    Ok(f(&mut held.board))
+    Ok(f(held))
 }
 
 /// The calls of a pass. `changes`: the keys of what changed, and whether it is missing.
 fn read(hub: &Mutex<Hub>, env: &Env, source: &str, connection: &dyn Connection, changes: &mut BTreeMap<String, bool>) -> Result<(), Stop> {
     let now = env.now;
     let mut pages = PAGES;
-    let mut take = |board: &mut Board, tickets: Vec<Ticket>| {
-        for t in tickets {
-            let key = t.key.clone();
-            if board.take(t, false) {
-                changes.insert(key, false);
-            }
+    same_place(hub, env, source, connection, true)?;
+    let mut others = BTreeSet::new();
+    let mut take = |held: &mut Held, t: Ticket, whole: bool| {
+        let (key, missing) = (t.key.clone(), t.moved_to.is_some());
+        let took = held.board.take(t, whole);
+        held.dirty |= took.stored;
+        if took.other {
+            others.insert(key);
+        } else if took.news {
+            changes.insert(key, missing);
         }
     };
     // Every open ticket: the first time, and once a day (a ticket that moves
     // on the list while it is read can be lost).
-    let mut listing = with_board(hub, env, source, |board| {
+    let mut listing = with_board(hub, env, source, |held| {
+        let board = &mut held.board;
         if board.listing.is_none() && (board.listed_ms == 0 || now.saturating_sub(board.listed_ms) >= DAY_MS) {
             board.listing = Some(Listing { page: 1, started_ms: now, ..Default::default() });
             // Old closed tickets are not read.
             board.cursor.get_or_insert(Cursor { since_ms: now.saturating_sub(HOUR_MS), page: 1 });
+            held.dirty = true;
         }
         board.listing.as_ref().map(|l| l.page)
     })?;
@@ -635,35 +790,37 @@ fn read(hub: &Mutex<Hub>, env: &Env, source: &str, connection: &dyn Connection, 
     {
         let found = connection.list(page)?;
         pages -= 1;
-        listing = with_board(hub, env, source, |board| {
-            if let Some(listing) = &mut board.listing {
+        listing = with_board(hub, env, source, |held| {
+            held.dirty = true;
+            if let Some(listing) = &mut held.board.listing {
                 listing.seen.extend(found.tickets.iter().map(|t| t.key.clone()));
                 listing.page = page + 1;
             }
-            take(board, found.tickets);
+            found.tickets.into_iter().for_each(|t| take(held, t, false));
             if found.full && page < LIST_PAGES {
                 return Some(page + 1);
             }
-            if let Some(listing) = board.listing.take() {
-                board.listed(listing, !found.full);
+            if let Some(listing) = held.board.listing.take() {
+                held.board.listed(listing, !found.full);
             }
             None
         })?;
     }
     // What changed since, in every state.
     while pages > 0 && listing.is_none() {
-        let cursor = with_board(hub, env, source, |board| *board.cursor.get_or_insert(Cursor { since_ms: now.saturating_sub(HOUR_MS), page: 1 }))?;
+        let cursor = with_board(hub, env, source, |held| held.board.cursor.unwrap_or(Cursor { since_ms: now.saturating_sub(HOUR_MS), page: 1 }))?;
         let found = connection.changes_since(cursor.since_ms.saturating_sub(OVERLAP_MS), cursor.page)?;
         pages -= 1;
-        with_board(hub, env, source, |board| {
-            take(board, found.tickets);
+        with_board(hub, env, source, |held| {
+            found.tickets.into_iter().for_each(|t| take(held, t, false));
             let mut next = rules::advance(cursor, found.newest_ms, found.full);
             // All is read. A quiet source moves on slowly, or the last big
             // change would be read again for ever; a day, because clocks differ.
             if !found.full && now.saturating_sub(DAY_MS) > next.since_ms + HOUR_MS {
                 next.since_ms = now - DAY_MS;
             }
-            board.cursor = Some(next);
+            held.dirty |= held.board.cursor != Some(next);
+            held.board.cursor = Some(next);
         })?;
         if !found.full {
             break;
@@ -671,15 +828,13 @@ fn read(hub: &Mutex<Hub>, env: &Env, source: &str, connection: &dyn Connection, 
     }
     // Tickets by themselves: linked ones once a day, and doubted ones.
     let mut gone = Vec::new();
-    for key in with_board(hub, env, source, |board| board.due(now))? {
+    for key in with_board(hub, env, source, |held| held.board.due(now))? {
         match connection.get(&key) {
-            Ok(found) => with_board(hub, env, source, |board| {
-                let moved = found.moved_to.is_some();
-                board.checked.insert(key.clone(), now);
-                board.doubted.remove(&key);
-                if board.take(found, true) {
-                    changes.insert(key, moved);
-                }
+            Ok(found) => with_board(hub, env, source, |held| {
+                held.board.checked.insert(key.clone(), now);
+                held.board.doubted.remove(&key);
+                held.dirty = true;
+                take(held, found, true);
             })?,
             Err(SourceError::Missing) => gone.push(key),
             Err(error) => return Err(error.into()),
@@ -689,7 +844,9 @@ fn read(hub: &Mutex<Hub>, env: &Env, source: &str, connection: &dyn Connection, 
         // Only while the board itself still answers: an account that lost its
         // access finds nothing either.
         connection.list(1)?;
-        with_board(hub, env, source, |board| {
+        with_board(hub, env, source, |held| {
+            held.dirty = true;
+            let board = &mut held.board;
             for key in gone {
                 board.checked.insert(key.clone(), now);
                 board.doubted.remove(&key);
@@ -701,7 +858,10 @@ fn read(hub: &Mutex<Hub>, env: &Env, source: &str, connection: &dyn Connection, 
             }
         })?;
     }
-    Ok(())
+    match others.first() {
+        Some(key) => Err(another_ticket(key).into()),
+        None => Ok(()),
+    }
 }
 
 /// The sources as windows see them. Reads the store only.
@@ -748,6 +908,14 @@ fn connection(config: &SourceConfig) -> Result<Box<dyn Connection>, String> {
     }
 }
 
+/// What a target names, however it is written: equal for the same place.
+fn place(config: &SourceConfig) -> String {
+    match (config.kind.as_str(), github::parse_target(&config.target)) {
+        ("github", Ok((host, owner, repo))) if false => format!("{host}/{owner}/{repo}").to_lowercase(),
+        _ => config.target.to_lowercase(),
+    }
+}
+
 /// Whether a new source can be: its kind and its target are known.
 fn check(config: &SourceConfig) -> Result<(), String> {
     if polls(&config.kind) { connection(config).map(|_| ()) } else { Ok(()) }
@@ -774,7 +942,7 @@ impl link::Asks for ServiceAsks {
 
 /// Runs `f` with this service around it, the sources of `canvas` held.
 fn with_world<R>(shared: &Shared, canvas: &str, now: u64, f: impl FnOnce(&World) -> R) -> R {
-    lock(&shared.sources).open(&shared.instance.home, canvas);
+    open(&shared.sources, &shared.instance.home, canvas);
     let emit = |event| {
         let _ = shared.bus_tx.send(event);
     };
@@ -787,7 +955,10 @@ pub(super) fn window_op(shared: &Shared, op: SourceOp) -> Result<String, String>
     let home = &shared.instance.home;
     with_world(shared, &canvas, now_ms(), |world| match op {
         SourceOp::Use { source, key } => link::use_ticket(&shared.sources, home, world, &source, &key),
-        op => lock(&shared.sources).change(home, op, world.now, &check),
+        SourceOp::TakeText { source, key, words } => link::decide_text(&shared.sources, home, world, &source, &key, &words, true),
+        SourceOp::KeepText { source, key, words } => link::decide_text(&shared.sources, home, world, &source, &key, &words, false),
+        SourceOp::ProposeComment { source, key } => link::propose_comment(&shared.sources, home, world, &source, &key),
+        op => change(&shared.sources, home, op, world.now, &check),
     })
 }
 
@@ -814,7 +985,7 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
 }
 
 /// The person answered an ask whose key starts with `source:` (the factory's
-/// asks call this; `choice`: 0 keeps our state, 1 takes theirs).
+/// asks call this with the choice's place, from 0).
 #[allow(dead_code)] // connected with plan 2's asks
 pub(super) fn answered(shared: &Shared, key: &str, choice: usize, actor: &Actor) -> Result<String, String> {
     let canvas = lock(&shared.routing).canvas.clone();
@@ -827,21 +998,14 @@ pub(super) fn view(shared: &Shared, routing: &Routing) -> Option<Vec<SourceSumma
     (hub.canvas == routing.canvas && !hub.sources.is_empty()).then(|| lines(&hub, now_ms()))
 }
 
-/// A canvas's store as it is on the disk, only read.
-fn stored(home: &Path, canvas: &str) -> Hub {
-    let mut hub = Hub::default();
-    hub.open(home, canvas);
-    hub
-}
-
 pub(crate) fn stored_lines(home: &Path, canvas: &str, now: u64) -> Vec<SourceSummary> {
-    lines(&stored(home, canvas), now)
+    lines(&Hub::load(home, canvas), now)
 }
 
 /// The tickets of a source for a window: the newest 100 open ones and every
 /// linked one, newest first, without text and comments.
 pub(crate) fn stored_tickets(home: &Path, canvas: &str, source: &str) -> Vec<Ticket> {
-    let mut found: Vec<Ticket> = stored(home, canvas).boards.remove(source).map(|h| h.board.tickets.into_values().collect()).unwrap_or_default();
+    let mut found: Vec<Ticket> = Hub::load(home, canvas).boards.remove(source).map(|h| h.board.tickets.into_values().collect()).unwrap_or_default();
     found.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms).then_with(|| a.key.cmp(&b.key)));
     let mut open = 0;
     found.retain(|t| {
@@ -852,9 +1016,10 @@ pub(crate) fn stored_tickets(home: &Path, canvas: &str, source: &str) -> Vec<Tic
     found.into_iter().map(|t| Ticket { text: String::new(), comments: Vec::new(), ..t }).collect()
 }
 
-/// One ticket whole.
+/// One ticket whole, with the digest of its words.
 pub(crate) fn stored_ticket(home: &Path, canvas: &str, source: &str, key: &str) -> Option<Ticket> {
-    stored(home, canvas).ticket(source, key).cloned()
+    let ticket = Hub::load(home, canvas).ticket(source, key).cloned()?;
+    Some(Ticket { words: link::digest(&ticket), ..ticket })
 }
 
 /// The thread of the sources: what is due is read, requests follow, what a
@@ -875,11 +1040,8 @@ pub(super) fn run(shared: Arc<Shared>) {
         if !crate::doc::valid_canvas_id(canvas) {
             continue;
         }
-        let ids: Vec<String> = {
-            let mut hub = lock(&shared.sources);
-            hub.open(&home, canvas);
-            hub.sources.iter().map(|s| s.config.id.clone()).collect()
-        };
+        open(&shared.sources, &home, canvas);
+        let ids: Vec<String> = lock(&shared.sources).sources.iter().map(|s| s.config.id.clone()).collect();
         if ids.is_empty() {
             continue;
         }

@@ -501,24 +501,35 @@ an argument or an instruction.
 
 | Where | Addition | An older peer |
 |---|---|---|
-| `ClientMsg::Bus` | `{"action": "sources", "request": <uuid>, "op": <SourceOp>}` from windows only (`connect`, `remove`, `set_write_back`, `set_sort`, `check_now`, `use`); the same text in a file of the bus inbox does nothing | ignores unknown actions |
+| `ClientMsg::Bus` | `{"action": "sources", "request": <uuid>, "op": <SourceOp>}` from windows only (`connect`, `remove`, `set_write_back`, `set_sort`, `check_now`, `use`, `take_text`, `keep_text`, `propose_comment`); the same text in a file of the bus inbox does nothing | ignores unknown actions |
 | `ServiceMsg::Works` | `Msg::Answer {request, ok, message}` to that window (only with `CAP_WORKS`) | is not sent |
 | `ServiceMsg::Bus` (`bus::Snapshot`) | `sources`: one `SourceSummary` for each source of the routed canvas; absent without one | ignores it |
-| `Request` / `Response` | `SourceTickets` (the newest 100 open and every linked ticket, without text and comments), `SourceTicket` (one whole). Both read the store: looking causes no call to the source | answers "does not support this request (update it)" |
-| `Todo` | `origin` (source, ticket, the state both sides had, `offered`, `missing`, `not_sent`), `requested_by`, `suggestion` | leaves them out |
+| `Request` / `Response` | `SourceTickets` (the newest 100 open and every linked ticket, without text and comments), `SourceTicket` (one whole; `words` is the digest that `take_text` and `keep_text` send back). Both read the store: looking causes no call to the source | answers "does not support this request (update it)" |
+| `Todo` | `origin` (source, ticket, its lasting id `uid`, the state both sides had, `offered`, `missing`, `not_sent`, `new_text`), `requested_by` (`via`: who handed the words over), `suggestion` | leaves them out |
 | bus inbox | `{"type": "canvas.intake", "data": {"source", "id", "person", "link", "text", "request"}}` (`atelier intake add`), answered in `<home>/bus/answers/`. Only these fields are read | an ordinary event nobody subscribes to |
 
 **The store** is `<home>/canvas-agents/<canvas id>/sources/`: `config.json`
 (what is connected, the switches), `<source id>.json` (tickets and how far
 they are read), `outbox.json` (what waits to be sent back) and `intake.json`
-(the message ids that were taken). Files are written whole. A file of a newer
+(the message ids that were taken). Files are written whole, only when something
+in them changed, and never with the hub's lock held. A file of a newer
 version, or one that cannot be read, is never written and its source stops.
 
 **Reading.** Only the routed canvas's sources are read, every 5 minutes, with
 `gh` of the service's machine and the sign-in it has there. A limit that the
 source names is waited for; a failure waits longer each time, at most an hour. A ticket that
-is not found is `missing`: its request stays as it is. The source owns a
-request's title and text, Atelier all the rest.
+is not found is `missing`: its request stays as it is.
+
+**The right place.** The first read keeps the lasting id of the repository, and
+each ticket has its own. When a name or a number leads to another one, the
+source says so (`failed`): nothing is read into the store and nothing is
+written. Both ids are compared again before every change.
+
+**Words.** A request keeps the words that a person accepted; `requested_by`
+says whose they are. When the ticket's text changes, the request gets only a
+mark (`new_text`) and a log line, without one new word, because agents read the
+book. A person takes the new text or keeps the old one, for exactly the text
+they looked at.
 
 **States.** Changed only outside: the request shows the offer (`offered`),
 nothing closes by itself. Changed only here: it is sent when *Send back* is
@@ -527,12 +538,16 @@ asked once.
 
 **Sending back** is off until a person turns it on, and then only for what
 changes after that. A look, the state and one comment go out, each noted in
-the outbox before the next. The comment holds "Done." or "Declined.", at most
-5 public web links, and a mark that is looked for before it is posted: after a
-stop at any point there is one comment.
+the outbox before the next, and the ticket is looked at again before the
+comment. The comment is one fixed sentence and a mark that is looked for before
+it is posted: after a stop at any point there is one comment. It has no link:
+a link can be private although its address looks public. For links a person
+approves the exact text in an ask (`propose_comment`), for one comment.
 
 **The intake.** A message becomes one proposal by a bot; the same id is the
-same message, also after its proposal was deleted. At most 200 of one chat
+same message, also after its proposal was deleted. `via` always says who handed
+it over (the session, or "a program on this computer"), and a session's message
+is that agent's proposal, not the chat's. At most 200 of one chat
 wait.
 
 **The sorting agent** is off by default (*Sort*, for each source). It
