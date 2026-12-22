@@ -14,7 +14,7 @@ use canvas_model::works::keeper::decide::decide;
 use canvas_model::works::keeper::record::{self, Handover};
 use canvas_model::works::keeper::repair::repair;
 use canvas_model::works::keeper::spec::AlertKind;
-use canvas_model::works::keeper::state::{Act, Action, Effect, Engine as Course, Facts, KeeperState, PersonAct, Phase, Role, RunFact, RunRec, STATE_VERSION, What};
+use canvas_model::works::keeper::state::{Act, Action, Effect, Engine as Course, Facts, KeeperState, PersonAct, Phase, Role, RunFact, RunRec, STATE_VERSION, Stop, What};
 use canvas_model::works::{ControlAct, QueueAct};
 use serde::{Deserialize, Serialize};
 
@@ -73,6 +73,8 @@ pub trait Hands {
     fn apply(&self, effect: &Effect) -> Applied;
     /// The folders of all runs of the factory.
     fn all(&self) -> io::Result<Vec<PathBuf>>;
+    /// What the run of a folder is for, as the folder says it.
+    fn whose(&self, dir: &Path) -> Option<Whose>;
     /// The starts of the last hours, also of the time before a restart.
     fn starts(&self) -> Result<Starts, String>;
     fn keep_starts(&self, starts: &Starts) -> Result<(), String>;
@@ -80,6 +82,12 @@ pub trait Hands {
     fn record(&self, _tick: &Decided) -> Result<(), String> {
         Ok(())
     }
+}
+
+pub struct Whose {
+    pub role: Role,
+    pub item: Option<String>,
+    pub stage: String,
 }
 
 /// More starts of one step, loop or planner than this in [`QUICK_MS`] are a
@@ -182,6 +190,9 @@ pub struct Factory<H> {
     unprepared: BTreeMap<String, String>,
     /// Folders of runs that the state does not have as active.
     others: BTreeMap<String, RunFact>,
+    /// Runs that lived without the state knowing them: an older or empty state
+    /// took the place of the right one. What is told of each.
+    strays: BTreeMap<String, String>,
     others_mono_ms: Option<u64>,
     /// Runs that are not made yet and are tried again: they have no folder,
     /// and that does not mean that they are over.
@@ -220,6 +231,7 @@ impl<H: Hands> Factory<H> {
             never: BTreeMap::new(),
             unprepared: BTreeMap::new(),
             others: BTreeMap::new(),
+            strays: BTreeMap::new(),
             others_mono_ms: None,
             waiting: BTreeSet::new(),
             facts: None,
@@ -280,11 +292,29 @@ impl<H: Hands> Factory<H> {
                 runs
             }
         };
+        let strays = self.find_strays(&facts, clock);
         // Runs without a state: it was lost, and with it a pause or a stop.
-        if self.new && !self.repaired && !self.others.is_empty() && self.state.engine == Course::Running {
-            self.state.engine = Course::Paused { by: "Atelier".into(), why: "the file with the state of the factory is gone; look at the todos, then resume".into(), since_ms: clock.wall_ms };
+        let lost = self.new && !self.repaired && !self.others.is_empty();
+        if (lost || strays) && self.state.engine == Course::Running {
+            let why = if strays { "runs work that the state of the factory does not know; when they have ended, look at the todos, then resume" } else { "the file with the state of the factory is gone; look at the todos, then resume" };
+            self.state.engine = Course::Paused { by: "Atelier".into(), why: why.into(), since_ms: clock.wall_ms };
         }
         facts.acts.extend(self.acts.iter().cloned());
+        // Their steps could start twice: a resume waits for their end.
+        let (held, acts) = std::mem::take(&mut facts.acts).into_iter().partition(|act| strays && matches!(act.act, Act::Control(ControlAct::Resume)));
+        facts.acts = acts;
+        let held: Vec<PersonAct> = held;
+        if !held.is_empty() {
+            self.trouble.push("The factory resumes when the runs that its state does not know have ended.".into());
+        }
+        // The core ends what the state does not know. Only a person's stop does that here.
+        if !self.ends_all(&facts) {
+            for id in self.strays.keys() {
+                if let Some(fact) = facts.runs.get_mut(id).filter(|fact| open(fact)) {
+                    *fact = RunFact::Unclaimed;
+                }
+            }
+        }
         facts.events.extend(self.events.iter().cloned());
         facts.done.extend(self.done.iter().cloned());
         facts.refused.extend(self.never.clone());
@@ -307,7 +337,7 @@ impl<H: Hands> Factory<H> {
         self.state = next;
         self.repaired = true;
         self.release(&facts);
-        self.acts.clear();
+        self.acts = held;
         self.events.clear();
         self.done.clear();
         self.never.clear();
@@ -380,6 +410,7 @@ impl<H: Hands> Factory<H> {
     fn report(&mut self, mut health: Vec<String>) -> Tick {
         health.append(&mut self.trouble);
         health.extend(self.older.clone());
+        health.extend(self.strays.values().cloned());
         if self.lost {
             health.push("Another engine runs this factory now, so this one has ended.".into());
         }
@@ -438,6 +469,47 @@ impl<H: Hands> Factory<H> {
         runs
     }
 
+    /// A person's stop ends also what the state does not know.
+    fn ends_all(&self, facts: &Facts) -> bool {
+        self.state.emergency || matches!(self.state.engine, Course::Stopped { .. }) || matches!(facts.stop, Stop::Now | Stop::Emergency)
+    }
+
+    /// Looks for runs that live and that the state does not know. They finish
+    /// and keep their results. Whether one still lives.
+    fn find_strays(&mut self, facts: &Facts, clock: &Clock) -> bool {
+        let mut lives = false;
+        for (id, fact) in self.others.clone() {
+            if self.state.runs.contains_key(&id) || (!open(&fact) && !self.strays.contains_key(&id)) {
+                continue;
+            }
+            let dir = self.run_dir(&id);
+            let whose = self.hands.whose(&dir);
+            // A newer run has its step: the core ends this one.
+            let replaced = whose.as_ref().is_some_and(|whose| {
+                whose.item.is_some() && self.state.runs.iter().any(|(other, run)| run_number(other) > run_number(&id) && (run.role, &run.item, &run.stage) == (whose.role, &whose.item, &whose.stage))
+            });
+            if replaced {
+                self.strays.remove(&id);
+                continue;
+            }
+            lives |= open(&fact);
+            let of = whose.and_then(|whose| whose.item.map(|item| format!(" (the todo {item}, {})", whose.stage))).unwrap_or_default();
+            let text = if open(&fact) {
+                format!("The run {id}{of} works, but the state of the factory does not know it: the state was lost or is an older one. It is not ended, and the factory is paused. Stop the factory to end it.")
+            } else {
+                format!("The run {id}{of} has ended, and the state of the factory did not know it. Its result is in {}. Look at it before you resume.", dir.display())
+            };
+            if self.strays.get(&id) != Some(&text) {
+                let fold = format!("stray:{id}");
+                if !self.ends_all(facts) {
+                    self.hands.apply(&Effect { key: format!("alert:{fold}:{}", clock.wall_ms), what: What::Alert { fold, kind: AlertKind::Wrong, text: text.clone() } });
+                }
+                self.strays.insert(id, text);
+            }
+        }
+        lives
+    }
+
     /// Why the run may not start: too many starts, or nobody can say how many.
     fn held(&self, id: &str) -> Option<String> {
         let of = counted(self.state.runs.get(id)?);
@@ -474,7 +546,10 @@ impl<H: Hands> Factory<H> {
             return;
         }
         let done = self.hands.starts().and_then(|mut starts| {
-            let changed = free.iter().fold(false, |changed, of| starts.release(of.as_deref()) || changed);
+            let mut changed = false;
+            for of in &free {
+                changed |= starts.release(of.as_deref());
+            }
             if changed { self.hands.keep_starts(&starts) } else { Ok(()) }
         });
         if let Err(why) = done {
@@ -541,6 +616,10 @@ impl<H: Hands> Factory<H> {
 }
 
 /// It lives, or nobody can say it.
+fn run_number(id: &str) -> u64 {
+    id.strip_prefix('r').and_then(|n| n.parse().ok()).unwrap_or(0)
+}
+
 fn open(fact: &RunFact) -> bool {
     matches!(fact, RunFact::Unclaimed | RunFact::Live(_) | RunFact::Unknown(_))
 }
@@ -646,6 +725,8 @@ mod tests {
         /// Each run is over at the next look.
         ends: Cell<bool>,
         starts: RefCell<Starts>,
+        /// The todo that the folder of a run names.
+        items: RefCell<BTreeMap<String, String>>,
         alerts: RefCell<Vec<String>>,
         disk: RefCell<Option<KeeperState>>,
     }
@@ -703,6 +784,9 @@ mod tests {
                 self.alerts.borrow_mut().push(fold.clone());
             }
             Applied::Done
+        }
+        fn whose(&self, dir: &Path) -> Option<Whose> {
+            self.items.borrow().get(&id(dir)).map(|item| Whose { role: Role::Maker, item: Some(item.clone()), stage: "build".into() })
         }
         fn starts(&self) -> Result<Starts, String> {
             Ok(self.starts.borrow().clone())
@@ -835,9 +919,9 @@ mod tests {
     }
 
     #[test]
-    fn a_run_that_the_state_does_not_know_ends_and_its_number_is_not_used_again() {
+    fn a_run_that_the_state_does_not_know_keeps_its_number_and_its_number_is_not_used_again() {
         let world = World::default();
-        world.runs.borrow_mut().insert("r7".into(), RunFact::Live(Beat::default()));
+        world.runs.borrow_mut().insert("r7".into(), RunFact::Dead);
         world.runs.borrow_mut().insert("r9".into(), RunFact::Unclaimed);
         let mut t = engine(&world);
         for _ in 0..5 {
@@ -850,7 +934,7 @@ mod tests {
         t.tick();
         assert!(t.factory.state().runs.contains_key("r10"), "{:?}", t.factory.state().runs);
         let log = world.log();
-        assert!(log.contains(&"void r9".to_owned()) && log.contains(&"kill r7".to_owned()), "{log:?}");
+        assert!(log.contains(&"void r9".to_owned()) && !log.contains(&"kill r7".to_owned()), "{log:?}");
     }
 
     #[test]
@@ -885,6 +969,74 @@ mod tests {
         world.other_engine.set(false);
         assert!(t.tick().lost);
         assert_eq!(world.log(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_lost_state_does_not_end_live_runs() {
+        let world = World::default();
+        for (id, item) in [("r7", "A"), ("r8", "B")] {
+            world.runs.borrow_mut().insert(id.into(), RunFact::Live(Beat::default()));
+            world.items.borrow_mut().insert(id.into(), item.into());
+        }
+        let mut t = engine(&world);
+        for _ in 0..200 {
+            t.tick();
+        }
+        assert_eq!((world.count("start"), world.count("kill"), world.count("void")), (0, 0, 0), "{:?}", world.log());
+        let health = t.tick().health;
+        assert!(health.iter().any(|line| line.contains("r7 (the todo A, build)") && line.contains("does not know it")), "{health:?}");
+        // A resume waits for both of them.
+        t.factory.act(PersonAct { id: "go".into(), by: Actor::human(), act: Act::Control(ControlAct::Resume) });
+        world.runs.borrow_mut().insert("r7".into(), RunFact::Dead);
+        for _ in 0..200 {
+            t.tick();
+        }
+        assert_eq!((world.count("start"), world.count("kill")), (0, 0));
+        world.runs.borrow_mut().insert("r8".into(), RunFact::Dead);
+        for _ in 0..70 {
+            t.tick();
+        }
+        assert_eq!((world.count("start"), world.count("kill")), (1, 0));
+        assert!(t.tick().health.iter().any(|line| line.contains("Its result is in")));
+        assert_eq!(world.alerts.borrow().iter().filter(|fold| *fold == "stray:r7").count(), 2, "that it works, and that it ended");
+    }
+
+    #[test]
+    fn an_older_state_does_not_end_the_run_that_it_does_not_know() {
+        let world = World::default();
+        let mut t = engine(&world);
+        t.tick();
+        let older = world.disk.borrow().clone();
+        world.runs.borrow_mut().insert("r40".into(), RunFact::Live(Beat::default()));
+        world.items.borrow_mut().insert("r40".into(), "B".into());
+        *world.disk.borrow_mut() = older;
+        world.log();
+        t.factory = open_with(&world, "two");
+        for _ in 0..200 {
+            t.tick();
+        }
+        assert_eq!(world.count("kill r40"), 0, "{:?}", world.log());
+        assert!(matches!(t.factory.state().engine, Course::Paused { .. }));
+        // A person's stop ends it.
+        t.factory.act(PersonAct { id: "stop".into(), by: Actor::human(), act: Act::Control(ControlAct::StopNow) });
+        for _ in 0..3 {
+            t.tick();
+        }
+        assert!(world.count("kill r40") > 0);
+    }
+
+    #[test]
+    fn a_run_whose_step_has_a_newer_run_is_ended() {
+        let world = World::default();
+        let mut t = engine(&world);
+        t.started();
+        world.runs.borrow_mut().insert("r0".into(), RunFact::Live(Beat::default()));
+        world.items.borrow_mut().insert("r0".into(), "A".into());
+        t.factory = open_with(&world, "two");
+        for _ in 0..3 {
+            t.tick();
+        }
+        assert!(world.count("kill r0") > 0 && t.factory.state().engine == Course::Running);
     }
 
     #[test]

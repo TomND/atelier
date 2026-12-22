@@ -124,6 +124,8 @@ pub enum Why {
     NotStarted,
     /// The state does not know it.
     Unknown,
+    /// A person took back the yes, or the standing approval, that it works with.
+    NoYes,
 }
 
 data! {
@@ -167,6 +169,8 @@ data! {
         pub steps: BTreeMap<String, PlannedStep>,
         /// Asks that something waits for, by their key.
         pub asked: BTreeMap<String, AskedRec>,
+        /// Its questions whose answer it knows, with the version of the ask.
+        pub heard: BTreeMap<String, u64>,
         /// Ask → active time when it was first seen.
         pub ask_seen: BTreeMap<String, u64>,
         /// Ids of acts that were done (the last ones).
@@ -221,6 +225,8 @@ data! {
         pub beat_active_ms: u64,
         /// The standing approval that it uses.
         pub standing: Option<String>,
+        /// The person's yes that it works with ([`ItemRec::yes`]).
+        pub yes: Option<String>,
         pub kill: Option<Why>,
         pub kill_active: u64,
         /// The conversation to continue.

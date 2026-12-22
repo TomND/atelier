@@ -1313,12 +1313,30 @@ fn an_old_question_that_is_still_open_never_stands_beside_the_new_one() {
     given.into_state(&mut s.state, &s.facts, &s.clock).unwrap();
     s.control(ControlAct::Resume);
     for _ in 0..20 {
+        let (state, _) = super::decide::decide(&s.state, &s.facts, &s.clock);
+        let list = super::decide::waits(&state, &s.facts, &s.clock);
+        assert!(!list.contains(&("A".into(), super::queue::Waits::Ready)), "it waits for the person, and says so");
         s.tick();
         assert!(s.asks().len() < 2, "two questions about one step, and two answers: {:?}", s.asks());
     }
     assert_eq!(s.asks(), ["Start this? A"]);
     s.answer(Some(0), "");
     assert_eq!(s.active().len(), 1);
+}
+
+#[test]
+fn live_work_has_its_one_more_place_also_when_a_todo_closes_in_that_moment() {
+    let mut s = sim().no_planner().stage("build", 1).steps(["A", "B"]);
+    s.tick();
+    assert_eq!(s.active().len(), 1);
+    s.facts.items.retain(|i| i.id != "B");
+    let mut s = s.live("L");
+    s.tick();
+    assert_eq!(s.active().len(), 2, "one place, and one more for live work");
+    s.add("M", ItemClass::Live);
+    s.add("C", ItemClass::Request);
+    s.wait(MIN);
+    assert_eq!(s.active().len(), 2, "and not two more");
 }
 
 #[test]
@@ -1334,6 +1352,17 @@ fn a_yes_that_a_person_takes_back_is_no_yes() {
     s.control(ControlAct::Resume);
     s.wait(MIN);
     assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
+    // The person says no at once, before the Keeper looks again.
+    s.control(ControlAct::Pause);
+    s.answer(Some(0), "");
+    s.tick();
+    let (id, rev) = s.facts.asks.list.last().map(|a| (a.id.clone(), a.rev)).unwrap();
+    s.facts.asks.reopen(&id, &crate::todos::Actor::human()).unwrap();
+    s.facts.asks.answer(&id, rev + 1, Some(1), "", &crate::todos::Actor::human(), s.clock.wall_ms).unwrap();
+    s.control(ControlAct::Resume);
+    s.wait(MIN);
+    assert_eq!((s.asks().len(), s.active().len()), (0, 0));
+    assert!(s.waits("A").contains("put aside"), "{}", s.waits("A"));
 }
 
 #[test]
@@ -1357,6 +1386,160 @@ fn a_step_and_what_was_made_for_it_do_not_wait_for_each_other() {
     assert_eq!(s.asks(), ["B waits for A"]);
     s.answer(Some(0), "");
     assert_eq!(s.start().item.as_deref(), Some("B"));
+}
+
+#[test]
+fn runs_that_end_before_anybody_sees_them_do_not_start_without_end() {
+    use super::budget::HoldRec;
+    // A step, the Planner, a loop and a probe; how the end looks.
+    for fact in [RunFact::Void, RunFact::Dead, RunFact::Result(Outcome::Interrupted, None, vec![])] {
+        for case in 0..5 {
+            let mut s = sim().stage("build", 1);
+            match case {
+                0 => drop(s.add("A", ItemClass::Request)),
+                1 => drop(s.unit("R", Level::Request)),
+                2 => {
+                    // The person is here and waits for the plan.
+                    s.unit("R", Level::Request);
+                    s.live_request("R");
+                }
+                3 => drop(s.add_loop("look", Some(10 * MIN))),
+                _ => {
+                    s.add("A", ItemClass::Request);
+                    s.state.budgets.entry("claude".into()).or_default().hold = Some(HoldRec { why: super::budget::HoldWhy::Limit, until_ms: Some(s.clock.wall_ms) });
+                }
+            }
+            let mut starts = 0;
+            for _ in 0..3_600 {
+                for action in s.tick() {
+                    if let Action::Start(id) = action {
+                        starts += 1;
+                        s.facts.runs.insert(id, fact.clone());
+                    }
+                }
+            }
+            assert!((1..=20).contains(&starts), "case {case}, {fact:?}: {starts} starts in an hour");
+            if matches!(case, 0 | 1 | 3) {
+                assert!(!s.alerts().is_empty(), "case {case}, {fact:?}: a person hears it");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_run_that_the_state_does_not_know_and_nobody_claimed_causes_nothing() {
+    // The engine gives a good worker of an older state so, until it ends.
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.facts.runs.insert("r40".into(), RunFact::Unclaimed);
+    let actions = s.tick();
+    assert_eq!(actions, [Action::Start("r41".into())], "no act for r40, and a new number");
+    s.wait(HOUR);
+    assert!(s.kills().iter().all(|(id, _)| id != "r40"));
+    assert!(!s.state.runs.contains_key("r40"));
+}
+
+#[test]
+fn what_a_restart_ends_starts_again_at_once() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.tick();
+    for _ in 0..6 {
+        // It is an intent: nobody saw it live.
+        let id = s.active().pop().expect("it starts");
+        s.facts.runs.insert(id, RunFact::Void);
+        s.restart();
+    }
+    assert_eq!((s.active().len(), s.alerts().len()), (1, 0));
+}
+
+/// Work about money, that works after a clear yes.
+fn yes_and_running() -> (Sim, String) {
+    let mut s = about_money();
+    s.answer(Some(0), "");
+    s.tick();
+    let id = s.active().pop().expect("a yes starts it");
+    s.beat(5, 5);
+    s.wait(3 * MIN);
+    assert_eq!(s.state.runs[&id].phase, Phase::Running);
+    (s, id)
+}
+
+/// The person takes the last yes back, and perhaps says something else at once.
+fn take_back(s: &mut Sim, then: Option<u8>) {
+    let ask = s.facts.asks.list.iter().rfind(|a| a.answer.is_some()).unwrap();
+    let (id, rev) = (ask.id.clone(), ask.rev);
+    s.facts.asks.reopen(&id, &crate::todos::Actor::human()).unwrap();
+    if then.is_some() {
+        s.facts.asks.answer(&id, rev + 1, then, "", &crate::todos::Actor::human(), s.clock.wall_ms).unwrap();
+    }
+}
+
+#[test]
+fn the_last_word_before_the_start_stops_the_start() {
+    for (then, crash) in [(None, false), (Some(1), false), (Some(2), false), (None, true), (Some(1), true), (Some(2), true)] {
+        let mut s = about_money();
+        let ask = s.facts.asks.list[0].clone();
+        s.facts.asks.answer(&ask.id, ask.rev, Some(0), "", &crate::todos::Actor::human(), s.clock.wall_ms).unwrap();
+        if crash {
+            // The start is in the state, and the service falls before it acts.
+            let (state, actions) = super::decide::decide(&s.state, &s.facts, &s.clock);
+            assert!(actions.iter().any(|a| matches!(a, Action::Start(_))));
+            s.state = state;
+        }
+        take_back(&mut s, then);
+        if crash {
+            let (id, run) = s.state.runs.iter().next().unwrap();
+            assert!(run.active());
+            s.facts.runs.insert(id.clone(), RunFact::Unclaimed);
+            s.restart();
+        }
+        s.wait(10 * MIN);
+        assert!(s.active().is_empty(), "{then:?} {crash}: {:?}", s.state.runs);
+        assert!(s.started().is_empty(), "{then:?} {crash}");
+        match then {
+            None => assert_eq!(s.asks(), ["Start this? A"]),
+            Some(1) => assert!(s.waits("A").contains("put aside") && s.asks().is_empty(), "{}", s.waits("A")),
+            _ => assert!(!s.has("A")),
+        }
+    }
+}
+
+#[test]
+fn the_last_word_after_the_start_stops_the_run_and_says_what_it_did() {
+    for (then, crash) in [(None, false), (Some(1), false), (Some(2), false), (None, true), (Some(1), true), (Some(2), true)] {
+        let (mut s, id) = yes_and_running();
+        take_back(&mut s, then);
+        if crash {
+            s.restart();
+        } else {
+            s.tick();
+        }
+        assert!(s.kills().iter().any(|(run, _)| *run == id), "{then:?} {crash}");
+        s.end(&id, Outcome::Stopped, Some(Report { line: "one colour is bought".into(), ..good() }));
+        s.wait(10 * MIN);
+        assert!(s.active().is_empty(), "{then:?} {crash}");
+        assert!(s.alerts().iter().any(|a| a.contains(&id) && a.contains("3 min") && (crash || a.contains("one colour is bought"))), "{then:?} {crash}: {:?}", s.alerts());
+        if then.is_none() {
+            let ask = s.facts.asks.list.last().unwrap();
+            assert!(super::asks::is_open(ask) && ask.new.reason.contains("you took your yes back") && (crash || ask.new.reason.contains("one colour is bought")), "{}", ask.new.reason);
+        }
+    }
+}
+
+#[test]
+fn an_approval_that_ends_and_put_aside_stop_the_run_too() {
+    let mut s = sim().no_planner().stage("build", 1).step("A").approve(push("origin", "main"));
+    s.state.items.entry("A".into()).or_default().hint.action = Some(push("origin", "main"));
+    s.tick();
+    s.effect_done();
+    let id = s.start().id;
+    let approval = s.facts.standing[0].id.clone();
+    super::standing::end(&mut s.facts.standing, &approval, "no more", s.clock.wall_ms).unwrap();
+    s.tick();
+    assert!(s.kills().contains(&(id, Why::NoYes)));
+    let (mut s, id) = yes_and_running();
+    s.queue_act("A", QueueAct::Aside { why: String::new() });
+    s.tick();
+    assert!(s.kills().contains(&(id, Why::NoYes)));
 }
 
 #[test]

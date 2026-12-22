@@ -7,6 +7,7 @@ use crate::works::{AskKind, Lane, LoopRun, LoopWord, NewAsk};
 
 use super::budget::{Places, Who};
 use super::decide::{Core, next_stage, role_stage};
+use super::ends::NO_YES;
 use super::guards::holds;
 use super::lanes::{hard_limit, stake_words, stakes, yes_for};
 use super::planner::{self, PlanWhy};
@@ -309,6 +310,7 @@ impl Core<'_> {
                 1
             }
         };
+        let old: BTreeSet<String> = facts.asks.old_questions(&self.s.asked).into_iter().map(|a| a.new.todo.clone()).collect();
         // First: what could run if there were places.
         let mut list: Vec<(String, Waits)> = Vec::new();
         for n in &sorted {
@@ -324,7 +326,10 @@ impl Core<'_> {
             }
             view.budgets = by_who[who_of(item, &rec)].clone();
             let mut wait = super::queue::waits(item, &rec, file, &view);
-            if start && halted.is_none() {
+            if old.contains(&item.id) && (wait.for_a_place() || matches!(wait, Waits::BadNeed { .. })) {
+                // First the old question goes: two of them could get two answers.
+                wait = Waits::NeedsAnswer;
+            } else if start && halted.is_none() {
                 wait = self.gate(item, &rec, wait, &view, &standing);
             }
             list.push((item.id.clone(), wait));
@@ -527,11 +532,10 @@ impl Core<'_> {
             None
         };
         let Some(why) = why else { return wait };
-        if self.f.asks.old_questions(&self.s.asked).iter().any(|a| a.new.todo == item.id) {
-            // First the old question goes: two of them could get two answers.
-            return Waits::NeedsAnswer;
-        }
-        let new = NewAsk { kind: AskKind::Approve, title: format!("Start this? {}", super::cut(&item.title, 90)), reason: format!("You decide, because {why}.{}\n\n{}", rec.hint.action.as_ref().map(|a| format!(" It wants to {}.", super::cut(&a.words(), 150))).unwrap_or_default(), super::cut(&item.text, 300)), choices: vec!["Start it".into(), "Not now".into(), "Cancel it".into()], no_answer: "It does not start.".into(), todo: item.id.clone(), ..NewAsk::default() };
+        let new = NewAsk { kind: AskKind::Approve, title: format!("Start this? {}", super::cut(&item.title, 90)), reason: format!("You decide, because {why}.{}{}\n\n{}", match &rec.last {
+            Some(Again::Interrupted(text)) if text.starts_with(NO_YES) => format!(" {text}."),
+            _ => String::new(),
+        }, rec.hint.action.as_ref().map(|a| format!(" It wants to {}.", super::cut(&a.words(), 150))).unwrap_or_default(), super::cut(&item.text, 300)), choices: vec!["Start it".into(), "Not now".into(), "Cancel it".into()], no_answer: "It does not start.".into(), todo: item.id.clone(), ..NewAsk::default() };
         self.ask_item(AskWhy::Start, &item.id, new);
         Waits::NeedsAnswer
     }
@@ -572,7 +576,7 @@ impl Core<'_> {
         let goes_on = matches!(rec.last, Some(Again::Interrupted(_) | Again::Partial(_) | Again::CheckFailed(_) | Again::Flagged(_)));
         let resume = rec.session.as_ref().filter(|(agent, _)| goes_on && !checker && !rec.crashed_resume && *agent == with.agent).map(|(_, id)| id.clone());
         let role = if checker { Role::Checker } else { Role::Maker };
-        self.start(id, RunRec { item: Some(item.id.clone()), role, stage: rec.stage.clone(), agent: with.agent, program: with.program, model: with.model, effort: with.effort, folder: with.folder, limit_ms: with.limit_ms, uses, care, goal: item.class == ItemClass::Goal, finding: item.class == ItemClass::Finding, standing: approval, resume, again: rec.last.clone(), ..RunRec::default() });
+        self.start(id, RunRec { item: Some(item.id.clone()), role, stage: rec.stage.clone(), agent: with.agent, program: with.program, model: with.model, effort: with.effort, folder: with.folder, limit_ms: with.limit_ms, uses, care, goal: item.class == ItemClass::Goal, finding: item.class == ItemClass::Finding, standing: approval, yes: rec.yes.clone().filter(|_| said_yes(item, rec)), resume, again: rec.last.clone(), ..RunRec::default() });
         if let Some(rec) = self.s.items.get_mut(&item.id) {
             rec.logged = None;
         }

@@ -6,7 +6,8 @@ The engine of a factory writes what it saw and what it decided. `atelier factory
 
 - `works/<factory>/record.jsonl` in the Atelier home, readable only by you.
 - Over 8 MB it becomes `record.1.jsonl`, and a new file begins. There is never more than one old part. An old part is deleted 30 days after its last line, when the factory opens.
-- It has the todos of the factory as text. The values of secrets are not in it: the engine knows only their names.
+- **It has the words of the todos**, of questions and of reports. Read it before you give it to another person or tool.
+- Each text is cleaned as the reports of workers are: a value from the store of secrets becomes `[secret NAME]`, and a word that looks like a token of a well-known service becomes `[token]`. A password that is in no store and has no known form stays. When the store of secrets cannot be read, the engine writes no line, and Health says it.
 
 ## The format
 

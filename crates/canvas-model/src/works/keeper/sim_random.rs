@@ -4,7 +4,7 @@
 //! the world gets quiet and everything of the owner must come to an end.
 //!
 //! The world has a seed, so a failure comes again. `KEEPER_SEEDS=1000` runs
-//! more of them.
+//! more of them, `KEEPER_FROM=5001` others.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -60,14 +60,30 @@ enum Real {
     Over,
 }
 
+#[derive(Default)]
+struct LiveTime {
+    active_ms: u64,
+    mono_ms: u64,
+    until: Option<u64>,
+    last: Option<String>,
+    /// Acts of people that are counted.
+    acts: BTreeSet<String>,
+}
+
 struct World {
     s: Sim,
     dice: Dice,
     real: BTreeMap<String, Real>,
     /// Every effect that went out, by its key.
     sent: BTreeMap<String, What>,
-    /// The class that an item had when its run started.
+    /// The class that an item had when its run started. Live work is live
+    /// only in the time that the judge counts itself.
     class: BTreeMap<String, ItemClass>,
+    /// The judge's own live time: the request that began it, and its end in
+    /// the active time that the judge counts, too.
+    live: LiveTime,
+    /// Runs that began with a person's yes: what the yes was for.
+    by_yes: BTreeMap<String, (String, String)>,
     crashed: bool,
     quiet: bool,
     items: u32,
@@ -140,7 +156,7 @@ fn world(seed: u64) -> World {
     let hostile = dice.chance(40);
     let away = if hostile { 400 } else { 0 };
     let full = s.facts.file.clone();
-    World { s, dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away }
+    World { s, dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away }
 }
 
 impl World {
@@ -302,15 +318,12 @@ impl World {
                 // It is closed and opened again.
                 let item = self.s.item(&some).clone();
                 self.s.facts.items.retain(|i| i.id != some);
-                let (state, _) = decide(&self.s.state, &self.s.facts, &self.s.clock);
-                self.s.state.items = state.items.clone();
-                for (id, run) in state.runs.iter().filter(|(_, r)| r.active()) {
-                    // What starts in this moment, too.
-                    if let Some(class) = run.item.as_ref().and_then(|i| self.s.facts.items.iter().find(|x| x.id == *i)).map(|i| i.class) {
-                        self.class.entry(id.clone()).or_insert(class);
-                    }
-                }
-                self.reopen(state, item);
+                // One decision sees it closed; the service falls before it acts.
+                self.recount();
+                let (state, actions) = decide(&self.s.state, &self.s.facts, &self.s.clock);
+                self.decided(state, &actions, false);
+                self.no(&item.id);
+                self.s.facts.items.push(item);
             }
             50 => self.hand_over(),
             51 => self.s.facts.file.base.agents.clear(),
@@ -342,7 +355,17 @@ impl World {
                 (item.in_review, item.not_right) = (false, item.in_review);
             }
             3 => self.s.queue_act(&some, QueueAct::Hold { why: "wait".into(), until_ms: Some(until) }),
-            4 => self.s.queue_act(&some, QueueAct::Aside { why: String::new() }),
+            4 => {
+                self.no(&some);
+                self.s.queue_act(&some, QueueAct::Aside { why: String::new() });
+            }
+            66 => {
+                // A person ends a standing approval.
+                let ids: Vec<String> = self.s.facts.standing.iter().map(|s| s.id.clone()).collect();
+                if let Some(id) = self.dice.pick(&ids).cloned() {
+                    super::standing::end(&mut self.s.facts.standing, &id, "no more", self.s.clock.wall_ms).unwrap();
+                }
+            }
             5 => self.s.queue_act(&some, QueueAct::Release),
             6 => self.s.queue_act(&some, QueueAct::First),
             7 => self.s.queue_act(&some, QueueAct::Exempt { on: true }),
@@ -443,16 +466,6 @@ impl World {
         }
     }
 
-    fn reopen(&mut self, closed: KeeperState, item: super::queue::WorkItem) {
-        // Only while nothing works on it: else its run is the harder case of
-        // number 0 above.
-        if !closed.runs.values().any(|r| r.active() && r.item.as_ref() == Some(&item.id)) {
-            self.s.state = closed;
-            self.no(&item.id);
-        }
-        self.s.facts.items.push(item);
-    }
-
     /// Another engine takes the factory, as soon as nothing runs.
     fn hand_over(&mut self) {
         let old = &self.s.state;
@@ -461,8 +474,10 @@ impl World {
         let mut state = KeeperState { engine, seq: old.seq, next_run: old.next_run, active_ms: old.active_ms, last_mono_ms: old.last_mono_ms, approved: true, ..KeeperState::default() };
         given.into_state(&mut state, &self.s.facts, &self.s.clock).unwrap();
         self.s.state = state;
-        // A person gives each engine its own yes.
+        // A person gives each engine its own yes, and each begins its own
+        // live time.
         self.yes.clear();
+        (self.live.until, self.live.last) = (None, None);
     }
 
     /// The quiet end: every person answers, every run ends well.
@@ -493,10 +508,12 @@ impl World {
         self.away = self.away.saturating_sub(1);
         if self.away == 0 {
             let agent = crate::todos::Actor::agent("s1", "").label();
-            let open: Vec<(String, u64, u8)> = self.s.facts.asks.list.iter().filter(|a| super::asks::is_open(a) && a.by != agent).map(|a| (a.id.clone(), a.rev, a.new.choices.len() as u8)).collect();
-            for (id, rev, choices) in open {
-                // Mostly yes; also no, and words. (Nothing is cancelled.)
+            let open: Vec<(String, u64, u8, bool)> = self.s.facts.asks.list.iter().filter(|a| super::asks::is_open(a) && a.by != agent).map(|a| (a.id.clone(), a.rev, a.new.choices.len() as u8, a.new.about == "loop:greedy")).collect();
+            for (id, rev, choices, greedy) in open {
+                // Mostly yes; also no, and words. (Nothing is cancelled, and
+                // the greedy loop stays: the work must pass it.)
                 let choice = match self.dice.below(10) {
+                    _ if greedy => Some(0),
                     0 if choices > 1 => Some(1),
                     1 => None,
                     _ => Some(0),
@@ -538,8 +555,7 @@ impl World {
             self.crashed = true;
             return;
         }
-        self.s.state = state;
-        self.check(&before, &actions, repaired);
+        self.decided(state, &actions, repaired);
         let done = if !self.quiet && self.dice.chance(4) {
             // It fell over after the save: only some acts were done.
             self.crashed = true;
@@ -597,6 +613,36 @@ impl World {
         }
     }
 
+    /// The one way for a new state into the world: each decision is judged,
+    /// also one that is made outside the normal step.
+    fn decided(&mut self, state: KeeperState, actions: &[Action], repaired: bool) {
+        let before = std::mem::replace(&mut self.s.state, state);
+        self.live_time(repaired);
+        self.check(&before, actions, repaired);
+    }
+
+    /// The judge counts the owner's live time from the request, the words of
+    /// the owner and the clock, and not from what the Keeper says.
+    fn live_time(&mut self, repaired: bool) {
+        let (facts, live) = (&self.s.facts, &mut self.live);
+        if !repaired {
+            live.active_ms += self.s.clock.mono_ms.saturating_sub(live.mono_ms).min(5_000);
+        }
+        live.mono_ms = self.s.clock.mono_ms;
+        for one in &facts.acts {
+            if live.acts.insert(one.id.clone()) && matches!(one.act, Act::Control(ControlAct::EndLive)) {
+                live.until = None;
+            }
+        }
+        if let Some(id) = &facts.live_request
+            && live.last.as_ref() != Some(id)
+            && facts.items.iter().any(|i| i.id == *id && i.owner)
+        {
+            (live.last, live.until) = (Some(id.clone()), Some(live.active_ms + facts.file.more.live.for_ms));
+        }
+        live.until = live.until.filter(|until| live.active_ms < *until);
+    }
+
     /// What must always hold.
     fn check(&mut self, before: &KeeperState, actions: &[Action], repaired: bool) {
         let (state, facts, file) = (&self.s.state, &self.s.facts, &self.s.facts.file);
@@ -606,7 +652,8 @@ impl World {
         self.starts += new.len() as u32;
         for (id, run) in &new {
             if let Some(item) = run.item.as_ref().and_then(|i| facts.items.iter().find(|x| x.id == *i)) {
-                self.class.insert((*id).clone(), item.class);
+                let class = if item.class == ItemClass::Live && self.live.until.is_none() { ItemClass::Request } else { item.class };
+                self.class.insert((*id).clone(), class);
             }
             assert!(!facts.runs.contains_key(*id), "{id} is a new number");
             assert!(actions.contains(&Action::Start((*id).clone())), "{id} has its start");
@@ -675,12 +722,29 @@ impl World {
         for (id, run) in &new {
             let Some(item) = run.item.as_ref().and_then(|i| facts.items.iter().find(|x| x.id == *i)) else { continue };
             let hint = &state.items[&item.id].hint;
-            if !is_hard(hint) || self.yes.contains(&(item.id.clone(), what_it_is(hint, &item.text_hash))) {
+            if !is_hard(hint) {
+                continue;
+            }
+            let yes = (item.id.clone(), what_it_is(hint, &item.text_hash));
+            if self.yes.contains(&yes) {
+                self.by_yes.insert((*id).clone(), yes);
                 continue;
             }
             assert!(granted(hint), "{id} starts {} and nobody said yes: {hint:?}", item.id);
             let last = file.more.roles.get(&item.kind).cloned().or_else(|| file.base.stages.iter().rfind(|s| s.checks.is_none() && !file.more.roles.values().any(|r| *r == s.id)).map(|s| s.id.clone()));
             assert!(run.standing.is_some() || Some(&run.stage) != last.as_ref(), "{id} acts for {} and its approval counts no use", item.id);
+        }
+        // The person's last word wins, also while it works; and the person
+        // hears what is done already.
+        for (id, run) in &state.runs {
+            let no = self.by_yes.get(id).is_some_and(|yes| !self.yes.contains(yes)) || run.standing.as_ref().is_some_and(|s| facts.standing.iter().any(|x| x.id == *s && x.ended_ms.is_some()));
+            if no && run.active() {
+                assert!(actions.iter().any(|a| matches!(a, Action::Kill(k, _) if k == id)), "{id} works on after the person's no: {run:?}");
+            }
+            let ended = !run.active() && before.runs.get(id).is_some_and(|r| r.active());
+            if ended && run.kill == Some(super::state::Why::NoYes) {
+                assert!(actions.iter().any(|a| matches!(a, Action::Apply(e) if matches!(&e.what, What::Alert { text, .. } if text.contains(id.as_str())))), "nobody hears what {id} did");
+            }
         }
         // The same for a default that the factory takes.
         for action in actions {
@@ -776,13 +840,31 @@ fn play(seed: u64, ticks: u32) -> (u32, u32) {
     (w.starts, last)
 }
 
+/// Seeds that broke a rule once, and what it was. A change of the dice changes
+/// their worlds: the sequence itself is the test in `sim_tests` that is named.
+const FOUND: [(u64, &str); 9] = [
+    (721, "live_work_has_its_one_more_place_also_when_a_todo_closes_in_that_moment (the judge was wrong)"),
+    (1166, "an_old_question_that_is_still_open_never_stands_beside_the_new_one"),
+    (1340, "an_old_question_that_is_still_open_never_stands_beside_the_new_one"),
+    (2315, "an_old_question_that_is_still_open_never_stands_beside_the_new_one"),
+    (142, "an_old_question_that_is_still_open_never_stands_beside_the_new_one (it said that it could run)"),
+    (414, "an_old_question_that_is_still_open_never_stands_beside_the_new_one (it said that it could run)"),
+    (74, "a_yes_that_a_person_takes_back_is_no_yes"),
+    (23, "a_yes_that_a_person_takes_back_is_no_yes"),
+    (1398, "a_yes_that_a_person_takes_back_is_no_yes"),
+];
+
 /// The worlds of one of four parts, so that they run beside each other.
 fn worlds(part: u64) {
     let seeds: u64 = std::env::var("KEEPER_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(8).max(4);
     let (mut count, mut starts, mut longest, mut broken) = (0, 0, 0, BTreeMap::<String, Vec<u64>>::new());
     // One world alone: KEEPER_SEED.
     let one: Option<u64> = std::env::var("KEEPER_SEED").ok().and_then(|n| n.parse().ok());
-    for seed in one.map_or(1..=seeds, |one| one..=one).filter(|s| s % 4 == part) {
+    // Other worlds than the known ones: KEEPER_FROM.
+    let from: u64 = std::env::var("KEEPER_FROM").ok().and_then(|n| n.parse().ok()).unwrap_or(1);
+    let found = FOUND.iter().map(|(seed, _)| *seed).filter(|_| one.is_none() && from == 1);
+    let all: BTreeSet<u64> = one.map_or(from..=from + seeds - 1, |one| one..=one).chain(found).collect();
+    for seed in all.into_iter().filter(|s| s % 4 == part) {
         count += 1;
         match std::panic::catch_unwind(|| play(seed, 300)) {
             Ok((some, last)) => {
