@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 
 use crate::app::{App, CanvasHit, Focus, MAX_SCALE, MIN_SCALE};
 use crate::paint::rect_contains;
+use crate::levels::Level;
 use crate::input::{Gesture, GestureKind, GesturePhase, KeyCode, KeyEvent, Modifiers};
 use crate::protocol::{ClientMsg, MODE_ALT_SCREEN, MODE_MOUSE};
 use crate::spaces::Space;
@@ -449,6 +450,38 @@ impl App {
         let (mx, my) = (rect.x as f32 + rect.w as f32 / 2.0, rect.y as f32 + rect.h as f32 / 2.0);
         let origin = (mx - c.width.max(20) as f32 / scale / 2.0, my - c.height.max(10) as f32 / scale / 2.0);
         ViewState { origin, scale }
+    }
+
+    /// Moves the view until `rect` shows at a level: whole and centred, or from
+    /// its top-left corner when it is larger than the canvas there.
+    pub(crate) fn zoom_to_rect(&mut self, rect: crate::doc::Rect, level: Level, now: Instant) {
+        self.stop_glide();
+        self.smart_back = None;
+        let c = self.layout.canvas;
+        let (width, height) = (c.width.max(20) as f32, c.height.max(10) as f32);
+        let scale = match self.render_mode {
+            RenderMode::Cells => {
+                self.doc.view.zoom = level as u8;
+                self.scale_f()
+            }
+            // Inside the limits of `levels::next_level`, whatever level shows now.
+            RenderMode::Gpu => {
+                let (least, most) = match level {
+                    Level::Near => (0.65, 1.0),
+                    Level::Middle => (0.34, 0.54),
+                    Level::Far => (MIN_SCALE, 0.27),
+                };
+                self.fitted(rect).scale.clamp(least, most)
+            }
+        };
+        // One axis: centred, or the start with a small margin.
+        let from = |at: i32, len: i32, cells: f32, margin: f32| if len as f32 * scale + 2.0 * margin <= cells { at as f32 + len as f32 / 2.0 - cells / scale / 2.0 } else { at as f32 - margin / scale };
+        let origin = (from(rect.x, rect.w, width, 2.0), from(rect.y, rect.h, height, 1.0));
+        if self.render_mode == RenderMode::Gpu {
+            return self.animate_view(ViewState { origin, scale }, now);
+        }
+        (self.doc.view.x, self.doc.view.y) = (origin.0.floor() as i32, origin.1.floor() as i32);
+        self.mark_dirty();
     }
 
     /// Moves the view to `target`: animated, or at once when motion is reduced.

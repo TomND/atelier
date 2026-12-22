@@ -6,6 +6,7 @@
 //! what is drawn and clicked: it never writes to the document.
 
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 use canvas_model::works::{FactoryPage, PageSource};
 
@@ -190,6 +191,54 @@ impl App {
             .collect()
     }
 
+    /// A group whose boxes are not drawn at this level: its tile, frame or
+    /// quiet row stands for them.
+    pub(crate) fn stands_for_boxes(&self, group: &str) -> bool {
+        match self.canvas_level() {
+            Level::Near => false,
+            Level::Middle => self.is_factory(group) || self.doc.group(group).is_some_and(|g| self.resting(g, self.visual_now()).is_some()),
+            Level::Far => true,
+        }
+    }
+
+    /// Those of `ids` that a tile or frame stands for: selected, but not drawn.
+    pub fn unseen(&self, ids: &[String]) -> Vec<String> {
+        if ids.is_empty() || self.canvas_level() == Level::Near {
+            return Vec::new();
+        }
+        let concealed = self.concealed_now();
+        ids.iter().filter(|id| matches!(concealed.get(*id), Some(crate::visual::Conceal::Group(_)))).cloned().collect()
+    }
+
+    /// Shows a group at a level. A lock stays: then the view only moves there.
+    pub fn zoom_to_group(&mut self, id: &str, level: Level) {
+        let Some(rect) = self.doc.group(id).map(|g| g.rect()) else { return };
+        if self.level_lock().is_some() {
+            self.reveal_group(id);
+            return self.notify("Level is locked (l).", false);
+        }
+        self.zoom_to_rect(rect, level, Instant::now());
+        self.flash = Some((id.to_owned(), Instant::now()));
+    }
+
+    /// Before a key acts on a box: one that a tile or frame stands for comes
+    /// into view instead (true), and the next press acts on it.
+    pub(crate) fn look_first(&mut self, id: &str) -> bool {
+        if self.unseen(std::slice::from_ref(&id.to_owned())).is_empty() {
+            return false;
+        }
+        if self.level_lock().is_some() {
+            self.reveal_node(id);
+            self.notify("Level is locked (l): this box is not drawn.", false);
+            return true;
+        }
+        if let Some(rect) = self.doc.node(id).map(|n| n.rect()) {
+            self.zoom_to_rect(rect, Level::Near, Instant::now());
+            self.flash = Some((id.to_owned(), Instant::now()));
+        }
+        true
+    }
+
     /// Locks the canvas to a level, or lets it follow the zoom again (`None`).
     pub fn lock_level(&mut self, lock: Option<Level>) {
         self.doc.ui.level_lock = lock.map(|l| l.word().to_owned());
@@ -210,6 +259,212 @@ impl App {
     pub fn level_label(&self) -> String {
         let locked = if self.level_lock().is_some() { "=" } else { "" };
         format!(" {}{locked} ", self.canvas_level().letter())
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use canvas_model::works::{PageTarget, RunView, WorksPage};
+    use crossbeam_channel::Receiver;
+
+    use super::*;
+    use crate::app::CanvasHit;
+    use crate::dialogs::{Action, Modal};
+    use crate::input::{KeyCode, Modifiers, MouseButton, MouseEventKind};
+    use crate::protocol::ClientMsg;
+    use crate::undo::fixture::{self, at, click, drag, key, mouse};
+
+    const NONE: Modifiers = Modifiers::NONE;
+
+    /// The fixture's canvas from far, in the TUI or the GUI (no motion).
+    fn far(gpu: bool) -> (App, Receiver<ClientMsg>) {
+        let (mut app, sent) = fixture::app(gpu);
+        app.demo = false;
+        app.visual.motion = Some(crate::view::Motion::Reduced);
+        (app.view_scale, app.doc.view.zoom) = (0.25, 2);
+        (app, sent)
+    }
+
+    fn select(app: &mut App, ids: &[&str]) {
+        app.selection = ids.iter().map(|id| id.to_string()).collect();
+    }
+
+    fn launched(sent: &Receiver<ClientMsg>) -> usize {
+        sent.try_iter().filter(|m| matches!(m, ClientMsg::Launch { .. })).count()
+    }
+
+    /// The middle of the screen cell at a world point.
+    fn cell(app: &App, x: i32, y: i32) -> (f32, f32) {
+        let (x, y) = app.to_screen(x, y);
+        (x as f32 + 0.5, y as f32 + 0.5)
+    }
+
+    #[test]
+    fn a_double_click_on_a_tile_goes_in() {
+        for gpu in [false, true] {
+            let (mut app, sent) = far(gpu);
+            let free = cell(&app, 8, 18);
+            assert_eq!(app.canvas_hit(free.0 as u16, free.1 as u16), CanvasHit::GroupBody("g".into()));
+            click(&mut app, MouseButton::Left, free, NONE);
+            click(&mut app, MouseButton::Left, free, NONE);
+            assert_eq!((app.canvas_level(), app.modals.len(), launched(&sent)), (Level::Middle, 0, 0), "gpu {gpu}");
+            let (x, y, w, h) = app.group_screen(app.doc.group("g").unwrap());
+            assert!(x >= 0 && y >= 0 && x + w <= 200 && y + h <= 60, "in view: {x} {y} {w} {h}");
+            // A lock stays; the view only moves.
+            let (mut app, _sent) = far(gpu);
+            app.doc.ui.level_lock = Some("far".into());
+            app.zoom_to_group("g", Level::Near);
+            assert_eq!(app.canvas_level(), Level::Far);
+            assert!(app.notice.is_some());
+            // Near, an empty place in a group still asks for a new session.
+            let (mut app, _sent) = far(gpu);
+            (app.view_scale, app.doc.view.zoom) = (1.0, 0);
+            click(&mut app, MouseButton::Left, (90.5, 25.5), NONE);
+            click(&mut app, MouseButton::Left, (90.5, 25.5), NONE);
+            assert!(matches!(app.modals.last(), Some(Modal::NewSession(_))));
+        }
+    }
+
+    #[test]
+    fn a_tile_moves_with_all_it_holds() {
+        for gpu in [false, true] {
+            let (mut app, _sent) = far(gpu);
+            let before = app.doc.clone();
+            drag(&mut app, MouseButton::Left, (3.5, 0.5), (11.5, 0.5), NONE);
+            for node in &before.nodes {
+                let by = if node.id == "z" { 0 } else { 32 };
+                assert_eq!(at(&app, &node.id), (node.x + by, node.y), "{} (gpu {gpu})", node.id);
+            }
+            assert_eq!(app.doc.groups.iter().map(|g| (g.x, g.y)).collect::<Vec<_>>(), [(32, 0), (70, 1)]);
+            app.run(Action::Undo);
+            for node in &before.nodes {
+                assert_eq!(at(&app, &node.id), (node.x, node.y));
+            }
+            assert_eq!(app.doc.groups.iter().map(|g| (g.x, g.y)).collect::<Vec<_>>(), [(0, 0), (38, 1)]);
+        }
+    }
+
+    #[test]
+    fn the_corner_of_a_tile_does_not_resize() {
+        for gpu in [false, true] {
+            let (mut app, _sent) = far(gpu);
+            let (x, y, w, h) = app.group_screen(app.doc.group("g").unwrap());
+            let corner = ((x + w - 1) as f32 + 0.2, (y + h - 1) as f32 + 0.2);
+            let view = (app.doc.view.x, app.doc.view.y);
+            drag(&mut app, MouseButton::Left, corner, (corner.0 + 6.0, corner.1 + 3.0), NONE);
+            let group = app.doc.group("g").unwrap();
+            assert_eq!((group.x, group.y, group.w, group.h), (0, 0, 110, 30));
+            assert_ne!((app.doc.view.x, app.doc.view.y), view, "it pans (gpu {gpu})");
+        }
+    }
+
+    /// The screen point of the first row of `g`'s card with this action.
+    fn row_at(app: &App, wanted: impl Fn(&Action) -> bool) -> (f32, f32) {
+        let card = app.cards(0).into_iter().find(|c| c.group == "g").unwrap();
+        let row = card.rows.iter().position(|r| r.action.as_ref().is_some_and(&wanted)).unwrap();
+        let (x, y, w, h) = app.group_screen(app.doc.group("g").unwrap());
+        ((x + crate::group_cards::pad(w)) as f32 + 0.5, (y + card.first_row(h) + row as i32) as f32 + 0.5)
+    }
+
+    #[test]
+    fn a_row_only_views() {
+        for gpu in [false, true] {
+            let open = || {
+                let (mut app, sent) = far(gpu);
+                (app.view_scale, app.doc.view.zoom) = (0.5, 1);
+                let run = RunView { id: "r".into(), title: "Run".into(), ..Default::default() };
+                let page = FactoryPage { id: "f".into(), group: "g".into(), source: PageSource::Engine, runs: vec![run], runs_total: 1, ..Default::default() };
+                app.works.page = Some(WorksPage { factories: vec![page], ..Default::default() });
+                (app, sent)
+            };
+            let (mut app, sent) = open();
+            let point = row_at(&app, |a| matches!(a, Action::Open(_)));
+            let Some(Action::Open(id)) = app.card_row_at(point.0 as u16, point.1 as u16) else { panic!("a session's row") };
+            let view = (app.doc.view.x, app.doc.view.y);
+            click(&mut app, MouseButton::Left, point, NONE);
+            assert_eq!((app.selection.clone(), app.right_detail.clone()), (vec![id.clone()], Some(crate::side::RightDetail::Session(id))));
+            assert_eq!(((app.doc.view.x, app.doc.view.y), launched(&sent)), (view, 0));
+            let work = |a: &Action| matches!(a, Action::OpenWorks { target: PageTarget::None, .. });
+            let point = row_at(&app, work);
+            assert!(app.card_row_at(point.0 as u16, point.1 as u16).is_some_and(|a| work(&a)));
+            // Beside the text is the frame; a press that moves pans.
+            let (mut app, _sent) = open();
+            let point = row_at(&app, |a| matches!(a, Action::Open(_)));
+            assert_eq!(app.card_row_at(50, point.1 as u16), None);
+            drag(&mut app, MouseButton::Left, point, (point.0 + 5.0, point.1), NONE);
+            assert!(app.selection.is_empty() && app.right_detail.is_none());
+            assert_eq!(app.doc.view.x, -10, "gpu {gpu}");
+        }
+    }
+
+    #[test]
+    fn a_band_over_a_tile_takes_nothing() {
+        for gpu in [false, true] {
+            let (mut app, _sent) = far(gpu);
+            drag(&mut app, MouseButton::Left, (0.5, 0.5), (120.5, 40.5), Modifiers::SHIFT);
+            assert_eq!(app.selection, ["z"], "gpu {gpu}");
+        }
+    }
+
+    #[test]
+    fn keys_never_act_on_what_you_cannot_see() {
+        for gpu in [false, true] {
+            let (mut app, sent) = far(gpu);
+            select(&mut app, &["p", "c", "o"]);
+            let nodes = app.doc.nodes.len();
+            key(&mut app, KeyCode::Delete, NONE);
+            let Some(Modal::Confirm(confirm)) = app.modals.pop() else { panic!("asks first") };
+            assert!(confirm.title.contains('3') && confirm.body.iter().any(|l| l.ends_with("p, c, o.")), "{:?}", confirm.body);
+            // One box too: near it goes without a question.
+            select(&mut app, &["o"]);
+            key(&mut app, KeyCode::Delete, NONE);
+            assert!(matches!(app.modals.pop(), Some(Modal::Confirm(c)) if c.body.iter().any(|l| l.ends_with(" o."))));
+            assert_eq!(app.doc.nodes.len(), nodes);
+            // Enter shows the box, the next one starts it.
+            key(&mut app, KeyCode::Enter, NONE);
+            assert_eq!((app.canvas_level(), launched(&sent)), (Level::Near, 0), "gpu {gpu}");
+            assert!(app.unseen(&app.selection).is_empty());
+            let (x, y, w, h) = app.node_screen(app.doc.node("o").unwrap());
+            assert!(x >= 0 && y >= 0 && x + w <= 200 && y + h <= 60);
+            key(&mut app, KeyCode::Enter, NONE);
+            assert_eq!(launched(&sent), 1);
+        }
+    }
+
+    #[test]
+    fn a_lock_keeps_enter_from_starting_what_is_not_drawn() {
+        let (mut app, sent) = far(false);
+        app.doc.ui.level_lock = Some("far".into());
+        select(&mut app, &["o"]);
+        for _ in 0..2 {
+            key(&mut app, KeyCode::Enter, NONE);
+            assert_eq!((app.canvas_level(), launched(&sent)), (Level::Far, 0));
+        }
+        assert!(app.notice.is_some());
+    }
+
+    #[test]
+    fn a_drag_leaves_unseen_boxes() {
+        for gpu in [false, true] {
+            let (mut app, _sent) = far(gpu);
+            select(&mut app, &["z", "o"]);
+            let (o, z) = (at(&app, "o"), at(&app, "z"));
+            let from = cell(&app, z.0 + 6, z.1 + 2);
+            drag(&mut app, MouseButton::Left, from, (from.0 + 5.0, from.1), NONE);
+            assert_eq!((at(&app, "o"), at(&app, "z")), (o, (z.0 + 20, z.1)), "gpu {gpu}");
+        }
+    }
+
+    #[test]
+    fn a_right_click_on_a_tile_is_the_groups_menu() {
+        for gpu in [false, true] {
+            for point in [(3.5, 0.5), (2.5, 4.5)] {
+                let (mut app, _sent) = far(gpu);
+                mouse(&mut app, MouseEventKind::Down(MouseButton::Right), point, NONE);
+                mouse(&mut app, MouseEventKind::Up(MouseButton::Right), point, NONE);
+                assert!(matches!(app.modals.last(), Some(Modal::Menu(m)) if m.title == "Team"), "{point:?} (gpu {gpu})");
+            }
+        }
     }
 }
 

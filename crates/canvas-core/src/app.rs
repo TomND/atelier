@@ -12,6 +12,7 @@ use crate::agents::{AgentKind, agent_of, native_id};
 use crate::conn::Conn;
 use crate::dialogs::{Hit, Modal};
 use crate::doc::{Doc, GRID_X, Node, NodeKind};
+use crate::levels::Level;
 use crate::view::RenderMode;
 use crate::git::GitInfo;
 use crate::paths::now_ms;
@@ -1375,11 +1376,13 @@ impl App {
             }
         }
         let framed = self.framed_groups();
+        // A tile has no corner to pull: from far a small miss would change it a lot.
+        let corners = self.canvas_level() != Level::Far;
         let mut groups: Vec<&crate::doc::Group> = self.doc.groups.iter().filter(|g| !framed.contains(&g.id)).collect();
         groups.sort_by_key(|g| std::cmp::Reverse((g.w as i64) * (g.h as i64)));
         for group in groups.into_iter().rev() {
             let (x, y, w, h) = self.group_screen(group);
-            if sx >= x + w - 2 && sx < x + w && sy == y + h - 1 {
+            if corners && sx >= x + w - 2 && sx < x + w && sy == y + h - 1 {
                 return CanvasHit::GroupResize(group.id.clone());
             }
             if sy == y && sx >= x && sx < x + w {
@@ -1415,13 +1418,14 @@ impl App {
         let framed = self.framed_groups();
         let mut groups: Vec<&crate::doc::Group> = self.doc.groups.iter().filter(|g| !framed.contains(&g.id)).collect();
         groups.sort_by_key(|g| std::cmp::Reverse((g.w as i64) * (g.h as i64)));
+        let corners = self.canvas_level() != Level::Far;
         let row = 1f32.max(0.8 / s);
         let corner = 2f32.max(1.6 / s);
         // The border is easy to hit: a few pixels outside the outline count too.
         let (edge_x, edge_y) = (BORDER_SLACK.0 / s, BORDER_SLACK.1 / s);
         for group in groups.into_iter().rev() {
             let (x0, y0, x1, y1) = (group.x as f32, group.y as f32, (group.x + group.w) as f32, (group.y + group.h) as f32);
-            if wx >= x1 - corner && wx < x1 && wy >= y1 - row && wy < y1 {
+            if corners && wx >= x1 - corner && wx < x1 && wy >= y1 - row && wy < y1 {
                 return CanvasHit::GroupResize(group.id.clone());
             }
             if wy >= y0 && wy < y0 + row && wx >= x0 && wx < x1 {

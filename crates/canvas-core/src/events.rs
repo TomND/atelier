@@ -7,6 +7,7 @@ use crate::dialogs::{Action, Hit, Target};
 use crate::doc::NodeKind;
 use crate::input::{self, InputEvent, KeyCode, KeyEvent, KeyEventKind, Modifiers, MouseButton, MouseEvent, MouseEventKind};
 use crate::paint::rect_contains;
+use crate::levels::Level;
 use crate::protocol::{ClientMsg, Input};
 use crate::spaces::Space;
 use crate::undo::Source;
@@ -314,6 +315,13 @@ impl App {
                 return;
             }
             KeyCode::Char('x') if !ctrl => {
+                // Stopping a run asks nothing, so its box is in view first.
+                if self.focus == Focus::Canvas
+                    && let Some(id) = self.primary().map(|n| n.id.clone())
+                    && self.look_first(&id)
+                {
+                    return;
+                }
                 // A passive session's headless run stops through the service (not a failure).
                 if let Some(node) = self.primary().filter(|n| n.passive.is_some() && self.passive_view(n).is_some_and(|v| v.running)).cloned() {
                     self.stop_passive_run(&node.id);
@@ -340,6 +348,8 @@ impl App {
                 // Several boxes: their eligible part after a confirmation.
                 match self.selection.as_slice() {
                     [] => {}
+                    // A box in a tile or frame: named and asked about first.
+                    ids if !self.unseen(ids).is_empty() => self.confirm_remove(self.selection.clone()),
                     [id] => {
                         let id = id.clone();
                         self.run(Action::RemoveNode(id));
@@ -391,7 +401,10 @@ impl App {
                 if let Some(group) = self.selected_group.clone() {
                     self.open_group(&group);
                 } else if let Some(id) = self.selection.last().cloned() {
-                    self.start_node(&id);
+                    // A box in a tile or frame comes into view first.
+                    if !self.look_first(&id) {
+                        self.start_node(&id);
+                    }
                 }
             }
             KeyCode::Tab | KeyCode::BackTab => {
@@ -795,6 +808,11 @@ impl App {
                 let (nodes, groups) = self.doc.group_moving_with(&id);
                 self.drag = Some(Drag::Group { id, nodes, groups, start: (x, y), applied: (0, 0), moved: false });
             }
+            // Into a tile or frame, not a new session on boxes that are not drawn.
+            (MouseButton::Left, CanvasHit::GroupBody(id)) if double && self.stands_for_boxes(&id) => {
+                let closer = if self.canvas_level() == Level::Far { Level::Middle } else { Level::Near };
+                self.zoom_to_group(&id, closer);
+            }
             (MouseButton::Left, _) if double => {
                 let (wx, wy) = self.to_world(x as i32, y as i32);
                 self.run(Action::NewSession { at: Some((wx, wy)), parent: None });
@@ -813,6 +831,7 @@ impl App {
                 let click = match hit {
                     CanvasHit::Node(id) => Some(CanvasPress::Node(id)),
                     CanvasHit::GroupTitle(id) | CanvasHit::GroupResize(id) => Some(CanvasPress::Group(id)),
+                    CanvasHit::GroupBody(id) if self.stands_for_boxes(&id) => Some(CanvasPress::Group(id)),
                     CanvasHit::GroupBody(_) | CanvasHit::Empty => None,
                 };
                 self.drag = Some(Drag::Rubber { start: (x, y), now: (x, y), additive, right: true, click });
@@ -1010,7 +1029,12 @@ impl App {
             }
             Drag::Nodes { moved: false, click: Some(id), .. } => self.view_node(&id),
             Drag::Group { moved: false, id, .. } => self.open_group(&id),
-            Drag::Pan { moved: false, group: Some(group), .. } => self.select_group(&group),
+            Drag::Pan { moved: false, group: Some(group), .. } => match self.card_row_at(x, y) {
+                // The view stays where it is: the row is under the pointer.
+                Some(Action::Open(id)) => self.view_node(&id),
+                Some(action) => self.run(action),
+                None => self.select_group(&group),
+            },
             Drag::Pan { moved: false, group: None, .. } => self.clear_selection(),
             // Released while still moving: gentle momentum.
             Drag::Pan { moved: true, .. } => self.release_pan(Instant::now()),

@@ -11,14 +11,14 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
 
-use crate::app::App;
+use crate::app::{App, CanvasHit};
 use crate::dialogs::Action;
 use crate::doc::{Group, Node, NodeKind};
 use crate::levels::Level;
 use crate::paint::{self, ACCENT, ATTENTION, FINISHED, GRAY, MUTED, NEGATIVE, PANEL, TEXT, bold, fg, text_width};
 use crate::paths::format_age;
 use crate::status::Status;
-use crate::view::WRect;
+use crate::view::{RenderMode, WRect};
 
 /// Status older than this is not shown as the state of now.
 pub const OLD_AFTER_MS: u64 = 15 * 60_000;
@@ -793,6 +793,25 @@ impl App {
             out.push(GroupCard { group: group.id.clone(), kind, rect: if dragged.contains(&group.id) { rect.offset(offset) } else { rect }, rows });
         }
         out
+    }
+
+    /// What a click at a cell does when a row of a tile or frame is there
+    /// (`None`: no row, or one that opens nothing).
+    pub fn card_row_at(&self, x: u16, y: u16) -> Option<Action> {
+        let CanvasHit::GroupBody(id) = self.canvas_hit(x, y) else { return None };
+        let card = self.cards(self.visual_now()).into_iter().find(|c| c.group == id)?;
+        let (left, top, w, h) = self.group_screen(self.doc.group(&id)?);
+        let (right, down) = if self.render_mode == RenderMode::Gpu {
+            // Rows are painted from the group's own edge, between cells too.
+            let ((px, py), (gx, gy)) = (self.point_in(x, y), self.to_screen_f(card.rect.x, card.rect.y));
+            ((px - gx).floor() as i32, (py - gy).floor() as i32)
+        } else {
+            (x as i32 - left, y as i32 - top)
+        };
+        let row = card.row_at(down, h)?;
+        // Beside a row's text is the tile.
+        let at = usize::try_from(right - pad(w)).ok()?;
+        row.action.clone().filter(|_| at < row.width())
     }
 
     /// What is known of a group now: its own boxes (not those of a group in
