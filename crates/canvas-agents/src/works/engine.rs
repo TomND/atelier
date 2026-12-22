@@ -129,6 +129,9 @@ const SLOW_MS: u64 = 6 * 60 * 60_000;
 /// And of a loop that starts an agent: one each 5 minutes is less.
 const SLOW_LOOP: usize = 80;
 const HOUR_MS: u64 = 60 * 60_000;
+/// A disk that is busy for a moment is nothing for a person: an effect that
+/// waits is told from this try on.
+const TELL_LATE: u32 = 3;
 const DAY_MS: u64 = 24 * HOUR_MS;
 /// The key of the hold of all starts with an agent.
 const ALL: &str = "all";
@@ -273,6 +276,8 @@ pub struct Factory<H> {
     facts: Option<Arc<Facts>>,
     /// Effects and starts that did not work at the last tick.
     trouble: Vec<String>,
+    /// How often an effect was tried and has to wait, by its key.
+    late: BTreeMap<String, u32>,
 }
 
 impl<H: Hands> Factory<H> {
@@ -316,6 +321,7 @@ impl<H: Hands> Factory<H> {
             waiting: BTreeSet::new(),
             facts: None,
             trouble: Vec::new(),
+            late: BTreeMap::new(),
         }
     }
 
@@ -743,6 +749,7 @@ impl<H: Hands> Factory<H> {
     /// Does the actions; gives what did not work.
     fn play(&mut self, actions: Vec<Action>, facts: &Facts, clock: &Clock) -> Vec<String> {
         let mut trouble = Vec::new();
+        self.late.retain(|key, _| self.state.outbox.iter().any(|effect| effect.key == *key));
         for action in actions {
             match action {
                 Action::Kill(id, _) => {
@@ -758,7 +765,13 @@ impl<H: Hands> Factory<H> {
                         self.never.insert(effect.key, why);
                     }
                     Applied::Waits => {}
-                    Applied::Later(why) => trouble.push(format!("Something waits to be done: {why}")),
+                    Applied::Later(why) => {
+                        let tries = self.late.entry(effect.key).or_default();
+                        *tries += 1;
+                        if *tries >= TELL_LATE {
+                            trouble.push(format!("Something waits to be done: {why}"));
+                        }
+                    }
                 },
                 Action::Start(id) => {
                     let dir = self.run_dir(&id);
@@ -917,6 +930,9 @@ mod tests {
         ends: Cell<bool>,
         /// What a run changed is not known (any more).
         unseen: Cell<bool>,
+        /// No effect can be done now; how often each was tried.
+        busy: Cell<bool>,
+        tried: RefCell<BTreeMap<String, u32>>,
         starts: RefCell<Starts>,
         /// The todo that the folder of a run names.
         items: RefCell<BTreeMap<String, String>>,
@@ -981,6 +997,10 @@ mod tests {
             Ok(())
         }
         fn apply(&self, effect: &Effect) -> Applied {
+            if self.busy.get() {
+                *self.tried.borrow_mut().entry(effect.key.clone()).or_default() += 1;
+                return Applied::Later("the disk is busy".into());
+            }
             if let What::Alert { fold, .. } = &effect.what {
                 self.alerts.borrow_mut().push(fold.clone());
             }
@@ -1226,6 +1246,21 @@ mod tests {
         assert!(t.factory.state().runs.contains_key("r10"), "{:?}", t.factory.state().runs);
         let log = world.log();
         assert!(log.contains(&"void r9".to_owned()) && !log.contains(&"kill r7".to_owned()), "{log:?}");
+    }
+
+    #[test]
+    fn an_effect_that_waits_for_a_moment_is_no_trouble() {
+        let world = World::default();
+        let mut t = engine(&world);
+        let run = t.started();
+        world.busy.set(true);
+        world.runs.borrow_mut().insert(run, RunFact::Result(Outcome::Good, None, Vec::new()));
+        let waits = |tick: Tick| tick.health.iter().any(|line| line.contains("the disk is busy"));
+        let told = (0..10).any(|_| waits(t.tick()));
+        assert_eq!((told, world.tried.borrow().values().max().copied()), (true, Some(TELL_LATE)));
+        world.busy.set(false);
+        t.tick();
+        assert!(!waits(t.tick()));
     }
 
     /// What a run changed is forgotten when the state has its end.

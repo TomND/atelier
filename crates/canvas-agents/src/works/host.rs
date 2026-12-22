@@ -848,6 +848,8 @@ fn step(reg: &Registration, open: &mut Open, clock: &Clock) {
     }
 }
 
+/// Active time.
+const UNCLEAR_MS: u64 = 60_000;
 const NOT_APPROVED: &str = "This factory is not approved, so it starts nothing: look at its file and approve it.";
 
 /// The state in one word and one line.
@@ -869,12 +871,19 @@ fn words(state: &KeeperState, tick: &Tick) -> (RunState, String) {
 
 fn health(open: &Open) -> Vec<String> {
     let mut lines = open.tick.health.clone();
-    // Also a damaged order of a run, with what a person must do.
-    lines.extend(open.factory.state().runs.iter().filter(|(_, run)| run.active() && run.unknown_since.is_some()).map(|(id, run)| format!("Nobody can say how the run {id} is: {}", run.unknown)));
+    lines.extend(unclear(open.factory.state()));
     lines.extend(open.factory.hands().health());
     lines.sort();
     lines.dedup();
     lines
+}
+
+/// The runs of which nobody can say how they are, also one with a damaged
+/// order, with what a person must do. Each run is so for a moment at its end:
+/// that is no trouble.
+fn unclear(state: &KeeperState) -> Vec<String> {
+    let long = |run: &RunRec| run.unknown_since.is_some_and(|since| state.active_ms.saturating_sub(since) >= UNCLEAR_MS);
+    state.runs.iter().filter(|(_, run)| run.active() && long(run)).map(|(id, run)| format!("Nobody can say how the run {id} is: {}", run.unknown)).collect()
 }
 
 /// The resources that a run or a person of this factory has.
@@ -1053,6 +1062,15 @@ mod tests {
         host.factories.get_mut(&key).unwrap().1 = One::Held { why: "a test".into(), at_ms: 0 };
         host.tick();
         assert_eq!(host.views()[0].state, RunState::Stopped, "{:?}", host.views()[0]);
+    }
+
+    #[test]
+    fn a_run_that_is_unclear_for_a_moment_is_no_trouble() {
+        let mut state = KeeperState { active_ms: 100_000 + UNCLEAR_MS - 1, ..KeeperState::default() };
+        state.runs.insert("r1".into(), RunRec { unknown_since: Some(100_000), unknown: "its order is damaged".into(), ..RunRec::default() });
+        assert_eq!(unclear(&state), Vec::<String>::new());
+        state.active_ms += 1;
+        assert_eq!(unclear(&state), ["Nobody can say how the run r1 is: its order is damaged"]);
     }
 
     #[test]
