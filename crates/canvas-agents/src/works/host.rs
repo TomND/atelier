@@ -11,6 +11,9 @@ use std::time::Instant;
 
 use canvas_model::todos::{self, Actor};
 use canvas_model::works::keeper::Clock;
+use canvas_model::works::keeper::spec::EngineFile;
+use canvas_model::works::keeper::trust::Approval;
+use canvas_model::works::keeper::watched;
 use canvas_model::works::keeper::asks::{Asks, is_open};
 use canvas_model::works::keeper::standing::StandingAction;
 use canvas_model::works::keeper::state::{Act, Beat, Engine as Course, Facts, KeeperState, PersonAct, RunFact, RunRec};
@@ -20,7 +23,7 @@ use serde_json::{Value, json};
 use super::engine::{Factory, Tick, without_times};
 use super::lock::{Engine, Held, Owner};
 use super::outward::StatusFile;
-use super::world::{Others, Outside, Store, World, to_approve};
+use super::world::{Others, Outside, Stamp, Store, World, to_approve};
 use super::{Registration, connected, dir, now_ms, root, set_connected, spawn};
 
 /// Requests whose answers are kept.
@@ -99,8 +102,21 @@ struct Open {
     _lock: Engine,
 }
 
+/// A factory that another program runs: its status file is read, and nothing
+/// starts here.
+struct Watching {
+    world: World,
+    file: Option<Arc<EngineFile>>,
+    /// The last good status, and the stamp of the file that was read last.
+    last: Option<Arc<WatchedStatus>>,
+    stamp: Option<Stamp>,
+    /// Why the file of now is not a good status.
+    problem: Option<String>,
+}
+
 enum One {
     Runs(Box<Open>),
+    Watches(Box<Watching>),
     /// Why it does not run, and when it was tried.
     Held { why: String, at_ms: u64 },
 }
@@ -165,9 +181,26 @@ impl Host {
                 let state = open.factory.state();
                 !state.emergency && !matches!(state.engine, Course::Stopped { .. } | Course::HandedOver { .. }) || state.runs.values().any(RunRec::active)
             }
+            One::Watches(_) => false,
             One::Held { .. } => true,
         };
         self.busy.store(self.unlisted.is_some() || self.factories.values().any(|(_, one)| works(one)), Ordering::Relaxed);
+    }
+
+    /// The world of a factory without its engine and without its lock: only
+    /// for one that another program runs.
+    fn watch(&self, reg: &Registration) -> Box<Watching> {
+        let world = World::open(&self.home, reg, &self.exe, self.service.outside(reg)).0;
+        Box::new(Watching { world, file: None, last: None, stamp: None, problem: None })
+    }
+
+    /// Whether a person approved that another program runs it.
+    fn is_watched(&self, reg: &Registration) -> Result<bool, String> {
+        approval(&self.home, &reg.key).map(|approval| approval.is_some_and(|approval| approval.file.base.status.is_some()))
+    }
+
+    fn start(&self, reg: &Registration) -> Result<One, String> {
+        if self.is_watched(reg)? { Ok(One::Watches(self.watch(reg))) } else { self.open(reg).map(One::Runs) }
     }
 
     fn open(&self, reg: &Registration) -> Result<Box<Open>, String> {
@@ -197,13 +230,23 @@ impl Host {
     fn tick_one(&mut self, key: &str) {
         let clock = self.clock();
         let Some((reg, mut one)) = self.factories.remove(key) else { return };
+        // A person approved that another program runs it now, or none any more.
+        let other = match &one {
+            One::Runs(open) => matches!(open.factory.hands().watches(), Ok(Some(_))) && !open.factory.state().runs.values().any(RunRec::active),
+            One::Watches(watching) => matches!(watching.world.watches(), Ok(None)),
+            One::Held { .. } => false,
+        };
+        if other {
+            // The lock goes back before the next one is taken.
+            one = One::Held { why: String::new(), at_ms: 0 };
+        }
         if let One::Held { at_ms, .. } = &one {
             if clock.wall_ms.abs_diff(*at_ms) < AGAIN_MS {
                 self.factories.insert(key.to_owned(), (reg, one));
                 return;
             }
-            one = match catch_unwind(AssertUnwindSafe(|| self.open(&reg))) {
-                Ok(Ok(open)) => One::Runs(open),
+            one = match catch_unwind(AssertUnwindSafe(|| self.start(&reg))) {
+                Ok(Ok(one)) => one,
                 Ok(Err(why)) => One::Held { why, at_ms: clock.wall_ms },
                 Err(_) => One::Held { why: "It could not be opened: an error in Atelier.".into(), at_ms: clock.wall_ms },
             };
@@ -227,9 +270,18 @@ impl Host {
                 self.service.log(&format!("factory {key}: {why}"));
             }
         }
-        if let One::Runs(open) = &one {
-            // One that is held keeps what it had: its runs can still live.
-            self.uses.insert(key.to_owned(), uses(open.factory.state()));
+        if let One::Watches(mut watching) = one {
+            let looked = catch_unwind(AssertUnwindSafe(|| {
+                watching.look();
+                watching
+            }));
+            one = looked.map_or_else(|_| One::Held { why: "It ended with an error in Atelier. It starts again in a minute.".into(), at_ms: clock.wall_ms }, One::Watches);
+        }
+        match &one {
+            One::Runs(open) => drop(self.uses.insert(key.to_owned(), uses(open.factory.state()))),
+            One::Watches(_) => drop(self.uses.insert(key.to_owned(), BTreeMap::new())),
+            // It keeps what it had: its runs can still live.
+            One::Held { .. } => {}
         }
         self.factories.insert(key.to_owned(), (reg, one));
     }
@@ -294,9 +346,18 @@ impl Host {
         let key = factory_of(op).unwrap_or_default().to_owned();
         if let Op::Tell { kind, text, .. } = op {
             let from = if *via == Via::Window { todos::Via::Window } else { todos::Via::Command { as_me: false } };
-            return self.runs(&key)?.factory.hands().tell(text, *kind == TellKind::Live, by, from, now_ms());
+            return self.world(&key)?.tell(text, *kind == TellKind::Live, by, from, now_ms());
         }
-        let (message, act) = self.runs(&key)?.factory.hands().op(op, by, now_ms())?;
+        match self.factories.get(&key) {
+            Some((_, One::Watches(_))) if matches!(op, Op::Queue { .. } | Op::Loop { .. } | Op::Offer { .. } | Op::Control { .. }) && !matches!(op, Op::Control { act: ControlAct::Named { .. }, .. }) => {
+                return Err("another program runs this factory: use the controls that its file names".into());
+            }
+            Some((reg, One::Runs(open))) if matches!(op, Op::Approve { .. }) && open.factory.state().runs.values().any(RunRec::active) && to_approve(Path::new(&reg.folder))?.0.base.status.is_some() => {
+                return Err("workers still run, and with this file another program runs the factory: wait for their end, or stop them".into());
+            }
+            _ => {}
+        }
+        let (message, act) = self.world(&key)?.op(op, by, now_ms())?;
         let Some(act) = act else { return Ok(message) };
         if matches!(act, Act::Nothing) {
             return Ok(message);
@@ -312,9 +373,22 @@ impl Host {
         Ok(format!("{message} It waits: {}", open.tick.health.join(" ")).trim().to_owned())
     }
 
+    fn world(&self, key: &str) -> Result<&World, String> {
+        match self.factories.get(key) {
+            Some((_, One::Runs(open))) => Ok(open.factory.hands()),
+            Some((_, One::Watches(watching))) => Ok(&watching.world),
+            Some((_, One::Held { why, .. })) => Err(format!("the factory does not run: {why}")),
+            None => Err(match &self.unlisted {
+                Some((why, _)) => why.clone(),
+                None => "there is no such factory".into(),
+            }),
+        }
+    }
+
     fn runs(&mut self, key: &str) -> Result<&mut Open, String> {
         match self.factories.get_mut(key) {
             Some((_, One::Runs(open))) => Ok(open),
+            Some((_, One::Watches(_))) => Err("another program runs this factory".into()),
             Some((_, One::Held { why, .. })) => Err(format!("the factory does not run: {why}")),
             None => Err(match &self.unlisted {
                 Some((why, _)) => why.clone(),
@@ -334,16 +408,22 @@ impl Host {
         }
         let (folder, name) = self.service.group(canvas, group).ok_or("the group has no folder")?;
         // Before anything is written.
-        if to_approve(&folder)?.2 != seen {
+        let (file, _, now) = to_approve(&folder)?;
+        if now != seen {
             return Err("the file or a program that it names changed after you saw it: look at it again".into());
         }
         let reg = Registration { key: key.clone(), folder: folder.display().to_string(), canvas: canvas.into(), group: group.into(), name, connected_ms: now_ms() };
-        let open = self.open(&reg)?;
+        let one = if file.base.status.is_some() { One::Watches(self.watch(&reg)) } else { One::Runs(self.open(&reg)?) };
+        let world = match &one {
+            One::Runs(open) => open.factory.hands(),
+            One::Watches(watching) => &watching.world,
+            One::Held { why, .. } => return Err(why.clone()),
+        };
         let approve = Op::Approve { factory: key.clone(), fingerprint: seen.to_owned() };
-        let (message, _) = open.factory.hands().op(&approve, by, now_ms())?;
+        let (message, _) = world.op(&approve, by, now_ms())?;
         let all: Vec<Registration> = self.factories.values().map(|(reg, _)| reg.clone()).chain([reg.clone()]).collect();
         set_connected(&self.home, &all).map_err(|e| format!("the list of factories cannot be written: {e}"))?;
-        self.factories.insert(key, (reg, One::Runs(open)));
+        self.factories.insert(key, (reg, one));
         self.mark();
         self.service.connected();
         Ok(format!("Connected. {message}"))
@@ -351,7 +431,7 @@ impl Host {
 
     /// Its files stay, so that it can be connected again.
     fn disconnect(&mut self, key: &str) -> Result<String, String> {
-        if self.runs(key)?.factory.state().runs.values().any(RunRec::active) {
+        if !matches!(self.factories.get(key), Some((_, One::Watches(_)))) && self.runs(key)?.factory.state().runs.values().any(RunRec::active) {
             return Err("workers still run: stop the factory first".into());
         }
         let all: Vec<Registration> = self.factories.iter().filter(|(k, _)| *k != key).map(|(_, (reg, _))| reg.clone()).collect();
@@ -393,7 +473,7 @@ impl Host {
             "hold" => Op::Queue { factory: key.clone(), todo: text("todo"), act: QueueAct::Hold { why: text("why"), until_ms: None } },
             "standing" => {
                 let only = serde_json::from_value(data["only"].clone()).unwrap_or_default();
-                let proposed = serde_json::from_value::<StandingAction>(data["proposal"].clone()).map_err(|e| format!("the proposal is not clear: {e}")).and_then(|action| self.runs(&key)?.factory.hands().propose(action, only, &text("why"), by));
+                let proposed = serde_json::from_value::<StandingAction>(data["proposal"].clone()).map_err(|e| format!("the proposal is not clear: {e}")).and_then(|action| self.world(&key)?.propose(action, only, &text("why"), by));
                 return proposed.map(|id| format!("Proposed as {id}. It has no effect until a person grants it.")).into();
             }
             _ => return no(format!("this version does not know works.{verb}")),
@@ -413,6 +493,7 @@ impl Host {
         let id = data["id"].as_str().unwrap_or_default();
         let world = match self.factories.get(&key) {
             Some((_, One::Runs(open))) => Some(open.factory.hands()),
+            Some((_, One::Watches(watching))) => Some(&watching.world),
             // Another engine can write the asks.
             Some((_, One::Held { why, .. })) => return no(format!("the factory does not run: {why}")),
             None => None,
@@ -466,20 +547,27 @@ impl Host {
         Reply { ok: true, message: if lines.is_empty() { "No factory is connected.".into() } else { lines.join("\n") }, data: Some(Value::Array(data)) }
     }
 
-    /// Each factory as it is now.
     /// Everything for people, whole: a list that cannot be read is no empty list.
     pub fn all(&self) -> Factories {
         Factories { list: self.views(), unread: self.unlisted.as_ref().map(|(why, _)| why.clone()).unwrap_or_default() }
     }
 
+    /// Each factory as it is now.
     pub fn views(&self) -> Vec<View> {
         let clock = self.clock();
         let of = |(reg, one): &(Registration, One)| match one {
             One::Runs(open) => {
                 let (state, summary) = words(open.factory.state(), &open.tick);
-                View { reg: reg.clone(), state, summary, health: health(open), keeper: Some(Arc::new(open.factory.state().clone())), facts: open.factory.facts(), unread: open.unread.clone(), findings: open.factory.hands().findings(), asks: open.factory.hands().asks(), to_approve: open.factory.hands().difference(), clock }
+                View { reg: reg.clone(), state, summary, health: health(open), keeper: Some(Arc::new(open.factory.state().clone())), facts: open.factory.facts(), unread: open.unread.clone(), findings: open.factory.hands().findings(), asks: open.factory.hands().asks(), to_approve: open.factory.hands().difference(), clock, watched: None, file: None }
             }
-            One::Held { why, .. } => View { reg: reg.clone(), state: RunState::Failed, summary: why.clone(), health: vec![why.clone()], keeper: None, facts: None, unread: why.clone(), findings: Vec::new(), asks: Err(why.clone()), to_approve: None, clock },
+            One::Watches(watching) => {
+                let seen = watched::view(watching.last.as_deref(), watching.problem.as_deref(), clock.wall_ms);
+                let mut health = watching.world.health();
+                // Without a last good one it is the summary.
+                health.extend(watching.problem.clone().filter(|_| watching.last.is_some()));
+                View { reg: reg.clone(), state: seen.state, summary: seen.headline, health, keeper: None, facts: None, unread: String::new(), findings: watching.world.findings(), asks: watching.world.asks(), to_approve: watching.world.difference(), clock, watched: watching.last.clone(), file: watching.file.clone() }
+            }
+            One::Held { why, .. } => View { reg: reg.clone(), state: RunState::Failed, summary: why.clone(), health: vec![why.clone()], keeper: None, facts: None, unread: why.clone(), findings: Vec::new(), asks: Err(why.clone()), to_approve: None, clock, watched: None, file: None },
         };
         let mut views: Vec<View> = self.factories.values().map(of).collect();
         if !self.watch.is_empty() {
@@ -504,7 +592,8 @@ pub struct View {
     pub state: RunState,
     pub summary: String,
     pub health: Vec<String>,
-    /// `None`: it does not run here; `summary` says why.
+    /// `None`: it does not run here (`summary` says why), or another program
+    /// runs it (then there is `file`).
     pub keeper: Option<Arc<KeeperState>>,
     /// The facts of the last decision, with its runs and standing approvals.
     pub facts: Option<Arc<Facts>>,
@@ -518,6 +607,10 @@ pub struct View {
     pub to_approve: Option<(String, Vec<String>)>,
     /// When this was looked at: when it is old, the Keeper is late.
     pub clock: Clock,
+    /// Of a factory that another program runs: its last good status, and its
+    /// file (names, controls, tiles), which is there from the first look.
+    pub watched: Option<Arc<WatchedStatus>>,
+    pub file: Option<Arc<EngineFile>>,
 }
 
 impl View {
@@ -532,6 +625,7 @@ impl View {
         let keeper = |view: &View| view.keeper.as_deref().map(without_times);
         self.reg == other.reg
             && (self.state, &self.summary, &self.health, &self.unread, &self.findings, &self.asks, &self.to_approve) == (other.state, &other.summary, &other.health, &other.unread, &other.findings, &other.asks, &other.to_approve)
+            && (&self.watched, &self.file) == (&other.watched, &other.file)
             && keeper(self) == keeper(other)
             && facts(self) == facts(other)
     }
@@ -568,6 +662,37 @@ fn factory_of(op: &Op) -> Option<&str> {
 }
 
 /// One tick of one factory, and what goes out after it.
+impl Watching {
+    fn look(&mut self) {
+        match self.world.look_at_file() {
+            Ok(file) => self.file = Some(Arc::new(file)),
+            Err(why) => {
+                self.problem = Some(why);
+                return;
+            }
+        }
+        // The approved path; `watches` was asked before this look.
+        let Ok(Some(path)) = self.world.watches() else { return };
+        match self.world.status_text(&path, self.stamp.filter(|_| self.problem.is_none())) {
+            Ok(None) => {}
+            Ok(Some((text, stamp))) => {
+                self.stamp = Some(stamp);
+                match watched::read(&text) {
+                    Ok(status) => (self.last, self.problem) = (Some(Arc::new(status)), None),
+                    // Perhaps it is written at this moment.
+                    Err(why) => self.problem = Some(why),
+                }
+            }
+            Err(why) => self.problem = Some(why),
+        }
+    }
+}
+
+/// The approval of a factory, only to read.
+fn approval(home: &Path, key: &str) -> Result<Option<Approval>, String> {
+    Store::<Option<Approval>>::open(dir(home, key).join("trust.json")).0.get()
+}
+
 fn step(reg: &Registration, open: &mut Open, clock: &Clock) {
     let facts = open.factory.hands().facts(open.factory.state(), clock);
     open.unread = facts.as_ref().err().cloned().unwrap_or_default();
@@ -631,7 +756,7 @@ fn uses(state: &KeeperState) -> BTreeMap<String, u64> {
 mod tests {
     use std::sync::Mutex;
 
-    use canvas_model::todos::{Ctx, TodoBook, TodoOp};
+    use canvas_model::todos::{Ctx, Level, NewTodo, Status, TodoBook, TodoOp};
     use canvas_model::works::ops::StandingAct;
     use canvas_model::works::LoopAct;
 
@@ -790,6 +915,49 @@ mod tests {
         // A list that nobody can read is not "no factory".
         std::fs::write(root(&desks.temp.join("home")).join("factories.json"), "{").unwrap();
         assert!(!Host::new(&desks.temp.join("home"), Path::new("atelier"), "default", desks.clone()).all().unread.is_empty());
+    }
+
+    #[test]
+    fn a_watched_factory_only_reads_and_uses_its_own_controls() {
+        let desks = desks("host-watched");
+        let folder = desks.temp.join("g1");
+        let yaml = |status: &str| format!("name: Paint app\nagents:\n  builder: {{ program: claude }}\nstages:\n  - {{ id: build, name: Build, agent: builder, limit: 1 }}\n{status}controls:\n  - {{ id: stop, name: Stop, file: STOP, does: create }}\n");
+        let write = |status: &str| std::fs::write(folder.join(".canvas").join(FILE), yaml(status)).unwrap();
+        write("status: status.json\n");
+        let new = NewTodo { board: "PNT".into(), title: "Blue".into(), status: Some(Status::Todo), level: Some(Level::Step), ..NewTodo::default() };
+        desks.desks["g1"].book.lock().unwrap().apply(TodoOp::Add(Box::new(new)), &Actor::human(), &Ctx::at(1)).unwrap();
+        let mut host = host(&desks);
+        let key = connect(&mut host, &desks, "g1");
+        // Its own program has the lock of the folder.
+        let other = Engine::take(&desks.temp.join("other-home"), &folder, &Owner::new("x", "other")).map_err(|_| "held").unwrap();
+        let press = |host: &mut Host, id: &str, act: ControlAct| host.op(id, &control(&key, act), &Via::Window, &Actor::human(), "c1");
+        host.tick();
+        let view = |host: &Host| host.all().list.remove(0);
+        assert_eq!(view(&host).state, RunState::Unknown, "no status yet");
+        std::fs::write(folder.join("status.json"), format!("{{\"at\": {}, \"state\": \"running\", \"summary\": \"2 workers\"}}", now_ms())).unwrap();
+        host.tick();
+        assert_eq!((view(&host).state, view(&host).summary.as_str(), view(&host).keeper.is_none(), view(&host).file.is_some()), (RunState::Running, "2 workers", true, true));
+        // A cut file keeps the last good one and says it.
+        std::fs::write(folder.join("status.json"), "{\"at\": 1").unwrap();
+        host.tick();
+        assert_eq!((view(&host).state, view(&host).health.len()), (RunState::Running, 1), "{:?}", view(&host).health);
+        assert!(!press(&mut host, "1", ControlAct::StopNow).ok && !press(&mut host, "2", ControlAct::Pause).ok);
+        assert!(press(&mut host, "3", ControlAct::Named { id: "stop".into() }).ok && folder.join("STOP").is_file());
+        let own = dir(&desks.temp.join("home"), &key);
+        assert!(!own.join("runs").exists() && !own.join("state.json").exists(), "nothing started");
+        assert!(!host.busy.load(Ordering::Relaxed));
+        // A new file alone changes nothing; the approved one makes Atelier its engine.
+        write("");
+        host.tick();
+        assert!(view(&host).watched.is_some() && view(&host).to_approve.is_some());
+        drop(other);
+        let approve = Op::Approve { factory: key.clone(), fingerprint: to_approve(&folder).unwrap().2 };
+        assert!(host.op("4", &approve, &Via::Window, &Actor::human(), "c1").ok);
+        let taken = Engine::take(&desks.temp.join("other-home"), &folder, &Owner::new("x", "other")).map_err(|_| "held").unwrap();
+        host.tick();
+        assert_eq!(view(&host).state, RunState::Failed, "the other program has it still");
+        drop(taken);
+        assert!(view(&host).keeper.is_none());
     }
 
     #[test]
