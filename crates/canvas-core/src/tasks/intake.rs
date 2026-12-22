@@ -71,6 +71,9 @@ pub(super) fn lines(app: &App, width: usize) -> Vec<Line> {
         let pick = Pick::Todo(todo.id.clone());
         let since = todo.proposal.as_ref().map_or(todo.created_ms, |p| p.ms);
         out.push(Line::row(pick.clone(), vec![text(" ◇ ", bold(PURPLE)), text(format!("{:<8}", todo.level.word()), fg(ACCENT)), text(todo.title.clone(), fg(TEXT))]).right(views::age(app, since)));
+        for note in super::sources::notes(app, todo) {
+            out.push(Line::row(pick.clone(), vec![text(" ".repeat(11), fg(MUTED)), text(note, fg(ATTENTION))]));
+        }
         let mut about = Vec::new();
         about.extend(views::asked_by(app, todo));
         if let Some(why) = todo.proposal.as_ref().map(|p| p.why.trim()).filter(|w| !w.is_empty()) {

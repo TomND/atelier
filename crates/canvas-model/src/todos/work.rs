@@ -216,6 +216,10 @@ pub struct Origin {
     /// todo keeps the accepted words until a person takes the new ones.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub new_text: bool,
+    /// Another message came with the same id, but with other words or from
+    /// another sender: one of them can be false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub same_id: bool,
 }
 
 /// What the sorting of outside asks suggests (a person decides).
