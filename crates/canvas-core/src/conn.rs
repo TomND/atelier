@@ -376,6 +376,9 @@ impl Conn {
 
 /// Connects to `target` as `session`.
 pub fn open(target: &ConnTarget, options: &ConnOptions, session: &Arc<ClientSession>) -> Result<Conn> {
+    // The first message names the build. A service closes a TCP connection that
+    // says nothing for 5 s, so the program is hashed before there is one.
+    build_id();
     match target {
         ConnTarget::Local(instance) => open_local(instance, options, session),
         ConnTarget::Loopback(instance) => open_loopback(instance, options, session),
@@ -630,6 +633,7 @@ pub fn service_answers(instance: &Instance) -> bool {
 }
 
 fn open_pipe(instance: &Instance, options: &ConnOptions, session: &Arc<ClientSession>) -> Result<Conn> {
+    build_id();
     let (pipe, legacy) = connect_endpoint(instance, Duration::from_secs(2))?;
     let token = canvas_sys::token::read_token(&instance.token_path())?;
     let conn = match establish(pipe_halves(pipe)?, &token, None, options, session, false, true, None) {
