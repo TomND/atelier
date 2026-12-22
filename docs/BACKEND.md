@@ -419,7 +419,7 @@ defaults:
 | `ClientPrefs` | `space` (`notebook` or `tasks`; absent: the canvas) | — (the client's own file) |
 | `Request` / `Response` | the ten notebook requests and their answers, appended at the end of the enums; `NotebookList::root` and `NoteWrite::base` may be left out (`None`) | answers "does not support this request (update it)"; the explorer says the notebook is not available |
 | `ClientMsg::Bus` | `{"action": "todos", "op": <TodoOp>}` from windows and phones (`todos::client_action`), applied at once (not on the bus loop's next pass) as you; then every client gets the new book. A refusal goes back to that client only, as `ServiceMsg::Error { id: None, message: "Todo change refused: …" }` followed by the book as it is (its optimistic change is undone); an operation the service cannot read is refused the same way | ignores unknown actions |
-| bus inbox | requests `{"type": "canvas.todo", "source": <session>, "data": {"op": …, "request": <uuid>, "bot": <automation>}}` (`atelier todo …`), intercepted by the bus loop, never routed to agents, applied as their sender; a session not on the routed canvas is refused | routes it as an ordinary event nobody subscribes to; the command then says the change is handed over |
+| bus inbox | requests `{"type": "canvas.todo", "source": <session>, "data": {"op": …, "request": <uuid>, "bot": <automation>, "via": {"as_me": <bool>, "cwd": <folder>, "terminal": <bool>}}}` (`atelier todo …`; without `via`: a command without a name), intercepted by the bus loop, never routed to agents, applied as their sender; a session not on the routed canvas is refused | routes it as an ordinary event nobody subscribes to; the command then says the change is handed over |
 | `<home>/bus/answers/<request>.json` | `{ok, message, state: "applied" \| "refused", data}`; `data` is the `--format json` answer (`{"schemaVersion": 1, "kind": "todo-change", "ok", "message", "warnings", "id", "created", "changed"}` plus the `todo` or `board` it names). `data` is optional: `pr` and `review` answers leave it out | — |
 | `ServiceMsg::Bus` (`bus::Snapshot`) | `todos`: the routed canvas's whole `TodoBook` | absent from older services and while the routed canvas has no id: Tasks shows "Waiting for the todo boards from the service…" |
 
@@ -440,8 +440,8 @@ written back (`passive::BusOp`): one that arrives while a pass runs is never
 overwritten, and mail discarded meanwhile is never typed in (only the messages
 there when you discarded them go: one queued later stays).
 | `TodoOp` | `edit_check` (`{id, index, text}`: rewords a checklist item, its tick kept; anyone) and `remove_check` (`{id, index}`: people only), appended at the end, sent by the phone | a service of an older build answers "Todo change not understood by the service … restart the service after updating" with the book as it is: the phone's toast says so and its change is undone |
-| bus events | `todo.created`, `todo.proposed`, `todo.accepted`, `todo.status`, `todo.claimed`, `todo.submitted`, `todo.done` (data: `id`, `title`, `type`, `priority`, `status`, `board`, `board_name`, `by`, `by_session`, and `from`, `to`, `why`, `resolution`, `pr`, `for`, `for_session` where they apply) in the first canvas group linked to the board (else its parent's), from the actor's session (so never back to it), with the canvas id and the request's hop | ordinary events |
-| group catalog | `events.yaml` gains the seven `todo.*` entries (below) | — |
+| bus events | `todo.created`, `todo.proposed`, `todo.accepted`, `todo.status`, `todo.claimed`, `todo.submitted`, `todo.verdict`, `todo.done` (data: `id`, `title`, `type`, `priority`, `status`, `board`, `board_name`, `by`, `by_session`, and `from`, `to`, `why`, `resolution`, `pr`, `for`, `for_session` where they apply) in the first canvas group linked to the board (else its parent's), from the actor's session (so never back to it), with the canvas id and the request's hop | ordinary events |
+| group catalog | `events.yaml` gains the eight `todo.*` entries (below) | — |
 
 **The hub.** The service holds the routed canvas's book, read from
 `<home>/canvas-agents/<canvas id>/todos/book.json` when that canvas is
@@ -464,9 +464,30 @@ requests with their sender and hop.
 
 **Merged pull requests.** A `pr.merged` event that came from the service
 itself (the PR monitor, a session's history), never from an inbox file,
-finishes the todos linked to that pull request that are in progress or in
+finishes the steps linked to that pull request that are in progress or in
 review: `TodoOp::Done` as the bot "pull request merged", the link matched by
-the pull request's key.
+the pull request's key. A request or a step that the person judges goes to In
+review with the proof instead.
+
+**Who decides.** `Ctx::via` says where an operation comes from: `Window`,
+`Command { as_me }` or `Service`; the service sets it, never the sender's
+word alone (`as_me` from a session or an automation is refused). The rules
+are in one place, `todos/rules.rs`, and `TodoBook::apply` runs them for
+every operation, import, merge and bulk change included; windows run the same
+code only to show the result early. `Ctx::facts` has what the service looked
+up for the proofs of an operation (files that exist, merged pull requests):
+a proof says "checked by Atelier" only from there.
+
+**Migration.** `Hub::load_book` is the one reader of a book. One with a
+version below `todos::VERSION` (2) is copied to `book.v1.<date>.json` next to
+it (flushed, read back and compared; an equal copy counts, another file is
+never written over), then migrated, then written at once. When the copy
+fails, the old book is shown, every change is refused with the reason, and
+the copy is tried again after a minute.
+
+**Upkeep** (`service/todos/upkeep.rs`, from the bus loop): the archive once a
+day, and for steps in review the state of their pull requests, at most five
+a minute, one batch at a time.
 
 **Digests.** A group passive run's `group-context.md` gains `# Todos` (the
 boards linked to the group: counts, rules, up to 20 open todos, in progress
@@ -475,7 +496,7 @@ lines.
 
 **The catalog upgrade.** `bus::ensure_catalog` (the `EnsureCatalog` request,
 and every run of a group passive session) creates a missing catalog from the
-default; an existing one with none of the `todo.*` events gains the seven
+default; an existing one with none of the `todo.*` events gains the eight
 default ones (`bus::upgrade_catalog`). Only lines are inserted, after its last
 event, in its indentation and line ends, and only when the result reads as
 the same catalog plus those events (one YAML document with a top-level
@@ -557,7 +578,7 @@ send pages or act on requests yet.
 | `ClientMsg::Bus` | `{"action": "works", "request": <uuid>, "op": <works::Op>}` and `{"action": "sources", "request": <uuid>, "op": <works::SourceOp>}` | ignores unknown actions |
 | `Request` / `Response` | `SourceTickets { canvas, source }` and `SourceTicket { canvas, source, key }`, with answers of the same names | answers "does not support …" (this one too, until sources are there) |
 | `bus::Snapshot` | `rounds` (`RoundSummary`), `sources` (`SourceSummary`; absent: no sources) | absent |
-| `TodoBook`, `Todo`, `NewTodo`, `TodoUpdate`, `TodoOp` | goals, requests and steps (`level`), "done when", proof, verdict, round, lane, origin; `applied` (the keys of `TodoBook::apply_once`). The new operations answer "not supported yet" | drops the fields on its next write. An operation keeps the version of the book it changes; only a migration raises it |
+| `TodoBook`, `Todo`, `NewTodo`, `TodoUpdate`, `TodoOp` | goals, requests and steps (`level`), "done when", proof, verdict, round, lane, origin; `applied` (the keys of `TodoBook::apply_once`). New operations: `verdict`, `set_level`, `keep_steps`, `candidates`, `merge`, `not_now`, `add_proof`, `set_done`, and `source_changed` (the service only) | refuses to write a book of version 2 (it shows it). An operation keeps the version of the book it changes; only a migration raises it |
 
 Words of these enums that a peer does not know load as `Unknown` and lose
 nothing beside them; fields with their default are not written.

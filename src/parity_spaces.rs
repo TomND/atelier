@@ -209,6 +209,7 @@ pub(super) fn rows(sb: &Sandbox, gui: &mut Gui, rows: &mut Vec<Row>) {
     check(rows, "48", "New: the Notebook: explorer (a group's folder, ● / ◇), Human | All | AI filter, reader (Rendered in the HTML view, Source, Live), editor (typing, Ctrl+S), quick capture, changes on disk (reload, conflict)", "notebook_explorer_reader_editor", || notebook_check(sb, gui));
     check(rows, "49", "New: Tasks: the todo canvas (boards, columns, cards) of a book the CLI wrote, a todo's details, A accepts a proposal, a dragged card changes status; the service keeps every change", "tasks_canvas_details_accept_drag", || tasks_check(sb, gui));
     check(rows, "50", "New: canvas links: a group's ✎ Notes and ☑ chips (counts, gold while proposals wait) and a session's ☑ ID badge open the Notebook and Tasks; nothing starts", "chips_and_badges_navigate", || chips_check(sb, gui));
+    check(rows, "65", "New: Tasks: People, Intake and Sources: a request, X with a comment is the verdict in the stored book", "people_check", || people_check(sb, gui));
     check(rows, "47", "New: spaces: toolbar tabs and Ctrl+1/2/3; Go to (Ctrl+P) over groups, sessions, notes and todos; back and forward (Alt+← / Alt+→, Alt+, / Alt+.); nothing starts", "spaces_goto_and_history", || spaces_check(sb, gui));
     check_kind(rows, "41d", "New: HTML notes in the GUI's WebView2 view from the notes origin (relative images and styles), scripts off unless allowed, #note: / #todo: links, Print / PDF", "html_note_pane", Kind::Only("GUI only: the TUI shows HTML notes as formatted text"), || html_note_check(sb, gui));
     // Trackpads (MAC-LINUX-PLAN D15), where scrolling is pixel-precise (as T1 and T2).
@@ -282,6 +283,9 @@ fn trackpad_spaces(sb: &Sandbox, gui: &mut Gui) -> Result<String> {
     // The todo canvas: whole cells on both axes, the content following the fingers.
     std::thread::sleep(Duration::from_millis(400));
     space_with_view(gui, '3', "Tasks", tasks)?;
+    // The board is the second view (Tasks opens on People).
+    gui.send("2")?;
+    gui.wait_tree("the board", 10, |t| t["spaces"]["tasks"]["view"] == "agents")?;
     let s = spaces(gui)?;
     let main: Vec<f64> = s["main"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
     anyhow::ensure!(main.len() == 4, "the todo canvas's area: {s}");
@@ -365,7 +369,11 @@ fn remote_check(sb: &Sandbox) -> Result<String> {
     gui.chord('s', &["ctrl"])?;
     wait_file(&note, "the note saved through the service", |t| t.contains("Saved over TCP."))?;
     gui.chord('3', &["ctrl"])?;
+    gui.wait("Tasks on People", 15, |t| tasks(t) && t.contains("1 People"))?;
+    gui.canvas_focus()?;
+    gui.send("2")?;
     gui.wait("the todo book through the service", 15, |t| tasks(t) && t.contains("Parity board · PAR") && t.contains("PAR-001"))?;
+    judge(sb, &mut gui, "Remote ask", "Still too slow")?;
     let log = std::fs::read_to_string(sb.instance.log_path()).unwrap_or_default();
     anyhow::ensure!(log.contains("connected (gui, protocol 8"), "a remote GUI");
     anyhow::ensure!(launches(sb) == before, "the remote Notebook or Tasks started a session");
@@ -472,6 +480,7 @@ fn tasks_check(sb: &Sandbox, gui: &mut Gui) -> Result<String> {
     wait_book(sb, "three todos, one proposed", |b| b.todos.len() == 3 && status(b, "PAR-003") == Some(Status::Proposed))?;
     gui.canvas_focus()?;
     gui.chord('3', &["ctrl"])?;
+    gui.send("2")?;
     gui.wait("the board on the todo canvas", 10, |t| tasks(t) && t.contains("Parity board · PAR") && in_main(gui, "PAR-003").is_some())?;
     click_main(gui, "PAR-003")?;
     gui.wait("the proposal's details", 10, |t| t.contains("PAR-003 · improvement") && t.contains("Parity idea"))?;
@@ -492,6 +501,38 @@ fn tasks_check(sb: &Sandbox, gui: &mut Gui) -> Result<String> {
     gui.wait("a card's details (Enter)", 10, |t| t.contains("Status   ") && t.contains("Priority "))?;
     anyhow::ensure!(launches(sb) == before, "Tasks started a session");
     Ok("board, 2 todos and an agent's proposal from the CLI on the todo canvas; A → accepted at the service; PAR-002 dragged Backlog → Todo at the service; Esc, ↓, Enter → details".into())
+}
+
+/// A request on People: selected, answered with X and `words`, and the verdict read back from the stored book.
+fn judge(sb: &Sandbox, gui: &mut Gui, title: &str, words: &str) -> Result<()> {
+    cli(sb, "", &["todo", "add", title, "--type", "feature", "--board", "PAR", "--level", "request", "--as-me"])?;
+    let find = |b: &canvas_model::todos::TodoBook| b.todos.iter().find(|t| t.title == title).cloned();
+    wait_book(sb, "the request", |b| find(b).is_some_and(|t| t.level == canvas_model::todos::Level::Request))?;
+    gui.canvas_focus()?;
+    gui.send("1")?;
+    gui.wait("the request on People", 10, |t| t.contains("1 People") && t.contains(title))?;
+    click_main(gui, title)?;
+    gui.wait("its details", 10, |t| t.contains("Not right…"))?;
+    gui.send("x")?;
+    gui.wait("what is not right", 10, |t| t.contains("What is not right with"))?;
+    gui.send(words)?;
+    gui.key("Enter", &[])?;
+    wait_book(sb, "the verdict at the service", |b| find(b).and_then(|t| t.verdict).is_some_and(|v| v.kind == canvas_model::todos::VerdictKind::NotRight && v.comment == words))
+}
+
+fn people_check(sb: &Sandbox, gui: &mut Gui) -> Result<String> {
+    let before = launches(sb);
+    gui.canvas_focus()?;
+    gui.chord('3', &["ctrl"])?;
+    gui.wait("Tasks", 10, tasks)?;
+    judge(sb, gui, "Parity ask", "Too dark")?;
+    gui.canvas_focus()?;
+    gui.send("3")?;
+    gui.wait("Intake", 10, |t| t.contains("No proposal waits for you") || t.contains("A accept · L not now"))?;
+    gui.send("4")?;
+    gui.wait("Sources", 10, |t| t.contains("No source is connected"))?;
+    anyhow::ensure!(launches(sb) == before, "Tasks started a session");
+    Ok("a request on People; X, words, Enter → the verdict in the stored book; Intake and Sources by 3 and 4".into())
 }
 
 /// The box named `name` in the tree.
@@ -525,7 +566,7 @@ fn chips_check(sb: &Sandbox, gui: &mut Gui) -> Result<String> {
     gui.click(at, &[])?;
     gui.wait("the claimed card's details in Tasks", 10, |t| tasks(t) && t.contains("PAR-001 · feature") && t.contains("Stopped one"))?;
     // Declined (you, through the CLI): the chip is no longer gold; it opens the group's board.
-    cli(sb, "", &["todo", "decline", "PAR-004", "--reason", "not now"])?;
+    cli(sb, "", &["todo", "decline", "PAR-004", "--reason", "not now", "--as-me"])?;
     gui.canvas_focus()?;
     gui.chord('1', &["ctrl"])?;
     let (label, _, at) = visible_chip(gui, "g-parity", "☑", |label, attention| !attention && !label.contains('◇'))?;
