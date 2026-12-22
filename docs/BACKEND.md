@@ -511,9 +511,9 @@ fails, the old book is shown, every change is refused with the reason, and
 the copy is tried again after a minute.
 
 **Upkeep** (`service/todos/upkeep.rs`, from the bus loop): once a day what a
-factory closed long ago goes to `closed.jsonl` (`leave_pass`: the file first,
-then the book); the archive once a
-day, and for steps in review the state of their pull requests, at most five
+factory closed 14 days ago goes to `closed.jsonl` beside the book (`leave_pass`:
+the file first, then the book; the book keeps the counts in `left`, and
+`atelier todo` reads the file); the archive once a day, and for steps in review the state of their pull requests, at most five
 a minute, one batch at a time. One pass over the book is one change: one copy
 of the book and one write, however many todos it closes.
 

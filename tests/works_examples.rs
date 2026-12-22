@@ -64,9 +64,11 @@ fn the_todo_bot_does_a_line_and_a_request() {
     let file = std::fs::read_to_string(room.folder("todo-bot").join("requests.md")).unwrap();
     assert!(file.contains("- [x] Write a packing list"), "{file}");
     window.tell("todo-bot", "A list of birthdays");
-    let step = window.need("todo-bot", "the finished step", |need| need.kind == NeedKind::Review);
-    window.todo(json!({ "op": "verdict", "id": step.todo, "verdict": "good" }));
-    let ready = window.factory("todo-bot", "the result", |page| page.ready.first().cloned());
+    // Its one step is not judged for itself.
+    let ready = window.factory("todo-bot", "the result", |page| {
+        assert!(!page.needs.iter().any(|need| need.kind == NeedKind::Review), "{:?}", page.needs);
+        page.ready.first().cloned()
+    });
     assert_eq!((ready.title.as_str(), room.runs("todo-bot", "do")), ("A list of birthdays", 2));
 }
 

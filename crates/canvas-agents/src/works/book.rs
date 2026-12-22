@@ -29,8 +29,8 @@ pub fn items(book: &TodoBook, group: &str, now_ms: u64) -> Vec<WorkItem> {
     for parent in open.iter().filter(|todo| todo.status != Status::InReview).filter_map(|todo| todo.parent.as_deref()) {
         *steps.entry(parent).or_default() += 1;
     }
-    // Also those in the archive: they show that a request had steps.
-    let mut closed: BTreeMap<&str, u32> = BTreeMap::new();
+    // Also those in the archive, and those that left the book: they show that a request had steps.
+    let mut closed: BTreeMap<&str, u32> = book.todos.iter().filter_map(|todo| Some((todo.id.as_str(), todo.left.map(|left| left.steps + left.asked)?))).collect();
     for parent in book.todos.iter().filter(|todo| todo.status == Status::Done).filter_map(|todo| todo.parent.as_deref()) {
         *closed.entry(parent).or_default() += 1;
     }

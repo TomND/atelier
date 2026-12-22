@@ -148,10 +148,14 @@ environment when a manual check needs agent boxes.
 (`canvas-common/src/clock.rs`): at the real time `real` it was `wall`, the
 computer was awake for `awake` ms, and time goes `rate` times as fast. A test
 writes the file again to let the computer sleep. While `<file>.full` exists, no
-file can be written: the disk is full. `tests/works_long.rs` uses it for a month
-of the three example factories (a job of its own in `ci.yml`; `[month]` in a
-commit message runs it for a `factory-*` branch): `LONG_DAYS=2 cargo test --test
-works_long -- --ignored --nocapture` is a short look.
+file can be written: the disk is full. `tests/works_long.rs` uses it for the
+three example factories, in jobs of their own in `ci.yml` (`[month]` in a commit
+message runs them for a `factory-*` branch): `thirty_days` has a kill and a
+damaged file each day, a sleep of three days and a full disk;
+`twenty_days_in_one_process` has none of these and looks at the memory. A fault
+that is known and not corrected yet stands in `FAULTS` there, with its sequence
+and owner; the month is a proof only while that list is empty. `LONG_DAYS=2 cargo
+test --test works_long thirty_days -- --ignored --nocapture` is a short look.
 
 ## 2. Code map by task
 

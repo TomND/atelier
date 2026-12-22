@@ -51,7 +51,7 @@ fn plan(known: &Path, text: &str, merge: bool) -> Result<Value> {
     let mut steps: Vec<Value> = Vec::new();
     for open in text.lines().filter_map(|line| serde_json::from_str::<Value>(line.strip_prefix("- ")?).ok()) {
         let (Some(id), Some(level)) = (open["id"].as_str(), open["level"].as_str()) else { continue };
-        if !matches!(level, "goal" | "request") || open["in_review"] == true || open["open_steps"].as_u64().unwrap_or_default() > 0 || planned.lines().any(|line| line == id) || steps.len() > 10 - usize::from(merge) {
+        if !matches!(level, "goal" | "request") || open["in_review"] == true || open["open_steps"].as_u64().unwrap_or_default() > 0 || planned.lines().any(|line| line == id) || steps.len() + 1 + usize::from(merge) > 12 {
             continue;
         }
         let title = open["title"].as_str().unwrap_or_default();

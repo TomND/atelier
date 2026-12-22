@@ -34,6 +34,7 @@ const MB: u64 = 1 << 20;
 /// A fault of the product that its owner knows and has not corrected yet. The
 /// month goes around it, and at its end it must still happen: if not, take it
 /// out of the list, and the month takes no way around it any more.
+#[allow(dead_code)] // The list is empty now.
 struct Fault {
     name: &'static str,
     /// What to do to see it.
@@ -46,34 +47,12 @@ struct Fault {
     happens: fn(&Room, &mut Window, &mut Seen, &mut Time) -> bool,
 }
 
-const LOST_STATE: &str = "an endless question after a lost state";
-const FULL_PLAN: &str = "a question for each request that a full plan has no room for";
-const FAULTS: &[Fault] = &[
-    Fault {
-        name: LOST_STATE,
-        sequence: "A request has its steps. The service ends, and `state.json` is damaged; the one before it does not know that the request had steps (`had_steps`). When the steps are done, the Planner rightly gives no step, and the Keeper asks \"the Planner found no step\" again after each answer.",
-        owner: "decision core (branch factory-core)",
-        told: "2026-12-22 11:09 and 12:17",
-        around: "`state.json` is not damaged on the days 0, 5, 10, 15, 20 and 25",
-        happens: lost_state,
-    },
-    Fault {
-        name: FULL_PLAN,
-        sequence: "A person tells 24 requests at once. One plan has at most 12 steps; for each request beyond them the Keeper asks \"the Planner found no step\".",
-        owner: "decision core (branch factory-core)",
-        told: "2026-12-22 10:47 and 12:17",
-        around: "the requests of a day come in 6 parts, and the person answers the questions that come all the same",
-        happens: full_plan,
-    },
-    Fault {
-        name: "a request with one step is judged twice",
-        sequence: "Example `todo-bot`: the only step of a request waits for a review and gets \"Good\"; then the request with the same title is ready and wants \"Good\" again.",
-        owner: "decision core (branch factory-core)",
-        told: "2026-12-22 10:02",
-        around: "the person of the month answers both",
-        happens: |_, _, seen, _| seen.told.iter().any(|(name, title)| *name == "todo-bot" && seen.reviewed.contains(title) && seen.judged.contains_key(title)),
-    },
-];
+const FAULTS: &[Fault] = &[];
+
+/// Faults that were here and are corrected: at its end the month does the
+/// same again, and they must not come back.
+type Again = fn(&Room, &mut Window, &mut Seen, &mut Time) -> bool;
+const CORRECTED: [(&str, Again); 2] = [("an endless question after a lost state", lost_state), ("a question for each request that a full plan has no room for", full_plan)];
 
 /// Lines of "went wrong" that are true: what the month itself does causes
 /// them. (part of the text, the event that must be there, why)
@@ -201,12 +180,12 @@ fn lost_state(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut Time
     *window = room.start(&[]);
     let asked = |seen: &Seen| seen.no_step.iter().filter(|(one, _)| one.contains(title)).map(|(_, n)| n).sum::<usize>();
     let end = Instant::now() + Duration::from_secs(300);
-    while asked(seen) < 3 && !seen.judged.contains_key(title) {
+    while asked(seen) < 2 && !seen.judged.contains_key(title) {
         assert!(Instant::now() < end, "neither the question nor an end: {}", serde_json::to_string_pretty(&window.page).unwrap());
         work(window, seen);
         time.sleep(MIN);
     }
-    asked(seen) >= 3
+    asked(seen) >= 2
 }
 
 /// More requests at once than one plan has steps.
@@ -253,10 +232,6 @@ fn damage(room: &Room, seen: &mut Seen, day: usize) -> Option<(PathBuf, Vec<u8>)
     let name = ALL[day % 2];
     let store = dir(&room.instance.home, &room.key(name));
     let path = match day % 5 {
-        0 if FAULTS.iter().any(|fault| fault.name == LOST_STATE) => {
-            println!("    `state.json` is not damaged today: {LOST_STATE}");
-            return None;
-        }
         0 => store.join("state.json"),
         1 => store.join("asks.json"),
         2 => room.folder(name).join(".canvas").join("factory.yaml"),
@@ -374,8 +349,9 @@ fn life(days: usize, hard: bool) {
     assert!(seen.unknown.is_empty(), "went wrong, and nothing that the month did causes it: {:#?}", seen.unknown);
     let again: Vec<_> = seen.questions.iter().filter(|title| title.starts_with("Merge: ") && title.ends_with("is this right?")).collect();
     assert!(again.is_empty(), "the yes to the start of a merge is asked for again: {again:?}");
-    println!("questions \"the Planner found no step\" in the month: {}", seen.no_step.values().sum::<usize>());
-    assert!(seen.no_step.is_empty() || FAULTS.iter().any(|fault| fault.name == FULL_PLAN), "{:?}", seen.no_step);
+    assert!(seen.no_step.is_empty(), "a request that has its steps, or waits for the next plan, asks nothing: {:?}", seen.no_step);
+    let twice: Vec<_> = seen.told.iter().filter(|(name, title)| *name == "todo-bot" && seen.reviewed.contains(title)).collect();
+    assert!(twice.is_empty(), "a request with one step is judged once, at the request: {twice:?}");
     assert_eq!(seen.paused, 0, "paused on a day without a damaged file");
 
     // Quiet: a page message only when something changed.
@@ -417,6 +393,10 @@ fn life(days: usize, hard: bool) {
     }
     assert_eq!(seen.digests.len(), days, "one digest a day");
 
+    for (name, again) in CORRECTED.iter().filter(|_| hard) {
+        assert!(!again(&room, &mut window, &mut seen, &mut time), "it is back: {name}");
+        println!("corrected, and tried again: {name}");
+    }
     // Last, because they leave questions: each known fault is still there.
     for fault in FAULTS.iter().filter(|_| hard) {
         assert!((fault.happens)(&room, &mut window, &mut seen, &mut time), "corrected: take {:?} out of FAULTS", fault.name);
