@@ -150,7 +150,9 @@ impl Core<'_> {
             let Some(spec) = file.loop_spec(&id) else { continue };
             let more = file.more.loops.get(&id).cloned().unwrap_or_default();
             let care = self.care_loop(&id);
-            if one.not_before > self.now {
+            // After a clock that went back, a short wait is over.
+            let later = one.later.is_some_and(|(from, until)| self.c.wall_ms + 5 * super::MIN >= from && self.c.wall_ms < until);
+            if one.not_before > self.now || later {
                 continue;
             }
             if self.active().any(|r| r.loop_id.as_ref() == Some(&id)) || (care && self.caring() >= self.care_places()) {

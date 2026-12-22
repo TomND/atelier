@@ -251,6 +251,11 @@ data! {
         /// which it does not start.
         pub lost: u32,
         pub not_before: u64,
+        /// It put itself off: how often in a row, when it began, and (from,
+        /// until) in wall time.
+        pub put_off: u32,
+        pub put_off_since: Option<u64>,
+        pub later: Option<(u64, u64)>,
     }
 
     /// The owner is here.

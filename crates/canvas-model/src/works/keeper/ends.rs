@@ -32,6 +32,9 @@ const INTERRUPTED_MAX_MS: u64 = 2 * HOUR;
 const LATER_MIN_MS: u64 = 5 * MIN;
 const LATER_MS: u64 = 30 * MIN;
 const LATER_MAX_MS: u64 = 24 * HOUR;
+/// So often in a row, or for so long: then a person hears it.
+const PUT_OFF: u32 = 8;
+const PUT_OFF_MS: u64 = 3 * 24 * HOUR;
 /// The Planner, or a loop, fails so often in a row before a person hears it.
 const FAILS: u32 = 3;
 /// A runner that did not come after so many starts gives its place back.
@@ -285,6 +288,9 @@ impl Core<'_> {
         let line = if report.line.is_empty() { "it said nothing more".to_owned() } else { report.line.clone() };
         let planner = self.file().planner_agent().is_some();
         let Some(rec) = self.s.items.get_mut(item) else { return };
+        if report.result != Word::Deferred {
+            (rec.put_off, rec.put_off_since) = (0, None);
+        }
         let new_proof = report.proof.iter().any(|p| !rec.proofs.iter().any(|old| old.target == p.target));
         for proof in &report.proof {
             if !rec.proofs.iter().any(|old| old.target == proof.target) && rec.proofs.len() < 100 {
@@ -327,9 +333,16 @@ impl Core<'_> {
                 }
             }
             Word::Deferred => {
-                let until = report.until_ms.map_or(wall + LATER_MS, |u| u.clamp(wall + LATER_MIN_MS, wall + LATER_MAX_MS));
-                rec.deferred = Some((wall, until));
-                self.try_failed(item, Again::Failed(format!("it put the step off: {line}")));
+                // Later is no failure and no try.
+                rec.last = Some(Again::Interrupted(format!("it put the step off: {line}")));
+                if put_off(&mut rec.put_off, &mut rec.put_off_since, wall) {
+                    rec.deferred = Some((wall, comes_again(report, wall)));
+                    return;
+                }
+                (rec.put_off, rec.put_off_since, rec.deferred) = (0, None, None);
+                let title = self.item(item).map(|i| super::cut(&i.title, 80)).unwrap_or_default();
+                let new = NewAsk { kind: AskKind::Decide, title: format!("{title} puts itself off again and again"), reason: line, choices: vec!["Try again".into(), "Put aside".into(), "Cancel it".into()], no_answer: "It waits.".into(), undo: true, todo: item.to_owned(), ..NewAsk::default() };
+                self.ask_item(AskWhy::Blocked, item, new);
             }
             Word::Failed => self.try_failed(item, Again::Failed(line)),
             Word::Found | Word::Nothing | Word::Unknown => self.try_failed(item, Again::Failed("its report has a result that is only for loops".into())),
@@ -532,14 +545,14 @@ impl Core<'_> {
         let since_ms = run.due.as_ref().map_or(self.c.wall_ms, |d| d.since_ms);
         if never_came(run) {
             let lost = run.due.as_ref().map_or(0, |d| d.lost) + 1;
-            self.s.due.insert(name, LoopDue { since_ms, again: once, lost, not_before: self.now + lost_wait(lost) });
+            self.s.due.insert(name, LoopDue { since_ms, again: once, lost, not_before: self.now + lost_wait(lost), ..run.due.clone().unwrap_or_default() });
             return;
         }
         if !started && *outcome == Outcome::Interrupted && run.kill.is_none() && !self.repair {
             // Nobody saw it live: a few times at once, then it waits.
             let lost = run.due.as_ref().map_or(0, |d| d.lost) + 1;
             let wait = if lost >= INTERRUPTED { lost_wait(lost - INTERRUPTED + 1) } else { 0 };
-            self.s.due.insert(name.clone(), LoopDue { since_ms, again: once, lost, not_before: self.now + wait });
+            self.s.due.insert(name.clone(), LoopDue { since_ms, again: once, lost, not_before: self.now + wait, ..run.due.clone().unwrap_or_default() });
             if lost >= INTERRUPTED {
                 self.alert(&format!("interrupted:{name}"), AlertKind::Wrong, format!("the loop {} ended {lost} times before it began: its runner stops; the next start waits", spec.name));
             }
@@ -557,12 +570,24 @@ impl Core<'_> {
             self.s.due.insert(name, LoopDue { since_ms, again, ..LoopDue::default() });
             return;
         }
+        // Later is no failure: it runs again at its time.
+        let deferred = report.filter(|r| *outcome == Outcome::Good && r.result == Word::Deferred);
+        if let Some(report) = deferred {
+            let wall = self.c.wall_ms;
+            let mut due = LoopDue { since_ms, again: once, later: Some((wall, comes_again(report, wall))), ..run.due.clone().unwrap_or_default() };
+            (due.lost, due.not_before) = (0, 0);
+            if put_off(&mut due.put_off, &mut due.put_off_since, wall) {
+                self.s.due.insert(name, due);
+                return;
+            }
+            self.alert(&format!("later:{name}"), AlertKind::Wrong, format!("the loop {} puts itself off again and again: {}", spec.name, report.line));
+        }
         let program = matches!(spec.run, LoopRun::Program(_));
         let (word, line) = match (outcome, report) {
             (Outcome::Good, Some(r)) => (
                 match r.result {
                     Word::Found | Word::Done | Word::Partial => LoopWord::Found,
-                    Word::Nothing => LoopWord::Nothing,
+                    Word::Nothing | Word::Deferred => LoopWord::Nothing,
                     _ => LoopWord::Failed,
                 },
                 r.line.clone(),
@@ -595,6 +620,19 @@ impl Core<'_> {
             self.ask(AskWhy::Keep, &name, new);
         }
     }
+}
+
+/// Counts one more "later" of a worker; `false`: that was too often.
+fn put_off(times: &mut u32, since: &mut Option<u64>, now_ms: u64) -> bool {
+    *times += 1;
+    // A clock that went back begins again.
+    let since = since.insert(since.unwrap_or(now_ms).min(now_ms));
+    *times < PUT_OFF && now_ms - *since < PUT_OFF_MS
+}
+
+/// When it comes again: what it says, within limits.
+fn comes_again(report: &Report, now_ms: u64) -> u64 {
+    report.until_ms.map_or(now_ms + LATER_MS, |u| u.clamp(now_ms + LATER_MIN_MS, now_ms + LATER_MAX_MS))
 }
 
 /// Its runner did not come, however often it was asked for.

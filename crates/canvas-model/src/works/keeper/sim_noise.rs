@@ -4,7 +4,7 @@
 use crate::todos::{Level, TodoOp};
 use crate::works::{Lane, QueueAct};
 
-use super::MIN;
+use super::{HOUR, MIN};
 use super::lanes::{LaneHint, Thing};
 use super::sim::{Sim, good, push, sim};
 use super::standing::StandingAction;
@@ -214,4 +214,91 @@ fn a_no_ends_a_yes_to_the_same_thing() {
     s.wait(MIN);
     assert_eq!((s.asks(), questions(&s)), (vec!["Start this? A".to_owned()], 2));
     let _ = Level::Step;
+}
+
+// ----- "later" is no failure
+
+fn later(until_ms: Option<u64>) -> Report {
+    Report { result: Word::Deferred, line: "the shop is closed".into(), until_ms, ..Report::default() }
+}
+
+#[test]
+fn a_step_that_is_put_off_comes_again_at_its_time() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    let until = s.clock.wall_ms + 3 * HOUR;
+    s.play_report(later(Some(until)));
+    let rec = &s.state.items["A"];
+    assert_eq!((rec.tries, s.state.failures.len(), rec.deferred.map(|d| d.1)), (0, 0, Some(until)));
+    while s.clock.wall_ms + MIN < until {
+        s.wait(MIN);
+        assert!(s.active().is_empty(), "{} min before its time", (until - s.clock.wall_ms) / MIN);
+    }
+    s.wait(3 * MIN);
+    assert_eq!(s.active().len(), 1);
+    assert!(s.start().again.as_ref().is_some_and(|a| a.words().contains("the shop is closed")));
+    s.play_report(good());
+    assert_eq!((questions(&s), s.item("A").in_review), (0, true));
+}
+
+#[test]
+fn a_step_does_not_put_itself_off_without_end() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    let mut runs = 0;
+    while s.asks().is_empty() && runs < 50 {
+        s.wait(MIN);
+        if !s.active().is_empty() {
+            let until = s.clock.wall_ms + 10 * MIN;
+            s.play_report(later(Some(until)));
+            runs += 1;
+        }
+    }
+    assert_eq!((runs, s.asks()), (8, vec!["A puts itself off again and again".to_owned()]));
+    assert!(last_reason(&s).contains("the shop is closed"));
+    s.answer(Some(0), "");
+    assert_eq!((s.start().item.as_deref(), s.state.items["A"].tries), (Some("A"), 0));
+    // A day each time: a person hears it after some days.
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    let began = s.clock.wall_ms;
+    while s.asks().is_empty() && s.clock.wall_ms < began + 10 * super::DAY {
+        s.wait(10 * MIN);
+        if !s.active().is_empty() {
+            let until = s.clock.wall_ms + 30 * super::DAY;
+            s.play_report(later(Some(until)));
+            assert!(s.state.items["A"].deferred.is_none_or(|(from, until)| until - from <= super::DAY));
+        }
+    }
+    assert!(s.clock.wall_ms - began <= 4 * super::DAY, "{:?}", s.asks());
+}
+
+#[test]
+fn a_loop_that_is_put_off_did_not_fail() {
+    let mut s = sim().stage("build", 1);
+    s.add_loop("L", Some(6 * HOUR)).run = crate::works::LoopRun::Agent { agent: "w".into(), prompt: "look.md".into() };
+    s.state.loops.entry("L".into()).or_default().freedom = 3;
+    let until = s.clock.wall_ms + 40 * MIN;
+    s.play_report(later(Some(until)));
+    let rec = &s.state.loops["L"];
+    assert_eq!((rec.freedom, rec.results.len(), s.active().len()), (3, 0, 0));
+    s.wait(until - s.clock.wall_ms - 2 * MIN);
+    assert!(s.active().is_empty(), "before its time");
+    s.wait(4 * MIN);
+    assert_eq!(s.active().len(), 1, "at its time, and not at the next interval");
+    // A person does not wait for it.
+    s.play_report(later(None));
+    s.wait(MIN);
+    assert!(s.active().is_empty());
+    s.loop_act("L", crate::works::LoopAct::Run);
+    s.tick();
+    assert_eq!(s.active().len(), 1);
+    // Not for ever without a word.
+    for _ in 0..30 {
+        if !s.alerts().is_empty() {
+            break;
+        }
+        let until = s.clock.wall_ms + 10 * MIN;
+        s.play_report(later(Some(until)));
+        s.wait(12 * MIN);
+    }
+    assert!(s.alerts().iter().any(|a| a.contains("puts itself off") && a.contains("the shop is closed")), "{:?}", s.alerts());
+    assert_eq!((s.state.loops["L"].freedom, s.state.loops["L"].results.iter().filter(|r| r.word == crate::works::LoopWord::Failed).count()), (3, 0));
 }

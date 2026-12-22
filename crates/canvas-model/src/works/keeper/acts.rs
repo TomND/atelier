@@ -94,7 +94,9 @@ impl Core<'_> {
             LoopAct::Run => {
                 // Also when it is paused.
                 let since_ms = self.c.wall_ms;
-                self.s.due.entry(id.to_owned()).or_insert(LoopDue { since_ms, ..LoopDue::default() });
+                let due = self.s.due.entry(id.to_owned()).or_insert(LoopDue { since_ms, ..LoopDue::default() });
+                // Also when it put itself off.
+                due.later = None;
             }
             LoopAct::Pause => {
                 rec.paused = true;

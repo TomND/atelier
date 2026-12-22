@@ -135,6 +135,9 @@ data! {
         pub not_before_ms: Option<u64>,
         /// Put off by a worker or the Keeper: (from, until).
         pub deferred: Option<(u64, u64)>,
+        /// How often in a row its worker put it off, and when it began.
+        pub put_off: u32,
+        pub put_off_since: Option<u64>,
         pub hold: Option<Hold>,
         /// Why it is out of the way.
         pub aside: Option<String>,
