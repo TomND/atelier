@@ -19,7 +19,9 @@ pub fn play(log: &Path) -> Result<()> {
     let task: Value = read("task.json").ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
     let env = |name: &str| std::env::var(name).unwrap_or_default();
     let (factory, role) = (env(ENV_WORKS), run["role"].as_str().unwrap_or_default().to_owned());
-    let line = json!({ "factory": factory, "run": run["id"], "dir": dir, "role": role, "stage": run["stage"], "item": env(ENV_STEP), "loop": env(ENV_LOOP), "pid": std::process::id() });
+    // Asked once more for what its report did not say: the work is done already.
+    let words = role == "maker" && prompt.contains("Do not work on it again");
+    let line = json!({ "words": words, "factory": factory, "run": run["id"], "dir": dir, "role": role, "stage": run["stage"], "item": env(ENV_STEP), "loop": env(ENV_LOOP), "pid": std::process::id() });
     append(&log.join("starts.jsonl"), &line.to_string())?;
     let known = log.join(format!("known-{factory}"));
     if let ("maker", Some(parent)) = (role.as_str(), task["parent"].as_str()) {
@@ -36,11 +38,35 @@ pub fn play(log: &Path) -> Result<()> {
         "loop" if prompt.contains("requests.md") => next_request()?,
         "loop" if prompt.contains("report publish") => digest()?,
         "loop" => json!({ "result": "nothing", "line": "Nothing new." }),
-        "maker" => make(&env(ENV_STEP), &task, if prompt.contains("the lane `do`") { "do" } else { "show" })?,
+        "maker" => {
+            let mut report = make(&env(ENV_STEP), &task, words, if prompt.contains("the lane `do`") { "do" } else { "show" })?;
+            if log.join("forget").exists() {
+                forget(&mut report, &env(ENV_STEP), words);
+            }
+            report
+        }
         _ => return Ok(()),
     };
     std::fs::write(dir.join("report.json"), report.to_string())?;
     Ok(())
+}
+
+/// Some workers forget to say what shows their work, or if it is easy to undo:
+/// each 7th and each 11th step, when the test wants it. Asked again, only a
+/// step with an even number knows it.
+fn forget(report: &mut Value, step: &str, words: bool) {
+    let number = step.rsplit('-').next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(1);
+    if words && number.is_multiple_of(2) {
+        return;
+    }
+    if number.is_multiple_of(7) {
+        report["proof"] = json!([]);
+    }
+    if number.is_multiple_of(11)
+        && let Some(hint) = report["hint"].as_object_mut()
+    {
+        hint.remove("undo");
+    }
 }
 
 fn append(file: &Path, line: &str) -> Result<()> {
@@ -70,13 +96,15 @@ fn plan(known: &Path, text: &str, merge: bool) -> Result<Value> {
 }
 
 /// A small file as the work of the step, and the tick in `requests.md`.
-fn make(step: &str, task: &Value, lane: &str) -> Result<Value> {
+fn make(step: &str, task: &Value, words: bool, lane: &str) -> Result<Value> {
     ensure!(!step.is_empty(), "a worker without a step");
     let title = task["title"].as_str().unwrap_or_default();
-    std::fs::create_dir_all("results")?;
     let file = format!("results/{step}.md");
-    append(Path::new(&file), &format!("# {title}\n\nDone."))?;
-    if let Ok(text) = std::fs::read_to_string("requests.md") {
+    if !words {
+        std::fs::create_dir_all("results")?;
+        append(Path::new(&file), &format!("# {title}\n\nDone."))?;
+    }
+    if !words && let Ok(text) = std::fs::read_to_string("requests.md") {
         let (open, done) = (format!("- [ ] {title}"), format!("- [x] {title}\n"));
         std::fs::write("requests.md", text.lines().map(|line| if line == open { done.clone() } else { format!("{line}\n") }).collect::<String>())?;
     }
@@ -84,7 +112,12 @@ fn make(step: &str, task: &Value, lane: &str) -> Result<Value> {
     if task["kind"] == "merge" {
         hint["publishes"] = true.into();
     }
-    Ok(json!({ "result": "done", "line": format!("{title}: it is in {file}."), "proof": [{ "kind": "file", "target": file }], "lane": lane, "hint": hint }))
+    let mut report = json!({ "result": "done", "line": format!("{title}: it is in {file}."), "proof": [{ "kind": "file", "target": file }], "hint": hint });
+    // That short prompt does not say the lane: the first report did.
+    if !words {
+        report["lane"] = lane.into();
+    }
+    Ok(report)
 }
 
 fn next_request() -> Result<Value> {

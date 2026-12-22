@@ -81,6 +81,8 @@ struct Seen {
     asked: BTreeMap<String, Instant>,
     /// The titles of all questions, and how often each "found no step" came.
     questions: BTreeSet<String>,
+    /// The questions of this day by factory and sort: their ids.
+    today: BTreeMap<(String, &'static str), BTreeSet<String>>,
     /// The titles of steps that waited for a review.
     reviewed: BTreeSet<String>,
     no_step: BTreeMap<String, usize>,
@@ -95,6 +97,7 @@ struct Seen {
 impl Seen {
     fn morning(&mut self, day: usize) {
         self.wrong.clear();
+        self.today.clear();
         self.events.retain(|event, at| *event == "always" || *at + 1 >= day);
         self.events.insert("always", day);
     }
@@ -133,6 +136,13 @@ fn work(window: &mut Window, seen: &mut Seen) {
         for need in &factory.needs {
             // One answer; again when the question still stands after a while (an
             // answer can be lost with a damaged file).
+            let sort = match need.kind {
+                NeedKind::Proposal => "proposals",
+                _ if need.title.starts_with("Start this?") => "to start",
+                _ if need.title.ends_with(": is this right?") => "is this right",
+                _ => "others",
+            };
+            seen.today.entry((factory.group.clone(), sort)).or_default().insert(need.id.clone());
             let key = format!("{}:{}:{}", factory.group, need.id, need.rev);
             if seen.asked.get(&key).is_some_and(|at| at.elapsed() < Duration::from_secs(20)) {
                 continue;
@@ -486,6 +496,8 @@ fn life(days: usize, hard: bool) {
     let mut window = room.start(&[]);
     let mut seen = Seen { home: room.instance.home.clone(), ..Seen::default() };
     seen.morning(0);
+    // Some reports do not say everything.
+    std::fs::write(room.clock().with_file_name("log").join("forget"), "").unwrap();
     for fault in FAULTS {
         println!("KNOWN FAULT: {}\n    {}\n    owner: {}, told {}\n    the month goes around it: {}", fault.name, fault.sequence, fault.owner, fault.told, fault.around);
     }
@@ -563,6 +575,7 @@ fn life(days: usize, hard: bool) {
         let stores: Vec<u64> = ALL.iter().map(|name| size(&dir(&room.instance.home, &room.key(name))) / 1024).collect();
         let rest: Vec<u64> = ["canvas-agents", "bus", "reports"].iter().map(|name| size(&room.instance.home.join(name)) / 1024).collect();
         println!("day {day}: {} s, {} runs, memory {} MB (peak of the day {} MB), CPU {} s since its start, stores {stores:?} KB, todos, bus and reports {rest:?} KB, page {} KB, book {} KB, wrong {}", begin.elapsed().as_secs(), room.starts().len(), memory / MB, most / MB, usage.cpu_ms / 1000, window.largest.max(largest) / 1024, std::fs::metadata(room.instance.home.join("canvas-agents").join(CANVAS).join("todos").join("book.json")).map_or(0, |meta| meta.len() / 1024), seen.wrong.len());
+        println!("    questions of the day: {:?}", seen.today.iter().map(|((factory, sort), ids)| format!("{factory}, {sort}: {}", ids.len())).collect::<Vec<_>>());
         println!("{}", holds(&room, &window));
         each.push(memory);
         assert!(memory < early + 50 * MB || day <= 5, "the service grew from {} to {} MB", early / MB, memory / MB);
@@ -605,7 +618,11 @@ fn life(days: usize, hard: bool) {
     // Each step once at each stage.
     let starts = room.starts();
     let mut once: BTreeMap<(String, String, String), usize> = BTreeMap::new();
-    for start in starts.iter().filter(|start| !start.item.is_empty()) {
+    let words: Vec<_> = starts.iter().filter(|start| start.words).map(|start| (&start.factory, &start.item)).collect();
+    println!("{} reports went back once for what they did not say", words.len());
+    assert!(!words.is_empty(), "no report went back, but some said not everything");
+    assert_eq!(words.iter().collect::<BTreeSet<_>>().len(), words.len(), "a report went back two times: {words:?}");
+    for start in starts.iter().filter(|start| !start.item.is_empty() && !start.words) {
         *once.entry((start.factory.clone(), start.item.clone(), start.stage.clone())).or_default() += 1;
     }
     let twice: Vec<_> = once.iter().filter(|(_, n)| **n > 1).collect();
