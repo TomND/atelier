@@ -3,8 +3,10 @@
 //! service is killed and one file is damaged; once the computer sleeps for
 //! three days, and once the disk is full for an hour. It runs in a job of its
 //! own: `cargo test --test works_long -- --ignored --nocapture`.
-//! `LONG_DAYS=2` is a short look on a developer's computer, and `LONG_WHOLE=1`
-//! damages nothing.
+//! `LONG_DAYS=2` is a short look on a developer's computer.
+//!
+//! It is a proof only when [`FAULTS`] is empty and the month has its 30 days;
+//! the output says which of the two it is.
 
 mod factory_room;
 
@@ -12,10 +14,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use canvas_agents::works::store::{self, Loaded};
 use canvas_agents::works::{dir, spawn};
+use canvas_model::works::keeper::state::{KeeperState, STATE_VERSION};
 use canvas_model::works::{NeedKind, RunState};
 use canvas_sys::process;
-use factory_room::{CANVAS, DAY, HOUR, MIN, RATE, Room, Window};
+use factory_room::{CANVAS, DAY, HOUR, MIN, RATE, Room, Time, Window};
 use serde_json::json;
 
 const ALL: [&str; 3] = ["software", "todo-bot", "notes-digest"];
@@ -27,6 +31,69 @@ const BOT: usize = 72;
 const ROUNDS: usize = 6;
 const MB: u64 = 1 << 20;
 
+/// A fault of the product that its owner knows and has not corrected yet. The
+/// month goes around it, and at its end it must still happen: if not, take it
+/// out of the list, and the month takes no way around it any more.
+struct Fault {
+    name: &'static str,
+    /// What to do to see it.
+    sequence: &'static str,
+    owner: &'static str,
+    /// When the owner was told (UTC).
+    told: &'static str,
+    /// What the month does not do because of it.
+    around: &'static str,
+    happens: fn(&Room, &mut Window, &mut Seen, &mut Time) -> bool,
+}
+
+const LOST_STATE: &str = "an endless question after a lost state";
+const FULL_PLAN: &str = "a question for each request that a full plan has no room for";
+const FAULTS: &[Fault] = &[
+    Fault {
+        name: LOST_STATE,
+        sequence: "A request has its steps. The service ends, and `state.json` is damaged; the one before it does not know that the request had steps (`had_steps`). When the steps are done, the Planner rightly gives no step, and the Keeper asks \"the Planner found no step\" again after each answer.",
+        owner: "decision core (branch factory-core)",
+        told: "2026-12-22 11:09 and 12:17",
+        around: "`state.json` is not damaged on the days 0, 5, 10, 15, 20 and 25",
+        happens: lost_state,
+    },
+    Fault {
+        name: FULL_PLAN,
+        sequence: "A person tells 24 requests at once. One plan has at most 12 steps; for each request beyond them the Keeper asks \"the Planner found no step\".",
+        owner: "decision core (branch factory-core)",
+        told: "2026-12-22 10:47 and 12:17",
+        around: "the requests of a day come in 6 parts, and the person answers the questions that come all the same",
+        happens: full_plan,
+    },
+    Fault {
+        name: "one merge needs three answers",
+        sequence: "Example `software`: \"Start this? Merge: ...\" gets a yes, then the same step asks \"Merge: ...: is this right?\", then the request itself waits for \"Good\".",
+        owner: "decision core (branch factory-core)",
+        told: "2026-12-22 10:02 and 12:17",
+        around: "the person of the month answers all three",
+        happens: |_, _, seen, _| seen.questions.iter().any(|title| title.starts_with("Merge: ") && title.ends_with("is this right?")),
+    },
+    Fault {
+        name: "a request with one step is judged twice",
+        sequence: "Example `todo-bot`: the only step of a request waits for a review and gets \"Good\"; then the request with the same title is ready and wants \"Good\" again.",
+        owner: "decision core (branch factory-core)",
+        told: "2026-12-22 10:02",
+        around: "the person of the month answers both",
+        happens: |_, _, seen, _| seen.told.iter().any(|(name, title)| *name == "todo-bot" && seen.reviewed.contains(title) && seen.judged.contains_key(title)),
+    },
+];
+
+/// Lines of "went wrong" that are true: what the month itself does causes
+/// them. (part of the text, the event that must be there, why)
+const CAUSED: [(&str, &str, &str); 6] = [
+    ("no scheduler that Atelier can use", "always", "the test forbids the scheduler of the computer"),
+    ("did not run when it should", "always", "the clock jumps some hours for each part of a day, as in a sleep"),
+    ("is not whole", "damage", "a file was damaged"),
+    ("The last state was damaged", "damage", "a file was damaged"),
+    ("no storage space", "full disk", "the disk was full"),
+    ("Disk is below its floor", "full disk", "the disk was full"),
+];
+
 /// What the person saw in the month.
 #[derive(Default)]
 struct Seen {
@@ -37,7 +104,25 @@ struct Seen {
     briefs: BTreeMap<String, BTreeSet<String>>,
     digests: BTreeSet<String>,
     asked: BTreeMap<String, Instant>,
+    /// The titles of all questions, and how often each "found no step" came.
+    questions: BTreeSet<String>,
+    /// The titles of steps that waited for a review.
+    reviewed: BTreeSet<String>,
+    no_step: BTreeMap<String, usize>,
+    /// The lines of "went wrong" since this morning; what happened today and
+    /// yesterday; and the lines that nothing of it causes.
     wrong: BTreeSet<String>,
+    events: BTreeMap<&'static str, usize>,
+    unknown: BTreeSet<String>,
+    paused: usize,
+}
+
+impl Seen {
+    fn morning(&mut self, day: usize) {
+        self.wrong.clear();
+        self.events.retain(|event, at| *event == "always" || *at + 1 >= day);
+        self.events.insert("always", day);
+    }
 }
 
 /// Reads what came, and answers as a person who is there.
@@ -55,7 +140,11 @@ fn work(window: &mut Window, seen: &mut Seen) {
         for one in &factory.wrong {
             let text = format!("{}: {}", factory.group, one.text);
             if seen.wrong.insert(text.clone()) {
-                println!("    wrong: {text}");
+                let cause = CAUSED.iter().find(|(part, event, _)| text.contains(part) && seen.events.contains_key(event));
+                println!("    wrong: {text} [{}]", cause.map_or("NOT KNOWN", |(_, _, why)| *why));
+                if cause.is_none() {
+                    seen.unknown.insert(text);
+                }
             }
         }
         for ready in &factory.ready {
@@ -75,6 +164,12 @@ fn work(window: &mut Window, seen: &mut Seen) {
             }
             if seen.asked.insert(key, Instant::now()).is_some() {
                 println!("    asked again: {} {:?}", factory.group, need.title);
+            } else if need.title.ends_with(NO_STEP) {
+                *seen.no_step.entry(need.title.clone()).or_default() += 1;
+            }
+            seen.questions.insert(need.title.clone());
+            if need.kind == NeedKind::Review {
+                seen.reviewed.insert(need.title.clone());
             }
             match need.kind {
                 NeedKind::Proposal => window.todo(json!({ "op": "accept", "id": need.todo })),
@@ -91,9 +186,49 @@ fn work(window: &mut Window, seen: &mut Seen) {
         }
         if factory.state == RunState::Paused {
             let (ok, message) = window.op(json!({ "op": "control", "factory": factory.id, "act": { "do": "resume" } }));
+            seen.paused += usize::from(!seen.events.contains_key("damage"));
             eprintln!("    {} was paused ({}); resume: {ok} {message}", factory.group, factory.summary);
         }
     }
+}
+
+const NO_STEP: &str = ": the Planner found no step";
+
+/// The service goes on without what its state knew of the steps of a request.
+fn lost_state(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut Time) -> bool {
+    time.sleep(2 * HOUR);
+    let title = "a request whose state is lost";
+    window.tell("software", title);
+    // Its second step waits for a yes, so the request has an open step now.
+    window.need("software", "the question of the merge", |need| need.title.starts_with("Start this?") && need.title.contains(title));
+    kill(room);
+    let path = dir(&room.instance.home, &room.key("software")).join("state.json");
+    let Loaded::Good(mut state) = store::load::<KeeperState>(&path, STATE_VERSION) else { panic!("{} is not whole", path.display()) };
+    state.items.values_mut().for_each(|item| item.had_steps = false);
+    store::save(&path, &state).unwrap();
+    *window = room.start(&[]);
+    let asked = |seen: &Seen| seen.no_step.iter().filter(|(one, _)| one.contains(title)).map(|(_, n)| n).sum::<usize>();
+    let end = Instant::now() + Duration::from_secs(300);
+    while asked(seen) < 3 && !seen.judged.contains_key(title) {
+        assert!(Instant::now() < end, "neither the question nor an end: {}", serde_json::to_string_pretty(&window.page).unwrap());
+        work(window, seen);
+        time.sleep(MIN);
+    }
+    asked(seen) >= 3
+}
+
+/// More requests at once than one plan has steps.
+fn full_plan(_: &Room, window: &mut Window, seen: &mut Seen, time: &mut Time) -> bool {
+    time.sleep(2 * HOUR);
+    let titles: Vec<String> = (0..24).map(|n| format!("one of many {n}")).collect();
+    titles.iter().for_each(|title| window.tell("todo-bot", title));
+    let asked = |seen: &Seen| seen.no_step.keys().any(|one| one.contains("one of many"));
+    let end = Instant::now() + Duration::from_secs(300);
+    while !asked(seen) && !titles.iter().all(|title| seen.judged.contains_key(title)) {
+        assert!(Instant::now() < end, "neither the question nor an end: {}", serde_json::to_string_pretty(&window.page).unwrap());
+        work(window, seen);
+    }
+    asked(seen)
 }
 
 fn is_idle(window: &Window) -> bool {
@@ -122,11 +257,15 @@ fn size(path: &Path) -> u64 {
 }
 
 /// Damages one file while no service runs, and says how to mend it.
-fn damage(room: &Room, day: usize) -> Option<(PathBuf, Vec<u8>)> {
+fn damage(room: &Room, seen: &mut Seen, day: usize) -> Option<(PathBuf, Vec<u8>)> {
     let name = ALL[day % 2];
     let store = dir(&room.instance.home, &room.key(name));
     let path = match day % 5 {
-        0 if std::env::var_os("LONG_STATE_OK").is_none() => store.join("state.json"),
+        0 if FAULTS.iter().any(|fault| fault.name == LOST_STATE) => {
+            println!("    `state.json` is not damaged today: {LOST_STATE}");
+            return None;
+        }
+        0 => store.join("state.json"),
         1 => store.join("asks.json"),
         2 => room.folder(name).join(".canvas").join("factory.yaml"),
         3 => store.join("person.json"),
@@ -135,6 +274,7 @@ fn damage(room: &Room, day: usize) -> Option<(PathBuf, Vec<u8>)> {
     let old = std::fs::read(&path).ok()?;
     std::fs::write(&path, [&old[..old.len() / 2], b"\xff\xfe\x00"].concat()).unwrap();
     println!("    damaged: {}", path.display());
+    seen.events.insert("damage", day);
     // The service has the version before of its own files; a person mends the others.
     matches!(day % 5, 2 | 4).then_some((path, old))
 }
@@ -147,10 +287,15 @@ fn thirty_days() {
     let mut time = room.time();
     let mut window = room.start(&[]);
     let mut seen = Seen::default();
+    seen.morning(0);
+    for fault in FAULTS {
+        println!("KNOWN FAULT: {}\n    {}\n    owner: {}, told {}\n    the month goes around it: {}", fault.name, fault.sequence, fault.owner, fault.told, fault.around);
+    }
     ALL.iter().for_each(|name| window.approve(name));
     let (mut early, mut largest, begin) = (0, 0, Instant::now());
     for day in 0..days {
         let morning = time.now();
+        seen.morning(day);
         // The digest at seven and the brief at eight.
         time.sleep(55 * MIN);
         let line = format!("a line of day {day}");
@@ -166,7 +311,7 @@ fn thirty_days() {
                 killed = true;
                 largest = largest.max(window.largest);
                 kill(&room);
-                let mend = if std::env::var("LONG_WHOLE").is_ok_and(|on| !on.is_empty()) { None } else { damage(&room, day) };
+                let mend = damage(&room, &mut seen, day);
                 window = room.start(&[]);
                 window.until("the factories after a restart", |window| (window.page.factories.len() == ALL.len()).then_some(()));
                 if day == 9 {
@@ -175,6 +320,7 @@ fn thirty_days() {
                 }
                 if day == 14 {
                     println!("    a full disk for an hour");
+                    seen.events.insert("full disk", day);
                     let full = room.clock().with_extension("full");
                     std::fs::write(&full, "").unwrap();
                     let until = Instant::now() + Duration::from_millis(HOUR / RATE);
@@ -218,11 +364,10 @@ fn thirty_days() {
         let next = morning + DAY * (1 + time.now().saturating_sub(morning) / DAY);
         time.sleep_until(next);
     }
-    println!("went wrong on the page: {:#?}", seen.wrong);
-    // What this month does to them, and nothing else.
-    let known = ["no scheduler that Atelier can use", "did not run when it should", "is not whole", "The last state was damaged", "no storage space", "Disk is below its floor"];
-    let other: Vec<_> = seen.wrong.iter().filter(|line| !known.iter().any(|one| line.contains(one))).collect();
-    assert!(other.is_empty(), "{other:?}");
+    assert!(seen.unknown.is_empty(), "went wrong, and nothing that the month did causes it: {:#?}", seen.unknown);
+    println!("questions \"the Planner found no step\" in the month: {}", seen.no_step.values().sum::<usize>());
+    assert!(seen.no_step.is_empty() || FAULTS.iter().any(|fault| fault.name == FULL_PLAN), "{:?}", seen.no_step);
+    assert_eq!(seen.paused, 0, "paused on a day without a damaged file");
 
     // Quiet: a page message only when something changed.
     let quiet = Instant::now() + Duration::from_secs(5);
@@ -250,7 +395,7 @@ fn thirty_days() {
     assert!(starts.len() * 30 >= 5_000 * days, "only {} runs", starts.len());
 
     // The days of the long sleep have no brief of their own; the day after it has one.
-    let days = days + usize::from(days > 9);
+    let (month, days) = (days, days + usize::from(days > 9));
     // Each request came to its result, once.
     for (_, title) in &seen.told {
         assert_eq!(seen.judged.get(title).map_or(0, BTreeSet::len), 1, "{title}");
@@ -262,6 +407,12 @@ fn thirty_days() {
         assert_eq!(count, days, "briefs of {name}: {:?}", seen.briefs.keys());
     }
     assert_eq!(seen.digests.len(), days, "one digest a day");
+
+    // Last, because they leave questions: each known fault is still there.
+    for fault in FAULTS {
+        assert!((fault.happens)(&room, &mut window, &mut seen, &mut time), "corrected: take {:?} out of FAULTS", fault.name);
+        println!("still there: {}", fault.name);
+    }
 
     // Nothing runs after the end.
     for name in ALL {
@@ -276,5 +427,9 @@ fn thirty_days() {
         }
         assert!(Instant::now() < end, "processes left: {left:?}");
         std::thread::sleep(Duration::from_millis(200));
+    }
+    match (month, FAULTS.len()) {
+        (30.., 0) => println!("PROOF: a whole month without a known fault"),
+        (_, n) => println!("NO PROOF: {month} of 30 days, green except {n} known faults: {:?}", FAULTS.iter().map(|fault| fault.name).collect::<Vec<_>>()),
     }
 }
