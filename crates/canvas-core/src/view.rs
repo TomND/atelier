@@ -455,6 +455,7 @@ impl HtmlPane {
         match self.origin {
             HtmlOrigin::Report => crate::reports::ReportAction::Link(url),
             HtmlOrigin::Note => crate::reports::ReportAction::NoteLink(url),
+            HtmlOrigin::Tile => crate::reports::ReportAction::TileLink(url),
         }
     }
 }
@@ -467,6 +468,8 @@ pub enum HtmlOrigin {
     Report,
     /// The notebook's reader (rendered Markdown, an HTML note, an image).
     Note,
+    /// A tile of the factory page.
+    Tile,
 }
 
 /// Where an HTML pane's page comes from.

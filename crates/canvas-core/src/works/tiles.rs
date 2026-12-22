@@ -7,7 +7,7 @@ use canvas_model::works::{FactoryPage, LineState, TileBody, TileKind, TileView};
 use super::loops::{number, spark};
 use super::overview::NORMAL;
 use super::rows::{Button, Item, Rows, Tone, clean, columns, wrap};
-use super::{Action, data, needs};
+use super::{Action, data, needs, pages};
 use crate::app::App;
 use crate::paint::{ATTENTION, GRAY, MUTED, TEXT, bold, fg, text_width, truncate};
 use crate::paths::format_age;
@@ -126,6 +126,7 @@ fn body(app: &App, page: &FactoryPage, tile: &TileView, rows: &mut Rows) {
             text_lines(rows, &crate::richtext::layout(&crate::reports::blocks(&content), room));
         }
         TileBody::Pictures { items } => {
+            let top = rows.len();
             for p in items {
                 let title = if p.title.is_empty() { &p.path } else { &p.title };
                 rows.text(&format!("▣ {}", clean(title)), bold(TEXT));
@@ -136,16 +137,45 @@ fn body(app: &App, page: &FactoryPage, tile: &TileView, rows: &mut Rows) {
                     rows.text(&p.path, fg(MUTED));
                 }
             }
+            if pages::web(app) {
+                room_for_page(rows, top);
+            }
         }
         // The words and the buttons are the ask's own, never the file's.
         TileBody::Ask { id } => match page.needs.iter().find(|n| n.id == *id) {
             Some(need) => rows.item(needs::line(app, need, false)),
             None => rows.text("This question is not open.", fg(GRAY)),
         },
-        TileBody::Page => rows.text("An HTML page of the factory.", fg(GRAY)),
+        TileBody::Page => html(app, page, tile, rows),
         TileBody::None if tile.kind == TileKind::Unknown => rows.text("? This version does not know this kind of tile.", bold(ATTENTION)),
         TileBody::None => rows.text("Nothing yet.", fg(GRAY)),
         TileBody::Unknown => rows.text("? This version does not know this kind of tile.", bold(ATTENTION)),
+    }
+}
+
+/// An HTML page as text; in the window its web view lies over it while the
+/// tile is selected.
+fn html(app: &App, page: &FactoryPage, tile: &TileView, rows: &mut Rows) {
+    let top = rows.len();
+    match pages::document(app, page, tile) {
+        Some(d) if !d.error.is_empty() => rows.text(&format!("! {}", clean(&d.error)), bold(ATTENTION)),
+        Some(d) if !d.text.is_empty() => {
+            let width = rows.width.saturating_sub(2) as usize;
+            text_lines(rows, &crate::richtext::layout(&d.text, width));
+        }
+        Some(d) if !d.loading => rows.text("An empty page.", fg(GRAY)),
+        _ => rows.text("An HTML page of the factory.", fg(GRAY)),
+    }
+    if pages::web(app) {
+        room_for_page(rows, top);
+        rows.text("Select this tile to see its page.", fg(MUTED));
+    }
+}
+
+/// Empty lines, so that the web view covers nothing else.
+fn room_for_page(rows: &mut Rows, top: usize) {
+    while rows.len() < top + pages::ROWS {
+        rows.line(Vec::new());
     }
 }
 

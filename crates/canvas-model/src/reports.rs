@@ -578,7 +578,7 @@ mod tests {
     #[test]
     fn snapshots_and_contents_travel_as_json() {
         let report = Report { id: new_id(9), title: "T".into(), format: Format::Html, kind: "queued".into(), links: vec![Link { title: "a".into(), url: "https://a".into() }], ..Default::default() };
-        let snapshot = Snapshot { version: 3, reports: vec![report], total: 1, unread: 1, rejected: vec![] };
+        let snapshot = Snapshot { version: 3, reports: vec![report], total: 1, unread: 1, rejected: vec![], ..Default::default() };
         let json = serde_json::to_string(&snapshot).unwrap();
         assert!(json.contains("\"format\":\"html\""));
         assert_eq!(serde_json::from_str::<Snapshot>(&json).unwrap(), snapshot);

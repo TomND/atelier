@@ -261,7 +261,7 @@ fn unconnected(group: &str, name: &str, folder: &str) -> Option<Unconnected> {
     if folder.is_empty() {
         return None;
     }
-    let path = Path::new(folder).join("factory.yaml");
+    let path = Path::new(folder).join(".canvas").join("factory.yaml");
     path.is_file().then(|| Unconnected {
         group: group.to_owned(),
         name: name.to_owned(),

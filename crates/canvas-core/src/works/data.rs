@@ -54,6 +54,7 @@ pub fn on_works(app: &mut App, json: &str) {
                 app.works.button = None;
             }
             app.works.page = Some(page);
+            super::pages::forget(app);
             app.works.arrived = Some(Instant::now());
             app.works.link = Link { shown: app.works.link.shown, ..Link::default() };
         }

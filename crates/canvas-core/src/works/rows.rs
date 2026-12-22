@@ -190,8 +190,8 @@ pub(crate) struct Place {
     pub open: Option<Action>,
     pub top: usize,
     pub bottom: usize,
-    x: u16,
-    w: u16,
+    pub x: u16,
+    pub w: u16,
 }
 
 /// A screen's lines for one width. Text starts one cell in (the mark of the
@@ -214,10 +214,6 @@ impl Rows {
 
     pub fn len(&self) -> usize {
         self.lines.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.lines.is_empty()
     }
 
     fn room(&self) -> usize {
@@ -254,13 +250,6 @@ impl Rows {
             for l in wrap(&clean(part), self.room()) {
                 self.lines.push(Line { spans: vec![Span { x: 1, text: l, style }], ..Line::default() });
             }
-        }
-    }
-
-    /// Text one step in, at most `most` lines.
-    pub fn note(&mut self, text: &str, most: usize) {
-        for l in wrap_to(&clean(text), self.room().saturating_sub(2), most) {
-            self.lines.push(Line { spans: vec![Span { x: 3, text: l, style: fg(GRAY) }], ..Line::default() });
         }
     }
 
@@ -493,6 +482,7 @@ impl Rows {
         self.disarm(why);
     }
 
+    #[cfg(test)]
     pub(crate) fn places(&self) -> &[Place] {
         &self.places
     }

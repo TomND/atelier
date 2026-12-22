@@ -38,6 +38,7 @@ mod loops;
 mod needs;
 mod outbox;
 mod overview;
+mod pages;
 mod round;
 mod rows;
 mod rules;
@@ -144,6 +145,8 @@ pub struct State {
     /// Where the selected line of each screen was.
     pub(crate) sel_at: HashMap<Screen, usize>,
     pub(crate) drawn: rows::Drawn,
+    /// The pages of tiles, by factory and tile.
+    pub(crate) documents: HashMap<String, pages::Document>,
     /// The service's clock, held still (demo mode, tests).
     pub(crate) frozen: Option<u64>,
 }
@@ -468,7 +471,7 @@ fn add(app: &mut App) {
         "",
         "1. Make a group on the canvas and give it a folder.",
         "2. Tell an agent in that group: \"Make this group a factory.\"",
-        "3. The agent writes factory.yaml in the folder. This page then shows what may run, and asks you before anything starts.",
+        "3. The agent writes .canvas/factory.yaml in the folder. This page then shows what may run, and asks you before anything starts.",
     ];
     info(app, "Add a factory", lines.map(str::to_owned).to_vec());
 }
@@ -561,7 +564,9 @@ pub fn draw_main(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u1
     let calm = app.works.screen == Screen::Overview && !app.works.working;
     let width = if calm { page.width.min(CALM) } else { page.width };
     let rows = page_rows(app, width);
-    rows::draw(app, buf, Rect { x: page.x + (page.width - width) / 2, width, ..page }, &rows);
+    let area_of_rows = Rect { x: page.x + (page.width - width) / 2, width, ..page };
+    rows::draw(app, buf, area_of_rows, &rows);
+    pages::after(app, area_of_rows);
     if tell == 0 {
         return None;
     }

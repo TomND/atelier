@@ -209,6 +209,13 @@ REPORTS (the canvas inbox, Reports in the activity bar; see the canvas-reports s
   atelier report list [--unread] [--limit N]
                                         stored, queued and refused reports
 
+ASKS (a question to you from an agent of a factory; you answer on the Factory page)
+  atelier ask TITLE --why TEXT --no-answer TEXT [--kind decide|approve|do] [--choice TEXT]…
+                 [--recommend N] [--no-undo] [--goal ID] [--step ID] [--round ID]
+                                        ask one thing only a person can settle: 2 to 4 choices, why it
+                                        matters and what happens while nobody answers
+  atelier ask list [--format json] · ask show ID · ask withdraw ID
+
 NOTES (the canvas notebook; see the canvas-notes skill)
   atelier note path [--audience ai|human]
                                         the folder for this session's notes: its group's ai-docs (for
@@ -367,7 +374,7 @@ fn parse() -> Result<Args> {
             "--canvas" => args.canvas = Some(PathBuf::from(value("--canvas")?)),
             "--cwd" => args.cwd = Some(PathBuf::from(value("--cwd")?)),
             "--remote" => args.remote = Some(value("--remote")?),
-            "--yes" | "--force" | "--parity" | "--stress" | "--hardening" | "--prompt" | "--golden" | "--update" | "--paste" | "--plain" | "--kitty" | "--keys" | "--raw" | "--effects" | "--loops" | "--pulse" | "--unread" | "--sent" | "--qr" | "--mine" | "--tree" | "--all" | "--internal" | "--undo" | "--with-todos" | "--detach" | "--lite" | "--self-check" | "--keep" | "--clone" | "--prepare" | "--start" | "--discard" | "--real" | "--dry-run" | "--soak" => {
+            "--yes" | "--force" | "--parity" | "--stress" | "--hardening" | "--prompt" | "--golden" | "--update" | "--paste" | "--plain" | "--kitty" | "--keys" | "--raw" | "--effects" | "--loops" | "--pulse" | "--unread" | "--sent" | "--qr" | "--mine" | "--tree" | "--all" | "--internal" | "--undo" | "--with-todos" | "--detach" | "--lite" | "--self-check" | "--keep" | "--clone" | "--prepare" | "--start" | "--discard" | "--real" | "--dry-run" | "--soak" | "--no-undo" => {
                 args.flags.push(arg.trim_start_matches("--").to_owned())
             }
             "--" => {
@@ -709,6 +716,7 @@ fn real_main() -> Result<()> {
             Ok(())
         }
         ["report", ..] => bail!("usage: atelier report publish (--markdown FILE | --html FILE | --message TEXT) [--title T] [options] · report list (see atelier --help)"),
+        ["ask", words @ ..] => canvas_agents::asks_cli::run(&instance.home, words, &args.rest, &args.flags),
         ["todo", words @ ..] => {
             // The global --canvas FILE is `todo export`'s output; other verbs leave it to the client.
             let options = canvas_agents::todos_cli::options_with_canvas(words, &args.rest, args.canvas.as_deref());

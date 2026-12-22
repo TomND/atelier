@@ -1544,11 +1544,12 @@ impl Win {
                 tree["html"] = json!(self.view.html.as_ref().map(|h| json!({ "id": h.id, "rect": [h.rect.x, h.rect.y, h.rect.width, h.rect.height] })));
                 tree["space"] = json!(self.app.space.key());
                 // Where the Notebook's and Tasks' views stand (trackpad checks).
-                let (notebook, tasks, layout) = (&self.app.notebook, &self.app.tasks, &self.app.layout);
+                let (notebook, tasks, works, layout) = (&self.app.notebook, &self.app.tasks, &self.app.works, &self.app.layout);
                 let r = |r: Rect| json!([r.x, r.y, r.width, r.height]);
                 tree["spaces"] = json!({
                     "notebook": { "scroll": notebook.scroll, "info_scroll": notebook.info_scroll, "tab_scroll": notebook.tab().map(|t| t.scroll), "first_line": notebook.tab().map(|t| t.editor.first_visible_line()) },
                     "tasks": { "pan": [tasks.pan.0, tasks.pan.1], "zoom": tasks.zoom, "side_scroll": tasks.side_scroll, "detail_scroll": tasks.detail_scroll },
+                    "works": { "factory": works.factory, "screen": format!("{:?}", works.screen).to_lowercase(), "working": works.working, "selected": works.selected.get(&works.screen), "scroll": works.scroll.get(&works.screen) },
                     "sidebar": r(layout.sidebar), "main": r(layout.canvas), "panel": r(layout.terms),
                 });
                 json!({ "ok": true, "tree": tree })

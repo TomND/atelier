@@ -7,6 +7,7 @@ pub use canvas_sys::ipc as pipe;
 pub use canvas_model::{bus, canvas_wide, doc, effects, prs, reviews};
 
 pub mod agents;
+pub mod asks_cli;
 pub mod automations;
 pub mod backend;
 pub mod cli;
