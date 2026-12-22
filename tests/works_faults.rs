@@ -343,9 +343,9 @@ fn a_killed_worker_is_interrupted_and_runs_again() {
 /// said, so the factory is paused and the worker is not doubled.
 #[test]
 fn a_damaged_or_a_deleted_state_never_doubles_a_worker() {
-    for cut in [true, false] {
-        let (t, conn) = one_step(|t| t.worker(5_000), "");
-        let (pid, identity) = t.worker_runs(0);
+    let one = |cut: bool| {
+        let (t, conn) = one_step(|t| t.worker(10_000), "");
+        let (pid, _) = t.worker_runs(0);
         t.stop(conn);
         let path = t.works().join("state.json");
         if cut {
@@ -358,12 +358,13 @@ fn a_damaged_or_a_deleted_state_never_doubles_a_worker() {
         let conn = t.start(&t.worker(300), "");
         t.route(&conn);
         t.until("the pause", || t.state().filter(|state| matches!(state.engine, Engine::Paused { .. })));
-        assert!(process::is(pid, &identity), "the worker is not ended");
-        t.until("the end of the worker", || (!process::is(pid, &identity)).then_some(()));
-        t.until("the result", || t.run("r1").join("result.json").is_file().then_some(()));
+        // A run that somebody ends has another outcome, also on a slow computer.
+        let result = t.until("the result", || serde_json::from_slice::<Value>(&std::fs::read(t.run("r1").join("result.json")).ok()?).ok());
+        assert_eq!(result["outcome"], "good", "the worker is not ended, cut: {cut}");
         t.stop(conn);
         assert_eq!(t.workers(), [pid], "cut: {cut}");
-    }
+    };
+    std::thread::scope(|scope| [true, false].into_iter().for_each(|cut| drop(scope.spawn(move || one(cut)))));
 }
 
 #[test]
