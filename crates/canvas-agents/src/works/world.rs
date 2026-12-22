@@ -818,6 +818,10 @@ impl Hands for World {
         self.runs.start(dir)
     }
 
+    fn lives(&self, dir: &Path) -> RunFact {
+        self.runs.look(dir)
+    }
+
     fn look(&self, dir: &Path) -> RunFact {
         let fact = self.runs.look(dir);
         // The work of a maker counts when code has seen what it changed.
@@ -1095,6 +1099,7 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use canvas_model::todos::Status;
     use canvas_model::works::AskKind;
+    use canvas_model::works::keeper::state::Outcome;
 
     use super::super::engine::Factory;
     use super::*;
@@ -1174,6 +1179,16 @@ mod tests {
         // A drive that is away.
         std::fs::rename(t.temp.join("Paint app"), t.temp.join("away")).unwrap();
         assert!(facts(&t).unwrap_err().contains("is not there"));
+    }
+
+    #[test]
+    fn a_result_waits_for_its_changes_only_while_the_run_is_active() {
+        let t = test("world-lives");
+        let dir = t.temp.join("home").join("works").join("paint-app-1").join("runs").join("r1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(spawn::RESULT), r#"{"v":1,"outcome":"good","exit":0,"at_ms":1,"tail":"","flags":[],"clean":true,"role":"maker","program":"claude"}"#).unwrap();
+        assert!(matches!(t.world.look(&dir), RunFact::Unknown(_)));
+        assert!(matches!(t.world.lives(&dir), RunFact::Result(Outcome::Good, ..)), "{:?}", t.world.lives(&dir));
     }
 
     #[test]
