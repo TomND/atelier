@@ -247,8 +247,8 @@ fn canvas_events(routing: &Routing, me: &str) -> Result<()> {
 /// and Claude Code (`.claude-plugin/plugin.json`); OpenCode reads its `skills` folder.
 pub fn write_plugin(home: &Path) -> Result<std::path::PathBuf> {
     let dir = home.join("plugin");
-    let files: [(&str, &str); 9] = [
-        ("plugin.json", r#"{ "name": "atelier", "description": "Atelier events, messages, passive sessions, reports, pull request coordination, review follow-ups, todos and the notebook.", "version": "1.6.0", "skills": "./skills/" }"#),
+    let files: [(&str, &str); 10] = [
+        ("plugin.json", r#"{ "name": "atelier", "description": "Atelier events, messages, passive sessions, reports, pull request coordination, review follow-ups, todos, the notebook and factories.", "version": "1.6.0", "skills": "./skills/" }"#),
         (".claude-plugin/plugin.json", CLAUDE_PLUGIN),
         ("skills/canvas-events/SKILL.md", EVENTS_SKILL),
         ("skills/canvas-passive/SKILL.md", PASSIVE_SKILL),
@@ -257,6 +257,7 @@ pub fn write_plugin(home: &Path) -> Result<std::path::PathBuf> {
         ("skills/canvas-review-followup/SKILL.md", REVIEW_SKILL),
         ("skills/canvas-todos/SKILL.md", crate::todos_cli::SKILL),
         ("skills/canvas-notes/SKILL.md", crate::notes_cli::SKILL),
+        ("skills/canvas-factory/SKILL.md", crate::works_skill::SKILL),
     ];
     for (name, text) in files {
         let path = dir.join(name);
@@ -364,7 +365,7 @@ pub fn install_alias(dir: &Path, target: &Path) {
 /// Claude Code's manifest; it finds `skills/` next to `.claude-plugin/` itself.
 const CLAUDE_PLUGIN: &str = r#"{
   "name": "atelier",
-  "description": "Atelier events, messages, passive sessions, reports, pull request coordination, review follow-ups, todos and the notebook.",
+  "description": "Atelier events, messages, passive sessions, reports, pull request coordination, review follow-ups, todos, the notebook and factories.",
   "version": "1.6.0"
 }
 "#;
@@ -413,7 +414,8 @@ update) goes to the canvas's Reports inbox instead: see the canvas-reports skill
 (`atelier report publish --markdown report.md --title \"...\"`). Notes to
 keep (plans, research, documents) go into the canvas notebook: see the
 canvas-notes skill (`atelier note new`). Work items live on the canvas's
-todo boards: see the canvas-todos skill (`atelier todo prime`).
+todo boards: see the canvas-todos skill (`atelier todo prime`). A group that
+works on its own has a `.canvas/factory.yaml`: see the canvas-factory skill.
 
 In a VM session these commands work the same and reach the canvas's machine. A
 write that answers *Queued* reaches it when the canvas is reachable again: do not
@@ -874,6 +876,15 @@ mod tests {
         for skill in ["canvas-events", "canvas-reports"] {
             assert!(std::fs::read_to_string(plugin.join(format!("skills/{skill}/SKILL.md"))).unwrap().contains("canvas-notes"), "{skill} points at canvas-notes");
         }
+        // The factory skill: its contract, and the events skill points at it.
+        let factory = std::fs::read_to_string(plugin.join("skills/canvas-factory/SKILL.md")).unwrap();
+        assert!(factory.starts_with("---\nname: canvas-factory\ndescription: Set up and work in an Atelier factory"));
+        let description = factory.lines().nth(2).unwrap().strip_prefix("description: ").expect("a description line");
+        assert!(description.contains("Use when") && !description.contains('"') && !description.contains(": "), "one plain front-matter value: {description}");
+        for text in ["atelier factory check", "atelier factory preview", "atelier ask", "--no-answer", "--recommend", "why", "--asked", "never"] {
+            assert!(factory.contains(text), "canvas-factory documents {text}");
+        }
+        assert!(std::fs::read_to_string(plugin.join("skills/canvas-events/SKILL.md")).unwrap().contains("canvas-factory"));
         // The todos skill: its rules, and the events and passive skills point at it.
         let todos = std::fs::read_to_string(plugin.join("skills/canvas-todos/SKILL.md")).unwrap();
         assert!(todos.starts_with("---\nname: canvas-todos\ndescription: Work with the Atelier todo boards"));

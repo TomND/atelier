@@ -482,11 +482,6 @@ impl Rows {
         self.disarm(why);
     }
 
-    #[cfg(test)]
-    pub(crate) fn places(&self) -> &[Place] {
-        &self.places
-    }
-
     /// The lines as text (tests, the preview without colours).
     pub fn plain(&self) -> Vec<String> {
         let area = Rect::new(0, 0, self.width, self.lines.len().min(u16::MAX as usize) as u16);

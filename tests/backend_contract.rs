@@ -327,6 +327,46 @@ fn the_inbox_reaches_clients_that_show_it_and_read_state_is_the_services() {
     assert!(next_inbox(&with, &|i| i.total == 0).is_some(), "deleted for every client");
 }
 
+/// The factory page reaches the clients that show it, and only them; a
+/// group's `factory.yaml` that nobody approved is offered, not run.
+#[test]
+fn the_factory_page_reaches_only_clients_that_show_it() {
+    use canvas_common::protocol::CAP_WORKS;
+    use canvas_model::bus::{RouteGroup, Routing};
+    use canvas_model::works::{Msg, WorksPage};
+    let service = Service::start("works");
+    let folder = service.root.join("digest");
+    std::fs::create_dir_all(folder.join(".canvas")).unwrap();
+    std::fs::write(folder.join(".canvas/factory.yaml"), "name: Weekly digest\n").unwrap();
+    let target = ConnTarget::Loopback(service.instance.clone());
+    let open = |caps: u32| conn::open(&target, &ConnOptions { name: "works".into(), caps, ..Default::default() }, &ClientSession::new()).unwrap();
+    let (with, without) = (open(CAP_WORKS), open(0));
+    let group = RouteGroup { id: "g1".into(), name: "Weekly digest".into(), folder: Some(folder.display().to_string()) };
+    let routing = Routing { canvas: "c1".into(), groups: vec![group], ..Default::default() };
+    with.tx.send(ClientMsg::Routing { json: serde_json::to_string(&routing).unwrap() }).unwrap();
+    let next_page = |conn: &Conn, seconds: u64, ok: &dyn Fn(&WorksPage) -> bool| -> Option<WorksPage> {
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        while Instant::now() < deadline {
+            if let Ok(ServiceMsg::Works { json }) = conn.rx.recv_timeout(Duration::from_millis(100))
+                && let Ok(Msg::Page(page)) = serde_json::from_str(&json)
+                && ok(&page)
+            {
+                return Some(page);
+            }
+        }
+        None
+    };
+    let page = next_page(&with, 15, &|p| !p.unconnected.is_empty()).expect("the page with the new group");
+    assert_eq!((page.unconnected[0].name.as_str(), page.unconnected[0].group.as_str()), ("Weekly digest", "g1"));
+    assert!(next_page(&without, 3, &|_| true).is_none(), "a client without CAP_WORKS never gets it");
+    let gone = loop {
+        if let Err(e) = without.rx.try_recv() {
+            break e.is_disconnected();
+        }
+    };
+    assert!(!gone, "and stays connected");
+}
+
 /// Needs an installed agent CLI (runs it): `cargo test -- --ignored config_snapshot`.
 #[test]
 #[ignore]
