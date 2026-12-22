@@ -53,10 +53,11 @@ mod tests {
     use canvas_model::works::PageTarget;
 
     use super::*;
-    use crate::app::{App, Opened};
+    use crate::app::App;
     use crate::conn::Conn;
     use crate::dialogs::Action;
     use crate::protocol::{ClientMsg, ServiceMsg};
+    use crate::sync::Opened;
 
     #[test]
     fn the_last_page_stays_and_its_clock_goes_on() {
