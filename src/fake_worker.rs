@@ -31,6 +31,8 @@ struct Worker {
     /// system allows it), and names it to nobody.
     apart: Option<serde_json::Value>,
     print: Option<String>,
+    /// Says, as claude does, that its limit ends so many seconds from now.
+    limit_in_s: Option<u64>,
     /// Prints this many bytes in lines.
     print_bytes: usize,
     /// Prints the own arguments, one on each line.
@@ -75,6 +77,10 @@ pub fn run(text: &str, args: &[String]) -> Result<()> {
         apart(other)?;
     }
     let mut out = std::io::stdout();
+    if let Some(seconds) = worker.limit_in_s {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        println!("Claude AI usage limit reached|{}", now + seconds);
+    }
     if let Some(text) = &worker.print {
         writeln!(out, "{text}")?;
     }

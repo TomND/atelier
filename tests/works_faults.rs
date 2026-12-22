@@ -480,10 +480,8 @@ fn two_stages_never_use_one_screen_at_a_time() {
 #[test]
 fn a_usage_limit_pauses_one_program_and_goes_on() {
     let (t, conn) = one_step(
-        |t| {
-            let soon = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 8;
-            json!({ "append": t.root.join("workers").display().to_string(), "print": format!("Claude AI usage limit reached|{soon}"), "exit": 1 })
-        },
+        // The time counts from the moment when it says so.
+        |t| json!({ "append": t.root.join("workers").display().to_string(), "limit_in_s": 8, "exit": 1 }),
         "",
     );
     let state = t.until("the pause of the program", || t.state().filter(|state| state.budgets.values().any(|budget| budget.hold.is_some())));
