@@ -7,6 +7,7 @@
 
 pub mod args;
 pub mod cli;
+pub mod engine;
 pub mod helpers;
 pub mod input;
 pub mod lock;
