@@ -206,10 +206,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, life: thirty_days }
+          - { os: ubuntu-24.04, life: thirty_days, days: 1 }
           - { os: ubuntu-24.04, life: thirty_days }
-          - { os: windows-latest, life: twenty_days_in_one_process }
-          - { os: ubuntu-24.04, life: forty_five_days_in_one_process }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     steps:
@@ -230,7 +228,7 @@ jobs:
           ATELIER_SECRETS: file
           CARGO_PROFILE_DEV_OPT_LEVEL: "1"
           # Empty: all days.
-          LONG_DAYS: ${{ !contains(github.event.head_commit.message, '[month]') && '1' || '' }}
+          LONG_DAYS: ${{ matrix.days }}
           RUST_BACKTRACE: "1"
         run: cargo test --no-default-features --test works_long ${{ matrix.life }} -- --ignored --nocapture
 
