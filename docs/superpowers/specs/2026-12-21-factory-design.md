@@ -180,6 +180,18 @@ status: out/status.json       # only for a factory that another program runs
 - The agent suggests the lane, the Keeper checks what code can check, the
   checker agent confirms. Unclear and easy to undo: `show`. Unclear and not
   easy to undo: `ask`.
+- **A report must say** if the change is easy to undo, and give a proof. When a
+  finished report does not, its worker gets one short request in the same
+  conversation (at most 5 minutes, no try; the history of the step says "asked
+  for proof"). Work that merges, publishes or has another hard limit, or that
+  used a yes or a standing approval, is never sent back, and nobody does the
+  work a second time for this. The finished work waits at most 10 minutes for
+  the words.
+- When they are still missing, a step inside an open request does not ask: the
+  steps after it go on, and the finished request says "No proof given for N
+  steps." where the owner judges it. A step that says that it is *not* easy to
+  undo, or that has another reason of the table to ask, still asks. A step
+  without a request above it asks as before.
 - Money, publishing, deletion, rights and rules are always `ask`. No file,
   agent or learning can change that. Only the owner can, with a **standing
   approval** (section 7.1).
@@ -315,6 +327,14 @@ it?" once.
   The answer is an event for the group and a record for the Keeper.
   "Needs you" also shows proposals, items in review, waiting messages and missed
   loops, without copies.
+- **Many asks of one kind:** from 5 open asks of the Keeper of one kind (with
+  equal choices), the owner sees one question with a list of at most 20 lines
+  and the number of the others. Each line is an ask of its own. The owner
+  answers one line, or all lines that are shown; a line that comes later or
+  changes is not in that answer. Each todo keeps its own answer, and what waits
+  for it goes on at once. When nothing else can go on before these answers, the
+  list is first in "Needs you". A hard limit, and "Start this?", are never in a
+  list: a yes is for exactly one thing.
 - **Round:** start, add notes (words, picture, build), end. A note is a request
   with states received, question, in work, ready, accepted, not right. An open
   round is first on the page until every note has a verdict or the owner closes

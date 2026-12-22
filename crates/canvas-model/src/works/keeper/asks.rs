@@ -51,7 +51,95 @@ data! {
     }
 }
 
+/// So many open questions of one kind are one question with a list.
+pub const LIST_FROM: usize = 5;
+/// The most lines of one list; the others are counted.
+pub const LIST_LINES: usize = 20;
+
+data! {
+    /// Open questions of the Keeper that are of one kind: a person sees one
+    /// question. Each line is an ask of its own, with its own answer, so what
+    /// waits for one goes on as soon as that one is answered.
+    pub struct AskList {
+        /// The kind, the same as in the keys: `finished`, `failed`, `empty`….
+        pub kind: String,
+        pub title: String,
+        /// The choices of every line. All at once: [`Asks::answer_lines`].
+        pub choices: Vec<String>,
+        /// Oldest first, at most [`LIST_LINES`].
+        pub lines: Vec<AskLine>,
+        /// So many more are open, and are not shown: no answer is for them.
+        pub more: usize,
+        /// Nothing else goes on before these answers: it is the first thing
+        /// that needs the person.
+        pub first: bool,
+    }
+
+    pub struct AskLine {
+        /// The ask, and the text that the person sees ([`Ask::rev`]): an
+        /// answer names both.
+        pub ask: String,
+        pub rev: u64,
+        pub todo: String,
+        pub title: String,
+        pub reason: String,
+        pub proof: Vec<crate::todos::Proof>,
+        /// So many open steps wait for this answer.
+        pub holds: usize,
+    }
+}
+
+/// The kind of a question that can stand in a list. A hard limit and a start
+/// never can: a yes is for exactly one thing.
+fn list_kind(ask: &Ask) -> Option<&str> {
+    let kind = ask.new.key.strip_prefix(KEEPER_KEYS)?.split(':').next()?;
+    (ask.by == KEEPER && is_open(ask) && ask.new.stakes.is_empty() && !matches!(kind, "" | "start" | "offer")).then_some(kind)
+}
+
 impl Asks {
+    /// The questions that a person sees as one, by kind; every other open ask
+    /// stands alone. [`super::decide::ask_lists`] also knows what they hold up.
+    pub fn lists(&self) -> Vec<AskList> {
+        let mut kinds: BTreeMap<(&str, &[String]), Vec<&Ask>> = BTreeMap::new();
+        for ask in &self.list {
+            if let Some(kind) = list_kind(ask) {
+                kinds.entry((kind, &ask.new.choices)).or_default().push(ask);
+            }
+        }
+        let line = |a: &&Ask| AskLine { ask: a.id.clone(), rev: a.rev, todo: a.new.todo.clone(), title: a.new.title.clone(), reason: a.new.reason.clone(), proof: a.new.proof.clone(), holds: 0 };
+        let title = |kind: &str, n: usize| match kind {
+            "finished" => format!("{n} finished steps: are they right?"),
+            "failed" => format!("{n} steps failed: what now?"),
+            "blocked" => format!("{n} steps are blocked: what now?"),
+            "empty" => format!("The Planner found no step for {n} requests"),
+            "need" => format!("{n} steps wait for something that will not come"),
+            "keep" => format!("Keep these {n} loops?"),
+            _ => format!("{n} questions of one kind"),
+        };
+        kinds.into_iter().filter(|(_, asks)| asks.len() >= LIST_FROM).map(|((kind, choices), asks)| AskList { kind: kind.to_owned(), title: title(kind, asks.len()), choices: choices.to_vec(), lines: asks.iter().take(LIST_LINES).map(line).collect(), more: asks.len().saturating_sub(LIST_LINES), first: false }).collect()
+    }
+
+    /// One answer for the lines that the person saw: (ask, rev). Each gets its
+    /// own answer in the book. A line that changed, has an answer already, is
+    /// of another kind or cannot stand in a list is refused alone.
+    pub fn answer_lines(&mut self, lines: &[(String, u64)], choice: u8, note: &str, by: &Actor, now_ms: u64) -> Vec<(String, Result<AskAnswer, String>)> {
+        let kind_of = |asks: &Asks, id: &str| asks.get(id).and_then(|a| list_kind(a).map(|kind| (kind.to_owned(), a.new.choices.clone())));
+        let first = lines.iter().find_map(|(id, _)| kind_of(self, id));
+        let mut all = Vec::new();
+        for (id, rev) in lines {
+            let kind = kind_of(self, id);
+            let answer = if kind.is_some() && kind != first {
+                Err("it is a question of another kind: answer it alone".into())
+            } else if kind.is_none() && self.get(id).is_some_and(is_open) {
+                Err("this one is for exactly one thing: answer it alone".into())
+            } else {
+                self.answer(id, *rev, Some(choice), note, by, now_ms)
+            };
+            all.push((id.clone(), answer));
+        }
+        all
+    }
+
     pub fn get(&self, id: &str) -> Option<&Ask> {
         self.list.iter().find(|a| a.id == id)
     }

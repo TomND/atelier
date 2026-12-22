@@ -40,6 +40,12 @@ const LATER_MAX_MS: u64 = 24 * HOUR;
 /// So often in a row, or for so long: then a person hears it.
 const PUT_OFF: u32 = 8;
 const PUT_OFF_MS: u64 = 3 * 24 * HOUR;
+/// A run that only says what the report did not say: how long it works, and
+/// how long the finished work waits for it.
+pub(super) const WORDS_LIMIT_MS: u64 = 5 * MIN;
+const WORDS_WAIT_MS: u64 = 10 * MIN;
+/// How the key of the line in the history begins that says so.
+pub(super) const WORDS_KEY: &str = "unclear:";
 /// The Planner, or a loop, fails so often in a row before a person hears it.
 const FAILS: u32 = 3;
 /// A runner that did not come after so many starts gives its place back.
@@ -187,6 +193,15 @@ impl<'a> Core<'a> {
         let good_runs = self.s.budgets.get(&run.program).map_or(0, |b| b.good);
         let limit_name = run.program.clone();
         let mut often = 0;
+        if matches!(run.again, Some(Again::Unclear(_))) && flags.is_empty() && run.kill != Some(Why::NoYes) && !(outcome == Outcome::Good && report.is_some_and(|r| matches!(r.result, Word::Done | Word::Partial | Word::Blocked | Word::Failed))) {
+            // The work was done before: only the words are missing.
+            let facts = self.f;
+            if let Some(rec) = self.s.items.get_mut(item) {
+                rec.seen = rec.seen.and(facts.seen.get(id).unwrap_or(&Default::default()));
+            }
+            self.no_words(item);
+            return;
+        }
         let Some(rec) = self.s.items.get_mut(item) else { return };
         if outcome != Outcome::Interrupted {
             rec.interrupted = 0;
@@ -357,20 +372,77 @@ impl<'a> Core<'a> {
     /// A maker is ready: its check stage comes, or the next stage.
     fn made(&mut self, item: &str, id: &str, run: &RunRec, report: &Report, line: String) {
         let facts = self.f;
-        let check = facts.file.check_of(&run.stage).map(str::to_owned);
+        let words_only = matches!(run.again, Some(Again::Unclear(_)));
+        let last = facts.file.check_of(&run.stage).is_some() || self.item(item).is_some_and(|i| next_stage(facts, i, &run.stage).is_none());
+        let now = self.now;
         let Some(rec) = self.s.items.get_mut(item) else { return };
         // A person's yes was for what was known then: `yes` holds what that was.
+        let before = rec.hint.proof;
         rec.hint = join(&rec.hint, &report.hint);
-        rec.hint.proof = !report.proof.is_empty();
+        rec.hint.proof = !report.proof.is_empty() || words_only && before;
         rec.seen = rec.seen.and(facts.seen.get(id).unwrap_or(&Default::default()));
         rec.suggested = report.lane.or(rec.suggested);
-        (rec.maker_run, rec.said, rec.blocked) = (Some(id.to_owned()), line, None);
-        rec.used = run.standing.clone();
-        (rec.last, rec.partial, rec.partial_all) = (None, 0, 0);
-        match check {
-            Some(check) => (rec.stage, rec.crashed_resume) = (check, false),
-            None => self.go_on(item, &run.stage, None),
+        rec.blocked = None;
+        if !words_only {
+            (rec.maker_run, rec.said, rec.used) = (Some(id.to_owned()), line, run.standing.clone());
         }
+        (rec.last, rec.partial, rec.partial_all) = (None, 0, 0);
+        // What cannot be done twice is never sent back; nor is work whose
+        // conversation is gone: it would be done again.
+        let acts = run.standing.is_some() || run.yes.is_some() || rec.hint.action.is_some() || !stakes(&[&rec.hint], &rec.seen, None).is_empty();
+        let missing = missing(rec);
+        if last && !words_only && !acts && !missing.is_empty() && rec.unclear.is_none() && rec.session.as_ref().is_some_and(|(agent, _)| *agent == run.agent) {
+            (rec.last, rec.unclear) = (Some(Again::Unclear(missing.join(", and "))), Some(now));
+            self.effect(&format!("{WORDS_KEY}{id}"), What::Todo(vec![TodoOp::Note { id: item.to_owned(), text: format!("asked for proof: the report of the run {id} does not say {}", missing.join(", and ")) }]));
+            return;
+        }
+        self.after_maker(item, &run.stage);
+    }
+
+    /// The work of a maker's stage is done: its check comes, or the next stage.
+    fn after_maker(&mut self, item: &str, stage: &str) {
+        match self.file().check_of(stage).map(str::to_owned) {
+            Some(check) => {
+                if let Some(rec) = self.s.items.get_mut(item) {
+                    (rec.stage, rec.crashed_resume) = (check, false);
+                }
+            }
+            None => self.go_on(item, stage, None),
+        }
+    }
+
+    /// Its worker was asked what shows the work, and did not say it: the
+    /// finished work goes on without.
+    pub fn no_words(&mut self, item: &str) {
+        let Some(rec) = self.s.items.get_mut(item) else { return };
+        rec.last = None;
+        let stage = rec.stage.clone();
+        self.after_maker(item, &stage);
+    }
+
+    /// Nobody waits long for words: the worker had no place, or its program
+    /// rests.
+    pub fn late_words(&mut self) {
+        let late: Vec<String> = self.s.items.iter().filter(|(_, r)| matches!(r.last, Some(Again::Unclear(_))) && r.finished.is_none() && r.unclear.is_none_or(|at| self.now.saturating_sub(at) >= WORDS_WAIT_MS)).map(|(id, _)| id.clone()).collect();
+        for item in late {
+            if !self.s.runs.values().any(|r| r.active() && r.item.as_ref() == Some(&item)) {
+                self.no_words(&item);
+            }
+        }
+    }
+
+    /// The open request that a step belongs to, also through other steps. A
+    /// person judges it at its end.
+    fn request_of(&self, step: &WorkItem) -> Option<&'a WorkItem> {
+        self.file().planner_agent()?;
+        let mut at = self.item(step.parent.as_deref()?)?;
+        for _ in 0..10 {
+            if at.level == Level::Request {
+                return (!at.in_review && self.s.items.get(&at.id).is_none_or(|r| r.finished.is_none())).then_some(at);
+            }
+            at = self.item(at.parent.as_deref()?)?;
+        }
+        None
     }
 
     /// A checker looked at the work.
@@ -415,6 +487,10 @@ impl<'a> Core<'a> {
             return;
         }
         let approval = rec.used.as_ref().and_then(|id| facts.standing.iter().find(|s| s.id == *id));
+        // With the words that are missing it would be no question.
+        let said_all = ItemRec { hint: LaneHint { undo: rec.hint.undo.or(Some(true)), proof: true, ..rec.hint.clone() }, ..rec.clone() };
+        let rec_hint = rec.hint.clone();
+        let mut clear = !matches!(lane(&said_all, checker, todo.goal.is_some() || todo.owner, &self.s.learned, approval).0, Lane::Ask | Lane::Unknown);
         let (mut lane, why) = lane(rec, checker, todo.goal.is_some() || todo.owner, &self.s.learned, approval);
         let mut why = why.to_owned();
         // One unchanged action is one question: what a person said yes to, or
@@ -428,9 +504,11 @@ impl<'a> Core<'a> {
                 // The result of other work is still to judge.
                 lane = if lane == Lane::Do { lane } else { Lane::Show };
             } else if lane != Lane::Do {
+                clear = false;
                 why = format!("this is new since your yes to the start: {}", new.join(", and "));
             }
         } else if !rec.changed.is_empty() {
+            clear = false;
             why = format!("{why}, and this changed since your yes: {}", rec.changed);
         }
         if happened {
@@ -457,6 +535,21 @@ impl<'a> Core<'a> {
                     rec.hint.kind = kind;
                 }
                 lane = Lane::Do;
+            }
+        }
+        // Only a word is missing: the person judges it with the whole request.
+        let (undo, proof) = (rec_hint.undo, rec_hint.proof);
+        if (undo.is_none() || !proof)
+            && !happened
+            && let Some(request) = self.request_of(todo)
+        {
+            if lane != Lane::Do && clear {
+                lane = Lane::Do;
+            }
+            if lane == Lane::Do
+                && let Some(rec) = self.s.items.get_mut(&request.id)
+            {
+                (rec.unproven, rec.unsaid) = (rec.unproven + u32::from(!proof), rec.unsaid + u32::from(undo.is_none()));
             }
         }
         let title = super::cut(&todo.title, 90);
@@ -511,6 +604,10 @@ impl<'a> Core<'a> {
 
     pub fn submit(&mut self, item: &str, said: String) -> String {
         let key = format!("submit:{item}:{}", self.s.seq);
+        let said = match self.s.items.get(item) {
+            Some(rec) if rec.unproven + rec.unsaid > 0 => format!("{said}\n\n{}", missing_words(rec)),
+            _ => said,
+        };
         let proof = self.s.items.get(item).map(|rec| rec.proofs.iter().rev().take(20).cloned().collect()).unwrap_or_default();
         self.effect(&key, What::Todo(vec![TodoOp::Submit { id: item.to_owned(), pr: None, summary: Some(said), proof }]));
         key
@@ -690,6 +787,24 @@ impl<'a> Core<'a> {
             self.ask(AskWhy::Keep, &name, new);
         }
     }
+}
+
+/// What the report of a maker does not say, in words for the maker.
+fn missing(rec: &ItemRec) -> Vec<&'static str> {
+    [(rec.hint.undo.is_none(), "if the change is easy to undo (`hint.undo`: true or false)"), (!rec.hint.proof, "what shows the result (`proof`)")].into_iter().filter(|(is, _)| *is).map(|(_, what)| what).collect()
+}
+
+/// For the person who judges a request: what its steps did not say.
+fn missing_words(rec: &ItemRec) -> String {
+    let steps = |n: u32| if n == 1 { "1 step".to_owned() } else { format!("{n} steps") };
+    let mut lines = Vec::new();
+    if rec.unproven > 0 {
+        lines.push(format!("No proof given for {}.", steps(rec.unproven)));
+    }
+    if rec.unsaid > 0 {
+        lines.push(format!("Nobody said if {} can be undone easily.", steps(rec.unsaid)));
+    }
+    lines.join("\n")
 }
 
 /// Counts one more "later" of a worker; `false`: that was too often.
