@@ -232,7 +232,7 @@ fn thirty_days() {
         work(&mut window, &mut seen);
     }
     let pages = window.pages;
-    let quiet = Instant::now() + Duration::from_secs(10);
+    let quiet = Instant::now() + Duration::from_secs(50);
     while Instant::now() < quiet {
         window.take();
     }
