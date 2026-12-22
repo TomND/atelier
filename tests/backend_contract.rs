@@ -526,7 +526,7 @@ fn a_question_of_a_source_is_answered_on_the_factory_page() {
     let ask = "source:paint-1:7:open:declined";
     let origin = Origin { source: "paint-1".into(), key: "7".into(), offered: Some(TicketState::Declined), ..Default::default() };
     let todo = Todo { id: "PNT-001".into(), title: "Make it blue".into(), board: "b1".into(), level: Level::Request, status: Status::Done, created_by: Actor::human(), origin: Some(origin), ..Todo::default() };
-    let board = Board { id: "b1".into(), name: "Paint app".into(), prefix: "PNT".into(), groups: vec!["g1".into()], ..Default::default() };
+    let board = Board { id: "b1".into(), name: "Paint app".into(), prefix: "PNT".into(), canvas_groups: vec!["g1".into()], ..Default::default() };
     let book = TodoBook { boards: vec![board], todos: vec![todo], ..TodoBook::default() };
     let path = canvas_agents::todos_cli::book_path(home, "c1");
     let sources = path.parent().unwrap().parent().unwrap().join("sources");
