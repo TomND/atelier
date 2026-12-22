@@ -6,11 +6,14 @@
 //! `engine.lock` ([`lock`]) and a folder for each run (`runs/<id>/`).
 
 pub mod args;
+pub mod book;
 pub mod cli;
 pub mod engine;
 pub mod helpers;
+pub mod host;
 pub mod input;
 pub mod lock;
+pub mod making;
 pub mod outward;
 pub mod runner;
 pub mod secrets;
@@ -21,6 +24,7 @@ pub mod stop;
 pub mod store;
 mod tree;
 pub mod watch;
+pub mod world;
 
 use std::io;
 use std::path::{Path, PathBuf};

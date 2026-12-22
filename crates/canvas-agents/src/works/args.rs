@@ -297,7 +297,7 @@ fn known(ctx: &RunCtx, kind: AgentKind, agent: &AgentSpec, more: &AgentMore, mod
         }
     }
     words.extend(args);
-    words.extend(filled(ctx, &agent.args)?);
+    words.extend(filled(ctx.folder, ctx.dir, &agent.args)?);
     spec.program = command.program;
     spec.args = words;
     spec.env.extend(command.env);
@@ -353,12 +353,23 @@ fn approved_folder(ctx: &RunCtx, named: &str) -> Result<PathBuf, String> {
 
 /// A program of the file as a full path, and its arguments.
 fn program_run(ctx: &RunCtx, words: &[String]) -> Result<(String, Vec<String>), String> {
+    program_in(ctx.folder, ctx.dir, words)
+}
+
+/// [`program_run`] of a program beside the runs (a guard, a meter, an alert),
+/// in one list: `{run}` is the folder `dir`.
+pub(super) fn small_program(folder: &Path, dir: &Path, words: &[String]) -> Result<Vec<String>, String> {
+    let (program, args) = program_in(folder, dir, words)?;
+    Ok([vec![program], args].concat())
+}
+
+fn program_in(folder: &Path, dir: &Path, words: &[String]) -> Result<(String, Vec<String>), String> {
     let (name, args) = words.split_first().filter(|(name, _)| !name.trim().is_empty()).ok_or("There is no program.")?;
     let path = Path::new(name);
     let found = if path.is_absolute() {
         path.to_owned()
     } else if name.contains(['/', '\\']) {
-        ctx.folder.join(file::inside(name)?)
+        folder.join(file::inside(name)?)
     } else {
         // Only a real program: `cmd.exe` would read the arguments of a batch script as commands.
         let exe = if cfg!(windows) && path.extension().is_none() { canvas_sys::host::exe_name(name) } else { name.clone() };
@@ -367,12 +378,12 @@ fn program_run(ctx: &RunCtx, words: &[String]) -> Result<(String, Vec<String>), 
     if agents::is_batch(&found) {
         return Err(format!("{name} is a batch script, which cannot be started safely."));
     }
-    Ok((text(&found)?, filled(ctx, args)?))
+    Ok((text(&found)?, filled(folder, dir, args)?))
 }
 
 /// Fills `{run}` and `{folder}`, in one pass: a brace in a path stays as it is.
-fn filled(ctx: &RunCtx, args: &[String]) -> Result<Vec<String>, String> {
-    let places = [("{run}", text(ctx.dir)?), ("{folder}", text(ctx.folder)?)];
+fn filled(folder: &Path, dir: &Path, args: &[String]) -> Result<Vec<String>, String> {
+    let places = [("{run}", text(dir)?), ("{folder}", text(folder)?)];
     let fill = |arg: &String| {
         let (mut out, mut rest) = (String::new(), arg.as_str());
         while let Some((at, name, value)) = places.iter().filter_map(|(name, value)| Some((rest.find(name)?, name, value))).min_by_key(|(at, ..)| *at) {

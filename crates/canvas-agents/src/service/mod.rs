@@ -370,6 +370,8 @@ pub struct Agents {
     vm_links: Arc<crate::vm::link::Links>,
     /// The running set, resumed after a restart (`restore.rs`).
     restore: restore::Restore,
+    /// The connected factories (`works.rs`).
+    works: works::Works,
     /// Sessions a typed message is being submitted to (its Enter follows the
     /// paste and is pressed again until the agent takes it): nothing else is
     /// typed into them meanwhile.
@@ -464,6 +466,7 @@ impl Agents {
                 Arc::new(move |line: String| log(&instance, &line))
             }),
             restore: restore::Restore::new(&instance.home, &instance.name),
+            works: works::Works::default(),
             submitting: Mutex::new(HashSet::new()),
         });
         // Sessions found inside VM boxes' terminals in their guests: subsessions, as local ones (`subsession_loop`).
@@ -508,6 +511,9 @@ impl Agents {
         server::spawn_named("prs", { let a = agents.clone(); move || prs::run(a) });
         // What ran before a restart starts again (no client needed); then the running set is kept.
         server::spawn_named("restore", { let a = agents.clone(); move || restore::run(a) });
+        // The factories, and the entry that starts this service again for them.
+        server::spawn_named("works", { let a = agents.clone(); move || works::run(a) });
+        server::spawn_named("works-watch", { let a = agents.clone(); move || works::watch_entry(a) });
         // VM sessions: launches, the manager, the satellites' terminals and the thin lane (idle without a VM pack).
         server::spawn_named("vm", {
             let (home, log_instance, wake) = (instance.home.clone(), instance.clone(), agents.index_wake.clone());
@@ -972,7 +978,7 @@ impl HostApp for Agents {
             ClientMsg::Bus { json } => {
                 // Inbox requests travel as bus requests (older services ignore them);
                 // todo operations are applied at once, as you.
-                let handled = serde_json::from_str::<serde_json::Value>(&json).is_ok_and(|value| inbox::action(self, &value) || todos::action(self, client, &value) || restore::action(self, &value));
+                let handled = serde_json::from_str::<serde_json::Value>(&json).is_ok_and(|value| inbox::action(self, &value) || todos::action(self, client, &value) || restore::action(self, &value) || works::action(self, client, &value));
                 if !handled {
                     passive::action(self, &json, &self.bus_tx);
                 }
@@ -1084,7 +1090,7 @@ impl HostApp for Agents {
     }
 
     fn has_work(&self) -> bool {
-        passive::has_work(self) || crate::vm::has_work(&self.instance.home)
+        passive::has_work(self) || works::has_work(self) || crate::vm::has_work(&self.instance.home)
     }
 
     fn remote_credential(&self, id: &str) -> canvas_common::handshake::Credential {
@@ -1116,6 +1122,7 @@ impl HostApp for Agents {
     }
 
     fn shutdown(&self) {
+        works::shutdown(self);
         // A todo change still waiting to be written (a retry) is not lost at exit (R3-B-03).
         for error in todos::flush(self) {
             log(&self.instance, &format!("todos at exit: {error}"));

@@ -37,14 +37,25 @@ pub enum Applied {
     Done,
     /// It is tried again with the same key.
     Later(String),
+    /// The same, and nothing is wrong.
+    Waits,
     /// It can never be done.
     Refused(String),
 }
 
+/// Why a run has no folder.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NotMade {
+    /// With what is approved now, this run can never start.
+    Never(String),
+    /// The core asks again.
+    Later(String),
+}
+
 /// What the engine does in the world. `dir` is the folder of a run.
 pub trait Hands {
-    /// Makes the folder of a run. An error: this run can never start.
-    fn prepare(&self, dir: &Path, rec: &RunRec, facts: &Facts) -> Result<(), String>;
+    /// Makes the folder of the run `id` of `state`.
+    fn prepare(&self, dir: &Path, id: &str, state: &KeeperState, facts: &Facts) -> Result<(), NotMade>;
     fn start(&self, dir: &Path) -> io::Result<()>;
     fn look(&self, dir: &Path) -> RunFact;
     fn void(&self, dir: &Path) -> RunFact;
@@ -122,6 +133,10 @@ impl<H: Hands> Factory<H> {
             others_mono_ms: None,
             trouble: Vec::new(),
         }
+    }
+
+    pub fn hands(&self) -> &H {
+        &self.hands
     }
 
     /// The state on the disk or newer by its times.
@@ -268,21 +283,25 @@ impl<H: Hands> Factory<H> {
                     Applied::Refused(why) => {
                         self.never.insert(effect.key, why);
                     }
+                    Applied::Waits => {}
                     Applied::Later(why) => trouble.push(format!("Something waits to be done: {why}")),
                 },
                 Action::Start(id) => {
                     let dir = self.run_dir(&id);
-                    let Some(rec) = self.state.runs.get(&id) else { continue };
-                    if let Err(why) = self.hands.prepare(&dir, rec, facts) {
+                    match self.hands.prepare(&dir, &id, &self.state, facts) {
+                        Ok(()) => {
+                            if let Err(e) = self.hands.start(&dir) {
+                                trouble.push(format!("The run {id} cannot be started: {e}"));
+                            }
+                        }
+                        Err(NotMade::Later(why)) => trouble.push(format!("The run {id} waits: {why}")),
                         // A runner of an earlier start can still come.
-                        match self.hands.void(&dir) {
+                        Err(NotMade::Never(why)) => match self.hands.void(&dir) {
                             RunFact::Void | RunFact::Dead => {
                                 self.unprepared.insert(id, why);
                             }
                             _ => trouble.push(format!("The run {id} cannot be made again: {why}")),
-                        }
-                    } else if let Err(e) = self.hands.start(&dir) {
-                        trouble.push(format!("The run {id} cannot be started: {e}"));
+                        },
                     }
                 }
             }
@@ -400,9 +419,9 @@ mod tests {
     }
 
     impl Hands for &World {
-        fn prepare(&self, dir: &Path, _: &RunRec, _: &Facts) -> Result<(), String> {
+        fn prepare(&self, dir: &Path, _: &str, _: &KeeperState, _: &Facts) -> Result<(), NotMade> {
             if self.no_program.get() {
-                return Err("The program claude was not found.".into());
+                return Err(NotMade::Never("The program claude was not found.".into()));
             }
             self.runs.borrow_mut().entry(id(dir)).or_insert(RunFact::Unclaimed);
             Ok(())
