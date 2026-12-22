@@ -219,6 +219,8 @@ pub enum Action {
     GoTasks(String),
     /// A file in the notebook.
     OpenNote(String),
+    /// A file or an address that shows a result: opened, never executed.
+    OpenProof(String),
     OpenReport(String),
     MarkRead(Vec<String>),
     /// What is known of a note of a round.
@@ -360,6 +362,7 @@ pub fn run(app: &mut App, action: Action) {
         Action::ViewNode(_) => app.notify("Its box is no longer on this canvas.", false),
         Action::GoTasks(id) => app.navigate(Space::Tasks, NavTarget::Todo(id)),
         Action::OpenNote(path) => app.navigate(Space::Notebook, NavTarget::Note(path)),
+        Action::OpenProof(target) => app.open_link(&target),
         Action::OpenReport(id) => app.report_action(ReportAction::Open(id)),
         Action::MarkRead(ids) => app.report_action(ReportAction::MarkRead(ids)),
         Action::NoteFacts(id) => note_facts(app, &id),

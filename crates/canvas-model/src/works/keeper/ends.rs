@@ -403,7 +403,7 @@ impl Core<'_> {
                 key
             }
             Lane::Ask | Lane::Unknown => {
-                let new = NewAsk { kind: AskKind::Decide, title: format!("{title}: is this right?"), reason: format!("{said}\n\nYou decide, because {why}."), choices: vec!["Accept".into(), "Not right".into(), "Cancel it".into()], no_answer: "It waits.".into(), todo: item.to_owned(), ..NewAsk::default() };
+                let new = NewAsk { kind: AskKind::Decide, title: format!("{title}: is this right?"), reason: format!("{said}\n\nYou decide, because {why}."), choices: vec!["Accept".into(), "Not right".into(), "Cancel it".into()], no_answer: "It waits.".into(), todo: item.to_owned(), proof: proofs.into_iter().rev().take(20).collect(), ..NewAsk::default() };
                 self.ask_item(AskWhy::Finished, item, new)
             }
             Lane::Show => self.submit(item, said),
@@ -416,7 +416,8 @@ impl Core<'_> {
 
     pub fn submit(&mut self, item: &str, said: String) -> String {
         let key = format!("submit:{item}:{}", self.s.seq);
-        self.effect(&key, What::Todo(vec![TodoOp::Submit { id: item.to_owned(), pr: None, summary: Some(said) }]));
+        let proof = self.s.items.get(item).map(|rec| rec.proofs.iter().rev().take(20).cloned().collect()).unwrap_or_default();
+        self.effect(&key, What::Todo(vec![TodoOp::Submit { id: item.to_owned(), pr: None, summary: Some(said), proof }]));
         key
     }
 

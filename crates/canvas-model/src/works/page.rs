@@ -188,6 +188,16 @@ data! {
         pub try_it: String,
         pub goal: String,
         pub undo: bool,
+        /// What the agents said about it, a line each.
+        pub said: String,
+        pub proof: Vec<ProofView>,
+    }
+
+    /// What shows a result.
+    pub struct ProofView {
+        pub text: String,
+        /// The file or the address that opens (empty: it cannot be opened).
+        pub open: String,
     }
 
     /// Something only the person can settle.
@@ -219,6 +229,7 @@ data! {
         pub choices_only: bool,
         /// What the person asked back, and what an agent said to it.
         pub talk: Vec<String>,
+        pub proof: Vec<ProofView>,
     }
 
     pub struct AnsweredView {

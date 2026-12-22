@@ -113,7 +113,7 @@ fn only_a_person_ends_or_changes_the_people_list() {
             assert!(book.apply(op.clone(), &actor, &ctx()).is_err(), "{actor:?} {op:?}");
             assert_eq!(book, before);
         }
-        book.apply(TodoOp::Submit { id: id(), pr: None, summary: Some("Ready".into()) }, &actor, &ctx()).unwrap();
+        book.apply(TodoOp::Submit { id: id(), pr: None, summary: Some("Ready".into()), proof: Vec::new() }, &actor, &ctx()).unwrap();
         assert_eq!(status(&book, "DEC-001"), Status::InReview);
     }
 }
@@ -183,7 +183,7 @@ fn a_verdict_is_the_persons() {
     }
     assert!(book.apply(verdict(VerdictKind::NotRight, Some(" ")), &you(), &ctx()).unwrap_err().contains("what is not right"));
     book.apply(TodoOp::Claim { id: "DEC-001".into(), force: false, session: None }, &agent("s1"), &ctx()).unwrap();
-    book.apply(TodoOp::Submit { id: "DEC-001".into(), pr: None, summary: None }, &agent("s1"), &ctx()).unwrap();
+    book.apply(TodoOp::Submit { id: "DEC-001".into(), pr: None, summary: None, proof: Vec::new() }, &agent("s1"), &ctx()).unwrap();
     let live = |ids: &[&str]| Ctx { live: Some(ids.iter().map(|s| s.to_string()).collect()), ..ctx() };
     let mut gone = book.clone();
     let applied = book.apply(verdict(VerdictKind::NotRight, Some("Too dark")), &you(), &live(&["s1"])).unwrap();
@@ -200,7 +200,7 @@ fn a_verdict_is_for_the_todo_that_the_person_saw() {
     let mut book = book();
     add(&mut book, at(Level::Request, "R", None), &you()).unwrap();
     let seen = book.todo("DEC-001").unwrap().rev;
-    book.apply(TodoOp::Submit { id: "DEC-001".into(), pr: None, summary: None }, &agent("s1"), &ctx()).unwrap();
+    book.apply(TodoOp::Submit { id: "DEC-001".into(), pr: None, summary: None, proof: Vec::new() }, &agent("s1"), &ctx()).unwrap();
     let now = book.todo("DEC-001").unwrap().rev;
     assert_ne!(seen, now);
     for (verdict, comment) in [(VerdictKind::Good, None), (VerdictKind::NotRight, Some("Too dark".to_owned()))] {
@@ -274,7 +274,7 @@ fn each_list_holds_its_own() {
     assert_eq!((ids(book.intake(NOW)).len(), ids(book.intake(NOW + 10)).len()), (0, 1));
     // A step in review is the agents' business, unless it is one to show.
     for (id, pr) in [("DEC-003", None), ("DEC-004", Some("https://github.com/o/r/pull/9".to_owned()))] {
-        book.apply(TodoOp::Submit { id: id.into(), pr, summary: None }, &agent("s1"), &ctx()).unwrap();
+        book.apply(TodoOp::Submit { id: id.into(), pr, summary: None, proof: Vec::new() }, &agent("s1"), &ctx()).unwrap();
     }
     let waits = |book: &TodoBook| book.needs_you(NOW, |_| false).iter().map(|n| n.todo.id.clone()).collect::<Vec<_>>();
     assert_eq!(waits(&book), ["DEC-003"]);
@@ -428,7 +428,7 @@ fn others_still_do_the_work_on_a_request() {
         TodoOp::Check { id: "DEC-002".into(), index: 0, done: true },
         TodoOp::Update(Box::new(TodoUpdate { id: "DEC-002".into(), try_it: Some("Open it".into()), blocked: Some("waits".into()), ..Default::default() })),
         TodoOp::AddProof { id: "DEC-002".into(), proof: proof("test:x") },
-        TodoOp::Submit { id: "DEC-002".into(), pr: None, summary: None },
+        TodoOp::Submit { id: "DEC-002".into(), pr: None, summary: None, proof: Vec::new() },
     ] {
         let word = op.word();
         book.apply(op, &s1, &ctx()).unwrap_or_else(|e| panic!("{word}: {e}"));

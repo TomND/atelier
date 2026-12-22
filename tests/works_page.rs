@@ -256,7 +256,7 @@ fn what_the_person_does_on_the_page_happens_as_it_was_shown() {
             { "result": "done", "line": "Nothing more.", "steps": [] },
         ],
     });
-    let build = json!({ "append": sandbox.root.join("builds").display().to_string(), "report": { "result": "done", "line": "The fence is blue." } });
+    let build = json!({ "append": sandbox.root.join("builds").display().to_string(), "report": { "result": "done", "line": "The fence is blue.", "proof": [{ "kind": "file", "target": ".canvas/factory.yaml" }] } });
     let mut window = sandbox.start(&json!({ "of": { "plan": plan, "build": build } }));
     window.conn.tx.send(ClientMsg::Routing { json: routing(CANVAS, "g1", "Paint", &folder) }).unwrap();
     window.send(json!({ "action": "todos", "op": { "op": "add_board", "name": "Paint", "prefix": "PNT", "parent": null, "groups": ["g1"], "x": null, "y": null } }));
@@ -318,10 +318,12 @@ fn what_the_person_does_on_the_page_happens_as_it_was_shown() {
     let ask = window.factory("the question", |page| page.needs.iter().find(|need| need.kind == NeedKind::Decide).cloned());
     // A question back reaches an agent, and its answer the person; the ask stays.
     assert_eq!(ask.id, "q1");
+    assert!(ask.proof.iter().any(|one| one.text.contains("factory.yaml") && !one.open.is_empty()), "{:?}", ask.proof);
     window.does(json!({ "op": "ask_back", "factory": factory, "need": ask.id, "text": question }));
     let ask = window.factory("the answer to the question", |page| page.needs.iter().find(|need| need.id == "q1" && need.talk.iter().any(|line| line.contains("The dark one."))).cloned());
     window.does(json!({ "op": "answer", "factory": factory, "need": ask.id, "rev": ask.rev, "choice": 0 }));
     let ready = window.factory("the result", |page| page.ready.iter().find(|one| one.id == "PNT-001").cloned());
+    assert!(ready.said.contains("Paint the fence"), "{ready:?}");
 
     // Another window opens another canvas, with a second factory. The first
     // one goes on with its own.

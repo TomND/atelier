@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::todos::Proof;
+
 /// Longest title of an ask (characters).
 pub const MAX_ASK_TITLE: usize = 120;
 /// Longest reason (characters).
@@ -61,6 +63,8 @@ data! {
         /// The hard limits that a yes opens, without repeats; empty: none is
         /// known. The Keeper adds those that it sees; an asker can only add.
         pub stakes: Vec<Stake>,
+        /// What shows the result that it is about.
+        pub proof: Vec<Proof>,
     }
 
     pub struct AskAnswer {

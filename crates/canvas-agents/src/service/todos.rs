@@ -978,7 +978,7 @@ fn follow_prs(hub: &mut Hub, home: &Path, routing: &Routing, merged: &[PrRef], k
         let ops = if closed && !judged {
             vec![TodoOp::Done { id, note: Some(said), proof }]
         } else {
-            let submit = (closed && todo.status == Status::InProgress).then(|| TodoOp::Submit { id: id.clone(), pr: None, summary: Some(said) });
+            let submit = (closed && todo.status == Status::InProgress).then(|| TodoOp::Submit { id: id.clone(), pr: None, summary: Some(said), proof: Vec::new() });
             proof.into_iter().map(|proof| TodoOp::AddProof { id: id.clone(), proof }).chain(submit).collect()
         };
         finish.push(ops);
@@ -1250,7 +1250,7 @@ mod tests {
         }
         let s1 = Actor::agent("s1", "Fix flaky test");
         applied(&mut hub, &home, &r, TodoOp::Claim { id: "DEC-001".into(), force: false, session: None }, &s1, run());
-        applied(&mut hub, &home, &r, TodoOp::Submit { id: "DEC-001".into(), pr: Some("https://github.com/O/R/pull/4".into()), summary: None }, &s1, run());
+        applied(&mut hub, &home, &r, TodoOp::Submit { id: "DEC-001".into(), pr: Some("https://github.com/O/R/pull/4".into()), summary: None, proof: Vec::new() }, &s1, run());
         assert!(std::fs::read_to_string(&mirror).unwrap().contains("- [ ] **DEC-001: [[DEC-001 - Load the file]]** - (canvas: in review; claimed by Fix flaky test)"));
         let closed = Event { kind: "pr.closed".into(), data: json!({ "url": "https://github.com/o/r/pull/4" }), ..Default::default() };
         assert!(finish_merged(&mut hub, &home, &r, &closed, &PrFacts::default(), NOW).is_empty());
@@ -1907,7 +1907,7 @@ mod tests {
         add_board(&mut hub, &home, "Decomps");
         for (n, level) in levels.iter().enumerate() {
             let add = TodoOp::Add(Box::new(todos::NewTodo { board: "Decomps".into(), title: format!("T{n}"), level: Some(*level), ..Default::default() }));
-            for op in [add, TodoOp::Submit { id: format!("DEC-{:03}", n + 1), pr: Some(pr.into()), summary: None }] {
+            for op in [add, TodoOp::Submit { id: format!("DEC-{:03}", n + 1), pr: Some(pr.into()), summary: None, proof: Vec::new() }] {
                 applied(&mut hub, &home, &routing, op, &Actor::human(), Run { now: NOW, ..Default::default() }).result.unwrap();
             }
         }
@@ -1920,7 +1920,7 @@ mod tests {
         book.apply(TodoOp::AddBoard { name: "Decomps".into(), prefix: None, parent: None, groups: vec![], x: None, y: None }, &Actor::human(), &ctx).unwrap();
         for n in 1..=n {
             book.apply(TodoOp::Add(Box::new(todos::NewTodo { board: "Decomps".into(), title: format!("T{n}"), level: Some(Level::Step), ..Default::default() })), &Actor::human(), &ctx).unwrap();
-            book.apply(TodoOp::Submit { id: format!("DEC-{n:03}"), pr: Some(format!("https://github.com/o/r/pull/{n}")), summary: None }, &Actor::human(), &ctx).unwrap();
+            book.apply(TodoOp::Submit { id: format!("DEC-{n:03}"), pr: Some(format!("https://github.com/o/r/pull/{n}")), summary: None, proof: Vec::new() }, &Actor::human(), &ctx).unwrap();
         }
     }
 
