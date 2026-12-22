@@ -103,6 +103,8 @@ fn kept(new: &Value, old: &Value, at: &str) -> Result<()> {
         (Value::Object(new), Value::Object(old)) => old.iter().try_for_each(|(key, value)| kept(new.get(key).unwrap_or(&Value::Null), value, &format!("{at}.{key}"))),
         (Value::Array(new), Value::Array(old)) => old.iter().enumerate().try_for_each(|(n, value)| kept(new.get(n).unwrap_or(&Value::Null), value, &format!("{at}[{n}]"))),
         (new, old) if new == old => Ok(()),
+        // Counters of the todo book: each change of it counts.
+        (Value::Number(new), Value::Number(old)) if (at.ends_with(".rev") || at.contains(".seq.")) && new.as_u64() > old.as_u64() => Ok(()),
         // A version may leave out what is empty.
         (Value::Null, old) if [json!(""), json!(false), json!(0), json!([]), json!({})].contains(old) => Ok(()),
         _ => bail!("{at} was {old} and is {new}"),

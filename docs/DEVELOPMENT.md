@@ -127,6 +127,20 @@ The next update copies and migrates again. `atelier selftest update` does all
 of this with the real older programs on GitHub's machines (the `[update]` jobs
 of `part.yml`).
 
+These jobs also replace the installed package while a worker runs, kill the
+service and wait until its entry in the scheduler starts it again, and stop a
+systemd unit while a worker runs (the worker lives on). A unit that is stopped
+with `systemctl` is no stop on purpose: with a connected factory, the watch
+entry starts the service again in 5 minutes. Use `atelier service stop`.
+
+What they do not show, for a person to check on a real computer: a sign-out
+and a restart of the computer while a worker runs, and the service that comes
+back at the next sign-in; a real agent as the worker (theirs is a stand-in); an
+update between two versions with other code (theirs differ in the version
+number); the window that offers to restart the older service; the Homebrew,
+.deb and .rpm updates; and the older version on macOS and Linux from before
+the rename (only Windows has its program).
+
 ### The demo
 
 `--demo` opens `<home>/demo-canvas.json`, created from
