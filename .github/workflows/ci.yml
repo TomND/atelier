@@ -6,6 +6,8 @@ name: ci
 
 on:
   push:
+    # Parts of a large change have their own fast check (part.yml).
+    branches-ignore: ['factory-*']
   pull_request:
 
 # A newer push to the same branch cancels the run it supersedes.
