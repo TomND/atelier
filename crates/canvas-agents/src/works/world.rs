@@ -423,17 +423,17 @@ impl World {
                 let sent = |id: &str| lines.iter().any(|line| line.need == id);
                 // Those of the same list that the person did not see.
                 let later: usize = asks.lists().iter().filter(|l| l.lines.iter().any(|line| sent(&line.ask))).map(|l| l.more + l.lines.iter().filter(|line| !sent(&line.ask)).count()).sum();
-                let mut groups: Vec<(u8, &str, Vec<(String, u64)>)> = Vec::new();
+                let mut groups: Vec<Vec<&LineAnswer>> = Vec::new();
                 for line in lines {
-                    let one = (line.need.clone(), line.rev);
-                    match groups.iter_mut().find(|(choice, note, _)| (*choice, *note) == (line.choice, line.note.as_str())) {
-                        Some((_, _, group)) => group.push(one),
-                        None => groups.push((line.choice, &line.note, vec![one])),
+                    match groups.iter_mut().find(|group| (group[0].choice, &group[0].note) == (line.choice, &line.note)) {
+                        Some(group) => group.push(line),
+                        None => groups.push(vec![line]),
                     }
                 }
                 let mut said = Vec::new();
-                for (choice, note, group) in groups {
-                    for (id, answer) in asks.answer_lines(&group, choice, note, by, now_ms) {
+                for group in groups {
+                    let these: Vec<(String, u64)> = group.iter().map(|line| (line.need.clone(), line.rev)).collect();
+                    for (id, answer) in asks.answer_lines(&these, group[0].choice, &group[0].note, by, now_ms) {
                         let title = asks.get(&id).map_or_else(|| id.clone(), |ask| ask.new.title.clone());
                         said.push((id, title, answer));
                     }
