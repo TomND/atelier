@@ -220,31 +220,31 @@ fn the_states_of_the_whole_page() {
 // ---------- what goes out ----------
 
 /// The operations sent since the last look: `(op, request)`.
-fn ops(sent: &Sent) -> Vec<(serde_json::Value, String)> {
+pub(super) fn ops(sent: &Sent) -> Vec<(serde_json::Value, String)> {
     sent.try_iter()
         .filter_map(|m| if let ClientMsg::Bus { json } = m { serde_json::from_str::<serde_json::Value>(&json).ok() } else { None })
         .map(|v| (v["op"].clone(), v["request"].as_str().unwrap_or_default().to_owned()))
         .collect()
 }
 
-fn answer(app: &mut App, request: &str, ok: bool, message: &str) {
+pub(super) fn answer(app: &mut App, request: &str, ok: bool, message: &str) {
     let json = serde_json::to_string(&Msg::Answer { request: request.into(), ok, message: message.into() }).unwrap();
     app.on_service(ServiceMsg::Works { json });
 }
 
-fn type_(app: &mut App, text: &str) {
+pub(super) fn type_(app: &mut App, text: &str) {
     for c in text.chars() {
         key(app, KeyCode::Char(c));
     }
 }
 
-fn go(app: &mut App, screen_: Screen, item: &str) {
+pub(super) fn go(app: &mut App, screen_: Screen, item: &str) {
     run(app, Action::Show { factory: String::new(), screen: screen_, item: item.into() });
     app.set_focus(Focus::Canvas);
     screen(app, 120, 40);
 }
 
-fn told(app: &App) -> String {
+pub(super) fn told(app: &App) -> String {
     app.notice.as_ref().map(|n| n.text.clone()).unwrap_or_default()
 }
 

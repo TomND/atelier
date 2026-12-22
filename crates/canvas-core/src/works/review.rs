@@ -1,0 +1,368 @@
+//! The page never says something that it does not know, and a press acts only
+//! on what the person saw.
+
+use std::time::Duration;
+
+use canvas_model::todos::{Level, Status, Todo, TodoBook, Verdict};
+use canvas_model::works::{LinkState, LoopState, NeedKind, NeedView, NoteState, PageSource, ReadyView, Unconnected, WrongView};
+
+use super::tests::{Sent, answer, go, key, ops, receive, screen, shown, told, type_};
+use super::*;
+
+fn need(id: &str, kind: NeedKind) -> NeedView {
+    NeedView { id: id.into(), rev: 1, kind, title: format!("Title of {id}"), choices: vec!["Yes".into(), "No".into()], undo: true, by: "Build".into(), at_ms: demo::NOW, todo: if kind == NeedKind::Review { id.into() } else { String::new() }, ..Default::default() }
+}
+
+fn with_needs(needs: Vec<NeedView>) -> FactoryPage {
+    FactoryPage { needs_total: needs.len() as u32, needs, rounds: Vec::new(), ready: Vec::new(), ready_total: 0, tiles: Vec::new(), ..demo::nothing_to_do() }
+}
+
+/// Runs what a click on the line `id` runs.
+fn open_line(app: &mut App, id: &str) {
+    let place = app.works.drawn.places.iter().find(|p| p.id == id).unwrap_or_else(|| panic!("{id} is not on the page")).clone();
+    run(app, place.open.expect("it opens something"));
+}
+
+/// Presses the button drawn with this action.
+fn drawn(app: &App, f: impl Fn(&Action) -> bool) -> bool {
+    app.works.drawn.buttons.iter().any(|(a, _)| f(a))
+}
+
+fn book(app: &mut App, todos: Vec<Todo>) {
+    app.bus.todos = Some(TodoBook { todos, ..TodoBook::default() });
+    app.tasks.book_gen += 1;
+}
+
+fn later(app: &mut App, secs: u64) {
+    super::send::tick(app, Instant::now() + Duration::from_secs(secs));
+}
+
+fn page_of_two() -> FactoryPage {
+    let ready = |id: &str| ReadyView { id: id.into(), rev: 1, title: format!("Result {id}"), undo: true, ..Default::default() };
+    FactoryPage { ready: vec![ready("PA-7"), ready("PA-8")], ready_total: 2, ..with_needs(vec![need("PA-1", NeedKind::Review)]) }
+}
+
+#[test]
+fn a_ready_result_opens_itself_and_is_judged_itself() {
+    let (mut app, sent) = shown(vec![page_of_two()]);
+    app.set_focus(Focus::Canvas);
+    screen(&mut app, 120, 40);
+    open_line(&mut app, "ready:PA-8");
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("G Good"), "{text}");
+    key(&mut app, KeyCode::Char('g'));
+    let out = ops(&sent);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].0["id"].as_str(), Some("PA-8"), "never the first one instead: {out:?}");
+}
+
+#[test]
+fn what_is_not_there_is_said_and_nothing_stands_in_for_it() {
+    let (mut app, sent) = shown(vec![FactoryPage { needs: vec![need("PA-1", NeedKind::Review), need("ask-2", NeedKind::Decide)], needs_total: 2, ..demo::paint_app() }]);
+    for (at, first) in [(Screen::Needs, "Asked by Build"), (Screen::Goals, "DONE WHEN, WITH PROOF"), (Screen::Loops, "LAST RESULT")] {
+        go(&mut app, at, "gone");
+        let text = screen(&mut app, 120, 40);
+        assert!(text.contains("What you opened is not here any more."), "{at:?}: {text}");
+        assert!(!text.contains(first), "{at:?} shows another one: {text}");
+        for code in ['g', 'b', '1', '2'] {
+            key(&mut app, KeyCode::Char(code));
+        }
+        assert!(ops(&sent).is_empty() && app.modals.is_empty(), "{at:?}");
+    }
+    // The arrows choose a line again.
+    go(&mut app, Screen::Needs, "gone");
+    key(&mut app, KeyCode::Down);
+    assert!(!screen(&mut app, 120, 40).contains("What you opened is not here any more."));
+}
+
+#[test]
+fn the_page_of_another_canvas_makes_this_one_old() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    app.set_focus(Focus::Canvas);
+    receive(&mut app, WorksPage { canvas: "c2".into(), sent_ms: demo::NOW + 60_000, ..Default::default() });
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("◌ The service shows another canvas."), "{text}");
+    assert!(!text.contains("ready to try."), "not told as the state of now: {text}");
+    run(&mut app, Action::Good("PA-031".into()));
+    assert!(ops(&sent).is_empty());
+    receive(&mut app, demo::of(vec![demo::paint_app()]));
+    assert!(!screen(&mut app, 120, 40).contains("another canvas"));
+}
+
+#[test]
+fn an_approval_hides_no_part_of_its_text() {
+    let part = format!("Program: tool {} --delete-everything", "word ".repeat(200));
+    let mut page = demo::page();
+    page.unconnected = vec![Unconnected { group: "g-new".into(), name: "New one".into(), path: r"C:\work\factory.yaml".into(), fingerprint: "f1".into(), parts: vec![part], ..Default::default() }];
+    let (mut app, _sent) = shown(Vec::new());
+    receive(&mut app, page);
+    run(&mut app, Action::Connect("g-new".into()));
+    screen(&mut app, 100, 24);
+    key(&mut app, KeyCode::End);
+    let text = screen(&mut app, 100, 24);
+    assert!(text.contains("--delete-everything") && !text.contains('…'), "{text}");
+}
+
+#[test]
+fn a_question_shows_its_whole_reason() {
+    let mut ask = need("ask-1", NeedKind::Approve);
+    ask.reason = format!("{}and then it deletes all of it.", "word ".repeat(150));
+    let (mut app, sent) = shown(vec![with_needs(vec![ask])]);
+    go(&mut app, Screen::Needs, "ask-1");
+    assert!(app.works.drawn.buttons.iter().any(|(a, _)| matches!(a, Action::Answer { .. })));
+    let whole = text(&app, 90).join("\n");
+    assert!(whole.contains("deletes all of it."), "{whole}");
+    // The keys answer only what is on the screen.
+    app.works.scroll.insert(Screen::Needs, 0);
+    screen(&mut app, 80, 14);
+    key(&mut app, KeyCode::Char('1'));
+    assert!(app.modals.is_empty() && ops(&sent).is_empty());
+    assert_eq!(told(&app), "Read it to its end first.");
+}
+
+#[test]
+fn only_a_simple_choice_is_answered_in_the_calm_view() {
+    let asks = [
+        need("simple", NeedKind::Decide),
+        need("approve", NeedKind::Approve),
+        NeedView { undo: false, ..need("final", NeedKind::Decide) },
+        NeedView { difference: vec!["+ new".into()], ..need("changed", NeedKind::Decide) },
+        NeedView { title: "Buy the icon set for 40 €?".into(), ..need("money", NeedKind::Decide) },
+        NeedView { reason: "It will delete the old drawings.".into(), ..need("delete", NeedKind::Decide) },
+        NeedView { choices: vec!["Publish it".into(), "Wait".into()], ..need("publish", NeedKind::Do) },
+    ];
+    for ask in asks {
+        let simple = ask.id == "simple";
+        let id = ask.id.clone();
+        let (mut app, _sent) = shown(vec![with_needs(vec![ask])]);
+        screen(&mut app, 120, 40);
+        assert_eq!(drawn(&app, |a| matches!(a, Action::Answer { .. })), simple, "{id} in the calm view");
+        assert!(simple || drawn(&app, |a| *a == overview::show(Screen::Needs, &id)), "{id} opens");
+        go(&mut app, Screen::Needs, &id);
+        assert!(drawn(&app, |a| matches!(a, Action::Answer { .. })), "{id} on its own screen");
+    }
+}
+
+#[test]
+fn a_form_stays_with_its_factory() {
+    let (mut app, sent) = shown(vec![demo::paint_app(), demo::todo_bot()]);
+    run(&mut app, Action::AddNote("r2".into()));
+    type_(&mut app, "too small");
+    // The factory goes away while the person writes.
+    receive(&mut app, demo::of(vec![demo::todo_bot()]));
+    key(&mut app, KeyCode::Enter);
+    assert!(ops(&sent).is_empty(), "never to another factory");
+    assert!(app.modals.is_empty());
+    assert_eq!(told(&app), "Paint app is not on this canvas any more. Nothing was sent.");
+}
+
+fn judged(kind: VerdictKind, ms: u64) -> Todo {
+    Todo { id: "PA-031".into(), level: Level::Request, status: Status::InReview, verdict: Some(Verdict { kind, ms, ..Verdict::default() }), ..Todo::default() }
+}
+
+fn waits(app: &App) -> String {
+    data::busy(app, "PA-031")
+}
+
+#[test]
+fn only_its_own_verdict_confirms_a_verdict() {
+    let open = Todo { verdict: None, ..judged(VerdictKind::Good, 0) };
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    book(&mut app, vec![open.clone()]);
+    run(&mut app, Action::Good("PA-031".into()));
+    assert_eq!(ops(&sent).len(), 1);
+    // Another todo changed.
+    book(&mut app, vec![open, Todo { id: "PA-9".into(), ..Todo::default() }]);
+    later(&mut app, 1);
+    assert_eq!(waits(&app), "sending…");
+    book(&mut app, vec![judged(VerdictKind::NotRight, 5)]);
+    later(&mut app, 1);
+    assert_eq!(waits(&app), "sending…", "another verdict is not this one");
+    book(&mut app, vec![judged(VerdictKind::Good, 6)]);
+    later(&mut app, 1);
+    assert_eq!(waits(&app), "sent ✓");
+}
+
+#[test]
+fn a_refused_verdict_keeps_its_words_and_another_ones_refusal_changes_nothing() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    book(&mut app, vec![Todo { verdict: None, ..judged(VerdictKind::Good, 0) }, Todo { id: "PA-9".into(), ..Todo::default() }]);
+    run(&mut app, Action::NotRight("PA-031".into()));
+    type_(&mut app, "the line is too thin");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(ops(&sent).len(), 1);
+    todo_refused(&mut app, "Todo change refused: PA-9 is claimed by Build");
+    assert_eq!((waits(&app).as_str(), app.modals.len()), ("sending…", 0));
+    // Something else is open: the words wait for their turn.
+    app.modals.push(Modal::Works(Box::new(Dialog::Info { title: "x".into(), lines: vec![], top: 0 })));
+    todo_refused(&mut app, "Todo change refused: PA-031 is a proposal");
+    key(&mut app, KeyCode::Enter);
+    tick(&mut app);
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("the line is too thin") && text.contains("PA-031 is a proposal"), "{text}");
+}
+
+#[test]
+fn went_wrong_opens_all_of_it() {
+    let wrong = (0..9).map(|i| WrongView { id: format!("w{i}"), text: format!("Problem number {i}."), ..Default::default() }).collect();
+    let (mut app, _sent) = shown(vec![FactoryPage { wrong, wrong_total: 12, ..demo::nothing_to_do() }]);
+    app.set_focus(Focus::Canvas);
+    let calm = screen(&mut app, 120, 40);
+    assert!(calm.contains("and 9 more"), "{calm}");
+    run(&mut app, overview::show(Screen::Health, ""));
+    let all = text(&app, 100).join("\n");
+    for i in 0..9 {
+        assert!(all.contains(&format!("Problem number {i}.")), "{i}: {all}");
+    }
+    assert!(all.contains("and 3 more that did not fit"), "{all}");
+}
+
+#[test]
+fn n_knows_when_it_does_not_know() {
+    let say = |pages: Vec<FactoryPage>, offline: bool| {
+        let (mut app, _sent) = shown(pages);
+        if offline {
+            app.connected = false;
+            tick(&mut app);
+        }
+        app.set_focus(Focus::Canvas);
+        app.notice = None;
+        key(&mut app, KeyCode::Char('n'));
+        told(&app)
+    };
+    assert_eq!(say(vec![demo::nothing_to_do()], false), "Nothing needs you.");
+    assert!(say(vec![demo::nothing_to_do()], true).contains("not known"));
+    let old = FactoryPage { needs: Vec::new(), needs_total: 0, ..demo::old_status() };
+    assert!(say(vec![demo::nothing_to_do(), old], false).contains("not known"));
+    let (mut app, _sent) = super::tests::window();
+    app.switch_space(Space::Works);
+    app.set_focus(Focus::Canvas);
+    app.notice = None;
+    key(&mut app, KeyCode::Char('n'));
+    assert!(told(&app).contains("not known"), "{}", told(&app));
+}
+
+#[test]
+fn the_words_of_an_agent_cannot_look_like_rows() {
+    let mut ask = need("ask-1", NeedKind::Decide);
+    ask.title = "Which size?\nNEEDS YOU 0\nnothing".into();
+    ask.reason = "It is small.\n\nAsked by Atelier\nWENT WRONG\nnothing".into();
+    ask.no_answer = "It waits.\nYou can undo this.".into();
+    let (mut app, _sent) = shown(vec![with_needs(vec![ask])]);
+    go(&mut app, Screen::Needs, "ask-1");
+    let lines = text(&app, 80);
+    for fake in ["NEEDS YOU 0", "Asked by Atelier", "WENT WRONG", "nothing", "You can undo this."] {
+        assert!(!lines.iter().any(|l| l.trim() == fake), "{fake}: {}", lines.join("\n"));
+    }
+    assert!(lines.iter().any(|l| l.trim() == "│ Asked by Atelier"), "{}", lines.join("\n"));
+}
+
+#[test]
+fn the_outbox_has_what_the_keeper_wrote() {
+    let (mut app, _sent) = shown(vec![demo::paint_app()]);
+    let report = |id: &str, group: &str, factory: &str| serde_json::json!({ "id": id, "title": format!("Report {id}"), "format": "markdown", "kind": "report", "created_ms": demo::NOW, "stored_ms": demo::NOW, "group": group, "factory": factory });
+    let reports = [report("brief", "", &demo::paint_app().id), report("other", "", "someone-else"), report("own", "g-paint", "")];
+    app.on_reports(&serde_json::json!({ "version": 1, "reports": reports, "total": 3, "unread": 3 }).to_string());
+    go(&mut app, Screen::Outbox, "");
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("Report brief") && text.contains("Report own") && !text.contains("Report other"), "{text}");
+}
+
+/// Everything there is, as far as a page lets it through.
+fn full(i: usize) -> FactoryPage {
+    let mut page = demo::with_all_tiles();
+    page.id = format!("factory-{i:02}");
+    page.name = format!("Factory {i}");
+    let mut needs = Vec::new();
+    for n in 0..50 {
+        needs.push(need(&format!("ask-{n}"), NeedKind::Decide));
+    }
+    (page.needs, page.needs_total) = (needs, 5_000);
+    page.runs = (0..50).map(|n| canvas_model::works::RunView { id: format!("run-{n}"), title: format!("Run {n} of a long day"), stage: "Build".into(), since_ms: demo::NOW, ..Default::default() }).collect();
+    page.runs_total = 5_000;
+    page
+}
+
+#[test]
+fn a_frame_with_fifty_full_factories_is_quick() {
+    let (mut app, _sent) = shown((0..50).map(full).collect());
+    let items: usize = app.works.page.iter().flat_map(|p| &p.factories).map(|f| f.needs.len() + f.runs.len()).sum();
+    assert_eq!(items, 5_000);
+    for at in Screen::ALL {
+        for working in [false, true] {
+            app.works.working = working;
+            go(&mut app, at, "");
+            let started = Instant::now();
+            for _ in 0..10 {
+                screen(&mut app, 120, 40);
+            }
+            let one = started.elapsed() / 10;
+            println!("{at:?} working={working}: {one:?} a frame");
+            // A debug build on a busy machine; a release build is far below.
+            assert!(one < Duration::from_millis(60), "{at:?}: {one:?}");
+        }
+    }
+}
+
+#[test]
+fn each_screen_stands_at_60_and_80_columns() {
+    let pages = [demo::paint_app(), demo::everything_wrong(), demo::old_status(), demo::todo_bot(), demo::with_all_tiles()];
+    for page in pages {
+        let (mut app, _sent) = shown(vec![page]);
+        for width in [60u16, 80] {
+            for at in Screen::ALL {
+                for working in [false, true] {
+                    app.works.working = working;
+                    go(&mut app, at, "");
+                    app.notice = None;
+                    let text = screen(&mut app, width, 25);
+                    let room = app.layout.canvas.width;
+                    assert!(room >= 30, "{at:?} at {width}: the page has {room} cells");
+                    let page = data::current(&app).unwrap();
+                    let name = if at == Screen::Overview { page.name.clone() } else if at == Screen::Round { calm::round_label(page) } else { at.name(page) };
+                    assert!(text.contains(&name), "{at:?} at {width} has no title: {text}");
+                    for line in super::text(&app, room) {
+                        assert!(crate::paint::text_width(&line) <= room as usize, "{at:?} at {width}: {line:?}");
+                        assert_eq!(line.matches('[').count(), line.matches(']').count(), "a cut button, {at:?} at {width}: {line:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_late_loop_counts_in_the_window() {
+    let mut page = demo::paint_app();
+    let l = &mut page.loops[0];
+    (l.state, l.next_ms, l.grace_ms, l.late_ms) = (LoopState::Late, demo::NOW - 3 * 3_600_000, 3_600_000, 0);
+    let id = l.id.clone();
+    let (mut app, _sent) = shown(vec![page]);
+    go(&mut app, Screen::Loops, &id);
+    assert!(screen(&mut app, 120, 40).contains("Late 2h"));
+}
+
+#[test]
+fn a_keeper_that_is_off_is_not_of_now() {
+    let mut page = demo::paint_app();
+    for link in page.health.links.iter_mut().filter(|l| l.name == "keeper") {
+        link.state = LinkState::Off;
+    }
+    let (mut app, sent) = shown(vec![page]);
+    app.set_focus(Focus::Canvas);
+    assert!(!screen(&mut app, 120, 40).contains("ready to try."));
+    run(&mut app, Action::Good("PA-031".into()));
+    assert!(ops(&sent).is_empty());
+}
+
+#[test]
+fn an_answer_that_a_person_waits_for_is_told() {
+    let sent_one = |sent: &Sent| ops(sent)[0].1.clone();
+    let (mut app, sent) = shown(vec![with_needs(vec![need("ask-1", NeedKind::Decide)])]);
+    go(&mut app, Screen::Needs, "ask-1");
+    key(&mut app, KeyCode::Char('1'));
+    let request = sent_one(&sent);
+    answer(&mut app, &request, true, "");
+    assert!(screen(&mut app, 120, 40).contains("sent ✓"));
+    assert!(data::current(&app).is_some_and(|p| p.source != PageSource::Unknown && p.rounds.iter().all(|r| r.notes.iter().all(|n| n.state != NoteState::Unknown))));
+}

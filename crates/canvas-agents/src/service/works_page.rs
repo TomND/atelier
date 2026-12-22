@@ -953,6 +953,76 @@ mod tests {
         assert!(sent.take(at(61_500, 2), 61_500), "a new run goes out at once");
     }
 
+    /// A group with one passive agent, as the service knows it.
+    fn passive(spec: PassiveSpec, state: PassiveState, now: u64) -> PageInput {
+        let routing = Routing { canvas: "c1".into(), groups: vec![RouteGroup { id: "g1".into(), name: "Todo bot".into(), folder: None }], passive: vec![PassiveSpec { key: "k".into(), name: "Triage".into(), group: "g1".into(), ..spec }], ..Routing::default() };
+        let mut bus = BusState::default();
+        bus.passive.insert("k".into(), state);
+        group_input(&routing, &routing.groups[0], &bus, &HashMap::new(), &TodoBook::default(), now)
+    }
+
+    const HOUR: u64 = 3_600_000;
+
+    #[test]
+    fn a_group_says_what_went_wrong() {
+        let hourly = || PassiveSpec { every_minutes: 60, ..PassiveSpec::default() };
+        let failed = passive(hourly(), PassiveState { failures: 2, last_error: "The disk is full.".into(), last_run_ms: HOUR, last_every_ms: HOUR, ..PassiveState::default() }, HOUR + 1);
+        let page = project(&failed, HOUR + 1);
+        assert_eq!(page.wrong_total, 1);
+        assert!(page.wrong[0].text.contains("Triage") && page.wrong[0].text.contains("The disk is full."), "{:?}", page.wrong);
+        let late = passive(hourly(), PassiveState { last_run_ms: HOUR, last_every_ms: HOUR, ..PassiveState::default() }, 9 * HOUR);
+        assert_eq!(project(&late, 9 * HOUR).wrong_total, 1, "a loop that did not run");
+        let good = passive(hourly(), PassiveState { last_run_ms: HOUR, last_every_ms: HOUR, ..PassiveState::default() }, HOUR + 1);
+        assert_eq!(project(&good, HOUR + 1).wrong_total, 0);
+    }
+
+    #[test]
+    fn a_loop_has_its_real_next_run() {
+        let next = |spec: PassiveSpec, state: PassiveState| {
+            let l = passive(spec, state, 9 * HOUR).loops[0].clone();
+            (l.next_ms, l.state, l.late_ms)
+        };
+        let hourly = || PassiveSpec { every_minutes: 60, ..PassiveSpec::default() };
+        // A message woke it in between: the clock goes on from the last tick.
+        let ran = || PassiveState { last_run_ms: 9 * HOUR - 60_000, last_every_ms: 8 * HOUR + 1_800_000, ..PassiveState::default() };
+        assert_eq!(next(hourly(), ran()), (9 * HOUR + 1_800_000, LoopState::OnTime, 0));
+        let old = || PassiveState { last_run_ms: HOUR, last_every_ms: HOUR, ..PassiveState::default() };
+        assert_eq!(next(PassiveSpec { paused: true, ..hourly() }, old()), (0, LoopState::Paused, 0));
+        assert_eq!(next(hourly(), PassiveState { status: "done".into(), ..old() }), (0, LoopState::Paused, 0), "it has ended");
+    }
+
+    #[test]
+    fn a_loop_that_gets_later_is_no_news() {
+        let mut sent = Sent::default();
+        let state = || PassiveState { last_run_ms: HOUR, last_every_ms: HOUR, ..PassiveState::default() };
+        let at = |now: u64| page("c1", &[passive(PassiveSpec { every_minutes: 60, ..PassiveSpec::default() }, state(), now)], &mut Files::default(), now);
+        assert!(sent.take(at(9 * HOUR), 9 * HOUR));
+        assert!(!sent.take(at(9 * HOUR + 2_000), 9 * HOUR + 2_000));
+    }
+
+    #[test]
+    fn what_a_round_does_not_show_is_ready_beside_it() {
+        use canvas_model::works::{NoteView, RoundView};
+        let round = |id: &str, started_ms: u64, notes: Vec<String>| RoundView { id: id.into(), started_ms, notes: notes.into_iter().map(|t| NoteView { id: t.clone(), todo: t, ..NoteView::default() }).collect(), ..RoundView::default() };
+        let ids = |r: &str, n: usize| (0..n).map(|i| format!("{r}-{i}")).collect::<Vec<_>>();
+        let rounds = vec![round("old", 1, ids("old", 1)), round("b", 2, ids("b", 1)), round("a", 3, ids("a", 52))];
+        let todos: Vec<Todo> = rounds.iter().flat_map(|r| &r.notes).map(|n| todo(&n.todo, Level::Request, Status::InReview)).collect();
+        let page = project(&PageInput { rounds, todos, ..input() }, 1_000);
+        let mut seen: Vec<&str> = page.rounds.iter().flat_map(|r| &r.notes).map(|n| n.todo.as_str()).chain(page.ready.iter().map(|r| r.id.as_str())).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!((seen.len(), page.ready.len()), (54, 3));
+    }
+
+    #[test]
+    fn factories_come_before_plain_groups() {
+        let group = |i: usize| PageInput { key: format!("g{i}"), group: format!("g{i}"), name: format!("A group {i:02}"), source: PageSource::Group, ..PageInput::default() };
+        let mut inputs: Vec<PageInput> = (0..60).map(group).collect();
+        inputs.push(PageInput { name: "Zebra".into(), ..input() });
+        let page = page("c1", &inputs, &mut Files::default(), 1_000);
+        assert_eq!((page.factories.len(), page.factories[0].name.as_str()), (50, "Zebra"));
+    }
+
     #[test]
     fn rules_are_the_list_lines_of_the_file() {
         let rules = rules_of("# Look\n- Use the theme.\ntext\n```\n- not this\n```\n## Tests\n1. Run them.\n", "r.md", 7);

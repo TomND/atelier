@@ -39,6 +39,8 @@ mod needs;
 mod outbox;
 mod overview;
 mod pages;
+#[cfg(test)]
+mod review;
 mod round;
 mod rows;
 mod rules;

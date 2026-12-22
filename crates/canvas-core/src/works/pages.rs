@@ -314,6 +314,24 @@ mod tests {
     }
 
     #[test]
+    fn the_old_page_never_stands_for_the_new_one() {
+        let mut f = fixture();
+        f.frame(120, 60);
+        f.read();
+        f.frame(120, 60);
+        assert!(f.app.layout.html_pane.is_some());
+        f.disk.0.lock().unwrap().0 = "<p>Version 3</p>".into();
+        receive(&mut f.app, demo::of(vec![with_tile("2")]));
+        // The answer of the disk is not taken yet.
+        let text = f.frame(120, 60);
+        assert_eq!(f.app.layout.html_pane, None);
+        assert!(!text.contains("Version 2 is in test."), "{text}");
+        f.read();
+        f.frame(120, 60);
+        assert!(f.app.layout.html_pane.is_some());
+    }
+
+    #[test]
     fn links_ask_first() {
         let mut f = fixture();
         f.frame(120, 60);
