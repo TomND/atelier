@@ -299,6 +299,12 @@ pub fn install_cli(home: &Path) -> Result<std::path::PathBuf> {
         }
     }
     install_alias(&dir, &target);
+    // Programs that name the command by its path from before the move of the home.
+    if let Some(old) = crate::paths::moved_from(home).filter(|old| old != home && old.file_name().is_some_and(|name| name == crate::legacy::HOME_DIR) && !old.join("canvas.json").exists()) {
+        let old = old.join("cli");
+        std::fs::create_dir_all(&old)?;
+        install_alias(&old, &target);
+    }
     Ok(dir)
 }
 
@@ -324,7 +330,7 @@ pub fn install_alias(dir: &Path, target: &Path) {
     let alias = dir.join(canvas_sys::host::exe_name(crate::legacy::CLI));
     #[cfg(unix)]
     {
-        let wanted = target.file_name().map(std::path::PathBuf::from).unwrap_or_default();
+        let wanted = if target.parent() == Some(dir) { target.file_name().map(std::path::PathBuf::from).unwrap_or_default() } else { target.to_owned() };
         if std::fs::read_link(&alias).ok().as_deref() == Some(wanted.as_path()) {
             return;
         }

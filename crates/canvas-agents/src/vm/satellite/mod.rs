@@ -143,6 +143,8 @@ pub fn run() -> Result<()> {
 pub fn session(config: &Config, terms: &Arc<Terms>, mcp: &Arc<McpProxy>, files: &Arc<Files>, epoch: u64) -> Result<()> {
     let secret = canvas_common::paths::unhex(&config.secret).context("the satellite's secret is not hex")?;
     let roots = if config.ca.is_empty() { Vec::new() } else { super::tls::pem_certificates(&std::fs::read(&config.ca).context("the pack's CA file")?)? };
+    // Hashed before the hub waits for the first message (it closes after 5 s).
+    let build = canvas_common::paths::build_id();
     let dialed = dial::dial(&config.hub, roots, &config.headers)?;
     let closer = dialed.closer.clone();
     let mut reader = FrameReader::new(dialed.reader).with_limit(wire::PRE_AUTH_FRAME);
@@ -159,7 +161,7 @@ pub fn session(config: &Config, terms: &Arc<Terms>, mcp: &Arc<McpProxy>, files: 
     }
     let session_id = uuid::Uuid::new_v4().as_bytes().to_vec();
     let info = ClientInfo { name: "satellite".into(), caps: CAP_FRAME8 | CAP_SATELLITE | CAP_COMPRESS, session: session_id, remote_id: Some(config.id.clone()) };
-    let opened = handshake::open(&mut reader, &mut writer, &secret, canvas_common::paths::build_id(), Some(info));
+    let opened = handshake::open(&mut reader, &mut writer, &secret, build, Some(info));
     let _ = done_tx.send(());
     if let Err(error) = opened {
         closer.close();

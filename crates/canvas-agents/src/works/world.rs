@@ -191,8 +191,7 @@ struct Passed {
     at: Option<Instant>,
     /// What was asked: an answer to another question says nothing.
     of: Vec<Wanted>,
-    list: Vec<(String, String)>,
-    unknown: Vec<String>,
+    said: passed::Said,
 }
 
 #[derive(Default)]
@@ -339,7 +338,7 @@ impl World {
         *lock(&self.file) = now.file.clone();
         *lock(&self.different) = self.to_offer(approval.as_ref(), now.difference);
         let todos = self.outside.book()?;
-        let items = book::items(&todos, &self.reg.group, clock.wall_ms);
+        let mut items = book::items(&todos, &self.reg.group, clock.wall_ms);
         self.measure(state, &now.file);
         let seen = {
             let mut looks = lock(&self.looks);
@@ -347,10 +346,13 @@ impl World {
             looks.told = looks.seen.keys().cloned().collect();
             looks.seen.clone()
         };
-        let passed = self.passed(passed::wanted(state, &todos));
+        let mut forge = self.passed(passed::wanted(state, &todos));
+        for item in &mut items {
+            item.thing = forge.things.remove(&item.id).unwrap_or_default();
+        }
         let slow = lock(&self.slow);
         Ok(Facts {
-            passed,
+            passed: forge.passed,
             live_request: book::live_request(&todos, &items),
             judged: book::judged(&todos, &self.reg.group, clock.wall_ms),
             items,
@@ -536,7 +538,7 @@ impl World {
         lines.extend(lock(&self.live).broken.clone());
         lines.extend(lock(&self.different).iter().flat_map(|(_, lines)| lines).map(|line| format!("Not approved yet, so the approved version runs: {line}")));
         lines.extend(lock(&self.looks).failed.values().cloned());
-        lines.extend(lock(&self.passed).unknown.iter().cloned());
+        lines.extend(lock(&self.passed).said.unknown.iter().cloned());
         lines.extend(lock(&self.slow).failed.iter().map(|(what, why)| format!("{what}: {why}")));
         lines
     }
@@ -618,16 +620,16 @@ impl World {
         known.clone()
     }
 
-    /// The checks that passed, not older than [`PASSED_OLD`]. The forge is
-    /// asked on a thread, and only while a step waits for a check.
-    fn passed(&self, wanted: Vec<Wanted>) -> Vec<(String, String)> {
+    /// What the forge said, not older than [`PASSED_OLD`]. It is asked on a
+    /// thread, and only while a step waits for a check or acts on a pull request.
+    fn passed(&self, wanted: Vec<Wanted>) -> passed::Said {
         let mut now = lock(&self.passed);
         if wanted.is_empty() {
             *now = Passed { busy: now.busy, ..Passed::default() };
-            return Vec::new();
+            return passed::Said::default();
         }
         let same = now.of == wanted;
-        let known = if same && now.at.is_some_and(|at| at.elapsed() < PASSED_OLD) { now.list.clone() } else { Vec::new() };
+        let known = if same && now.at.is_some_and(|at| at.elapsed() < PASSED_OLD) { now.said.clone() } else { passed::Said::default() };
         if now.busy || same && now.at.is_some_and(|at| at.elapsed() < PASSED_EVERY) {
             return known;
         }
@@ -638,8 +640,8 @@ impl World {
             // The age counts from the question.
             let at = Instant::now();
             let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| passed::look(&folder, &wanted, |pr| outside.pull_request(pr))));
-            let (list, unknown) = done.unwrap_or_else(|_| (Vec::new(), vec!["The checks are not known: an error in Atelier.".into()]));
-            *lock(&values) = Passed { busy: false, at: Some(at), of: wanted, list, unknown };
+            let said = done.unwrap_or_else(|_| passed::Said { unknown: vec!["The checks are not known: an error in Atelier.".into()], ..passed::Said::default() });
+            *lock(&values) = Passed { busy: false, at: Some(at), of: wanted, said };
         };
         if std::thread::Builder::new().name("works-passed".into()).spawn(work).is_err() {
             lock(&self.passed).busy = false;

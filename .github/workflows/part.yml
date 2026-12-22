@@ -5,7 +5,9 @@
 # self-test and its parity suite on Windows ([selftest] with [linux] runs the
 # parity suite on X11 too, with [gui] also the GUI bench). [faults] repeats the
 # fault tests of the factories, [month] is the long run of the example
-# factories. Each has an instance and a home
+# factories, [first] starts many services on Linux and connects to each once,
+# [update] updates real packages on each system and goes back to the old ones.
+# Each has an instance and a home
 # folder of its own, only on the runner. The full suite (ci.yml) runs on the
 # branch that joins the parts.
 name: part
@@ -227,6 +229,208 @@ jobs:
           CARGO_PROFILE_DEV_OPT_LEVEL: "1"
           RUST_BACKTRACE: "1"
         run: cargo test --no-default-features --test works_long ${{ matrix.life }} -- --ignored --nocapture
+
+  first-connection:
+    if: contains(github.event.head_commit.message, '[first]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      ATELIER_SECRETS: file
+      RUST_BACKTRACE: "0"
+      # As in ci.yml: the programs are several times as large.
+      CARGO_PROFILE_DEV_DEBUG: 2
+      CARGO_PROFILE_TEST_DEBUG: 2
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: first-${{ matrix.os }}
+          cache-on-failure: true
+      - name: system packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends pkg-config libssl-dev \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libfontconfig1-dev
+      # Without libghostty: no terminal is drawn here.
+      - name: fifty first connections, nothing in the file cache
+        run: |
+          cargo test --no-default-features --test first_connection --test backend_contract --no-run 2>&1 | tee built
+          first=$(sed -n 's/.*tests\/first_connection.rs (\(.*\)).*/\1/p' built)
+          contract=$(sed -n 's/.*tests\/backend_contract.rs (\(.*\)).*/\1/p' built)
+          ls -lL "$first" "$contract" target/debug/atelier
+          failed=0
+          for i in $(seq 1 50); do
+            sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null
+            "$first" >out 2>&1 || { failed=$((failed + 1)); cat out; }
+          done
+          echo "first_connection: $failed of 50 failed"
+          whole=0
+          for i in $(seq 1 10); do
+            sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null
+            "$contract" >out 2>&1 || { whole=$((whole + 1)); grep -a "FAILED\|panicked\|closed" out; }
+          done
+          echo "backend_contract: $whole of 10 failed"
+          [ $((failed + whole)) = 0 ]
+
+  # The packages of this commit, a second build of them, and the programs of
+  # the older versions: the newest release and the newest main of 2026-12-16.
+  update:
+    if: contains(github.event.head_commit.message, '[update]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
+    env:
+      ATELIER_SECRETS: file
+      RUST_BACKTRACE: "1"
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      OLD_RELEASE: v0.3.0-fac3c4d
+      OLD_MAIN_RUN: "49855284053"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: update-${{ matrix.os }}
+          cache-on-failure: true
+      - id: cache
+        uses: actions/cache@v6
+        with:
+          path: target/ghostty
+          key: ${{ runner.os == 'Windows' && 'ghostty' || runner.os == 'macOS' && 'part-ghostty-macos' || 'part-ghostty-linux' }}-${{ hashFiles('crates/ghostty-vt-sys/vendor/CHECKSUMS.sha256') }}
+      - name: system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends pkg-config libssl-dev \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libvulkan-dev libfontconfig1-dev imagemagick rpm
+      - name: build libghostty-vt
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          cd "$RUNNER_TEMP"
+          python=$(command -v python3 || command -v python)
+          case "$RUNNER_OS" in
+            Windows) name=zig-x86_64-windows-$ZIG_VERSION; file=$name.zip; sum=$ZIG_SHA256; target=x86_64-pc-windows-msvc ;;
+            macOS) name=zig-aarch64-macos-$ZIG_VERSION; file=$name.tar.xz; sum=$ZIG_SHA256_MACOS; target=aarch64-apple-darwin ;;
+            Linux) name=zig-x86_64-linux-$ZIG_VERSION; file=$name.tar.xz; sum=$ZIG_SHA256_LINUX; target=x86_64-unknown-linux-gnu ;;
+          esac
+          curl -sSfL "https://ziglang.org/download/$ZIG_VERSION/$file" -o "$file"
+          "$python" -c "import hashlib,sys; sys.exit(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest() != sys.argv[2])" "$file" "$sum"
+          case "$file" in *.zip) 7z x "$file" >/dev/null ;; *) tar -xf "$file" ;; esac
+          cd "$GITHUB_WORKSPACE"
+          export ZIG="$RUNNER_TEMP/$name/zig"
+          if [ "$RUNNER_OS" = Windows ]; then ZIG="$(cygpath -w "$ZIG.exe")" cargo xtask build-ghostty; else cargo xtask build-ghostty --target "$target"; fi
+      # Each package as ci.yml makes it. The second has another version number.
+      - name: two packages
+        timeout-minutes: 75
+        run: |
+          pack() {
+            mkdir -p "$RUNNER_TEMP/$1"
+            case "$RUNNER_OS" in
+              Windows)
+                cargo build --release
+                (cd target/release && 7z a -tzip "$(cygpath -w "$RUNNER_TEMP/$1/atelier.zip")" atelier.exe atelier-gui.exe >/dev/null) ;;
+              macOS) packaging/macos/build.sh --arch arm64 --out "$RUNNER_TEMP/$1" ;;
+              Linux)
+                cargo build --release
+                packaging/linux/build.sh --arch x86_64 --bin target/release --out "$RUNNER_TEMP/$1" ;;
+            esac
+            ls -l "$RUNNER_TEMP/$1"
+          }
+          pack one
+          cp "target/$([ "$RUNNER_OS" = macOS ] && echo aarch64-apple-darwin/)release/atelier$([ "$RUNNER_OS" = Windows ] && echo .exe)" "$RUNNER_TEMP/"
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          "$(command -v python3 || command -v python)" - "$version" <<'PY'
+          import sys
+          text = open('Cargo.toml', encoding='utf8').read()
+          open('Cargo.toml', 'w', encoding='utf8').write(text.replace('version = "%s"' % sys.argv[1], 'version = "%s.99"' % sys.argv[1].rsplit('.', 1)[0], 1))
+          PY
+          pack two
+      - name: the programs of the older versions
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir old-main old-release
+          case "$RUNNER_OS" in
+            Windows)
+              gh run download "$OLD_MAIN_RUN" -n windows-x64 -D old-main
+              (cd old-main && 7z x ./*.zip >/dev/null)
+              gh release download "$OLD_RELEASE" -p '*windows-x64.zip' -D old-release
+              (cd old-release && 7z x ./*.zip >/dev/null) ;;
+            macOS)
+              gh run download "$OLD_MAIN_RUN" -n macos-package -D old-main
+              hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$RUNNER_TEMP/dmg" "$(find old-main -name '*.dmg')"
+              cp -R dmg/Atelier.app old-main/
+              hdiutil detach -quiet "$RUNNER_TEMP/dmg" ;;
+            Linux)
+              gh run download "$OLD_MAIN_RUN" -n linux-packages-x86_64 -D old-main
+              tar -xzf "$(find old-main -name '*.tar.gz')" -C old-main ;;
+          esac
+          find old-main old-release -type f -size +1M
+          main="$(find "$PWD/old-main" -type f \( -name atelier -o -name atelier.exe \) | head -1)"
+          release="$(find "$PWD/old-release" -type f -name copilot-canvas.exe | head -1)" # rename:keep
+          echo "OLD_MAIN=$main" >> "$GITHUB_ENV"
+          echo "OLD=${release:-$main}" >> "$GITHUB_ENV"
+          echo "HAS_RELEASE=${release:+yes}" >> "$GITHUB_ENV"
+      - name: a user manager of systemd
+        if: runner.os == 'Linux'
+        run: |
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          for i in $(seq 1 40); do systemctl --user show-environment >/dev/null 2>&1 && break; sleep 0.5; done
+      - name: files of the newest main, and the way back
+        if: ${{ !cancelled() && env.OLD_MAIN != '' }}
+        timeout-minutes: 15
+        run: '"$RUNNER_TEMP"/atelier --home "$RUNNER_TEMP/probe" selftest update --part files --old "$OLD_MAIN"'
+      - name: files of the newest release, and the way back
+        if: ${{ !cancelled() && env.HAS_RELEASE != '' }}
+        timeout-minutes: 15
+        run: '"$RUNNER_TEMP"/atelier --home "$RUNNER_TEMP/probe" selftest update --part files --old "$OLD"'
+      - name: the names from before the rename
+        if: ${{ !cancelled() && env.OLD != '' }}
+        timeout-minutes: 15
+        run: '"$RUNNER_TEMP"/atelier --home "$RUNNER_TEMP/probe" selftest update --part names --old "$OLD"'
+      - name: an update of the installed package while a worker runs
+        if: ${{ !cancelled() && env.OLD_MAIN != '' }}
+        timeout-minutes: 25
+        run: |
+          cd "$RUNNER_TEMP"
+          app="$RUNNER_TEMP/installed"
+          mkdir -p "$app"
+          case "$RUNNER_OS" in
+            Windows)
+              app="$(cygpath -w "$app")"; from="$(cygpath -w "$RUNNER_TEMP")"
+              script="$from\\install.ps1"; program="$app\\atelier.exe"
+              install() { printf '%s\n' "\$ErrorActionPreference = 'Stop'" "Expand-Archive -Force -Path '$from\\$1\\atelier.zip' -DestinationPath '$app'" > install.ps1; }
+              run() { powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1; } ;;
+            macOS)
+              script="$PWD/install.sh"; program="$app/Atelier.app/Contents/MacOS/atelier"
+              install() { printf '%s\n' 'set -eu' "mkdir -p '$PWD/dmg'" "hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint '$PWD/dmg' $PWD/$1/*.dmg" "rm -rf '$app/Atelier.app'" "cp -R '$PWD/dmg/Atelier.app' '$app/'" "hdiutil detach -quiet '$PWD/dmg'" > install.sh; }
+              run() { bash install.sh; } ;;
+            Linux)
+              script="$PWD/install.sh"; program="$app/bin/atelier"
+              install() { printf '%s\n' 'set -eu' "rm -rf '$PWD/unpacked'" "mkdir '$PWD/unpacked'" "tar -xzf $PWD/$1/*.tar.gz -C '$PWD/unpacked'" "PREFIX='$app' '$PWD'/unpacked/*/install.sh" > install.sh; }
+              run() { bash install.sh; } ;;
+          esac
+          install one
+          run
+          "$program" --version
+          install two
+          ./atelier --home "$RUNNER_TEMP/probe" selftest update --part package --app "$program" --install "$script"
+          "$program" --version
 
   linux:
     if: contains(github.event.head_commit.message, '[linux]')
