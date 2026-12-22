@@ -527,14 +527,19 @@ impl App {
     /// goes with the box that shows it, wherever its own place is: into the
     /// tile with its session, or drawn with it.
     fn conceal_in_groups(&self, concealed: &mut HashMap<String, Conceal>) {
-        let level = self.level_conceals();
-        if level.is_empty() {
+        let shown_by = self.shown_by();
+        if shown_by.is_empty() {
             return;
         }
-        for node in &self.doc.nodes {
-            let shown_by = concealed.get(&node.id).map_or(node.id.as_str(), Conceal::root);
-            if let Some(group) = level.get(shown_by) {
-                concealed.insert(node.id.clone(), Conceal::Group(group.clone()));
+        // Few boxes are in a deck or hidden: only those ask for the box that shows them.
+        let places: HashMap<&str, usize> = if concealed.is_empty() { HashMap::new() } else { self.doc.nodes.iter().enumerate().map(|(i, n)| (n.id.as_str(), i)).collect() };
+        for (i, node) in self.doc.nodes.iter().enumerate() {
+            let at = match concealed.get(&node.id) {
+                Some(by) if !places.is_empty() => places.get(by.root()).copied(),
+                _ => Some(i),
+            };
+            if let Some(group) = at.and_then(|at| shown_by[at]) {
+                concealed.insert(node.id.clone(), Conceal::Group(group.to_owned()));
             }
         }
     }

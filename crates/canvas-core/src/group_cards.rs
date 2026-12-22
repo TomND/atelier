@@ -188,6 +188,9 @@ struct Line {
 /// One line of a text from a file or a program: no control characters, and
 /// never longer than a card can be wide.
 fn clean(text: &str) -> String {
+    if text.len() <= 400 && !text.chars().any(|c| c != ' ' && (c.is_whitespace() || c.is_control())) {
+        return text.trim().to_owned();
+    }
     text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control()).take(400).collect::<String>().trim().to_owned()
 }
 
@@ -886,7 +889,6 @@ impl App {
         if self.demo || self.doc.groups.is_empty() || !self.any_old_use(now) {
             return HashMap::new();
         }
-        let by_node = self.doc.groups_by_node();
         // Each group's newest use; a use counts for the groups around it too.
         let mut used: HashMap<String, u64> = HashMap::new();
         let mut count = |group: &Group, at: u64| {
@@ -897,8 +899,8 @@ impl App {
         };
         // (First each group's own boxes: there are many, and few groups.)
         let (by_id, mut own) = (self.by_id(), HashMap::<&str, (&Group, u64)>::new());
-        for node in &self.doc.nodes {
-            if let (Some(group), Some(at)) = (by_node.get(node.id.as_str()), self.last_use(node, &by_id)) {
+        for (node, group) in self.boxes_in_groups() {
+            if let Some(at) = self.last_use(node, &by_id) {
                 let last = own.entry(&group.id).or_insert((group, at));
                 last.1 = last.1.max(at);
             }
@@ -918,8 +920,7 @@ impl App {
             return resting;
         }
         // Whatever works, runs or has an open terminal keeps its groups awake.
-        for node in &self.doc.nodes {
-            let Some(group) = by_node.get(node.id.as_str()) else { continue };
+        for (node, group) in self.boxes_in_groups() {
             let around = self.with_groups_around(group);
             if around.iter().any(|g| resting.contains_key(&g.id)) && (self.owned_alive(&node.id) || matches!(self.node_status_by(node, |id| by_id.get(id).copied()), Status::Working | Status::Running | Status::Preparing | Status::Resuming | Status::External)) {
                 for g in around {
@@ -963,17 +964,17 @@ impl App {
         if level == Level::Middle && resting.is_empty() && !self.doc.groups.iter().any(|g| self.is_factory(&g.id)) {
             return Vec::new();
         }
-        let by_node = self.doc.groups_by_node();
         let framed = self.framed_groups();
         let offset = self.drag_offset();
         let (_, dragged) = crate::ui_canvas::dragged(self);
         let area = self.layout.canvas;
+        // One look for each group, not for each box: there are many boxes.
+        let around: HashMap<&str, &Group> = if level == Level::Middle { self.doc.groups.iter().filter_map(|g| Some((g.id.as_str(), self.factory_around(g)?))).collect() } else { HashMap::new() };
         // The boxes each card stands for.
         let mut boxes: HashMap<&str, Vec<&Node>> = HashMap::new();
         let by_id = self.by_id();
-        for node in &self.doc.nodes {
-            let Some(own) = by_node.get(node.id.as_str()) else { continue };
-            let group = if level == Level::Middle { self.factory_around(own).unwrap_or(own) } else { own };
+        for (node, own) in self.boxes_in_groups() {
+            let group = around.get(own.id.as_str()).copied().unwrap_or(own);
             boxes.entry(&group.id).or_default().push(node);
         }
         let mut groups: Vec<&Group> = self.doc.groups.iter().filter(|g| !framed.contains(&g.id)).collect();
