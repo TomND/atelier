@@ -363,7 +363,7 @@ pub fn board_menu(app: &mut App, board: &str, at: (u16, u16)) {
     // Where *Start a session on this…* runs its sessions (only with a VM pack).
     if app.bus.vm.is_some() {
         let label = if policy.start_on_vm { format!("Sessions start on: {} VM", crate::vms::VM_GLYPH) } else { "Sessions start on: this machine".to_owned() };
-        items.insert(6, item(&label, "switch", set_policy(AgentPolicy { start_on_vm: !policy.start_on_vm, ..policy }), top));
+        items.insert(5, item(&label, "switch", set_policy(AgentPolicy { start_on_vm: !policy.start_on_vm, ..policy }), top));
     }
     app.tasks.board = Some(book(app).and_then(|bk| bk.root(board)).map_or(b.id.clone(), |r| r.id.clone()));
     app.open_menu(at.0, at.1, (b.name.clone(), items));

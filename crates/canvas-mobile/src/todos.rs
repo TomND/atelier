@@ -9,7 +9,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use canvas_model::doc::{Doc, NodeKind};
-use canvas_model::todos::{self, Actor, AddPolicy, BoardView, Ctx, LogKind, Need, NewTodo, Priority, Status, Todo, TodoBook, TodoOp, TodoType, TodoUpdate};
+use canvas_model::todos::{self, Actor, AddPolicy, BoardView, Ctx, LogKind, Need, NewTodo, Priority, Shown, Status, Todo, TodoBook, TodoOp, TodoType, TodoUpdate};
 use canvas_model::{notebook, report_html};
 
 use crate::model::{
@@ -137,7 +137,7 @@ impl Canvas<'_> {
     pub fn ctx(&self, now: u64) -> Ctx {
         let live: BTreeSet<String> = self.doc.nodes.iter().filter(|n| n.kind == NodeKind::Session && !self.gone(&n.id)).map(|n| n.id.clone()).collect();
         let sessions = self.doc.nodes.iter().filter(|n| n.kind == NodeKind::Session).map(|n| (n.id.clone(), n.name.clone())).collect();
-        Ctx { now, group: None, groups: self.doc.groups.iter().map(|g| (g.id.clone(), g.name.clone())).collect(), live: Some(live), sessions }
+        Ctx { now, group: None, groups: self.doc.groups.iter().map(|g| (g.id.clone(), g.name.clone())).collect(), live: Some(live), sessions, ..Default::default() }
     }
 
     /// An actor's name: a session's box name on this canvas, else its label.
@@ -222,7 +222,7 @@ fn board(view: &BoardView) -> TodoBoardItem {
 }
 
 /// The boards, the todos and what waits for you (`book`: none until the service sends it).
-pub fn overview(book: Option<&TodoBook>, canvas: &Canvas) -> TodosOverview {
+pub fn overview(book: Option<&TodoBook>, canvas: &Canvas, now: u64) -> TodosOverview {
     let Some(book) = book else {
         return TodosOverview { loaded: false, boards: Vec::new(), todos: Vec::new(), needs_you: Vec::new(), ready: Vec::new(), claimed: Vec::new(), groups: Vec::new() };
     };
@@ -230,9 +230,9 @@ pub fn overview(book: Option<&TodoBook>, canvas: &Canvas) -> TodosOverview {
     claimed.sort_by_key(|t| std::cmp::Reverse(t.claimed_by.as_ref().map_or(0, |c| c.ms)));
     TodosOverview {
         loaded: true,
-        boards: book.boards.iter().filter(|b| b.parent.is_none()).filter_map(|b| book.board_view(&b.id)).map(|v| board(&v)).collect(),
+        boards: book.boards.iter().filter(|b| b.parent.is_none()).filter_map(|b| book.board_view(&b.id, Shown::All)).map(|v| board(&v)).collect(),
         todos: book.todos.iter().map(|t| item(book, t, canvas)).collect(),
-        needs_you: book.needs_you(|s| canvas.gone(s)).into_iter().map(|n| TodoNeedItem { need: n.need.into(), todo: item(book, n.todo, canvas) }).collect(),
+        needs_you: book.needs_you(now, |s| canvas.gone(s)).into_iter().map(|n| TodoNeedItem { need: n.need.into(), todo: item(book, n.todo, canvas) }).collect(),
         ready: book.ready(None).into_iter().map(|t| t.id.clone()).collect(),
         claimed: claimed.into_iter().map(|t| t.id.clone()).collect(),
         groups: canvas
@@ -441,7 +441,7 @@ mod tests {
     #[test]
     fn the_book_becomes_boards_with_lanes_and_cards_with_their_badges() {
         let (book, doc) = (todos::demo_book(), doc());
-        let overview = overview(Some(&book), &canvas(&doc));
+        let overview = overview(Some(&book), &canvas(&doc), 5);
         assert!(overview.loaded);
         assert_eq!(overview.boards.iter().map(|b| (b.name.as_str(), b.prefix.as_str())).collect::<Vec<_>>(), [("Canvas App", "WI"), ("Decomps", "DEC")], "sub-boards are swimlanes");
         let decomps = &overview.boards[1];

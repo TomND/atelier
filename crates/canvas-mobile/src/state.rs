@@ -615,7 +615,7 @@ impl State {
 
     /// The todo boards (the service's book with this phone's changes it does not have yet on top).
     pub fn todos_overview(&self, now: u64) -> TodosOverview {
-        crate::todos::overview(self.bus.todos.as_ref(), &self.todo_canvas(now))
+        crate::todos::overview(self.bus.todos.as_ref(), &self.todo_canvas(now), now)
     }
 
     pub fn todo_detail(&self, id: &str, now: u64) -> Option<TodoDetail> {
