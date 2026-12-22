@@ -713,6 +713,9 @@ fn demo_shots(shots: &mut Shots) -> Result<()> {
     ui.send(&crate::selftest::ctrl_digit(3))?;
     // Slot 1 of the activity bar: this space's sidebar (the inbox stayed in its slot).
     ui.send(b"\x1b1")?;
+    ui.wait("People", Duration::from_secs(10), |t| t.contains("☑ TASKS") && t.contains("1 People") && t.contains("The canvas feels light"))?;
+    shots.shot(&ui, "tasks-people", &|_: &GuiDriver| vec![status_figures()]);
+    ui.send(b"2")?;
     ui.wait("the demo boards", Duration::from_secs(10), |t| t.contains("☑ TASKS") && t.contains("Canvas App · WI") && t.contains("WI-006"))?;
     shots.shot(&ui, "tasks-board", &|_: &GuiDriver| vec![status_figures()]);
     let root = sb.instance.home.join("notebook");

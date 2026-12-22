@@ -6,7 +6,8 @@
 //! the stand-in answers the canvas's read-only commands from it in the real
 //! CLIs' JSON shapes and appends every call to `calls.log`. Anything else (a
 //! comment, a vote, a merge) is refused and logged as `REFUSED`, so a test
-//! notices a mutation. It never touches a network.
+//! notices a mutation. Issues of the ticket source: `fake_issues.rs`. It never
+//! touches a network.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -168,6 +169,13 @@ fn gh(dir: &Path, args: &[String]) -> Result<String> {
                 "reviewDecision": "", "author": { "login": f.author }, "comments": comments, "reviews": reviews, "statusCheckRollup": checks,
             })
             .to_string())
+        }
+        ["api", "--include", "--method", method, path, rest @ ..] => {
+            let mut body = String::new();
+            if rest.ends_with(&["--input", "-"]) {
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut body)?;
+            }
+            crate::fake_issues::answer(dir, method, path, &body)
         }
         ["api", rest @ ..] if rest.iter().any(|a| a.contains("/pulls/") && a.contains("/comments")) => {
             let path = rest.iter().find(|a| a.contains("/pulls/")).expect("checked");

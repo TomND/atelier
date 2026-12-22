@@ -1,0 +1,71 @@
+# factory-middle (150x40 cells)
+## cells (the TUI screen)
+ ◆ Atelier   ◫  ✎  ☑  ◈    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   Show all nodes   −   +   M   ?   ⏻ Quit                 6 sessions
+    SESSIONS                     │▌ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+▌▤  / filter…                    │
+                                 │  ┌╌ ▣ Paint app · 4 ╌╌╌╌╌ ⟲ + passive ╌ ✎ Set folder… ╌ ☑ + ╌╌┐ ·  ┌╌ ▣ Operations · 1 ╌╌╌ ✎+ ╌╌┐·  ·  ·  ·  ·  ·
+ ◷  ▾ ▣ Paint app              4 │  ╎ ◆ 3 need you · Write 2/2 · Check 1/1                       ╎    ╎ ■ Shell                    ╎
+      ◧ Set folder…              │  ╎ Faster start  ● Cache the fonts 5m  ● Measure 2m           ╎ ·  ╎ stopped         ·  ·  ·  · ╎·  ·  ·  ·  ·  ·
+ ⧉    ⟲ Passive: none · + add…   │  ╎ Brushes feel right  ● Pressure curve 41m                   ╎    ╎                            ╎
+      ■ Lead                     │  ╎ ↻ ✓ 1 on time · ◔ 1 late                                   ╎ ·  ╎  ·  ·  ·  ·  ·  ·  ·  ·  · ╎·  ·  ·  ·  ·  ·
+ ⌁    ■ Writer                   │  ╎ Sessions  ○ Lead · quiet                                   ╎    ╎                            ╎
+      ■ Tester                   │  ╎           ○ Writer · quiet                                 ╎ ·  ╎  ·  ·  ·  ·  ·  ·  ·  ·  · ╎·  ·  ·  ·  ·  ·
+ ✦    ■ Notes                    │  ╎           ○ Tester · quiet                                 ╎    ╎                            ╎
+    ▾ ▣ Operations             1 │  ╎           ○ Notes · quiet                                  ╎ ·  ╎  ·  ·  ·  ·  ·  ·  ·  ·  · ╎·  ·  ·  ·  ·  ·
+ ◈    ◧ Set folder…              │  ╎ ≡ 38 finished                                              ╎    ╎                            ╎
+      ⟲ Passive: none · + add…   │  ╎                                                            ╎ ·  ╎  ·  ·  ·  ·  ·  ·  ·  ·  · ╎·  ·  ·  ·  ·  ·
+ ⇄    ■ Shell                    │  ╎                                                            ╎    ╎                            ╎
+    ── Ungrouped (1)             │  ╎                                                            ╎ ·  ╎  ·  ·  ·  ·  ·  ·  ·  ·  · ╎·  ·  ·  ·  ·  ·
+ ≡  ■ Loose                      │  ╎                                                            ╎    ╎                            ╎
+                                 │  ╎                                                            ╎ ·  ╎  ·  ·  ·  ·  ·  ·  ·  ·  · ╎·  ·  ·  ·  ·  ·
+ ✉                               │  ╎                                                            ╎    ╎                            ╎
+                                 │  └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌◢ ·  └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌◢·  ·  ·  ·  ·  ·
+                                 │
+                                 │  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                 │
+                                 │  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · ■ Loose         ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                 │                                                                      stopped
+                                 │  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                 │
+                                 │  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                 │
+                                 │  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                 │
+                                 │  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                 │
+                                 │  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                 │
+                                 │  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                 │
+                                 │  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                 │
+ click view · double-click/Enter start · ] [ or Ctrl+F6 recent · drag move · empty-drag pan · Shift/right-drag select · wheel pan · Alt+wheel zoom ·…
+## gpu view model
+view cursor=none modal=none banner=None
+canvas area=34,1 116x38 origin=-4,-4 scale=0.5 grid=true tick=0 empty=false
+group g-paint "Paint app" icon=▣ members=4 rect=0,0 124x34 color=#56b4e9 style=[fg #56b4e9 +DIM] selected=false drop_target=false automations=false folder=false
+  chip " ⟲ + passive " action=Visual(GroupPassives("g-paint")) rect=48,0 26x2 fixed=true lit=false
+  chip " ✎ Set folder… " action=Notebook(LinkFolder("g-paint")) rect=76,0 30x2 fixed=true lit=false
+  chip " ☑ + " action=Tasks(LinkBoards("g-paint")) rect=108,0 10x2 fixed=true lit=false
+group g-ops "Operations" icon=▣ members=1 rect=132,0 60x34 color=#56b4e9 style=[fg #56b4e9 +DIM] selected=false drop_target=false automations=false folder=false
+  chip " ⟲+ " action=Visual(GroupPassives("g-ops")) rect=158,0 8x2 fixed=true lit=false
+  chip " ✎+ " action=Notebook(LinkFolder("g-ops")) rect=168,0 8x2 fixed=true lit=false
+  chip " ☑+ " action=Tasks(LinkBoards("g-ops")) rect=178,0 8x2 fixed=true lit=false
+card g-paint Frame rect=0,0 124x34
+  row "◆ 3 need you · Write 2/2 · Check 1/1" action=Some(OpenWorks { factory: "paint", target: None })
+  row "Faster start  ● Cache the fonts 5m  ● Measure 2m" action=Some(OpenWorks { factory: "paint", target: Goal { id: "PA-0" } })
+  row "Brushes feel right  ● Pressure curve 41m" action=Some(OpenWorks { factory: "paint", target: Goal { id: "PA-1" } })
+  row "↻ ✓ 1 on time · ◔ 1 late" action=Some(OpenWorks { factory: "paint", target: Loop { id: "ideas" } })
+  row "Sessions  ○ Lead · quiet" action=Some(Open("Lead"))
+  row "          ○ Writer · quiet" action=Some(Open("Writer"))
+  row "          ○ Tester · quiet" action=Some(Open("Tester"))
+  row "          ○ Notes · quiet" action=Some(Open("Notes"))
+  row "≡ 38 finished" action=Some(OpenWorks { factory: "paint", target: None })
+box Shell Session rect=136,3 30x4 prefix="" name="Shell"
+  status=Stopped icon="■" label="stopped" line="■ stopped" subtitle="canvas" elsewhere=false every=None mailbox=0
+  border=Round border_style=[fg #c9d1d9 +DIM] fill=#161b22 attention=none name_style=[fg #c9d1d9] line_style=[fg #585e66]
+  selected=false focused_term=false active=false
+box Loose Session rect=136,40 30x4 prefix="" name="Loose"
+  status=Stopped icon="■" label="stopped" line="■ stopped" subtitle="canvas" elsewhere=false every=None mailbox=0
+  border=Round border_style=[fg #c9d1d9 +DIM] fill=#161b22 attention=none name_style=[fg #c9d1d9] line_style=[fg #585e66]
+  selected=false focused_term=false active=false

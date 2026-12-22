@@ -1,6 +1,7 @@
 ﻿//! The Tasks space (docs/NOTEBOOK-TASKS.md, "Tasks space UI"): its sidebar
-//! (needs you, ready, claimed by sessions, the boards), the todo canvas
-//! (board frames with columns, swimlanes and cards at three zoom levels)
+//! (needs you, ready, claimed by sessions, the boards), its four views
+//! ([`View`]: People, Agents, Intake, Sources; Agents is the todo canvas:
+//! board frames with columns, swimlanes and cards at three zoom levels)
 //! and a todo's details, plus what the session canvas shows of the todos
 //! (a group's chip counts, a session's `☑ DEC-031` badge).
 //!
@@ -28,7 +29,8 @@
 
 use std::sync::OnceLock;
 
-use canvas_model::todos::{Status, TodoBook, TodoOp, TodoType};
+use canvas_model::todos::{Level, Status, TodoBook, TodoOp, TodoType};
+use canvas_model::works::sources::SourceOp;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
@@ -45,20 +47,36 @@ mod canvas;
 mod detail;
 mod flows;
 mod forms;
+mod intake;
 pub mod layout;
+pub mod people;
 mod side;
+mod sources;
+pub mod views;
 #[cfg(test)]
 pub(crate) mod tests;
 
 pub use book::{apply, book, receive, refused, session_gone, type_color, type_glyph};
 pub use canvas_model::todos::TodoCounts;
-pub use forms::{Ask, Checks, ChecksFor, NewTodoForm, Prompt};
+pub use forms::{Ask, Checks, ChecksFor, ConnectForm, NewText, NewTodoForm, Picker, Prompt};
+pub use intake::NOT_NOW_DAYS;
+pub use sources::{TicketText, Tickets};
+pub use views::{Pick, View};
+pub(crate) use sources::answered;
 
 /// This window's Tasks space (`App::tasks`).
 #[derive(Clone, Debug)]
 pub struct State {
     /// The place last opened.
     pub target: Option<NavTarget>,
+    /// Which of the four views shows (a book without levels: only the board).
+    pub view: View,
+    /// Agents shows only the steps that have no parent.
+    pub orphans: bool,
+    /// Agents shows only the steps in review that wait for nobody.
+    pub stuck: bool,
+    /// People shows what is done.
+    pub people_done: bool,
     /// The selected todo (its card is lit; arrows move from it).
     pub selected: Option<String>,
     /// The selected column of a swimlane: (lane board id, status); `N` adds there.
@@ -80,6 +98,22 @@ pub struct State {
     /// The highlighted sidebar row (keyboard), among its selectable rows.
     pub side_sel: usize,
     pub detail_scroll: u16,
+    /// The first line of the list that shows (People, Intake, Sources).
+    pub list_scroll: usize,
+    /// Bring the selected row into view at the next drawing.
+    pub(crate) list_follow: bool,
+    /// The rows of that list as last drawn.
+    pub(crate) picks: Vec<Pick>,
+    /// The selected source or ticket.
+    pub(crate) source_pick: Option<Pick>,
+    /// The tickets that show, and their source.
+    pub tickets: Option<(String, Tickets)>,
+    /// Requests of the Sources view the service has not answered yet.
+    pub(crate) source_requests: Vec<String>,
+    /// How far the text of the open dialog scrolls, as last drawn.
+    pub(crate) text_end: usize,
+    /// The main area without the tab bar, as last drawn.
+    pub(crate) body_rect: Rect,
     /// The press being dragged in the todo canvas.
     pub(crate) press: Option<canvas::Press>,
     /// A card or board to bring into view at the next drawing.
@@ -112,6 +146,10 @@ impl Default for State {
     fn default() -> Self {
         State {
             target: None,
+            view: View::default(),
+            orphans: false,
+            stuck: false,
+            people_done: false,
             selected: None,
             cell: None,
             board: None,
@@ -124,6 +162,14 @@ impl Default for State {
             side_scroll: 0,
             side_sel: 0,
             detail_scroll: 0,
+            list_scroll: 0,
+            list_follow: false,
+            picks: Vec::new(),
+            source_pick: None,
+            tickets: None,
+            source_requests: Vec::new(),
+            text_end: 0,
+            body_rect: Rect::default(),
             press: None,
             reveal: None,
             scene: layout::Scene::default(),
@@ -203,6 +249,47 @@ pub enum Action {
     /// A quick look at a card.
     Peek(String),
     CloseDetail,
+    /// One of the four views.
+    Show(View),
+    /// Agents: only the steps without a parent, or all.
+    Orphans(bool),
+    /// Agents: only the steps in review that wait for nobody, or all.
+    Stuck(bool),
+    /// People: what is done, or not.
+    ShowDone(bool),
+    /// *Accept as done*: your verdict on a result.
+    Accept(String),
+    /// *Not right…*: asks what is not right.
+    NotRight(String),
+    /// Picks the goal of a request, or what a step is for.
+    ChangeGoal(String),
+    /// The form for a request (under a goal), or a goal.
+    NewRequest(Option<String>),
+    NewGoal,
+    SetLevel(String, Level),
+    /// Accepts a proposal, as another level if given; a step without a
+    /// parent asks for one.
+    AcceptAs { id: String, level: Option<Level> },
+    AcceptUnder { id: String, level: Option<Level>, parent: Option<String> },
+    /// Picks the request or goal that a proposal joins.
+    MergeInto(String),
+    /// Hides a proposal for [`NOT_NOW_DAYS`].
+    NotNow(String),
+    /// Of a book from before levels: the labels of your asks.
+    PickLabels,
+    KeepAsSteps(Vec<String>),
+    /// Asks the service to change or check a source.
+    Source(SourceOp),
+    /// Shows or hides a source's tickets.
+    Tickets(String),
+    /// A ticket's new text beside the one that its request keeps.
+    NewText { source: String, key: String },
+    /// A question about a ticket (the key of the ask), to answer.
+    Question(String),
+    ConnectSource,
+    /// Sends results back to a source, or stops it (on: asks first).
+    SendBack { source: String, on: bool },
+    RemoveSource(String),
 }
 
 /// Click targets the module registers (`dialogs::Hit::Tasks`).
@@ -216,6 +303,8 @@ pub enum Hit {
     Do(Action),
     /// The sidebar's filter field.
     Filter,
+    /// A row of People, Intake or Sources (left: select it; right: a todo's menu).
+    Pick(Pick),
 }
 
 /// The module's dialogs (`Modal::Tasks`).
@@ -233,6 +322,12 @@ pub enum Dialog {
     Body { id: String },
     /// Space on a card: a quick look.
     Peek { id: String },
+    /// One of a list, filtered while you type.
+    Pick(Picker),
+    /// A new source.
+    Connect(ConnectForm),
+    /// A ticket's new text: take it, or keep the accepted one.
+    NewText(NewText),
 }
 
 /// Runs a command. Jumps go through `app.navigate`, which records the
@@ -258,6 +353,14 @@ pub fn click(app: &mut App, hit: Hit, mouse: MouseEvent) {
         Hit::Board(id) => flows::show_board(app, &id),
         Hit::Do(_) if right => {}
         Hit::Do(action) => run(app, action),
+        Hit::Pick(pick) => {
+            app.set_focus(Focus::Canvas);
+            let todo = if let Pick::Todo(id) = &pick { Some(id.clone()) } else { None };
+            views::pick(app, pick, true);
+            if let Some(id) = todo.filter(|_| right) {
+                flows::todo_menu(app, &id, (mouse.column, mouse.row));
+            }
+        }
         Hit::Filter => {
             app.tasks.filter_active = true;
             app.set_focus(Focus::Sidebar);
@@ -293,9 +396,9 @@ pub fn draw_side(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u1
     side::draw(app, buf, area)
 }
 
-/// The main area: the todo canvas.
+/// The main area: the tab bar and the view that shows.
 pub fn draw_main(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
-    canvas::draw(app, buf, area)
+    views::draw(app, buf, area)
 }
 
 /// The right pane when no terminals or details take it: the selected
@@ -339,7 +442,7 @@ pub fn on_key(app: &mut App, key: KeyEvent) -> bool {
     if app.focus != Focus::Sidebar {
         app.tasks.filter_active = false;
     }
-    let handled = if app.tasks.filter_active { side::filter_key(app, key) } else if app.focus == Focus::Sidebar { side::key(app, key) } else { canvas::key(app, key) };
+    let handled = if app.tasks.filter_active { side::filter_key(app, key) } else if app.focus == Focus::Sidebar { side::key(app, key) } else { views::key(app, key) };
     if handled {
         app.needs_draw = true;
     }
@@ -367,22 +470,28 @@ pub fn on_mouse(app: &mut App, mouse: MouseEvent) {
         }
         return;
     }
-    canvas::mouse(app, mouse);
+    if views::board_shows(app) {
+        canvas::mouse(app, mouse);
+    } else {
+        views::mouse(app, mouse);
+    }
 }
 
 /// The todo canvas (not the sidebar or the details) is at `(x, y)`.
 pub(crate) fn board_at(app: &App, x: u16, y: u16) -> bool {
     let inside = |r| crate::paint::rect_contains(r, x, y);
-    !inside(app.layout.sidebar) && !inside(app.layout.terms) && inside(app.layout.canvas)
+    views::board_shows(app) && !inside(app.layout.sidebar) && !inside(app.layout.terms) && inside(app.tasks.body_rect)
 }
 
-/// A trackpad's scroll by whole `rows` (positive: down) of the sidebar or
-/// the details at `(x, y)` (the board pans: [`pan_board`]).
+/// A trackpad's scroll by whole `rows` (positive: down) of the sidebar, the
+/// details or the list that shows at `(x, y)` (the board pans: [`pan_board`]).
 pub(crate) fn scroll(app: &mut App, x: u16, y: u16, rows: i32) {
     if crate::paint::rect_contains(app.layout.sidebar, x, y) {
         side::scroll(app, rows);
     } else if crate::paint::rect_contains(app.layout.terms, x, y) {
         detail::scroll(app, rows);
+    } else if !views::board_shows(app) && crate::paint::rect_contains(app.tasks.body_rect, x, y) {
+        views::scroll(app, rows);
     }
 }
 
@@ -437,8 +546,9 @@ pub fn goto_items(app: &App) -> Vec<GoItem> {
 pub fn current_target(app: &App) -> NavTarget {
     match (&app.tasks.selected, &app.tasks.board) {
         (Some(id), _) => NavTarget::Todo(id.clone()),
-        (None, Some(board)) => NavTarget::Board(board.clone()),
-        (None, None) => NavTarget::None,
+        // A list has no board of its own: going back to it changes nothing.
+        (None, Some(board)) if views::board_shows(app) => NavTarget::Board(board.clone()),
+        (None, _) => NavTarget::None,
     }
 }
 

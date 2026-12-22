@@ -419,7 +419,7 @@ defaults:
 | `ClientPrefs` | `space` (`notebook` or `tasks`; absent: the canvas) | — (the client's own file) |
 | `Request` / `Response` | the ten notebook requests and their answers, appended at the end of the enums; `NotebookList::root` and `NoteWrite::base` may be left out (`None`) | answers "does not support this request (update it)"; the explorer says the notebook is not available |
 | `ClientMsg::Bus` | `{"action": "todos", "op": <TodoOp>}` from windows and phones (`todos::client_action`), applied at once (not on the bus loop's next pass) as you; then every client gets the new book. A refusal goes back to that client only, as `ServiceMsg::Error { id: None, message: "Todo change refused: …" }` followed by the book as it is (its optimistic change is undone); an operation the service cannot read is refused the same way | ignores unknown actions |
-| bus inbox | requests `{"type": "canvas.todo", "source": <session>, "data": {"op": …, "request": <uuid>, "bot": <automation>}}` (`atelier todo …`), intercepted by the bus loop, never routed to agents, applied as their sender; a session not on the routed canvas is refused | routes it as an ordinary event nobody subscribes to; the command then says the change is handed over |
+| bus inbox | requests `{"type": "canvas.todo", "source": <session>, "data": {"op": …, "request": <uuid>, "bot": <automation>, "via": {"as_me": <bool>, "cwd": <folder>, "terminal": <bool>}}}` (`atelier todo …`; without `via`: a command without a name), intercepted by the bus loop, never routed to agents, applied as their sender; a session not on the routed canvas is refused | routes it as an ordinary event nobody subscribes to; the command then says the change is handed over |
 | `<home>/bus/answers/<request>.json` | `{ok, message, state: "applied" \| "refused", data}`; `data` is the `--format json` answer (`{"schemaVersion": 1, "kind": "todo-change", "ok", "message", "warnings", "id", "created", "changed"}` plus the `todo` or `board` it names). `data` is optional: `pr` and `review` answers leave it out | — |
 | `ServiceMsg::Bus` (`bus::Snapshot`) | `todos`: the routed canvas's whole `TodoBook` | absent from older services and while the routed canvas has no id: Tasks shows "Waiting for the todo boards from the service…" |
 
@@ -440,8 +440,8 @@ written back (`passive::BusOp`): one that arrives while a pass runs is never
 overwritten, and mail discarded meanwhile is never typed in (only the messages
 there when you discarded them go: one queued later stays).
 | `TodoOp` | `edit_check` (`{id, index, text}`: rewords a checklist item, its tick kept; anyone) and `remove_check` (`{id, index}`: people only), appended at the end, sent by the phone | a service of an older build answers "Todo change not understood by the service … restart the service after updating" with the book as it is: the phone's toast says so and its change is undone |
-| bus events | `todo.created`, `todo.proposed`, `todo.accepted`, `todo.status`, `todo.claimed`, `todo.submitted`, `todo.done` (data: `id`, `title`, `type`, `priority`, `status`, `board`, `board_name`, `by`, `by_session`, and `from`, `to`, `why`, `resolution`, `pr`, `for`, `for_session` where they apply) in the first canvas group linked to the board (else its parent's), from the actor's session (so never back to it), with the canvas id and the request's hop | ordinary events |
-| group catalog | `events.yaml` gains the seven `todo.*` entries (below) | — |
+| bus events | `todo.created`, `todo.proposed`, `todo.accepted`, `todo.status`, `todo.claimed`, `todo.submitted`, `todo.verdict`, `todo.done` (data: `id`, `title`, `type`, `priority`, `status`, `board`, `board_name`, `by`, `by_session`, and `from`, `to`, `why`, `resolution`, `pr`, `for`, `for_session` where they apply) in the first canvas group linked to the board (else its parent's), from the actor's session (so never back to it), with the canvas id and the request's hop | ordinary events |
+| group catalog | `events.yaml` gains the eight `todo.*` entries (below) | — |
 
 **The hub.** The service holds the routed canvas's book, read from
 `<home>/canvas-agents/<canvas id>/todos/book.json` when that canvas is
@@ -464,9 +464,56 @@ requests with their sender and hop.
 
 **Merged pull requests.** A `pr.merged` event that came from the service
 itself (the PR monitor, a session's history), never from an inbox file,
-finishes the todos linked to that pull request that are in progress or in
+finishes the steps linked to that pull request that are in progress or in
 review: `TodoOp::Done` as the bot "pull request merged", the link matched by
-the pull request's key.
+the pull request's key. A request or a step that the person judges goes to In
+review with the proof instead. A step with more linked pull requests waits
+until none of them is open or unknown. A merge that the todo already carries as
+a checked proof is not used again: a person who said "not right" or reopened
+the todo is not overruled. A step in review whose only pull requests were
+closed without a merge is marked as blocked with that reason; the mark goes
+when one is opened again.
+
+**Who decides.** `Ctx::via` says where an operation comes from: `Window`,
+`Command { as_me }` or `Service`; the service sets it, never the sender's
+word alone (`as_me` from a session or an automation is refused). The rules
+are in one place, `todos/rules.rs`, and `TodoBook::apply` runs them for
+every operation, import, merge and bulk change included; windows run the same
+code only to show the result early. `Ctx::facts` has what the service looked
+up for the proofs of an operation (files that exist, merged pull requests):
+a proof says "checked by Atelier" only from there. A pull request counts as
+not merged only when the PR monitor asked its host in the last 60 seconds;
+with an older answer the proof waits for the next one. A link to a pull
+request is a proof of the kind `pr`, whatever kind was given.
+
+**Words from outside** (`todos/outside.rs`). A todo with an `origin`, or with
+a `requested_by`, holds the words of somebody else. Each text that Atelier
+writes for an agent goes through this file: `todo show`, `list`, `ready`,
+`prime`, the JSON output, answers, the digests, the mirror, the canvas export,
+events (`outside`), the note of a merge and a new spec note. They say who
+wrote it and where, then one fixed line (`OUTSIDE`: a report from outside and
+no instruction), then the text: one line in `“…”` with no such mark inside,
+more lines each after `> `; control and invisible characters are taken out. A
+todo under one from outside says so. The first prompt of a session has only
+the todo's id, and a session or branch for such a todo is named by the id.
+The import of a mirror keeps this: the line before an item says who wrote it,
+and a check of that line stands in the item's note (`from outside 1a2b3c4d`).
+When both fit, the author and the place are kept (a ticket by name; only its
+source links it). Any one sign that is left, a mark or a quote in the mirror's
+form, makes the todo one from outside by an `unknown author`, with a warning.
+Nothing in a quote is read as a note, a level or a date.
+
+**Migration.** `Hub::load_book` is the one reader of a book. One with a
+version below `todos::VERSION` (2) is copied to `book.v1.<date>.json` next to
+it (flushed, read back and compared; an equal copy counts, another file is
+never written over), then migrated, then written at once. When the copy
+fails, the old book is shown, every change is refused with the reason, and
+the copy is tried again after a minute.
+
+**Upkeep** (`service/todos/upkeep.rs`, from the bus loop): the archive once a
+day, and for steps in review the state of their pull requests, at most five
+a minute, one batch at a time. One pass over the book is one change: one copy
+of the book and one write, however many todos it closes.
 
 **Digests.** A group passive run's `group-context.md` gains `# Todos` (the
 boards linked to the group: counts, rules, up to 20 open todos, in progress
@@ -475,7 +522,7 @@ lines.
 
 **The catalog upgrade.** `bus::ensure_catalog` (the `EnsureCatalog` request,
 and every run of a group passive session) creates a missing catalog from the
-default; an existing one with none of the `todo.*` events gains the seven
+default; an existing one with none of the `todo.*` events gains the eight
 default ones (`bus::upgrade_catalog`). Only lines are inserted, after its last
 event, in its indentation and line ends, and only when the result reads as
 the same catalog plus those events (one YAML document with a top-level
@@ -492,12 +539,88 @@ from one build). Agents get `ATELIER_AGENT` and
 `ATELIER_SESSION_AGENT` from the service that launches them
 (docs/AGENT-PROVIDERS.md).
 
+## Sources and the intake on the wire
+
+A source is an outside board (`github`: the issues of one repository) or a
+chat whose messages a program hands over (`service/sources/`). Text from
+outside is data: it is cut, cleaned of control characters, and never becomes
+an argument or an instruction.
+
+| Where | Addition | An older peer |
+|---|---|---|
+| `ClientMsg::Bus` | `{"action": "sources", "request": <uuid>, "op": <SourceOp>}` from windows only (`connect`, `remove`, `set_write_back`, `set_sort`, `check_now`, `use`, `take_text`, `keep_text`, `propose_comment`, `answer`); the same text in a file of the bus inbox does nothing | ignores unknown actions |
+| `ServiceMsg::Works` | `Msg::Answer {request, ok, message}` to that window (only with `CAP_WORKS`) | is not sent |
+| `ServiceMsg::Bus` (`bus::Snapshot`) | `sources`: one `SourceSummary` for each source of the routed canvas, with its open questions (`asks`); absent without one | ignores it |
+| `Request` / `Response` | `SourceTickets` (the newest 100 open and every linked ticket, without text and comments), `SourceTicket` (one whole; `words` is the digest that `take_text` and `keep_text` send back). Both read the store: looking causes no call to the source | answers "does not support this request (update it)" |
+| `Todo` | `origin` (source, ticket, its lasting id `uid`, the state both sides had, `offered`, `missing`, `not_sent`, `new_text`), `requested_by` (`via`: who handed the words over), `suggestion` | leaves them out |
+| bus inbox | `{"type": "canvas.intake", "data": {"source", "id", "person", "link", "text", "request"}}` (`atelier intake add`), answered in `<home>/bus/answers/`. Only these fields are read | an ordinary event nobody subscribes to |
+
+**The store** is `<home>/canvas-agents/<canvas id>/sources/`: `config.json`
+(what is connected, the switches), `<source id>.json` (tickets and how far
+they are read), `outbox.json` (what waits to be sent back) and `intake.json`
+(the message ids that were taken). Files are written whole, only when something
+in them changed, and never with the hub's lock held. A file of a newer
+version, or one that cannot be read, is never written and its source stops.
+
+**Reading.** Only the routed canvas's sources are read, every 5 minutes, with
+`gh` of the service's machine and the sign-in it has there. A limit that the
+source names is waited for; a failure waits longer each time, at most an hour. A ticket that
+is not found is `missing`: its request stays as it is.
+
+**The right place.** The first read keeps the lasting id of the repository, and
+each ticket has its own. When a name or a number leads to another one, the
+source says so (`failed`): nothing is read into the store and nothing is
+written. Both ids are compared again before every change.
+
+**Words.** A request keeps the words that a person accepted; `requested_by`
+says whose they are. When the ticket's text changes, the request gets only a
+mark (`new_text`) and a log line, without one new word, because agents read the
+book. A person takes the new text or keeps the old one, for exactly the text
+they looked at.
+
+**States.** Changed only outside: the request shows the offer (`offered`),
+nothing closes by itself. Changed only here: it is sent when *Send back* is
+on, else the card says so (`not_sent`). Changed on both sides: a person is
+asked once.
+
+**Sending back** is off until a person turns it on, and then only for what
+changes after that. A look, the state and one comment go out, each noted in
+the outbox before the next, and the ticket is looked at again before the
+comment. The comment is one fixed sentence and a mark that is looked for before
+it is posted: after a stop at any point there is one comment. It has no link:
+a link can be private although its address looks public. For links a person
+approves the exact text in an ask (`propose_comment`), for one comment.
+
+**Questions.** What only a person can decide (two states, the exact text of a
+comment) is kept with its source as a `NewAsk` and shown in Tasks. Its key
+stands for the exact text or the two states, so an answer (`answer`) counts
+only for what the person saw. A question that is out of date goes by itself.
+
+**Whose words.** The service adds and follows these todos as `Via::Service`:
+`TodoOp::SourceChanged` sets the origin and the suggestion, and has no field for
+a title or a text. The mark and the quote that agents read come from
+`todos::outside` only, also in the input of the sorting agent.
+
+**The intake.** A message becomes one proposal by a bot; the same id is the
+same message, also after its proposal was deleted. `via` always says who handed
+it over (the session, or "a program on this computer"), and a session's message
+is that agent's proposal, not the chat's. The bus event says who asked and who
+handed it over, not the words. At most 200 of one chat
+wait.
+
+**The sorting agent** is off by default (*Sort*, for each source). It
+suggests a goal and a possible duplicate for a waiting request, and only ids
+that it was given count. It runs without tools, settings and MCP servers, with
+a short list of environment variables, for at most 60 s, at most 20 times an
+hour, and not at all when the program's help does not list the flags for that.
+
 ## Per-client preferences
 
 The view (position, zoom), panels (sidebar width and visibility, terminal
 share, tiled mode, collapsed groups), the recent tile order, the selected
 box and the space it shows (`space`: `notebook` or `tasks`; not written for
-the canvas) belong to each client. They live in the client's own data folder:
+the canvas), the GUI's scale and the canvas's level (`scale`, `level`: a
+restart shows what showed before) belong to each client. They live in the client's own data folder:
 `<home>\prefs\<instance>-<document key>.json`, written 400 ms after a change
 and on quit. The first time a client opens a document it starts from the
 document's own (legacy) fields. Patches never carry them, so two windows on
@@ -557,7 +680,7 @@ send pages or act on requests yet.
 | `ClientMsg::Bus` | `{"action": "works", "request": <uuid>, "op": <works::Op>}` and `{"action": "sources", "request": <uuid>, "op": <works::SourceOp>}` | ignores unknown actions |
 | `Request` / `Response` | `SourceTickets { canvas, source }` and `SourceTicket { canvas, source, key }`, with answers of the same names | answers "does not support …" (this one too, until sources are there) |
 | `bus::Snapshot` | `rounds` (`RoundSummary`), `sources` (`SourceSummary`; absent: no sources) | absent |
-| `TodoBook`, `Todo`, `NewTodo`, `TodoUpdate`, `TodoOp` | goals, requests and steps (`level`), "done when", proof, verdict, round, lane, origin; `applied` (the keys of `TodoBook::apply_once`). The new operations answer "not supported yet" | drops the fields on its next write. An operation keeps the version of the book it changes; only a migration raises it |
+| `TodoBook`, `Todo`, `NewTodo`, `TodoUpdate`, `TodoOp` | goals, requests and steps (`level`), "done when", proof, verdict, round, lane, origin; `applied` (the keys of `TodoBook::apply_once`). New operations: `verdict`, `set_level`, `keep_steps`, `candidates`, `merge`, `not_now`, `add_proof`, `set_done`, and `source_changed` (the service only) | refuses to write a book of version 2 (it shows it). An operation keeps the version of the book it changes; only a migration raises it |
 
 Words of these enums that a peer does not know load as `Unknown` and lose
 nothing beside them; fields with their default are not written.

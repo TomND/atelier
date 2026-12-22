@@ -247,7 +247,15 @@ fn run(ctx: &Ctx, request: Request) -> Result<Response> {
         request @ (Request::VmList | Request::VmPool | Request::VmImages | Request::VmAction { .. } | Request::VmImageBuild { .. } | Request::VmBudget | Request::VmPackStatus) => {
             Response::Error(format!("{} is answered by the Atelier service; ask it over its connection", request.name()))
         }
-        request @ (Request::SourceTickets { .. } | Request::SourceTicket { .. }) => Response::Error(format!("the service does not support {} yet", request.name())),
+        // From the store only: looking causes no call to a source.
+        Request::SourceTickets { canvas, source } => {
+            canvas_folder(&ctx.home, &canvas)?;
+            Response::SourceTickets(crate::service::sources::stored_tickets(&ctx.home, &canvas, &source))
+        }
+        Request::SourceTicket { canvas, source, key } => {
+            canvas_folder(&ctx.home, &canvas)?;
+            Response::SourceTicket(crate::service::sources::stored_ticket(&ctx.home, &canvas, &source, &key).map(Box::new))
+        }
     })
 }
 
@@ -558,7 +566,7 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         let names: Vec<String> = bus::parse_catalog(&text).into_iter().map(|e| e.name).collect();
         assert_eq!(names.first().map(String::as_str), Some("deploy.done"));
-        assert!(names.iter().filter(|n| n.starts_with("todo.")).count() == 7 && text.ends_with("effects:\n  deploy.done: fireworks\n"), "{text}");
+        assert!(names.iter().filter(|n| n.starts_with("todo.")).count() == 8 && text.ends_with("effects:\n  deploy.done: fireworks\n"), "{text}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

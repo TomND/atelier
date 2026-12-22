@@ -26,12 +26,14 @@ pub mod remote;
 pub mod reports;
 pub mod reviews_cli;
 pub mod service;
+pub mod sources_cli;
 // Task Scheduler's COM API (Windows); every platform's backend is behind
 // `scheduler::Scheduler` (MAC-LINUX-PLAN D7).
 pub mod scheduler;
 #[cfg(windows)]
 pub mod taskschd;
 pub mod todos_cli;
+pub mod work_context;
 pub mod tunnel_access;
 pub mod vm;
 pub mod vscode;

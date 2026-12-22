@@ -5,6 +5,7 @@ mod automations_probe;
 mod bench;
 mod fake_copilot;
 mod fake_gh;
+mod fake_issues;
 mod fake_worker;
 mod golden;
 mod gui_bench;
@@ -35,7 +36,7 @@ mod uia;
 #[path = "uia_none.rs"]
 mod uia;
 
-use canvas_agents::{automations, cli, factory_cli, index, prs_cli, reports, reviews_cli, scheduler, service, vscode};
+use canvas_agents::{automations, cli, factory_cli, index, prs_cli, reports, reviews_cli, scheduler, service, sources_cli, vscode};
 #[cfg(test)]
 use canvas_agents::{bus, copilot_cfg};
 use canvas_common::{paths, protocol};
@@ -90,8 +91,9 @@ USAGE
                                         panning, keystroke to present, idle CPU and memory (over its test hooks)
   atelier bench --client gui --stress [--sessions N --agents M]
                                         N live sessions from busy synthetic histories (M subagents each)
-  atelier bench --client gui --perf-canvas FILE|synthetic
-                                        panning a copy of a canvas file at 100, 50 and 25 %
+  atelier bench --client gui --perf-canvas FILE|synthetic|factory
+                                        panning a copy of a canvas file at 100, 50 and 25 % (factory: the
+                                        synthetic one with a factory of 5,000 runs)
   atelier bench --client gui --effects   CPU and frame rate with effects in view, out of view, cleared
   atelier bench --client gui --loops     CPU and frame rate with looping sessions in view, panning, out of view, reduced motion
   atelier bench --client gui --pulse     CPU and frame rate of the working glow: nothing working, one and five sessions
@@ -201,6 +203,7 @@ REPORTS (the canvas inbox, Reports in the activity bar; see the canvas-reports s
   atelier report publish (--markdown FILE|- | --html FILE|- | --message TEXT) [--title TITLE]
                  [--kind info|ok|warn|alert|queued|delivered|failed] [--pr URL] [--link TITLE=URL]…
                  [--session NAME|ID] [--thread KEY] [--source NAME]
+                 [--goal ID|none] [--round ID|none] [--loop ID|none]
                                         publish a report or a short message (at most 2 MiB; links are
                                         http(s) or mailto). Inside a canvas session it comes from that
                                         session; elsewhere name the producer with --source. Prints
@@ -215,9 +218,9 @@ NOTES (the canvas notebook; see the canvas-notes skill)
                                         agents, the default) or human-outputs (for you); a session in no
                                         group with a folder: the notebook's Inbox
   atelier note new --title TITLE (--md FILE|- | --html FILE|-) [--audience ai|human]
-                 [--folder REL] [--name FILE]
+                 [--folder REL] [--name FILE] [--goal ID|none] [--round ID|none] [--loop ID|none]
                                         write a note there with its provenance (author ai, agent, session,
-                                        created; audience ai unless the option or the note says human);
+                                        created, and the goal, round and loop of the step being worked on; audience ai unless the option or the note says human);
                                         never overwrites (adds -2, -3); prints its path
   atelier note list [--audience ai|human] [--internal] [--format json]
                                         the notes of this session's group, newest first (--internal: also
@@ -227,24 +230,37 @@ TODOS (the canvas's todo boards, the Tasks space; see the canvas-todos skill)
   atelier todo prime             the boards linked to this session's group, its claims, what is
                                         ready, the rules and the commands (agents: run it first)
   atelier todo boards [--tree] [--format json]
-  atelier todo list [--board B] [--status S] [--type T] [--mine] [--all] [--format json]
-                                        open todos of this group's boards (--all: every board, done too)
+  atelier todo list [--board B] [--status S] [--type T] [--level goal|request|step]
+                 [--mine] [--all] [--archived] [--stuck] [--format json]
+                                        open todos of this group's boards (--all: every board, done too;
+                                        --archived: the steps nobody touched for 14 days)
   atelier todo show ID [--format json] · todo ready [--board B] [--format json]
-  atelier todo add TITLE --type T [--board B] [--priority P] [--status backlog|todo] [--body FILE|-]
-                 [--parent ID] [--label L]… [--check TEXT]…     a todo the user asked for
-  atelier todo propose TITLE --type T --why TEXT [--board B] [--discovered-from ID] [--priority P]
-                 [--body FILE|-]                                 your own idea: the user accepts or declines it
+  atelier todo add TITLE --type T [--level goal|request|step] [--parent ID] [--board B] [--priority P]
+                 [--status backlog|todo] [--body FILE|-] [--label L]… [--check TEXT]… [--discovered-from ID]
+                 [--done-when TEXT]… [--round ID] [--lane do|show|ask] [--try-it TEXT] [--as-me]
+                 [--requested-by NAME --source KIND --link URL --words TEXT]
+                                        a step needs a parent (a goal, a request or a step); goals and
+                                        requests are yours: --requested-by records what a person asked
+  atelier todo propose TITLE --type T --why TEXT [--level L] [--parent ID] [--board B] [--discovered-from ID]
+                 [--priority P] [--body FILE|-]                  your own idea: the user accepts or declines it
   atelier todo update ID [--title T] [--type T] [--priority P] [--blocked WHY|none] [--blocker yes|no]
-                 [--body FILE|-] [--label L|-L]…
+                 [--body FILE|-] [--label L|-L]… [--parent ID|none] [--lane L] [--try-it TEXT|none]
+                 [--round ID|none] [--done-when TEXT]…
   atelier todo move ID --status S [--board B]
   atelier todo claim ID [--session NAME|ID] [--force] · todo release ID · todo note ID TEXT
                                         (--session: you assign it to a session of the canvas)
   atelier todo check ID N [--undo] · todo check ID --add TEXT
   atelier todo link ID (--pr URL | --note PATH | --session ID | --url URL | --file PATH)
   atelier todo relate ID (--blocked-by ID | --related ID | --duplicate-of ID)
-  atelier todo submit ID [--pr URL] [--summary FILE|-]    finished: in review until done
-  atelier todo accept ID [--status backlog|todo|in_progress|in_review] · decline ID [--reason TEXT]
-                 · done ID · cancel ID [--reason TEXT] · reopen ID · delete ID   (you; agents never close todos)
+  atelier todo submit ID [--pr URL] [--summary FILE|-]    in review: a step needs a pull request, its merge closes it
+  atelier todo done ID [--proof KIND:TARGET]… [--note TEXT] · proof ID KIND:TARGET · cancel ID [--reason TEXT]
+                                        agents close steps with proof (test:…, file:…, report:…, a merged
+                                        pull request's link) and cancel them with a reason
+  atelier todo line ID N open|partly|proven [--proof KIND:TARGET]   line N of done-when of a goal
+  atelier todo verdict ID good|not-right [--comment TEXT] · level ID goal|request|step · merge ID --into ID
+                 · later ID [--days N] · accept ID [--status backlog|todo|in_progress|in_review]
+                 · decline ID [--reason TEXT] · reopen ID · delete ID
+                                        yours: outside the window say so with --as-me
   atelier todo board add NAME [--prefix P] [--parent B] · todo board link B [--group NAME|ID]
   atelier todo board unlink B --group NAME|ID · todo board delete B [--with-todos]
                                         (you; a board goes with its swimlanes; one holding todos only with
@@ -268,6 +284,12 @@ PULL REQUESTS (a canvas-wide PR coordinator follows them; see the canvas-prs ski
                                         delivered, blocked and failed show in Reports
   atelier pr list [--format json]
                                         tracked pull requests, their monitor and follow-ups
+
+SOURCES (outside boards and chats; a person connects, uses and removes them in a window)
+  atelier source list [--format json]   the connected sources, their state and switches
+  atelier intake add --source NAME --id MESSAGE-ID --person NAME --link URL (--text TEXT | --stdin)
+                                        a message of a chat becomes one proposal in the intake: the same
+                                        id is the same message; a person accepts or declines it
 
 REVIEW FOLLOW-UPS (a canvas-wide agent messages the authors of PRs you reviewed; canvas-review-followup skill)
   atelier review handoff --pr URL --author NAME [--author-id ID] --results FILE|- [--notes FILE]
@@ -377,7 +399,7 @@ fn parse() -> Result<Args> {
             "--canvas" => args.canvas = Some(PathBuf::from(value("--canvas")?)),
             "--cwd" => args.cwd = Some(PathBuf::from(value("--cwd")?)),
             "--remote" => args.remote = Some(value("--remote")?),
-            "--yes" | "--force" | "--parity" | "--stress" | "--hardening" | "--prompt" | "--golden" | "--update" | "--paste" | "--plain" | "--kitty" | "--keys" | "--raw" | "--effects" | "--loops" | "--pulse" | "--unread" | "--sent" | "--qr" | "--mine" | "--tree" | "--all" | "--internal" | "--undo" | "--with-todos" | "--detach" | "--lite" | "--self-check" | "--keep" | "--clone" | "--prepare" | "--start" | "--discard" | "--real" | "--dry-run" | "--soak" | "--emergency" => {
+            "--yes" | "--force" | "--parity" | "--stress" | "--hardening" | "--prompt" | "--golden" | "--update" | "--paste" | "--plain" | "--kitty" | "--keys" | "--raw" | "--effects" | "--loops" | "--pulse" | "--unread" | "--sent" | "--qr" | "--mine" | "--as-me" | "--archived" | "--stuck" | "--tree" | "--all" | "--internal" | "--undo" | "--with-todos" | "--detach" | "--lite" | "--self-check" | "--keep" | "--clone" | "--prepare" | "--start" | "--discard" | "--real" | "--dry-run" | "--soak" | "--stdin" | "--emergency" => {
                 args.flags.push(arg.trim_start_matches("--").to_owned())
             }
             "--" => {
@@ -719,6 +741,7 @@ fn real_main() -> Result<()> {
                 session: option("session"),
                 thread: option("thread"),
                 source: option("source"),
+                work: canvas_model::todos::WorkRefs { goal: option("goal").unwrap_or_default(), round: option("round").unwrap_or_default(), loop_id: option("loop").unwrap_or_default() },
             };
             let outcome = reports::publish(&instance.home, args, &reports::Identity::from_env(), std::time::Duration::from_secs(10))?;
             println!("{}", outcome.describe());
@@ -747,6 +770,26 @@ fn real_main() -> Result<()> {
             Ok(())
         }
         ["pr", ..] => bail!("usage: atelier pr track URL [--session NAME|ID] [--title T] · pr untrack URL · pr check [URL] · pr dispatch URL --key KEY [--event TYPE] TEXT · pr list [--format json] (see atelier --help)"),
+        ["intake", "add"] => {
+            let text = if flag("stdin") {
+                use std::io::Read;
+                // No more than could be a message.
+                let mut bytes = Vec::new();
+                std::io::stdin().take(1 << 20).read_to_end(&mut bytes)?;
+                String::from_utf8_lossy(&bytes).into_owned()
+            } else {
+                option("text").unwrap_or_default()
+            };
+            let message = sources_cli::Message { source: option("source").unwrap_or_default(), id: option("id").unwrap_or_default(), person: option("person").unwrap_or_default(), link: option("link").unwrap_or_default(), text };
+            println!("{}", sources_cli::add(&instance.home, &message)?);
+            Ok(())
+        }
+        ["intake", ..] => bail!("usage: atelier intake add --source NAME --id MESSAGE-ID --person NAME --link URL (--text TEXT | --stdin)"),
+        ["source"] | ["source", "list"] => {
+            println!("{}", sources_cli::list(&instance.home, option("format").is_some_and(|f| f.eq_ignore_ascii_case("json")))?);
+            Ok(())
+        }
+        ["source", ..] => bail!("usage: atelier source list [--format json] (a person connects, uses and removes sources in a window)"),
         ["review", "handoff"] => reviews_cli::handoff(
             &instance.home,
             reviews_cli::HandoffArgs {

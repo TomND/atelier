@@ -1,0 +1,487 @@
+//! Tests of goals, requests and steps: who may do what with them, their
+//! lists, the archive and the migration of an old book.
+
+use super::*;
+
+pub(super) fn at(level: Level, title: &str, parent: Option<&str>) -> NewTodo {
+    NewTodo { level: Some(level), parent: parent.map(str::to_owned), ..new("Decomps", title) }
+}
+
+#[test]
+fn a_window_adds_requests_and_everything_else_steps() {
+    assert_eq!(default_level(&you(), Via::Window, None), Level::Request);
+    assert_eq!(default_level(&you(), Via::Window, Some(Level::Goal)), Level::Request);
+    assert_eq!(default_level(&you(), Via::Window, Some(Level::Request)), Level::Step, "a child of a request is a step");
+    assert_eq!(default_level(&you(), Via::Command { as_me: true }, None), Level::Step);
+    assert_eq!(default_level(&agent("s1"), Via::Window, None), Level::Step);
+    assert_eq!(serde_json::from_str::<Todo>("{}").unwrap().level, Level::Step, "missing: step");
+}
+
+#[test]
+fn parents_make_the_chain() {
+    let mut book = book();
+    add(&mut book, at(Level::Goal, "Goal", None), &you()).unwrap(); // DEC-001
+    add(&mut book, at(Level::Request, "Request", Some("DEC-001")), &you()).unwrap(); // DEC-002
+    add(&mut book, at(Level::Step, "Step", Some("DEC-002")), &you()).unwrap(); // DEC-003
+    add(&mut book, at(Level::Step, "Sub-step", Some("DEC-003")), &you()).unwrap(); // DEC-004
+    assert_eq!(book.goal_of("DEC-004").map(|t| t.id.as_str()), Some("DEC-001"));
+    assert_eq!(book.goal_of("DEC-001").map(|t| t.id.as_str()), Some("DEC-001"));
+    for (level, parent) in [(Level::Goal, "DEC-001"), (Level::Request, "DEC-002"), (Level::Request, "DEC-003")] {
+        let before = book.clone();
+        assert!(add(&mut book, at(level, "No", Some(parent)), &you()).unwrap_err().contains("parent"));
+        assert_eq!(book, before);
+    }
+}
+
+#[test]
+fn a_damaged_chain_never_hangs() {
+    let mut book = book();
+    add(&mut book, at(Level::Step, "A", None), &you()).unwrap();
+    add(&mut book, at(Level::Step, "B", Some("DEC-001")), &you()).unwrap();
+    book.todos[0].parent = Some("DEC-002".into()); // a loop, as a hand-edited file could have
+    assert_eq!(book.goal_of("DEC-002"), None);
+    book.todos[0].parent = Some("DEC-099".into()); // a parent that is gone
+    assert_eq!(book.goal_of("DEC-002"), None);
+}
+
+#[test]
+fn deleting_a_parent_leaves_steps_with_no_parent() {
+    let mut book = book();
+    add(&mut book, at(Level::Request, "R", None), &you()).unwrap();
+    add(&mut book, at(Level::Step, "S", Some("DEC-001")), &you()).unwrap();
+    book.apply(TodoOp::Delete { id: "DEC-001".into() }, &you(), &ctx()).unwrap();
+    assert_eq!(book.todo("DEC-002").unwrap().parent, None);
+}
+
+pub(super) fn bot() -> Actor {
+    Actor::bot("Triage")
+}
+
+fn asked() -> RequestedBy {
+    RequestedBy { person: "Sam".into(), source: "chat".into(), link: "https://chat.example/1".into(), words: "Make it blue".into(), ..Default::default() }
+}
+
+#[test]
+fn nobody_but_a_person_adds_goals_and_requests() {
+    for actor in [agent("s1"), bot()] {
+        let mut book = book();
+        for level in [Level::Goal, Level::Request] {
+            let id = add(&mut book, at(level, "Mine", None), &actor).unwrap().created.unwrap();
+            assert_eq!(status(&book, &id), Status::Proposed, "{actor:?} {level:?}");
+            assert!(!book.todo(&id).unwrap().proposal.as_ref().unwrap().why.is_empty());
+        }
+        let recorded = add(&mut book, NewTodo { requested_by: Some(asked()), status: Some(Status::InProgress), ..at(Level::Request, "Blue", None) }, &actor);
+        assert!(recorded.is_err(), "a recorded request starts in the backlog");
+        let id = add(&mut book, NewTodo { requested_by: Some(asked()), ..at(Level::Request, "Blue", None) }, &actor).unwrap().created.unwrap();
+        assert_eq!((status(&book, &id), book.todo(&id).unwrap().created_by.clone()), (Status::Backlog, actor.clone()));
+        for link in ["", "chat", "javascript:x"] {
+            let no = NewTodo { requested_by: Some(RequestedBy { link: link.into(), ..asked() }), ..at(Level::Request, "Blue", None) };
+            assert!(add(&mut book, no, &actor).unwrap_err().contains("link"));
+        }
+    }
+}
+
+#[test]
+fn a_step_needs_a_parent_or_becomes_a_proposal() {
+    for actor in [agent("s1"), bot()] {
+        let mut book = book();
+        add(&mut book, at(Level::Request, "R", None), &you()).unwrap();
+        let child = add(&mut book, at(Level::Step, "S", Some("DEC-001")), &actor).unwrap().created.unwrap();
+        let alone = add(&mut book, at(Level::Step, "Alone", None), &actor).unwrap().created.unwrap();
+        assert_eq!((status(&book, &child), status(&book, &alone)), (Status::Backlog, Status::Proposed));
+        let under = add(&mut book, at(Level::Step, "Under", Some(&alone)), &actor).unwrap().created.unwrap();
+        assert_eq!(status(&book, &under), Status::Proposed);
+    }
+}
+
+#[test]
+fn only_a_person_ends_or_changes_the_people_list() {
+    for actor in [agent("s1"), bot()] {
+        let mut book = book();
+        book.boards[0].policy.agents_may_close = true; // an old switch: it changes nothing now
+        add(&mut book, at(Level::Request, "R", None), &you()).unwrap();
+        let id = || "DEC-001".to_owned();
+        let title = TodoUpdate { id: id(), title: Some("Other".into()), ..Default::default() };
+        for op in [
+            TodoOp::Done { id: id(), note: None, proof: vec![] },
+            TodoOp::Cancel { id: id(), reason: Some("no".into()), resolution: None },
+            TodoOp::Move { id: id(), status: Some(Status::Done), board: None, after: None, before: None, rank: None },
+            TodoOp::Delete { id: id() },
+            TodoOp::Update(Box::new(title)),
+        ] {
+            let before = book.clone();
+            assert!(book.apply(op.clone(), &actor, &ctx()).is_err(), "{actor:?} {op:?}");
+            assert_eq!(book, before);
+        }
+        book.apply(TodoOp::Submit { id: id(), pr: None, summary: Some("Ready".into()) }, &actor, &ctx()).unwrap();
+        assert_eq!(status(&book, "DEC-001"), Status::InReview);
+    }
+}
+
+#[test]
+fn a_step_is_canceled_with_a_reason() {
+    let mut book = book();
+    add(&mut book, at(Level::Step, "S", None), &you()).unwrap();
+    let cancel = |reason: Option<&str>| TodoOp::Cancel { id: "DEC-001".into(), reason: reason.map(str::to_owned), resolution: None };
+    assert!(book.apply(cancel(None), &agent("s1"), &ctx()).unwrap_err().contains("reason"));
+    assert!(book.apply(cancel(Some("  ")), &bot(), &ctx()).unwrap_err().contains("reason"));
+    book.apply(cancel(Some("Not needed")), &agent("s1"), &ctx()).unwrap();
+    assert_eq!(status(&book, "DEC-001"), Status::Canceled);
+    assert!(book.apply(TodoOp::Reopen { id: "DEC-001".into() }, &bot(), &ctx()).is_err(), "only a person reopens");
+}
+
+const PR: &str = "https://github.com/o/r/pull/4";
+
+pub(super) fn proof(text: &str) -> Proof {
+    Proof::parse(text).unwrap()
+}
+
+#[test]
+fn proof_text_is_read_on_both_systems() {
+    let read = |t: &str| Proof::parse(t).map(|p| (p.kind, p.target)).unwrap();
+    assert_eq!(read("test:cargo test -p x"), ("test".into(), "cargo test -p x".into()));
+    assert_eq!(read(PR), ("pr".into(), PR.into()));
+    assert_eq!(read("https://example.com/a"), ("link".into(), "https://example.com/a".into()));
+    assert_eq!(read(r"C:\out\a.png"), ("file".into(), r"C:\out\a.png".into()), "a drive letter is no kind");
+    assert_eq!(read("/tmp/a.png"), ("file".into(), "/tmp/a.png".into()));
+    assert!(Proof::parse("test:").is_err() && Proof::parse("").is_err());
+}
+
+#[test]
+fn a_step_closes_with_proof_only() {
+    let key = crate::prs::PrRef::parse(PR).unwrap().key();
+    let close = |facts: Facts, proofs: Vec<Proof>, actor: &Actor| {
+        let mut book = book();
+        add(&mut book, at(Level::Step, "S", None), &you()).unwrap();
+        let done = book.apply(TodoOp::Done { id: "DEC-001".into(), note: None, proof: proofs }, actor, &Ctx { facts, ..ctx() });
+        (done, book.todo("DEC-001").unwrap().clone())
+    };
+    let (merged, open) = (Facts { merged: [key.clone()].into(), ..Default::default() }, Facts { unmerged: [key].into(), ..Default::default() });
+    for actor in [agent("s1"), bot()] {
+        assert!(close(Facts::default(), vec![], &actor).0.unwrap_err().contains("--proof"));
+        let (_, todo) = close(merged.clone(), vec![proof(PR)], &actor);
+        assert_eq!((todo.status, todo.proof[0].checked_ms), (Status::Done, Some(NOW)));
+        assert!(close(open.clone(), vec![proof(PR)], &actor).0.unwrap_err().contains("not merged"));
+        let (_, todo) = close(Facts::default(), vec![proof(PR)], &actor);
+        assert_eq!((todo.status, todo.proof[0].checked()), (Status::InReview, false), "unknown: it waits for the merge check");
+        let forged = Proof { checked_ms: Some(1), checked_by: Some("me".into()), ..proof("test:cargo test") };
+        let (_, todo) = close(Facts::default(), vec![forged], &actor);
+        assert_eq!((todo.status, todo.proof[0].checked()), (Status::Done, false));
+        let gone = Facts { files: [("/tmp/a.png".to_owned(), false)].into(), ..Default::default() };
+        assert!(close(gone, vec![proof("/tmp/a.png")], &actor).0.is_err());
+    }
+    assert_eq!(close(Facts::default(), vec![], &you()).1.status, Status::Done, "a person needs none");
+}
+
+#[test]
+fn a_verdict_is_the_persons() {
+    let mut book = book();
+    add(&mut book, at(Level::Request, "R", None), &you()).unwrap();
+    let verdict = |verdict, comment: Option<&str>| TodoOp::Verdict { id: "DEC-001".into(), verdict, comment: comment.map(str::to_owned) };
+    for actor in [agent("s1"), bot()] {
+        assert!(book.apply(verdict(VerdictKind::Good, None), &actor, &ctx()).is_err());
+    }
+    assert!(book.apply(verdict(VerdictKind::NotRight, Some(" ")), &you(), &ctx()).unwrap_err().contains("what is not right"));
+    book.apply(TodoOp::Claim { id: "DEC-001".into(), force: false, session: None }, &agent("s1"), &ctx()).unwrap();
+    book.apply(TodoOp::Submit { id: "DEC-001".into(), pr: None, summary: None }, &agent("s1"), &ctx()).unwrap();
+    let live = |ids: &[&str]| Ctx { live: Some(ids.iter().map(|s| s.to_string()).collect()), ..ctx() };
+    let mut gone = book.clone();
+    let applied = book.apply(verdict(VerdictKind::NotRight, Some("Too dark")), &you(), &live(&["s1"])).unwrap();
+    assert_eq!(status(&book, "DEC-001"), Status::InProgress);
+    assert!(applied.events.iter().any(|e| e.kind == "todo.verdict" && e.data["comment"] == "Too dark"));
+    gone.apply(verdict(VerdictKind::NotRight, Some("Too dark")), &you(), &live(&[])).unwrap();
+    assert_eq!(status(&gone, "DEC-001"), Status::Todo, "nobody works on it");
+    book.apply(verdict(VerdictKind::Good, None), &you(), &ctx()).unwrap();
+    assert_eq!((status(&book, "DEC-001"), book.todo("DEC-001").unwrap().verdict.as_ref().unwrap().kind), (Status::Done, VerdictKind::Good));
+}
+
+#[test]
+fn merging_keeps_the_words() {
+    let mut book = book();
+    add(&mut book, at(Level::Request, "Blue button", None), &you()).unwrap();
+    add(&mut book, NewTodo { propose: true, why: Some("Asked in chat".into()), requested_by: Some(asked()), ..at(Level::Request, "Make it blue", None) }, &bot()).unwrap();
+    let merge = TodoOp::Merge { id: "DEC-002".into(), into: "DEC-001".into() };
+    assert!(book.apply(merge.clone(), &agent("s1"), &ctx()).is_err());
+    book.apply(merge, &you(), &ctx()).unwrap();
+    assert_eq!((status(&book, "DEC-002"), book.todo("DEC-002").unwrap().resolution), (Status::Canceled, Some(Resolution::Duplicate)));
+    assert!(book.todo("DEC-001").unwrap().log.iter().any(|l| l.text.contains("Make it blue") && l.text.contains("https://chat.example/1")));
+    assert!(book.apply(TodoOp::Merge { id: "DEC-001".into(), into: "DEC-001".into() }, &you(), &ctx()).is_err());
+}
+
+#[test]
+fn not_now_and_lift() {
+    let mut book = book();
+    add(&mut book, at(Level::Step, "Idea", None), &agent("s1")).unwrap();
+    book.apply(TodoOp::NotNow { id: "DEC-001".into(), until_ms: NOW + 10 }, &you(), &ctx()).unwrap();
+    assert_eq!((status(&book, "DEC-001"), book.todo("DEC-001").unwrap().later_ms), (Status::Proposed, Some(NOW + 10)));
+    assert!(book.apply(TodoOp::SetLevel { id: "DEC-001".into(), level: Level::Request }, &agent("s1"), &ctx()).is_err());
+    book.apply(TodoOp::SetLevel { id: "DEC-001".into(), level: Level::Goal }, &you(), &ctx()).unwrap();
+    add(&mut book, at(Level::Request, "R", Some("DEC-001")), &you()).unwrap();
+    assert!(book.apply(TodoOp::SetLevel { id: "DEC-001".into(), level: Level::Step }, &you(), &ctx()).unwrap_err().contains("DEC-002"));
+}
+
+#[test]
+fn a_goal_line_is_proven_with_proof() {
+    let mut book = book();
+    add(&mut book, NewTodo { done_when: vec!["Runs at 60".into()], ..at(Level::Goal, "Fast", None) }, &you()).unwrap();
+    let set = |proof| TodoOp::SetDone { id: "DEC-001".into(), index: 0, state: DoneState::Proven, proof };
+    assert!(book.apply(set(None), &bot(), &ctx()).unwrap_err().contains("proof"));
+    book.apply(set(Some(proof("report:r1"))), &bot(), &ctx()).unwrap();
+    assert_eq!((book.todo("DEC-001").unwrap().done_when[0].state, status(&book, "DEC-001")), (DoneState::Proven, Status::Backlog), "the goal stays open");
+    assert!(book.apply(TodoOp::SetDone { id: "DEC-001".into(), index: 9, state: DoneState::Open, proof: None }, &you(), &ctx()).is_err());
+}
+
+#[test]
+fn each_list_holds_its_own() {
+    let mut book = book();
+    add(&mut book, at(Level::Goal, "G1", None), &you()).unwrap(); // 1
+    add(&mut book, at(Level::Goal, "G2", None), &you()).unwrap(); // 2
+    let todo = |level, title: &str, parent| NewTodo { status: Some(Status::Todo), ..at(level, title, parent) };
+    add(&mut book, todo(Level::Request, "R", Some("DEC-001")), &you()).unwrap(); // 3
+    add(&mut book, todo(Level::Step, "S", Some("DEC-003")), &you()).unwrap(); // 4
+    add(&mut book, todo(Level::Step, "Alone", None), &you()).unwrap(); // 5
+    add(&mut book, todo(Level::Request, "Whole", None), &you()).unwrap(); // 6
+    add(&mut book, at(Level::Step, "Idea", None), &agent("s1")).unwrap(); // 7
+    let ids = |todos: Vec<&Todo>| todos.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+    // The order of goals is the person's and survives a change of status.
+    book.apply(TodoOp::Move { id: "DEC-002".into(), status: None, board: None, after: None, before: Some("DEC-001".into()), rank: None }, &you(), &ctx()).unwrap();
+    book.apply(TodoOp::Move { id: "DEC-001".into(), status: Some(Status::InProgress), board: None, after: None, before: None, rank: None }, &you(), &ctx()).unwrap();
+    assert_eq!(ids(book.goals()), ["DEC-002", "DEC-001"]);
+    assert_eq!((ids(book.requests(Some("DEC-001"))), ids(book.requests(None))), (vec!["DEC-003".to_owned()], vec!["DEC-006".to_owned()]));
+    // Ready: steps, and a request nobody split into steps. Never a goal.
+    assert_eq!(ids(book.ready(None)), ["DEC-004", "DEC-005", "DEC-006"]);
+    assert_eq!(ids(book.orphans()), ["DEC-005"]);
+    assert_eq!(ids(book.intake(NOW)), ["DEC-007"]);
+    book.apply(TodoOp::NotNow { id: "DEC-007".into(), until_ms: NOW + 10 }, &you(), &ctx()).unwrap();
+    assert_eq!((ids(book.intake(NOW)).len(), ids(book.intake(NOW + 10)).len()), (0, 1));
+    // A step in review is the agents' business, unless it is one to show.
+    for (id, pr) in [("DEC-003", None), ("DEC-004", Some("https://github.com/o/r/pull/9".to_owned()))] {
+        book.apply(TodoOp::Submit { id: id.into(), pr, summary: None }, &agent("s1"), &ctx()).unwrap();
+    }
+    let waits = |book: &TodoBook| book.needs_you(NOW, |_| false).iter().map(|n| n.todo.id.clone()).collect::<Vec<_>>();
+    assert_eq!(waits(&book), ["DEC-003"]);
+    book.apply(TodoOp::Update(Box::new(TodoUpdate { id: "DEC-004".into(), lane: Some(Lane::Show), ..Default::default() })), &you(), &ctx()).unwrap();
+    assert_eq!(waits(&book).len(), 2);
+    let cards = |shown| book.board_view("decomps", shown).unwrap().columns.iter().map(|c| c.count).sum::<usize>();
+    assert!(cards(Shown::Steps) < cards(Shown::All));
+    // The Markdown mirror keeps the level.
+    let mut copy = TodoBook::default();
+    add_board(&mut copy, "Decomps", None, None, &[]);
+    copy.apply(TodoOp::Import { board: "decomps".into(), prefix: None, text: mirror_markdown(&book) }, &you(), &ctx()).unwrap();
+    assert_eq!(copy.todo("DEC-003").unwrap().level, Level::Request);
+}
+
+#[test]
+fn quiet_steps_go_to_the_archive() {
+    const DAY: u64 = 86_400_000;
+    let mut book = book();
+    add(&mut book, at(Level::Request, "R", None), &you()).unwrap(); // 1: a request
+    for title in ["Quiet", "Claimed", "Blocked", "Parent", "Started"] {
+        add(&mut book, at(Level::Step, title, None), &you()).unwrap(); // 2 to 6
+    }
+    add(&mut book, at(Level::Step, "Child", Some("DEC-005")), &you()).unwrap(); // 7
+    book.apply(TodoOp::Claim { id: "DEC-003".into(), force: false, session: None }, &agent("s1"), &ctx()).unwrap();
+    book.apply(TodoOp::Move { id: "DEC-003".into(), status: Some(Status::Todo), board: None, after: None, before: None, rank: None }, &you(), &ctx()).unwrap();
+    book.apply(TodoOp::Update(Box::new(TodoUpdate { id: "DEC-004".into(), blocked: Some("waits".into()), ..Default::default() })), &you(), &ctx()).unwrap();
+    book.apply(TodoOp::Move { id: "DEC-006".into(), status: Some(Status::InProgress), board: None, after: None, before: None, rank: None }, &you(), &ctx()).unwrap();
+    let (rev, updated) = (book.rev, book.todo("DEC-002").unwrap().updated_ms);
+    assert_eq!(book.archive(NOW + 14 * DAY - 1, |_| ARCHIVE_DAYS), 0);
+    assert_eq!(book.rev, rev, "nothing to do: no new book");
+    assert_eq!(book.archive(NOW + 14 * DAY, |_| ARCHIVE_DAYS), 2);
+    let archived: Vec<&str> = book.todos.iter().filter(|t| t.archived_ms.is_some()).map(|t| t.id.as_str()).collect();
+    assert_eq!(archived, ["DEC-002", "DEC-007"], "the parent of an open child stays");
+    assert_eq!((book.rev, book.todo("DEC-002").unwrap().updated_ms), (rev + 1, updated));
+    assert_eq!(book.archive(NOW + 14 * DAY, |_| ARCHIVE_DAYS), 1, "then the parent, whose child is archived");
+    book.apply(TodoOp::Note { id: "DEC-002".into(), text: "Still wanted".into() }, &you(), &ctx()).unwrap();
+    assert_eq!(book.todo("DEC-002").unwrap().archived_ms, None, "a change brings it back");
+}
+
+/// Everybody who is not surely the person.
+fn others() -> Vec<(Actor, Ctx)> {
+    let quiet = Ctx { via: Via::Command { as_me: false }, ..ctx() };
+    vec![(agent("s1"), ctx()), (bot(), ctx()), (you(), quiet.clone()), (agent("s1"), quiet.clone()), (bot(), Ctx { via: Via::Service, ..ctx() })]
+}
+
+/// A goal (1), a request under it (2), a step under that (3), a proposed
+/// request (4), a loose step (5), a done request (6), a canceled request (7).
+fn chain() -> TodoBook {
+    let mut book = book();
+    add(&mut book, NewTodo { done_when: vec!["Runs".into()], ..at(Level::Goal, "G", None) }, &you()).unwrap();
+    add(&mut book, NewTodo { checklist: vec!["one".into()], ..at(Level::Request, "R", Some("DEC-001")) }, &you()).unwrap();
+    add(&mut book, at(Level::Step, "S", Some("DEC-002")), &you()).unwrap();
+    add(&mut book, at(Level::Request, "P", None), &agent("s2")).unwrap();
+    add(&mut book, at(Level::Step, "L", None), &you()).unwrap();
+    for (n, title) in [(6, "D"), (7, "C")] {
+        add(&mut book, at(Level::Request, title, None), &you()).unwrap();
+        let id = format_id("DEC", n);
+        book.apply(if n == 6 { TodoOp::Done { id, note: None, proof: vec![] } } else { TodoOp::Cancel { id, reason: None, resolution: None } }, &you(), &ctx()).unwrap();
+    }
+    book
+}
+
+/// The people's list: every goal and request that is accepted, with what
+/// only a person may change about it.
+fn peoples(book: &TodoBook) -> Vec<String> {
+    let mut list: Vec<_> = book.todos.iter().filter(|t| t.level != Level::Step && t.status != Status::Proposed).map(|t| format!("{:?}", (&t.id, &t.title, t.level, t.status.closed(), &t.verdict, &t.parent, &t.rank, &t.board))).collect();
+    list.sort();
+    list
+}
+
+#[test]
+fn no_operation_lets_others_touch_the_peoples_list() {
+    let id = |n: u32| format_id("DEC", n);
+    let mv = |n, status| TodoOp::Move { id: id(n), status, board: None, after: None, before: None, rank: None };
+    let mut ops = vec![
+        TodoOp::Import { board: "Decomps".into(), prefix: None, text: "- [ ] **DEC-090: [[DEC-090 - Mine]]** - (canvas: request)\n".into() },
+        TodoOp::Import { board: "New".into(), prefix: None, text: "- [x] Mine - (canvas: goal)\n".into() },
+        TodoOp::DeleteBoard { board: "Decomps".into(), with_todos: true },
+        TodoOp::Merge { id: id(5), into: id(2) },
+        TodoOp::Merge { id: id(2), into: id(1) },
+        TodoOp::Merge { id: id(4), into: id(2) },
+        TodoOp::Candidates { labels: vec![] },
+        TodoOp::KeepSteps { ids: vec![id(3)] },
+        TodoOp::Move { id: id(2), status: Some(Status::Todo), board: Some("Parser".into()), after: None, before: None, rank: None },
+        TodoOp::Move { id: id(1), status: None, board: None, after: None, before: None, rank: Some("z".into()) },
+        TodoOp::EditCheck { id: id(2), index: 0, text: "other".into() },
+        TodoOp::RemoveCheck { id: id(2), index: 0 },
+    ];
+    for level in [Level::Goal, Level::Request, Level::Unknown] {
+        ops.push(TodoOp::SetLevel { id: id(3), level });
+        ops.push(TodoOp::SetLevel { id: id(5), level });
+        ops.push(TodoOp::Add(Box::new(at(level, "Mine", None))));
+        ops.push(TodoOp::Add(Box::new(NewTodo { status: Some(Status::Done), requested_by: Some(asked()), ..at(level, "Mine", None) })));
+        ops.push(TodoOp::Add(Box::new(NewTodo { origin: Some(Origin::default()), ..at(level, "Mine", None) })));
+    }
+    for n in [1, 2, 4, 6, 7] {
+        ops.extend([
+            TodoOp::Accept { id: id(n), status: Some(Status::Todo) },
+            TodoOp::Decline { id: id(n), reason: None },
+            TodoOp::Done { id: id(n), note: None, proof: vec![proof("test:x")] },
+            TodoOp::Cancel { id: id(n), reason: Some("x".into()), resolution: None },
+            TodoOp::Reopen { id: id(n) },
+            TodoOp::Delete { id: id(n) },
+            TodoOp::Verdict { id: id(n), verdict: VerdictKind::Good, comment: None },
+            TodoOp::Verdict { id: id(n), verdict: VerdictKind::NotRight, comment: Some("x".into()) },
+            TodoOp::SetLevel { id: id(n), level: Level::Step },
+            TodoOp::NotNow { id: id(n), until_ms: NOW + 1 },
+            mv(n, Some(Status::Done)),
+            mv(n, Some(Status::Canceled)),
+        ]);
+        for update in [TodoUpdate { title: Some("T".into()), ..Default::default() }, TodoUpdate { parent: Some(String::new()), ..Default::default() }, TodoUpdate { done_when: Some(vec![]), ..Default::default() }, TodoUpdate { round: Some("r".into()), ..Default::default() }] {
+            ops.push(TodoOp::Update(Box::new(TodoUpdate { id: id(n), ..update })));
+        }
+    }
+    for n in [4, 6, 7] {
+        ops.push(mv(n, Some(Status::Todo)));
+    }
+    let start = chain();
+    for (actor, ctx) in others() {
+        for op in &ops {
+            let mut book = start.clone();
+            let result = book.apply(op.clone(), &actor, &ctx);
+            assert_eq!(peoples(&book), peoples(&start), "{actor:?} {:?} {op:?}", ctx.via);
+            assert_eq!(status(&book, "DEC-004"), Status::Proposed, "{actor:?} {op:?}");
+            if result.is_ok() {
+                // What goes through is a proposal, a proposer's own wording of one, or a move to where it is.
+                let stays = matches!(op, TodoOp::Move { id, status: Some(s), .. } if status(&start, id) == *s);
+                assert!(stays || matches!(op, TodoOp::Add(_)) || op.todo_id() == Some("DEC-004") && matches!(op, TodoOp::Update(_)), "{actor:?} {:?} {op:?}", ctx.via);
+            }
+        }
+        // The same through the way that applies several at once.
+        let mut book = start.clone();
+        assert!(book.apply_once("k", vec![TodoOp::Note { id: id(2), text: "x".into() }, TodoOp::Done { id: id(2), note: None, proof: vec![proof("test:x")] }], &actor, &ctx).is_err());
+        assert_eq!(book, start);
+    }
+    // The person may, from a window and with --as-me.
+    for via in [Via::Window, Via::Command { as_me: true }] {
+        let mut book = start.clone();
+        book.apply(TodoOp::Verdict { id: id(2), verdict: VerdictKind::Good, comment: None }, &you(), &Ctx { via, ..ctx() }).unwrap();
+        book.apply(TodoOp::Accept { id: id(4), status: None }, &you(), &Ctx { via, ..ctx() }).unwrap();
+    }
+}
+
+#[test]
+fn others_still_do_the_work_on_a_request() {
+    let mut book = chain();
+    let s1 = agent("s1");
+    for op in [
+        TodoOp::Claim { id: "DEC-002".into(), force: false, session: None },
+        TodoOp::Note { id: "DEC-002".into(), text: "x".into() },
+        TodoOp::Check { id: "DEC-002".into(), index: 0, done: true },
+        TodoOp::Update(Box::new(TodoUpdate { id: "DEC-002".into(), try_it: Some("Open it".into()), blocked: Some("waits".into()), ..Default::default() })),
+        TodoOp::AddProof { id: "DEC-002".into(), proof: proof("test:x") },
+        TodoOp::Submit { id: "DEC-002".into(), pr: None, summary: None },
+    ] {
+        let word = op.word();
+        book.apply(op, &s1, &ctx()).unwrap_or_else(|e| panic!("{word}: {e}"));
+    }
+    assert_eq!((status(&book, "DEC-002"), book.todo("DEC-002").unwrap().try_it.as_deref()), (Status::InReview, Some("Open it")));
+    // A step keeps a parent, and a lane that shows it to the person.
+    let update = |u: TodoUpdate| TodoOp::Update(Box::new(TodoUpdate { id: "DEC-003".into(), ..u }));
+    assert!(book.apply(update(TodoUpdate { parent: Some("none".into()), ..Default::default() }), &s1, &ctx()).unwrap_err().contains("parent"));
+    book.apply(update(TodoUpdate { lane: Some(Lane::Show), ..Default::default() }), &s1, &ctx()).unwrap();
+    assert!(book.apply(update(TodoUpdate { lane: Some(Lane::Do), ..Default::default() }), &s1, &ctx()).unwrap_err().contains("less say"));
+    book.apply(TodoOp::Done { id: "DEC-003".into(), note: None, proof: vec![proof("test:x")] }, &s1, &ctx()).unwrap();
+    assert_eq!(status(&book, "DEC-003"), Status::InReview, "a step to show is the person's to judge");
+}
+
+#[test]
+fn an_old_book_becomes_steps_and_the_person_lifts_some() {
+    let mut book: TodoBook = serde_json::from_str(r#"{"boards":[{"id":"b","name":"B","prefix":"BB"}],"todos":[
+        {"id":"BB-001","board":"b","title":"Old","status":"backlog","labels":["owner"],"updated_ms":5,"created_by":{"kind":"human"}},
+        {"id":"BB-002","board":"b","title":"Done","status":"done","labels":["owner"]},
+        {"id":"BB-003","board":"b","title":"Other","status":"todo","labels":["owner"]}]}"#).unwrap();
+    assert_eq!(book.version, 1, "no version: the first one");
+    let created = book.todos[0].created_by.clone();
+    book.migrate(NOW);
+    assert_eq!((book.version, book.todos[0].level, &book.todos[0].created_by, book.todos[0].updated_ms), (2, Level::Step, &created, 5));
+    assert_eq!(book.archive(NOW + 1, |_| ARCHIVE_DAYS), 0, "the clock starts at the migration");
+    assert!(book.candidates().is_empty(), "none before the person gives labels");
+    let labels = TodoOp::Candidates { labels: vec!["Owner".into()] };
+    assert!(book.apply(labels.clone(), &agent("s1"), &ctx()).is_err());
+    book.apply(labels, &you(), &ctx()).unwrap();
+    assert_eq!(book.candidates().len(), 2, "open ones only");
+    book.apply(TodoOp::SetLevel { id: "BB-001".into(), level: Level::Request }, &you(), &ctx()).unwrap();
+    book.apply(TodoOp::KeepSteps { ids: vec!["BB-003".into()] }, &you(), &ctx()).unwrap();
+    assert!(book.candidates().is_empty());
+    let once = book.clone();
+    book.migrate(NOW + 9);
+    assert_eq!(book, once, "a migrated book stays as it is");
+}
+
+#[test]
+fn only_the_service_follows_a_ticket() {
+    let mut book = book();
+    let service = Ctx { via: Via::Service, ..ctx() };
+    book.apply(TodoOp::Add(Box::new(NewTodo { board: "Decomps".into(), title: "Ask".into(), level: Some(Level::Request), ..Default::default() })), &you(), &ctx()).unwrap();
+    let id = book.todos.last().unwrap().id.clone();
+    let origin = |key: &str, uid: &str, new_text| Origin { source: "s".into(), key: key.into(), uid: uid.into(), new_text, ..Default::default() };
+    let change = |origin: Option<Origin>, suggestion: Option<Suggestion>| TodoOp::SourceChanged { id: id.clone(), origin, suggestion };
+    let bot = Actor::bot("Atelier");
+    assert!(book.apply(change(Some(origin("4", "", false)), None), &you(), &ctx()).unwrap_err().contains("only Atelier"));
+    book.apply(change(Some(origin("4", "", false)), None), &bot, &service).unwrap();
+    book.apply(change(Some(origin("4", "u4", false)), None), &bot, &service).unwrap();
+    for other in [origin("5", "u4", false), origin("4", "u5", false), origin("4", "", false)] {
+        assert!(book.apply(change(Some(other), None), &bot, &service).unwrap_err().contains("another ticket"));
+    }
+    // It has nothing to say about the words, and it is no work on the todo.
+    book.todos.last_mut().unwrap().archived_ms = Some(7);
+    let old = book.todo(&id).unwrap().clone();
+    let later = Ctx { now: NOW + 9, ..service.clone() };
+    for _ in 0..2 {
+        book.apply(change(Some(origin("4", "u4", true)), Some(Suggestion::default())), &bot, &later).unwrap();
+    }
+    let new = book.todo(&id).unwrap().clone();
+    assert_eq!((new.log.len(), new.rev), (old.log.len() + 1, book.rev), "said once");
+    assert!(new.log.last().unwrap().text.contains("a new text at its source"));
+    assert_eq!(new.origin, Some(origin("4", "u4", true)));
+    assert_eq!(Todo { origin: old.origin.clone(), log: old.log.clone(), suggestion: None, rev: old.rev, ..new }, old);
+    // Words in the operation of an older program are not read.
+    let text = format!(r#"{{"op":"source_changed","id":"{id}","title":"New words","body":"New words"}}"#);
+    book.apply(serde_json::from_str(&text).unwrap(), &bot, &later).unwrap();
+    assert!(!serde_json::to_string(&book).unwrap().contains("New words"));
+    // Where the person made another level of it, the link stays and follows.
+    book.todos.last_mut().unwrap().level = Level::Step;
+    book.apply(change(Some(origin("4", "u4", false)), None), &bot, &later).unwrap();
+    assert!(book.apply(change(None, Some(Suggestion::default())), &bot, &later).is_err());
+}

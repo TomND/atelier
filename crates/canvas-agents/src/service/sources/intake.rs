@@ -1,0 +1,156 @@
+//! Messages of a chat (`atelier intake add`): each becomes one proposal in
+//! the intake, and a person decides about it. Any program of this computer
+//! can hand one over, so it is data only: the fields of [`Message`] are read
+//! and nothing else, and what is made is a proposal by a bot.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Mutex;
+
+use canvas_model::bus::{Event, Routing};
+use canvas_model::todos::{Actor, Level, NewTodo, Origin, RequestedBy, Status, TodoOp};
+use serde::{Deserialize, Serialize};
+
+use super::link::{World, board_for, events, service, todo_of};
+use super::{CHAT, Hub, contract, flush};
+use crate::prs_cli::{Answer, write_answer};
+use crate::service::{Shared, lock, log};
+use crate::sources_cli::{Message, REQUEST};
+
+/// Proposals of one chat that may wait for the person.
+const MAX_WAITING: usize = 200;
+/// Message ids remembered for each chat, and the chats.
+const MAX_IDS: usize = 4_096;
+const MAX_CHATS: usize = 50;
+
+/// The messages that were taken: chat → (message id, todo), oldest first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Taken {
+    pub version: u32,
+    pub chats: BTreeMap<String, VecDeque<(String, String)>>,
+}
+
+/// The origin of a chat's todos. The colon keeps it apart from the ids of
+/// connected sources: a message can never pass for one of their tickets.
+pub(super) fn origin_of(chat: &str) -> String {
+    format!("{CHAT}:{}", chat.to_lowercase())
+}
+
+/// Who handed a message over. Any program can, so the proposal always says it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Deliverer {
+    /// The session whose terminal ran the command (empty: none is known).
+    pub session: String,
+    pub name: String,
+}
+
+impl Deliverer {
+    fn words(&self) -> String {
+        match (contract::clean_line(&self.name, 80), contract::clean_line(&self.session, 80)) {
+            (_, session) if session.is_empty() => "a program on this computer".into(),
+            (name, session) if name.is_empty() => format!("session {session}"),
+            (name, session) => format!("session {name} ({session})"),
+        }
+    }
+
+    /// An agent's proposal is the agent's, whatever chat it names.
+    fn actor(&self, chat: &str) -> Actor {
+        if self.session.is_empty() { Actor::bot(chat) } else { Actor::agent(&self.session, &self.name) }
+    }
+}
+
+/// Takes one message: the todo's words for the sender, once for each id.
+pub(super) fn take(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, message: &Message, by: &Deliverer) -> Result<String, String> {
+    let message = message.checked()?;
+    let origin = origin_of(&message.source);
+    let (known, board) = {
+        let hub = lock(hub);
+        if let Some((_, why)) = &hub.locked {
+            return Err(format!("{why}; nothing was changed"));
+        }
+        let known = hub.taken.chats.get(&origin).and_then(|ids| ids.iter().find(|(id, _)| *id == message.id)).map(|(_, todo)| todo.clone());
+        if known.is_none() && !hub.taken.chats.contains_key(&origin) && hub.taken.chats.len() >= MAX_CHATS {
+            return Err(format!("messages of {MAX_CHATS} chats were taken already: use the name of one of them"));
+        }
+        let board = hub.sources.iter().find(|s| s.config.kind == CHAT && s.config.name.eq_ignore_ascii_case(&message.source)).map(|s| s.config.board.clone());
+        (known, board.unwrap_or_default())
+    };
+    if let Some(todo) = known {
+        return Ok(format!("{todo}: already in the intake."));
+    }
+    let mut done = (String::new(), String::new(), Vec::new());
+    world.book.change(&mut |book| {
+        // The store may have missed it (a stop between the two).
+        if let Some(todo) = todo_of(book, &origin, &message.id) {
+            done = (todo.id.clone(), format!("{}: already in the intake.", todo.id), Vec::new());
+            return Ok(());
+        }
+        let waiting = book.todos.iter().filter(|t| t.status == Status::Proposed && t.origin.as_ref().is_some_and(|o| o.source == origin)).count();
+        if waiting >= MAX_WAITING {
+            return Err(format!("{MAX_WAITING} messages wait in the intake already: a person must look at them first"));
+        }
+        let first = message.text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+        let title = contract::clean_line(first, 80);
+        let requested_by = RequestedBy { person: message.person.clone(), source: message.source.clone(), link: message.link.clone(), words: message.text.clone(), via: by.words() };
+        let new = NewTodo {
+            board: board_for(book, &board)?,
+            body: if title == message.text.trim() { String::new() } else { message.text.clone() },
+            title,
+            propose: true,
+            level: Some(Level::Request),
+            requested_by: Some(requested_by),
+            origin: Some(Origin { source: origin.clone(), key: message.id.clone(), ..Default::default() }),
+            ..Default::default()
+        };
+        let actor = by.actor(&message.source);
+        let applied = book.apply(TodoOp::Add(Box::new(new)), &actor, &service(world.now))?;
+        let id = applied.created.clone().ok_or("the proposal was not made")?;
+        let mut sent = events(world, book, &applied, &actor);
+        // Agents hear that something waits and from whom, not the words.
+        let mark = book.todo(&id).map(|t| t.outside_mark()).unwrap_or_default();
+        for data in sent.iter_mut().filter_map(|e| e.data.as_object_mut()) {
+            data.insert("title".into(), mark.clone().into());
+        }
+        done = (id.clone(), format!("{id}: in the intake; a person accepts or declines it."), sent);
+        Ok(())
+    })?;
+    let (id, answer, sent) = done;
+    sent.into_iter().for_each(world.emit);
+    {
+        let mut hub = lock(hub);
+        let ids = hub.taken.chats.entry(origin).or_default();
+        ids.push_back((message.id.clone(), id));
+        while ids.len() > MAX_IDS {
+            ids.pop_front();
+        }
+        hub.taken_dirty = true;
+    }
+    // The proposal is there; its todo finds it again.
+    let _ = flush(hub, home);
+    Ok(answer)
+}
+
+pub(in crate::service) fn is_request(event: &Event) -> bool {
+    event.kind == REQUEST
+}
+
+/// An `atelier intake add` request from the bus inbox. Its events go out on
+/// the bus by themselves.
+pub(in crate::service) fn request(shared: &Shared, routing: &Routing, event: &Event, now: u64) {
+    let result = match serde_json::from_value::<Message>(event.data.clone()) {
+        Ok(message) => super::with_world(shared, &routing.canvas, now, |world| {
+            let by = Deliverer { session: event.source.clone(), name: routing.names.get(&event.source).cloned().unwrap_or_default() };
+            // The hop goes on, so agents that answer each other come to an end.
+            let emit = |e: Event| (world.emit)(Event { hop: event.hop, ..e });
+            take(&shared.sources, &shared.instance.home, &World { canvas: world.canvas, now: world.now, book: world.book, asks: world.asks, emit: &emit }, &message, &by)
+        }),
+        Err(_) => Err("not a message this service knows".into()),
+    };
+    let (ok, message) = match result {
+        Ok(message) => (true, message),
+        Err(why) => (false, why),
+    };
+    // The words of a message never reach the log.
+    log(&shared.instance, &format!("intake: {}{}", if ok { "" } else { "refused: " }, contract::clean_line(&message, 200)));
+    write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &Answer { ok, message, state: if ok { "applied" } else { "refused" }.into(), data: None });
+}

@@ -1,15 +1,18 @@
 //! The Tasks space's dialogs: one-line prompts ([`Prompt`] for an [`Ask`]),
 //! a new todo ([`NewTodoForm`]), checkboxes ([`Checks`]: the boards of a
-//! group, the groups of a board), a todo's body in the editor and a quick
-//! look at a card. Pickers, menus and confirmations use the app's own.
+//! group, the groups of a board, the labels of an old book), one of a list
+//! ([`Picker`]), a new source ([`ConnectForm`]), a ticket's new text
+//! ([`NewText`]), a todo's body in the editor
+//! and a quick look at a card. Pickers, menus and confirmations use the app's own.
 
-use canvas_model::todos::{NewTodo, Priority, Status, TodoOp, TodoType, TodoUpdate};
+use canvas_model::todos::{Level, NewTodo, Priority, Status, TodoBook, TodoOp, TodoType, TodoUpdate, VerdictKind};
+use canvas_model::works::sources::SourceOp;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 
 use super::book::{self, book, type_color, type_glyph};
-use super::{Dialog, flows};
+use super::{Action, Dialog, TicketText, flows, sources, views};
 use crate::app::App;
 use crate::dialogs::{Hit as AppHit, TextInput};
 use crate::input::{KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -28,6 +31,12 @@ pub enum Ask {
     Note(String),
     /// Declines a proposal with a reason.
     Decline(String),
+    /// What is not right with a result (it is needed: it goes back to work with it).
+    NotRight(String),
+    /// A line of a goal's "done when".
+    AddDone(String),
+    /// How you can try the result.
+    TryIt(String),
     /// A board linked to a group, or a swimlane of a board.
     NewBoard { group: Option<String>, parent: Option<String> },
     RenameBoard(String),
@@ -62,6 +71,9 @@ impl Prompt {
             Ask::AddCheck(id) => (format!("Checklist item for {id}"), "Something to tick off.".into(), String::new()),
             Ask::Note(id) => (format!("Note on {id}"), "Added to its log.".into(), String::new()),
             Ask::Decline(id) => (format!("Decline {id}"), "Why (optional): kept in its log.".into(), String::new()),
+            Ask::NotRight(id) => (format!("What is not right with {id}?"), "In your words: it goes back to work with them.".into(), String::new()),
+            Ask::AddDone(id) => (format!("{id} is done when…"), "One line that can be proven.".into(), String::new()),
+            Ask::TryIt(id) => (format!("How to try {id}"), "One line; empty: none.".into(), todo(id)?.try_it.unwrap_or_default()),
             Ask::NewBoard { group, parent } => {
                 let group_name = group.as_deref().and_then(|g| app.doc.group(g)).map(|g| g.name.clone());
                 match (parent.as_deref().and_then(board), group_name) {
@@ -114,6 +126,17 @@ pub fn submit(app: &mut App, ask: &Ask, text: &str) -> Result<(), String> {
             TodoOp::Note { id: id.clone(), text }
         }
         Ask::Decline(id) => TodoOp::Decline { id: id.clone(), reason: Some(text).filter(|t| !t.is_empty()) },
+        Ask::NotRight(id) => {
+            needed("what is not right")?;
+            TodoOp::Verdict { id: id.clone(), verdict: VerdictKind::NotRight, comment: Some(text) }
+        }
+        Ask::AddDone(id) => {
+            needed("the line")?;
+            let mut lines: Vec<String> = book(app).and_then(|b| b.todo(id)).map(|t| t.done_when.iter().map(|l| l.text.clone()).collect()).unwrap_or_default();
+            lines.push(text);
+            TodoOp::Update(Box::new(TodoUpdate { done_when: Some(lines), ..update(id) }))
+        }
+        Ask::TryIt(id) => TodoOp::Update(Box::new(TodoUpdate { try_it: Some(text), ..update(id) })),
         Ask::NewBoard { group, parent } => {
             needed("a name")?;
             TodoOp::AddBoard { name: text, prefix: None, parent: parent.clone(), groups: group.iter().cloned().collect(), x: None, y: None }
@@ -140,8 +163,10 @@ pub fn submit(app: &mut App, ask: &Ask, text: &str) -> Result<(), String> {
     };
     match book::apply(app, op) {
         Some(applied) => {
-            if let (Ask::NewBoard { .. }, Some(created)) = (ask, applied.created) {
-                flows::show_board(app, &created);
+            match (ask, applied.created) {
+                (Ask::NewBoard { .. }, Some(created)) => flows::show_board(app, &created),
+                (Ask::Decline(id), _) => flows::left_intake(app, id),
+                _ => {}
             }
             Ok(())
         }
@@ -155,6 +180,10 @@ pub struct NewTodoForm {
     /// The board or sub-board.
     pub lane: String,
     pub status: Status,
+    /// Goal, request or step (`None`: a book from before levels).
+    pub level: Option<Level>,
+    /// The goal it goes under.
+    pub parent: Option<String>,
     pub title: TextInput,
     pub kind: TodoType,
     pub priority: Priority,
@@ -165,12 +194,17 @@ pub struct NewTodoForm {
 
 impl NewTodoForm {
     pub fn new(lane: &str, status: Status) -> Self {
-        NewTodoForm { lane: lane.to_owned(), status, title: TextInput::default(), kind: TodoType::Feature, priority: Priority::None, focus: 0, error: None }
+        NewTodoForm { lane: lane.to_owned(), status, level: None, parent: None, title: TextInput::default(), kind: TodoType::Feature, priority: Priority::None, focus: 0, error: None }
+    }
+
+    /// A step for a lane's column (`levels`: the book has levels).
+    pub fn step(lane: &str, status: Status, levels: bool) -> Self {
+        NewTodoForm { level: levels.then_some(Level::Step), ..Self::new(lane, status) }
     }
 
     /// The `Add` operation it makes.
     pub fn op(&self) -> TodoOp {
-        TodoOp::Add(Box::new(NewTodo { board: self.lane.clone(), title: self.title.text.trim().to_owned(), kind: self.kind, priority: Some(self.priority), status: Some(self.status), ..Default::default() }))
+        TodoOp::Add(Box::new(NewTodo { board: self.lane.clone(), title: self.title.text.trim().to_owned(), kind: self.kind, priority: Some(self.priority), status: Some(self.status), level: self.level, parent: self.parent.clone(), ..Default::default() }))
     }
 }
 
@@ -181,6 +215,8 @@ pub enum ChecksFor {
     GroupBoards(String),
     /// The canvas groups a board (id) is linked to.
     BoardGroups(String),
+    /// The labels that mark a person's asks in a book from before levels.
+    Labels,
 }
 
 #[derive(Clone, Debug)]
@@ -222,21 +258,219 @@ impl Checks {
         Some(Checks { what: ChecksFor::BoardGroups(b.id.clone()), title: format!("Canvas groups of “{}”", b.name), items, sel: 0, new_board: false })
     }
 
+    /// The labels of an old book's open todos (the ones chosen before are ticked).
+    pub fn labels(book: &TodoBook) -> Checks {
+        let chosen = book.migration.as_ref().map(|m| m.labels.clone()).unwrap_or_default();
+        let items = super::intake::labels(book)
+            .into_iter()
+            .map(|label| {
+                let count = book.todos.iter().filter(|t| t.level == Level::Step && t.status.open() && t.labels.contains(&label)).count();
+                let on = chosen.contains(&label);
+                (label.clone(), format!("{label} ({count})"), on, on)
+            })
+            .collect();
+        Checks { what: ChecksFor::Labels, title: "Which labels mark your asks?".into(), items, sel: 0, new_board: false }
+    }
+
     /// Rows: the items, then the new-board row.
     fn rows(&self) -> usize {
         self.items.len() + usize::from(self.new_board)
     }
 
-    /// The `LinkBoard` operations for what changed.
+    /// The operations for what changed (labels: one, when any is ticked).
     pub fn ops(&self) -> Vec<TodoOp> {
+        if self.what == ChecksFor::Labels {
+            let labels: Vec<String> = self.items.iter().filter(|i| i.3).map(|i| i.0.clone()).collect();
+            return if labels.is_empty() { Vec::new() } else { vec![TodoOp::Candidates { labels }] };
+        }
         self.items
             .iter()
             .filter(|(_, _, was, now)| was != now)
-            .map(|(id, _, _, now)| match &self.what {
-                ChecksFor::GroupBoards(group) => TodoOp::LinkBoard { board: id.clone(), group: group.clone(), unlink: !now },
-                ChecksFor::BoardGroups(board) => TodoOp::LinkBoard { board: board.clone(), group: id.clone(), unlink: !now },
+            .filter_map(|(id, _, _, now)| match &self.what {
+                ChecksFor::GroupBoards(group) => Some(TodoOp::LinkBoard { board: id.clone(), group: group.clone(), unlink: !now }),
+                ChecksFor::BoardGroups(board) => Some(TodoOp::LinkBoard { board: board.clone(), group: id.clone(), unlink: !now }),
+                ChecksFor::Labels => None,
             })
             .collect()
+    }
+}
+
+/// One of a list, filtered while you type; choosing runs its action.
+#[derive(Clone, Debug)]
+pub struct Picker {
+    pub title: String,
+    pub filter: TextInput,
+    /// (label, hint, action).
+    pub items: Vec<(String, String, Action)>,
+    /// The highlighted one among those that match.
+    pub sel: usize,
+}
+
+/// Rows a picker shows at most.
+const PICKS: usize = 14;
+
+impl Picker {
+    pub fn new(title: String, items: Vec<(String, String, Action)>) -> Self {
+        Picker { title, filter: TextInput::default(), items, sel: 0 }
+    }
+
+    /// The items that match every word typed.
+    fn found(&self) -> Vec<&(String, String, Action)> {
+        let words: Vec<String> = self.filter.text.to_lowercase().split_whitespace().map(str::to_owned).collect();
+        self.items.iter().filter(|(label, _, _)| words.iter().all(|w| label.to_lowercase().contains(w))).collect()
+    }
+
+    fn step(&mut self, delta: isize) {
+        self.sel = self.sel.saturating_add_signed(delta).min(self.found().len().saturating_sub(1));
+    }
+
+    fn choose(&self, row: usize) -> Option<Outcome> {
+        self.found().get(row).map(|(_, _, action)| Outcome::CloseAndRun(crate::dialogs::Action::Tasks(action.clone())))
+    }
+}
+
+/// A new source: its kind, its name, what it reads and the board its
+/// requests go to.
+#[derive(Clone, Debug)]
+pub struct ConnectForm {
+    /// Kind, target, name.
+    pub fields: [TextInput; 3],
+    /// (id, name) of the boards, and the chosen one.
+    pub boards: Vec<(String, String)>,
+    pub board: usize,
+    /// 0 to 2: the fields, 3 the board, 4 Connect, 5 Cancel.
+    pub focus: usize,
+    pub error: Option<String>,
+}
+
+/// The labels and examples of a connect form's fields.
+const CONNECT: [(&str, &str); 3] = [("Kind", "github"), ("Reads", "owner/repository"), ("Name", "shown here; empty: as what it reads")];
+
+impl ConnectForm {
+    pub fn new(boards: Vec<(String, String)>, board: usize) -> Self {
+        ConnectForm { fields: Default::default(), boards, board, focus: 0, error: None }
+    }
+
+    /// The operation it makes; `Err`: what is missing (the field, why).
+    pub fn op(&self) -> Result<SourceOp, (usize, String)> {
+        let [kind, target, name] = [0, 1, 2].map(|i| self.fields[i].text.trim().to_owned());
+        if kind.is_empty() {
+            return Err((0, "Type the kind of source first, for example github.".into()));
+        }
+        if target.is_empty() {
+            return Err((1, "Type what it reads first, for example owner/repository.".into()));
+        }
+        let Some((board, _)) = self.boards.get(self.board) else { return Err((3, "Choose a board first.".into())) };
+        Ok(SourceOp::Connect { kind: kind.to_lowercase(), name: if name.is_empty() { target.clone() } else { name }, target, board: board.clone() })
+    }
+
+    fn turn(&mut self, forward: bool) {
+        let n = self.boards.len().max(1);
+        self.board = if forward { (self.board + 1) % n } else { (self.board + n - 1) % n };
+    }
+}
+
+/// A ticket's new text beside the one that its request keeps.
+#[derive(Clone, Debug)]
+pub struct NewText {
+    pub source: String,
+    pub key: String,
+    pub ticket: TicketText,
+    /// The first line that shows.
+    pub scroll: usize,
+    /// 0 takes the new text, 1 keeps the accepted one, 2 closes.
+    pub focus: usize,
+}
+
+const NEW_TEXT: [&str; 3] = ["Take the new text", "Keep the accepted text", "Close"];
+
+impl NewText {
+    /// *Close* is chosen: nobody takes a text with one key before reading it.
+    pub fn new(source: String, key: String) -> Self {
+        NewText { source, key, ticket: TicketText::Asked, scroll: 0, focus: 2 }
+    }
+
+    /// Scrolls; `end`: the last line that can be the first (`State::text_end`).
+    fn turn(&mut self, rows: isize, end: usize) {
+        self.scroll = self.scroll.min(end).saturating_add_signed(rows).min(end);
+    }
+
+    /// The answer is for the text that shows here: it carries its digest.
+    fn press(&self, button: usize) -> Outcome {
+        let TicketText::Got(ticket) = &self.ticket else { return if button == 2 { Outcome::Close } else { Outcome::Keep } };
+        let (source, key, words) = (self.source.clone(), self.key.clone(), ticket.words.clone());
+        let op = match button {
+            0 => SourceOp::TakeText { source, key, words },
+            1 => SourceOp::KeepText { source, key, words },
+            _ => return Outcome::Close,
+        };
+        Outcome::CloseAndRun(crate::dialogs::Action::Tasks(Action::Source(op)))
+    }
+
+    /// Both texts whole.
+    fn lines(&self, app: &App, width: usize) -> Vec<(String, Style)> {
+        let ticket = match &self.ticket {
+            TicketText::Asked => return vec![("Reading the ticket…".into(), fg(MUTED))],
+            TicketText::Failed(why) => return views::whole(&format!("The ticket could not be read: {why}"), width).into_iter().map(|l| (l, fg(NEGATIVE))).collect(),
+            TicketText::Got(ticket) => ticket,
+        };
+        let todo = book(app).and_then(|b| b.todos.iter().find(|t| t.origin.as_ref().is_some_and(|o| o.source == self.source && o.key == self.key)));
+        let mut out = Vec::new();
+        let mut part = |head: String, title: &str, text: &str| {
+            out.push((head, bold(ACCENT)));
+            out.extend(views::whole(title, width).into_iter().map(|l| (l, bold(TEXT))));
+            out.push((String::new(), fg(TEXT)));
+            out.extend(views::whole(if text.trim().is_empty() { "(no text)" } else { text.trim_end() }, width).into_iter().map(|l| (l, fg(TEXT))));
+            out.push((String::new(), fg(TEXT)));
+        };
+        let by = if ticket.author.is_empty() { String::new() } else { format!(" · by {}", ticket.author) };
+        part(format!("THE TICKET NOW{by}"), &ticket.title, &ticket.text);
+        match todo {
+            Some(todo) => part(format!("WHAT {} KEEPS", todo.id), &todo.title, &todo.body),
+            None => part("ITS REQUEST".into(), "It is gone.", ""),
+        }
+        out.pop();
+        out
+    }
+}
+
+fn draw_new_text(app: &mut App, buf: &mut Buffer, screen: Rect, form: &NewText, ctx: &mut Ctx) -> Rect {
+    let rect = centered(screen, screen.width.saturating_sub(8).min(100), screen.height.saturating_sub(4).min(34));
+    panel(buf, rect, &truncate(&format!("Ticket {} has a new text", form.key), (rect.width as usize).saturating_sub(8)));
+    let (x, w) = (rect.x as i32 + 3, (rect.width as usize).saturating_sub(6));
+    let (lines, room) = (form.lines(app, w), (rect.height as usize).saturating_sub(6).max(1));
+    let end = lines.len().saturating_sub(room);
+    app.tasks.text_end = end;
+    let scroll = form.scroll.min(end);
+    for (i, (line, style)) in lines.iter().skip(scroll).take(room).enumerate() {
+        text_at(buf, x, rect.y as i32 + 2 + i as i32, line, *style, rect);
+    }
+    let y = rect.bottom() as i32 - 3;
+    text_at(buf, x, y, "Agents read the new text only when you take it.", fg(MUTED), rect);
+    if end > 0 {
+        let more = format!(" {} {}/{} ", if scroll < end { "↓" } else { "↑" }, scroll + 1, end + 1);
+        text_at(buf, rect.right() as i32 - 3 - text_width(&more) as i32, y, &more, fg(MUTED), rect);
+    }
+    let ready = matches!(form.ticket, TicketText::Got(_));
+    let mut at = x;
+    for (i, label) in NEW_TEXT.iter().enumerate().filter(|(i, _)| ready || *i == 2) {
+        at = button(buf, ctx, at, rect.bottom() as i32 - 2, label, form.focus == i, false, i, rect);
+    }
+    rect
+}
+
+/// Sends a connect form, or keeps it with why not.
+fn submit_connect(app: &mut App, form: &mut ConnectForm) -> Outcome {
+    match form.op() {
+        Ok(op) if sources::send(app, &op) => Outcome::Close,
+        Ok(_) => {
+            form.error = app.notice.as_ref().map(|n| n.text.clone());
+            Outcome::Keep
+        }
+        Err((field, why)) => {
+            (form.focus, form.error) = (field, Some(why));
+            Outcome::Keep
+        }
     }
 }
 
@@ -302,6 +536,9 @@ pub fn draw(app: &mut App, buf: &mut Buffer, screen: Rect, dialog: &Dialog, ctx:
             (rect, cursor)
         }
         Dialog::Peek { id } => (draw_peek(app, buf, screen, id), None),
+        Dialog::Pick(picker) => draw_picker(buf, screen, picker, ctx),
+        Dialog::Connect(form) => draw_connect(buf, screen, form, ctx),
+        Dialog::NewText(form) => (draw_new_text(app, buf, screen, form, ctx), None),
     }
 }
 
@@ -309,7 +546,17 @@ fn draw_new_todo(app: &App, buf: &mut Buffer, screen: Rect, form: &NewTodoForm, 
     let rect = centered(screen, 74, 13);
     let place = book(app)
         .and_then(|b| b.board(&form.lane).map(|lane| (lane.name.clone(), b.root(&form.lane).map(|r| r.status_name(form.status)).unwrap_or_else(|| form.status.label().to_owned()))))
-        .map(|(lane, column)| format!("New todo · {lane} › {column}"))
+        .map(|(lane, column)| match form.level {
+            None => format!("New todo · {lane} › {column}"),
+            Some(level @ (Level::Goal | Level::Request)) => {
+                let word = if level == Level::Goal { "Goal" } else { "Request" };
+                match form.parent.as_deref().and_then(|p| book(app).and_then(|b| b.todo(p))) {
+                    Some(goal) => format!("{word} in “{}”", goal.title),
+                    None => format!("{word} on “{lane}”"),
+                }
+            }
+            Some(_) => format!("Step · {lane} › {column}"),
+        })
         .unwrap_or_else(|| "New todo".into());
     panel(buf, rect, &truncate(&place, 66));
     let (x, y0) = (rect.x as i32 + 3, rect.y as i32 + 2);
@@ -352,6 +599,60 @@ fn draw_new_todo(app: &App, buf: &mut Buffer, screen: Rect, form: &NewTodoForm, 
     let by = rect.bottom() as i32 - 2;
     let next = button(buf, ctx, x, by, "Create", form.focus == 3, true, 0, rect);
     button(buf, ctx, next, by, "Cancel", form.focus == 4, false, 1, rect);
+    (rect, cursor)
+}
+
+fn draw_picker(buf: &mut Buffer, screen: Rect, picker: &Picker, ctx: &mut Ctx) -> (Rect, Option<(u16, u16)>) {
+    let found = picker.found();
+    let visible = picker.items.len().clamp(1, PICKS).min(screen.height.saturating_sub(9) as usize).max(1);
+    let rect = centered(screen, 74, visible as u16 + 7);
+    panel(buf, rect, &truncate(&picker.title, 66));
+    let (x, w) = (rect.x as i32 + 3, rect.width as i32 - 6);
+    let cursor = field(buf, x, rect.y as i32 + 2, w, &picker.filter, true, "", rect);
+    let scroll = picker.sel.saturating_sub(visible - 1);
+    if found.is_empty() {
+        text_at(buf, x, rect.y as i32 + 4, "Nothing matches.", fg(MUTED), rect);
+    }
+    for (row, (label, hint, _)) in found.iter().enumerate().skip(scroll).take(visible) {
+        let y = rect.y as i32 + 4 + (row - scroll) as i32;
+        let lit = row == picker.sel;
+        let bg = if lit { PANEL_HI } else { MODAL };
+        fill(buf, x - 1, y, w + 2, 1, Style::default().bg(bg), rect);
+        let mark = if lit { "▸ " } else { "  " };
+        let hint_w = text_width(hint) as i32;
+        put(buf, x, y, &truncate(&format!("{mark}{label}"), (w - hint_w - 1).max(0) as usize), if lit { bold(SELECT) } else { fg(TEXT) }.bg(bg), rect);
+        put(buf, x + w - hint_w, y, hint, fg(MUTED).bg(bg), rect);
+        ctx.hit(Rect::new((x - 1) as u16, y as u16, (w + 2) as u16, 1), AppHit::ListRow(row));
+    }
+    text_at(buf, x, rect.bottom() as i32 - 2, "Type to filter · ↑/↓ · Enter: choose · Esc: close", fg(MUTED), rect);
+    (rect, cursor)
+}
+
+fn draw_connect(buf: &mut Buffer, screen: Rect, form: &ConnectForm, ctx: &mut Ctx) -> (Rect, Option<(u16, u16)>) {
+    let rect = centered(screen, 74, 14);
+    panel(buf, rect, "Connect a source");
+    let (x, w) = (rect.x as i32 + 3, rect.width as i32 - 16);
+    let mut cursor = None;
+    let label = |buf: &mut Buffer, y: i32, text: &str, focused: bool| text_at(buf, x, y, text, if focused { bold(ACCENT) } else { fg(GRAY) }, rect);
+    for (i, (name, example)) in CONNECT.iter().enumerate() {
+        let y = rect.y as i32 + 2 + 2 * i as i32;
+        label(buf, y, name, form.focus == i);
+        cursor = field(buf, x + 10, y, w, &form.fields[i], form.focus == i, example, rect).filter(|_| form.focus == i).or(cursor);
+        ctx.hit(Rect::new((x + 10) as u16, y as u16, w.max(0) as u16, 1), AppHit::ListRow(i));
+    }
+    let y = rect.y as i32 + 8;
+    label(buf, y, "Board", form.focus == 3);
+    let board = form.boards.get(form.board).map(|b| b.1.as_str()).unwrap_or_default();
+    text_at(buf, x + 10, y, &truncate(&format!("‹ {board} ›"), w.max(0) as usize), if form.focus == 3 { bold(SELECT) } else { fg(TEXT) }, rect);
+    ctx.hit(Rect::new((x + 10) as u16, y as u16, w.max(0) as u16, 1), AppHit::ListRow(3));
+    let (note, style) = match &form.error {
+        Some(error) => (error.as_str(), fg(NEGATIVE)),
+        None => ("It only reads. The sign-in is the one on the service's machine.", fg(MUTED)),
+    };
+    text_at(buf, x, y + 2, &truncate(note, (rect.width as usize).saturating_sub(6)), style, rect);
+    let by = rect.bottom() as i32 - 2;
+    let next = button(buf, ctx, x, by, "Connect", form.focus == 4, true, 0, rect);
+    button(buf, ctx, next, by, "Cancel", form.focus == 5, false, 1, rect);
     (rect, cursor)
 }
 
@@ -450,6 +751,10 @@ fn submit_new(app: &mut App, form: &mut NewTodoForm) -> Outcome {
     match book::apply(app, form.op()) {
         Some(applied) => {
             if let Some(id) = applied.created {
+                if let Some(view) = book(app).map(|b| views::for_todo(b, &id)) {
+                    views::show(app, view);
+                }
+                app.tasks.list_follow = true;
                 flows::select_todo(app, &id, false, true);
             }
             Outcome::Close
@@ -550,7 +855,7 @@ pub fn key(app: &mut App, dialog: &mut Dialog, key: KeyEvent) -> Outcome {
                 KeyCode::Enter if checks.new_board && checks.sel == checks.items.len() => {
                     let group = match &checks.what {
                         ChecksFor::GroupBoards(group) => group.clone(),
-                        ChecksFor::BoardGroups(_) => return Outcome::Keep,
+                        ChecksFor::BoardGroups(_) | ChecksFor::Labels => return Outcome::Keep,
                     };
                     save_checks(app, checks);
                     new_group_board(app, &group);
@@ -578,6 +883,60 @@ pub fn key(app: &mut App, dialog: &mut Dialog, key: KeyEvent) -> Outcome {
                 }
                 _ => Outcome::Keep,
             }
+        }
+        Dialog::Pick(picker) => match key.code {
+            KeyCode::Esc => Outcome::Close,
+            KeyCode::Enter => picker.choose(picker.sel).unwrap_or(Outcome::Keep),
+            KeyCode::Up => {
+                picker.step(-1);
+                Outcome::Keep
+            }
+            KeyCode::Down | KeyCode::Tab => {
+                picker.step(1);
+                Outcome::Keep
+            }
+            _ => {
+                if picker.filter.handle(&key) {
+                    picker.sel = 0;
+                }
+                Outcome::Keep
+            }
+        },
+        Dialog::Connect(form) => {
+            match key.code {
+                KeyCode::Esc => return Outcome::Close,
+                KeyCode::Enter if form.focus == 5 => return Outcome::Close,
+                KeyCode::Enter => return submit_connect(app, form),
+                KeyCode::Tab | KeyCode::BackTab | KeyCode::Down | KeyCode::Up => form.focus = if back || key.code == KeyCode::Up { (form.focus + 5) % 6 } else { (form.focus + 1) % 6 },
+                KeyCode::Left | KeyCode::Right if form.focus == 3 => form.turn(key.code == KeyCode::Right),
+                KeyCode::Left | KeyCode::Right if form.focus > 3 => form.focus = 9 - form.focus,
+                _ => {
+                    if let Some(input) = form.fields.get_mut(form.focus) {
+                        input.handle(&key);
+                        form.error = None;
+                    }
+                }
+            }
+            Outcome::Keep
+        }
+        Dialog::NewText(form) => {
+            let end = app.tasks.text_end;
+            let step = |form: &mut NewText, by: usize| form.focus = if matches!(form.ticket, TicketText::Got(_)) { (form.focus + by) % 3 } else { 2 };
+            match key.code {
+                KeyCode::Esc => return Outcome::Close,
+                KeyCode::Enter => return form.press(form.focus),
+                KeyCode::Left | KeyCode::BackTab => step(form, 2),
+                KeyCode::Tab if back => step(form, 2),
+                KeyCode::Right | KeyCode::Tab => step(form, 1),
+                KeyCode::Up => form.turn(-1, end),
+                KeyCode::Down => form.turn(1, end),
+                KeyCode::PageUp => form.turn(-10, end),
+                KeyCode::PageDown => form.turn(10, end),
+                KeyCode::Home => form.scroll = 0,
+                KeyCode::End => form.scroll = end,
+                _ => {}
+            }
+            Outcome::Keep
         }
         Dialog::Peek { id } => {
             if key.code == KeyCode::Enter {
@@ -674,6 +1033,40 @@ pub fn mouse(app: &mut App, dialog: &mut Dialog, mouse: MouseEvent, hit: Option<
             }
             Outcome::Keep
         }
+        Dialog::Pick(picker) => match (mouse.kind, hit) {
+            (MouseEventKind::ScrollUp, _) => {
+                picker.step(-1);
+                Outcome::Keep
+            }
+            (MouseEventKind::ScrollDown, _) => {
+                picker.step(1);
+                Outcome::Keep
+            }
+            (MouseEventKind::Down(MouseButton::Left), Some(AppHit::ListRow(row))) => picker.choose(row).unwrap_or(Outcome::Keep),
+            _ => Outcome::Keep,
+        },
+        Dialog::Connect(form) => match (down, hit) {
+            (true, Some(AppHit::Button(0))) => submit_connect(app, form),
+            (true, Some(AppHit::Button(1))) => Outcome::Close,
+            (true, Some(AppHit::ListRow(row))) => {
+                form.focus = row;
+                if row == 3 {
+                    form.turn(true);
+                }
+                Outcome::Keep
+            }
+            _ => Outcome::Keep,
+        },
+        Dialog::NewText(form) => {
+            let end = app.tasks.text_end;
+            match (mouse.kind, hit) {
+                (MouseEventKind::ScrollUp, _) => form.turn(-3, end),
+                (MouseEventKind::ScrollDown, _) => form.turn(3, end),
+                (MouseEventKind::Down(MouseButton::Left), Some(AppHit::Button(i))) => return form.press(i),
+                _ => {}
+            }
+            Outcome::Keep
+        }
         Dialog::Peek { .. } => {
             if matches!(mouse.kind, MouseEventKind::Down(_)) { Outcome::Close } else { Outcome::Keep }
         }
@@ -690,6 +1083,16 @@ pub fn text(app: &mut App, dialog: &mut Dialog, text: &str) {
             form.focus = 0;
             form.title.insert(text);
             form.error = None;
+        }
+        Dialog::Pick(picker) => {
+            picker.filter.insert(text);
+            picker.sel = 0;
+        }
+        Dialog::Connect(form) => {
+            if let Some(input) = form.fields.get_mut(form.focus) {
+                input.insert(text);
+                form.error = None;
+            }
         }
         Dialog::Body { .. } => {
             if let Some((_, editor)) = app.tasks.body.as_mut() {

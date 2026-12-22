@@ -254,6 +254,9 @@ pub(super) fn rows(sb: &Sandbox, rows: &mut Vec<Row>) {
         let group = tree["canvas"]["groups"].as_array().and_then(|g| g.first().cloned()).context("group")?;
         let chips = group["chips"].as_array().cloned().unwrap_or_default();
         anyhow::ensure!(chips.len() >= 2 && chips.iter().all(|c| c["fixed"] == true), "compact chips at {}: {chips:?}", tree["canvas"]["scale"]);
+        // The group is a tile there: its rows stay as readable as the chips.
+        let card = &tree["canvas"]["cards"][0];
+        anyhow::ensure!(tree["canvas"]["level"] == "far" && card["kind"] == "Tile" && card["rows"].as_array().is_some_and(|r| !r.is_empty()), "a tile with rows at 25 %: {card}");
         let labels: Vec<&str> = chips.iter().filter_map(|c| c["label"].as_str()).collect();
         anyhow::ensure!(labels.iter().any(|l| l.starts_with('✎')), "the notes chip (the group has a folder) stays at 25 %: {labels:?}");
         let passive = chips.iter().find(|c| c["label"] == "⟲ 1").context("the passive chip")?;
@@ -270,6 +273,62 @@ pub(super) fn rows(sb: &Sandbox, rows: &mut Vec<Row>) {
         gui.send("+")?;
         gui.send("+")?;
         Ok(format!("{} chips at 25 % ({}), passive chip → the group's passive panel → a session's panel; sidebar rows", chips.len(), labels.join(" ")))
+    });
+
+    check_kind(rows, "V7", "The canvas's levels: a factory is a frame from the middle and a tile from far, near shows its boxes; L locks what shows; a double-click goes into a tile; nothing starts", "canvas_levels", gui_only("the TUI draws the same rows (snapshot and unit tests)"), || {
+        gui.canvas_focus()?;
+        gui.key("Esc", &[])?;
+        let run = json!({ "id": "r1", "title": "Cache the fonts", "goal": "G-1", "since_ms": 1 });
+        let factory = json!({ "id": "f", "group": "g-visual", "name": "Visual group", "source": "engine", "needs_total": 2, "goals": [{ "id": "G-1", "title": "Faster start" }], "runs": [run], "runs_total": 1, "finished_total": 38 });
+        let answer = gui.req(json!({ "cmd": "works", "page": { "sent_ms": 60_000, "factories": [factory] } }))?;
+        anyhow::ensure!(answer["ok"] == true, "the page: {answer}");
+        let at = |gui: &mut Gui, zoom: &str, level: &str| -> Result<Value> {
+            for _ in 0..4 {
+                if gui.tree()?["canvas"]["level"] == level {
+                    break;
+                }
+                gui.send(zoom)?;
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            gui.wait_tree(level, 5, |t| t["canvas"]["level"] == level)
+        };
+        let texts = |tree: &Value| tree["canvas"]["cards"][0]["rows"].as_array().map(|r| r.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+        // The box in the middle of the view (the rows before left another place there).
+        let (x, y) = gui.driver.locate("Fresh one", crate::selftest::SIDEBAR)?;
+        gui.click((x as f64 + 0.5, y as f64 + 0.5), &[])?;
+        gui.canvas_focus()?;
+        let near = at(&mut gui, "+", "near")?;
+        anyhow::ensure!(near["canvas"]["cards"].as_array().is_some_and(Vec::is_empty) && named(&boxes(&near), "Fresh one").is_some(), "near: boxes and no cards");
+        // The whole group in view, then its frame.
+        gui.send("f")?;
+        std::thread::sleep(Duration::from_millis(400));
+        at(&mut gui, "-", "middle")?;
+        // (The boxes fly into the frame for a moment. The Automations group beside it is no factory: its boxes stay.)
+        const INSIDE: [&str; 8] = ["Fresh one", "Unused 5 days", "Unused 20 days", "Unused 90 days", "Parent", "Child A", "Child B", "Watcher"];
+        let middle = gui.wait_tree("the frame stands for the group's boxes", 5, |t| INSIDE.iter().all(|name| named(&boxes(t), name).is_none()))?;
+        let rows = texts(&middle);
+        anyhow::ensure!(middle["canvas"]["cards"][0]["kind"] == "Frame" && rows.contains("Cache the fonts") && rows.contains("38 finished"), "the frame:\n{rows}");
+        let _ = gui.png(0, "visual-factory-middle");
+        // Locked, the level stays while the zoom changes.
+        gui.send("l")?;
+        gui.wait_tree("locked", 5, |t| t["canvas"]["locked"] == true)?;
+        gui.send("-")?;
+        let locked = gui.wait_tree("zoomed out", 5, |t| t["canvas"]["scale"].as_f64().is_some_and(|s| s <= 0.3))?;
+        anyhow::ensure!(locked["canvas"]["level"] == "middle", "the lock holds at 25 %");
+        gui.send("l")?;
+        let far = gui.wait_tree("far", 5, |t| t["canvas"]["level"] == "far" && t["canvas"]["locked"] == false)?;
+        anyhow::ensure!(far["canvas"]["cards"][0]["kind"] == "Tile" && texts(&far).contains('◆'), "the tile:\n{}", texts(&far));
+        let _ = gui.png(0, "visual-factory-far");
+        // A double-click beside the rows, near the tile's bottom right corner.
+        let tile = rect(&far["canvas"]["cards"][0]["rect"]).context("tile rect")?;
+        let point = (tile[0] + tile[2] - 1.5, tile[1] + tile[3] - 0.7);
+        gui.click(point, &[])?;
+        gui.click(point, &[])?;
+        gui.wait_tree("inside", 5, |t| t["canvas"]["level"] == "middle" && t["smart_zooming"] == false)?;
+        let tree = gui.tree()?;
+        anyhow::ensure!(tree["modals"] == 0 && tree["tiles"].as_array().is_some_and(Vec::is_empty), "no dialog, no session started");
+        gui.req(json!({ "cmd": "works", "page": {} }))?;
+        Ok(format!("frame and tile of one factory; locked at 25 % and back; the frame's rows: {}", rows.replace('\n', " | ")))
     });
 
     let _ = gui.req(json!({ "cmd": "quit" }));

@@ -293,6 +293,23 @@ pub(super) fn todo_cli_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<(
     let (x, y) = wait_for("the PR owner's ☑ STB-001 badge", 10, || ui.find_in("☑ STB-001", CANVAS.0, CANVAS.1))?;
     ui.click(x + 2, y)?;
     ui.wait("the claimed card's details", SECS, |t| in_tasks(t) && t.contains("STB-001 · chore") && t.contains("Write the selftest") && t.contains("PR owner"))?;
+    // A person's list: only a named person writes to it, and only a person closes what is there.
+    let run = |extra: &[&str], env: &[(&str, &str)]| -> Result<(bool, String)> {
+        let home = home.display().to_string();
+        let out = std::process::Command::new(std::env::current_exe()?).args(extra).args(["--home", &home]).envs(env.iter().copied()).output()?;
+        Ok((out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))))
+    };
+    let (_, out) = run(&["todo", "add", "Ask without a name", "--type", "feature", "--board", "STB", "--level", "request"], &[])?;
+    anyhow::ensure!(out.contains("proposal"), "a request from an unnamed command: {out}");
+    let (ok, out) = run(&["todo", "add", "Selftest ask", "--type", "feature", "--board", "STB", "--level", "request", "--as-me"], &[])?;
+    anyhow::ensure!(ok && out.contains("STB-003"), "a request of yours: {out}");
+    // (With a proof: without one the command itself refuses, before the rule.)
+    let (ok, out) = run(&["todo", "done", "STB-003", "--proof", "test:selftest"], &[("AUTOMATION_NAME", "Night bot")])?;
+    anyhow::ensure!(!ok && out.contains("only the user"), "an automation closed a request: {out}");
+    let (ok, out) = run(&["todo", "done", "STB-001", "--proof", "test:selftest"], &[("ATELIER_SESSION", PR_OWNER_ID)])?;
+    anyhow::ensure!(ok, "done with a proof: {out}");
+    ui.send(b"1")?;
+    ui.wait("the request on People", SECS, |t| in_tasks(t) && t.contains("1 People") && t.contains("Selftest ask"))?;
     ui.send(&ctrl_digit(1))?;
     ui.wait("the canvas", SECS, on_canvas)?;
     anyhow::ensure!(launches(instance) == before, "the todo steps started a session");

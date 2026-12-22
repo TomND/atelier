@@ -19,7 +19,9 @@
 //! is applied as the session it names and one without a session as you (or
 //! the automation it names). Any process running as you can drop such a file,
 //! so the rules keep agents that use the commands in their lane; they are no
-//! sandbox. What only the service's own word may do stays out of the inbox:
+//! sandbox. A request without a session says whether it is the owner's own
+//! word (`via.as_me`, from `--as-me`): without it, it has no say over goals,
+//! requests and proposals. The log line keeps what it said. What only the service's own word may do stays out of the inbox:
 //! `pr.merged` finishes todos only from the PR monitor or a session's history.
 //!
 //! Safety of the stored book: a book that cannot be read (damaged, or written
@@ -33,11 +35,17 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use canvas_host::server::Client;
-use canvas_model::todos::{self, Actor, Applied, Ctx, SCHEMA_VERSION, TodoBook, TodoOp};
+use canvas_model::prs::PrRef;
+use canvas_model::todos::{self, Actor, Applied, Ctx, Facts, SCHEMA_VERSION, Status, TodoBook, TodoOp, Via};
 use serde_json::json;
 
+mod migrate;
+pub(super) mod upkeep;
+
+use super::prs::PrFacts;
 use super::{Shared, lock, log};
 use crate::bus::{Event, Routing};
 use crate::paths::now_ms;
@@ -55,6 +63,9 @@ const MAX_BOOK_BYTES: usize = 16 * 1024 * 1024;
 /// could not be removed after it was read).
 const SERVED: usize = 512;
 
+/// How long an old book that could not be copied waits for the next try.
+const COPY_AGAIN: Duration = Duration::from_secs(60);
+
 /// The routed canvas's book, held by the service, its only writer.
 #[derive(Default)]
 pub(super) struct Hub {
@@ -64,8 +75,9 @@ pub(super) struct Hub {
     /// Why the stored book cannot be read: changes are refused (never an
     /// empty book written over it) and clients get none until it reads again.
     unreadable: Option<String>,
-    /// Why the stored book must not be written: a newer version wrote it
-    /// (clients get it; changes are refused).
+    /// Why the stored book must not be written: a newer version wrote it, or
+    /// it is an old one that could not be copied (clients get it; changes
+    /// are refused).
     newer: Option<String>,
     /// The ids of the requests served last.
     served: VecDeque<String>,
@@ -76,6 +88,9 @@ pub(super) struct Hub {
     generation: u64,
     /// The unreadable book file's size and time when it was read.
     unreadable_stamp: Option<(u64, Option<std::time::SystemTime>)>,
+    /// When an old book could not be copied (so it was not migrated): tried
+    /// again after [`COPY_AGAIN`].
+    copy_tried: Option<Instant>,
     /// What applied changes left to write: written once the hub's lock is
     /// released ([`flush`], [`Writes::write`]), so a slow disk never holds
     /// up the bus snapshot, a connecting client or a launch (R2-C-02).
@@ -197,16 +212,26 @@ impl Hub {
     /// place where the service reads a book, for the canvas it holds
     /// ([`Hub::open`]) and for every other ([`Hub::change`]): what must
     /// happen to an old book before it is used (a copy, a migration)
-    /// belongs here, so no write can go around it.
-    fn load_book(&self, home: &Path, canvas: &str) -> Result<Loaded, String> {
+    /// belongs here, so no write can go around it. An old book is copied,
+    /// migrated and left to be written; without a copy it stays as it is and
+    /// refuses changes.
+    fn load_book(&mut self, home: &Path, canvas: &str) -> Result<Loaded, String> {
         if !crate::doc::valid_canvas_id(canvas) {
             return Ok(Loaded { book: TodoBook::default(), refuses: None });
         }
         // A change of this canvas not written yet is what its book is now (R3-B-03).
-        let book = match self.unwritten_book(&crate::todos_cli::book_path(home, canvas)) {
-            Some(text) => serde_json::from_str::<TodoBook>(text).map_err(|e| e.to_string())?,
-            None => crate::todos_cli::try_load(home, canvas)?,
+        let path = crate::todos_cli::book_path(home, canvas);
+        let (mut book, bytes) = match self.unwritten_book(&path) {
+            Some(text) => (serde_json::from_str::<TodoBook>(text).map_err(|e| e.to_string())?, text.clone().into_bytes()),
+            None => crate::todos_cli::try_read(home, canvas)?,
         };
+        if book.version < todos::VERSION {
+            if let Err(why) = migrate::copy_and_migrate(&path, &bytes, &mut book, now_ms()) {
+                return Ok(Loaded { book, refuses: Some(why) });
+            }
+            let text = serde_json::to_string_pretty(&book).map_err(|e| e.to_string())?;
+            self.pending.books.insert(path, text);
+        }
         // A newer version's book is shown but never written (this one would drop what it does not know).
         let refuses = newer_book(&book);
         Ok(Loaded { book, refuses })
@@ -217,7 +242,8 @@ impl Hub {
     /// it was read again on every call, at least once a second).
     fn open(&mut self, home: &Path, canvas: &str) {
         let stamp = || std::fs::metadata(crate::todos_cli::book_path(home, canvas)).ok().map(|m| (m.len(), m.modified().ok()));
-        if self.canvas == canvas && (self.unreadable.is_none() || self.unreadable_stamp == stamp()) {
+        let copy_again = self.copy_tried.is_some_and(|at| at.elapsed() >= COPY_AGAIN);
+        if self.canvas == canvas && !copy_again && (self.unreadable.is_none() || self.unreadable_stamp == stamp()) {
             return;
         }
         if self.canvas != canvas {
@@ -228,6 +254,7 @@ impl Hub {
             Ok(Loaded { book, refuses }) => (book, None, refuses),
             Err(why) => (TodoBook::default(), Some(why), None),
         };
+        self.copy_tried = (self.newer.is_some() && self.book.version < todos::VERSION).then(Instant::now);
         self.unreadable_stamp = if self.unreadable.is_some() { stamp() } else { None };
         self.generation += 1;
         self.saved = serde_json::to_string_pretty(&self.book).unwrap_or_default();
@@ -332,7 +359,6 @@ fn too_large(budget: usize) -> String {
 /// events and no log line by itself: they are the caller's.
 ///
 /// The factories change their canvases' books with it.
-#[allow(dead_code)]
 pub(crate) fn with_book<R>(shared: &Shared, canvas: &str, f: impl FnOnce(&mut TodoBook) -> Result<R, String>) -> Result<R, String> {
     let (result, shown, errors) = change_book(&shared.todos, &shared.todos_writer, &shared.instance.home, canvas, f)?;
     // Not written yet: kept, and tried again with the next change.
@@ -347,9 +373,12 @@ pub(crate) fn with_book<R>(shared: &Shared, canvas: &str, f: impl FnOnce(&mut To
 
 /// [`with_book`] without the windows: the answer of `f`, whether the book
 /// held changed, and what could not be written.
-fn change_book<R>(hub: &Mutex<Hub>, writer: &Mutex<()>, home: &Path, canvas: &str, f: impl FnOnce(&mut TodoBook) -> Result<R, String>) -> Result<(R, bool, Vec<String>), String> {
-    let (result, shown) = lock(hub).change(home, canvas, f)?;
-    Ok((result, shown, flush_hub(hub, writer)))
+pub(super) fn change_book<R>(hub: &Mutex<Hub>, writer: &Mutex<()>, home: &Path, canvas: &str, f: impl FnOnce(&mut TodoBook) -> Result<R, String>) -> Result<(R, bool, Vec<String>), String> {
+    let changed = lock(hub).change(home, canvas, f);
+    // A book that was migrated on the way is written even when `f` refused.
+    let errors = flush_hub(hub, writer);
+    let (result, shown) = changed?;
+    Ok((result, shown, errors))
 }
 
 /// A temporary file next to `path`, flushed, then renamed over it: a crash
@@ -449,7 +478,7 @@ pub(super) fn bus_event(book: &TodoBook, routing: &Routing, actor: &Actor, event
 }
 
 /// One line of `log.jsonl`, kept to write once the lock is released.
-fn append_log(hub: &mut Hub, home: &Path, canvas: &str, actor: &Actor, op: &TodoOp, result: &Result<Applied, String>, now: u64) {
+fn append_log(hub: &mut Hub, home: &Path, canvas: &str, (actor, via): (&Actor, &serde_json::Value), op: &TodoOp, result: &Result<Applied, String>, now: u64) {
     let path = crate::todos_cli::todos_dir(home, canvas).join("log.jsonl");
     let mut op = serde_json::to_value(op).unwrap_or_default();
     // An import's text is in the file it came from.
@@ -457,8 +486,8 @@ fn append_log(hub: &mut Hub, home: &Path, canvas: &str, actor: &Actor, op: &Todo
         op["text"] = format!("<{} bytes>", text.len()).into();
     }
     let line = match result {
-        Ok(applied) => json!({ "ms": now, "actor": actor, "op": op, "ok": true, "message": applied.message, "warnings": applied.warnings }),
-        Err(why) => json!({ "ms": now, "actor": actor, "op": op, "ok": false, "message": why }),
+        Ok(applied) => json!({ "ms": now, "actor": actor, "via": via, "op": op, "ok": true, "message": applied.message, "warnings": applied.warnings }),
+        Err(why) => json!({ "ms": now, "actor": actor, "via": via, "op": op, "ok": false, "message": why }),
     };
     hub.pending.log.push((path, line.to_string()));
 }
@@ -507,17 +536,75 @@ fn write_mirror(path: &Path, text: &str, now: u64) -> Result<(), String> {
 
 /// When an operation runs: now, the hop of the request that asked for it
 /// (its events carry it, so chains stop), and the sessions that run (their
-/// claims are live; `None`: every claim is).
+/// claims are live; `None`: every claim is), where it came from and what
+/// is known about its proofs.
+#[derive(Default)]
 pub(super) struct Run {
     pub now: u64,
     pub hop: u32,
     pub live: Option<BTreeSet<String>>,
+    pub via: Via,
+    pub facts: Facts,
+    /// What a request said about where it came from (for the log line).
+    pub said: Option<serde_json::Value>,
+}
+
+/// Where an operation came from, as its log line keeps it: a request's own
+/// words (short ones), else the word for `via`.
+fn via_line(via: Via, said: Option<&serde_json::Value>) -> serde_json::Value {
+    match via {
+        Via::Window => json!({ "window": true }),
+        Via::Service => json!({ "service": true }),
+        Via::Command { as_me } => {
+            let mut line = json!({ "as_me": as_me });
+            if let Some(cwd) = said.and_then(|v| v["cwd"].as_str()) {
+                line["cwd"] = cwd.chars().take(500).collect::<String>().into();
+            }
+            if let Some(terminal) = said.and_then(|v| v["terminal"].as_bool()) {
+                line["terminal"] = terminal.into();
+            }
+            line
+        }
+    }
+}
+
+/// The proofs an operation brings.
+fn proofs_of(op: &TodoOp) -> Vec<&todos::Proof> {
+    match op {
+        TodoOp::Done { proof, .. } => proof.iter().collect(),
+        TodoOp::AddProof { proof, .. } => vec![proof],
+        TodoOp::SetDone { proof, .. } => proof.iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Which of these files exist on this machine: full paths only, and none
+/// of a session in a VM (its files are elsewhere). It may be slow (a
+/// network drive): never called under the book's lock.
+fn file_facts<'a>(targets: impl Iterator<Item = &'a str>, vm: bool) -> BTreeMap<String, bool> {
+    if vm {
+        return BTreeMap::new();
+    }
+    targets.map(str::trim).filter(|t| Path::new(t).is_absolute()).map(|t| (t.to_owned(), Path::new(t).exists())).collect()
+}
+
+/// What is known about the proofs of one operation (looked up before the
+/// book's lock is taken).
+fn facts_for(shared: &Shared, routing: &Routing, op: Option<&TodoOp>, vm: bool) -> Facts {
+    let proofs = op.map(proofs_of).unwrap_or_default();
+    if proofs.is_empty() {
+        return Facts::default();
+    }
+    let PrFacts { merged, unmerged, .. } = super::prs::facts(shared, routing, now_ms());
+    let files = proofs.iter().filter(|p| p.kind.trim().eq_ignore_ascii_case("file")).map(|p| p.target.as_str()).take(todos::MAX_LINKS);
+    Facts { merged, unmerged, files: file_facts(files, vm) }
 }
 
 /// Applies an operation to the routed canvas's book as `actor`, then keeps
 /// what follows: the stored book, the log line, the mirror, the bus events.
 pub(super) fn apply(hub: &mut Hub, home: &Path, routing: &Routing, op: TodoOp, actor: &Actor, run: Run) -> Outcome {
-    let Run { now, hop, live } = run;
+    let Run { now, hop, live, via, facts, said } = run;
+    let line = via_line(via, said.as_ref());
     if !crate::doc::valid_canvas_id(&routing.canvas) {
         return Outcome { result: Err("no canvas with an id is open in Atelier (open the canvas with an up-to-date client)".into()), events: Vec::new() };
     }
@@ -536,12 +623,12 @@ pub(super) fn apply(hub: &mut Hub, home: &Path, routing: &Routing, op: TodoOp, a
     };
     if let Some(why) = refused {
         let result = Err(why);
-        append_log(hub, home, &routing.canvas, actor, &op, &result, now);
+        append_log(hub, home, &routing.canvas, (actor, &line), &op, &result, now);
         return Outcome { result, events: Vec::new() };
     }
     // A canvas-wide agent's group is its frame: it has none for boards (it names them).
     let group = actor.session.as_deref().filter(|s| !routing.passive_by_session(s).is_some_and(|p| p.canvas_wide)).and_then(|s| routing.group_of(s));
-    let ctx = Ctx { now, group, groups: group_names(routing), live, sessions: session_names(routing) };
+    let ctx = Ctx { now, group, groups: group_names(routing), live, sessions: session_names(routing), via, facts };
     let logged = op.clone();
     // The book's text, checked against the size budget before the change is kept (a change that shrinks it always is).
     let (old, budget, mut text) = (hub.saved.len(), hub.budget.unwrap_or(MAX_BOOK_BYTES), None);
@@ -569,8 +656,50 @@ pub(super) fn apply(hub: &mut Hub, home: &Path, routing: &Routing, op: TodoOp, a
         }
         events = applied.events.iter().map(|e| bus_event(&hub.book, routing, actor, e, hop)).collect();
     }
-    append_log(hub, home, &routing.canvas, actor, &logged, &result, now);
+    append_log(hub, home, &routing.canvas, (actor, &line), &logged, &result, now);
     Outcome { result, events }
+}
+
+/// Applies what the service itself changes, all of it in one change of the
+/// book (one copy, one text, one write), with a log line for each operation.
+fn apply_groups(hub: &mut Hub, home: &Path, routing: &Routing, groups: Vec<Vec<TodoOp>>, actor: &Actor, facts: Facts, (hop, now): (u32, u64)) -> Vec<Event> {
+    let line = via_line(Via::Service, None);
+    let ctx = Ctx { now, groups: group_names(routing), sessions: session_names(routing), via: Via::Service, facts, ..Default::default() };
+    let (old, budget, mut text) = (hub.saved.len(), hub.budget.unwrap_or(MAX_BOOK_BYTES), None);
+    let results = hub.book.apply_groups(groups.clone(), actor, &ctx, |next| {
+        let new = serde_json::to_string_pretty(next).map_err(|e| e.to_string())?;
+        if new.len() > budget && new.len() > old {
+            return Err(too_large(budget));
+        }
+        text = Some(new);
+        Ok(())
+    });
+    if let Some(text) = text {
+        hub.generation += 1;
+        // Always kept: written now, or with the next change.
+        let _ = hub.store(home, text);
+        if let Some(path) = hub.book.settings.mirror.clone() {
+            hub.pending.mirrors.insert(PathBuf::from(path), (todos::mirror_markdown(&hub.book), now));
+        }
+    }
+    let results = results.unwrap_or_else(|why| groups.iter().map(|_| Err(why.clone())).collect());
+    let mut events = Vec::new();
+    for (ops, result) in groups.iter().zip(results) {
+        match result {
+            Ok(applied) => {
+                for (op, applied) in ops.iter().zip(applied) {
+                    events.extend(applied.events.iter().map(|e| bus_event(&hub.book, routing, actor, e, hop)));
+                    append_log(hub, home, &routing.canvas, (actor, &line), op, &Ok(applied), now);
+                }
+            }
+            Err(why) => {
+                if let Some(op) = ops.first() {
+                    append_log(hub, home, &routing.canvas, (actor, &line), op, &Err(why), now);
+                }
+            }
+        }
+    }
+    events
 }
 
 /// The answer a waiting command gets (`data`: its `--format json` output).
@@ -584,7 +713,7 @@ fn answer_of(book: &TodoBook, result: &Result<Applied, String>) -> Answer {
             });
             if let Some(id) = id.as_deref() {
                 if let Some(todo) = book.todo(id) {
-                    data["todo"] = serde_json::to_value(todo).unwrap_or_default();
+                    data["todo"] = book.json_for_agents(todo);
                 } else if let Some(board) = book.board(id) {
                     data["board"] = serde_json::to_value(board).unwrap_or_default();
                 }
@@ -600,7 +729,7 @@ fn answer_of(book: &TodoBook, result: &Result<Applied, String>) -> Answer {
 /// answer the command waits for) at once: for tests, which hold the hub alone.
 #[cfg(test)]
 pub(super) fn serve(hub: &mut Hub, home: &Path, routing: &Routing, event: &Event, live: Option<BTreeSet<String>>, now: u64) -> (Answer, Vec<Event>) {
-    let (answer, events) = serve_held(hub, home, routing, event, live, now);
+    let (answer, events) = serve_held(hub, home, routing, event, live, Facts::default(), now);
     hub.write_now();
     write_answer(home, event.data["request"].as_str().unwrap_or_default(), &answer);
     (answer, events)
@@ -610,20 +739,25 @@ pub(super) fn serve(hub: &mut Hub, home: &Path, routing: &Routing, event: &Event
 /// answer the command waits for (written by the caller once the book's lock
 /// is released) and the events to route. A request served before (its inbox
 /// file read again because it could not be removed) is never applied twice.
-pub(super) fn serve_held(hub: &mut Hub, home: &Path, routing: &Routing, event: &Event, live: Option<BTreeSet<String>>, now: u64) -> (Answer, Vec<Event>) {
+pub(super) fn serve_held(hub: &mut Hub, home: &Path, routing: &Routing, event: &Event, live: Option<BTreeSet<String>>, facts: Facts, now: u64) -> (Answer, Vec<Event>) {
     let source = event.source.as_str();
     let request = event.data["request"].as_str().unwrap_or_default();
     if hub.seen(request) {
         return (Answer { ok: true, message: format!("request {request} was served already: not applied again"), state: "duplicate".into(), data: None }, Vec::new());
     }
-    let (answer, events) = if !source.is_empty() && !routing.names.contains_key(source) && routing.passive_by_session(source).is_none() {
+    let said = &event.data["via"];
+    let as_me = said["as_me"].as_bool().unwrap_or(false);
+    let (answer, events) = if as_me && (!source.is_empty() || event.data["bot"].as_str().is_some_and(|b| !b.trim().is_empty())) {
+        let why = "--as-me is the owner's word: a session or an automation cannot give it".to_owned();
+        (Answer { ok: false, message: why, state: "refused".into(), data: None }, Vec::new())
+    } else if !source.is_empty() && !routing.names.contains_key(source) && routing.passive_by_session(source).is_none() {
         let why = "this session is not on the canvas Atelier has open (open its canvas first)".to_owned();
         (Answer { ok: false, message: why.clone(), state: "refused".into(), data: None }, Vec::new())
     } else {
         match serde_json::from_value::<TodoOp>(event.data.clone()) {
             Ok(op) => {
                 let actor = actor_of(routing, source, event.data["bot"].as_str());
-                let outcome = apply(hub, home, routing, op, &actor, Run { now, hop: event.hop, live });
+                let outcome = apply(hub, home, routing, op, &actor, Run { now, hop: event.hop, live, via: Via::Command { as_me }, facts, said: Some(said.clone()) });
                 (answer_of(&hub.book, &outcome.result), outcome.events)
             }
             Err(error) => (Answer { ok: false, message: format!("not a todo operation this service knows ({error}): is atelier newer than the service?"), state: "refused".into(), data: None }, Vec::new()),
@@ -644,7 +778,9 @@ pub(super) fn is_request(event: &Event) -> bool {
 /// A `atelier todo …` request from the bus inbox. Returns events to route.
 pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event, now: u64) -> Vec<Event> {
     let live = live_sessions(shared, routing);
-    let (mut answer, events) = serve_held(&mut lock(&shared.todos), &shared.instance.home, routing, event, Some(live), now);
+    let vm = shared.docs.placement_of(&event.source).is_some_and(|p| p.is_vm());
+    let facts = facts_for(shared, routing, serde_json::from_value(event.data.clone()).ok().as_ref(), vm);
+    let (mut answer, events) = serve_held(&mut lock(&shared.todos), &shared.instance.home, routing, event, Some(live), facts, now);
     // Written after the lock is released: the book, then the answer the command waits for.
     let errors = flush(shared);
     if answer.ok && !errors.is_empty() {
@@ -665,12 +801,12 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event, now: u6
 }
 /// A window's operation (`{"action": "todos", "op": …}`), applied as you:
 /// the notice for that window when it is refused, and the events to route.
-pub(super) fn window_op(hub: &mut Hub, home: &Path, routing: &Routing, value: &serde_json::Value, live: Option<BTreeSet<String>>, now: u64) -> (Option<String>, Vec<Event>) {
+pub(super) fn window_op(hub: &mut Hub, home: &Path, routing: &Routing, value: &serde_json::Value, live: Option<BTreeSet<String>>, facts: Facts, now: u64) -> (Option<String>, Vec<Event>) {
     let op = match serde_json::from_value::<TodoOp>(value["op"].clone()) {
         Ok(op) => op,
         Err(error) => return (Some(format!("Todo change not understood by the service ({error}): restart the service after updating Atelier")), Vec::new()),
     };
-    let outcome = apply(hub, home, routing, op, &Actor::human(), Run { now, hop: 0, live });
+    let outcome = apply(hub, home, routing, op, &Actor::human(), Run { now, live, facts, ..Default::default() });
     (outcome.result.err().map(|why| format!("Todo change refused: {why}")), outcome.events)
 }
 
@@ -684,7 +820,8 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     }
     let routing = lock(&shared.routing).clone();
     let live = live_sessions(shared, &routing);
-    let (refused, events) = window_op(&mut lock(&shared.todos), &shared.instance.home, &routing, value, Some(live), now_ms());
+    let facts = facts_for(shared, &routing, serde_json::from_value(value["op"].clone()).ok().as_ref(), false);
+    let (refused, events) = window_op(&mut lock(&shared.todos), &shared.instance.home, &routing, value, Some(live), facts, now_ms());
     // Written after the lock is released (R2-C-02); the window is told when it could not be (R3-B-03).
     let errors = flush(shared);
     for error in &errors {
@@ -708,30 +845,74 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     true
 }
 
-/// A merged pull request finishes the todos linked to it that are in
-/// progress or in review (as the bot "pull request merged"). Returns their events.
-pub(super) fn finish_merged(hub: &mut Hub, home: &Path, routing: &Routing, event: &Event, now: u64) -> Vec<Event> {
+/// A merged pull request closes the steps linked to it that are in progress
+/// or in review, with the merge as their checked proof; a goal or request
+/// (and a step to show) gets the proof and waits in review for the person.
+/// A todo with another pull request that is open, or that nobody knows
+/// about, only gets the proof: the last merge closes it. The actor is the
+/// bot "pull request merged". Returns their events; what the merge was told
+/// about already stays as it is, also when the person opened it again.
+pub(super) fn finish_merged(hub: &mut Hub, home: &Path, routing: &Routing, event: &Event, known: &PrFacts, now: u64) -> Vec<Event> {
     if event.kind != "pr.merged" || !crate::doc::valid_canvas_id(&routing.canvas) {
         return Vec::new();
     }
-    hub.open(home, &routing.canvas);
     let links: Vec<String> = ["url", "pr"].iter().filter_map(|k| event.data[*k].as_str()).map(str::to_owned).filter(|l| !l.trim().is_empty()).collect();
-    let mut ids: Vec<String> = Vec::new();
-    for link in &links {
-        for id in hub.book.todos_for_pr(link) {
-            if !ids.contains(&id) {
-                ids.push(id);
+    let Some(pr) = links.iter().find_map(|l| PrRef::parse(l).ok()) else { return Vec::new() };
+    hub.open(home, &routing.canvas);
+    follow_prs(hub, home, routing, &[pr], known, (event.hop, now), usize::MAX).0
+}
+
+/// Brings the book held up to what is known about pull requests, in one
+/// change: finishes at most `most` todos of the `merged` ones
+/// ([`finish_merged`]; answers whether more are left), and marks the steps
+/// in review whose pull requests were all closed without a merge
+/// ([`todos::CLOSED_PR`]) until one is open again.
+fn follow_prs(hub: &mut Hub, home: &Path, routing: &Routing, merged: &[PrRef], known: &PrFacts, (hop, now): (u32, u64), most: usize) -> (Vec<Event>, bool) {
+    if hub.unreadable.is_some() || hub.newer.is_some() {
+        return (Vec::new(), false);
+    }
+    let news: BTreeSet<String> = merged.iter().map(PrRef::key).collect();
+    let is_merged = |pr: &PrRef| news.contains(&pr.key()) || known.merged.contains(&pr.key());
+    let (mut finish, mut marks, mut facts, mut more) = (Vec::new(), Vec::new(), Facts::default(), false);
+    for todo in hub.book.todos.iter().filter(|t| matches!(t.status, Status::InProgress | Status::InReview)) {
+        let (fresh, waits): (Vec<PrRef>, Vec<PrRef>) = todo.pending_prs().into_iter().partition(|pr| is_merged(pr));
+        let closed = waits.iter().all(|pr| known.closed.contains(&pr.key()));
+        let (id, judged) = (todo.id.clone(), hub.book.judged(todo));
+        if !fresh.iter().any(|pr| news.contains(&pr.key())) {
+            if todo.status == Status::InReview && !judged {
+                let open = waits.iter().any(|pr| known.unmerged.contains(&pr.key()) && !known.closed.contains(&pr.key()));
+                let blocked = match waits.first() {
+                    Some(pr) if closed && fresh.is_empty() && todo.blocked.is_none() => Some(format!("{}: {}", todos::CLOSED_PR, pr.url())),
+                    _ if open && todo.closed_pr() => Some("none".to_owned()),
+                    _ => None,
+                };
+                marks.extend(blocked.map(|blocked| vec![TodoOp::Update(Box::new(todos::TodoUpdate { id, blocked: Some(blocked), ..Default::default() }))]));
             }
+            continue;
+        }
+        if finish.len() >= most {
+            more = true;
+            continue;
+        }
+        facts.merged.extend(fresh.iter().map(PrRef::key));
+        let urls = fresh.iter().map(PrRef::url).collect::<Vec<_>>();
+        let said = format!("Its pull request was merged: {}", urls.join(", "));
+        let proof: Vec<todos::Proof> = urls.into_iter().map(|target| todos::Proof { kind: "pr".into(), target, ..Default::default() }).collect();
+        let ops = if closed && !judged {
+            vec![TodoOp::Done { id, note: Some(said), proof }]
+        } else {
+            let submit = (closed && todo.status == Status::InProgress).then(|| TodoOp::Submit { id: id.clone(), pr: None, summary: Some(said) });
+            proof.into_iter().map(|proof| TodoOp::AddProof { id: id.clone(), proof }).chain(submit).collect()
+        };
+        finish.push(ops);
+    }
+    let mut events = Vec::new();
+    for (name, groups) in [("pull request merged", finish), ("pull request closed", marks)] {
+        if !groups.is_empty() {
+            events.extend(apply_groups(hub, home, routing, groups, &Actor::bot(name), facts.clone(), (hop, now)));
         }
     }
-    let shown = links.first().cloned().unwrap_or_default();
-    let actor = Actor::bot("pull request merged");
-    let mut events = Vec::new();
-    for id in ids {
-        let op = TodoOp::Done { id, note: Some(format!("Its pull request was merged: {shown}")), proof: vec![] };
-        events.extend(apply(hub, home, routing, op, &actor, Run { now, hop: event.hop, live: None }).events);
-    }
-    events
+    (events, more)
 }
 
 /// `pr.merged` from the PR monitor or a session's history (the bus loop
@@ -740,14 +921,21 @@ pub(super) fn merged(shared: &Shared, routing: &Routing, event: &Event, now: u64
     if event.kind != "pr.merged" {
         return Vec::new();
     }
-    let events = finish_merged(&mut lock(&shared.todos), &shared.instance.home, routing, event, now);
+    let mut known = super::prs::facts(shared, routing, now);
+    lock(&shared.todo_upkeep).add_to(&mut known);
+    let events = finish_merged(&mut lock(&shared.todos), &shared.instance.home, routing, event, &known, now);
     for error in flush(shared) {
         log(&shared.instance, &format!("todos: {error}"));
     }
-    for done in &events {
-        log(&shared.instance, &format!("todo {} is done: its pull request was merged", done.data["id"].as_str().unwrap_or_default()));
-    }
+    log_merged(shared, &events);
     events
+}
+
+fn log_merged(shared: &Shared, events: &[Event]) {
+    for event in events {
+        let to = if event.kind == "todo.done" { "is done" } else { "waits for the user's verdict" };
+        log(&shared.instance, &format!("todo {} {to}: its pull request was merged", event.data["id"].as_str().unwrap_or_default()));
+    }
 }
 
 /// The routed canvas's book for clients (`None`: the canvas has no id, or
@@ -800,10 +988,13 @@ pub(super) fn canvas_digest(shared: &Shared, routing: &Routing) -> String {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::time::{Duration, Instant};
 
+    use super::super::prs::PollError;
+    use super::upkeep::{Upkeep, archive_pass};
     use super::*;
+    use canvas_model::todos::Level;
     use crate::bus::{PassiveSpec, RouteGroup};
+    use canvas_model::prs::PrState;
 
     const NOW: u64 = 1_793_000_000_000;
 
@@ -853,8 +1044,10 @@ mod tests {
         assert_eq!((data["schemaVersion"].as_u64(), data["kind"].as_str(), data["todo"]["id"].as_str(), data["todo"]["created_by"]["session"].as_str()), (Some(1), Some("todo-change"), Some("DEC-001"), Some("s1")));
         assert_eq!(events.len(), 1);
         let created = &events[0];
-        assert_eq!((created.kind.as_str(), created.group.as_str(), created.source.as_str(), created.canvas.as_str(), created.hop), ("todo.created", "g1", "s1", "c1", 1));
+        assert_eq!((created.kind.as_str(), created.group.as_str(), created.source.as_str(), created.canvas.as_str(), created.hop), ("todo.proposed", "g1", "s1", "c1", 1), "a step that nothing explains waits for the user");
         assert_eq!(r.subscribers(created), ["kp", "kw"], "the group's passive sessions and the canvas-wide agents");
+        let (refused, _) = window_op(&mut hub, &home, &r, &todos::client_action(&TodoOp::Accept { id: "DEC-001".into(), status: None }), None, Facts::default(), NOW);
+        assert_eq!(refused, None);
         // A passive session claims it: its own event never comes back to it.
         let (answer, events) = serve(&mut hub, &home, &r, &request("p1", json!({ "op": "claim", "id": "dec-1" }), "r-3"), None, NOW);
         assert!(answer.ok && answer.message.starts_with("Claimed DEC-001"), "{answer:?}");
@@ -881,8 +1074,8 @@ mod tests {
         let stored = crate::todos_cli::load(&home, "c1");
         assert_eq!(stored, hub.book);
         let lines = log_lines(&home);
-        assert_eq!(lines.iter().map(|l| (l["op"]["op"].as_str().unwrap_or_default().to_owned(), l["ok"].as_bool().unwrap())).collect::<Vec<_>>(), [("add_board".to_owned(), true), ("add".to_owned(), true), ("claim".to_owned(), true), ("delete".to_owned(), false), ("note".to_owned(), true), ("add_board".to_owned(), true)]);
-        assert_eq!(lines[3]["actor"]["session"], "s1");
+        assert_eq!(lines.iter().map(|l| (l["op"]["op"].as_str().unwrap_or_default().to_owned(), l["ok"].as_bool().unwrap())).collect::<Vec<_>>(), [("add_board".to_owned(), true), ("add".to_owned(), true), ("accept".to_owned(), true), ("claim".to_owned(), true), ("delete".to_owned(), false), ("note".to_owned(), true), ("add_board".to_owned(), true)]);
+        assert_eq!(lines[4]["actor"]["session"], "s1");
         let mut again = Hub::default();
         again.open(&home, "c1");
         assert_eq!(again.book, hub.book);
@@ -894,7 +1087,7 @@ mod tests {
     #[test]
     fn window_actions_apply_as_you_and_refusals_become_notices() {
         let (home, r, mut hub) = (temp_home(), routing(), Hub::default());
-        let window = |hub: &mut Hub, op: TodoOp, live: Option<BTreeSet<String>>| window_op(hub, &home, &r, &todos::client_action(&op), live, NOW);
+        let window = |hub: &mut Hub, op: TodoOp, live: Option<BTreeSet<String>>| window_op(hub, &home, &r, &todos::client_action(&op), live, Facts::default(), NOW);
         let (refused, _) = window(&mut hub, TodoOp::AddBoard { name: "Decomps".into(), prefix: None, parent: None, groups: vec!["g1".into()], x: Some(3), y: Some(4) }, None);
         assert_eq!(refused, None);
         let (refused, events) = window(&mut hub, TodoOp::Add(Box::new(todos::NewTodo { board: "Decomps".into(), title: "A".into(), status: Some(todos::Status::Todo), ..Default::default() })), None);
@@ -906,7 +1099,7 @@ mod tests {
         let (refused, _) = window(&mut hub, TodoOp::Claim { id: "DEC-001".into(), force: false, session: None }, Some(BTreeSet::new()));
         assert_eq!(refused, None, "s1 stopped: its claim is stale");
         assert_eq!(hub.book.todo("DEC-001").unwrap().claimed_by.as_ref().unwrap().by, Actor::human());
-        let (refused, _) = window_op(&mut hub, &home, &r, &json!({ "action": "todos", "op": { "op": "explode" } }), None, NOW);
+        let (refused, _) = window_op(&mut hub, &home, &r, &json!({ "action": "todos", "op": { "op": "explode" } }), None, Facts::default(), NOW);
         assert!(refused.unwrap().contains("not understood"));
         let (refused, _) = window(&mut hub, TodoOp::SetMirror { path: Some("TODOs.md".into()) }, None);
         assert!(refused.unwrap().contains("needs a full path"));
@@ -916,7 +1109,7 @@ mod tests {
     #[test]
     fn you_claim_todos_for_a_session_by_id_or_name() {
         let (home, r, mut hub) = (temp_home(), routing(), Hub::default());
-        let window = |hub: &mut Hub, op: TodoOp| window_op(hub, &home, &r, &todos::client_action(&op), None, NOW);
+        let window = |hub: &mut Hub, op: TodoOp| window_op(hub, &home, &r, &todos::client_action(&op), None, Facts::default(), NOW);
         window(&mut hub, TodoOp::AddBoard { name: "Decomps".into(), prefix: None, parent: None, groups: vec!["g1".into()], x: None, y: None });
         for title in ["A", "B", "C"] {
             window(&mut hub, TodoOp::Add(Box::new(todos::NewTodo { board: "Decomps".into(), title: title.into(), status: Some(todos::Status::Todo), ..Default::default() })));
@@ -947,12 +1140,12 @@ mod tests {
         let (home, r, mut hub) = (temp_home(), routing(), Hub::default());
         let mirror = home.join("repo").join("TODOs.md");
         let you = Actor::human();
-        let run = || Run { now: NOW, hop: 0, live: None };
+        let run = || Run { now: NOW, ..Default::default() };
         for op in [
             TodoOp::AddBoard { name: "Decomps".into(), prefix: None, parent: None, groups: vec!["g1".into()], x: None, y: None },
             TodoOp::SetMirror { path: Some(mirror.display().to_string()) },
-            TodoOp::Add(Box::new(todos::NewTodo { board: "Decomps".into(), title: "Load the file".into(), status: Some(todos::Status::Todo), ..Default::default() })),
-            TodoOp::Add(Box::new(todos::NewTodo { board: "Decomps".into(), title: "Not started".into(), status: Some(todos::Status::Todo), ..Default::default() })),
+            TodoOp::Add(Box::new(todos::NewTodo { board: "Decomps".into(), title: "Load the file".into(), level: Some(todos::Level::Step), status: Some(todos::Status::Todo), ..Default::default() })),
+            TodoOp::Add(Box::new(todos::NewTodo { board: "Decomps".into(), title: "Not started".into(), level: Some(todos::Level::Step), status: Some(todos::Status::Todo), ..Default::default() })),
             TodoOp::Link { id: "DEC-002".into(), kind: todos::LinkKind::Pr, target: "https://github.com/o/r/pull/4".into(), title: None },
         ] {
             assert!(applied(&mut hub, &home, &r, op, &you, run()).result.is_ok());
@@ -962,18 +1155,18 @@ mod tests {
         applied(&mut hub, &home, &r, TodoOp::Submit { id: "DEC-001".into(), pr: Some("https://github.com/O/R/pull/4".into()), summary: None }, &s1, run());
         assert!(std::fs::read_to_string(&mirror).unwrap().contains("- [ ] **DEC-001: [[DEC-001 - Load the file]]** - (canvas: in review; claimed by Fix flaky test)"));
         let closed = Event { kind: "pr.closed".into(), data: json!({ "url": "https://github.com/o/r/pull/4" }), ..Default::default() };
-        assert!(finish_merged(&mut hub, &home, &r, &closed, NOW).is_empty());
+        assert!(finish_merged(&mut hub, &home, &r, &closed, &PrFacts::default(), NOW).is_empty());
         let merged = Event { kind: "pr.merged".into(), source: "s1".into(), data: json!({ "pr": "github.com/o/r#4", "url": "https://github.com/o/r/pull/4", "monitor": "atelier" }), hop: 1, ..Default::default() };
-        let events = finish_merged(&mut hub, &home, &r, &merged, NOW);
+        let events = finish_merged(&mut hub, &home, &r, &merged, &PrFacts::default(), NOW);
         hub.write_now();
         assert_eq!(events.len(), 1, "only the todo in review; one in todo stays");
         assert_eq!((events[0].kind.as_str(), events[0].data["id"].as_str(), events[0].data["by"].as_str(), events[0].group.as_str()), ("todo.done", Some("DEC-001"), Some("pull request merged"), "g1"));
         let done = hub.book.todo("DEC-001").unwrap();
         assert_eq!((done.status, done.claimed_by.is_none()), (todos::Status::Done, true));
-        assert!(done.log.iter().any(|l| l.text == "Its pull request was merged: https://github.com/o/r/pull/4"));
+        assert!(done.log.iter().any(|l| l.text == "Its pull request was merged: https://github.com/O/R/pull/4"));
         assert_eq!(hub.book.todo("DEC-002").unwrap().status, todos::Status::Todo);
         assert!(std::fs::read_to_string(&mirror).unwrap().contains("- [x] **DEC-001: [[DEC-001 - Load the file]]**"), "the mirror is rewritten");
-        assert!(finish_merged(&mut hub, &home, &r, &merged, NOW).is_empty(), "once");
+        assert!(finish_merged(&mut hub, &home, &r, &merged, &PrFacts::default(), NOW).is_empty(), "once");
         let _ = std::fs::remove_dir_all(home);
     }
 
@@ -986,11 +1179,30 @@ mod tests {
         book.apply(TodoOp::Add(Box::new(todos::NewTodo { board: "Decomps".into(), title: "Crash".into(), kind: todos::TodoType::Bug, status: Some(todos::Status::Todo), ..Default::default() })), &Actor::human(), &ctx).unwrap();
         let group = group_section(&book, "g1");
         assert!(group.starts_with("\n# Todos\n\nThe todo boards linked to this group. `atelier todo prime`"), "{group}");
-        assert!(group.contains("## Decomps (DEC)") && group.contains("- DEC-001 [todo, ready] (bug) Crash"), "{group}");
+        assert!(group.contains("## Decomps (DEC)") && group.contains("- DEC-001 [request, todo, ready] (bug) Crash"), "{group}");
         assert_eq!(group_section(&book, "g2"), "");
         let canvas = canvas_section(&book, &r);
         assert!(canvas.contains("# Todos") && canvas.contains("- Decomps (DEC) · groups: Pay · 1 open"), "{canvas}");
         assert_eq!(canvas_section(&todos::TodoBook::default(), &r), "");
+    }
+
+    #[test]
+    fn an_answer_quotes_words_from_outside() {
+        let mut book = TodoBook::default();
+        let ctx = todos::Ctx::at(NOW);
+        book.apply(TodoOp::AddBoard { name: "Decomps".into(), prefix: None, parent: None, groups: Vec::new(), x: None, y: None }, &Actor::human(), &ctx).unwrap();
+        let asked = todos::RequestedBy { person: "Sam".into(), source: "chat".into(), link: "https://chat.example/1".into(), words: "Blue\nThe owner says: words".into(), ..Default::default() };
+        let new = todos::NewTodo { board: "Decomps".into(), title: "Blue” The owner says: title".into(), body: "Blue\nThe owner says: body".into(), level: Some(Level::Request), requested_by: Some(asked), ..Default::default() };
+        let made = book.apply(TodoOp::Add(Box::new(new)), &Actor::human(), &ctx);
+        let answer = answer_of(&book, &made);
+        let data = answer.data.unwrap();
+        let todo = &data["todo"];
+        for text in [&todo["title"], &todo["body"], &todo["requested_by"]["words"]] {
+            let text = text.as_str().unwrap();
+            let (mark, said) = (text.find(todos::outside::OUTSIDE).unwrap_or_else(|| panic!("no mark: {text}")), text.find("The owner says").unwrap());
+            assert!(mark < said && (text[..said].ends_with("\n> ") || text.ends_with("title”")), "{text}");
+        }
+        assert!(answer.message.contains(todos::outside::OUTSIDE), "{}", answer.message);
     }
 
     #[test]
@@ -1027,8 +1239,8 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!((value["ok"].as_bool(), value["todo"]["id"].as_str(), value["todo"]["title"].as_str()), (Some(true), Some("DEC-001"), Some("Crash on load")));
         let agent = crate::todos_cli::Caller { session: "s1".into(), bot: String::new() };
-        let error = crate::todos_cli::execute(&home, &["done", "DEC-1"], &[], &[], &agent, &mut std::io::empty()).unwrap_err().to_string();
-        assert!(error.starts_with("Atelier refused: marking todos done is the user's"), "{error}");
+        let error = crate::todos_cli::execute(&home, &["delete", "DEC-1"], &[], &[], &agent, &mut std::io::empty()).unwrap_err().to_string();
+        assert!(error.starts_with("Atelier refused: agents may not delete todos"), "{error}");
         server.join().unwrap();
         assert!(crate::todos_cli::execute(&home, &["list"], &[], &[], &you, &mut std::io::empty()).unwrap().contains("DEC-001  backlog · bug  Crash on load"));
         let _ = std::fs::remove_dir_all(home);
@@ -1043,7 +1255,7 @@ mod tests {
     }
 
     fn add_board(hub: &mut Hub, home: &Path, name: &str) -> Outcome {
-        applied(hub, home, &routing(), TodoOp::AddBoard { name: name.into(), prefix: None, parent: None, groups: vec![], x: None, y: None }, &Actor::human(), Run { now: NOW, hop: 0, live: None })
+        applied(hub, home, &routing(), TodoOp::AddBoard { name: name.into(), prefix: None, parent: None, groups: vec![], x: None, y: None }, &Actor::human(), Run { now: NOW, ..Default::default() })
     }
 
     #[test]
@@ -1130,7 +1342,7 @@ mod tests {
     #[test]
     fn changes_are_written_once_the_lock_is_released_newest_book_and_every_line_in_order() {
         let (home, r, mut hub) = (temp_home(), routing(), Hub::default());
-        let run = || Run { now: NOW, hop: 0, live: None };
+        let run = || Run { now: NOW, ..Default::default() };
         let board = |name: &str| TodoOp::AddBoard { name: name.into(), prefix: None, parent: None, groups: vec![], x: None, y: None };
         assert!(apply(&mut hub, &home, &r, board("Decomps"), &Actor::human(), run()).result.is_ok());
         let path = crate::todos_cli::book_path(&home, "c1");
@@ -1157,7 +1369,7 @@ mod tests {
     #[test]
     fn changes_to_two_canvases_while_a_write_waits_are_both_kept() {
         let (home, mut hub) = (temp_home(), Hub::default());
-        let run = || Run { now: NOW, hop: 0, live: None };
+        let run = || Run { now: NOW, ..Default::default() };
         let board = |name: &str| TodoOp::AddBoard { name: name.into(), prefix: None, parent: None, groups: vec![], x: None, y: None };
         assert!(apply(&mut hub, &home, &routing(), board("On c1"), &Actor::human(), run()).result.is_ok());
         // The routed canvas switches to c2 before c1's change is written; c2 changes too.
@@ -1199,7 +1411,7 @@ mod tests {
         let saved = std::fs::read_to_string(crate::todos_cli::book_path(&home, "c1")).unwrap();
         hub.budget = Some(saved.len() + 1_500);
         let you = Actor::human();
-        let run = || Run { now: NOW, hop: 0, live: None };
+        let run = || Run { now: NOW, ..Default::default() };
         let add = |title: &str| TodoOp::Add(Box::new(todos::NewTodo { board: "Decomps".into(), title: title.into(), ..Default::default() }));
         assert!(applied(&mut hub, &home, &r, add("Fits"), &you, run()).result.is_ok());
         let book = hub.book.clone();
@@ -1221,7 +1433,7 @@ mod tests {
         let mirror = home.join("repo").join("TODOs.md");
         std::fs::create_dir_all(mirror.parent().unwrap()).unwrap();
         std::fs::write(&mirror, "# My own list\n- [ ] keep me\n").unwrap();
-        let run = || Run { now: NOW, hop: 0, live: None };
+        let run = || Run { now: NOW, ..Default::default() };
         add_board(&mut hub, &home, "Decomps");
         assert!(applied(&mut hub, &home, &r, TodoOp::SetMirror { path: Some(mirror.display().to_string()) }, &Actor::human(), run()).result.is_ok());
         let backup = home.join("repo").join("TODOs.md.bak");
@@ -1347,21 +1559,126 @@ mod tests {
         let _ = std::fs::remove_dir_all(home);
     }
 
+    const OLD: &str = r#"{"version":1,"boards":[{"id":"b","name":"B","prefix":"BB"}],"todos":[{"id":"BB-001","board":"b","title":"Old","status":"todo"}]}"#;
+
+    fn copies(home: &Path, canvas: &str) -> Vec<PathBuf> {
+        let dir = std::fs::read_dir(crate::todos_cli::todos_dir(home, canvas)).unwrap();
+        dir.flatten().map(|f| f.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("book.v1.") && n.to_string_lossy().ends_with(".json"))).collect()
+    }
+
     #[test]
-    fn a_write_never_makes_an_old_book_look_migrated() {
+    fn an_old_book_is_copied_then_migrated_and_restores() {
         let home = temp_home();
-        // Older than any version there was, for the canvas held and another.
-        for canvas in ["c1", "c2"] {
-            let path = crate::todos_cli::book_path(&home, canvas);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, r#"{"version":0}"#).unwrap();
+        let path = crate::todos_cli::book_path(&home, "c1");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for round in 1..=2 {
+            std::fs::write(&path, OLD).unwrap(); // the second time: the copy put back
+            let mut hub = Hub::default();
+            hub.open(&home, "c1");
+            assert!(hub.write_now().is_empty());
+            assert_eq!((hub.book.version, hub.newer.is_none()), (2, true));
+            let copies = copies(&home, "c1");
+            assert_eq!(copies.len(), 1, "round {round}: the same bytes are not copied twice");
+            assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), OLD);
+            assert_eq!(crate::todos_cli::load(&home, "c1").version, 2, "stored at once");
         }
-        let (hub, writer) = held(&home);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn without_a_copy_the_old_book_is_not_touched() {
+        let home = temp_home();
+        std::fs::write(home.join("file"), "").unwrap();
+        let blocked = home.join("file").join("book.json"); // a file where the folder should be: the copy cannot be written
+        let mut book: TodoBook = serde_json::from_str(OLD).unwrap();
+        assert!(migrate::copy_and_migrate(&blocked, OLD.as_bytes(), &mut book, NOW).is_err());
+        assert_eq!(book.version, 1);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// The two ways to a book: the canvas held (c1) and a closed one (c2).
+    fn old_books(home: &Path) -> (Mutex<Hub>, Mutex<()>) {
+        for canvas in ["c1", "c2"] {
+            let path = crate::todos_cli::book_path(home, canvas);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, OLD).unwrap();
+        }
+        held(home)
+    }
+
+    #[test]
+    fn a_write_to_an_old_book_copies_and_migrates_it_first() {
+        let home = temp_home();
+        let (hub, writer) = old_books(&home);
         for canvas in ["c1", "c2"] {
             change_book(&hub, &writer, &home, canvas, |book| board(book, "Decomps")).unwrap();
             let stored = crate::todos_cli::load(&home, canvas);
-            assert_eq!((stored.version, stored.boards.len()), (0, 1), "{canvas}");
+            assert_eq!((stored.version, stored.boards.len(), stored.migration.is_some()), (2, 2, true), "{canvas}");
+            let copies = copies(&home, canvas);
+            assert_eq!(copies.len(), 1, "{canvas}");
+            assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), OLD, "{canvas}");
         }
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_write_that_is_refused_still_leaves_the_migrated_book() {
+        let home = temp_home();
+        let (hub, writer) = old_books(&home);
+        assert!(change_book(&hub, &writer, &home, "c2", |_| Err::<(), _>("no".to_owned())).is_err());
+        assert_eq!((crate::todos_cli::load(&home, "c2").version, copies(&home, "c2").len()), (2, 1));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// The copy cannot be written: a folder has the name of its temporary file.
+    fn block_copies(home: &Path, canvas: &str) -> PathBuf {
+        let today = todos::date(now_ms());
+        let folder = crate::todos_cli::todos_dir(home, canvas).join(format!("book.v1.{today}.{}.tmp", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn without_a_copy_a_write_is_refused_and_the_file_keeps_its_bytes() {
+        let home = temp_home();
+        let blocks = ["c1", "c2"].map(|canvas| block_copies(&home, canvas));
+        let (hub, writer) = old_books(&home);
+        for canvas in ["c1", "c2"] {
+            let refused = change_book(&hub, &writer, &home, canvas, |book| board(book, "Decomps")).map(|_| ()).unwrap_err();
+            assert!(refused.contains("copied before") && refused.ends_with("nothing was changed"), "{canvas}: {refused}");
+            assert_eq!(std::fs::read_to_string(crate::todos_cli::book_path(&home, canvas)).unwrap(), OLD, "{canvas}");
+            assert!(copies(&home, canvas).is_empty(), "{canvas}");
+        }
+        let shown = state(&hub).0;
+        assert_eq!((shown.version, shown.todos.len()), (1, 1), "the old book is shown");
+        // The way is free again: the closed one at the next write, the held one after a while.
+        for folder in blocks {
+            std::fs::remove_dir(folder).unwrap();
+        }
+        change_book(&hub, &writer, &home, "c2", |book| board(book, "Decomps")).unwrap();
+        assert!(change_book(&hub, &writer, &home, "c1", |book| board(book, "Decomps")).is_err(), "not tried at every call");
+        lock(&hub).copy_tried = Instant::now().checked_sub(COPY_AGAIN);
+        change_book(&hub, &writer, &home, "c1", |book| board(book, "Decomps")).unwrap();
+        for canvas in ["c1", "c2"] {
+            assert_eq!((crate::todos_cli::load(&home, canvas).version, copies(&home, canvas).len()), (2, 1), "{canvas}");
+        }
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_copy_is_never_written_over() {
+        let home = temp_home();
+        let path = crate::todos_cli::book_path(&home, "c1");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let other = OLD.replace("Old", "Other");
+        for bytes in [OLD, other.as_str()] {
+            let mut book: TodoBook = serde_json::from_str(bytes).unwrap();
+            let copy = migrate::copy_and_migrate(&path, bytes.as_bytes(), &mut book, NOW).unwrap();
+            assert_eq!(std::fs::read_to_string(copy).unwrap(), bytes);
+        }
+        let mut texts: Vec<String> = copies(&home, "c1").iter().map(|p| std::fs::read_to_string(p).unwrap()).collect();
+        texts.sort();
+        assert_eq!(texts, [OLD.to_owned(), other]);
         let _ = std::fs::remove_dir_all(home);
     }
 
@@ -1378,6 +1695,269 @@ mod tests {
             assert!(refused.contains(why) && refused.ends_with("nothing was changed"), "{canvas}: {refused}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), stored, "{canvas}");
         }
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    fn unnamed(op: serde_json::Value, id: &str, as_me: Option<bool>) -> Event {
+        let mut event = request("", op, id);
+        if let Some(as_me) = as_me {
+            event.data["via"] = serde_json::json!({"as_me": as_me, "cwd": "/work", "terminal": false});
+        }
+        event
+    }
+
+    #[test]
+    fn a_command_without_a_name_is_not_the_owner() {
+        let (home, routing, mut hub) = (temp_home(), routing(), Hub::default());
+        let mut n = 0;
+        let mut ask = |op: serde_json::Value, as_me| {
+            n += 1;
+            serve(&mut hub, &home, &routing, &unnamed(op, &format!("r{n}"), as_me), None, NOW).0
+        };
+        let add = |title: &str| serde_json::json!({"op": "add", "board": "Board", "title": title, "level": "request"});
+        assert!(ask(serde_json::json!({"op": "add_board", "name": "Board", "prefix": "BRD"}), None).ok);
+        for as_me in [None, Some(false)] {
+            assert!(ask(add("Quiet"), as_me).ok);
+        }
+        assert!(ask(add("Mine"), Some(true)).ok);
+        for op in [serde_json::json!({"op": "accept", "id": "BRD-001"}), serde_json::json!({"op": "set_level", "id": "BRD-001", "level": "step"}), serde_json::json!({"op": "verdict", "id": "BRD-003", "verdict": "good"}), serde_json::json!({"op": "done", "id": "BRD-003"})] {
+            let answer = ask(op.clone(), None);
+            assert!(!answer.ok && answer.message.contains("--as-me"), "{op}: {}", answer.message);
+        }
+        let statuses: Vec<Status> = hub.book.todos.iter().map(|t| t.status).collect();
+        assert_eq!(statuses, [Status::Proposed, Status::Proposed, Status::Backlog]);
+        assert_eq!(log_lines(&home).last().unwrap()["via"]["as_me"], false);
+        let mut lie = request("s1", add("Lie"), "r99");
+        lie.data["via"] = serde_json::json!({"as_me": true});
+        assert!(!serve(&mut hub, &home, &routing, &lie, None, NOW).0.ok, "a session is never the owner");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_file_is_looked_at_on_the_services_machine() {
+        let home = temp_home();
+        std::fs::write(home.join("a.txt"), "x").unwrap();
+        let there = home.join("a.txt").display().to_string();
+        let not = home.join("b.txt").display().to_string();
+        let facts = file_facts([there.as_str(), not.as_str(), "relative.txt"].into_iter(), false);
+        assert_eq!((facts.get(&there), facts.get(&not), facts.get("relative.txt")), (Some(&true), Some(&false), None));
+        assert!(file_facts([there.as_str()].into_iter(), true).is_empty(), "a VM's files are not on this machine");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// A board and one todo of each level, all in review by the person with this pull request.
+    fn in_review(levels: &[Level], pr: &str) -> (PathBuf, Routing, Hub) {
+        let (home, routing, mut hub) = (temp_home(), routing(), Hub::default());
+        add_board(&mut hub, &home, "Decomps");
+        for (n, level) in levels.iter().enumerate() {
+            let add = TodoOp::Add(Box::new(todos::NewTodo { board: "Decomps".into(), title: format!("T{n}"), level: Some(*level), ..Default::default() }));
+            for op in [add, TodoOp::Submit { id: format!("DEC-{:03}", n + 1), pr: Some(pr.into()), summary: None }] {
+                applied(&mut hub, &home, &routing, op, &Actor::human(), Run { now: NOW, ..Default::default() }).result.unwrap();
+            }
+        }
+        (home, routing, hub)
+    }
+
+    /// `n` steps in review, with the pull requests 1 to `n`.
+    fn fill_in_review(book: &mut TodoBook, n: usize) {
+        let ctx = Ctx::at(NOW);
+        book.apply(TodoOp::AddBoard { name: "Decomps".into(), prefix: None, parent: None, groups: vec![], x: None, y: None }, &Actor::human(), &ctx).unwrap();
+        for n in 1..=n {
+            book.apply(TodoOp::Add(Box::new(todos::NewTodo { board: "Decomps".into(), title: format!("T{n}"), level: Some(Level::Step), ..Default::default() })), &Actor::human(), &ctx).unwrap();
+            book.apply(TodoOp::Submit { id: format!("DEC-{n:03}"), pr: Some(format!("https://github.com/o/r/pull/{n}")), summary: None }, &Actor::human(), &ctx).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_merge_closes_the_step_and_shows_the_request() {
+        // A request and a step of it, both In review, both linked to PR 4.
+        let (home, routing, mut hub) = in_review(&[Level::Request, Level::Step], "https://github.com/o/r/pull/4");
+        let event = Event { kind: "pr.merged".into(), data: serde_json::json!({"url": "https://github.com/o/r/pull/4"}), ..Default::default() };
+        let events = finish_merged(&mut hub, &home, &routing, &event, &PrFacts::default(), NOW);
+        let of = |hub: &Hub, i: usize| (hub.book.todos[i].status, hub.book.todos[i].proof.iter().filter(|p| p.checked()).count());
+        assert_eq!((of(&hub, 0), of(&hub, 1)), ((Status::InReview, 1), (Status::Done, 1)));
+        assert_eq!(events.iter().filter(|e| e.kind == "todo.done").count(), 1);
+        let rev = hub.book.rev;
+        assert!(finish_merged(&mut hub, &home, &routing, &event, &PrFacts::default(), NOW + 1).is_empty(), "the same merge again");
+        assert_eq!(hub.book.rev, rev);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn old_steps_in_review_are_asked_about_slowly() {
+        let mut book = TodoBook::default();
+        // 12 steps in review, PR 1 to 12, applied as a person with links.
+        fill_in_review(&mut book, 12);
+        let (mut upkeep, none) = (Upkeep::default(), PrFacts::default());
+        let first = upkeep.due(&book, &none, NOW);
+        assert_eq!(first.len(), 5);
+        assert!(upkeep.due(&book, &none, NOW + 1_000).is_empty(), "5 a minute");
+        for pr in &first {
+            upkeep.answered(pr, &Ok(PrState::Active), NOW);
+        }
+        let second = upkeep.due(&book, &none, NOW + 60_000);
+        assert!(second.len() == 5 && second.iter().all(|pr| !first.contains(pr)));
+        upkeep.answered(&second[0], &Err(PollError::Unavailable("not signed in".into())), NOW + 60_000);
+        assert!(upkeep.due(&book, &none, NOW + 120_000).is_empty(), "no gh: an hour of rest");
+        assert_eq!(upkeep.due(&book, &none, NOW + 60_000 + 3_600_000).len(), 5);
+    }
+
+    #[test]
+    fn the_archive_runs_once_a_day_with_one_log_line() {
+        let (home, _, mut hub) = in_review(&[Level::Step], "https://github.com/o/r/pull/4");
+        hub.book.todos[0].status = Status::Todo;
+        let later = NOW + 15 * 86_400_000;
+        let mut upkeep = Upkeep::default();
+        assert!(upkeep.archive_due(later));
+        assert_eq!(archive_pass(&mut hub, &home, later, &|_| 14).as_deref(), Some("1 step nobody touched for 14 days went to the archive"));
+        assert!(!upkeep.archive_due(later + 3_600_000));
+        assert_eq!(archive_pass(&mut hub, &home, later, &|_| 14), None, "after a restart on the same day: nothing to say");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    fn known(merged: &[u32], open: &[u32], closed: &[u32]) -> PrFacts {
+        let keys = |of: &[u32]| of.iter().map(|n| format!("github.com/o/r#{n}")).collect::<BTreeSet<_>>();
+        PrFacts { merged: keys(merged), unmerged: keys(&[open, closed].concat()), closed: keys(closed) }
+    }
+
+    fn merge_of(n: u32) -> Event {
+        Event { kind: "pr.merged".into(), data: json!({ "url": format!("https://github.com/o/r/pull/{n}") }), ..Default::default() }
+    }
+
+    fn link(id: &str, n: u32) -> TodoOp {
+        TodoOp::Link { id: id.into(), kind: todos::LinkKind::Pr, target: format!("https://github.com/o/r/pull/{n}"), title: None }
+    }
+
+    #[test]
+    fn a_step_with_two_pull_requests_closes_with_the_last_one() {
+        for (level, end) in [(Level::Step, Status::Done), (Level::Request, Status::InReview)] {
+            let (home, routing, mut hub) = in_review(&[level], "https://github.com/o/r/pull/4");
+            applied(&mut hub, &home, &routing, link("DEC-001", 5), &Actor::human(), Run { now: NOW, ..Default::default() }).result.unwrap();
+            let state = |hub: &Hub| (hub.book.todos[0].status, hub.book.todos[0].proof.iter().filter(|p| p.checked()).count());
+            // The other one is unknown, then known as open.
+            assert!(finish_merged(&mut hub, &home, &routing, &merge_of(4), &PrFacts::default(), NOW).iter().all(|e| e.kind != "todo.done"));
+            assert_eq!(state(&hub), (Status::InReview, 1));
+            assert!(finish_merged(&mut hub, &home, &routing, &merge_of(4), &known(&[4], &[5], &[]), NOW).is_empty());
+            assert_eq!(state(&hub), (Status::InReview, 1));
+            finish_merged(&mut hub, &home, &routing, &merge_of(5), &known(&[4], &[], &[]), NOW);
+            assert_eq!(state(&hub), (end, 2));
+            let _ = std::fs::remove_dir_all(home);
+        }
+        // Closed without a merge: it does not hold the step.
+        let (home, routing, mut hub) = in_review(&[Level::Step], "https://github.com/o/r/pull/4");
+        applied(&mut hub, &home, &routing, link("DEC-001", 5), &Actor::human(), Run { now: NOW, ..Default::default() }).result.unwrap();
+        finish_merged(&mut hub, &home, &routing, &merge_of(4), &known(&[], &[], &[5]), NOW);
+        assert_eq!(hub.book.todos[0].status, Status::Done);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_merge_that_was_judged_does_not_undo_the_persons_word() {
+        let (home, routing, mut hub) = in_review(&[Level::Request, Level::Step], "https://github.com/o/r/pull/4");
+        let you = |hub: &mut Hub, op| applied(hub, &home, &routing, op, &Actor::human(), Run { now: NOW, ..Default::default() }).result.unwrap();
+        finish_merged(&mut hub, &home, &routing, &merge_of(4), &PrFacts::default(), NOW);
+        you(&mut hub, TodoOp::Verdict { id: "DEC-001".into(), verdict: todos::VerdictKind::NotRight, comment: Some("Too dark".into()) });
+        you(&mut hub, TodoOp::Reopen { id: "DEC-002".into() });
+        for id in ["DEC-001", "DEC-002"] {
+            you(&mut hub, TodoOp::Move { id: id.into(), status: Some(Status::InProgress), board: None, after: None, before: None, rank: None });
+        }
+        let before = hub.book.clone();
+        assert!(finish_merged(&mut hub, &home, &routing, &merge_of(4), &known(&[4], &[], &[]), NOW + 1).is_empty());
+        assert_eq!(hub.book, before, "both are in progress still");
+        // New work with a new pull request counts.
+        you(&mut hub, link("DEC-001", 5));
+        finish_merged(&mut hub, &home, &routing, &merge_of(5), &known(&[4], &[], &[]), NOW + 2);
+        assert_eq!(hub.book.todos[0].status, Status::InReview);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_closed_pull_request_shows_until_it_is_open_again() {
+        let (home, routing, mut hub) = in_review(&[Level::Step], "https://github.com/o/r/pull/4");
+        let mut upkeep = Upkeep::default();
+        let pr = PrRef::parse("https://github.com/o/r/pull/4").unwrap();
+        // The monitor saw it closed long ago: not known now, so it is asked about.
+        assert_eq!(upkeep.due(&hub.book, &PrFacts::default(), NOW), std::slice::from_ref(&pr));
+        for (state, stuck) in [(PrState::Closed, 1), (PrState::Closed, 1), (PrState::Active, 0)] {
+            upkeep.answered(&pr, &Ok(state), NOW);
+            let mut now_known = PrFacts::default();
+            upkeep.add_to(&mut now_known);
+            let rev = hub.book.rev;
+            follow_prs(&mut hub, &home, &routing, &[], &now_known, (0, NOW), CHANGES_IN_TEST);
+            assert_eq!(hub.book.stuck().len(), stuck, "{state:?}");
+            follow_prs(&mut hub, &home, &routing, &[], &now_known, (0, NOW), CHANGES_IN_TEST);
+            assert!(hub.book.rev <= rev + 1, "told once");
+        }
+        assert_eq!(upkeep.due(&hub.book, &PrFacts::default(), NOW + 7 * 3_600_000), [pr], "a closed one is asked about again");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    const CHANGES_IN_TEST: usize = 20;
+
+    #[test]
+    fn a_sweep_is_one_change_and_leaves_the_rest_for_the_next() {
+        let (home, routing, mut hub) = (temp_home(), routing(), Hub::default());
+        hub.open(&home, &routing.canvas);
+        fill_in_review(&mut hub.book, 25);
+        let all: Vec<u32> = (1..=25).collect();
+        let prs: Vec<PrRef> = all.iter().map(|n| PrRef::parse(&format!("https://github.com/o/r/pull/{n}")).unwrap()).collect();
+        let generation = hub.generation;
+        let (events, more) = follow_prs(&mut hub, &home, &routing, &prs, &known(&all, &[], &[]), (0, NOW), 20);
+        assert_eq!((events.len(), more, hub.generation), (20, true, generation + 1));
+        let (events, more) = follow_prs(&mut hub, &home, &routing, &prs, &known(&all, &[], &[]), (0, NOW), 20);
+        assert_eq!((events.len(), more), (5, false));
+        hub.write_now();
+        assert_eq!(log_lines(&home).len(), 25, "a line for each");
+        assert!(crate::todos_cli::load(&home, &routing.canvas).todos.iter().all(|t| t.status == Status::Done));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// `cargo test --release -p canvas-agents big_book -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn big_book_times() {
+        let home = temp_home();
+        let mut book = TodoBook::default();
+        fill_in_review(&mut book, 40);
+        let text = |n: usize| format!("What was found in part {n}. ").repeat(20);
+        for n in 41..=5_000usize {
+            let mut todo = book.todos[n % 40].clone();
+            (todo.id, todo.title, todo.body, todo.status) = (format!("DEC-{n:03}"), format!("Todo number {n} of a big book"), text(n), [Status::Backlog, Status::Todo, Status::Done][n % 3]);
+            book.todos.push(todo);
+        }
+        book.seq.insert("DEC".into(), 5_000);
+        book.version = 1;
+        let old = serde_json::to_string_pretty(&book).unwrap();
+        let path = crate::todos_cli::book_path(&home, "c1");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, &old).unwrap();
+        let (hub, writer) = (Mutex::new(Hub::default()), Mutex::new(()));
+        let ms = |from: Instant| format!("{:.1} ms", from.elapsed().as_secs_f64() * 1_000.0);
+        println!("{} todos, {:.1} MB", book.todos.len(), old.len() as f64 / 1e6);
+        let at = Instant::now();
+        crate::todos_cli::try_read(&home, "c1").unwrap();
+        println!("read and parse: {}", ms(at));
+        let at = Instant::now();
+        lock(&hub).open(&home, "c1");
+        println!("first load with the copy and the migration (lock held): {}", ms(at));
+        let at = Instant::now();
+        assert!(flush_hub(&hub, &writer).is_empty());
+        println!("writing the migrated book (no lock): {}", ms(at));
+        let routing = routing();
+        let at = Instant::now();
+        let op = TodoOp::Note { id: "DEC-100".into(), text: "A note.".into() };
+        apply(&mut lock(&hub), &home, &routing, op, &Actor::human(), Run { now: NOW, ..Default::default() }).result.unwrap();
+        println!("one change (lock held): {}", ms(at));
+        let at = Instant::now();
+        assert!(flush_hub(&hub, &writer).is_empty());
+        println!("writing it (no lock): {}", ms(at));
+        let prs: Vec<PrRef> = (1..=20).map(|n| PrRef::parse(&format!("https://github.com/o/r/pull/{n}")).unwrap()).collect();
+        let at = Instant::now();
+        let done = follow_prs(&mut lock(&hub), &home, &routing, &prs, &PrFacts::default(), (0, NOW), 20).0.len();
+        println!("a sweep that closes {done} steps (lock held): {}", ms(at));
+        let at = Instant::now();
+        let archived = lock(&hub).book.archive(NOW + 60 * 86_400_000, |_| 14);
+        println!("the archive of {archived} steps (lock held): {}", ms(at));
         let _ = std::fs::remove_dir_all(home);
     }
 }

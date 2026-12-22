@@ -12,6 +12,7 @@ use crate::agents::{AgentKind, agent_of, native_id};
 use crate::conn::Conn;
 use crate::dialogs::{Hit, Modal};
 use crate::doc::{Doc, GRID_X, Node, NodeKind};
+use crate::levels::Level;
 use crate::view::RenderMode;
 use crate::git::GitInfo;
 use crate::paths::now_ms;
@@ -241,6 +242,7 @@ pub struct SideRow {
     pub collapsed: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CanvasHit {
     Node(String),
     GroupTitle(String),
@@ -390,6 +392,8 @@ pub struct App {
     pub selection: Vec<String>,
     pub selected_group: Option<String>,
     pub flash: Option<(String, Instant)>,
+    /// The canvas's distance: near, middle or far (`crate::levels`).
+    pub levels: crate::levels::State,
     pub drag: Option<Drag>,
     pub modals: Vec<Modal>,
     pub notice: Option<Notice>,
@@ -554,6 +558,7 @@ impl App {
         let mut doc = opened.doc;
         let mut prefs = prefs.map(PrefsFile::new);
         let mut space = crate::spaces::Space::Canvas;
+        let mut levels = crate::levels::State::default();
         // Canvas changes the last run could not send: replayed where the canvas
         // still holds what they were made from, then their file goes (R3-C-02).
         let mut replayed = None;
@@ -561,6 +566,7 @@ impl App {
             let loaded = file.load().unwrap_or_else(|| ClientPrefs::of(&doc));
             space = loaded.space.as_deref().and_then(crate::spaces::Space::parse).unwrap_or_default();
             loaded.apply(&mut doc);
+            levels = crate::levels::State::saved(&loaded, &mut doc);
             if let Some(unsent) = file.load_unsent() {
                 file.clear_unsent();
                 if unsent.key == replica.key {
@@ -643,6 +649,7 @@ impl App {
             selection,
             selected_group: None,
             flash: None,
+            levels,
             drag: None,
             modals: Vec::new(),
             notice: None,
@@ -978,6 +985,8 @@ impl App {
         let mut prefs = ClientPrefs::of(&self.doc);
         // The canvas is the default space (not written).
         prefs.space = (self.space != crate::spaces::Space::Canvas).then(|| self.space.key().to_owned());
+        prefs.scale = (self.render_mode == RenderMode::Gpu).then_some(self.view_scale);
+        prefs.level = Some(self.canvas_level().word().to_owned());
         if let Some(Err(error)) = self.prefs.as_mut().map(|file| file.save(&prefs)) {
             self.save_error = Some(format!("cannot save the view: {error:#}"));
         }
@@ -1371,11 +1380,14 @@ impl App {
                 return CanvasHit::Node(node.id.clone());
             }
         }
-        let mut groups: Vec<&crate::doc::Group> = self.doc.groups.iter().collect();
+        let framed = self.framed_groups();
+        // A tile has no corner to pull: from far a small miss would change it a lot.
+        let corners = self.canvas_level() != Level::Far;
+        let mut groups: Vec<&crate::doc::Group> = self.doc.groups.iter().filter(|g| !framed.contains(&g.id)).collect();
         groups.sort_by_key(|g| std::cmp::Reverse((g.w as i64) * (g.h as i64)));
         for group in groups.into_iter().rev() {
             let (x, y, w, h) = self.group_screen(group);
-            if sx >= x + w - 2 && sx < x + w && sy == y + h - 1 {
+            if corners && sx >= x + w - 2 && sx < x + w && sy == y + h - 1 {
                 return CanvasHit::GroupResize(group.id.clone());
             }
             if sy == y && sx >= x && sx < x + w {
@@ -1408,15 +1420,17 @@ impl App {
         if let Some(node) = order.into_iter().rev().find(|n| inside(n.rect())) {
             return CanvasHit::Node(node.id.clone());
         }
-        let mut groups: Vec<&crate::doc::Group> = self.doc.groups.iter().collect();
+        let framed = self.framed_groups();
+        let mut groups: Vec<&crate::doc::Group> = self.doc.groups.iter().filter(|g| !framed.contains(&g.id)).collect();
         groups.sort_by_key(|g| std::cmp::Reverse((g.w as i64) * (g.h as i64)));
+        let corners = self.canvas_level() != Level::Far;
         let row = 1f32.max(0.8 / s);
         let corner = 2f32.max(1.6 / s);
         // The border is easy to hit: a few pixels outside the outline count too.
         let (edge_x, edge_y) = (BORDER_SLACK.0 / s, BORDER_SLACK.1 / s);
         for group in groups.into_iter().rev() {
             let (x0, y0, x1, y1) = (group.x as f32, group.y as f32, (group.x + group.w) as f32, (group.y + group.h) as f32);
-            if wx >= x1 - corner && wx < x1 && wy >= y1 - row && wy < y1 {
+            if corners && wx >= x1 - corner && wx < x1 && wy >= y1 - row && wy < y1 {
                 return CanvasHit::GroupResize(group.id.clone());
             }
             if wy >= y0 && wy < y0 + row && wx >= x0 && wx < x1 {
@@ -1477,10 +1491,16 @@ impl App {
 
     pub fn reveal_node(&mut self, id: &str) {
         let Some(node) = self.doc.node(id) else { return };
-        // A stacked or hidden box: where it shows (its stack or visible ancestor).
+        // A stacked or hidden box, or one in a tile: where it shows (its
+        // stack, visible ancestor or group).
         let (cx, cy) = self.shown_center(id).unwrap_or_else(|| node.rect().center());
         self.center_on(cx, cy);
-        self.flash = Some((id.to_owned(), Instant::now()));
+        self.flash_node(id);
+    }
+
+    /// Flashes a box, or the group whose tile shows it.
+    pub(crate) fn flash_node(&mut self, id: &str) {
+        self.flash = Some((self.tile_of(id).unwrap_or_else(|| id.to_owned()), Instant::now()));
     }
 
     pub fn reveal_group(&mut self, id: &str) {
@@ -2362,7 +2382,10 @@ impl App {
             ServiceMsg::Placements { term, placements } => self.views.entry(term).or_default().set_placements(placements),
             ServiceMsg::Notification { term, title, body } => self.on_notification(&term, &title, &body),
             ServiceMsg::Reports { json } => self.on_reports(&json),
-            ServiceMsg::Works { json } => crate::works::data::on_works(self, &json),
+            ServiceMsg::Works { json } => {
+                crate::tasks::answered(self, &json);
+                crate::works::data::on_works(self, &json);
+            }
             ServiceMsg::Ready { .. }
             | ServiceMsg::Ready8 { .. }
             | ServiceMsg::Heartbeat { .. }

@@ -6,6 +6,7 @@
 //! works, typed in when it is idle (the existing mailbox, never mid-turn),
 //! blocked while it cannot get them, each change reported in the inbox.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -139,6 +140,50 @@ pub(super) fn ended(shared: &Shared, routing: &Routing) -> Vec<String> {
         return Vec::new();
     }
     hub.registry.prs.iter().filter(|p| p.state.ended()).map(|p| p.key.clone()).collect()
+}
+
+/// A poll older than this says nothing about a pull request that was open
+/// or closed (it may have been merged or opened again since).
+const FRESH_MS: u64 = 60_000;
+
+/// Keys of pull requests by what is known about them; in none of the sets:
+/// nobody knows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct PrFacts {
+    pub merged: BTreeSet<String>,
+    /// Open, or closed without a merge.
+    pub unmerged: BTreeSet<String>,
+    /// Those of them that are closed.
+    pub closed: BTreeSet<String>,
+}
+
+/// What the monitor knows about the routed canvas's pull requests now.
+pub(super) fn facts(shared: &Shared, routing: &Routing, now: u64) -> PrFacts {
+    if !crate::doc::valid_canvas_id(&routing.canvas) {
+        return PrFacts::default();
+    }
+    let mut hub = lock(&shared.prs);
+    hub.open(&shared.instance.home, &routing.canvas);
+    facts_of(&hub.registry.prs, now)
+}
+
+/// A merge is for good; everything else only from a poll that just worked.
+fn facts_of(prs: &[TrackedPr], now: u64) -> PrFacts {
+    let mut out = PrFacts::default();
+    for pr in prs {
+        let fresh = pr.monitor.polls > 0 && pr.monitor.failures == 0 && now.saturating_sub(pr.monitor.last_ms) <= FRESH_MS;
+        match pr.state {
+            PrState::Merged => _ = out.merged.insert(pr.key.clone()),
+            _ if !fresh => {}
+            state => {
+                out.unmerged.insert(pr.key.clone());
+                if state.ended() {
+                    out.closed.insert(pr.key.clone());
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Handles a request (`atelier pr …`, or a window's button); answers
@@ -515,7 +560,12 @@ pub(super) enum PollError {
     Failed(String),
 }
 
-/// A CLI: `env` names it, else the first of `names` on PATH.
+/// The Azure CLI's file names on this system (on Windows it is a script).
+fn az_names() -> &'static [&'static str] {
+    if cfg!(windows) { &["az.cmd", "az.exe", "az.bat"] } else { &["az"] }
+}
+
+/// The Azure CLI: `env` names it, else the first of `names` on PATH.
 fn program(env: &str, names: &[&str]) -> Option<PathBuf> {
     canvas_common::env::var_os(env).map(PathBuf::from).filter(|p| p.is_file()).or_else(|| names.iter().find_map(|n| super::find_on_path(n)))
 }
@@ -537,7 +587,7 @@ pub(super) fn classify(cli: &str, error: &str) -> PollError {
 fn run_cli(cli: &str, program: &Path, args: &[&str]) -> Result<String, PollError> {
     // Read-only commands; no prompts, no update checks, no extension installs.
     let env: &[(&str, &str)] = if cli == "gh" {
-        &[("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1"), ("NO_COLOR", "1")]
+        super::gh::ENV
     } else {
         &[("AZURE_CORE_ONLY_SHOW_ERRORS", "1"), ("AZURE_CORE_NO_COLOR", "1"), ("AZURE_EXTENSION_USE_DYNAMIC_INSTALL", "no")]
     };
@@ -548,7 +598,7 @@ fn run_cli(cli: &str, program: &Path, args: &[&str]) -> Result<String, PollError
 pub(super) fn poll(pr: &PrRef) -> Result<Poll, PollError> {
     match pr.host {
         prs::Host::GitHub => {
-            let gh = program("ATELIER_GH", &["gh.exe"]).ok_or_else(|| PollError::Unavailable("gh (GitHub CLI) is not installed on the service's machine".into()))?;
+            let gh = super::gh::program().map_err(PollError::Unavailable)?;
             let url = pr.url();
             let view = run_cli("gh", &gh, &["pr", "view", &url, "--json", "number,url,title,state,isDraft,headRefOid,reviewDecision,author,comments,reviews,statusCheckRollup"])?;
             let path = format!("repos/{}/{}/pulls/{}/comments?per_page=100", pr.owner, pr.repo, pr.number);
@@ -560,7 +610,7 @@ pub(super) fn poll(pr: &PrRef) -> Result<Poll, PollError> {
             prs::parse_github(&view, &inline).map_err(PollError::Failed)
         }
         prs::Host::Ado => {
-            let az = program("ATELIER_AZ", &["az.cmd", "az.exe", "az.bat"]).ok_or_else(|| PollError::Unavailable("az (Azure CLI with the azure-devops extension) is not installed on the service's machine".into()))?;
+            let az = program("ATELIER_AZ", az_names()).ok_or_else(|| PollError::Unavailable("az (Azure CLI with the azure-devops extension) is not installed on the service's machine".into()))?;
             let id = pr.number.to_string();
             let common = ["--org", pr.server.as_str(), "--output", "json", "--only-show-errors"];
             let show = run_cli("az", &az, &[&["repos", "pr", "show", "--id", &id][..], &common[..]].concat())?;
@@ -682,6 +732,29 @@ mod tests {
     }
 
     #[test]
+    fn only_a_fresh_poll_says_that_a_pull_request_is_not_merged() {
+        let pr = |n: u32, state, polls, failures, last_ms| {
+            let mut pr = TrackedPr::new(PrRef::parse(&format!("https://github.com/o/r/pull/{n}")).unwrap(), Role::Owned, "s1", "", "", "you", 0);
+            pr.state = state;
+            (pr.monitor.polls, pr.monitor.failures, pr.monitor.last_ms) = (polls, failures, last_ms);
+            pr
+        };
+        let now = 10_000_000;
+        let prs = [
+            pr(1, PrState::Merged, 1, 0, 0),
+            pr(2, PrState::Active, 1, 0, now),
+            pr(3, PrState::Closed, 1, 0, now),
+            pr(4, PrState::Active, 1, 0, now - FRESH_MS - 1),
+            // Closed long ago: it may be open again, and nobody polls it.
+            pr(5, PrState::Closed, 1, 0, 0),
+            pr(6, PrState::Active, 0, 0, now),
+            pr(7, PrState::Active, 4, 1, now),
+        ];
+        let keys = |ns: &[u32]| ns.iter().map(|n| format!("github.com/o/r#{n}")).collect::<BTreeSet<_>>();
+        assert_eq!(facts_of(&prs, now), PrFacts { merged: keys(&[1]), unmerged: keys(&[2, 3]), closed: keys(&[3]) });
+    }
+
+    #[test]
     fn follow_ups_reach_running_sessions_and_say_why_others_are_blocked() {
         let r = routing();
         assert_eq!(reach(&r, "s1", true, false), Ok(()));
@@ -705,6 +778,7 @@ mod tests {
         assert!(matches!(classify("gh", "Alternatively, populate the GH_TOKEN environment variable"), PollError::Unavailable(why) if why.contains("gh auth login")));
         assert!(matches!(classify("az", "ERROR: Please run 'az login' to setup account."), PollError::Unavailable(why) if why.contains("az login")));
         assert!(matches!(classify("az", "ERROR: 'repos' is misspelled or not recognized by the system."), PollError::Unavailable(why) if why.contains("azure-devops")));
+        assert_eq!(az_names()[0], if cfg!(windows) { "az.cmd" } else { "az" }, "the name of az is this system's");
         assert!(matches!(classify("gh", "GraphQL: Could not resolve to a PullRequest"), PollError::Failed(_)));
         assert_eq!(allow_of(&routing(), "kw"), Vec::<String>::new(), "read-only by default");
     }

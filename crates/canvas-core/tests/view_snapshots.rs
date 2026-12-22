@@ -195,6 +195,50 @@ fn demo_canvas_at_25_percent() {
     check("demo-25", &mut demo_at(2, 0.25), BOTH);
 }
 
+/// An invented factory (its group holds four boxes) beside a plain group.
+fn factory_at(zoom: u8, scale: f32) -> App {
+    use canvas_model::works::{FactoryPage, GoalView, LoopState, LoopView, PageSource, RunState, RunView, StageView, WorksPage};
+    let session = |id: &str, x: i32, y: i32| node(id, id, x, y);
+    let group = |id: &str, name: &str, x: i32, w: i32| Group { id: id.into(), name: name.into(), x, y: 0, w, h: 34, ..Default::default() };
+    let nodes = vec![session("Lead", 4, 3), session("Writer", 40, 3), session("Tester", 4, 12), session("Notes", 40, 12), session("Shell", 136, 3), session("Loose", 136, 40)];
+    let mut doc = Doc { nodes, groups: vec![group("g-paint", "Paint app", 0, 124), group("g-ops", "Operations", 132, 60)], ..Doc::default() };
+    (doc.view.x, doc.view.y, doc.view.zoom) = (-4, -4, zoom);
+    let mut app = app(doc, false);
+    app.view_scale = scale;
+    let minutes = |m: u64| 100_000_000 - m * 60_000;
+    let stage = |name: &str, running, limit| StageView { id: name.into(), name: name.into(), running, limit, ..Default::default() };
+    let run = |id: &str, title: &str, goal: &str, ago| RunView { id: id.into(), title: title.into(), goal: goal.into(), since_ms: minutes(ago), ..Default::default() };
+    let looped = |id: &str, state| LoopView { id: id.into(), name: id.into(), state, ..Default::default() };
+    let page = FactoryPage {
+        id: "paint".into(),
+        group: "g-paint".into(),
+        name: "Paint app".into(),
+        source: PageSource::Engine,
+        state: RunState::Running,
+        needs_total: 3,
+        stages: vec![stage("Write", 2, 2), stage("Check", 1, 1)],
+        goals: ["Faster start", "Brushes feel right"].iter().enumerate().map(|(i, t)| GoalView { id: format!("PA-{i}"), title: t.to_string(), ..Default::default() }).collect(),
+        runs: vec![run("r1", "Cache the fonts", "PA-0", 5), run("r2", "Measure", "PA-0", 2), run("r3", "Pressure curve", "PA-1", 41)],
+        runs_total: 3,
+        finished_total: 38,
+        loops: vec![looped("nightly", LoopState::OnTime), looped("ideas", LoopState::Late)],
+        last_activity_ms: minutes(2),
+        ..Default::default()
+    };
+    app.works.page = Some(WorksPage { sent_ms: 100_000_000, factories: vec![page], ..Default::default() });
+    app
+}
+
+#[test]
+fn a_factory_from_the_middle() {
+    check("factory-middle", &mut factory_at(1, 0.5), BOTH);
+}
+
+#[test]
+fn a_factory_from_far() {
+    check("factory-far", &mut factory_at(2, 0.25), BOTH);
+}
+
 #[test]
 fn demo_canvas_at_a_continuous_scale() {
     // 70 % with a fractional origin: only the GPU client has it.
@@ -468,7 +512,7 @@ fn spaces_book() -> canvas_model::todos::TodoBook {
     let mut book = TodoBook::default();
     let (you, spec) = (Actor::human(), Actor::agent("a", "Write the spec"));
     let ctx = Ctx::at(1_792_998_000_000);
-    let add = |title: &str, status: Status, propose: bool| TodoOp::Add(Box::new(NewTodo { board: "Decomps".into(), title: title.into(), kind: TodoType::Feature, status: (!propose).then_some(status), propose, why: propose.then(|| "Faster runs.".into()), ..Default::default() }));
+    let add = |title: &str, status: Status, propose: bool| TodoOp::Add(Box::new(NewTodo { board: "Decomps".into(), title: title.into(), kind: TodoType::Feature, status: (!propose).then_some(status), propose, level: Some(canvas_model::todos::Level::Step), why: propose.then(|| "Faster runs.".into()), ..Default::default() }));
     book.apply(TodoOp::AddBoard { name: "Decomps".into(), prefix: Some("DEC".into()), parent: None, groups: vec!["g-docs".into()], x: None, y: None }, &you, &ctx).unwrap();
     book.seq.insert("DEC".into(), 27);
     for (title, status) in [("Map the structs", Status::Backlog), ("Name the loader", Status::Todo), ("Parse the tables", Status::InProgress), ("Write the loader spec", Status::Todo)] {
@@ -544,10 +588,112 @@ fn tasks_space_from_a_session_badge() {
 fn tasks_demo(zoom: u8) -> App {
     let mut app = demo_at(0, 1.0);
     app.switch_space(canvas_core::spaces::Space::Tasks);
+    app.tasks.view = canvas_core::tasks::View::Agents;
     app.tasks.zoom = zoom;
     app.tasks.pan = [(-2, -1), (-4, -2), (-8, -4)][zoom as usize];
     app.notice = None;
     app
+}
+
+/// Tasks on one of its lists, with the demo book.
+fn tasks_list(view: canvas_core::tasks::View) -> App {
+    let mut app = demo_at(0, 1.0);
+    app.switch_space(canvas_core::spaces::Space::Tasks);
+    app.tasks.view = view;
+    app.notice = None;
+    app
+}
+
+/// Tasks opens on People: the goal with its request, the request without a
+/// goal (asked by somebody else), each with its state as a mark and a word.
+#[test]
+fn tasks_people_demo() {
+    check("tasks-people-demo", &mut tasks_list(canvas_core::tasks::View::People), BOTH);
+}
+
+#[test]
+fn tasks_people_narrow() {
+    check_sized("tasks-people-narrow", &mut tasks_list(canvas_core::tasks::View::People), Sections { cells: true, painted: false }, (60, 20));
+}
+
+#[test]
+fn tasks_intake_demo() {
+    check_sized("tasks-intake-demo", &mut tasks_list(canvas_core::tasks::View::Intake), Sections { cells: true, painted: false }, (180, 40));
+}
+
+#[test]
+fn tasks_sources_empty() {
+    let mut app = tasks_list(canvas_core::tasks::View::Sources);
+    app.bus.sources = Some(Vec::new());
+    check_sized("tasks-sources-empty", &mut app, Sections { cells: true, painted: false }, (180, 40));
+}
+
+/// Tasks with a request that uses a ticket: the source could not be read, its
+/// two questions wait, and the ticket has a new text.
+fn tasks_linked(view: canvas_core::tasks::View) -> App {
+    use canvas_model::todos::{Level, Origin, RequestedBy, TicketState, demo_book};
+    use canvas_model::works::Ticket;
+    use canvas_model::works::ask::{AskKind, NewAsk};
+    use canvas_model::works::sources::{SourceConfig, SourceState, SourceSummary};
+    let mut app = tasks_list(view);
+    app.demo = false;
+    let mut book = demo_book();
+    let todo = book.todos.iter_mut().find(|t| t.level == Level::Request && t.status.open()).unwrap();
+    todo.origin = Some(Origin { source: "paint-1".into(), key: "41".into(), offered: Some(TicketState::Declined), new_text: true, ..Default::default() });
+    todo.requested_by = Some(RequestedBy { person: "Sam".into(), source: "github".into(), link: "https://github.com/example/paint/issues/41".into(), words: "The door is still grey".into(), via: "session Fixer (s1)".into() });
+    let (id, title) = (todo.id.clone(), todo.title.clone());
+    app.bus.todos = Some(book);
+    let asks = vec![
+        NewAsk {
+            key: "source:comment:paint-1:41:d1".into(),
+            kind: AskKind::Approve,
+            title: format!("Post these links in “Paint” when {id} is done?"),
+            reason: format!("Done. Result: https://github.com/example/paint/pull/7 https://example.org/{}", "long/".repeat(40)),
+            choices: vec!["Post this text".into(), "No links".into()],
+            no_answer: "The comment has no link.".into(),
+            todo: id.clone(),
+            ..Default::default()
+        },
+        NewAsk {
+            key: "source:paint-1:41:open:declined".into(),
+            kind: AskKind::Decide,
+            title: format!("“{title}” has two states"),
+            reason: format!("{id} is done here and declined in “Paint”."),
+            choices: vec!["Keep ours".into(), "Take theirs".into()],
+            no_answer: "Both sides stay as they are.".into(),
+            undo: true,
+            todo: id.clone(),
+            ..Default::default()
+        },
+    ];
+    let config = SourceConfig { id: "paint-1".into(), kind: "github".into(), name: "Paint".into(), target: "example/paint".into(), write_back: true, ..Default::default() };
+    app.bus.sources = Some(vec![SourceSummary { id: "paint-1".into(), name: "Paint".into(), kind: "github".into(), state: SourceState::Failed, items: 2, linked: 1, error: "ticket 7 is another one now than the one that is known: it is neither read nor written".into(), config, asks, ..Default::default() }]);
+    let ticket = |key: &str, title: &str, todo: Option<String>| Ticket { key: key.into(), title: title.into(), todo, ..Default::default() };
+    app.tasks.tickets = Some(("paint-1".into(), canvas_core::tasks::Tickets::Got(vec![ticket("41", "Paint the door, and the wall", Some(id)), ticket("42", "Paint the roof", None)])));
+    app
+}
+
+#[test]
+fn tasks_sources_with_questions() {
+    check_sized("tasks-sources-questions", &mut tasks_linked(canvas_core::tasks::View::Sources), Sections { cells: true, painted: false }, (180, 40));
+}
+
+#[test]
+fn tasks_people_with_a_ticket() {
+    let mut app = tasks_linked(canvas_core::tasks::View::People);
+    let id = app.bus.todos.as_ref().unwrap().todos.iter().find(|t| t.origin.is_some()).unwrap().id.clone();
+    app.run(Action::Tasks(canvas_core::tasks::Action::Select(id)));
+    check_sized("tasks-people-ticket", &mut app, Sections { cells: true, painted: false }, (180, 60));
+}
+
+#[test]
+fn tasks_new_text_of_a_ticket() {
+    use canvas_core::tasks::{Dialog, NewText, TicketText};
+    let mut app = tasks_linked(canvas_core::tasks::View::Sources);
+    let ticket = canvas_model::works::Ticket { key: "41".into(), title: "Paint the door, and the wall".into(), text: "The door is still grey.\n\nThe wall too:\n\n- the left side\n- the right side".into(), author: "sam".into(), words: "d1".into(), ..Default::default() };
+    let form = NewText { ticket: TicketText::Got(Box::new(ticket)), ..NewText::new("paint-1".into(), "41".into()) };
+    app.modals.push(canvas_core::dialogs::Modal::Tasks(Box::new(Dialog::NewText(form))));
+    check_sized("tasks-new-text", &mut app, Sections { cells: true, painted: false }, (120, 40));
 }
 
 #[test]
@@ -586,6 +732,7 @@ fn tasks_start_on_vm() {
     with_vm_pack(&mut app);
     app.bus.todos = Some(canvas_model::todos::demo_book());
     app.switch_space(canvas_core::spaces::Space::Tasks);
+    app.tasks.view = canvas_core::tasks::View::Agents;
     app.tasks.pan = (-2, -1);
     let book = app.bus.todos.as_mut().unwrap();
     let board = book.todo("WI-002").map(|t| t.board.clone()).unwrap();

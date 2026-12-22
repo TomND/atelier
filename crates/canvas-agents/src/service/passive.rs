@@ -1018,6 +1018,11 @@ pub(super) fn bus_loop(shared: Arc<Shared>, incoming: Receiver<Event>) {
                 }
                 continue;
             }
+            // A chat's message (atelier intake add): the same.
+            if super::sources::intake::is_request(&event) {
+                super::sources::intake::request(&shared, &routing, &event, now);
+                continue;
+            }
             // A merged pull request finishes its todos (never on an inbox file's word).
             let finished = if index < from_channel { super::todos::merged(&shared, &routing, &event, now) } else { Vec::new() };
             super::works::heard(&shared, &routing, &event);
@@ -1066,6 +1071,10 @@ pub(super) fn bus_loop(shared: Arc<Shared>, incoming: Receiver<Event>) {
         super::prs::tick(&shared, &routing, &mut state, now);
         // Review requests move along; the hourly check of the authors' conversations.
         for event in super::reviews::tick(&shared, &routing, &mut state, now) {
+            handle_event(&shared, &routing, &mut state, event, now);
+        }
+        // Steps in review whose pull request nobody watches, and the archive.
+        for event in super::todos::upkeep::tick(&shared, &routing, now) {
             handle_event(&shared, &routing, &mut state, event, now);
         }
         // Forget state of removed passive sessions; mail for gone sessions stays a day.
@@ -1210,6 +1219,7 @@ fn light_view(shared: &Shared, routing: &Routing, state: &BusState, now: u64) ->
     let mut view = state.snapshot(routing, now);
     view.prs = super::prs::view(shared, routing);
     view.reviews = super::reviews::view(shared, routing);
+    view.sources = super::sources::view(shared, routing);
     view.vm = crate::vm::view(&shared.instance.home);
     view.restore = shared.restore.view();
     (view, super::todos::stamp(shared, routing))

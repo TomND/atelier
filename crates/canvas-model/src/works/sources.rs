@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::ask::NewAsk;
 pub use crate::todos::{Origin, Suggestion, TicketState};
 
 /// A connected source as it is stored.
@@ -62,6 +63,11 @@ data! {
         pub missing: bool,
         /// The request that uses it.
         pub todo: Option<String>,
+        /// Its lasting id at the source (its key can be used again).
+        pub uid: String,
+        /// A digest of the title and text in this answer, for `take_text` and
+        /// `keep_text` (only in the answer for one ticket).
+        pub words: String,
     }
 
     pub struct TicketComment {
@@ -87,6 +93,8 @@ data! {
         pub missing: usize,
         pub error: String,
         pub config: SourceConfig,
+        /// What a person is asked about its tickets (`SourceOp::Answer`).
+        pub asks: Vec<NewAsk>,
     }
 }
 
@@ -154,4 +162,15 @@ pub enum SourceOp {
     CheckNow { source: String },
     /// Makes a linked request from a ticket.
     Use { source: String, key: String },
+    /// The request takes the ticket's new title and text. `words` is the
+    /// digest of what the person saw (`Ticket::words`): other words are refused.
+    TakeText { source: String, key: String, words: String },
+    /// The request keeps its accepted text; the new one is not offered again.
+    KeepText { source: String, key: String, words: String },
+    /// Asks the person about the exact text of a result comment with the
+    /// request's web links. Without a yes the comment has no link.
+    ProposeComment { source: String, key: String },
+    /// The person's answer to one of `SourceSummary::asks`: `ask` is its key,
+    /// which stands for the exact text they saw; `choice` counts from 0.
+    Answer { ask: String, choice: u8 },
 }

@@ -481,7 +481,7 @@ canvas it branches on `app.render_mode`:
 - `RenderMode::Cells` (the TUI): `ui_canvas.rs:draw_canvas` draws characters.
 - `RenderMode::Gpu` (the GUI): `ui_canvas.rs:canvas_model` returns a
   `view::CanvasModel` in world units (boxes, decks, edges, groups with chips,
-  loops, effects, the working glow, the halo), which
+  cards, loops, effects, the working glow, the halo), which
   `canvas-gui/src/canvas.rs:paint` draws at any scale (with its own layers:
   `paint_glow`, `paint_loops`).
 
@@ -495,6 +495,16 @@ property is therefore: a field on the model in `view.rs`, filled in
 (`canvas-gui/src/hooks.rs:tree`) when a parity row must see it. The chrome
 around the canvas (sidebar, panels, dialogs) is cells in both clients; the
 GUI draws those cells crisply (`canvas-gui/src/chrome.rs`).
+
+What stands for a group's boxes from the middle and from far is in two files:
+`levels.rs` (which level shows, `level_conceals`: the boxes a tile or frame
+stands for) and `group_cards.rs` (`App::cards`: the rows of each tile, frame
+and resting group, from `works::FactoryPage` and the boxes' states). Both
+clients draw the same `GroupCard`s: `group_cards.rs:draw_cells` in the TUI,
+`canvas-gui/src/group_cards.rs:paint` in the GUI. A new line of a tile is a
+builder in `Facts` and its place in `tile_rows` or `frame_rows`; its action
+may only view. Rows are made for the size on screen, so 5,000 runs cost what
+50 do (`tests/canvas_levels.rs`).
 
 ### Add a group chip or a group menu item
 
@@ -836,7 +846,12 @@ README *Performance* and docs/GUI.md §4 when they change.
 ## 4. Continuous integration
 
 `.github/workflows/ci.yml` runs on every push and pull request; a newer push
-to the same branch cancels the older run.
+to the same branch cancels the older run. `part.yml` is the fast check for the
+branches of one part of a large change (`factory-*`): clippy and the tests on
+Windows, and what the commit message asks for: `[mac]` and `[linux]` the same
+there, `[selftest]` a release build and `selftest` on each of these systems (on Linux
+the GUI's `--parity` on X11 too),
+`[gui]` `selftest --client gui` and its `--parity` on Windows.
 
 | Job | Runner | Steps |
 |---|---|---|
