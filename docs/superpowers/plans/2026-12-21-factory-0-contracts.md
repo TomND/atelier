@@ -154,7 +154,7 @@ Each plan ends with "Needs from plan 0". Those lists give the exact fields. Wher
 
 ## Order of the other plans after this one
 
-1. Together: plan 1 Tasks 1 to 8 (model, service, commands), plan 2 Tasks 1 to 10 (pure core and process layer), plan 4 Tasks 1 to 4, plan 5 Task 1.
+1. Together: plan 1 Tasks 1 to 8 (model, service, commands), plan 2 Tasks 1 to 20 (two implementers, see its file ownership), plan 4 Tasks 1 to 4, plan 5 Task 1.
 2. Then plan 3 Task 2 alone, because it changes the toolbar in all snapshots.
 3. Together: the rest of plan 1, plan 2, plan 4, plan 5 Tasks 2 to 8, and plan 3.
 4. Integration and proof (plan 6).
