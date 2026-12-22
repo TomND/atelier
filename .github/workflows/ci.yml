@@ -139,6 +139,7 @@ jobs:
           path: |
             tests/golden/gui/*.actual.png
             tests/golden/gui/*.diff.png
+            tests/golden/gui/*.look.png
           if-no-files-found: ignore
 
   # libghostty-vt for macOS (Apple silicon), cached by the pin like Windows'.
