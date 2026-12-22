@@ -85,6 +85,9 @@ pub enum RunFact {
     Dead,
     /// With the flags of the check program.
     Result(Outcome, Option<Report>, Vec<String>),
+    /// Nobody can say it now, and why ("the claim cannot be read", "processes
+    /// of the run still run"). It counts as alive.
+    Unknown(String),
 }
 
 /// The version of [`KeeperState`]; a newer one is never read or overwritten.
@@ -216,6 +219,11 @@ data! {
         pub whys: Vec<PlanWhy>,
         /// Loops: the start that it takes the place of.
         pub due: Option<LoopDue>,
+        /// A runner had it: it never starts a second time.
+        pub seen: bool,
+        /// Active time since which nobody can say how it is, and why.
+        pub unknown_since: Option<u64>,
+        pub unknown: String,
     }
 
     pub struct LoopDue {

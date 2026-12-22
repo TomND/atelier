@@ -330,11 +330,10 @@ impl Core<'_> {
                 let care = class == ItemClass::Care && file.more.care_places > 0;
                 let extra = if class == ItemClass::Live { file.more.live.extra } else { 0 };
                 let turn = self.s.goal_turn.contains(&rec.stage) && class != ItemClass::RoundNote;
-                *wait = if care {
-                    if self.caring() < self.care_places() { Waits::Ready } else { Waits::StageFull }
-                } else if all >= limit + extra {
+                let full = if care { self.caring() >= self.care_places() } else { all >= limit + extra };
+                *wait = if full {
                     Waits::StageFull
-                } else if reserved && (if limit > 1 { all + 1 >= limit } else { turn }) {
+                } else if !care && reserved && (if limit > 1 { all + 1 >= limit } else { turn }) {
                     Waits::PlaceForGoals
                 } else if class == ItemClass::Finding && (owner_waits.contains(&rec.stage) || findings >= share.max(1) || (share == 0 && others)) {
                     Waits::Share

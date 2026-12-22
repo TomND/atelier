@@ -24,6 +24,8 @@ const MAX_TICK_MS: u64 = 5_000;
 const START_AGAIN_MS: u64 = 30_000;
 /// A stopped run whose folder is gone, or that still lives, after this time.
 const KILL_LATE_MS: u64 = 10 * MIN;
+/// A run of which nobody knows how it is: a person hears it after this time.
+const UNKNOWN_MS: u64 = 5 * MIN;
 /// Less processor time than this is no progress.
 const CPU_MS: u64 = 500;
 /// The time in which failures of different items are a storm.
@@ -248,12 +250,18 @@ impl<'a> Core<'a> {
         for id in ids {
             let fact = facts.runs.get(&id);
             if !self.s.runs.get(&id).is_some_and(|r| r.active()) {
-                if matches!(fact, Some(RunFact::Live(_))) {
+                if matches!(fact, Some(RunFact::Live(_) | RunFact::Unknown(_))) {
                     self.kills.push((id, Why::Unknown));
                 }
                 continue;
             }
+            let seen = self.s.runs.get(&id).is_some_and(|r| r.seen);
             match fact {
+                Some(RunFact::Unknown(why)) => self.unknown(&id, why, false),
+                // It had a runner, so it can still have one: it does not start
+                // again and is not over.
+                Some(RunFact::Unclaimed) if seen => self.unknown(&id, "its claim is gone", true),
+                None if seen => self.unknown(&id, "its folder is gone", true),
                 Some(RunFact::Unclaimed) => {
                     let late = self.s.runs.get(&id).is_some_and(|r| self.now.saturating_sub(r.asked_active) > START_AGAIN_MS);
                     if late {
@@ -292,9 +300,37 @@ impl<'a> Core<'a> {
     /// It has, or had, a runner.
     fn ran(&mut self, id: &str) {
         let now = self.now;
-        if let Some(run) = self.s.runs.get_mut(id).filter(|r| r.phase == Phase::Intended) {
+        let Some(run) = self.s.runs.get_mut(id) else { return };
+        run.seen = true;
+        if run.phase == Phase::Intended {
             (run.phase, run.started_active, run.beat_active_ms) = (Phase::Running, now, now);
         }
+        if run.unknown_since.take().is_some() {
+            // It is not its fault that nobody saw its progress.
+            run.unknown.clear();
+            run.beat_active_ms = now;
+        }
+    }
+
+    /// Nobody can say how it is. It keeps its place and its things; with
+    /// `stop` it is ended when that stays so.
+    fn unknown(&mut self, id: &str, why: &str, stop: bool) {
+        let now = self.now;
+        let Some(run) = self.s.runs.get_mut(id) else { return };
+        run.seen = true;
+        if run.phase == Phase::Intended {
+            (run.phase, run.started_active, run.beat_active_ms) = (Phase::Running, now, now);
+        }
+        run.unknown = super::cut(why, 200);
+        let since = *run.unknown_since.get_or_insert(now);
+        if now.saturating_sub(since) < UNKNOWN_MS {
+            return;
+        }
+        if stop && run.kill.is_none() {
+            (run.kill, run.kill_active) = (Some(Why::Unknown), now);
+        }
+        let text = format!("nobody can say how the run {id} is: {}", run.unknown);
+        self.alert(&format!("unknown:{id}"), AlertKind::Wrong, text);
     }
 
     fn beat(&mut self, id: &str, beat: &Beat) {
@@ -474,7 +510,7 @@ impl<'a> Core<'a> {
                     Some(Why::Closed)
                 } else if running && self.now.saturating_sub(run.started_active) >= run.limit_ms {
                     Some(Why::OverTime)
-                } else if running && self.now.saturating_sub(run.beat_active_ms) >= quiet {
+                } else if running && run.unknown_since.is_none() && self.now.saturating_sub(run.beat_active_ms) >= quiet {
                     Some(Why::NoProgress)
                 } else {
                     None

@@ -1076,3 +1076,54 @@ fn an_answer_that_decides_nothing_does_not_end_the_question() {
     s.wait(10 * MIN);
     assert!(asks_for(&s, "R"), "{}", s.waits("R"));
 }
+
+#[test]
+fn care_and_a_step_of_the_same_moment_do_not_share_a_thing() {
+    let mut s = sim().no_planner().stage("build", 2).resource("screen");
+    s.stage_more("build").uses = vec!["screen".into()];
+    s = s.request("A");
+    s.add("C", ItemClass::Care);
+    s.tick();
+    assert_eq!(s.active().len(), 1);
+    let waiting: Vec<String> = ["A", "C"].iter().map(|id| s.waits(id)).filter(|w| w.contains("screen")).collect();
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+}
+
+#[test]
+fn a_run_that_nobody_can_read_counts_as_alive() {
+    let mut s = sim().no_planner().stage("build", 1).step("A").step("B");
+    let run = s.start().id;
+    s.facts.runs.insert(run.clone(), RunFact::Unknown("the claim cannot be read".into()));
+    s.wait(MIN);
+    assert!(s.active() == [run.clone()] && s.alerts().is_empty() && s.kills().is_empty());
+    s.wait(HOUR);
+    assert_eq!((s.active(), s.alerts().len()), (vec![run.clone()], 1), "no other run, and a person hears it once");
+    assert!(s.kills().is_empty(), "no progress is not known");
+    assert_eq!(s.state.items["A"].tries, 0);
+    // It can be read again: it is as it was.
+    s.facts.runs.insert(run.clone(), RunFact::Live(Default::default()));
+    s.tick();
+    assert!(s.state.runs[&run].unknown_since.is_none() && s.kills().is_empty());
+}
+
+#[test]
+fn a_run_that_had_a_runner_never_starts_again() {
+    for gone in [true, false] {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        let run = s.start().id;
+        s.tick();
+        assert!(s.state.runs[&run].seen);
+        if gone {
+            s.facts.runs.remove(&run);
+        } else {
+            s.facts.runs.insert(run.clone(), RunFact::Unclaimed);
+        }
+        for _ in 0..240 {
+            let actions = s.tick();
+            assert!(!actions.iter().any(|a| matches!(a, Action::Start(_))));
+        }
+        assert_eq!(s.active(), [run.clone()]);
+        s.wait(5 * MIN);
+        assert!(s.kills().iter().any(|(id, why)| *id == run && *why == Why::Unknown), "after some minutes it is ended");
+    }
+}
