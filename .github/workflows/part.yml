@@ -71,6 +71,33 @@ jobs:
           name: snapshots
           path: snapshots.patch
 
+  # Temporary: the times of a big todo book.
+  measure:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: part-measure
+          cache-on-failure: true
+      - id: cache
+        uses: actions/cache@v6
+        with:
+          path: target/ghostty
+          key: ghostty-${{ hashFiles('crates/ghostty-vt-sys/vendor/CHECKSUMS.sha256') }}
+      - name: build libghostty-vt
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\zig.zip"
+          Invoke-WebRequest "https://ziglang.org/download/$env:ZIG_VERSION/zig-x86_64-windows-$env:ZIG_VERSION.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $env:ZIG_SHA256) { throw "Zig checksum mismatch" }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          $env:ZIG = "$env:RUNNER_TEMP\zig-x86_64-windows-$env:ZIG_VERSION\zig.exe"
+          cargo xtask build-ghostty
+      - run: cargo test --release -p canvas-agents --lib big_book -- --ignored --nocapture
+
   macos:
     if: contains(github.event.head_commit.message, '[mac]')
     runs-on: macos-15
