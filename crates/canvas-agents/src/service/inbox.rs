@@ -55,7 +55,7 @@ pub(super) fn run(shared: Arc<Shared>) {
         }
         let routing = lock(&shared.routing).clone();
         let now = now_ms();
-        let factories = super::works_page::factories(&shared, now);
+        let factories = super::works_page::factories(&shared);
         // Only a factory's reports ask what the todo book says.
         let context = if factories.is_empty() { Context::default() } else { Context::of(factories, &super::todos::view(&shared, &routing).unwrap_or_default()) };
         let done = lock(&shared.reports).ingest(&routing, &context, now);

@@ -543,11 +543,20 @@ fn a_question_of_a_source_is_answered_on_the_factory_page() {
     let group = |id: &str| RouteGroup { id: id.into(), name: id.into(), folder: None };
     let routing = Routing { canvas: "c1".into(), groups: vec![group("g1"), group("g2")], ..Default::default() };
     conn.tx.send(ClientMsg::Routing { json: serde_json::to_string(&routing).unwrap() }).unwrap();
+    // The page that came last, as a window keeps it: a new page may come
+    // before the answer that caused it.
+    let last = std::cell::RefCell::new(None::<Msg>);
     let next = |ok: &dyn Fn(&Msg) -> bool| -> Msg {
+        if let Some(page) = last.borrow().as_ref().filter(|m| ok(m)) {
+            return page.clone();
+        }
         let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
             if let Ok(ServiceMsg::Works { json }) = conn.rx.recv_timeout(Duration::from_millis(100)) {
-                let msg = serde_json::from_str(&json).unwrap();
+                let msg: Msg = serde_json::from_str(&json).unwrap();
+                if matches!(msg, Msg::Page(_)) {
+                    *last.borrow_mut() = Some(msg.clone());
+                }
                 if ok(&msg) {
                     return msg;
                 }

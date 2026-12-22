@@ -25,7 +25,6 @@ use crate::paths::now_ms;
 use crate::protocol::ServiceMsg;
 use crate::prs_cli::{Answer, write_answer};
 use crate::works::host::{Factories, Host, Reply, Service, Via};
-use crate::works::input::PageInput;
 use crate::works::world::{BookError, Change, Outside};
 use crate::works::{Registration, root, watch};
 
@@ -113,6 +112,7 @@ fn publish(shared: &Shared, host: &Host) {
     let old = std::mem::replace(&mut *lock(&shared.works.now), new.clone());
     if !new.same(&old) {
         shared.works.version.fetch_add(1, Ordering::Relaxed);
+        works_page::wake(shared);
     }
 }
 
@@ -121,6 +121,8 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
         Job::Op { client, request, op, canvas } => {
             let reply = host.op(&request, &op, &Via::Window, &Actor::human(), &canvas);
             answer(&client, request, reply);
+            // A round or a tile is on the page and not in the view of the engine.
+            works_page::wake(shared);
         }
         Job::Request { event, name, canvas, group } => {
             let (via, by) = if event.source.is_empty() { (Via::Terminal, Actor::human()) } else { (Via::Agent(event.source.clone()), Actor::agent(&event.source, &name)) };
@@ -167,7 +169,6 @@ pub(super) fn watch_entry(shared: Arc<Shared>) {
 
 /// All factories as they were after the last tick or operation. It never waits
 /// for a factory.
-#[allow(dead_code)]
 pub(super) fn factories(shared: &Shared) -> Arc<Factories> {
     lock(&shared.works.now).clone()
 }
@@ -179,20 +180,6 @@ pub(super) fn person_op(shared: &Shared, client: &Arc<Client>, request: String, 
     if shared.works.jobs.send(Job::Op { client: client.clone(), request: request.clone(), op: Box::new(op), canvas }).is_err() {
         answer(client, request, Reply { ok: false, message: "the service ends now: try again".into(), data: None });
     }
-}
-
-/// A window's operation (false: `value` is none).
-pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::Value) -> bool {
-    if value["action"].as_str() != Some("works") {
-        return false;
-    }
-    let request = value["request"].as_str().unwrap_or_default().to_owned();
-    let refused = |message: String| answer(client, request.clone(), Reply { ok: false, message, data: None });
-    match serde_json::from_value::<Op>(value["op"].clone()) {
-        Ok(op) => person_op(shared, client, request, op),
-        Err(e) => refused(format!("the service does not understand this ({e}): restart it after an update of Atelier")),
-    }
-    true
 }
 
 pub(super) fn is_request(event: &Event) -> bool {
@@ -247,6 +234,12 @@ impl Service for Desks {
         let routing = lock(&self.0.routing);
         let found = routing.group(group).filter(|_| routing.canvas == canvas)?;
         Some((PathBuf::from(found.folder.clone()?), found.name.clone()))
+    }
+
+    fn registration(&self, canvas: &str, key: &str) -> Option<Registration> {
+        let routing = lock(&self.0.routing);
+        let group = routing.groups.iter().find(|group| routing.canvas == canvas && canvas_model::works::key(canvas, &group.id) == key)?;
+        Some(Registration { key: key.to_owned(), folder: group.folder.clone().unwrap_or_default(), canvas: canvas.to_owned(), group: group.id.clone(), name: group.name.clone(), connected_ms: 0 })
     }
 
     fn connected(&self) {
@@ -321,10 +314,11 @@ impl Outside for Desk {
 }
 
 impl Desk {
-    /// The factory page of this group as it is now.
+    /// The factory page of this group for its brief (`None`: not everything
+    /// can be read now).
     fn page(&self, now: u64) -> Option<FactoryPage> {
         let key = canvas_model::works::key(&self.canvas, &self.group);
-        page_inputs(&self.shared, now).iter().find(|input| input.key == key).map(|input| works_page::project(input, now))
+        works_page::for_brief(&self.shared, &self.canvas, &key, &self.book().ok()?, now)
     }
 }
 
@@ -348,12 +342,6 @@ fn brief(key: &str, name: &str, day: &str, text: String, now: u64) -> Result<Sub
     };
     report.validate().map_err(|e| format!("{e:#}"))?;
     Ok(report)
-}
-
-/// Every group's input for the factory page. None yet: the page is the next task.
-#[allow(dead_code)]
-pub(super) fn page_inputs(_shared: &Shared, _now: u64) -> Vec<PageInput> {
-    Vec::new()
 }
 
 #[cfg(test)]

@@ -30,6 +30,7 @@ use sha2::{Digest, Sha256};
 use super::changes::{self, Shot};
 use super::engine::{Applied, Hands, NotMade, Runs, Starts, Whose};
 use super::making::{self, Place};
+use super::person::Doing;
 use super::record::{Decided, Recorder};
 use super::store::{self, Loaded, WriteError};
 use super::{Registration, args, book, is_there, outward, small, spawn};
@@ -327,7 +328,11 @@ impl World {
             Op::Loop { id, act, .. } => Ok((String::new(), Some(Act::Loop { id: id.clone(), act: *act }))),
             Op::Queue { todo, act, .. } => Ok((String::new(), Some(Act::Queue { item: todo.clone(), act: act.clone() }))),
             Op::Offer { kind, accept, .. } => Ok((String::new(), Some(Act::Offer { kind: kind.clone(), accept: *accept }))),
-            _ => Err("this version cannot do that yet".into()),
+            // What a person keeps beside the engine.
+            _ => {
+                let file = self.look_at_file().ok();
+                Doing { home: &self.home, key: &self.reg.key, group: &self.reg.group, file: file.as_ref(), asks: &self.asks, outside: &*self.outside, by, now_ms }.op(op)
+            }
         }
     }
 

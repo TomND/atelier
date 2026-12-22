@@ -21,7 +21,7 @@ use crate::scheduler::{self, NoScheduler, Scheduler};
 
 const EVERY_MS: u64 = 300_000;
 /// Three checks did not come.
-const OLD_MS: u64 = 3 * EVERY_MS + 60_000;
+pub const OLD_MS: u64 = 3 * EVERY_MS + 60_000;
 const NAME: &str = "Atelier-Watch";
 
 /// What a check found and did.
