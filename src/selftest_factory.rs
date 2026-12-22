@@ -113,7 +113,7 @@ fn run<U: Ui>(instance: &Instance, folder: &Path, canvas: &Path, args: &[String]
     let (x, y) = ui.locate("Needs you", SIDEBAR)?;
     ui.click(x + 1, y)?;
     ui.wait("the finished step", WORK, |t| t.contains("REVIEW List the birthdays"))?;
-    press(&mut ui, "REVIEW List the birthdays", CANVAS, "the verdict", |t| t.contains("Good]") && t.contains("Not right]"))?;
+    press(&mut ui, "REVIEW List the birthdays", CANVAS, "the verdict", |t| t.contains("Good]") && t.contains("Not right]") && t.contains("Proof: file: results/") && t.contains("Open]"))?;
     press(&mut ui, "Good]", CANVAS, "the end of the review", |t| !t.contains("REVIEW List the birthdays"))?;
     let results = folder.join("results");
     ensure!(std::fs::read_dir(&results).is_ok_and(|dir| dir.count() >= 1), "no result in {}", results.display());

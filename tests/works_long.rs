@@ -21,9 +21,10 @@ use serde_json::json;
 const ALL: [&str; 3] = ["software", "todo-bot", "notes-digest"];
 /// Told on each day: a software request is three runs, one of the bot one.
 const SOFTWARE: usize = 30;
-const BOT: usize = 72;
-/// How often the bot's loop is due on a day.
-const ROUNDS: usize = 20;
+const BOT: usize = 75;
+/// How often the bot's loop is due on a day. With each round comes a part of
+/// the day's requests, as from a person who is there.
+const ROUNDS: usize = 15;
 const MB: u64 = 1 << 20;
 
 /// What the person saw in the month.
@@ -152,26 +153,16 @@ fn thirty_days() {
         let morning = time.now();
         // The digest at seven and the brief at eight.
         time.sleep(55 * MIN);
-        for n in 0..SOFTWARE.max(BOT) {
-            for (name, count) in [("software", SOFTWARE), ("todo-bot", BOT)] {
-                if n < count {
-                    let title = format!("{name} day {day} request {n}");
-                    window.tell(name, &title);
-                    seen.told.push((name, title));
-                }
-            }
-        }
         let line = format!("a line of day {day}");
         let file = room.folder("todo-bot").join("requests.md");
         std::fs::write(&file, format!("{}- [ ] {line}\n", std::fs::read_to_string(&file).unwrap_or_default())).unwrap();
         let (mut rounds, mut killed) = (0, false);
         let end = Instant::now() + Duration::from_secs(600);
-        let done = seen.judged.len();
         loop {
             work(&mut window, &mut seen);
             assert!(Instant::now() < end, "day {day} does not end: {}", serde_json::to_string_pretty(&window.page).unwrap());
             // In the middle of the work.
-            if !killed && seen.judged.len() >= done + (SOFTWARE + BOT) / 3 {
+            if !killed && rounds > ROUNDS / 2 {
                 killed = true;
                 largest = largest.max(window.largest);
                 kill(&room);
@@ -198,7 +189,14 @@ fn thirty_days() {
                 }
             }
             // The rest of the day in steps of the bot's loop.
-            if rounds < ROUNDS && (rounds * 2 < ROUNDS || killed) {
+            if rounds < ROUNDS {
+                for (name, count) in [("software", SOFTWARE / ROUNDS), ("todo-bot", BOT / ROUNDS)] {
+                    for n in 0..count {
+                        let title = format!("{name} day {day} request {rounds}.{n}");
+                        window.tell(name, &title);
+                        seen.told.push((name, title));
+                    }
+                }
                 let of_loop = |room: &Room| room.starts().iter().filter(|start| start.of_loop == "next").count();
                 let before = of_loop(&room);
                 time.sleep(31 * MIN);
@@ -207,7 +205,7 @@ fn thirty_days() {
                 while of_loop(&room) == before && Instant::now() < until {
                     work(&mut window, &mut seen);
                 }
-            } else if rounds == ROUNDS && killed && is_idle(&window) && seen.judged.len() == seen.told.len() {
+            } else if is_idle(&window) && seen.judged.len() == seen.told.len() {
                 break;
             }
         }

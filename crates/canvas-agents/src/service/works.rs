@@ -166,7 +166,7 @@ fn example(shared: &Shared, canvas: &str, group: &str, id: &str) -> Result<Strin
 /// A factory keeps its requests and steps on the todo board of its group: a
 /// group without one gets one when it is connected.
 fn board(shared: &Shared, canvas: &str, group: &str) {
-    let name = lock(&shared.routing).group(group).map(|group| group.name.clone()).unwrap_or_default();
+    let name = works_page::routing_for(shared, canvas).and_then(|routing| Some(routing.group(group)?.name.clone())).unwrap_or_default();
     let made = todos::with_book(shared, canvas, |book| {
         if book.default_board(Some(group)).is_some() {
             return Ok(());
