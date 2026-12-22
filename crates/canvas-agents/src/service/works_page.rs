@@ -8,7 +8,7 @@
 //! limits here, with each total beside its list, so a client never has to
 //! guess whether it sees everything.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -17,18 +17,19 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use canvas_common::protocol::{Activity, CAP_WORKS, SessionSummary};
 use canvas_model::bus::{BusState, Local, PassiveSpec, PassiveState, RouteGroup, Routing};
 use canvas_model::reports::clean_line;
-use canvas_model::todos::{Level, Status, Todo, TodoBook};
+use canvas_model::todos::{Level, RelKind, Status, Todo, TodoBook};
 use canvas_model::works::{
-    AnsweredView, Ask, AskKind, FactoryPage, Finding, FindingLevel, Fresh, GoalLine, GoalView, Lane, LinkView, LoopKind, LoopSource, LoopState, LoopView, Msg, NeedKind, NeedView, NoteState, Op, PageSource, PageTarget, ReadyView, RequestView,
+    Answer, AnsweredView, Ask, AskKind, FactoryPage, Fresh, GoalLine, GoalView, HandledView, Lane, LinkView, LoopKind, LoopSource, LoopState, LoopView, Msg, NeedKind, NeedView, NoteState, PageSource, PageTarget, ReadyView, RequestView,
     RuleView, RunState, RunView, TileBody, TileKind, TileView, Unconnected, VerdictKind, WorksPage, WrongView, tiles,
 };
 
 use super::factory_watch::{self, Watch};
 use super::sources::Questions;
-use super::{Client, Shared, lock, works};
+use super::{Client, Shared, lock, works_input};
 use crate::paths::now_ms;
 use crate::protocol::ServiceMsg;
-use crate::works::input::PageInput;
+use crate::works::input::{Offer, PageInput, offer};
+use crate::works::person::ASK;
 
 /// Two pages are at least this far apart.
 const GAP: Duration = Duration::from_millis(500);
@@ -183,7 +184,8 @@ fn inputs(shared: &Shared, routing: &Routing, now: u64) -> Vec<PageInput> {
 }
 
 /// Puts each question of a source on the page of the group whose todos have
-/// its request: on one page, and not beside the same ask of the Keeper.
+/// its request: on one page. The source keeps the question, so a copy of it
+/// among the Keeper's asks (its answer would reach nobody) does not show.
 /// `None`: the sources cannot be read.
 fn source_needs(inputs: &mut [PageInput], sources: Option<&[Questions]>) {
     let Some(sources) = sources else {
@@ -200,54 +202,19 @@ fn source_needs(inputs: &mut [PageInput], sources: Option<&[Questions]>) {
             }
         }
         for ask in &source.asks {
-            if inputs.iter().any(|i| i.asks.iter().any(|a| a.new.key == ask.key)) {
-                continue;
-            }
             let Some(at) = order.iter().find(|i| inputs[**i].todos.iter().any(|t| t.id == ask.todo)) else { continue };
+            inputs.iter_mut().for_each(|i| i.asks.retain(|a| a.new.key != ask.key));
             let asked = Ask { id: ask.key.clone(), rev: super::sources::rev_of(ask), by: format!("the source “{name}”"), new: ask.clone(), ..Ask::default() };
             inputs[*at].source_asks.push(NeedView { choices_only: true, ..ask_need(&asked).1 });
         }
     }
 }
 
-/// A window's operation on a factory (`{"action": "works", "request": …,
-/// "op": …}`). Taken here: the answer to a question that a source keeps. All
-/// others are the Keeper's (false: nothing was done).
-pub(super) fn action(shared: &Shared, client: &Client, value: &serde_json::Value) -> bool {
-    if value["action"].as_str() != Some("works") {
-        return false;
-    }
-    let Ok(Op::Answer { factory, need, rev, choice, note }) = serde_json::from_value::<Op>(value["op"].clone()) else { return false };
-    if !need.starts_with("source:") {
-        return false;
-    }
-    let routing = lock(&shared.routing).clone();
-    let result = match () {
-        _ if !routing.groups.iter().any(|g| canvas_model::works::key(&routing.canvas, &g.id) == factory) => Err("Another window opened another canvas, and the service works with that one now. Nothing was changed.".to_owned()),
-        _ if !note.trim().is_empty() => Err("This question takes no note. Nothing was changed.".to_owned()),
-        _ => super::sources::answer_on_page(shared, &routing.canvas, &need, rev, choice),
-    };
-    let (ok, message) = match result {
-        Ok(message) => (true, message),
-        Err(why) => (false, why),
-    };
-    let answer = Msg::Answer { request: value["request"].as_str().unwrap_or_default().to_owned(), ok, message };
-    client.send(ServiceMsg::Works { json: serde_json::to_string(&answer).unwrap_or_default() });
-    wake(shared);
-    true
-}
-
 /// What the Keeper gives, and the groups it says nothing of.
 fn group_inputs(shared: &Shared, routing: &Routing, now: u64) -> Vec<PageInput> {
-    let mut inputs = works::page_inputs(shared, now);
-    // The Keeper may know factories of other canvases too.
-    inputs.retain(|i| i.key == canvas_model::works::key(&routing.canvas, &i.group));
-    let others: Vec<&RouteGroup> = routing.groups.iter().filter(|g| !inputs.iter().any(|i| i.group == g.id)).collect();
-    if others.is_empty() {
-        return inputs;
-    }
     // A canvas without an id has no book; one that cannot be read is not an empty one.
     let book = if crate::doc::valid_canvas_id(&routing.canvas) { super::todos::view_of(shared, routing) } else { Some(TodoBook::default()) };
+    let (mut inputs, unread) = works_input::page_inputs(shared, &routing.canvas, book.as_ref(), now);
     let watch = factory_watch::load(&shared.instance.home);
     let local = Local::now();
     let bus = lock(&shared.bus).clone();
@@ -259,14 +226,28 @@ fn group_inputs(shared: &Shared, routing: &Routing, now: u64) -> Vec<PageInput> 
             lock(&shared.sessions).get(&native).cloned().map(|s| (id.clone(), s))
         })
         .collect();
-    let more: Vec<PageInput> = others.into_iter().map(|g| group_input(routing, g, &Known { bus: &bus, sessions: &sessions, book: book.as_ref(), watch: &watch, local }, now)).collect();
-    inputs.extend(more);
+    let known = Known { bus: &bus, sessions: &sessions, book: book.as_ref(), watch: &watch, local };
+    for input in &mut inputs {
+        // Passive agents and automations of the group work beside its factory.
+        if let Some(group) = routing.group(&input.group) {
+            let more = loops_of(routing, group, &known, now);
+            input.loops.extend(more.loops);
+            input.wrong.extend(more.wrong);
+            input.gaps.extend(more.gaps);
+        }
+    }
+    let others: Vec<&RouteGroup> = routing.groups.iter().filter(|g| !inputs.iter().any(|i| i.group == g.id)).collect();
+    for group in others {
+        let mut input = group_input(routing, group, &known, now);
+        works_input::without_factory(shared, &mut input, &unread);
+        inputs.push(input);
+    }
     inputs
 }
 
 /// The connected factories: group → key.
-pub(super) fn factories(shared: &Shared, now: u64) -> BTreeMap<String, String> {
-    works::page_inputs(shared, now).into_iter().filter(connected).map(|i| (i.group, i.key)).collect()
+pub(super) fn factories(shared: &Shared) -> BTreeMap<String, String> {
+    works_input::connected(shared)
 }
 
 /// A factory that is approved (one with a changed file still is), not a
@@ -303,35 +284,19 @@ fn due(spec: &PassiveSpec, state: &PassiveState, local: &Local, now: u64) -> (u6
     (if state.last_daily == local.date() { today + DAY } else { today }, DAY / 4)
 }
 
-/// The page of a group that has no factory: what works in it, when its
-/// passive agents and automations run, and what went wrong with them.
-fn group_input(routing: &Routing, group: &RouteGroup, known: &Known, now: u64) -> PageInput {
-    let Known { bus, sessions, watch, local, .. } = known;
-    let none = TodoBook::default();
-    let book = known.book.unwrap_or(&none);
-    let boards = book.group_board_ids(&group.id);
-    let todos: Vec<Todo> = book.todos.iter().filter(|t| boards.contains(&t.board)).cloned().collect();
-    let (mut runs, mut failed, mut wrong, mut gaps) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    if known.book.is_none() {
-        gaps.push("The todo book cannot be read.".to_owned());
-    }
-    for (id, _) in routing.members.iter().filter(|(_, g)| **g == group.id) {
-        let Some(session) = sessions.get(id).filter(|s| matches!(s.activity, Activity::Working | Activity::Failed)) else { continue };
-        let todo = book.claimed_by_session(id);
-        let list = if session.activity == Activity::Working { &mut runs } else { &mut failed };
-        list.push(RunView {
-            id: id.clone(),
-            title: routing.names.get(id).cloned().unwrap_or_else(|| session.name.clone()),
-            agent: routing.agent_of(id).unwrap_or_default(),
-            since_ms: session.created_ms,
-            seen_ms: session.last_event_ms,
-            node: id.clone(),
-            todo: todo.map(|t| t.id.clone()).unwrap_or_default(),
-            goal: todo.and_then(|t| crate::reports::goal_of(book, &t.id)).unwrap_or_default(),
-            ..RunView::default()
-        });
-    }
-    let mut loops = Vec::new();
+/// What works in a group without a factory's help.
+#[derive(Default)]
+struct Beside {
+    loops: Vec<LoopView>,
+    wrong: Vec<WrongView>,
+    gaps: Vec<String>,
+}
+
+/// The passive agents and automations of a group: when they run, and what
+/// went wrong with them.
+fn loops_of(routing: &Routing, group: &RouteGroup, known: &Known, now: u64) -> Beside {
+    let Known { bus, watch, local, .. } = known;
+    let Beside { mut loops, mut wrong, mut gaps } = Beside::default();
     for spec in routing.passive.iter().filter(|p| p.group == group.id && !p.canvas_wide) {
         let state = bus.passive.get(&spec.key).cloned().unwrap_or_default();
         let every = u64::from(spec.every_minutes) * 60_000;
@@ -406,6 +371,40 @@ fn group_input(routing: &Routing, group: &RouteGroup, known: &Known, now: u64) -
     if unseen > 0 {
         gaps.push(if unseen == 1 { "The result of one automation is not known.".to_owned() } else { format!("The results of {unseen} automations are not known.") });
     }
+    Beside { loops, wrong, gaps }
+}
+
+/// The page of a group that has no factory: what works in it, when its
+/// passive agents and automations run, and what went wrong with them.
+fn group_input(routing: &Routing, group: &RouteGroup, known: &Known, now: u64) -> PageInput {
+    let sessions = known.sessions;
+    let none = TodoBook::default();
+    let book = known.book.unwrap_or(&none);
+    let boards = book.group_board_ids(&group.id);
+    let todos: Vec<Todo> = book.todos.iter().filter(|t| boards.contains(&t.board)).cloned().collect();
+    let (mut runs, mut failed, mut gaps) = (Vec::new(), Vec::new(), Vec::new());
+    if known.book.is_none() {
+        gaps.push("The todo book cannot be read.".to_owned());
+    }
+    for (id, _) in routing.members.iter().filter(|(_, g)| **g == group.id) {
+        let Some(session) = sessions.get(id).filter(|s| matches!(s.activity, Activity::Working | Activity::Failed)) else { continue };
+        let todo = book.claimed_by_session(id);
+        let list = if session.activity == Activity::Working { &mut runs } else { &mut failed };
+        list.push(RunView {
+            id: id.clone(),
+            title: routing.names.get(id).cloned().unwrap_or_else(|| session.name.clone()),
+            agent: routing.agent_of(id).unwrap_or_default(),
+            since_ms: session.created_ms,
+            seen_ms: session.last_event_ms,
+            node: id.clone(),
+            todo: todo.map(|t| t.id.clone()).unwrap_or_default(),
+            goal: todo.and_then(|t| crate::reports::goal_of(book, &t.id)).unwrap_or_default(),
+            ..RunView::default()
+        });
+    }
+    let more = loops_of(routing, group, known, now);
+    let mut wrong = more.wrong;
+    gaps.extend(more.gaps);
     wrong.extend(failed.iter().map(|r: &RunView| WrongView { id: format!("run:{}", r.id), text: format!("{} stopped with an error.", r.title), right: String::new(), at_ms: r.seen_ms, target: PageTarget::Run { id: r.id.clone() } }));
     let folder = group.folder.clone().unwrap_or_default();
     PageInput {
@@ -421,25 +420,22 @@ fn group_input(routing: &Routing, group: &RouteGroup, known: &Known, now: u64) -
         wrong,
         gaps,
         todos_unknown: known.book.is_none(),
-        loops,
+        loops: more.loops,
         todos,
         ..PageInput::default()
     }
 }
 
-/// A group's `factory.yaml` that nobody read yet: there is nothing to
-/// approve in it, so it cannot be connected (no fingerprint).
+/// A group's `factory.yaml` that is not connected: all that it asks for. One
+/// with errors has no fingerprint, so it cannot be approved.
 fn unconnected(group: &str, name: &str, folder: &str) -> Option<Unconnected> {
     if folder.is_empty() {
         return None;
     }
     let path = Path::new(folder).join(".canvas").join("factory.yaml");
-    path.is_file().then(|| Unconnected {
-        group: group.to_owned(),
-        name: name.to_owned(),
-        path: path.display().to_string(),
-        findings: vec![Finding { level: FindingLevel::Warning, line: 0, text: "Atelier has not checked this file yet.".into() }],
-        ..Unconnected::default()
+    path.is_file().then(|| {
+        let Offer { fingerprint, parts, findings } = offer(Path::new(folder));
+        Unconnected { group: group.to_owned(), name: name.to_owned(), path: path.display().to_string(), fingerprint, parts, difference: Vec::new(), findings }
     })
 }
 
@@ -542,6 +538,7 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
             let (order, mut need) = ask_need(a);
             // The box that asks, while it runs.
             need.node = input.runs.iter().find(|r| !r.todo.is_empty() && r.todo == a.new.todo).map(|r| r.node.clone()).unwrap_or_default();
+            need.holds_up = holds_up(&input.todos, &a.new.todo);
             (order, need)
         })
         .collect();
@@ -595,17 +592,28 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
     needs.sort_by(|(a, x), (b, y)| a.cmp(b).then(x.at_ms.cmp(&y.at_ms)).then_with(|| x.id.cmp(&y.id)));
     let needs: Vec<NeedView> = needs.into_iter().map(|(_, n)| n).collect();
 
+    let recent = |a: &Ask| a.answer.clone().filter(|x| now.saturating_sub(x.at_ms) < DAY);
+    let words = |a: &Ask, answer: &Answer| {
+        let choice = answer.choice.and_then(|c| a.new.choices.get(usize::from(c)).cloned()).unwrap_or_default();
+        [choice, answer.text.clone()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(": ")
+    };
     let mut answered: Vec<AnsweredView> = input
         .asks
         .iter()
         .filter_map(|a| {
-            let answer = a.answer.as_ref().filter(|x| now.saturating_sub(x.at_ms) < DAY)?;
-            let choice = answer.choice.and_then(|c| a.new.choices.get(usize::from(c)).cloned()).unwrap_or_default();
-            let words = [choice, answer.text.clone()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(": ");
-            Some(AnsweredView { id: a.id.clone(), title: a.new.title.clone(), answer: if answer.taken { format!("{words} (taken: nobody answered)") } else { words }, at_ms: answer.at_ms, undo: a.new.undo })
+            let answer = recent(a).filter(|answer| !answer.taken)?;
+            Some(AnsweredView { id: a.id.clone(), title: a.new.title.clone(), answer: words(a, &answer), at_ms: answer.at_ms, undo: a.new.undo })
         })
         .collect();
     answered.sort_by_key(|a| std::cmp::Reverse(a.at_ms));
+    // What the factory chose because nobody answered is not the person's word.
+    let mut handled = input.handled.clone();
+    handled.extend(input.asks.iter().filter_map(|a| {
+        let answer = recent(a).filter(|answer| answer.taken)?;
+        let text = format!("{} {} (the factory chose this: nobody answered)", a.new.title, words(a, &answer));
+        Some(HandledView { id: format!("{ASK}{}", a.id), text, at_ms: answer.at_ms, undo: a.new.undo, ..HandledView::default() })
+    }));
+    handled.sort_by_key(|h| std::cmp::Reverse(h.at_ms));
 
     // Steps done and in all, by request.
     let mut steps: HashMap<&str, (u32, u32)> = HashMap::new();
@@ -681,14 +689,14 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         .map(|r| r.since_ms)
         .chain(input.loops.iter().map(|l| l.last_ms))
         .chain(answered.iter().map(|a| a.at_ms))
-        .chain(input.handled.iter().map(|h| h.at_ms))
+        .chain(handled.iter().map(|h| h.at_ms))
         .max()
         .unwrap_or(0);
 
     let (needs, needs_total) = cut(&needs, MAX_LONG);
     let (ready, ready_total) = cut(&ready, MAX_SHORT);
     let (wrong, wrong_total) = cut(&wrong, MAX_WRONG);
-    let (handled, handled_total) = cut(&input.handled, MAX_LONG);
+    let (handled, handled_total) = cut(&handled, MAX_LONG);
     let (requests, requests_total) = cut(&requests, MAX_LONG);
     let (runs, runs_total) = cut(&input.runs, MAX_LONG);
     let (failed, failed_total) = cut(&input.failed, MAX_SHORT);
@@ -747,6 +755,28 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         standing: input.standing.clone(),
         resources: input.resources.clone(),
     }
+}
+
+/// The open steps that wait for `todo`: it, what is below it, and what is
+/// blocked by one of these.
+fn holds_up(todos: &[Todo], todo: &str) -> u32 {
+    if todo.is_empty() {
+        return 0;
+    }
+    let mut held: HashSet<&str> = HashSet::from([todo]);
+    loop {
+        let more: Vec<&str> = todos
+            .iter()
+            .filter(|t| !t.status.closed() && !held.contains(t.id.as_str()))
+            .filter(|t| t.parent.as_deref().is_some_and(|p| held.contains(p)) || t.relations.iter().any(|r| r.kind == RelKind::BlockedBy && held.contains(r.id.as_str())))
+            .map(|t| t.id.as_str())
+            .collect();
+        if more.is_empty() {
+            break;
+        }
+        held.extend(more);
+    }
+    todos.iter().filter(|t| t.level == Level::Step && !t.status.closed() && held.contains(t.id.as_str())).count() as u32
 }
 
 /// How far a request of the person is.
@@ -1036,15 +1066,42 @@ mod tests {
         let need = page.needs.iter().find(|n| n.id == "source:s1:7:open:done").unwrap();
         assert!(need.choices_only && need.rev > 0 && need.by.contains("Paint issues") && need.todo == "P-1", "{need:?}");
         assert_eq!(page.ready.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["P-1"], "the request can still be judged");
-        // Once the Keeper has the same ask, only its own shows.
+        // A copy among the Keeper's asks: the source's own shows, one time.
         let taken = Ask { id: "a1".into(), new: ask("source:s1:7:open:done", "P-1"), ..Ask::default() };
         let mut inputs = vec![PageInput { todos: shared(), asks: vec![taken], ..input() }];
         source_needs(&mut inputs, Some(&source(vec![ask("source:s1:7:open:done", "P-1")], false)));
-        assert_eq!(project(&inputs[0], 1_000).needs.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["a1"]);
+        assert_eq!(project(&inputs[0], 1_000).needs.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["source:s1:7:open:done"]);
         // What cannot be read is not "nothing".
         source_needs(&mut inputs, Some(&source(Vec::new(), true)));
         source_needs(&mut inputs, None);
         assert_eq!(inputs[0].gaps.len(), 2, "{:?}", inputs[0].gaps);
+    }
+
+    #[test]
+    fn taken_by_the_factory_is_in_handled_and_not_in_answered() {
+        let ask = |id: &str, taken: bool| Ask {
+            id: id.into(),
+            new: NewAsk { title: "Which blue?".into(), choices: vec!["Light".into(), "Dark".into()], undo: true, ..NewAsk::default() },
+            answer: Some(Answer { choice: Some(1), at_ms: 900, taken, ..Answer::default() }),
+            ..Ask::default()
+        };
+        let page = project(&PageInput { asks: vec![ask("a1", true), ask("a2", false)], ..input() }, 1_000);
+        assert_eq!(page.answered.iter().map(|a| (a.id.as_str(), a.answer.as_str())).collect::<Vec<_>>(), [("a2", "Dark")]);
+        assert_eq!((page.handled.len(), page.handled_total, page.handled[0].id.as_str(), page.handled[0].undo), (1, 1, "ask:a1", true));
+        assert_eq!(page.handled[0].text, "Which blue? Dark (the factory chose this: nobody answered)");
+        assert!(page.needs.is_empty());
+    }
+
+    #[test]
+    fn a_question_says_how_many_steps_wait_for_it() {
+        use canvas_model::todos::Relation;
+        let under = |id: &str, parent: &str, status| Todo { parent: Some(parent.into()), ..todo(id, Level::Step, status) };
+        let mut after = todo("P-5", Level::Step, Status::Todo);
+        after.relations = vec![Relation { kind: RelKind::BlockedBy, id: "P-2".into() }];
+        let todos = vec![todo("P-1", Level::Request, Status::InProgress), under("P-2", "P-1", Status::InProgress), under("P-3", "P-1", Status::Todo), under("P-4", "P-1", Status::Done), after, todo("P-6", Level::Step, Status::Todo)];
+        let ask = Ask { id: "a1".into(), new: NewAsk { todo: "P-1".into(), ..NewAsk::default() }, ..Ask::default() };
+        assert_eq!(project(&PageInput { todos: todos.clone(), asks: vec![ask], ..input() }, 1_000).needs[0].holds_up, 3);
+        assert_eq!((holds_up(&todos, "P-2"), holds_up(&todos, ""), holds_up(&todos, "P-9")), (2, 0, 0));
     }
 
     #[test]
