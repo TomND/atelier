@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::engine::without_times;
+use super::secrets::Redactor;
 
 pub const RECORD: &str = "record.jsonl";
 /// The part before it.
@@ -151,7 +152,8 @@ impl Recorder {
 
     /// A line when something changed. After an error the next line begins
     /// with the state again, so that nothing is missing without a sign.
-    pub fn add(&mut self, tick: &Decided) -> io::Result<()> {
+    /// `clean` gives what takes secrets out of each text.
+    pub fn add(&mut self, tick: &Decided, clean_with: impl FnOnce() -> Result<Redactor, String>) -> io::Result<()> {
         if !self.cleaned {
             self.cleaned = true;
             clean(&self.dir)?;
@@ -171,17 +173,18 @@ impl Recorder {
         }
         let now = Tick { clock: *tick.clock, facts };
         let last = self.last.take();
+        let redactor = clean_with().map_err(io::Error::other)?;
         let mut text = String::new();
         if last.is_none() {
             // The end of a line that a crash cut.
             text += "\n";
-            text += &json!({ "record": VERSION, "factory": now.facts.file.base.name, "at_ms": now.clock.wall_ms, "state": tick.before }).to_string();
+            text += &redactor.texts(json!({ "record": VERSION, "factory": now.facts.file.base.name, "at_ms": now.clock.wall_ms, "state": tick.before })).to_string();
             text += "\n";
         }
         let mut one: Map<String, Value> = serde_json::from_str(&line(&last.unwrap_or_default(), &now))?;
         one.insert("before".into(), json!(Before { seq: tick.before.seq, active_ms: tick.before.active_ms, last_mono_ms: tick.before.last_mono_ms }));
         one.insert("did".into(), json!(did));
-        text += &serde_json::to_string(&one)?;
+        text += &redactor.texts(Value::Object(one)).to_string();
         text += "\n";
         let path = self.dir.join(RECORD);
         let mut file = match canvas_sys::fs::create_private(&path) {
@@ -400,13 +403,17 @@ mod tests {
 
     /// Five minutes of a factory, one tick each second; gives its starts.
     fn record(dir: &Path) -> usize {
+        record_of(dir, facts(), &Redactor::default())
+    }
+
+    fn record_of(dir: &Path, mut facts: Facts, redactor: &Redactor) -> usize {
         let mut recorder = Recorder::new(dir);
-        let (mut state, mut facts) = (KeeperState { version: STATE_VERSION, ..KeeperState::default() }, facts());
+        let mut state = KeeperState { version: STATE_VERSION, ..KeeperState::default() };
         let mut starts = 0;
         for n in 1..300u64 {
             let clock = Clock { wall_ms: 1_800_000_000_000 + n * 1_000, mono_ms: n * 1_000, offset_min: 0 };
             let (next, actions) = decide(&state, &facts, &clock);
-            recorder.add(&Decided { before: &state, after: &next, facts: &facts, clock: &clock, actions: &actions }).unwrap();
+            recorder.add(&Decided { before: &state, after: &next, facts: &facts, clock: &clock, actions: &actions }, || Ok(redactor.clone())).unwrap();
             facts.done.clear();
             for fact in facts.runs.values_mut() {
                 *fact = match &*fact {
@@ -445,6 +452,29 @@ mod tests {
         assert!(starts > 1 && done.decisions >= starts, "{starts} {done}");
         assert_eq!(done.differences, [], "{done}");
         assert!(done.lines < 150, "{done}");
+    }
+
+    #[test]
+    fn a_secret_and_a_token_in_a_todo_are_not_in_the_record() {
+        let temp = Temp::new("record-secret");
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        let mut facts = facts();
+        facts.items[0].title = format!("Push with {token}");
+        facts.items[1].text = "The word is s3cret-value".into();
+        assert!(record_of(&temp, facts, &Redactor::new(&[("tracker".into(), "s3cret-value".into())])) > 1);
+        let text = text(&temp);
+        assert!(!text.contains(&token) && !text.contains("s3cret-value"));
+        assert!(text.contains("Push with [token]") && text.contains("[secret tracker]"));
+        assert_eq!(replay(text.as_bytes()).unwrap().differences, []);
+    }
+
+    #[test]
+    fn a_store_that_cannot_be_read_writes_nothing() {
+        let temp = Temp::new("record-locked");
+        let (state, facts, clock) = (KeeperState::default(), facts(), Clock::default());
+        let tick = Decided { before: &state, after: &state, facts: &facts, clock: &clock, actions: &[] };
+        assert!(Recorder::new(&temp).add(&tick, || Err("locked".into())).is_err());
+        assert!(!temp.join(RECORD).exists());
     }
 
     #[test]

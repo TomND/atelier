@@ -82,6 +82,46 @@ pub fn names(home: &Path) -> Vec<String> {
     read(home).map(|all| all.secrets.into_keys().collect()).unwrap_or_default()
 }
 
+/// A cleaner that knows every value of the store. One that is locked is an
+/// error: its value could be in the text.
+pub fn redactor(home: &Path) -> Result<Redactor, String> {
+    let mut all = Vec::new();
+    for name in read(home).map_err(|e| format!("the store of secrets cannot be read: {e}"))?.secrets.into_keys() {
+        match get(home, &name) {
+            Ok(value) => all.push((name, value)),
+            // Nobody here can open it, so no worker got it.
+            Err(NoSecret::Missing(_)) => {}
+            Err(why) => return Err(why.to_string()),
+        }
+    }
+    Ok(Redactor::new(&all))
+}
+
+/// How the tokens of well-known services begin.
+const TOKENS: [&str; 24] = [
+    "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "sk-", "sk_live_", "sk_test_", "rk_live_", "xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-", "xapp-", "npm_", "pypi-", "hf_", "AKIA", "ASIA", "AIza", "eyJ",
+];
+const TOKEN_MIN: usize = 16;
+
+/// `text` without words that look like a token of a well-known service.
+fn without_tokens(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let begins = !out.ends_with(|c: char| c.is_ascii_alphanumeric()) && TOKENS.iter().any(|begin| rest.starts_with(begin));
+        let len = if begins { rest.find(|c: char| !(c.is_ascii_alphanumeric() || "-_.=+/".contains(c))).unwrap_or(rest.len()) } else { 0 };
+        // A name such as `npm_config_registry` has no digit.
+        if len >= TOKEN_MIN && rest[..len].contains(|c: char| c.is_ascii_digit()) {
+            out.push_str("[token]");
+            rest = &rest[len..];
+        } else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out
+}
+
 /// Whether all secrets of a run can be opened: asked before the run starts,
 /// so that a locked store holds the step.
 pub fn ready(home: &Path, wanted: &[(String, String)]) -> Result<(), NoSecret> {
@@ -117,19 +157,16 @@ impl Redactor {
         Redactor { secrets, open: Vec::new() }
     }
 
-    /// A whole text without the values.
+    /// A whole text without the values and without tokens of known forms.
     pub fn text(&self, text: &str) -> String {
         let place = |text: String, (value, name): &(Vec<u8>, Vec<u8>)| text.replace(&*String::from_utf8_lossy(value), &String::from_utf8_lossy(name));
-        self.secrets.iter().fold(text.to_owned(), place)
+        without_tokens(&self.secrets.iter().fold(text.to_owned(), place))
     }
 
     /// Takes the values out of a file, in JSON also when they are written with
     /// other escapes. A file that cannot be cleaned is deleted; an error:
     /// it is still there.
     pub fn clean(&self, path: &Path, max: u64) -> io::Result<()> {
-        if self.secrets.is_empty() {
-            return Ok(());
-        }
         let cleaned = || -> io::Result<()> {
             if std::fs::metadata(path)?.len() > max {
                 return Err(io::Error::other("it is too large"));
@@ -149,6 +186,16 @@ impl Redactor {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(_) => std::fs::remove_file(path),
             Ok(()) => Ok(()),
+        }
+    }
+
+    /// Each text in `value`, and nothing else: its form stays.
+    pub fn texts(&self, value: Value) -> Value {
+        match value {
+            Value::String(text) => Value::String(self.text(&text)),
+            Value::Array(all) => all.into_iter().map(|value| self.texts(value)).collect(),
+            Value::Object(all) => Value::Object(all.into_iter().map(|(name, value)| (self.text(&name), self.texts(value))).collect()),
+            other => other,
         }
     }
 
@@ -248,6 +295,17 @@ mod tests {
         redactor.clean(&path, 5).unwrap();
         assert!(!path.exists(), "one that is too large to read");
         redactor.clean(&path, 5).unwrap();
+    }
+
+    #[test]
+    fn tokens_of_known_forms_go_and_other_words_stay() {
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        let clean = Redactor::new(&[]);
+        assert_eq!(clean.text(&format!("use {token}, then \"{token}\"")), "use [token], then \"[token]\"");
+        assert_eq!(clean.text(&format!("jwt eyJ{}.e30.x1", "a1".repeat(10))), "jwt [token]");
+        for same in ["task-0123456789-0123456789", "npm_config_registry_address", "sk-1", "ghp_ä", "0123456789abcdef0123456789abcdef"] {
+            assert_eq!(clean.text(same), same);
+        }
     }
 
     #[test]

@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::changes::{self, Shot};
-use super::engine::{Applied, Hands, NotMade, Runs, Starts};
+use super::engine::{Applied, Hands, NotMade, Runs, Starts, Whose};
 use super::making::{self, Place};
 use super::record::{Decided, Recorder};
 use super::store::{self, Loaded, WriteError};
@@ -733,6 +733,10 @@ impl Hands for World {
         self.runs.all()
     }
 
+    fn whose(&self, dir: &Path) -> Option<Whose> {
+        spawn::spec_of(dir).ok().map(|spec| Whose { role: spec.role, item: spec.item, stage: spec.stage })
+    }
+
     fn starts(&self) -> Result<Starts, String> {
         self.starts.get()
     }
@@ -742,7 +746,7 @@ impl Hands for World {
     }
 
     fn record(&self, tick: &Decided) -> Result<(), String> {
-        lock(&self.recorder).add(tick).map_err(|e| format!("The record of the decisions cannot be written: {e}"))
+        lock(&self.recorder).add(tick, || super::secrets::redactor(&self.home)).map_err(|e| format!("The record of the decisions cannot be written: {e}"))
     }
 
     fn apply(&self, effect: &Effect) -> Applied {
