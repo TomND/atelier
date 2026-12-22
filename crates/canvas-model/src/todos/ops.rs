@@ -1874,6 +1874,16 @@ impl TodoBook {
             added.insert(todo.id.clone());
             self.todos.push(todo);
         }
+        // Work for something from outside stays under it, when that is what the id names here.
+        for id in &added {
+            let Some(todo) = self.todo(id) else { continue };
+            let Some(above) = todo.parent.clone() else { continue };
+            let fits = self.todo(&above).is_some_and(|p| p.from_outside() && super::levels::parent_allowed(todo.level, p.level)) && self.chain(&above).iter().all(|t| t.id != *id);
+            if !fits && let Some(todo) = self.todos.iter_mut().find(|t| t.id == *id) {
+                todo.parent = None;
+                out.warnings.push(format!("{id} was for {above}, which is not here as something from outside: it has no parent now"));
+            }
+        }
         for (status, goal) in statuses {
             self.tidy_ranks(&board, status, goal);
         }
