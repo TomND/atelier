@@ -4,7 +4,8 @@
 //! the world gets quiet and everything of the owner must come to an end.
 //!
 //! The world has a seed, so a failure comes again. `KEEPER_SEEDS=1000` runs
-//! more of them, `KEEPER_FROM=5001` others.
+//! more of them, `KEEPER_FROM=5001` others. `KEEPER_SEED=721` is one alone,
+//! and `KEEPER_TRACE=I4` with it tells the life of one item.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -925,13 +926,31 @@ impl World {
 
     /// How often the person is asked, and what "later" means.
     fn little_noise(&mut self, before: &KeeperState, actions: &[Action]) {
-        self.read.extend(self.s.facts.items.iter().filter(|i| i.thing.known()).map(|i| (i.id.clone(), i.thing.clone())));
+        for item in self.s.facts.items.iter().filter(|i| i.thing.known()) {
+            if self.read.insert(item.id.clone(), item.thing.clone()).is_none() {
+                // Nobody could name it before: it is only more exact now.
+                let now = |(id, what): (String, String)| match what.strip_suffix(" None") {
+                    Some(rest) if id == item.id => (id, format!("{rest} {:?}", Some(&item.thing))),
+                    _ => (id, what),
+                };
+                for all in [&mut self.yes, &mut self.asked_about, &mut self.covered] {
+                    *all = std::mem::take(all).into_iter().map(now).collect();
+                }
+                self.by_yes.values_mut().chain(self.shown.values_mut()).for_each(|one| *one = now(std::mem::take(one)));
+            }
+        }
         let (state, facts, file, wall) = (&self.s.state, &self.s.facts, &self.s.facts.file, self.s.clock.wall_ms);
         let item_of = |id: &str| facts.items.iter().find(|i| i.id == id);
         let what_of = |id: &str| item_of(id).zip(state.items.get(id)).map(|(item, rec)| (id.to_owned(), what_it_is(&rec.hint, &item.text_hash, self.read.get(id))));
         let coming = |request: &str| state.outbox.iter().any(|e| matches!(&e.what, What::Steps { steps, .. } if steps.iter().any(|s| s.parent == request)));
         // The only step that this request ever had.
         let only = |request: &str| self.s.parents.values().filter(|p| *p == request).count() == 1 && !coming(request);
+
+        if let Ok(of) = std::env::var("KEEPER_TRACE") {
+            println!("{} {of}: {:?} {:?}", state.seq, item_of(&of), state.items.get(&of));
+            state.runs.iter().filter(|(id, r)| r.item.as_ref() == Some(&of) && before.runs.get(*id) != Some(r)).for_each(|(id, r)| println!("{} {id}: {r:?} {:?}", state.seq, facts.runs.get(id)));
+            actions.iter().map(|a| format!("{a:?}")).filter(|a| a.contains(&format!("{of}\"")) || a.contains(&format!(":{of}:"))).for_each(|a| println!("{} {a}", state.seq));
+        }
 
         for (id, run) in state.runs.iter().filter(|(id, r)| !r.active() && before.runs.get(*id).is_some_and(|r| r.active())) {
             let Some(RunFact::Result(Outcome::Good, Some(report), flags)) = facts.runs.get(id) else { continue };
@@ -986,7 +1005,7 @@ impl World {
                     // What the check says is not in the step's own hint: a new
                     // question names it, and that one comes once too.
                     let since = new.reason.split_once("new since your yes to the start: ").map(|(_, words)| words.to_owned()).unwrap_or_default();
-                    let what = (what.0, format!("{} {since}", what.1));
+                    let what = (what.0, format!("{since} {}", what.1));
                     let known = !self.asked_about.insert(what.clone());
                     assert!(!known || !is_hard(&state.items[&new.todo].hint), "a second question about one unchanged action: {:?}, {what:?}: {}", new.title, new.reason);
                 }
