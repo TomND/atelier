@@ -129,6 +129,8 @@ USAGE
   atelier selftest automations  apply, run, a scheduled run, report, enable, drift, import and
                                         remove of a probe task on this machine's scheduler (not Windows)
   atelier selftest watch                the watch entry of the factories on the real scheduler (GitHub machines only)
+  atelier selftest upgrade [--times N] [--busy] [--client tui|gui]
+                                        only the step in which a window replaces an older service, N times
   atelier selftest update --part files|names|package    an update from an older version and the way back (GitHub machines only)
   atelier selftest --remote paired
                                         pairing, a Dev Tunnel stand-in, the canvas through it, drops,
@@ -425,7 +427,7 @@ fn parse() -> Result<Args> {
             "--canvas" => args.canvas = Some(PathBuf::from(value("--canvas")?)),
             "--cwd" => args.cwd = Some(PathBuf::from(value("--cwd")?)),
             "--remote" => args.remote = Some(value("--remote")?),
-            "--yes" | "--force" | "--parity" | "--stress" | "--hardening" | "--prompt" | "--golden" | "--update" | "--paste" | "--plain" | "--kitty" | "--keys" | "--raw" | "--effects" | "--loops" | "--pulse" | "--unread" | "--sent" | "--qr" | "--mine" | "--as-me" | "--archived" | "--stuck" | "--tree" | "--all" | "--internal" | "--undo" | "--with-todos" | "--detach" | "--lite" | "--self-check" | "--keep" | "--clone" | "--prepare" | "--start" | "--discard" | "--real" | "--dry-run" | "--soak" | "--stdin" | "--no-undo" | "--working" | "--emergency" => {
+            "--yes" | "--force" | "--parity" | "--stress" | "--hardening" | "--prompt" | "--golden" | "--update" | "--paste" | "--plain" | "--kitty" | "--keys" | "--raw" | "--effects" | "--loops" | "--pulse" | "--unread" | "--sent" | "--qr" | "--mine" | "--as-me" | "--archived" | "--stuck" | "--tree" | "--all" | "--internal" | "--undo" | "--with-todos" | "--detach" | "--lite" | "--self-check" | "--keep" | "--clone" | "--prepare" | "--start" | "--discard" | "--real" | "--dry-run" | "--soak" | "--stdin" | "--no-undo" | "--working" | "--busy" | "--emergency" => {
                 args.flags.push(arg.trim_start_matches("--").to_owned())
             }
             "--" => {
@@ -583,8 +585,7 @@ fn migrate_home(yes: bool) -> Result<()> {
             );
             println!("Stopping the terminal service of {} (instance {}, {alive} live session(s))…", old.display(), instance.name);
             // Moved, then started again: not a stop on purpose (R3-B-01).
-            conn.tx.send(protocol::ClientMsg::Bus { json: canvas_common::stopped::RESTART_ACTION.into() })?;
-            conn.tx.send(protocol::ClientMsg::Shutdown)?;
+            client::replace::ask_to_end(&conn, true, std::time::Duration::from_secs(20))?;
             drop(conn);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
             while std::time::Instant::now() < deadline && client::conn::service_answers(&instance) {
@@ -744,8 +745,7 @@ fn real_main() -> Result<()> {
             let runs = canvas_agents::works::stop::service_stopped(&instance).context("the stop cannot be recorded, so something can start the service again");
             let conn = client::conn::connect(&instance, false);
             if let Ok(conn) = &conn {
-                conn.tx.send(protocol::ClientMsg::Shutdown)?;
-                std::thread::sleep(std::time::Duration::from_millis(300));
+                client::replace::ask_to_end(conn, false, std::time::Duration::from_secs(3))?;
             }
             let runs = runs?;
             if !runs.is_empty() {
@@ -1033,6 +1033,10 @@ fn real_main() -> Result<()> {
             })
         }
         ["selftest", "automations"] => automations_probe::run(),
+        ["selftest", "upgrade"] => {
+            let client = if option("client").as_deref() == Some("gui") { selftest::Client::Gui } else { selftest::Client::Tui };
+            selftest::upgrades(client, option("times").map(|v| v.parse()).transpose().context("--times takes a number")?.unwrap_or(1), flag("busy"))
+        }
         ["selftest", "watch"] => watch_probe::run(),
         ["selftest", "update"] => update_probe::run(&option("part").context("--part files, names or package")?, option("old").map(PathBuf::from), option("app").map(PathBuf::from), option("install").map(PathBuf::from)),
         ["selftest", "vm"] if flag("soak") => vm_soak::run(option("minutes").as_deref().map(str::parse).transpose().context("--minutes takes a number")?.unwrap_or(20)),

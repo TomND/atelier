@@ -411,6 +411,8 @@ pub struct Host {
     last_activity: Mutex<Instant>,
     started: Instant,
     pub shutting_down: AtomicBool,
+    /// Self-tests: the stand-in for an old service ends that slowly (ms).
+    slow_stop: Option<u64>,
     /// When a local client last said it restarts the service
     /// (`stopped::RESTART_ACTION`; ms, 0: never): its `Shutdown` is no stop on purpose.
     restart_announced: AtomicU64,
@@ -719,6 +721,7 @@ pub fn run(instance: Instance, make_app: impl FnOnce(&Arc<Host>) -> Arc<dyn Host
         last_activity: Mutex::new(Instant::now()),
         started: Instant::now(),
         shutting_down: AtomicBool::new(false),
+        slow_stop: simulated_legacy.then(|| canvas_common::env::var("ATELIER_TEST_SLOW_STOP_MS").ok()?.trim().parse().ok()).flatten(),
         restart_announced: AtomicU64::new(0),
         engine: configured_engine(&instance),
         fallback_logged: AtomicBool::new(false),
@@ -1180,6 +1183,9 @@ impl Host {
             return;
         }
         log(&self.instance, "shutdown requested");
+        if let Some(ms) = self.slow_stop {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
         // A VM session's program keeps running in its guest: its terminal is only let go (adopted again at the next start).
         let terms: Vec<Arc<Terminal>> = lock(&self.terms).values().filter(|t| !t.is_remote()).cloned().collect();
         for terminal in &terms {
