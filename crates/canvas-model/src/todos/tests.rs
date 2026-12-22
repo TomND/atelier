@@ -130,10 +130,10 @@ fn people_add_anywhere_agents_into_backlog_or_todo() {
     assert_eq!(made.events[0].kind, "todo.created");
     assert_eq!(made.events[0].data["board_name"], "Decomps");
     // Agents: backlog or todo; their board is the first linked to their group.
-    let made = add(&mut book, NewTodo { status: Some(Status::Todo), ..new("", "Map structs") }, &agent("s1")).unwrap();
+    let made = add(&mut book, NewTodo { status: Some(Status::Todo), parent: Some("DEC-001".into()), ..new("", "Map structs") }, &agent("s1")).unwrap();
     assert_eq!((made.created.as_deref(), status(&book, "DEC-002")), (Some("DEC-002"), Status::Todo));
     assert!(book.todo("DEC-002").unwrap().ai_created());
-    let refused = add(&mut book, NewTodo { status: Some(Status::InProgress), ..new("Decomps", "x") }, &agent("s1")).unwrap_err();
+    let refused = add(&mut book, NewTodo { status: Some(Status::InProgress), parent: Some("DEC-001".into()), ..new("Decomps", "x") }, &agent("s1")).unwrap_err();
     assert!(refused.contains("backlog or todo"), "{refused}");
     assert!(add(&mut book, NewTodo { status: Some(Status::Done), ..new("Decomps", "x") }, &you()).unwrap_err().contains("cannot start done"));
     assert!(add(&mut book, new("Decomps", "   "), &you()).unwrap_err().contains("needs a title"));
@@ -156,7 +156,7 @@ fn people_add_anywhere_agents_into_backlog_or_todo() {
 }
 
 #[test]
-fn agents_never_accept_decline_delete_or_close_unless_the_board_lets_them_close() {
+fn agents_never_accept_decline_delete_reopen_or_close_without_proof() {
     let mut book = book();
     add(&mut book, new("Decomps", "Work"), &you()).unwrap();
     add(&mut book, NewTodo { propose: true, why: Some("why".into()), ..new("Decomps", "Idea") }, &agent("s1")).unwrap();
@@ -199,11 +199,13 @@ fn agents_never_accept_decline_delete_or_close_unless_the_board_lets_them_close(
         let word = op.word();
         book.apply(op, &bot, &ctx()).unwrap_or_else(|e| panic!("agents may {word}: {e}"));
     }
-    // A board that lets agents close.
+    // They close steps with proof and cancel them with a reason; an old board switch changes nothing.
     let policy = AgentPolicy { agent_adds: AddPolicy::Direct, agents_may_close: true, start_on_vm: false };
     book.apply(TodoOp::UpdateBoard { board: "Decomps".into(), name: None, prefix: None, wip: None, color: None, notes: None, policy: Some(policy), statuses: None }, &you(), &ctx()).unwrap();
-    book.apply(TodoOp::Done { id: "DEC-001".into(), note: None, proof: vec![] }, &bot, &ctx()).unwrap();
-    book.apply(TodoOp::Reopen { id: "DEC-001".into() }, &bot, &ctx()).unwrap();
+    assert!(book.apply(TodoOp::Done { id: "DEC-001".into(), note: None, proof: vec![] }, &bot, &ctx()).unwrap_err().contains("--proof"));
+    book.apply(TodoOp::Done { id: "DEC-001".into(), note: None, proof: vec![Proof { kind: "test".into(), target: "cargo test".into(), ..Default::default() }] }, &bot, &ctx()).unwrap();
+    assert!(book.apply(TodoOp::Reopen { id: "DEC-001".into() }, &bot, &ctx()).unwrap_err().contains("only the user reopens"));
+    book.apply(TodoOp::Reopen { id: "DEC-001".into() }, &you(), &ctx()).unwrap();
     book.apply(TodoOp::Cancel { id: "DEC-001".into(), reason: Some("dup".into()), resolution: Some(Resolution::Duplicate) }, &bot, &ctx()).unwrap();
     assert!(book.apply(TodoOp::Accept { id: "DEC-002".into(), status: None }, &bot, &ctx()).is_err(), "accepting stays the user's");
     assert!(book.apply(TodoOp::Cancel { id: "DEC-002".into(), reason: None, resolution: None }, &bot, &ctx()).is_err(), "so does declining");
@@ -245,8 +247,8 @@ fn claims_belong_to_one_live_session_unless_the_user_forces_them() {
     book.apply(claim("DEC-001", false), &agent("s1"), &ctx()).unwrap();
     let made = book.apply(claim("DEC-002", false), &agent("s2"), &ctx()).unwrap();
     assert!(made.warnings.iter().any(|w| w.contains("over its WIP limit of 1")), "{:?}", made.warnings);
-    assert!(book.board_view("Decomps").is_none(), "views take ids");
-    let view = book.board_view("decomps").unwrap();
+    assert!(book.board_view("Decomps", Shown::All).is_none(), "views take ids");
+    let view = book.board_view("decomps", Shown::All).unwrap();
     let column = view.columns.iter().find(|c| c.status == Status::InProgress).unwrap();
     assert_eq!((column.count, column.wip, column.over), (2, Some(1), true));
     // Done and canceled todos cannot be claimed; closing releases the claim.
@@ -301,7 +303,7 @@ fn proposals_wait_for_the_user() {
     add(&mut book, NewTodo { propose: true, why: Some("a".into()), ..new("Decomps", "First idea") }, &agent("s1")).unwrap();
     add(&mut book, NewTodo { propose: true, why: Some("b".into()), ..new("Decomps", "Second idea") }, &agent("s1")).unwrap();
     add(&mut book, NewTodo { propose: true, why: Some("c".into()), ..new("Decomps", "Third idea") }, &agent("s1")).unwrap();
-    let view = book.board_view("decomps").unwrap();
+    let view = book.board_view("decomps", Shown::All).unwrap();
     assert_eq!(view.columns[0].status, Status::Proposed, "a Proposed column while there are proposals");
     let made = book.apply(TodoOp::Accept { id: "DEC-001".into(), status: Some(Status::Todo) }, &you(), &ctx()).unwrap();
     assert_eq!((status(&book, "DEC-001"), made.events[0].kind.as_str()), (Status::Todo, "todo.accepted"));
@@ -317,7 +319,7 @@ fn proposals_wait_for_the_user() {
     let made = book.apply(TodoOp::Move { id: "DEC-003".into(), status: Some(Status::Backlog), board: None, after: None, before: None, rank: None }, &you(), &ctx()).unwrap();
     assert_eq!(made.events[0].kind, "todo.accepted");
     assert!(book.apply(TodoOp::Move { id: "DEC-003".into(), status: Some(Status::Proposed), board: None, after: None, before: None, rank: None }, &you(), &ctx()).unwrap_err().contains("backlog instead"));
-    let needs: Vec<(&str, Need)> = book.needs_you(|_| false).iter().map(|n| (n.todo.id.as_str(), n.need)).collect();
+    let needs: Vec<(&str, Need)> = book.needs_you(NOW, |_| false).iter().map(|n| (n.todo.id.as_str(), n.need)).collect();
     assert_eq!(needs, [("DEC-002", Need::Proposed)]);
     // Accepted straight into a full In progress: a warning, as for any move there.
     book.apply(TodoOp::UpdateBoard { board: "Decomps".into(), name: None, prefix: None, wip: Some(1), color: None, notes: None, policy: None, statuses: None }, &you(), &ctx()).unwrap();
@@ -365,7 +367,7 @@ fn moves_change_status_board_and_order() {
     for title in ["A", "B", "C"] {
         add(&mut book, NewTodo { status: Some(Status::Todo), ..new("Decomps", title) }, &you()).unwrap();
     }
-    let order = |book: &TodoBook| book.board_view("decomps").unwrap().columns.iter().find(|c| c.status == Status::Todo).unwrap().cells[0].iter().map(|t| t.title.clone()).collect::<Vec<_>>();
+    let order = |book: &TodoBook| book.board_view("decomps", Shown::All).unwrap().columns.iter().find(|c| c.status == Status::Todo).unwrap().cells[0].iter().map(|t| t.title.clone()).collect::<Vec<_>>();
     assert_eq!(order(&book), ["A", "B", "C"]);
     let place = |id: &str, after: Option<&str>, before: Option<&str>| TodoOp::Move { id: id.into(), status: None, board: None, after: after.map(str::to_owned), before: before.map(str::to_owned), rank: None };
     book.apply(place("DEC-003", None, Some("DEC-001")), &you(), &ctx()).unwrap();
@@ -380,7 +382,7 @@ fn moves_change_status_board_and_order() {
     let made = book.apply(TodoOp::Move { id: "DEC-002".into(), status: Some(Status::InProgress), board: Some("Decomps/Parser".into()), after: None, before: None, rank: None }, &you(), &ctx()).unwrap();
     assert_eq!(made.message, "Moved DEC-002 to \"Parser\" › In progress.");
     assert_eq!((made.events[0].kind.as_str(), made.events[0].data["from"].as_str(), made.events[0].data["to"].as_str()), ("todo.status", Some("todo"), Some("in_progress")));
-    let view = book.board_view("decomps-parser").unwrap();
+    let view = book.board_view("decomps-parser", Shown::All).unwrap();
     assert_eq!(view.board.id, "decomps", "a swimlane shows its parent board");
     let column = view.columns.iter().find(|c| c.status == Status::InProgress).unwrap();
     assert_eq!((column.cells[0].len(), column.cells[1][0].id.as_str()), (0, "DEC-002"));
@@ -423,8 +425,8 @@ fn notes_checklists_links_and_submissions() {
     assert!(todo.log.iter().any(|l| l.kind == LogKind::Note && l.text == "Found the cause.\nFixing it."));
     assert_eq!(book.todos_for_pr("https://github.com/O/R/pull/4"), ["DEC-001"], "a merged pull request finds its todos");
     assert_eq!(book.todos_for_pr("o/r#5"), Vec::<String>::new());
-    let needs: Vec<Need> = book.needs_you(|s| s == "s1").iter().map(|n| n.need).collect();
-    assert_eq!(needs, [Need::InReview, Need::StaleClaim]);
+    let needs: Vec<Need> = book.needs_you(NOW, |s| s == "s1").iter().map(|n| n.need).collect();
+    assert_eq!(needs, [Need::StaleClaim], "a step in review is the agents' business");
     book.apply(TodoOp::Unlink { id: "DEC-001".into(), target: "o/r#4".into() }, &s1, &ctx()).unwrap();
     assert_eq!(book.todo("DEC-001").unwrap().prs().count(), 0);
     assert!(book.apply(TodoOp::Unlink { id: "DEC-001".into(), target: "nothing".into() }, &s1, &ctx()).is_err());
@@ -580,7 +582,7 @@ fn the_owners_todos_md_imports_with_its_ids_bodies_and_relations() {
     assert_eq!((get("WI-021").status, get("WI-021").proposal.as_ref().map(|p| p.why.as_str())), (Status::Proposed, Some("Proposed by the bot.")));
     let selection = get("WI-001");
     assert_eq!((selection.status, selection.resolution, selection.body.as_str()), (Status::Done, Some(Resolution::Done), "Clicking a group's title selects the whole group."));
-    assert_eq!(selection.done_ms.map(super::ops::date).as_deref(), Some("2026-10-29"));
+    assert_eq!(selection.done_ms.map(date).as_deref(), Some("2026-10-29"));
     assert!(selection.log.iter().any(|l| l.text == "done in `da03e6f`"));
     let startup = get("WI-013");
     assert_eq!((startup.kind, startup.body.as_str()), (TodoType::Optimization, "Open the last canvas in under a second.\n\n- Measure the cold start with the bench command.\n- Load the index lazily."));
@@ -683,7 +685,7 @@ fn digests_summarize_a_groups_boards_and_the_whole_canvas() {
     }
     let summary = group_summary(&book, "g1").unwrap();
     assert!(summary.starts_with("## Decomps (DEC) · swimlanes: Parser\n\n27 open (25 backlog, 1 todo, 1 in progress, 0 in review) · 1 proposed · 0 done\n"), "{summary}");
-    assert!(summary.contains("Agents: add todos the user asked for, propose your own ideas; done and canceled are the user's"));
+    assert!(summary.contains("Agents: add steps under a goal, request or step, propose your own ideas; close steps with proof"));
     assert!(summary.contains("- DEC-002 [in progress, claimed by Session s1] (feature) Map structs\n- DEC-001 [todo, ready] (bug, high) Crash on load ‼\n"), "{summary}");
     assert!(summary.contains("- … and 7 more (atelier todo list --board \"Decomps\")"), "at most 20 open todos: {summary}");
     assert_eq!(group_summary(&book, "g2"), None);
@@ -705,10 +707,12 @@ fn the_demo_book_has_a_bit_of_everything() {
     assert!(book.todos.iter().any(|t| t.checklist.len() > 1) && book.todos.iter().any(|t| t.prs().count() > 0));
     assert_eq!(book.claimed_by_session("demo-main").map(|t| t.id.as_str()), Some("WI-002"));
     assert_eq!(book.claimed_by_session("demo-review").map(|t| t.id.as_str()), Some("WI-003"));
-    assert_eq!(book.group_counts("g-demo"), Some(TodoCounts { open: 5, in_progress: 1, proposed: 1 }));
+    assert_eq!(book.group_counts("g-demo"), Some(TodoCounts { open: 7, in_progress: 3, proposed: 1 }));
     assert!(book.todos.iter().filter(|t| t.board == "decomps-parser").count() >= 2, "the swimlane has cards");
-    let view = book.board_view("decomps").unwrap();
+    let view = book.board_view("decomps", Shown::All).unwrap();
     assert_eq!((view.lanes.len(), view.columns[0].status, view.canceled), (2, Status::Proposed, 1));
+    assert_eq!((book.goals().len(), book.requests(Some("WI-008")).len(), book.requests(None).len()), (1, 1, 1));
+    assert_eq!(book.orphans().iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["DEC-006"]);
     let text = serde_json::to_string(&book).unwrap();
     assert_eq!(serde_json::from_str::<TodoBook>(&text).unwrap(), book, "it survives JSON");
 }
@@ -756,10 +760,10 @@ fn applying_is_all_or_nothing_and_counts_revisions() {
     book.apply(TodoOp::SetMirror { path: Some("off".into()) }, &you(), &ctx()).unwrap();
     assert_eq!(book.settings.mirror, None);
     // Board view basics: Proposed only when needed, Done collapsed, Canceled a count.
-    let view = book.board_view("decomps").unwrap();
+    let view = book.board_view("decomps", Shown::All).unwrap();
     assert_eq!(view.columns.iter().map(|c| (c.status, c.collapsed)).collect::<Vec<_>>(), [(Status::Backlog, false), (Status::Todo, false), (Status::InProgress, false), (Status::InReview, false), (Status::Done, true)]);
     book.apply(TodoOp::UpdateBoard { board: "decomps".into(), name: None, prefix: None, wip: None, color: None, notes: None, policy: None, statuses: Some(StatusNames { todo: Some("Ready".into()), ..Default::default() }) }, &you(), &ctx()).unwrap();
-    let view = book.board_view("decomps").unwrap();
+    let view = book.board_view("decomps", Shown::All).unwrap();
     assert_eq!((view.columns[1].name.as_str(), view.progress()), ("Ready", (0, 1)));
     // A check of the changed book (the service's size budget) refuses it whole.
     let before = book.clone();
@@ -800,11 +804,12 @@ fn agents_leave_proposals_declines_and_other_sessions_claims_to_their_owners() {
     add(&mut book, NewTodo { status: Some(Status::Todo), ..new("Decomps", "Work") }, &you()).unwrap();
     book.apply(TodoOp::Claim { id: "DEC-002".into(), force: false, session: None }, &agent("s1"), &ctx()).unwrap();
     let before = book.clone();
-    // Even where agents may close todos: a proposal is the user's to accept, and s1's claim is s1's.
+    let tested = || vec![Proof { kind: "test".into(), target: "cargo test".into(), ..Default::default() }];
+    // A proposal is the user's to accept, and s1's claim is s1's.
     assert!(book.apply(TodoOp::Done { id: "DEC-001".into(), note: None, proof: vec![] }, &agent("s2"), &ctx()).unwrap_err().contains("proposal"));
     for op in [
-        TodoOp::Done { id: "DEC-002".into(), note: None, proof: vec![] },
-        TodoOp::Cancel { id: "DEC-002".into(), reason: None, resolution: None },
+        TodoOp::Done { id: "DEC-002".into(), note: None, proof: tested() },
+        TodoOp::Cancel { id: "DEC-002".into(), reason: Some("x".into()), resolution: None },
         TodoOp::Move { id: "DEC-002".into(), status: Some(Status::Todo), board: None, after: None, before: None, rank: None },
     ] {
         let word = op.word();
@@ -814,11 +819,11 @@ fn agents_leave_proposals_declines_and_other_sessions_claims_to_their_owners() {
     // Its owner may; so may another session once s1 is gone (a stale claim), and the user always.
     let gone = Ctx { live: Some(["s2".to_owned()].into()), ..ctx() };
     book.apply(TodoOp::Move { id: "DEC-002".into(), status: Some(Status::InReview), board: None, after: None, before: None, rank: None }, &agent("s2"), &gone).unwrap();
-    book.apply(TodoOp::Done { id: "DEC-002".into(), note: None, proof: vec![] }, &agent("s1"), &ctx()).unwrap();
-    // A declined proposal is reopened by the user only.
+    book.apply(TodoOp::Done { id: "DEC-002".into(), note: None, proof: tested() }, &agent("s1"), &ctx()).unwrap();
+    // Only the user reopens.
     book.apply(TodoOp::Decline { id: "DEC-001".into(), reason: None }, &you(), &ctx()).unwrap();
-    assert!(book.apply(TodoOp::Reopen { id: "DEC-001".into() }, &agent("s1"), &ctx()).unwrap_err().contains("declined proposal"));
-    book.apply(TodoOp::Reopen { id: "DEC-002".into() }, &agent("s1"), &ctx()).unwrap();
+    assert!(book.apply(TodoOp::Reopen { id: "DEC-001".into() }, &agent("s1"), &ctx()).is_err());
+    book.apply(TodoOp::Reopen { id: "DEC-002".into() }, &you(), &ctx()).unwrap();
     book.apply(TodoOp::Reopen { id: "DEC-001".into() }, &you(), &ctx()).unwrap();
     assert_eq!((status(&book, "DEC-001"), status(&book, "DEC-002")), (Status::Proposed, Status::Todo));
     // Swimlanes: agents add them to their own group's boards only.
@@ -900,7 +905,7 @@ fn imports_read_any_file_within_the_books_limits() {
     let long: String = (1..=3_000).map(|n| format!("- [ ] **LG-{n}: [[LG-{n} - Item {n}]]** - x\n")).collect();
     let mut book = TodoBook::default();
     book.apply(TodoOp::Import { board: "Long".into(), prefix: None, text: long }, &you(), &ctx()).unwrap();
-    let view = book.board_view("long").unwrap();
+    let view = book.board_view("long", Shown::All).unwrap();
     let column = view.columns.iter().find(|c| c.status == Status::Todo).unwrap();
     let titles: Vec<&str> = column.cells[0].iter().map(|t| t.title.as_str()).collect();
     assert_eq!((titles.len(), titles[0], titles[2_999]), (3_000, "Item 1", "Item 3000"));
@@ -941,7 +946,7 @@ fn old_book_keeps_its_data() {
     assert_eq!(serde_json::to_value(&book).unwrap(), expected);
 }
 
-fn proof() -> Proof {
+fn merged_proof() -> Proof {
     Proof { kind: "pr".into(), target: "https://github.com/o/r/pull/4".into(), checked_ms: Some(NOW), checked_by: Some("Atelier".into()) }
 }
 
@@ -959,8 +964,8 @@ fn work_fields_round_trip() {
         id: "DEC-001".into(),
         level: Level::Request,
         requested_by: Some(RequestedBy { person: "Sam".into(), source: "chat".into(), link: "https://example.com/1".into(), words: "Please fix it".into() }),
-        done_when: vec![DoneLine { text: "It loads".into(), state: DoneState::Partly, proof: Some(proof()) }],
-        proof: vec![proof()],
+        done_when: vec![DoneLine { text: "It loads".into(), state: DoneState::Partly, proof: Some(merged_proof()) }],
+        proof: vec![merged_proof()],
         archived_ms: Some(1),
         round: Some("r1".into()),
         verdict: Some(Verdict { kind: VerdictKind::NotRight, comment: "Too slow".into(), by: you(), ms: NOW }),
@@ -980,9 +985,7 @@ fn work_fields_round_trip() {
     };
     let text = serde_json::to_string(&book).unwrap();
     assert_eq!(serde_json::from_str::<TodoBook>(&text).unwrap(), book);
-    // And the operations that carry them; the parts that use the new ones fill them in.
-    let mut held = self::book();
-    add(&mut held, new("Decomps", "One"), &you()).unwrap();
+    // And the operations that carry them; as JSON.
     let id = || "DEC-001".to_owned();
     for op in [
         TodoOp::Verdict { id: id(), verdict: VerdictKind::Good, comment: None },
@@ -991,13 +994,12 @@ fn work_fields_round_trip() {
         TodoOp::Candidates { labels: vec!["owner".into()] },
         TodoOp::Merge { id: id(), into: "DEC-002".into() },
         TodoOp::NotNow { id: id(), until_ms: NOW },
-        TodoOp::AddProof { id: id(), proof: proof() },
-        TodoOp::SetDone { id: id(), index: 0, state: DoneState::Proven, proof: Some(proof()) },
+        TodoOp::AddProof { id: id(), proof: merged_proof() },
+        TodoOp::SetDone { id: id(), index: 0, state: DoneState::Proven, proof: Some(merged_proof()) },
         TodoOp::SourceChanged { id: id(), title: Some("T".into()), body: None, origin: Some(origin()), suggestion: Some(suggestion()) },
     ] {
         let text = serde_json::to_string(&op).unwrap();
         assert_eq!(serde_json::from_str::<TodoOp>(&text).unwrap(), op, "{text}");
-        assert_eq!(held.apply(op, &you(), &ctx()).unwrap_err(), "not supported yet");
     }
     // What older windows and commands send reads as before.
     assert_eq!(serde_json::from_str::<TodoOp>(r#"{"op":"done","id":"DEC-001"}"#).unwrap(), TodoOp::Done { id: id(), note: None, proof: vec![] });

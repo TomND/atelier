@@ -7,11 +7,12 @@
 //!
 //! - [`TodoBook`] holds the boards, the todos and the id sequences.
 //! - [`TodoOp`] is every change; [`TodoBook::apply`] runs one for an
-//!   [`Actor`] under the canvas's rules: humans and the TODO bot may do
-//!   everything, agents add, propose, update, claim, note, check, link,
-//!   relate and submit (never accept, decline, delete or close unless the
-//!   board lets them close; never a proposal, never the status of a todo
-//!   another live session claimed).
+//!   [`Actor`] under the canvas's rules (`rules.rs`): people may do
+//!   everything; sessions, bots and automations add steps under a parent,
+//!   propose, update, claim, note, check, link, relate and submit, close a
+//!   step with proof and cancel one with a reason (never accept, decline,
+//!   delete, judge, reopen or close a goal or request, never the status of
+//!   a todo another live session claimed).
 //! - Queries for the clients: [`TodoBook::board_view`] (columns with
 //!   sub-boards as swimlanes), [`TodoBook::ready`], [`TodoBook::needs_you`],
 //!   [`TodoBook::group_counts`], [`TodoBook::claimed_by_session`].
@@ -27,14 +28,19 @@ mod export;
 mod levels;
 mod markdown;
 mod ops;
+mod people;
+mod rules;
 #[cfg(test)]
 mod tests;
+mod upkeep;
 mod work;
 
 pub use export::{canvas_summary, client_action, demo_book, group_summary, json_canvas};
 pub use levels::{Via, default_level, parent_allowed};
 pub use markdown::{Imported, import_markdown, mirror_markdown};
-pub use ops::{Applied, Ctx, NewTodo, TodoEvent, TodoOp, TodoUpdate};
+pub use ops::{Applied, Ctx, NewTodo, TodoEvent, TodoOp, TodoUpdate, date};
+pub use rules::{Ask, Checked, Entry, Facts, check_proof, entry, may};
+pub use upkeep::ARCHIVE_DAYS;
 pub use work::{DoneLine, DoneState, Lane, Level, MAX_APPLIED, Migration, Origin, Proof, RequestedBy, Suggestion, TicketState, Verdict, VerdictKind, WorkRefs};
 
 /// The book's format version. Bump it when a change adds data an older
@@ -494,7 +500,8 @@ pub enum AddPolicy {
 #[serde(default)]
 pub struct AgentPolicy {
     pub agent_adds: AddPolicy,
-    /// Agents may mark todos done or canceled (and reopen them).
+    /// Kept for older versions and read by nothing: agents close steps with
+    /// proof, and never goals or requests (`rules.rs`).
     pub agents_may_close: bool,
     /// *Start a session on this…* runs the session on a VM (the board's
     /// *Start on VM* policy; off: this machine, as always before).
@@ -922,6 +929,14 @@ impl BoardView<'_> {
     }
 }
 
+/// Which todos a board's view holds ([`TodoBook::board_view`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// The agents' board: no goals and requests.
+    Steps,
+    All,
+}
+
 /// Why a todo waits for the user ([`TodoBook::needs_you`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Need {
@@ -1019,9 +1034,15 @@ impl TodoBook {
         self.todos.iter().filter(|t| !t.status.closed() && t.blocked_by().any(|b| same_id(b, id))).collect()
     }
 
-    /// Ready to be worked on: status todo, not blocked, not claimed.
+    /// Ready to be worked on: status todo, not blocked, not claimed; a step,
+    /// or a request that nobody split into steps.
     pub fn is_ready(&self, todo: &Todo) -> bool {
-        todo.status == Status::Todo && todo.claimed_by.is_none() && !self.is_blocked(todo)
+        let work = match todo.level {
+            Level::Step => true,
+            Level::Request => !self.todos.iter().any(|t| t.status != Status::Canceled && t.parent.as_deref().is_some_and(|p| same_id(p, &todo.id))),
+            Level::Goal | Level::Unknown => false,
+        };
+        todo.status == Status::Todo && todo.archived_ms.is_none() && todo.claimed_by.is_none() && work && !self.is_blocked(todo)
     }
 
     /// The ready todos (of a board and its sub-boards, or all), by priority, then rank.
@@ -1062,7 +1083,7 @@ impl TodoBook {
             return None;
         }
         let mut counts = TodoCounts::default();
-        for todo in self.todos.iter().filter(|t| ids.contains(&t.board)) {
+        for todo in self.todos.iter().filter(|t| t.archived_ms.is_none() && ids.contains(&t.board)) {
             counts.open += usize::from(todo.status.open());
             counts.in_progress += usize::from(todo.status == Status::InProgress);
             counts.proposed += usize::from(todo.status == Status::Proposed);
@@ -1081,17 +1102,18 @@ impl TodoBook {
         found.canvas_groups.first().or_else(|| found.parent.as_deref().and_then(|p| self.board(p)).and_then(|p| p.canvas_groups.first())).map(String::as_str)
     }
 
-    /// Todos in progress on a board and its sub-boards.
+    /// Steps in progress on a board and its sub-boards (what the WIP limit is for).
     pub fn in_progress(&self, board: &str) -> usize {
-        self.todos_in(board).filter(|t| t.status == Status::InProgress).count()
+        self.todos_in(board).filter(|t| t.level == Level::Step && t.status == Status::InProgress).count()
     }
 
-    /// A top-level board as the todo canvas draws it (a sub-board: its parent's view).
-    pub fn board_view(&self, board: &str) -> Option<BoardView<'_>> {
+    /// A top-level board as the todo canvas draws it (a sub-board: its
+    /// parent's view), without what is in the archive.
+    pub fn board_view(&self, board: &str, shown: Shown) -> Option<BoardView<'_>> {
         let root = self.root(board)?;
         let mut lanes = vec![root];
         lanes.extend(self.sub_boards(&root.id));
-        let todos: Vec<&Todo> = self.todos_in(&root.id).collect();
+        let todos: Vec<&Todo> = self.todos_in(&root.id).filter(|t| t.archived_ms.is_none() && (shown == Shown::All || !matches!(t.level, Level::Goal | Level::Request))).collect();
         let any = |s: Status| todos.iter().any(|t| t.status == s);
         let mut statuses = Vec::new();
         if any(Status::Proposed) || root.policy.agent_adds == AddPolicy::Proposed {
@@ -1111,7 +1133,7 @@ impl TodoBook {
                     .collect();
                 let count = cells.iter().map(Vec::len).sum();
                 let wip = (status == Status::InProgress).then_some(root.wip).flatten();
-                Column { status, name: root.status_name(status), cells, count, wip, over: wip.is_some_and(|w| count > w as usize), collapsed: status == Status::Done }
+                Column { status, name: root.status_name(status), cells, count, wip, over: wip.is_some_and(|w| self.in_progress(&root.id) > w as usize), collapsed: status == Status::Done }
             })
             .collect();
         Some(BoardView {
@@ -1123,15 +1145,58 @@ impl TodoBook {
         })
     }
 
-    /// What waits for the user: proposals (oldest first), todos in review,
-    /// then claims by sessions `gone` says are gone or stopped.
-    pub fn needs_you(&self, gone: impl Fn(&str) -> bool) -> Vec<NeedsYou<'_>> {
-        let mut out: Vec<NeedsYou> = Vec::new();
-        let mut proposed: Vec<&Todo> = self.todos.iter().filter(|t| t.status == Status::Proposed).collect();
+    /// Open goals in the person's order (one order per board).
+    pub fn goals(&self) -> Vec<&Todo> {
+        let mut goals: Vec<&Todo> = self.todos.iter().filter(|t| t.level == Level::Goal && t.status.open() && t.archived_ms.is_none()).collect();
+        let place = |t: &Todo| self.boards.iter().position(|b| b.id == t.board).unwrap_or(usize::MAX);
+        goals.sort_by(|a, b| place(a).cmp(&place(b)).then_with(|| by_rank(a, b)));
+        goals
+    }
+
+    /// Open requests of a goal, or (`None`) those without an open goal: by
+    /// priority, then oldest first.
+    pub fn requests(&self, goal: Option<&str>) -> Vec<&Todo> {
+        let open_goal = |t: &Todo| t.parent.as_deref().and_then(|p| self.todo(p)).filter(|p| p.level == Level::Goal && p.status.open()).map(|p| p.id.as_str());
+        let mut requests: Vec<&Todo> = self
+            .todos
+            .iter()
+            .filter(|t| t.level == Level::Request && t.status.open() && t.archived_ms.is_none())
+            .filter(|t| match (goal, open_goal(t)) {
+                (Some(goal), Some(parent)) => same_id(goal, parent),
+                (None, None) => true,
+                _ => false,
+            })
+            .collect();
+        requests.sort_by(|a, b| a.priority.cmp(&b.priority).then(a.created_ms.cmp(&b.created_ms)).then(a.id.cmp(&b.id)));
+        requests
+    }
+
+    /// Proposals that wait for the person, oldest first (not those they
+    /// put off until later).
+    pub fn intake(&self, now: u64) -> Vec<&Todo> {
+        let mut proposed: Vec<&Todo> = self.todos.iter().filter(|t| t.status == Status::Proposed && t.archived_ms.is_none() && t.later_ms.is_none_or(|l| l <= now)).collect();
         proposed.sort_by_key(|t| (t.proposal.as_ref().map_or(t.created_ms, |p| p.ms), t.created_ms));
-        out.extend(proposed.into_iter().map(|todo| NeedsYou { todo, need: Need::Proposed }));
-        out.extend(self.todos.iter().filter(|t| t.status == Status::InReview).map(|todo| NeedsYou { todo, need: Need::InReview }));
-        out.extend(self.todos.iter().filter(|t| !t.status.closed() && t.claim_session().is_some_and(&gone)).map(|todo| NeedsYou { todo, need: Need::StaleClaim }));
+        proposed
+    }
+
+    /// Open steps that belong to nothing.
+    pub fn orphans(&self) -> Vec<&Todo> {
+        self.todos.iter().filter(|t| t.level == Level::Step && t.status.open() && t.archived_ms.is_none() && t.parent.is_none()).collect()
+    }
+
+    /// In review, and a person judges it: a goal, a request, or a step to
+    /// show.
+    pub fn waits_for_verdict(&self, todo: &Todo) -> bool {
+        todo.status == Status::InReview && (todo.level.peoples() || todo.lane == Some(Lane::Show))
+    }
+
+    /// What waits for the user: proposals (oldest first), what they judge,
+    /// then claims by sessions `gone` says are gone or stopped.
+    pub fn needs_you(&self, now: u64, gone: impl Fn(&str) -> bool) -> Vec<NeedsYou<'_>> {
+        let mut out: Vec<NeedsYou> = self.intake(now).into_iter().map(|todo| NeedsYou { todo, need: Need::Proposed }).collect();
+        let here = || self.todos.iter().filter(|t| t.archived_ms.is_none());
+        out.extend(here().filter(|t| self.waits_for_verdict(t)).map(|todo| NeedsYou { todo, need: Need::InReview }));
+        out.extend(here().filter(|t| !t.status.closed() && t.claim_session().is_some_and(&gone)).map(|todo| NeedsYou { todo, need: Need::StaleClaim }));
         out
     }
 

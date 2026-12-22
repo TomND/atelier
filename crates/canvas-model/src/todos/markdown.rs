@@ -10,7 +10,7 @@
 //! - WI-004 follows WI-007: …  (a relation and a body line)
 //! ```
 //!
-//! The mirror adds `(canvas: in progress; bug; high; blocked: why)` notes
+//! The mirror adds `(canvas: request; in progress; bug; high; blocked: why)` notes
 //! and `- [?]` proposals under `## Proposed`, which the importer reads back.
 
 use super::ops::date;
@@ -243,7 +243,9 @@ fn parse_item(mark: char, rest: &str, default: Option<Status>, board: &str) -> T
             None => (note.as_str(), None),
         };
         for part in head.split([';', ',']).map(str::trim).filter(|p| !p.is_empty()) {
-            if let Some(s) = Status::parse(part).filter(|s| s.open()) {
+            if let Some(level) = Level::parse(part) {
+                todo.level = level;
+            } else if let Some(s) = Status::parse(part).filter(|s| s.open()) {
                 if status == Status::Todo {
                     status = s;
                 }
@@ -465,6 +467,9 @@ fn item_line(todo: &Todo) -> String {
         text = todo.proposal.as_ref().map(|p| p.why.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
     }
     let mut notes: Vec<String> = Vec::new();
+    if matches!(todo.level, Level::Goal | Level::Request) {
+        notes.push(todo.level.word().to_owned());
+    }
     if matches!(todo.status, Status::Backlog | Status::InProgress | Status::InReview) {
         notes.push(todo.status.label().to_lowercase());
     }
