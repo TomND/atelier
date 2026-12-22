@@ -65,6 +65,11 @@ pub trait Outside: Send + Sync {
     fn change(&self, change: &mut Change) -> Result<(), BookError>;
     /// An event for the group.
     fn event(&self, kind: &str, data: serde_json::Value);
+    /// Sends the brief of `day` (`2027-01-15`), at most once for each day.
+    /// `false`: the page that it is made from is not there yet.
+    fn brief(&self, _day: &str, _words: u32) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 /// A store with the keys of the effects that are in it.
@@ -747,8 +752,14 @@ impl Hands for World {
                 self.outside.event("works.loop", serde_json::json!({ "factory": self.reg.key, "loop": id, "result": result }));
                 Applied::Done
             }
-            // The page makes the brief (plan 3).
-            What::Brief(_) => Applied::Waits,
+            What::Brief(day) => {
+                let words = lock(&self.file).base.brief.words;
+                match self.outside.brief(day, words) {
+                    Ok(true) => Applied::Done,
+                    Ok(false) => Applied::Waits,
+                    Err(why) => Applied::Later(format!("the brief: {why}")),
+                }
+            }
         }
     }
 }
