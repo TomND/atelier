@@ -115,6 +115,40 @@ mod tests {
         }
     }
 
+    /// The texts that a frame of `app`'s canvas paints.
+    fn canvas_texts(app: &mut canvas_core::app::App) -> Vec<String> {
+        let mut fonts = crate::text::load();
+        let grid = Grid::new(fonts.advance, 1.25);
+        let model = canvas_core::ui_canvas::canvas_model(app, app.layout.canvas);
+        let (mut scene, mut cache) = (Scene::new(1200, 800, BG), ShapeCache::default());
+        crate::canvas::paint(&mut Painter { scene: &mut scene, cache: &mut cache, fonts: &mut fonts }, &grid, &model, 0, 1.0);
+        let text = |key| cache.buffer(key).unwrap().lines.iter().map(|l| l.text().to_owned()).collect::<String>();
+        scene.layers.iter().flat_map(|l| &l.texts).map(|t| text(t.key)).collect()
+    }
+
+    /// A group as *Group selection* makes it around one box is under two cells high from far: its mark and number are painted all the same.
+    #[test]
+    fn the_lowest_tile_paints_what_needs_you() {
+        use canvas_model::works::{FactoryPage, Fresh, PageSource, WorksPage};
+        for scale in [0.0625, 0.1, 0.2, 0.25, 0.28] {
+            let mut doc = canvas_core::doc::Doc::default();
+            let node = serde_json::json!({ "id": "p", "kind": "session", "name": "p", "x": 2, "y": 2, "reviewed_ms": 1, "cwd": "." });
+            doc.nodes.push(serde_json::from_value(node).unwrap());
+            let group = doc.group_around(&["p".to_owned()], "Team").unwrap();
+            assert_eq!(doc.groups[0].h, 7);
+            let ((tx, _sent), (_service, rx), (app_tx, _app_rx)) = (crossbeam_channel::bounded(64), crossbeam_channel::bounded(1), crossbeam_channel::unbounded());
+            let conn = canvas_core::conn::Conn::detached(tx, rx);
+            let mut app = canvas_core::app::App::new(conn, std::sync::Arc::new(canvas_core::rpc::Offline), canvas_core::sync::Opened::detached(doc), false, ".".into(), app_tx, None);
+            app.render_mode = canvas_core::view::RenderMode::Gpu;
+            app.layout.canvas = ratatui::layout::Rect::new(0, 0, 120, 40);
+            (app.doc.view.x, app.doc.view.y, app.view_scale) = (0, 0, scale);
+            let page = FactoryPage { id: "f".into(), group, source: PageSource::Engine, needs_total: 2, fresh: Fresh::Unknown, ..Default::default() };
+            app.works.page = Some(WorksPage { sent_ms: 5, factories: vec![page], ..Default::default() });
+            let texts = canvas_texts(&mut app);
+            assert!(texts.iter().any(|t| t.contains("◆2")) && texts.iter().any(|t| t.contains('?')), "{scale}: {texts:?}");
+        }
+    }
+
     #[test]
     fn a_tile_without_room_for_a_row_paints_none() {
         for (w, h) in [(2.0, 1.0), (40.0, 1.0), (1.0, 20.0)] {

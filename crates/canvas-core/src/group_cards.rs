@@ -1192,6 +1192,28 @@ mod tests {
         assert_eq!(texts(&cards[0].rows), ["◆ 1 needs you · z resting · 3 boxes · unused 7d"]);
     }
 
+    /// The boxes of a resting group are not drawn: its row says which failed or were interrupted.
+    #[test]
+    fn a_resting_group_says_what_failed() {
+        let (mut app, _sent) = used(REST_AFTER_MS);
+        app.terms.insert("p".into(), crate::protocol::TermInfo { id: "p".into(), alive: false, exit_code: Some(1), ..Default::default() });
+        app.sessions.insert("o".into(), crate::protocol::SessionSummary { live: false, activity: crate::protocol::Activity::Working, ..summary("o") });
+        assert_eq!(["p", "o"].map(|id| app.node_status(app.doc.node(id).unwrap())), [Status::Failed, Status::Interrupted]);
+        let cards = app.cards(WEEKS);
+        assert_eq!((cards[0].group.as_str(), cards[0].kind), ("g", CardKind::Resting));
+        let row = cards[0].rows[0].text();
+        assert!(row.contains("✗ 1 failed") && row.contains("↯ 1 interrupted") && row.contains("z resting"), "{row}");
+    }
+
+    #[test]
+    fn unknown_and_elsewhere_are_not_quiet() {
+        let words = [Status::Unknown, Status::External, Status::Idle].map(|s| (box_state(s).0, box_state(s).1));
+        assert_eq!(words, [("?", "not known"), ("↗", "open elsewhere"), ("○", "quiet")]);
+        let f = Facts { boxes: vec![boxed("a", Status::Unknown), boxed("b", Status::External)], ..Default::default() };
+        let rows = texts(&tile_rows(&f, 60, 6)).join("\n");
+        assert!(rows.contains("↗ 1 open elsewhere") && rows.contains("? 1 not known") && !rows.contains("nothing needs you"), "{rows}");
+    }
+
     #[test]
     fn a_selected_box_shows_in_a_resting_group() {
         let (mut app, _sent) = used(REST_AFTER_MS);

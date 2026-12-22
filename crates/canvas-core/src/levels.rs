@@ -509,6 +509,27 @@ mod input_tests {
         }
     }
 
+    /// `G` names the boxes that are not drawn and asks, as Delete does.
+    #[test]
+    fn g_asks_before_it_groups_what_you_cannot_see() {
+        for gpu in [false, true] {
+            let (mut app, _sent) = far(gpu);
+            select(&mut app, &["z", "o"]);
+            let groups = app.doc.groups.len();
+            key(&mut app, KeyCode::Char('g'), NONE);
+            assert_eq!(app.doc.groups.len(), groups, "gpu {gpu}");
+            let Some(Modal::Confirm(confirm)) = app.modals.pop() else { panic!("asks first") };
+            assert!(confirm.body.iter().any(|l| l.contains("Not drawn at this distance: o.")), "{:?}", confirm.body);
+            app.run(confirm.buttons[0].1.clone());
+            assert_eq!(app.doc.groups.len(), groups + 1);
+            // Boxes that are drawn need no question.
+            let (mut app, _sent) = far(gpu);
+            select(&mut app, &["z"]);
+            key(&mut app, KeyCode::Char('g'), NONE);
+            assert_eq!(app.doc.groups.len(), groups + 1);
+        }
+    }
+
     #[test]
     fn a_lock_keeps_enter_from_starting_what_is_not_drawn() {
         let (mut app, sent) = far(false);

@@ -10,11 +10,13 @@ use canvas_core::group_cards::{CardKind, GroupCard};
 use canvas_core::levels::Level;
 use canvas_core::protocol::ClientMsg;
 use canvas_core::view::{CanvasModel, Motion, RenderMode};
-use canvas_model::works::{FactoryPage, GoalView, LoopState, LoopView, PageSource, RunView, StageView, WorksPage};
+use canvas_model::works::{FactoryPage, Fresh, GoalView, LoopState, LoopView, PageSource, RunView, StageView, WorksPage};
 use crossbeam_channel::Receiver;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
+/// The most that one frame's canvas may take here (a build without optimisation, a busy test machine).
+const FRAME_MS: f64 = 0.0;
 const AREA: Rect = Rect { x: 0, y: 0, width: 200, height: 60 };
 /// The TUI's step and the GUI's scale of each level.
 const LEVELS: [(Level, u8, f32); 3] = [(Level::Near, 0, 1.0), (Level::Middle, 1, 0.5), (Level::Far, 2, 0.25)];
@@ -81,7 +83,8 @@ fn open(doc: Doc, gpu: bool, page: Option<FactoryPage>) -> (App, Receiver<Client
         app.render_mode = RenderMode::Gpu;
         app.view_scale = 1.0;
     }
-    app.works.page = page.map(|p| WorksPage { sent_ms: 300_001, factories: vec![p], ..Default::default() });
+    // (No factory is an answer of the service too.)
+    app.works.page = Some(WorksPage { sent_ms: 300_001, factories: page.into_iter().collect(), ..Default::default() });
     while sent.try_recv().is_ok() {}
     (app, sent)
 }
@@ -159,6 +162,110 @@ fn a_tile_of_two_rows_says_one_thing() {
                 assert!(rows[0].contains("Team") && rows[1].contains(&format!(" {says} ")), "{:?}", &rows[..2]);
             }
             assert_eq!(app.card_row_at(3, 1).is_some(), needs, "gpu {gpu}");
+        }
+    }
+}
+
+/// The canvas with only the group "g" and its box `p`, as *Group selection* makes them: 7 units high.
+fn one_row() -> Doc {
+    let mut doc = doc();
+    doc.nodes.retain(|n| n.id == "p");
+    doc.groups.clear();
+    (doc.nodes[0].x, doc.nodes[0].y) = (2, 2);
+    doc.group_around(&["p".to_owned()], "Team").unwrap();
+    doc.groups[0].id = "g".into();
+    assert_eq!((doc.groups[0].x, doc.groups[0].y, doc.groups[0].h), (0, 0, 7));
+    doc
+}
+
+/// The window's tile of [`one_row`] is lower than two cells: no row is painted, so none takes a click.
+#[test]
+fn a_row_that_is_not_painted_takes_no_click() {
+    for scale in [0.0625, 0.15, 0.25, 0.28] {
+        let (mut app, _) = open(one_row(), true, Some(FactoryPage { needs_total: 2, ..factory(0) }));
+        at(&mut app, (Level::Far, 2, scale));
+        let cards = model(&mut app).cards;
+        assert!(cards[0].rows.is_empty(), "{scale}: {:?}", texts(&cards[0]));
+        for (x, y) in (0..40).flat_map(|x| (0..4).map(move |y| (x, y))) {
+            assert_eq!(app.card_row_at(x, y), None, "{x} {y} at {scale}");
+        }
+    }
+}
+
+/// What the person must see, wherever it stands on the canvas.
+fn says(app: &mut App, gpu: bool, wanted: &[&str]) {
+    let shown = if gpu {
+        let model = model(app);
+        let mut buf = Buffer::empty(AREA);
+        canvas_core::ui_canvas::paint_model(&model, &mut buf);
+        (0..AREA.height).map(|y| (0..AREA.width).map(|x| buf[(x, y)].symbol()).collect::<String>()).collect::<Vec<_>>()
+    } else {
+        screen(app)
+    };
+    for text in wanted {
+        assert!(shown.iter().any(|row| row.contains(text)), "gpu {gpu}: no {text:?} in\n{}", shown[..12].join("\n"));
+    }
+}
+
+fn inner_factory() -> FactoryPage {
+    FactoryPage { id: "in".into(), group: "g-in".into(), needs_total: 2, failed_total: 1, emergency: true, ..factory(0) }
+}
+
+/// From the middle the outer factory's frame replaces the inner one: it says what the inner one says.
+#[test]
+fn a_frame_speaks_for_the_factory_in_it() {
+    for gpu in [false, true] {
+        let (mut app, _) = open(doc(), gpu, Some(factory(5)));
+        app.works.page.as_mut().unwrap().factories.push(inner_factory());
+        at(&mut app, LEVELS[1]);
+        says(&mut app, gpu, &["◆ 2 need you", "■ emergency stop", "✗ 1 failed"]);
+        let page = app.works.page.as_mut().unwrap();
+        page.factories[1] = FactoryPage { fresh: Fresh::Unknown, needs_total: 0, failed_total: 0, emergency: false, ..inner_factory() };
+        says(&mut app, gpu, &["? status is not known", "Goal 0"]);
+    }
+}
+
+/// A group around groups, and a tile with one row: the emergency stop and an unknown status are there too.
+#[test]
+fn from_far_nothing_that_matters_is_dropped() {
+    let bad = |page: FactoryPage| FactoryPage { needs_total: 2, emergency: true, fresh: Fresh::Unknown, ..page };
+    for gpu in [false, true] {
+        for level in [LEVELS[2], (Level::Far, 2, 0.28)] {
+            for doc in [doc(), one_row()] {
+                let (mut app, _) = open(doc, gpu, Some(bad(factory(5))));
+                at(&mut app, level);
+                says(&mut app, gpu, &["◆", "■", "?"]);
+            }
+        }
+    }
+}
+
+/// `group_around` gives a group the edges of the group in it: both still say what they have to.
+#[test]
+fn a_tile_on_the_edges_of_its_outer_group_hides_nothing() {
+    for (y, h) in [(1, 29), (0, 13), (0, 30)] {
+        for gpu in [false, true] {
+            let mut doc = doc();
+            (doc.groups[1].x, doc.groups[1].y, doc.groups[1].w, doc.groups[1].h) = (0, y, 100, h);
+            let (mut app, _) = open(doc, gpu, Some(FactoryPage { needs_total: 7, ..factory(5) }));
+            app.works.page.as_mut().unwrap().factories.push(FactoryPage { needs_total: 3, ..inner_factory() });
+            at(&mut app, LEVELS[2]);
+            says(&mut app, gpu, &["◆7", "3"]);
+        }
+    }
+}
+
+/// Offline, and before the first page, nobody knows that nothing needs you.
+#[test]
+fn without_knowledge_nothing_is_calm() {
+    for gpu in [false, true] {
+        for offline in [false, true] {
+            let (mut app, _) = open(doc(), gpu, None);
+            at(&mut app, LEVELS[2]);
+            if offline { app.connected = false } else { app.works.page = None }
+            says(&mut app, gpu, &["?"]);
+            let calm = model(&mut app).cards.iter().flat_map(texts).any(|t| t.contains("nothing needs you"));
+            assert!(!calm, "gpu {gpu}, offline {offline}");
         }
     }
 }
@@ -252,5 +359,47 @@ fn five_thousand_runs_keep_the_frame_time() {
             });
             assert!(many <= few * 1.5 + 2.0, "{:?} (gpu {gpu}): {many:.2} ms with 5,000 runs, {few:.2} ms with 50", level.0);
         }
+    }
+}
+
+/// 500 boxes in 50 groups of ten (every other one a factory) and 5,000 runs.
+fn crowd(gpu: bool) -> App {
+    let mut doc = Doc { subagents_shown: true, ..Doc::default() };
+    for g in 0..50 {
+        let (x, y) = (g % 10 * 180, g / 10 * 24);
+        for i in 0..10 {
+            doc.nodes.push(node(&format!("n{g}-{i}"), NodeKind::Session, None, x + 2 + i % 5 * 34, y + 2 + i / 5 * 8));
+        }
+        doc.groups.push(Group { id: format!("g{g}"), name: format!("Team {g}"), x, y, w: 174, h: 18, ..Default::default() });
+    }
+    (doc.view.x, doc.view.y) = (0, 0);
+    let (mut app, _) = open(doc, gpu, None);
+    app.works.page.as_mut().unwrap().factories = (0..25).map(|i| FactoryPage { id: format!("f{i}"), group: format!("g{}", i * 2), ..factory(200) }).collect();
+    app
+}
+
+/// Tiles and frames cost no more than the boxes they stand for.
+#[test]
+fn five_hundred_boxes_and_five_thousand_runs_keep_the_frame_time() {
+    let mut report = Vec::new();
+    for gpu in [false, true] {
+        let mut app = crowd(gpu);
+        assert_eq!(app.doc.nodes.len(), 500);
+        for level in LEVELS {
+            at(&mut app, level);
+            let mut times: Vec<_> = (0..21)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    frame(&mut app, gpu);
+                    start.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            report.push((gpu, level.0, times[10]));
+        }
+    }
+    println!("{report:.2?}");
+    for (gpu, level, ms) in &report {
+        assert!(*ms <= FRAME_MS, "{level:?} (gpu {gpu}): {report:.2?}");
     }
 }
