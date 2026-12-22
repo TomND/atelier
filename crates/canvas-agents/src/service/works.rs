@@ -15,6 +15,7 @@ use canvas_model::todos::{Actor, TodoBook, TodoEvent};
 use canvas_model::reports::{Format, SUBMISSION_VERSION, Submission};
 use canvas_model::works::keeper::KEEPER;
 use canvas_model::works::{ASK_REQUEST, FactoryPage, Msg, Op, calm};
+use serde_json::json;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
 use sha2::{Digest, Sha256};
 
@@ -26,7 +27,7 @@ use crate::protocol::ServiceMsg;
 use crate::prs_cli::{Answer, write_answer};
 use crate::works::host::{Factories, Host, Reply, Service, Via};
 use crate::works::input::PageInput;
-use crate::works::world::{BookError, Change, Outside};
+use crate::works::world::{BookError, Change, Outside, Said};
 use crate::works::{Registration, root, watch};
 
 const TICK: Duration = Duration::from_secs(1);
@@ -240,7 +241,7 @@ struct Desks(Arc<Shared>);
 
 impl Service for Desks {
     fn outside(&self, reg: &Registration) -> Arc<dyn Outside> {
-        Arc::new(Desk { shared: self.0.clone(), canvas: reg.canvas.clone(), group: reg.group.clone(), read: Mutex::default() })
+        Arc::new(Desk { shared: self.0.clone(), canvas: reg.canvas.clone(), group: reg.group.clone(), read: Mutex::default(), untold: Mutex::default() })
     }
 
     fn group(&self, canvas: &str, group: &str) -> Option<(PathBuf, String)> {
@@ -268,6 +269,14 @@ struct Desk {
     group: String,
     /// The book as it was read last: when, and of which file.
     read: Mutex<Option<(Instant, Stamp, TodoBook)>>,
+    /// What is told once the book is on the disk.
+    untold: Mutex<Untold>,
+}
+
+#[derive(Default)]
+struct Untold {
+    events: Vec<Event>,
+    lines: Vec<serde_json::Value>,
 }
 
 impl Outside for Desk {
@@ -288,16 +297,41 @@ impl Outside for Desk {
     }
 
     fn change(&self, change: &mut Change) -> Result<(), BookError> {
+        self.change_as(change, &Said::default())
+    }
+
+    fn change_as(&self, change: &mut Change, said: &Said) -> Result<(), BookError> {
         let routing = lock(&self.shared.routing).clone();
         let mut refused = false;
-        let mut events: Vec<Event> = Vec::new();
-        let done = todos::with_book(&self.shared, &self.canvas, |book| {
+        // One at a time: what is untold belongs to the book that is written.
+        let mut untold = lock(&self.untold);
+        let line = |message: &str, ok: bool| said.ops.iter().map(|op| json!({ "ms": now_ms(), "actor": said.by, "via": { "factory": self.group }, "key": said.key, "op": op, "ok": ok, "message": message })).collect::<Vec<_>>();
+        let done = todos::with_book_on_disk(&self.shared, &self.canvas, |book| {
+            let known = !said.key.is_empty() && book.applied.iter().any(|key| *key == said.key);
             let made: Vec<TodoEvent> = change(book).inspect_err(|_| refused = true)?;
-            events = made.iter().map(|event| Event { canvas: self.canvas.clone(), ..todos::bus_event(book, &routing, &Actor::bot(KEEPER), event, 0) }).collect();
-            Ok(())
+            let events: Vec<Event> = made.iter().map(|event| Event { canvas: self.canvas.clone(), ..todos::bus_event(book, &routing, &Actor::bot(KEEPER), event, 0) }).collect();
+            Ok((known, events))
         });
         *lock(&self.read) = None;
-        done.map_err(|why| if refused { BookError::Refused(why) } else { BookError::Now(why) })?;
+        let ((known, events), open) = match done {
+            Ok(done) => done,
+            Err(why) if refused => {
+                todos::log_lines_of(&self.shared, &self.canvas, line(&why, false));
+                return Err(BookError::Refused(why));
+            }
+            Err(why) => return Err(BookError::Now(why)),
+        };
+        untold.events.extend(events);
+        if !known {
+            untold.lines.extend(line("", true));
+        }
+        if let Some(why) = open {
+            return Err(BookError::Now(format!("the change waits for the disk and is written with the next try: {why}")));
+        }
+        let Untold { events, lines } = std::mem::take(&mut *untold);
+        if !lines.is_empty() {
+            todos::log_lines_of(&self.shared, &self.canvas, lines);
+        }
         for event in events {
             let _ = self.shared.bus_tx.send(event);
         }

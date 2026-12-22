@@ -429,17 +429,31 @@ impl Host {
         Ok(format!("Connected. {message}"))
     }
 
-    /// Its files stay, so that it can be connected again.
+    /// Its files stay, so that it can be connected again. Nothing is ended.
     fn disconnect(&mut self, key: &str) -> Result<String, String> {
-        if !matches!(self.factories.get(key), Some((_, One::Watches(_)))) && self.runs(key)?.factory.state().runs.values().any(RunRec::active) {
-            return Err("workers still run: stop the factory first".into());
+        let mut told = "Disconnected.";
+        match self.factories.get(key) {
+            Some((_, One::Watches(_))) => {}
+            Some((reg, One::Held { .. })) => match Engine::take(&self.home, Path::new(&reg.folder), &Owner::new(key, &self.instance)) {
+                // The other engine keeps the factory and its workers.
+                Err(Held::Busy(_) | Held::OtherMachine(_)) => told = "Disconnected here. The other engine goes on.",
+                // Nobody else has it, so what lives is of this one.
+                Ok(_) | Err(Held::Io(_)) if spawn::may_live(&dir(&self.home, key)) => return Err("workers of this factory can still run, and nobody can ask its engine: use the emergency stop first".into()),
+                Ok(_) | Err(Held::Io(_)) => {}
+            },
+            _ => {
+                if self.runs(key)?.factory.state().runs.values().any(RunRec::active) {
+                    return Err("workers still run: stop the factory first".into());
+                }
+            }
         }
         let all: Vec<Registration> = self.factories.iter().filter(|(k, _)| *k != key).map(|(_, (reg, _))| reg.clone()).collect();
         set_connected(&self.home, &all).map_err(|e| format!("the list of factories cannot be written: {e}"))?;
         self.factories.remove(key);
+        self.uses.remove(key);
         self.mark();
         self.service.connected();
-        Ok("Disconnected.".into())
+        Ok(told.into())
     }
 
     /// The factory that a request names by key or name, or that of its group.
@@ -854,6 +868,41 @@ mod tests {
         let reply = host.op(&format!("connect-{group}"), &Op::Connect { group: group.into(), fingerprint }, &Via::Window, &Actor::human(), "c1");
         assert!(reply.ok, "{reply:?}");
         key("c1", group)
+    }
+
+    #[test]
+    fn a_factory_that_another_engine_runs_can_be_disconnected() {
+        let desks = desks("held-disconnect");
+        let mut host = self::host(&desks);
+        let key = connect(&mut host, &desks, "g1");
+        drop(host);
+        // The other engine has the folder, and a worker of it has a record here.
+        let theirs = Engine::take(&desks.temp.join("other"), &desks.temp.join("g1"), &Owner::new(&key, "other")).unwrap();
+        let mut host = self::host(&desks);
+        host.tick();
+        assert!(host.world(&key).err().unwrap().contains("Another engine"));
+        let off = Op::Disconnect { factory: key.clone() };
+        let command = host.op("d0", &off, &Via::Terminal, &Actor::human(), "c1");
+        assert!(!command.ok && host.factories.contains_key(&key), "only in a window");
+        let reply = host.op("d1", &off, &Via::Window, &Actor::human(), "c1");
+        assert!(reply.ok && reply.message.contains("other engine goes on"), "{reply:?}");
+        assert!(!host.any() && connected(&desks.temp.join("home")).unwrap().is_empty());
+        // It still has its lock.
+        assert!(matches!(Engine::take(&desks.temp.join("home"), &desks.temp.join("g1"), &Owner::new(&key, "default")), Err(Held::Busy(_))));
+        drop(theirs);
+    }
+
+    #[test]
+    fn a_held_factory_whose_own_workers_can_live_is_not_disconnected() {
+        let desks = desks("held-own");
+        let mut host = self::host(&desks);
+        let key = connect(&mut host, &desks, "g1");
+        let live = dir(&desks.temp.join("home"), &key).join("live");
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::write(live.join("r1.json"), "{}").unwrap();
+        host.factories.get_mut(&key).unwrap().1 = One::Held { why: "a test".into(), at_ms: now_ms() };
+        let reply = host.op("d1", &Op::Disconnect { factory: key.clone() }, &Via::Window, &Actor::human(), "c1");
+        assert!(!reply.ok && reply.message.contains("emergency stop"), "{reply:?}");
     }
 
     fn control(key: &str, act: ControlAct) -> Op {

@@ -371,6 +371,36 @@ pub(crate) fn with_book<R>(shared: &Shared, canvas: &str, f: impl FnOnce(&mut To
     Ok(result)
 }
 
+/// [`with_book`] for a caller that repeats its change until it is on the
+/// disk: also why the book is not there yet, if so. Each call tries the write
+/// again, and the errors are the caller's to tell.
+pub(super) fn with_book_on_disk<R>(shared: &Shared, canvas: &str, f: impl FnOnce(&mut TodoBook) -> Result<R, String>) -> Result<(R, Option<String>), String> {
+    let home = &shared.instance.home;
+    let (result, shown, errors) = change_book(&shared.todos, &shared.todos_writer, home, canvas, f)?;
+    if shown {
+        super::passive::send_snapshot_now(shared, None);
+    }
+    Ok((result, not_on_disk(&shared.todos, home, canvas, &errors)))
+}
+
+/// Why the book of `canvas` in the memory is not the one on the disk.
+fn not_on_disk(hub: &Mutex<Hub>, home: &Path, canvas: &str, errors: &[String]) -> Option<String> {
+    let path = crate::todos_cli::book_path(home, canvas);
+    lock(hub).unwritten_book(&path)?;
+    let name = path.display().to_string();
+    Some(errors.iter().find(|error| error.contains(&name)).cloned().unwrap_or_else(|| "the todo book is being written".into()))
+}
+
+/// Lines of `log.jsonl` for changes that did not come as an operation of a
+/// person or a session.
+pub(super) fn log_lines_of(shared: &Shared, canvas: &str, lines: Vec<serde_json::Value>) {
+    let path = crate::todos_cli::todos_dir(&shared.instance.home, canvas).join("log.jsonl");
+    lock(&shared.todos).pending.log.extend(lines.into_iter().map(|line| (path.clone(), line.to_string())));
+    for error in flush(shared) {
+        log(&shared.instance, &format!("todos: {error}"));
+    }
+}
+
 /// [`with_book`] without the windows: the answer of `f`, whether the book
 /// held changed, and what could not be written.
 pub(super) fn change_book<R>(hub: &Mutex<Hub>, writer: &Mutex<()>, home: &Path, canvas: &str, f: impl FnOnce(&mut TodoBook) -> Result<R, String>) -> Result<(R, bool, Vec<String>), String> {
@@ -1578,6 +1608,52 @@ mod tests {
             assert!(crate::todos_cli::load(&home, canvas).todos.is_empty());
         }
         assert!(change_book(&hub, &writer, &home, "../c1", |_| Ok(())).is_err(), "not a canvas id");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// The Keeper repeats a change until the book has it on the disk.
+    #[test]
+    fn a_keyed_change_is_done_only_when_it_is_on_the_disk_also_after_a_crash() {
+        let home = temp_home();
+        let path = crate::todos_cli::book_path(&home, "c2");
+        let writer = Mutex::new(());
+        // A start of the service, with the book of the open canvas in its memory.
+        let start = || {
+            let mut hub = Hub::default();
+            hub.open(&home, "c2");
+            Mutex::new(hub)
+        };
+        change_book(&start(), &writer, &home, "c2", |book| board(book, "Decomps")).unwrap();
+        let good = std::fs::read(&path).unwrap();
+        // How many events the change makes, and why it is not on the disk.
+        let step = |hub: &Mutex<Hub>| {
+            let (events, _, errors) = change_book(hub, &writer, &home, "c2", |book| {
+                let add = TodoOp::Add(Box::new(todos::NewTodo { board: book.boards[0].id.clone(), title: "One".into(), ..Default::default() }));
+                book.apply_once("k1", vec![add], &Actor::bot("factory"), &todos::Ctx { via: todos::Via::Service, ..todos::Ctx::at(5) })
+            })
+            .unwrap();
+            (events.len(), not_on_disk(hub, &home, "c2", &errors))
+        };
+        // The disk refuses for some ticks: a folder is in the way of the file.
+        let hub = start();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let (made, why) = step(&hub);
+        assert!(made > 0 && why.as_ref().is_some_and(|why| why.contains("cannot save")), "{why:?}");
+        for _ in 0..3 {
+            let (made, why) = step(&hub);
+            assert!(made == 0 && why.is_some(), "the memory has it, and it is open");
+        }
+        // A crash: the memory is lost, and the disk never had it.
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, &good).unwrap();
+        let after = start();
+        let (made, why) = step(&after);
+        assert!(made > 0 && why.is_none(), "{why:?}");
+        assert_eq!((step(&after), crate::todos_cli::load(&home, "c2").todos.len()), ((0, None), 1));
+        // Without a crash, the next try writes it.
+        std::fs::write(&path, &good).unwrap();
+        assert_eq!((step(&hub), crate::todos_cli::load(&home, "c2").todos.len()), ((0, None), 1));
         let _ = std::fs::remove_dir_all(home);
     }
 

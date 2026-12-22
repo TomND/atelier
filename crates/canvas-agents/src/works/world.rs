@@ -59,11 +59,31 @@ pub enum BookError {
 /// A change of a todo book: all or nothing.
 pub type Change<'a> = dyn FnMut(&mut TodoBook) -> Result<Vec<TodoEvent>, String> + 'a;
 
+/// What a change of the book is, for its log.
+#[derive(Debug, Default)]
+pub struct Said {
+    pub key: String,
+    pub by: Actor,
+    pub ops: Vec<serde_json::Value>,
+}
+
+impl Said {
+    fn of(key: &str, ops: &[TodoOp]) -> Said {
+        Said { key: key.into(), by: Actor::bot(KEEPER), ops: ops.iter().map(|op| serde_json::json!(op)).collect() }
+    }
+}
+
 /// What the service does for a factory.
 pub trait Outside: Send + Sync {
     /// The todo book of the factory's canvas.
     fn book(&self) -> Result<TodoBook, String>;
+    /// `Ok` only when the book has it on the disk. Until then it is `Now`, and
+    /// a change with a key is safe to repeat.
     fn change(&self, change: &mut Change) -> Result<(), BookError>;
+    /// [`Outside::change`] with a line in the log of the book.
+    fn change_as(&self, change: &mut Change, _said: &Said) -> Result<(), BookError> {
+        self.change(change)
+    }
     /// An event for the group.
     fn event(&self, kind: &str, data: serde_json::Value);
     /// Sends the brief of `day` (`2027-01-15`), at most once for each day.
@@ -421,7 +441,8 @@ impl World {
             made = applied.created;
             Ok(applied.events)
         };
-        self.outside.change(&mut add).map_err(|e| match e {
+        let said = Said { key: String::new(), by: by.clone(), ops: vec![serde_json::json!({ "op": "add", "level": "request", "title": title })] };
+        self.outside.change_as(&mut add, &said).map_err(|e| match e {
             BookError::Now(why) | BookError::Refused(why) => why,
         })?;
         Ok(format!("The request is {}.", made.unwrap_or_default()))
@@ -652,8 +673,8 @@ impl World {
         })
     }
 
-    fn book(&self, change: &mut Change) -> Applied {
-        match self.outside.change(change) {
+    fn book(&self, change: &mut Change, said: Said) -> Applied {
+        match self.outside.change_as(change, &said) {
             Ok(()) => Applied::Done,
             Err(BookError::Now(why)) => Applied::Later(why),
             Err(BookError::Refused(why)) => Applied::Refused(why),
@@ -754,9 +775,16 @@ impl Hands for World {
         let clock = Clock { wall_ms: now, ..Clock::default() };
         let me = Actor::bot(KEEPER);
         match &effect.what {
-            What::Todo(ops) => self.book(&mut |todos| book::change(todos, group, key, ops.clone(), now)),
-            What::Steps { steps, propose, by } => self.book(&mut |todos| book::add_steps(todos, group, key, steps, *propose, by, now)),
-            What::TellSender { item, text } => self.book(&mut |todos| book::change(todos, group, key, vec![TodoOp::Note { id: item.clone(), text: text.clone() }], now)),
+            What::Todo(ops) => self.book(&mut |todos| book::change(todos, group, key, ops.clone(), now), Said::of(key, ops)),
+            What::Steps { steps, propose, by } => {
+                let said = steps.iter().map(|step| serde_json::json!({ "op": if *propose { "propose" } else { "add" }, "title": step.title, "parent": step.parent, "from": by })).collect();
+                self.book(&mut |todos| book::add_steps(todos, group, key, steps, *propose, by, now), Said { ops: said, ..Said::of(key, &[]) })
+            }
+            What::TellSender { item, text } => {
+                let note = vec![TodoOp::Note { id: item.clone(), text: text.clone() }];
+                let said = Said::of(key, &note);
+                self.book(&mut |todos| book::change(todos, group, key, note.clone(), now), said)
+            }
             What::Ask(new) => match self.asks.change(Some(key), |asks| asks.add(new.clone(), &me, &clock)) {
                 Err(why) => Applied::Later(why),
                 Ok(Some(Err(why))) => Applied::Refused(why),
