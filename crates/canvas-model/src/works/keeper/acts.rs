@@ -301,7 +301,8 @@ impl Core<'_> {
                 // person's own act; every other key is the Keeper's.
                 let key = format!("accepted:{id}:{seq}");
                 (rec.finished, rec.finished_lane) = (Some(key.clone()), Some(Lane::Do));
-                self.effect(&key, What::Todo(vec![TodoOp::Done { id: id.clone(), note: Some(note("Accepted.")), proof: Vec::new() }]));
+                let (said, proof) = (note(&format!("Accepted: {}", super::cut(&rec.said, 300))), rec.proofs.iter().rev().take(20).cloned().collect());
+                self.effect(&key, What::Todo(vec![TodoOp::Done { id: id.clone(), note: Some(said), proof }]));
                 self.learn(&kind, Lane::Ask, true);
             }
             (AskWhy::Finished, Some(1) | None) => {

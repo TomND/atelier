@@ -1156,7 +1156,7 @@ fn write(home: &Path, words: &[&str], args: &Args, caller: &Caller, stdin: &mut 
             let pr = args.get("pr").map(|p| canvas_model::prs::PrRef::parse(p).map(|p| p.url()).map_err(|e| anyhow::anyhow!(e))).transpose()?;
             let summary = args.get("summary").map(|s| read_text(s, "summary", todos::MAX_TEXT as u64, stdin)).transpose()?;
             let id = id_of(id)?;
-            (TodoOp::Submit { id: id.clone(), pr, summary }, format!("Submitting {id}"))
+            (TodoOp::Submit { id: id.clone(), pr, summary, proof: Vec::new() }, format!("Submitting {id}"))
         }
         ["accept", id] => {
             args.check(&["status", "format"], &[], &[])?;
@@ -1516,7 +1516,7 @@ mod tests {
         let link = op(&["link", "DEC-1"], &[("note", "notes/spec.md")], &[]);
         assert!(matches!(&link, TodoOp::Link { kind: LinkKind::Note, target, .. } if Path::new(target).is_absolute() && target.ends_with("spec.md")), "{link:?}");
         assert_eq!(op(&["relate", "DEC-1"], &[("duplicate-of", "DEC-3")], &[]), TodoOp::Relate { id: "DEC-1".into(), kind: RelKind::DuplicateOf, other: "DEC-3".into() });
-        assert_eq!(op(&["submit", "DEC-1"], &[("pr", "https://github.com/o/r/pull/4/files")], &[]), TodoOp::Submit { id: "DEC-1".into(), pr: Some("https://github.com/o/r/pull/4".into()), summary: None });
+        assert_eq!(op(&["submit", "DEC-1"], &[("pr", "https://github.com/o/r/pull/4/files")], &[]), TodoOp::Submit { id: "DEC-1".into(), pr: Some("https://github.com/o/r/pull/4".into()), summary: None, proof: Vec::new() });
         assert_eq!(op(&["board", "add", "Release", "train"], &[("prefix", "rel")], &[]), TodoOp::AddBoard { name: "Release train".into(), prefix: Some("rel".into()), parent: None, groups: vec![], x: None, y: None });
         let linked: TodoOp = serde_json::from_value(one(&["board", "link", "DEC"], &[], &[], &agent("s2")).data).unwrap();
         assert_eq!(linked, TodoOp::LinkBoard { board: "decomps".into(), group: "g2".into(), unlink: false }, "an agent links to its own group");

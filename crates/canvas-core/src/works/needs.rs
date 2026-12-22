@@ -2,7 +2,7 @@
 //! selected one with its reason and answers. An answer carries the text it is
 //! for (its revision), goes out once, and one that cannot be undone asks first.
 
-use canvas_model::works::{FactoryPage, LoopAct, NeedKind, NeedView, Op, ReadyView, StandingAct, calm};
+use canvas_model::works::{FactoryPage, LoopAct, NeedKind, NeedView, Op, ProofView, ReadyView, StandingAct, calm};
 
 use super::overview::{NORMAL, show};
 use super::rows::{Button, Item, Rows, Tone, clean, clean_all, columns, wrap};
@@ -190,6 +190,10 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         if !ready.try_it.is_empty() {
             right.whole(&format!("Try: {}", ready.try_it), fg(TEXT));
         }
+        if !ready.said.is_empty() {
+            right.quote(&ready.said, fg(GRAY));
+        }
+        proof(&ready.proof, &mut right);
         right.gap();
         press(app, &ready.id, verdict(&ready.id, true), &mut right);
         right.text(if ready.undo { "You can undo this." } else { "This cannot be undone." }, fg(MUTED));
@@ -215,6 +219,16 @@ fn press(app: &App, subject: &str, buttons: Vec<Button>, rows: &mut Rows) {
     }
 }
 
+/// What shows a result, with the way to it.
+fn proof(list: &[ProofView], rows: &mut Rows) {
+    for one in list {
+        rows.whole(&format!("Proof: {}", one.text), fg(TEXT));
+        if !one.open.is_empty() {
+            rows.buttons(vec![Button::new("Open", Action::OpenProof(one.open.clone()))]);
+        }
+    }
+}
+
 fn detail(app: &App, page: &FactoryPage, need: &NeedView, rows: &mut Rows) {
     rows.text(need.kind.word(), bold(ATTENTION));
     rows.whole(&need.title, bold(TEXT));
@@ -225,6 +239,7 @@ fn detail(app: &App, page: &FactoryPage, need: &NeedView, rows: &mut Rows) {
         let words: Vec<&str> = need.stakes.iter().map(|s| s.word()).collect();
         rows.whole(&format!("! At stake: {}.", words.join(", ")), bold(ATTENTION));
     }
+    proof(&need.proof, rows);
     for line in &need.talk {
         rows.whole(line, fg(TEXT));
     }

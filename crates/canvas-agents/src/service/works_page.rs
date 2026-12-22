@@ -16,10 +16,10 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use canvas_common::protocol::{Activity, CAP_WORKS, SessionSummary};
 use canvas_model::bus::{BusState, Local, PassiveSpec, PassiveState, RouteGroup, Routing};
-use canvas_model::reports::{clean_line, show_hidden};
-use canvas_model::todos::{Level, RelKind, Status, Todo, TodoBook};
+use canvas_model::reports::{clean_line, show_exact, show_hidden};
+use canvas_model::todos::{Level, LogKind, Proof, RelKind, Status, Todo, TodoBook};
 use canvas_model::works::{
-    AnsweredView, Ask, AskAnswer, AskKind, FactoryPage, Fresh, GoalLine, GoalView, HandledView, Lane, LinkView, LoopKind, LoopSource, LoopState, LoopView, Msg, NeedKind, NeedView, NoteState, PageSource, PageTarget, ReadyView, RequestView,
+    AnsweredView, Ask, AskAnswer, AskKind, FactoryPage, Fresh, GoalLine, GoalView, HandledView, Lane, LinkView, LoopKind, LoopSource, LoopState, LoopView, Msg, NeedKind, NeedView, NoteState, PageSource, PageTarget, ProofView, ReadyView, RequestView,
     RuleView, StandingView, RunState, RunView, TileBody, TileKind, TileView, Unconnected, VerdictKind, WorksPage, WrongView, tiles,
 };
 
@@ -35,6 +35,8 @@ use crate::works::person::ASK;
 const GAP: Duration = Duration::from_millis(500);
 /// How often it looks for changes that nobody told it of.
 const POLL: Duration = Duration::from_secs(2);
+/// Steps and proofs that a result names.
+const MAX_SAID: usize = 5;
 /// Pages where only times moved.
 const TIMES_MS: u64 = 60_000;
 /// The largest page as JSON.
@@ -621,11 +623,17 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
             Status::InReview if judged => {}
             Status::InReview if todo.level == Level::Request => {
                 if !in_round(&todo.id) {
-                    ready.push(ReadyView { id: todo.id.clone(), rev: todo.rev, title: todo.title.clone(), try_it: todo.try_it.clone().unwrap_or_default(), goal: goal.clone(), undo: false });
+                    let (said, proof) = result_of(todo, &input.todos);
+                    ready.push(ReadyView { id: todo.id.clone(), rev: todo.rev, title: todo.title.clone(), try_it: todo.try_it.clone().unwrap_or_default(), goal: goal.clone(), undo: false, said, proof });
                 }
             }
             // The book's own rule: no button for a verdict that it refuses.
-            Status::InReview if todo.persons_verdict() && todo.lane != Some(Lane::Do) => needs.push((2, todo_need(todo, NeedKind::Review, goal))),
+            Status::InReview if todo.persons_verdict() && todo.lane != Some(Lane::Do) => {
+                let (said, proof) = result_of(todo, &input.todos);
+                let mut need = todo_need(todo, NeedKind::Review, goal);
+                need.reason = [said, need.reason].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n");
+                needs.push((2, NeedView { proof, ..need }));
+            }
             _ => {}
         }
     }
@@ -653,7 +661,7 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         see_through(need);
     }
     for one in &mut ready {
-        (one.title, one.try_it) = (show_hidden(&one.title), show_hidden(&one.try_it));
+        (one.title, one.try_it, one.said) = (show_hidden(&one.title), show_hidden(&one.try_it), show_hidden(&one.said));
     }
     needs.sort_by(|(a, x), (b, y)| a.cmp(b).then(x.at_ms.cmp(&y.at_ms)).then_with(|| x.id.cmp(&y.id)));
     let needs: Vec<NeedView> = needs.into_iter().map(|(_, n)| n).collect();
@@ -896,6 +904,7 @@ fn ask_need(ask: &Ask) -> (u8, NeedView) {
         todo: new.todo.clone(),
         round: new.round.clone(),
         stakes: new.stakes.clone(),
+        proof: proofs(new.proof.iter()),
         talk: ask.back.iter().flat_map(|b| [format!("You asked: {}", b.text), if b.answered_ms == 0 { "No answer yet.".to_owned() } else { format!("Answer: {}", b.answer) }]).collect(),
         ..NeedView::default()
     };
@@ -915,6 +924,37 @@ fn standing_need(one: &StandingView) -> NeedView {
         by: one.by.clone(),
         ..NeedView::default()
     }
+}
+
+/// What the agents said about a result, and what shows it: a request has it
+/// from its closed steps. Without this a person judges something unseen.
+fn result_of(todo: &Todo, all: &[Todo]) -> (String, Vec<ProofView>) {
+    let steps = all.iter().filter(|one| one.parent.as_ref() == Some(&todo.id) && one.status == Status::Done);
+    let last = |one: &Todo| one.log.iter().rev().find(|line| line.kind == LogKind::Note).map(|line| line.text.strip_prefix("submitted: ").unwrap_or(&line.text).to_owned());
+    let mut said: Vec<String> = steps.clone().filter_map(|one| Some(format!("{}: {}", one.title, last(one)?))).take(MAX_SAID).collect();
+    if said.is_empty() {
+        said.extend(todo.log.iter().rev().find_map(|line| line.text.strip_prefix("submitted: ").filter(|_| line.kind == LogKind::Note)).map(str::to_owned));
+    }
+    (said.join("\n"), proofs(todo.proof.iter().chain(steps.flat_map(|one| &one.proof))))
+}
+
+fn proofs<'a>(of: impl Iterator<Item = &'a Proof>) -> Vec<ProofView> {
+    let mut out: Vec<ProofView> = Vec::new();
+    for one in of {
+        let view = ProofView { text: show_exact(&format!("{}: {}", one.kind, one.target)), open: one.target.clone() };
+        if !out.contains(&view) && out.len() < MAX_SAID {
+            out.push(view);
+        }
+    }
+    out
+}
+
+/// Only a web address, or a file that is there in the group's folder, opens.
+fn openable(folder: &Path, target: &str) -> String {
+    if target.starts_with("https://") || target.starts_with("http://") {
+        return target.to_owned();
+    }
+    inside(folder, target).ok().filter(|path| path.is_file()).map(|path| path.display().to_string()).unwrap_or_default()
 }
 
 /// Marks what a person does not see in the texts that the person decides on.
@@ -965,6 +1005,9 @@ impl Files {
     /// The tiles and rules of a factory.
     fn fill(&mut self, page: &mut FactoryPage, input: &PageInput) {
         let folder = Path::new(&input.folder);
+        for proof in page.needs.iter_mut().flat_map(|need| &mut need.proof).chain(page.ready.iter_mut().flat_map(|one| &mut one.proof)) {
+            proof.open = openable(folder, &proof.open);
+        }
         for (spec, id) in input.tiles.iter().zip(tiles::ids(&input.tiles)).take(MAX_TILES) {
             let kind = serde_json::from_value::<TileKind>(serde_json::Value::String(spec.kind.trim().to_ascii_lowercase())).unwrap_or_default();
             let mut tile = TileView {
@@ -1104,6 +1147,25 @@ mod tests {
 
     fn whole(input: PageInput) -> WorksPage {
         page("c1", &[input], &mut Files::default(), 1_000)
+    }
+
+    #[test]
+    fn a_result_is_shown_with_what_was_said_and_what_shows_it() {
+        let folder = std::env::temp_dir().join(format!("cc-proof-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(folder.join("results")).unwrap();
+        std::fs::write(folder.join("results").join("a.md"), "x").unwrap();
+        let note = |text: &str| canvas_model::todos::LogEntry { text: text.into(), kind: LogKind::Note, ..Default::default() };
+        let proof = |target: &str| Proof { kind: "file".into(), target: target.into(), ..Proof::default() };
+        let shown = Todo { lane: Some(Lane::Show), log: vec![note("submitted: The list is there.")], proof: vec![proof("results/a.md"), proof("../secret.txt")], ..todo("P-2", Level::Step, Status::InReview) };
+        let done = Todo { parent: Some("P-1".into()), log: vec![note("It is blue.")], proof: vec![proof("results/a.md")], ..todo("P-3", Level::Step, Status::Done) };
+        let request = todo("P-1", Level::Request, Status::InReview);
+        let made = page("c1", &[PageInput { folder: folder.display().to_string(), todos: vec![request, shown, done], ..input() }], &mut Files::default(), 1_000);
+        let (need, ready) = (&made.factories[0].needs[0], &made.factories[0].ready[0]);
+        assert_eq!((need.reason.as_str(), need.proof.len()), ("The list is there.", 2));
+        assert!(need.proof[0].text == "file: results/a.md" && need.proof[0].open.ends_with("a.md"), "{:?}", need.proof);
+        assert_eq!(need.proof[1].open, "", "nothing outside the folder opens");
+        assert_eq!((ready.said.as_str(), ready.proof.len()), ("Todo P-3: It is blue.", 1));
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

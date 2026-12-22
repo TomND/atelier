@@ -60,16 +60,21 @@ pub(super) fn without_factory(shared: &Shared, input: &mut PageInput, unread: &s
         input.gaps.push(format!("Nobody can say whether this group has a factory: {}.", unread.trim_end_matches('.')));
     }
     let home = &shared.instance.home;
-    match person::asks(home, &input.key) {
+    asked(input, person::asks(home, &input.key));
+    match person::read(home, &input.key) {
+        Ok(person) => input.rounds = rounds(&person),
+        Err(why) => input.gaps.push(format!("The rounds cannot be read: {why}")),
+    }
+}
+
+/// Questions that cannot be read are not "no questions".
+fn asked(input: &mut PageInput, asks: Result<Vec<canvas_model::works::Ask>, String>) {
+    match asks {
         Ok(asks) => input.asks = asks,
         Err(why) => {
             input.needs_unknown = true;
             input.gaps.push(format!("The questions cannot be read: {why}"));
         }
-    }
-    match person::read(home, &input.key) {
-        Ok(person) => input.rounds = rounds(&person),
-        Err(why) => input.gaps.push(format!("The rounds cannot be read: {why}")),
     }
 }
 
@@ -141,6 +146,17 @@ mod tests {
     use canvas_model::works::LoopAct;
 
     use super::*;
+
+    #[test]
+    fn questions_that_cannot_be_read_are_not_none() {
+        let mut input = PageInput::default();
+        asked(&mut input, Ok(Vec::new()));
+        assert!(!input.needs_unknown && input.gaps.is_empty());
+        asked(&mut input, Err("it is damaged".into()));
+        assert!(input.needs_unknown && input.gaps.len() == 1);
+        let page = works_page::project(&input, 1_000);
+        assert!(page.needs_unknown && !canvas_model::works::calm::calm(&page, 1_000).headline.contains("Nothing needs you"));
+    }
 
     #[test]
     fn an_answer_of_a_source_goes_to_the_source_and_a_loop_has_the_id_of_its_file() {

@@ -240,6 +240,21 @@ fn a_handover_is_read_shown_and_then_sent() {
 }
 
 #[test]
+fn a_person_sees_what_shows_the_result() {
+    use canvas_model::works::ProofView;
+    let proof = vec![ProofView { text: "file: results/a.md".into(), open: r"C:\work\results\a.md".into() }, ProofView { text: "file: gone.md".into(), open: String::new() }];
+    let review = NeedView { reason: "The list is there.".into(), proof: proof.clone(), ..need("PA-1", NeedKind::Review) };
+    let page = FactoryPage { ready: vec![ReadyView { said: "Paint: it is blue.".into(), proof, ..ready("PA-7") }], ready_total: 1, ..with_needs(vec![review]) };
+    let (mut app, _sent) = shown(vec![page]);
+    for (item, said) in [("PA-1", "The list is there."), ("ready:PA-7", "Paint: it is blue.")] {
+        go(&mut app, Screen::Needs, item);
+        let text = screen(&mut app, 120, 40);
+        assert!([said, "Proof: file: results/a.md", "Proof: file: gone.md"].iter().all(|part| text.contains(part)), "{text}");
+        assert_eq!(app.works.drawn.buttons.iter().filter(|(a, _)| matches!(a, Action::OpenProof(_))).count(), 1);
+    }
+}
+
+#[test]
 fn a_question_shows_its_whole_reason() {
     let mut ask = need("ask-1", NeedKind::Approve);
     ask.reason = format!("{}and then it deletes all of it.", "word ".repeat(150));

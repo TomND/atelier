@@ -308,7 +308,7 @@ mod tests {
         let mut book = book();
         let request = add(&mut book, &Actor::human(), NewTodo { level: Some(Level::Request), ..new("Request") });
         let step = add(&mut book, &Actor::human(), NewTodo { level: Some(Level::Step), parent: Some(request), ..new("Step") });
-        change(&mut book, "g1", "submit:1", vec![TodoOp::Submit { id: step.clone(), pr: None, summary: Some("It is blue.".into()) }], NOW).unwrap();
+        change(&mut book, "g1", "submit:1", vec![TodoOp::Submit { id: step.clone(), pr: None, summary: Some("It is blue.".into()), proof: Vec::new() }], NOW).unwrap();
         assert_eq!((todo(&mut book, &step).status, todo(&mut book, &step).lane), (Status::InReview, Some(Lane::Show)));
     }
 

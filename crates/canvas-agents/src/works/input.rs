@@ -977,6 +977,7 @@ mod tests {
         // Without its engine nobody knows more, and the page says it.
         let failed = plain(&View { state: RunState::Failed, summary: "Another engine runs it.".into(), keeper: None, facts: None, unread: "Another engine runs it.".into(), asks: Err("Another engine runs it.".into()), ..idle });
         assert_eq!((failed.state, failed.stages.len(), failed.gaps.len()), (RunState::Failed, 0, 2), "{:?}", failed.gaps);
+        assert!(failed.needs_unknown && !input.needs_unknown);
         assert!(failed.health.links.iter().any(|link| link.name == "keeper" && link.state == LinkState::Bad));
     }
 

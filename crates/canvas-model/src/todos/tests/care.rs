@@ -5,7 +5,7 @@ use super::levels::{at, bot, proof};
 use super::*;
 
 fn submit(id: &str, pr: Option<&str>) -> TodoOp {
-    TodoOp::Submit { id: id.into(), pr: pr.map(str::to_owned), summary: None }
+    TodoOp::Submit { id: id.into(), pr: pr.map(str::to_owned), summary: None, proof: Vec::new() }
 }
 
 fn to_review(id: &str) -> TodoOp {
