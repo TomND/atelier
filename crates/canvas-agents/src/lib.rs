@@ -33,6 +33,7 @@ pub mod scheduler;
 #[cfg(windows)]
 pub mod taskschd;
 pub mod todos_cli;
+pub mod work_context;
 pub mod tunnel_access;
 pub mod vm;
 pub mod vscode;

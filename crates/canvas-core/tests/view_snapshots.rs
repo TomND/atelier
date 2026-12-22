@@ -512,7 +512,7 @@ fn spaces_book() -> canvas_model::todos::TodoBook {
     let mut book = TodoBook::default();
     let (you, spec) = (Actor::human(), Actor::agent("a", "Write the spec"));
     let ctx = Ctx::at(1_792_998_000_000);
-    let add = |title: &str, status: Status, propose: bool| TodoOp::Add(Box::new(NewTodo { board: "Decomps".into(), title: title.into(), kind: TodoType::Feature, status: (!propose).then_some(status), propose, why: propose.then(|| "Faster runs.".into()), ..Default::default() }));
+    let add = |title: &str, status: Status, propose: bool| TodoOp::Add(Box::new(NewTodo { board: "Decomps".into(), title: title.into(), kind: TodoType::Feature, status: (!propose).then_some(status), propose, level: Some(canvas_model::todos::Level::Step), why: propose.then(|| "Faster runs.".into()), ..Default::default() }));
     book.apply(TodoOp::AddBoard { name: "Decomps".into(), prefix: Some("DEC".into()), parent: None, groups: vec!["g-docs".into()], x: None, y: None }, &you, &ctx).unwrap();
     book.seq.insert("DEC".into(), 27);
     for (title, status) in [("Map the structs", Status::Backlog), ("Name the loader", Status::Todo), ("Parse the tables", Status::InProgress), ("Write the loader spec", Status::Todo)] {
@@ -588,10 +588,44 @@ fn tasks_space_from_a_session_badge() {
 fn tasks_demo(zoom: u8) -> App {
     let mut app = demo_at(0, 1.0);
     app.switch_space(canvas_core::spaces::Space::Tasks);
+    app.tasks.view = canvas_core::tasks::View::Agents;
     app.tasks.zoom = zoom;
     app.tasks.pan = [(-2, -1), (-4, -2), (-8, -4)][zoom as usize];
     app.notice = None;
     app
+}
+
+/// Tasks on one of its lists, with the demo book.
+fn tasks_list(view: canvas_core::tasks::View) -> App {
+    let mut app = demo_at(0, 1.0);
+    app.switch_space(canvas_core::spaces::Space::Tasks);
+    app.tasks.view = view;
+    app.notice = None;
+    app
+}
+
+/// Tasks opens on People: the goal with its request, the request without a
+/// goal (asked by somebody else), each with its state as a mark and a word.
+#[test]
+fn tasks_people_demo() {
+    check("tasks-people-demo", &mut tasks_list(canvas_core::tasks::View::People), BOTH);
+}
+
+#[test]
+fn tasks_people_narrow() {
+    check_sized("tasks-people-narrow", &mut tasks_list(canvas_core::tasks::View::People), Sections { cells: true, painted: false }, (60, 20));
+}
+
+#[test]
+fn tasks_intake_demo() {
+    check_sized("tasks-intake-demo", &mut tasks_list(canvas_core::tasks::View::Intake), Sections { cells: true, painted: false }, (180, 40));
+}
+
+#[test]
+fn tasks_sources_empty() {
+    let mut app = tasks_list(canvas_core::tasks::View::Sources);
+    app.bus.sources = Some(Vec::new());
+    check_sized("tasks-sources-empty", &mut app, Sections { cells: true, painted: false }, (180, 40));
 }
 
 #[test]
@@ -630,6 +664,7 @@ fn tasks_start_on_vm() {
     with_vm_pack(&mut app);
     app.bus.todos = Some(canvas_model::todos::demo_book());
     app.switch_space(canvas_core::spaces::Space::Tasks);
+    app.tasks.view = canvas_core::tasks::View::Agents;
     app.tasks.pan = (-2, -1);
     let book = app.bus.todos.as_mut().unwrap();
     let board = book.todo("WI-002").map(|t| t.board.clone()).unwrap();

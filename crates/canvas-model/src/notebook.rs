@@ -296,7 +296,7 @@ pub fn classify(rel_path: &str, meta: &Meta, place: Place) -> Provenance {
         session: text("source_session"),
         created: text("created"),
         reviewed: meta.get("reviewed").is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "yes" | "1")),
-        work: Default::default(),
+        work: crate::todos::WorkRefs { goal: text("goal").unwrap_or_default(), round: text("round").unwrap_or_default(), loop_id: text("loop").unwrap_or_default() },
     }
 }
 

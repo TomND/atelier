@@ -9,7 +9,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use canvas_model::doc::{Doc, NodeKind};
-use canvas_model::todos::{self, Actor, AddPolicy, BoardView, Ctx, LogKind, Need, NewTodo, Priority, Status, Todo, TodoBook, TodoOp, TodoType, TodoUpdate};
+use canvas_model::todos::{self, Actor, AddPolicy, BoardView, Ctx, LogKind, Need, NewTodo, Priority, Shown, Status, Todo, TodoBook, TodoOp, TodoType, TodoUpdate};
 use canvas_model::{notebook, report_html};
 
 use crate::model::{
@@ -137,7 +137,7 @@ impl Canvas<'_> {
     pub fn ctx(&self, now: u64) -> Ctx {
         let live: BTreeSet<String> = self.doc.nodes.iter().filter(|n| n.kind == NodeKind::Session && !self.gone(&n.id)).map(|n| n.id.clone()).collect();
         let sessions = self.doc.nodes.iter().filter(|n| n.kind == NodeKind::Session).map(|n| (n.id.clone(), n.name.clone())).collect();
-        Ctx { now, group: None, groups: self.doc.groups.iter().map(|g| (g.id.clone(), g.name.clone())).collect(), live: Some(live), sessions }
+        Ctx { now, group: None, groups: self.doc.groups.iter().map(|g| (g.id.clone(), g.name.clone())).collect(), live: Some(live), sessions, ..Default::default() }
     }
 
     /// An actor's name: a session's box name on this canvas, else its label.
@@ -222,7 +222,7 @@ fn board(view: &BoardView) -> TodoBoardItem {
 }
 
 /// The boards, the todos and what waits for you (`book`: none until the service sends it).
-pub fn overview(book: Option<&TodoBook>, canvas: &Canvas) -> TodosOverview {
+pub fn overview(book: Option<&TodoBook>, canvas: &Canvas, now: u64) -> TodosOverview {
     let Some(book) = book else {
         return TodosOverview { loaded: false, boards: Vec::new(), todos: Vec::new(), needs_you: Vec::new(), ready: Vec::new(), claimed: Vec::new(), groups: Vec::new() };
     };
@@ -230,9 +230,9 @@ pub fn overview(book: Option<&TodoBook>, canvas: &Canvas) -> TodosOverview {
     claimed.sort_by_key(|t| std::cmp::Reverse(t.claimed_by.as_ref().map_or(0, |c| c.ms)));
     TodosOverview {
         loaded: true,
-        boards: book.boards.iter().filter(|b| b.parent.is_none()).filter_map(|b| book.board_view(&b.id)).map(|v| board(&v)).collect(),
+        boards: book.boards.iter().filter(|b| b.parent.is_none()).filter_map(|b| book.board_view(&b.id, Shown::All)).map(|v| board(&v)).collect(),
         todos: book.todos.iter().map(|t| item(book, t, canvas)).collect(),
-        needs_you: book.needs_you(|s| canvas.gone(s)).into_iter().map(|n| TodoNeedItem { need: n.need.into(), todo: item(book, n.todo, canvas) }).collect(),
+        needs_you: book.needs_you(now, |s| canvas.gone(s)).into_iter().map(|n| TodoNeedItem { need: n.need.into(), todo: item(book, n.todo, canvas) }).collect(),
         ready: book.ready(None).into_iter().map(|t| t.id.clone()).collect(),
         claimed: claimed.into_iter().map(|t| t.id.clone()).collect(),
         groups: canvas
@@ -441,7 +441,7 @@ mod tests {
     #[test]
     fn the_book_becomes_boards_with_lanes_and_cards_with_their_badges() {
         let (book, doc) = (todos::demo_book(), doc());
-        let overview = overview(Some(&book), &canvas(&doc));
+        let overview = overview(Some(&book), &canvas(&doc), 5);
         assert!(overview.loaded);
         assert_eq!(overview.boards.iter().map(|b| (b.name.as_str(), b.prefix.as_str())).collect::<Vec<_>>(), [("Canvas App", "WI"), ("Decomps", "DEC")], "sub-boards are swimlanes");
         let decomps = &overview.boards[1];
@@ -482,8 +482,8 @@ mod tests {
         assert!(overview.ready.contains(&"WI-004".to_owned()) && !overview.ready.contains(&"WI-002".to_owned()));
         assert_eq!(overview.ready[0], "DEC-003", "urgent first");
         assert!(overview.claimed.contains(&"WI-002".to_owned()) && !overview.claimed.contains(&"DEC-002".to_owned()), "claimed by sessions (you are not one)");
-        assert_eq!(overview.groups, [TodoGroupCounts { group: "g-demo".into(), open: 5, in_progress: 1, proposed: 1 }]);
-        assert!(!super::overview(None, &canvas(&doc)).loaded, "an older service sends no book");
+        assert_eq!(overview.groups, [TodoGroupCounts { group: "g-demo".into(), open: 7, in_progress: 3, proposed: 1 }]);
+        assert!(!super::overview(None, &canvas(&doc), 5).loaded, "an older service sends no book");
     }
 
     #[test]
@@ -493,7 +493,7 @@ mod tests {
         assert_eq!(momentum.item.id, "WI-002");
         assert!(momentum.body_html.contains("<p>A flick keeps the canvas gliding") && momentum.body_html.contains("font:-apple-system-body"), "{}", momentum.body_html);
         assert_eq!(momentum.checklist.iter().map(|c| c.done).collect::<Vec<_>>(), [true, true, false, false]);
-        assert!(momentum.log.first().is_some_and(|l| l.note && l.by == "Momentum work" && l.text.starts_with("Glide works")), "{:?}", momentum.log);
+        assert!(momentum.log.iter().find(|l| l.text != "changed parent").is_some_and(|l| l.note && l.by == "Momentum work" && l.text.starts_with("Glide works")), "{:?}", momentum.log);
         let rename = detail(&book, "DEC-004", &canvas(&doc)).unwrap();
         assert_eq!(rename.relations, [TodoRelation { kind: "blocked by".into(), id: "DEC-003".into(), title: "Crash when a chunk header is truncated".into(), closed: false }]);
         assert!(rename.body_html.is_empty());
@@ -514,8 +514,8 @@ mod tests {
         let doc = doc();
         assert_eq!(json["op"]["blocker"].as_bool(), Some(true));
         let applied = book.apply(op, &Actor::human(), &canvas(&doc).ctx(1)).unwrap();
-        assert_eq!(applied.created.as_deref(), Some("DEC-009"));
-        assert!(book.todo("DEC-009").is_some_and(|t| t.blocker && t.board != book.find_board("Decomps").unwrap().id), "in the swimlane");
+        assert_eq!(applied.created.as_deref(), Some("DEC-010"));
+        assert!(book.todo("DEC-010").is_some_and(|t| t.blocker && t.board != book.find_board("Decomps").unwrap().id), "in the swimlane");
         let accept: serde_json::Value = serde_json::from_str(&action_json(&TodoOp::Accept { id: "WI-006".into(), status: Some(TodoStatus::Todo.into()) })).unwrap();
         assert_eq!(accept, serde_json::json!({ "action": "todos", "op": { "op": "accept", "id": "WI-006", "status": "todo" } }));
         // Live sessions: on the canvas and not stopped.

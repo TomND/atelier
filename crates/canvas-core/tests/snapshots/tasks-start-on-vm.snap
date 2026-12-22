@@ -1,12 +1,12 @@
 # tasks-start-on-vm (124x40 cells)
 ## cells (the TUI screen)
  ◆ Atelier   ◫  ✎  ☑  ◈    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ☁ VMs   ▢ Single   ?   ⏻ Quit            3 sessions
-    ☑ TASKS                      │▌                                       │┌───────────────────────────────────────────────┐
-▌☑  / filter        all types ▾  │  ╭─ Canvas App · WI ─ ◫ Canvas project ││ ▦ Canvas App · WI   ≡                         │
-                                 │  │ Proposed 1               │Backlog 1 ││ 1 of 6 done · ⚑ 1 blocked                     │
- ◷  NEEDS YOU 3                  │  │ ▌▲ WI-006                │▌¶ WI-007 ││ Groups   Canvas project                       │
-     ◇ WI-006 Show tod… proposed │  │ ▌Show todo counts on     │▌Keyboard ││ Agents   add todos directly, never close them │
- ⧉   ◇ DEC-007 Cache d… proposed │  │ ▌group chips             │▌cheat she││ Sessions start on a ☁ VM                      │
+    ☑ TASKS                      │▌1  2 Agents 10  3  4        1 ·  Show  │┌───────────────────────────────────────────────┐
+▌☑  / filter        all types ▾  │                                        ││ ▦ Canvas App · WI   ≡                         │
+                                 │  ╭─ Canvas App · WI ─ ◫ Canvas project ││ 1 of 6 done · ⚑ 1 blocked                     │
+ ◷  NEEDS YOU 3                  │  │ Proposed 1               │Backlog 1 ││ Groups   Canvas project                       │
+     ◇ WI-006 Show tod… proposed │  │ ▌▲ WI-006                │▌¶ WI-007 ││ Agents   add todos directly                   │
+ ⧉   ◇ DEC-007 Cache d… proposed │  │ ▌Show todo counts on     │▌Keyboard ││ Sessions start on a ☁ VM                      │
      ◎ WI-003 Todo b╔═ New session ════════════════════════════════════════════════════════════════════╗                   │
  ⌁                  ║                                                                                  ║                   │
     READY 3         ║  Name           WI-002 Gentle momentum when panning                              ║                   │

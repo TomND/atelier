@@ -11,7 +11,7 @@ use ratatui::style::Style;
 
 use super::book::{self, book, type_color, type_glyph};
 use super::layout::{self, Cells, Chip, Dir, Filter, Frame, Input, Target, View};
-use super::{Action, Hit};
+use super::{Action, Hit, views};
 use crate::app::App;
 use crate::input::{KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseEventKind};
 use crate::paint::{ACCENT, ATTENTION, FAINT, GRAY, GROUP_COLORS, LIGHT, MUTED, NEGATIVE, PANEL, PANEL_HI, PURPLE, ROUND, SELECT, TEXT, USER_BG, bold, fg, fill, outline, put, text_width, truncate};
@@ -30,9 +30,15 @@ pub(crate) enum Press {
     Pan { from: (u16, u16), pan: (i32, i32) },
 }
 
-/// The filter the canvas and the sidebar apply.
+/// The filter the lists and the sidebar apply.
 pub(crate) fn filter(app: &App) -> Filter<'_> {
-    Filter { text: app.tasks.filter.text.as_str(), kind: app.tasks.kind }
+    Filter { text: app.tasks.filter.text.as_str(), kind: app.tasks.kind, orphans: false, stuck: false, all: views::shown(app).is_none() }
+}
+
+/// The same on the board, which can show only the steps without a parent, or those that wait for nobody.
+pub(crate) fn board_filter(app: &App) -> Filter<'_> {
+    let filter = filter(app);
+    Filter { orphans: app.tasks.orphans && !filter.all, stuck: app.tasks.stuck && !filter.all, ..filter }
 }
 
 /// The board being moved or resized: (id, dx, dy, dw, dh) in world cells.
@@ -68,6 +74,9 @@ pub(crate) struct SceneKey {
     zoom: u8,
     filter: String,
     kind: Option<TodoType>,
+    orphans: bool,
+    stuck: bool,
+    all: bool,
     groups: BTreeMap<String, String>,
     moving: Option<(String, i32, i32, i32, i32)>,
 }
@@ -79,7 +88,7 @@ pub(crate) struct SceneKey {
 pub(crate) fn refresh_scene(app: &mut App, area: Rect) {
     let view = view(app, area);
     let key = match book(app) {
-        Some(book) => SceneKey { book: (app.tasks.book_gen, book.rev, book.todos.len(), book.boards.len()), area, zoom: view.zoom, filter: app.tasks.filter.text.clone(), kind: app.tasks.kind, groups: book::group_names(app), moving: moving(app) },
+        Some(book) => SceneKey { book: (app.tasks.book_gen, book.rev, book.todos.len(), book.boards.len()), area, zoom: view.zoom, filter: app.tasks.filter.text.clone(), kind: app.tasks.kind, orphans: board_filter(app).orphans, stuck: board_filter(app).stuck, all: board_filter(app).all, groups: book::group_names(app), moving: moving(app) },
         None => {
             app.tasks.scene = layout::Scene { view, frames: Vec::new() };
             app.tasks.scene_key = None;
@@ -90,7 +99,7 @@ pub(crate) fn refresh_scene(app: &mut App, area: Rect) {
         return;
     }
     let Some(book) = book(app) else { return };
-    let input = Input { view, filter: Filter { text: &key.filter, kind: key.kind }, groups: &key.groups, moving: key.moving.as_ref().map(|(id, dx, dy, dw, dh)| (id.as_str(), *dx, *dy, *dw, *dh)) };
+    let input = Input { view, filter: Filter { text: &key.filter, kind: key.kind, orphans: key.orphans, stuck: key.stuck, all: key.all }, groups: &key.groups, moving: key.moving.as_ref().map(|(id, dx, dy, dw, dh)| (id.as_str(), *dx, *dy, *dw, *dh)) };
     let scene = layout::layout(book, &input);
     app.tasks.scene = scene;
     app.tasks.scene_key = Some(key);
@@ -442,7 +451,7 @@ fn down(app: &mut App, button: MouseButton, at: (u16, u16)) {
     let pan = Press::Pan { from: at, pan: app.tasks.pan };
     match (button, target) {
         (MouseButton::Left, Target::Card(id)) => {
-            super::flows::show_todo(app, &id, false);
+            super::flows::select_todo(app, &id, true, false);
             app.tasks.press = Some(Press::Card { id, from: at, at, moved: false });
         }
         (MouseButton::Left, Target::Title(board)) => {
@@ -466,7 +475,7 @@ fn down(app: &mut App, button: MouseButton, at: (u16, u16)) {
         }
         (MouseButton::Left | MouseButton::Middle, _) => app.tasks.press = Some(pan),
         (MouseButton::Right, Target::Card(id)) => {
-            super::flows::show_todo(app, &id, false);
+            super::flows::select_todo(app, &id, true, false);
             super::flows::todo_menu(app, &id, at);
         }
         (MouseButton::Right, Target::Title(board) | Target::Corner(board) | Target::Chip(board, _) | Target::Frame(board) | Target::Cell { board, .. }) => super::flows::board_menu(app, &board, at),
@@ -540,7 +549,7 @@ pub(crate) fn zoom(app: &mut App, delta: i32) {
     if next == app.tasks.zoom {
         return;
     }
-    let area = app.layout.canvas;
+    let area = app.tasks.body_rect;
     let before = view(app, area);
     let (cx, cy) = (area.x as i32 + area.width as i32 / 2, area.y as i32 + area.height as i32 / 2);
     let (wx, wy) = before.to_world(cx, cy);
@@ -551,7 +560,7 @@ pub(crate) fn zoom(app: &mut App, delta: i32) {
 
 /// F: every board in view.
 pub(crate) fn fit(app: &mut App) {
-    let area = app.layout.canvas;
+    let area = app.tasks.body_rect;
     if let Some((pan, zoom)) = book(app).map(|b| layout::fit(b, area)) {
         app.tasks.pan = pan;
         app.tasks.zoom = zoom;
@@ -598,7 +607,7 @@ pub fn key(app: &mut App, key: KeyEvent) -> bool {
     }
     match key.code {
         KeyCode::Enter => match selected {
-            Some(id) => super::flows::show_todo(app, &id, true),
+            Some(id) => super::flows::select_todo(app, &id, true, true),
             None => return false,
         },
         KeyCode::Char(' ') => match selected {
@@ -681,7 +690,7 @@ fn new_todo_here(app: &mut App) {
 fn move_selection(app: &mut App, dir: Dir) {
     let next = {
         let Some(book) = book(app) else { return };
-        let filter = filter(app);
+        let filter = board_filter(app);
         let mut tops: Vec<&canvas_model::todos::Board> = book.boards.iter().filter(|b| b.parent.is_none()).collect();
         tops.sort_by_key(|b| (b.x, b.y));
         let tops: Vec<String> = tops.into_iter().map(|b| b.id.clone()).collect();
