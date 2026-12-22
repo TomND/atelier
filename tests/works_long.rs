@@ -56,10 +56,11 @@ const CORRECTED: [(&str, Again); 2] = [("an endless question after a lost state"
 
 /// Lines of "went wrong" that are true: what the month itself does causes
 /// them. (part of the text, the event that must be there, why)
-const CAUSED: [(&str, &str, &str); 6] = [
+const CAUSED: [(&str, &str, &str); 7] = [
     ("no scheduler that Atelier can use", "always", "the test forbids the scheduler of the computer"),
     ("did not run when it should", "always", "the clock jumps some hours for each part of a day, as in a sleep"),
     ("is not whole", "damage", "a file was damaged"),
+    ("factory.yaml has an error, so its last good version is used", "damage", "a file was damaged"),
     ("The last state was damaged", "damage", "a file was damaged"),
     ("no storage space", "full disk", "the disk was full"),
     ("Disk is below its floor", "full disk", "the disk was full"),
@@ -71,6 +72,7 @@ struct Seen {
     told: Vec<(&'static str, String)>,
     /// Requests with a verdict, by title: how often they were ready.
     judged: BTreeMap<String, BTreeSet<String>>,
+    home: PathBuf,
     /// Briefs by title: the ids of their reports.
     briefs: BTreeMap<String, BTreeSet<String>>,
     digests: BTreeSet<String>,
@@ -140,6 +142,9 @@ fn work(window: &mut Window, seen: &mut Seen) {
             }
             seen.questions.insert(need.title.clone());
             if need.kind == NeedKind::Review {
+                if factory.group == "todo-bot" && seen.told.iter().any(|(_, title)| *title == need.title) {
+                    println!("    a step has its own review: {}", steps_of(&seen.home, &factory.id, &need.todo));
+                }
                 seen.reviewed.insert(need.title.clone());
             }
             match need.kind {
@@ -161,6 +166,21 @@ fn work(window: &mut Window, seen: &mut Seen) {
             eprintln!("    {} was paused ({}); resume: {ok} {message}", factory.group, factory.summary);
         }
     }
+}
+
+/// A step, its request and the other steps of the request, as the book has
+/// them, and what the Keeper knows of the request.
+fn steps_of(home: &Path, factory: &str, id: &str) -> String {
+    let path = home.join("canvas-agents").join(CANVAS).join("todos").join("book.json");
+    let book: serde_json::Value = std::fs::read(path).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+    let todos = book["todos"].as_array().cloned().unwrap_or_default();
+    let parent = todos.iter().find(|one| one["id"] == id).map(|one| one["parent"].clone()).unwrap_or_default();
+    let family: Vec<_> = todos.iter().filter(|one| one["id"] == id || !parent.is_null() && (one["id"] == parent || one["parent"] == parent)).map(|one| json!([one["id"], one["level"], one["status"], one["lane"], one["created_ms"], one["parent"], one["made"]])).collect();
+    let known = match store::load::<KeeperState>(&dir(home, factory).join("state.json"), STATE_VERSION) {
+        Loaded::Good(state) => format!("{:?}", parent.as_str().and_then(|parent| state.items.get(parent))),
+        _ => "its state cannot be read".into(),
+    };
+    format!("{} {known}", json!(family))
 }
 
 const NO_STEP: &str = ": the Planner found no step";
@@ -260,18 +280,60 @@ fn twenty_days_in_one_process() {
     life(20, false);
 }
 
+/// The memory of a service that runs for weeks stays where it is: the last ten
+/// days have no more than the ten before.
+#[test]
+#[ignore = "runs for a long time: it has a job of its own"]
+fn forty_five_days_in_one_process() {
+    life(45, false);
+}
+
+/// What can hold the memory of the service: its own files say how large it is.
+fn holds(room: &Room, window: &Window) -> String {
+    let read = |path: PathBuf| std::fs::read(path).ok().and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok()).unwrap_or_default();
+    let len = |value: &serde_json::Value| value.as_array().map(Vec::len).or(value.as_object().map(serde_json::Map::len)).unwrap_or(0);
+    // The largest parts of a file: name, entries, KB.
+    let parts = |file: &serde_json::Value| {
+        let mut parts: Vec<(usize, String)> = file.as_object().into_iter().flatten().map(|(name, value)| (value.to_string().len(), format!("{name} {}", len(value)))).collect();
+        parts.sort_by(|a, b| b.cmp(a));
+        parts.iter().take(5).map(|(bytes, name)| format!("{name} ({} KB)", bytes / 1024)).collect::<Vec<_>>().join(", ")
+    };
+    let mut lines = vec![match std::fs::read_to_string(room.clock().with_extension("heap")).ok().and_then(|text| text.trim().split_once(' ').and_then(|(held, kept)| Some((held.parse::<u64>().ok()?, kept.parse::<u64>().ok()?)))) {
+        Some((held, kept)) => format!("the service holds {} KB, the C library keeps {} KB that are free", held / 1024, kept / 1024),
+        None => "what the C library keeps is not known here".into(),
+    }];
+    lines.push(format!("page now {} KB", serde_json::to_string(&window.page).unwrap().len() / 1024));
+    let home = &room.instance.home;
+    lines.push(format!("book: {}", parts(&read(home.join("canvas-agents").join(CANVAS).join("todos").join("book.json")))));
+    lines.push(format!("bus: {}", parts(&read(home.join("bus").join("state.json")))));
+    for name in ALL {
+        let dir = dir(home, &room.key(name));
+        let state = match store::load::<KeeperState>(&dir.join("state.json"), STATE_VERSION) {
+            Loaded::Good(state) => state,
+            _ => KeeperState::default(),
+        };
+        let over = state.runs.values().filter(|run| !run.active()).count();
+        lines.push(format!("{name}: {} runs that are over; {}", over, parts(&serde_json::to_value(&state).unwrap())));
+        let mut files: Vec<(u64, String)> = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|entry| Some((entry.metadata().ok().filter(|meta| meta.is_file())?.len() / 1024, entry.file_name().to_string_lossy().into_owned()))).collect();
+        files.sort_by(|a, b| b.cmp(a));
+        lines.push(format!("{name}, its files in KB: {:?}", &files[..files.len().min(5)]));
+    }
+    lines.iter().map(|line| format!("    {line}")).collect::<Vec<_>>().join("\n")
+}
+
 /// `hard`: with a kill and a damaged file each day, a long sleep and a full disk.
 fn life(days: usize, hard: bool) {
     let days: usize = std::env::var("LONG_DAYS").ok().and_then(|days| days.parse().ok()).unwrap_or(days);
     let room = Room::new(&ALL);
     let mut time = room.time();
     let mut window = room.start(&[]);
-    let mut seen = Seen::default();
+    let mut seen = Seen { home: room.instance.home.clone(), ..Seen::default() };
     seen.morning(0);
     for fault in FAULTS {
         println!("KNOWN FAULT: {}\n    {}\n    owner: {}, told {}\n    the month goes around it: {}", fault.name, fault.sequence, fault.owner, fault.told, fault.around);
     }
     ALL.iter().for_each(|name| window.approve(name));
+    let mut each: Vec<u64> = Vec::new();
     let (mut early, mut largest, begin) = (0, 0, Instant::now());
     let first = service_of(&room);
     for day in 0..days {
@@ -340,11 +402,20 @@ fn life(days: usize, hard: bool) {
         let stores: Vec<u64> = ALL.iter().map(|name| size(&dir(&room.instance.home, &room.key(name))) / 1024).collect();
         let rest: Vec<u64> = ["canvas-agents", "bus", "reports"].iter().map(|name| size(&room.instance.home.join(name)) / 1024).collect();
         println!("day {day}: {} s, {} runs, memory {} MB, CPU {} s since its start, stores {stores:?} KB, todos, bus and reports {rest:?} KB, page {} KB, book {} KB, wrong {}", begin.elapsed().as_secs(), room.starts().len(), memory / MB, usage.cpu_ms / 1000, window.largest.max(largest) / 1024, std::fs::metadata(room.instance.home.join("canvas-agents").join(CANVAS).join("todos").join("book.json")).map_or(0, |meta| meta.len() / 1024), seen.wrong.len());
+        println!("{}", holds(&room, &window));
+        each.push(memory);
         assert!(memory < early + 50 * MB || day <= 5, "the service grew from {} to {} MB", early / MB, memory / MB);
         assert!(stores.iter().all(|kb| *kb < 64 * 1024), "{stores:?}");
         // The night.
         let next = morning + DAY * (1 + time.now().saturating_sub(morning) / DAY);
         time.sleep_until(next);
+    }
+    println!("memory of each day in MB: {:?}", each.iter().map(|bytes| bytes / MB).collect::<Vec<_>>());
+    if days >= 40 && !hard {
+        let mean = |days: &[u64]| days.iter().sum::<u64>() / days.len() as u64;
+        let (before, last) = (mean(&each[days - 20..days - 10]), mean(&each[days - 10..]));
+        println!("mean of the last 10 days {} KB, of the 10 before {} KB", last / 1024, before / 1024);
+        assert!(last <= before + 3 * MB, "the memory still grows: {} KB, and {} KB in the 10 days before", last / 1024, before / 1024);
     }
     assert!(seen.unknown.is_empty(), "went wrong, and nothing that the month did causes it: {:#?}", seen.unknown);
     let again: Vec<_> = seen.questions.iter().filter(|title| title.starts_with("Merge: ") && title.ends_with("is this right?")).collect();

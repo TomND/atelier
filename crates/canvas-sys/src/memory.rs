@@ -32,6 +32,19 @@ pub fn give_back() {
     }
 }
 
+/// Bytes that this program holds now, and bytes that it freed and the C library
+/// (glibc) keeps for later. `None` elsewhere.
+pub fn heap() -> Option<(u64, u64)> {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: no preconditions; it returns plain numbers.
+        let info = unsafe { libc::mallinfo2() };
+        Some((info.uordblks as u64 + info.hblkhd as u64, info.fordblks as u64))
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    None
+}
+
 #[cfg(windows)]
 mod os {
     fn status() -> Option<windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX> {
@@ -140,6 +153,12 @@ mod tests {
         }
         if cfg!(target_os = "macos") {
             assert_eq!(super::commit_free(), None);
+        }
+        if let Some((before, _)) = super::heap() {
+            let block = std::hint::black_box(vec![1u8; 64 << 20]);
+            // Other tests free their own small blocks meanwhile.
+            assert!(super::heap().unwrap().0 > before + (32 << 20));
+            drop(block);
         }
     }
 }

@@ -109,12 +109,13 @@ fn run<U: Ui>(instance: &Instance, folder: &Path, canvas: &Path, args: &[String]
     ui.send(b"List the birthdays")?;
     ui.wait("the request in the line", SECS, |t| t.contains("List the birthdays"))?;
     ui.send(b"\r")?;
-    // The loop's proposal can stand there too: the finished step has its verdict buttons.
+    // The loop's proposal can stand there too. The request has one step, so the
+    // person judges the request alone.
     let (x, y) = ui.locate("Needs you", SIDEBAR)?;
     ui.click(x + 1, y)?;
-    ui.wait("the finished step", WORK, |t| t.contains("REVIEW List the birthdays"))?;
-    press(&mut ui, "REVIEW List the birthdays", CANVAS, "the verdict", |t| t.contains("Good]") && t.contains("Not right]") && t.contains("Proof: file: results/") && t.contains("Open]"))?;
-    press(&mut ui, "Good]", CANVAS, "the end of the review", |t| !t.contains("REVIEW List the birthdays"))?;
+    ui.wait("the finished request", WORK, |t| t.contains("READY FOR YOU") && t.contains("List the birthdays"))?;
+    press(&mut ui, "List the birthdays", CANVAS, "the verdict", |t| t.contains("Good]") && t.contains("Not right]") && t.contains("Proof: file: results/") && t.contains("Open]"))?;
+    press(&mut ui, "Good]", CANVAS, "the end of the review", |t| !t.contains("READY FOR YOU"))?;
     let results = folder.join("results");
     ensure!(std::fs::read_dir(&results).is_ok_and(|dir| dir.count() >= 1), "no result in {}", results.display());
 

@@ -653,7 +653,7 @@ atelier todo prime                                              the group's todo
 ```
 
 The bus lives in `~/.atelier/bus/` (`inbox/`, `routing.json`,
-`state.json`, `log.jsonl`). The service keeps running while passive sessions
+`state.json`, `log.jsonl`, moved to `log.jsonl.old` beyond 5 MB). The service keeps running while passive sessions
 have schedules or pending work.
 
 ## Canvas-wide passive agents and skills

@@ -152,7 +152,10 @@ file can be written: the disk is full. `tests/works_long.rs` uses it for the
 three example factories, in jobs of their own in `ci.yml` (`[month]` in a commit
 message runs them for a `factory-*` branch): `thirty_days` has a kill and a
 damaged file each day, a sleep of three days and a full disk;
-`twenty_days_in_one_process` has none of these and looks at the memory. A fault
+`twenty_days_in_one_process` (Windows) and `forty_five_days_in_one_process`
+(Linux) have none of these and look at the memory: each day prints what holds
+it, and the last ten of the 45 days may have at most 3 MB more than the ten
+before. A fault
 that is known and not corrected yet stands in `FAULTS` there, with its sequence
 and owner; the month is a proof only while that list is empty. `LONG_DAYS=2 cargo
 test --test works_long thirty_days -- --ignored --nocapture` is a short look.

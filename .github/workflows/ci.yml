@@ -457,8 +457,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-24.04]
-        life: [thirty_days, twenty_days_in_one_process]
+        include:
+          - { os: windows-latest, life: thirty_days }
+          - { os: ubuntu-24.04, life: thirty_days }
+          - { os: windows-latest, life: twenty_days_in_one_process }
+          - { os: ubuntu-24.04, life: forty_five_days_in_one_process }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     steps:

@@ -97,6 +97,7 @@ pub(super) fn run(shared: Arc<Shared>) {
             Err(_) => {
                 host.tick();
                 next = Instant::now() + canvas_common::clock::wait(TICK);
+                canvas_common::clock::note("heap", || canvas_sys::memory::heap().map_or_else(String::new, |(held, kept)| format!("{held} {kept}\n")));
                 None
             }
         }));
