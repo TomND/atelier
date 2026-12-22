@@ -1,1 +1,383 @@
-//! (its task fills it)
+//! The rules of asks: who asks, who answers, and when the factory may take the
+//! default itself because the owner is away.
+
+use std::collections::BTreeMap;
+
+use crate::todos::Actor;
+use crate::works::{Ask, AskAnswer, NewAsk};
+
+use super::lanes::{LaneHint, Seen, hard_limit};
+use super::standing::{Standing, covers};
+use super::{Clock, MIN, is_person};
+
+/// A default needs at least this time.
+pub const MIN_DEFAULT_MS: u64 = 30 * MIN;
+/// Answered and withdrawn asks that are kept.
+const MAX_ANSWERED: usize = 200;
+/// Things that only a person decides, however long it takes (`NewAsk::about`,
+/// alone or before a `:`).
+const NEVER: [&str; 7] = ["trust", "standing", "freedom", "lane", "money", "rights", "rules"];
+
+data! {
+    /// The asks of one factory (`asks.json`).
+    pub struct Asks {
+        /// Oldest first.
+        pub list: Vec<Ask>,
+        pub next: u64,
+        /// Ask → active time when it was first seen.
+        pub seen: BTreeMap<String, u64>,
+    }
+
+    /// What the rules of the absence look at.
+    pub struct AwayFacts {
+        /// By ask: what its work is about. An ask with work and without an
+        /// entry is not taken.
+        pub hints: BTreeMap<String, LaneHint>,
+        pub standing: Vec<Standing>,
+    }
+
+    /// "Taken by the factory": never an answer of a person.
+    pub struct Taken {
+        pub ask: String,
+        pub choice: u8,
+        /// The standing approval that allowed it.
+        pub by_approval: Option<String>,
+    }
+}
+
+impl Asks {
+    pub fn get(&self, id: &str) -> Option<&Ask> {
+        self.list.iter().find(|a| a.id == id)
+    }
+
+    fn open_mut(&mut self, id: &str) -> Result<&mut Ask, String> {
+        let ask = self.list.iter_mut().find(|a| a.id == id).ok_or_else(|| format!("there is no ask {id}"))?;
+        if ask.withdrawn {
+            return Err("the ask was taken back".into());
+        }
+        if ask.answer.is_some() {
+            return Err("it has an answer already".into());
+        }
+        Ok(ask)
+    }
+
+    /// The newest ask with this key.
+    pub fn by_key(&self, key: &str) -> Option<&Ask> {
+        self.list.iter().rev().find(|a| a.new.key == key)
+    }
+
+    /// Adds an ask, or counts an equal one of the same asker. Returns its id.
+    pub fn add(&mut self, new: NewAsk, by: &Actor, clock: &Clock) -> Result<String, String> {
+        new.validate()?;
+        let by = by.label();
+        if !new.key.is_empty()
+            && let Some(old) = self.list.iter_mut().find(|a| a.new.key == new.key && a.by == by && is_open(a))
+        {
+            old.times = old.times.saturating_add(1);
+            // Its author gave the default when it asked, or not at all.
+            let same = NewAsk { default_choice: old.new.default_choice, default_after_ms: old.new.default_after_ms, ..new };
+            if same != old.new {
+                // Another text: the default was for the old one.
+                old.new = NewAsk { default_choice: None, default_after_ms: 0, ..same };
+                old.rev += 1;
+            }
+            return Ok(old.id.clone());
+        }
+        self.next += 1;
+        let id = format!("q{}", self.next);
+        self.list.push(Ask { id: id.clone(), rev: 1, new, by, at_ms: clock.wall_ms, times: 1, answer: None, withdrawn: false });
+        self.prune();
+        Ok(id)
+    }
+
+    fn prune(&mut self) {
+        let mut over = self.list.iter().filter(|a| !is_open(a)).count().saturating_sub(MAX_ANSWERED);
+        self.list.retain(|a| {
+            let drop = over > 0 && !is_open(a);
+            over -= usize::from(drop);
+            !drop
+        });
+        let Asks { list, seen, .. } = self;
+        seen.retain(|id, _| list.iter().any(|a| a.id == *id && is_open(a)));
+    }
+
+    /// Only a person answers, once, and what the person saw (`rev`).
+    pub fn answer(&mut self, id: &str, rev: u64, choice: Option<u8>, note: &str, by: &Actor, now_ms: u64) -> Result<AskAnswer, String> {
+        if !is_person(by) {
+            return Err("only a person answers an ask".into());
+        }
+        let ask = self.open_mut(id)?;
+        if ask.rev != rev {
+            return Err("the ask changed after you saw it: look at it again".into());
+        }
+        if choice.is_some_and(|c| usize::from(c) >= ask.new.choices.len().max(1)) {
+            return Err("that is not one of the choices".into());
+        }
+        if choice.is_none() && note.trim().is_empty() {
+            return Err("an answer needs a choice or a text".into());
+        }
+        let answer = AskAnswer { choice, text: super::cut(note, 2_000), by: by.label(), at_ms: now_ms, taken: false };
+        ask.answer = Some(answer.clone());
+        self.prune();
+        Ok(answer)
+    }
+
+    /// The asker takes it back.
+    pub fn withdraw(&mut self, id: &str, by: &Actor) -> Result<(), String> {
+        let ask = self.open_mut(id)?;
+        if ask.by != by.label() && !is_person(by) {
+            return Err("only the asker takes an ask back".into());
+        }
+        ask.withdrawn = true;
+        Ok(())
+    }
+
+    /// A person takes an answer back, also one that the factory took. The
+    /// factory never takes it a second time.
+    pub fn reopen(&mut self, id: &str, by: &Actor) -> Result<(), String> {
+        if !is_person(by) {
+            return Err("only a person opens an ask again".into());
+        }
+        let ask = self.list.iter_mut().find(|a| a.id == id && a.answer.is_some()).ok_or("there is no answer to take back")?;
+        ask.answer = None;
+        ask.rev += 1;
+        (ask.new.default_choice, ask.new.default_after_ms) = (None, 0);
+        Ok(())
+    }
+
+    /// Takes the defaults that may be taken now. The time counts on the wall
+    /// clock and on active time, so neither sleep nor a clock change is the
+    /// owner's time.
+    pub fn take_defaults(&mut self, away: &AwayFacts, clock: &Clock, active_ms: u64) -> Vec<Taken> {
+        let mut taken = Vec::new();
+        for n in 0..self.list.len() {
+            if !is_open(&self.list[n]) {
+                continue;
+            }
+            let ask = &self.list[n];
+            let since = *self.seen.entry(ask.id.clone()).or_insert(active_ms);
+            let (Some(choice), after) = (ask.new.default_choice, ask.new.default_after_ms) else { continue };
+            let waited = after >= MIN_DEFAULT_MS && clock.wall_ms >= ask.at_ms.saturating_add(after) && active_ms.saturating_sub(since) >= after;
+            let about = ask.new.about.split(':').next().unwrap_or_default().trim().to_lowercase();
+            if !waited || NEVER.contains(&about.as_str()) || usize::from(choice) >= ask.new.choices.len() {
+                continue;
+            }
+            let hint = match away.hints.get(&ask.id) {
+                Some(hint) => hint.clone(),
+                None if ask.new.todo.is_empty() => LaneHint::default(),
+                None => continue,
+            };
+            let approval = hint.action.as_ref().and_then(|action| covers(&away.standing, action, "", clock));
+            if hard_limit(&[&hint], &Seen::default(), approval).is_some() || !(ask.new.undo || approval.is_some()) {
+                continue;
+            }
+            let taken_one = Taken { ask: ask.id.clone(), choice, by_approval: approval.map(|a| a.id.clone()) };
+            self.apply(&taken_one, clock.wall_ms);
+            taken.push(taken_one);
+        }
+        taken
+    }
+
+    /// Writes a default as taken; `false`: a person was faster.
+    pub fn apply(&mut self, taken: &Taken, now_ms: u64) -> bool {
+        match self.open_mut(&taken.ask) {
+            Ok(ask) => {
+                ask.answer = Some(AskAnswer { choice: Some(taken.choice), text: "taken by the factory".into(), by: "factory".into(), at_ms: now_ms, taken: true });
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+pub fn is_open(ask: &Ask) -> bool {
+    ask.answer.is_none() && !ask.withdrawn
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::standing::{StandingAction, grant, propose};
+    use super::super::{DAY, HOUR};
+    use super::*;
+    use crate::works::AskKind;
+
+    const NOW: u64 = 1_800_000_000_000;
+
+    fn at(wall_ms: u64) -> Clock {
+        Clock { wall_ms, ..Clock::default() }
+    }
+
+    fn new(key: &str, title: &str) -> NewAsk {
+        NewAsk { key: key.into(), kind: AskKind::Decide, title: title.into(), choices: vec!["Yes".into(), "No".into()], ..NewAsk::default() }
+    }
+
+    fn publish(place: &str) -> StandingAction {
+        StandingAction::Publish { place: place.into() }
+    }
+
+    #[derive(Clone)]
+    struct Case {
+        default: Option<u8>,
+        after: u64,
+        undo: bool,
+        hint: LaneHint,
+        approval: Option<StandingAction>,
+        wall: u64,
+        active: u64,
+        about: &'static str,
+        answered: bool,
+    }
+
+    impl Case {
+        fn run(&self) -> (Vec<Taken>, Asks) {
+            let mut asks = Asks::default();
+            let ask = NewAsk { default_choice: self.default, default_after_ms: self.default.map_or(0, |_| self.after), undo: self.undo, about: self.about.into(), todo: "A".into(), ..new("", "Which one?") };
+            let id = asks.add(ask, &Actor::agent("s1", ""), &at(NOW)).unwrap();
+            let mut standing = Vec::new();
+            if let Some(action) = &self.approval {
+                propose(&mut standing, action.clone(), vec![], "", &Actor::human()).unwrap();
+                grant(&mut standing, "s1", 1, NOW + 9 * DAY, &Actor::human(), NOW).unwrap();
+            }
+            let away = AwayFacts { hints: [(id.clone(), self.hint.clone())].into(), standing };
+            assert_eq!(asks.take_defaults(&away, &at(NOW), 1_000), []);
+            if self.answered {
+                asks.answer(&id, 1, Some(1), "", &Actor::human(), NOW).unwrap();
+            }
+            let wall = if self.wall == 0 { NOW - DAY } else { NOW + self.wall };
+            (asks.take_defaults(&away, &at(wall), 1_000 + self.active), asks)
+        }
+
+        fn taken(&self) -> bool {
+            self.run().0.len() == 1
+        }
+    }
+
+    fn ok() -> Case {
+        Case { default: Some(0), after: 30 * MIN, undo: true, hint: LaneHint::default(), approval: None, wall: 30 * MIN, active: 30 * MIN, about: "", answered: false }
+    }
+
+    #[test]
+    fn a_default_is_taken_only_when_all_conditions_are_true() {
+        assert!(ok().taken());
+        for (why, case) in [
+            ("no default of the author", Case { default: None, ..ok() }),
+            ("too short", Case { after: 29 * MIN, ..ok() }),
+            ("cannot be undone", Case { undo: false, ..ok() }),
+            ("publishes, with no approval", Case { hint: LaneHint { publishes: true, ..LaneHint::default() }, ..ok() }),
+            ("money, with an approval of something", Case { hint: LaneHint { money: true, action: Some(publish("site")), ..LaneHint::default() }, approval: Some(publish("site")), ..ok() }),
+            ("about trust", Case { about: "trust", ..ok() }),
+            ("about a standing approval", Case { about: "standing:s1", ..ok() }),
+            ("about freedom", Case { about: "freedom:links", ..ok() }),
+            ("the computer slept", Case { wall: 9 * HOUR, active: MIN, ..ok() }),
+            ("the clock went back", Case { wall: 0, active: HOUR, ..ok() }),
+            ("answered", Case { answered: true, ..ok() }),
+        ] {
+            assert!(!case.taken(), "{why}");
+        }
+    }
+
+    #[test]
+    fn an_approval_of_the_place_allows_what_cannot_be_undone() {
+        let hint = |place: &str| LaneHint { publishes: true, action: Some(publish(place)), ..LaneHint::default() };
+        let case = Case { undo: false, hint: hint("site"), approval: Some(publish("site")), ..ok() };
+        assert_eq!(case.run().0[0].by_approval.as_deref(), Some("s1"));
+        assert!(!Case { hint: hint("shop"), ..case }.taken(), "another place");
+    }
+
+    #[test]
+    fn taken_is_not_answered() {
+        let (_, asks) = ok().run();
+        let answer = asks.list[0].answer.clone().unwrap();
+        assert_eq!((answer.taken, answer.by.as_str(), answer.text.as_str()), (true, "factory", "taken by the factory"));
+    }
+
+    #[test]
+    fn the_owner_wins_in_the_same_tick() {
+        let (taken, mut asks) = ok().run();
+        asks.list[0].answer = None;
+        asks.answer("q1", 1, Some(1), "", &Actor::human(), NOW).unwrap();
+        assert!(!asks.apply(&taken[0], NOW));
+        assert_eq!(asks.list[0].answer.as_ref().unwrap().choice, Some(1));
+    }
+
+    #[test]
+    fn only_the_author_gives_a_default_and_only_at_the_start() {
+        let mut asks = Asks::default();
+        let agent = Actor::agent("s1", "");
+        asks.add(new("k", "Which?"), &agent, &at(NOW)).unwrap();
+        let with = |title: &str| NewAsk { default_choice: Some(0), default_after_ms: HOUR, ..new("k", title) };
+        asks.add(with("Which?"), &agent, &at(NOW)).unwrap();
+        assert_eq!((asks.list[0].new.default_choice, asks.list[0].rev, asks.list[0].times), (None, 1, 2));
+        asks.add(with("Which?"), &Actor::agent("s2", ""), &at(NOW)).unwrap();
+        assert_eq!((asks.list.len(), asks.list[0].new.default_choice), (2, None), "another asker has its own ask");
+        asks.add(NewAsk { title: "Other?".into(), ..with("") }, &Actor::agent("s2", ""), &at(NOW)).unwrap();
+        assert_eq!((asks.list[1].rev, asks.list[1].new.default_choice), (2, None), "a new text loses the default of the old one");
+    }
+
+    #[test]
+    fn a_taken_default_can_be_taken_back() {
+        let (_, mut asks) = ok().run();
+        assert!(asks.reopen("q1", &Actor::bot("factory")).is_err());
+        asks.reopen("q1", &Actor::human()).unwrap();
+        assert!(is_open(&asks.list[0]));
+        assert_eq!(asks.take_defaults(&AwayFacts::default(), &at(NOW + DAY), 9 * DAY), [], "and it is not taken again");
+    }
+
+    #[test]
+    fn only_a_person_answers() {
+        let mut asks = Asks::default();
+        asks.add(new("", "Which?"), &Actor::agent("s1", ""), &at(NOW)).unwrap();
+        for by in [Actor::agent("s1", ""), Actor::bot("factory"), Actor { session: Some("s1".into()), ..Actor::human() }] {
+            assert!(asks.answer("q1", 1, Some(0), "", &by, NOW).unwrap_err().contains("person"));
+        }
+        assert!(asks.answer("q1", 1, Some(2), "", &Actor::human(), NOW).is_err(), "not a choice");
+        assert!(asks.answer("q1", 1, None, " ", &Actor::human(), NOW).is_err(), "nothing");
+        assert!(asks.answer("q1", 1, None, "Neither: wait.", &Actor::human(), NOW).is_ok());
+    }
+
+    #[test]
+    fn an_answer_to_an_old_revision_is_refused() {
+        let mut asks = Asks::default();
+        for title in ["Which?", "Which one?"] {
+            asks.add(new("k", title), &Actor::agent("s1", ""), &at(NOW)).unwrap();
+        }
+        assert!(asks.answer("q1", 1, Some(0), "", &Actor::human(), NOW).is_err());
+        assert!(asks.answer("q1", 2, Some(0), "", &Actor::human(), NOW).is_ok());
+    }
+
+    #[test]
+    fn the_second_answer_is_refused_and_the_first_stays() {
+        let mut asks = Asks::default();
+        asks.add(new("", "Which?"), &Actor::agent("s1", ""), &at(NOW)).unwrap();
+        asks.answer("q1", 1, Some(0), "", &Actor::human(), NOW).unwrap();
+        assert!(asks.answer("q1", 1, Some(1), "", &Actor::human(), NOW).is_err());
+        assert_eq!(asks.list[0].answer.as_ref().unwrap().choice, Some(0));
+    }
+
+    #[test]
+    fn an_equal_key_folds() {
+        let mut asks = Asks::default();
+        let agent = Actor::agent("s1", "");
+        let add = |asks: &mut Asks, key: &str, title: &str| asks.add(new(key, title), &agent, &at(NOW)).unwrap();
+        assert_eq!((add(&mut asks, "k", "A?"), add(&mut asks, "k", "A?")), ("q1".into(), "q1".into()));
+        assert_eq!((asks.list[0].times, asks.list[0].rev), (2, 1));
+        add(&mut asks, "k", "B?");
+        assert_eq!((asks.list[0].times, asks.list[0].rev), (3, 2), "another text");
+        assert_ne!(add(&mut asks, "", "A?"), add(&mut asks, "", "A?"), "an empty key never folds");
+        asks.answer("q1", 2, Some(0), "", &Actor::human(), NOW).unwrap();
+        assert_eq!(add(&mut asks, "k", "B?"), "q4", "an answered ask is another one");
+        assert_eq!(asks.by_key("k").unwrap().id, "q4");
+    }
+
+    #[test]
+    fn answered_asks_have_a_limit_and_open_ones_stay() {
+        let mut asks = Asks::default();
+        for n in 1..=250 {
+            let id = asks.add(new("", "Which?"), &Actor::agent("s1", ""), &at(NOW)).unwrap();
+            if n > 1 {
+                asks.answer(&id, 1, Some(0), "", &Actor::human(), NOW).unwrap();
+            }
+        }
+        assert_eq!((asks.list.len(), asks.list[0].id.as_str()), (201, "q1"), "the ask of an ended run stays");
+    }
+}
