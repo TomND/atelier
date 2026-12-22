@@ -393,6 +393,10 @@ mod tests {
         assert_eq!(book, before);
         assert!(knows(&book, "g1", "r7:steps") && !knows(&book, "g2", "r7:steps") && !knows(&book, "g1", "r7"));
         assert_eq!((last_run(&book, "g1"), last_run(&book, "g2")), (9, 0));
+        // The second try of steps that were refused has the run in its key too.
+        add_steps(&mut book, "g1", "r12:steps:again:1800000000000", &step("Three"), false, "planner", NOW).unwrap();
+        assert_eq!(last_run(&book, "g1"), 12);
+        book.todos.retain(|todo| todo.title != "Three");
         // Also when the keys are gone: the steps say who made them.
         book.applied.clear();
         assert_eq!(last_run(&book, "g1"), 7);
