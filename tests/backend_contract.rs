@@ -436,7 +436,7 @@ fn todo_changes_from_every_client_reach_the_book_they_were_made_on() {
     let home = &service.instance.home;
     let command = |session: &str, name: &str| {
         let caller = canvas_agents::todos_cli::Caller { session: session.into(), bot: String::new() };
-        canvas_agents::todos_cli::execute(home, &["add", name], &[("board".into(), "Named".into())], &[], &caller, &mut std::io::empty())
+        canvas_agents::todos_cli::execute(home, &["add", name], &[("board".into(), "Named".into()), ("type".into(), "bug".into())], &[], &caller, &mut std::io::empty())
     };
     command("", "By you").unwrap();
     command("s2", "By a session").unwrap();
