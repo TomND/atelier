@@ -776,7 +776,7 @@ fn an_old_page_offers_nothing_that_acts() {
         go(&mut app, screen_, "");
         let acting: Vec<_> = app.works.drawn.buttons.iter().filter(|(a, _)| a.acts() && !matches!(a, Action::Control(_) | Action::StopNow(_))).cloned().collect();
         assert!(acting.is_empty(), "{screen_:?}: {acting:?}");
-        assert!(screen(&mut app, 120, 40).contains("The Keeper does not answer"), "{screen_:?}");
+        assert!(screen(&mut app, 120, 40).contains("The factory has not answered for 6 minutes."), "{screen_:?}");
     }
     assert!(ops(&sent).is_empty());
 }

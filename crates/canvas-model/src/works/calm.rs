@@ -29,6 +29,17 @@ pub enum News {
     Unknown,
 }
 
+/// "6 minutes", "1 hour".
+fn long_age(ms: u64) -> String {
+    let (n, unit) = match ms / 1000 {
+        s @ 0..=59 => (s, "second"),
+        s @ 60..=3599 => (s / 60, "minute"),
+        s @ 3600..=86_399 => (s / 3600, "hour"),
+        s => (s / 86_400, "day"),
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
 /// How new `page` is at `now` (the service's clock).
 pub fn news(page: &FactoryPage, now: u64) -> News {
     match page.fresh {
@@ -257,7 +268,7 @@ pub fn calm(page: &FactoryPage, now: u64) -> Calm {
     let news = news(page, now);
     let fixed = match news {
         News::Old { since_ms } => Some(format!("? Status is old. The last news is {} old.", format_age(0, since_ms))),
-        News::Late { since_ms } => Some(format!("! The Keeper does not answer since {}.", format_age(0, since_ms))),
+        News::Late { since_ms } => Some(format!("! The factory has not answered for {}.", long_age(since_ms))),
         News::Unknown => Some("? The age of this status is not known.".to_owned()),
         News::Fresh if page.emergency => Some("! The emergency stop is on.".to_owned()),
         News::Fresh => match page.state {
@@ -462,7 +473,7 @@ mod tests {
         };
         let of = |headline: &str, sub: &str| (headline.to_owned(), sub.to_owned());
         assert_eq!(head(&|p| { busy(p); p.fresh = Fresh::At { ms: 7_180_000, old_after_ms: 900_000 }; }), of("? Status is old. The last news is 47m old.", ""));
-        assert_eq!(head(&|p| { busy(p); p.health.links = vec![LinkView { name: "keeper".into(), seen_ms: 9_640_000, old_after_ms: 120_000, ..Default::default() }]; }), of("! The Keeper does not answer since 6m.", ""));
+        assert_eq!(head(&|p| { busy(p); p.health.links = vec![LinkView { name: "keeper".into(), seen_ms: 9_640_000, old_after_ms: 120_000, ..Default::default() }]; }), of("! The factory has not answered for 6 minutes.", ""));
         assert_eq!(head(&|p| { busy(p); p.fresh = Fresh::At { ms: 99_000_000, old_after_ms: 900_000 }; }), of("? The age of this status is not known.", ""));
         let ready = "3 of your notes are ready to try.";
         assert_eq!(head(&|p| { busy(p); p.emergency = true; }), of("! The emergency stop is on.", ready));

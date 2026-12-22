@@ -129,7 +129,7 @@ fn handled(app: &App, page: &FactoryPage, width: u16) -> Rows {
     }
     rows.gap();
     rows.heading("WHO DECIDES?", None, None);
-    for (what, who) in [("A repair with a test, easy to undo", "it does it"), ("Look or feel, inside your goal", "you try it"), ("New, money, delete, publish", "it asks you")] {
+    for (what, who) in [("A repair with a test, easy to undo", "it does it"), ("You must judge the result, inside your goal", "it does it, then you try it"), ("New, money, delete, publish", "it asks you")] {
         rows.item(Item { text: what.into(), right: who.into(), ..Item::default() });
     }
     rows.text("These limits are fixed for money, deletion and publishing.", fg(MUTED));
