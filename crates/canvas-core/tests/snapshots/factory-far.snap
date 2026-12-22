@@ -1,0 +1,64 @@
+# factory-far (150x40 cells)
+## cells (the TUI screen)
+ ◆ Atelier   ◫  ✎  ☑  ◈    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   Show all nodes   −   +   F   ?   ⏻ Quit                 6 sessions
+    SESSIONS                     │▌
+▌▤  / filter…                    │ ┌╌ ▣ Paint app · 4  ✎+ ╌ ☑+ ╌╌┐  ┌╌ ▣ Op… ✎+ ╌╌┐·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                 │ ╎ ◆ 3 need you                ╎  ╎○1           ╎
+ ◷  ▾ ▣ Paint app              4 │ ╎ Write 2/2 · Check 1/1       ╎  ╎             ╎·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+      ◧ Set folder…              │ ╎ 2 goals · 3 runs            ╎  ╎             ╎
+ ⧉    ⟲ Passive: none · + add…   │ ╎ ✓ 1 on time · ◔ 1 late      ╎  ╎             ╎·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+      ■ Lead                     │ ╎ ○ 4 quiet                   ╎  ╎             ╎
+ ⌁    ■ Writer                   │ ╎ ▶ running · 2m              ╎  ╎             ╎·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+      ■ Tester                   │ └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘  └╌╌╌╌╌╌╌╌╌╌╌╌╌┘
+ ✦    ■ Notes                    │ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+    ▾ ▣ Operations             1 │
+ ◈    ◧ Set folder…              │ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·■Loose  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+      ⟲ Passive: none · + add…   │
+ ⇄    ■ Shell                    │ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+    ── Ungrouped (1)             │
+ ≡  ■ Loose                      │ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                 │
+ ✉                               │ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                 │
+                                 │ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                 │
+                                 │ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                 │
+                                 │ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                 │
+                                 │ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                 │
+                                 │ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                 │
+                                 │ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                 │
+                                 │ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                 │
+                                 │ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                 │
+                                 │ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+                                 │
+                                 │ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+ click view · double-click/Enter start · ] [ or Ctrl+F6 recent · drag move · empty-drag pan · Shift/right-drag select · wheel pan · Alt+wheel zoom ·…
+## gpu view model
+view cursor=none modal=none banner=None
+canvas area=34,1 116x38 origin=-4,-4 scale=0.25 grid=true tick=0 empty=false
+group g-paint "Paint app" icon=▣ members=4 rect=0,0 124x34 color=#56b4e9 style=[fg #56b4e9 +DIM] selected=false drop_target=false automations=false folder=false
+  chip " ⟲+ " action=Visual(GroupPassives("g-paint")) rect=56,0 16x4 fixed=true lit=false
+  chip " ✎+ " action=Notebook(LinkFolder("g-paint")) rect=76,0 16x4 fixed=true lit=false
+  chip " ☑+ " action=Tasks(LinkBoards("g-paint")) rect=96,0 16x4 fixed=true lit=false
+group g-ops "Operations" icon=▣ members=1 rect=132,0 60x34 color=#56b4e9 style=[fg #56b4e9 +DIM] selected=false drop_target=false automations=false folder=false
+  chip " ✎+ " action=Notebook(LinkFolder("g-ops")) rect=164,0 16x4 fixed=true lit=false
+card g-paint Tile rect=0,0 124x34
+  row "◆ 3 need you" action=Some(OpenWorks { factory: "paint", target: None })
+  row "Write 2/2 · Check 1/1" action=Some(OpenWorks { factory: "paint", target: None })
+  row "2 goals · 3 runs" action=Some(OpenWorks { factory: "paint", target: None })
+  row "✓ 1 on time · ◔ 1 late" action=Some(OpenWorks { factory: "paint", target: Loop { id: "ideas" } })
+  row "○ 4 quiet" action=None
+  row "▶ running · 2m" action=Some(OpenWorks { factory: "paint", target: None })
+card g-ops Tile rect=132,0 60x34
+  row "○1" action=None
+box Loose Session rect=136,40 30x4 prefix="" name="Loose"
+  status=Stopped icon="■" label="stopped" line="■ stopped" subtitle="canvas" elsewhere=false every=None mailbox=0
+  border=Round border_style=[fg #c9d1d9 +DIM] fill=#161b22 attention=none name_style=[fg #c9d1d9] line_style=[fg #585e66]
+  selected=false focused_term=false active=false

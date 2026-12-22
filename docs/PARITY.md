@@ -215,7 +215,7 @@ end without a window.
 | G4 | **Several windows.** Ctrl+Shift+N or the toolbar's ⧉ opens another window on the same canvas: its own `App`, connection and view preferences; the service's document sync keeps them consistent; the process ends with its last window | `second_window_rename_sync`: a rename in window 1 appears in window 2; closing window 2 leaves window 1 | ✓ |
 | — | **Pasted screenshots** are shown as a thumbnail with their size for 5 s (the agent attaches the image itself) | row 15 | ✓ |
 
-## Canvas visuals (rows V1–V6)
+## Canvas visuals (rows V1–V7)
 
 Both front ends have these features (the TUI draws them as characters and
 switches without animation; the ViewModel snapshot tests `dusty-sessions`,
@@ -233,6 +233,7 @@ fixed-size chips) have these checks, on a separate canvas of the sandbox
 | V4 | **Group chips at any zoom (⟲ passive, ✎ notes, ☑ todos); sidebar folder and passive rows** | `chips_low_zoom_and_sidebar`: the sidebar lists the folder (◧) and the passive session (⟲); at 25 % the title row has fixed-size chips, the ✎ notes chip among them (the group has a folder); ⟲ 1 opens the group's passive panel (“Passive sessions of “Visual group””, the session, canvas-wide agents apart) and its Watcher row the session's panel (no session starts) | ✓ |
 | V5 | **Group files in remote mode** (`--remote loopback`) | `remote_group_files_in_canvas`: the group panel's *◧ Open AI docs* opens the canvas's folder browser with the folder's files (the title's ✎ Notes chip, which replaced the ◧ / ◨ folder chips, opens the Notebook: row 48b); a click on `notes.md` shows it in the read-only viewer; the passive panel's *Rules* shows the rules in the viewer; the service log shows no Explorer or program opened for the client | ✓ |
 | V6 | **Where a group's passive sessions are, in remote mode** (`--remote loopback`; WI-021) | `remote_group_passive_sessions`: the sidebar's “⟲ Passive sessions 1” row opens the group's passive panel (title with the count, “They belong to this group”, the session with its state and *Run now* / *Pause*, “Canvas-wide agents · 0” apart); the title chip (“⟲ 1 passive”, or compact “⟲ 1”) opens the same panel; *Open* shows the session's panel (with *Group's passive*); no session starts. Row 25 creates its passive session from the empty group's ⟲ + passive chip: the panel's empty state (“No passive sessions in this group yet”) and *+ Create a passive session for this group…*, then the chip reads ⟲ 1 | ✓ |
+| V7 | **Levels of the canvas** (near, middle, far; design §11) | `canvas_levels`: with an invented factory the group is a frame from the middle (its run and finished work are named, its boxes are not drawn) and a tile from far; near has its boxes and no card; `L` locks what shows and holds while the zoom changes; a double-click on the tile goes in, opens no dialog and starts nothing | not run yet |
 
 ## Last run
 

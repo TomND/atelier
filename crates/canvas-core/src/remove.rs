@@ -13,6 +13,9 @@ use crate::doc::{Node, NodeKind};
 use crate::protocol::ClientMsg;
 use crate::undo::Undo;
 
+/// Boxes that the question names, of those that are not drawn.
+const NAMED: usize = 8;
+
 /// What removing a set of boxes does.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RemovePlan {
@@ -52,6 +55,15 @@ impl App {
         let mut body = vec![format!("{count} box(es) leave the canvas; their history and conversations are kept (nothing is deleted).")];
         if running > 0 {
             body.push(format!("{running} running session{} kept: stop {} first.", if running == 1 { "" } else { "s" }, if running == 1 { "it" } else { "them" }));
+        }
+        // What a tile or frame stands for is not drawn: named here.
+        let unseen = self.unseen(&plan.remove);
+        if !unseen.is_empty() {
+            let mut names: Vec<String> = unseen.iter().take(NAMED).filter_map(|id| self.doc.node(id)).map(|n| crate::paint::truncate(&n.name, 40)).collect();
+            if unseen.len() > NAMED {
+                names.push(format!("+{} more", unseen.len() - NAMED));
+            }
+            body.push(format!("Not drawn at this distance: {}.", names.join(", ")));
         }
         body.push("Subagent boxes go with their session; subsessions stay, unlinked.".into());
         body.push("Ctrl+Z restores them.".into());

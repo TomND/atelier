@@ -265,11 +265,15 @@ pub struct UiPrefs {
     /// ones too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hide_subagents: bool,
+    /// The distance this window's canvas is locked to (`near`, `middle`,
+    /// `far`); none, or a word this version does not know: it follows the zoom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level_lock: Option<String>,
 }
 
 impl Default for UiPrefs {
     fn default() -> Self {
-        Self { sidebar_width: 30, sidebar_visible: true, terminal_percent: 55, tiled: false, collapsed: Vec::new(), hide_subsessions: false, hide_subagents: false }
+        Self { sidebar_width: 30, sidebar_visible: true, terminal_percent: 55, tiled: false, collapsed: Vec::new(), hide_subsessions: false, hide_subagents: false, level_lock: None }
     }
 }
 
