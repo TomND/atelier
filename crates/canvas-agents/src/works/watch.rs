@@ -263,8 +263,10 @@ pub fn health(instance: &Instance, scheduler: &dyn Scheduler, now_ms: u64) -> Wa
 
 #[cfg(test)]
 mod tests {
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
     use std::collections::BTreeMap;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 
     use super::*;
     use crate::factory::Imported;
@@ -275,9 +277,9 @@ mod tests {
     /// A schedule in memory: no test writes in the real one.
     #[derive(Default)]
     struct Fake {
-        tasks: RefCell<BTreeMap<String, String>>,
-        written: Cell<u32>,
-        broken: Cell<bool>,
+        tasks: Mutex<BTreeMap<String, String>>,
+        written: AtomicU32,
+        broken: AtomicBool,
     }
 
     impl Scheduler for Fake {
@@ -288,8 +290,8 @@ mod tests {
             Ok(BTreeMap::new())
         }
         fn definition(&self, name: &str) -> Result<Option<String>> {
-            anyhow::ensure!(!self.broken.get(), "no answer");
-            Ok(self.tasks.borrow().get(name).cloned())
+            anyhow::ensure!(!self.broken.load(SeqCst), "no answer");
+            Ok(self.tasks.lock().unwrap().get(name).cloned())
         }
         fn run(&self, _: &str) -> Result<()> {
             Ok(())
@@ -298,12 +300,12 @@ mod tests {
             Ok(())
         }
         fn register(&self, name: &str, definition: &str) -> Result<()> {
-            self.written.set(self.written.get() + 1);
-            self.tasks.borrow_mut().insert(name.into(), definition.into());
+            self.written.fetch_add(1, SeqCst);
+            self.tasks.lock().unwrap().insert(name.into(), definition.into());
             Ok(())
         }
         fn delete(&self, name: &str) -> Result<()> {
-            self.tasks.borrow_mut().remove(name);
+            self.tasks.lock().unwrap().remove(name);
             Ok(())
         }
         fn render(&self, _: &Manifest, _: &Defaults, _: Option<&TaskInfo>) -> String {
@@ -424,24 +426,24 @@ mod tests {
         std::fs::create_dir_all(instance.home.join("cli")).unwrap();
         std::fs::write(program(&instance), "").unwrap();
         sync(&instance, &entries).unwrap();
-        assert_eq!(entries.tasks.borrow().keys().collect::<Vec<_>>(), [&name(&instance)]);
+        assert_eq!(entries.tasks.lock().unwrap().keys().collect::<Vec<_>>(), [&name(&instance)]);
         check(&instance, &Local::default());
         sync(&instance, &entries).unwrap();
-        assert_eq!(entries.written.get(), 1, "the same entry that runs is not written again");
-        entries.tasks.borrow_mut().insert(name(&instance), "other".into());
+        assert_eq!(entries.written.load(SeqCst), 1, "the same entry that runs is not written again");
+        entries.tasks.lock().unwrap().insert(name(&instance), "other".into());
         sync(&instance, &entries).unwrap();
-        assert_eq!(entries.written.get(), 2);
+        assert_eq!(entries.written.load(SeqCst), 2);
         let list = crate::works::root(&instance.home).join("factories.json");
         let text = std::fs::read(&list).unwrap();
         std::fs::remove_file(&list).unwrap();
         std::fs::create_dir(&list).unwrap();
         assert!(sync(&instance, &entries).is_err());
-        assert_eq!(entries.tasks.borrow().len(), 1, "nobody knows, so it stays");
+        assert_eq!(entries.tasks.lock().unwrap().len(), 1, "nobody knows, so it stays");
         std::fs::remove_dir(&list).unwrap();
         std::fs::write(&list, text).unwrap();
         connect(&instance, 0);
         sync(&instance, &entries).unwrap();
-        assert!(entries.tasks.borrow().is_empty());
+        assert!(entries.tasks.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -461,10 +463,10 @@ mod tests {
         assert_eq!(health(now + 20 * 60_000).state, LinkState::Late);
         check(&instance, &Local { refuses: true, ..Local::default() });
         assert!(health(now).state == LinkState::Bad && health(now).note.contains("no room"));
-        entries.broken.set(true);
+        entries.broken.store(true, SeqCst);
         assert_eq!(health(now).state, LinkState::Late, "no answer is not \"not installed\"");
         std::fs::write(path(&instance.home), "{").unwrap();
-        entries.broken.set(false);
+        entries.broken.store(false, SeqCst);
         assert_eq!(health(now).state, LinkState::Late);
     }
 
