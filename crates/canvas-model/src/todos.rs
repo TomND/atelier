@@ -741,6 +741,10 @@ impl Todo {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct TodoBook {
+    /// The version of its format: what it was read with stays (only a
+    /// migration raises it, never an operation); a book without one is of
+    /// the first.
+    #[serde(default = "first_version")]
     pub version: u32,
     /// Counts applied operations.
     pub rev: u64,
@@ -756,6 +760,10 @@ pub struct TodoBook {
     /// first (the last [`MAX_APPLIED`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub applied: Vec<String>,
+}
+
+fn first_version() -> u32 {
+    1
 }
 
 impl Default for TodoBook {

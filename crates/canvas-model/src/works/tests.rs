@@ -92,6 +92,7 @@ fn asks_are_checked() {
     assert_eq!(NewAsk { title: "é".repeat(120), reason: "é".repeat(600), ..ask.clone() }.validate(), Ok(()), "characters, not bytes");
     assert_eq!(NewAsk { default_choice: Some(0), default_after_ms: 1_800_000, ..ask.clone() }.validate(), Ok(()));
     for bad in [
+        NewAsk { kind: AskKind::Unknown, ..ask.clone() },
         NewAsk { choices: vec!["x".into(); 5], ..ask.clone() },
         NewAsk { recommended: Some(2), ..ask.clone() },
         NewAsk { choices: vec![], recommended: Some(0), ..ask.clone() },
@@ -183,7 +184,7 @@ fn ops_round_trip() {
         round_trip(op);
     }
     let page = FactoryPage { id: f(), fresh: Fresh::At { ms: 1, old_after_ms: 2 }, tiles: vec![TileView { body: TileBody::Number { value: 2.5, unit: t("ms"), limit: Some(3.0), text: String::new() }, ..Default::default() }], ..Default::default() };
-    round_trip(Msg::Page(WorksPage { sent_ms: 5, factories: vec![page], unconnected: vec![Unconnected { group: t("g2"), ..Default::default() }] }));
+    round_trip(Msg::Page(WorksPage { sent_ms: 5, factories: vec![page], unconnected: vec![Unconnected { group: t("g2"), ..Default::default() }], canvas: t("c1") }));
     // How the service's outbox tells a page (the newest is enough) from an answer.
     assert!(serde_json::to_string(&Msg::Page(WorksPage::default())).unwrap().starts_with(canvas_common::protocol::WORKS_PAGE));
     assert!(!serde_json::to_string(&Msg::Answer { request: t("q1"), ok: true, message: String::new() }).unwrap().starts_with(canvas_common::protocol::WORKS_PAGE));
@@ -191,4 +192,53 @@ fn ops_round_trip() {
     // The words on the wire.
     let text = serde_json::to_string(&Op::Control { factory: f(), act: ControlAct::StopNow }).unwrap();
     assert_eq!(text, r#"{"op":"control","factory":"digest-1","act":{"do":"stop_now"}}"#);
+}
+
+#[test]
+fn numbers_that_are_not_finite_never_break_a_page_or_a_record() {
+    let bad = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+    for n in bad {
+        let tile = |body| TileView { body, ..Default::default() };
+        let page = FactoryPage {
+            id: "k".into(),
+            loops: vec![LoopView { numbers: vec![1.0, n, 2.0], limit: Some(n), history: vec![LoopResult { at_ms: 1, number: Some(n), ..Default::default() }], ..Default::default() }],
+            tiles: vec![
+                tile(TileBody::Number { value: n, unit: "ms".into(), limit: Some(n), text: String::new() }),
+                tile(TileBody::Graph { values: vec![n, 3.0], unit: String::new(), limit: Some(n) }),
+                tile(TileBody::Progress { done: n, of: 4.0, text: String::new() }),
+            ],
+            health: HealthView { budgets: vec![BudgetView { used: Some(n as f32), reserve: n as f32, ..Default::default() }], ..Default::default() },
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&Msg::Page(WorksPage { factories: vec![page], ..Default::default() })).unwrap();
+        let Msg::Page(read) = serde_json::from_str(&text).unwrap() else { panic!("{text}") };
+        let read = &read.factories[0];
+        assert_eq!((&read.loops[0].numbers, read.loops[0].limit, read.loops[0].history[0].number), (&vec![1.0, 2.0], None, None));
+        assert!(matches!(&read.tiles[0].body, TileBody::Number { value, limit: None, unit, .. } if value.is_nan() && unit == "ms"), "not known, and not 0");
+        assert!(matches!(&read.tiles[1].body, TileBody::Graph { values, limit: None, .. } if values == &[3.0]));
+        assert!(matches!(&read.tiles[2].body, TileBody::Progress { done, of, .. } if done.is_nan() && *of == 4.0));
+        assert_eq!((read.health.budgets[0].used, read.health.budgets[0].reserve), (None, 0.0));
+        let record = LoopRecord { numbers: vec![(1, n), (2, 5.0)], paused: true, ..Default::default() };
+        let read: LoopRecord = serde_json::from_str(&serde_json::to_string(&record).unwrap()).unwrap();
+        assert_eq!((read.numbers, read.paused), (vec![(2, 5.0)], true));
+    }
+    // Written by something else, with the nulls in it.
+    let read: LoopRecord = serde_json::from_str(r#"{"numbers":[[1,null],[2,5.0]],"paused":true}"#).unwrap();
+    assert_eq!((read.numbers, read.paused), (vec![(2, 5.0)], true));
+    let read: TileBody = serde_json::from_str(r#"{"is":"graph","values":[null,3]}"#).unwrap();
+    assert_eq!(read, TileBody::Graph { values: vec![3.0], unit: String::new(), limit: None });
+}
+
+#[test]
+fn a_newer_freshness_or_start_is_unknown_and_what_is_beside_it_stays() {
+    for fresh in [r#"{"from":"later"}"#, r#"{"from":"later","ms":5}"#] {
+        let page: FactoryPage = serde_json::from_str(&format!(r#"{{"id":"k","fresh":{fresh}}}"#)).unwrap();
+        assert_eq!((page.id.as_str(), page.fresh), ("k", Fresh::Unknown), "never live");
+    }
+    for run in [r#""later""#, r#"{"later":{"x":1}}"#, r#"{"later":[1]}"#, r#"{"agent":{"agent":"a"}}"#] {
+        assert_eq!(serde_json::from_str::<LoopRun>(run).unwrap(), LoopRun::Unknown, "{run}");
+    }
+    for run in [LoopRun::Agent { agent: "a".into(), prompt: "p.md".into() }, LoopRun::Program(vec!["check".into(), "--all".into()]), LoopRun::Unknown] {
+        assert_eq!(serde_json::from_str::<LoopRun>(&serde_json::to_string(&run).unwrap()).unwrap(), run);
+    }
 }

@@ -1060,3 +1060,12 @@ fn apply_once_is_all_or_nothing() {
     book.apply_once("k", vec![TodoOp::Add(Box::new(new("Decomps", "One")))], &you(), &ctx()).unwrap();
     assert_eq!(book.todos.len(), 1, "a refusal does not use the key");
 }
+
+#[test]
+fn an_operation_keeps_the_version_of_the_book() {
+    let first: TodoBook = serde_json::from_str("{}").unwrap();
+    assert_eq!(first.version, 1, "no version: the first one, whatever this build writes");
+    let mut old: TodoBook = serde_json::from_str(r#"{"version":0}"#).unwrap();
+    old.apply(TodoOp::AddBoard { name: "Decomps".into(), prefix: None, parent: None, groups: vec![], x: None, y: None }, &Actor::human(), &Ctx::at(NOW)).unwrap();
+    assert_eq!((old.version, old.boards.len()), (0, 1), "only a migration raises it");
+}

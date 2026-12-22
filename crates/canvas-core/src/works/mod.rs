@@ -12,13 +12,18 @@ pub struct State {
     pub page: Option<WorksPage>,
     /// When it arrived.
     pub arrived: Option<Instant>,
+    /// The id of this window's canvas (empty: none yet).
+    pub canvas: String,
 }
 
 impl State {
-    /// A message of the service, arrived `now`; one it cannot read changes nothing.
+    /// A message of the service, arrived `now`; one it cannot read, or the
+    /// page of another canvas, changes nothing.
     pub fn on_message(&mut self, json: &str, now: Instant) {
         // Answers are for the requests of the factory page, which sends none yet.
-        if let Ok(Msg::Page(page)) = serde_json::from_str(json) {
+        if let Ok(Msg::Page(page)) = serde_json::from_str(json)
+            && page.canvas == self.canvas
+        {
             self.page = Some(page);
             self.arrived = Some(now);
         }
@@ -53,10 +58,11 @@ mod tests {
     use canvas_model::works::PageTarget;
 
     use super::*;
-    use crate::app::{App, Opened};
+    use crate::app::App;
     use crate::conn::Conn;
     use crate::dialogs::Action;
     use crate::protocol::{ClientMsg, ServiceMsg};
+    use crate::sync::Opened;
 
     #[test]
     fn the_last_page_stays_and_its_clock_goes_on() {
@@ -73,6 +79,22 @@ mod tests {
             state.on_message(json, start + Duration::from_secs(9));
         }
         assert_eq!((state.page.as_ref(), state.arrived), (Some(&page), Some(start)));
+    }
+
+    #[test]
+    fn the_page_of_another_canvas_is_ignored() {
+        let (tx, _sent) = crossbeam_channel::unbounded();
+        let (_service, service_rx) = crossbeam_channel::bounded(1);
+        let (app_tx, _app_rx) = crossbeam_channel::unbounded();
+        let doc = crate::doc::Doc { canvas_id: Some("c1".into()), ..Default::default() };
+        let mut app = App::new(Conn::detached(tx, service_rx), Arc::new(crate::rpc::Offline), Opened::detached(doc), false, ".".into(), app_tx, None);
+        let page = |canvas: &str, sent_ms| ServiceMsg::Works { json: serde_json::to_string(&Msg::Page(WorksPage { canvas: canvas.into(), sent_ms, ..Default::default() })).unwrap() };
+        app.on_service(page("c2", 1));
+        assert!(app.works.page.is_none());
+        app.on_service(page("c1", 2));
+        app.on_service(page("c2", 3));
+        app.on_service(page("", 4));
+        assert_eq!(app.works.page.as_ref().map(|p| p.sent_ms), Some(2));
     }
 
     #[test]

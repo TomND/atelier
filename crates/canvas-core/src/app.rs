@@ -2364,6 +2364,7 @@ impl App {
             ServiceMsg::Reports { json } => self.on_reports(&json),
             ServiceMsg::Works { json } => {
                 crate::tasks::answered(self, &json);
+                self.works.canvas = self.doc.canvas_id.clone().unwrap_or_default();
                 self.works.on_message(&json, Instant::now());
             }
             ServiceMsg::Ready { .. }
