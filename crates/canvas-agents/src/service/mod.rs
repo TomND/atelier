@@ -13,7 +13,7 @@ mod push;
 pub mod restore;
 mod todos;
 mod works;
-mod works_page;
+pub(crate) mod works_page;
 pub use canvas_host::{keys, term};
 
 use std::collections::{HashMap, HashSet};
@@ -994,7 +994,7 @@ impl HostApp for Agents {
             ClientMsg::Bus { json } => {
                 // Inbox requests travel as bus requests (older services ignore them);
                 // todo operations are applied at once, as you.
-                let handled = serde_json::from_str::<serde_json::Value>(&json).is_ok_and(|value| inbox::action(self, &value) || works_page::other_canvas(self, client, &value) || todos::action(self, client, &value) || restore::action(self, &value));
+                let handled = serde_json::from_str::<serde_json::Value>(&json).is_ok_and(|value| inbox::action(self, &value) || todos::action(self, client, &value) || restore::action(self, &value));
                 if !handled {
                     passive::action(self, &json, &self.bus_tx);
                 }

@@ -137,7 +137,12 @@ pub fn send_todo(app: &mut App, factory: &str, subject: &str, op: TodoOp) -> boo
     if blocked(app) || !busy(app, subject).is_empty() {
         return false;
     }
-    app.bus_action(todos::client_action(&op));
+    let mut value = todos::client_action(&op);
+    // Of this page's canvas: never taken into the book of another one.
+    if let Some(canvas) = &app.doc.canvas_id {
+        value["canvas"] = canvas.as_str().into();
+    }
+    app.bus_action(value);
     let before = served(app).map(|book| match &op {
         TodoOp::Verdict { id, .. } => Before { verdict_ms: verdict_ms(book, id), ..Before::default() },
         TodoOp::Add(new) => Before { same: goals(book, &new.title).map(str::to_owned).collect(), ..Before::default() },

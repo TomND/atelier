@@ -1653,6 +1653,7 @@ atelier service restart [--yes]
                                       (Windows: the Atelier-Service task; macOS: its LaunchAgent; Linux:
                                       its systemd unit; else as `service start`); --yes while sessions run
 atelier note path|new|list …   notes with their provenance in the canvas notebook (Notebook, above)
+atelier factory check [DIR] | preview [DIR] [--screen S] [--working] [--size 120x40]     (a factory's file)
 atelier ask TITLE --why TEXT --no-answer TEXT [--kind decide|approve|do] [--choice TEXT]…
                [--recommend N] [--no-undo] [--goal ID] [--step ID] [--round ID]
 atelier ask list [--format json] | show ID | withdraw ID     (questions to you, on the Factory page)

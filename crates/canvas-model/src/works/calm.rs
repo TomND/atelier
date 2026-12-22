@@ -146,22 +146,38 @@ impl NeedKind {
     }
 }
 
+impl Stake {
+    /// What is at stake, for a person.
+    pub fn word(self) -> &'static str {
+        match self {
+            Stake::Money => "money",
+            Stake::Publish => "publishing",
+            Stake::Delete => "deletion",
+            Stake::Rights => "rights",
+            Stake::Rules => "the rules",
+            Stake::Outside => "something outside its folder",
+            Stake::Unknown => "not known",
+        }
+    }
+}
+
 /// Starts of words that say: this costs money, takes something away or
-/// makes it public.
+/// makes it public. An extra: they only make an ask more serious.
 const GRAVE: [&str; 24] = [
     "buy", "purchas", "pay", "paid", "money", "cost", "price", "credit", "subscri", "euro", "dollar", "delet", "remov", "eras", "wipe", "discard", "overwrit", "purg", "publish", "releas", "deploy", "upload", "submit", "merge",
 ];
 
 impl NeedView {
-    /// A choice that a person may give at a glance. An approval, one with a
-    /// difference or with no way back, and one about money, deletion or
-    /// publishing is read first: in doubt it is not simple.
+    /// A choice that a person may give at a glance. One with anything at
+    /// stake (`stakes`, set by the engine), an approval, one with a
+    /// difference or with no way back is read first; so is one whose words
+    /// speak of money, deletion or publishing: in doubt it is not simple.
     pub fn simple(&self) -> bool {
         let grave = |text: &str| {
             let text = text.to_lowercase();
             text.contains(['€', '$', '£']) || text.split(|c: char| !c.is_alphanumeric()).any(|w| GRAVE.iter().any(|g| w.starts_with(g)))
         };
-        matches!(self.kind, NeedKind::Decide | NeedKind::Do) && self.undo && self.difference.is_empty() && ![&self.title, &self.reason, &self.no_answer].into_iter().chain(&self.choices).any(|t| grave(t))
+        self.stakes.is_empty() && matches!(self.kind, NeedKind::Decide | NeedKind::Do) && self.undo && self.difference.is_empty() && ![&self.title, &self.reason, &self.no_answer].into_iter().chain(&self.choices).any(|t| grave(t))
     }
 }
 

@@ -126,21 +126,6 @@ fn routing_of(shared: &Shared, client: u64) -> Routing {
     own.filter(|r| r.canvas != last.canvas).unwrap_or(last)
 }
 
-/// A todo change of a window whose canvas is not the one the service works
-/// with: refused, never applied to the book of another canvas.
-pub(super) fn other_canvas(shared: &Shared, client: &Client, value: &serde_json::Value) -> bool {
-    if value["action"].as_str() != Some("todos") {
-        return false;
-    }
-    let Some(own) = lock(&shared.window_routing).get(&client.id).map(|r| r.canvas.clone()) else { return false };
-    let served = lock(&shared.routing).canvas.clone();
-    if own.is_empty() || own == served {
-        return false;
-    }
-    client.send(ServiceMsg::Error { id: None, message: "Todo change refused: another window opened another canvas, and the service works with that one now. Nothing was changed.".into() });
-    true
-}
-
 /// The page for a window that just connected or opened another canvas.
 pub(super) fn message(shared: &Shared, client: u64) -> ServiceMsg {
     let routing = routing_of(shared, client);
@@ -716,6 +701,13 @@ fn stage_of(input: &PageInput, by_id: &HashMap<&str, &Todo>, todo: &str) -> Stri
     input.runs.iter().find(|r| r.todo == todo || by_id.get(r.todo.as_str()).is_some_and(|t| t.parent.as_deref() == Some(todo))).map(|r| r.stage.clone()).unwrap_or_default()
 }
 
+/// The page of one factory with its files (`atelier factory preview`).
+pub(crate) fn preview(input: &PageInput, now: u64) -> FactoryPage {
+    let mut page = project(input, now);
+    Files::default().fill(&mut page, input);
+    page
+}
+
 /// An open ask, with its place in the order of needs.
 fn ask_need(ask: &Ask) -> (u8, NeedView) {
     let (order, kind) = match ask.new.kind {
@@ -740,6 +732,7 @@ fn ask_need(ask: &Ask) -> (u8, NeedView) {
         goal: new.goal.clone(),
         todo: new.todo.clone(),
         round: new.round.clone(),
+        stakes: new.stakes.clone(),
         ..NeedView::default()
     };
     (order, need)
@@ -878,7 +871,7 @@ fn modified_ms(meta: &std::fs::Metadata) -> u64 {
 
 /// A file named by a factory, which must be in its folder (also when the
 /// name leads through a link).
-fn inside(folder: &Path, name: &str) -> Result<PathBuf, String> {
+pub(crate) fn inside(folder: &Path, name: &str) -> Result<PathBuf, String> {
     const OUTSIDE: &str = "The file is outside the group's folder.";
     if folder.as_os_str().is_empty() {
         return Err("The group has no folder.".into());
@@ -913,7 +906,7 @@ fn pictures_inside(folder: &Path, body: TileBody) -> Result<TileBody, String> {
 mod tests {
     use super::*;
     use canvas_model::todos::{Actor, Board, Proposal};
-    use canvas_model::works::{NewAsk, TileSpec};
+    use canvas_model::works::{NewAsk, Stake, TileSpec};
 
     fn input() -> PageInput {
         PageInput { key: "paint".into(), group: "g1".into(), name: "Paint app".into(), source: PageSource::Engine, state: RunState::Running, ..PageInput::default() }
@@ -962,6 +955,12 @@ mod tests {
         // PA-2 is what "early" asks about; PA-5 is judged by the factory's checker.
         assert_eq!(ids, ["early", "late", "go", "PA-4", "PA-3", "m", "l"]);
         assert_eq!((page.needs_total, page.needs[4].reason.as_str()), (7, "It is slow."));
+    }
+
+    #[test]
+    fn what_is_at_stake_comes_with_the_ask() {
+        let ask = Ask { id: "a1".into(), new: NewAsk { stakes: vec![Stake::Money, Stake::Unknown], ..NewAsk::default() }, ..Ask::default() };
+        assert_eq!(ask_need(&ask).1.stakes, [Stake::Money, Stake::Unknown]);
     }
 
     #[test]

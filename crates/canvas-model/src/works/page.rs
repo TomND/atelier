@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{BudgetMode, DoneState, Finding, LoopAct, LoopKind, LoopResult, LoopSource, LoopState, NoteState};
+use super::{BudgetMode, DoneState, Finding, LoopAct, LoopKind, LoopResult, LoopSource, LoopState, NoteState, Stake};
 
 data! {
     /// Every factory of the open canvas.
@@ -208,6 +208,8 @@ data! {
         /// How much work waits for it.
         pub holds_up: u32,
         pub difference: Vec<String>,
+        /// The hard limits that a yes opens (`Unknown` is one): it is read first.
+        pub stakes: Vec<Stake>,
     }
 
     pub struct AnsweredView {

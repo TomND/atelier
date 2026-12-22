@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use canvas_model::todos::{Level, Status, Todo, TodoBook, Verdict};
-use canvas_model::works::{LinkState, LoopState, NeedKind, NeedView, NoteState, PageSource, ReadyView, Unconnected, WrongView};
+use canvas_model::works::{LinkState, LoopState, NeedKind, NeedView, NoteState, PageSource, ReadyView, Stake, Unconnected, WrongView};
 
 use super::tests::{Sent, answer, go, key, ops, receive, screen, shown, told, type_};
 use super::*;
@@ -132,6 +132,8 @@ fn only_a_simple_choice_is_answered_in_the_calm_view() {
         NeedView { difference: vec!["+ new".into()], ..need("changed", NeedKind::Decide) },
         NeedView { title: "Buy the icon set for 40 €?".into(), ..need("money", NeedKind::Decide) },
         NeedView { reason: "It will delete the old drawings.".into(), ..need("delete", NeedKind::Decide) },
+        NeedView { stakes: vec![Stake::Outside], ..need("stake", NeedKind::Decide) },
+        NeedView { stakes: vec![Stake::Unknown], ..need("newer", NeedKind::Do) },
         NeedView { choices: vec!["Publish it".into(), "Wait".into()], ..need("publish", NeedKind::Do) },
     ];
     for ask in asks {
@@ -143,6 +145,8 @@ fn only_a_simple_choice_is_answered_in_the_calm_view() {
         assert!(simple || drawn(&app, |a| *a == overview::show(Screen::Needs, &id)), "{id} opens");
         go(&mut app, Screen::Needs, &id);
         assert!(drawn(&app, |a| matches!(a, Action::Answer { .. })), "{id} on its own screen");
+        let text = screen(&mut app, 120, 40);
+        assert_eq!((text.contains("! At stake: something outside its folder."), text.contains("! At stake: not known.")), (id == "stake", id == "newer"), "{text}");
     }
 }
 

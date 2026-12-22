@@ -184,6 +184,10 @@ fn detail(app: &App, page: &FactoryPage, need: &NeedView, rows: &mut Rows) {
     if !need.reason.is_empty() {
         rows.quote(&need.reason, fg(GRAY));
     }
+    if !need.stakes.is_empty() {
+        let words: Vec<&str> = need.stakes.iter().map(|s| s.word()).collect();
+        rows.whole(&format!("! At stake: {}.", words.join(", ")), bold(ATTENTION));
+    }
     rows.gap();
     if !need.difference.is_empty() {
         rows.buttons(vec![Button::new("Show the difference", Action::Difference(need.id.clone()))]);

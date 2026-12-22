@@ -666,6 +666,11 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event, now: u6
 /// A window's operation (`{"action": "todos", "op": …}`), applied as you:
 /// the notice for that window when it is refused, and the events to route.
 pub(super) fn window_op(hub: &mut Hub, home: &Path, routing: &Routing, value: &serde_json::Value, live: Option<BTreeSet<String>>, now: u64) -> (Option<String>, Vec<Event>) {
+    // The Factory space names the canvas of its page; the Tasks space and
+    // phones show the book held here, whichever canvas it is of.
+    if value["canvas"].as_str().is_some_and(|c| c != routing.canvas) {
+        return (Some("Todo change refused: another window opened another canvas, and the service works with that one now. Nothing was changed.".into()), Vec::new());
+    }
     let op = match serde_json::from_value::<TodoOp>(value["op"].clone()) {
         Ok(op) => op,
         Err(error) => return (Some(format!("Todo change not understood by the service ({error}): restart the service after updating Atelier")), Vec::new()),
