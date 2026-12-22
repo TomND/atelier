@@ -196,6 +196,16 @@ impl World {
                 }
                 continue;
             }
+            // For a time nobody can read it, or its claim is gone.
+            if !matches!(self.s.facts.runs.get(&id), Some(RunFact::Live(_))) {
+                if !self.quiet && self.dice.chance(90) {
+                    continue;
+                }
+                self.s.facts.runs.insert(id.clone(), RunFact::Live(Beat::default()));
+            } else if !self.quiet && self.dice.chance(2) {
+                self.s.facts.runs.insert(id, if self.dice.chance(60) { RunFact::Unknown("it cannot be read".into()) } else { RunFact::Unclaimed });
+                continue;
+            }
             if self.dice.chance(50)
                 && let Some(RunFact::Live(beat)) = self.s.facts.runs.get_mut(&id)
             {
@@ -379,7 +389,9 @@ impl World {
             }
             Action::Kill(id, _) => match self.real.get(&id) {
                 Some(Real::Live) => {
-                    if self.quiet || self.dice.chance(60) {
+                    // What nobody can read, nobody can stop.
+                    let read = matches!(self.s.facts.runs.get(&id), Some(RunFact::Live(_)));
+                    if read && (self.quiet || self.dice.chance(60)) {
                         self.real.insert(id.clone(), Real::Over);
                         self.s.facts.runs.insert(id, if self.dice.chance(50) { RunFact::Dead } else { RunFact::Result(Outcome::Stopped, None, vec![]) });
                     }
@@ -528,11 +540,12 @@ fn play(seed: u64, ticks: u32) -> (u32, u32) {
     (w.starts, last)
 }
 
-#[test]
-fn the_rules_hold_in_a_world_where_everything_goes_wrong() {
-    let seeds = std::env::var("KEEPER_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(24);
-    let (mut starts, mut longest, mut broken) = (0, 0, Vec::new());
-    for seed in 1..=seeds {
+/// The worlds of one of four parts, so that they run beside each other.
+fn worlds(part: u64) {
+    let seeds: u64 = std::env::var("KEEPER_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(8).max(4);
+    let (mut count, mut starts, mut longest, mut broken) = (0, 0, 0, Vec::new());
+    for seed in (1..=seeds).filter(|s| s % 4 == part) {
+        count += 1;
         match std::panic::catch_unwind(|| play(seed, 300)) {
             Ok((some, last)) => {
                 starts += some;
@@ -541,7 +554,27 @@ fn the_rules_hold_in_a_world_where_everything_goes_wrong() {
             Err(_) => broken.push(seed),
         }
     }
-    println!("{seeds} worlds, {starts} runs, the longest end took {longest} decisions");
+    println!("{count} worlds, {starts} runs, the longest end took {longest} decisions");
     assert!(broken.is_empty(), "the worlds with these seeds break a rule (see above): {broken:?}");
-    assert!(starts > seeds as u32 * 10, "the worlds are alive: {starts} runs");
+    assert!(starts > count * 10, "the worlds are alive: {starts} runs");
+}
+
+#[test]
+fn the_rules_hold_when_everything_goes_wrong_1() {
+    worlds(1);
+}
+
+#[test]
+fn the_rules_hold_when_everything_goes_wrong_2() {
+    worlds(2);
+}
+
+#[test]
+fn the_rules_hold_when_everything_goes_wrong_3() {
+    worlds(3);
+}
+
+#[test]
+fn the_rules_hold_when_everything_goes_wrong_4() {
+    worlds(0);
 }

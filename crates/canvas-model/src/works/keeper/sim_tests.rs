@@ -1095,7 +1095,7 @@ fn a_run_that_nobody_can_read_counts_as_alive() {
     let run = s.start().id;
     s.facts.runs.insert(run.clone(), RunFact::Unknown("the claim cannot be read".into()));
     s.wait(MIN);
-    assert!(s.active() == [run.clone()] && s.alerts().is_empty() && s.kills().is_empty());
+    assert!(s.active() == std::slice::from_ref(&run) && s.alerts().is_empty() && s.kills().is_empty());
     s.wait(HOUR);
     assert_eq!((s.active(), s.alerts().len()), (vec![run.clone()], 1), "no other run, and a person hears it once");
     assert!(s.kills().is_empty(), "no progress is not known");
@@ -1122,7 +1122,7 @@ fn a_run_that_had_a_runner_never_starts_again() {
             let actions = s.tick();
             assert!(!actions.iter().any(|a| matches!(a, Action::Start(_))));
         }
-        assert_eq!(s.active(), [run.clone()]);
+        assert_eq!(s.active(), std::slice::from_ref(&run));
         s.wait(5 * MIN);
         assert!(s.kills().iter().any(|(id, why)| *id == run && *why == Why::Unknown), "after some minutes it is ended");
     }
