@@ -20,6 +20,16 @@ const DRAIN: Duration = Duration::from_millis(500);
 /// Runs `program` (a full path and its arguments) in `cwd` for at most
 /// `limit`; gives its output. An error is one line.
 pub fn run(program: &[String], cwd: &Path, input: &str, limit: Duration) -> Result<String, String> {
+    run_max(program, cwd, input, limit, KEPT)
+}
+
+/// [`run`] for a list that must not be cut: more output than `max` is an error.
+pub fn whole(program: &[String], cwd: &Path, limit: Duration, max: usize) -> Result<String, String> {
+    let text = run_max(program, cwd, "", limit, max + 1)?;
+    if text.len() > max { Err(format!("{} gave more than {} KB.", program[0], max >> 10)) } else { Ok(text) }
+}
+
+fn run_max(program: &[String], cwd: &Path, input: &str, limit: Duration, max: usize) -> Result<String, String> {
     let (name, args) = program.split_first().ok_or("There is no program.")?;
     let path = Path::new(name);
     if !path.is_absolute() || crate::agents::is_batch(path) {
@@ -37,7 +47,7 @@ pub fn run(program: &[String], cwd: &Path, input: &str, limit: Duration) -> Resu
     let (mut stdin, input) = (child.stdin.take(), input.to_owned());
     // A program that does not read it must not hold this thread.
     std::thread::spawn(move || stdin.as_mut().map(|stdin| stdin.write_all(input.as_bytes())));
-    let (out, err) = (kept(child.stdout.take()), kept(child.stderr.take()));
+    let (out, err) = (kept(child.stdout.take(), max), kept(child.stderr.take(), KEPT));
     let end = Instant::now() + limit;
     let status = loop {
         match child.try_wait() {
@@ -63,7 +73,7 @@ pub fn run(program: &[String], cwd: &Path, input: &str, limit: Duration) -> Resu
     }
 }
 
-fn kept(from: Option<impl Read + Send + 'static>) -> std::sync::mpsc::Receiver<String> {
+fn kept(from: Option<impl Read + Send + 'static>, max: usize) -> std::sync::mpsc::Receiver<String> {
     let (done, end) = channel();
     std::thread::spawn(move || {
         let (mut kept, mut buffer) = (Vec::new(), [0u8; 4096]);
@@ -71,7 +81,7 @@ fn kept(from: Option<impl Read + Send + 'static>) -> std::sync::mpsc::Receiver<S
             while let Ok(n) = from.read(&mut buffer)
                 && n > 0
             {
-                let room = KEPT.saturating_sub(kept.len()).min(n);
+                let room = max.saturating_sub(kept.len()).min(n);
                 kept.extend_from_slice(&buffer[..room]);
             }
         }

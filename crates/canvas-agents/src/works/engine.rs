@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use canvas_model::works::keeper::Clock;
 use canvas_model::works::keeper::decide::decide;
 use canvas_model::works::keeper::repair::repair;
-use canvas_model::works::keeper::state::{Action, Effect, Facts, KeeperState, PersonAct, RunFact, RunRec, STATE_VERSION};
+use canvas_model::works::keeper::state::{Action, Effect, Facts, KeeperState, PersonAct, Phase, RunFact, RunRec, STATE_VERSION};
 
 use super::spawn;
 use super::store::{Loaded, Stamped, StateStore, WriteError};
@@ -50,6 +50,8 @@ pub enum NotMade {
     Never(String),
     /// The core asks again.
     Later(String),
+    /// At one of the next ticks, and nothing is wrong.
+    Soon,
 }
 
 /// What the engine does in the world. `dir` is the folder of a run.
@@ -100,6 +102,8 @@ pub struct Factory<H> {
     /// Folders of runs that the state does not have as active.
     others: BTreeMap<String, RunFact>,
     others_mono_ms: Option<u64>,
+    /// Runs whose folder comes a little later.
+    waiting: BTreeSet<String>,
     /// Effects and starts that did not work at the last tick.
     trouble: Vec<String>,
 }
@@ -131,6 +135,7 @@ impl<H: Hands> Factory<H> {
             unprepared: BTreeMap::new(),
             others: BTreeMap::new(),
             others_mono_ms: None,
+            waiting: BTreeSet::new(),
             trouble: Vec::new(),
         }
     }
@@ -207,6 +212,10 @@ impl<H: Hands> Factory<H> {
         self.done.clear();
         self.never.clear();
         self.unprepared.retain(|id, _| self.state.runs.get(id).is_some_and(RunRec::active));
+        // Only one that the state still wants to start.
+        let state = &self.state;
+        let mut actions = actions;
+        actions.extend(std::mem::take(&mut self.waiting).into_iter().filter(|id| !state.emergency && state.runs.get(id).is_some_and(|run| run.phase == Phase::Intended && run.kill.is_none())).map(Action::Start).filter(|start| !actions.contains(start)).collect::<Vec<_>>());
         let trouble = self.play(actions, &facts);
         let report = self.report(trouble.clone());
         self.trouble = trouble;
@@ -293,6 +302,9 @@ impl<H: Hands> Factory<H> {
                             if let Err(e) = self.hands.start(&dir) {
                                 trouble.push(format!("The run {id} cannot be started: {e}"));
                             }
+                        }
+                        Err(NotMade::Soon) => {
+                            self.waiting.insert(id);
                         }
                         Err(NotMade::Later(why)) => trouble.push(format!("The run {id} waits: {why}")),
                         // A runner of an earlier start can still come.
@@ -396,7 +408,7 @@ mod tests {
 
     use canvas_model::works::keeper::queue::{ItemClass, WorkItem};
     use canvas_model::works::keeper::spec::EngineFile;
-    use canvas_model::works::keeper::state::{Act, Beat, Phase};
+    use canvas_model::works::keeper::state::{Act, Beat};
     use canvas_model::works::{AgentSpec, ControlAct, StageSpec};
     use canvas_model::todos::Actor;
 

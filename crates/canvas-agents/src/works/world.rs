@@ -13,10 +13,11 @@ use std::time::{Duration, Instant};
 use canvas_model::todos::{Actor, ActorKind, Ctx, Level, NewTodo, TodoBook, TodoEvent, TodoOp};
 use canvas_model::works::keeper::asks::Asks;
 use canvas_model::works::keeper::budget::Sample;
+use canvas_model::works::keeper::lanes::Seen;
 use canvas_model::works::keeper::resources::ResourceFact;
 use canvas_model::works::keeper::spec::{AlertKind, EngineFile, Program, Watch};
 use canvas_model::works::keeper::standing::{self, LogLine, Standing, StandingAction};
-use canvas_model::works::keeper::state::{Act, Effect, Facts, KeeperState, RunFact, Stop, What};
+use canvas_model::works::keeper::state::{Act, Effect, Facts, KeeperState, Role, RunFact, RunRec, Stop, What};
 use canvas_model::works::keeper::trust::{Approval, effective, files_to_hash, fingerprint, parts};
 use canvas_model::works::keeper::{Clock, KEEPER, file};
 use canvas_model::works::ops::StandingAct;
@@ -25,6 +26,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::changes::{self, Shot};
 use super::engine::{Applied, Hands, NotMade, Runs};
 use super::making::{self, Place};
 use super::store::{self, Loaded, WriteError};
@@ -33,6 +35,8 @@ use super::{Registration, args, book, is_there, outward, small, spawn};
 /// `<group folder>/.canvas/factory.yaml`.
 pub const FILE: &str = "factory.yaml";
 const VERSION: u32 = 1;
+/// In the folder of a run: its group's folder before it.
+const BEFORE: &str = "before.json";
 /// Keys of effects that a store remembers.
 const MAX_APPLIED: usize = 500;
 /// The largest named file that is hashed.
@@ -123,6 +127,29 @@ struct Slow {
     failed: BTreeMap<String, String>,
 }
 
+#[derive(Default)]
+struct Looks {
+    /// Runs with a thread that looks.
+    busy: BTreeSet<String>,
+    /// The folder before a run that has not started.
+    before: BTreeMap<String, Result<Shot, String>>,
+    seen: BTreeMap<String, Seen>,
+    /// Those of `seen` that the last facts had.
+    told: BTreeSet<String>,
+    /// Runs of which nobody can say what they changed, and why.
+    failed: BTreeMap<String, String>,
+}
+
+impl Looks {
+    fn keep(&mut self, state: &KeeperState) {
+        let active = |run: &String| state.runs.get(run).is_some_and(RunRec::active);
+        self.before.retain(|run, _| active(run));
+        self.seen.retain(|run, _| active(run));
+        // A line for a person stays while the state knows the run.
+        self.failed.retain(|run, _| state.runs.contains_key(run));
+    }
+}
+
 /// The file of the factory, as it was read last.
 #[derive(Default)]
 struct Live {
@@ -149,6 +176,8 @@ pub struct World {
     slow: Arc<Mutex<Slow>>,
     /// When, of which names, and what.
     hashed: Mutex<Option<(Instant, Vec<String>, BTreeMap<String, String>)>>,
+    /// The looks at the folder before and after the runs of makers.
+    looks: Arc<Mutex<Looks>>,
     /// Conversation ids by run.
     sessions: Mutex<BTreeMap<String, String>>,
     older: Vec<String>,
@@ -173,6 +202,7 @@ impl World {
             file: Mutex::default(),
             slow: Arc::default(),
             hashed: Mutex::default(),
+            looks: Arc::default(),
             sessions: Mutex::default(),
             older: a.into_iter().chain(b).map(|why| format!("An older version of a file is used: {why}")).collect(),
             dir,
@@ -196,6 +226,12 @@ impl World {
         let todos = self.outside.book()?;
         let items = book::items(&todos, &self.reg.group, clock.wall_ms);
         self.measure(state, &now.file);
+        let seen = {
+            let mut looks = lock(&self.looks);
+            looks.keep(state);
+            looks.told = looks.seen.keys().cloned().collect();
+            looks.seen.clone()
+        };
         let slow = lock(&self.slow);
         Ok(Facts {
             live_request: book::live_request(&todos, &items),
@@ -203,6 +239,7 @@ impl World {
             waits: now.waits,
             approved: approval.is_some(),
             sessions: self.conversations(state),
+            seen,
             guards: slow.guards.clone(),
             resources: slow.resources.clone(),
             meters: slow.meters.clone(),
@@ -328,6 +365,7 @@ impl World {
     pub fn health(&self) -> Vec<String> {
         let mut lines = self.older.clone();
         lines.extend(lock(&self.live).broken.clone());
+        lines.extend(lock(&self.looks).failed.values().cloned());
         lines.extend(lock(&self.slow).failed.iter().map(|(what, why)| format!("{what}: {why}")));
         lines
     }
@@ -401,6 +439,48 @@ impl World {
             }
         }
         known.clone()
+    }
+
+    fn look_before(&self, id: &str, file: &EngineFile) {
+        let (folder, rules) = (self.folder.clone(), changes::rules(file));
+        self.looking(id, move || changes::look(&folder, &rules, None), |looks, id, shot| drop(looks.before.insert(id, shot)));
+    }
+
+    fn look_after(&self, id: &str, dir: &Path) {
+        if lock(&self.looks).seen.contains_key(id) {
+            return;
+        }
+        let (folder, file, path) = (self.folder.clone(), lock(&self.file).clone(), dir.join(BEFORE));
+        let look = move || {
+            let text = std::fs::read(&path).map_err(|e| format!("the look before it cannot be read: {e}"))?;
+            let before = serde_json::from_slice::<Result<Shot, String>>(&text).map_err(|e| format!("the look before it is damaged: {e}"))??;
+            let after = changes::look(&folder, &changes::rules(&file), Some(&before))?;
+            Ok(changes::compare(&folder, &before, &after, &file.more.folders))
+        };
+        self.looking(id, look, |looks, id, seen| {
+            if let Err(why) = &seen {
+                looks.failed.insert(id.clone(), format!("Nobody can say what the run {id} changed, so a person looks at it: {why}"));
+            }
+            looks.seen.insert(id, seen.unwrap_or_else(|_| changes::unknown()));
+        });
+    }
+
+    /// One look for a run, on a thread of its own.
+    fn looking<T>(&self, id: &str, look: impl FnOnce() -> Result<T, String> + Send + 'static, keep: impl FnOnce(&mut Looks, String, Result<T, String>) + Send + 'static) {
+        if !lock(&self.looks).busy.insert(id.to_owned()) {
+            return;
+        }
+        let (looks, of) = (self.looks.clone(), id.to_owned());
+        let work = move || {
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(look)).unwrap_or_else(|_| Err("an error in Atelier".into()));
+            let mut looks = lock(&looks);
+            looks.busy.remove(&of);
+            keep(&mut looks, of, done);
+        };
+        if std::thread::Builder::new().name("works-look".into()).spawn(work).is_err() {
+            // The next tick asks again.
+            lock(&self.looks).busy.remove(id);
+        }
     }
 
     /// Measures what is slow, on a thread, when the last values are old.
@@ -505,7 +585,29 @@ impl Hands for World {
         if now.file != facts.file {
             return Err(NotMade::Later("the factory's file changed at this moment".into()));
         }
-        making::write(dir, &making::make(self.place(), dir, id, state, facts)?)
+        let made = making::make(self.place(), dir, id, state, facts)?;
+        if state.runs.get(id).is_none_or(|run| run.role != Role::Maker) {
+            return making::write(dir, &made);
+        }
+        let before = {
+            let mut looks = lock(&self.looks);
+            if looks.busy.contains(id) {
+                return Err(NotMade::Soon);
+            }
+            looks.before.remove(id)
+        };
+        let Some(before) = before else {
+            self.look_before(id, &facts.file);
+            return Err(NotMade::Soon);
+        };
+        making::write(dir, &made)?;
+        // Not for a run that was claimed before: its own look is there.
+        let path = dir.join(BEFORE);
+        if is_there(&path) {
+            return Ok(());
+        }
+        let text = serde_json::to_vec(&before).map_err(|e| NotMade::Later(e.to_string()))?;
+        canvas_sys::fs::write_private(&path, &text).map_err(|e| NotMade::Later(format!("{} cannot be written: {e}", path.display())))
     }
 
     fn start(&self, dir: &Path) -> io::Result<()> {
@@ -513,7 +615,16 @@ impl Hands for World {
     }
 
     fn look(&self, dir: &Path) -> RunFact {
-        self.runs.look(dir)
+        let fact = self.runs.look(dir);
+        // The work of a maker counts when code has seen what it changed.
+        if matches!(fact, RunFact::Result(..)) && spawn::spec_of(dir).map_or(true, |spec| spec.role == Role::Maker) {
+            let id = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if !lock(&self.looks).told.contains(&id) {
+                self.look_after(&id, dir);
+                return RunFact::Unknown("it has ended, and its changes are looked at".into());
+            }
+        }
+        fact
     }
 
     fn void(&self, dir: &Path) -> RunFact {
@@ -565,7 +676,7 @@ impl Hands for World {
 
 /// The content of the named files, now. One that is not there has no hash;
 /// one that cannot be read is an error.
-fn hashes(folder: &Path, names: &[String]) -> Result<BTreeMap<String, String>, String> {
+pub(super) fn hashes(folder: &Path, names: &[String]) -> Result<BTreeMap<String, String>, String> {
     let mut hashes = BTreeMap::new();
     for name in names {
         let path = folder.join(name);
