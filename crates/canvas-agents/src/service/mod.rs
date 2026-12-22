@@ -5,6 +5,7 @@
 
 mod docs;
 mod factory_watch;
+mod gh;
 mod inbox;
 mod passive;
 mod prs;

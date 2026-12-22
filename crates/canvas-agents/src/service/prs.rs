@@ -515,7 +515,7 @@ pub(super) enum PollError {
     Failed(String),
 }
 
-/// A CLI: `env` names it, else the first of `names` on PATH.
+/// The Azure CLI: `env` names it, else the first of `names` on PATH.
 fn program(env: &str, names: &[&str]) -> Option<PathBuf> {
     canvas_common::env::var_os(env).map(PathBuf::from).filter(|p| p.is_file()).or_else(|| names.iter().find_map(|n| super::find_on_path(n)))
 }
@@ -537,7 +537,7 @@ pub(super) fn classify(cli: &str, error: &str) -> PollError {
 fn run_cli(cli: &str, program: &Path, args: &[&str]) -> Result<String, PollError> {
     // Read-only commands; no prompts, no update checks, no extension installs.
     let env: &[(&str, &str)] = if cli == "gh" {
-        &[("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1"), ("NO_COLOR", "1")]
+        super::gh::ENV
     } else {
         &[("AZURE_CORE_ONLY_SHOW_ERRORS", "1"), ("AZURE_CORE_NO_COLOR", "1"), ("AZURE_EXTENSION_USE_DYNAMIC_INSTALL", "no")]
     };
@@ -548,7 +548,7 @@ fn run_cli(cli: &str, program: &Path, args: &[&str]) -> Result<String, PollError
 pub(super) fn poll(pr: &PrRef) -> Result<Poll, PollError> {
     match pr.host {
         prs::Host::GitHub => {
-            let gh = program("ATELIER_GH", &["gh.exe"]).ok_or_else(|| PollError::Unavailable("gh (GitHub CLI) is not installed on the service's machine".into()))?;
+            let gh = super::gh::program().map_err(PollError::Unavailable)?;
             let url = pr.url();
             let view = run_cli("gh", &gh, &["pr", "view", &url, "--json", "number,url,title,state,isDraft,headRefOid,reviewDecision,author,comments,reviews,statusCheckRollup"])?;
             let path = format!("repos/{}/{}/pulls/{}/comments?per_page=100", pr.owner, pr.repo, pr.number);

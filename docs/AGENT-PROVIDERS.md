@@ -504,7 +504,7 @@ routed canvas while an enabled, unpaused coordinator exists, every
 60 s each, with no window, no prompts (`GH_PROMPT_DISABLED`), no update
 notices and no extension installs (`AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no`):
 
-| | GitHub (`ATELIER_GH`, else `gh.exe` on PATH) | Azure DevOps (`ATELIER_AZ`, else `az.cmd`) |
+| | GitHub (`ATELIER_GH`, else `gh` on PATH or, on macOS and Linux, in the package managers' folders) | Azure DevOps (`ATELIER_AZ`, else `az.cmd`) |
 |---|---|---|
 | State, title, head, author | `gh pr view URL --json number,url,title,state,isDraft,headRefOid,reviewDecision,author,comments,reviews,statusCheckRollup` | `az repos pr show --id N --org ORG --output json` |
 | Comments | the `comments` and non-empty `COMMENTED` reviews, plus `gh api --paginate repos/O/R/pulls/N/comments?per_page=100` (inline) | `az devops invoke --area git --resource pullRequestThreads --route-parameters project=… repositoryId=… pullRequestId=N --api-version 7.1 --http-method GET` (system and deleted comments left out) |
