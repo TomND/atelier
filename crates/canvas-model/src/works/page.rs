@@ -449,6 +449,9 @@ data! {
         pub reserve: f32,
         pub until_ms: u64,
         pub reason: String,
+        /// It gives no places as the plan for an even use: a wait, not trouble
+        /// ([`pause`](super::calm::pause)).
+        pub rests: bool,
     }
 
     pub struct GuardView {

@@ -629,6 +629,26 @@ fn health_names_the_broken_link() {
 }
 
 #[test]
+fn a_planned_pause_says_until_when_and_what_still_starts() {
+    let mut page = demo::paint_app();
+    (page.state, page.runs, page.runs_total) = (RunState::Idle, Vec::new(), 0);
+    let budget = &mut page.health.budgets[0];
+    (budget.rests, budget.mode, budget.until_ms) = (true, canvas_model::works::BudgetMode::Slow, demo::NOW + 7 * 3_600_000);
+    budget.reason = "it waits for the even use of the week, and goes on at about 04:15".into();
+    let (mut app, _sent) = shown(vec![page]);
+    for working in [false, true] {
+        app.works.working = working;
+        let text = screen(&mut app, 200, 50);
+        assert!(text.contains("goes on at about 04:15.") && text.contains("Your own work and live work still"), "{text}");
+        assert!(!text.contains("Held") && !text.contains("Nothing runs"), "{text}");
+        assert!(!working || text.contains("◌ Waits"), "{text}");
+    }
+    go(&mut app, Screen::Health, "");
+    let text = screen(&mut app, 200, 50);
+    assert!(text.contains("it waits for the even use") && !text.contains("for 7h more"), "{text}");
+}
+
+#[test]
 fn stop_now_says_what_it_does() {
     let (mut app, sent) = shown(vec![demo::paint_app()]);
     run(&mut app, Action::StopNow(false));

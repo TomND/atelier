@@ -30,12 +30,16 @@ pub(crate) fn calm_head(app: &App, page: &FactoryPage, width: u16) -> Rows {
     space(&mut rows);
     let (headline, mut sub) = data::trouble(app, page).unwrap_or((calm.headline, calm.sub));
     let plain = !headline.starts_with(['!', '?', '◌']);
+    let pause = if plain { calm::untold(page, &headline, &sub) } else { None };
     rows.text(&headline, bold(if plain { TEXT } else { ATTENTION }));
     if sub.is_empty() && plain && page.goals.is_empty() && page.requests.is_empty() && page.runs.is_empty() && page.rounds.is_empty() && page.waits.is_empty() && !page.todos_unknown {
         sub = "Write a task below, or make a goal.".into();
     }
     if !sub.is_empty() {
         rows.text(&sub, fg(GRAY));
+    }
+    if let Some(pause) = pause {
+        rows.text(&pause, fg(GRAY));
     }
     rows
 }
@@ -246,7 +250,10 @@ pub(crate) fn state_line(page: &FactoryPage, known: bool) -> String {
     if !known {
         return format!("{} {}", RunState::Unknown.glyph(), RunState::Unknown.word());
     }
-    let mut parts = vec![format!("{} {}", page.state.glyph(), page.state.word())];
+    let mut parts = vec![{
+        let (glyph, word) = calm::state(page);
+        format!("{glyph} {word}")
+    }];
     let runs = (page.runs_total as usize).max(page.runs.len());
     if runs > 0 {
         parts.push(if runs == 1 { "1 agent".into() } else { format!("{runs} agents") });
@@ -292,12 +299,18 @@ pub(crate) fn working_head(app: &App, page: &FactoryPage, width: u16) -> Rows {
         let (headline, sub) = data::trouble(app, page).unwrap_or_else(|| (calm::calm(page, now).headline, String::new()));
         rows.text(&headline, bold(ATTENTION));
         rows.text(&sub, fg(GRAY));
-    } else if let Some(full) = page.stages.iter().find(|s| s.full) {
+    } else if let Some(full) = page.stages.iter().find(|s| s.full).filter(|_| calm::state(page).1 != "Waits") {
         let name = clean(&full.name);
         rows.text(&format!("{name} is full: {} wait and the limit is {}. New work waits for it.", full.waiting, full.limit), fg(TEXT));
     } else {
         let calm = calm::calm(page, now);
         rows.text(&calm.headline, fg(TEXT));
+    }
+    if let Some(pause) = calm::pause(page).filter(|_| known) {
+        if calm::calm(page, now).headline != pause.line {
+            rows.text(&pause.line, fg(TEXT));
+        }
+        rows.text(calm::STILL_STARTS, fg(GRAY));
     }
     rows
 }

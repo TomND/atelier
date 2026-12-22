@@ -421,6 +421,11 @@ pub fn run(instance: Instance) -> Result<()> {
     }
     #[cfg(windows)]
     let _ = files;
+    // It hashes the whole program, and the first window waits for that: now,
+    // beside the rest of the start.
+    let _ = server::try_spawn("build", || {
+        crate::paths::build_id();
+    });
     // The variables of the client that started this service in a unit
     // (canvas_sys::spawn::start_user_unit): read by now, and a client that
     // ended at once did not delete them.

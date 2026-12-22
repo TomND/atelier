@@ -637,7 +637,8 @@ pub fn service_answers(instance: &Instance) -> bool {
 fn open_pipe(instance: &Instance, options: &ConnOptions, session: &Arc<ClientSession>) -> Result<Conn> {
     // The same for the pipe. Without a service there is nobody who waits: its
     // start comes first, and the program is hashed beside it.
-    if !paths::build_known() && service_answers(instance) {
+    // No connection asks for that: the real one would wait behind it.
+    if !paths::build_known() && std::iter::once(instance.pipe_name()).chain(instance.legacy_pipe_name()).any(|e| pipe::is_there(&e)) {
         build_id();
     }
     let (pipe, legacy) = connect_endpoint(instance, Duration::from_secs(2))?;
@@ -670,7 +671,7 @@ fn wait_started(instance: &Instance, mut attempt: impl FnMut() -> Result<Conn>) 
     let deadline = Instant::now() + START_TIMEOUT;
     let mut last = None;
     while Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(80));
+        std::thread::sleep(Duration::from_millis(20));
         match attempt() {
             Ok(conn) => return Ok(conn),
             Err(error) => last = Some(error),

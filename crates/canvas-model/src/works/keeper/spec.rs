@@ -290,6 +290,12 @@ impl EngineFile {
         self.base.loops.iter().find(|l| l.id == id)
     }
 
+    /// A loop that a repair needs: it has a place of its own.
+    pub fn care_loop(&self, id: &str) -> bool {
+        let more = &self.more;
+        more.loops.get(id).is_some_and(|l| l.care) || more.guards.iter().any(|g| g.start.as_deref() == Some(id)) || more.resources.values().any(|r| r.repair.as_deref() == Some(id))
+    }
+
     /// No progress for this long stops a run of the stage.
     pub fn quiet_ms(&self, stage: &str) -> u64 {
         or(self.stage(stage).map_or(0, |s| s.quiet_ms), QUIET_MS)
