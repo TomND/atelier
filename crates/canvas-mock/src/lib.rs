@@ -465,18 +465,18 @@ impl Inbox {
         };
         let mut pr_opened = report("mock-pr42-opened", "PR #42 opened for review", Format::Message, "info", 300);
         (pr_opened.source_name, pr_opened.source_kind, pr_opened.thread, pr_opened.pr, pr_opened.read_ms) =
-            ("PR monitor".into(), "external".into(), "pr:42".into(), "https://github.com/TomND/copilot-canvas/pull/42".into(), now - 280 * 60_000);
+            ("PR monitor".into(), "external".into(), "pr:42".into(), "https://github.com/TomND/atelier/pull/42".into(), now - 280 * 60_000);
         inbox.add(pr_opened, "Refund flow: amount checks and a new audit log. Review requested from you and Review PR #42.".into());
         let mut cause = report("mock-root-cause", "Flaky payment test: root cause", Format::Markdown, "ok", 95);
         (cause.source, cause.source_name, cause.source_kind, cause.group, cause.group_name) = ("mock-fix".into(), "Fix flaky test".into(), "session".into(), "g-payments".into(), "Payments".into());
         inbox.add(cause, ROOT_CAUSE_MD.into());
         let mut comments = report("mock-pr42-comments", "PR #42: 2 new review comments", Format::Message, "warn", 40);
         (comments.source_name, comments.source_kind, comments.thread, comments.pr, comments.session) =
-            ("PR monitor".into(), "external".into(), "pr:42".into(), "https://github.com/TomND/copilot-canvas/pull/42".into(), "mock-review".into());
-        inbox.add(comments, "refund.ts:88 — the amount is not checked against the charge.\nrefund.ts:120 — log the refund id.\n\nDetails: https://github.com/TomND/copilot-canvas/pull/42".into());
+            ("PR monitor".into(), "external".into(), "pr:42".into(), "https://github.com/TomND/atelier/pull/42".into(), "mock-review".into());
+        inbox.add(comments, "refund.ts:88 — the amount is not checked against the charge.\nrefund.ts:120 — log the refund id.\n\nDetails: https://github.com/TomND/atelier/pull/42".into());
         let mut brief = report("mock-brief", "Payments health — morning brief", Format::Html, "info", 12);
         (brief.source, brief.source_name, brief.source_kind, brief.group, brief.group_name) = ("mock-drift".into(), "Drift guard".into(), "passive".into(), "g-payments".into(), "Payments".into());
-        brief.links = vec![canvas_model::reports::Link { title: "Dashboard".into(), url: "https://github.com/TomND/copilot-canvas".into() }];
+        brief.links = vec![canvas_model::reports::Link { title: "Dashboard".into(), url: "https://github.com/TomND/atelier".into() }];
         inbox.add(brief, BRIEF_HTML.into());
         inbox
     }
@@ -497,7 +497,7 @@ const BRIEF_HTML: &str = r##"<!DOCTYPE html><html><head><title>Morning brief</ti
 <p class="ok">All checks passed overnight.</p>
 <table><tr><th>Check</th><th>Result</th></tr><tr><td>Drift</td><td>none</td></tr><tr><td>Error rate</td><td>0.02 %</td></tr></table>
 <svg width="160" height="40" viewBox="0 0 160 40"><polyline points="0,30 30,24 60,28 90,12 120,16 160,6" fill="none" stroke="#56b4e9" stroke-width="3"/></svg>
-<p>Open pull request: <a href="https://github.com/TomND/copilot-canvas/pull/42">PR #42</a></p>
+<p>Open pull request: <a href="https://github.com/TomND/atelier/pull/42">PR #42</a></p>
 <img src="http://127.0.0.1:9/beacon.png" alt="beacon">
 <script>document.getElementById('status').textContent = 'SCRIPT RAN';</script>
 </body></html>"##;
@@ -669,7 +669,7 @@ fn transcript(id: &str) -> String {
             &format!("{user}Update the API docs for the v2 endpoints"),
             "",
             " \x1b[38;5;114m✓\x1b[0m Updated docs/api/v2.md, docs/api/errors.md",
-            " \x1b[38;5;114m✓\x1b[0m Links checked: 48 ok · see \x1b]8;;https://github.com/TomND/copilot-canvas\x1b\\the PR\x1b]8;;\x1b\\",
+            " \x1b[38;5;114m✓\x1b[0m Links checked: 48 ok · see \x1b]8;;https://github.com/TomND/atelier\x1b\\the PR\x1b]8;;\x1b\\",
             " \x1b[38;5;75m●\x1b[0m Done. 2 files changed, +120 −34 — emoji ok 🎉, 日本語 ok",
             "",
         ]

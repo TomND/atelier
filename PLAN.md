@@ -13,7 +13,7 @@ It supersedes `docs/GPU-CANVAS-PLAN.md`.
 
 ## 0. Implementation status (2026-10-28)
 
-Published at https://github.com/TomND/copilot-canvas (CI: GitHub Actions, a cached
+Published at https://github.com/TomND/atelier (CI: GitHub Actions, a cached
 pinned-Ghostty job and the test matrix).
 
 <!-- rename:keep-begin -->

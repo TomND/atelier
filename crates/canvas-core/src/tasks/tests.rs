@@ -776,7 +776,7 @@ fn the_details_show_a_todos_fields_and_their_buttons_act() {
     click(&mut rig.app, (r.x as i32, r.y as i32));
     assert_eq!(rig.app.right_detail, Some(RightDetail::Todo("DEC-003".into())));
     // A pull request asks before the browser; a session is only viewed.
-    flows::run(&mut rig.app, Action::OpenUrl("https://github.com/TomND/copilot-canvas/pull/42".into()));
+    flows::run(&mut rig.app, Action::OpenUrl("https://github.com/TomND/atelier/pull/42".into()));
     assert!(matches!(rig.app.modals.last(), Some(Modal::Confirm(c)) if c.title == "Open this link?"));
     rig.app.modals.clear();
     flows::run(&mut rig.app, Action::ViewSession("demo-review".into()));

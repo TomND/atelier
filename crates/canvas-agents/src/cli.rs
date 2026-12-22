@@ -248,7 +248,7 @@ fn canvas_events(routing: &Routing, me: &str) -> Result<()> {
 pub fn write_plugin(home: &Path) -> Result<std::path::PathBuf> {
     let dir = home.join("plugin");
     let files: [(&str, &str); 9] = [
-        ("plugin.json", r#"{ "name": "atelier", "description": "Atelier events, messages, passive sessions, reports, pull request coordination, review follow-ups, todos and the notebook.", "version": "1.5.0", "skills": "./skills/" }"#),
+        ("plugin.json", r#"{ "name": "atelier", "description": "Atelier events, messages, passive sessions, reports, pull request coordination, review follow-ups, todos and the notebook.", "version": "1.6.0", "skills": "./skills/" }"#),
         (".claude-plugin/plugin.json", CLAUDE_PLUGIN),
         ("skills/canvas-events/SKILL.md", EVENTS_SKILL),
         ("skills/canvas-passive/SKILL.md", PASSIVE_SKILL),
@@ -365,7 +365,7 @@ pub fn install_alias(dir: &Path, target: &Path) {
 const CLAUDE_PLUGIN: &str = r#"{
   "name": "atelier",
   "description": "Atelier events, messages, passive sessions, reports, pull request coordination, review follow-ups, todos and the notebook.",
-  "version": "1.5.0"
+  "version": "1.6.0"
 }
 "#;
 
