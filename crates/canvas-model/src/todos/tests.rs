@@ -6,6 +6,7 @@ use super::*;
 mod care;
 mod outside;
 mod levels;
+mod old_phone;
 
 const NOW: u64 = 1_793_000_000_000;
 
@@ -954,16 +955,16 @@ fn merged_proof() -> Proof {
 }
 
 fn origin() -> Origin {
-    Origin { source: "s1".into(), key: "42".into(), base: TicketState::Open, offered: Some(TicketState::Declined), missing: true, not_sent: true, uid: "9001".into(), new_text: true }
+    Origin { source: "s1".into(), key: "42".into(), base: TicketState::Open, offered: Some(TicketState::Declined), missing: true, not_sent: true, uid: "9001".into(), new_text: true, same_id: true }
 }
 
 fn suggestion() -> Suggestion {
     Suggestion { goal: Some("DEC-001".into()), duplicate_of: Some("DEC-002".into()) }
 }
 
-#[test]
-fn work_fields_round_trip() {
-    let todo = Todo {
+/// A todo with every field that goals, requests and sources brought.
+fn everything() -> Todo {
+    Todo {
         id: "DEC-001".into(),
         level: Level::Request,
         requested_by: Some(RequestedBy { person: "Sam".into(), source: "chat".into(), link: "https://example.com/1".into(), words: "Please fix it".into(), via: "session Fixer".into() }),
@@ -979,9 +980,13 @@ fn work_fields_round_trip() {
         origin: Some(origin()),
         suggestion: Some(suggestion()),
         ..Default::default()
-    };
+    }
+}
+
+#[test]
+fn work_fields_round_trip() {
     let book = TodoBook {
-        todos: vec![todo],
+        todos: vec![everything()],
         migration: Some(Migration { ms: NOW, labels: vec!["owner".into()], candidates: vec!["DEC-001".into()], decided: true }),
         applied: vec!["k1".into()],
         ..Default::default()

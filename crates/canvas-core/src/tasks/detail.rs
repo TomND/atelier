@@ -437,6 +437,9 @@ fn asked_lines(app: &App, todo: &Todo, out: &mut Out) {
         }));
         words.extend(ticket.not_sent.then(|| "not sent back yet".to_owned()));
         out.wrap(&words.join(" · "), fg(MUTED), None);
+        if ticket.same_id {
+            out.wrap("≠ Another message came with the same id, but with other words or from another sender. One of them can be false: look at each of them.", fg(ATTENTION), None);
+        }
         let mut buttons = Vec::new();
         if ticket.new_text {
             out.wrap("≠ The ticket has a new text. This request keeps the one that you accepted.", fg(ATTENTION), None);
