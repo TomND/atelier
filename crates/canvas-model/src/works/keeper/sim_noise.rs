@@ -449,6 +449,20 @@ fn a_request_with_one_step_is_judged_once() {
 }
 
 #[test]
+fn steps_that_the_book_did_not_take_do_not_count() {
+    let mut s = sim().stage("build", 1);
+    s.unit("R", Level::Request);
+    s.tick();
+    s.auto = false;
+    s.plan(&[("Draw", "R")]);
+    let key = s.state.outbox[0].key.clone();
+    s.facts.refused.insert(key, "the board is locked".into());
+    s.tick();
+    assert_eq!((s.state.items["R"].steps, s.state.items["R"].had_steps, s.state.steps.len()), (0, false, 0));
+    assert_eq!(s.alerts(), ["something could not be done: the board is locked"]);
+}
+
+#[test]
 fn an_answer_about_the_only_step_is_for_its_request_too() {
     let mut report = good();
     report.hint.money = true;

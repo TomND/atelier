@@ -149,6 +149,15 @@ impl<'a> Core<'a> {
                     rec.aside = Some("the use of its standing approval could not be logged".into());
                 }
             }
+            // Steps that the book did not take were never there: they do not
+            // count for the one judgement of their request.
+            let lost: Vec<String> = self.s.steps.keys().filter(|k| k.rsplit_once('#').is_some_and(|(of, _)| of == key)).cloned().collect();
+            for step in lost.iter().filter_map(|k| self.s.steps.remove(k)) {
+                if let Some(rec) = self.s.items.get_mut(&step.parent) {
+                    rec.steps = rec.steps.saturating_sub(1);
+                    rec.had_steps &= rec.steps > 0;
+                }
+            }
             self.alert(&format!("effect:{key}"), AlertKind::Wrong, format!("something could not be done: {why}"));
         }
     }
