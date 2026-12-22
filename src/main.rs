@@ -88,8 +88,9 @@ USAGE
                                         panning, keystroke to present, idle CPU and memory (over its test hooks)
   atelier bench --client gui --stress [--sessions N --agents M]
                                         N live sessions from busy synthetic histories (M subagents each)
-  atelier bench --client gui --perf-canvas FILE|synthetic
-                                        panning a copy of a canvas file at 100, 50 and 25 %
+  atelier bench --client gui --perf-canvas FILE|synthetic|factory
+                                        panning a copy of a canvas file at 100, 50 and 25 % (factory: the
+                                        synthetic one with a factory of 5,000 runs)
   atelier bench --client gui --effects   CPU and frame rate with effects in view, out of view, cleared
   atelier bench --client gui --loops     CPU and frame rate with looping sessions in view, panning, out of view, reduced motion
   atelier bench --client gui --pulse     CPU and frame rate of the working glow: nothing working, one and five sessions

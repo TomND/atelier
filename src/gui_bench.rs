@@ -7,7 +7,7 @@
 //! - `--stress [--sessions N --agents M]`: N live sessions from synthetic
 //!   histories (M subagents each; 30 busy ones append events every 50 ms,
 //!   spawn subagents and ask permission) while the GUI idles, pans and fits;
-//! - `--perf-canvas FILE`: panning a copy of a canvas file at 100, 50 and 25 %
+//! - `--perf-canvas FILE` (or `synthetic`, or `factory`: with 5,000 runs): panning a copy of a canvas file at 100, 50 and 25 %
 //!   (`synthetic` writes a realistic 94-session canvas first);
 //! - `--burn N`: keystroke → present while N CPU-burning background sessions
 //!   run, with and without the service's priority manager.
@@ -583,12 +583,29 @@ fn synthetic_canvas() -> Doc {
     doc
 }
 
+/// The page for `--perf-canvas factory`: the synthetic canvas's first group is
+/// a factory with 5,000 runs at work, many more than the service sends.
+fn synthetic_page() -> Value {
+    let goals: Vec<Value> = (0..40).map(|i| json!({ "id": format!("G-{i}"), "title": format!("Goal {i}: a faster start") })).collect();
+    let runs: Vec<Value> = (0..5_000).map(|i| json!({ "id": format!("r{i}"), "title": format!("Run {i}: measure and fix"), "goal": format!("G-{}", i % 41), "since_ms": 1 + i })).collect();
+    let factory = json!({
+        "id": "bench", "group": "g0", "name": "Bench factory", "source": "engine", "needs_total": 3,
+        "stages": [{ "id": "write", "name": "Write", "running": 2, "limit": 2 }],
+        "goals": goals, "runs": runs, "runs_total": 5_000, "finished_total": 38,
+        "loops": [{ "id": "nightly", "name": "Nightly", "state": "on_time" }],
+    });
+    json!({ "sent_ms": 3_600_000, "factories": [factory] })
+}
+
 /// `--perf-canvas FILE`: pans a copy of a canvas at 100, 50 and 25 %.
 fn perf_canvas(instance: &Instance, root: &Path, options: &Options, file: &str) -> Result<Value> {
     let canvas = root.join("perf-canvas.json");
     let source = if file == "synthetic" {
         Store::open(&canvas)?.save(&synthetic_canvas())?;
         "synthetic: 94 sessions, 9 groups, subagents and subsessions".to_owned()
+    } else if file == "factory" {
+        Store::open(&canvas)?.save(&synthetic_canvas())?;
+        "synthetic, its first group a factory with 5,000 runs".to_owned()
     } else {
         std::fs::copy(file, &canvas).with_context(|| format!("cannot copy {file}"))?;
         file.to_owned()
@@ -603,6 +620,10 @@ fn perf_canvas(instance: &Instance, root: &Path, options: &Options, file: &str) 
     while boxes(&ui) == 0 {
         anyhow::ensure!(Instant::now() < deadline, "the canvas did not show any box");
         std::thread::sleep(Duration::from_millis(200));
+    }
+    if file == "factory" {
+        let answer = ui.request(json!({ "cmd": "works", "page": synthetic_page() }))?;
+        anyhow::ensure!(answer["ok"] == true, "the page of the factory: {answer}");
     }
     std::thread::sleep(Duration::from_secs(1));
     let seconds = Duration::from_secs(options.seconds.max(3));

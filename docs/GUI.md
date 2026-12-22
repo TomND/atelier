@@ -696,6 +696,7 @@ The keyboard map is the TUI's (`?` shows it). GUI specifics:
 | Action | GUI |
 |---|---|
 | Zoom | Ctrl+wheel or Alt+wheel: continuous, around the pointer (1/8 of a doubling per notch); toolbar − / + and the `-` / `+` keys step 25 % · 50 % · 100 % · 200 %; `F` fits everything (at most 100 %); `C` / Home centres the selection |
+| Levels | Near (boxes), middle (a factory is one frame, a group unused for 7 days one quiet row) and far (each group is a tile) follow the scale: below 55 % middle, below 28 % far; back from 34 % and 65 %, so a trembling pinch changes nothing twice, and never during a drag. `L` or the toolbar's N / M / F locks one. The rows keep one text size at every zoom |
 | Pan | drag empty canvas or middle-drag, pixel-smooth; released while moving it glides on and slows to a stop within about half a second (at most 8 columns or 4 rows, `glide.rs`, both clients; time-based, so the same at any frame rate; a key, press or wheel stops it at once; none with reduced motion or effects off, never for box, group or area drags); wheel / Shift+wheel; Ctrl+arrows |
 | Move | drag a box (its subagents follow) or a group title, pixel-smooth; the document stores whole units |
 | View / start | a click (canvas or sidebar) only views a box: its live terminal, else its details panel; a double-click, Enter, the panel's **▸ Start** / **▸ Resume** or the box menu starts it. An exited terminal stays on screen while it has the focus |
@@ -776,9 +777,11 @@ The keyboard map is the TUI's (`?` shows it). GUI specifics:
     (tools, new subagents, permission prompts); frames while idle, while
     panning and with everything in view (also as forced full frames), the UI
     thread's round trip, CPU and memory;
-  - `bench --client gui --perf-canvas FILE|synthetic`: pans a copy of a
-    canvas file at 100, 50 and 25 % (`synthetic`: 94 sessions in 9 groups
-    with subagents and subsessions);
+  - `bench --client gui --perf-canvas FILE|synthetic|factory`: pans a copy
+    of a canvas file at 100, 50 and 25 % (`synthetic`: 94 sessions in 9
+    groups with subagents and subsessions; `factory`: the same with one group
+    a factory of 5,000 runs, whose frame costs at most 1.25 times
+    `synthetic` plus 1 ms);
   - `bench --client gui --burn N`: keystroke → present (real `WM_KEYDOWN`s)
     through an echo terminal while N sessions burn CPU, once with the
     service's priority manager and once with `ATELIER_NO_PRIORITY=1`.
@@ -865,7 +868,7 @@ The keyboard map is the TUI's (`?` shows it). GUI specifics:
   hooks' samples; the snapshot `working-glow` pins the model on a fixed
   clock (a working box, one fading out, an idle one); parity row 51 checks
   PNG captures against the clock.
-- The parity suite's rows V1–V6 and the `visuals` golden screenshot cover
+- The parity suite's rows V1–V7 and the `visuals` golden screenshot cover
   dust, stacks (with their transitions' end states), hidden subsessions,
   effects and the group chips; row 46 covers subagent boxes folded by
   default (the deck working while one runs, `K` to their saved places, kept
@@ -888,6 +891,7 @@ one (`"window": n`, the creation index):
 | `{"cmd":"key","key":"Enter"}`, `{"cmd":"key","char":"a","mods":["ctrl"]}` | one key |
 | `{"cmd":"keys","keys":[…]}` | a batch, as one console read |
 | `{"cmd":"text","text":"…"}`, `{"cmd":"paste","text":"…"}` | IME-style text, a paste |
+| `{"cmd":"works","page":{…}}` | A page of factories (`canvas_model::works::WorksPage`) as the service would send it, for the tests of tiles and frames |
 | `{"cmd":"ime","preedit":"…"}`, `{"cmd":"ime","commit":"…"}` | IME composition and commit |
 | `{"cmd":"mouse","kind":"down\|up\|move\|drag","button":"left","x":40.5,"y":7.5,"mods":[]}` | mouse at fractional cells |
 | `{"cmd":"wheel","dir":"up\|down\|left\|right","x":…,"y":…,"mods":["ctrl"]}` | one wheel notch |
