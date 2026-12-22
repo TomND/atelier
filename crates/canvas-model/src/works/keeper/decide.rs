@@ -60,9 +60,10 @@ pub fn ask_lists(state: &KeeperState, facts: &Facts, clock: &Clock) -> Vec<AskLi
     if lists.is_empty() {
         return lists;
     }
-    let works = state.runs.values().any(|r| r.active() && (r.item.is_some() || r.role == Role::Planner));
-    // For another reason than a person's answer.
-    let other = waits(state, facts, clock).iter().any(|(_, w)| !matches!(w, Waits::Step(_) | Waits::BadNeed { .. } | Waits::NeedsAnswer | Waits::Verdict | Waits::Book | Waits::Aside(_) | Waits::Hold(_) | Waits::Steps(_)));
+    let works = state.runs.values().any(|r| r.active() && r.item.is_some());
+    // Steps that wait for something else than a person.
+    let step = |id: &str| facts.items.iter().any(|i| i.id == id && i.level == Level::Step);
+    let other = waits(state, facts, clock).iter().any(|(id, w)| step(id) && !matches!(w, Waits::Step(_) | Waits::BadNeed { .. } | Waits::NeedsAnswer | Waits::Verdict | Waits::Book | Waits::Aside(_) | Waits::Hold(_) | Waits::Steps(_)));
     for list in &mut lists {
         for line in &mut list.lines {
             line.holds = held_by(&facts.items, &line.todo);
@@ -912,6 +913,32 @@ impl<'a> Core<'a> {
         key
     }
 
+    /// Settings of steps that never became todos. A loop finds the same thing
+    /// again and again while its first proposal waits or was declined, and the
+    /// book makes no todo of the repeats: they go before all others. The first
+    /// and the newest one stay, because one of them can still become a todo.
+    fn forget_steps(&mut self) {
+        let over = self.s.steps.len().saturating_sub(MAX_PLANNED);
+        if over == 0 {
+            return;
+        }
+        let made = |key: &str| key.split([':', '#']).next().map_or(0, KeeperState::run_number);
+        let mut keys: Vec<&String> = self.s.steps.keys().collect();
+        keys.sort_by_key(|k| made(k));
+        let mut same: BTreeMap<(&str, String), Vec<&String>> = BTreeMap::new();
+        for key in &keys {
+            let step = &self.s.steps[*key];
+            same.entry((step.parent.as_str(), step.title.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase())).or_default().push(key);
+        }
+        let repeats: BTreeSet<&String> = same.values().filter(|all| all.len() > 2).flat_map(|all| &all[1..all.len() - 1]).copied().collect();
+        // Stable: the oldest first in both parts.
+        keys.sort_by_key(|k| !repeats.contains(k));
+        let gone: Vec<String> = keys.into_iter().take(over).cloned().collect();
+        for key in gone {
+            self.s.steps.remove(&key);
+        }
+    }
+
     /// Old things go.
     fn forget(&mut self) {
         let mut ended: Vec<String> = self.s.runs.iter().filter(|(_, r)| !r.active()).map(|(id, _)| id.clone()).collect();
@@ -920,11 +947,7 @@ impl<'a> Core<'a> {
         for id in ended.into_iter().take(over) {
             self.s.runs.remove(&id);
         }
-        while self.s.steps.len() > MAX_PLANNED {
-            let made = |key: &str| key.split([':', '#']).next().map_or(0, KeeperState::run_number);
-            let Some(oldest) = self.s.steps.keys().min_by_key(|k| made(k)).cloned() else { break };
-            self.s.steps.remove(&oldest);
-        }
+        self.forget_steps();
         self.forget_closed();
         let over = self.s.acts.len().saturating_sub(MAX_ACTS);
         self.s.acts.drain(..over);

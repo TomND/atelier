@@ -846,7 +846,6 @@ fn forgetful(proof: bool, undo: bool) -> Report {
 /// The step of a request, or of a goal, in work: its conversation is known.
 fn in_work(parent: Level) -> Sim {
     let mut s = sim().stage("build", 1);
-    s.auto = false;
     s.unit("R", parent);
     let steps: Vec<String> = (0..3).map(|n| format!("A{n}")).collect();
     for id in &steps {
@@ -902,6 +901,7 @@ fn a_worker_that_does_not_say_it_is_not_asked_again() {
         ends(&mut s, "A0", outcome.clone(), report.clone());
         assert!(s.asks().is_empty() && judged(&s).is_empty() && run_of(&s, "A0").is_none(), "{outcome:?}: {:?} {}", s.asks(), s.waits("A0"));
         assert_eq!((s.effects_with("done:A0").len(), s.state.items["R"].unproven, s.state.items["R"].unsaid), (1, 1, 1), "{outcome:?}");
+        assert!(run_of(&s, "A1").is_some(), "the next step goes on: {}", s.waits("A1"));
         assert!(!s.state.failures.iter().any(|f| f.item == "A0"), "no try: {outcome:?}");
         // Under a goal nobody else judges it: the person is asked.
         let mut s = in_work(Level::Goal);
@@ -915,23 +915,20 @@ fn a_worker_that_does_not_say_it_is_not_asked_again() {
 fn a_request_says_one_time_how_much_has_no_proof() {
     let mut s = in_work(Level::Request);
     for id in ["A0", "A1", "A2"] {
-        s.item(id).needs.clear();
-        s.tick();
-        let forgets = id != "A1";
-        ends(&mut s, id, Outcome::Good, Some(if forgets { forgetful(false, true) } else { Report { lane: Some(Lane::Do), ..good() } }));
+        // A1 forgets nothing.
+        let report = if id == "A1" { Report { lane: Some(Lane::Do), ..good() } } else { forgetful(false, true) };
         while run_of(&s, id).is_some() {
-            ends(&mut s, id, Outcome::Good, Some(forgetful(false, true)));
+            ends(&mut s, id, Outcome::Good, Some(report.clone()));
         }
-        s.facts.items.retain(|i| i.id != id);
-        s.item("R").closed_steps += 1;
-        s.tick();
+        if judged(&s).contains(&id) {
+            // The person says that it is good.
+            s.facts.items.retain(|i| i.id != id);
+            s.facts.items.iter_mut().flat_map(|i| i.needs.iter_mut()).filter(|n| n.0 == id).for_each(|n| n.1 = NeedState::Done);
+            s.tick();
+        }
     }
-    s.item("R").open_steps = 0;
-    s.busy(HOUR);
-    while s.state.runs.values().any(|r| r.active()) && judged(&s).last() != Some(&"R") {
-        s.plan(&[]);
-        s.busy(HOUR);
-    }
+    assert!(!s.facts.items.iter().any(|i| i.level == Level::Step), "{:?}", s.facts.items);
+    planned(&mut s, 30 * MIN, |_| Vec::new());
     let texts: Vec<String> = s.effects_with("submit:R").iter().map(|(_, w)| format!("{w:?}")).collect();
     assert!(texts.len() == 1 && texts[0].contains("No proof given for 2 steps."), "{texts:?}");
     assert!(s.asks().is_empty(), "{:?}", s.asks());
@@ -1034,4 +1031,26 @@ fn a_hard_limit_is_never_a_line_of_a_list() {
     let said = s.facts.asks.answer_lines(&[(lists[0].lines[0].ask.clone(), lists[0].lines[0].rev), (hard.id.clone(), hard.rev)], 0, "", &crate::todos::Actor::human(), s.clock.wall_ms);
     assert!(said[0].1.is_ok() && said[1].1.is_err(), "{said:?}");
     assert!(super::asks::is_open(s.facts.asks.get(&hard.id).unwrap()));
+}
+
+#[test]
+fn what_a_loop_finds_again_does_not_push_a_waiting_proposal_out() {
+    let mut s = sim().stage("build", 1);
+    let step = |title: &str| PlannedStep { title: title.into(), hint: LaneHint { kind: title.to_lowercase(), money: true, ..LaneHint::default() }, lane: Some(Lane::Ask), ..PlannedStep::default() };
+    s.state.steps.insert("r1:steps#1".into(), step("Paint the door"));
+    s.state.steps.insert("r300:steps#1".into(), step("Sand the floor"));
+    for n in (2..900).filter(|n| *n != 300) {
+        s.state.steps.insert(format!("r{n}:steps#1"), step("paint  the Door"));
+        s.state.next_run = n + 1;
+        s.tick();
+    }
+    assert!(s.state.steps.len() <= 500);
+    for key in ["r1:steps#1", "r300:steps#1", "r899:steps#1"] {
+        assert!(s.state.steps.contains_key(key), "{key} can still become a todo");
+    }
+    // The person accepts the first one: what the report said is known.
+    s.add("T", ItemClass::Finding).made_by = "r1:steps#1".into();
+    s.tick();
+    let rec = &s.state.items["T"];
+    assert_eq!((rec.hint.kind.as_str(), rec.hint.money, rec.suggested), ("paint the door", true, Some(Lane::Ask)));
 }

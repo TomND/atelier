@@ -1153,7 +1153,7 @@ fn play(seed: u64, ticks: u32) -> (u32, u32, [usize; 4], u64) {
     // The reason can be with something that is not the owner's: show all.
     assert!(open.is_empty(), "these wait for ever (seed {seed}): {}\nall: {:?}\nthe Planner: {:?}\nbudgets: {:?}\nruns: {:?}", open.join(", "), waits(&w.s.state, &w.s.facts, &w.s.clock), w.s.state.planner, w.s.state.budgets, w.s.state.runs.iter().filter(|(_, r)| r.active()).collect::<Vec<_>>());
 
-    (w.starts, last, noise(&w.questions), (w.s.clock.wall_ms - super::sim::NOW) / HOUR)
+    (w.starts, last, noise(&w.questions), w.s.clock.wall_ms.saturating_sub(super::sim::NOW) / HOUR)
 }
 
 /// Seeds that broke a rule once, and what it was. A change of the dice changes
