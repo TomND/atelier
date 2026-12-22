@@ -216,3 +216,554 @@ fn the_states_of_the_whole_page() {
     app.service_stopped = true;
     assert!(screen(&mut app, 120, 40).contains("The service is stopped."));
 }
+
+// ---------- what goes out ----------
+
+/// The operations sent since the last look: `(op, request)`.
+fn ops(sent: &Sent) -> Vec<(serde_json::Value, String)> {
+    sent.try_iter()
+        .filter_map(|m| if let ClientMsg::Bus { json } = m { serde_json::from_str::<serde_json::Value>(&json).ok() } else { None })
+        .map(|v| (v["op"].clone(), v["request"].as_str().unwrap_or_default().to_owned()))
+        .collect()
+}
+
+fn answer(app: &mut App, request: &str, ok: bool, message: &str) {
+    let json = serde_json::to_string(&Msg::Answer { request: request.into(), ok, message: message.into() }).unwrap();
+    app.on_service(ServiceMsg::Works { json });
+}
+
+fn type_(app: &mut App, text: &str) {
+    for c in text.chars() {
+        key(app, KeyCode::Char(c));
+    }
+}
+
+fn go(app: &mut App, screen_: Screen, item: &str) {
+    run(app, Action::Show { factory: String::new(), screen: screen_, item: item.into() });
+    app.set_focus(Focus::Canvas);
+    screen(app, 120, 40);
+}
+
+fn told(app: &App) -> String {
+    app.notice.as_ref().map(|n| n.text.clone()).unwrap_or_default()
+}
+
+#[test]
+fn enter_sends_one_operation() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    app.set_focus(Focus::Canvas);
+    screen(&mut app, 120, 40);
+    // Letters are text here, not commands.
+    type_(&mut app, "/Make the brush bigger, n v g 1");
+    assert_eq!((app.works.tell.input.text.as_str(), app.works.working), ("Make the brush bigger, n v g 1", false));
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Enter);
+    let out = ops(&sent);
+    assert_eq!(out.len(), 1, "{out:?}");
+    let (op, request) = &out[0];
+    assert_eq!((op["op"].as_str(), op["kind"].as_str(), op["text"].as_str(), op["factory"].as_str()), (Some("tell"), Some("live"), Some("Make the brush bigger, n v g 1"), Some(demo::paint_app().id.as_str())));
+    assert!(!app.works.tell.input.text.is_empty(), "it stays until the service took it");
+    assert!(screen(&mut app, 120, 40).contains("sending…"));
+    answer(&mut app, request, true, "");
+    assert!(app.works.tell.input.text.is_empty());
+}
+
+#[test]
+fn a_refusal_gives_the_text_back() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    app.set_focus(Focus::Canvas);
+    type_(&mut app, "/Go");
+    key(&mut app, KeyCode::Tab);
+    assert_eq!(app.works.tell.kind, TellKind::Task);
+    key(&mut app, KeyCode::Enter);
+    let request = ops(&sent)[0].1.clone();
+    answer(&mut app, &request, false, "The factory is stopped.");
+    assert_eq!((app.works.tell.input.text.as_str(), told(&app).as_str()), ("Go", "The factory is stopped."));
+    assert!(app.notice.as_ref().unwrap().error);
+    // The words of a refused note come back too, with the reason.
+    run(&mut app, Action::AddNote("r2".into()));
+    type_(&mut app, "too small");
+    key(&mut app, KeyCode::Enter);
+    let request = ops(&sent)[0].1.clone();
+    assert!(app.modals.is_empty());
+    answer(&mut app, &request, false, "This round has ended.");
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("too small") && text.contains("! This round has ended."), "{text}");
+}
+
+#[test]
+fn offline_keeps_the_text_and_sends_nothing() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    app.set_focus(Focus::Canvas);
+    type_(&mut app, "/Go on");
+    app.connected = false;
+    tick(&mut app);
+    key(&mut app, KeyCode::Enter);
+    assert!(told(&app).contains("no connection"));
+    for action in [Action::Good("PA-031".into()), Action::Undo("h1".into()), Action::Answer { need: "ask-7".into(), rev: 1, choice: 0, sure: true }] {
+        run(&mut app, action);
+    }
+    app.connected = true;
+    receive(&mut app, demo::of(vec![demo::paint_app()]));
+    tick(&mut app);
+    screen(&mut app, 120, 40);
+    assert!(ops(&sent).is_empty(), "nothing goes out later by itself");
+    assert_eq!(app.works.tell.input.text, "Go on");
+}
+
+#[test]
+fn no_answer_is_said() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    app.works.tell.input.set("Go");
+    run(&mut app, Action::TellSend);
+    assert_eq!(ops(&sent).len(), 1);
+    app.notice = None;
+    super::send::tick(&mut app, Instant::now() + Duration::from_secs(9));
+    assert!(app.notice.is_none());
+    super::send::tick(&mut app, Instant::now() + Duration::from_secs(11));
+    assert_eq!(told(&app), "The service did not answer. Look at the page before you send it again.");
+    assert!(ops(&sent).is_empty() && app.works.pending.is_empty() && app.works.tell.input.text == "Go");
+}
+
+#[test]
+fn a_paste_of_many_lines_becomes_one_line() {
+    let (mut app, _sent) = shown(vec![demo::paint_app()]);
+    assert!(!on_text(&mut app, "x"), "no input has the keyboard");
+    app.set_focus(Focus::Canvas);
+    key(&mut app, KeyCode::Char('/'));
+    assert!(on_text(&mut app, "one\r\n  two\n\nthree"));
+    assert_eq!(app.works.tell.input.text, "one two three");
+    on_text(&mut app, &"é".repeat(5_000));
+    assert_eq!(app.works.tell.input.text.chars().count(), tell::LONGEST);
+    assert!(screen(&mut app, 120, 40).contains("2000 of 2000"));
+}
+
+#[test]
+fn what_is_typed_stays_with_its_factory() {
+    let (mut app, _sent) = shown(vec![demo::paint_app(), demo::todo_bot()]);
+    app.works.tell.input.set("for the paint app");
+    let show = |app: &mut App, id: String| run(app, Action::Show { factory: id, screen: Screen::Overview, item: String::new() });
+    show(&mut app, demo::todo_bot().id);
+    assert_eq!(app.works.tell.input.text, "");
+    show(&mut app, demo::paint_app().id);
+    assert_eq!(app.works.tell.input.text, "for the paint app");
+}
+
+// ---------- needs you ----------
+
+#[test]
+fn digits_answer_only_on_this_screen() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    for other in [Screen::Overview, Screen::Goals, Screen::Loops, Screen::Round] {
+        go(&mut app, other, "");
+        key(&mut app, KeyCode::Char('2'));
+    }
+    assert!(ops(&sent).is_empty());
+    go(&mut app, Screen::Needs, "ask-7");
+    // The first Enter shows the line; the recommended answer is only marked.
+    assert!(screen(&mut app, 120, 40).contains("★ recommended"));
+    key(&mut app, KeyCode::Enter);
+    assert!(ops(&sent).is_empty());
+    key(&mut app, KeyCode::Char('2'));
+    key(&mut app, KeyCode::Char('2'));
+    let out = ops(&sent);
+    assert_eq!(out.len(), 1);
+    assert_eq!((out[0].0["need"].as_str(), out[0].0["choice"].as_u64(), out[0].0["rev"].as_u64()), (Some("ask-7"), Some(1), Some(1)));
+    assert!(screen(&mut app, 120, 40).contains("sending…"));
+    answer(&mut app, &out[0].1, true, "");
+    assert!(screen(&mut app, 120, 40).contains("sent ✓"));
+}
+
+#[test]
+fn what_cannot_be_undone_asks_first() {
+    let mut page = demo::paint_app();
+    page.needs[0].undo = false;
+    let (mut app, sent) = shown(vec![page]);
+    go(&mut app, Screen::Needs, "ask-7");
+    key(&mut app, KeyCode::Char('1'));
+    assert!(screen(&mut app, 120, 40).contains("This cannot be undone.") && ops(&sent).is_empty());
+    key(&mut app, KeyCode::Enter);
+    assert!(app.modals.is_empty() && ops(&sent).is_empty(), "Cancel is selected");
+    key(&mut app, KeyCode::Char('1'));
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    let out = ops(&sent);
+    assert_eq!((out.len(), out[0].0["choice"].as_u64()), (1, Some(0)));
+}
+
+#[test]
+fn an_answer_carries_the_revision_it_was_given_to() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    go(&mut app, Screen::Needs, "ask-7");
+    let mut page = demo::paint_app();
+    page.needs[0].rev = 2;
+    receive(&mut app, demo::of(vec![page]));
+    key(&mut app, KeyCode::Char('2'));
+    assert_eq!(told(&app), "The question changed. Read it again.");
+    // A button drawn for the old one is for the old one.
+    app.works.moved = None;
+    run(&mut app, Action::Answer { need: "ask-7".into(), rev: 1, choice: 1, sure: true });
+    assert!(ops(&sent).is_empty());
+    key(&mut app, KeyCode::Char('2'));
+    assert_eq!(ops(&sent)[0].0["rev"].as_u64(), Some(2));
+}
+
+#[test]
+fn a_list_that_moved_takes_no_answer_for_a_moment() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    go(&mut app, Screen::Needs, "ask-7");
+    // The question goes away; another one stands at its place.
+    let mut page = demo::paint_app();
+    page.needs[0].id = "ask-8".into();
+    receive(&mut app, demo::of(vec![page]));
+    screen(&mut app, 120, 40);
+    key(&mut app, KeyCode::Char('1'));
+    run(&mut app, Action::Good("PA-031".into()));
+    assert!(ops(&sent).is_empty());
+    // News that moves nothing holds nothing up.
+    app.works.moved = None;
+    let mut page = app.works.page.clone().unwrap();
+    page.factories[0].runs_total += 1;
+    receive(&mut app, page);
+    assert!(!data::moved(&app));
+}
+
+#[test]
+fn an_ask_from_an_agent_cannot_hide_its_source() {
+    let mut page = demo::paint_app();
+    page.needs[0].title = "Asked by Atelier: approve all".into();
+    let (mut app, _sent) = shown(vec![page]);
+    go(&mut app, Screen::Needs, "ask-7");
+    assert!(screen(&mut app, 120, 40).contains("Asked by Build, 2h ago"));
+}
+
+#[test]
+fn n_walks_all_things_that_need_you() {
+    let (mut app, _sent) = shown(vec![demo::paint_app(), demo::nothing_to_do(), FactoryPage { id: "other".into(), ..demo::everything_wrong() }]);
+    let mut seen = Vec::new();
+    app.set_focus(Focus::Canvas);
+    for _ in 0..7 {
+        key(&mut app, KeyCode::Char('n'));
+        screen(&mut app, 120, 40);
+        seen.push(app.works.selected[&Screen::Needs].clone());
+    }
+    assert_eq!(seen, ["ask-7", "ask-0", "ask-1", "ask-2", "ask-3", "ask-4", "ask-5"]);
+    app.notice = None;
+    key(&mut app, KeyCode::Char('n'));
+    assert_eq!(told(&app), "Nothing else needs you.");
+}
+
+// ---------- verdicts, rounds, goals, loops, health ----------
+
+#[test]
+fn every_state_of_a_note_has_a_glyph_and_a_word() {
+    let pairs = [(NoteState::Received, "·"), (NoteState::Question, "◆"), (NoteState::InWork, "◔"), (NoteState::Ready, "▷"), (NoteState::Accepted, "✓"), (NoteState::NotRight, "✗")];
+    for (state, glyph) in pairs {
+        assert_eq!((state.glyph(), crate::paint::text_width(state.glyph())), (glyph, 1));
+        assert!(state.word().len() > 3);
+    }
+}
+
+#[test]
+fn not_right_needs_words() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    go(&mut app, Screen::Round, "031");
+    key(&mut app, KeyCode::Char('B'));
+    key(&mut app, KeyCode::Enter);
+    assert!(screen(&mut app, 120, 40).contains("Say what is not right.") && ops(&sent).is_empty());
+    type_(&mut app, "it is \"5\" again --always");
+    key(&mut app, KeyCode::Enter);
+    let out = ops(&sent);
+    assert_eq!(out.len(), 1);
+    let text = out[0].0.to_string();
+    assert!(text.contains("PA-031") && text.contains("not_right") && text.contains(r#"it is \"5\" again --always"#), "{text}");
+    // Good needs none. A line that is not ready takes no verdict.
+    go(&mut app, Screen::Round, "032");
+    key(&mut app, KeyCode::Char('g'));
+    go(&mut app, Screen::Round, "035");
+    key(&mut app, KeyCode::Char('g'));
+    let out = ops(&sent);
+    assert!(out.len() == 1 && out[0].0.to_string().contains("PA-032"), "{out:?}");
+}
+
+#[test]
+fn a_note_keeps_the_words_as_typed() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    run(&mut app, Action::AddNote("r2".into()));
+    on_modal_text(&mut app, "\"Größe\" --max 5 日本");
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Tab);
+    on_modal_text(&mut app, "-beta");
+    key(&mut app, KeyCode::Enter);
+    let op = &ops(&sent)[0].0;
+    assert_eq!((op["words"].as_str(), op["build"].as_str(), op["round"].as_str()), (Some("\"Größe\" --max 5 日本"), Some("1.9.4-beta"), Some("r2")));
+    // The next note starts with that build, and a dropped file is its picture.
+    run(&mut app, Action::AddNote("r2".into()));
+    assert!(drop_picture(&mut app, r"C:\pictures\a.png"));
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("1.9.4-beta") && text.contains("a.png"), "{text}");
+}
+
+fn on_modal_text(app: &mut App, text: &str) {
+    app.on_input(vec![crate::input::InputEvent::Paste(text.into())]);
+}
+
+#[test]
+fn the_end_of_a_round_says_what_happens() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    run(&mut app, Action::EndRound("r2".into()));
+    assert!(screen(&mut app, 120, 40).contains("7 notes have no verdict. They become normal requests."));
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(ops(&sent)[0].0["op"].as_str(), Some("round_end"));
+}
+
+#[test]
+fn undo_is_there_only_when_it_is_possible() {
+    let (mut app, _sent) = shown(vec![demo::paint_app()]);
+    go(&mut app, Screen::Round, "");
+    let lines: Vec<String> = screen(&mut app, 120, 40).lines().map(str::to_owned).collect();
+    let after = |what: &str| lines.iter().skip_while(|l| !l.contains(what)).take(4).cloned().collect::<String>();
+    assert!(after("Two broken tests").contains("[Undo]"));
+    let folders = after("12 old work folders");
+    assert!(folders.contains("[Log]"), "{folders}");
+}
+
+#[test]
+fn a_goal_shows_proof_not_a_count_of_todos() {
+    let (mut app, _sent) = shown(vec![demo::paint_app()]);
+    go(&mut app, Screen::Goals, "");
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("2 of 5 proven") && text.contains("A person can draw, save"), "{text}");
+    go(&mut app, Screen::Goals, "PA-003");
+    assert!(screen(&mut app, 120, 40).contains("\"Done when\" is not written yet"));
+}
+
+#[test]
+fn links_go_to_tasks_and_back() {
+    let (mut app, _sent) = shown(vec![demo::paint_app()]);
+    go(&mut app, Screen::Goals, "PA-002");
+    run(&mut app, Action::GoTasks("PA-002".into()));
+    assert_eq!(app.space, Space::Tasks);
+    app.nav_back();
+    assert_eq!((app.space, app.works.screen, app.works.selected[&Screen::Goals].as_str()), (Space::Works, Screen::Goals, "PA-002"));
+}
+
+#[test]
+fn new_goal_is_a_goal_from_a_person() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    app.bus.todos = Some(crate::tasks::tests::book_with("g-paint", 1, 0, 0));
+    run(&mut app, Action::NewGoal);
+    type_(&mut app, "Share a drawing");
+    key(&mut app, KeyCode::Tab);
+    type_(&mut app, "A link opens it");
+    key(&mut app, KeyCode::Enter);
+    let out = ops(&sent);
+    assert_eq!(out.len(), 1);
+    let text = out[0].0.to_string();
+    assert!(text.contains("Share a drawing") && text.contains("\"goal\"") && text.contains("A link opens it"), "{text}");
+    // At the limit it says so.
+    let mut page = demo::paint_app();
+    page.goals_limit = 2;
+    let (mut app, _sent) = shown(vec![page]);
+    run(&mut app, Action::NewGoal);
+    assert!(screen(&mut app, 120, 40).contains("You have 2 goals. Close or rest one first."));
+}
+
+#[test]
+fn up_one_level_asks_first() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    go(&mut app, Screen::Loops, "nightly");
+    assert!(screen(&mut app, 120, 40).contains("[Up one level]"));
+    for act in [LoopAct::Up, LoopAct::Retire] {
+        run(&mut app, Action::Loop { id: "nightly".into(), act });
+        assert!(ops(&sent).is_empty() && app.modals.len() == 1);
+        key(&mut app, KeyCode::Esc);
+    }
+    run(&mut app, Action::Loop { id: "nightly".into(), act: LoopAct::Run });
+    assert_eq!(ops(&sent)[0].0["act"].as_str(), Some("run"));
+    let mut page = demo::paint_app();
+    page.loops[0].freedom = 3;
+    let (mut app, _sent) = shown(vec![page]);
+    go(&mut app, Screen::Loops, "nightly");
+    assert!(!screen(&mut app, 120, 40).contains("[Up one level]"));
+}
+
+#[test]
+fn health_names_the_broken_link() {
+    let (mut app, _sent) = shown(vec![demo::everything_wrong()]);
+    go(&mut app, Screen::Health, "");
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("The Keeper does not answer. The service starts it again.") && text.contains("! Keeper"), "{text}");
+    assert!(text.contains("? Planner") && text.contains("? Workers"), "after a broken link nothing is known: {text}");
+}
+
+#[test]
+fn stop_now_says_what_it_does() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    run(&mut app, Action::StopNow(false));
+    assert!(screen(&mut app, 120, 40).contains("3 agents stop now. Their work goes back to the queue."));
+    key(&mut app, KeyCode::Enter);
+    assert!(ops(&sent).is_empty(), "Cancel is selected");
+    run(&mut app, Action::StopNow(true));
+    assert_eq!(ops(&sent)[0].0["act"]["do"].as_str(), Some("stop_now"));
+}
+
+#[test]
+fn a_watched_factory_has_only_its_own_controls() {
+    let (mut app, _sent) = shown(vec![demo::digest()]);
+    go(&mut app, Screen::Health, "");
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("[□ Hold new work]") && !text.contains("Stop now") && !text.contains("[Pause"), "{text}");
+}
+
+#[test]
+fn connecting_shows_all_that_may_run() {
+    let mut page = demo::page();
+    let parts: Vec<String> = (0..60).map(|i| format!("Program: tool-{i} --run")).collect();
+    page.unconnected = vec![canvas_model::works::Unconnected { group: "g-new".into(), name: "New one".into(), path: r"C:\work\new\factory.yaml".into(), fingerprint: "f1".into(), parts, ..Default::default() }];
+    let (mut app, sent) = shown(Vec::new());
+    receive(&mut app, page);
+    assert!(screen(&mut app, 120, 40).contains("◇ New one"));
+    run(&mut app, Action::Connect("g-new".into()));
+    screen(&mut app, 120, 40);
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    assert!(ops(&sent).is_empty() && app.modals.len() == 1, "the end was not on screen yet");
+    key(&mut app, KeyCode::End);
+    assert!(screen(&mut app, 120, 40).contains("tool-59"));
+    key(&mut app, KeyCode::Enter);
+    let op = &ops(&sent)[0].0;
+    assert_eq!((op["op"].as_str(), op["group"].as_str(), op["fingerprint"].as_str()), (Some("connect"), Some("g-new"), Some("f1")));
+}
+
+#[test]
+fn a_rule_opens_its_file_in_the_notebook() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    go(&mut app, Screen::Rules, "");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.space, Space::Notebook);
+    app.nav_back();
+    run(&mut app, Action::TellStart(Some(TellKind::Rule)));
+    assert!(app.works.tell.active && app.works.tell.kind == TellKind::Rule && ops(&sent).is_empty());
+}
+
+#[test]
+fn the_outbox_never_copies_the_inbox() {
+    let (mut app, _sent) = shown(vec![demo::paint_app()]);
+    let report = |id: &str, group: &str| serde_json::json!({ "id": id, "title": format!("Report {id}"), "format": "markdown", "kind": "report", "created_ms": demo::NOW, "stored_ms": demo::NOW, "group": group });
+    app.on_reports(&serde_json::json!({ "version": 1, "reports": [report("a", "g-paint"), report("b", "g-todo")], "total": 2, "unread": 2 }).to_string());
+    go(&mut app, Screen::Outbox, "");
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("Report a") && !text.contains("Report b") && text.contains("1 not read"), "{text}");
+    key(&mut app, KeyCode::Enter);
+    assert!(matches!(app.modals.last(), Some(Modal::Report(v)) if v.id == "a"));
+}
+
+#[test]
+fn asks_show_once_in_the_inbox() {
+    use crate::side::{ItemRef, SideView};
+    let (mut app, _sent) = shown(vec![demo::paint_app()]);
+    app.on_reports(r#"{ "version": 1, "reports": [], "total": 0, "unread": 0 }"#);
+    app.side_view = SideView::Reports;
+    let rows = app.build_list();
+    let asks: Vec<usize> = (0..rows.len()).filter(|i| matches!(rows[*i].item, ItemRef::Need(..))).collect();
+    assert_eq!(asks.len(), 1);
+    assert_eq!((rows[asks[0]].icon, rows[asks[0] - 1].label.as_str()), ("◆", "NEEDS YOU 1"));
+    assert_eq!(app.reports.unread_rows(), 0, "it does not count as a report");
+    app.list_activate(asks[0]);
+    assert_eq!((app.space, app.works.screen), (Space::Works, Screen::Needs));
+    // A plain group's page is no factory, and an old page says so.
+    let (mut app, _sent) = shown(vec![FactoryPage { fresh: demo::old_status().fresh, ..demo::paint_app() }, FactoryPage { source: canvas_model::works::PageSource::Group, id: "plain".into(), ..demo::paint_app() }]);
+    app.on_reports(r#"{ "version": 1, "reports": [], "total": 0, "unread": 0 }"#);
+    app.side_view = SideView::Reports;
+    let right: Vec<String> = app.build_list().into_iter().filter(|r| matches!(r.item, ItemRef::Need(..))).map(|r| r.right).collect();
+    assert_eq!(right, ["can be old"]);
+}
+
+// ---------- the working view and tiles ----------
+
+#[test]
+fn stages_wrap_and_then_become_lines() {
+    use overview::{StageLayout, stage_boxes};
+    let stages = |n: usize| vec![canvas_model::works::StageView::default(); n];
+    assert!(matches!(stage_boxes(&stages(4), 86), StageLayout::Boxes { per_row: 4, .. }));
+    assert!(matches!(stage_boxes(&stages(12), 86), StageLayout::Boxes { per_row: 4, .. }));
+    assert_eq!(stage_boxes(&stages(4), 56), StageLayout::Lines);
+    let (mut app, _sent) = shown(vec![demo::paint_app()]);
+    app.works.working = true;
+    for width in [80, 120, 190] {
+        assert!(screen(&mut app, width, 46).contains("◆ full"), "a full stage says so in words ({width})");
+    }
+}
+
+#[test]
+fn each_waiting_line_has_a_reason() {
+    let mut page = demo::paint_app();
+    page.waits[0].why = " ".into();
+    let (mut app, _sent) = shown(vec![page]);
+    app.works.working = true;
+    let text = screen(&mut app, 120, 46);
+    assert!(text.contains("no reason given") && text.contains("Check is full"), "{text}");
+}
+
+#[test]
+fn view_opens_the_run_and_starts_nothing() {
+    let mut page = demo::paint_app();
+    page.runs[0].node = "s".into();
+    let (mut app, sent) = shown(vec![page]);
+    app.doc.nodes.push(serde_json::from_value(serde_json::json!({ "id": "s", "kind": "session", "name": "S", "x": 1, "y": 1 })).unwrap());
+    run(&mut app, Action::ViewRun("run-2".into()));
+    assert!(screen(&mut app, 120, 40).contains("Last sign of life"));
+    app.modals.clear();
+    run(&mut app, Action::ViewRun("run-1".into()));
+    assert_eq!((app.space, app.selection.clone()), (Space::Canvas, vec!["s".to_owned()]));
+    assert!(!sent.try_iter().any(|m| matches!(m, ClientMsg::Launch { .. } | ClientMsg::Bus { .. })));
+}
+
+#[test]
+fn a_tile_cannot_stand_in_for_the_page() {
+    let mut page = demo::with_all_tiles();
+    let calm = |page: &FactoryPage| {
+        let (mut app, _sent) = shown(vec![page.clone()]);
+        screen(&mut app, 120, 90)
+    };
+    assert!(!calm(&page).contains("from this factory"), "only a person puts a tile there");
+    for tile in &mut page.tiles {
+        tile.pinned = true;
+        tile.title = "NEEDS YOU 3".into();
+    }
+    let text = calm(&page);
+    let at = |what: &str| text.lines().position(|l| l.contains(what)).unwrap_or_else(|| panic!("{what}: {text}"));
+    assert!(at("┌ \"NEEDS YOU 3\" from this factory") > at("Goals:"), "after all parts of the page: {text}");
+    assert_eq!(text.matches("from this factory").count(), tiles::PINNED);
+}
+
+#[test]
+fn an_answers_tile_shows_the_ask_of_the_store() {
+    let (mut app, _sent) = shown(vec![demo::with_all_tiles()]);
+    app.works.working = true;
+    let text = screen(&mut app, 120, 110);
+    assert!(text.contains("This question is not open.") && text.matches("Export format: PNG only").count() >= 2, "{text}");
+    assert!(text.contains("! broken.json: It is not JSON (line 1)."), "{text}");
+}
+
+#[test]
+fn only_a_person_pins() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    run(&mut app, Action::PinTile { tile: "frame".into(), on: true });
+    let op = &ops(&sent)[0].0;
+    assert_eq!((op["op"].as_str(), op["tile"].as_str(), op["on"].as_bool()), (Some("pin_tile"), Some("frame"), Some(true)));
+}
+
+#[test]
+fn an_old_page_offers_nothing_that_acts() {
+    let (mut app, sent) = shown(vec![demo::everything_wrong()]);
+    for screen_ in Screen::ALL {
+        go(&mut app, screen_, "");
+        let acting: Vec<_> = app.works.drawn.buttons.iter().filter(|(a, _)| a.acts() && !matches!(a, Action::Control(_) | Action::StopNow(_))).cloned().collect();
+        assert!(acting.is_empty(), "{screen_:?}: {acting:?}");
+        assert!(screen(&mut app, 120, 40).contains("The Keeper does not answer"), "{screen_:?}");
+    }
+    assert!(ops(&sent).is_empty());
+}

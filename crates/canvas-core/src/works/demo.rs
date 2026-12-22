@@ -233,6 +233,29 @@ pub fn paint_app() -> FactoryPage {
     }
 }
 
+/// "Paint app" with one tile of each kind.
+pub fn with_all_tiles() -> FactoryPage {
+    let base = paint_app();
+    let tile = |id: &str, title: &str, kind: TileKind, body: TileBody| TileView { id: id.into(), title: title.into(), kind, source: format!("{id}.json"), at_ms: ago(HOUR), rev: "1".into(), body, ..Default::default() };
+    let line = |state: LineState, text: &str, right: &str| ListLine { state, text: text.into(), right: right.into() };
+    let picture = |path: &str, title: &str, text: &str| Picture { path: path.into(), title: title.into(), text: text.into() };
+    let row = |cells: [&str; 3]| cells.map(str::to_owned).to_vec();
+    let mut tiles = base.tiles.clone();
+    tiles.extend([
+        tile("size", "Size of the app", TileKind::Number, TileBody::Number { value: 31.5, unit: "MB".into(), limit: Some(30.0), text: "with the new icons".into() }),
+        tile("tests", "Tests", TileKind::Table, TileBody::Table { head: row(["part", "tests", "time"]), rows: vec![row(["brush", "120", "4 s"]), row(["export with a long name", "61", "12 s"])], total: 14 }),
+        tile("links", "Links", TileKind::List, TileBody::List { lines: vec![line(LineState::Ok, "The start page", "1h"), line(LineState::Late, "The help page", "2d"), line(LineState::Bad, "The shop", "gone"), line(LineState::Open, "The blog", "")], total: 9 }),
+        tile("news", "Release notes", TileKind::Text, TileBody::Text { markdown: "# Version 2\n\n- The brush **keeps** its size\n- Undo works after a save\n".into() }),
+        tile("shots", "Screens", TileKind::Gallery, TileBody::Pictures { items: vec![picture("shots/new.png", "The new toolbar", ""), picture("shots/dark.png", "", "")] }),
+        tile("words", "The first sentence", TileKind::Compare, TileBody::Pictures { items: vec![picture("", "before", "Welcome to the app."), picture("", "after", "Draw something.")] }),
+        tile("ask", "SVG?", TileKind::Answers, TileBody::Ask { id: "ask-7".into() }),
+        tile("gone", "An old question", TileKind::Answers, TileBody::Ask { id: "ask-1".into() }),
+        tile("page", "Report of the week", TileKind::Html, TileBody::Page),
+        TileView { error: "broken.json: It is not JSON (line 1).".into(), ..tile("broken", "NEEDS YOU 3", TileKind::Number, TileBody::None) },
+    ]);
+    FactoryPage { tiles, ..base }
+}
+
 /// An empty new factory.
 pub fn todo_bot() -> FactoryPage {
     FactoryPage {

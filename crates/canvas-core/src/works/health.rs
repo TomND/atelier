@@ -1,0 +1,217 @@
+//! Health: whether the factory is alive, what repaired it, its budget, and
+//! the two switches that stop it.
+
+use canvas_model::works::{BudgetMode, ControlAct, FactoryPage, LinkState, LinkView, Op, PageSource, RunView, calm};
+
+use super::overview::{NORMAL, WIDE, controls, run_line};
+use super::rows::{Button, Item, Rows, Tone, clean, columns};
+use super::{Action, Dialog, data, forms};
+use crate::app::App;
+use crate::dialogs::Modal;
+use crate::paint::{ATTENTION, GRAY, MUTED, TEXT, bold, fg};
+use crate::paths::format_age;
+
+/// How a link is: a state that is old says so, whatever it said then.
+fn state(link: &LinkView, now: u64) -> LinkState {
+    match link.state {
+        LinkState::Ok if link.old_after_ms > 0 && now.saturating_sub(link.seen_ms) > link.old_after_ms => LinkState::Late,
+        s => s,
+    }
+}
+
+fn mark(state: LinkState) -> (&'static str, &'static str) {
+    match state {
+        LinkState::Ok => ("✓", "ok"),
+        LinkState::Late => ("◔", "late"),
+        LinkState::Bad => ("!", "not working"),
+        LinkState::Off => ("■", "off"),
+        LinkState::Unknown => ("?", "not known"),
+    }
+}
+
+/// The chain with each link's state as it can be known: after a broken link
+/// nothing is known.
+pub(crate) fn chain(page: &FactoryPage, now: u64) -> Vec<(String, LinkState, String)> {
+    let mut broken = false;
+    page.health
+        .links
+        .iter()
+        .map(|l| {
+            let s = if broken { LinkState::Unknown } else { state(l, now) };
+            broken |= matches!(s, LinkState::Bad | LinkState::Late);
+            let mut name = clean(&l.name);
+            if let Some(first) = name.chars().next() {
+                name = first.to_uppercase().chain(name.chars().skip(1)).collect();
+            }
+            (name, s, clean(&l.note))
+        })
+        .collect()
+}
+
+/// One sentence about the chain.
+pub(crate) fn sentence(page: &FactoryPage, now: u64) -> String {
+    let chain = chain(page, now);
+    if page.source == PageSource::Watched {
+        return "Another program runs this factory. Atelier only reads its status file.".into();
+    }
+    match chain.iter().find(|(_, s, _)| matches!(s, LinkState::Bad | LinkState::Late)) {
+        Some((name, ..)) if name == "Keeper" => "The Keeper does not answer. The service starts it again.".into(),
+        Some((name, s, _)) => format!("{name}: {}.", mark(*s).1),
+        None if chain.is_empty() => "Nothing runs here by itself.".into(),
+        None if chain.iter().all(|(_, s, _)| *s == LinkState::Ok) => "The factory is alive, and it can repair itself.".into(),
+        None => "Not everything is known now.".into(),
+    }
+}
+
+pub fn head(app: &App, page: &FactoryPage, width: u16) -> Rows {
+    let mut rows = Rows::new(width);
+    let mut buttons = controls(app, page);
+    if page.source == PageSource::Engine && !page.emergency {
+        buttons.push(Button::new("Stop now", Action::StopNow(false)));
+    }
+    rows.title("Health", buttons);
+    let sentence = sentence(page, data::now(app));
+    let good = sentence.starts_with("The factory is alive");
+    rows.text(&sentence, bold(if good || page.source != PageSource::Engine { TEXT } else { ATTENTION }));
+    if page.emergency {
+        rows.text("! The emergency stop is on: nothing runs until you end it.", bold(ATTENTION));
+    }
+    rows
+}
+
+pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
+    let now = data::now(app);
+    let mut rows = Rows::new(width);
+    let chain = chain(page, now);
+    let line: Vec<String> = chain.iter().map(|(name, s, note)| format!("{} {name}{}", mark(*s).0, if note.is_empty() { String::new() } else { format!(" ({note})") })).collect();
+    if width >= WIDE {
+        rows.text(&line.join(" → "), fg(TEXT));
+    } else {
+        for (name, s, note) in &chain {
+            let bad = matches!(s, LinkState::Bad | LinkState::Late);
+            let words = [mark(*s).1, note].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
+            rows.item(Item { id: format!("link:{name}"), glyph: mark(*s).0, tone: if bad { Tone::Wrong } else { Tone::Plain }, text: name.clone(), right: words, ..Item::default() });
+        }
+    }
+    rows.gap();
+    let two = width >= NORMAL;
+    let left_w = if two { (width - 2) / 2 } else { width };
+    let mut left = Rows::new(left_w);
+    left.heading("LAST START AND REPAIRS", None, None);
+    if page.health.repairs.is_empty() {
+        left.text("none", fg(MUTED));
+    }
+    for (i, r) in page.health.repairs.iter().enumerate() {
+        left.item(Item { id: format!("repair:{i}"), glyph: if r.ok { "✓" } else { "✗" }, tone: if r.ok { Tone::Plain } else { Tone::Wrong }, text: r.text.clone(), right: format!("{} ago", format_age(r.at_ms, now)), ..Item::default() });
+    }
+    left.gap();
+    let failed = page.failed_total.max(page.failed.len() as u32);
+    left.heading_in(if failed > 0 { Tone::Wrong } else { Tone::Plain }, "RUNS THAT FAILED", Some(failed), None);
+    left.text(&format!("{failed} of {} runs", page.finished_total.max(failed)), fg(GRAY));
+    for run in &page.failed {
+        let tries = if run.of > 0 { format!(" · try {} of {}", run.tries, run.of) } else { String::new() };
+        left.item(Item { glyph: "✗", tone: Tone::Wrong, detail: run.error.clone(), right: format!("{}{tries}", clean(&run.stage)), ..run_line(app, run, true) });
+    }
+    if !page.runs.is_empty() {
+        left.gap();
+        left.heading("RUNNING NOW", Some(page.runs_total.max(page.runs.len() as u32)), None);
+        for run in &page.runs {
+            left.item(run_line(app, run, true));
+        }
+    }
+    let mut right = Rows::new(if two { width - left_w - 2 } else { width });
+    right.heading("BUDGET", None, None);
+    if page.health.budgets.is_empty() {
+        right.text("not known", fg(MUTED));
+    }
+    for b in &page.health.budgets {
+        let mode = match b.mode {
+            BudgetMode::Normal => "normal",
+            BudgetMode::Turbo => "turbo",
+            BudgetMode::Slow => "slow",
+            BudgetMode::Hold => "on hold",
+            BudgetMode::Unknown => "not known",
+        };
+        let used = match b.used.filter(|u| u.is_finite()) {
+            Some(used) => {
+                let full = (used.clamp(0.0, 1.0) * 10.0).round() as usize;
+                format!("{}{} {:.0} % used", "▇".repeat(full), "░".repeat(10 - full), used * 100.0)
+            }
+            None => "? use not known".into(),
+        };
+        right.text(&format!("{} · {mode}", clean(&b.agent)), fg(TEXT));
+        let mut line = used;
+        if b.reserve.is_finite() && b.reserve > 0.0 {
+            line.push_str(&format!(", {:.0} % kept for you", b.reserve * 100.0));
+        }
+        right.text(&line, fg(TEXT));
+        if !b.reason.is_empty() || b.until_ms > now {
+            let until = if b.until_ms > now { format!("for {} more", format_age(now, b.until_ms)) } else { String::new() };
+            right.text(&[clean(&b.reason), until].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", "), fg(GRAY));
+        }
+    }
+    right.gap();
+    right.heading("GUARDS", None, None);
+    if page.health.guards.is_empty() {
+        right.text("none", fg(MUTED));
+    }
+    for g in &page.health.guards {
+        right.item(Item { id: format!("guard:{}", g.name), glyph: if g.ok { "✓" } else { "!" }, tone: if g.ok { Tone::Plain } else { Tone::Wrong }, text: g.name.clone(), right: format!("{}{}", clean(&g.text), if g.ok { "" } else { " · holds new work" }), ..Item::default() });
+    }
+    if !page.health.kept_places.is_empty() {
+        right.gap();
+        right.heading("KEPT PLACES", None, None);
+        right.text(&page.health.kept_places, fg(TEXT));
+    }
+    if two {
+        rows.append(columns(left, right, 2));
+    } else {
+        left.gap();
+        left.append(right);
+        rows.append(left);
+    }
+    rows
+}
+
+/// Stop now asks first and says what it ends.
+pub(crate) fn stop_now(app: &mut App, sure: bool) {
+    let Some(page) = data::current(app) else { return };
+    let op = Op::Control { factory: page.id.clone(), act: ControlAct::StopNow };
+    if sure {
+        data::send(app, op);
+        return;
+    }
+    let text = if calm::news(page, data::now(app)) != calm::News::Fresh {
+        "All agents of this factory stop now. How many run is not known. Their work goes back to the queue.".to_owned()
+    } else {
+        match page.runs_total.max(page.runs.len() as u32) {
+            0 => "No agent runs now. Nothing new starts until you end the stop.".into(),
+            1 => "1 agent stops now. Its work goes back to the queue.".into(),
+            n => format!("{n} agents stop now. Their work goes back to the queue."),
+        }
+    };
+    let confirm = forms::Confirm::new("Stop now?", vec![text], "Stop now", Action::StopNow(true));
+    app.modals.push(Modal::Works(Box::new(Dialog::Confirm(confirm))));
+}
+
+/// What is known of a run, for one that has no box on the canvas.
+pub(crate) fn facts(run: &RunView, now: u64) -> Vec<String> {
+    let mut lines = vec![clean(&run.title), String::new()];
+    let mut fact = |name: &str, text: String| {
+        if !text.is_empty() {
+            lines.push(format!("{name}: {text}"));
+        }
+    };
+    fact("Stage", clean(&run.stage));
+    fact("Agent", clean(&run.agent));
+    fact("Todo", clean(&run.todo));
+    if run.since_ms > 0 {
+        fact("Started", format!("{} ago", format_age(run.since_ms, now)));
+    }
+    fact("Last sign of life", if run.seen_ms > 0 { format!("{} ago", format_age(run.seen_ms, now)) } else { "not known".into() });
+    if run.of > 0 {
+        fact("Try", format!("{} of {}", run.tries, run.of));
+    }
+    fact("Error", clean(&run.error));
+    lines
+}
