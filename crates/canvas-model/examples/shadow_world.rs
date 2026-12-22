@@ -7,10 +7,10 @@ use canvas_model::todos::{Actor, TodoOp};
 use canvas_model::works::LoopRun;
 use canvas_model::works::keeper::Clock;
 use canvas_model::works::keeper::asks::is_open;
-use canvas_model::works::keeper::decide::{decide, waits};
+use canvas_model::works::keeper::decide::{ask_lists, decide, waits};
 use canvas_model::works::keeper::queue::{NeedState, WorkItem};
 use canvas_model::works::keeper::state::{Action, Beat, Facts, KeeperState, Outcome, Role, RunFact, What};
-use canvas_model::works::keeper::talk::{PlannedStep, Report, StepSettings};
+use canvas_model::works::keeper::talk::{Again, PlannedStep, Report, StepSettings};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -51,6 +51,14 @@ struct World {
     weeks: Vec<(u64, u64, f64, f64)>,
     /// Local hour in which the owner answers all questions, if they do.
     answers_at: Option<u64>,
+    /// The runner knows the conversation of each maker, so a report can go back to it.
+    #[serde(default)]
+    sessions: bool,
+    /// How long such a short run takes, and in how many of 100 cases it says what was missing.
+    #[serde(default)]
+    words_ms: u64,
+    #[serde(default)]
+    words_say: u64,
     step_ms: u64,
 }
 
@@ -87,6 +95,7 @@ fn main() {
     let (mut week, mut used, mut answered_day) = (usize::MAX, 0.0f64, 0u64);
     let mut bytes = 0u64;
     let mut last_print = 0u64;
+    let (mut said, mut asked_back): (BTreeMap<String, Report>, u64) = Default::default();
     let mut news: Vec<String> = Vec::new();
     while clock.wall_ms < w.to_ms {
         clock.wall_ms += w.step_ms;
@@ -115,6 +124,7 @@ fn main() {
                 println!("{}", json!({ "at": now, "void": id, "item": run.item }));
             }
         }
+        facts.sessions = if w.sessions { state.runs.iter().filter(|(id, r)| r.active() && r.role == Role::Maker && r.item.is_some() && alive.contains_key(*id)).map(|(id, _)| (id.clone(), format!("talk {id}"))).collect() } else { BTreeMap::new() };
         // ----- the meter
         if let Some(n) = w.weeks.iter().rposition(|x| x.0 <= now) {
             if n != week {
@@ -136,6 +146,9 @@ fn main() {
         let local = clock.local_ms() as u64;
         if w.answers_at.is_some_and(|h| local % 86_400_000 >= h * 3_600_000 && answered_day != local / 86_400_000) {
             answered_day = local / 86_400_000;
+            let open = facts.asks.list.iter().filter(|a| is_open(a)).count();
+            let lists: Vec<(String, usize)> = ask_lists(&state, &facts, &clock).into_iter().map(|l| (l.kind, l.lines.len() + l.more)).collect();
+            println!("{}", json!({ "at": now, "answering": open, "lists": lists, "seen": open + lists.len() - lists.iter().map(|l| l.1).sum::<usize>() }));
             for ask in facts.asks.list.clone().iter().filter(|a| is_open(a)) {
                 let _ = facts.asks.answer(&ask.id, ask.rev, Some(ask.new.recommended.unwrap_or(0)), "", &Actor::human(), now);
             }
@@ -174,7 +187,19 @@ fn main() {
                 Action::Start(id) if !alive.contains_key(id) => {
                     let run = &next.runs[id];
                     let program = run.loop_id.as_ref().is_some_and(|l| facts.file.base.loops.iter().any(|x| x.id == *l && matches!(x.run, LoopRun::Program(_))));
-                    let (ms, outcome, report) = if let Some(item) = &run.item {
+                    let words = matches!(run.again, Some(Again::Unclear(_)));
+                    let (ms, outcome, report) = if let (Some(item), true) = (&run.item, words) {
+                        // Only the report is asked for: no turn of the work, and not always a good answer.
+                        asked_back += 1;
+                        let mut report = said.get(item).cloned().unwrap_or_else(|| serde_json::from_value(json!({ "result": "done" })).unwrap());
+                        if asked_back * 37 % 100 < w.words_say {
+                            report.hint.undo = report.hint.undo.or(Some(true));
+                            if report.proof.is_empty() {
+                                report.proof = serde_json::from_value(json!([{ "kind": "test", "target": "all tests" }])).unwrap();
+                            }
+                        }
+                        (w.words_ms, Outcome::Good, Some(report))
+                    } else if let Some(item) = &run.item {
                         let n = turn.entry(item.clone()).or_default();
                         *n += 1;
                         let turns = w.jobs.iter().find(|j| j.item.id == *item).map(|j| &j.turns);
@@ -189,9 +214,12 @@ fn main() {
                         let steps: Vec<PlannedStep> = std::mem::take(&mut news).into_iter().map(|title| PlannedStep { title, parent: goal.id.clone(), ..PlannedStep::default() }).collect();
                         (w.planner_ms, Outcome::Good, Some(Report { steps, ..serde_json::from_value(json!({ "result": "done" })).unwrap() }))
                     };
+                    if let (Some(item), Some(report)) = (&run.item, &report) {
+                        said.insert(item.clone(), report.clone());
+                    }
                     alive.insert(id.clone(), Alive { began: now, ends: now + ms, outcome, report });
                     if !program {
-                        println!("{}", json!({ "at": now, "start": id, "role": run.role, "item": run.item, "loop": run.loop_id, "stage": run.stage, "care": run.care, "whys": run.whys }));
+                        println!("{}", json!({ "at": now, "start": id, "role": run.role, "item": run.item, "loop": run.loop_id, "stage": run.stage, "care": run.care, "words": words, "whys": run.whys }));
                     }
                 }
                 Action::Start(_) => {}
