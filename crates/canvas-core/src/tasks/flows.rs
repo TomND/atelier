@@ -2,12 +2,12 @@
 //! menus and pickers, and the longer flows (a session on a todo, its spec
 //! note, linking boards and groups, the mirror and the JSON Canvas export).
 
-use canvas_model::todos::{AddPolicy, AgentPolicy, LinkKind, Priority, Status, TodoOp, TodoType, TodoUpdate};
+use canvas_model::todos::{AddPolicy, AgentPolicy, Level, LinkKind, Priority, Status, TodoOp, TodoType, TodoUpdate};
 
 use super::book::{self, book, type_glyph};
 use super::forms::{Ask, Checks, NewTodoForm};
 use super::layout::Chip;
-use super::{Action, Dialog, canvas};
+use super::{Action, Dialog, View, canvas, intake, people, sources, views};
 use crate::app::{App, AppEvent};
 use crate::dialogs::{Action as AppAction, Confirm, MenuItem, Modal, TextInput};
 use crate::doc::{GRID_X, NodeKind};
@@ -51,10 +51,19 @@ pub fn run(app: &mut App, action: Action) {
         Action::Select(id) => show_todo(app, &id, true),
         Action::OpenBoard(id) => show_board(app, &id),
         Action::Op(o) => {
-            book::apply(app, *o);
+            // A proposal that is answered leaves the list it was in.
+            let gone = match &*o {
+                TodoOp::Accept { id, .. } | TodoOp::Decline { id, .. } | TodoOp::Merge { id, .. } if views::shown(app) == Some(View::Intake) => Some(id.clone()),
+                _ => None,
+            };
+            if book::apply(app, *o).is_some()
+                && let Some(id) = gone
+            {
+                views::leave(app, &id);
+            }
         }
         Action::NewBoard => ask(app, Ask::NewBoard { group: None, parent: None }),
-        Action::NewTodo { lane, status } => push(app, Dialog::NewTodo(NewTodoForm::new(&lane, status))),
+        Action::NewTodo { lane, status } => push(app, Dialog::NewTodo(NewTodoForm::step(&lane, status, views::shown(app).is_some()))),
         Action::TodoMenu(id) => todo_menu(app, &id, pointer(app)),
         Action::PickType(id) => pick_type(app, &id),
         Action::PickPriority(id) => pick_priority(app, &id),
@@ -111,8 +120,63 @@ pub fn run(app: &mut App, action: Action) {
             // The pane would show the selected todo again (its ✕ would do nothing): the selection goes, as with Esc.
             app.tasks.selected = None;
         }
+        Action::Show(view) => views::show(app, view),
+        Action::Orphans(on) => {
+            views::show(app, View::Agents);
+            app.tasks.orphans = on;
+        }
+        Action::ShowDone(on) => app.tasks.people_done = on,
+        Action::Accept(id) => people::accept(app, &id),
+        Action::NotRight(id) => ask(app, Ask::NotRight(id)),
+        Action::ChangeGoal(id) => intake::change_parent(app, &id),
+        Action::NewRequest(goal) => new_ask(app, Level::Request, goal),
+        Action::NewGoal => new_ask(app, Level::Goal, None),
+        Action::SetLevel(id, level) => {
+            book::apply(app, TodoOp::SetLevel { id, level });
+        }
+        Action::AcceptAs { id, level } => intake::accept_as(app, &id, level),
+        Action::AcceptUnder { id, level, parent } => {
+            intake::accept_under(app, &id, level, parent);
+            left_intake(app, &id);
+        }
+        Action::MergeInto(id) => intake::merge(app, &id),
+        Action::NotNow(id) => {
+            intake::not_now(app, &id);
+            left_intake(app, &id);
+        }
+        Action::PickLabels => intake::pick_labels(app),
+        Action::KeepAsSteps(ids) => {
+            book::apply(app, TodoOp::KeepSteps { ids });
+        }
+        Action::Source(op) => {
+            sources::send(app, &op);
+        }
+        Action::Tickets(id) => sources::tickets(app, &id),
+        Action::ConnectSource => sources::connect(app),
+        Action::SendBack { source, on } => sources::send_back(app, &source, on),
+        Action::RemoveSource(id) => sources::remove(app, &id),
     }
     app.needs_draw = true;
+}
+
+/// After an answer to a proposal: it goes from the list unless it still waits there.
+pub(super) fn left_intake(app: &mut App, id: &str) {
+    let waits = book(app).is_some_and(|b| b.intake(crate::paths::now_ms()).iter().any(|t| t.id == id));
+    if views::shown(app) == Some(View::Intake) && !waits {
+        views::leave(app, id);
+    }
+}
+
+/// The form for a goal, or a request (under `goal`), on the goal's board,
+/// the selected board or the first one.
+fn new_ask(app: &mut App, level: Level, goal: Option<String>) {
+    let Some(b) = book(app) else { return app.notify("The todo boards are not loaded yet.", true) };
+    let of_goal = goal.as_deref().and_then(|g| b.todo(g)).map(|g| g.board.clone());
+    let board = of_goal.or_else(|| app.tasks.board.clone()).or_else(|| b.boards.iter().find(|x| x.parent.is_none()).map(|x| x.id.clone()));
+    match board {
+        Some(board) => push(app, Dialog::NewTodo(NewTodoForm { level: Some(level), parent: goal, ..NewTodoForm::new(&board, Status::Backlog) })),
+        None => run(app, Action::NewBoard),
+    }
 }
 
 /// Selects a todo: its card is lit, `N` adds next to it; `details` shows
@@ -140,8 +204,16 @@ pub fn select_todo(app: &mut App, id: &str, details: bool, reveal_card: bool) {
     app.needs_draw = true;
 }
 
-/// Selects a todo and shows its details.
+/// Shows a todo where it lives: its view, selected, with its details.
 pub fn show_todo(app: &mut App, id: &str, reveal_card: bool) {
+    if let Some(book) = book(app) {
+        let (view, parent) = (views::for_todo(book, id), book.todo(id).is_some_and(|t| t.parent.is_some()));
+        views::show(app, view);
+        if parent {
+            app.tasks.orphans = false;
+        }
+        app.tasks.list_follow = true;
+    }
     select_todo(app, id, true, reveal_card);
 }
 
@@ -155,6 +227,7 @@ pub fn show_board(app: &mut App, id: &str) {
     let Some(root) = book(app).and_then(|b| b.root(id)).map(|b| b.id.clone()) else {
         return app.notify(format!("There is no todo board {id} on this canvas."), true);
     };
+    views::show(app, View::Agents);
     app.tasks.board = Some(root.clone());
     app.tasks.reveal = Some(canvas::Reveal::Board(root));
     app.needs_draw = true;
@@ -177,10 +250,30 @@ pub fn todo_menu(app: &mut App, id: &str, at: (u16, u16)) {
     let (status, proposal) = (todo.status, todo.status == Status::Proposed);
     let open = !status.closed() && !proposal;
     let mut items = vec![item("Show details", "Enter", Action::Select(id.clone()), true), item("Peek", "Space", Action::Peek(id.clone()), true)];
-    if proposal {
+    let levels = views::shown(app).is_some();
+    let peoples = todo.level.peoples();
+    if proposal && levels {
+        items.push(item("Accept", "A", Action::AcceptAs { id: id.clone(), level: None }, true));
+        let (word, other) = if peoples { ("Accept as step", Level::Step) } else { ("Accept as request", Level::Request) };
+        items.push(item(word, "", Action::AcceptAs { id: id.clone(), level: Some(other) }, true));
+        items.push(item("Not now", "L", Action::NotNow(id.clone()), true));
+        items.push(item("Merge…", "M", Action::MergeInto(id.clone()), true));
+        items.push(item("Decline", "D", Action::Ask(Ask::Decline(id.clone())), true));
+    } else if proposal {
         items.push(item("Accept", "A", op(TodoOp::Accept { id: id.clone(), status: None }), true));
         items.push(item("Decline", "D", op(TodoOp::Decline { id: id.clone(), reason: None }), true));
         items.push(item("Decline with a reason…", "", Action::Ask(Ask::Decline(id.clone())), true));
+    }
+    if levels && open {
+        if peoples || app_waits(app, &id) {
+            items.push(item("Accept as done", "A", Action::Accept(id.clone()), true));
+            items.push(item("Not right…", "X", Action::NotRight(id.clone()), true));
+        }
+        if todo.level != Level::Goal {
+            items.push(item(if peoples { "Change goal…" } else { "Change parent…" }, "", Action::ChangeGoal(id.clone()), true));
+        }
+        let (word, other) = if peoples { ("Make it a step", Level::Step) } else { ("Lift to request", Level::Request) };
+        items.push(item(word, "", Action::SetLevel(id.clone(), other), true));
     }
     if app.bus.vm.is_some() {
         items.push(item("Start on VM…", "", Action::StartOnVm(id.clone()), open));
@@ -190,7 +283,8 @@ pub fn todo_menu(app: &mut App, id: &str, at: (u16, u16)) {
         item("Open spec note", "", Action::SpecNote(id.clone()), true),
         item("Claim for…", "", Action::ClaimFor(id.clone()), open),
         item("Release", "", op(TodoOp::Release { id: id.clone() }), todo.claimed_by.is_some()),
-        item("Done", "", op(TodoOp::Done { id: id.clone(), note: None, proof: vec![] }), open),
+        // The result of a goal or request is accepted (above).
+        item("Done", "", op(TodoOp::Done { id: id.clone(), note: None, proof: vec![] }), open && !(levels && peoples)),
         item("Cancel…", "Del", Action::ConfirmCancel(id.clone()), !status.closed()),
         item("Reopen", "", op(TodoOp::Reopen { id: id.clone() }), status.closed()),
         item("Rename…", "R", Action::Ask(Ask::RenameTodo(id.clone())), true),
@@ -201,6 +295,11 @@ pub fn todo_menu(app: &mut App, id: &str, at: (u16, u16)) {
         item("Add a note…", "", Action::Ask(Ask::Note(id.clone())), true),
     ]);
     app.open_menu(at.0, at.1, (format!("{} {}", id, truncate(&todo.title, 30)), items));
+}
+
+/// A result of a step that you judge.
+fn app_waits(app: &App, id: &str) -> bool {
+    book(app).is_some_and(|b| b.todo(id).is_some_and(|t| b.waits_for_verdict(t)))
 }
 
 fn pick_type(app: &mut App, id: &str) {
@@ -254,7 +353,6 @@ pub fn board_menu(app: &mut App, board: &str, at: (u16, u16)) {
         item("Prefix…", &b.prefix, Action::Ask(Ask::Prefix(b.id.clone())), top),
         item("WIP limit…", &b.wip.map(|w| w.to_string()).unwrap_or_default(), Action::Ask(Ask::Wip(b.id.clone())), top),
         item(if proposals { "Agents' todos: proposals" } else { "Agents' todos: added directly" }, "switch", set_policy(AgentPolicy { agent_adds: if proposals { AddPolicy::Direct } else { AddPolicy::Proposed }, ..policy }), top),
-        item(if policy.agents_may_close { "Agents may close todos: yes" } else { "Agents may close todos: no" }, "switch", set_policy(AgentPolicy { agents_may_close: !policy.agents_may_close, ..policy }), top),
         item("Link canvas groups…", "", Action::LinkGroups(b.id.clone()), true),
         item("Link notes folder…", "", Action::Ask(Ask::Notes(b.id.clone())), true),
         item("New swimlane…", "", Action::Ask(Ask::NewBoard { group: None, parent: Some(b.id.clone()) }), top),

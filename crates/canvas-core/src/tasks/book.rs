@@ -147,7 +147,7 @@ pub fn ctx(app: &App) -> Ctx {
     let sessions = app.doc.nodes.iter().filter(|n| n.kind == NodeKind::Session);
     let live: BTreeSet<String> = sessions.clone().filter(|n| !session_gone(app, &n.id)).map(|n| n.id.clone()).collect();
     let names: BTreeMap<String, String> = sessions.map(|n| (n.id.clone(), n.name.clone())).collect();
-    Ctx { now: crate::paths::now_ms(), group: None, groups: group_names(app), live: Some(live), sessions: names }
+    Ctx { now: crate::paths::now_ms(), group: None, groups: group_names(app), live: Some(live), sessions: names, ..Default::default() }
 }
 
 /// Applies an operation as you: on the window's book at once, then sent to

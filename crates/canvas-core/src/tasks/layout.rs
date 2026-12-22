@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use canvas_model::todos::{Status, Todo, TodoBook, TodoOp, TodoType, rank_between};
+use canvas_model::todos::{Level, Shown, Status, Todo, TodoBook, TodoOp, TodoType, rank_between};
 use ratatui::layout::Rect;
 
 /// World cells per screen cell at each zoom level (100 %, 50 %, 25 %).
@@ -93,15 +93,27 @@ pub struct Filter<'a> {
     /// Words the id, title or labels contain (case-insensitive).
     pub text: &'a str,
     pub kind: Option<TodoType>,
+    /// Only open steps without a parent.
+    pub orphans: bool,
+    /// The board shows every level (a book from before levels), not only the steps.
+    pub all: bool,
 }
 
 impl Filter<'_> {
     pub fn active(&self) -> bool {
-        !self.text.trim().is_empty() || self.kind.is_some()
+        !self.text.trim().is_empty() || self.kind.is_some() || self.orphans
+    }
+
+    /// The levels on the board.
+    pub fn levels(&self) -> Shown {
+        if self.all { Shown::All } else { Shown::Steps }
     }
 
     pub fn matches(&self, todo: &Todo) -> bool {
         if self.kind.is_some_and(|k| k != todo.kind) {
+            return false;
+        }
+        if self.orphans && !(todo.level == Level::Step && todo.status.open() && todo.parent.is_none()) {
             return false;
         }
         let needle = self.text.trim().to_lowercase();
@@ -272,7 +284,7 @@ fn share(need: &[i32], base: &[i32], avail: i32) -> Vec<i32> {
 }
 
 fn frame(book: &TodoBook, input: &Input, id: &str, blocking: &HashMap<String, usize>, index: &HashMap<&str, usize>) -> Option<Frame> {
-    let bv = book.board_view(id)?;
+    let bv = book.board_view(id, input.filter.levels())?;
     let board = bv.board;
     let view = input.view;
     let (dx, dy, dw, dh) = match input.moving {
@@ -586,7 +598,7 @@ pub enum Dir {
 
 /// A top-level board's grid (a sub-board: its parent's).
 pub fn grid(book: &TodoBook, board: &str, filter: &Filter) -> Option<Grid> {
-    let bv = book.board_view(board)?;
+    let bv = book.board_view(board, filter.levels())?;
     let cells = (0..bv.lanes.len())
         .map(|l| bv.columns.iter().map(|c| if c.collapsed { Vec::new() } else { c.cells[l].iter().filter(|t| filter.matches(t)).map(|t| t.id.clone()).collect() }).collect())
         .collect();
