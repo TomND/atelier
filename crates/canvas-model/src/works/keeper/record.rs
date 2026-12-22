@@ -237,7 +237,7 @@ mod tests {
         let again = replay(start, lines.iter().cloned()).unwrap();
         assert_eq!(again.iter().map(|r| r.actions.clone()).collect::<Vec<_>>(), actions);
         assert!(actions.iter().flatten().count() > 20 && again.iter().any(|r| !r.waits.is_empty()));
-        assert!(lines[1..].iter().map(String::len).sum::<usize>() / lines.len() < 6_000, "only what changed");
+        assert!(lines[1].len() < lines[0].len() / 2, "only what changed");
     }
 
     #[test]

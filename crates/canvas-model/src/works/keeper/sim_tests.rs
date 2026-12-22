@@ -454,7 +454,7 @@ fn finished_work_that_a_person_must_accept() {
     assert_eq!(s.waits("A"), "it waits for your verdict");
     s.answer(Some(1), "too small");
     assert_eq!(s.start().again, Some(Again::CheckFailed("a person says: too small".into())));
-    // It is about money: a second start needs the person again.
+    // It is about money: the end is the person's again.
     s.play_report(good());
     s.answer(Some(0), "");
     s.tick();
@@ -914,7 +914,6 @@ fn each_reason_starts_it() {
     assert!(whys(&result).contains(&PlanWhy::Result("P1".into())), "{:?}", whys(&result));
     let mut empty = goal();
     empty.queue_act("P1", QueueAct::Aside { why: String::new() });
-    empty.play(Outcome::Stopped);
     empty.wait(3 * MIN);
     assert!(whys(&empty).contains(&PlanWhy::EmptyQueue), "{:?}", whys(&empty));
     let mut free = sim().stage("build", 2);

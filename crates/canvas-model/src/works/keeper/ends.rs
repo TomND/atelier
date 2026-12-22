@@ -46,7 +46,7 @@ impl Core<'_> {
             },
             _ => outcome,
         };
-        let started = run.phase == Phase::Running || !matches!(outcome, Outcome::Interrupted);
+        let started = run.phase == Phase::Running;
         run.phase = Phase::Ended(outcome.clone());
         let run = run.clone();
         resources::give_back(&mut self.s.resources, id);
@@ -55,7 +55,7 @@ impl Core<'_> {
         match run.role {
             Role::Probe => {}
             Role::Planner => self.planner_end(id, &run, &outcome, report),
-            Role::Loop => self.loop_end(id, &run, &outcome, report),
+            Role::Loop => self.loop_end(id, &run, &outcome, report, started),
             Role::Maker | Role::Checker => {
                 let item = run.item.clone().unwrap_or_default();
                 // A result that comes too late changes nothing.
@@ -414,7 +414,7 @@ impl Core<'_> {
         self.new_steps(&key, steps, false, "planner");
     }
 
-    fn loop_end(&mut self, id: &str, run: &RunRec, outcome: &Outcome, report: Option<&Report>) {
+    fn loop_end(&mut self, id: &str, run: &RunRec, outcome: &Outcome, report: Option<&Report>, started: bool) {
         let facts = self.f;
         let name = run.loop_id.clone().unwrap_or_default();
         let Some(spec) = facts.file.loop_spec(&name).filter(|_| !self.s.retired.contains(&name)) else { return };
@@ -423,7 +423,7 @@ impl Core<'_> {
         // Its program does not work now: it runs when that is over.
         let later = match outcome {
             Outcome::Fault(_) => Some(once),
-            Outcome::Interrupted if run.phase == Phase::Intended => Some(once),
+            _ if !started => Some(once),
             // Once more, and not for ever.
             Outcome::Interrupted | Outcome::Stopped if !once => Some(true),
             _ => None,
@@ -488,7 +488,7 @@ fn join(a: &LaneHint, b: &LaneHint) -> LaneHint {
         undo,
         restores: b.restores,
         proof: b.proof,
-        action: a.action.clone().or_else(|| b.action.clone()),
+        action: b.action.clone().or_else(|| a.action.clone()),
     }
 }
 

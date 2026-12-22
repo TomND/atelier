@@ -125,6 +125,8 @@ impl Core<'_> {
             // An end that is on its way to the todo book does not go there.
             let stale = rec.finished.take();
             again(rec, item, facts, &why);
+            // The person wants it done once more.
+            rec.approved = true;
             self.s.outbox.retain(|e| Some(&e.key) != stale.as_ref());
         }
     }

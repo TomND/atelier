@@ -270,8 +270,15 @@ impl<'a> Core<'a> {
                     }
                 }
                 Some(RunFact::Live(beat)) => self.beat(&id, beat),
-                Some(RunFact::Void | RunFact::Dead) => self.end_run(&id, Outcome::Interrupted, None, &[]),
-                Some(RunFact::Result(outcome, report, flags)) => self.end_run(&id, outcome.clone(), report.as_ref(), flags),
+                Some(RunFact::Void) => self.end_run(&id, Outcome::Interrupted, None, &[]),
+                Some(RunFact::Dead) => {
+                    self.ran(&id);
+                    self.end_run(&id, Outcome::Interrupted, None, &[]);
+                }
+                Some(RunFact::Result(outcome, report, flags)) => {
+                    self.ran(&id);
+                    self.end_run(&id, outcome.clone(), report.as_ref(), flags);
+                }
                 // No news. A stopped run whose folder is gone has ended.
                 None => {
                     if self.s.runs.get(&id).is_some_and(|r| r.kill.is_some() && self.now.saturating_sub(r.kill_active) > KILL_LATE_MS) {
@@ -282,12 +289,18 @@ impl<'a> Core<'a> {
         }
     }
 
-    fn beat(&mut self, id: &str, beat: &Beat) {
+    /// It has, or had, a runner.
+    fn ran(&mut self, id: &str) {
         let now = self.now;
-        let Some(run) = self.s.runs.get_mut(id) else { return };
-        if run.phase == Phase::Intended {
+        if let Some(run) = self.s.runs.get_mut(id).filter(|r| r.phase == Phase::Intended) {
             (run.phase, run.started_active, run.beat_active_ms) = (Phase::Running, now, now);
         }
+    }
+
+    fn beat(&mut self, id: &str, beat: &Beat) {
+        self.ran(id);
+        let now = self.now;
+        let Some(run) = self.s.runs.get_mut(id) else { return };
         // Small steps add up: the last counted beat stays until then.
         if beat.bytes > run.beat.bytes || beat.cpu_ms >= run.beat.cpu_ms + CPU_MS || beat.helpers >= run.beat.helpers + CPU_MS {
             (run.beat, run.beat_active_ms) = (beat.clone(), now);
