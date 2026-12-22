@@ -777,11 +777,13 @@ The keyboard map is the TUI's (`?` shows it). GUI specifics:
     (tools, new subagents, permission prompts); frames while idle, while
     panning and with everything in view (also as forced full frames), the UI
     thread's round trip, CPU and memory;
-  - `bench --client gui --perf-canvas FILE|synthetic|factory`: pans a copy
+  - `bench --client gui --perf-canvas FILE|synthetic|factory|folders|examples`: pans a copy
     of a canvas file at 100, 50 and 25 % (`synthetic`: 94 sessions in 9
     groups with subagents and subsessions; `factory`: the same with one group
     a factory of 5,000 runs, whose frame costs at most 1.25 times
-    `synthetic` plus 1 ms);
+    `synthetic` plus 1 ms; `examples`: three groups with the example
+    factories in the service, `folders`: the same groups without them), then
+    CPU and memory of the window and the service at rest;
   - `bench --client gui --burn N`: keystroke → present (real `WM_KEYDOWN`s)
     through an echo terminal while N sessions burn CPU, once with the
     service's priority manager and once with `ATELIER_NO_PRIORITY=1`.

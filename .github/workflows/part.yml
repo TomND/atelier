@@ -6,7 +6,11 @@
 # parity suite on X11 too, with [gui] also the GUI bench). [faults] repeats the
 # fault tests of the factories, [month] is the long run of the example
 # factories, [first] starts many services on Linux and connects to each once,
+<<<<<<< HEAD
 # [update] updates real packages on each system and goes back to the old ones.
+=======
+# [speed] compares the GUI bench with main.
+>>>>>>> origin/factory-page
 # Each has an instance and a home
 # folder of its own, only on the runner. The full suite (ci.yml) runs on the
 # branch that joins the parts.
@@ -276,6 +280,7 @@ jobs:
           echo "backend_contract: $whole of 10 failed"
           [ $((failed + whole)) = 0 ]
 
+<<<<<<< HEAD
   # The packages of this commit, a second build of them, and the programs of
   # the older versions: the newest release and the newest main of 2026-12-16.
   update:
@@ -310,12 +315,56 @@ jobs:
         with:
           path: target/ghostty
           key: ${{ runner.os == 'Windows' && 'ghostty' || runner.os == 'macOS' && 'part-ghostty-macos' || 'part-ghostty-linux' }}-${{ hashFiles('crates/ghostty-vt-sys/vendor/CHECKSUMS.sha256') }}
+=======
+  # The GUI bench of this branch and of the commit where it left main, both
+  # built here and run in turns: tools/compare-bench.py. The older one gets
+  # this branch's bench, so both do the same work.
+  speed:
+    if: contains(github.event.head_commit.message, '[speed]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 200
+    defaults:
+      run:
+        shell: bash
+    env:
+      ATELIER_SECRETS: file
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: speed-${{ matrix.os }}
+          cache-on-failure: true
+          workspaces: |
+            .
+            old
+      - name: build libghostty-vt
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            curl -sSfL "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-windows-$ZIG_VERSION.zip" -o "$RUNNER_TEMP/zig.zip"
+            echo "$ZIG_SHA256  $RUNNER_TEMP/zig.zip" | sed 's/\\/\//g' | sha256sum -c -
+            7z x -y -bso0 "-o$RUNNER_TEMP" "$RUNNER_TEMP/zig.zip"
+            ZIG="$RUNNER_TEMP/zig-x86_64-windows-$ZIG_VERSION/zig.exe" cargo xtask build-ghostty
+          else
+            curl -sSfL "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz" -o "$RUNNER_TEMP/zig.tar.xz"
+            echo "$ZIG_SHA256_LINUX  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
+            tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+            ZIG="$RUNNER_TEMP/zig-x86_64-linux-$ZIG_VERSION/zig" cargo xtask build-ghostty --target x86_64-unknown-linux-gnu
+          fi
+          rm -rf target/ghostty/src-* target/ghostty/zig-cache
+>>>>>>> origin/factory-page
       - name: system packages
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends pkg-config libssl-dev \
             libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+<<<<<<< HEAD
             libvulkan-dev libfontconfig1-dev imagemagick rpm
       - name: build libghostty-vt
         if: steps.cache.outputs.cache-hit != 'true'
@@ -431,6 +480,38 @@ jobs:
           install two
           ./atelier --home "$RUNNER_TEMP/probe" selftest update --part package --app "$program" --install "$script"
           "$program" --version
+=======
+            libvulkan-dev mesa-vulkan-drivers libfontconfig1-dev xvfb xauth xclip \
+            libxkbcommon-x11-0 libvulkan1 libegl1 libegl-mesa0 libgl1-mesa-dri libgles2 dbus dbus-x11 at-spi2-core \
+            libwebkit2gtk-4.1-0 bubblewrap xdg-dbus-proxy fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji fonts-noto-cjk
+      - name: both builds
+        run: |
+          base=$(git merge-base HEAD origin/main)
+          echo "main: $base, this: $(git rev-parse HEAD)"
+          git worktree add --detach old "$base"
+          cp src/gui_bench.rs old/src/gui_bench.rs
+          printf '%s\n' 'pub fn connect(_: &crate::paths::Instance, _: &std::path::Path, _: &crate::client::doc::Doc) -> anyhow::Result<()> {' '    anyhow::bail!("this build has no factories")' '}' > old/src/gui_bench_examples.rs
+          mkdir -p old/target
+          cp -r target/ghostty old/target/ghostty
+          cargo build --release
+          (cd old && cargo build --release)
+      - name: seven rounds in turns
+        timeout-minutes: 120
+        run: |
+          x=""; [ "$RUNNER_OS" = Windows ] && x=.exe
+          run=(python3 tools/compare-bench.py "old/target/release/atelier$x" "target/release/atelier$x" 7 "$RUNNER_TEMP/speed")
+          if [ "$RUNNER_OS" = Windows ]; then
+            CANVAS_GUI_TEST_VISIBLE=1 python "${run[@]:1}"
+          else
+            unset WAYLAND_DISPLAY
+            xvfb-run -a -s "-screen 0 1920x1080x24" dbus-run-session -- "${run[@]}"
+          fi
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: speed-${{ matrix.os }}
+          path: ${{ runner.temp }}/speed
+>>>>>>> origin/factory-page
 
   linux:
     if: contains(github.event.head_commit.message, '[linux]')
