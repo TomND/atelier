@@ -44,6 +44,8 @@ const RECENT_MS: u64 = HOUR;
 const CALM_SAMPLES: u32 = 2;
 /// Without a meter this much is added to the speed that was measured.
 const MARGIN: f64 = 1.1;
+/// So often the estimate of a silent meter goes on.
+const GUESS_MS: u64 = 5 * MIN;
 /// A meter that is silent for so long is told to the person.
 pub const SILENT_MS: u64 = 12 * HOUR;
 /// A run whose price nobody measured, in parts of the even use of the window:
@@ -131,8 +133,9 @@ pub struct ProgramBudget {
     pub calm: u32,
     pub paced_ms: u64,
     pub price: Price,
-    /// Runs at the last look, when that was, and the time that runs worked
-    /// since the last sample (two runs in one hour: 2 hours).
+    /// How many runs work since when, and the time that runs worked from the
+    /// last sample until then (two runs in one hour: 2 hours). Nothing here
+    /// moves with the time alone: the state on the disk rests ([`Self::work`]).
     pub runs: u32,
     pub looked_ms: u64,
     pub worked: u64,
@@ -192,12 +195,14 @@ impl Price {
         }
     }
 
-    /// Of one run in a millisecond. What is missing at `least` time counts
-    /// with [`UNKNOWN`], and the meter can hide half a percent.
+    /// Of one run in a millisecond, with a margin. What is missing at `least`
+    /// time counts with [`UNKNOWN`]. The meter can hide half a percent: after a
+    /// short time that is more than the margin, and takes its place.
     fn of_one(&self, least: u64, window: u64) -> f64 {
         let missing = least.saturating_sub(self.ms) as f64 / window as f64 * UNKNOWN;
         let hidden = 0.005 * (self.ms as f64 / least.max(1) as f64).min(1.0);
-        (self.used as f64 + (hidden + missing) * ALL) / self.ms.max(least).max(1) as f64
+        let seen = self.used as f64 + missing * ALL;
+        (seen * MARGIN).max(seen + hidden * ALL) / self.ms.max(least).max(1) as f64
     }
 }
 
@@ -239,10 +244,9 @@ impl ProgramBudget {
     /// `runs`: that work now.
     pub fn pace(&mut self, runs: u32, spec: &BudgetSpec, more: &BudgetMore, clock: &Clock) {
         self.end_override(spec, more, clock);
-        if self.looked_ms > 0 {
-            self.worked += u64::from(runs.max(self.runs)) * clock.wall_ms.saturating_sub(self.looked_ms);
+        if runs != self.runs || self.looked_ms > clock.wall_ms {
+            (self.worked, self.looked_ms, self.runs) = (self.work(clock.wall_ms), clock.wall_ms, runs);
         }
-        (self.runs, self.looked_ms) = (runs, clock.wall_ms);
         let cap = f64::from(self.cap(spec, more)).max(0.01);
         let Some(sample) = self.fresh(clock).cloned() else { return self.blind(cap, clock) };
         if sample.at_ms == self.paced_ms {
@@ -253,7 +257,8 @@ impl ProgramBudget {
         let before = self.samples.iter().rev().nth(1).cloned();
         let previous = before.as_ref().and_then(|s| s.resets_ms);
         // The price, from two samples of one window.
-        let worked = std::mem::take(&mut self.worked);
+        let worked = self.work(clock.wall_ms);
+        (self.worked, self.looked_ms) = (0, if self.runs > 0 { clock.wall_ms } else { 0 });
         if worked > 0 && let Some(before) = before.filter(|b| b.resets_ms.zip(sample.resets_ms).is_some_and(|(a, b)| a.abs_diff(b) <= HOUR)) {
             self.price.add((sample.used - before.used).max(0.0), worked);
         }
@@ -281,6 +286,11 @@ impl ProgramBudget {
         }
     }
 
+    /// The time that runs worked since the last sample.
+    fn work(&self, now_ms: u64) -> u64 {
+        self.worked + u64::from(self.runs) * now_ms.saturating_sub(self.looked_ms)
+    }
+
     fn window(&self) -> u64 {
         WINDOWS_MS.into_iter().find(|w| self.longest_ms <= w + w / 50).unwrap_or(WINDOWS_MS[3])
     }
@@ -300,8 +310,12 @@ impl ProgramBudget {
             (self.mode, self.calm) = (BudgetMode::Normal, 0);
             return;
         };
+        if guess.reset_ms > now && now.saturating_sub(guess.at_ms) < GUESS_MS && guess.at_ms <= now {
+            return;
+        }
         let window = self.window();
-        let mut worked = self.worked.saturating_sub(guess.worked) as f64;
+        let all = self.work(now);
+        let mut worked = all.saturating_sub(guess.worked) as f64;
         if guess.reset_ms <= now {
             (self.mode, self.calm) = (BudgetMode::Normal, 0);
             if window < DAY {
@@ -319,9 +333,9 @@ impl ProgramBudget {
         // A small sample says little: soon after it, a short time of work does
         // not make each run expensive.
         let least = if now.saturating_sub(last) < window / 56 { window / 28 } else { window / 168 };
-        let used = worked * self.price.of_one(least, window) * MARGIN;
+        let used = worked * self.price.of_one(least, window);
         guess.used = (guess.used as f64 + used).min(ALL) as u64;
-        guess.worked = self.worked;
+        guess.worked = all;
         guess.at_ms = guess.at_ms.max(now);
         let ahead = ahead(guess.used as f64 / ALL / cap, self.part(guess.reset_ms - now));
         if ahead > 1.0 {
@@ -816,6 +830,26 @@ mod tests {
                 assert!(week.used <= 0.98 && week.used >= 0.3 && week.longest_pause <= 24.0, "{each}: {week:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_time_alone_does_not_change_the_state() {
+        // The state is written when it changes: not in each look.
+        let mut b = with_window(7 * DAY);
+        b.sample(0.05, 5 * HOUR);
+        b.pace_now();
+        b.runs = 2;
+        for silent in [MIN, 8 * HOUR] {
+            b.now = NOW + 5 * HOUR + silent;
+            b.pace_now();
+            let before = b.b.clone();
+            for _ in 0..10 {
+                b.now += 2_000;
+                b.pace_now();
+            }
+            assert_eq!(b.b, before, "{silent}");
+        }
+        assert_eq!(b.b.work(b.now), 2 * (8 * HOUR + 20_000 - MIN), "and no work is lost");
     }
 
     #[test]
