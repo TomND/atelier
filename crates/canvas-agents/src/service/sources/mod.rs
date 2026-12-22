@@ -81,6 +81,8 @@ struct Stored {
     error: String,
     last_ms: u64,
     next_ms: u64,
+    /// Its open tickets were read to the end once, and are on the disk.
+    listed: bool,
     /// No call before this time (the source's rate limit).
     limited_ms: u64,
     /// Failures in a row.
@@ -550,7 +552,8 @@ impl Hub {
     }
 
     /// The end of a pass: the source's state and when it is read again.
-    fn finish(&mut self, env: &Env, id: &str, result: Result<(), Stop>) -> Option<SourceState> {
+    /// `stored`: what it read is on the disk, where windows read the tickets.
+    fn finish(&mut self, env: &Env, id: &str, result: Result<(), Stop>, stored: bool) -> Option<SourceState> {
         if self.busy.as_deref() == Some(id) {
             self.busy = None;
         }
@@ -564,7 +567,9 @@ impl Hub {
         }
         let behind = self.boards.get(id).is_some_and(|h| h.board.behind());
         let full = self.boards.get(id).is_some_and(|h| h.board.tickets.len() >= MAX_TICKETS);
+        let listed = stored && self.boards.get(id).is_some_and(|h| h.board.listed_ms > 0);
         let source = self.source_mut(id)?;
+        source.listed |= listed;
         let interval = interval_ms(&source.config);
         let before = source.state;
         source.asked = false;
@@ -704,11 +709,18 @@ impl Stored {
 pub(super) fn pass(hub: &Mutex<Hub>, env: &Env, source: &str) -> Vec<Change> {
     let Some(config) = lock(hub).begin(env, source) else { return Vec::new() };
     let mut found = BTreeMap::new();
-    let result = match (env.connect)(&config) {
+    let mut result = match (env.connect)(&config) {
         Ok(connection) => read(hub, env, source, connection.as_ref(), &mut found),
         Err(why) => Err(Stop::Error(SourceError::Failed(why))),
     };
-    let state = lock(hub).finish(env, source, result);
+    // The tickets are on the disk before anything says that they were read:
+    // windows read them there.
+    let stored = flush(hub, env.home);
+    let is_stored = stored.is_ok();
+    if let (Ok(()), Err(why)) = (&result, stored) {
+        result = Err(Stop::Error(SourceError::Failed(why)));
+    }
+    let state = lock(hub).finish(env, source, result, is_stored);
     if let Err(why) = flush(hub, env.home) {
         let mut hub = lock(hub);
         if hub.canvas == env.canvas
@@ -885,6 +897,7 @@ pub(super) fn lines(hub: &Hub, now: u64) -> Vec<SourceSummary> {
             linked: tickets().filter(|t| t.todo.is_some()).count(),
             missing: tickets().filter(|t| t.todo.is_some() && t.missing).count(),
             error,
+            first_read: polls(&s.config.kind) && !s.listed && hub.locked_of(id).is_none(),
             config: s.config.clone(),
             asks: hub.boards.get(id).into_iter().flat_map(|h| h.board.asks.values().cloned()).collect(),
         }

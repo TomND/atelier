@@ -679,6 +679,17 @@ fn tasks_sources_with_questions() {
 }
 
 #[test]
+fn tasks_sources_at_the_first_read() {
+    let mut app = tasks_linked(canvas_core::tasks::View::Sources);
+    let source = &mut app.bus.sources.as_mut().unwrap()[0];
+    (source.state, source.first_read, source.items, source.linked) = (canvas_model::works::sources::SourceState::Checking, true, 0, 0);
+    source.error.clear();
+    source.asks.clear();
+    app.tasks.tickets = Some(("paint-1".into(), canvas_core::tasks::Tickets::Got(Vec::new())));
+    check_sized("tasks-sources-first-read", &mut app, Sections { cells: true, painted: false }, (180, 40));
+}
+
+#[test]
 fn tasks_people_with_a_ticket() {
     let mut app = tasks_linked(canvas_core::tasks::View::People);
     let id = app.bus.todos.as_ref().unwrap().todos.iter().find(|t| t.origin.is_some()).unwrap().id.clone();

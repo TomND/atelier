@@ -567,6 +567,12 @@ version, or one that cannot be read, is never written and its source stops.
 source names is waited for; a failure waits longer each time, at most an hour. A ticket that
 is not found is `missing`: its request stays as it is.
 
+**The first read.** Until all open tickets were read once and are on the disk,
+`SourceSummary::first_read` is set: windows and `source list` then say *first
+read in progress* (or why it does not go on), never "0 open" or "No tickets".
+Windows read the tickets from the disk, so a pass stores them before it says
+that it ended. A list that shows is asked for again after each read.
+
 **The right place.** The first read keeps the lasting id of the repository, and
 each ticket has its own. When a name or a number leads to another one, the
 source says so (`failed`): nothing is read into the store and nothing is

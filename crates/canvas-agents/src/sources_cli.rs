@@ -80,7 +80,7 @@ pub fn list(home: &Path, json: bool) -> Result<String> {
     for line in lines {
         let checked = line.last_ms.map_or("not checked yet".to_owned(), |ms| format!("checked {} ago", crate::paths::format_age(ms, now)));
         out.push(format!("{} {}  {}  {}", line.state.glyph(), line.name, line.state.word(), if line.next_ms.is_some() || line.last_ms.is_some() { checked } else { String::new() }).trim_end().to_owned());
-        out.push(format!("    {} {} · {} open, {} in use{} · send back {} · sort {}", line.kind, line.config.target, line.items, line.linked, if line.missing > 0 { format!(", {} missing", line.missing) } else { String::new() }, if line.config.write_back { "on" } else { "off" }, if line.config.sort { "on" } else { "off" }));
+        out.push(format!("    {} {} · {}, {} in use{} · send back {} · sort {}", line.kind, line.config.target, line.open_words(), line.linked, if line.missing > 0 { format!(", {} missing", line.missing) } else { String::new() }, if line.config.write_back { "on" } else { "off" }, if line.config.sort { "on" } else { "off" }));
         if !line.error.is_empty() {
             out.push(format!("    {}", line.error));
         }
