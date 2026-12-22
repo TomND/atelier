@@ -69,7 +69,11 @@ pub trait Hands {
     /// Makes the folder of the run `id` of `state`.
     fn prepare(&self, dir: &Path, id: &str, state: &KeeperState, facts: &Facts) -> Result<(), NotMade>;
     fn start(&self, dir: &Path) -> io::Result<()>;
+    /// How an active run is. A result can wait for more than the run itself.
     fn look(&self, dir: &Path) -> RunFact;
+    /// Only whether something of a run lives: for a stop, and for a run that
+    /// the state has as ended or does not know.
+    fn lives(&self, dir: &Path) -> RunFact;
     fn void(&self, dir: &Path) -> RunFact;
     /// Returns at once; [`Hands::look`] says when the run has ended.
     fn kill(&self, dir: &Path);
@@ -125,6 +129,9 @@ const SLOW_MS: u64 = 6 * 60 * 60_000;
 /// And of a loop that starts an agent: one each 5 minutes is less.
 const SLOW_LOOP: usize = 80;
 const HOUR_MS: u64 = 60 * 60_000;
+/// A disk that is busy for a moment is nothing for a person: an effect that
+/// waits is told from this try on.
+const TELL_LATE: u32 = 3;
 const DAY_MS: u64 = 24 * HOUR_MS;
 /// The key of the hold of all starts with an agent.
 const ALL: &str = "all";
@@ -269,6 +276,8 @@ pub struct Factory<H> {
     facts: Option<Arc<Facts>>,
     /// Effects and starts that did not work at the last tick.
     trouble: Vec<String>,
+    /// How often an effect was tried and has to wait, by its key.
+    late: BTreeMap<String, u32>,
 }
 
 impl<H: Hands> Factory<H> {
@@ -312,6 +321,7 @@ impl<H: Hands> Factory<H> {
             waiting: BTreeSet::new(),
             facts: None,
             trouble: Vec::new(),
+            late: BTreeMap::new(),
         }
     }
 
@@ -527,7 +537,7 @@ impl<H: Hands> Factory<H> {
                 // One that is over stays over.
                 let fact = match self.others.remove(&id) {
                     Some(fact) if !open(&fact) => fact,
-                    _ => self.hands.look(&dir),
+                    _ => self.hands.lives(&dir),
                 };
                 // Nobody may start it later.
                 let fact = if fact == RunFact::Unclaimed { self.hands.void(&dir) } else { fact };
@@ -668,7 +678,7 @@ impl<H: Hands> Factory<H> {
     /// Runs that can live: those of the state, and folders that it does not know.
     fn open_runs(&self) -> Vec<PathBuf> {
         let ids: BTreeSet<String> = self.state.runs.iter().filter(|(_, run)| run.active()).map(|(id, _)| id.clone()).chain(self.others.iter().filter(|(_, fact)| open(fact)).map(|(id, _)| id.clone())).collect();
-        ids.iter().map(|id| self.run_dir(id)).filter(|dir| open(&self.hands.look(dir))).collect()
+        ids.iter().map(|id| self.run_dir(id)).filter(|dir| open(&self.hands.lives(dir))).collect()
     }
 
     /// Also when nothing can be decided or written, a stop ends the runs.
@@ -691,7 +701,7 @@ impl<H: Hands> Factory<H> {
             for dir in dirs {
                 let Some(id) = dir.file_name().map(|name| name.to_string_lossy().into_owned()) else { continue };
                 if !self.state.runs.get(&id).is_some_and(RunRec::active) {
-                    open_too.push((id, self.hands.look(&dir)));
+                    open_too.push((id, self.hands.lives(&dir)));
                 }
             }
         });
@@ -716,13 +726,13 @@ impl<H: Hands> Factory<H> {
         self.saved = None;
         self.others_mono_ms = None;
         for _ in 0..ENDS {
-            if ends.iter().all(|dir| !open(&self.hands.look(dir))) {
+            if ends.iter().all(|dir| !open(&self.hands.lives(dir))) {
                 break;
             }
             self.hands.pause();
         }
         let mut wrong: Vec<String> = Vec::new();
-        for dir in ends.iter().filter(|dir| open(&self.hands.look(dir))) {
+        for dir in ends.iter().filter(|dir| open(&self.hands.lives(dir))) {
             let living = self.hands.living(dir);
             let named = if living.is_empty() { "nobody can say which processes it has".to_owned() } else { format!("its processes: {}", living.join(", ")) };
             wrong.push(format!("The run {} still lives, and its end is tried again; {named}.", dir.file_name().unwrap_or_default().to_string_lossy()));
@@ -739,6 +749,7 @@ impl<H: Hands> Factory<H> {
     /// Does the actions; gives what did not work.
     fn play(&mut self, actions: Vec<Action>, facts: &Facts, clock: &Clock) -> Vec<String> {
         let mut trouble = Vec::new();
+        self.late.retain(|key, _| self.state.outbox.iter().any(|effect| effect.key == *key));
         for action in actions {
             match action {
                 Action::Kill(id, _) => {
@@ -754,7 +765,13 @@ impl<H: Hands> Factory<H> {
                         self.never.insert(effect.key, why);
                     }
                     Applied::Waits => {}
-                    Applied::Later(why) => trouble.push(format!("Something waits to be done: {why}")),
+                    Applied::Later(why) => {
+                        let tries = self.late.entry(effect.key).or_default();
+                        *tries += 1;
+                        if *tries >= TELL_LATE {
+                            trouble.push(format!("Something waits to be done: {why}"));
+                        }
+                    }
                 },
                 Action::Start(id) => {
                     let dir = self.run_dir(&id);
@@ -888,7 +905,7 @@ mod tests {
 
     use canvas_model::works::keeper::queue::{ItemClass, WorkItem};
     use canvas_model::works::keeper::spec::EngineFile;
-    use canvas_model::works::keeper::state::Beat;
+    use canvas_model::works::keeper::state::{Beat, Outcome};
     use canvas_model::works::{AgentSpec, StageSpec};
 
     use super::*;
@@ -911,6 +928,11 @@ mod tests {
         hangs: Cell<bool>,
         /// Each run is over at the next look.
         ends: Cell<bool>,
+        /// What a run changed is not known (any more).
+        unseen: Cell<bool>,
+        /// No effect can be done now; how often each was tried.
+        busy: Cell<bool>,
+        tried: RefCell<BTreeMap<String, u32>>,
         starts: RefCell<Starts>,
         /// The todo that the folder of a run names.
         items: RefCell<BTreeMap<String, String>>,
@@ -940,6 +962,12 @@ mod tests {
             Ok(())
         }
         fn look(&self, dir: &Path) -> RunFact {
+            match self.lives(dir) {
+                RunFact::Result(..) if self.unseen.get() => RunFact::Unknown("its changes are looked at".into()),
+                fact => fact,
+            }
+        }
+        fn lives(&self, dir: &Path) -> RunFact {
             if self.ends.get() && matches!(self.runs.borrow().get(&id(dir)), Some(RunFact::Live(_))) {
                 return RunFact::Dead;
             }
@@ -969,6 +997,10 @@ mod tests {
             Ok(())
         }
         fn apply(&self, effect: &Effect) -> Applied {
+            if self.busy.get() {
+                *self.tried.borrow_mut().entry(effect.key.clone()).or_default() += 1;
+                return Applied::Later("the disk is busy".into());
+            }
             if let What::Alert { fold, .. } = &effect.what {
                 self.alerts.borrow_mut().push(fold.clone());
             }
@@ -1214,6 +1246,49 @@ mod tests {
         assert!(t.factory.state().runs.contains_key("r10"), "{:?}", t.factory.state().runs);
         let log = world.log();
         assert!(log.contains(&"void r9".to_owned()) && !log.contains(&"kill r7".to_owned()), "{log:?}");
+    }
+
+    #[test]
+    fn an_effect_that_waits_for_a_moment_is_no_trouble() {
+        let world = World::default();
+        let mut t = engine(&world);
+        let run = t.started();
+        world.busy.set(true);
+        world.runs.borrow_mut().insert(run, RunFact::Result(Outcome::Good, None, Vec::new()));
+        let waits = |tick: Tick| tick.health.iter().any(|line| line.contains("the disk is busy"));
+        let told = (0..10).any(|_| waits(t.tick()));
+        assert_eq!((told, world.tried.borrow().values().max().copied()), (true, Some(TELL_LATE)));
+        world.busy.set(false);
+        t.tick();
+        assert!(!waits(t.tick()));
+    }
+
+    /// What a run changed is forgotten when the state has its end.
+    #[test]
+    fn a_run_that_ended_stays_over() {
+        let world = World::default();
+        let mut t = engine(&world);
+        let run = t.started();
+        world.runs.borrow_mut().insert(run.clone(), RunFact::Result(Outcome::Good, None, Vec::new()));
+        t.tick();
+        assert!(!t.factory.state().runs[&run].active());
+        world.unseen.set(true);
+        for _ in 0..3 {
+            t.clock.mono_ms += OTHERS_MS;
+            t.tick();
+        }
+        assert!(!world.log().contains(&format!("kill {run}")));
+        // Nor does it live when the state has forgotten it.
+        let mut state = t.factory.state().clone();
+        state.runs.remove(&run);
+        *world.disk.borrow_mut() = Some(state);
+        t.factory = open_with(&world, "one");
+        t.tick();
+        let health = t.tick().health;
+        assert!(!health.iter().any(|line| line.contains("does not know it")) && !matches!(t.factory.state().engine, Course::Paused { .. }), "{health:?}");
+        assert!(!world.log().contains(&format!("kill {run}")));
+        // A stop does not wait for it either.
+        assert!(t.factory.stop_now(&Actor::human(), &t.clock).is_ok());
     }
 
     #[test]
