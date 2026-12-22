@@ -10,5 +10,5 @@ nothing is merged before you say yes.
 4. Approve the file on the Factory page. Then press `/` and write a request, for
    example: "The start page shows the version."
 
-You are asked before each merge. The page shows other finished work under
-"Ready for you".
+A step that is built and reviewed needs nothing from you. You are asked before
+each merge, and after it the page shows the request under "Ready for you".

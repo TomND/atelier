@@ -104,10 +104,10 @@ fn run<U: Ui>(instance: &Instance, folder: &Path, canvas: &Path, args: &[String]
     ui.send(b"List the birthdays")?;
     ui.wait("the request in the line", SECS, |t| t.contains("List the birthdays"))?;
     ui.send(b"\r")?;
-    ui.wait("the result", WORK, |t| t.contains("READY FOR YOU") && t.contains("List the birthdays"))?;
+    // The loop's proposal can stand there too: the finished step has its verdict buttons.
     let (x, y) = ui.locate("Needs you", SIDEBAR)?;
     ui.click(x + 1, y)?;
-    ui.wait("its verdict", SECS, |t| t.contains("Good") && t.contains("List the birthdays"))?;
+    ui.wait("the result and its verdict", WORK, |t| t.contains("List the birthdays") && t.contains("Not right"))?;
     let results = folder.join("results");
     ensure!(std::fs::read_dir(&results).is_ok_and(|dir| dir.count() >= 1), "no result in {}", results.display());
 

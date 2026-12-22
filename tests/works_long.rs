@@ -107,6 +107,7 @@ fn work(window: &mut Window, seen: &mut Seen) {
             }
             match need.kind {
                 NeedKind::Proposal => window.todo(json!({ "op": "accept", "id": need.todo })),
+                NeedKind::Review => window.todo(json!({ "op": "verdict", "id": need.todo, "verdict": "good" })),
                 _ if !need.choices.is_empty() => {
                     let choice = need.choices.iter().position(|one| one == "Start it").unwrap_or(0);
                     let (ok, message) = window.op(json!({ "op": "answer", "factory": factory.id, "need": need.id, "rev": need.rev, "choice": choice }));

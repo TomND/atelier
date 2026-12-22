@@ -5,7 +5,7 @@ mod factory_room;
 
 use std::process::Command;
 
-use canvas_model::works::LoopWord;
+use canvas_model::works::{LoopWord, NeedKind};
 use factory_room::{EXE, Room, example};
 use serde_json::{Value, json};
 
@@ -52,10 +52,14 @@ fn the_todo_bot_does_a_line_and_a_request() {
     // The loop is due at once and proposes the first line of the file.
     let line = window.accept_proposal("todo-bot");
     assert_eq!(line.title, "Write a packing list for a weekend trip into packing.md");
-    window.factory("todo-bot", "the work on the line", |page| page.handled.iter().any(|one| one.text.contains("packing")).then_some(()));
+    let ask = window.need("todo-bot", "the result of the line", |need| need.kind == NeedKind::Decide);
+    assert!(ask.title.contains("packing list") && ask.reason.contains("results/"), "{ask:?}");
+    window.answer("todo-bot", &ask, "Accept");
     let file = std::fs::read_to_string(room.folder("todo-bot").join("requests.md")).unwrap();
     assert!(file.contains("- [x] Write a packing list"), "{file}");
     window.tell("todo-bot", "A list of birthdays");
+    let step = window.need("todo-bot", "the finished step", |need| need.kind == NeedKind::Review);
+    window.todo(json!({ "op": "verdict", "id": step.todo, "verdict": "good" }));
     let ready = window.factory("todo-bot", "the result", |page| page.ready.first().cloned());
     assert_eq!((ready.title.as_str(), room.runs("todo-bot", "do")), ("A list of birthdays", 2));
 }

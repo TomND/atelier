@@ -27,7 +27,7 @@ pub fn play(log: &Path) -> Result<()> {
         "loop" if prompt.contains("requests.md") => next_request()?,
         "loop" if prompt.contains("report publish") => digest()?,
         "loop" => json!({ "result": "nothing", "line": "Nothing new." }),
-        "maker" => make(&env(ENV_STEP), &task)?,
+        "maker" => make(&env(ENV_STEP), &task, if prompt.contains("the lane `do`") { "do" } else { "show" })?,
         _ => return Ok(()),
     };
     std::fs::write(dir.join("report.json"), report.to_string())?;
@@ -60,7 +60,7 @@ fn plan(known: &Path, text: &str, merge: bool) -> Result<Value> {
 }
 
 /// A small file as the work of the step, and the tick in `requests.md`.
-fn make(step: &str, task: &Value) -> Result<Value> {
+fn make(step: &str, task: &Value, lane: &str) -> Result<Value> {
     ensure!(!step.is_empty(), "a worker without a step");
     let title = task["title"].as_str().unwrap_or_default();
     std::fs::create_dir_all("results")?;
@@ -74,7 +74,7 @@ fn make(step: &str, task: &Value) -> Result<Value> {
     if task["kind"] == "merge" {
         hint["publishes"] = true.into();
     }
-    Ok(json!({ "result": "done", "line": format!("{title}: it is in {file}."), "proof": [{ "kind": "file", "target": file }], "lane": "show", "hint": hint }))
+    Ok(json!({ "result": "done", "line": format!("{title}: it is in {file}."), "proof": [{ "kind": "file", "target": file }], "lane": lane, "hint": hint }))
 }
 
 fn next_request() -> Result<Value> {
