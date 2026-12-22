@@ -2,7 +2,7 @@
 ## cells (the TUI screen)
  ◆ Atelier   ◫  ✎  ☑  ◈   DEMO · native shells   + New   ▢ Single   Show all nodes   −   +   F   ?   ⏻ Quit                             3 sessions
     SESSIONS                     │▌╌ ▣ Canv… ☑7 ╌╌┐ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·│┌─────────────────────────────────────────────────────────────┐
-▌▤  / filter…                    │╎nothing needs …╎                                   ││ Build session canvas                                        │
+▌▤  / filter…                    │╎✓ 1 done · ○ 3…╎                                   ││ Build session canvas                                        │
                                  │└╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘ ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·││ ■ stopped                                                   │
  ◷  ▾ ▣ Canvas project         3 │                                                    ││                                                             │
       ◧ Set folder…              │·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·││ Agent      none (runs its command)                          │

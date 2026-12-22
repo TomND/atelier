@@ -655,7 +655,8 @@ fn resting_rows(facts: &Facts, cols: u16, rows: u16) -> Vec<CardRow> {
 }
 
 /// Draws a card in the group's cells `(x, y, w, h)` (the border is the
-/// group's), over the dot grid.
+/// group's), over the dot grid. In a card two rows high the row stands on the
+/// bottom edge, as the title does on the top one.
 pub fn draw_cells(card: &GroupCard, (x, y, w, h): (i32, i32, i32, i32), buf: &mut Buffer, clip: Rect) {
     // What may hold groups or boxes of its own is not covered.
     let solid = matches!(card.kind, CardKind::Tile | CardKind::Frame);
@@ -664,9 +665,16 @@ pub fn draw_cells(card: &GroupCard, (x, y, w, h): (i32, i32, i32, i32), buf: &mu
     }
     let top = y + card.first_row(h);
     for (i, row) in card.rows.iter().enumerate() {
-        let mut cx = x + pad(w);
+        let (mut cx, cy) = (x + pad(w), top + i as i32);
+        let edge = cy >= y + h - 1;
+        if edge && pad(w) > 1 {
+            paint::put(buf, cx - 1, cy, " ", Style::default(), clip);
+        }
         for (text, style) in &row.parts {
-            cx = paint::put(buf, cx, top + i as i32, text, if solid { style.bg(PANEL) } else { *style }, clip);
+            cx = paint::put(buf, cx, cy, text, if solid && !edge { style.bg(PANEL) } else { *style }, clip);
+        }
+        if edge && cx < x + w - 1 {
+            paint::put(buf, cx, cy, " ", Style::default(), clip);
         }
     }
 }
@@ -803,7 +811,8 @@ impl App {
             };
             let mut facts = self.facts_of(group, boxes.remove(group.id.as_str()).unwrap_or_default().into_iter(), now);
             facts.rest = resting.get(&group.id).map(|last| canvas_model::visual::unused_text(*last, now));
-            let (cols, rows) = ((w - 2 * pad(w)).max(0) as u16, (h - 2).max(0) as u16);
+            // (Two rows high there is no inside: one row stands on the bottom edge.)
+            let (cols, rows) = ((w - 2 * pad(w)).max(0) as u16, (h - 2).max(1) as u16);
             let rows = match kind {
                 CardKind::Tile => tile_rows(&facts, cols, rows),
                 CardKind::Frame => frame_rows(&facts, cols, rows),
