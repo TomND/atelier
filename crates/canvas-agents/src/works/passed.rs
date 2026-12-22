@@ -1,29 +1,33 @@
 //! Which checks of a pull request passed, for a standing approval "merge when
-//! the checks pass" (`Facts::passed`). The program of the forge says it, never
-//! a worker. What is not known did not pass.
+//! the checks pass" (`Facts::passed`), and what exactly an action works on
+//! (`WorkItem::thing`), because a person's yes is for that alone. The program
+//! of the forge says it, never a worker. What is not known did not pass, and
+//! is no other thing either.
 //!
-//! It counts only when each pull request of the step is open, belongs to the
+//! A check counts only when each pull request of the step is open, belongs to the
 //! repository of the group's folder, goes to the approved branch, and has the
 //! named check with a good end. A check that was left out did not pass.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use canvas_model::prs::{Host, PrRef};
 use canvas_model::todos::TodoBook;
+use canvas_model::works::keeper::lanes::Thing;
 use canvas_model::works::keeper::standing::StandingAction;
 use canvas_model::works::keeper::state::KeeperState;
 use serde_json::Value;
 
 use super::changes;
 
-/// The fields that [`good`] reads (`gh pr view --json`).
-pub const FIELDS: &str = "state,baseRefName,statusCheckRollup";
+/// The fields that [`good`] and [`thing`] read (`gh pr view --json`).
+pub const FIELDS: &str = "state,baseRefName,headRefOid,statusCheckRollup";
 
-/// A step that waits for a check.
+/// A step that waits for a check, or whose action has a pull request.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Wanted {
     pub item: String,
+    /// Empty: it waits for none.
     pub check: String,
     /// The branch.
     pub target: String,
@@ -31,25 +35,48 @@ pub struct Wanted {
     pub prs: Vec<PrRef>,
 }
 
-/// The open steps whose action needs a check.
+/// What the forge said.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Said {
+    pub passed: Vec<(String, String)>,
+    /// By step, what its action works on.
+    pub things: BTreeMap<String, Thing>,
+    /// Why a check is not known.
+    pub unknown: Vec<String>,
+}
+
+/// The open steps whose action needs a check or has a pull request.
 pub fn wanted(state: &KeeperState, book: &TodoBook) -> Vec<Wanted> {
     let todo = |id: &str| book.todos.iter().find(|todo| todo.id == id);
     let of = |(id, rec): (&String, &canvas_model::works::keeper::queue::ItemRec)| {
-        let Some(StandingAction::MergeAfter { target, check }) = &rec.hint.action else { return None };
+        let (target, check) = match &rec.hint.action {
+            Some(StandingAction::MergeAfter { target, check }) => (target.clone(), check.clone()),
+            other if other.is_some() || rec.hint.publishes => Default::default(),
+            _ => return None,
+        };
         let step = todo(id).filter(|todo| todo.status.open())?;
         let prs = |todo: &canvas_model::todos::Todo| todo.pull_requests().into_iter().map(|(pr, _)| pr).collect::<Vec<_>>();
         let own = prs(step);
         let prs = if own.is_empty() { step.blocked_by().filter_map(todo).flat_map(prs).collect() } else { own };
-        Some(Wanted { item: id.clone(), check: check.clone(), target: target.clone(), prs })
+        (!check.is_empty() || !prs.is_empty()).then(|| Wanted { item: id.clone(), check, target, prs })
     };
     state.items.iter().filter_map(of).collect()
 }
 
-/// Asks for each; gives what passed, and why something is not known.
-pub fn look(folder: &Path, wanted: &[Wanted], ask: impl Fn(&PrRef) -> Result<String, String>) -> (Vec<(String, String)>, Vec<String>) {
-    let (mut passed, mut unknown) = (Vec::new(), Vec::new());
+/// Asks one time for each pull request.
+pub fn look(folder: &Path, wanted: &[Wanted], ask: impl Fn(&PrRef) -> Result<String, String>) -> Said {
+    let mut said = Said::default();
+    let mut views: BTreeMap<String, Result<String, String>> = BTreeMap::new();
+    let mut ask = |pr: &PrRef| views.entry(format!("{} {}", pr.server, pr.short())).or_insert_with(|| ask(pr)).clone();
     let remotes = changes::git(folder, &["remote", "-v"]).unwrap_or_default();
     for one in wanted {
+        let views: Option<Vec<(String, String)>> = one.prs.iter().map(|pr| if pr.host == Host::GitHub { Some((pr.short(), ask(pr).ok()?)) } else { None }).collect();
+        if let Some(thing) = views.and_then(|views| thing(&views)) {
+            said.things.insert(one.item.clone(), thing);
+        }
+        if one.check.is_empty() {
+            continue;
+        }
         let all = one.prs.iter().map(|pr| {
             if pr.host != Host::GitHub {
                 return Err(format!("the checks of {} cannot be read: only GitHub is known", pr.short()));
@@ -60,12 +87,37 @@ pub fn look(folder: &Path, wanted: &[Wanted], ask: impl Fn(&PrRef) -> Result<Str
             good(&ask(pr)?, &one.target).map(|names| names.contains(&one.check))
         });
         match all.collect::<Result<Vec<bool>, String>>() {
-            Ok(all) if !all.is_empty() && all.iter().all(|good| *good) => passed.push((one.item.clone(), one.check.clone())),
+            Ok(all) if !all.is_empty() && all.iter().all(|good| *good) => said.passed.push((one.item.clone(), one.check.clone())),
             Ok(_) => {}
-            Err(why) => unknown.push(format!("The check \"{}\" of {} is not known, so it did not pass: {why}", one.check, one.item)),
+            Err(why) => said.unknown.push(format!("The check \"{}\" of {} is not known, so it did not pass: {why}", one.check, one.item)),
         }
     }
-    (passed, unknown)
+    said
+}
+
+/// What the pull requests are now, from the answer for each. `None`: one of
+/// them is not open or not readable, so nobody can say it.
+fn thing(views: &[(String, String)]) -> Option<Thing> {
+    let (mut thing, mut targets) = (Thing::default(), BTreeSet::new());
+    for (name, view) in views {
+        let view: Value = serde_json::from_str(view.trim()).ok()?;
+        let (head, base) = (view["headRefOid"].as_str()?, view["baseRefName"].as_str()?);
+        if view["state"].as_str() != Some("OPEN") {
+            return None;
+        }
+        thing.pulls.insert(name.clone(), head.to_owned());
+        targets.insert(base.to_owned());
+        for check in view["statusCheckRollup"].as_array()? {
+            let word = |field: &str| check[field].as_str().unwrap_or_default();
+            // A check that somebody cancelled or left out says nothing about the work.
+            let (name, end) = if check.get("context").is_some() { (word("context"), word("state")) } else { (word("name"), word("conclusion")) };
+            if matches!(end, "FAILURE" | "ERROR" | "TIMED_OUT" | "STARTUP_FAILURE" | "ACTION_REQUIRED") {
+                thing.failed.insert(name.to_owned());
+            }
+        }
+    }
+    thing.target = targets.into_iter().collect::<Vec<_>>().join(", ");
+    thing.known().then_some(thing)
 }
 
 /// The checks with a good end of an open pull request to `target`.
@@ -96,7 +148,7 @@ fn same_repository(url: &str, pr: &PrRef) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use canvas_model::todos::{Actor, Ctx, NewTodo, TodoOp};
+    use canvas_model::todos::{Actor, Ctx, Link, LinkKind, NewTodo, TodoOp};
     use canvas_model::works::keeper::queue::ItemRec;
 
     use super::*;
@@ -134,6 +186,48 @@ mod tests {
     }
 
     #[test]
+    fn a_yes_is_for_what_the_forge_says_now() {
+        let temp = Temp::new("thing");
+        let step = |item: &str, prs: &[&str]| Wanted { item: item.into(), check: String::new(), target: String::new(), prs: prs.iter().map(|pr| PrRef::parse(pr).unwrap()).collect() };
+        let open = |head: &str, checks: &str| view("OPEN", "main", checks).replacen('{', &format!("{{\"headRefOid\":\"{head}\","), 1);
+        let bad = format!("{},{},{}", BUILD.replace("SUCCESS", "FAILURE"), BUILD.replace("SUCCESS", "CANCELLED").replace("build", "lint"), r#"{"context":"ci","state":"ERROR"}"#);
+        let asked = std::cell::Cell::new(0);
+        let ask = |pr: &PrRef| {
+            asked.set(asked.get() + 1);
+            match pr.number {
+                5 => Ok(open("c5", &bad)),
+                6 => Ok(open("c6", "")),
+                7 => Ok(open("c7", "").replace("OPEN", "MERGED")),
+                _ => Err("not found".into()),
+            }
+        };
+        let both = ["octo/paint#5", "octo/paint#6"];
+        let said = look(&temp, &[step("A", &both), step("B", &both[1..]), step("C", &["octo/paint#6", "octo/paint#7"]), step("D", &["octo/paint#5", "octo/paint#8"])], ask);
+        assert_eq!(said.things.keys().collect::<Vec<_>>(), ["A", "B"], "merged or not readable is not known");
+        let thing = &said.things["A"];
+        assert_eq!(thing.pulls, [("octo/paint#5".to_owned(), "c5".to_owned()), ("octo/paint#6".to_owned(), "c6".to_owned())].into());
+        assert_eq!((thing.target.as_str(), thing.failed.iter().map(String::as_str).collect::<Vec<_>>()), ("main", vec!["build", "ci"]));
+        assert!(asked.get() == 4 && said.passed.is_empty() && said.unknown.is_empty(), "one question for each: {}", asked.get());
+    }
+
+    #[test]
+    fn a_step_that_only_says_it_publishes_is_looked_at_too() {
+        let mut book = TodoBook::default();
+        let mut apply = |op: TodoOp| book.apply(op, &Actor::human(), &Ctx::at(1)).unwrap().created;
+        apply(TodoOp::AddBoard { name: "Paint".into(), prefix: Some("PNT".into()), parent: None, groups: vec!["g1".into()], x: None, y: None });
+        let id = apply(TodoOp::Add(Box::new(NewTodo { board: "PNT".into(), title: "Merge the brush".into(), ..NewTodo::default() }))).unwrap();
+        book.todos[0].links.push(Link { kind: LinkKind::Pr, target: "https://github.com/octo/paint/pull/5".into(), title: String::new() });
+        let mut state = KeeperState::default();
+        state.items.insert(id.clone(), ItemRec::default());
+        assert!(wanted(&state, &book).is_empty(), "it does nothing outside");
+        state.items.get_mut(&id).unwrap().hint.publishes = true;
+        let one = wanted(&state, &book);
+        assert!(one.len() == 1 && one[0].check.is_empty() && one[0].prs[0].number == 5, "{one:?}");
+        book.todos[0].links.clear();
+        assert!(wanted(&state, &book).is_empty(), "no pull request, so no question to the forge");
+    }
+
+    #[test]
     fn what_is_not_known_did_not_pass() {
         let temp = Temp::new("passed");
         let mut book = TodoBook::default();
@@ -147,15 +241,16 @@ mod tests {
         let none = wanted(&state, &book);
         assert_eq!((none.len(), none[0].prs.len()), (1, 0));
         let ask = |_: &PrRef| Ok(view("OPEN", "main", BUILD));
-        assert_eq!(look(&temp, &none, ask), (Vec::new(), Vec::new()), "no pull request");
+        assert_eq!(look(&temp, &none, ask), Said::default(), "no pull request");
         let one = [Wanted { prs: vec![PrRef::parse("octo/paint#5").unwrap()], ..none[0].clone() }];
-        assert!(look(&temp, &one, ask).0.is_empty(), "no repository");
+        assert!(look(&temp, &one, ask).passed.is_empty(), "no repository");
         if changes::git(&temp, &["init", "-q"]).is_err() {
             return;
         }
         changes::git(&temp, &["remote", "add", "origin", "https://github.com/octo/paint.git"]).unwrap();
-        assert_eq!(look(&temp, &one, ask), (vec![(id, "build".into())], Vec::new()));
-        let (passed, unknown) = look(&temp, &one, |_| Err("gh is not signed in".into()));
-        assert!(passed.is_empty() && unknown[0].contains("not signed in"), "{unknown:?}");
+        let said = look(&temp, &one, ask);
+        assert_eq!((said.passed, said.unknown), (vec![(id, "build".into())], Vec::new()));
+        let Said { passed, unknown, things } = look(&temp, &one, |_| Err("gh is not signed in".into()));
+        assert!(passed.is_empty() && things.is_empty() && unknown[0].contains("not signed in"), "{unknown:?}");
     }
 }
