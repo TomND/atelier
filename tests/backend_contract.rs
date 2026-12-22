@@ -377,6 +377,75 @@ fn the_factory_page_reaches_only_clients_that_show_it() {
     assert!(!gone, "and stays connected");
 }
 
+/// Two windows on two canvases: the Tasks space of both shows the book of the
+/// canvas opened last, so a change of that book is taken from each window, a
+/// phone (it tells no canvas) and the command; only a change that names
+/// another canvas (the Factory space does) is refused.
+#[test]
+fn todo_changes_from_every_client_reach_the_book_they_were_made_on() {
+    use canvas_model::bus::{RouteGroup, Routing, Snapshot};
+    use canvas_model::todos::{TodoOp, client_action};
+    let service = Service::start("two-books");
+    let (first, _a) = service.connect();
+    let (second, _b) = service.connect();
+    let (phone, _c) = service.connect();
+    let route = |canvas: &str, group: &str, session: &str| Routing {
+        canvas: canvas.into(),
+        groups: vec![RouteGroup { id: group.into(), name: group.into(), folder: None }],
+        names: [(session.to_owned(), session.to_owned())].into(),
+        members: [(session.to_owned(), group.to_owned())].into(),
+        ..Default::default()
+    };
+    let tell = |conn: &Conn, routing: &Routing| conn.tx.send(ClientMsg::Routing { json: serde_json::to_string(routing).unwrap() }).unwrap();
+    let add = |conn: &Conn, name: &str, canvas: Option<&str>| {
+        let mut value = client_action(&TodoOp::AddBoard { name: name.into(), prefix: None, parent: None, groups: vec![], x: None, y: None });
+        if let Some(canvas) = canvas {
+            value["canvas"] = canvas.into();
+        }
+        conn.tx.send(ClientMsg::Bus { json: value.to_string() }).unwrap();
+    };
+    // The refusal, or the book with a board of this name.
+    let wait = |conn: &Conn, name: &str| -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while Instant::now() < deadline {
+            match conn.rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(ServiceMsg::Error { message, .. }) if message.starts_with("Todo change") => return Err(message),
+                Ok(ServiceMsg::Bus { json }) if serde_json::from_str::<Snapshot>(&json).unwrap().todos.is_some_and(|b| b.boards.iter().any(|b| b.name == name)) => return Ok(()),
+                _ => {}
+            }
+        }
+        panic!("no answer about {name}");
+    };
+    tell(&first, &route("c1", "g1", "s1"));
+    add(&first, "Of the first", None);
+    wait(&first, "Of the first").unwrap();
+    tell(&second, &route("c2", "g2", "s2"));
+    add(&second, "Of the second", None);
+    wait(&second, "Of the second").unwrap();
+    // The first window shows this book now, too.
+    wait(&first, "Of the second").unwrap();
+    add(&first, "From the first window", None);
+    wait(&first, "From the first window").unwrap();
+    add(&phone, "From a phone", None);
+    wait(&phone, "From a phone").unwrap();
+    add(&second, "Named", Some("c2"));
+    wait(&second, "Named").unwrap();
+    add(&first, "Never", Some("c1"));
+    assert!(wait(&first, "Never").unwrap_err().contains("another canvas"));
+    // The command: you, a session (a bot is one) of the canvas opened last, and one of the other canvas, refused as ever.
+    let home = &service.instance.home;
+    let command = |session: &str, name: &str| {
+        let caller = canvas_agents::todos_cli::Caller { session: session.into(), bot: String::new() };
+        canvas_agents::todos_cli::execute(home, &["add", name], &[("board".into(), "Named".into())], &[], &caller, &mut std::io::empty())
+    };
+    command("", "By you").unwrap();
+    command("s2", "By a session").unwrap();
+    assert!(command("s1", "By a session of the other canvas").unwrap_err().to_string().contains("not on the canvas"));
+    let names = |canvas: &str| canvas_agents::todos_cli::load(home, canvas).boards.iter().map(|b| b.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names("c1"), ["Of the first"]);
+    assert_eq!(names("c2"), ["Of the second", "From the first window", "From a phone", "Named"]);
+}
+
 /// Needs an installed agent CLI (runs it): `cargo test -- --ignored config_snapshot`.
 #[test]
 #[ignore]

@@ -187,6 +187,16 @@ fn only_its_own_verdict_confirms_a_verdict() {
 }
 
 #[test]
+fn a_verdict_names_the_canvas_it_was_given_on() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    app.doc.canvas_id = Some("c1".into());
+    book(&mut app, vec![Todo { verdict: None, ..judged(VerdictKind::Good, 0) }]);
+    run(&mut app, Action::Good("PA-031".into()));
+    let canvases: Vec<serde_json::Value> = sent.try_iter().filter_map(|m| if let canvas_common::protocol::ClientMsg::Bus { json } = m { serde_json::from_str::<serde_json::Value>(&json).ok() } else { None }).map(|v| v["canvas"].clone()).collect();
+    assert_eq!(canvases, ["c1"]);
+}
+
+#[test]
 fn a_refused_verdict_keeps_its_words_and_another_ones_refusal_changes_nothing() {
     let (mut app, sent) = shown(vec![demo::paint_app()]);
     book(&mut app, vec![Todo { verdict: None, ..judged(VerdictKind::Good, 0) }, Todo { id: "PA-9".into(), ..Todo::default() }]);

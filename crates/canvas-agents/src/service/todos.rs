@@ -1010,6 +1010,18 @@ mod tests {
     }
 
     #[test]
+    fn a_change_that_names_its_canvas_never_reaches_another_ones_book() {
+        let (home, r, mut hub) = (temp_home(), routing(), Hub::default());
+        let mut value = todos::client_action(&TodoOp::AddBoard { name: "Decomps".into(), prefix: None, parent: None, groups: vec![], x: None, y: None });
+        value["canvas"] = json!("c2");
+        let (refused, events) = window_op(&mut hub, &home, &r, &value, None, NOW);
+        assert!(refused.is_some_and(|n| n.starts_with("Todo change refused: ") && n.contains("another canvas")) && events.is_empty() && hub.book.boards.is_empty());
+        value["canvas"] = json!(r.canvas);
+        assert_eq!((window_op(&mut hub, &home, &r, &value, None, NOW).0, hub.book.boards.len()), (None, 1));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
     fn the_command_waits_for_the_services_answer() {
         let home = temp_home();
         let r = routing();
