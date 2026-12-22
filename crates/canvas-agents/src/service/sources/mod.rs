@@ -172,12 +172,15 @@ pub(super) enum Change {
     State { source: String, state: SourceState },
 }
 
+/// Makes the connection of a source.
+type Connect<'a> = dyn Fn(&SourceConfig) -> Result<Box<dyn Connection>, String> + 'a;
+
 /// What a pass works with.
 pub(super) struct Env<'a> {
     pub home: &'a Path,
     pub canvas: &'a str,
     pub now: u64,
-    pub connect: &'a dyn Fn(&SourceConfig) -> Result<Box<dyn Connection>, String>,
+    pub connect: &'a Connect<'a>,
 }
 
 /// Why a pass ended early.

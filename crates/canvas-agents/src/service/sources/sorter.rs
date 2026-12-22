@@ -49,6 +49,9 @@ pub(super) struct Item {
     pub text: String,
 }
 
+/// Runs a command with an input; answers what it printed.
+pub(super) type Runner<'a> = dyn Fn(&[String], &[u8]) -> Result<String, String> + 'a;
+
 /// When the agent runs again.
 #[derive(Debug, Default)]
 pub(super) struct Pace {
@@ -106,7 +109,7 @@ pub(super) fn read_answer(stdout: &str, goals: &[Item], open: &[Item]) -> Option
 }
 
 /// Asks the agent about one request. `Err`: it did not run.
-pub(super) fn sort(run: &dyn Fn(&[String], &[u8]) -> Result<String, String>, program: &str, item: &Item, goals: &[Item], open: &[Item]) -> Result<Option<Suggestion>, String> {
+pub(super) fn sort(run: &Runner, program: &str, item: &Item, goals: &[Item], open: &[Item]) -> Result<Option<Suggestion>, String> {
     let answer = run(&command(program), &input(item, goals, open))?;
     Ok(read_answer(&answer, goals, open))
 }
@@ -130,7 +133,7 @@ fn next(book: &TodoBook, origin: &str, sorted: &BTreeSet<String>) -> Option<(Ite
 }
 
 /// Sorts at most one request, when it is time. Answers whether the agent ran.
-pub(super) fn turn(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, run: &dyn Fn(&[String], &[u8]) -> Result<String, String>, program: &str) -> bool {
+pub(super) fn turn(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, run: &Runner, program: &str) -> bool {
     let sources: Vec<(String, String, BTreeSet<String>)> = {
         let hub = lock(hub);
         if hub.canvas != world.canvas || hub.locked.is_some() || !hub.pace.free(world.now) {

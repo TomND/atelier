@@ -120,13 +120,15 @@ mod testing {
         Ticket { key: key.into(), title: format!("Ticket {key}"), text: format!("Text of {key}"), author: "ana".into(), url: format!("https://example.org/{key}"), updated_ms, ..Default::default() }
     }
 
+    type During = Box<dyn FnMut(&str) + Send>;
+
     #[derive(Default)]
     struct State {
         tickets: Vec<Ticket>,
         marks: Vec<(String, String)>,
         calls: Vec<String>,
         fail: Vec<(String, SourceError)>,
-        during: Option<Box<dyn FnMut(&str) + Send>>,
+        during: Option<During>,
     }
 
     /// A board in memory. Clones are the same board.

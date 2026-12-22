@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use canvas_common::paths::Instance;
-use canvas_common::protocol::{ClientMsg, ServiceMsg};
-use canvas_core::conn::{self, Conn};
+use canvas_common::protocol::{CAP_WORKS, ClientMsg, ServiceMsg};
+use canvas_core::conn::{self, ClientSession, Conn, ConnOptions, ConnTarget};
 use canvas_model::bus::Snapshot;
 use canvas_model::works::Msg;
 use canvas_model::works::sources::{SourceOp, SourceSummary};
@@ -70,8 +70,10 @@ impl Sandbox {
         let env = [("COPILOT_HOME", home.as_str()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_SELFTEST", "1"), ("ATELIER_GH", gh.as_str()), ("ATELIER_FAKE_PRS", prs.as_str()), ("ATELIER_SOURCE_POLL_SECS", poll_secs)];
         conn::spawn_service_exe(Path::new(env!("CARGO_BIN_EXE_atelier")), &self.instance, &env).unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
+        // As a real window: only one that reads the factory's messages gets answers.
+        let options = ConnOptions { caps: CAP_WORKS, ..Default::default() };
         let conn = loop {
-            match conn::try_connect(&self.instance) {
+            match conn::open(&ConnTarget::Local(self.instance.clone()), &options, &ClientSession::new()) {
                 Ok(conn) => break conn,
                 Err(error) => {
                     assert!(Instant::now() < deadline, "cannot connect: {error:#}");
