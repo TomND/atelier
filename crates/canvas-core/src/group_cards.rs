@@ -301,7 +301,7 @@ impl Facts<'_> {
     /// What needs the person: the factory's list, and boxes that wait and are
     /// not on it.
     pub fn needs(&self) -> usize {
-        let listed: HashSet<&str> = self.pages().flat_map(|p| &p.needs).map(|n| n.node.as_str()).collect();
+        let listed: HashSet<&str> = self.pages().flat_map(|p| &p.needs).flat_map(|n| std::iter::once(n).chain(&n.lines)).map(|n| n.node.as_str()).collect();
         let boxes = self.boxes.iter().filter(|b| b.status == Status::Waiting && !listed.contains(b.id.as_str())).count();
         boxes + self.pages().map(|p| (p.needs_total as usize).max(p.needs.len())).sum::<usize>()
     }

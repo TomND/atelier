@@ -233,6 +233,14 @@ data! {
         /// What the person asked back, and what an agent said to it.
         pub talk: Vec<String>,
         pub proof: Vec<ProofView>,
+        /// Many equal questions are one: each line is a question of its own,
+        /// oldest first, and stands nowhere else. `choices` are those of
+        /// every line; the list itself has no revision and takes no answer.
+        pub lines: Vec<NeedView>,
+        /// So many more of them are open and not shown.
+        pub more: u32,
+        /// No other step goes on before these answers.
+        pub first: bool,
     }
 
     pub struct AnsweredView {

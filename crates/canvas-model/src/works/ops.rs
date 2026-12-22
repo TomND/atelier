@@ -107,6 +107,18 @@ pub enum QueueAct {
     Exempt { on: bool },
 }
 
+/// The answer to one line of a list, as the person saw that line.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LineAnswer {
+    pub need: String,
+    pub rev: u64,
+    /// Counts from 0.
+    pub choice: u8,
+    /// The person's words for this line only.
+    #[serde(default)]
+    pub note: String,
+}
+
 /// `factory` is the factory's [`key`](super::key).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -143,6 +155,9 @@ pub enum Op {
     TakeOver { factory: String, handover: serde_json::Value },
     /// Copies an example factory (`works::examples`) into the folder of a group.
     Example { group: String, id: String },
+    /// Answers the lines of a list that the person saw, each one checked and
+    /// kept alone. `list` only says where on the page they stood.
+    AnswerLines { factory: String, #[serde(default)] list: String, lines: Vec<LineAnswer> },
 }
 
 impl Op {
@@ -151,7 +166,7 @@ impl Op {
     /// too, but only the engine knows of the stop.
     pub fn decides(&self) -> bool {
         match self {
-            Op::Answer { .. } | Op::Approve { .. } | Op::Connect { .. } | Op::ConnectTask { .. } | Op::TakeOver { .. } | Op::Example { .. } => true,
+            Op::Answer { .. } | Op::AnswerLines { .. } | Op::Approve { .. } | Op::Connect { .. } | Op::ConnectTask { .. } | Op::TakeOver { .. } | Op::Example { .. } => true,
             Op::Offer { accept, .. } => *accept,
             Op::Standing { act, .. } => matches!(act, StandingAct::Grant { .. }),
             Op::Loop { act, .. } => *act == LoopAct::Up,

@@ -168,6 +168,18 @@ const GRAVE: [&str; 24] = [
     "buy", "purchas", "pay", "paid", "money", "cost", "price", "credit", "subscri", "euro", "dollar", "delet", "remov", "eras", "wipe", "discard", "overwrit", "purg", "publish", "releas", "deploy", "upload", "submit", "merge",
 ];
 
+impl FactoryPage {
+    /// An open question, also one that is a line of a list.
+    pub fn need(&self, id: &str) -> Option<&NeedView> {
+        self.needs.iter().flat_map(|n| std::iter::once(n).chain(&n.lines)).find(|n| n.id == id)
+    }
+
+    /// The list that has this question as a line.
+    pub fn list_of(&self, id: &str) -> Option<&NeedView> {
+        self.needs.iter().find(|n| n.lines.iter().any(|line| line.id == id))
+    }
+}
+
 impl NeedView {
     /// A choice that a person may give at a glance. One with anything at
     /// stake (`stakes`, set by the engine), an approval, one with a

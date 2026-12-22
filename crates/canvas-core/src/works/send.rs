@@ -82,6 +82,7 @@ pub struct Pending {
 pub(crate) fn subject(op: &Op) -> String {
     match op {
         Op::Answer { need, .. } | Op::AskBack { need, .. } | Op::Reopen { need, .. } => need.clone(),
+        Op::AnswerLines { list, .. } => list.clone(),
         Op::Tell { .. } => super::tell::SUBJECT.into(),
         Op::Undo { handled, .. } => handled.clone(),
         Op::Standing { id, .. } => format!("standing:{id}"),
@@ -212,6 +213,12 @@ pub(crate) fn on_answer(app: &mut App, request: &str, ok: bool, message: &str) {
             What::Works(Op::Answer { need, .. }) => {
                 app.works.notes.remove(&forms::of(&pending.factory, need));
             }
+            // What was refused is said with its title; its note stays while it is open.
+            What::Works(Op::AnswerLines { lines, .. }) if whole.lines().count() == 1 => {
+                for line in lines {
+                    app.works.notes.remove(&forms::of(&pending.factory, &line.need));
+                }
+            }
             _ => {}
         }
         if long(&whole) {
@@ -304,7 +311,7 @@ pub fn off(app: &App, page: &FactoryPage) -> Option<&'static str> {
 /// The parts of a page that a press aims at: when they change places under
 /// the person's hand, the press was for something else.
 fn targets(page: &FactoryPage) -> Vec<(&str, u64)> {
-    let needs = page.needs.iter().map(|n| (n.id.as_str(), n.rev));
+    let needs = page.needs.iter().flat_map(|n| std::iter::once(n).chain(&n.lines)).map(|n| (n.id.as_str(), n.rev));
     let ready = page.ready.iter().map(|r| (r.id.as_str(), r.rev));
     let notes = page.rounds.iter().flat_map(|r| &r.notes).map(|n| (n.id.as_str(), n.rev << 4 | n.state as u64));
     needs.chain(ready).chain(notes).chain(page.handled.iter().map(|h| (h.id.as_str(), 0))).collect()

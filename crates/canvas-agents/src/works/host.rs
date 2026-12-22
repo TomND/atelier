@@ -800,6 +800,7 @@ impl Factories {
 fn factory_of(op: &Op) -> Option<&str> {
     match op {
         Op::Answer { factory, .. }
+        | Op::AnswerLines { factory, .. }
         | Op::AskBack { factory, .. }
         | Op::Reopen { factory, .. }
         | Op::Tell { factory, .. }

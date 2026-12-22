@@ -8,6 +8,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use canvas_model::todos::{Todo, TodoBook};
+use canvas_model::works::keeper::asks::{AskList, Asks};
 use canvas_model::works::keeper::budget::{Fault, Places, ProgramBudget, SAMPLE_OLD_MS, Who};
 use canvas_model::works::keeper::decide;
 use canvas_model::works::keeper::guards::{GuardLevel, GuardRec};
@@ -80,6 +81,8 @@ pub struct PageInput {
     pub messages: Vec<NeedView>,
     /// Something that can need the person could not be read.
     pub needs_unknown: bool,
+    /// Which of `asks` a person sees as one.
+    pub lists: Vec<AskList>,
 }
 
 /// A look of the Keeper older than this is not "now".
@@ -153,6 +156,7 @@ impl PageInput {
         if engine.is_some_and(Seen::cut_today) {
             gaps.push(format!("Only the last {KEPT_RUNS} runs are known, so today had more than the stages say."));
         }
+        let lists = lists(&asks, view);
         let (state, summary) = engine.map_or_else(|| (view.state, view.summary.clone()), |seen| seen.word(view));
         let loops = match (engine, watched) {
             (Some(seen), _) => seen.loops(view, around.now),
@@ -227,8 +231,22 @@ impl PageInput {
             // A factory has none: its workers ask, they do not write mail.
             messages: Vec::new(),
             needs_unknown: view.asks.is_err() || around.book.is_none(),
+            lists,
         }
     }
+}
+
+/// The lists of the questions of now; whether one holds everything up is of
+/// the last look.
+fn lists(asks: &[Ask], view: &View) -> Vec<AskList> {
+    let mut lists = Asks { list: asks.to_vec(), ..Asks::default() }.lists();
+    if let (false, Some(state), Some(facts)) = (lists.is_empty(), &view.keeper, &view.facts) {
+        let looked = decide::ask_lists(state, facts, &view.clock);
+        for list in &mut lists {
+            list.first = looked.iter().any(|l| l.first && (&l.kind, &l.choices) == (&list.kind, &list.choices));
+        }
+    }
+    lists
 }
 
 /// The todos of the group's boards.
