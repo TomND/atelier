@@ -391,7 +391,7 @@ pub fn everything_wrong() -> FactoryPage {
         }
     }
     page.health.guards[0] = GuardView { name: "disk".into(), ok: false, text: "0 GB free".into() };
-    page.health.budgets[0] = BudgetView { agent: "claude".into(), mode: BudgetMode::Hold, used: Some(1.0), reserve: 0.05, until_ms: NOW + 3 * HOUR, reason: "the limit is reached".into() };
+    page.health.budgets[0] = BudgetView { agent: "claude".into(), mode: BudgetMode::Hold, used: Some(1.0), reserve: 0.05, until_ms: NOW + 3 * HOUR, reason: "the limit is reached".into(), ..Default::default() };
     page.tiles[0].title = "NEEDS YOU 3".into();
     page.tiles[1].body = TileBody::None;
     page.tiles[1].error = "release.json: it is not JSON (line 1)".into();

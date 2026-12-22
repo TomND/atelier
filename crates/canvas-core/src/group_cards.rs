@@ -483,8 +483,23 @@ impl Facts<'_> {
         Some(Line { wide: joined(items), short: Some((first.0, first.3.to_string(), fg(first.2))), action: None })
     }
 
+    /// Nothing runs, for the even use of a budget: until about when (0: not known).
+    fn rests(&self) -> Option<u64> {
+        let page = self.page.filter(|_| self.runs() == 0 && self.page.is_some_and(|p| p.state == RunState::Idle))?;
+        calm::pause(page).map(|p| p.until_ms)
+    }
+
     fn state_line(&self) -> Option<Line> {
         let page = self.page?;
+        if let Some(until_ms) = self.rests() {
+            let when = match until_ms {
+                0 => "time not known".to_owned(),
+                at if at <= self.now => "goes on soon".to_owned(),
+                at => format!("goes on in {}", format_age(self.now, at)),
+            };
+            let glyph = calm::state(page).0;
+            return Some(Line { wide: joined(vec![(format!("{glyph} waits"), fg(TEXT)), (when, fg(GRAY))]), short: Some((glyph, String::new(), fg(GRAY))), action: self.open(PageTarget::None) });
+        }
         let (glyph, word, color) = run_state(page.state);
         let mut items = vec![(format!("{glyph} {word}"), fg(color))];
         if page.last_activity_ms > 0 {
@@ -510,6 +525,11 @@ impl Facts<'_> {
         let news = self.news();
         let fresh = news == News::Fresh;
         let mut out: Vec<Option<Line>> = vec![self.needs_line(&news), self.emergency_line(), self.news_line(&news)];
+        // Why nothing runs says more than empty stages.
+        let rests = fresh && self.rests().is_some();
+        if rests {
+            out.push(self.state_line());
+        }
         if fresh {
             out.extend([self.stages_line(), self.goals_line()]);
         }
@@ -522,7 +542,7 @@ impl Facts<'_> {
         }
         out.push(match self.rest {
             Some(_) => self.rest_line(),
-            None => self.state_line().filter(|_| fresh),
+            None => self.state_line().filter(|_| fresh && !rests),
         });
         out.into_iter().flatten().collect()
     }
@@ -644,7 +664,7 @@ impl Facts<'_> {
     /// known (in the factories in it too), and the stages.
     fn head_row(&self, news: &News, cols: u16) -> Option<CardRow> {
         let stopped = self.page.is_some_and(|p| p.emergency);
-        let state = if *news == News::Fresh && !stopped { self.stages_line().or_else(|| self.state_line()) } else { None };
+        let state = if *news == News::Fresh && !stopped { self.stages_line().filter(|_| self.rests().is_none()).or_else(|| self.state_line()) } else { None };
         self.marks_then(state, cols)
     }
 
@@ -1144,6 +1164,19 @@ mod tests {
                 assert!(i > 0 || row.text().starts_with('◆'), "{cols}: {:?}", row.text());
             }
         }
+    }
+
+    #[test]
+    fn a_planned_pause_is_a_wait_on_the_card() {
+        let budget = |until_ms| canvas_model::works::BudgetView { agent: "claude".into(), rests: true, until_ms, reason: "it waits for the even use of the week".into(), ..Default::default() };
+        let page = |until_ms| FactoryPage { state: RunState::Idle, needs_total: 0, runs_total: 0, health: canvas_model::works::HealthView { budgets: vec![budget(until_ms)], ..Default::default() }, ..paint_app() };
+        let rests = page(NOW + 3 * 3_600_000);
+        assert_eq!(texts(&tile_rows(&facts(&rests), 30, 9))[..2], ["nothing needs you", "◌ waits · goes on in 3h"]);
+        assert!(texts(&frame_rows(&facts(&rests), 60, 9))[0].contains("◌ waits · goes on in 3h"));
+        assert_eq!(texts(&tile_rows(&facts(&page(0)), 30, 9))[1], "◌ waits · time not known");
+        // The person's own work runs: the card says that.
+        let own = FactoryPage { state: RunState::Running, runs_total: 1, ..rests };
+        assert!(!texts(&tile_rows(&facts(&own), 30, 9)).iter().any(|t| t.contains("waits")));
     }
 
     #[test]

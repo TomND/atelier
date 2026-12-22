@@ -163,8 +163,7 @@ impl Core<'_> {
 
     /// Loops that a repair needs: they have a place of their own.
     fn care_loop(&self, id: &str) -> bool {
-        let more = &self.file().more;
-        more.loops.get(id).is_some_and(|l| l.care) || more.guards.iter().any(|g| g.start.as_deref() == Some(id)) || more.resources.values().any(|r| r.repair.as_deref() == Some(id))
+        self.file().care_loop(id)
     }
 
     fn care_places(&self) -> u32 {

@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use canvas_model::todos::{Todo, TodoBook};
-use canvas_model::works::keeper::budget::{Fault, Places, ProgramBudget, Who};
+use canvas_model::works::keeper::budget::{Fault, Places, ProgramBudget, SAMPLE_OLD_MS, Who};
 use canvas_model::works::keeper::decide;
 use canvas_model::works::keeper::guards::{GuardLevel, GuardRec};
 use canvas_model::works::keeper::queue::Waits;
@@ -20,8 +20,8 @@ use canvas_model::works::keeper::trust::{parts, readable};
 use canvas_model::works::keeper::when::{local_minute, slot};
 use canvas_model::works::keeper::{Clock, DAY, MIN, brief, file};
 use canvas_model::works::{
-    Ask, BudgetView, ControlDoes, ControlView, Finding, FindingLevel, Fresh, GuardView, HandledView, HealthView, LinkState, LinkView, LoopAct, LoopRecord, LoopState, LoopView, LoopWord, NeedView, NoteView, PageSource, PageTarget, RepairView, ResourceView,
-    RoundView, RunState, RunView, StageView, StandingView, TileSpec, Unconnected, WaitView, WrongView,
+    Ask, BudgetView, ControlDoes, ControlView, Finding, FindingLevel, Fresh, GuardView, HandledView, HealthView, LinkState, LinkView, LoopAct, LoopRecord, LoopRun, LoopState, LoopView, LoopWord, NeedView, NoteView, PageSource, PageTarget, RepairView, ResourceView,
+    RoundView, RunState, RunView, StageView, StandingView, TileSpec, Unconnected, WaitView, WrongView, calm,
 };
 
 use super::host::View;
@@ -361,6 +361,14 @@ fn health(view: &View, engine: Option<&Seen>, watch: &LinkView) -> HealthView {
     HealthView { links, repairs: engine.map(Seen::repairs).unwrap_or_default(), budgets: engine.map(Seen::budgets).unwrap_or_default(), guards: engine.map(Seen::guards).unwrap_or_default(), kept_places: engine.map(Seen::kept).unwrap_or_default() }
 }
 
+/// The factory in one line, as its page says it.
+pub fn summary(view: &View) -> String {
+    match view.keeper.as_deref().zip(view.facts.as_deref()) {
+        Some((state, facts)) => Seen { state, facts, clock: view.clock, waits: decide::waits(state, facts, &view.clock) }.word(view).1,
+        None => view.summary.clone(),
+    }
+}
+
 /// The engine at its last look.
 struct Seen<'a> {
     state: &'a KeeperState,
@@ -386,10 +394,15 @@ impl Seen<'_> {
             // Its number is on Health: here it would be another sentence at each look.
             return (RunState::Held, if self.facts.guards.get(&guard.id).copied().flatten().is_some() { format!("There is too little {}: see Health.", guard_name(guard)) } else { format!("Nobody can say how much {} there is: see Health.", guard_name(guard)) });
         }
-        let held = self.programs().into_iter().find_map(|program| self.holds(&program).map(|(why, until)| (program, why, until)));
+        let (rest, work): (Vec<String>, Vec<String>) = self.programs().into_iter().partition(|program| self.rests(program));
+        let held = work.into_iter().find_map(|program| self.holds(&program).map(|(why, until)| (program, why, until)));
         if let Some((program, why, until)) = held {
             let again = until.map(|at| format!(" It goes on at {}.", time(at, &self.clock))).unwrap_or_default();
             return (RunState::Held, format!("{program}: {}.{again}", why.trim_end_matches('.')));
+        }
+        // An even week has such pauses: a wait like others, not trouble.
+        if let Some((program, (why, _))) = rest.first().and_then(|program| Some((program, self.holds(program)?))) {
+            return (RunState::Idle, format!("{program}: {why}. {}", calm::STILL_STARTS));
         }
         let waits = self.waits();
         match (waits.first(), waits.len()) {
@@ -413,15 +426,42 @@ impl Seen<'_> {
         self.state.budgets.get(program).cloned().unwrap_or_default()
     }
 
+    fn places(&self, program: &str, who: Who) -> Places {
+        let file = &self.facts.file;
+        self.budget(program).places(1, who, &file.base.budget, &file.more.budget.get(program).cloned().unwrap_or_default(), &self.clock)
+    }
+
+    /// It waits only for the even use of its budget: with the slow mode away
+    /// it would work.
+    fn rests(&self, program: &str) -> bool {
+        let file = &self.facts.file;
+        self.budget(program).rests(&file.base.budget, &file.more.budget.get(program).cloned().unwrap_or_default(), &self.clock) && matches!(self.places(program, Who::Exempt), Places::Up(_))
+    }
+
     /// Why a program takes no work now, and until when.
     fn holds(&self, program: &str) -> Option<(String, Option<u64>)> {
-        let file = &self.facts.file;
-        let more = file.more.budget.get(program).cloned().unwrap_or_default();
-        match self.budget(program).places(1, Who::Other, &file.base.budget, &more, &self.clock) {
+        match self.places(program, Who::Other) {
             Places::Up(_) => None,
             Places::ProbeFirst => Some(("one small run shows first that it works again".into(), None)),
+            Places::None { why, until_ms } if self.rests(program) => Some(self.pause(program, why, until_ms)),
             Places::None { why, until_ms } => Some((why, until_ms)),
         }
+    }
+
+    /// The words of a planned pause: also when nobody knows its end, and why.
+    fn pause(&self, program: &str, why: String, until: Option<u64>) -> (String, Option<u64>) {
+        let budget = self.budget(program);
+        if let Some(over) = &budget.over {
+            let until = until.or(over.reset_ms);
+            return (until.map_or_else(|| why.clone(), |at| format!("{why}; it goes on at {}", time(at, &self.clock))), until);
+        }
+        let last = budget.samples.last().map(|sample| sample.at_ms);
+        let silent = match last {
+            Some(at) if until.is_some() && self.clock.wall_ms.abs_diff(at) <= SAMPLE_OLD_MS => return (why, until),
+            Some(at) => format!("its meter says nothing since {}", time(at, &self.clock)),
+            None => "its meter has said nothing yet".into(),
+        };
+        (if until.is_some() { format!("{why} (an estimate: {silent})") } else { format!("{why}; the time is not known, because {silent}") }, until)
     }
 
     fn title(&self, id: &str, run: &RunRec) -> String {
@@ -495,12 +535,18 @@ impl Seen<'_> {
 
     /// Work that could go on, with the reason why it does not.
     fn waits(&self) -> Vec<WaitView> {
+        // The words of the engine for a planned pause, and those of the page, which have the time in them.
+        let rests: Vec<(String, String)> = self.programs().into_iter().filter(|program| self.rests(program)).filter_map(|program| match self.places(&program, Who::Other) {
+            Places::None { why, .. } => Some((format!("{program}: {why}"), format!("{program}: {}", self.holds(&program)?.0))),
+            _ => None,
+        }).collect();
         self.waits.iter().filter(|(_, wait)| wait_shows(wait)).map(|(id, wait)| WaitView {
             id: id.clone(),
             title: self.facts.items.iter().find(|item| item.id == *id).map_or_else(|| id.clone(), |item| item.title.clone()),
-            why: match wait.until_ms() {
-                Some(at) => format!("{} (until {})", wait.words(), time(at, &self.clock)),
-                None => wait.words(),
+            why: match (wait.words(), wait.until_ms()) {
+                (words, _) if rests.iter().any(|(engine, _)| *engine == words) => rests.iter().find(|(engine, _)| *engine == words).map_or(words, |(_, page)| page.clone()),
+                (words, Some(at)) => format!("{words} (until {})", time(at, &self.clock)),
+                (words, None) => words,
             },
             since_ms: self.state.items.get(id).and_then(|rec| rec.queued_ms).unwrap_or(0),
         }).collect()
@@ -531,6 +577,14 @@ impl Seen<'_> {
                 if one.state != LoopState::Failed {
                     one.state = LoopState::Paused;
                 }
+            } else if matches!(one.state, LoopState::Late | LoopState::Missed)
+                && let Some(LoopRun::Agent { agent, .. }) = file.loop_spec(plain_loop(&one.id)).map(|spec| &spec.run)
+                && !file.care_loop(plain_loop(&one.id))
+                && let Some(program) = file.program_of(agent).filter(|program| self.rests(program))
+            {
+                // It waits for the budget with all other work: no trouble of the loop.
+                let until = self.holds(program).and_then(|(_, until)| until).unwrap_or(0);
+                (one.state, one.next_ms, one.late_ms, one.missed) = (LoopState::OnTime, until, 0, 0);
             }
         }
         list
@@ -572,7 +626,7 @@ impl Seen<'_> {
             let budget = self.budget(&program);
             let (reason, until) = self.holds(&program).unwrap_or_default();
             let until_ms = until.or(budget.over.as_ref().and_then(|over| over.until_ms)).unwrap_or(0);
-            BudgetView { mode: budget.mode(spec, &self.clock), used: budget.used(&self.clock), reserve: spec.reserve, until_ms, reason, agent: program }
+            BudgetView { mode: budget.mode(spec, &self.clock), used: budget.used(&self.clock), reserve: spec.reserve, until_ms, reason, rests: self.rests(&program), agent: program }
         }).collect()
     }
 
@@ -716,7 +770,7 @@ mod tests {
 
     use canvas_model::todos::{Actor, Board, Level, LogEntry, LogKind, Status};
     use canvas_model::works::keeper::KEEPER;
-    use canvas_model::works::keeper::budget::{HoldRec, HoldWhy, Sample};
+    use canvas_model::works::keeper::budget::{Guess, HoldRec, HoldWhy, Override, Sample};
     use canvas_model::works::keeper::queue::{ItemRec, WorkItem};
     use canvas_model::works::keeper::lanes::LaneHint;
     use canvas_model::works::keeper::record::HandItem;
@@ -724,7 +778,7 @@ mod tests {
     use canvas_model::works::keeper::spec::ModeSpec;
     use canvas_model::works::keeper::standing::{Standing, StandingAction};
     use canvas_model::works::keeper::state::{AlertRec, Live};
-    use canvas_model::works::{BudgetMode, LoopResult, LoopRun, LoopSpec, NewAsk, Proof, WatchedStatus, calm};
+    use canvas_model::works::{BudgetMode, LoopResult, LoopSpec, NewAsk, Proof, WatchedStatus};
 
     use super::*;
     use crate::works::Registration;
@@ -1031,6 +1085,27 @@ mod tests {
         assert_eq!(page.state, RunState::Idle, "{all}");
         assert!(page.wrong.is_empty(), "{all}");
         assert!(!all.contains("(until") && !all.contains("Nothing runs") && !all.contains("Held"), "{all}");
+        assert!(summary(&view).ends_with(calm::STILL_STARTS), "the command line says it too: {}", summary(&view));
+        let one = page.loops.iter().find(|one| one.id.ends_with("links")).unwrap();
+        assert_eq!((one.state, one.next_ms), (LoopState::OnTime, page.health.budgets[0].until_ms), "{all}");
+    }
+
+    #[test]
+    fn a_pause_without_a_meter_says_since_when() {
+        let said = |budget: ProgramBudget| calm::calm(&crate::service::works_page::preview(&plain(&resting(budget)), NOW), NOW).headline;
+        let silent = ProgramBudget { samples: vec![sample(3 * HOUR)], ..ProgramBudget::default() };
+        assert_eq!(said(silent.clone()), "Waits for the even use of the week; the time is not known, because its meter says nothing since 09:00.");
+        assert_eq!(said(ProgramBudget::default()), "Waits for the even use of the week; the time is not known, because its meter has said nothing yet.");
+        let guess = Guess { used: 400_000_000, at_ms: NOW, reset_ms: NOW + 5 * DAY, worked: 0 };
+        let guessed = said(ProgramBudget { guess: Some(guess), ..silent.clone() });
+        assert!(guessed.contains(" and goes on at about ") && guessed.ends_with(" (an estimate: its meter says nothing since 09:00)."), "{guessed}");
+        // The person chose it.
+        let over = Override { mode: BudgetMode::Slow, until_ms: Some(NOW + HOUR), by: "you".into(), ..Override::default() };
+        assert_eq!(said(ProgramBudget { over: Some(over), ..silent.clone() }), "Waits: you chose the slow mode, which has no places; it goes on at 13:00.");
+        // The share that stays for the person is used up: that is no such pause.
+        let full = ProgramBudget { samples: vec![Sample { used: 0.99, ..sample(5 * MIN) }], ..ProgramBudget::default() };
+        let input = plain(&resting(full));
+        assert!(input.state == RunState::Held && !input.health.budgets[0].rests, "{}", input.summary);
     }
 
     #[test]
