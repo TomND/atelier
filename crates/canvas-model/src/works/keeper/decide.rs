@@ -204,7 +204,7 @@ impl<'a> Core<'a> {
                 // It begins again, with what is known of it, and without the
                 // yes that it had.
                 (rec.settings, rec.aside, rec.hold, rec.not_before_ms) = (known.settings, known.aside, known.hold, known.not_before_ms);
-                (rec.hint, rec.seen) = (known.hint.unwrap_or_else(unknown_hint), known.seen);
+                (rec.hint, rec.seen, rec.no_step) = (known.hint.unwrap_or_else(unknown_hint), known.seen, known.no_step);
             } else if new && !item.made_by.is_empty() {
                 // The Planner or a loop made it, and what it said of it is lost.
                 rec.hint = unknown_hint();
@@ -920,7 +920,8 @@ pub(super) fn new_stage(rec: &mut ItemRec) {
 pub(super) fn again(rec: &mut ItemRec, item: &WorkItem, facts: &Facts, why: &str) {
     new_stage(rec);
     (rec.finished, rec.finished_lane, rec.asked, rec.blocked) = (None, None, None, None);
-    (rec.yes, rec.used) = (None, None);
+    (rec.yes, rec.used, rec.accepted) = (None, None, None);
+    (rec.steps, rec.steps_before) = (0, item.closed_steps);
     rec.changed.clear();
     rec.passed.clear();
     rec.planned = None;

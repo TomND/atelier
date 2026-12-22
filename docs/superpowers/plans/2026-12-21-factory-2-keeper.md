@@ -116,12 +116,16 @@ The runner reserves 4 KiB for the result when it claims, writes the result over 
 | "Long work" in live mode | stages and loops with `long: true` |
 | "Extra places" in live mode | `live.extra`, default 1, only for owner steps |
 | One limit for several stages | `pools`: at most `limit` runs in all its `stages` together, whatever the mix. The budget places cannot say this (they count an agent program with its loops, and give the owner one more), and a resource has one user. Each stage keeps its own `limit`. Care work is outside, live work gets `live.extra`, as for a stage. The places go in the order of work, so a step keeps its turn in every stage. The last place (or each second turn, with one place) stays for a goal when a goal's step in any of the stages waits only for the pool and no goal works in it |
+| Work that must not wait for a budget place | `stages[].places: false`, approved with the stage's limit. Its runs do not count in the `places` of the mode and wait for none. The stage's limit, its resources, its pools, the start limits, the reserve, a hold and a limit message stay; in the slow mode it is counted as other work |
 | "Early level", "fast fall" of a guard | early: 1.5 × the floor; fast fall: the floor would be reached in 10 minutes at the speed of the last 5 |
 | Return from a guard | above the early level for 2 minutes |
 | Result `partial` | same item, same stage, continued conversation. 3 in a row without a new proof count as a try |
 | Result `blocked` | the reason is shown and goes to the Planner, once for each reason |
 | Result `deferred` | held for 30 minutes or the named time `until_ms` (at most 24 h); no try and no failure, for a loop too, which keeps its freedom. 8 times in a row, or 3 days: a question about the step, an alert about the loop |
 | How often one action is asked about | once. A yes is for the text, the limits, the action and the pull request (its head, its branch, its failed checks), and holds over tries, new plans and restarts until the action has happened: its end is then no question. When one of them changes, one new question says what changed. What nobody can read is no change. A standing approval asks nothing, also not at the end |
+| A request with one step | is judged once. What its step did is shown with the request; an answer about a hard limit of the step, or a yes to its start, says that it is for the request too |
+| The Planner finds no step for a request | the todo book says whether it had steps: then it goes to the person's review. Else one question for each text; when the Planner finds none again, the request itself goes to review |
+| More requests than a plan has steps | `planner.steps`, default 12. The rest waits for the next plan without a question; after 3 full plans without a step for it, it counts as one without a step |
 | Pace of the budget | an even line from nothing at the reset to the cap at the next one. Slow: the use is before it by more than 7 % of the window at its start, going to nothing at its end, or the cap comes before the next samples; back at half of that, two samples in a row |
 | "Long wait" | 24 h (`limits.long_wait`), counted from the first entry into the queue; a retry and a restart do not reset it |
 | Samples of usage | an approved `meter` program prints `{"used": 0.42, "resets_ms": …}`; a sample is old after 15 minutes. No meter: "usage unknown", the reserve cannot be kept, and only a limit message stops work |
@@ -1362,6 +1366,7 @@ planner:                            # new; a text is short for { agent: <text> }
   every: 2h                         # interval; default 2h
   min_gap: 2m                       # default 2m; the back-off doubles it up to 2h
   limit: 10m                        # default 10m
+  steps: 12                         # P  steps of one plan, 1 to 100; the rest comes in the next plan; default 12
 
 stages:                             # default: one stage "work" with the first agent, limit 1
   - id: build                       # letters, digits, "-"; mandatory
@@ -1374,6 +1379,8 @@ stages:                             # default: one stage "work" with the first a
     check: { program: [python, tools/look.py, "{run}"], limit: 1m }   # P  new  flags a run; default: none
     uses: [screen]                  # new  one-user resources; default: none
     long: false                     # new  waits in live mode; default false
+    places: true                    # P  new  false: its runs take no place of the budget's mode (`places`), because a thing
+                                    # with one user limits them already; Slow, the reserve and the start limits stay; default true
     model: sonnet                   # new  one of the agent's `models`
     effort: high                    # new  one of the agent's `efforts`
   - { id: check, name: Check, agent: builder, checks: build }   # checks: the stage whose work it checks

@@ -29,7 +29,13 @@ pub fn items(book: &TodoBook, group: &str, now_ms: u64) -> Vec<WorkItem> {
     for parent in open.iter().filter(|todo| todo.status != Status::InReview).filter_map(|todo| todo.parent.as_deref()) {
         *steps.entry(parent).or_default() += 1;
     }
-    open.iter().enumerate().map(|(n, todo)| item(todo, &all, &goals, steps.get(todo.id.as_str()).copied().unwrap_or(0), n)).collect()
+    // Also those in the archive: they show that a request had steps.
+    let mut closed: BTreeMap<&str, u32> = BTreeMap::new();
+    for parent in book.todos.iter().filter(|todo| todo.status == Status::Done).filter_map(|todo| todo.parent.as_deref()) {
+        *closed.entry(parent).or_default() += 1;
+    }
+    let of = |counts: &BTreeMap<&str, u32>, todo: &Todo| counts.get(todo.id.as_str()).copied().unwrap_or(0);
+    open.iter().enumerate().map(|(n, todo)| WorkItem { closed_steps: of(&closed, todo), ..item(todo, &all, &goals, of(&steps, todo), n) }).collect()
 }
 
 /// The todos that a person closed with a verdict, not long ago.
@@ -78,6 +84,7 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, o
         owner,
         outside: chain.iter().any(|todo| outside(todo)),
         open_steps,
+        closed_steps: 0,
         in_review: todo.status == Status::InReview,
         not_right: todo.status != Status::InReview && todo.verdict.as_ref().is_some_and(|verdict| verdict.kind == VerdictKind::NotRight),
         text_hash: text_hash(todo),

@@ -3,13 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::todos::Level;
-use crate::works::{AskKind, Lane, LoopRun, LoopWord, NewAsk};
+use crate::works::{AskKind, BudgetMode, Lane, LoopRun, LoopWord, NewAsk};
 
 use super::budget::{Places, Who};
 use super::decide::{Core, next_stage, role_stage};
-use super::ends::{CHANGED, NO_YES};
+use super::ends::{CHANGED, NO_YES, ONLY_START};
 use super::guards::holds;
-use super::lanes::{hard_limit, since_yes, stake_words, stakes, yes_for};
+use super::lanes::{hard_limit, is_act, since_yes, stake_words, stakes, yes_for};
 use super::planner::{self, PlanWhy};
 use super::queue::{Chosen, ItemClass, ItemRec, NeedState, QueueView, Waits, WorkItem, bad_need, chosen, circles, order, resource_wait};
 use super::resources::{self, Free};
@@ -73,11 +73,18 @@ impl Core<'_> {
         self.file().more.guards.iter().find(|g| self.s.guards.get(&g.id).is_some_and(|r| holds(g, r.level, stage))).map(|g| format!("{} is below its floor", g.id))
     }
 
+    /// The runs of a stage take no place of the budget now. The slow mode
+    /// counts them as others.
+    fn without_place(&self, program: &str, stage: &str) -> bool {
+        let slow = || self.s.budgets.get(program).is_some_and(|b| b.mode(&self.file().base.budget, self.c) == BudgetMode::Slow);
+        self.file().more.stages.get(stage).is_some_and(|s| s.without_place) && !slow()
+    }
+
     /// The places of a program, for one kind of work.
     fn places(&self, program: &str, who: Who) -> Places {
         let file = self.file();
         let of = |agent: &str| file.program_of(agent) == Some(program);
-        let stages: u32 = file.base.stages.iter().filter(|s| of(&s.agent)).map(|s| s.limit).sum();
+        let stages: u32 = file.base.stages.iter().filter(|s| of(&s.agent) && !self.without_place(program, &s.id)).map(|s| s.limit).sum();
         let loops = file.base.loops.iter().filter(|l| matches!(&l.run, LoopRun::Agent { agent, .. } if of(agent))).count() as u32;
         let live = if self.s.live.is_some() { file.more.live.extra } else { 0 };
         // A step can choose an agent that no stage names.
@@ -88,10 +95,11 @@ impl Core<'_> {
 
     /// Runs that use a program's places. Care has places of its own.
     fn using(&self, program: &str) -> u32 {
-        self.active().filter(|r| r.program == program && !r.care && !matches!(r.role, Role::Probe | Role::Planner)).count() as u32
+        self.active().filter(|r| r.program == program && !r.care && !matches!(r.role, Role::Probe | Role::Planner) && !(r.item.is_some() && self.without_place(program, &r.stage))).count() as u32
     }
 
-    /// Whether one more run of a program may start; `Err`: why not.
+    /// Whether one more run of a program may start; `Err`: why not. `care`:
+    /// it needs no place (repair work, and a stage without places).
     fn place(&mut self, program: &str, who: Who, care: bool, start: bool) -> Result<(), Waits> {
         match self.places(program, who) {
             Places::Up(max) if care || self.using(program) < max => Ok(()),
@@ -363,7 +371,7 @@ impl Core<'_> {
                 && item.class == ItemClass::Goal
                 // Its program has a place for it, too: else nobody would use it.
                 && let Some(with) = chosen(&rec.settings, &rec.stage, file, &view.modes)
-                && matches!(self.places(&with.program, [Who::Owner, Who::Other, Who::Exempt][who_of(item, rec)]), Places::Up(max) if self.using(&with.program) < max)
+                && matches!(self.places(&with.program, [Who::Owner, Who::Other, Who::Exempt][who_of(item, rec)]), Places::Up(max) if self.using(&with.program) < max || self.without_place(&with.program, &rec.stage))
             {
                 goal_ready.insert(rec.stage.clone(), true);
                 let room = used.get(&rec.stage).map_or(0, |u| u.all) < file.stage(&rec.stage).map_or(0, |s| s.limit);
@@ -415,7 +423,7 @@ impl Core<'_> {
                     && let Some(with) = chosen(&rec.settings, &rec.stage, file, &view.modes)
                 {
                     let who = [Who::Owner, Who::Other, Who::Exempt][who_of(item, &rec)];
-                    if let Err(why) = self.place(&with.program, who, care, start) {
+                    if let Err(why) = self.place(&with.program, who, care || self.without_place(&with.program, &rec.stage), start) {
                         if matches!(self.places(&with.program, who), Places::Up(_)) {
                             line.insert(line_of(&with.program));
                         }
@@ -581,7 +589,9 @@ impl Core<'_> {
             None => rec.changed.clone(),
         };
         let changed = if changed.is_empty() { changed } else { format!("You said yes before. Since then: {}. ", super::cut(&changed, 200)) };
-        let new = NewAsk { kind: AskKind::Approve, title: format!("Start this? {}", super::cut(&item.title, 90)), reason: format!("{changed}You decide, because {why}.{}{}\n\n{}", match &rec.last {
+        // When it has happened, nothing is left to judge for its request.
+        let only = if self.only_step(item).is_some() && is_act(&yes_for(&rec.hint, &item.text_hash)) { ONLY_START } else { "" };
+        let new = NewAsk { kind: AskKind::Approve, title: format!("Start this? {}", super::cut(&item.title, 90)), reason: format!("{changed}You decide, because {why}.{only}{}{}\n\n{}", match &rec.last {
             Some(Again::Interrupted(text)) if text.starts_with(NO_YES) || text.starts_with(CHANGED) => format!(" {text}."),
             _ => String::new(),
         }, rec.hint.action.as_ref().map(|a| format!(" It wants to {}.", super::cut(&a.words(), 150))).unwrap_or_default(), super::cut(&item.text, 300)), choices: vec!["Start it".into(), "Not now".into(), "Cancel it".into()], no_answer: "It does not start.".into(), todo: item.id.clone(), ..NewAsk::default() };
