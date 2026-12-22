@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::{helpers, secrets, stop};
 use crate::prs_cli;
 
-const USAGE: &str = "usage: atelier factory status (--format json) · factory request TEXT · factory pause | stop · factory hold TODO WHY (each with --factory NAME when there is more than one) · factory stop --emergency [FACTORY] · factory export FILE · factory replay FILE · factory helper PID · factory secret set NAME (the value on standard input)";
+const USAGE: &str = "usage: atelier factory status (--format json) · factory request TEXT · factory pause | stop · factory hold TODO WHY (each with --factory NAME when there is more than one) · factory stop --emergency [FACTORY] · factory export FILE · factory replay FILE [PAIR_SECONDS] (--format json) · factory helper PID · factory secret set NAME (the value on standard input)";
 
 pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String>, json: bool) -> Result<()> {
     let flag = |name: &str| flags.iter().any(|f| f == name);
@@ -62,9 +62,14 @@ pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String
             Ok(())
         }
         // Only reads: the past is decided again, and nothing starts.
-        ["replay", file] => {
+        ["replay", file, near @ ..] if near.len() < 2 => {
+            let near_ms = match near.first() {
+                Some(seconds) => seconds.parse::<u32>().ok().map(|seconds| u64::from(seconds) * 1_000).context("the time for a pair is a number of seconds")?,
+                None => super::record::NEAR_MS,
+            };
             let open = std::fs::File::open(file).with_context(|| format!("{file} cannot be read"))?;
-            println!("{}", super::record::replay(std::io::BufReader::new(open)).map_err(anyhow::Error::msg)?);
+            let done = super::record::replay(std::io::BufReader::new(open), near_ms).map_err(anyhow::Error::msg)?;
+            println!("{}", if json { done.json_lines() } else { done.to_string() });
             Ok(())
         }
         ["import", file] => {
@@ -169,6 +174,8 @@ mod tests {
         std::fs::write(&file, "{\"record\":1}\n{\"clock\":{\"wall_ms\":1000,\"mono_ms\":1000}}\n").unwrap();
         run(&temp, &["replay", &file.to_string_lossy()], &[], None, false).unwrap();
         assert!(run(&temp, &["replay", &temp.join("none").to_string_lossy()], &[], None, false).is_err());
+        run(&temp, &["replay", &file.to_string_lossy(), "300"], &[], None, true).unwrap();
+        assert!(run(&temp, &["replay", &file.to_string_lossy(), "soon"], &[], None, false).is_err());
         let there: Vec<_> = std::fs::read_dir(&*temp).unwrap().map(|entry| entry.unwrap().file_name()).collect();
         assert_eq!(there, ["record.jsonl"]);
     }

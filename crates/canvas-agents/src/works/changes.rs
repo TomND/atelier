@@ -4,7 +4,8 @@
 //!
 //! The folder is looked at before the run and after it. Work of others at the
 //! same time counts too: that asks a person once too often, never too seldom.
-//! What git ignores, and folders beside the repository, nobody sees.
+//! What git ignores, and folders beside the repository, nobody sees: a page
+//! that shows changes says it ([`canvas_model::works::UNSEEN_CHANGES`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
