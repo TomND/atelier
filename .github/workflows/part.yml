@@ -302,7 +302,7 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then
             curl -sSfL "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-windows-$ZIG_VERSION.zip" -o "$RUNNER_TEMP/zig.zip"
             echo "$ZIG_SHA256  $RUNNER_TEMP/zig.zip" | sed 's/\\/\//g' | sha256sum -c -
-            unzip -q "$RUNNER_TEMP/zig.zip" -d "$RUNNER_TEMP"
+            7z x -y -bso0 "-o$RUNNER_TEMP" "$RUNNER_TEMP/zig.zip"
             ZIG="$RUNNER_TEMP/zig-x86_64-windows-$ZIG_VERSION/zig.exe" cargo xtask build-ghostty
           else
             curl -sSfL "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz" -o "$RUNNER_TEMP/zig.tar.xz"
