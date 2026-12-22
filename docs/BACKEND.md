@@ -762,14 +762,20 @@ hold) and send a request, which is a proposal. A command without a session is
 "a command", never the person. *Stop now* first ends the runs that are known,
 with no todos and no disk, and names what still lives.
 
+Who is at the other end of a window's connection (`service/who.rs`):
+
+| Connection | Counts as |
+|---|---|
+| the local pipe, from a process of a run, of an agent's terminal, or below an agent program in a plain terminal | that agent; it also changes no todos and answers no source as a window |
+| the local pipe, from any other process | the person |
+| TCP or WebSocket with the secret of a paired device | the person; the log has the device's name |
+| TCP with the service's token (`--remote loopback`), or a process that the system does not name | nobody that is known (`Via::Network`): it may look, use sessions and todos, tell, pause and stop. It may not connect, approve, answer, grant, accept an offer, turn a loop up, take over, resume after a stop, end an emergency, connect a source or let one write or sort; the refusal says where to do it |
+
 This is a rule between programs that keep to it, no wall. A window proves itself
 with the service's token (`run/`), and each program of the same user can read
-that file, so a worker that wants to can open such a connection. Two things make
-it harder: the service looks whether the process of the connection is one of a
-run (its runner is above it, or has seen it) and then treats it as an agent; and
-each operation of a window is in the service's log with its process. A program
-that leaves the process tree of its runner is not found, and a connection over
-TCP has no process.
+that file. A program that leaves the process tree of its runner or terminal is
+not found and counts as the person, and an agent can pair a device. Each
+operation of a window is in the service's log with its process or device.
 
 **What a run changed** (`works/changes.rs`) comes from two looks with git, before
 and after it. Files that git ignores, and changes outside the repository of the

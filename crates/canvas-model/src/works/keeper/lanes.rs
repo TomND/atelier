@@ -1,6 +1,6 @@
 //! Lanes: who decides about a piece of work (design §6).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::works::{Lane, Stake};
 
@@ -25,6 +25,19 @@ data! {
         pub proof: bool,
         /// The action that a standing approval can cover.
         pub action: Option<StandingAction>,
+    }
+}
+
+data! {
+    /// What an action works on, as the forge says it now: a yes is for exactly
+    /// this. Without a pull request nothing is known, and that is no change.
+    pub struct Thing {
+        /// Open pull requests and the commit at the head of each ("": not known).
+        pub pulls: BTreeMap<String, String>,
+        /// The branch that they go to.
+        pub target: String,
+        /// Checks that ended badly.
+        pub failed: BTreeSet<String>,
     }
 }
 
@@ -129,8 +142,6 @@ pub fn stakes(hints: &[&LaneHint], seen: &Seen, approval: Option<&Standing>) -> 
     let any = |f: fn(&LaneHint) -> bool| hints.iter().any(|h| f(h));
     let approved = approval.map(|a| &a.action);
     let actions: Vec<&StandingAction> = hints.iter().filter_map(|h| h.action.as_ref()).collect();
-    let publish = |a: &StandingAction| matches!(a, StandingAction::Publish { .. } | StandingAction::Push { .. } | StandingAction::MergeAfter { .. });
-    let delete = |a: &StandingAction| matches!(a, StandingAction::DeleteWithCopy { .. });
     // Of one kind: something of it happens, and not only what is approved.
     let open = |said: bool, kind: &dyn Fn(&StandingAction) -> bool| {
         let mut named = actions.iter().filter(|a| kind(a)).peekable();
@@ -141,8 +152,8 @@ pub fn stakes(hints: &[&LaneHint], seen: &Seen, approval: Option<&Standing>) -> 
         (Stake::Money, any(|h| h.money)),
         (Stake::Rights, any(|h| h.rights)),
         (Stake::Rules, any(|h| h.rules) || seen.changed_rules),
-        (Stake::Publish, open(any(|h| h.publishes), &publish)),
-        (Stake::Delete, open(any(|h| h.deletes) || (seen.deleted_files > 0 && !undo), &delete)),
+        (Stake::Publish, open(any(|h| h.publishes), &publishes)),
+        (Stake::Delete, open(any(|h| h.deletes) || (seen.deleted_files > 0 && !undo), &deletes)),
         (Stake::Outside, seen.outside_folder),
         (Stake::Unknown, actions.iter().any(|a| **a == StandingAction::Unknown)),
     ];
@@ -167,12 +178,99 @@ pub fn hard_limit(hints: &[&LaneHint], seen: &Seen, approval: Option<&Standing>)
     stakes(hints, seen, approval).first().map(|s| stake_words(*s))
 }
 
+/// An action that publishes (a push and a merge do), and one that deletes.
+fn publishes(action: &StandingAction) -> bool {
+    matches!(action, StandingAction::Publish { .. } | StandingAction::Push { .. } | StandingAction::MergeAfter { .. })
+}
+
+fn deletes(action: &StandingAction) -> bool {
+    matches!(action, StandingAction::DeleteWithCopy { .. })
+}
+
+/// Everything that asks for a yes. A named action says what it does.
+fn words_of(hint: &LaneHint) -> Vec<&'static str> {
+    let does = |kind: fn(&StandingAction) -> bool| hint.action.as_ref().is_some_and(kind);
+    let words = [("money", hint.money), ("rights", hint.rights), ("rules", hint.rules), ("publishes", hint.publishes || does(publishes)), ("deletes", hint.deletes || does(deletes)), ("feature", hint.new_feature), ("decision", hint.changes_decision), ("large", hint.large)];
+    words.into_iter().filter(|(_, is)| *is).map(|(word, _)| word).collect()
+}
+
 /// What a yes is for: the text of the work, everything that asks for it, and
 /// the exact action. Any other text, limit or place needs another yes.
 pub fn yes_for(hint: &LaneHint, text_hash: &str) -> String {
-    let words = [("money", hint.money), ("rights", hint.rights), ("rules", hint.rules), ("publishes", hint.publishes), ("deletes", hint.deletes), ("feature", hint.new_feature), ("decision", hint.changes_decision), ("large", hint.large)];
-    let words: Vec<&str> = words.into_iter().filter(|(_, is)| *is).map(|(word, _)| word).collect();
-    serde_json::json!([text_hash, words, hint.action]).to_string()
+    serde_json::json!([text_hash, words_of(hint), hint.action]).to_string()
+}
+
+/// The parts of a yes ([`yes_for`]).
+#[derive(Default, serde::Deserialize)]
+struct Yes(String, Vec<String>, Option<StandingAction>);
+
+/// A yes to something with a hard limit: when it has happened, there is
+/// nothing left to decide. (A yes to other work leaves its result to judge.)
+pub fn is_act(yes: &str) -> bool {
+    let Yes(_, words, action) = serde_json::from_str(yes).unwrap_or_default();
+    action.is_some() || words.iter().any(|w| matches!(w.as_str(), "money" | "rights" | "rules" | "publishes" | "deletes"))
+}
+
+/// What is there now, and not in the yes; for people. Empty: the yes is for
+/// all of it. `ended`: the work is done, and `hint` says what it did: then a
+/// place that nobody had named before is only more exact.
+pub fn since_yes(yes: &str, hint: &LaneHint, seen: &Seen, text_hash: &str, ended: bool) -> Vec<String> {
+    let Ok(Yes(text, said, action)) = serde_json::from_str::<Yes>(yes) else { return vec!["nobody can say what your yes was for".into()] };
+    let mut new = Vec::new();
+    if text != text_hash {
+        new.push("its text is another one".to_owned());
+    }
+    let mut words = words_of(hint);
+    words.extend([("rules", seen.changed_rules), ("deletes", seen.deleted_files > 0 && hint.undo != Some(true))].into_iter().filter(|(word, is)| *is && !words.contains(word)).map(|(word, _)| word).collect::<Vec<_>>());
+    for word in words.into_iter().filter(|word| !said.iter().any(|w| w == word)) {
+        new.push(match word {
+            "money" => stake_words(Stake::Money),
+            "rights" => stake_words(Stake::Rights),
+            "rules" => stake_words(Stake::Rules),
+            "publishes" => stake_words(Stake::Publish),
+            "deletes" => stake_words(Stake::Delete),
+            "feature" => "it is a new feature",
+            "decision" => "it changes an earlier decision",
+            _ => "it is large",
+        }.to_owned());
+    }
+    if seen.outside_folder {
+        new.push(stake_words(Stake::Outside).to_owned());
+    }
+    if let Some(now) = hint.action.as_ref().filter(|now| action.as_ref() != Some(*now)) {
+        let exact = ended && action.is_none() && (publishes(now) || deletes(now));
+        if !exact {
+            new.push(if *now == StandingAction::Unknown { stake_words(Stake::Unknown).to_owned() } else { format!("it wants to {}", super::cut(&now.words(), 150)) });
+        }
+    }
+    new
+}
+
+impl Thing {
+    /// Somebody can say what it is.
+    pub fn known(&self) -> bool {
+        !self.pulls.is_empty()
+    }
+
+    /// What is another thing `now`, for people. What is not known, and checks
+    /// that are not at their end, are no change.
+    pub fn changed(&self, now: &Thing) -> Option<String> {
+        if !self.known() || !now.known() {
+            return None;
+        }
+        let names = |thing: &Thing| thing.pulls.keys().cloned().collect::<Vec<_>>().join(", ");
+        if !self.pulls.keys().eq(now.pulls.keys()) {
+            return Some(format!("it is about {} now, and was about {}", names(now), names(self)));
+        }
+        if let Some((pull, _)) = self.pulls.iter().find(|(pull, head)| !head.is_empty() && now.pulls.get(*pull).is_some_and(|new| !new.is_empty() && new != *head)) {
+            return Some(format!("{pull} has new commits"));
+        }
+        if !self.target.is_empty() && !now.target.is_empty() && self.target != now.target {
+            return Some(format!("it goes to {} now, and not to {}", now.target, self.target));
+        }
+        let failed: Vec<&str> = now.failed.difference(&self.failed).map(String::as_str).collect();
+        (!failed.is_empty()).then(|| format!("a check failed: {}", failed.join(", ")))
+    }
 }
 
 impl Seen {

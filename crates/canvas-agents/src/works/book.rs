@@ -84,6 +84,8 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, o
         created_ms: todo.created_ms,
         made_by: todo.made.as_ref().map(|made| made.key.clone()).unwrap_or_default(),
         verdict: todo.verdict.as_ref().filter(|v| v.kind != VerdictKind::Unknown).map(|v| Judged { ms: v.ms, good: v.kind == VerdictKind::Good, words: v.comment.trim().chars().take(MAX_SAID).collect() }),
+        // The forge says it, not the book.
+        thing: Default::default(),
     }
 }
 

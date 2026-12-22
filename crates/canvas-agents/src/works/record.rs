@@ -13,7 +13,7 @@ use canvas_model::todos::TodoOp;
 use canvas_model::works::keeper::decide::{decide, waits};
 use canvas_model::works::keeper::record::{Tick, line};
 use canvas_model::works::keeper::talk::StepSettings;
-use canvas_model::works::keeper::state::{Action, Facts, KeeperState, Role, RunFact, RunRec, STATE_VERSION, What};
+use canvas_model::works::keeper::state::{Action, Beat, Facts, KeeperState, Role, RunFact, RunRec, STATE_VERSION, What};
 use canvas_model::works::keeper::Clock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -316,6 +316,54 @@ impl std::fmt::Display for Replay {
     }
 }
 
+/// The runs that only this version started have numbers from here on.
+const OWN: u64 = 1_000_000_000_000;
+
+fn is_own(id: &str) -> bool {
+    id.strip_prefix('r').and_then(|n| n.parse().ok()).is_some_and(|n: u64| n >= OWN)
+}
+
+/// `value` with other names for runs, also in keys such as `r5:steps`.
+fn renamed(value: Value, names: &BTreeMap<String, String>) -> Value {
+    let name = |text: String| {
+        if text.split(':').any(|part| names.contains_key(part)) { text.split(':').map(|part| names.get(part).map_or(part, String::as_str)).collect::<Vec<_>>().join(":") } else { text }
+    };
+    match value {
+        Value::String(text) => Value::String(name(text)),
+        Value::Array(list) => list.into_iter().map(|one| renamed(one, names)).collect(),
+        Value::Object(map) => map.into_iter().map(|(key, one)| (name(key), renamed(one, names))).collect(),
+        other => other,
+    }
+}
+
+/// The names that runs of this version get, so that the facts of the record
+/// speak of the right ones: a start that the record has too, now or a little
+/// earlier or later, has its number, and each other one a number that no
+/// record has.
+fn names(before: &KeeperState, next: &KeeperState, did: &[Did], theirs: &[Difference], own: &mut u64) -> BTreeMap<String, String> {
+    let mut free: Vec<&Did> = did.iter().chain(theirs.iter().map(|d| &d.did)).filter(|did| did.what == "start" && !did.run.is_empty() && !before.runs.contains_key(&did.run)).collect();
+    let mut names = BTreeMap::new();
+    for (id, run) in &next.runs {
+        let made = !before.runs.contains_key(id);
+        if !made && !(is_own(id) && run.active()) {
+            continue;
+        }
+        let (of, stage) = subject(run);
+        let name = match free.iter().position(|did| did.of == of && did.stage == stage) {
+            Some(n) => free.remove(n).run.clone(),
+            None if made => {
+                *own += 1;
+                format!("r{own}")
+            }
+            None => continue,
+        };
+        if name != *id {
+            names.insert(id.clone(), name);
+        }
+    }
+    names
+}
+
 /// Decides again on a record. It only reads `text`. `near_ms`: the same
 /// decision so much earlier or later is no difference.
 pub fn replay(text: impl BufRead, near_ms: u64) -> Result<Replay, String> {
@@ -323,6 +371,8 @@ pub fn replay(text: impl BufRead, near_ms: u64) -> Result<Replay, String> {
     let mut state: Option<KeeperState> = None;
     let mut known: Map<String, Value> = Map::new();
     let mut told = BTreeSet::new();
+    // The last number of an own run, and when each of them began.
+    let (mut own, mut began) = (OWN, BTreeMap::<String, u64>::new());
     // Without a partner yet: from the record, and from this version.
     let (mut theirs, mut ours): (Vec<Difference>, Vec<Difference>) = (Vec::new(), Vec::new());
     let mut cut: Option<String> = None;
@@ -340,6 +390,7 @@ pub fn replay(text: impl BufRead, near_ms: u64) -> Result<Replay, String> {
             let fresh = || KeeperState { version: STATE_VERSION, approved: true, ..KeeperState::default() };
             let first = header.state.unwrap_or_else(fresh);
             (known, told) = (Map::new(), waiting(&first));
+            began.clear();
             state = Some(first);
             continue;
         }
@@ -363,20 +414,30 @@ pub fn replay(text: impl BufRead, near_ms: u64) -> Result<Replay, String> {
         for (id, given) in line.settings {
             before.items.entry(id).or_default().settings = given;
         }
-        // What only this version started never ran.
+        // What only this version started never ran. While the record can still
+        // start the same, it keeps its place.
         for (id, _) in before.runs.iter().filter(|(_, run)| run.active()) {
-            facts.runs.entry(id.clone()).or_insert(RunFact::Void);
+            let waits = began.get(id).is_some_and(|at| line.clock.wall_ms.abs_diff(*at) <= near_ms);
+            facts.runs.entry(id.clone()).or_insert_with(|| if waits { RunFact::Live(Beat::default()) } else { RunFact::Void });
         }
-        // An equal start gets the number that it had.
-        let first = line.did.iter().filter(|did| did.what == "start").filter_map(|did| did.run.strip_prefix('r')?.parse::<u64>().ok()).min();
-        if let Some(first) = first.filter(|first| !before.runs.keys().any(|id| *id == format!("r{first}"))) {
-            before.next_run = first;
-        }
-        let (next, actions) = decide(&before, &facts, &line.clock);
+        let (mut next, actions) = decide(&before, &facts, &line.clock);
         let mine = dids(&before, &next, &actions, &mut told);
         all.lines += 1;
         all.decisions += line.did.len();
         let at_ms = line.clock.wall_ms;
+        let names = names(&before, &next, &line.did, &theirs, &mut own);
+        if !names.is_empty() {
+            let as_named = |e: serde_json::Error| format!("line {}: the state of this version cannot be used: {e}", n + 1);
+            next = serde_json::to_value(&next).map(|state| renamed(state, &names)).and_then(serde_json::from_value).map_err(as_named)?;
+            told = told.into_iter().map(|key| match key.strip_prefix("kill ") {
+                Some(id) => format!("kill {}", names.get(id).map_or(id, String::as_str)),
+                None => key.split(':').map(|part| names.get(part).map_or(part, String::as_str)).collect::<Vec<_>>().join(":"),
+            }).collect();
+        }
+        began.retain(|id, _| next.runs.contains_key(id));
+        for id in next.runs.keys().filter(|id| is_own(id)) {
+            began.entry(id.clone()).or_insert(at_ms);
+        }
         let reasons: BTreeMap<String, String> = if line.did.iter().any(|did| did.what == "start" && !mine.iter().any(|own| own.same(did))) { waits(&next, &facts, &line.clock).into_iter().map(|(id, why)| (id, why.words())).collect() } else { BTreeMap::new() };
         for did in line.did {
             match ours.iter().position(|d| d.did.same(&did)) {
@@ -424,8 +485,8 @@ mod tests {
     use canvas_model::todos::Actor;
     use canvas_model::works::keeper::KEEPER;
     use canvas_model::works::keeper::queue::{ItemClass, WorkItem};
-    use canvas_model::works::keeper::state::{Beat, Outcome};
-    use canvas_model::works::{AgentSpec, StageSpec};
+    use canvas_model::works::keeper::state::Outcome;
+    use canvas_model::works::{AgentSpec, LoopKind, LoopRun, LoopSpec, StageSpec};
 
     use super::*;
     use crate::works::testing::Temp;
@@ -577,12 +638,37 @@ mod tests {
 
     fn lines_of(did: &[(u64, &str)]) -> String {
         let facts = serde_json::to_value(facts()).unwrap();
+        let started = did.iter().position(|(_, did)| !did.is_empty());
         let line = |(n, (at, did)): (usize, &(u64, &str))| {
             let start = if did.is_empty() { json!([]) } else { json!([{ "what": "start", "of": did, "stage": "build", "run": "r1" }]) };
-            let live = if *at > 1_000 { json!({ "runs": { "r1": { "live": {} } } }) } else { json!({}) };
+            let live = if did.is_empty() && started.is_some_and(|first| first < n) { json!({ "runs": { "r1": { "live": {} } } }) } else { json!({}) };
             json!({ "clock": { "wall_ms": 1_800_000_000_000u64 + at, "mono_ms": at }, "facts": if n == 0 { facts.clone() } else { live }, "did": start }).to_string()
         };
         ["{\"record\":1}".to_owned()].into_iter().chain(did.iter().enumerate().map(line)).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn one_more_start_does_not_mix_up_the_runs() {
+        let mut first = facts();
+        first.file.base.loops.push(LoopSpec { id: "tidy".into(), name: "Tidy".into(), kind: LoopKind::Watcher, why: "a test".into(), every_ms: Some(3_600_000), run: LoopRun::Program(vec!["look".into()]), ..LoopSpec::default() });
+        let mut text = "{\"record\":1}".to_owned();
+        for n in 0..7u64 {
+            let at = 1_000 + n * 5_000;
+            let facts = if n == 0 { serde_json::to_value(&first).unwrap() } else { json!({ "runs": { "r1": { "live": { "bytes": n } } } }) };
+            let did = if n == 0 { json!([{ "what": "start", "of": "PNT-1", "stage": "build", "run": "r1" }]) } else { json!([]) };
+            text += &format!("\n{}", json!({ "clock": { "wall_ms": 1_800_000_000_000u64 + at, "mono_ms": at }, "facts": facts, "did": did }));
+        }
+        let done = replay(text.as_bytes(), NEAR_MS).unwrap();
+        let named: Vec<(bool, String, u32)> = done.differences.iter().filter(|d| d.did.what != "brief").map(|d| (d.recorded, d.did.words(), d.times)).collect();
+        assert_eq!(named, [(false, "start tidy loop".to_owned(), 1)], "{done}");
+    }
+
+    #[test]
+    fn a_start_that_the_record_has_later_is_the_same_run() {
+        // This version starts it 60 s earlier; then the record says how it goes.
+        let text = lines_of(&[(1_000, ""), (31_000, ""), (61_000, "PNT-1"), (62_000, ""), (63_000, "")]);
+        let done = replay(text.as_bytes(), NEAR_MS).unwrap();
+        assert!(done.differences.iter().all(|d| d.did.what == "brief"), "{done}");
     }
 
     #[test]

@@ -34,6 +34,7 @@ use super::passed::{self, Wanted};
 use super::person::Doing;
 use super::record::{Decided, Recorder};
 use super::store::{self, Loaded, WriteError};
+use crate::paths::now_ms;
 use super::{Registration, args, book, is_there, outward, small, spawn};
 
 /// `<group folder>/.canvas/factory.yaml`.
@@ -151,12 +152,28 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> Store<T> {
     }
 }
 
+/// When something was looked at, by both clocks: on some systems the first one
+/// stands still while the computer sleeps.
+#[derive(Clone, Copy)]
+struct Looked(Instant, u64);
+
+impl Looked {
+    fn now() -> Looked {
+        Looked(Instant::now(), now_ms())
+    }
+
+    /// A new look is due, so also at once after a sleep.
+    fn due(self, every: Duration, wall_ms: u64) -> bool {
+        self.0.elapsed() >= every || u128::from(wall_ms.saturating_sub(self.1)) >= every.as_millis()
+    }
+}
+
 /// What takes too long for a tick, measured on a thread of its own.
 #[derive(Default)]
 struct Slow {
     busy: bool,
-    at: Option<Instant>,
-    meters_at: Option<Instant>,
+    at: Option<Looked>,
+    meters_at: Option<Looked>,
     guards: BTreeMap<String, Option<f64>>,
     resources: BTreeMap<String, ResourceFact>,
     meters: BTreeMap<String, Sample>,
@@ -171,8 +188,7 @@ struct Passed {
     at: Option<Instant>,
     /// What was asked: an answer to another question says nothing.
     of: Vec<Wanted>,
-    list: Vec<(String, String)>,
-    unknown: Vec<String>,
+    said: passed::Said,
 }
 
 #[derive(Default)]
@@ -319,7 +335,7 @@ impl World {
         *lock(&self.file) = now.file.clone();
         *lock(&self.different) = self.to_offer(approval.as_ref(), now.difference);
         let todos = self.outside.book()?;
-        let items = book::items(&todos, &self.reg.group, clock.wall_ms);
+        let mut items = book::items(&todos, &self.reg.group, clock.wall_ms);
         self.measure(state, &now.file);
         let seen = {
             let mut looks = lock(&self.looks);
@@ -327,10 +343,13 @@ impl World {
             looks.told = looks.seen.keys().cloned().collect();
             looks.seen.clone()
         };
-        let passed = self.passed(passed::wanted(state, &todos));
+        let mut forge = self.passed(passed::wanted(state, &todos));
+        for item in &mut items {
+            item.thing = forge.things.remove(&item.id).unwrap_or_default();
+        }
         let slow = lock(&self.slow);
         Ok(Facts {
-            passed,
+            passed: forge.passed,
             live_request: book::live_request(&todos, &items),
             judged: book::judged(&todos, &self.reg.group, clock.wall_ms),
             items,
@@ -516,7 +535,7 @@ impl World {
         lines.extend(lock(&self.live).broken.clone());
         lines.extend(lock(&self.different).iter().flat_map(|(_, lines)| lines).map(|line| format!("Not approved yet, so the approved version runs: {line}")));
         lines.extend(lock(&self.looks).failed.values().cloned());
-        lines.extend(lock(&self.passed).unknown.iter().cloned());
+        lines.extend(lock(&self.passed).said.unknown.iter().cloned());
         lines.extend(lock(&self.slow).failed.iter().map(|(what, why)| format!("{what}: {why}")));
         lines
     }
@@ -598,16 +617,16 @@ impl World {
         known.clone()
     }
 
-    /// The checks that passed, not older than [`PASSED_OLD`]. The forge is
-    /// asked on a thread, and only while a step waits for a check.
-    fn passed(&self, wanted: Vec<Wanted>) -> Vec<(String, String)> {
+    /// What the forge said, not older than [`PASSED_OLD`]. It is asked on a
+    /// thread, and only while a step waits for a check or acts on a pull request.
+    fn passed(&self, wanted: Vec<Wanted>) -> passed::Said {
         let mut now = lock(&self.passed);
         if wanted.is_empty() {
             *now = Passed { busy: now.busy, ..Passed::default() };
-            return Vec::new();
+            return passed::Said::default();
         }
         let same = now.of == wanted;
-        let known = if same && now.at.is_some_and(|at| at.elapsed() < PASSED_OLD) { now.list.clone() } else { Vec::new() };
+        let known = if same && now.at.is_some_and(|at| at.elapsed() < PASSED_OLD) { now.said.clone() } else { passed::Said::default() };
         if now.busy || same && now.at.is_some_and(|at| at.elapsed() < PASSED_EVERY) {
             return known;
         }
@@ -618,8 +637,8 @@ impl World {
             // The age counts from the question.
             let at = Instant::now();
             let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| passed::look(&folder, &wanted, |pr| outside.pull_request(pr))));
-            let (list, unknown) = done.unwrap_or_else(|_| (Vec::new(), vec!["The checks are not known: an error in Atelier.".into()]));
-            *lock(&values) = Passed { busy: false, at: Some(at), of: wanted, list, unknown };
+            let said = done.unwrap_or_else(|_| passed::Said { unknown: vec!["The checks are not known: an error in Atelier.".into()], ..passed::Said::default() });
+            *lock(&values) = Passed { busy: false, at: Some(at), of: wanted, said };
         };
         if std::thread::Builder::new().name("works-passed".into()).spawn(work).is_err() {
             lock(&self.passed).busy = false;
@@ -672,18 +691,18 @@ impl World {
     /// Measures what is slow, on a thread, when the last values are old.
     fn measure(&self, state: &KeeperState, file: &EngineFile) {
         let mut slow = lock(&self.slow);
-        if slow.busy || slow.at.is_some_and(|at| at.elapsed() < SLOW_EVERY) {
+        if slow.busy || slow.at.is_some_and(|at| !at.due(SLOW_EVERY, now_ms())) {
             return;
         }
         slow.busy = true;
-        let meters = slow.meters_at.is_none_or(|at| at.elapsed() >= METER_EVERY);
+        let meters = slow.meters_at.is_none_or(|at| at.due(METER_EVERY, now_ms()));
         drop(slow);
         let active: Vec<PathBuf> = state.runs.iter().filter(|(_, rec)| rec.active()).map(|(run, _)| self.dir.join("runs").join(run)).collect();
         let (values, file, folder, dir) = (self.slow.clone(), file.clone(), self.folder.clone(), self.dir.clone());
         let work = move || {
             let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| measured(&file, &folder, &dir, &active, meters)));
             let mut slow = lock(&values);
-            (slow.busy, slow.at) = (false, Some(Instant::now()));
+            (slow.busy, slow.at) = (false, Some(Looked::now()));
             let Ok(new) = run else {
                 // Old values say nothing about now.
                 (slow.guards, slow.resources) = Default::default();
@@ -691,7 +710,7 @@ impl World {
             };
             (slow.guards, slow.resources) = (new.guards, new.resources);
             if meters {
-                slow.meters_at = Some(Instant::now());
+                slow.meters_at = Some(Looked::now());
                 slow.failed.retain(|what, _| !what.starts_with("Meter "));
                 slow.failed.extend(new.failed);
                 slow.meters.extend(new.meters);
@@ -1104,6 +1123,15 @@ mod tests {
     use super::super::engine::Factory;
     use super::*;
     use crate::works::testing::Temp;
+
+    #[test]
+    fn a_sleep_makes_a_new_look_due() {
+        let looked = Looked::now();
+        assert!(!looked.due(METER_EVERY, looked.1 + 59_000));
+        // The first clock stood still.
+        assert!(looked.due(METER_EVERY, looked.1 + 8 * 3_600_000));
+        assert!(!looked.due(METER_EVERY, looked.1 - 3_600_000), "a clock that goes back is no sleep");
+    }
 
     /// The todo book of a test.
     #[derive(Default)]

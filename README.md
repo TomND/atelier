@@ -1295,6 +1295,15 @@ you can decide.
   into the folder. No file that is there is changed, and nothing starts before
   you approve the file. A group without a todo board gets one when you connect
   its factory: requests and steps are kept there.
+- **Only you decide.** Atelier refuses an answer, an approval or a todo's
+  verdict that comes from a program an agent started, also when an agent opened
+  a whole Atelier window: open Atelier yourself. Over `--remote loopback`
+  Atelier cannot see which program asks, so there you can look, tell, pause and
+  stop, but approve and answer in a window on the computer itself or on a device
+  that you paired. This guards against mistakes; it is not a wall against a
+  hostile program. A program that detaches itself from the agent that started it
+  looks like you, and so does one that uses the secret of a paired device.
+  Atelier's log says which program or device did each thing.
 - **`.canvas/factory.yaml`** in the group's folder describes a factory. It can
   start programs, so nothing in it runs until you approve its programs, folders
   and controls on the page.

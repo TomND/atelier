@@ -15,6 +15,7 @@ pub mod restore;
 pub(crate) mod sources;
 mod todos;
 mod works;
+mod who;
 mod works_input;
 pub(crate) mod works_page;
 pub use canvas_host::{keys, term};
