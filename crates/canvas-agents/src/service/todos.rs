@@ -399,15 +399,17 @@ pub(super) fn with_book_on_disk<R>(shared: &Shared, canvas: &str, f: impl FnOnce
     if shown {
         super::passive::send_snapshot_now(shared, None);
     }
-    Ok((result, not_on_disk(&shared.todos, home, canvas, &errors)))
+    Ok((result, not_on_disk(home, canvas, &errors)))
 }
 
-/// Why the book of `canvas` in the memory is not the one on the disk.
-fn not_on_disk(hub: &Mutex<Hub>, home: &Path, canvas: &str, errors: &[String]) -> Option<String> {
-    let path = crate::todos_cli::book_path(home, canvas);
-    lock(hub).unwritten_book(&path)?;
-    let name = path.display().to_string();
-    Some(errors.iter().find(|error| error.contains(&name)).cloned().unwrap_or_else(|| "the todo book is being written".into()))
+/// Why a change of the book of `canvas` is not on the disk, from the errors of
+/// its [`change_book`]. That one writes what waits, also what another writer
+/// could not write. So without an error the change is there, also when a newer
+/// change of somebody else waits already: a person who is told "not yet" asks
+/// again, and the request is there twice.
+fn not_on_disk(home: &Path, canvas: &str, errors: &[String]) -> Option<String> {
+    let name = crate::todos_cli::book_path(home, canvas).display().to_string();
+    errors.iter().find(|error| error.contains(&name)).cloned()
 }
 
 /// Lines of `log.jsonl` for changes that did not come as an operation of a
@@ -1694,7 +1696,7 @@ mod tests {
                 book.apply_once("k1", vec![add], &Actor::bot("factory"), &todos::Ctx { via: todos::Via::Service, ..todos::Ctx::at(5) })
             })
             .unwrap();
-            (events.len(), not_on_disk(hub, &home, "c2", &errors))
+            (events.len(), not_on_disk(&home, "c2", &errors))
         };
         // The disk refuses for some ticks: a folder is in the way of the file.
         let hub = start();
@@ -1716,6 +1718,31 @@ mod tests {
         // Without a crash, the next try writes it.
         std::fs::write(&path, &good).unwrap();
         assert_eq!((step(&hub), crate::todos_cli::load(&home, "c2").todos.len()), ((0, None), 1));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_change_is_on_the_disk_also_when_somebody_else_changes_the_book() {
+        let home = temp_home();
+        let (hub, writer) = (Mutex::new(Hub::default()), Mutex::new(()));
+        change_book(&hub, &writer, &home, "c2", |book| board(book, "Decomps")).unwrap();
+        std::thread::scope(|scope| {
+            for who in ["a", "b", "c"] {
+                let (hub, writer, home) = (&hub, &writer, &home);
+                scope.spawn(move || {
+                    for n in 0..20 {
+                        let title = format!("{who}{n}");
+                        let (_, _, errors) = change_book(hub, writer, home, "c2", |book| {
+                            let add = TodoOp::Add(Box::new(todos::NewTodo { board: book.boards[0].id.clone(), title: title.clone(), ..Default::default() }));
+                            book.apply_once(&title, vec![add], &Actor::bot("factory"), &todos::Ctx { via: todos::Via::Service, ..todos::Ctx::at(5) })
+                        })
+                        .unwrap();
+                        assert_eq!(not_on_disk(home, "c2", &errors), None);
+                        assert!(crate::todos_cli::load(home, "c2").todos.iter().any(|todo| todo.title == title), "{title}");
+                    }
+                });
+            }
+        });
         let _ = std::fs::remove_dir_all(home);
     }
 
