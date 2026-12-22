@@ -234,6 +234,9 @@ jobs:
     env:
       ATELIER_SECRETS: file
       RUST_BACKTRACE: "0"
+      # As in ci.yml: the programs are several times as large.
+      CARGO_PROFILE_DEV_DEBUG: 2
+      CARGO_PROFILE_TEST_DEBUG: 2
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
@@ -246,14 +249,25 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends pkg-config libssl-dev \
             libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libfontconfig1-dev
       # Without libghostty: no terminal is drawn here.
-      - name: two hundred first connections
-        run: cargo test --no-default-features --test first_connection -- --ignored --nocapture
-      - name: the tests of a real service, together
-        if: ${{ !cancelled() }}
+      - name: fifty first connections, nothing in the file cache
         run: |
+          cargo test --no-default-features --test first_connection --test backend_contract --no-run 2>&1 | tee built
+          first=$(sed -n 's/.*tests\/first_connection.rs (\(.*\)).*/\1/p' built)
+          contract=$(sed -n 's/.*tests\/backend_contract.rs (\(.*\)).*/\1/p' built)
+          ls -lL "$first" "$contract" target/debug/atelier
           failed=0
-          for i in $(seq 1 15); do cargo test -q --no-default-features --test backend_contract || failed=$((failed + 1)); done
-          echo "$failed of 15 failed"; [ "$failed" = 0 ]
+          for i in $(seq 1 50); do
+            sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null
+            "$first" >out 2>&1 || { failed=$((failed + 1)); cat out; }
+          done
+          echo "first_connection: $failed of 50 failed"
+          whole=0
+          for i in $(seq 1 10); do
+            sync; echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null
+            "$contract" >out 2>&1 || { whole=$((whole + 1)); grep -a "FAILED\|panicked\|closed" out; }
+          done
+          echo "backend_contract: $whole of 10 failed"
+          [ $((failed + whole)) = 0 ]
 
   linux:
     if: contains(github.event.head_commit.message, '[linux]')
