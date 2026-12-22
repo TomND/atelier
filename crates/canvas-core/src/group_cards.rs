@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use canvas_model::works::{FactoryPage, Fresh, LinkState, LoopState, PageSource, PageTarget, RunState, RunView};
+use canvas_model::works::{FactoryPage, LoopState, PageTarget, RunState, RunView, calm};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style};
@@ -20,7 +20,8 @@ use crate::paths::format_age;
 use crate::status::Status;
 use crate::view::{RenderMode, WRect};
 
-/// Status older than this is not shown as the state of now.
+/// A page that came longer ago than this, with no service since, is not the
+/// state of now.
 pub const OLD_AFTER_MS: u64 = 15 * 60_000;
 /// Narrower rows show a mark and a number only.
 const NARROW: u16 = 14;
@@ -200,15 +201,16 @@ fn loop_color(state: LoopState) -> Color {
 }
 
 fn run_state(state: RunState) -> (&'static str, &'static str, Color) {
-    match state {
-        RunState::Running => ("▶", "running", TEXT),
-        RunState::Idle => ("○", "idle", GRAY),
-        RunState::Paused => ("Ⅱ", "paused", GRAY),
-        RunState::Held => ("◷", "held", ATTENTION),
-        RunState::Stopped => ("■", "stopped", GRAY),
-        RunState::Failed => ("!", "failed", NEGATIVE),
-        RunState::Unknown => ("?", "state not known", GRAY),
-    }
+    let (word, color) = match state {
+        RunState::Running => ("running", TEXT),
+        RunState::Idle => ("idle", GRAY),
+        RunState::Paused => ("paused", GRAY),
+        RunState::Held => ("held", ATTENTION),
+        RunState::Stopped => ("stopped", GRAY),
+        RunState::Failed => ("failed", NEGATIVE),
+        RunState::Unknown => ("state not known", GRAY),
+    };
+    (state.glyph(), word, color)
 }
 
 /// A box's state on a card: its mark, word and colour (still: a card has no spinner).
@@ -232,21 +234,16 @@ impl Facts<'_> {
         boxes + self.page.map_or(0, |p| (p.needs_total as usize).max(p.needs.len()))
     }
 
+    /// As the Factory space judges the page, and old also when this window is
+    /// offline for longer than [`OLD_AFTER_MS`].
     fn news(&self) -> News {
         let Some(page) = self.page else { return News::Fresh };
-        let old = |since: u64, after: u64| (self.now.saturating_sub(since) > after).then(|| News::Old(format_age(since, self.now)));
-        let after = |ms: u64| if ms == 0 { OLD_AFTER_MS } else { ms };
-        let by_time = match page.fresh {
-            Fresh::Unknown => return News::Unknown,
-            // A time from the future: a wrong clock says nothing about the age.
-            Fresh::At { ms, .. } if ms > self.now.saturating_add(OLD_AFTER_MS) => return News::Unknown,
-            Fresh::At { ms, old_after_ms } => old(ms, after(old_after_ms)),
-            Fresh::Live if !self.connected => old(self.sent_ms, OLD_AFTER_MS),
-            Fresh::Live => None,
-        };
-        let keeper = page.health.links.iter().find(|l| page.source == PageSource::Engine && l.name == "keeper");
-        let by_keeper = keeper.and_then(|k| old(k.seen_ms, after(k.old_after_ms)).or((k.state == LinkState::Bad).then(|| News::Old(format_age(k.seen_ms, self.now)))));
-        by_time.or(by_keeper).unwrap_or(News::Fresh)
+        match calm::news(page, self.now) {
+            calm::News::Unknown => News::Unknown,
+            calm::News::Old { since_ms } | calm::News::Late { since_ms } => News::Old(format_age(self.now.saturating_sub(since_ms), self.now)),
+            calm::News::Fresh if !self.connected && self.now.saturating_sub(self.sent_ms) > OLD_AFTER_MS => News::Old(format_age(self.sent_ms, self.now)),
+            calm::News::Fresh => News::Fresh,
+        }
     }
 
     /// Views the factory at a place of its page.
@@ -845,7 +842,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use canvas_model::works::{GoalView, LinkView, LoopView, NeedView, StageView};
+    use canvas_model::works::{Fresh, GoalView, LinkState, LinkView, LoopView, NeedView, PageSource, StageView};
 
     use super::*;
 
@@ -923,7 +920,7 @@ mod tests {
 
     #[test]
     fn old_status_is_not_shown_as_new() {
-        let at = |ago: u64| FactoryPage { fresh: Fresh::At { ms: NOW - ago, old_after_ms: 0 }, needs_total: 0, ..paint_app() };
+        let at = |ago: u64| FactoryPage { fresh: Fresh::At { ms: NOW - ago, old_after_ms: OLD_AFTER_MS }, needs_total: 0, ..paint_app() };
         let old = at(16 * 60_000);
         let mut f = facts(&old);
         f.boxes = vec![boxed("a", Status::Waiting)];
@@ -932,7 +929,7 @@ mod tests {
         assert_eq!(texts(&tile_rows(&f, 30, 6)), ["? status is old · 16m"], "nobody knows whether something waits");
         assert_eq!(facts(&at(OLD_AFTER_MS)).news(), News::Fresh, "exactly 15 minutes is not old");
         // A clock that is wrong, a word of a newer version: not known.
-        for fresh in [Fresh::At { ms: NOW * 2, old_after_ms: 0 }, Fresh::Unknown] {
+        for fresh in [Fresh::At { ms: NOW * 2, old_after_ms: OLD_AFTER_MS }, Fresh::Unknown] {
             let page = FactoryPage { fresh, ..paint_app() };
             assert_eq!(texts(&tile_rows(&facts(&page), 30, 6)), ["◆ 3 need you", "? status is not known"]);
         }
@@ -1049,7 +1046,7 @@ mod tests {
 
     #[test]
     fn a_frame_with_old_status_shows_no_work() {
-        let page = FactoryPage { fresh: Fresh::At { ms: NOW - 16 * 60_000, old_after_ms: 0 }, ..busy() };
+        let page = FactoryPage { fresh: Fresh::At { ms: NOW - 16 * 60_000, old_after_ms: OLD_AFTER_MS }, ..busy() };
         let rows = texts(&frame_rows(&busy_facts(&page), 60, 14));
         assert_eq!(rows[0], "◆ 1 needs you · ? status is old · 16m");
         assert!(rows[1].starts_with("Sessions") && !rows.iter().any(|r| r.contains("Run") || r.contains('↻')), "{rows:?}");
