@@ -100,8 +100,8 @@ pub enum Again {
 /// Other fields of a report that are kept.
 const MAX_FREE: usize = 16 * 1024;
 const MAX_REPORT: usize = 1024 * 1024;
-/// Steps of one plan.
-pub const MAX_STEPS: usize = 12;
+/// Steps that a loop gives at one time, and answers of one report.
+const MAX_STEPS: usize = 12;
 
 /// What a prompt is made of.
 #[derive(Clone, Debug)]
@@ -124,6 +124,8 @@ pub struct PromptCtx<'a> {
     pub mark: &'a str,
     /// What the owner asked back: (its id, the ask that it is about, the words).
     pub questions: &'a [(String, String, String)],
+    /// The Planner: the most steps of one plan.
+    pub plan_steps: u32,
 }
 
 impl Report {
@@ -225,19 +227,20 @@ pub fn prompt(ctx: &PromptCtx) -> Result<String, String> {
         let proof = ctx.proof.iter().map(|p| format!("- {}: {}", p.kind, p.target)).collect::<Vec<_>>().join("\n");
         add("proof", "Proof to look at".into(), &proof);
     }
-    add("report", "Your report".into(), &contract(ctx.role, ctx.run));
+    add("report", "Your report".into(), &contract(ctx.role, ctx.run, ctx.plan_steps));
     out.push('\n');
     Ok(out)
 }
 
 /// How a worker reports.
-fn contract(role: Role, run: &str) -> String {
+fn contract(role: Role, run: &str, plan_steps: u32) -> String {
     let what = match role {
         Role::Checker => "{\"result\": \"done\", \"verdict\": true, \"line\": \"one line: what you checked\", \"proof\": [{\"kind\": \"test\", \"target\": \"what shows it\"}], \"hint\": {\"undo\": true}}\n\n`verdict` is false when the work is not right; `line` then says what is wrong. A `true` needs a proof.",
-        Role::Planner => "{\"result\": \"done\", \"line\": \"one line\", \"steps\": [{\"title\": \"…\", \"text\": \"what to do\", \"parent\": \"id of the goal, request or step\", \"kind\": \"one word\", \"done_when\": [\"…\"], \"needs\": [\"an id, or #2 for the second step here\"], \"hint\": {}}]}\n\nAt most 12 steps. In `hint` say `money`, `publishes`, `deletes`, `rights`, `rules`, `new_feature` or `changes_decision` when it is true for the step.",
+        Role::Planner => "{\"result\": \"done\", \"line\": \"one line\", \"steps\": [{\"title\": \"…\", \"text\": \"what to do\", \"parent\": \"id of the goal, request or step\", \"kind\": \"one word\", \"done_when\": [\"…\"], \"needs\": [\"an id, or #2 for the second step here\"], \"hint\": {}}]}\n\nAt most {plan_steps} steps; what has no room comes in the next plan, so give each request its first step before one gets many. When you give fewer, a request without a step here needs none. In `hint` say `money`, `publishes`, `deletes`, `rights`, `rules`, `new_feature` or `changes_decision` when it is true for the step.",
         Role::Loop => "{\"result\": \"found\", \"line\": \"one line\", \"number\": 3, \"steps\": []}\n\n`result` is `found`, `nothing`, `deferred` (not now: `until_ms`, in Unix milliseconds and at most a day away, says when) or `failed`. `number` and `steps` (title, text, kind) are optional.",
         Role::Maker | Role::Probe => "{\"result\": \"done\", \"line\": \"one line: what is different now\", \"proof\": [{\"kind\": \"file\", \"target\": \"path\"}], \"lane\": \"show\", \"hint\": {\"undo\": true, \"proof\": true}}\n\n`result` is `done`, `partial` (more is left), `blocked` (`line` says by what), `deferred` (not now: `until_ms`, in Unix milliseconds and at most a day away, says when) or `failed`. In `hint` say `money`, `publishes`, `deletes`, `rights`, `rules`, `new_feature`, `changes_decision`, `restores` or `large` when it is true.",
-    };
+    }
+    .replace("{plan_steps}", &plan_steps.to_string());
     format!("At the end write the file `{run}/report.json`. Without it the run counts as a crash.\n\n{what}")
 }
 
@@ -316,6 +319,7 @@ fn same(title: &str) -> String {
 
 /// `planned`: each step needs a parent that is open (a loop's findings do not).
 pub(crate) fn accept_steps(steps: &[PlannedStep], open: &[WorkItem], file: &EngineFile, planned: bool) -> (Vec<PlannedStep>, Vec<String>) {
+    let most = if planned { file.more.planner.steps as usize } else { MAX_STEPS };
     let mut said = Vec::new();
     let mut good: Vec<Option<PlannedStep>> = Vec::new();
     let mut titles: BTreeSet<(String, String)> = open.iter().map(|i| (i.parent.clone().unwrap_or_default(), same(&i.title))).collect();
@@ -323,8 +327,8 @@ pub(crate) fn accept_steps(steps: &[PlannedStep], open: &[WorkItem], file: &Engi
         let title = cut(&step.title.replace(|c: char| c.is_control(), " "), 200);
         let refuse = if title.is_empty() {
             Some("it has no title".to_owned())
-        } else if n >= MAX_STEPS {
-            Some(format!("a plan has at most {MAX_STEPS} steps"))
+        } else if n >= most {
+            Some(format!("a plan has at most {most} steps"))
         } else if matches!(step.kind.as_str(), "goal" | "request") {
             Some("only a person makes goals and requests".to_owned())
         } else if planned && !open.iter().any(|i| i.id == step.parent) {
@@ -421,7 +425,7 @@ mod tests {
     }
 
     fn ctx(item: &WorkItem, role: Role) -> PromptCtx<'_> {
-        PromptCtx { template: None, rules: &[], item, stage: "build", role, run: "runs/r1", again: None, proof: &[], outside: false, mark: "a1b2c3d4e5", questions: &[] }
+        PromptCtx { template: None, rules: &[], item, stage: "build", role, run: "runs/r1", again: None, proof: &[], outside: false, mark: "a1b2c3d4e5", questions: &[], plan_steps: 12 }
     }
 
     #[test]

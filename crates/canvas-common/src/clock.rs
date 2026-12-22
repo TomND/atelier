@@ -99,6 +99,14 @@ pub fn room() -> std::io::Result<()> {
     }
 }
 
+/// A note of a process for the test: a file with the name of the clock and
+/// `name`. Without a test, nothing is made or written.
+pub fn note(name: &str, text: impl FnOnce() -> String) {
+    if let Some(clock) = file() {
+        let _ = std::fs::write(clock.with_extension(name), text());
+    }
+}
+
 /// A wait of the service, as long as it is in the time of the test.
 pub fn wait(real: Duration) -> Duration {
     line().map_or(real, |line| (real / line.rate.min(1_000) as u32).max(Duration::from_millis(50)))

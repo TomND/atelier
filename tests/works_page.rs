@@ -162,7 +162,7 @@ fn from_the_approval_on_the_page_to_good() {
     let plan = json!({
         "append": sandbox.root.join("plans").display().to_string(),
         "reports": [
-            { "result": "done", "line": "One step.", "steps": [{ "title": "Paint the fence", "text": "Use the blue paint.", "parent": "PNT-001" }] },
+            { "result": "done", "line": "One step.", "steps": [{ "title": "Paint the fence", "text": "Use the blue paint.", "parent": "PNT-001" }, { "title": "Paint the gate", "text": "The same paint.", "parent": "PNT-001" }] },
             { "result": "done", "line": "Nothing more.", "steps": [] },
         ],
     });
@@ -216,21 +216,25 @@ fn from_the_approval_on_the_page_to_good() {
     let (ok, message) = window.op(json!({ "op": "tell", "factory": factory, "kind": "task", "text": "Make the fence blue" }));
     assert!(ok, "{message}");
     // Planned, built, and asked: the worker's own word is not enough.
-    let ask = window.factory("the question", |page| page.needs.iter().find(|need| need.kind == NeedKind::Decide).cloned());
+    let question = |window: &mut Window, step: &str| window.factory("the question", |page| page.needs.iter().find(|need| need.kind == NeedKind::Decide && need.title.contains(step)).cloned());
+    let ask = question(&mut window, "Paint the fence");
     assert!(ask.title.contains("Paint the fence") && ask.reason.contains("The fence is blue.") && ask.choices[0] == "Accept", "{ask:?}");
-    let answer = |rev: u64| json!({ "op": "answer", "factory": factory, "need": ask.id, "rev": rev, "choice": 0 });
-    assert!(!window.op(answer(ask.rev + 1)).0, "it is not the question that the person saw");
-    let (ok, message) = window.op(answer(ask.rev));
+    let answer = |need: &str, rev: u64| json!({ "op": "answer", "factory": factory, "need": need, "rev": rev, "choice": 0 });
+    assert!(!window.op(answer(&ask.id, ask.rev + 1)).0, "it is not the question that the person saw");
+    let (ok, message) = window.op(answer(&ask.id, ask.rev));
+    assert!(ok, "{message}");
+    let ask = question(&mut window, "Paint the gate");
+    let (ok, message) = window.op(answer(&ask.id, ask.rev));
     assert!(ok, "{message}");
 
-    // The answer reached the engine: the step is closed and the request is ready.
+    // The answers reached the engine: the steps are closed and the request is ready.
     let ready = window.factory("the result", |page| page.ready.iter().find(|one| one.id == "PNT-001").cloned());
     assert_eq!(ready.title, "Make the fence blue");
     window.factory("an empty list of questions", |page| page.needs.is_empty().then_some(()));
     window.send(json!({ "action": "todos", "op": { "op": "verdict", "id": ready.id, "verdict": "good" } }));
     window.factory("the end of the request", |page| (page.ready.is_empty() && page.requests.is_empty()).then_some(()));
     let starts = |name: &str| std::fs::read_to_string(sandbox.root.join(name)).unwrap_or_default().lines().count();
-    assert_eq!(starts("builds"), 1, "one step, one run");
+    assert_eq!(starts("builds"), 2, "one run for each step");
 }
 
 /// Who is at the other end decides: the window on this computer and a paired
@@ -270,6 +274,10 @@ fn only_a_known_person_gives_power() {
     };
     let connect = json!({ "op": "connect", "group": "g1", "fingerprint": offer.fingerprint });
     refused(&mut loopback, connect.clone());
+    refused(&mut loopback, json!({ "op": "example", "group": "g1", "id": "todo-bot" }));
+    // Its page says so before a press.
+    loopback.until("the page of a window that cannot decide", |page| page.look_only.then_some(()));
+    assert!(!window.page.look_only);
     window.does(connect);
     window.factory("the factory", |page| (page.source == PageSource::Engine && page.state == RunState::Idle).then_some(()));
     // What is safe goes on, and what a person did there with todos too.
@@ -293,6 +301,8 @@ fn only_a_known_person_gives_power() {
     let addr = format!("127.0.0.1:{port}");
     let (id, secret) = conn::pair(&addr, &code, "Test-phone").unwrap();
     let mut phone = sandbox.window_at(&ConnTarget::Tcp { addr, remote_id: Some(id), secret });
+    phone.until("the page of the device", |page| (page.sent_ms > 0).then_some(()));
+    assert!(!phone.page.look_only);
     phone.does(op("resume"));
     let (ok, why) = phone.todo(CANVAS, add("From the phone"));
     assert!(ok, "{why}");
@@ -339,7 +349,7 @@ fn what_the_person_does_on_the_page_happens_as_it_was_shown() {
             [question, { "result": "done", "line": "I say which.", "steps": [], "answers": [{ "question": "q1#1", "text": "The dark one." }] }],
         ],
         "reports": [
-            { "result": "done", "line": "One step.", "steps": [{ "title": "Paint the fence", "text": "Use the blue paint.", "parent": "PNT-001" }] },
+            { "result": "done", "line": "One step.", "steps": [{ "title": "Paint the fence", "text": "Use the blue paint.", "parent": "PNT-001" }, { "title": "Paint the gate", "text": "The same paint.", "parent": "PNT-001" }] },
             { "result": "done", "line": "Nothing more.", "steps": [] },
         ],
     });
@@ -404,13 +414,15 @@ fn what_the_person_does_on_the_page_happens_as_it_was_shown() {
     let mut own: Value = serde_json::from_str(&routing(CANVAS, "g1", "Paint", &folder)).unwrap();
     own["groups"].as_array_mut().unwrap().push(json!({ "id": "g3", "name": "Ideas", "folder": sandbox.root.join("home").display().to_string() }));
     window.conn.tx.send(ClientMsg::Routing { json: own.to_string() }).unwrap();
-    let ask = window.factory("the question", |page| page.needs.iter().find(|need| need.kind == NeedKind::Decide).cloned());
+    let ask = window.factory("the question", |page| page.needs.iter().find(|need| need.kind == NeedKind::Decide && need.title.contains("Paint the fence")).cloned());
     // A question back reaches an agent, and its answer the person; the ask stays.
     assert_eq!(ask.id, "q1");
     assert!(ask.proof.iter().any(|one| one.text.contains("factory.yaml") && !one.open.is_empty()), "{:?}", ask.proof);
     window.does(json!({ "op": "ask_back", "factory": factory, "need": ask.id, "text": question }));
     let ask = window.factory("the answer to the question", |page| page.needs.iter().find(|need| need.id == "q1" && need.talk.iter().any(|line| line.contains("The dark one."))).cloned());
     window.does(json!({ "op": "answer", "factory": factory, "need": ask.id, "rev": ask.rev, "choice": 0 }));
+    let gate = window.factory("the other question", |page| page.needs.iter().find(|need| need.kind == NeedKind::Decide && need.title.contains("Paint the gate")).cloned());
+    window.does(json!({ "op": "answer", "factory": factory, "need": gate.id, "rev": gate.rev, "choice": 0 }));
     let ready = window.factory("the result", |page| page.ready.iter().find(|one| one.id == "PNT-001").cloned());
     assert!(ready.said.contains("Paint the fence"), "{ready:?}");
 
@@ -438,9 +450,11 @@ fn what_the_person_does_on_the_page_happens_as_it_was_shown() {
     assert!(!ok && why.contains("changed after you saw it"), "{why}");
     let (ok, why) = window.todo(CANVAS, not_right(ready.rev));
     assert!(ok, "{why}");
-    let again = window.factory("the step made from the words", |page| page.needs.iter().find(|need| need.kind == NeedKind::Decide && need.title.contains("Heard:")).cloned());
-    assert!(again.title.contains(words), "the words did not arrive: {}", again.title);
+    // One step came from the words: the person judges the request, not the step too.
+    let again = window.factory("the step made from the words", |page| page.ready.iter().find(|one| one.id == "PNT-001" && one.said.contains("Heard:")).cloned());
+    assert!(again.said.contains(words), "the words did not arrive: {}", again.said);
+    assert!(window.page.factories.iter().all(|one| one.needs.is_empty()), "one judgement");
     let starts = |name: &str| std::fs::read_to_string(sandbox.root.join(name)).unwrap_or_default().lines().count();
-    assert_eq!(starts("builds"), 2, "one run for each step");
+    assert_eq!(starts("builds"), 3, "one run for each step");
     assert!(second.page.factories.iter().all(|one| one.group == "g2"), "each window has its own canvas");
 }

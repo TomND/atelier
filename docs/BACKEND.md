@@ -510,8 +510,20 @@ never written over), then migrated, then written at once. When the copy
 fails, the old book is shown, every change is refused with the reason, and
 the copy is tried again after a minute.
 
-**Upkeep** (`service/todos/upkeep.rs`, from the bus loop): the archive once a
-day, and for steps in review the state of their pull requests, at most five
+**Upkeep** (`service/todos/upkeep.rs`, from the bus loop): once a day what a
+factory closed 14 days ago goes to `closed.jsonl` beside the book (`leave_pass`:
+the file first, then the book; the book keeps the counts in `left`, and
+`atelier todo` reads the file). Windows read it with `Request::ClosedTodos` (a
+page: at most 50 todos and 4 MB of lines, the newest first) and `ClosedTodo`
+(one whole, its family in short): `service/todos/closed.rs` keeps the place of
+the newest line of each id and reads only what was added; it runs on the
+worker for large reads and never takes the book's lock. `Reopen` of a todo that
+is not in the book: the service reads its family from the file first
+(`Facts::closed`), then `TodoBook::bring_back` puts it in, only for the owner,
+blocked with `OPENED_AGAIN` so that no factory starts it. The file is never
+rewritten: what is in the book counts, else the newest line. So a crash between
+the two files or a second request loses and doubles nothing. (One that you open
+again and then delete is still in the file, as it was when it left.) Then the archive once a day, and for steps in review the state of their pull requests, at most five
 a minute, one batch at a time. One pass over the book is one change: one copy
 of the book and one write, however many todos it closes.
 
@@ -704,6 +716,7 @@ pages and answers each request of a window once.
 | `ServiceMsg::Works { json }` | `works::Msg`: `{"kind": "page", …}` (`WorksPage`: every factory of `canvas`, a small projection, never the stores; each window gets the page of its own canvas, `more` counts the groups that did not fit; a page of another canvas marks the one shown as old) or `{"kind": "answer", "request", "ok", "message"}` to the window that asked. A page waiting in a client's outbox is replaced by a newer one; an answer never is | a client without `CAP_WORKS` gets none and stays connected |
 | `ClientMsg::Bus` | `{"action": "works", "request": <uuid>, "op": <works::Op>}` and `{"action": "sources", "request": <uuid>, "op": <works::SourceOp>}` | ignores unknown actions |
 | `Request` / `Response` | `SourceTickets { canvas, source }` and `SourceTicket { canvas, source, key }`, with answers of the same names | answers "does not support …" (this one too, until sources are there) |
+| `Request` / `Response` | `ClosedTodos { canvas, find, before }` and `ClosedTodo { canvas, id }`, with answers of the same names | answers "does not support …": the window says that the archive cannot be read |
 | `bus::Snapshot` | `rounds` (`RoundSummary`), `sources` (`SourceSummary`; absent: no sources) | absent |
 | `TodoBook`, `Todo`, `NewTodo`, `TodoUpdate`, `TodoOp` | goals, requests and steps (`level`), "done when", proof, verdict, round, lane, origin; `applied` (the keys of `TodoBook::apply_once`). New operations: `verdict`, `set_level`, `keep_steps`, `candidates`, `merge`, `not_now`, `add_proof`, `set_done`, and `source_changed` (the service only) | refuses to write a book of version 2 (it shows it). An operation keeps the version of the book it changes; only a migration raises it |
 

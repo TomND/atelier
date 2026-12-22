@@ -94,7 +94,52 @@ same instance name. What a home holds:
 | `bus/` | `inbox/` (event and request files), `answers/`, `routing.json`, `state.json` |
 | `canvas-agents/<canvas id>/` | canvas-wide agents, `prs/registry.json`, `reviews/book.json`, `todos/book.json` |
 | `reports/` | the reports inbox and its `spool/` (`canvas-agents/src/reports.rs`) |
+| `backups/` | copies of the stores before an update (*Back to an older version*), backups of the canvas |
 | `notebook/`, `uploads/`, `crash.log` | the default notebook root, remote uploads, the GUI's crash log |
+
+### Back to an older version
+
+Before a service writes in a home where another build ran last, it copies the
+stores to `<home>/backups/update-<date>-<ms>/` (`canvas-agents/src/update_copy.rs`):
+the canvas, the settings, the windows' preferences, the todo books, the
+registers of pull requests and reviews, the state of the reports and of the
+bus, and the automations. The first copy and the newest five stay. The move
+of the home from before the rename makes `backups/rename-<date>-<ms>/`. Not
+copied: reports, notes and uploads (no version writes over them), the runs of
+factories, a canvas outside the home, and `remote/` and `vm/` (secrets).
+
+An older version opens the canvas, the settings, the notes and the reports as
+they are now. It shows the todos and refuses to change them, because it does
+not know all that is in the book: "the todo book was written by a newer
+atelier". It does not run factories. The state of the reports loses what only
+the newer version knows (what is archived, and "less of this"). To work with
+the older version as before the update:
+
+1. Disconnect each factory (or stop its workers), then `atelier service stop`.
+2. Copy the content of the copy over the home. What was added to the canvas
+   and to the todo boards after the update is then not there; keep a copy of
+   the home if you want it back.
+3. Only for a version from before the rename: rename `~/.atelier` to the old
+   folder name, and use the `rename-…` copy.
+4. Install the older version and start it.
+
+The next update copies and migrates again. `atelier selftest update` does all
+of this with the real older programs on GitHub's machines (the `[update]` jobs
+of `part.yml`).
+
+These jobs also replace the installed package while a worker runs, kill the
+service and wait until its entry in the scheduler starts it again, and stop a
+systemd unit while a worker runs (the worker lives on). A unit that is stopped
+with `systemctl` is no stop on purpose: with a connected factory, the watch
+entry starts the service again in 5 minutes. Use `atelier service stop`.
+
+What they do not show, for a person to check on a real computer: a sign-out
+and a restart of the computer while a worker runs, and the service that comes
+back at the next sign-in; a real agent as the worker (theirs is a stand-in); an
+update between two versions with other code (theirs differ in the version
+number); the window that offers to restart the older service; the Homebrew,
+.deb and .rpm updates; and the older version on macOS and Linux from before
+the rename (only Windows has its program).
 
 ### The demo
 
@@ -142,6 +187,23 @@ The automated sandboxes go further (`src/selftest.rs:run`,
 `atelier.exe` that act as a stand-in agent while
 `ATELIER_FAKE_COPILOT=1` is set (`src/fake_copilot.rs`). Copy that
 environment when a manual check needs agent boxes.
+
+**A fast clock**, only together with `ATELIER_FAKE_COPILOT=1`:
+`ATELIER_TEST_CLOCK` names a file with four numbers, `real wall awake rate`
+(`canvas-common/src/clock.rs`): at the real time `real` it was `wall`, the
+computer was awake for `awake` ms, and time goes `rate` times as fast. A test
+writes the file again to let the computer sleep. While `<file>.full` exists, no
+file can be written: the disk is full. `tests/works_long.rs` uses it for the
+three example factories, in jobs of their own in `ci.yml` (`[month]` in a commit
+message runs them for a `factory-*` branch, `[day]` only their first day): `thirty_days` has a kill and a
+damaged file each day, a sleep of three days and a full disk;
+`twenty_days_in_one_process` (Windows) and `forty_five_days_in_one_process`
+(Linux) have none of these and look at the memory: each day prints what holds
+it, and the last ten of the 45 days may have at most 3 MB more than the ten
+before. A fault
+that is known and not corrected yet stands in `FAULTS` there, with its sequence
+and owner; the month is a proof only while that list is empty. `LONG_DAYS=2 cargo
+test --test works_long thirty_days -- --ignored --nocapture` is a short look.
 
 ## 2. Code map by task
 

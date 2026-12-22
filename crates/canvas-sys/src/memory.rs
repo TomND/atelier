@@ -1,4 +1,5 @@
-//! Free memory of the computer, for the floors of a factory's guards.
+//! Free memory of the computer, for the floors of a factory's guards, and how
+//! a program gives its own memory back.
 
 /// Bytes of memory that programs can take now without paging others out.
 pub fn free() -> Option<u64> {
@@ -16,6 +17,32 @@ pub fn total() -> Option<u64> {
 /// otherwise). `None` on macOS, which has no such limit.
 pub fn commit_free() -> Option<u64> {
     os::commit_free()
+}
+
+/// For a program that runs for weeks, before its other threads start: what it
+/// frees goes back to the system. The C library of Linux (glibc) else keeps a
+/// heap for each thread (up to eight for each core), and large blocks in them.
+/// Nothing to do elsewhere.
+pub fn give_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: plain numbers; a value that it does not take changes nothing.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+    }
+}
+
+/// Bytes that this program holds now, and bytes that it freed and the C library
+/// (glibc) keeps for later. `None` elsewhere.
+pub fn heap() -> Option<(u64, u64)> {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: no preconditions; it returns plain numbers.
+        let info = unsafe { libc::mallinfo2() };
+        Some((info.uordblks as u64 + info.hblkhd as u64, info.fordblks as u64))
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    None
 }
 
 #[cfg(windows)]
@@ -126,6 +153,12 @@ mod tests {
         }
         if cfg!(target_os = "macos") {
             assert_eq!(super::commit_free(), None);
+        }
+        if let Some((before, _)) = super::heap() {
+            let block = std::hint::black_box(vec![1u8; 64 << 20]);
+            // Other tests free their own small blocks meanwhile.
+            assert!(super::heap().unwrap().0 > before + (32 << 20));
+            drop(block);
         }
     }
 }

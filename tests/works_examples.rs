@@ -38,9 +38,11 @@ fn the_software_factory_merges_only_after_a_yes() {
     assert!(ask.title.contains("Merge"), "{ask:?}");
     assert_eq!((room.runs("software", "build"), room.runs("software", "review"), room.runs("software", "merge")), (1, 1, 0), "nothing is merged before a yes");
     window.answer("software", &ask, "Start it");
-    let ask = window.need("software", "the question after the merge", |need| need.choices.iter().any(|one| one == "Accept"));
-    window.answer("software", &ask, "Accept");
-    let ready = window.factory("software", "the result", |page| page.ready.first().cloned());
+    // The yes was for this merge: nobody asks for it a second time.
+    let ready = window.factory("software", "the result", |page| {
+        assert!(!page.needs.iter().any(|need| need.choices.iter().any(|one| one == "Accept")), "{:?}", page.needs);
+        page.ready.first().cloned()
+    });
     assert_eq!(ready.title, "The start page shows the version");
     assert_eq!((room.runs("software", "build"), room.runs("software", "review"), room.runs("software", "merge")), (1, 1, 1), "each step once");
     window.todo(json!({ "op": "verdict", "id": ready.id, "verdict": "good" }));
@@ -62,9 +64,11 @@ fn the_todo_bot_does_a_line_and_a_request() {
     let file = std::fs::read_to_string(room.folder("todo-bot").join("requests.md")).unwrap();
     assert!(file.contains("- [x] Write a packing list"), "{file}");
     window.tell("todo-bot", "A list of birthdays");
-    let step = window.need("todo-bot", "the finished step", |need| need.kind == NeedKind::Review);
-    window.todo(json!({ "op": "verdict", "id": step.todo, "verdict": "good" }));
-    let ready = window.factory("todo-bot", "the result", |page| page.ready.first().cloned());
+    // Its one step is not judged for itself.
+    let ready = window.factory("todo-bot", "the result", |page| {
+        assert!(!page.needs.iter().any(|need| need.kind == NeedKind::Review), "{:?}", page.needs);
+        page.ready.first().cloned()
+    });
     assert_eq!((ready.title.as_str(), room.runs("todo-bot", "do")), ("A list of birthdays", 2));
 }
 

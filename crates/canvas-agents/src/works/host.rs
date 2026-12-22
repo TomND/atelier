@@ -2,7 +2,7 @@
 //! one tick for each. One thread owns the [`Host`]; the service gives it
 //! what people, sessions and events say.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,14 +11,14 @@ use std::time::Instant;
 
 use canvas_model::todos::{self, Actor};
 use canvas_model::works::keeper::Clock;
+use canvas_model::works::keeper::queue::WorkItem;
 use canvas_model::works::keeper::spec::EngineFile;
 use canvas_model::works::keeper::trust::Approval;
 use canvas_model::works::keeper::watched;
 use canvas_model::works::keeper::asks::{Asks, is_open};
 use canvas_model::works::keeper::standing::StandingAction;
 use canvas_model::works::keeper::state::{Act, Engine as Course, Facts, KeeperState, PersonAct, RunFact, RunRec};
-use canvas_model::works::ops::StandingAct;
-use canvas_model::works::{Ask, ControlAct, Finding, LoopAct, NewAsk, Op, QueueAct, RunState, TellKind, WatchedStatus, key};
+use canvas_model::works::{Ask, ControlAct, Finding, NewAsk, Op, QueueAct, RunState, TellKind, WatchedStatus, key};
 use serde_json::{Value, json};
 
 use super::engine::{Factory, Tick};
@@ -33,8 +33,11 @@ const MAX_ANSWERS: usize = 500;
 /// A factory that could not be opened is tried again after this time.
 const AGAIN_MS: u64 = 60_000;
 const CLEAN_UP_MS: u64 = 60 * 60_000;
-/// Folders of runs that ended are kept this long.
+/// Folders of runs that ended are kept this long, and not more than these.
 const KEEP_RUNS_MS: u64 = 30 * 24 * 60 * 60_000;
+const KEEP: spawn::Keep = spawn::Keep { last: 20, runs: 500, bytes: 32 << 20 };
+/// It is no fault, so Health does not list it.
+const STARTS: &str = "It starts.";
 
 /// Where an operation comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,25 +61,12 @@ pub const WHERE: &str = "This connection does not say which program it is, so it
 pub fn allowed(op: &Op, via: &Via) -> Result<(), String> {
     match (via, op) {
         (Via::Window, _) => Ok(()),
-        (Via::Network, op) => if gives_power(op) { Err(WHERE.into()) } else { Ok(()) },
+        (Via::Network, op) => if op.decides() { Err(WHERE.into()) } else { Ok(()) },
         (_, Op::Control { act: ControlAct::Pause | ControlAct::StopNow, .. }) => Ok(()),
         (_, Op::Tell { .. }) => Ok(()),
         // The core allows an agent only its own step.
         (_, Op::Queue { act: QueueAct::Hold { .. }, .. }) => Ok(()),
         _ => Err("only a person can do this, in a window of Atelier that no agent started".into()),
-    }
-}
-
-/// What decides for the person or lets the factory do more. To resume after a
-/// stop is one of these too, but only the host knows of the stop.
-fn gives_power(op: &Op) -> bool {
-    match op {
-        Op::Answer { .. } | Op::Approve { .. } | Op::Connect { .. } | Op::ConnectTask { .. } | Op::TakeOver { .. } => true,
-        Op::Offer { accept, .. } => *accept,
-        Op::Standing { act, .. } => matches!(act, StandingAct::Grant { .. }),
-        Op::Loop { act, .. } => *act == LoopAct::Up,
-        Op::Control { act, .. } => *act == ControlAct::EndEmergency,
-        _ => false,
     }
 }
 
@@ -182,7 +172,7 @@ impl Host {
             Ok(all) => {
                 self.unlisted = None;
                 for reg in all {
-                    self.factories.entry(reg.key.clone()).or_insert_with(|| (reg, One::Held { why: "It starts.".into(), at_ms: 0 }));
+                    self.factories.entry(reg.key.clone()).or_insert_with(|| (reg, One::Held { why: STARTS.into(), at_ms: 0 }));
                 }
             }
             Err(e) => {
@@ -698,7 +688,7 @@ impl Host {
                 health.extend(watching.problem.clone().filter(|_| watching.last.is_some()));
                 View { reg: reg.clone(), state: seen.state, summary: seen.headline, health, keeper: None, facts: None, unread: String::new(), findings: watching.world.findings(), asks: watching.world.asks(), to_approve: watching.world.difference(), clock, watched: watching.last.clone(), file: watching.file.clone() }
             }
-            One::Held { why, .. } => View { reg: reg.clone(), state: RunState::Failed, summary: why.clone(), health: vec![why.clone()], keeper: None, facts: None, unread: why.clone(), findings: Vec::new(), asks: Err(why.clone()), to_approve: None, clock, watched: None, file: None },
+            One::Held { why, .. } => View { reg: reg.clone(), state: RunState::Failed, summary: why.clone(), health: Some(why.clone()).filter(|why| why != STARTS).into_iter().collect(), keeper: None, facts: None, unread: why.clone(), findings: Vec::new(), asks: Err(why.clone()), to_approve: None, clock, watched: None, file: None },
         };
         let mut views: Vec<View> = self.factories.values().map(of).collect();
         if !self.watch.is_empty() {
@@ -780,7 +770,7 @@ fn same_map<T>(a: &BTreeMap<String, T>, b: &BTreeMap<String, T>, same: impl Fn(&
 /// The number of a guard and the beat of a run change at each look: what the
 /// Keeper makes of them is in its state.
 fn same_facts(a: &Facts, b: &Facts) -> bool {
-    equal!(Facts, a, b, [file waits approved items judged sessions seen resources meters live_request stop acts asks standing passed done refused events], not [runs guards])
+    equal!(Facts, a, b, [file waits approved items judged sessions seen resources meters live_request stop acts asks standing passed done refused events last_run], not [runs guards])
         && same_map(&a.runs, &b.runs, |x, y| matches!((x, y), (RunFact::Live(_), RunFact::Live(_))) || x == y)
         && same_map(&a.guards, &b.guards, |x, y| x.is_some() == y.is_some())
 }
@@ -864,6 +854,16 @@ fn approval(home: &Path, key: &str) -> Result<Option<Approval>, String> {
     super::world::trust(&dir(home, key)).0.get()
 }
 
+/// The runs whose folders stay: each one that the state names (that of a step
+/// that is open or waits for the person, one that failed, an effect or an
+/// alert), an open question, an open todo, or a line of Health. `None`: all.
+fn named_runs(state: &KeeperState, asks: &[Ask], items: &[WorkItem], lines: &[String]) -> Option<BTreeSet<String>> {
+    let open: Vec<&Ask> = asks.iter().filter(|ask| is_open(ask)).collect();
+    let text = [serde_json::to_string(state).ok()?, serde_json::to_string(&open).ok()?, serde_json::to_string(items).ok()?, lines.join("\n")].join("\n");
+    let run = |word: &&str| word.strip_prefix('r').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    Some(text.split(|c: char| !c.is_ascii_alphanumeric()).filter(run).map(str::to_owned).collect())
+}
+
 fn step(reg: &Registration, open: &mut Open, clock: &Clock) {
     let facts = open.factory.hands().facts(open.factory.state(), clock);
     open.unread = facts.as_ref().err().cloned().unwrap_or_default();
@@ -881,14 +881,22 @@ fn step(reg: &Registration, open: &mut Open, clock: &Clock) {
     if let Err(e) = open.status.write(&WatchedStatus { state: word, summary, ..WatchedStatus::default() }, clock.wall_ms) {
         open.tick.health.push(format!("The status file cannot be written: {e}"));
     }
-    if open.cleaned_ms.is_none_or(|at| clock.mono_ms.saturating_sub(at) >= CLEAN_UP_MS) && open.tick.health.is_empty() {
+    if open.cleaned_ms.is_none_or(|at| clock.mono_ms.saturating_sub(at) >= CLEAN_UP_MS) && open.factory.knows_its_runs() {
         open.cleaned_ms = Some(clock.mono_ms);
         let (dir, before) = (open.factory.hands().dir().to_owned(), clock.wall_ms.saturating_sub(KEEP_RUNS_MS));
-        // A run that the state names anywhere stays.
-        let named = serde_json::to_string(open.factory.state()).unwrap_or_default();
+        let state = open.factory.state();
+        let items = open.factory.facts().map(|facts| facts.items.clone()).unwrap_or_default();
+        // Without the questions nobody knows what a person still has to see.
+        let Ok(asks) = open.factory.hands().asks() else { return };
+        let named = named_runs(state, &asks, &items, &[open.factory.stray_ids(), open.tick.health.join("\n"), open.unread.clone()]);
+        // The state is on the disk: what these changed is counted.
+        let active: BTreeSet<String> = state.runs.iter().filter(|(_, run)| run.active()).map(|(id, _)| id.clone()).collect();
         let key = reg.key.clone();
         let work = move || {
-            let _ = catch_unwind(AssertUnwindSafe(|| spawn::clean_up(&dir, before, &|run| named.is_empty() || named.contains(&format!("\"{run}\"")))));
+            let _ = catch_unwind(AssertUnwindSafe(|| {
+                super::world::drop_looks(&dir, &active);
+                spawn::clean_up(&dir, before, KEEP, &|run| named.as_ref().is_none_or(|named| named.contains(run)))
+            }));
         };
         if let Err(e) = std::thread::Builder::new().name("works-clean".into()).spawn(work) {
             open.tick.health.push(format!("Old runs of {key} cannot be deleted: {e}"));
@@ -945,6 +953,8 @@ mod tests {
 
     use canvas_model::todos::{Ctx, Level, NewTodo, Status, TodoBook, TodoOp};
     use canvas_model::works::keeper::state::Beat;
+    use canvas_model::works::LoopAct;
+    use canvas_model::works::ops::StandingAct;
 
     use super::super::world::{BookError, Change, FILE};
     use super::*;
@@ -959,9 +969,9 @@ mod tests {
     }
 
     impl Outside for Desk {
-        fn book(&self) -> Result<TodoBook, String> {
+        fn book(&self) -> Result<Arc<TodoBook>, String> {
             assert!(!self.panics.load(Ordering::Relaxed), "a test panics on purpose");
-            if self.away.load(Ordering::Relaxed) { Err("the todo book cannot be read".into()) } else { Ok(self.book.lock().unwrap().clone()) }
+            if self.away.load(Ordering::Relaxed) { Err("the todo book cannot be read".into()) } else { Ok(Arc::new(self.book.lock().unwrap().clone())) }
         }
         fn change(&self, change: &mut Change) -> Result<(), BookError> {
             change(&mut self.book.lock().unwrap()).map(drop).map_err(BookError::Refused)
@@ -1053,6 +1063,28 @@ mod tests {
     }
 
     #[test]
+    fn a_run_that_a_person_can_still_need_is_named_and_stays() {
+        use canvas_model::works::keeper::queue::ItemRec;
+        let mut state = KeeperState::default();
+        state.items.insert("PNT-1".into(), ItemRec { maker_run: Some("r1".into()), finished: Some("r1:done".into()), ..ItemRec::default() });
+        state.runs.insert("r2".into(), RunRec::default());
+        let ask = |id: &str, reason: &str| Ask { id: id.into(), new: NewAsk { reason: reason.into(), ..NewAsk::default() }, ..Ask::default() };
+        let asks = [ask("q1", "The log is in runs/r3/out.log."), Ask { withdrawn: true, ..ask("q2", "See r4.") }];
+        let items = [WorkItem { id: "PNT-2".into(), made_by: "r5:steps#1".into(), ..WorkItem::default() }];
+        let named = named_runs(&state, &asks, &items, &[" \"r6\"".into(), "The run r7 cannot be read.".into()]).unwrap();
+        assert_eq!(named.iter().map(String::as_str).collect::<Vec<_>>(), ["r1", "r2", "r3", "r5", "r6", "r7"], "an answered question needs nothing");
+        // Far beyond each limit, only the others go.
+        let home = Temp::new("named-runs");
+        let factory = home.join("works").join("paint-app-1");
+        for n in 1..=9 {
+            spawn::prepare(&factory.join("runs").join(format!("r{n}")), &spawn::RunSpec::default(), "").unwrap();
+        }
+        spawn::clean_up(&factory, u64::MAX, spawn::Keep { last: 0, runs: 0, bytes: 0 }, &|run| named.contains(run)).unwrap();
+        let left: Vec<String> = spawn::all(&factory).unwrap().iter().map(|dir| dir.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, ["r1", "r2", "r3", "r5", "r6", "r7"]);
+    }
+
+    #[test]
     fn only_a_window_gives_power() {
         let factory = String::from("f");
         let ops = [
@@ -1067,6 +1099,7 @@ mod tests {
             control("f", ControlAct::Resume),
             control("f", ControlAct::EndEmergency),
             control("f", ControlAct::Claim { resource: "screen".into(), until_ms: 9 }),
+            Op::Example { group: "g1".into(), id: "todo-bot".into() },
         ];
         for via in [Via::Agent("s1".into()), Via::Terminal] {
             for op in &ops {
@@ -1079,7 +1112,7 @@ mod tests {
         assert!(ops.iter().all(|op| allowed(op, &Via::Window).is_ok()));
         // Over TCP with the common token: the first six and the last ones.
         let refused: Vec<bool> = ops.iter().map(|op| allowed(op, &Via::Network).is_err_and(|why| why == WHERE)).collect();
-        assert_eq!(refused, [true, true, true, true, true, true, false, true, false, true, false], "a resume is looked at with the state");
+        assert_eq!(refused, [true, true, true, true, true, true, false, true, false, true, false, true], "a resume is looked at with the state");
         assert!(allowed(&Op::Offer { factory: factory.clone(), kind: "spacing".into(), accept: false }, &Via::Network).is_ok());
     }
 

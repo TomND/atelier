@@ -2,7 +2,8 @@
 //! little at a time and with no client connected: steps in review whose
 //! pull request was merged are closed (also those nobody watches: their
 //! host is asked, slowly, with your own `gh` / `az`), and once a day the
-//! steps nobody touched go to the archive. It starts no agent.
+//! steps nobody touched go to the archive, and what a factory closed long
+//! ago leaves the book. It starts no agent.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -12,6 +13,7 @@ use canvas_model::prs::{PrRef, PrState};
 use canvas_model::todos::{ARCHIVE_DAYS, Actor, TodoBook};
 use serde_json::json;
 
+use crate::todos_cli::LEFT;
 use super::super::prs::{PollError, PrFacts};
 use super::super::{Shared, lock, log};
 use super::Hub;
@@ -162,6 +164,47 @@ pub(super) fn archive_pass(hub: &mut Hub, home: &Path, now: u64, days: &dyn Fn(&
     Some(text)
 }
 
+/// Moves what a factory closed long ago from the book held to [`LEFT`]
+/// (`boards`: those of the factories). The file first: a line can be there
+/// twice after a crash, and nothing is lost.
+pub(super) fn leave_pass(hub: &mut Hub, home: &Path, now: u64, boards: &BTreeSet<String>) -> Option<String> {
+    if hub.unreadable.is_some() || hub.newer.is_some() || boards.is_empty() {
+        return None;
+    }
+    let mut next = hub.book.clone();
+    let left = next.leave(now, boards);
+    if left.is_empty() {
+        return None;
+    }
+    let path = crate::todos_cli::todos_dir(home, &hub.canvas).join(LEFT);
+    let lines: String = left.iter().filter_map(|todo| serde_json::to_string(todo).ok()).map(|line| line + "\n").collect();
+    let kept = canvas_common::clock::room().and_then(|()| {
+        let mut file = std::fs::File::options().create(true).read(true).append(true).open(&path)?;
+        // A line that a crash cut off ends here, else the first new one is lost with it.
+        if super::closed::is_cut(&mut file)? {
+            std::io::Write::write_all(&mut file, b"\n")?;
+        }
+        std::io::Write::write_all(&mut file, lines.as_bytes())?;
+        file.sync_all()
+    });
+    if let Err(e) = kept {
+        return Some(format!("closed todos stay in the book: {} cannot be written: {e}", path.display()));
+    }
+    hub.book = next;
+    hub.generation += 1;
+    let text = format!("{} todo{} that a factory closed long ago went to {}", left.len(), if left.len() == 1 { "" } else { "s" }, path.display());
+    Some(match hub.save(home) {
+        Ok(()) => text,
+        Err(error) => format!("{text} (not saved yet: {error})"),
+    })
+}
+
+/// The boards of the groups with a factory on this canvas.
+fn factory_boards(home: &Path, book: &TodoBook, canvas: &str) -> BTreeSet<String> {
+    let factories = crate::works::connected(home).unwrap_or_default();
+    factories.iter().filter(|one| one.canvas == canvas).flat_map(|one| book.group_board_ids(&one.group)).collect()
+}
+
 /// One pass of the bus loop: closes what is known as merged, asks about
 /// the rest on a thread of its own, runs the daily archive. Returns events
 /// to route.
@@ -171,7 +214,7 @@ pub(in crate::service) fn tick(shared: &Arc<Shared>, routing: &Routing, now: u64
     }
     let known = super::super::prs::facts(shared, routing, now);
     let home = &shared.instance.home;
-    let (mut archived, mut ask) = (None, Vec::new());
+    let (mut archived, mut left, mut ask) = (None, None, Vec::new());
     let events;
     {
         // Always in this order: the upkeep's lock, then the book's.
@@ -192,6 +235,8 @@ pub(in crate::service) fn tick(shared: &Arc<Shared>, routing: &Routing, now: u64
         }
         if upkeep.archive_due(now) {
             archived = archive_pass(&mut hub, home, now, &|_| ARCHIVE_DAYS);
+            let boards = factory_boards(home, &hub.book, &routing.canvas);
+            left = leave_pass(&mut hub, home, now, &boards);
         }
         if !upkeep.busy {
             ask = upkeep.due(&hub.book, &known, now);
@@ -202,7 +247,7 @@ pub(in crate::service) fn tick(shared: &Arc<Shared>, routing: &Routing, now: u64
         log(&shared.instance, &format!("todos: {error}"));
     }
     super::log_merged(shared, &events);
-    if let Some(line) = archived {
+    for line in [archived, left].into_iter().flatten() {
         log(&shared.instance, &format!("todos: {line}"));
     }
     if !ask.is_empty() {

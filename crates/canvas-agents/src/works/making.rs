@@ -90,7 +90,7 @@ pub fn make(place: Place, dir: &Path, id: &str, state: &KeeperState, facts: &Fac
     // A plan has the words of all todos in it.
     let outside = item.outside || rec.role == Role::Planner && facts.items.iter().any(|item| item.outside);
     let run = dir.to_string_lossy();
-    let prompt = prompt(&PromptCtx { template: template.as_deref(), rules: &rules, item: &item, stage: &rec.stage, role: rec.role, run: &run, again: rec.again.clone(), proof, outside, mark: &mark, questions: &questions }).map_err(NotMade::Never)?;
+    let prompt = prompt(&PromptCtx { template: template.as_deref(), rules: &rules, item: &item, stage: &rec.stage, role: rec.role, run: &run, again: rec.again.clone(), proof, outside, mark: &mark, questions: &questions, plan_steps: approved.more.planner.steps }).map_err(NotMade::Never)?;
     Ok(Made { spec, prompt, item })
 }
 

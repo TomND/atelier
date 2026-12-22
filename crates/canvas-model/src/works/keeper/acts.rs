@@ -5,7 +5,7 @@ use crate::works::{AskKind, BudgetMode, ControlAct, Lane, LoopAct, NewAsk, Queue
 
 use super::budget::Override;
 use super::decide::{Core, again};
-use super::ends::kind_of;
+use super::ends::{ONLY_END, ONLY_START, kind_of};
 use super::lanes::Offer;
 use super::planner::{self, PlanWhy};
 use super::state::{Act, AskWhy, AskedRec, Engine, LoopDue, Stop, What};
@@ -278,6 +278,8 @@ impl Core<'_> {
     fn answer_item(&mut self, asked: &AskedRec, choice: Option<u8>, text: &str, withdrawn: bool) {
         let id = asked.of.clone();
         let planner = self.file().planner_agent().is_some();
+        // Its request, when the question said that the answer is for both.
+        let request = (asked.why == AskWhy::Finished && choice == Some(0) && !withdrawn && asked.new.reason.contains(ONLY_END)).then(|| self.item(&id).and_then(|i| self.only_step(i))).flatten();
         let seq = self.s.seq;
         let Some(rec) = self.s.items.get_mut(&id) else { return };
         rec.asked = None;
@@ -306,6 +308,9 @@ impl Core<'_> {
                 (rec.finished, rec.finished_lane) = (Some(key.clone()), Some(Lane::Do));
                 let (said, proof) = (note(&format!("Accepted: {}", super::cut(&rec.said, 300))), rec.proofs.iter().rev().take(20).cloned().collect());
                 self.effect(&key, What::Todo(vec![TodoOp::Done { id: id.clone(), note: Some(said), proof }]));
+                if let Some(request) = request {
+                    self.accepted(request);
+                }
                 self.learn(&kind, Lane::Ask, true);
             }
             (AskWhy::Finished, Some(1) | None) => {
@@ -320,6 +325,7 @@ impl Core<'_> {
             (_, Some(1)) => rec.aside = Some(note("by you")),
             (AskWhy::Start, Some(0)) => {
                 (rec.yes, rec.yes_thing) = (Some(asked.yes_for.clone()), asked.thing.clone());
+                rec.yes_ends = asked.new.reason.contains(ONLY_START);
                 rec.changed.clear();
             }
             (AskWhy::Need, Some(0)) => rec.waived.extend(self.f.items.iter().filter(|i| i.id == id).flat_map(|i| i.needs.iter().map(|(n, _)| n.clone()))),

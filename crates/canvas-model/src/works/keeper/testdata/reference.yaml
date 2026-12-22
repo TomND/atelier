@@ -27,6 +27,7 @@ planner:                            # new; a text is short for { agent: <text> }
   every: 2h                         # interval; default 2h
   min_gap: 2m                       # default 2m; the back-off doubles it up to 2h
   limit: 10m                        # default 10m
+  steps: 12                         # P  steps of one plan, 1 to 100; the rest comes in the next plan; default 12
 
 stages:                             # default: one stage "work" with the first agent, limit 1
   - id: build                       # letters, digits, "-"; mandatory
@@ -39,6 +40,8 @@ stages:                             # default: one stage "work" with the first a
     check: { program: [python, tools/look.py, "{run}"], limit: 1m }   # P  new  flags a run; default: none
     uses: [screen]                  # new  one-user resources; default: none
     long: false                     # new  waits in live mode; default false
+    places: true                    # P  new  false: its runs take no place of the budget's mode (`places`), because a thing
+                                    # with one user limits them already; Slow, the reserve and the start limits stay; default true
     model: sonnet                   # new  one of the agent's `models`
     effort: high                    # new  one of the agent's `efforts`
   - { id: check, name: Check, agent: builder, checks: build }   # checks: the stage whose work it checks
@@ -78,6 +81,10 @@ budget:
       meter: { program: [python, tools/usage.py], limit: 10s }   # P  prints {"used": 0.42, "resets_ms": 0}
       cap: 0.9                      # no work of the factory above this share; default 1 - reserve
       modes:                        # normal, turbo, slow; default: all places, 1 place in slow
+                                    # slow is the brake for an even use of the week. Choose `places: 0` when one run alone
+                                    # uses more than the week has (more than about 0.6 % an hour): then it pauses for some
+                                    # hours each time and the last days have budget too. With 1 it never stops, and the
+                                    # budget can end early. Your own work and live work start in both cases
         slow: { places: 1, planner_every: 4h, model: sonnet }
 
 live: { for: 45m, extra: 1 }        # new  default 45m and 1

@@ -25,8 +25,9 @@ pub fn example(name: &str) -> PathBuf {
 pub const MIN: u64 = 60_000;
 pub const HOUR: u64 = 60 * MIN;
 pub const DAY: u64 = 24 * HOUR;
-/// A real second is a minute of the factories.
-pub const RATE: u64 = 60;
+/// So fast that a minute is two seconds, and so slow that a process starts in
+/// the 30 seconds that the Keeper gives it.
+pub const RATE: u64 = 30;
 
 /// The clock of the sandbox. Only the test sets it.
 pub struct Time {

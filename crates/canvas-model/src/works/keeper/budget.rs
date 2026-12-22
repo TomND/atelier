@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::works::{BudgetMode, BudgetSpec};
 
 use super::spec::{BudgetMore, ModeSpec};
-use super::when::{local_day, parse_local};
+use super::when::{local_day, local_minute, parse_local, slot};
 use super::{Clock, DAY, HOUR, MIN};
 
 /// Why an agent program refused to work. Never the step's fault.
@@ -42,6 +42,19 @@ const CALM: f64 = 0.5;
 const RECENT_MS: u64 = HOUR;
 /// Calm samples in a row before the slow mode ends.
 const CALM_SAMPLES: u32 = 2;
+/// Without a meter this much is added to the speed that was measured.
+const MARGIN: f64 = 1.1;
+/// So often the estimate of a silent meter goes on.
+const GUESS_MS: u64 = 5 * MIN;
+/// A meter that is silent for so long is told to the person.
+pub const SILENT_MS: u64 = 12 * HOUR;
+/// A run whose price nobody measured, in parts of the even use of the window:
+/// the expensive ones of real weeks.
+const UNKNOWN: f64 = 1.75;
+/// So much measured time of runs is enough: older use counts less.
+const PRICE_MS: u64 = 200 * HOUR;
+/// All of a budget, in the parts that an estimate counts.
+const ALL: f64 = 1e9;
 /// The windows that agent programs count their use in.
 const WINDOWS_MS: [u64; 4] = [5 * HOUR, DAY, 7 * DAY, 31 * DAY];
 const MAX_SAMPLES: usize = 50;
@@ -56,6 +69,23 @@ data! {
         #[serde(with = "crate::works::finite::share")]
         pub used: f32,
         pub resets_ms: Option<u64>,
+    }
+
+    /// What runs cost: how much was used (in parts of a billion) while one run
+    /// worked for this time, or more runs for less.
+    pub struct Price {
+        pub used: u64,
+        pub ms: u64,
+    }
+
+    /// What is used by now, as far as anybody can say without a new sample.
+    pub struct Guess {
+        /// In parts of a billion.
+        pub used: u64,
+        pub at_ms: u64,
+        pub reset_ms: u64,
+        /// The part of [`ProgramBudget::worked`] that is in it.
+        pub worked: u64,
     }
 
     /// A person's choice over the pace.
@@ -102,11 +132,19 @@ pub struct ProgramBudget {
     /// Calm samples in a row, and the sample that was counted last.
     pub calm: u32,
     pub paced_ms: u64,
+    pub price: Price,
+    /// How many runs work since when, and the time that runs worked from the
+    /// last sample until then (two runs in one hour: 2 hours). Nothing here
+    /// moves with the time alone: the state on the disk rests ([`Self::work`]).
+    pub runs: u32,
+    pub looked_ms: u64,
+    pub worked: u64,
+    pub guess: Option<Guess>,
 }
 
 impl Default for ProgramBudget {
     fn default() -> Self {
-        ProgramBudget { mode: BudgetMode::Normal, over: None, samples: Vec::new(), hold: None, probe: None, backoff: 0, holds: 0, good: 0, longest_ms: 0, calm: 0, paced_ms: 0 }
+        ProgramBudget { mode: BudgetMode::Normal, over: None, samples: Vec::new(), hold: None, probe: None, backoff: 0, holds: 0, good: 0, longest_ms: 0, calm: 0, paced_ms: 0, price: Price::default(), runs: 0, looked_ms: 0, worked: 0, guess: None }
     }
 }
 
@@ -148,6 +186,27 @@ fn ahead(used: f64, passed: f64) -> f64 {
     (used - passed) / (AHEAD * (1.0 - passed)).max(0.001)
 }
 
+impl Price {
+    fn add(&mut self, used: f32, ms: u64) {
+        self.used += (f64::from(used) * ALL) as u64;
+        self.ms += ms;
+        if self.ms > PRICE_MS {
+            (self.used, self.ms) = (self.used / 2, self.ms / 2);
+        }
+    }
+
+    /// Of one run in a millisecond, with a margin. What is missing at `least`
+    /// time counts with [`UNKNOWN`]. The meter can hide one percent (it may round down): runs
+    /// are not cheap before the measured time is long enough to say it.
+    fn of_one(&self, least: u64, window: u64) -> f64 {
+        let unknown = UNKNOWN * ALL / window as f64;
+        let used = self.used as f64;
+        let known = (used + unknown * least.saturating_sub(self.ms) as f64) / self.ms.max(least).max(1) as f64;
+        let most = (used + 0.01 * ALL) / self.ms.max(1) as f64;
+        (known * MARGIN).max(most.min(unknown * MARGIN))
+    }
+}
+
 impl ProgramBudget {
     /// Keeps a sample (a meter that repeats its answer adds nothing).
     pub fn sample(&mut self, sample: Sample) {
@@ -182,34 +241,29 @@ impl ProgramBudget {
     /// Samples → mode. The line of an even use goes from nothing at the start
     /// of the window to the cap at its reset. Slow is for a use that is too far
     /// before it ([`AHEAD`]), or that comes to the cap before the next samples.
-    /// Without new samples a slow mode stays until the last known reset, and
-    /// not longer; else the use is taken to go on as fast as it was.
-    pub fn pace(&mut self, spec: &BudgetSpec, more: &BudgetMore, clock: &Clock) {
+    /// Without new samples an estimate takes their place ([`Self::blind`]).
+    /// `runs`: that work now.
+    pub fn pace(&mut self, runs: u32, spec: &BudgetSpec, more: &BudgetMore, clock: &Clock) {
         self.end_override(spec, more, clock);
+        if runs != self.runs || self.looked_ms > clock.wall_ms {
+            (self.worked, self.looked_ms, self.runs) = (self.work(clock.wall_ms), clock.wall_ms, runs);
+        }
         let cap = f64::from(self.cap(spec, more)).max(0.01);
-        let Some(sample) = self.fresh(clock).cloned() else {
-            let last = self.samples.iter().rev().find_map(|s| s.reset());
-            if last.is_none_or(|r| r <= clock.wall_ms) {
-                if self.mode == BudgetMode::Slow {
-                    (self.mode, self.calm) = (BudgetMode::Normal, 0);
-                }
-            } else if let Some(sample) = self.samples.last()
-                && let Some(reset) = sample.reset().filter(|_| sample.at_ms <= clock.wall_ms)
-            {
-                let part = |at: u64| self.part(reset.saturating_sub(at));
-                let used = f64::from(sample.used) / part(sample.at_ms) * part(clock.wall_ms);
-                if ahead(used / cap, part(clock.wall_ms)) > 1.0 {
-                    (self.mode, self.calm) = (BudgetMode::Slow, 0);
-                }
-            }
-            return;
-        };
+        let Some(sample) = self.fresh(clock).cloned() else { return self.blind(cap, clock) };
         if sample.at_ms == self.paced_ms {
             return;
         }
         self.paced_ms = sample.at_ms;
         let Some(left) = sample.reset().map(|r| r - sample.at_ms) else { return };
-        let previous = self.samples.iter().rev().nth(1).and_then(|s| s.resets_ms);
+        let before = self.samples.iter().rev().nth(1).cloned();
+        let previous = before.as_ref().and_then(|s| s.resets_ms);
+        // The price, from two samples of one window.
+        let worked = self.work(clock.wall_ms);
+        (self.worked, self.looked_ms) = (0, if self.runs > 0 { clock.wall_ms } else { 0 });
+        if worked > 0 && let Some(before) = before.filter(|b| b.resets_ms.zip(sample.resets_ms).is_some_and(|(a, b)| a.abs_diff(b) <= HOUR)) {
+            self.price.add((sample.used - before.used).max(0.0), worked);
+        }
+        self.guess = Some(Guess { used: (f64::from(sample.used) * ALL) as u64, at_ms: sample.at_ms, reset_ms: sample.at_ms + left, worked: 0 });
         if previous.is_some_and(|p| sample.resets_ms.is_some_and(|r| r > p + HOUR)) {
             // A new window.
             (self.mode, self.calm) = (BudgetMode::Normal, 0);
@@ -233,10 +287,109 @@ impl ProgramBudget {
         }
     }
 
+    /// The time that runs worked since the last sample.
+    fn work(&self, now_ms: u64) -> u64 {
+        self.worked + u64::from(self.runs) * now_ms.saturating_sub(self.looked_ms)
+    }
+
+    fn window(&self) -> u64 {
+        WINDOWS_MS.into_iter().find(|w| self.longest_ms <= w + w / 50).unwrap_or(WINDOWS_MS[3])
+    }
+
     /// The part of the window that passed, with this time left.
     fn part(&self, left_ms: u64) -> f64 {
-        let window = WINDOWS_MS.into_iter().find(|w| self.longest_ms <= w + w / 50).unwrap_or(WINDOWS_MS[3]);
-        (1.0 - left_ms as f64 / window as f64).clamp(0.002, 1.0)
+        (1.0 - left_ms as f64 / self.window() as f64).clamp(0.002, 1.0)
+    }
+
+    /// Without a new sample: the last one, the runs that worked since then and
+    /// what runs cost say how much is used, with a margin. The slow mode begins and ends by the
+    /// same line, so that it ends when the time has come up to the use.
+    fn blind(&mut self, cap: f64, clock: &Clock) {
+        let now = clock.wall_ms;
+        let known = |s: &Sample| s.reset().filter(|r| *r > now).map(|reset_ms| Guess { used: (f64::from(s.used) * ALL) as u64, at_ms: s.at_ms, reset_ms, worked: 0 });
+        let Some(mut guess) = self.guess.clone().or_else(|| self.samples.last().and_then(known)) else {
+            (self.mode, self.calm) = (BudgetMode::Normal, 0);
+            return;
+        };
+        if guess.reset_ms > now && now.saturating_sub(guess.at_ms) < GUESS_MS && guess.at_ms <= now {
+            return;
+        }
+        let window = self.window();
+        let all = self.work(now);
+        let mut worked = all.saturating_sub(guess.worked) as f64;
+        if guess.reset_ms <= now {
+            (self.mode, self.calm) = (BudgetMode::Normal, 0);
+            if window < DAY {
+                // Such a window begins with its first use.
+                self.guess = None;
+                return;
+            }
+            let passed = (now - guess.reset_ms) / window * window;
+            let start = guess.reset_ms + passed;
+            // Only the work in the new window is in its use.
+            worked *= (now - start) as f64 / now.saturating_sub(guess.at_ms).max(1) as f64;
+            guess = Guess { used: 0, at_ms: start, reset_ms: start + window, worked: 0 };
+        }
+        let last = self.samples.last().map_or(0, |s| s.at_ms);
+        // A small sample says little: soon after it, a short time of work does
+        // not make each run expensive.
+        let least = if now.saturating_sub(last) < window / 56 { window / 28 } else { window / 168 };
+        let used = worked * self.price.of_one(least, window);
+        guess.used = (guess.used as f64 + used).min(ALL) as u64;
+        guess.worked = all;
+        guess.at_ms = guess.at_ms.max(now);
+        let ahead = ahead(guess.used as f64 / ALL / cap, self.part(guess.reset_ms - now));
+        if ahead > 1.0 {
+            (self.mode, self.calm) = (BudgetMode::Slow, 0);
+        } else if ahead < CALM {
+            self.mode = BudgetMode::Normal;
+        }
+        self.guess = Some(guess);
+    }
+
+    /// The meter said something once, and is silent now for this long.
+    pub fn silent_ms(&self, clock: &Clock) -> Option<u64> {
+        let last = self.samples.last().filter(|s| s.reset().is_some())?;
+        Some(clock.wall_ms.saturating_sub(last.at_ms)).filter(|ms| *ms >= SILENT_MS)
+    }
+
+    /// The share that is used by the estimate, when no sample says it.
+    fn guessed(&self, clock: &Clock) -> Option<(f64, u64)> {
+        let guess = self.guess.as_ref().filter(|g| g.reset_ms > clock.wall_ms && self.fresh(clock).is_none())?;
+        Some((guess.used as f64 / ALL, guess.reset_ms))
+    }
+
+    /// The slow mode gives no places: a pause for the even use of the window.
+    pub fn rests(&self, spec: &BudgetSpec, more: &BudgetMore, clock: &Clock) -> bool {
+        self.hold.is_none() && self.mode(spec, clock) == BudgetMode::Slow && self.mode_spec(spec, more, clock).places == Some(0)
+    }
+
+    /// Why such a pause is there, and about when it ends: when the line has
+    /// come up to the use of now.
+    fn pause(&self, cap: f32, clock: &Clock) -> Places {
+        if let Some(over) = &self.over {
+            return Places::None { why: "you chose the slow mode, which has no places".into(), until_ms: over.until_ms };
+        }
+        let window = self.window();
+        let of = match window {
+            w if w == WINDOWS_MS[0] => "its 5 hours",
+            w if w == WINDOWS_MS[1] => "the day",
+            w if w == WINDOWS_MS[2] => "the week",
+            _ => "the month",
+        };
+        let sample = self.fresh(clock).and_then(|s| Some((f64::from(s.used), s.reset()?)));
+        let Some((used, reset)) = sample.or_else(|| self.guessed(clock)) else {
+            return Places::None { why: format!("it waits for the even use of {of}"), until_ms: None };
+        };
+        let ahead = CALM * AHEAD;
+        let part = ((used / f64::from(cap.max(0.01)) - ahead) / (1.0 - ahead)).clamp(0.0, 1.0);
+        // The samples that must be calm come after that; whole 5 minutes.
+        let at = reset.saturating_sub(((1.0 - part) * window as f64) as u64).max(clock.wall_ms) + 5 * MIN;
+        let at = at.div_ceil(5 * MIN) * (5 * MIN);
+        let then = slot(local_minute(&Clock { wall_ms: at, ..*clock }));
+        let (day, time) = then.split_once('T').unwrap_or(("", &then));
+        let day = if day == local_day(clock) { String::new() } else { format!("{day}, ") };
+        Places::None { why: format!("it waits for the even use of {of}, and goes on at about {day}{time}"), until_ms: Some(at) }
     }
 
     fn end_override(&mut self, spec: &BudgetSpec, more: &BudgetMore, clock: &Clock) {
@@ -299,6 +452,11 @@ impl ProgramBudget {
         {
             return Places::None { why: format!("{:.0} % is used, and the rest stays for you", sample.used * 100.0), until_ms: sample.resets_ms.filter(|r| *r > now) };
         }
+        if who != Who::Owner
+            && let Some((used, reset)) = self.guessed(clock).filter(|(used, _)| *used >= f64::from(cap))
+        {
+            return Places::None { why: format!("its meter says nothing; by an estimate {:.0} % is used, and the rest stays for you", used * 100.0), until_ms: Some(reset) };
+        }
         let places = self.mode_spec(spec, more, clock).places.unwrap_or(if mode == BudgetMode::Slow { 1 } else { max }).min(max);
         match who {
             Who::Exempt => Places::Up(max),
@@ -306,6 +464,7 @@ impl ProgramBudget {
             Who::Owner => Places::Up(places.saturating_add(1).min(max.max(1))),
             // The Planner is one run beside the places.
             Who::Planner => Places::Up(max.max(1)),
+            Who::Other if places == 0 && mode == BudgetMode::Slow => self.pause(cap, clock),
             Who::Other if places == 0 => Places::None { why: "no places in this mode".into(), until_ms: None },
             Who::Other => Places::Up(places),
         }
@@ -516,6 +675,7 @@ mod tests {
         more: BudgetMore,
         now: u64,
         resets: Option<u64>,
+        runs: u32,
     }
 
     impl B {
@@ -526,7 +686,7 @@ mod tests {
         }
 
         fn pace_now(&mut self) {
-            self.b.pace(&self.spec, &self.more, &at(self.now));
+            self.b.pace(self.runs, &self.spec, &self.more, &at(self.now));
         }
 
         fn places_for(&self, who: Who, now: u64) -> Places {
@@ -535,7 +695,7 @@ mod tests {
     }
 
     fn budget() -> B {
-        B { b: ProgramBudget::default(), spec: BudgetSpec::default(), more: BudgetMore::default(), now: NOW, resets: None }
+        B { b: ProgramBudget::default(), spec: BudgetSpec::default(), more: BudgetMore::default(), now: NOW, resets: None, runs: 1 }
     }
 
     /// A window that began now and lasts so long.
@@ -554,19 +714,35 @@ mod tests {
         empty_end: f64,
         slow_hours: f64,
         first_slow: Option<f64>,
+        /// The longest time in which work waited and nothing ran.
+        longest_pause: f64,
+        /// How often the slow mode began.
+        changes: u32,
     }
 
     /// A whole week: `wants` says how many places have work in an hour, and
     /// `meter` whether the meter answers then. One place uses `each` of the
     /// budget in an hour; the meter says whole percents.
     fn week(each: f64, wants: fn(u64) -> u32, meter: fn(u64) -> bool) -> Week {
+        week_with(None, each, wants, meter)
+    }
+
+    /// The same with so many places in the slow mode.
+    fn week_with(slow: Option<u32>, each: f64, wants: fn(u64) -> u32, meter: fn(u64) -> bool) -> Week {
+        week_read(slow, each, wants, meter, f64::round)
+    }
+
+    /// `whole`: how the meter makes whole percents.
+    fn week_read(slow: Option<u32>, each: f64, wants: fn(u64) -> u32, meter: fn(u64) -> bool, whole: fn(f64) -> f64) -> Week {
         const STEP: u64 = 5 * MIN;
         let mut b = with_window(7 * DAY);
-        let (mut used, mut week) = (0.0f64, Week { used: 0.0, empty_end: 0.0, slow_hours: 0.0, first_slow: None });
+        b.more.modes = slow.map(|places| (BudgetMode::Slow, ModeSpec { places: Some(places), ..ModeSpec::default() })).into_iter().collect();
+        let (mut used, mut week) = (0.0f64, Week { used: 0.0, empty_end: 0.0, slow_hours: 0.0, first_slow: None, longest_pause: 0.0, changes: 0 });
+        let mut was = BudgetMode::Normal;
         for n in 1..(7 * DAY / STEP) {
             let (after, hour) = (n * STEP, n * STEP / HOUR);
             if meter(hour) {
-                b.sample((used * 100.0).round() as f32 / 100.0, after);
+                b.sample(whole(used * 100.0) as f32 / 100.0, after);
             }
             b.now = NOW + after;
             b.pace_now();
@@ -579,8 +755,12 @@ mod tests {
                 week.slow_hours += hours;
                 week.first_slow.get_or_insert(after as f64 / HOUR as f64);
             }
+            week.changes += u32::from(b.b.mode == BudgetMode::Slow && was != BudgetMode::Slow);
+            was = b.b.mode;
             week.empty_end = if places == 0 && wants(hour) > 0 { week.empty_end + hours } else { 0.0 };
-            used += f64::from(places.min(wants(hour))) * each * hours;
+            week.longest_pause = week.longest_pause.max(week.empty_end);
+            b.runs = places.min(wants(hour));
+            used += f64::from(b.runs) * each * hours;
         }
         week.used = used;
         week
@@ -609,6 +789,128 @@ mod tests {
                 assert!(each > 0.005 || week.empty_end <= 3.0, "{name}, {each}: the last hours are empty: {week:?}");
             }
         }
+    }
+
+    #[test]
+    fn expensive_runs_use_the_week_evenly_with_no_place_in_the_slow_mode() {
+        let cap = 1.0 - f64::from(BudgetSpec::default().reserve);
+        let one: fn(u64) -> u32 = |_| 1;
+        let always: fn(u64) -> bool = |_| true;
+        // One place alone uses more than the week has.
+        for each in [0.0064, 0.0085, 0.011, 0.02] {
+            let (with_one, with_none) = (week_with(Some(1), each, one, always), week_with(Some(0), each, one, always));
+            println!("one place, {:.2} % an hour: slow 1: {with_one:?}, slow 0: {with_none:?}", each * 100.0);
+            assert!(with_one.used <= cap + 0.01 && with_none.used <= cap + 0.01, "{each}: {with_one:?} {with_none:?}");
+            assert!(with_none.used >= cap - 0.04 && with_none.empty_end <= 3.0, "{each}: {with_none:?}");
+            assert!(with_none.longest_pause <= 8.0 && with_none.changes <= 60, "{each}: {with_none:?}");
+        }
+        assert!(week_with(Some(1), 0.011, one, always).empty_end > 24.0, "the reason to choose none");
+    }
+
+    #[test]
+    fn a_silent_meter_neither_stops_the_week_nor_takes_the_reserve() {
+        let cap = 1.0 - f64::from(BudgetSpec::default().reserve);
+        // Silent after 2 hours, after 60, and between them.
+        type When = fn(u64) -> bool;
+        let table: [(&str, When); 3] = [("from 2 h", |h| h < 2), ("from 60 h", |h| h < 60), ("20 h to 110 h", |h| !(20..110).contains(&h))];
+        for (name, meter) in table {
+            for (slow, places, each) in [(0, 1, 0.011), (0, 4, 0.0045), (0, 4, 0.01), (1, 4, 0.0045), (1, 4, 0.003), (1, 2, 0.0025)] {
+                let wants: fn(u64) -> u32 = match places { 1 => |_| 1, 2 => |_| 2, _ => |_| 4 };
+                let week = week_with(Some(slow), each, wants, meter);
+                println!("silent {name}, slow {slow}, {places} x {:.2} % an hour: {week:?}", each * 100.0);
+                assert!(week.used <= cap + 0.03, "{name}, {slow}, {each}: it takes from the reserve: {week:?}");
+                assert!(slow > 0 || week.longest_pause <= 24.0, "{name}, {slow}, {each}: it stops: {week:?}");
+                assert!(slow > 0 || week.used >= (f64::from(places) * each * 168.0).min(cap) - 0.25, "{name}, {slow}, {each}: too little: {week:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_silence_after_a_quiet_start_does_not_take_the_reserve() {
+        // From real weeks: almost nothing ran before the meter was silent.
+        let wants: [fn(u64) -> u32; 2] = [|h| if h < 2 { 0 } else { 5 }, |h| if h < 2 { 0 } else { 5 * u32::from(h % 7 < 5) }];
+        for each in [0.0042, 0.0064, 0.0109] {
+            for wants in wants {
+                let week = week_with(Some(0), each, wants, |h| h < 2);
+                println!("quiet, then silent, 5 x {:.2} % an hour: {week:?}", each * 100.0);
+                assert!(week.used <= 0.98 && week.used >= 0.3 && week.longest_pause <= 24.0, "{each}: {week:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_meter_that_rounds_down_does_not_make_runs_cheap() {
+        // One run in the first hours, and the meter still says 0 %.
+        for each in [0.0047, 0.0064] {
+            let week = week_read(Some(0), each, |h| if h < 2 { 1 } else { 5 }, |h| h < 1, f64::floor);
+            println!("rounded down, then silent, 5 x {:.2} % an hour: {week:?}", each * 100.0);
+            assert!(week.used <= 0.98 && week.used >= 0.3 && week.longest_pause <= 24.0, "{each}: {week:?}");
+        }
+    }
+
+    #[test]
+    fn the_time_alone_does_not_change_the_state() {
+        // The state is written when it changes: not in each look.
+        let mut b = with_window(7 * DAY);
+        b.runs = 2;
+        b.sample(0.05, 5 * HOUR);
+        b.pace_now();
+        for silent in [MIN, 8 * HOUR] {
+            b.now = NOW + 5 * HOUR + silent;
+            b.pace_now();
+            let before = b.b.clone();
+            for _ in 0..10 {
+                b.now += 2_000;
+                b.pace_now();
+            }
+            assert_eq!(b.b, before, "{silent}");
+        }
+        assert_eq!(b.b.work(b.now), 2 * (8 * HOUR + 20_000), "and no work is lost");
+    }
+
+    #[test]
+    fn a_small_sample_before_a_silence_is_not_stretched() {
+        // From a real week.
+        let mut b = with_window(7 * DAY);
+        b.more.modes = vec![(BudgetMode::Slow, ModeSpec { places: Some(0), ..ModeSpec::default() })];
+        for (used, minutes) in [(0.03, 60), (0.05, 75), (0.05, 80)] {
+            b.sample(used, minutes * MIN);
+            b.pace_now();
+        }
+        let mut stopped = 0;
+        for n in (80..48 * 60).step_by(5) {
+            b.now = NOW + n * MIN;
+            b.pace_now();
+            b.runs = u32::from(b.b.mode == BudgetMode::Normal);
+            assert!(n > 3 * 60 || b.b.mode == BudgetMode::Normal, "slow after {n} minutes");
+            stopped = if b.b.mode == BudgetMode::Slow { stopped + 5 } else { 0 };
+            assert!(stopped < 24 * 60, "it stays slow without a sample");
+        }
+    }
+
+    #[test]
+    fn a_pause_says_when_it_goes_on() {
+        let mut b = with_window(7 * DAY);
+        b.more.modes = vec![(BudgetMode::Slow, ModeSpec { places: Some(0), ..ModeSpec::default() })];
+        b.sample(0.3, 24 * HOUR);
+        b.pace_now();
+        let Places::None { why, until_ms: Some(until) } = b.places_for(Who::Other, b.now) else { panic!() };
+        assert!(why.starts_with("it waits for the even use of the week, and goes on at about ") && !why.contains("no places"), "{why}");
+        // It is true, a few samples later.
+        let (mut end, mut at_ms) = (None, 24 * HOUR);
+        while end.is_none() {
+            at_ms += 5 * MIN;
+            b.sample(0.3, at_ms);
+            b.pace_now();
+            end = (b.b.mode == BudgetMode::Normal).then_some(b.now);
+        }
+        assert!(end.unwrap().abs_diff(until) <= 15 * MIN, "{} minutes", end.unwrap().abs_diff(until) / MIN);
+        // The person's work and what a person let through do not wait.
+        b.b.mode = BudgetMode::Slow;
+        assert!(matches!((b.places_for(Who::Owner, b.now), b.places_for(Who::Exempt, b.now)), (Places::Up(1), Places::Up(4))));
+        // Somebody chose the slow mode: then no line ends it.
+        b.b.over = Some(Override { mode: BudgetMode::Slow, by: "you".into(), ..Override::default() });
+        assert!(matches!(b.places_for(Who::Other, b.now), Places::None { why, until_ms: None } if why.contains("you chose")));
     }
 
     #[test]
@@ -885,11 +1187,11 @@ mod tests {
         let (spec, more) = (BudgetSpec::default(), BudgetMore::default());
         let mut b = ProgramBudget::default();
         b.sample(Sample { at_ms: NOW, used: 0.6, resets_ms: Some(NOW + 4 * HOUR) });
-        b.pace(&spec, &more, &at(NOW));
+        b.pace(1, &spec, &more, &at(NOW));
         assert_eq!(b.mode, BudgetMode::Slow);
-        b.pace(&spec, &more, &at(NOW + 3 * HOUR));
+        b.pace(1, &spec, &more, &at(NOW + 3 * HOUR));
         assert_eq!(b.mode, BudgetMode::Slow);
-        b.pace(&spec, &more, &at(NOW + 4 * HOUR + 1));
+        b.pace(1, &spec, &more, &at(NOW + 4 * HOUR + 1));
         assert_eq!(b.mode, BudgetMode::Normal);
     }
 }

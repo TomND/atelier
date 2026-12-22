@@ -1,7 +1,7 @@
 //! A small world for the tests of the decision core: it keeps state, facts
 //! and clock, and plays the runner, the todo book and the owner.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::todos::{Actor, Level, TodoOp};
 use crate::works::{AgentSpec, ControlAct, Lane, LoopAct, LoopKind, LoopRun, LoopSpec, Proof, QueueAct, StageSpec, VerdictKind};
@@ -32,6 +32,8 @@ pub struct Sim {
     pub new: Vec<String>,
     acts: u32,
     made: u32,
+    /// The parent of each step that the book ever had.
+    pub parents: BTreeMap<String, String>,
 }
 
 /// A run with its id.
@@ -55,7 +57,7 @@ pub fn sim() -> Sim {
     file.more.care_places = 1;
     let facts = Facts { file, approved: true, ..Facts::default() };
     let state = KeeperState { brief_day: "2027-01-15".into(), ..KeeperState::default() };
-    Sim { state, facts, clock: Clock { wall_ms: NOW, mono_ms: 1_000, offset_min: 0 }, effects: Vec::new(), auto: true, killed: Vec::new(), new: Vec::new(), acts: 0, made: 0 }
+    Sim { state, facts, clock: Clock { wall_ms: NOW, mono_ms: 1_000, offset_min: 0 }, effects: Vec::new(), auto: true, killed: Vec::new(), new: Vec::new(), acts: 0, made: 0, parents: BTreeMap::new() }
 }
 
 pub fn good() -> Report {
@@ -203,7 +205,9 @@ impl Sim {
     fn book(&mut self) {
         let open: BTreeSet<String> = self.facts.items.iter().map(|i| i.id.clone()).collect();
         let parents: Vec<String> = self.facts.items.iter().filter(|i| !i.in_review).filter_map(|i| i.parent.clone()).collect();
+        self.parents.extend(self.facts.items.iter().filter_map(|i| Some((i.id.clone(), i.parent.clone()?))));
         for item in &mut self.facts.items {
+            item.closed_steps = self.parents.iter().filter(|(id, parent)| **parent == item.id && !open.contains(*id)).count() as u32;
             item.open_steps = parents.iter().filter(|p| **p == item.id).count() as u32;
             for (need, state) in &mut item.needs {
                 if *state == NeedState::Open && !open.contains(need) {

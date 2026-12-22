@@ -27,6 +27,9 @@ pub struct Facts {
     /// Files (as the proof names them) that exist or do not. Not there:
     /// nobody could look (a file in a VM).
     pub files: BTreeMap<String, bool>,
+    /// For [`TodoOp::Reopen`] of a todo that left the book: it and its family,
+    /// from the file beside the book.
+    pub closed: Vec<Todo>,
 }
 
 /// What somebody wants to do with a todo.

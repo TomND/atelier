@@ -42,6 +42,7 @@ use canvas_model::prs::PrRef;
 use canvas_model::todos::{self, Actor, Applied, Ctx, Facts, SCHEMA_VERSION, Status, TodoBook, TodoOp, Via};
 use serde_json::json;
 
+pub(crate) mod closed;
 mod migrate;
 pub(super) mod upkeep;
 
@@ -279,6 +280,20 @@ impl Hub {
         Ok(())
     }
 
+    /// The book of `canvas`, the one held or another's, under the same rules
+    /// as for a change.
+    fn read(&mut self, home: &Path, canvas: &str) -> Result<TodoBook, String> {
+        if self.canvas != canvas {
+            let Loaded { book, refuses } = self.load_book(home, canvas)?;
+            return refuses.map_or(Ok(book), Err);
+        }
+        self.open(home, canvas);
+        match self.unreadable.as_ref().or(self.newer.as_ref()) {
+            Some(why) => Err(why.clone()),
+            None => Ok(self.book.clone()),
+        }
+    }
+
     /// Changes the book of `canvas`, the one held or another's: `f` gets a
     /// copy, kept only when it answers `Ok` (what it leaves to write waits
     /// for the flush). The hub's lock is the one lock of every book: a
@@ -371,6 +386,11 @@ pub(crate) fn with_book<R>(shared: &Shared, canvas: &str, f: impl FnOnce(&mut To
     Ok(result)
 }
 
+/// The book of any canvas as it is now, only to read.
+pub(super) fn read_book(shared: &Shared, canvas: &str) -> Result<TodoBook, String> {
+    lock(&shared.todos).read(&shared.instance.home, canvas)
+}
+
 /// [`with_book`] for a caller that repeats its change until it is on the
 /// disk: also why the book is not there yet, if so. Each call tries the write
 /// again, and the errors are the caller's to tell.
@@ -380,15 +400,17 @@ pub(super) fn with_book_on_disk<R>(shared: &Shared, canvas: &str, f: impl FnOnce
     if shown {
         super::passive::send_snapshot_now(shared, None);
     }
-    Ok((result, not_on_disk(&shared.todos, home, canvas, &errors)))
+    Ok((result, not_on_disk(home, canvas, &errors)))
 }
 
-/// Why the book of `canvas` in the memory is not the one on the disk.
-fn not_on_disk(hub: &Mutex<Hub>, home: &Path, canvas: &str, errors: &[String]) -> Option<String> {
-    let path = crate::todos_cli::book_path(home, canvas);
-    lock(hub).unwritten_book(&path)?;
-    let name = path.display().to_string();
-    Some(errors.iter().find(|error| error.contains(&name)).cloned().unwrap_or_else(|| "the todo book is being written".into()))
+/// Why a change of the book of `canvas` is not on the disk, from the errors of
+/// its [`change_book`]. That one writes what waits, also what another writer
+/// could not write. So without an error the change is there, also when a newer
+/// change of somebody else waits already: a person who is told "not yet" asks
+/// again, and the request is there twice.
+fn not_on_disk(home: &Path, canvas: &str, errors: &[String]) -> Option<String> {
+    let name = crate::todos_cli::book_path(home, canvas).display().to_string();
+    errors.iter().find(|error| error.contains(&name)).cloned()
 }
 
 /// Lines of `log.jsonl` for changes that did not come as an operation of a
@@ -619,16 +641,20 @@ fn file_facts<'a>(targets: impl Iterator<Item = &'a str>, vm: bool) -> BTreeMap<
     targets.map(str::trim).filter(|t| Path::new(t).is_absolute()).map(|t| (t.to_owned(), Path::new(t).exists())).collect()
 }
 
-/// What is known about the proofs of one operation (looked up before the
-/// book's lock is taken).
+/// What is known about the proofs of one operation, and the family of a todo
+/// to open again that left the book (looked up before the book's lock is taken).
 fn facts_for(shared: &Shared, routing: &Routing, op: Option<&TodoOp>, vm: bool) -> Facts {
+    if let Some(TodoOp::Reopen { id }) = op {
+        let closed = read_book(shared, &routing.canvas).map_or_else(|_| Ok(Vec::new()), |book| closed::to_open(&shared.instance.home, &routing.canvas, &book, id));
+        return Facts { closed: closed.unwrap_or_else(|why| { log(&shared.instance, &format!("todos: {why:#}")); Vec::new() }), ..Facts::default() };
+    }
     let proofs = op.map(proofs_of).unwrap_or_default();
     if proofs.is_empty() {
         return Facts::default();
     }
     let PrFacts { merged, unmerged, .. } = super::prs::facts(shared, routing, now_ms());
     let files = proofs.iter().filter(|p| p.kind.trim().eq_ignore_ascii_case("file")).map(|p| p.target.as_str()).take(todos::MAX_LINKS);
-    Facts { merged, unmerged, files: file_facts(files, vm) }
+    Facts { merged, unmerged, files: file_facts(files, vm), closed: Vec::new() }
 }
 
 /// Applies an operation to the routed canvas's book as `actor`, then keeps
@@ -1089,7 +1115,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::super::prs::PollError;
-    use super::upkeep::{Upkeep, archive_pass};
+    use super::upkeep::{Upkeep, archive_pass, leave_pass};
+    use crate::todos_cli::LEFT;
     use super::*;
     use canvas_model::todos::Level;
     use crate::bus::{PassiveSpec, RouteGroup};
@@ -1675,7 +1702,7 @@ mod tests {
                 book.apply_once("k1", vec![add], &Actor::bot("factory"), &todos::Ctx { via: todos::Via::Service, ..todos::Ctx::at(5) })
             })
             .unwrap();
-            (events.len(), not_on_disk(hub, &home, "c2", &errors))
+            (events.len(), not_on_disk(&home, "c2", &errors))
         };
         // The disk refuses for some ticks: a folder is in the way of the file.
         let hub = start();
@@ -1697,6 +1724,31 @@ mod tests {
         // Without a crash, the next try writes it.
         std::fs::write(&path, &good).unwrap();
         assert_eq!((step(&hub), crate::todos_cli::load(&home, "c2").todos.len()), ((0, None), 1));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_change_is_on_the_disk_also_when_somebody_else_changes_the_book() {
+        let home = temp_home();
+        let (hub, writer) = (Mutex::new(Hub::default()), Mutex::new(()));
+        change_book(&hub, &writer, &home, "c2", |book| board(book, "Decomps")).unwrap();
+        std::thread::scope(|scope| {
+            for who in ["a", "b", "c"] {
+                let (hub, writer, home) = (&hub, &writer, &home);
+                scope.spawn(move || {
+                    for n in 0..20 {
+                        let title = format!("{who}{n}");
+                        let (_, _, errors) = change_book(hub, writer, home, "c2", |book| {
+                            let add = TodoOp::Add(Box::new(todos::NewTodo { board: book.boards[0].id.clone(), title: title.clone(), ..Default::default() }));
+                            book.apply_once(&title, vec![add], &Actor::bot("factory"), &todos::Ctx { via: todos::Via::Service, ..todos::Ctx::at(5) })
+                        })
+                        .unwrap();
+                        assert_eq!(not_on_disk(home, "c2", &errors), None);
+                        assert!(crate::todos_cli::load(home, "c2").todos.iter().any(|todo| todo.title == title), "{title}");
+                    }
+                });
+            }
+        });
         let _ = std::fs::remove_dir_all(home);
     }
 
@@ -1969,6 +2021,103 @@ mod tests {
         assert_eq!(archive_pass(&mut hub, &home, later, &|_| 14).as_deref(), Some("1 step nobody touched for 14 days went to the archive"));
         assert!(!upkeep.archive_due(later + 3_600_000));
         assert_eq!(archive_pass(&mut hub, &home, later, &|_| 14), None, "after a restart on the same day: nothing to say");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn what_a_factory_closed_goes_to_a_file_before_it_leaves_the_book() {
+        let (home, _, mut hub) = in_review(&[Level::Step, Level::Step], "https://github.com/o/r/pull/4");
+        for todo in &mut hub.book.todos {
+            (todo.status, todo.made) = (Status::Done, Some(todos::Made { key: "r1:steps#1".into(), ..Default::default() }));
+        }
+        let (boards, later) = (hub.book.boards.iter().map(|b| b.id.clone()).collect(), NOW + (todos::LEAVE_DAYS + 1) * 86_400_000);
+        let file = crate::todos_cli::todos_dir(&home, &hub.canvas).join(LEFT);
+        std::fs::create_dir_all(&file).unwrap();
+        assert!(leave_pass(&mut hub, &home, later, &boards).unwrap().contains("stay in the book"));
+        assert_eq!(hub.book.todos.len(), 2, "without the file nothing leaves");
+        std::fs::remove_dir(&file).unwrap();
+        let old = hub.book.todos.clone();
+        assert!(leave_pass(&mut hub, &home, later, &boards).unwrap().starts_with("2 todos"));
+        let kept: Vec<todos::Todo> = std::fs::read_to_string(&file).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert!(hub.book.todos.is_empty() && kept == old);
+        assert_eq!(leave_pass(&mut hub, &home, later, &boards), None);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// A request (DEC-001, with a step DEC-002) that a factory closed and that
+    /// left the book, all of it on the disk.
+    fn left_the_book() -> (PathBuf, Routing, Hub, PathBuf) {
+        let (home, routing, mut hub) = in_review(&[Level::Request, Level::Step], "https://github.com/o/r/pull/4");
+        for todo in &mut hub.book.todos {
+            todo.status = Status::Done;
+        }
+        hub.book.todos[1].parent = Some("DEC-001".into());
+        let boards = hub.book.boards.iter().map(|b| b.id.clone()).collect();
+        let file = crate::todos_cli::todos_dir(&home, &hub.canvas).join(LEFT);
+        assert!(leave_pass(&mut hub, &home, NOW + (todos::LEAVE_DAYS + 1) * 86_400_000, &boards).unwrap().starts_with("2 todos"));
+        assert!(hub.write_now().is_empty() && hub.book.todos.is_empty());
+        (home, routing, hub, file)
+    }
+
+    /// As the service does it: the file is read first, then the book changes.
+    fn open_again(hub: &mut Hub, home: &Path, routing: &Routing, who: &Actor, via: Via) -> Result<Applied, String> {
+        let closed = closed::to_open(home, &routing.canvas, &hub.book, "DEC-001").unwrap();
+        let run = Run { now: NOW + 20 * 86_400_000, via, facts: Facts { closed, ..Facts::default() }, ..Default::default() };
+        apply(hub, home, routing, TodoOp::Reopen { id: "DEC-001".into() }, who, run).result
+    }
+
+    #[test]
+    fn an_archived_request_is_opened_again_once_whatever_happens_between_the_files() {
+        let (home, routing, mut hub, file) = left_the_book();
+        let kept = std::fs::read(&file).unwrap();
+        let ids = |book: &TodoBook| book.todos.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+        assert!(open_again(&mut hub, &home, &routing, &Actor::agent("s1", "A"), Via::Command { as_me: false }).is_err());
+        assert!(open_again(&mut hub, &home, &routing, &Actor::human(), Via::Command { as_me: false }).unwrap_err().contains("--as-me"));
+        assert!(hub.book.todos.is_empty());
+        open_again(&mut hub, &home, &routing, &Actor::human(), Via::Window).unwrap();
+        // The service ends before the book is written: the file still has them.
+        let mut hub = Hub::default();
+        hub.open(&home, &routing.canvas);
+        assert!(hub.book.todos.is_empty() && std::fs::read(&file).unwrap() == kept);
+        open_again(&mut hub, &home, &routing, &Actor::human(), Via::Window).unwrap();
+        assert!(hub.write_now().is_empty());
+        // Now it is written, and the file still has the lines: the book counts.
+        let mut hub = Hub::default();
+        hub.open(&home, &routing.canvas);
+        assert_eq!((ids(&hub.book), hub.book.left.len()), (vec!["DEC-001".to_owned(), "DEC-002".to_owned()], 0));
+        assert!(open_again(&mut hub, &home, &routing, &Actor::human(), Via::Window).is_err(), "a second press");
+        assert_eq!(ids(&hub.book).len(), 2);
+        let mut whole = hub.book.clone();
+        whole.with_left(std::fs::read_to_string(&file).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect());
+        assert_eq!(whole.todos.len(), 2);
+        // Its history says who did it; the log too.
+        let request = hub.book.todo("DEC-001").unwrap();
+        assert!(request.log.last().unwrap().by.is_person() && request.blocked.as_deref() == Some(todos::OPENED_AGAIN));
+        assert!(log_lines(&home).iter().any(|line| line["op"]["op"] == "reopen" && line["ok"] == true && line["actor"]["kind"] == "human"));
+        // Closed again, it leaves again with its new words.
+        let boards = hub.book.boards.iter().map(|b| b.id.clone()).collect();
+        for todo in &mut hub.book.todos {
+            (todo.status, todo.title) = (Status::Done, "The second time".into());
+        }
+        leave_pass(&mut hub, &home, NOW + 40 * 86_400_000, &boards).unwrap();
+        let page = closed::page(&home, &routing.canvas, "", None).unwrap();
+        assert_eq!(page.todos.iter().map(|t| (t.id.as_str(), t.title.as_str())).collect::<Vec<_>>(), [("DEC-002", "The second time"), ("DEC-001", "The second time")]);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_line_that_a_crash_cut_off_does_not_damage_the_next_one() {
+        let (home, routing, mut hub) = in_review(&[Level::Step], "https://github.com/o/r/pull/4");
+        hub.book.todos[0].status = Status::Done;
+        let boards = hub.book.boards.iter().map(|b| b.id.clone()).collect();
+        let file = crate::todos_cli::todos_dir(&home, &hub.canvas).join(LEFT);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{\"id\":\"DEC-001\",\"tit").unwrap();
+        leave_pass(&mut hub, &home, NOW + (todos::LEAVE_DAYS + 1) * 86_400_000, &boards).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        let whole: Vec<todos::Todo> = text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+        assert_eq!((whole.len(), hub.book.todos.len()), (1, 0), "it left the book, so it must be in the file: {text}");
+        assert_eq!(closed::page(&home, &routing.canvas, "", None).unwrap().todos.len(), 1);
         let _ = std::fs::remove_dir_all(home);
     }
 

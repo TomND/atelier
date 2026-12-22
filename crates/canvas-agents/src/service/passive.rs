@@ -74,9 +74,13 @@ pub fn save_routing(home: &Path, routing: &Routing) {
     }
 }
 
+/// The log of the bus is renamed to `log.jsonl.old` beyond this size, over the
+/// one before: the bus never holds more than about two times this.
+const MAX_LOG: u64 = 5 * 1024 * 1024;
+
 fn append_log(home: &Path, event: &Event) {
     let path = bus_dir(home).join("log.jsonl");
-    if std::fs::metadata(&path).map(|m| m.len() > 5 * 1024 * 1024).unwrap_or(false) {
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_LOG) {
         let _ = std::fs::rename(&path, path.with_extension("jsonl.old"));
     }
     if let (Ok(mut file), Ok(line)) = (std::fs::OpenOptions::new().create(true).append(true).open(&path), serde_json::to_string(event)) {
@@ -1394,6 +1398,21 @@ mod tests {
 
     fn effect(source: &str, group: &str, data: serde_json::Value) -> Event {
         Event { kind: effects::EVENT.into(), source: source.into(), source_name: "Rollout".into(), group: group.into(), data, ..Default::default() }
+    }
+
+    #[test]
+    fn the_log_of_the_bus_has_an_end() {
+        let home = std::env::temp_dir().join(format!("cc-bus-log-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(bus_dir(&home)).unwrap();
+        let event = Event { kind: "task.done".into(), data: serde_json::json!("x".repeat(1 << 20)), ..Default::default() };
+        let size = || std::fs::read_dir(bus_dir(&home)).unwrap().map(|file| file.unwrap().metadata().unwrap().len()).sum::<u64>();
+        for _ in 0..40 {
+            append_log(&home, &event);
+            // Each of the two files is at most the limit and one event more.
+            assert!(size() < 2 * (MAX_LOG + (2 << 20)), "{}", size());
+        }
+        assert!(size() > MAX_LOG, "the file before stays");
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

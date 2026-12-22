@@ -14,6 +14,7 @@ mod push;
 pub mod restore;
 pub(crate) mod sources;
 mod todos;
+pub(crate) use todos::closed as closed_todos;
 mod works;
 mod who;
 mod works_input;
@@ -420,6 +421,10 @@ pub fn run(instance: Instance) -> Result<()> {
     }
     #[cfg(windows)]
     let _ = files;
+    // The variables of the client that started this service in a unit
+    // (canvas_sys::spawn::start_user_unit): read by now, and a client that
+    // ended at once did not delete them.
+    let _ = std::fs::remove_file(instance.home.join("run").join(format!("{}.env", instance.user_unit())));
     // Copilot keeps its sessions under `COPILOT_HOME` when that is set (after
     // the login environment, which may set it): the history, statuses and
     // the live guard look there too (S5-10).
@@ -434,6 +439,13 @@ pub fn run(instance: Instance) -> Result<()> {
 impl Agents {
     fn start(host: Arc<Host>) -> Arc<dyn HostApp> {
         let instance = host.instance.clone();
+        // Before anything is read into memory or written: the way back.
+        let copied = crate::update_copy::before_first_write(&instance.home, now_ms());
+        match &copied {
+            Ok(Some(copy)) => log(&instance, &format!("another build ran here last: its files are copied to {}", copy.display())),
+            Ok(None) => {}
+            Err(error) => log(&instance, &format!("the files of the build that ran here last could not be copied: {error:#}")),
+        }
         crate::agents::copilot::set_sessions_dir(instance.sessions_dir.clone());
         let (index_tx, index_rx) = bounded::<()>(1);
         let (bus_tx, bus_rx) = unbounded::<crate::bus::Event>();
@@ -523,6 +535,12 @@ impl Agents {
         }
         if let Err(error) = crate::cli::install_cli(&instance.home) {
             log(&instance, &format!("cannot install the atelier command: {error:#}"));
+        }
+        // Not after a failed copy: the next start tries again.
+        if copied.is_ok()
+            && let Err(error) = crate::update_copy::remember(&instance.home)
+        {
+            log(&instance, &format!("cannot write which build ran here: {error:#}"));
         }
         // This service's copies of group skill folders: none of its terminals runs yet
         // (other instances sharing the home keep theirs).
@@ -952,7 +970,7 @@ impl HostApp for Agents {
         client.send(inbox::message(self));
         // The factory page, for those that show it (it is made for them only).
         if client.caps() & canvas_common::protocol::CAP_WORKS != 0 {
-            client.send(works_page::message(self, client.id));
+            client.send(works_page::message(self, client));
         }
         if client.caps() & CAP_TUNNEL_ACCESS != 0 {
             let now = now_ms();
@@ -1005,7 +1023,7 @@ impl HostApp for Agents {
                 }
                 // Another canvas in this window: its page at once.
                 if before.is_none_or(|b| b.canvas != routing.canvas) && client.caps() & canvas_common::protocol::CAP_WORKS != 0 {
-                    client.send(works_page::message(self, client.id));
+                    client.send(works_page::message(self, client));
                 }
             }
             ClientMsg::Bus { json } => {

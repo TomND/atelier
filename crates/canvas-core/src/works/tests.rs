@@ -810,3 +810,59 @@ fn an_old_page_offers_nothing_that_acts() {
     }
     assert!(ops(&sent).is_empty());
 }
+
+/// Over TCP with the common token the service refuses each decision: the page
+/// says so first, and only what is allowed there goes out.
+#[test]
+fn a_window_that_cannot_decide_says_so_before_a_press() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    let need = app.works.page.as_ref().unwrap().factories[0].needs.iter().find(|n| n.kind == canvas_model::works::NeedKind::Decide).unwrap().clone();
+    run(&mut app, Action::Show { factory: String::new(), screen: Screen::Needs, item: need.id.clone() });
+    assert!(!screen(&mut app, 170, 46).contains("You cannot approve"));
+    let answers = |app: &App| app.works.drawn.buttons.iter().filter(|(a, _)| matches!(a, Action::Answer { .. })).count();
+    assert!(answers(&app) > 0);
+
+    receive(&mut app, WorksPage { look_only: true, ..demo::of(vec![demo::paint_app()]) });
+    let text = screen(&mut app, 170, 46);
+    assert!(text.contains("You cannot approve or answer in this window.") && text.contains("atelier remote pair"), "{text}");
+    assert_eq!(answers(&app), 0, "{text}");
+    assert!(app.works.drawn.buttons.iter().any(|(a, _)| *a == Action::Say(NOT_HERE.into())));
+    while sent.try_recv().is_ok() {}
+    key(&mut app, KeyCode::Char('1'));
+    assert!(app.notice.as_ref().is_some_and(|n| n.text == NOT_HERE));
+    run(&mut app, Action::Example { group: "g-todo".into(), id: "todo-bot".into() });
+    assert!(app.modals.is_empty() && sent.try_recv().is_err(), "nothing goes out");
+
+    // A pause and its end are allowed, the end of a stop is not.
+    let resume = Action::Control(ControlAct::Resume);
+    assert!(!refused(&app, &Action::Control(ControlAct::StopNow)) && !refused(&app, &resume));
+    app.works.page.as_mut().unwrap().factories[0].state = RunState::Stopped;
+    assert!(refused(&app, &resume));
+}
+
+/// Each factory counts its own questions: "q1" of one is not "q1" of another.
+#[test]
+fn the_same_question_id_in_two_factories_is_two_questions() {
+    let mut other = demo::paint_app();
+    (other.id, other.group, other.name) = ("other".into(), "g-todo".into(), "Other".into());
+    let first = demo::paint_app().id;
+    let (mut app, sent) = shown(vec![demo::paint_app(), other]);
+    let open = |app: &mut App, factory: &str| {
+        run(app, Action::Show { factory: factory.into(), screen: Screen::Needs, item: "ask-7".into() });
+        app.set_focus(Focus::Canvas);
+        screen(app, 120, 40)
+    };
+    open(&mut app, &first);
+    app.works.notes.insert(forms::of(&first, "ask-7"), "Only for the first".into());
+    key(&mut app, KeyCode::Char('2'));
+    let text = open(&mut app, "other");
+    assert!(!text.contains("sending…") && !text.contains("Only for the first"), "{text}");
+    key(&mut app, KeyCode::Char('1'));
+    let out = ops(&sent);
+    let said: Vec<_> = out.iter().map(|(op, _)| (op["factory"].as_str().unwrap(), op["choice"].as_u64().unwrap(), op["note"].as_str().unwrap_or_default())).collect();
+    assert_eq!(said, [(first.as_str(), 1, "Only for the first"), ("other", 0, "")]);
+    // The answer to the first one ends only its own mark.
+    answer(&mut app, &out[0].1, true, "");
+    assert!(screen(&mut app, 120, 40).contains("sending…"));
+    assert!(open(&mut app, &first).contains("sent ✓"));
+}

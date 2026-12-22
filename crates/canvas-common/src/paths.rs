@@ -21,7 +21,7 @@ impl Instance {
             "instance name must be 1-40 characters of [A-Za-z0-9_-]"
         );
         let home = match home.or_else(|| crate::env::var_os("ATELIER_HOME").map(PathBuf::from)) {
-            Some(path) => path,
+            Some(path) => followed(path),
             None => default_home()?,
         };
         let sessions_dir = match sessions_dir {
@@ -88,6 +88,13 @@ impl Instance {
         short_socket_path(&file)
     }
 
+    /// The transient systemd unit that a client starts the service in. Never
+    /// the name of the installed one (`service install`: `atelier` or
+    /// `atelier-<instance>`), which systemd then refuses to enable.
+    pub fn user_unit(&self) -> String {
+        if self.name == "default" { "atelier-default".into() } else { format!("atelier-service-{}", self.name) }
+    }
+
     pub fn token_path(&self) -> PathBuf {
         self.home.join(format!("service-{}.token", self.name))
     }
@@ -130,6 +137,18 @@ pub const MOVED_FROM: &str = "moved-from.txt";
 /// Where a moved home came from (`doctor`, the Keychain's fallback).
 pub fn moved_from(home: &Path) -> Option<PathBuf> {
     std::fs::read_to_string(home.join(MOVED_FROM)).ok()?.lines().next().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from)
+}
+
+/// `home` as a program from before the rename names it (`--home`, the
+/// variable): the folder that it moved to. A folder that holds a canvas
+/// again (the old version ran after the move) is what was asked for.
+fn followed(home: PathBuf) -> PathBuf {
+    let old = absolute(&home);
+    if old.file_name().is_none_or(|name| name != crate::legacy::HOME_DIR) || old.join("canvas.json").exists() {
+        return home;
+    }
+    let new = old.with_file_name(HOME_DIR);
+    if moved_from(&new).is_some_and(|from| from == old) { new } else { home }
 }
 
 /// The default data home: `~/.atelier`; while an install from before the
@@ -372,6 +391,14 @@ mod tests {
         assert_eq!(home_in(&user), user.join(crate::legacy::HOME_DIR), "not moved yet: the data stays where it is");
         std::fs::create_dir_all(user.join(".atelier")).unwrap();
         assert_eq!(home_in(&user), user.join(".atelier"), "both: the new one, the old one untouched");
+        // A program that still names the old folder.
+        let old = user.join(crate::legacy::HOME_DIR);
+        assert_eq!(followed(old.clone()), old, "it was not moved from there");
+        std::fs::write(user.join(".atelier").join(MOVED_FROM), format!("{}\n2026-11-09T00:00:00.000Z\n", old.display())).unwrap();
+        assert_eq!(followed(old.clone()), user.join(".atelier"));
+        assert_eq!(followed(user.join("other")), user.join("other"));
+        std::fs::write(old.join("canvas.json"), "{}").unwrap();
+        assert_eq!(followed(old.clone()), old, "the old version ran there again");
         std::fs::remove_dir_all(user).unwrap();
     }
 

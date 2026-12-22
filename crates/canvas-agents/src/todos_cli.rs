@@ -17,6 +17,7 @@
 //! The global `--canvas FILE` is `todo export`'s output; every other verb
 //! leaves it to the client (it names the canvas file a window opens).
 
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -80,7 +81,7 @@ when it is back; do not repeat them.
 
 const USAGE: &str = "usage: atelier todo prime
        atelier todo boards [--tree] [--format json]
-       atelier todo list [--board B] [--status S] [--type T] [--level L] [--mine] [--all] [--archived] [--stuck] [--format json]
+       atelier todo list [--board B] [--status S] [--type T] [--level L] [--mine] [--all] [--archived] [--stuck] [--find TEXT] [--format json]
        atelier todo show ID [--format json]
        atelier todo ready [--board B] [--format json]
        atelier todo add TITLE --type T [--level goal|request|step] [--parent ID] [--board B] [--priority P] [--status backlog|todo] [--body FILE|-] [--label L]… [--check TEXT]… [--requested-by NAME --source KIND --link URL --words TEXT] [--done-when TEXT]… [--round ID] [--lane do|show|ask] [--try-it TEXT] [--discovered-from ID] [--as-me]
@@ -338,6 +339,27 @@ struct Place {
     group: Option<String>,
     /// The caller is a canvas-wide agent.
     wide: bool,
+    /// The todos of `book` that left it and are there only to read.
+    left: BTreeSet<String>,
+}
+
+/// The file beside the book with what left it ([`TodoBook::leave`]), a JSON
+/// todo on each line.
+pub const LEFT: &str = "closed.jsonl";
+
+impl Place {
+    /// The book with everything that left it.
+    fn whole(mut self, home: &Path) -> Result<Place> {
+        let path = todos_dir(home, &self.canvas).join(LEFT);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(self),
+            Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+        };
+        // A line that a crash cut off is there again, whole, after it.
+        self.left = self.book.with_left(text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect());
+        Ok(self)
+    }
 }
 
 fn place(home: &Path, caller: &Caller) -> Result<Place> {
@@ -348,7 +370,7 @@ fn place(home: &Path, caller: &Caller) -> Result<Place> {
     let book = try_load(home, &routing.canvas).map_err(|e| anyhow::anyhow!(e))?;
     let wide = routing.passive_by_session(&caller.session).is_some_and(|p| p.canvas_wide);
     let group = (!caller.session.is_empty() && !wide).then(|| routing.group_of(&caller.session)).flatten();
-    Ok(Place { canvas: routing.canvas.clone(), book, group, wide, routing })
+    Ok(Place { canvas: routing.canvas.clone(), book, group, wide, routing, left: BTreeSet::new() })
 }
 
 impl Place {
@@ -423,12 +445,21 @@ pub fn execute(home: &Path, words: &[&str], options: &[(String, String)], flags:
             boards(&place(home, caller)?, args.flag("tree"), args.json()?)
         }
         ["list"] => {
-            args.check(&["board", "status", "type", "level", "format"], &[], &["mine", "all", "archived", "stuck"])?;
-            list(&place(home, caller)?, caller, &args)
+            args.check(&["board", "status", "type", "level", "find", "format"], &[], &["mine", "all", "archived", "stuck"])?;
+            let place = place(home, caller)?;
+            let closed = args.flag("archived") || args.flag("all") || args.get("find").is_some() || args.get("status").and_then(Status::parse).is_some_and(Status::closed);
+            list(&if closed { place.whole(home)? } else { place }, caller, &args)
         }
         ["show", id] => {
             args.check(&["format"], &[], &[])?;
-            show(&place(home, caller)?, &todo_id(id)?, args.json()?)
+            let (place, id) = (place(home, caller)?, todo_id(id)?);
+            // What left the book is read when it, or something that it names, is not here.
+            let gone = |id: &str| place.book.may_have_left(id);
+            let whole = match place.book.todo(&id) {
+                Some(todo) => todo.left.is_some() || todo.parent.iter().chain(todo.relations.iter().map(|r| &r.id)).any(|id| gone(id)),
+                None => gone(&id),
+            };
+            show(&if whole { place.whole(home)? } else { place }, &id, args.json()?)
         }
         ["ready"] => {
             args.check(&["board", "format"], &[], &[])?;
@@ -516,7 +547,7 @@ fn pretty(value: serde_json::Value) -> Result<String> {
 fn counts(book: &TodoBook, board: &str) -> (usize, usize, usize, usize) {
     let todos: Vec<&Todo> = book.todos_in(board).filter(|t| t.archived_ms.is_none()).collect();
     let count = |s: Status| todos.iter().filter(|t| t.status == s).count();
-    (todos.iter().filter(|t| t.status.open()).count(), count(Status::InProgress), count(Status::Proposed), count(Status::Done))
+    (todos.iter().filter(|t| t.status.open()).count(), count(Status::InProgress), count(Status::Proposed), count(Status::Done) + book.left_from(board).counts(true).0)
 }
 
 fn policy_words(board: &todos::Board) -> &'static str {
@@ -671,13 +702,15 @@ fn boards(place: &Place, tree: bool, json: bool) -> Result<String> {
 
 /// `todo list`: open todos of the caller's group's boards (every board when
 /// it has none), `--board`, `--status`, `--type`, `--mine`; `--all`: every
-/// board and the done and canceled ones too.
+/// board and the done and canceled ones too, also those that left the book.
+/// `--find` looks at all of them.
 fn list(place: &Place, caller: &Caller, args: &Args) -> Result<String> {
     let book = &place.book;
     let json = args.json()?;
     let status = args.get("status").map(|s| parse_with(s, "status", &status_words(), Status::parse)).transpose()?;
     let kind = args.get("type").map(|t| parse_with(t, "type", &type_words(), TodoType::parse)).transpose()?;
     let level = args.get("level").map(|l| parse_with(l, "level", &level_words(), Level::parse)).transpose()?;
+    let find = args.get("find").map(str::to_lowercase);
     let (all, archived) = (args.flag("all"), args.flag("archived"));
     let (scope, what): (Option<Vec<String>>, String) = match args.get("board") {
         Some(text) => {
@@ -699,10 +732,11 @@ fn list(place: &Place, caller: &Caller, args: &Args) -> Result<String> {
         .filter(|t| scope.as_ref().is_none_or(|s| s.contains(&t.board)))
         .filter(|t| match status {
             Some(s) => t.status == s,
-            None => all || !t.status.closed(),
+            None => all || find.is_some() || !t.status.closed() || (archived && place.left.contains(&t.id)),
         })
         .filter(|t| kind.is_none_or(|k| t.kind == k) && level.is_none_or(|l| t.level == l))
-        .filter(|t| if archived { t.archived_ms.is_some() } else { all || t.archived_ms.is_none() })
+        .filter(|t| if archived { t.archived_ms.is_some() || place.left.contains(&t.id) } else { all || find.is_some() || t.archived_ms.is_none() })
+        .filter(|t| find.as_deref().is_none_or(|text| mentions(t, text)))
         .filter(|t| !args.flag("stuck") || book.is_stuck(t))
         .filter(|t| !args.flag("mine") || t.claimed_by.as_ref().is_some_and(|c| c.by.same(&me)))
         .collect();
@@ -724,6 +758,14 @@ fn list(place: &Place, caller: &Caller, args: &Args) -> Result<String> {
     out.extend(todos.iter().map(|t| line(book, t, many_boards || book.board(&t.board).is_some_and(|b| b.parent.is_some()))));
     Ok(out.join("\n"))
 }
+
+/// Whether a todo has `text` (small letters) in its id, its words, its links or its log.
+pub(crate) fn mentions(todo: &Todo, text: &str) -> bool {
+    let words = [&todo.id, &todo.title, &todo.body].into_iter().chain(&todo.labels).chain(todo.requested_by.iter().map(|r| &r.words)).chain(todo.verdict.iter().map(|v| &v.comment));
+    let more = todo.links.iter().flat_map(|l| [&l.target, &l.title]).chain(todo.proof.iter().map(|p| &p.target)).chain(todo.log.iter().map(|l| &l.text));
+    words.chain(more).any(|one| one.to_lowercase().contains(text))
+}
+
 /// `todo show ID`.
 fn show(place: &Place, id: &str, json: bool) -> Result<String> {
     let book = &place.book;
@@ -756,6 +798,9 @@ fn show(place: &Place, id: &str, json: bool) -> Result<String> {
     }
     if let Some(ms) = todo.archived_ms {
         facts.push(format!("archived {}", date(ms)));
+    }
+    if place.left.contains(&todo.id) {
+        facts.push("in the archive of closed todos (only to read)".into());
     }
     let mut out = vec![format!("{} · {}", todo.id, todo.title_for_agents()), format!("  {}", facts.join(" · "))];
     let chain: Vec<String> = book.chain(&todo.id).iter().rev().map(|t| format!("{} {}", t.level.word(), t.id)).collect();
@@ -1602,6 +1647,44 @@ mod tests {
         }
         // What the user wrote stays as it is.
         assert!(run(&home, &["show", "DEC-1"], &[], &[], &me).unwrap().contains("created by you"));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn what_left_the_book_is_still_found_shown_and_counted() {
+        let home = home();
+        let me = agent("s1");
+        let mut book = load(&home, "c1");
+        let you = Actor::human();
+        for (id, note) in [("DEC-002", "The table is in strings.md."), ("DEC-001", "It was a null pointer.")] {
+            book.apply(TodoOp::Note { id: id.into(), text: note.into() }, &you, &todos::Ctx::at(1)).unwrap();
+        }
+        for todo in book.todos.iter_mut().filter(|t| t.id != "DEC-003") {
+            (todo.status, todo.done_ms) = (Status::Done, Some(1));
+        }
+        // Something open that waited for one would keep it in the book.
+        book.todos.iter_mut().flat_map(|t| &mut t.relations).for_each(|r| r.kind = RelKind::Related);
+        let save = |book: &TodoBook| crate::paths::write_atomic(&book_path(&home, "c1"), serde_json::to_string(book).unwrap().as_bytes()).unwrap();
+        save(&book);
+        let read = |words: &[&str], options: &[(&str, &str)], flags: &[&str]| run(&home, words, options, flags, &me).unwrap();
+        let boards = read(&["boards"], &[], &["tree"]);
+        let shown = read(&["show", "DEC-002"], &[], &[]);
+        assert!(boards.contains("2 done") && shown.contains("The table is in strings.md."), "{boards}\n{shown}");
+        let left = book.leave(u64::MAX, &book.boards.iter().map(|b| b.id.clone()).collect());
+        assert_eq!(left.len(), 2);
+        save(&book);
+        let lines: Vec<String> = left.iter().map(|t| serde_json::to_string(t).unwrap()).collect();
+        // A crash cut the first write off; the next one wrote all of it.
+        std::fs::write(todos_dir(&home, "c1").join(LEFT), format!("{}\n{}\n", &lines[0][..40], lines.join("\n"))).unwrap();
+        assert_eq!(read(&["boards"], &[], &["tree"]), boards, "the counts stay");
+        let now = read(&["show", "dec-2"], &[], &[]);
+        assert_eq!(now.replace(" · in the archive of closed todos (only to read)", ""), shown, "all of it");
+        assert!(read(&["show", "DEC-003"], &[], &[]).contains("DEC-001 Crash on load (done)"), "a relation still has its words");
+        assert!(!read(&["list"], &[], &[]).contains("DEC-001"));
+        for (options, flags) in [(&[("find", "NULL pointer")][..], &[][..]), (&[("status", "done")], &[]), (&[], &["archived"]), (&[], &["all"])] {
+            assert!(read(&["list"], options, flags).contains("DEC-001  done"), "{options:?} {flags:?}");
+        }
+        assert!(run(&home, &["show", "DEC-009"], &[], &[], &me).is_err());
         let _ = std::fs::remove_dir_all(home);
     }
 

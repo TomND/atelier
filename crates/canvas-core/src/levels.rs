@@ -76,6 +76,8 @@ pub struct State {
     pub shown: Option<Level>,
     /// The GUI's scale of the last run (`None`: none is known).
     scale: Option<f32>,
+    /// The groups that rest, while a frame is made (`None`: between frames).
+    pub(crate) resting: Option<HashMap<String, u64>>,
 }
 
 /// Where the GUI opens a canvas from far whose exact scale nobody kept: just
@@ -92,7 +94,7 @@ impl State {
         if scale.is_some() && shown == Some(Level::Middle) && doc.ui.level_lock.is_none() {
             doc.view.zoom = doc.view.zoom.min(1);
         }
-        State { shown, scale }
+        State { shown, scale, resting: None }
     }
 }
 

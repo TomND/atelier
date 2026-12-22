@@ -144,3 +144,19 @@ pub enum Op {
     /// Copies an example factory (`works::examples`) into the folder of a group.
     Example { group: String, id: String },
 }
+
+impl Op {
+    /// What decides for the person or lets the factory do more: only a window
+    /// that the service knows may do it. To resume after a stop is one of these
+    /// too, but only the engine knows of the stop.
+    pub fn decides(&self) -> bool {
+        match self {
+            Op::Answer { .. } | Op::Approve { .. } | Op::Connect { .. } | Op::ConnectTask { .. } | Op::TakeOver { .. } | Op::Example { .. } => true,
+            Op::Offer { accept, .. } => *accept,
+            Op::Standing { act, .. } => matches!(act, StandingAct::Grant { .. }),
+            Op::Loop { act, .. } => *act == LoopAct::Up,
+            Op::Control { act, .. } => *act == ControlAct::EndEmergency,
+            _ => false,
+        }
+    }
+}

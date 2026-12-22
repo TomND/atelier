@@ -842,9 +842,15 @@ fn chip_models(app: &App, group: &crate::doc::Group, rect: WRect, title: &str, s
 /// `area`, plus stacks, hidden subsessions, effects and transitions.
 /// Registers the chips' click targets.
 pub fn canvas_model(app: &mut App, area: Rect) -> CanvasModel {
-    let far = app.settle_level() == crate::levels::Level::Far;
+    let level = app.settle_level();
+    let far = level == crate::levels::Level::Far;
+    // Known once a frame: what is folded and the cards both ask for it.
+    app.levels.resting = None;
+    app.levels.resting = (level != crate::levels::Level::Near).then(|| app.resting_groups(app.visual_now()));
     let frame = app.visual_frame();
     app.prepare_effects();
+    let cards = app.cards(app.visual_now());
+    app.levels.resting = None;
     let scale = app.scale_f();
     let origin = app.origin_f();
     let tick = app.tick;
@@ -858,7 +864,7 @@ pub fn canvas_model(app: &mut App, area: Rect) -> CanvasModel {
         scale,
         grid: !(matches!(app.drag, Some(Drag::Pan { moved: true, .. })) || app.pan_quiet_until.is_some() || app.glide.is_some()),
         groups: Vec::new(),
-        cards: app.cards(app.visual_now()),
+        cards,
         edges: Vec::new(),
         boxes: Vec::new(),
         loops: Vec::new(),

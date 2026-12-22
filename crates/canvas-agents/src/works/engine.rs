@@ -339,6 +339,17 @@ impl<H: Hands> Factory<H> {
         self.facts.clone()
     }
 
+    /// Whether the state has each run that lives: without that, no folder of a
+    /// run may be deleted.
+    pub fn knows_its_runs(&self) -> bool {
+        self.repaired && !self.lost && self.refused.is_none() && !self.others.values().any(open)
+    }
+
+    /// The runs that a line for a person names, each in quotes.
+    pub fn stray_ids(&self) -> String {
+        self.strays.keys().map(|id| format!(" \"{id}\"")).collect()
+    }
+
     /// For the next decision.
     pub fn act(&mut self, act: PersonAct) {
         self.acts.push(act);
@@ -1123,6 +1134,7 @@ mod tests {
         }
         assert!(world.log().iter().all(|line| line == "save failed"));
         assert_eq!(*t.factory.state(), before);
+        assert!(t.factory.knows_its_runs(), "old runs can go: that gives space");
         // What the person did is not lost.
         world.save_fails.set(false);
         t.tick();
@@ -1175,8 +1187,11 @@ mod tests {
     #[test]
     fn an_older_state_is_paused() {
         let world = World::default();
-        let factory = Factory::open(Path::new("x"), Loaded::Previous(KeeperState { version: STATE_VERSION, ..KeeperState::default() }, "cut".into()), "one", &world);
-        assert!(matches!(factory.state().engine, Course::Paused { .. }));
+        let mut factory = Factory::open(Path::new("x"), Loaded::Previous(KeeperState { version: STATE_VERSION, ..KeeperState::default() }, "cut".into()), "one", &world);
+        assert!(matches!(factory.state().engine, Course::Paused { .. }) && !factory.knows_its_runs());
+        let t = engine(&world);
+        assert!(!factory.tick(Ok(t.facts.clone()), &t.clock).health.is_empty());
+        assert!(factory.knows_its_runs(), "a line in Health does not stop the clean-up of old runs");
     }
 
     #[test]
@@ -1373,6 +1388,7 @@ mod tests {
         }
         assert_eq!(world.count("kill r40"), 0, "{:?}", world.log());
         assert!(matches!(t.factory.state().engine, Course::Paused { .. }));
+        assert!(!t.factory.knows_its_runs() && t.factory.stray_ids().contains("\"r40\""), "no folder is deleted");
         // A person's stop ends it.
         t.factory.act(PersonAct { id: "stop".into(), by: Actor::human(), act: Act::Control(ControlAct::StopNow) });
         for _ in 0..3 {

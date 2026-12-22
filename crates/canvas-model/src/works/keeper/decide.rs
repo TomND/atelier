@@ -89,7 +89,9 @@ impl<'a> Core<'a> {
         }
         self.repair = !start;
         self.s.version = STATE_VERSION;
-        self.s.seq += 1;
+        // Keys of effects have this number, and the todo book remembers them:
+        // a state that begins anew must not use one again.
+        self.s.seq = (self.s.seq + 1).max(self.c.wall_ms);
         self.time();
         self.outbox();
         self.sync_items();
@@ -125,7 +127,7 @@ impl<'a> Core<'a> {
         self.s.last_mono_ms = self.c.mono_ms;
         self.s.active_ms += passed;
         self.now = self.s.active_ms;
-        let known = self.f.runs.keys().chain(self.s.runs.keys()).map(|id| KeeperState::run_number(id)).max().unwrap_or(0);
+        let known = self.f.runs.keys().chain(self.s.runs.keys()).map(|id| KeeperState::run_number(id)).max().unwrap_or(0).max(self.f.last_run);
         self.s.next_run = self.s.next_run.max(known + 1);
         self.s.approved |= self.f.approved;
     }
@@ -138,7 +140,11 @@ impl<'a> Core<'a> {
             if !self.s.waits_for(key) {
                 continue;
             }
-            self.s.outbox.retain(|e| e.key != *key);
+            let refused = self.s.outbox.iter().position(|e| e.key == *key).map(|at| self.s.outbox.remove(at));
+            if let Some(Effect { what: what @ What::Steps { .. }, .. }) = refused {
+                self.refused_steps(key, what, why);
+                continue;
+            }
             for rec in self.s.items.values_mut() {
                 if rec.finished.as_ref() == Some(key) {
                     (rec.finished, rec.finished_lane) = (None, None);
@@ -150,6 +156,38 @@ impl<'a> Core<'a> {
                 }
             }
             self.alert(&format!("effect:{key}"), AlertKind::Wrong, format!("something could not be done: {why}"));
+        }
+    }
+
+    /// New steps that the todo book did not take: a plan or a finding is not
+    /// forgotten. They go out one time more with a key that is new for sure;
+    /// after that their parent waits for the person, who hears what is missing.
+    fn refused_steps(&mut self, key: &str, what: What, why: &str) {
+        const AGAIN: &str = ":again:";
+        let What::Steps { steps, .. } = &what else { return };
+        let next = (!key.contains(AGAIN)).then(|| format!("{key}{AGAIN}{}", self.s.seq));
+        for (n, step) in steps.iter().enumerate() {
+            let made = format!("{key}#{}", n + 1);
+            let settings = self.s.steps.remove(&made);
+            if let Some(next) = &next {
+                let new = format!("{next}#{}", n + 1);
+                self.s.items.values_mut().flat_map(|r| &mut r.after).filter(|a| **a == made).for_each(|a| *a = new.clone());
+                self.s.steps.extend(settings.map(|step| (new, step)));
+            } else if let Some(rec) = self.s.items.get_mut(&step.parent) {
+                // They were never there: they do not count for the one
+                // judgement of their request.
+                rec.steps = rec.steps.saturating_sub(1);
+                rec.had_steps &= rec.steps > 0;
+                rec.after.retain(|a| *a != made);
+                rec.aside = Some(super::cut(&format!("the todo book does not take its new steps: {why}"), 200));
+            }
+        }
+        match next {
+            Some(next) => self.effect(&next, what),
+            None => {
+                let titles = steps.iter().map(|s| super::cut(&s.title, 60)).collect::<Vec<_>>().join("; ");
+                self.alert(&format!("effect:{key}"), AlertKind::Wrong, format!("{} new steps are not in the todo book ({}): {why}", steps.len(), super::cut(&titles, 300)));
+            }
         }
     }
 
@@ -204,7 +242,7 @@ impl<'a> Core<'a> {
                 // It begins again, with what is known of it, and without the
                 // yes that it had.
                 (rec.settings, rec.aside, rec.hold, rec.not_before_ms) = (known.settings, known.aside, known.hold, known.not_before_ms);
-                (rec.hint, rec.seen) = (known.hint.unwrap_or_else(unknown_hint), known.seen);
+                (rec.hint, rec.seen, rec.thing, rec.no_step) = (known.hint.unwrap_or_else(unknown_hint), known.seen, known.thing, known.no_step);
             } else if new && !item.made_by.is_empty() {
                 // The Planner or a loop made it, and what it said of it is lost.
                 rec.hint = unknown_hint();
@@ -506,6 +544,7 @@ impl<'a> Core<'a> {
             let more = facts.file.more.budget.get(program).cloned().unwrap_or_default();
             let probe = self.s.budgets.get(program).and_then(|b| b.probe.clone());
             let lost = probe.is_some_and(|run| !self.s.runs.get(&run).is_some_and(|r| r.active()));
+            let runs = self.s.runs.values().filter(|r| r.active() && r.program == program).count() as u32;
             let budget = self.s.budgets.entry(program.to_owned()).or_default();
             if lost {
                 budget.probe = None;
@@ -513,9 +552,19 @@ impl<'a> Core<'a> {
             if let Some(sample) = facts.meters.get(program) {
                 budget.sample(sample.clone());
             }
-            budget.pace(&facts.file.base.budget, &more, self.c);
+            budget.pace(runs, &facts.file.base.budget, &more, self.c);
+            let silent = budget.silent_ms(self.c);
             if budget.hold.as_ref().is_some_and(|h| h.why == HoldWhy::Login) {
                 self.alert(&format!("login:{program}"), AlertKind::Login, format!("{program} is not signed in: sign in, and its work goes on"));
+            }
+            // One time, however long it lasts.
+            let fold = format!("meter:{program}");
+            if silent.is_some() {
+                if self.s.alerts.contains_key(&fold) {
+                    self.told(&fold);
+                } else {
+                    self.alert(&fold, AlertKind::Wrong, format!("the meter of {program} says nothing any more: the use is only an estimate until it answers again"));
+                }
             }
         }
     }
@@ -692,8 +741,12 @@ impl<'a> Core<'a> {
         for (id, wait) in waits {
             let limit = facts.file.more.limits.long_wait_ms;
             let Some(item) = self.item(id) else { continue };
+            // A pause for the even use of the budget is no trouble.
+            let rests = matches!(wait, Waits::Budget(..)) && !item.owner && self.s.items.get(id).and_then(|r| super::queue::chosen(&r.settings, &r.stage, &facts.file, &self.modes())).is_some_and(|with| self.rests(&with.program));
             let Some(rec) = self.s.items.get_mut(id) else { continue };
-            if wait.for_a_place() {
+            if rests {
+                (rec.queued_ms, rec.long_told_ms) = (None, None);
+            } else if wait.for_a_place() {
                 rec.queued_ms.get_or_insert(self.c.wall_ms);
             }
             let theirs = matches!(wait, Waits::Running | Waits::Hold(_) | Waits::Aside(_) | Waits::NeedsAnswer | Waits::Verdict | Waits::Book | Waits::Time(_));
@@ -723,7 +776,7 @@ impl<'a> Core<'a> {
         }
         (self.s.planner.empty_queue, self.s.planner.free_place) = (plannable && moves == 0, plannable && !free.is_empty());
         let old = std::mem::take(&mut self.s.slow.free_since);
-        if !halted && idle {
+        if !halted && idle && !self.plans_rest() {
             self.s.slow.free_since = free.into_iter().map(|id| (id.clone(), old.get(&id).copied().unwrap_or(now))).collect();
         }
         if !halted
@@ -757,6 +810,15 @@ impl<'a> Core<'a> {
             let what = What::Alert { fold: fold.to_owned(), kind, text: rec.text.clone() };
             let key = format!("alert:{fold}:{}", self.s.seq);
             self.effect(&key, what);
+        }
+    }
+
+    /// The trouble of an alert is still there, and nothing more is to say.
+    fn told(&mut self, fold: &str) {
+        self.raised.insert(fold.to_owned());
+        let now = self.c.wall_ms;
+        if let Some(rec) = self.s.alerts.get_mut(fold) {
+            (rec.told_ms, rec.on) = (now, true);
         }
     }
 
@@ -920,7 +982,8 @@ pub(super) fn new_stage(rec: &mut ItemRec) {
 pub(super) fn again(rec: &mut ItemRec, item: &WorkItem, facts: &Facts, why: &str) {
     new_stage(rec);
     (rec.finished, rec.finished_lane, rec.asked, rec.blocked) = (None, None, None, None);
-    (rec.yes, rec.used) = (None, None);
+    (rec.yes, rec.used, rec.accepted) = (None, None, None);
+    (rec.steps, rec.steps_before) = (0, item.closed_steps);
     rec.changed.clear();
     rec.passed.clear();
     rec.planned = None;

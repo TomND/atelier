@@ -116,12 +116,19 @@ The runner reserves 4 KiB for the result when it claims, writes the result over 
 | "Long work" in live mode | stages and loops with `long: true` |
 | "Extra places" in live mode | `live.extra`, default 1, only for owner steps |
 | One limit for several stages | `pools`: at most `limit` runs in all its `stages` together, whatever the mix. The budget places cannot say this (they count an agent program with its loops, and give the owner one more), and a resource has one user. Each stage keeps its own `limit`. Care work is outside, live work gets `live.extra`, as for a stage. The places go in the order of work, so a step keeps its turn in every stage. The last place (or each second turn, with one place) stays for a goal when a goal's step in any of the stages waits only for the pool and no goal works in it |
+| Work that must not wait for a budget place | `stages[].places: false`, approved with the stage's limit. Its runs do not count in the `places` of the mode and wait for none. The stage's limit, its resources, its pools, the start limits, the reserve, a hold and a limit message stay; in the slow mode it is counted as other work |
+| A pause for the even use (`slow: { places: 0 }`) | new work of the factory waits "for the even use of the week, and goes on at about" a time. The person's work, live work and steps that ignore the slow mode start; the Planner reads only the person's requests and questions. It is no trouble: no alert for a long wait or for free places |
+| The person's place | one run of the person's work, and `live.extra` runs of live work, need none of the mode's places: they do not wait for runs that began before the mode changed. The stage's limit, pools, resources, start limits, a hold and a limit message stay |
+| A silent meter | an estimate takes the place of the samples: the last one, and for each run that worked since then what runs cost by the samples, with 10 % more. Without a measured price a run counts as an expensive one: 1.75 times the even use of the window (1 % of a week in an hour), and it is not cheaper before the measured time says it also with the one percent that a meter hides when it rounds down. For 3 hours of a week a small sample does not make runs expensive. The slow mode begins and ends by the same line; at the cap of the estimate only the person's work starts. After 12 hours the person hears of it, one time |
 | "Early level", "fast fall" of a guard | early: 1.5 × the floor; fast fall: the floor would be reached in 10 minutes at the speed of the last 5 |
 | Return from a guard | above the early level for 2 minutes |
 | Result `partial` | same item, same stage, continued conversation. 3 in a row without a new proof count as a try |
 | Result `blocked` | the reason is shown and goes to the Planner, once for each reason |
 | Result `deferred` | held for 30 minutes or the named time `until_ms` (at most 24 h); no try and no failure, for a loop too, which keeps its freedom. 8 times in a row, or 3 days: a question about the step, an alert about the loop |
 | How often one action is asked about | once. A yes is for the text, the limits, the action and the pull request (its head, its branch, its failed checks), and holds over tries, new plans and restarts until the action has happened: its end is then no question. When one of them changes, one new question says what changed. What nobody can read is no change. A standing approval asks nothing, also not at the end |
+| A request with one step | is judged once. What its step did is shown with the request; an answer about a hard limit of the step, or a yes to its start, says that it is for the request too |
+| The Planner finds no step for a request | the todo book says whether it had steps: then it goes to the person's review. Else one question for each text; when the Planner finds none again, the request itself goes to review |
+| More requests than a plan has steps | `planner.steps`, default 12. The rest waits for the next plan without a question; after 3 full plans without a step for it, it counts as one without a step |
 | Pace of the budget | an even line from nothing at the reset to the cap at the next one. Slow: the use is before it by more than 7 % of the window at its start, going to nothing at its end, or the cap comes before the next samples; back at half of that, two samples in a row |
 | "Long wait" | 24 h (`limits.long_wait`), counted from the first entry into the queue; a retry and a restart do not reset it |
 | Samples of usage | an approved `meter` program prints `{"used": 0.42, "resets_ms": …}`; a sample is old after 15 minutes. No meter: "usage unknown", the reserve cannot be kept, and only a limit message stops work |
@@ -1362,6 +1369,7 @@ planner:                            # new; a text is short for { agent: <text> }
   every: 2h                         # interval; default 2h
   min_gap: 2m                       # default 2m; the back-off doubles it up to 2h
   limit: 10m                        # default 10m
+  steps: 12                         # P  steps of one plan, 1 to 100; the rest comes in the next plan; default 12
 
 stages:                             # default: one stage "work" with the first agent, limit 1
   - id: build                       # letters, digits, "-"; mandatory
@@ -1374,6 +1382,8 @@ stages:                             # default: one stage "work" with the first a
     check: { program: [python, tools/look.py, "{run}"], limit: 1m }   # P  new  flags a run; default: none
     uses: [screen]                  # new  one-user resources; default: none
     long: false                     # new  waits in live mode; default false
+    places: true                    # P  new  false: its runs take no place of the budget's mode (`places`), because a thing
+                                    # with one user limits them already; Slow, the reserve and the start limits stay; default true
     model: sonnet                   # new  one of the agent's `models`
     effort: high                    # new  one of the agent's `efforts`
   - { id: check, name: Check, agent: builder, checks: build }   # checks: the stage whose work it checks
@@ -1413,6 +1423,10 @@ budget:
       meter: { program: [python, tools/usage.py], limit: 10s }   # P  prints {"used": 0.42, "resets_ms": 0}
       cap: 0.9                      # no work of the factory above this share; default 1 - reserve
       modes:                        # normal, turbo, slow; default: all places, 1 place in slow
+                                    # slow is the brake for an even use of the week. Choose `places: 0` when one run alone
+                                    # uses more than the week has (more than about 0.6 % an hour): then it pauses for some
+                                    # hours each time and the last days have budget too. With 1 it never stops, and the
+                                    # budget can end early. Your own work and live work start in both cases
         slow: { places: 1, planner_every: 4h, model: sonnet }
 
 live: { for: 45m, extra: 1 }        # new  default 45m and 1

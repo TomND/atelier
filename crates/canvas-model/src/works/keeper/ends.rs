@@ -19,6 +19,11 @@ use super::{HOUR, MIN, SECOND, loops, resources};
 pub(super) const NO_YES: &str = "you took your yes back while it worked";
 /// The same when what the yes was for became another thing.
 pub(super) const CHANGED: &str = "it was stopped while it worked";
+/// How a question says that its answer is also for the request of the step.
+pub(super) const ONLY_START: &str = " It is the only step of your request, so your yes ends the request too when this has happened.";
+pub(super) const ONLY_END: &str = " It is the only step of your request, so \"Accept\" is for the request too.";
+/// So many full plans without a step for a request: then it has none.
+const LEFT_OUT: u32 = 3;
 /// A continued conversation that fails so early did not continue.
 const EARLY_MS: u64 = 60 * SECOND;
 /// Partial results in a row without a new proof, and in all: then it is a try.
@@ -40,7 +45,7 @@ const FAILS: u32 = 3;
 /// A runner that did not come after so many starts gives its place back.
 pub(super) const MAX_ASKED_AGAIN: u32 = 4;
 
-impl Core<'_> {
+impl<'a> Core<'a> {
     /// A run is over, whoever says it.
     pub fn end_run(&mut self, id: &str, outcome: Outcome, report: Option<&Report>, flags: &[String]) {
         let now = self.now;
@@ -431,12 +436,34 @@ impl Core<'_> {
         if happened {
             lane = Lane::Do;
         }
-        let (said, proofs) = (super::cut(&rec.said, 300), rec.proofs.clone());
+        let (said, proofs, yes_ends) = (super::cut(&rec.said, 300), rec.proofs.clone(), rec.yes.is_some() && rec.yes_ends);
+        let (kind, limits) = (rec.hint.kind.clone(), !stakes(&[&all], &rec.seen, approval).is_empty());
+        // The person judges the request: its only step is not judged before.
+        let request = self.only_step(todo);
+        let mut only = "";
+        if let Some(request) = request {
+            if happened {
+                if yes_ends {
+                    self.accepted(request);
+                }
+            } else if matches!(lane, Lane::Ask | Lane::Unknown) && limits {
+                only = ONLY_END;
+            }
+            if only.is_empty() && let Some(rec) = self.s.items.get_mut(&request.id) {
+                (rec.said, rec.proofs) = (said.clone(), proofs.clone());
+                rec.judge_why = if happened || lane == Lane::Show { String::new() } else { why.clone() };
+                if lane == Lane::Show {
+                    // Its verdict teaches about this kind of work.
+                    rec.hint.kind = kind;
+                }
+                lane = Lane::Do;
+            }
+        }
         let title = super::cut(&todo.title, 90);
         let key = match lane {
             Lane::Do => self.close(todo, said),
             Lane::Ask | Lane::Unknown => {
-                let new = NewAsk { kind: AskKind::Decide, title: format!("{title}: is this right?"), reason: format!("{said}\n\nYou decide, because {why}."), choices: vec!["Accept".into(), "Not right".into(), "Cancel it".into()], no_answer: "It waits.".into(), todo: item.to_owned(), proof: proofs.into_iter().rev().take(20).collect(), ..NewAsk::default() };
+                let new = NewAsk { kind: AskKind::Decide, title: format!("{title}: is this right?"), reason: format!("{said}\n\nYou decide, because {why}.{only}"), choices: vec!["Accept".into(), "Not right".into(), "Cancel it".into()], no_answer: "It waits.".into(), todo: item.to_owned(), proof: proofs.into_iter().rev().take(20).collect(), ..NewAsk::default() };
                 self.ask_item(AskWhy::Finished, item, new)
             }
             Lane::Show => self.submit(item, said),
@@ -445,6 +472,21 @@ impl Core<'_> {
             (rec.finished, rec.finished_lane) = (Some(key), Some(if lane == Lane::Unknown { Lane::Ask } else { lane }));
         }
         planner::add(&mut self.s.planner, PlanWhy::Result(item.to_owned()));
+    }
+
+    /// The request of a step, when it never had another step.
+    pub fn only_step(&self, step: &WorkItem) -> Option<&'a WorkItem> {
+        let request = self.item(step.parent.as_deref()?).filter(|i| i.level == Level::Request && !i.in_review)?;
+        let rec = self.s.items.get(&request.id).filter(|r| r.finished.is_none())?;
+        let alone = !self.f.items.iter().any(|i| i.id != step.id && i.parent.as_ref() == Some(&request.id));
+        (alone && rec.steps.max(request.closed_steps.saturating_sub(rec.steps_before) + 1) == 1).then_some(request)
+    }
+
+    /// A person's answer about the only step was for its request too.
+    pub fn accepted(&mut self, request: &WorkItem) {
+        if let Some(rec) = self.s.items.get_mut(&request.id) {
+            rec.accepted = Some(request.text_hash.clone());
+        }
     }
 
     /// The Keeper closes a step itself.
@@ -503,12 +545,16 @@ impl Core<'_> {
             let unit = self.item(&step.parent).is_some_and(planner::is_unit);
             if let Some(rec) = self.s.items.get_mut(&step.parent) {
                 rec.had_steps |= unit;
+                rec.steps += u32::from(unit);
+                // What a person accepted was not all.
+                rec.accepted = None;
                 if !unit {
                     // The step goes on when what was made for it is there.
                     rec.after.push(format!("{key}#{}", n + 1));
                 }
             }
         }
+        let full = report.steps.len() >= facts.file.more.planner.steps as usize;
         for why in &run.whys {
             let Some(item) = why.item().and_then(|i| self.item(i)) else { continue };
             let mine = steps.iter().any(|s| s.parent == item.id);
@@ -516,17 +562,41 @@ impl Core<'_> {
             match why {
                 PlanWhy::Again(_) | PlanWhy::Blocked(_) | PlanWhy::BadNeed(_) => rec.planning = false,
                 PlanWhy::Request(_) => {
-                    rec.planned = Some(item.text_hash.clone());
-                    if mine || item.open_steps > 0 || rec.finished.is_some() || item.in_review {
+                    let quiet = mine || item.open_steps > 0 || rec.finished.is_some() || item.in_review;
+                    if full && !quiet && rec.left_out < LEFT_OUT {
+                        // There was no room for it: it stays a reason.
+                        rec.left_out += 1;
                         continue;
                     }
-                    if rec.had_steps {
-                        // All its steps are closed, and nothing is missing.
-                        let key = self.submit(&item.id, "Every step is done.".into());
+                    (rec.planned, rec.left_out) = (Some(item.text_hash.clone()), 0);
+                    if quiet {
+                        continue;
+                    }
+                    // The book knows it too, when the state was lost.
+                    let had = rec.had_steps || item.closed_steps > 0 || facts.judged.iter().any(|i| i.parent.as_ref() == Some(&item.id));
+                    let hash = Some(item.text_hash.clone());
+                    if rec.accepted == hash && rec.steps.max(item.closed_steps.saturating_sub(rec.steps_before)) == 1 {
+                        // The person accepted all that was done for it.
+                        let key = format!("accepted:{}:{}", item.id, self.s.seq);
+                        (rec.finished, rec.finished_lane) = (Some(key.clone()), Some(Lane::Do));
+                        let note = Some(super::cut(&format!("You accepted its only step: {}", rec.said), 400));
+                        self.effect(&key, What::Todo(vec![TodoOp::Done { id: item.id.clone(), note, proof: Vec::new() }]));
+                    } else if had || rec.no_step == hash {
+                        // All its steps are closed and nothing is missing; or
+                        // the person knows already that it has no step.
+                        let said = if !had {
+                            format!("The Planner looked again and found no step: {}", super::cut(&report.line, 300))
+                        } else if rec.steps == 1 && !rec.said.is_empty() {
+                            format!("{}{}", rec.said, if rec.judge_why.is_empty() { String::new() } else { format!("\n\nYou decide, because {}.", rec.judge_why) })
+                        } else {
+                            "Every step is done.".into()
+                        };
+                        let key = self.submit(&item.id, said);
                         if let Some(rec) = self.s.items.get_mut(&item.id) {
                             (rec.finished, rec.finished_lane) = (Some(key), Some(Lane::Show));
                         }
                     } else {
+                        rec.no_step = hash;
                         let new = NewAsk { kind: AskKind::Decide, title: format!("{}: the Planner found no step", super::cut(&item.title, 80)), reason: report.line.clone(), choices: vec!["Plan it again".into(), "Put aside".into(), "Cancel it".into()], no_answer: "It waits.".into(), undo: true, todo: item.id.clone(), ..NewAsk::default() };
                         self.ask_item(AskWhy::Empty, &item.id, new);
                     }

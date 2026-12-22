@@ -8,7 +8,9 @@
 //!   histories (M subagents each; 30 busy ones append events every 50 ms,
 //!   spawn subagents and ask permission) while the GUI idles, pans and fits;
 //! - `--perf-canvas FILE` (or `synthetic`, or `factory`: with 5,000 runs): panning a copy of a canvas file at 100, 50 and 25 %
-//!   (`synthetic` writes a realistic 94-session canvas first);
+//!   (`synthetic` writes a realistic 94-session canvas first; `folders` gives
+//!   three of its groups a folder, and `examples` makes these three the example
+//!   factories, connected in the service);
 //! - `--burn N`: keystroke → present while N CPU-burning background sessions
 //!   run, with and without the service's priority manager.
 
@@ -27,6 +29,9 @@ use crate::client::doc::{Doc, GRID_X, GRID_Y, Group, Node, NodeKind, Store};
 use crate::paths::Instance;
 use crate::protocol::{ClientMsg, LaunchKind, ServiceMsg};
 use crate::selftest::{GuiDriver, Ui};
+
+#[path = "gui_bench_examples.rs"]
+mod examples;
 
 /// Which measurement to run.
 pub enum Probe {
@@ -278,6 +283,7 @@ fn measure(instance: &Instance, root: &Path, options: &Options) -> Result<Value>
     let after = perf(&ui, false)?;
     let cpu = after["cpu_ms"].as_u64().unwrap_or(0).saturating_sub(before["cpu_ms"].as_u64().unwrap_or(0));
     let idle_cpu = cpu as f64 / idle_for.as_millis() as f64 * 100.0;
+    let service_mb = service_mb(instance);
     ui.request(json!({ "cmd": "quit" }))?;
     let _ = ui.wait_exit(Duration::from_secs(10));
     for i in 0..9 {
@@ -307,6 +313,7 @@ fn measure(instance: &Instance, root: &Path, options: &Options) -> Result<Value>
         "input_to_present_ms": p(&typing, "input_ms"),
         "idle_10_live_sessions": { "cpu_percent_of_one_core": (idle_cpu * 100.0).round() / 100.0, "seconds": idle_for.as_secs(), "frames": after["perf"]["presented"].as_u64().unwrap_or(0).saturating_sub(before["perf"]["presented"].as_u64().unwrap_or(0)) },
         "private_mb_4_tiles_1300_boxes": private_mb,
+        "at_rest": { "window_mb": after["private_mb"], "service_mb": service_mb },
         "service_rtt_ms": p(&typing, "rtt_ms"),
     }))
 }
@@ -406,6 +413,13 @@ fn pan(ui: &GuiDriver, duration: Duration) -> Result<Value> {
     }
     ui.request(json!({ "cmd": "mouse", "kind": "up", "button": "middle", "x": cx, "y": cy }))?;
     perf(ui, false)
+}
+
+/// Private memory of the service.
+fn service_mb(instance: &Instance) -> Option<f64> {
+    let info: Value = serde_json::from_slice(&std::fs::read(instance.home.join("reports").join("service.json")).ok()?).ok()?;
+    let usage = canvas_sys::process::process_usage(Some(info["pid"].as_u64()? as u32));
+    (usage.private > 0).then_some((usage.private as f64 / 1_048_576.0 * 10.0).round() / 10.0)
 }
 
 fn boxes(ui: &GuiDriver) -> usize {
@@ -610,6 +624,21 @@ fn perf_canvas(instance: &Instance, root: &Path, options: &Options, file: &str) 
     } else if file == "factory" {
         Store::open(&canvas)?.save(&synthetic_canvas())?;
         "synthetic, its first group a factory with 5,000 runs".to_owned()
+    } else if file == "folders" || file == "examples" {
+        let mut doc = synthetic_canvas();
+        doc.canvas_id = Some("c0000000-0000-0000-0000-00000000bec4".into());
+        for (group, name) in doc.groups.iter_mut().zip(["software", "todo-bot", "notes-digest"]) {
+            let folder = root.join("factories").join(name);
+            std::fs::create_dir_all(&folder)?;
+            group.folder = Some(folder.to_string_lossy().into_owned());
+        }
+        Store::open(&canvas)?.save(&doc)?;
+        if file == "examples" {
+            examples::connect(instance, root, &doc)?;
+            "synthetic, three groups with the example factories at work".to_owned()
+        } else {
+            "synthetic, three groups with a folder".to_owned()
+        }
     } else {
         std::fs::copy(file, &canvas).with_context(|| format!("cannot copy {file}"))?;
         file.to_owned()
@@ -624,6 +653,10 @@ fn perf_canvas(instance: &Instance, root: &Path, options: &Options, file: &str) 
     while boxes(&ui) == 0 {
         anyhow::ensure!(Instant::now() < deadline, "the canvas did not show any box");
         std::thread::sleep(Duration::from_millis(200));
+    }
+    if file == "examples" || file == "folders" {
+        // The window tells the service its groups, and the page comes back.
+        std::thread::sleep(Duration::from_secs(5));
     }
     if file == "factory" {
         let answer = ui.request(json!({ "cmd": "works", "page": synthetic_page() }))?;
@@ -647,9 +680,23 @@ fn perf_canvas(instance: &Instance, root: &Path, options: &Options, file: &str) 
         let mut summary = frames(&panned);
         summary["scale"] = json!(scale(&ui));
         summary["boxes_in_model"] = json!(boxes(&ui));
+        // What stands for a group's boxes (none before there were tiles).
+        let tree = ui.request(json!({ "cmd": "tree" }))?;
+        let cards = tree["tree"]["canvas"]["cards"].as_array().cloned().unwrap_or_default();
+        let frames = cards.iter().filter(|card| card["kind"] == "Frame").count();
+        anyhow::ensure!(file != "examples" || label != "50" || frames > 0, "no factory in the window: {cards:?}");
+        summary["cards"] = json!(cards.len());
+        summary["factory_frames"] = json!(frames);
         zooms.insert(format!("zoom_{label}"), summary);
         ui.screenshot(&format!("perf-canvas-{label}"))?;
     }
+    eprintln!("at rest…");
+    std::thread::sleep(Duration::from_secs(3));
+    let before = perf(&ui, true)?;
+    let rested = Instant::now();
+    std::thread::sleep(Duration::from_secs(10));
+    let after = perf(&ui, false)?;
+    let rest = json!({ "window_mb": after["private_mb"], "service_mb": service_mb(instance), "frames": after["perf"]["presented"], "cpu_percent_of_one_core": cpu_percent(&before, &after, rested.elapsed()) });
     ui.request(json!({ "cmd": "quit" }))?;
     let _ = ui.wait_exit(Duration::from_secs(10));
     Ok(json!({
@@ -661,6 +708,7 @@ fn perf_canvas(instance: &Instance, root: &Path, options: &Options, file: &str) 
         "groups": doc.groups.len(),
         "window_cells": format!("{}x{}", size.0, size.1),
         "panning": zooms,
+        "at_rest": rest,
     }))
 }
 

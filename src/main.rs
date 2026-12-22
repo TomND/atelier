@@ -25,6 +25,7 @@ mod standin;
 mod test_shell;
 mod vm_cli;
 mod vm_lane;
+mod update_probe;
 mod vm_probe;
 mod vm_real;
 mod vm_soak;
@@ -93,9 +94,10 @@ USAGE
                                         panning, keystroke to present, idle CPU and memory (over its test hooks)
   atelier bench --client gui --stress [--sessions N --agents M]
                                         N live sessions from busy synthetic histories (M subagents each)
-  atelier bench --client gui --perf-canvas FILE|synthetic|factory
+  atelier bench --client gui --perf-canvas FILE|synthetic|factory|folders|examples
                                         panning a copy of a canvas file at 100, 50 and 25 % (factory: the
-                                        synthetic one with a factory of 5,000 runs)
+                                        synthetic one with a factory of 5,000 runs; examples: with the three
+                                        example factories, folders: the same groups without them)
   atelier bench --client gui --effects   CPU and frame rate with effects in view, out of view, cleared
   atelier bench --client gui --loops     CPU and frame rate with looping sessions in view, panning, out of view, reduced motion
   atelier bench --client gui --pulse     CPU and frame rate of the working glow: nothing working, one and five sessions
@@ -127,6 +129,7 @@ USAGE
   atelier selftest automations  apply, run, a scheduled run, report, enable, drift, import and
                                         remove of a probe task on this machine's scheduler (not Windows)
   atelier selftest watch                the watch entry of the factories on the real scheduler (GitHub machines only)
+  atelier selftest update --part files|names|package    an update from an older version and the way back (GitHub machines only)
   atelier selftest --remote paired
                                         pairing, a Dev Tunnel stand-in, the canvas through it, drops,
                                         a killed tunnel child, revocation, wrong secrets
@@ -1031,6 +1034,7 @@ fn real_main() -> Result<()> {
         }
         ["selftest", "automations"] => automations_probe::run(),
         ["selftest", "watch"] => watch_probe::run(),
+        ["selftest", "update"] => update_probe::run(&option("part").context("--part files, names or package")?, option("old").map(PathBuf::from), option("app").map(PathBuf::from), option("install").map(PathBuf::from)),
         ["selftest", "vm"] if flag("soak") => vm_soak::run(option("minutes").as_deref().map(str::parse).transpose().context("--minutes takes a number")?.unwrap_or(20)),
         ["selftest", "vm"] if flag("real") => vm_real::run(&instance, flag("dry-run"), option("agent").as_deref().unwrap_or("copilot"), option("json").as_deref().map(Path::new)),
         ["selftest", "vm"] => vm_probe::run(&std::env::current_exe()?),

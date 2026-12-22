@@ -653,7 +653,7 @@ atelier todo prime                                              the group's todo
 ```
 
 The bus lives in `~/.atelier/bus/` (`inbox/`, `routing.json`,
-`state.json`, `log.jsonl`). The service keeps running while passive sessions
+`state.json`, `log.jsonl`, moved to `log.jsonl.old` beyond 5 MB). The service keeps running while passive sessions
 have schedules or pending work.
 
 ## Canvas-wide passive agents and skills
@@ -1167,6 +1167,22 @@ get the book with the service's bus snapshot.
 - **The archive**: a step in backlog or todo that nobody touched for 14 days,
   and that no open todo waits for, leaves the lists. It stays in the book and in the search, and any change
   brings it back; `todo list --archived` shows them.
+- **What a factory closed** goes to an archive file 14 days after its last
+  change, only from the boards of a group with a factory: a factory closes
+  hundreds of steps, and every window gets the whole book. Nothing is deleted:
+  `todo show ID`, `todo list --archived` and `todo list --find TEXT` read it
+  with every word, all counts include it, and an id is never used again. A
+  request goes with all its steps. Goals, todos linked to a ticket, and what
+  something open waits for stay in the book. The 14 days are fixed.
+- **To read the archive in a window**: the sidebar's *▣ ARCHIVE* looks in it for
+  the text of the filter, only when you ask, the newest first and a page at a
+  time. A todo of it opens with every word, link and log line, marked
+  *▣ Archived · only to read*.
+- **Open again** (that button, `O` on its row in the sidebar, or `todo reopen ID
+  --as-me`) brings it back with all that left with it: the same ids, relations
+  and counts, and a line in its log. Only you can do it. No work starts by
+  itself: it is blocked until you press *Let work start* (or `todo update ID
+  --blocked none --as-me`). The archive file keeps its lines.
 - **An older book** (from before goals and requests) is migrated when the
   service first reads it: first a copy, `book.v1.<date>.json` next to
   `book.json`, read back and compared, and only then the change. Without a
@@ -1810,6 +1826,12 @@ automations apply --yes` (renames the `CopilotCanvas-Tunnel` task) and pair
 again only if `doctor` says so. On a Mac: replace *Copilot Canvas.app* with
 *Atelier.app*, open it, then `atelier automations apply --yes` and, if the
 service starts at login, `atelier service install`.
+
+Programs that still name `~/.copilot-canvas` work too: the folder keeps the
+deprecated command in `cli`, and as a home (`--home`, the variable) it means
+`~/.atelier`. Before each update the new version copies its files to
+`~/.atelier/backups`; the way back to an older version is in
+docs/DEVELOPMENT.md (*Back to an older version*).
 <!-- rename:keep-end -->
 
 ## Limitations

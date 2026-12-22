@@ -2,6 +2,7 @@
 //! todos in review, stale claims), READY (of the boards linked to the group
 //! viewed last, else all), CLAIMED BY SESSIONS and the BOARDS tree with
 //! `+ New board`; the `/` filter and the type filter apply to every list.
+//! Below them, on request, what left the boards for the archive.
 
 use canvas_model::todos::{Need, Status, Todo, TodoBook};
 use ratatui::buffer::Buffer;
@@ -10,7 +11,7 @@ use ratatui::style::{Color, Style};
 
 use super::book::{self, book, type_color, type_glyph};
 use super::canvas::filter;
-use super::{Action, Hit};
+use super::{Action, Hit, archive};
 use crate::app::{App, Focus};
 use crate::dialogs::Hit as AppHit;
 use crate::input::{KeyCode, KeyEvent, Modifiers, MouseEventKind};
@@ -27,13 +28,17 @@ pub(crate) enum Row {
     Session { id: String, name: String, working: bool },
     Board { id: String, depth: u16 },
     NewBoard,
+    /// A todo of the archive.
+    Closed { id: String, title: String },
+    /// Looks in the archive, or for more of it.
+    Archive(&'static str),
     /// A dim line ("Nothing waits for you.").
     Note(String),
 }
 
 impl Row {
     fn selectable(&self) -> bool {
-        matches!(self, Row::Todo { .. } | Row::Board { .. } | Row::NewBoard | Row::Session { .. })
+        matches!(self, Row::Todo { .. } | Row::Board { .. } | Row::NewBoard | Row::Session { .. } | Row::Closed { .. } | Row::Archive(_))
     }
 }
 
@@ -107,6 +112,7 @@ pub(crate) fn rows(app: &App, book: &TodoBook) -> Vec<Row> {
         }
     }
     rows.push(Row::NewBoard);
+    archive_rows(app, book, &mut rows);
     // A blank line before every section but the first.
     let mut out = Vec::with_capacity(rows.len() + 3);
     for row in rows {
@@ -116,6 +122,29 @@ pub(crate) fn rows(app: &App, book: &TodoBook) -> Vec<Row> {
         out.push(row);
     }
     out
+}
+
+/// The archive: a row that looks in it for the text of the filter, then what
+/// it found. What is on the boards again does not show here.
+fn archive_rows(app: &App, book: &TodoBook, rows: &mut Vec<Row>) {
+    let count = archive::count(book);
+    if count == 0 {
+        return;
+    }
+    rows.push(Row::Head { text: format!("{} ARCHIVE", archive::GLYPH), count, gold: false });
+    let Some(search) = archive::search(app) else {
+        return rows.push(Row::Archive(if app.tasks.filter.text.trim().is_empty() { "Look in the archive" } else { "Also in the archive" }));
+    };
+    let found = search.todos.iter().filter(|t| book.todo(&t.id).is_none() && app.tasks.kind.is_none_or(|k| k == t.kind));
+    let before = rows.len();
+    rows.extend(found.map(|t| Row::Closed { id: t.id.clone(), title: t.title.clone() }));
+    match &search.page {
+        archive::Got::Asked => rows.push(Row::Note("Looking in the archive…".into())),
+        archive::Got::Failed(why) => rows.extend([Row::Note(format!("⚠ {why}")), Row::Archive("Try again")]),
+        archive::Got::Here(Some(_)) => rows.push(Row::Archive("Look further back")),
+        archive::Got::Here(None) if rows.len() == before => rows.push(Row::Note("Nothing in the archive.".into())),
+        archive::Got::Here(None) => {}
+    }
 }
 
 /// The selectable rows' indexes.
@@ -231,6 +260,16 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
                 put(buf, x + 1, y, "+ New board", bold(ACCENT).bg(bg), area);
                 hits.push((rect, Hit::Do(Action::NewBoard)));
             }
+            Row::Closed { id, title } => {
+                let cx = put(buf, x + 1, y, archive::GLYPH, fg(GRAY).bg(bg), area) + 1;
+                let cx = put(buf, cx, y, id, bold(GRAY).bg(bg), area) + 1;
+                put(buf, cx, y, &truncate(title, (x + w - cx).max(0) as usize), if Some(i) == lit { text_style } else { fg(MUTED).bg(bg) }, area);
+                hits.push((rect, Hit::Todo(id.clone())));
+            }
+            Row::Archive(label) => {
+                put(buf, x + 1, y, &format!("{label}…"), bold(ACCENT).bg(bg), area);
+                hits.push((rect, Hit::Do(Action::Archive)));
+            }
             Row::Note(text) => {
                 put(buf, x + 1, y, &truncate(text, (w - 1).max(0) as usize), fg(MUTED).bg(bg), area);
             }
@@ -253,7 +292,8 @@ pub fn follow(app: &mut App, y: u16) {
 /// Opens what a row stands for.
 fn activate(app: &mut App, row: &Row) {
     match row {
-        Row::Todo { id, .. } => super::flows::show_todo(app, id, true),
+        Row::Todo { id, .. } | Row::Closed { id, .. } => super::flows::show_todo(app, id, true),
+        Row::Archive(_) => super::flows::run(app, Action::Archive),
         Row::Board { id, .. } => super::flows::show_board(app, id),
         Row::NewBoard => super::flows::run(app, Action::NewBoard),
         Row::Session { id, .. } => super::flows::run(app, Action::ViewSession(id.clone())),
@@ -286,6 +326,10 @@ pub fn key(app: &mut App, key: KeyEvent) -> bool {
             None => return false,
         },
         KeyCode::Char('/') => app.tasks.filter_active = true,
+        KeyCode::Char('o' | 'O') => {
+            let Some(Row::Closed { id, .. }) = row else { return false };
+            super::flows::run(app, Action::OpenAgain(id));
+        }
         KeyCode::Char('t' | 'T') => {
             let all = canvas_model::todos::TodoType::ALL;
             app.tasks.kind = match app.tasks.kind.and_then(|k| all.iter().position(|x| *x == k)) {

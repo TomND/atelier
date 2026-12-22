@@ -10,7 +10,7 @@ use crate::works::{AskKind, Lane, NewAsk};
 
 use super::budget::{HoldRec, HoldWhy};
 use super::decide::unknown_hint;
-use super::lanes::{LaneHint, Seen};
+use super::lanes::{LaneHint, Seen, Thing};
 use super::queue::{Hold, ItemRec, order};
 use super::state::{Action, AlertRec, AskWhy, AskedRec, Engine, Facts, KeeperState, What};
 use super::talk::StepSettings;
@@ -109,10 +109,15 @@ data! {
         /// not say it): it is asked first.
         pub hint: Option<LaneHint>,
         pub seen: Seen,
+        /// What its action works on, as it was last known.
+        pub thing: Thing,
         pub settings: StepSettings,
         pub aside: Option<String>,
         /// The question that it waits for. (Whether it may start is asked anew.)
         pub question: Option<HandAsk>,
+        /// The text for which a person heard that it has no step
+        /// ([`ItemRec::no_step`]).
+        pub no_step: Option<String>,
         /// The last verdict that counted ([`ItemRec::verdict_ms`]).
         pub verdict_ms: u64,
     }
@@ -146,17 +151,19 @@ impl HandItem {
             not_before_ms: rec.not_before_ms,
             hint: Some(rec.hint.clone()),
             seen: rec.seen.clone(),
+            thing: rec.thing.clone(),
             // That a step ignores the slow mode is a person's choice here.
             settings: StepSettings { exempt: false, ..rec.settings.clone() },
             aside: rec.aside.clone(),
             question: question.map(|a| HandAsk { why: a.why, title: a.new.title.clone(), reason: a.new.reason.clone(), choices: a.new.choices.clone() }),
+            no_step: rec.no_step.clone(),
             verdict_ms: rec.verdict_ms,
         }
     }
 
     /// Something that a new record of the item would not have.
     pub fn says_something(&self) -> bool {
-        self.hint != Some(LaneHint::default()) || self.seen != Seen::default() || self.settings != StepSettings::default() || self.aside.is_some() || self.hold.is_some() || self.not_before_ms.is_some()
+        self.hint != Some(LaneHint::default()) || self.seen != Seen::default() || self.settings != StepSettings::default() || self.no_step.is_some() || self.aside.is_some() || self.hold.is_some() || self.not_before_ms.is_some()
     }
 }
 
@@ -217,9 +224,10 @@ impl Handover {
             } else if !item.stage.is_empty() {
                 said.push(format!("{}: the stage {} does not exist here", item.id, item.stage));
             }
+            rec.no_step = item.no_step;
             (rec.tries, rec.hold, rec.not_before_ms) = (item.tries.min(tries - 1), item.hold, item.not_before_ms);
             rec.queued_ms = item.queued_ms.map(|q| q.min(now));
-            (rec.hint, rec.seen, rec.aside) = (item.hint.unwrap_or_else(unknown_hint), item.seen, item.aside);
+            (rec.hint, rec.seen, rec.thing, rec.aside) = (item.hint.unwrap_or_else(unknown_hint), item.seen, item.thing, item.aside);
             rec.settings = StepSettings { exempt: false, ..item.settings };
             if let Some(ask) = item.question {
                 // A key that no ask has: so it is asked here, and only an

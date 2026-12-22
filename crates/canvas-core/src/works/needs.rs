@@ -259,7 +259,7 @@ fn detail(app: &App, page: &FactoryPage, need: &NeedView, rows: &mut Rows) {
     }
     if ask && !need.choices_only {
         rows.gap();
-        match app.works.notes.get(&need.id) {
+        match app.works.notes.get(&forms::of(&page.id, &need.id)) {
             Some(note) => {
                 rows.heading("YOUR NOTE", None, Some(("change", Action::NeedNote(need.id.clone()))));
                 rows.text(note, fg(TEXT));
@@ -303,6 +303,9 @@ fn answered(app: &App, page: &FactoryPage, rows: &mut Rows) {
 
 /// `1` to `4` on this screen: the answer with that number of the selected ask.
 pub(crate) fn digit(app: &mut App, choice: u8) {
+    if super::looks_only(app) {
+        return app.notify(super::NOT_HERE, true);
+    }
     let Some(page) = data::current(app) else { return };
     let id = selected(app, page);
     if page.needs.iter().any(|n| n.id == id && matches!(n.kind, NeedKind::Decide | NeedKind::Approve | NeedKind::Do) && (choice as usize) < choices(n).len()) {
@@ -330,7 +333,7 @@ pub(crate) fn give(app: &mut App, id: &str, rev: u64, choice: u8, sure: bool) {
         let action = Action::Answer { need: need.id.clone(), rev, choice, sure: true };
         return super::confirm(app, forms::Confirm::new("Answer?", lines, "Answer", action));
     }
-    let note = app.works.notes.get(id).cloned().unwrap_or_default();
+    let note = app.works.notes.get(&forms::of(&factory, id)).cloned().unwrap_or_default();
     data::send(app, Op::Answer { factory, need: id.to_owned(), rev, choice, note });
 }
 

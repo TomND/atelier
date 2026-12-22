@@ -42,6 +42,9 @@ pub const FILE: &str = "factory.yaml";
 const VERSION: u32 = 1;
 /// In the folder of a run: its group's folder before it.
 const BEFORE: &str = "before.json";
+
+/// A look that is younger can be of a run that `active` does not have yet.
+const LOOK_STAYS: Duration = Duration::from_secs(10 * 60);
 /// Keys of effects that a store remembers.
 const MAX_APPLIED: usize = 500;
 /// The largest named file that is hashed.
@@ -82,7 +85,7 @@ impl Said {
 /// What the service does for a factory.
 pub trait Outside: Send + Sync {
     /// The todo book of the factory's canvas.
-    fn book(&self) -> Result<TodoBook, String>;
+    fn book(&self) -> Result<Arc<TodoBook>, String>;
     /// `Ok` only when the book has it on the disk. Until then it is `Now`, and
     /// a change with a key is safe to repeat.
     fn change(&self, change: &mut Change) -> Result<(), BookError>;
@@ -104,7 +107,35 @@ pub trait Outside: Send + Sync {
     }
 }
 
-/// A store with the keys of the effects that are in it.
+/// The key of an effect with the mark of its content. A state that begins
+/// anew counts from the start, so the same key can come for something else.
+pub(super) struct Once<'a> {
+    key: &'a str,
+    mark: String,
+}
+
+impl<'a> Once<'a> {
+    fn of(effect: &'a Effect) -> Result<Once<'a>, String> {
+        let content = serde_json::to_vec(&effect.what).map_err(|e| e.to_string())?;
+        Ok(Once { key: &effect.key, mark: Sha256::digest(content).iter().take(8).map(|b| format!("{b:02x}")).collect() })
+    }
+
+    /// What a store keeps of it.
+    fn entry(&self) -> String {
+        format!("{} {}", self.key, self.mark)
+    }
+
+    /// Whether `known` is this key (`Some`), and with this content. One from
+    /// before the marks counts as the same.
+    fn is(&self, known: &str) -> Option<bool> {
+        match known.strip_prefix(self.key)? {
+            "" => Some(true),
+            rest => rest.strip_prefix(' ').filter(|mark| mark.len() == self.mark.len() && mark.bytes().all(|b| b.is_ascii_hexdigit())).map(|mark| mark == self.mark),
+        }
+    }
+}
+
+/// A store with the effects that are in it ([`Once::entry`]).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Kept<T> {
@@ -134,16 +165,27 @@ impl<T: Clone + Default + Serialize + DeserializeOwned> Store<T> {
         lock(&self.kept).as_ref().map(|kept| kept.value.clone()).map_err(Clone::clone)
     }
 
-    /// Changes it on the disk first. `key`: at most once for each.
-    pub fn change<R>(&self, key: Option<&str>, change: impl FnOnce(&mut T) -> R) -> Result<Option<R>, String> {
+    /// Why this effect can never go in: its key is known for something else.
+    fn taken(&self, once: &Once) -> Option<String> {
+        let held = lock(&self.kept);
+        let other = held.as_ref().is_ok_and(|kept| kept.applied.iter().rev().find_map(|known| once.is(known)) == Some(false));
+        other.then(|| format!("{} has something else with the key {} already, so this was not done", self.path.file_name().unwrap_or_default().to_string_lossy(), once.key))
+    }
+
+    /// Changes it on the disk first. `once`: at most once for each key;
+    /// something else with a known key is an error ([`Store::taken`]).
+    pub fn change<R>(&self, once: Option<&Once>, change: impl FnOnce(&mut T) -> R) -> Result<Option<R>, String> {
+        if let Some(why) = once.and_then(|once| self.taken(once)) {
+            return Err(why);
+        }
         let mut held = lock(&self.kept);
         let kept = held.as_ref().map_err(Clone::clone)?;
-        if key.is_some_and(|key| kept.applied.iter().any(|known| known == key)) {
+        if once.is_some_and(|once| kept.applied.iter().any(|known| once.is(known).is_some())) {
             return Ok(None);
         }
         let mut next = kept.clone();
         let result = change(&mut next.value);
-        next.applied.extend(key.map(str::to_owned));
+        next.applied.extend(once.map(Once::entry));
         let over = next.applied.len().saturating_sub(MAX_APPLIED);
         next.applied.drain(..over);
         store::save(&self.path, &next).map_err(|e| format!("{} cannot be written: {e}", self.path.display()))?;
@@ -352,6 +394,7 @@ impl World {
             passed: forge.passed,
             live_request: book::live_request(&todos, &items),
             judged: book::judged(&todos, &self.reg.group, clock.wall_ms),
+            last_run: book::last_run(&todos, &self.reg.group),
             items,
             waits: now.waits,
             approved: approval.is_some(),
@@ -742,12 +785,12 @@ impl World {
     }
 
     /// Changes the approval that is there.
-    fn standing<R>(&self, key: &str, change: impl FnOnce(&mut Vec<Standing>) -> R) -> Result<(), String> {
-        self.trust.change(Some(key), |approval| approval.as_mut().map(|approval| change(&mut approval.standing))).map(drop)
+    fn standing<R>(&self, once: &Once, change: impl FnOnce(&mut Vec<Standing>) -> R) -> Result<(), String> {
+        self.trust.change(Some(once), |approval| approval.as_mut().map(|approval| change(&mut approval.standing))).map(drop)
     }
 
     /// The line first: a use that is counted is always in the log.
-    fn log_use(&self, key: &str, line: &LogLine) -> Result<(), String> {
+    fn log_use(&self, once: &Once, line: &LogLine) -> Result<(), String> {
         let path = self.dir.join("standing.log");
         let cannot = |e: io::Error| format!("{} cannot be written: {e}", path.display());
         let text = serde_json::to_string(line).map_err(|e| e.to_string())?;
@@ -760,7 +803,7 @@ impl World {
             let mut file = std::fs::File::options().create(true).append(true).open(&path).map_err(cannot)?;
             file.write_all(format!("{text}\n").as_bytes()).and_then(|()| file.sync_all()).map_err(cannot)?;
         }
-        self.standing(key, |list| match line.outcome {
+        self.standing(once, |list| match line.outcome {
             None => drop(standing::reserve(list, &line.approval, &line.item, &line.run, line.at_ms)),
             // The core compared the place; a wrong one ends the approval by itself.
             Some(good) => list.iter_mut().filter(|one| one.id == line.approval).flat_map(|one| &mut one.used).filter(|used| used.run == line.run).for_each(|used| used.outcome = Some(good)),
@@ -923,6 +966,21 @@ impl Hands for World {
         let (key, group, now) = (&effect.key, &self.reg.group, super::now_ms());
         let clock = Clock { wall_ms: now, ..Clock::default() };
         let me = Actor::bot(KEEPER);
+        let once = match Once::of(effect) {
+            Ok(once) => once,
+            Err(why) => return Applied::Refused(why),
+        };
+        let once = &once;
+        // Before anything of it is done: also before the line of a use is in its log.
+        let taken = match &effect.what {
+            What::Ask(_) | What::Withdraw(_) | What::Taken(_) | What::AnswerBack { .. } => self.asks.taken(once),
+            What::StandingLog(_) | What::StandingEnd { .. } => self.trust.taken(once),
+            // The todo book looks itself (`book.rs`); the others have no store.
+            What::Todo(_) | What::Steps { .. } | What::TellSender { .. } | What::Alert { .. } | What::LoopEvent { .. } | What::Brief(_) => None,
+        };
+        if let Some(why) = taken {
+            return Applied::Refused(why);
+        }
         match &effect.what {
             What::Todo(ops) => self.book(&mut |todos| book::change(todos, group, key, ops.clone(), now), Said::of(key, ops)),
             What::Steps { steps, propose, by } => {
@@ -934,16 +992,16 @@ impl Hands for World {
                 let said = Said::of(key, &note);
                 self.book(&mut |todos| book::change(todos, group, key, note.clone(), now), said)
             }
-            What::Ask(new) => match self.asks.change(Some(key), |asks| asks.add(new.clone(), &me, &clock)) {
+            What::Ask(new) => match self.asks.change(Some(once), |asks| asks.add(new.clone(), &me, &clock)) {
                 Err(why) => Applied::Later(why),
                 Ok(Some(Err(why))) => Applied::Refused(why),
                 Ok(_) => Applied::Done,
             },
-            What::Withdraw(of) => stored(self.asks.change(Some(key), |asks| asks.keepers(of).map(|ask| ask.id.clone()).map(|id| asks.withdraw(&id, &me))).map(drop)),
-            What::Taken(taken) => stored(self.asks.change(Some(key), |asks| asks.apply(taken, now)).map(drop)),
-            What::AnswerBack { question, text } => stored(self.asks.change(Some(key), |asks| asks.answer_back(question, text, now)).map(drop)),
-            What::StandingLog(line) => stored(self.log_use(key, line)),
-            What::StandingEnd { id, why } => stored(self.standing(key, |list| standing::end(list, id, why, now))),
+            What::Withdraw(of) => stored(self.asks.change(Some(once), |asks| asks.keepers(of).map(|ask| ask.id.clone()).map(|id| asks.withdraw(&id, &me))).map(drop)),
+            What::Taken(taken) => stored(self.asks.change(Some(once), |asks| asks.apply(taken, now)).map(drop)),
+            What::AnswerBack { question, text } => stored(self.asks.change(Some(once), |asks| asks.answer_back(question, text, now)).map(drop)),
+            What::StandingLog(line) => stored(self.log_use(once, line)),
+            What::StandingEnd { id, why } => stored(self.standing(once, |list| standing::end(list, id, why, now))),
             What::Alert { kind, text, .. } => {
                 self.alert(*kind, text);
                 Applied::Done
@@ -1114,6 +1172,19 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Deletes the look before each run that is not active any more: it has a line
+/// for each file of the folder. `active`: from the state on the disk.
+pub(super) fn drop_looks(factory: &Path, active: &BTreeSet<String>) {
+    for dir in spawn::all(factory).unwrap_or_default() {
+        let look = dir.join(BEFORE);
+        let old = std::fs::metadata(&look).and_then(|meta| meta.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LOOK_STAYS));
+        if old && dir.file_name().is_some_and(|id| !active.contains(&*id.to_string_lossy())) {
+            // One that stays is tried again in an hour.
+            let _ = std::fs::remove_file(look);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use canvas_model::todos::Status;
@@ -1133,6 +1204,22 @@ mod tests {
         assert!(!looked.due(METER_EVERY, looked.1 - 3_600_000), "a clock that goes back is no sleep");
     }
 
+    #[test]
+    fn the_look_before_a_run_goes_when_the_run_is_over() {
+        let temp = Temp::new("drop-looks");
+        let look = |id: &str| temp.join("runs").join(id).join(BEFORE);
+        for id in ["over", "active", "new"] {
+            std::fs::create_dir_all(look(id).parent().unwrap()).unwrap();
+            std::fs::write(look(id), "{}").unwrap();
+            if id != "new" {
+                std::fs::File::options().write(true).open(look(id)).unwrap().set_modified(SystemTime::now() - Duration::from_secs(7_200)).unwrap();
+            }
+        }
+        drop_looks(&temp, &BTreeSet::from(["active".to_owned()]));
+        assert!(!look("over").exists() && look("active").exists());
+        assert!(look("new").exists(), "it can be of a run that began after the state was read");
+    }
+
     /// The todo book of a test.
     #[derive(Default)]
     struct Desk {
@@ -1142,8 +1229,8 @@ mod tests {
     }
 
     impl Outside for Desk {
-        fn book(&self) -> Result<TodoBook, String> {
-            if *lock(&self.away) { Err("the todo book cannot be read".into()) } else { Ok(lock(&self.book).clone()) }
+        fn book(&self) -> Result<Arc<TodoBook>, String> {
+            if *lock(&self.away) { Err("the todo book cannot be read".into()) } else { Ok(Arc::new(lock(&self.book).clone())) }
         }
         fn change(&self, change: &mut Change) -> Result<(), BookError> {
             if *lock(&self.away) {
@@ -1191,6 +1278,15 @@ mod tests {
 
     fn effect(key: &str, what: What) -> Effect {
         Effect { key: key.into(), what }
+    }
+
+    #[test]
+    fn a_factory_whose_folder_is_gone_counts_on_from_the_book() {
+        let t = test("world-last-run");
+        lock(&t.desk.book).applied.push("g1/r7:steps 0123456789abcdef".into());
+        drop(t.world);
+        std::fs::remove_dir_all(t.temp.join("home").join("works").join("paint-app-1")).unwrap();
+        assert_eq!(open(&t.temp, &t.desk).0.facts(&KeeperState::default(), &t.clock).unwrap().last_run, 7);
     }
 
     #[test]
@@ -1267,6 +1363,27 @@ mod tests {
     }
 
     #[test]
+    fn a_known_key_with_something_else_is_refused_and_not_forgotten() {
+        let t = test("world-key");
+        let ask = |key: &str, title: &str| effect(key, What::Ask(NewAsk { key: format!("ask:{title}"), kind: AskKind::Decide, title: title.into(), ..NewAsk::default() }));
+        assert_eq!(t.world.apply(&ask("s1:ask", "May it start?")), Applied::Done);
+        // The state is lost and counts from the start: the same key, also after a restart.
+        let world = open(&t.temp, &t.desk).0;
+        assert_eq!(world.apply(&ask("s1:ask", "May it start?")), Applied::Done, "a repeat");
+        for other in [ask("s1:ask", "Which blue?"), effect("s1:ask", What::Withdraw("ask:May it start?".into()))] {
+            let Applied::Refused(why) = world.apply(&other) else { panic!("dropped without a word") };
+            assert!(why.contains("asks.json") && why.contains("s1:ask"), "{why}");
+        }
+        assert_eq!(world.apply(&ask("s1", "Which blue?")), Applied::Done, "the start of another key is no key");
+        let asks = world.asks.get().unwrap();
+        assert_eq!((asks.list.len(), asks.list.iter().any(|ask| ask.withdrawn)), (2, false));
+        // Keys from before the marks are known, whatever they were for.
+        lock(&world.asks.kept).as_mut().unwrap().applied = vec!["s1:ask".into()];
+        assert_eq!(world.apply(&ask("s1:ask", "Which red?")), Applied::Done);
+        assert_eq!(world.asks.get().unwrap().list.len(), 2);
+    }
+
+    #[test]
     fn a_use_is_in_the_log_before_it_counts() {
         let t = test("world-log");
         let action = StandingAction::Push { remote: "origin".into(), branch: "main".into() };
@@ -1289,6 +1406,10 @@ mod tests {
         assert_eq!(t.world.apply(&effect("u2", What::StandingLog(line(Some(true))))), Applied::Done);
         assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 2);
         assert_eq!((used(&t.world).len(), used(&t.world)[0].outcome), (1, Some(true)));
+        // Another use with the key of the first: not in the log and not counted.
+        let other = LogLine { item: "PNT-2".into(), run: "r2".into(), ..line(None) };
+        assert!(matches!(t.world.apply(&effect("u1", What::StandingLog(other))), Applied::Refused(_)));
+        assert_eq!((std::fs::read_to_string(&log).unwrap().lines().count(), used(&t.world).len()), (2, 1));
         t.world.apply(&effect("e", What::StandingEnd { id, why: "another place".into() }));
         assert!(t.world.trust.get().unwrap().unwrap().standing[0].ended_ms.is_some());
     }
