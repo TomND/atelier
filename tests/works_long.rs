@@ -342,7 +342,7 @@ fn holds(room: &Room, window: &Window) -> String {
         parts.iter().take(5).map(|(bytes, name)| format!("{name} ({} KB)", bytes / 1024)).collect::<Vec<_>>().join(", ")
     };
     let mut lines = vec![match std::fs::read_to_string(room.clock().with_extension("heap")).ok().and_then(|text| text.trim().split_once(' ').and_then(|(held, kept)| Some((held.parse::<u64>().ok()?, kept.parse::<u64>().ok()?)))) {
-        Some((held, kept)) => format!("the service holds {} KB, the C library keeps {} KB that are free", held / 1024, kept / 1024),
+        Some((held, kept)) => format!("the service holds {} KB, the C library counts {} KB as free (a part can be back with the system)", held / 1024, kept / 1024),
         None => "what the C library keeps is not known here".into(),
     }];
     lines.push(format!("page now {} KB", serde_json::to_string(&window.page).unwrap().len() / 1024));

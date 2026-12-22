@@ -83,7 +83,7 @@ pub(super) fn run(shared: Arc<Shared>) {
     let exe = home.join("cli").join(canvas_sys::host::exe_name("atelier"));
     let mut host = Host::new(&home, &exe, &shared.instance.name, Arc::new(Desks(shared.clone())));
     let _ = shared.works.busy.set(host.busy.clone());
-    let mut next = Instant::now();
+    let (mut next, mut trimmed) = (Instant::now(), Instant::now());
     loop {
         publish(&shared, &host);
         // Without a factory the thread sleeps.
@@ -97,6 +97,11 @@ pub(super) fn run(shared: Arc<Shared>) {
             Err(_) => {
                 host.tick();
                 next = Instant::now() + canvas_common::clock::wait(TICK);
+                // Each look reads the book and makes a page: large pieces, soon free again.
+                if trimmed.elapsed() >= canvas_common::clock::wait(Duration::from_secs(60)) {
+                    canvas_sys::memory::give_back_over(8 << 20);
+                    trimmed = Instant::now();
+                }
                 canvas_common::clock::note("heap", || canvas_sys::memory::heap().map_or_else(String::new, |(held, kept)| format!("{held} {kept}\n")));
                 None
             }

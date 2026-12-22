@@ -45,6 +45,19 @@ pub fn heap() -> Option<(u64, u64)> {
     None
 }
 
+/// Gives freed memory back to the system when glibc keeps more than `most`
+/// bytes of it. It walks through the heap, so not more than once a minute.
+/// Nothing to do elsewhere.
+pub fn give_back_over(most: u64) {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if heap().is_some_and(|(_, kept)| kept > most) {
+        // SAFETY: no preconditions; it only gives back pages that nobody uses.
+        unsafe { libc::malloc_trim(0) };
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    let _ = most;
+}
+
 #[cfg(windows)]
 mod os {
     fn status() -> Option<windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX> {
