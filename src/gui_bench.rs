@@ -55,6 +55,10 @@ pub struct Options {
 }
 
 const ECHO: &str = "bench-echo";
+/// The four terminals' size: no taller than their tiles (25 rows). A terminal
+/// keeps the size of the client that started it until a click, and a taller
+/// one shows its last rows: at 26 rows "echo ready" was above the tile.
+const BENCH_SIZE: (u16, u16) = (98, 24);
 
 pub fn run(options: Options) -> Result<()> {
     let root = std::env::temp_dir().join(format!("atelier-guibench-{}", uuid::Uuid::new_v4()));
@@ -194,7 +198,7 @@ fn measure(instance: &Instance, root: &Path, options: &Options) -> Result<Value>
     let tiles: Vec<String> = std::iter::once(ECHO.to_owned()).chain((0..3).map(|i| format!("bench-noise-{i}"))).collect();
     let cwd = root.join("work").to_string_lossy().into_owned();
     let launch = |id: &str, args: Vec<String>| -> Result<()> {
-        conn.tx.send(ClientMsg::Launch { id: id.into(), kind: LaunchKind::Command { program: exe.clone(), args }, cwd: cwd.clone(), cols: 98, rows: 26 })?;
+        conn.tx.send(ClientMsg::Launch { id: id.into(), kind: LaunchKind::Command { program: exe.clone(), args }, cwd: cwd.clone(), cols: BENCH_SIZE.0, rows: BENCH_SIZE.1 })?;
         Ok(())
     };
     launch(ECHO, vec!["echo".into()])?;

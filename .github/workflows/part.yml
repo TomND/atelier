@@ -3,7 +3,7 @@
 # [mac], on Linux when it has [linux]. [selftest] also builds the release and
 # runs the end-to-end self-test on each of these systems, [gui] the GUI's
 # self-test and its parity suite on Windows ([selftest] with [linux] runs the
-# parity suite on X11 too). Each has an instance and a home
+# parity suite on X11 too, with [gui] also the GUI bench). Each has an instance and a home
 # folder of its own, only on the runner. The full suite (ci.yml) runs on the
 # branch that joins the parts.
 name: part
@@ -212,3 +212,10 @@ jobs:
         run: |
           unset WAYLAND_DISPLAY
           xvfb-run -a -s "-screen 0 1920x1080x24" dbus-run-session -- target/release/atelier selftest --client gui --parity
+      # Only that it runs to its end: a shared runner's times say little.
+      - name: GUI bench on X11
+        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[selftest]') && contains(github.event.head_commit.message, '[gui]') }}
+        timeout-minutes: 15
+        run: |
+          unset WAYLAND_DISPLAY
+          xvfb-run -a -s "-screen 0 1920x1080x24" dbus-run-session -- target/release/atelier bench --client gui --json "$RUNNER_TEMP/bench-gui-x11.json"

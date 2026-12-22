@@ -279,13 +279,26 @@ impl Gui {
         }
     }
 
-    /// The canvas shows boxes, and `name` is one of them, without any key: what
-    /// a person finds after a restart or a reattach.
-    fn finds_again(&self, name: &str) -> Result<()> {
-        self.wait_tree(&format!("near, with {name} on the canvas, before any zoom"), 10, |t| {
-            t["canvas"]["level"] == "near" && t["canvas"]["boxes"].as_array().is_some_and(|b| b.iter().any(|b| b["name"] == name))
-        })
-        .map(|_| ())
+    /// The canvas has the level it was left at, not far, and `name` is one of
+    /// its boxes, without any key: what a person finds after a restart or a
+    /// reattach. Returns the level.
+    fn finds_again(&self, name: &str, left_at: Option<&str>) -> Result<String> {
+        let tree = self.wait_tree(&format!("{name} on the canvas at the level it was left at ({left_at:?}), before any zoom"), 10, |t| {
+            let level = t["canvas"]["level"].as_str().unwrap_or("far");
+            level != "far" && left_at.is_none_or(|l| l == level) && t["canvas"]["boxes"].as_array().is_some_and(|b| b.iter().any(|b| b["name"] == name))
+        })?;
+        Ok(tree["canvas"]["level"].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// Leaves with the quit dialog; the sessions keep running.
+    fn detach(&mut self) -> Result<()> {
+        self.canvas_focus()?;
+        self.send("q")?;
+        self.wait("quit dialog", 5, |t| t.contains("Detach (keep running)"))?;
+        self.send("\r")?;
+        let code = self.driver.wait_exit(Duration::from_secs(10))?;
+        anyhow::ensure!(code == 0, "exit code {code}");
+        Ok(())
     }
 
     /// Starts (or focuses) a box's terminal with a double-click, waits for
@@ -2141,18 +2154,19 @@ fn inspect_in_deck(gui: &mut Gui, root: &str, name: &str) -> Result<()> {
 /// Rows that restart the GUI or use other clients.
 fn late_rows(sb: &Sandbox, rows: &mut Vec<Row>) {
     check(rows, "11b", "Terminals survive client exit (detach, reattach)", "detach_and_reattach", || {
+        // The rows before left the canvas far away: this one leaves it at the box.
+        let mut gui = sb.start(&[], "gui-detach.log")?;
+        gui.wait("canvas", 25, |t| t.contains("Parity group"))?;
+        gui.open("Shell A", "PS ")?;
+        let level = gui.finds_again("Shell A", None)?;
+        gui.detach()?;
         let mut gui = sb.start(&[], "gui-reattach.log")?;
         gui.wait("canvas again", 25, |t| t.contains("Parity group"))?;
-        gui.finds_again("Shell A")?;
+        gui.finds_again("Shell A", Some(&level))?;
         gui.open("Shell A", "PS ")?;
         gui.wait_tile("the shell kept running (its output is back)", 15, |t| t.contains("KITTY_DEMO_END") || t.contains("OSC8LINK"))?;
-        gui.canvas_focus()?;
-        gui.send("q")?;
-        gui.wait("quit dialog", 5, |t| t.contains("Detach (keep running)"))?;
-        gui.send("\r")?;
-        let code = gui.driver.wait_exit(Duration::from_secs(10))?;
-        anyhow::ensure!(code == 0, "exit code {code}");
-        Ok("reattached with output; detached cleanly".into())
+        gui.detach()?;
+        Ok(format!("the box found again ({level}) before any key; reattached with output; detached cleanly"))
     });
 
     check(rows, "39b", "The remembered default model after the client restarts", "remembered_model_after_restart", || {
@@ -2222,7 +2236,7 @@ fn late_rows(sb: &Sandbox, rows: &mut Vec<Row>) {
         gui.wait("canvas over TCP", 25, |t| t.contains("Parity group"))?;
         let log = std::fs::read_to_string(sb.instance.log_path()).unwrap_or_default();
         anyhow::ensure!(log.contains("connected (gui, protocol 8"), "the service saw a remote GUI");
-        gui.finds_again("Shell A")?;
+        gui.finds_again("Shell A", None)?;
         gui.open("Shell A", "PS ")?;
         let file = sb.root.join("upload me.txt");
         std::fs::write(&file, "uploaded by the parity suite")?;
