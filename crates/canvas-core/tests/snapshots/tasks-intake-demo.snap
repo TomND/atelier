@@ -1,0 +1,45 @@
+# tasks-intake-demo (180x40 cells)
+## cells (the TUI screen)
+ ◆ Atelier   ◫ Canvas  ✎ Notebook  ☑ Tasks  ◈ Factory   DEMO · native shells   + New   ▢ Single   ?   ⏻ Quit                                                          3 sessions
+    ☑ TASKS                      │▌1 People 3 · 2 Agents 10 · 3 Intake 2 · 4 Sources               │┌──────────────────────────────────────────────────────────────────────────────┐
+▌☑  / filter        all types ▾  │                                                                 ││ ▦ Canvas App · WI   ≡                                                        │
+                                 │  ◇ step    Show todo counts on group chips                 54 d ││ 1 of 6 done · ⚑ 1 blocked                                                    │
+ ◷  NEEDS YOU 3                  │            recorded by Build session canvas · Sessions would s… ││ Groups   Canvas project                                                      │
+     ◇ WI-006 Show tod… proposed │  ◇ step    Cache decompiled functions between runs         52 d ││ Agents   add todos directly                                                  │
+ ⧉   ◇ DEC-007 Cache d… proposed │            recorded by Build session canvas · Every run decomp… ││ Proposed 1                                                                   │
+     ◎ WI-003 Todo bo… in review │                                                                 ││ Backlog  1                                                                   │
+ ⌁                               │  A accept · L not now · M merge · D decline                     ││ Todo     2                                                                   │
+    READY 3                      │                                                                 ││ In prog… 1/2                                                                 │
+ ✦   ✱ DEC-003 Crash when a… !!! │                                                                 ││ In revi… 1                                                                   │
+     ✚ DEC-005 Parse the com… !! │                                                                 ││ Done     1                                                                   │
+ ◈   ¶ WI-004 Docs for the Ta… ! │                                                                 ││  + New todo   + New board                                                    │
+                                 │                                                                 ││                                                                              │
+ ⇄  CLAIMED BY SESSIONS 2        │                                                                 ││ KEYS                                                                         │
+     ◫ Build session canvas      │                                                                 ││ 1 2 3 4             People · Agents · Intake · Sources                       │
+ ≡     ✚ WI-002 Gen… In progress │                                                                 ││ Up · Down · Enter   select · details here                                    │
+     ◫ Review implementation     │                                                                 ││ A · L               accept · not now (7 days)                                │
+ ✉     ✚ WI-003 Todo … In review │                                                                 ││ M · D               merge · decline                                          │
+                                 │                                                                 ││ / · right-click     filter · menus                                           │
+    BOARDS 2                     │                                                                 ││                                                                              │
+     ▦ Canvas App · WI         7 │                                                                 ││                                                                              │
+     ▦ Decomps · DEC           4 │                                                                 ││                                                                              │
+       └ Parser                2 │                                                                 ││                                                                              │
+     + New board                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 │└──────────────────────────────────────────────────────────────────────────────┘
+ Ctrl+1 Canvas · Ctrl+2 Notebook · Ctrl+3 Tasks · Ctrl+4 Factory · Alt+, back · Alt+. forward · Ctrl+P go to · F6 focus · Alt+1…9 views · ? help
+## gpu view model
+view cursor=none modal=none banner=None
+canvas none

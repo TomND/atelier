@@ -44,7 +44,7 @@
 view cursor=none modal=none banner=None
 canvas area=34,1 52x38 origin=-2,-1 scale=0.25 grid=true tick=0 empty=false
 group g-demo "Canvas project" icon=▣ members=4 rect=0,0 70x15 color=#56b4e9 style=[fg #56b4e9 +DIM] selected=false drop_target=false automations=false folder=false
-  chip " ☑5 " action=Tasks(OpenGroup("g-demo")) rect=42,0 16x4 fixed=true lit=true attention=true
+  chip " ☑7 " action=Tasks(OpenGroup("g-demo")) rect=42,0 16x4 fixed=true lit=true attention=true
 edge Subsession color=#58a6ff from=36,2 30x4 to=36,9 30x4 path=(38.5,6) (38.5,7.5) (38.5,7.5) (38.5,9)
 edge Subagent color=#6e7681 from=2,2 30x4 to=6,7 24x3 path=(4.5,6) (4.5,6.5) (8.5,6.5) (8.5,7)
 box demo-review Session rect=36,2 30x4 prefix="" name="Review implementation"
