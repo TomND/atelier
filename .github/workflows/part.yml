@@ -167,6 +167,7 @@ jobs:
     timeout-minutes: 90
     env:
       ATELIER_SECRETS: file
+      RUST_BACKTRACE: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
@@ -185,6 +186,7 @@ jobs:
           echo "$ZIG_SHA256_LINUX  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
           ZIG="$RUNNER_TEMP/zig-x86_64-linux-$ZIG_VERSION/zig" cargo xtask build-ghostty --target x86_64-unknown-linux-gnu
+          rm -rf target/ghostty/src-* target/ghostty/zig-cache
       - name: system packages
         run: |
           sudo apt-get update -q
@@ -192,6 +194,7 @@ jobs:
             libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
             libvulkan-dev mesa-vulkan-drivers libfontconfig1-dev xvfb xauth xclip \
             libxkbcommon-x11-0 libvulkan1 libegl1 libegl-mesa0 libgl1-mesa-dri libgles2 dbus dbus-x11 at-spi2-core \
+            gnome-keyring cron \
             libwebkit2gtk-4.1-0 bubblewrap xdg-dbus-proxy fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji fonts-noto-cjk
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
