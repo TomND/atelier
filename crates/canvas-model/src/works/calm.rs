@@ -7,7 +7,7 @@
 
 use canvas_common::paths::format_age;
 
-use super::{DoneState, FactoryPage, FindingLevel, Fresh, LinkState, LoopView, NeedKind, NeedView, NoteState, NoteView, PageSource, ReadyView, RunState, WrongView};
+use super::{DoneState, FactoryPage, FindingLevel, Fresh, LinkState, LoopView, NeedKind, NeedView, NoteState, NoteView, PageSource, ReadyView, RunState, Stake, WrongView};
 use crate::reports::clean_line;
 
 /// Most lines of a list on the calm view.
