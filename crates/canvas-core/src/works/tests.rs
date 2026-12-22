@@ -441,9 +441,24 @@ fn a_list_answers_exactly_the_lines_on_the_screen() {
     assert!(lines.iter().all(|l| l["rev"] == 1 && l["choice"] == 0) && lines[1]["note"] == "Very good.", "{lines:?}");
     key(&mut app, KeyCode::Char('1'));
     assert!(ops(&sent).is_empty(), "it goes out one time");
-    answer(&mut app, &out.last().unwrap().1, true, "4 answered. 1 not answered:\n- The wheel zooms slower: is this right?: the ask changed after you saw it: look at it again");
+    answer(&mut app, &out.last().unwrap().1, true, "4 answered. 1 not answered:\n- The wheel zooms slower: is this right?: the ask changed after you saw it: look at it again\n1 more of this kind is open: you did not see it yet.");
+    // As in each pass of a window: an answer of more than one line is a dialog.
+    super::tick(&mut app);
     let text = screen(&mut app, 120, 50);
-    assert!(text.contains("4 answered. 1 not answered:") && text.contains("The wheel zooms slower"), "{text}");
+    for part in ["4 answered. 1 not answered:", "The wheel zooms slower", "you did not see it yet"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    app.modals.clear();
+    // The changed line and the one that came later are open; no other one is.
+    let mut left = demo::many_questions();
+    let mut later = left.needs.remove(0).lines.split_off(3);
+    later.truncate(2);
+    later[0].rev = 2;
+    (later[1].id, later[1].title) = ("ask-30".into(), "The window remembers its place: is this right?".into());
+    left.needs.splice(0..0, later);
+    receive(&mut app, demo::of(vec![left]));
+    let text = screen(&mut app, 120, 50);
+    assert!(text.contains("The wheel zooms slower") && text.contains("The window remembers its place") && !text.contains("The save button is larger"), "{text}");
 }
 
 #[test]
