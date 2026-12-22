@@ -453,9 +453,10 @@ impl Facts<'_> {
             let (glyph, color) = if run.error.is_empty() { ("●", ACCENT) } else { ("!", NEGATIVE) };
             let age = if run.since_ms > 0 { format!(" {}", format_age(run.since_ms, self.now)) } else { String::new() };
             let parts = [(format!("  {glyph} "), fg(color)), (paint::truncate(&clean(&run.title), 24), fg(TEXT)), (age, fg(MUTED))];
-            // What follows, "+N", keeps its place.
+            // What follows, "+N", keeps its place: room for four digits, so a
+            // number that grows moves nothing.
             let rest = lane.count - named - 1;
-            let more = if rest > 0 { text_width(&format!("  +{rest}")) } else { 0 };
+            let more = if rest > 0 { text_width(&format!("  +{rest}")).max(7) } else { 0 };
             if row.width() + parts.iter().map(|(t, _)| text_width(t)).sum::<usize>() + more > cols {
                 break;
             }
@@ -960,7 +961,7 @@ mod tests {
 
     #[test]
     fn a_state_is_never_only_a_colour() {
-        let marked = |text: &str| text.chars().next().is_some_and(|c| !c.is_alphanumeric()) && text.chars().any(|c| c.is_ascii_alphabetic());
+        let marked = |text: &str| text.chars().next().is_some_and(|c| !c.is_ascii_alphanumeric()) && text.chars().any(|c| c.is_ascii_alphabetic());
         for state in [LoopState::New, LoopState::OnTime, LoopState::Late, LoopState::Missed, LoopState::Failed, LoopState::Paused, LoopState::Unknown] {
             let page = FactoryPage { loops: vec![LoopView { state, ..Default::default() }], ..Default::default() };
             let text = joined(facts(&page).loops_line(60).unwrap().wide)[0].0.clone();
@@ -1216,6 +1217,8 @@ mod tests {
         let ids = |app: &App| app.group_facts(&group, 0).boxes.iter().map(|b| b.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&app), ["p", "p:helper", "o"], "not those of the group in it");
         assert!(app.group_facts(&group, 0).page.is_none());
+        // (A demo's page stands still at its own time.)
+        app.works = Default::default();
         app.works.page = Some(canvas_model::works::WorksPage { sent_ms: 7, factories: vec![paint_app()], ..Default::default() });
         let facts = app.group_facts(&group, 0);
         assert_eq!((facts.page.map(|p| p.name.as_str()), facts.now), (Some("Paint app"), 7));

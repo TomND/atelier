@@ -220,7 +220,7 @@ pub fn space_tab_label(space: Space, compact: bool) -> String {
 /// The toolbar's buttons after the tabs need about this many cells (the
 /// canvas's set, the widest), so the tabs keep one form in every space.
 fn toolbar_buttons_width(app: &App) -> i32 {
-    let mut labels = vec![" + New ", if app.doc.ui.tiled { " ▦ Tiled " } else { " ▢ Single " }, " Show all nodes ", " − ", " + ", " M= ", " ? ", " ⏻ Quit "];
+    let mut labels = vec![" + New ", if app.doc.ui.tiled { " ▦ Tiled " } else { " ▢ Single " }, " Show all nodes ", " − ", " + ", " ? ", " ⏻ Quit "];
     if app.demo {
         labels.push("DEMO · native shells ");
     } else {
@@ -307,7 +307,12 @@ fn draw_toolbar(app: &mut App, buf: &mut Buffer, area: Rect) {
         x = toolbar_button(app, buf, x, " − ", Action::Zoom(1), area);
         x = toolbar_button(app, buf, x, " + ", Action::Zoom(-1), area);
         let (label, lock) = (app.level_label(), app.level_toggle());
-        x = toolbar_button(app, buf, x, &label, Action::LockLevel(lock), area);
+        // Where the row is full it yields to Quit (`L` and the canvas menu lock too).
+        let new_window = if app.render_mode == crate::view::RenderMode::Gpu { " ⧉ " } else { "" };
+        let rest: i32 = [&label, " ? ", new_window, " ⏻ Quit "].iter().map(|l| crate::paint::text_width(l) as i32 + 1).sum();
+        if x + rest - 1 <= area.right() as i32 {
+            x = toolbar_button(app, buf, x, &label, Action::LockLevel(lock), area);
+        }
     }
     let mut x = toolbar_button(app, buf, x, " ? ", Action::Help, area);
     if app.render_mode == crate::view::RenderMode::Gpu {

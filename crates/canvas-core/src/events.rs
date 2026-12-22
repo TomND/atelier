@@ -1333,6 +1333,7 @@ mod selection_tests {
         // right of it are another box's world, not this one's.
         let (mut app, _sent) = app(false);
         app.doc.view.zoom = 2;
+        app.doc.ui.level_lock = Some("near".into());
         assert_eq!(drawn(&app, "p"), (0.0, 0.0, 7.0, 1.0));
         drag(&mut app, MouseButton::Left, (7.5, 0.5), (9.5, 0.5), Modifiers::SHIFT);
         assert!(app.selection.is_empty(), "{:?}", app.selection);

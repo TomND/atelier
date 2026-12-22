@@ -449,7 +449,8 @@ mod input_tests {
             let (mut app, _sent) = far(gpu);
             select(&mut app, &["z", "o"]);
             let (o, z) = (at(&app, "o"), at(&app, "z"));
-            let from = cell(&app, z.0 + 6, z.1 + 2);
+            // On the box's top edge: the one row it has in the TUI.
+            let from = app.to_screen_f(z.0 as f32 + 6.5, z.1 as f32 + 1.5);
             drag(&mut app, MouseButton::Left, from, (from.0 + 5.0, from.1), NONE);
             assert_eq!((at(&app, "o"), at(&app, "z")), (o, (z.0 + 20, z.1)), "gpu {gpu}");
         }
@@ -687,8 +688,11 @@ mod tests {
                     app.pointer = (0.0, 0.0);
                     for node in &app.doc.nodes {
                         let what = format!("{} at {scale} (gpu {gpu}, factory {factory})", node.id);
+                        // Its middle: a cell in the TUI, the precise point in the GUI.
                         let (x, y, w, h) = app.node_screen(node);
-                        let hit = app.canvas_hit((x + w / 2) as u16, (y + h / 2) as u16) == CanvasHit::Node(node.id.clone());
+                        let r = node.rect();
+                        let (px, py) = if gpu { app.to_screen_f(r.x as f32 + r.w as f32 / 2.0, r.y as f32 + r.h as f32 / 2.0) } else { ((x + w / 2) as f32, (y + h / 2) as f32) };
+                        let hit = if gpu { app.canvas_hit_f((px, py)) } else { app.canvas_hit(px as u16, py as u16) } == CanvasHit::Node(node.id.clone());
                         // A deck is drawn with its top card's id, but its boxes are not hit or taken.
                         let shown = drawn.contains(&node.id) && !app.concealed_now().contains_key(&node.id);
                         assert_eq!(hit, shown, "a hit on {what}");
