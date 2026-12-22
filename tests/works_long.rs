@@ -195,7 +195,7 @@ fn thirty_days() {
         let line = format!("a line of day {day}");
         let file = room.folder("todo-bot").join("requests.md");
         std::fs::write(&file, format!("{}- [ ] {line}\n", std::fs::read_to_string(&file).unwrap_or_default())).unwrap();
-        let (mut rounds, mut killed, mut mend) = (0, false, None);
+        let (mut rounds, mut killed) = (0, false);
         let end = Instant::now() + Duration::from_secs(600);
         let done = seen.judged.len();
         loop {
@@ -206,7 +206,7 @@ fn thirty_days() {
                 killed = true;
                 largest = largest.max(window.largest);
                 kill(&room);
-                mend = damage(&room, day);
+                let mend = damage(&room, day);
                 window = room.start(&env);
                 window.until("the factories after a restart", |window| (window.page.factories.len() == ALL.len()).then_some(()));
                 if day == 9 {
@@ -223,7 +223,7 @@ fn thirty_days() {
                     }
                     std::fs::remove_file(full).unwrap();
                 }
-                if let Some((path, old)) = mend.take() {
+                if let Some((path, old)) = mend {
                     std::thread::sleep(Duration::from_secs(3));
                     std::fs::write(path, old).unwrap();
                 }
