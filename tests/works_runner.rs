@@ -178,13 +178,19 @@ fn a_worker_survives_its_starter() {
     let dir = t.prepare(json!({"append": t.file("starts.txt"), "sleep_ms": 1_500}));
     let status = std::process::Command::new(&t.claude).env("ATELIER_FAKE_COPILOT", "1").args(["works-start", EXE]).arg(&dir).status().unwrap();
     assert!(status.success());
-    if cfg!(windows) && {
-        // The starter's job may take the runner with it before the claim.
+    // The starter's job may take the runner with it before the claim. On a busy
+    // machine a runner that lives can be late with it: no claim says nothing yet.
+    let claimed = || std::fs::read(dir.join("claim")).ok().and_then(|c| serde_json::from_slice::<Claim>(&c).ok());
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while cfg!(windows) && claimed().is_none() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if cfg!(windows) && claimed().is_none_or(|c| c.contained) {
+        // Its job had a second to end it.
         std::thread::sleep(Duration::from_millis(1_000));
-        std::fs::read(dir.join("claim")).ok().and_then(|c| serde_json::from_slice::<Claim>(&c).ok()).is_none_or(|c| c.contained)
-    } {
+        let (claim, fact) = (claimed(), spawn::void(&dir));
         eprintln!("this machine's outer job refuses breakaway");
-        assert!(matches!(spawn::void(&dir), RunFact::Dead | RunFact::Void));
+        assert!(matches!(fact, RunFact::Dead | RunFact::Void), "{fact:?}, {claim:?}");
         return;
     }
     assert!(good()(&t.wait(&dir)));

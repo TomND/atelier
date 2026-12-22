@@ -353,6 +353,7 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
     }
     more.folders = r.texts(top, "folders");
     more.never_stop = r.texts(top, "never_stop");
+    owners(r, top, &mut more);
 
     let first_agent = agents(r, top, &mut base, &mut more);
     planner(r, top, &base, &mut more, first_agent.as_deref());
@@ -591,6 +592,26 @@ fn resources(r: &mut Reader, top: &mut Block, more: &mut EngineSpec, loop_ids: &
 }
 
 /// One limit for several stages.
+/// Who the person is in a chat. Only an exact id counts, so anything else is
+/// an error and not an entry that never fits.
+fn owners(r: &mut Reader, top: &mut Block, more: &mut EngineSpec) {
+    let node = top.take("owners");
+    for (chat, line, node) in r.block(node, "`owners`").entries {
+        let Value::List(ids) = node.value else {
+            r.error(line, "`owners` needs a list of account ids for each chat, like `team-chat: [\"81726354\"]`");
+            continue;
+        };
+        for id in ids {
+            let line = id.line;
+            let Some((_, id)) = r.scalar(id, "owners") else { continue };
+            match crate::todos::account_id(&id) {
+                Some(id) => more.owners.entry(chat.trim().to_lowercase()).or_default().push(id),
+                None => r.error(line, format!("`{}` is no account id: write the id that the chat gives to the account, not the name that it shows", cut(&id, 40))),
+            }
+        }
+    }
+}
+
 fn pools(r: &mut Reader, top: &mut Block, more: &mut EngineSpec, stage_ids: &[String]) {
     let mut seen = BTreeSet::new();
     for node in r.list(top, "pools") {
@@ -1032,6 +1053,16 @@ pub(crate) mod tests {
         assert!(with("id: workers, limit: 6, stages: [build, look]").is_empty());
         for bad in ["id: workers, stages: [build]", "id: workers, limit: 0, stages: [build]", "id: workers, limit:, stages: [build]", "id: workers, limit: 6", "id: workers, limit: 6, stages: []", "id: workers, limit: 6, stages: [ghost]", "limit: 6, stages: [build]"] {
             assert_eq!(with(bad), [5], "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_owner_in_a_chat_is_an_exact_account_id() {
+        let owners = |text: &str| parse(&format!("{AGENT}{text}")).file.map(|f| f.more.owners);
+        assert_eq!(owners(""), Some(BTreeMap::new()), "nobody");
+        assert_eq!(owners("owners: { Team-Chat: [81726354, \"0042\"], other: [] }\n"), Some([("team-chat".to_owned(), vec!["81726354".to_owned(), "0042".to_owned()])].into()));
+        for bad in ["owners: { chat: 81726354 }", "owners: { chat: [\"Ana Silva\"] }", "owners: { chat: [\"*\"] }", "owners: { chat: [\"\"] }", "owners: { chat: [\"\u{430}na\"] }", "owners: [ana]"] {
+            assert_eq!(wrong(&format!("{bad}\n")), [3], "{bad}");
         }
     }
 

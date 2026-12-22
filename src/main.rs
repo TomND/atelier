@@ -310,7 +310,7 @@ PULL REQUESTS (a canvas-wide PR coordinator follows them; see the canvas-prs ski
 
 SOURCES (outside boards and chats; a person connects, uses and removes them in a window)
   atelier source list [--format json]   the connected sources, their state and switches
-  atelier intake add --source NAME --id MESSAGE-ID --person NAME --link URL (--text TEXT | --stdin)
+  atelier intake add --source NAME --id MESSAGE-ID --person NAME [--account ID] --link URL (--text TEXT | --stdin)
                                         a message of a chat becomes one proposal in the intake: the same
                                         id is the same message; a person accepts or declines it
 
@@ -832,7 +832,7 @@ fn real_main() -> Result<()> {
             } else {
                 option("text").unwrap_or_default()
             };
-            let message = sources_cli::Message { source: option("source").unwrap_or_default(), id: option("id").unwrap_or_default(), person: option("person").unwrap_or_default(), link: option("link").unwrap_or_default(), text };
+            let message = sources_cli::Message { source: option("source").unwrap_or_default(), id: option("id").unwrap_or_default(), person: option("person").unwrap_or_default(), link: option("link").unwrap_or_default(), text, account: option("account").unwrap_or_default() };
             println!("{}", sources_cli::add(&instance.home, &message)?);
             Ok(())
         }

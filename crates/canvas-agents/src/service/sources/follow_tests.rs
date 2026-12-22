@@ -1007,7 +1007,7 @@ fn a_limit_or_a_failure_waits_and_then_goes_on() {
 // ---------- messages of a chat ----------
 
 fn message(id: &str) -> Message {
-    Message { source: "Team chat".into(), id: id.into(), person: "Ana".into(), link: format!("https://chat.example.org/m/{id}"), text: "Please paint the door blue\nIt is still grey.".into() }
+    Message { source: "Team chat".into(), id: id.into(), person: "Ana".into(), link: format!("https://chat.example.org/m/{id}"), text: "Please paint the door blue\nIt is still grey.".into(), ..Default::default() }
 }
 
 fn take_from(stage: &Stage, message: &Message, by: &Deliverer) -> Result<String, String> {
@@ -1016,6 +1016,27 @@ fn take_from(stage: &Stage, message: &Message, by: &Deliverer) -> Result<String,
 
 fn take(stage: &Stage, message: &Message) -> Result<String, String> {
     take_from(stage, message, &Deliverer::default())
+}
+
+#[test]
+fn a_message_keeps_the_account_that_wrote_it() {
+    let stage = Stage::new(0);
+    let of = |id: &str| stage.todo(id).requested_by.unwrap().account;
+    let mine = Message { account: "42".into(), ..message("m-1") };
+    take(&stage, &mine).unwrap();
+    // The same person changes the message: another proposal, with the same account; the first one keeps its words.
+    take(&stage, &Message { text: "Please paint the door red".into(), ..mine.clone() }).unwrap();
+    // The same name and words from another account are another message.
+    take(&stage, &Message { account: "43".into(), ..mine.clone() }).unwrap();
+    // The word of an agent is no proof.
+    let agent = Deliverer { session: "s1".into(), name: "One".into() };
+    take_from(&stage, &Message { id: "m-2".into(), ..mine.clone() }, &agent).unwrap();
+    assert_eq!(["WRK-001", "WRK-002", "WRK-003", "WRK-004"].map(of), ["42", "42", "43", ""]);
+    assert_eq!(stage.todo("WRK-001").title, "Please paint the door blue");
+    for id in ["WRK-001", "WRK-002", "WRK-003", "WRK-004"] {
+        assert_eq!(stage.todo(id).status, Status::Proposed, "a person accepts it, whoever wrote it");
+    }
+    assert!(take(&stage, &mine).unwrap().contains("already in the intake"));
 }
 
 #[test]

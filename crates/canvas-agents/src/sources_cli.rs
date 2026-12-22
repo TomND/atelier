@@ -28,16 +28,22 @@ pub struct Message {
     /// The web address of the message.
     pub link: String,
     pub text: String,
+    /// The exact id of the sender's account there (not the name it shows).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub account: String,
 }
 
 impl Message {
     /// Its texts made safe; `Err`: what is missing.
     pub fn checked(&self) -> Result<Message, String> {
-        let message = Message { source: clean_line(&self.source, 40), id: clean_line(&self.id, 200), person: clean_line(&self.person, 100), link: clean_link(&self.link), text: clean(&self.text, MAX_WORDS).trim().to_owned() };
+        let message = Message { source: clean_line(&self.source, 40), id: clean_line(&self.id, 200), person: clean_line(&self.person, 100), link: clean_link(&self.link), text: clean(&self.text, MAX_WORDS).trim().to_owned(), account: canvas_model::todos::account_id(&self.account).unwrap_or_default() };
         for (name, value) in [("--source NAME", &message.source), ("--id MESSAGE-ID", &message.id), ("--person NAME", &message.person)] {
             if value.is_empty() {
                 return Err(format!("a message needs {name}"));
             }
+        }
+        if message.account != self.account.trim() {
+            return Err("--account is the id that the chat gives to the sender's account, not a name".into());
         }
         if message.id != self.id.trim() {
             return Err("the id of a message is one short line".into());
@@ -93,7 +99,7 @@ mod tests {
     use super::*;
 
     fn message() -> Message {
-        Message { source: "Team chat".into(), id: "m-1".into(), person: "Ana".into(), link: "https://chat.example.org/m/1".into(), text: "Please paint it blue".into() }
+        Message { source: "Team chat".into(), id: "m-1".into(), person: "Ana".into(), link: "https://chat.example.org/m/1".into(), text: "Please paint it blue".into(), ..Default::default() }
     }
 
     #[test]
@@ -101,7 +107,7 @@ mod tests {
         for link in ["", "javascript:x", "file:///x", "C:\\x", "https://"] {
             assert!(Message { link: link.into(), ..message() }.checked().unwrap_err().contains("--link"), "{link:?}");
         }
-        for bad in [Message { source: " ".into(), ..message() }, Message { id: String::new(), ..message() }, Message { id: "x".repeat(201), ..message() }, Message { id: "a\nb".into(), ..message() }, Message { person: "\u{202e}".into(), ..message() }, Message { text: "\n \n".into(), ..message() }] {
+        for bad in [Message { source: " ".into(), ..message() }, Message { id: String::new(), ..message() }, Message { id: "x".repeat(201), ..message() }, Message { id: "a\nb".into(), ..message() }, Message { person: "\u{202e}".into(), ..message() }, Message { text: "\n \n".into(), ..message() }, Message { account: "Ana Silva".into(), ..message() }] {
             assert!(bad.checked().is_err(), "{bad:?}");
         }
         let clean = Message { text: format!("--flag\u{1b}[2J{}", "é".repeat(1 << 19)), ..message() }.checked().unwrap();

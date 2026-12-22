@@ -471,7 +471,7 @@ todo boards [--tree] [--format json]
 todo list [--board B] [--status S] [--type T] [--mine] [--all] [--format json]
 todo show ID [--format json]
 todo ready [--board B] [--format json]
-todo add TITLE --type T [--board B] [--priority P] [--status backlog|todo] [--body FILE|-] [--parent ID] [--label L]… [--check TEXT]…
+todo add TITLE --type T [--board B] [--priority P] [--status backlog|todo] [--body FILE|-] [--parent ID] [--label L]… [--check TEXT]… [--stage NAME]
 todo propose TITLE --type T --why TEXT [--board B] [--discovered-from ID] [--priority P] [--body FILE|-]
 todo update ID [--title T] [--type T] [--priority P] [--blocked WHY|none] [--blocker yes|no] [--body FILE|-] [--label L|-L]…
 todo move ID --status S [--board B]

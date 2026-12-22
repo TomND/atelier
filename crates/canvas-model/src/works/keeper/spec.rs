@@ -42,6 +42,9 @@ data! {
         pub starts: StartLimits,
         /// One limit for several stages.
         pub pools: Vec<PoolSpec>,
+        /// Chat (small letters) → the accounts there that are the person who
+        /// owns the factory: exact ids, never names. Default: nobody.
+        pub owners: BTreeMap<String, Vec<String>>,
     }
 
     /// So many runs at a time in all its stages together, whatever the mix.
@@ -265,6 +268,11 @@ fn or(value: u64, other: u64) -> u64 {
 impl EngineFile {
     pub fn stage(&self, id: &str) -> Option<&crate::works::StageSpec> {
         self.base.stages.iter().find(|s| s.id == id)
+    }
+
+    /// The stage of this id, when it makes something (and checks nothing).
+    pub fn work_stage<'a>(&'a self, id: &str) -> Option<&'a str> {
+        self.stage(id).filter(|s| s.checks.is_none()).map(|s| s.id.as_str())
     }
 
     /// The pools that a stage is in.

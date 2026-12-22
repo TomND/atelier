@@ -30,6 +30,43 @@ pub struct Facts {
     /// For [`TodoOp::Reopen`] of a todo that left the book: it and its family,
     /// from the file beside the book.
     pub closed: Vec<Todo>,
+    /// For a step that names its stage: the canvas's factories.
+    pub factories: Vec<FactoryStages>,
+}
+
+/// The stages of one factory where work is done.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FactoryStages {
+    /// Its canvas group; empty: nobody can say it ([`FactoryStages::unread`]).
+    pub group: String,
+    pub name: String,
+    pub stages: Vec<String>,
+    /// Kind of work → the only stage that does it.
+    pub roles: BTreeMap<String, String>,
+    /// Why its file cannot be read.
+    pub unread: Option<String>,
+}
+
+/// The stage that a todo of `kind` on `board` asks for, as its factory writes it.
+pub(super) fn clean_stage(book: &TodoBook, board: &str, level: Level, kind: &str, stage: &str, ctx: &Ctx) -> Result<String, String> {
+    if level != Level::Step {
+        return Err(format!("only a step has a stage: a {} gets its steps from the factory", level.word()));
+    }
+    let stage = clean_line(stage, "stage", 100)?;
+    let here: Vec<&FactoryStages> = ctx.facts.factories.iter().filter(|f| f.group.is_empty() || book.group_board_ids(&f.group).contains(board)).collect();
+    if let Some((factory, id)) = here.iter().find_map(|f| Some((f, f.stages.iter().find(|id| id.eq_ignore_ascii_case(&stage))?))) {
+        return match factory.roles.get(kind).filter(|role| *role != id) {
+            Some(role) => Err(format!("{:?} does work of the type {kind} only at the stage {role}", factory.name)),
+            None => Ok(id.clone()),
+        };
+    }
+    if let Some((factory, why)) = here.iter().find_map(|f| Some((f, f.unread.as_ref()?))) {
+        return Err(format!("nobody can say if there is a stage {stage:?}: {}{why}", if factory.name.is_empty() { String::new() } else { format!("the file of {:?}: ", factory.name) }));
+    }
+    match here.as_slice() {
+        [] => Err("no factory works on this board, so a step there has no stage".into()),
+        all => Err(format!("no stage {stage:?} for work ({})", all.iter().map(|f| format!("{:?} has {}", f.name, f.stages.join(", "))).collect::<Vec<_>>().join("; "))),
+    }
 }
 
 /// What somebody wants to do with a todo.
@@ -167,7 +204,11 @@ pub(super) fn web_link(text: &str) -> bool {
 
 /// Who asked, as stored. A link that is no web link is refused for everyone:
 /// windows open it.
-pub(super) fn clean_asked(asked: &RequestedBy) -> Result<RequestedBy, String> {
+pub(super) fn clean_asked(asked: &RequestedBy, ctx: &Ctx) -> Result<RequestedBy, String> {
+    if !asked.account.is_empty() && ctx.via != Via::Service {
+        return Err("only a message that came through a source says which account wrote it".into());
+    }
+
     let line = |text: &str, what: &str, max: usize| if text.trim().is_empty() { Ok(String::new()) } else { clean_line(text, what, max) };
     let words = asked.words.replace("\r\n", "\n").trim().to_owned();
     if words.chars().count() > MAX_WORDS {
@@ -176,7 +217,7 @@ pub(super) fn clean_asked(asked: &RequestedBy) -> Result<RequestedBy, String> {
     if !asked.link.trim().is_empty() && !web_link(&asked.link) {
         return Err(format!("{:?} is not a web link (http:// or https://)", asked.link.trim()));
     }
-    Ok(RequestedBy { person: line(&asked.person, "person's name", 200)?, source: line(&asked.source, "source", 60)?, link: asked.link.trim().to_owned(), words, via: line(&asked.via, "hand-over", 200)? })
+    Ok(RequestedBy { person: line(&asked.person, "person's name", 200)?, source: line(&asked.source, "source", 60)?, link: asked.link.trim().to_owned(), words, via: line(&asked.via, "hand-over", 200)?, account: line(&asked.account, "account", 100)? })
 }
 
 /// The lines of "done when" as stored; a line that was there keeps its state.

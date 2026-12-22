@@ -49,6 +49,9 @@ fn print(message: &Message, by: &Deliverer) -> String {
         hash.update(part);
         hash.update([0]);
     }
+    if !message.account.is_empty() {
+        hash.update(&message.account);
+    }
     hash.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect()
 }
 
@@ -122,7 +125,9 @@ pub(super) fn take(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, mess
         }
         let first = message.text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
         let title = contract::clean_line(first, 80);
-        let requested_by = RequestedBy { person: message.person.clone(), source: message.source.clone(), link: message.link.clone(), words: message.text.clone(), via: by.words() };
+        // An agent's word does not make a message the person's.
+        let account = if by.session.is_empty() { message.account.clone() } else { String::new() };
+        let requested_by = RequestedBy { person: message.person.clone(), source: message.source.clone(), link: message.link.clone(), words: message.text.clone(), via: by.words(), account };
         let new = NewTodo {
             board: board_for(book, &board)?,
             body: if title == message.text.trim() { String::new() } else { message.text.clone() },

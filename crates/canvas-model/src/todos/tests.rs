@@ -967,7 +967,7 @@ fn everything() -> Todo {
     Todo {
         id: "DEC-001".into(),
         level: Level::Request,
-        requested_by: Some(RequestedBy { person: "Sam".into(), source: "chat".into(), link: "https://example.com/1".into(), words: "Please fix it".into(), via: "session Fixer".into() }),
+        requested_by: Some(RequestedBy { person: "Sam".into(), source: "chat".into(), link: "https://example.com/1".into(), words: "Please fix it".into(), via: "session Fixer".into(), ..Default::default() }),
         done_when: vec![DoneLine { text: "It loads".into(), state: DoneState::Partly, proof: Some(merged_proof()) }],
         proof: vec![merged_proof()],
         archived_ms: Some(1),
