@@ -48,7 +48,8 @@ pub fn head(_app: &App, page: &FactoryPage, width: u16) -> Rows {
 }
 
 /// A note as a line: its words, and what to do in its state.
-fn line(app: &App, page: &FactoryPage, note: &NoteView, wide: bool) -> Item {
+fn line(app: &App, page: &FactoryPage, note: &NoteView, width: u16) -> Item {
+    let wide = width >= NORMAL / 2;
     let item = Item {
         id: note.id.clone(),
         glyph: note.state.glyph(),
@@ -59,7 +60,7 @@ fn line(app: &App, page: &FactoryPage, note: &NoteView, wide: bool) -> Item {
     };
     match note.state {
         NoteState::Question => match page.needs.iter().find(|n| n.id == note.need) {
-            Some(need) => Item { detail: need.title.clone(), tone: Tone::Needs, buttons: needs::line(app, need, false).buttons, busy: data::busy(app, &need.id), ..item },
+            Some(need) => Item { detail: need.title.clone(), tone: Tone::Needs, buttons: needs::line(app, need, width).buttons, busy: data::busy(app, &need.id), ..item },
             None => Item { tone: Tone::Needs, detail: "A question about it is open.".into(), ..item },
         },
         NoteState::Ready => Item { tone: Tone::Good, detail: if note.try_it.is_empty() { String::new() } else { format!("Try: {}", note.try_it) }, buttons: needs::verdict(&note.todo, true), ..item },
@@ -93,7 +94,7 @@ fn notes(app: &App, page: &FactoryPage, round: &RoundView, rows: &mut Rows) {
         let heading = if state == NoteState::Question && of.len() == 1 { "ONE QUESTION" } else { heading };
         rows.heading_in(if state == NoteState::Question { Tone::Needs } else { Tone::Plain }, heading, Some(of.len() as u32), None);
         for note in of {
-            let item = line(app, page, note, rows.width >= NORMAL / 2);
+            let item = line(app, page, note, rows.width);
             rows.item(item);
         }
     }

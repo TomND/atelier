@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use canvas_model::todos::{self, TodoOp};
+use canvas_model::todos::{self, Level, Status, TodoBook, TodoOp};
 use canvas_model::works::{FactoryPage, Op, calm};
 
 use super::data::{self, Condition};
@@ -22,15 +22,56 @@ const MOVED: Duration = Duration::from_millis(700);
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
     Works(Op),
-    /// A verdict, a proposal or a new goal; the todo book is its answer
-    /// (its generation when it was sent).
-    Todo(TodoOp, u64),
+    /// A verdict, a proposal or a new goal; the todo book is its answer.
+    Todo(TodoOp, Before),
+}
+
+/// What the book said when a todo change went out: only what is different
+/// from it is an answer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Before {
+    /// When the todo got the verdict it had (0: none).
+    verdict_ms: u64,
+    /// The goals of the same name.
+    same: Vec<String>,
+}
+
+/// The todo book as the service sent it, without changes it did not confirm.
+fn served(app: &App) -> Option<&TodoBook> {
+    app.tasks.served.as_ref().or(app.bus.todos.as_ref())
+}
+
+fn verdict_ms(book: &TodoBook, id: &str) -> u64 {
+    book.todo(id).and_then(|t| t.verdict.as_ref()).map_or(0, |v| v.ms)
+}
+
+fn goals<'a>(book: &'a TodoBook, title: &'a str) -> impl Iterator<Item = &'a str> {
+    let words = |t: &str| t.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+    let title = words(title);
+    book.todos.iter().filter(move |t| t.level == Level::Goal && words(&t.title) == title).map(|t| t.id.as_str())
+}
+
+/// The book has this very change now, not just any other one.
+fn confirmed(op: &TodoOp, before: &Before, book: &TodoBook) -> bool {
+    match op {
+        TodoOp::Verdict { id, verdict, comment } => book.todo(id).and_then(|t| t.verdict.as_ref()).is_some_and(|v| {
+            let line = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+            let (mine, theirs) = (line(comment.as_deref().unwrap_or_default()), line(&v.comment));
+            v.ms != before.verdict_ms && v.kind == *verdict && mine.is_empty() == theirs.is_empty() && mine.starts_with(theirs.trim_end_matches('…'))
+        }),
+        TodoOp::Accept { id, .. } => book.todo(id).is_some_and(|t| !matches!(t.status, Status::Proposed | Status::Canceled)),
+        TodoOp::Decline { id, .. } => book.todo(id).is_none_or(|t| t.status == Status::Canceled),
+        TodoOp::Add(new) => goals(book, &new.title).any(|id| !before.same.iter().any(|s| s == id)),
+        _ => false,
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct Pending {
     /// The line it belongs to ([`subject`]).
     pub subject: String,
+    /// The factory it is for.
+    pub factory: String,
     pub what: What,
     pub at: Instant,
     /// The service took it, then.
@@ -84,20 +125,26 @@ pub fn send(app: &mut App, op: Op) -> bool {
     }
     let request = uuid::Uuid::new_v4().to_string();
     app.bus_action(serde_json::json!({ "action": "works", "request": request, "op": op }));
-    app.works.pending.insert(request, Pending { subject, what: What::Works(op), at: Instant::now(), done: None });
+    let factory = serde_json::to_value(&op).ok().and_then(|v| v["factory"].as_str().map(str::to_owned)).unwrap_or_default();
+    app.works.pending.insert(request, Pending { subject, factory, what: What::Works(op), at: Instant::now(), done: None });
     app.needs_draw = true;
     true
 }
 
 /// Sends a todo operation about `subject`. The book on screen stays as it is
 /// until the service's comes: only the service gives a verdict its rules.
-pub fn send_todo(app: &mut App, subject: &str, op: TodoOp) -> bool {
+pub fn send_todo(app: &mut App, factory: &str, subject: &str, op: TodoOp) -> bool {
     if blocked(app) || !busy(app, subject).is_empty() {
         return false;
     }
     app.bus_action(todos::client_action(&op));
-    let what = What::Todo(op, app.tasks.book_gen);
-    app.works.pending.insert(uuid::Uuid::new_v4().to_string(), Pending { subject: subject.into(), what, at: Instant::now(), done: None });
+    let before = served(app).map(|book| match &op {
+        TodoOp::Verdict { id, .. } => Before { verdict_ms: verdict_ms(book, id), ..Before::default() },
+        TodoOp::Add(new) => Before { same: goals(book, &new.title).map(str::to_owned).collect(), ..Before::default() },
+        _ => Before::default(),
+    });
+    let what = What::Todo(op, before.unwrap_or_default());
+    app.works.pending.insert(uuid::Uuid::new_v4().to_string(), Pending { subject: subject.into(), factory: factory.into(), what, at: Instant::now(), done: None });
     app.needs_draw = true;
     true
 }
@@ -121,16 +168,25 @@ pub(crate) fn on_answer(app: &mut App, request: &str, ok: bool, message: &str) {
         }
     } else if let Some(pending) = app.works.pending.remove(request) {
         app.notify(if message.is_empty() { "The service refused it.".into() } else { message.clone() }, true);
-        forms::give_back(app, &pending.what, &message);
+        forms::give_back(app, &pending, &message);
     }
 }
 
-/// The service refused a todo change of this window (it does not say which):
-/// the oldest one that waits.
+/// The service refused a todo change of this window: the one whose todo it
+/// names. One that names another todo is about a change made elsewhere (the
+/// Tasks space); one that names none is about the oldest that waits.
 pub(crate) fn todo_refused(app: &mut App, message: &str) {
-    let oldest = app.works.pending.iter().filter(|(_, p)| p.done.is_none() && matches!(p.what, What::Todo(..))).min_by_key(|(_, p)| p.at).map(|(id, _)| id.clone());
-    if let Some(pending) = oldest.and_then(|id| app.works.pending.remove(&id)) {
-        forms::give_back(app, &pending.what, &super::rows::clean(message));
+    if message.starts_with("Todo change not saved") {
+        return;
+    }
+    let names = |id: &str| message.split(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_'))).any(|w| w.eq_ignore_ascii_case(id));
+    let mut waits: Vec<(&String, &Pending)> = app.works.pending.iter().filter(|(_, p)| p.done.is_none() && matches!(p.what, What::Todo(..))).collect();
+    waits.sort_by_key(|(_, p)| p.at);
+    let named = waits.iter().find(|(_, p)| names(&p.subject));
+    let elsewhere = served(app).is_some_and(|book| book.todos.iter().any(|t| names(&t.id)));
+    let request = named.or_else(|| waits.first().filter(|_| !elsewhere)).map(|(id, _)| (*id).clone());
+    if let Some(pending) = request.and_then(|id| app.works.pending.remove(&id)) {
+        forms::give_back(app, &pending, &super::rows::clean(message));
     }
 }
 
@@ -141,14 +197,18 @@ pub(crate) fn settled(app: &mut App) {
 
 /// Every UI pass: requests without an answer are said, never sent again.
 pub(crate) fn tick(app: &mut App, now: Instant) {
+    forms::show_kept(app);
     if app.works.pending.is_empty() {
         return;
     }
-    let book = app.tasks.book_gen;
     let since = |at: Instant| now.saturating_duration_since(at);
     let mut changed = false;
-    for p in app.works.pending.values_mut() {
-        if p.done.is_none() && matches!(p.what, What::Todo(_, then) if then != book) {
+    let there: Vec<String> = match served(app) {
+        Some(book) => app.works.pending.iter().filter(|(_, p)| p.done.is_none() && matches!(&p.what, What::Todo(op, before) if confirmed(op, before, book))).map(|(id, _)| id.clone()).collect(),
+        None => Vec::new(),
+    };
+    for id in there {
+        if let Some(p) = app.works.pending.get_mut(&id) {
             p.done = Some(now);
             changed = true;
         }
@@ -157,11 +217,14 @@ pub(crate) fn tick(app: &mut App, now: Instant) {
     app.works.pending.retain(|_, p| p.done.is_none_or(|at| since(at) < SHOWN));
     changed |= before != app.works.pending.len();
     let connected = app.connected;
-    let open = app.works.pending.len();
-    app.works.pending.retain(|_, p| p.done.is_some() || connected && since(p.at) < WAIT);
-    if app.works.pending.len() < open {
+    let silent: Vec<String> = app.works.pending.iter().filter(|(_, p)| p.done.is_none() && !(connected && since(p.at) < WAIT)).map(|(id, _)| id.clone()).collect();
+    if !silent.is_empty() {
         let what = if connected { "The service did not answer." } else { "The connection went away before the answer came." };
-        app.notify(format!("{what} Look at the page before you send it again."), true);
+        let text = format!("{what} Look at the page before you send it again.");
+        app.notify(text.clone(), true);
+        for pending in silent.iter().filter_map(|id| app.works.pending.remove(id)).collect::<Vec<_>>() {
+            forms::give_back(app, &pending, &text);
+        }
     }
     if changed {
         app.needs_draw = true;
@@ -172,6 +235,7 @@ pub(crate) fn tick(app: &mut App, now: Instant) {
 pub fn off(app: &App, page: &FactoryPage) -> Option<&'static str> {
     match data::condition(app) {
         Condition::Offline { .. } => Some("There is no connection."),
+        Condition::Elsewhere { .. } => Some("The service shows another canvas now."),
         Condition::Shown if calm::news(page, data::now(app)) == calm::News::Fresh => None,
         Condition::Shown => Some("The status is not of now. Wait for a new one."),
         _ => Some("The page of now is on its way."),

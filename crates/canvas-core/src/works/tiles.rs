@@ -143,7 +143,7 @@ fn body(app: &App, page: &FactoryPage, tile: &TileView, rows: &mut Rows) {
         }
         // The words and the buttons are the ask's own, never the file's.
         TileBody::Ask { id } => match page.needs.iter().find(|n| n.id == *id) {
-            Some(need) => rows.item(needs::line(app, need, false)),
+            Some(need) => rows.item(needs::line(app, need, rows.width)),
             None => rows.text("This question is not open.", fg(GRAY)),
         },
         TileBody::Page => html(app, page, tile, rows),
@@ -164,7 +164,8 @@ fn html(app: &App, page: &FactoryPage, tile: &TileView, rows: &mut Rows) {
             text_lines(rows, &crate::richtext::layout(&d.text, width));
         }
         Some(d) if !d.loading => rows.text("An empty page.", fg(GRAY)),
-        _ => rows.text("An HTML page of the factory.", fg(GRAY)),
+        Some(_) => rows.text("The page is on its way.", fg(GRAY)),
+        None => rows.text("An HTML page of the factory.", fg(GRAY)),
     }
     if pages::web(app) {
         room_for_page(rows, top);

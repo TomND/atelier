@@ -73,6 +73,9 @@ pub(crate) fn rows(app: &App) -> Vec<Row> {
     for file in app.works.page.iter().flat_map(|p| &p.unconnected) {
         rows.push(Row::Connect { group: file.group.clone(), name: canvas_model::reports::clean_line(&file.name, 60) });
     }
+    if let Some(more) = app.works.page.as_ref().map(|p| p.more).filter(|n| *n > 0) {
+        rows.push(Row::Note(format!("and {more} more group{}: not shown", if more == 1 { "" } else { "s" })));
+    }
     rows.push(Row::Add);
     let Some(page) = current else { return rows };
     rows.push(Row::Gap);

@@ -33,6 +33,9 @@ fn state(goal: &GoalView) -> String {
 }
 
 pub(crate) fn selected<'a>(app: &App, page: &'a FactoryPage) -> Option<&'a GoalView> {
+    if super::missing(app, page, Screen::Goals) {
+        return None;
+    }
     let id = super::chosen(app, page, Screen::Goals);
     page.goals.iter().find(|g| Some(&g.id) == id.as_ref()).or_else(|| page.goals.first())
 }
@@ -44,6 +47,11 @@ pub fn head(_app: &App, _page: &FactoryPage, width: u16) -> Rows {
 }
 
 pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
+    if page.goals.is_empty() && page.todos_unknown {
+        let mut rows = Rows::new(width);
+        rows.text("? The goals are not known: the todo book cannot be read.", bold(ATTENTION));
+        return rows;
+    }
     if page.goals.is_empty() {
         let mut rows = Rows::new(width);
         rows.text("No goals yet.", fg(TEXT));
@@ -81,9 +89,9 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
 }
 
 fn detail(app: &App, page: &FactoryPage, goal: &GoalView, rows: &mut Rows) {
-    rows.text(&goal.title, bold(TEXT));
+    rows.whole(&goal.title, bold(TEXT));
     if !goal.text.is_empty() {
-        rows.text(&goal.text, fg(GRAY));
+        rows.quote(&goal.text, fg(GRAY));
     }
     rows.gap();
     rows.heading("DONE WHEN, WITH PROOF", None, None);

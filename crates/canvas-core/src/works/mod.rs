@@ -132,6 +132,13 @@ pub struct State {
     pub(crate) moved: Option<Instant>,
     /// Notes that go with the answers to asks (by ask).
     pub(crate) notes: forms::Texts,
+    /// What a person opened last on a screen (its id): when it is not there,
+    /// the page says so, and no other line stands in for it.
+    pub(crate) target: Option<(Screen, String)>,
+    /// Refused words that wait until no other dialog is open.
+    pub(crate) kept: Vec<forms::Form>,
+    /// All of the question on screen was seen.
+    pub(crate) confirm_seen: bool,
     /// The build of the last note of each round.
     pub(crate) builds: forms::Texts,
     /// The approval on screen: its fingerprint, whether its end was seen,
@@ -285,7 +292,31 @@ fn info(app: &mut App, title: &str, lines: Vec<String>) {
     app.modals.push(Modal::Works(Box::new(Dialog::Info { title: title.into(), lines, top: 0 })));
 }
 
-fn form(app: &mut App, form: forms::Form) {
+impl Dialog {
+    /// The factory that it is for.
+    pub(crate) fn factory(&self) -> Option<&str> {
+        match self {
+            Dialog::Confirm(c) => Some(&c.factory),
+            Dialog::Form(f) => Some(&f.factory),
+            Dialog::Info { .. } | Dialog::Connect(_) => None,
+        }
+        .filter(|f| !f.is_empty())
+        .map(String::as_str)
+    }
+}
+
+/// Asks before something that cannot be taken back, for the factory shown.
+fn confirm(app: &mut App, mut confirm: forms::Confirm) {
+    confirm.factory = data::current(app).map(|f| f.id.clone()).unwrap_or_default();
+    app.works.confirm_seen = false;
+    app.modals.push(Modal::Works(Box::new(Dialog::Confirm(confirm))));
+}
+
+/// Opens a form for the factory shown (a refused one keeps its own).
+fn form(app: &mut App, mut form: forms::Form) {
+    if form.factory.is_empty() {
+        form.factory = data::current(app).map(|f| f.id.clone()).unwrap_or_default();
+    }
     app.modals.push(Modal::Works(Box::new(Dialog::Form(form))));
 }
 
@@ -357,12 +388,12 @@ pub fn run(app: &mut App, action: Action) {
         Action::Propose { todo, accept } => {
             if ready(app) {
                 let op = if accept { TodoOp::Accept { id: todo.clone(), status: None } } else { TodoOp::Decline { id: todo.clone(), reason: None } };
-                data::send_todo(app, &todo, op);
+                data::send_todo(app, &factory, &todo, op);
             }
         }
         Action::Good(todo) => {
             if ready(app) {
-                data::send_todo(app, &todo, TodoOp::Verdict { id: todo.clone(), verdict: VerdictKind::Good, comment: None });
+                data::send_todo(app, &factory, &todo, TodoOp::Verdict { id: todo.clone(), verdict: VerdictKind::Good, comment: None });
             }
         }
         Action::NotRight(todo) => {
@@ -387,8 +418,7 @@ pub fn run(app: &mut App, action: Action) {
                 1 => "1 note has no verdict. It becomes a normal request.".into(),
                 n => format!("{n} notes have no verdict. They become normal requests."),
             };
-            let confirm = forms::Confirm::new("End this round?", vec![line], "End round", Action::Send(Op::RoundEnd { factory, round }));
-            app.modals.push(Modal::Works(Box::new(Dialog::Confirm(confirm))));
+            confirm(app, forms::Confirm::new("End this round?", vec![line], "End round", Action::Send(Op::RoundEnd { factory, round })));
         }
         Action::Undo(handled) => {
             if ready(app) {
@@ -417,11 +447,37 @@ pub fn run(app: &mut App, action: Action) {
 /// A line of a screen's list, whose detail stands beside it.
 fn is_listed(page: &FactoryPage, screen: Screen, id: &str) -> bool {
     match screen {
-        Screen::Needs => page.needs.iter().any(|n| n.id == id) || page.ready.iter().any(|r| id.strip_prefix("ready:") == Some(&r.id)),
+        Screen::Needs => page.needs.iter().any(|n| n.id == id) || page.answered.iter().any(|a| id.strip_prefix("answered:") == Some(&a.id)) || page.ready.iter().any(|r| id.strip_prefix("ready:") == Some(&r.id)),
         Screen::Goals => page.goals.iter().any(|g| g.id == id),
         Screen::Loops => page.loops.iter().any(|l| l.id == id),
         _ => false,
     }
+}
+
+/// What was opened on this screen is not in its list.
+fn missing(app: &App, page: &FactoryPage, screen: Screen) -> bool {
+    app.works.target.as_ref().is_some_and(|(s, item)| *s == screen && app.works.selected.get(&screen) == Some(item) && !is_listed(page, screen, item))
+}
+
+/// Presses the button that `is` names, for a key. Only a button that is on
+/// the screen counts: the person saw it, and all that stands before it.
+fn press(app: &mut App, subject: &str, is: impl Fn(&Action) -> bool) {
+    if let Some(why) = data::current(app).and_then(|p| data::off(app, p)) {
+        return app.notify(why, true);
+    }
+    if !data::busy(app, subject).is_empty() {
+        return;
+    }
+    let Some((action, line)) = app.works.drawn.buttons.iter().find(|(a, _)| is(a)).cloned() else {
+        return app.notify("The page changed. Look again.", false);
+    };
+    let (screen, height) = (app.works.screen, app.works.drawn.height);
+    let top = app.works.scroll.get(&screen).copied().unwrap_or(0);
+    if !(top..top + height).contains(&line) {
+        app.works.scroll.insert(screen, (line + 1).saturating_sub(height));
+        return app.notify("Read it to its end first.", false);
+    }
+    run(app, action);
 }
 
 /// The line whose detail shows (`None`: the first).
@@ -488,8 +544,9 @@ pub fn open_target(app: &mut App, factory: &str, target: &PageTarget) {
         PageTarget::Todo { id } => return app.navigate(Space::Tasks, NavTarget::Todo(id.clone())),
         PageTarget::Loop { id } => (Screen::Loops, id.clone()),
         PageTarget::Goal { id } => (Screen::Goals, id.clone()),
-        PageTarget::Report { id } => (Screen::Outbox, id.clone()),
-        PageTarget::Run { id } => (Screen::Health, id.clone()),
+        // A thread stands there with its newest report.
+        PageTarget::Report { id } => (Screen::Outbox, app.reports.threads().into_iter().find(|t| t.ids.contains(id)).map_or_else(|| id.clone(), |t| t.latest.id)),
+        PageTarget::Run { id } => (Screen::Health, format!("run:{id}")),
         PageTarget::Health => (Screen::Health, String::new()),
         PageTarget::None | PageTarget::Unknown => (Screen::Overview, String::new()),
     };
@@ -534,6 +591,7 @@ pub fn open(app: &mut App, target: NavTarget) {
             }
             app.works.screen = screen;
             app.works.button = None;
+            app.works.target = (!item.is_empty()).then(|| (screen, item.clone()));
             if !item.is_empty() {
                 app.works.selected.insert(screen, item);
                 app.works.reveal = true;
@@ -602,7 +660,14 @@ fn page_rows(app: &App, width: u16) -> rows::Rows {
         let (headline, _) = data::trouble(app, page).unwrap_or_else(|| (calm::calm(page, data::now(app)).headline, String::new()));
         head.text(&headline, bold(ATTENTION));
     }
-    if matches!(data::condition(app), data::Condition::Offline { .. } | data::Condition::Waiting) {
+    let unread = app.works.screen == Screen::Outbox && app.reports.inbox.is_none();
+    if let Some((_, item)) = app.works.target.as_ref().filter(|(s, item)| *s == app.works.screen && app.works.selected.get(s) == Some(item) && !unread)
+        && !body.has(item)
+        && !head.has(item)
+    {
+        head.text("? What you opened is not on this page now.", bold(ATTENTION));
+    }
+    if matches!(data::condition(app), data::Condition::Offline { .. } | data::Condition::Elsewhere { .. } | data::Condition::Waiting) {
         head.disarm(off.unwrap_or("There is no connection."));
     }
     if let Some(why) = off.filter(|_| app.works.screen == Screen::Round) {
@@ -624,6 +689,7 @@ fn no_page(app: &App, width: u16) -> rows::Rows {
     let (headline, more) = match data::condition(app) {
         Condition::Offline { stopped: true, .. } => ("◌ The service is stopped.", "▶ Start service is in the toolbar."),
         Condition::Offline { .. } => ("◌ No connection.", "The page comes when the service answers."),
+        Condition::Elsewhere { .. } => ("◌ The service shows another canvas.", "Another window opened it."),
         Condition::Waiting => ("◌ Waiting for the service…", ""),
         Condition::OldService => ("This service has no factory page.", "Update it: toolbar, ⟳ Update service."),
         Condition::NoFactory | Condition::Shown => ("No factory yet.", "A factory is a group whose agents work without you."),
@@ -716,8 +782,10 @@ fn main_key(app: &mut App, key: &KeyEvent) -> bool {
         KeyCode::Char('v' | 'V') => run(app, Action::View { working: !app.works.working }),
         KeyCode::Char(c @ '1'..='4') if screen == Screen::Needs => needs::digit(app, c as u8 - b'1'),
         KeyCode::Char(c @ ('g' | 'G' | 'b' | 'B')) if judges => match round::ready_todo(app) {
-            Some(todo) if c.eq_ignore_ascii_case(&'g') => run(app, Action::Good(todo)),
-            Some(todo) => run(app, Action::NotRight(todo)),
+            Some(todo) => {
+                let action = if c.eq_ignore_ascii_case(&'g') { Action::Good(todo.clone()) } else { Action::NotRight(todo.clone()) };
+                press(app, &todo, |a| *a == action);
+            }
             None => app.notify("The selected line is not ready for a verdict.", false),
         },
         KeyCode::Esc if app.works.button.is_some() => app.works.button = None,
@@ -732,6 +800,7 @@ fn main_key(app: &mut App, key: &KeyEvent) -> bool {
 fn step(app: &mut App, by: isize) {
     let screen = app.works.screen;
     app.works.button = None;
+    app.works.target = None;
     let places = &app.works.drawn.places;
     let top = app.works.scroll.get(&screen).copied().unwrap_or(0);
     let at = app.works.selected.get(&screen).and_then(|id| places.iter().position(|p| p.id == *id));

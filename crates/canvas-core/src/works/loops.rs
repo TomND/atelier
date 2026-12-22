@@ -1,13 +1,12 @@
 //! Loops: work that comes back. Whether each one runs when it should, what it
 //! found, and why it exists.
 
-use canvas_model::works::{FactoryPage, LoopAct, LoopKind, LoopResult, LoopState, LoopView, LoopWord};
+use canvas_model::works::{FactoryPage, LoopAct, LoopKind, LoopResult, LoopState, LoopView, LoopWord, calm};
 
 use super::overview::{NORMAL, loop_counts, show};
 use super::rows::{Button, Item, Rows, Tone, clean, columns};
-use super::{Action, Dialog, Screen, data, forms, info};
+use super::{Action, Screen, data, forms, info};
 use crate::app::App;
-use crate::dialogs::Modal;
 use crate::paint::{ATTENTION, GRAY, MUTED, TEXT, bold, fg};
 use crate::paths::format_age;
 
@@ -51,9 +50,9 @@ pub(crate) fn number(n: f64) -> String {
     if text == "-0" { "0".into() } else { text.into() }
 }
 
-fn state(l: &LoopView) -> String {
+fn state(l: &LoopView, now: u64) -> String {
     match l.state {
-        LoopState::Late if l.late_ms > 0 => format!("Late {}", format_age(0, l.late_ms)),
+        LoopState::Late if calm::late_ms(l, now) > 0 => format!("Late {}", format_age(0, calm::late_ms(l, now))),
         LoopState::Missed if l.missed > 1 => format!("Missed {}", l.missed),
         s => {
             let mut word = s.word().to_owned();
@@ -64,6 +63,9 @@ fn state(l: &LoopView) -> String {
 }
 
 pub(crate) fn selected<'a>(app: &App, page: &'a FactoryPage) -> Option<&'a LoopView> {
+    if super::missing(app, page, Screen::Loops) {
+        return None;
+    }
     let id = super::chosen(app, page, Screen::Loops);
     let order = || KINDS.iter().filter_map(|(kind, _)| page.loops.iter().find(|l| l.kind == *kind)).next();
     page.loops.iter().find(|l| Some(&l.id) == id.as_ref()).or_else(order)
@@ -90,6 +92,7 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     }
     let two = width >= NORMAL;
     let left_w = if two { width * 11 / 20 } else { width };
+    let now = data::now(app);
     let mut left = Rows::new(left_w);
     for (kind, heading) in KINDS {
         let of: Vec<&LoopView> = page.loops.iter().filter(|l| l.kind == kind).collect();
@@ -106,7 +109,7 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
                 _ => Tone::Plain,
             };
             let marks = strip(&l.history, if l.state == LoopState::Missed { l.missed.max(1) } else { 0 }, 5);
-            left.item(Item { id: l.id.clone(), glyph: l.state.glyph(), tone, text: l.name.clone(), right: format!("{}  {marks:<5}  {:<9}", clean(&l.schedule), state(l)), open: Some(show(Screen::Loops, &l.id)), ..Item::default() });
+            left.item(Item { id: l.id.clone(), glyph: l.state.glyph(), tone, text: l.name.clone(), right: format!("{}  {marks:<5}  {:<9}", clean(&l.schedule), state(l, now)), open: Some(show(Screen::Loops, &l.id)), ..Item::default() });
         }
     }
     left.gap();
@@ -125,10 +128,10 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
 
 fn detail(app: &App, page: &FactoryPage, l: &LoopView, rows: &mut Rows) {
     let now = data::now(app);
-    rows.text(&format!("{}  {} {}", clean(&l.name), l.state.glyph(), state(l)), bold(TEXT));
+    rows.text(&format!("{}  {} {}", clean(&l.name), l.state.glyph(), state(l, now)), bold(TEXT));
     match l.why.trim() {
         "" => rows.text("! Nobody wrote why this loop exists.", bold(ATTENTION)),
-        why => rows.text(&format!("Why: {why}"), fg(GRAY)),
+        why => rows.whole(&format!("Why: {why}"), fg(GRAY)),
     }
     let mut times = vec![clean(&l.schedule)];
     if l.grace_ms > 0 {
@@ -171,7 +174,11 @@ fn detail(app: &App, page: &FactoryPage, l: &LoopView, rows: &mut Rows) {
         rows.gap();
     }
     rows.heading("LAST RESULT", None, (!l.report.is_empty()).then(|| ("open", Action::OpenReport(l.report.clone()))));
-    rows.text(if l.last.trim().is_empty() { "none yet" } else { &l.last }, fg(TEXT));
+    if l.last.trim().is_empty() {
+        rows.text("none yet", fg(TEXT));
+    } else {
+        rows.quote(&l.last, fg(TEXT));
+    }
     if let Some(last) = l.numbers.iter().rev().find(|n| n.is_finite()) {
         rows.gap();
         rows.heading("MEASURES", None, None);
@@ -211,7 +218,7 @@ pub(crate) fn act(app: &mut App, id: &str, act: LoopAct) {
             return;
         }
     };
-    app.modals.push(Modal::Works(Box::new(Dialog::Confirm(confirm))));
+    super::confirm(app, confirm);
 }
 
 #[cfg(test)]

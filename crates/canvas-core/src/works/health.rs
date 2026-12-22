@@ -1,13 +1,12 @@
 //! Health: whether the factory is alive, what repaired it, its budget, and
 //! the two switches that stop it.
 
-use canvas_model::works::{BudgetMode, ControlAct, FactoryPage, LinkState, LinkView, Op, PageSource, RunView, calm};
+use canvas_model::works::{BudgetMode, ControlAct, FactoryPage, LinkState, LinkView, Op, PageSource, PageTarget, RunView, calm};
 
 use super::overview::{NORMAL, WIDE, controls, run_line};
 use super::rows::{Button, Item, Rows, Tone, clean, columns};
-use super::{Action, Dialog, data, forms};
+use super::{Action, data, forms};
 use crate::app::App;
-use crate::dialogs::Modal;
 use crate::paint::{ATTENTION, GRAY, MUTED, TEXT, bold, fg};
 use crate::paths::format_age;
 
@@ -79,6 +78,28 @@ pub fn head(app: &App, page: &FactoryPage, width: u16) -> Rows {
     rows
 }
 
+/// All that went wrong, and what is not known (the calm view shows three).
+fn wrong(page: &FactoryPage, rows: &mut Rows) {
+    let all = calm::went_wrong(page);
+    let unsent = page.wrong_total.saturating_sub(page.wrong.len() as u32);
+    let total = all.len() as u32 + unsent;
+    if total == 0 && page.gaps.is_empty() {
+        return;
+    }
+    rows.heading_in(if total > 0 { Tone::Wrong } else { Tone::Plain }, "WENT WRONG", (total > 0).then_some(total), None);
+    for w in all {
+        let open = (!matches!(w.target, PageTarget::Health | PageTarget::None | PageTarget::Unknown)).then(|| Action::Link(w.target.clone()));
+        rows.item(Item { id: format!("wrong:{}", w.id), glyph: "✗", tone: Tone::Wrong, text: w.text, right: w.right, open, ..Item::default() });
+    }
+    if unsent > 0 {
+        rows.text(&format!("and {unsent} more that did not fit"), fg(MUTED));
+    }
+    for gap in &page.gaps {
+        rows.text(&format!("? {gap}"), bold(ATTENTION));
+    }
+    rows.gap();
+}
+
 pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let now = data::now(app);
     let mut rows = Rows::new(width);
@@ -94,6 +115,7 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         }
     }
     rows.gap();
+    wrong(page, &mut rows);
     let two = width >= NORMAL;
     let left_w = if two { (width - 2) / 2 } else { width };
     let mut left = Rows::new(left_w);
@@ -205,7 +227,7 @@ pub(crate) fn stop_now(app: &mut App, sure: bool) {
         }
     };
     let confirm = forms::Confirm::new("Stop now?", vec![text], "Stop now", Action::StopNow(true));
-    app.modals.push(Modal::Works(Box::new(Dialog::Confirm(confirm))));
+    super::confirm(app, confirm);
 }
 
 /// What is known of a run, for one that has no box on the canvas.

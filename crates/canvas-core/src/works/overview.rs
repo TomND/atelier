@@ -31,7 +31,7 @@ pub(crate) fn calm_head(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let (headline, mut sub) = data::trouble(app, page).unwrap_or((calm.headline, calm.sub));
     let plain = !headline.starts_with(['!', '?', '◌']);
     rows.text(&headline, bold(if plain { TEXT } else { ATTENTION }));
-    if sub.is_empty() && plain && page.goals.is_empty() && page.requests.is_empty() && page.runs.is_empty() && page.rounds.is_empty() {
+    if sub.is_empty() && plain && page.goals.is_empty() && page.requests.is_empty() && page.runs.is_empty() && page.rounds.is_empty() && !page.todos_unknown {
         sub = "Write a task below, or make a goal.".into();
     }
     if !sub.is_empty() {
@@ -90,7 +90,7 @@ pub fn calm(app: &App, page: &FactoryPage, width: u16) -> Rows {
     if !calm.ready.is_empty() {
         rows.heading("READY FOR YOU", Some(calm.ready.len() as u32 + calm.ready_more), Some(("open", show(Screen::Needs, ""))));
         for ready in &calm.ready {
-            rows.item(Item { id: format!("ready:{}", ready.id), glyph: "▷", tone: Tone::Good, text: ready.title.clone(), open: Some(show(Screen::Needs, &ready.id)), ..Item::default() });
+            rows.item(Item { id: format!("ready:{}", ready.id), glyph: "▷", tone: Tone::Good, text: ready.title.clone(), open: Some(show(Screen::Needs, &format!("ready:{}", ready.id))), ..Item::default() });
         }
         more(&mut rows, calm.ready_more, Screen::Needs);
         space(&mut rows);
@@ -98,11 +98,15 @@ pub fn calm(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let needs = calm.needs.len() as u32 + calm.needs_more;
     if needs == 0 {
         rows.heading("NEEDS YOU", None, None);
-        rows.text("nothing", fg(MUTED));
+        if calm.needs_unknown {
+            rows.text("? not known", bold(ATTENTION));
+        } else {
+            rows.text("nothing", fg(MUTED));
+        }
     } else {
         rows.heading_in(Tone::Needs, "NEEDS YOU", Some(needs), None);
         for need in &calm.needs {
-            rows.item(super::needs::line(app, need, false));
+            rows.item(super::needs::line(app, need, width));
         }
         more(&mut rows, calm.needs_more, Screen::Needs);
     }
@@ -110,7 +114,9 @@ pub fn calm(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let wrong = calm.wrong.len() as u32 + calm.wrong_more;
     if wrong == 0 {
         rows.heading("WENT WRONG", None, None);
-        rows.text("nothing", fg(MUTED));
+        if calm.gaps.is_empty() {
+            rows.text("nothing", fg(MUTED));
+        }
     } else {
         rows.heading_in(Tone::Wrong, "WENT WRONG", Some(wrong), None);
         for wrong in &calm.wrong {
@@ -125,6 +131,9 @@ pub fn calm(app: &App, page: &FactoryPage, width: u16) -> Rows {
             });
         }
         more(&mut rows, calm.wrong_more, Screen::Health);
+    }
+    for gap in &calm.gaps {
+        rows.text(&format!("? {gap}"), bold(ATTENTION));
     }
     space(&mut rows);
     if calm.handled == "nothing" {
@@ -365,7 +374,10 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
         let total = page.needs_total.max(page.needs.len() as u32);
         out.heading_in(if total > 0 { Tone::Needs } else { Tone::Plain }, "NEEDS YOU", Some(total), Some(("open", show(Screen::Needs, ""))));
         for need in page.needs.iter().take(calm::LINES) {
-            out.item(Item { buttons: Vec::new(), ..super::needs::line(app, need, false) });
+            out.item(Item { buttons: Vec::new(), ..super::needs::line(app, need, w) });
+        }
+        if total == 0 && page.todos_unknown {
+            out.text("? not known", bold(ATTENTION));
         }
         out
     };
@@ -386,7 +398,7 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
             });
         }
         if total == 0 {
-            out.text("none", fg(MUTED));
+            out.text(if page.todos_unknown { "? not known" } else { "none" }, fg(MUTED));
         }
         out
     };

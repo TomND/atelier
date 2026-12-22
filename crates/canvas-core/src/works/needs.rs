@@ -2,14 +2,13 @@
 //! selected one with its reason and answers. An answer carries the text it is
 //! for (its revision), goes out once, and one that cannot be undone asks first.
 
-use canvas_model::works::{FactoryPage, LoopAct, NeedKind, NeedView, Op, ReadyView};
+use canvas_model::works::{FactoryPage, LoopAct, NeedKind, NeedView, Op, ReadyView, calm};
 
 use super::overview::{NORMAL, show};
-use super::rows::{Button, Item, Rows, Tone, clean, columns};
-use super::{Action, Dialog, Screen, data, forms};
+use super::rows::{Button, Item, Rows, Tone, clean, clean_all, columns, wrap};
+use super::{Action, Screen, data, forms};
 use crate::app::App;
-use crate::dialogs::Modal;
-use crate::paint::{ATTENTION, GRAY, MUTED, TEXT, bold, fg};
+use crate::paint::{ATTENTION, GRAY, MUTED, TEXT, bold, fg, text_width};
 use crate::paths::format_age;
 use crate::spaces::{NavTarget, Space};
 
@@ -22,9 +21,13 @@ fn choices(need: &NeedView) -> Vec<String> {
 }
 
 /// What can be done with `need`; `detail`: on its own screen, with the
-/// numbers of the keys.
-fn buttons(need: &NeedView, detail: bool) -> Vec<Button> {
+/// numbers of the keys. Elsewhere only a simple choice that shows whole
+/// (`width`) is answered; all others are read first.
+fn buttons(need: &NeedView, detail: bool, width: u16) -> Vec<Button> {
+    let room = (width as usize).saturating_sub(8);
+    let whole = wrap(&clean_all(&need.title), room).len() <= 2 && need.choices.iter().all(|c| text_width(&clean_all(c)) <= room.min(40));
     match need.kind {
+        NeedKind::Decide | NeedKind::Approve | NeedKind::Do if !detail && !(whole && need.simple()) => vec![Button::new("Open", show(Screen::Needs, &need.id))],
         NeedKind::Decide | NeedKind::Approve | NeedKind::Do => choices(need)
             .iter()
             .enumerate()
@@ -56,13 +59,13 @@ pub(crate) fn verdict(todo: &str, keys: bool) -> Vec<Button> {
 }
 
 /// A line of the calm view and the working view.
-pub(crate) fn line(app: &App, need: &NeedView, detail: bool) -> Item {
+pub(crate) fn line(app: &App, need: &NeedView, width: u16) -> Item {
     Item {
         id: format!("need:{}", need.id),
         glyph: need.kind.glyph(),
         tone: Tone::Needs,
         text: need.title.clone(),
-        buttons: buttons(need, detail),
+        buttons: buttons(need, false, width),
         open: Some(show(Screen::Needs, &need.id)),
         busy: data::busy(app, subject(need)),
         ..Item::default()
@@ -90,8 +93,12 @@ pub(crate) fn ready_line(app: &App, ready: &ReadyView, keys: bool) -> Item {
     }
 }
 
-/// The id of the line that is selected, or the first one.
+/// The id of the line that is selected, or the first one (empty: what was
+/// opened is not here).
 pub(crate) fn selected(app: &App, page: &FactoryPage) -> String {
+    if super::missing(app, page, Screen::Needs) {
+        return String::new();
+    }
     super::chosen(app, page, Screen::Needs).or_else(|| page.needs.first().map(|n| n.id.clone())).or_else(|| page.ready.first().map(|r| format!("ready:{}", r.id))).unwrap_or_default()
 }
 
@@ -106,7 +113,11 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let total = page.needs_total.max(page.needs.len() as u32);
     if total == 0 && page.ready.is_empty() {
         let mut rows = Rows::new(width);
-        rows.text("Nothing needs you.", fg(TEXT));
+        if page.todos_unknown {
+            rows.text("? What needs you is not fully known: the todo book cannot be read.", bold(ATTENTION));
+        } else {
+            rows.text("Nothing needs you.", fg(TEXT));
+        }
         rows.gap();
         answered(app, page, &mut rows);
         return rows;
@@ -120,7 +131,7 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     }
     for need in &page.needs {
         // One line each: the word says what to do, the rest stands beside it.
-        left.item(Item { id: need.id.clone(), text: format!("{:<8}{}", need.kind.word(), clean(&need.title)), buttons: Vec::new(), busy: String::new(), right: data::busy(app, subject(need)), ..line(app, need, false) });
+        left.item(Item { id: need.id.clone(), text: format!("{:<8}{}", need.kind.word(), clean(&need.title)), buttons: Vec::new(), busy: String::new(), right: data::busy(app, subject(need)), ..line(app, need, left_w) });
     }
     let unsent = total - page.needs.len() as u32;
     if unsent > 0 {
@@ -138,9 +149,9 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         detail(app, page, need, &mut right);
     } else if let Some(ready) = page.ready.iter().find(|r| format!("ready:{}", r.id) == chosen) {
         right.text("REVIEW", bold(ATTENTION));
-        right.text(&ready.title, bold(TEXT));
+        right.whole(&ready.title, bold(TEXT));
         if !ready.try_it.is_empty() {
-            right.text(&format!("Try: {}", ready.try_it), fg(TEXT));
+            right.whole(&format!("Try: {}", ready.try_it), fg(TEXT));
         }
         right.gap();
         press(app, &ready.id, verdict(&ready.id, true), &mut right);
@@ -169,15 +180,15 @@ fn press(app: &App, subject: &str, buttons: Vec<Button>, rows: &mut Rows) {
 
 fn detail(app: &App, page: &FactoryPage, need: &NeedView, rows: &mut Rows) {
     rows.text(need.kind.word(), bold(ATTENTION));
-    rows.text(&need.title, bold(TEXT));
+    rows.whole(&need.title, bold(TEXT));
     if !need.reason.is_empty() {
-        rows.text(&need.reason, fg(GRAY));
+        rows.quote(&need.reason, fg(GRAY));
     }
     rows.gap();
     if !need.difference.is_empty() {
         rows.buttons(vec![Button::new("Show the difference", Action::Difference(need.id.clone()))]);
     }
-    let mut all = buttons(need, true);
+    let mut all = buttons(need, true, rows.width);
     let ask = matches!(need.kind, NeedKind::Decide | NeedKind::Approve | NeedKind::Do | NeedKind::Unknown);
     if ask {
         all.push(Button::new("Ask back", Action::AskBack(need.id.clone())));
@@ -185,7 +196,7 @@ fn detail(app: &App, page: &FactoryPage, need: &NeedView, rows: &mut Rows) {
     press(app, subject(need), all, rows);
     if ask {
         let undo = if need.undo { "You can undo this." } else { "This cannot be undone." };
-        rows.text(&if need.no_answer.is_empty() { undo.to_owned() } else { format!("With no answer: {} {undo}", clean(&need.no_answer)) }, fg(MUTED));
+        rows.whole(&if need.no_answer.is_empty() { undo.to_owned() } else { format!("With no answer: \"{}\" {undo}", clean_all(&need.no_answer)) }, fg(MUTED));
         rows.gap();
         match app.works.notes.get(&need.id) {
             Some(note) => {
@@ -232,14 +243,9 @@ fn answered(app: &App, page: &FactoryPage, rows: &mut Rows) {
 pub(crate) fn digit(app: &mut App, choice: u8) {
     let Some(page) = data::current(app) else { return };
     let id = selected(app, page);
-    if let Some(need) = page.needs.iter().find(|n| n.id == id && matches!(n.kind, NeedKind::Decide | NeedKind::Approve | NeedKind::Do)).cloned() {
-        answer(app, &need, choice);
+    if page.needs.iter().any(|n| n.id == id && matches!(n.kind, NeedKind::Decide | NeedKind::Approve | NeedKind::Do) && (choice as usize) < choices(n).len()) {
+        super::press(app, &id, |a| matches!(a, Action::Answer { need, choice: c, .. } if *need == id && *c == choice));
     }
-}
-
-/// Answers `need` as it is on the page now.
-pub fn answer(app: &mut App, need: &NeedView, choice: u8) {
-    give(app, &need.id, need.rev, choice, false);
 }
 
 /// The answer to `id` as it was at `rev`; `sure`: the person said so.
@@ -253,14 +259,14 @@ pub(crate) fn give(app: &mut App, id: &str, rev: u64, choice: u8, sure: bool) {
     if need.rev != rev || data::moved(app) {
         return app.notify("The question changed. Read it again.", false);
     }
-    let Some(text) = choices(&need).get(choice as usize).map(|c| clean(c)) else { return };
+    let Some(text) = choices(&need).get(choice as usize).map(|c| clean_all(c)) else { return };
     if !data::busy(app, id).is_empty() {
         return;
     }
     if !need.undo && !sure {
-        let lines = vec![clean(&need.title), String::new(), format!("Your answer: {text}"), "This cannot be undone.".into()];
+        let lines = vec![clean_all(&need.title), String::new(), format!("Your answer: {text}"), "This cannot be undone.".into()];
         let action = Action::Answer { need: need.id.clone(), rev, choice, sure: true };
-        return app.modals.push(Modal::Works(Box::new(Dialog::Confirm(forms::Confirm::new("Answer?", lines, "Answer", action)))));
+        return super::confirm(app, forms::Confirm::new("Answer?", lines, "Answer", action));
     }
     let note = app.works.notes.get(id).cloned().unwrap_or_default();
     data::send(app, Op::Answer { factory, need: id.to_owned(), rev, choice, note });
@@ -269,8 +275,20 @@ pub(crate) fn give(app: &mut App, id: &str, rev: u64, choice: u8, sure: bool) {
 /// `N`: the next thing that needs the person, over all factories.
 pub(crate) fn next(app: &mut App) {
     let all: Vec<(String, String)> = app.works.page.iter().flat_map(|p| &p.factories).flat_map(|f| f.needs.iter().map(|n| (f.id.clone(), n.id.clone()))).collect();
+    // What is old, or was not read, says nothing about now.
+    let now = data::now(app);
+    let unknown = match &app.works.page {
+        Some(page) if data::is_now(app) => page.more > 0 || page.factories.iter().any(|f| f.todos_unknown || calm::news(f, now) != calm::News::Fresh),
+        _ => true,
+    };
     if all.is_empty() {
-        return app.notify("Nothing needs you.", false);
+        return if !data::is_now(app) {
+            app.notify("What needs you is not known now: there is no page of now.", true);
+        } else if unknown {
+            app.notify("Nothing that is known needs you. The state of some groups is not known.", false);
+        } else {
+            app.notify("Nothing needs you.", false);
+        };
     }
     let at = data::current(app).filter(|_| app.works.screen == Screen::Needs).and_then(|page| {
         let here = (page.id.clone(), selected(app, page));
@@ -278,6 +296,7 @@ pub(crate) fn next(app: &mut App) {
     });
     match all.get(at.map_or(0, |i| i + 1)) {
         Some((factory, item)) => app.navigate(Space::Works, NavTarget::Works { factory: factory.clone(), screen: Screen::Needs, item: item.clone() }),
+        None if unknown => app.notify("Nothing else that is known needs you. The state of some groups is not known.", false),
         None => app.notify("Nothing else needs you.", false),
     }
 }

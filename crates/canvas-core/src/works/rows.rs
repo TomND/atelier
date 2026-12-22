@@ -26,6 +26,11 @@ pub fn clean(text: &str) -> String {
     canvas_model::reports::clean_line(text, LONGEST)
 }
 
+/// As [`clean`], and all of it: for a text that a person decides on.
+pub fn clean_all(text: &str) -> String {
+    canvas_model::reports::clean_line(text, usize::MAX)
+}
+
 /// `text` in lines of at most `width` cells, broken between words where that
 /// is possible.
 pub fn wrap(text: &str, width: usize) -> Vec<String> {
@@ -245,12 +250,40 @@ impl Rows {
         self.lines.push(line);
     }
 
+    /// One paragraph. A new line in it is a space: no text can make rows
+    /// that look like the page's own.
     pub fn text(&mut self, text: &str, style: Style) {
-        for part in text.lines() {
-            for l in wrap(&clean(part), self.room()) {
-                self.lines.push(Line { spans: vec![Span { x: 1, text: l, style }], ..Line::default() });
+        self.paragraph(&clean(text), style);
+    }
+
+    /// As [`Rows::text`], never cut.
+    pub fn whole(&mut self, text: &str, style: Style) {
+        self.paragraph(&clean_all(text), style);
+    }
+
+    fn paragraph(&mut self, text: &str, style: Style) {
+        if text.is_empty() {
+            return;
+        }
+        for l in wrap(text, self.room()) {
+            self.lines.push(Line { spans: vec![Span { x: 1, text: l, style }], ..Line::default() });
+        }
+    }
+
+    /// The words of an agent or of someone outside, with their lines: a bar
+    /// before each says that they are not the page's. Never cut.
+    pub fn quote(&mut self, text: &str, style: Style) {
+        let room = self.room().saturating_sub(2);
+        for part in text.trim().lines() {
+            for l in wrap(&clean_all(part), room) {
+                self.lines.push(Line { spans: vec![Span { x: 1, text: "│".into(), style: fg(MUTED) }, Span { x: 3, text: l, style }], ..Line::default() });
             }
         }
+    }
+
+    /// An item with this id is here.
+    pub(crate) fn has(&self, id: &str) -> bool {
+        self.places.iter().any(|p| p.id == id)
     }
 
     pub fn heading(&mut self, text: &str, count: Option<u32>, link: Option<(&str, Action)>) {
@@ -623,6 +656,8 @@ fn settle(app: &mut App, rows: &Rows) -> Option<usize> {
     let found = rows.places.iter().position(|p| p.id == id);
     let at = match found {
         Some(at) => at,
+        // What a person opened is not here: nothing stands in for it.
+        None if app.works.target.as_ref().is_some_and(|(s, item)| *s == screen && *item == id) => return None,
         None if rows.places.is_empty() => {
             app.works.selected.remove(&screen);
             return None;
@@ -671,6 +706,7 @@ mod tests {
                 rows.item(Item { id: "1".into(), glyph: "◆", text: title.clone(), detail: title.clone(), right: title.clone(), buttons: vec![Button::new(&title, say("b")); 2], open: Some(say("o")), ..Item::default() });
                 rows.line(vec![(title.clone(), Style::default()), (title.clone(), Style::default())]);
                 rows.text(&title, Style::default());
+                rows.quote(&title, Style::default());
                 let height = rows.len() as u16;
                 let area = Rect::new(3, 2, width, height);
                 let (buf, app) = draw_in(&rows, area);

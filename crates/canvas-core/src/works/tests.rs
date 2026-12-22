@@ -385,6 +385,7 @@ fn what_cannot_be_undone_asks_first() {
     key(&mut app, KeyCode::Enter);
     assert!(app.modals.is_empty() && ops(&sent).is_empty(), "Cancel is selected");
     key(&mut app, KeyCode::Char('1'));
+    screen(&mut app, 120, 40);
     key(&mut app, KeyCode::Tab);
     key(&mut app, KeyCode::Enter);
     let out = ops(&sent);
@@ -403,7 +404,9 @@ fn an_answer_carries_the_revision_it_was_given_to() {
     // A button drawn for the old one is for the old one.
     app.works.moved = None;
     run(&mut app, Action::Answer { need: "ask-7".into(), rev: 1, choice: 1, sure: true });
-    assert!(ops(&sent).is_empty());
+    key(&mut app, KeyCode::Char('2'));
+    assert!(ops(&sent).is_empty(), "the new text was not on the screen yet");
+    screen(&mut app, 120, 40);
     key(&mut app, KeyCode::Char('2'));
     assert_eq!(ops(&sent)[0].0["rev"].as_u64(), Some(2));
 }
@@ -450,7 +453,8 @@ fn n_walks_all_things_that_need_you() {
     assert_eq!(seen, ["ask-7", "ask-0", "ask-1", "ask-2", "ask-3", "ask-4", "ask-5"]);
     app.notice = None;
     key(&mut app, KeyCode::Char('n'));
-    assert_eq!(told(&app), "Nothing else needs you.");
+    // One of them has old news: what it needs now is not known.
+    assert_eq!(told(&app), "Nothing else that is known needs you. The state of some groups is not known.");
 }
 
 // ---------- verdicts, rounds, goals, loops, health ----------

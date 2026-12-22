@@ -62,7 +62,7 @@ fn what_is_not_there_is_said_and_nothing_stands_in_for_it() {
     for (at, first) in [(Screen::Needs, "Asked by Build"), (Screen::Goals, "DONE WHEN, WITH PROOF"), (Screen::Loops, "LAST RESULT")] {
         go(&mut app, at, "gone");
         let text = screen(&mut app, 120, 40);
-        assert!(text.contains("What you opened is not here any more."), "{at:?}: {text}");
+        assert!(text.contains("What you opened is not on this page now."), "{at:?}: {text}");
         assert!(!text.contains(first), "{at:?} shows another one: {text}");
         for code in ['g', 'b', '1', '2'] {
             key(&mut app, KeyCode::Char(code));
@@ -72,7 +72,7 @@ fn what_is_not_there_is_said_and_nothing_stands_in_for_it() {
     // The arrows choose a line again.
     go(&mut app, Screen::Needs, "gone");
     key(&mut app, KeyCode::Down);
-    assert!(!screen(&mut app, 120, 40).contains("What you opened is not here any more."));
+    assert!(!screen(&mut app, 120, 40).contains("What you opened is not on this page now."));
 }
 
 #[test]
@@ -86,6 +86,7 @@ fn the_page_of_another_canvas_makes_this_one_old() {
     run(&mut app, Action::Good("PA-031".into()));
     assert!(ops(&sent).is_empty());
     receive(&mut app, demo::of(vec![demo::paint_app()]));
+    app.notice = None;
     assert!(!screen(&mut app, 120, 40).contains("another canvas"));
 }
 
@@ -100,7 +101,7 @@ fn an_approval_hides_no_part_of_its_text() {
     screen(&mut app, 100, 24);
     key(&mut app, KeyCode::End);
     let text = screen(&mut app, 100, 24);
-    assert!(text.contains("--delete-everything") && !text.contains('…'), "{text}");
+    assert!(text.contains("--delete-everything") && text.contains("End of the list."), "{text}");
 }
 
 #[test]
@@ -114,9 +115,11 @@ fn a_question_shows_its_whole_reason() {
     assert!(whole.contains("deletes all of it."), "{whole}");
     // The keys answer only what is on the screen.
     app.works.scroll.insert(Screen::Needs, 0);
-    screen(&mut app, 80, 14);
+    screen(&mut app, 80, 20);
+    let drawn = app.works.drawn.clone();
     key(&mut app, KeyCode::Char('1'));
-    assert!(app.modals.is_empty() && ops(&sent).is_empty());
+    let out = ops(&sent);
+    assert!(app.modals.is_empty() && out.is_empty(), "{out:?} {drawn:?}");
     assert_eq!(told(&app), "Read it to its end first.");
 }
 

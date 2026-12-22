@@ -17,9 +17,10 @@ fn place(report: &Report) -> String {
     [("goal", &work.goal), ("loop", &work.loop_id), ("round", &work.round)].iter().filter(|(_, id)| !id.is_empty()).map(|(what, id)| format!("{what} {id}")).collect::<Vec<_>>().join(" · ")
 }
 
-/// The factory's reports: threads of the inbox whose newest report is its.
+/// The factory's reports: threads of the inbox whose newest report is its
+/// (by its key; what the Keeper writes for it has no group).
 fn threads(app: &App, page: &FactoryPage) -> Vec<crate::reports::Thread> {
-    app.reports.threads().into_iter().filter(|t| t.latest.group == page.group).collect()
+    app.reports.threads().into_iter().filter(|t| t.latest.factory == page.id || t.latest.factory.is_empty() && t.latest.group == page.group).collect()
 }
 
 pub fn head(app: &App, page: &FactoryPage, width: u16) -> Rows {

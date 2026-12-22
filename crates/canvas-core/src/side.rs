@@ -579,7 +579,7 @@ impl App {
         let mut found = Vec::new();
         for page in self.works.page.iter().flat_map(|p| &p.factories).filter(|f| f.source != PageSource::Group) {
             // What is not of now says so.
-            let old = !self.connected && !self.demo || calm::news(page, now) != calm::News::Fresh;
+            let old = !self.demo && !crate::works::data::is_now(self) || calm::news(page, now) != calm::News::Fresh;
             for need in page.needs.iter().filter(|n| matches!(n.kind, NeedKind::Decide | NeedKind::Approve | NeedKind::Do)) {
                 let right = if old { "can be old".to_owned() } else { format_age(need.at_ms, now) };
                 found.push(ListRow::row(ItemRef::Need(page.id.clone(), need.id.clone()), "◆", ATTENTION, canvas_model::reports::clean_line(&need.title, 200), right));

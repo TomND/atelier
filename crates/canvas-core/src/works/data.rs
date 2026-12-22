@@ -24,6 +24,9 @@ pub struct Link {
     lost: Option<u64>,
     /// The page is of an earlier connection: it can be old.
     before: bool,
+    /// The service sends the page of another canvas, since then (its clock):
+    /// this window's page is not of now any more.
+    elsewhere: Option<u64>,
     /// What was shown last (a change draws).
     shown: Option<Condition>,
 }
@@ -38,6 +41,8 @@ pub enum Condition {
     NoFactory,
     /// The page, if there is one, is of the service's time `since_ms`.
     Offline { since_ms: u64, stopped: bool },
+    /// The service works with another canvas since then.
+    Elsewhere { since_ms: u64 },
     Shown,
 }
 
@@ -47,8 +52,12 @@ pub fn on_works(app: &mut App, json: &str) {
         return;
     }
     match serde_json::from_str(json) {
-        // The page of another canvas says nothing about this window's.
-        Ok(Msg::Page(page)) if page.canvas != app.doc.canvas_id.as_deref().unwrap_or_default() => return,
+        // The page of another canvas says nothing about this window's: only
+        // that the one shown gets no news.
+        Ok(Msg::Page(page)) if page.canvas != app.doc.canvas_id.as_deref().unwrap_or_default() => {
+            let now = now(app);
+            app.works.link.elsewhere.get_or_insert(now);
+        }
         Ok(Msg::Page(page)) => {
             super::send::note_move(app, &page);
             super::send::settled(app);
@@ -56,10 +65,12 @@ pub fn on_works(app: &mut App, json: &str) {
                 // The buttons may stand somewhere else now.
                 app.works.button = None;
             }
+            let name = current(app).map(|f| super::rows::clean(&f.name));
             app.works.page = Some(page);
             super::pages::forget(app);
             app.works.arrived = Some(Instant::now());
             app.works.link = Link { shown: app.works.link.shown, ..Link::default() };
+            bind(app, name);
         }
         Ok(Msg::Answer { request, ok, message }) => super::send::on_answer(app, &request, ok, &message),
         Ok(Msg::Unknown) | Err(_) => return,
@@ -87,8 +98,11 @@ pub(crate) fn condition_at(app: &App, at: Instant) -> Condition {
         return Condition::Offline { since_ms: works.link.lost.unwrap_or_else(|| now(app)), stopped: app.service_stopped };
     }
     match &works.page {
-        Some(page) if !works.link.before => {
+        Some(page) if !works.link.before && works.link.elsewhere.is_none() => {
             if page.factories.is_empty() { Condition::NoFactory } else { Condition::Shown }
+        }
+        _ if let Some(since_ms) = works.link.elsewhere.filter(|_| !works.link.before && (works.page.is_some() || works.link.waiting.is_none_or(|since| at.saturating_duration_since(since) >= SILENT))) => {
+            Condition::Elsewhere { since_ms }
         }
         _ if works.link.waiting.is_some_and(|since| at.saturating_duration_since(since) >= SILENT) => Condition::OldService,
         _ => Condition::Waiting,
@@ -124,10 +138,44 @@ pub(crate) fn tick(app: &mut App) {
     }
 }
 
-/// The factory shown: the one chosen, else the first.
+/// The page is the service's word of now (each factory's own news aside).
+pub(crate) fn is_now(app: &App) -> bool {
+    matches!(condition(app), Condition::Shown | Condition::NoFactory)
+}
+
+/// The factory shown: the one chosen; the first only while none was. One
+/// that went away is never another one's page ([`bind`]).
 pub fn current(app: &App) -> Option<&FactoryPage> {
     let page = app.works.page.as_ref()?;
-    page.factories.iter().find(|f| f.id == app.works.factory).or_else(|| page.factories.first())
+    if app.works.factory.is_empty() { page.factories.first() } else { page.factories.iter().find(|f| f.id == app.works.factory) }
+}
+
+/// After a new page: the factory shown stays the one shown, wherever it
+/// stands now. When it went away, that is said, what was written for it goes
+/// nowhere else, and the first one shows. `name`: of the one shown before.
+fn bind(app: &mut App, name: Option<String>) {
+    let ids: Vec<String> = app.works.page.iter().flat_map(|p| &p.factories).map(|f| f.id.clone()).collect();
+    let open = app.modals.len();
+    app.modals.retain(|m| !matches!(m, crate::dialogs::Modal::Works(d) if d.factory().is_some_and(|f| !ids.iter().any(|i| i == f))));
+    let closed = app.modals.len() < open;
+    let gone = !app.works.factory.is_empty() && !ids.contains(&app.works.factory);
+    if gone && (closed || app.space == Space::Works) && name.is_some() {
+        let what = name.unwrap_or_default();
+        app.notify(format!("{what} is not on this canvas any more.{}", if closed { " Nothing was sent." } else { "" }), true);
+    }
+    let Some(first) = ids.first().cloned() else { return };
+    if gone {
+        let draft = app.works.drafts.remove(&first).unwrap_or_default();
+        let typed = std::mem::replace(&mut app.works.tell.input, crate::dialogs::TextInput::new(&draft));
+        let old = std::mem::take(&mut app.works.factory);
+        if !typed.text.is_empty() {
+            app.works.drafts.insert(old, typed.text);
+        }
+        app.works.tell.active = false;
+        super::open(app, crate::spaces::NavTarget::Works { factory: first, screen: super::Screen::Overview, item: String::new() });
+    } else if app.works.factory.is_empty() {
+        app.works.factory = first;
+    }
 }
 
 /// Why the page as a whole is not of now, and what to do (`None`: the
@@ -137,6 +185,7 @@ pub(crate) fn trouble(app: &App, _page: &FactoryPage) -> Option<(String, String)
     Some(match condition(app) {
         Condition::Offline { since_ms, stopped: true } => ("◌ The service is stopped.".into(), format!("▶ Start service is in the toolbar. This is from {} ago.", age(since_ms))),
         Condition::Offline { since_ms, .. } => (format!("◌ No connection. This is from {} ago.", age(since_ms)), String::new()),
+        Condition::Elsewhere { since_ms } => ("◌ The service shows another canvas.".into(), format!("Another window opened it. This is from {} ago.", age(since_ms))),
         Condition::Waiting => ("◌ Waiting for the service…".into(), "This is from before the connection.".into()),
         Condition::OldService => ("This service has no factory page.".into(), "Update it: toolbar, ⟳ Update service.".into()),
         Condition::NoFactory | Condition::Shown => return None,
@@ -147,7 +196,7 @@ pub(crate) fn trouble(app: &App, _page: &FactoryPage) -> Option<(String, String)
 pub(crate) fn said(app: &App, page: &FactoryPage) -> String {
     let since = match (condition(app), calm::news(page, now(app))) {
         (_, calm::News::Old { since_ms } | calm::News::Late { since_ms }) => since_ms,
-        (Condition::Offline { since_ms, .. }, calm::News::Fresh) => now(app).saturating_sub(since_ms),
+        (Condition::Offline { since_ms, .. } | Condition::Elsewhere { since_ms }, calm::News::Fresh) => now(app).saturating_sub(since_ms),
         _ => return "WHAT IT SAID LAST".into(),
     };
     format!("WHAT IT SAID {} AGO", format_age(0, since))

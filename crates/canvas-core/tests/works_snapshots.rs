@@ -190,14 +190,36 @@ fn goals_and_loops() {
 fn rules_outbox_and_health() {
     let mut app = on(demo::paint_app());
     show(&mut app, Screen::Rules, "");
-    check_at("rules", &mut app, BIG);
+    check("rules", &mut app);
     show(&mut app, Screen::Outbox, "");
-    check_at("outbox", &mut app, BIG);
+    check("outbox", &mut app);
     show(&mut app, Screen::Health, "");
     check("health", &mut app);
     let mut app = on(demo::everything_wrong());
     show(&mut app, Screen::Health, "");
     check_at("health-wrong", &mut app, BIG);
+}
+
+/// The narrowest window that still shows a page.
+#[test]
+fn each_screen_at_60_columns() {
+    for screen in Screen::ALL {
+        let mut app = on(demo::paint_app());
+        show(&mut app, screen, "");
+        check_at(&format!("{}-60", screen.key()), &mut app, (60, 40));
+    }
+}
+
+/// A group whose todo book cannot be read, and a line that went away: said,
+/// never "nothing", and nothing stands in for it.
+#[test]
+fn what_is_not_known() {
+    let gaps = vec!["The todo book cannot be read.".into(), "The result of one automation is not known.".into()];
+    let page = FactoryPage { gaps, todos_unknown: true, needs: Vec::new(), needs_total: 0, wrong: Vec::new(), wrong_total: 0, ..demo::nothing_to_do() };
+    check_at("calm-unread", &mut on(page), BIG);
+    let mut app = on(demo::paint_app());
+    show(&mut app, Screen::Needs, "ask-99");
+    check_at("needs-gone", &mut app, BIG);
 }
 
 #[test]

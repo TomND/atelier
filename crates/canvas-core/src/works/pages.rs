@@ -41,7 +41,8 @@ fn key(page: &FactoryPage, tile: &TileView) -> String {
 }
 
 pub(super) fn document<'a>(app: &'a App, page: &FactoryPage, tile: &TileView) -> Option<&'a Document> {
-    app.works.documents.get(&key(page, tile))
+    // Of the file as it is now: an older one is not shown for it.
+    app.works.documents.get(&key(page, tile)).filter(|d| d.rev == tile.rev)
 }
 
 /// The tile can have a web view.
@@ -92,9 +93,8 @@ fn load(app: &mut App, page: &FactoryPage, tile: &TileView) {
     if app.works.documents.get(&id).is_some_and(|d| d.rev == tile.rev) {
         return;
     }
-    // The old page stays until the new one is here.
-    let before = app.works.documents.remove(&id).unwrap_or_default();
-    app.works.documents.insert(id.clone(), Document { rev: tile.rev.clone(), loading: true, ..before });
+    // Nothing of the old page stays: it would stand there as the new one.
+    app.works.documents.insert(id.clone(), Document { rev: tile.rev.clone(), loading: true, ..Document::default() });
     let (rev, path, body) = (tile.rev.clone(), tile.path.clone(), tile.body.clone());
     app.in_background(
         move |backend| match body {

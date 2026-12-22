@@ -9,7 +9,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 
-use super::rows::{clean, wrap};
+use super::rows::{clean, clean_all, wrap};
 use super::{Action, Dialog, data};
 use crate::app::App;
 use crate::dialogs::{Hit as AppHit, Modal, TextInput};
@@ -27,11 +27,15 @@ pub struct Confirm {
     pub action: Action,
     /// 0: yes, 1: Cancel.
     pub sel: usize,
+    /// The first line shown.
+    pub top: usize,
+    /// The factory it is for: it closes when that one goes away.
+    pub factory: String,
 }
 
 impl Confirm {
     pub fn new(title: &str, lines: Vec<String>, yes: &str, action: Action) -> Confirm {
-        Confirm { title: title.into(), lines, yes: yes.into(), action, sel: 1 }
+        Confirm { title: title.into(), lines, yes: yes.into(), action, sel: 1, top: 0, factory: String::new() }
     }
 }
 
@@ -60,6 +64,8 @@ pub struct Field {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Form {
     pub what: What,
+    /// The factory it is for, whatever the page shows when it is sent.
+    pub factory: String,
     pub title: String,
     pub text: String,
     pub fields: Vec<Field>,
@@ -75,7 +81,7 @@ fn entry(label: &'static str, hint: &'static str, text: &str) -> Field {
 
 impl Form {
     fn new(what: What, title: &str, text: &str, fields: Vec<Field>, yes: &'static str) -> Form {
-        Form { what, title: title.into(), text: text.into(), fields, focus: 0, yes, error: None }
+        Form { what, factory: String::new(), title: title.into(), text: text.into(), fields, focus: 0, yes, error: None }
     }
 
     pub fn not_right(todo: &str, title: &str) -> Form {
@@ -135,9 +141,10 @@ pub(crate) fn unconnected<'a>(app: &'a App, group: &str) -> Option<&'a Unconnect
     app.works.page.as_ref()?.unconnected.iter().find(|u| u.group == group)
 }
 
+/// All of what is approved: nothing in it is cut.
 fn connect_lines(file: &Unconnected, width: usize) -> Vec<(String, Style)> {
     let mut lines: Vec<(String, Style)> = Vec::new();
-    let mut say = |text: &str, style: Style| lines.extend(wrap(&clean(text), width).into_iter().map(|l| (l, style)));
+    let mut say = |text: &str, style: Style| lines.extend(wrap(&clean_all(text), width).into_iter().map(|l| (l, style)));
     say(&file.path, fg(GRAY));
     say("After your approval, the factory may run and change exactly this:", fg(TEXT));
     for part in &file.parts {
@@ -154,7 +161,7 @@ fn connect_lines(file: &Unconnected, width: usize) -> Vec<(String, Style)> {
     }
     for finding in &file.findings {
         let place = if finding.line == 0 { String::new() } else { format!("line {}: ", finding.line) };
-        say(&format!("! {place}{}", clean(&finding.text)), bold(ATTENTION));
+        say(&format!("! {place}{}", finding.text), bold(ATTENTION));
     }
     say("End of the list.", fg(MUTED));
     lines
@@ -182,7 +189,10 @@ fn approve(app: &mut App, dialog: &Connect) -> Outcome {
 
 /// Sends what a form says; the error stays in the form.
 fn submit(app: &mut App, form: &mut Form) -> Outcome {
-    let Some(page) = data::current(app) else { return Outcome::Close };
+    let Some(page) = app.works.factory(&form.factory) else {
+        app.notify("That factory is not on this canvas any more. Nothing was sent.", true);
+        return Outcome::Close;
+    };
     let factory = page.id.clone();
     let group = page.group.clone();
     let first = form.value(0);
@@ -208,7 +218,7 @@ fn submit(app: &mut App, form: &mut Form) -> Outcome {
             }
             true
         }
-        What::NotRight(todo) => data::send_todo(app, todo, TodoOp::Verdict { id: todo.clone(), verdict: VerdictKind::NotRight, comment: Some(first) }),
+        What::NotRight(todo) => data::send_todo(app, &factory, todo, TodoOp::Verdict { id: todo.clone(), verdict: VerdictKind::NotRight, comment: Some(first) }),
         What::AskBack(need) => data::send(app, Op::AskBack { factory, need: need.clone(), text: first }),
         What::LoopFeedback(id) => data::send(app, Op::LoopFeedback { factory, id: id.clone(), text: first }),
         What::Note(round) => {
@@ -224,7 +234,7 @@ fn submit(app: &mut App, form: &mut Form) -> Outcome {
             };
             let done_when: Vec<String> = (1..form.fields.len()).map(|i| form.value(i).trim().to_owned()).filter(|l| !l.is_empty()).collect();
             let goal = NewTodo { board, title: first.trim().to_owned(), level: Some(Level::Goal), done_when, ..NewTodo::default() };
-            data::send_todo(app, "new goal", TodoOp::Add(Box::new(goal)))
+            data::send_todo(app, &factory, "new goal", TodoOp::Add(Box::new(goal)))
         }
     };
     if sent {
@@ -236,22 +246,36 @@ fn submit(app: &mut App, form: &mut Form) -> Outcome {
     }
 }
 
-/// A request that the service refused: its words come back, with the reason.
-pub(super) fn give_back(app: &mut App, what: &super::send::What, why: &str) {
+/// A request that the service refused or did not answer: its words come
+/// back, with the reason.
+pub(super) fn give_back(app: &mut App, pending: &super::send::Pending, why: &str) {
     use super::send::What as Sent;
-    let mut form = match what {
+    let mut form = match &pending.what {
         Sent::Works(Op::AskBack { need, text, .. }) => with(Form::ask_back(need, ""), &[text]),
         Sent::Works(Op::LoopFeedback { id, text, .. }) => with(Form::loop_feedback(id, ""), &[text]),
         Sent::Works(Op::RoundNote { round, words, picture, build, .. }) => with(Form::note(round, build), &[words, picture]),
         Sent::Works(Op::RoundStart { title, build, .. }) => with(Form::round("a round"), &[title, build]),
         Sent::Todo(TodoOp::Verdict { id, comment: Some(comment), .. }, _) => with(Form::not_right(id, ""), &[comment]),
+        Sent::Todo(TodoOp::Add(goal), _) => with(Form::goal(), &std::iter::once(&goal.title).chain(&goal.done_when).collect::<Vec<_>>()),
         // An answer, a verdict without words: the notice says it.
         _ => return,
     };
-    // Never on top of something else the person does now.
-    if app.modals.is_empty() {
-        form.error = Some(if why.is_empty() { "The service refused it.".into() } else { why.to_owned() });
+    form.factory = pending.factory.clone();
+    form.error = Some(if why.is_empty() { "The service refused it.".into() } else { why.to_owned() });
+    app.works.kept.push(form);
+    show_kept(app);
+}
+
+/// Words that came back show when nothing else is open: never on top of
+/// something the person does now, and never lost.
+pub(super) fn show_kept(app: &mut App) {
+    if app.works.kept.is_empty() || !app.modals.is_empty() {
+        return;
+    }
+    if let Some(at) = app.works.kept.iter().position(|f| app.works.factory(&f.factory).is_some()) {
+        let form = app.works.kept.remove(at);
         super::form(app, form);
+        app.needs_draw = true;
     }
 }
 
@@ -289,8 +313,8 @@ pub(super) fn draw(app: &mut App, buf: &mut Buffer, screen: Rect, dialog: &Dialo
     let base = |style: Style| style.bg(MODAL);
     match dialog {
         Dialog::Info { title, lines, top } => {
-            let text: Vec<String> = lines.iter().flat_map(|l| wrap(&super::rows::clean(l), room)).collect();
-            let rect = centered(screen, width, text.len() as u16 + 6);
+            let text: Vec<String> = lines.iter().flat_map(|l| wrap(&clean_all(l), room)).collect();
+            let rect = centered(screen, width, text.len().min(500) as u16 + 6);
             panel(buf, rect, &clean(title));
             let shown = rect.height.saturating_sub(5) as usize;
             let top = (*top).min(text.len().saturating_sub(shown));
@@ -305,15 +329,22 @@ pub(super) fn draw(app: &mut App, buf: &mut Buffer, screen: Rect, dialog: &Dialo
             (rect, None)
         }
         Dialog::Confirm(confirm) => {
-            let text: Vec<String> = confirm.lines.iter().flat_map(|l| wrap(&clean(l), room)).take(20).collect();
-            let rect = centered(screen, width, text.len() as u16 + 6);
+            let text: Vec<String> = confirm.lines.iter().flat_map(|l| wrap(&clean_all(l), room)).collect();
+            let rect = centered(screen, width, text.len().min(500) as u16 + 6);
             panel(buf, rect, &clean(&confirm.title));
-            for (i, line) in text.iter().enumerate() {
+            let shown = rect.height.saturating_sub(5) as usize;
+            let top = confirm.top.min(text.len().saturating_sub(shown));
+            let end = top + shown >= text.len();
+            app.works.confirm_seen |= end;
+            for (i, line) in text.iter().skip(top).take(shown).enumerate() {
                 put(buf, rect.x as i32 + 3, rect.y as i32 + 2 + i as i32, line, base(fg(TEXT)), rect);
             }
             let y = rect.bottom() as i32 - 2;
             let x = button(buf, ctx, rect.x as i32 + 3, y, &confirm.yes, confirm.sel == 0, false, 0, rect);
-            button(buf, ctx, x, y, "Cancel", confirm.sel == 1, true, 1, rect);
+            let x = button(buf, ctx, x, y, "Cancel", confirm.sel == 1, true, 1, rect);
+            if !end {
+                put(buf, x, y, &format!("↓ {} more lines", text.len() - top - shown), base(fg(ATTENTION)), rect);
+            }
             (rect, None)
         }
         Dialog::Form(form) => {
@@ -351,7 +382,7 @@ pub(super) fn draw(app: &mut App, buf: &mut Buffer, screen: Rect, dialog: &Dialo
                 return (rect, None);
             };
             let lines = connect_lines(&file, room);
-            let rect = centered(screen, width, lines.len() as u16 + 6);
+            let rect = centered(screen, width, lines.len().min(500) as u16 + 6);
             panel(buf, rect, &format!("Connect {}?", clean(&file.name)));
             let shown = rect.height.saturating_sub(5) as usize;
             let top = connect.top.min(lines.len().saturating_sub(shown));
@@ -384,8 +415,18 @@ fn seen(app: &App, connect: &mut Connect) {
     }
 }
 
-fn run(app: &mut App, action: &Action) -> Outcome {
-    let action = action.clone();
+/// The person said yes: for the factory that the question was about, once
+/// all of the question was on the screen.
+fn yes(app: &mut App, confirm: &Confirm) -> Outcome {
+    if !app.works.confirm_seen {
+        app.notify("Read it to its end first.", false);
+        return Outcome::Keep;
+    }
+    if data::current(app).map(|f| f.id.as_str()) != Some(confirm.factory.as_str()) {
+        app.notify("The page shows another factory now. Nothing was sent.", true);
+        return Outcome::Close;
+    }
+    let action = confirm.action.clone();
     app.needs_draw = true;
     Outcome::CloseAndRun(crate::dialogs::Action::Works(action))
 }
@@ -405,7 +446,9 @@ pub(super) fn key(app: &mut App, dialog: &mut Dialog, key: KeyEvent) -> Outcome 
         },
         Dialog::Confirm(confirm) => match key.code {
             KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => confirm.sel = 1 - confirm.sel,
-            KeyCode::Enter if confirm.sel == 0 => return run(app, &confirm.action),
+            KeyCode::Up => confirm.top = confirm.top.saturating_sub(1),
+            KeyCode::Down => confirm.top += 1,
+            KeyCode::Enter if confirm.sel == 0 => return yes(app, confirm),
             KeyCode::Enter => return Outcome::Close,
             _ => {}
         },
@@ -457,11 +500,14 @@ pub(super) fn mouse(app: &mut App, dialog: &mut Dialog, mouse: MouseEvent, hit: 
                 return Outcome::Close;
             }
         }
-        Dialog::Confirm(confirm) => match pressed {
-            Some(AppHit::Button(0)) => return run(app, &confirm.action),
-            Some(AppHit::Button(_)) => return Outcome::Close,
-            _ => {}
-        },
+        Dialog::Confirm(confirm) => {
+            confirm.top = confirm.top.saturating_add_signed(wheel);
+            match pressed {
+                Some(AppHit::Button(0)) => return yes(app, confirm),
+                Some(AppHit::Button(_)) => return Outcome::Close,
+                _ => {}
+            }
+        }
         Dialog::Form(form) => match pressed {
             Some(AppHit::Button(0)) => return submit(app, form),
             Some(AppHit::Button(_)) => return Outcome::Close,
