@@ -65,9 +65,22 @@ pub fn is_unit(item: &WorkItem) -> bool {
     item.level != Level::Step && item.level != Level::Unknown
 }
 
-/// Adds a reason once. A request or a result ends the back-off.
+/// Adds a reason once. A request or a result ends the back-off. When there
+/// are too many, the oldest result makes room: it says the least.
 pub fn add(rec: &mut PlannerRec, why: PlanWhy) {
-    if rec.due.contains(&why) || rec.due.len() >= MAX_WHYS {
+    if rec.due.len() >= MAX_WHYS && !rec.due.contains(&why) {
+        let old = rec.due.iter().position(|w| matches!(w, PlanWhy::Result(_)));
+        match old {
+            Some(old) => drop(rec.due.remove(old)),
+            None => return,
+        }
+    }
+    add_persons(rec, why);
+}
+
+/// The same for what a person waits for: it always gets in.
+pub fn add_persons(rec: &mut PlannerRec, why: PlanWhy) {
+    if rec.due.contains(&why) {
         return;
     }
     if matches!(why, PlanWhy::Request(_) | PlanWhy::Result(_)) {

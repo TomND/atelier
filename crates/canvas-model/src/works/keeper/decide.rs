@@ -6,13 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::works::{BudgetMode, LoopRun, NewAsk, Stake};
 
-use super::asks::AwayFacts;
+use super::asks::{AskList, AwayFacts};
 use super::budget::HoldWhy;
-use super::ends::MAX_ASKED_AGAIN;
+use super::ends::{MAX_ASKED_AGAIN, WORDS_KEY};
 use super::guards::{self, GuardLevel};
 use super::lanes::{LaneHint, stakes, yes_for};
 use super::planner::{self, PlanWhy};
-use super::queue::{ItemRec, Waits, WorkItem};
+use super::queue::{ItemClass, ItemRec, NeedState, Waits, WorkItem};
 use super::record::HandItem;
 use super::spec::{AlertKind, EngineFile};
 use super::standing::{Standing, StandingAction, reserve};
@@ -53,6 +53,39 @@ pub fn waits(state: &KeeperState, facts: &Facts, clock: &Clock) -> Vec<(String, 
     core.queue(false)
 }
 
+/// The questions that a person sees as one, with what they hold up. One is the
+/// first thing for the person when nothing else goes on without its answers.
+pub fn ask_lists(state: &KeeperState, facts: &Facts, clock: &Clock) -> Vec<AskList> {
+    let mut lists = facts.asks.lists();
+    if lists.is_empty() {
+        return lists;
+    }
+    let works = state.runs.values().any(|r| r.active() && r.item.is_some());
+    // Steps that wait for something else than a person.
+    let step = |id: &str| facts.items.iter().any(|i| i.id == id && i.level == Level::Step);
+    let other = waits(state, facts, clock).iter().any(|(id, w)| step(id) && !matches!(w, Waits::Step(_) | Waits::BadNeed { .. } | Waits::NeedsAnswer | Waits::Verdict | Waits::Book | Waits::Aside(_) | Waits::Hold(_) | Waits::Steps(_)));
+    for list in &mut lists {
+        for line in &mut list.lines {
+            line.holds = held_by(&facts.items, &line.todo);
+        }
+        list.first = !works && !other && list.lines.iter().any(|l| l.holds > 0);
+    }
+    lists.sort_by_key(|l| !l.first);
+    lists
+}
+
+/// How many open items wait for this one, also through others.
+fn held_by(items: &[WorkItem], id: &str) -> usize {
+    let mut held = BTreeSet::from([id]);
+    loop {
+        let more: Vec<&str> = items.iter().filter(|i| !held.contains(i.id.as_str()) && i.needs.iter().any(|(need, state)| *state == NeedState::Open && held.contains(need.as_str()))).map(|i| i.id.as_str()).collect();
+        if more.is_empty() {
+            return held.len() - 1;
+        }
+        held.extend(more);
+    }
+}
+
 /// The work of one decision.
 pub(super) struct Core<'a> {
     pub s: KeeperState,
@@ -62,6 +95,8 @@ pub(super) struct Core<'a> {
     pub now: u64,
     pub kills: Vec<(String, Why)>,
     pub starts: Vec<String>,
+    /// What the person's work needs ([`super::queue::helpers`]).
+    pub helps: BTreeMap<String, ItemClass>,
     /// After a restart: what the restart ended may start again at once.
     pub repair: bool,
     /// Fold keys of the alerts that are true now.
@@ -70,7 +105,7 @@ pub(super) struct Core<'a> {
 
 impl<'a> Core<'a> {
     pub fn new(state: &KeeperState, facts: &'a Facts, clock: &'a Clock) -> Self {
-        Core { s: state.clone(), f: facts, c: clock, now: state.active_ms, kills: Vec::new(), starts: Vec::new(), repair: false, raised: BTreeSet::new() }
+        Core { s: state.clone(), f: facts, c: clock, now: state.active_ms, kills: Vec::new(), starts: Vec::new(), helps: BTreeMap::new(), repair: false, raised: BTreeSet::new() }
     }
 
     pub fn file(&self) -> &'a EngineFile {
@@ -108,6 +143,7 @@ impl<'a> Core<'a> {
         self.live();
         self.away();
         self.ends_of_runs();
+        self.late_words();
         self.due_loops();
         self.plan_reasons();
         if start {
@@ -141,6 +177,10 @@ impl<'a> Core<'a> {
                 continue;
             }
             let refused = self.s.outbox.iter().position(|e| e.key == *key).map(|at| self.s.outbox.remove(at));
+            if key.starts_with(WORDS_KEY) {
+                // Only a line in the history of a step.
+                continue;
+            }
             if let Some(Effect { what: what @ What::Steps { .. }, .. }) = refused {
                 self.refused_steps(key, what, why);
                 continue;
@@ -742,7 +782,7 @@ impl<'a> Core<'a> {
             let limit = facts.file.more.limits.long_wait_ms;
             let Some(item) = self.item(id) else { continue };
             // A pause for the even use of the budget is no trouble.
-            let rests = matches!(wait, Waits::Budget(..)) && !item.owner && self.s.items.get(id).and_then(|r| super::queue::chosen(&r.settings, &r.stage, &facts.file, &self.modes())).is_some_and(|with| self.rests(&with.program));
+            let rests = matches!(wait, Waits::Budget(..)) && !item.owner && !self.helps.contains_key(id) && self.s.items.get(id).and_then(|r| super::queue::chosen(&r.settings, &r.stage, &facts.file, &self.modes())).is_some_and(|with| self.rests(&with.program));
             let Some(rec) = self.s.items.get_mut(id) else { continue };
             if rests {
                 (rec.queued_ms, rec.long_told_ms) = (None, None);
@@ -873,6 +913,32 @@ impl<'a> Core<'a> {
         key
     }
 
+    /// Settings of steps that never became todos. A loop finds the same thing
+    /// again and again while its first proposal waits or was declined, and the
+    /// book makes no todo of the repeats: they go before all others. The first
+    /// and the newest one stay, because one of them can still become a todo.
+    fn forget_steps(&mut self) {
+        let over = self.s.steps.len().saturating_sub(MAX_PLANNED);
+        if over == 0 {
+            return;
+        }
+        let made = |key: &str| key.split([':', '#']).next().map_or(0, KeeperState::run_number);
+        let mut keys: Vec<&String> = self.s.steps.keys().collect();
+        keys.sort_by_key(|k| made(k));
+        let mut same: BTreeMap<(&str, String), Vec<&String>> = BTreeMap::new();
+        for key in &keys {
+            let step = &self.s.steps[*key];
+            same.entry((step.parent.as_str(), step.title.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase())).or_default().push(key);
+        }
+        let repeats: BTreeSet<&String> = same.values().filter(|all| all.len() > 2).flat_map(|all| &all[1..all.len() - 1]).copied().collect();
+        // Stable: the oldest first in both parts.
+        keys.sort_by_key(|k| !repeats.contains(k));
+        let gone: Vec<String> = keys.into_iter().take(over).cloned().collect();
+        for key in gone {
+            self.s.steps.remove(&key);
+        }
+    }
+
     /// Old things go.
     fn forget(&mut self) {
         let mut ended: Vec<String> = self.s.runs.iter().filter(|(_, r)| !r.active()).map(|(id, _)| id.clone()).collect();
@@ -881,11 +947,7 @@ impl<'a> Core<'a> {
         for id in ended.into_iter().take(over) {
             self.s.runs.remove(&id);
         }
-        while self.s.steps.len() > MAX_PLANNED {
-            let made = |key: &str| key.split([':', '#']).next().map_or(0, KeeperState::run_number);
-            let Some(oldest) = self.s.steps.keys().min_by_key(|k| made(k)).cloned() else { break };
-            self.s.steps.remove(&oldest);
-        }
+        self.forget_steps();
         self.forget_closed();
         let over = self.s.acts.len().saturating_sub(MAX_ACTS);
         self.s.acts.drain(..over);
@@ -975,7 +1037,7 @@ pub(super) fn next_stage(facts: &Facts, item: &WorkItem, stage: &str) -> Option<
 pub(super) fn new_stage(rec: &mut ItemRec) {
     (rec.tries, rec.partial, rec.partial_all, rec.interrupted, rec.limits) = (0, 0, 0, 0, 0);
     (rec.replanned, rec.crashed_resume) = (false, false);
-    (rec.session, rec.last, rec.logged, rec.deferred) = (None, None, None, None);
+    (rec.session, rec.last, rec.logged, rec.deferred, rec.unclear) = (None, None, None, None, None);
 }
 
 /// Finished work begins again.
@@ -983,7 +1045,7 @@ pub(super) fn again(rec: &mut ItemRec, item: &WorkItem, facts: &Facts, why: &str
     new_stage(rec);
     (rec.finished, rec.finished_lane, rec.asked, rec.blocked) = (None, None, None, None);
     (rec.yes, rec.used, rec.accepted) = (None, None, None);
-    (rec.steps, rec.steps_before) = (0, item.closed_steps);
+    (rec.steps, rec.steps_before, rec.unproven, rec.unsaid) = (0, item.closed_steps, 0, 0);
     rec.changed.clear();
     rec.passed.clear();
     rec.planned = None;
