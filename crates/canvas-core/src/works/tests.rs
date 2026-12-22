@@ -184,6 +184,32 @@ fn the_sidebar_goes_to_factories_and_screens() {
 }
 
 #[test]
+fn the_keys_of_the_page_work_after_a_click_in_the_sidebar() {
+    let (mut app, _sent) = shown(vec![demo::paint_app()]);
+    screen(&mut app, 120, 40);
+    let side = app.layout.sidebar;
+    app.space_focus_at(side.x + 1, side.y + 1);
+    assert_eq!(app.focus, Focus::Sidebar);
+    assert!(screen(&mut app, 120, 40).contains("V view"), "the status line offers the key");
+    key(&mut app, KeyCode::Char('v'));
+    assert!(app.works.working && screen(&mut app, 120, 40).contains("[ Working view ]"));
+    key(&mut app, KeyCode::Char('v'));
+    assert!(!app.works.working);
+    // The arrows stay the sidebar's.
+    let sel = app.works.side_sel;
+    key(&mut app, KeyCode::Down);
+    assert!(app.works.side_sel != sel && app.focus == Focus::Sidebar);
+    // The line for the factory takes the keyboard; what follows is text.
+    key(&mut app, KeyCode::Char('/'));
+    key(&mut app, KeyCode::Char('v'));
+    assert_eq!((app.focus, app.works.tell.active, app.works.tell.input.text.as_str(), app.works.working), (Focus::Canvas, true, "v", false));
+    // Back in the sidebar the letters are the page's again, not hidden text.
+    app.set_focus(Focus::Sidebar);
+    key(&mut app, KeyCode::Char('v'));
+    assert_eq!((app.works.tell.input.text.as_str(), app.works.working), ("v", true));
+}
+
+#[test]
 fn a_link_to_a_factory_opens_its_page_and_starts_nothing() {
     let (mut app, sent) = shown(vec![demo::paint_app()]);
     let id = demo::paint_app().id;

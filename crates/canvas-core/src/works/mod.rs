@@ -734,7 +734,14 @@ pub fn on_key(app: &mut App, key: KeyEvent) -> bool {
     if key.kind == crate::input::KeyEventKind::Release {
         return false;
     }
-    let handled = if app.focus == Focus::Sidebar { side::key(app, &key) } else { main_key(app, &key) };
+    let handled = match app.focus {
+        // A click in the sidebar gives it the keyboard; the page beside it still
+        // shows, so its letters and digits act there too. The rest (the arrows,
+        // Space, Tab, Esc) is the sidebar's or global.
+        Focus::Sidebar => side::key(app, &key) || (matches!(key.code, KeyCode::Char(c) if c != ' ') && page_key(app, &key)),
+        _ if app.works.tell.active => tell::key(app, &key),
+        _ => page_key(app, &key),
+    };
     if handled {
         app.needs_draw = true;
     }
@@ -743,10 +750,7 @@ pub fn on_key(app: &mut App, key: KeyEvent) -> bool {
 
 /// A key on the page. Only the named keys of buttons act; the arrows, Enter
 /// and Tab view and move.
-fn main_key(app: &mut App, key: &KeyEvent) -> bool {
-    if app.works.tell.active {
-        return tell::key(app, key);
-    }
+fn page_key(app: &mut App, key: &KeyEvent) -> bool {
     if key.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT) {
         return false;
     }
