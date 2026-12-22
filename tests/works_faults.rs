@@ -295,7 +295,7 @@ fn a_kill_that_was_ordered_is_done_after_the_service_ended() {
 /// The clean stop of `service restart`, then another copy of the program.
 #[test]
 fn a_worker_lives_through_an_update_of_the_service() {
-    let (t, conn) = one_step(|t| t.worker(4_000), "");
+    let (t, conn) = one_step(|t| t.worker(10_000), "");
     let (pid, identity) = t.worker_runs(0);
     conn.tx.send(ClientMsg::Bus { json: canvas_common::stopped::RESTART_ACTION.into() }).unwrap();
     t.stop(conn);
