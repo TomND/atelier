@@ -999,7 +999,7 @@ fn work_fields_round_trip() {
         TodoOp::NotNow { id: id(), until_ms: NOW },
         TodoOp::AddProof { id: id(), proof: merged_proof() },
         TodoOp::SetDone { id: id(), index: 0, state: DoneState::Proven, proof: Some(merged_proof()) },
-        TodoOp::SourceChanged { id: id(), title: Some("T".into()), body: None, origin: Some(origin()), suggestion: Some(suggestion()) },
+        TodoOp::SourceChanged { id: id(), origin: Some(origin()), suggestion: Some(suggestion()) },
     ] {
         let text = serde_json::to_string(&op).unwrap();
         assert_eq!(serde_json::from_str::<TodoOp>(&text).unwrap(), op, "{text}");

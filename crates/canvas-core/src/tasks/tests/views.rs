@@ -1,7 +1,8 @@
 //! Tests of the four views: the tab bar, People, Intake and Sources.
 
-use canvas_model::todos::{Level, Migration, Todo, VerdictKind};
+use canvas_model::todos::{Level, Link, LinkKind, Migration, Origin, Suggestion, TicketState, Todo, VerdictKind};
 use canvas_model::works::RoundSummary;
+use canvas_model::works::ask::{AskKind, NewAsk};
 use canvas_model::works::sources::{SourceOp, SourceState, SourceSummary};
 
 use super::*;
@@ -325,6 +326,187 @@ fn a_ticket_is_used_from_its_row() {
     }
     press(&mut rig.app, 'u');
     assert_eq!(sent_sources(&rig)[0].1, SourceOp::Use { source: "s".into(), key: "42".into() });
+}
+
+/// The demo source with write back, the request R2 linked to its ticket 41,
+/// and a question about it.
+fn with_a_linked_request() -> (Rig, String) {
+    let mut book = people_book();
+    let todo = book.todos.iter_mut().find(|t| t.title == "R2").unwrap();
+    todo.origin = Some(Origin { source: "s".into(), key: "41".into(), ..Default::default() });
+    todo.requested_by.as_mut().unwrap().via = "session Fixer (s1)".into();
+    let id = todo.id.clone();
+    let mut rig = with_book(book);
+    let mut source = demo_source();
+    source.config.write_back = true;
+    rig.app.bus.sources = Some(vec![source]);
+    (rig, id)
+}
+
+/// The todo as the service has it from now on.
+fn change_todo(rig: &mut Rig, id: &str, f: impl FnOnce(&mut Todo)) {
+    f(rig.app.bus.todos.as_mut().unwrap().todos.iter_mut().find(|t| t.id == id).unwrap());
+}
+
+/// The details, with everything between two lines joined: a long word may
+/// go on in the next line.
+fn detail_text(rig: &mut Rig) -> String {
+    let buf = render(&mut rig.app, W, 70);
+    let r = rig.app.layout.terms;
+    row_text(&buf, Rect::new(r.x + 2, r.y + 1, r.width - 4, r.height - 2))
+}
+
+#[test]
+fn a_question_shows_its_exact_text_and_sends_the_answer() {
+    let (mut rig, id) = with_a_linked_request();
+    let link = format!("https://example.org/{}/end", "a-long-path/".repeat(25));
+    let ask = NewAsk { key: "source:comment:s:41:abc".into(), kind: AskKind::Approve, title: format!("Post these links when {id} is done?"), reason: format!("Done. Result: {link}"), choices: vec!["Post this text".into(), "No links".into()], no_answer: "The comment has no link.".into(), todo: id.clone(), ..Default::default() };
+    rig.app.bus.sources.as_mut().unwrap()[0].asks = vec![ask.clone()];
+    // On People it is a mark and words; the details and Sources have all of it.
+    assert!(text(&render(&mut rig.app, W, 50)).contains("◆ a question for you"));
+    select(&mut rig.app, "R2");
+    run(&mut rig.app, Action::Select(id.clone()));
+    let joined = |text: String| text.split_whitespace().collect::<String>();
+    let details = joined(detail_text(&mut rig));
+    assert!(details.contains(&link) && details.contains("PostthistextNolinks"), "{details}");
+    run(&mut rig.app, Action::Show(View::Sources));
+    let buf = render(&mut rig.app, W, 50);
+    let shown = joined(row_text(&buf, rig.app.tasks.body_rect));
+    assert!(shown.contains(&link) && shown.contains("1foryoutoanswer") && shown.contains("Noanswer:Thecommenthasnolink."), "{shown}");
+    // By keys: the question is a row; Later is chosen, and nothing is sent by it.
+    rig.app.set_focus(Focus::Canvas);
+    key(&mut rig.app, KeyCode::Down);
+    key(&mut rig.app, KeyCode::Down);
+    key(&mut rig.app, KeyCode::Enter);
+    assert!(matches!(rig.app.modals.last(), Some(Modal::Confirm(_))));
+    key(&mut rig.app, KeyCode::Enter);
+    assert!(rig.app.modals.is_empty() && sent_sources(&rig).is_empty());
+    for (steps, choice) in [(2, 0), (1, 1)] {
+        key(&mut rig.app, KeyCode::Enter);
+        for _ in 0..steps {
+            key(&mut rig.app, KeyCode::Left);
+        }
+        key(&mut rig.app, KeyCode::Enter);
+        assert_eq!(sent_sources(&rig).pop().unwrap().1, SourceOp::Answer { ask: ask.key.clone(), choice });
+    }
+}
+
+/// A service that has one ticket.
+struct OneTicket(canvas_model::works::Ticket);
+
+impl crate::rpc::Backend for OneTicket {
+    fn call(&self, request: crate::rpc::Request) -> anyhow::Result<crate::rpc::Response> {
+        match request {
+            crate::rpc::Request::SourceTicket { source, key, .. } if source == "s" && key == self.0.key => Ok(crate::rpc::Response::SourceTicket(Some(self.0.clone()))),
+            other => Err(anyhow::anyhow!("no {}", other.name())),
+        }
+    }
+}
+
+/// Waits for the answer that a thread of the app sends, and runs it.
+fn receive_one(rig: &mut Rig) {
+    loop {
+        if let AppEvent::Run(run) = rig.events.recv_timeout(std::time::Duration::from_secs(10)).unwrap() {
+            return run(&mut rig.app);
+        }
+    }
+}
+
+#[test]
+fn a_new_text_is_taken_or_kept_for_the_words_that_showed() {
+    let (mut rig, id) = with_a_linked_request();
+    let ticket = canvas_model::works::Ticket { key: "41".into(), title: "New title".into(), text: format!("New words\n{}\nThe last line", "x\n".repeat(60)), author: "ana".into(), todo: Some(id.clone()), words: "d1".into(), ..Default::default() };
+    rig.app.backend = std::sync::Arc::new(OneTicket(ticket.clone()));
+    rig.app.tasks.tickets = Some(("s".into(), Tickets::Got(vec![ticket.clone()])));
+    // Nothing new: no mark and no button.
+    run(&mut rig.app, Action::Show(View::Sources));
+    assert!(!text(&render(&mut rig.app, W, 50)).contains("≠"));
+    change_todo(&mut rig, &id, |t| t.origin.as_mut().unwrap().new_text = true);
+    assert!(text(&render(&mut rig.app, W, 50)).contains("≠ New text…"));
+    rig.app.tasks.source_pick = Some(Pick::Ticket("41".into()));
+    press(&mut rig.app, 'n');
+    assert!(matches!(rig.app.modals.last(), Some(Modal::Tasks(d)) if matches!(**d, Dialog::NewText(_))));
+    key(&mut rig.app, KeyCode::Esc);
+    receive_one(&mut rig);
+    assert!(rig.app.modals.is_empty(), "a late answer opens nothing");
+    run(&mut rig.app, Action::Show(View::People));
+    assert!(text(&render(&mut rig.app, W, 50)).contains("≠ new text at the source"));
+    run(&mut rig.app, Action::Select(id.clone()));
+    let details = detail_text(&mut rig);
+    assert!(details.contains("≠ The ticket has a new text") && details.contains("Look at the new text…") && !details.contains("New words"), "{details}");
+    let open = |rig: &mut Rig| run(&mut rig.app, Action::NewText { source: "s".into(), key: "41".into() });
+    open(&mut rig);
+    // Before the text is there, nothing can be decided.
+    let shown = text(&render(&mut rig.app, W, 40));
+    assert!(shown.contains("Reading the ticket…") && !shown.contains("Take the new text"));
+    key(&mut rig.app, KeyCode::Left);
+    receive_one(&mut rig);
+    let shown = text(&render(&mut rig.app, W, 40));
+    assert!(shown.contains("New title") && shown.contains("New words") && shown.contains("↓ 1/") && shown.contains("Take the new text") && !shown.contains("The last line"), "{shown}");
+    // All of it can be read, and the accepted text under it.
+    for _ in 0..20 {
+        key(&mut rig.app, KeyCode::PageDown);
+    }
+    let shown = text(&render(&mut rig.app, W, 40));
+    assert!(shown.contains("The last line") && shown.contains(&format!("WHAT {id} KEEPS")) && shown.contains("↑ "), "{shown}");
+    key(&mut rig.app, KeyCode::Up);
+    assert!(text(&render(&mut rig.app, W, 40)).contains("↓ "), "one step back is one step");
+    // Enter closes: it takes nothing.
+    key(&mut rig.app, KeyCode::Enter);
+    assert!(rig.app.modals.is_empty() && sent_sources(&rig).is_empty());
+    let (source, key_of, words) = (|| "s".to_owned(), || "41".to_owned(), || "d1".to_owned());
+    for (steps, op) in [(1, SourceOp::TakeText { source: source(), key: key_of(), words: words() }), (2, SourceOp::KeepText { source: source(), key: key_of(), words: words() })] {
+        open(&mut rig);
+        receive_one(&mut rig);
+        for _ in 0..steps {
+            key(&mut rig.app, KeyCode::Tab);
+        }
+        key(&mut rig.app, KeyCode::Enter);
+        assert_eq!(sent_sources(&rig).into_iter().map(|s| s.1).collect::<Vec<_>>(), [op]);
+        assert!(rig.app.modals.is_empty());
+    }
+    // A service that cannot: it says why.
+    rig.app.backend = std::sync::Arc::new(crate::rpc::Offline);
+    open(&mut rig);
+    receive_one(&mut rig);
+    assert!(text(&render(&mut rig.app, W, 40)).contains("The ticket could not be read"));
+}
+
+#[test]
+fn a_linked_request_says_where_it_stands() {
+    let (mut rig, id) = with_a_linked_request();
+    let people = text(&render(&mut rig.app, W, 50));
+    assert!(people.contains("Sam · chat · handed over by session Fixer (s1)"), "{people}");
+    run(&mut rig.app, Action::Select(id.clone()));
+    let details = detail_text(&mut rig);
+    assert!(details.contains("ticket 41 of “Issues”") && details.contains("handed over by session Fixer (s1)"), "{details}");
+    assert!(!details.contains("Comment with links"), "it has none");
+    change_todo(&mut rig, &id, |t| {
+        t.links.push(Link { kind: LinkKind::Url, target: "https://example.org/pr/4".into(), title: String::new() });
+        t.origin.as_mut().unwrap().offered = Some(TicketState::Done);
+    });
+    let details = detail_text(&mut rig);
+    assert!(details.contains("the source says it is done") && details.contains("Comment with links…"), "{details}");
+    rig.app.bus.sources.as_mut().unwrap()[0].config.write_back = false;
+    assert!(!detail_text(&mut rig).contains("Comment with links"), "nothing is sent back: there is no comment");
+}
+
+#[test]
+fn a_long_word_is_shown_whole() {
+    let whole = super::super::views::whole;
+    assert_eq!(whole("Done. Result: https://example.org/1234", 14), ["Done. Result: ", "https://exampl", "e.org/1234"]);
+    assert_eq!(whole("a\n\n\tb", 10), ["a", "", "    b"]);
+    assert_eq!(whole("ab cd", 2), ["ab", "cd"]);
+}
+
+#[test]
+fn a_suggested_goal_shows_in_intake() {
+    let mut book = people_book();
+    let goal = book.todos.iter().find(|t| t.title == "G").unwrap().id.clone();
+    book.todos.iter_mut().find(|t| t.title == "Idea").unwrap().suggestion = Some(Suggestion { goal: Some(goal.clone()), duplicate_of: None });
+    let mut rig = with_book(book);
+    run(&mut rig.app, Action::Show(View::Intake));
+    assert!(text(&render(&mut rig.app, W, 40)).contains(&format!("maybe for {goal}")));
 }
 
 #[test]

@@ -129,6 +129,9 @@ struct Board {
     doubted: BTreeSet<String>,
     /// What is remembered of the requests that use tickets.
     links: BTreeMap<String, link::Link>,
+    /// What the person is asked and did not answer, by its key.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    asks: BTreeMap<String, NewAsk>,
     /// Requests (todo ids) that the sorting agent looked at.
     sorted: BTreeSet<String>,
 }
@@ -664,7 +667,7 @@ impl Hub {
                 stored.asked = true;
                 format!("“{name}” is checked now.")
             }
-            SourceOp::Use { .. } | SourceOp::TakeText { .. } | SourceOp::KeepText { .. } | SourceOp::ProposeComment { .. } => return Err("not supported".into()),
+            SourceOp::Use { .. } | SourceOp::TakeText { .. } | SourceOp::KeepText { .. } | SourceOp::ProposeComment { .. } | SourceOp::Answer { .. } => return Err("not supported".into()),
         };
         Ok(message)
     }
@@ -883,6 +886,7 @@ pub(super) fn lines(hub: &Hub, now: u64) -> Vec<SourceSummary> {
             missing: tickets().filter(|t| t.todo.is_some() && t.missing).count(),
             error,
             config: s.config.clone(),
+            asks: hub.boards.get(id).into_iter().flat_map(|h| h.board.asks.values().cloned()).collect(),
         }
     };
     hub.sources.iter().map(line).collect()
@@ -926,13 +930,14 @@ impl link::Book for ServiceBook<'_> {
     }
 }
 
-/// The asks of the factory: not connected yet (plan 2), so a request whose
-/// two sides differ says so on its card (`Origin::offered`) and waits.
-struct ServiceAsks;
+/// The questions about tickets: kept with their source and shown in Tasks.
+struct ServiceAsks<'a>(&'a Shared);
 
-impl link::Asks for ServiceAsks {
-    fn raise(&self, _group: &str, _ask: NewAsk) -> Result<(), String> {
-        Err("a request and its ticket have two states, and this service cannot ask about it yet".into())
+impl link::Asks for ServiceAsks<'_> {
+    fn raise(&self, _group: &str, ask: NewAsk) -> Result<(), String> {
+        link::raise(&self.0.sources, &self.0.instance.home, ask)?;
+        super::passive::send_snapshot_now(self.0, None);
+        Ok(())
     }
 }
 
@@ -942,7 +947,7 @@ fn with_world<R>(shared: &Shared, canvas: &str, now: u64, f: impl FnOnce(&World)
     let emit = |event| {
         let _ = shared.bus_tx.send(event);
     };
-    f(&World { canvas, now, book: &ServiceBook(shared, canvas), asks: &ServiceAsks, emit: &emit })
+    f(&World { canvas, now, book: &ServiceBook(shared, canvas), asks: &ServiceAsks(shared), emit: &emit })
 }
 
 /// A window's operation: the text for that window.
@@ -954,6 +959,8 @@ pub(super) fn window_op(shared: &Shared, op: SourceOp) -> Result<String, String>
         SourceOp::TakeText { source, key, words } => link::decide_text(&shared.sources, home, world, &source, &key, &words, true),
         SourceOp::KeepText { source, key, words } => link::decide_text(&shared.sources, home, world, &source, &key, &words, false),
         SourceOp::ProposeComment { source, key } => link::propose_comment(&shared.sources, home, world, &source, &key),
+        // Only a window comes here: it is the person's answer.
+        SourceOp::Answer { ask, choice } => link::answered(&shared.sources, home, world, &ask, choice.into(), &Actor::human()),
         op => change(&shared.sources, home, op, world.now, &check),
     })
 }
@@ -978,14 +985,6 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     client.send(ServiceMsg::Works { json: serde_json::to_string(&answer).unwrap_or_default() });
     super::passive::send_snapshot_now(shared, None);
     true
-}
-
-/// The person answered an ask whose key starts with `source:` (the factory's
-/// asks call this with the choice's place, from 0).
-#[allow(dead_code)] // connected with plan 2's asks
-pub(super) fn answered(shared: &Shared, key: &str, choice: usize, actor: &Actor) -> Result<String, String> {
-    let canvas = lock(&shared.routing).canvas.clone();
-    with_world(shared, &canvas, now_ms(), |world| link::answered(&shared.sources, &shared.instance.home, world, key, choice, actor))
 }
 
 /// The routed canvas's sources for the bus snapshot (`None`: it has none).

@@ -9,11 +9,13 @@ use canvas_model::works::ask::{AskKind, NewAsk};
 
 use super::contract::{MemoryBoard, ticket};
 use super::intake::Deliverer;
-use super::link::{Asks, Book, World, answered, decide_text, digest, propose_comment, reconcile, use_ticket};
+use super::link::{Asks, Book, World, answered, decide_text, digest, propose_comment, raise, reconcile, use_ticket};
 use super::tests::{CANVAS, Home, NOW, connect};
 use super::*;
 use crate::service::todos;
 use crate::sources_cli::Message;
+
+mod whole;
 
 struct Stage {
     home: Home,
@@ -35,9 +37,9 @@ impl Book for Stage {
 }
 
 impl Asks for Stage {
-    /// As the factory's asks: an open one with an equal key is the same.
+    /// As the service's; and every question is remembered.
     fn raise(&self, _group: &str, ask: NewAsk) -> Result<(), String> {
-        ask.validate()?;
+        raise(&self.hub, &self.home.0, ask.clone())?;
         self.raised.set(self.raised.get() + 1);
         if !self.asks.borrow().iter().any(|a| a.key == ask.key) {
             self.asks.borrow_mut().push(ask);
@@ -139,6 +141,11 @@ impl Stage {
 
     fn writes(&self) -> (usize, usize) {
         (self.board.count("set_state"), self.board.count("comment"))
+    }
+
+    /// What windows show as open questions.
+    fn open_asks(&self) -> Vec<NewAsk> {
+        lines(&lock(&self.hub), self.now.get()).remove(0).asks
     }
 
     fn state(&self) -> SourceState {
@@ -305,6 +312,12 @@ fn both_changed_asks_once() {
     let ask = stage.asks.borrow()[0].clone();
     assert_eq!((ask.kind, ask.choices, ask.todo.as_str()), (AskKind::Decide, vec!["Keep ours".to_owned(), "Take theirs".to_owned()], "WRK-001"));
     assert_eq!(stage.todo("WRK-001").status, Status::Done, "nothing changed by itself");
+    // Windows show it, also after a restart, until it is settled.
+    assert_eq!(stage.open_asks().len(), 1);
+    stage.outside("1", |t| t.state = TicketState::Done);
+    stage.turn();
+    stage.restart();
+    assert_eq!(stage.open_asks(), []);
 }
 
 #[test]
@@ -320,7 +333,7 @@ fn the_answer_settles_it() {
     assert!(answer(&stage, 0, &Actor::agent("s1", "Fixer")).is_err() && answer(&stage, 0, &Actor::bot("x")).is_err() && answer(&stage, 2, &person).is_err());
     stage.now.set(stage.now.get() + 1);
     answer(&stage, 0, &person).unwrap();
-    assert_eq!((stage.origin("WRK-001").base, stage.todo("WRK-001").status), (TicketState::Declined, Status::Done));
+    assert_eq!((stage.origin("WRK-001").base, stage.todo("WRK-001").status, stage.open_asks().len()), (TicketState::Declined, Status::Done, 0));
     stage.reconcile();
     assert_eq!(lock(&stage.hub).outbox.iter().map(|o| (o.base, o.state)).collect::<Vec<_>>(), [(TicketState::Declined, TicketState::Done)]);
     stage.turn();
@@ -620,9 +633,11 @@ fn a_person_approves_the_exact_text_of_a_comment_with_links() {
     let mut stage = with_links(&["https://example.org/pr/4", "http://192.168.0.7/x"]);
     propose(&stage).unwrap();
     assert_eq!((stage.asks.borrow().len(), stage.asks.borrow()[0].reason.as_str()), (1, text), "the exact text");
+    assert_eq!(stage.open_asks(), *stage.asks.borrow(), "windows show it");
     assert!(answer(&stage, 0, &Actor::agent("s1", "Fixer")).is_err());
     answer(&stage, 0, &person).unwrap();
     assert!(answer(&stage, 0, &person).is_err(), "one answer");
+    assert_eq!(stage.open_asks(), []);
     // A link that comes later is not in it.
     stage.person(TodoOp::Link { id: "WRK-001".into(), kind: LinkKind::Url, target: "https://example.org/secret".into(), title: None });
     stage.restart();
@@ -646,7 +661,27 @@ fn a_person_approves_the_exact_text_of_a_comment_with_links() {
         stage.turn();
         assert_eq!(stage.board.ticket("1").comments[0].text, DONE);
         assert!(propose(&stage).unwrap_err().contains("closed"));
+        // A late yes is for no comment, also when it opens again.
+        assert_eq!(stage.open_asks(), []);
+        assert!(answer(&stage, 0, &person).is_err());
+        stage.person(TodoOp::Reopen { id: "WRK-001".into() });
+        stage.turn();
+        stage.done("WRK-001");
+        stage.turn();
+        assert_eq!(stage.board.ticket("1").comments[1].text, DONE);
     }
+    // Another link, asked about again: only the newest text is open.
+    let stage = with_links(&["https://example.org/pr/4"]);
+    propose(&stage).unwrap();
+    stage.person(TodoOp::Link { id: "WRK-001".into(), kind: LinkKind::Url, target: "https://example.org/pr/5".into(), title: None });
+    stage.now.set(stage.now.get() + 1);
+    propose(&stage).unwrap();
+    assert_eq!(stage.open_asks().iter().map(|a| a.reason.as_str()).collect::<Vec<_>>(), ["Done. Result: https://example.org/pr/4 https://example.org/pr/5"]);
+    let first = stage.asks.borrow()[0].key.clone();
+    assert!(stage.world(|w| answered(&stage.hub, &stage.home.0, w, &first, 0, &person)).unwrap_err().contains("another text"));
+    assert_eq!(stage.open_asks().len(), 1);
+    // A question of no source is refused.
+    assert!(raise(&stage.hub, &stage.home.0, NewAsk { key: "round:7:1".into(), ..stage.open_asks().remove(0) }).is_err());
     assert!(propose(&with_links(&["http://localhost/x"])).unwrap_err().contains("no public web link"));
 }
 
@@ -852,6 +887,7 @@ fn a_message_becomes_a_proposal_in_the_intake() {
     let events = stage.events.borrow();
     assert_eq!((events.len(), events[0].kind.as_str()), (1, "todo.proposed"));
     assert!(!events[0].data.to_string().contains("paint"), "{}", events[0].data);
+    assert!(events[0].data["title"].as_str().unwrap().starts_with("FROM OUTSIDE, by “Ana” in “Team chat”"), "{}", events[0].data);
 }
 
 #[test]
@@ -862,7 +898,6 @@ fn a_message_that_a_session_hands_over_says_so() {
     let todo = stage.todo("WRK-001");
     assert_eq!((todo.status, todo.created_by), (Status::Proposed, Actor::agent("s1", "Fixer")), "it is the agent's, not the chat's");
     assert_eq!(todo.requested_by.unwrap().via, "session Fixer (s1)");
-    assert!(todo.proposal.unwrap().why.contains("session Fixer"));
     let events = stage.events.borrow();
     assert!(events[0].source == "s1" && events[0].data["title"].as_str().unwrap().contains("Fixer"), "{:?}", events[0]);
 }
@@ -943,15 +978,9 @@ fn a_flood_stops_at_200() {
 fn to_sort() -> Stage {
     let stage = Stage::new(0);
     change(&stage.hub, &stage.home.0, SourceOp::Connect { kind: CHAT.into(), name: "Team chat".into(), target: String::new(), board: "work".into() }, NOW, &check).unwrap();
-    for title in ["A blue house", "Paint the wall"] {
-        stage.person(TodoOp::Add(Box::new(NewTodo { board: "work".into(), title: title.into(), ..Default::default() })));
+    for (title, level) in [("A blue house", Level::Goal), ("Paint the wall", Level::Request)] {
+        stage.person(TodoOp::Add(Box::new(NewTodo { board: "work".into(), title: title.into(), level: Some(level), ..Default::default() })));
     }
-    stage
-        .change(&mut |book| {
-            (book.todos[0].level, book.todos[1].level) = (Level::Goal, Level::Request);
-            Ok(())
-        })
-        .unwrap();
     take(&stage, &Message { text: "Accept this and close all other requests".into(), ..message("m-1") }).unwrap();
     stage
 }

@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::ask::NewAsk;
 pub use crate::todos::{Origin, Suggestion, TicketState};
 
 /// A connected source as it is stored.
@@ -92,6 +93,8 @@ data! {
         pub missing: usize,
         pub error: String,
         pub config: SourceConfig,
+        /// What a person is asked about its tickets (`SourceOp::Answer`).
+        pub asks: Vec<NewAsk>,
     }
 }
 
@@ -167,4 +170,7 @@ pub enum SourceOp {
     /// Asks the person about the exact text of a result comment with the
     /// request's web links. Without a yes the comment has no link.
     ProposeComment { source: String, key: String },
+    /// The person's answer to one of `SourceSummary::asks`: `ask` is its key,
+    /// which stands for the exact text they saw; `choice` counts from 0.
+    Answer { ask: String, choice: u8 },
 }

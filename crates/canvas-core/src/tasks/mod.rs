@@ -58,9 +58,9 @@ pub(crate) mod tests;
 
 pub use book::{apply, book, receive, refused, session_gone, type_color, type_glyph};
 pub use canvas_model::todos::TodoCounts;
-pub use forms::{Ask, Checks, ChecksFor, ConnectForm, NewTodoForm, Picker, Prompt};
+pub use forms::{Ask, Checks, ChecksFor, ConnectForm, NewText, NewTodoForm, Picker, Prompt};
 pub use intake::NOT_NOW_DAYS;
-pub use sources::Tickets;
+pub use sources::{TicketText, Tickets};
 pub use views::{Pick, View};
 pub(crate) use sources::answered;
 
@@ -107,9 +107,11 @@ pub struct State {
     /// The selected source or ticket.
     pub(crate) source_pick: Option<Pick>,
     /// The tickets that show, and their source.
-    pub(crate) tickets: Option<(String, Tickets)>,
+    pub tickets: Option<(String, Tickets)>,
     /// Requests of the Sources view the service has not answered yet.
     pub(crate) source_requests: Vec<String>,
+    /// How far the text of the open dialog scrolls, as last drawn.
+    pub(crate) text_end: usize,
     /// The main area without the tab bar, as last drawn.
     pub(crate) body_rect: Rect,
     /// The press being dragged in the todo canvas.
@@ -166,6 +168,7 @@ impl Default for State {
             source_pick: None,
             tickets: None,
             source_requests: Vec::new(),
+            text_end: 0,
             body_rect: Rect::default(),
             press: None,
             reveal: None,
@@ -279,6 +282,10 @@ pub enum Action {
     Source(SourceOp),
     /// Shows or hides a source's tickets.
     Tickets(String),
+    /// A ticket's new text beside the one that its request keeps.
+    NewText { source: String, key: String },
+    /// A question about a ticket (the key of the ask), to answer.
+    Question(String),
     ConnectSource,
     /// Sends results back to a source, or stops it (on: asks first).
     SendBack { source: String, on: bool },
@@ -319,6 +326,8 @@ pub enum Dialog {
     Pick(Picker),
     /// A new source.
     Connect(ConnectForm),
+    /// A ticket's new text: take it, or keep the accepted one.
+    NewText(NewText),
 }
 
 /// Runs a command. Jumps go through `app.navigate`, which records the

@@ -59,6 +59,9 @@ impl Todo {
                 }
             }
         }
+        if let Some(via) = self.requested_by.as_ref().map(|r| r.via.as_str()).filter(|v| !v.trim().is_empty()) {
+            parts.push(format!("handed over by {}", quote(via)));
+        }
         if let Some(origin) = &self.origin {
             parts.push(format!("ticket {} of the source {}", quote(&origin.key), quote(&origin.source)));
         }

@@ -509,7 +509,13 @@ merged PR's).
   state is always a mark and a word, never only a colour.
 - **Sources** sends `{"action": "sources", "request", "op": <SourceOp>}` and
   shows the service's answer; the tickets come from `Request::SourceTickets`.
-  *Send back* asks first.
+  *Send back* asks first. Under a source stand its state with the fault, and
+  each question with its whole text and a button for each answer (Enter opens
+  it as a dialog). A ticket whose words changed has *≠ New text…* (`N`): the
+  dialog shows both texts whole; *Take* and *Keep* send the digest
+  (`Ticket::words`) of the text that showed. The request's details have the
+  same questions, what the source says, who handed the words over, and
+  *Comment with links…*.
 
 - **Sidebar**: NEEDS YOU (proposed, in review, stale claims: claimed by a
   session that is gone or stopped), READY (boards linked to the last viewed

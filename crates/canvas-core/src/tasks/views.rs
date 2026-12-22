@@ -88,6 +88,8 @@ pub enum Pick {
     Source(String),
     /// A ticket (its key) of the source whose tickets show.
     Ticket(String),
+    /// A question about a ticket (the key of the ask).
+    Ask(String),
 }
 
 /// A piece of a list's line: text, style and maybe what a click does.
@@ -149,6 +151,31 @@ pub(super) fn words(out: &mut Vec<Line>, indent: usize, width: usize, words: &st
     for part in canvas::wrap(words, width.saturating_sub(indent).max(1), usize::MAX) {
         out.push(Line::of(vec![text(" ".repeat(indent), style), text(part, style)]));
     }
+}
+
+/// The whole text in lines of `width`: nothing is left out. A line breaks at a
+/// space, and a word that is longer than a line (a link) goes on in the next.
+pub(super) fn whole(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let (mut row, mut used) = (String::new(), 0);
+        for c in line.chars().flat_map(|c| if c == '\t' { vec![' '; 4] } else { vec![c] }).filter(|c| !c.is_control()) {
+            let w = text_width(c.encode_utf8(&mut [0; 4]));
+            if used + w > width && !row.is_empty() {
+                let rest = if c == ' ' { String::new() } else { row.rfind(' ').map(|at| row.split_off(at + 1)).unwrap_or_default() };
+                used = text_width(&rest);
+                out.push(std::mem::replace(&mut row, rest));
+                if c == ' ' {
+                    continue;
+                }
+            }
+            row.push(c);
+            used += w;
+        }
+        out.push(row);
+    }
+    out
 }
 
 /// The selected row of the list that shows.
@@ -462,6 +489,10 @@ pub(super) fn asked_by(app: &App, todo: &canvas_model::todos::Todo) -> Option<St
         (true, _) => r.source.clone(),
     });
     let person = person.filter(|p| !p.is_empty());
+    if let Some(via) = todo.requested_by.as_ref().map(|r| r.via.as_str()).filter(|v| !v.is_empty()) {
+        // It names the session itself.
+        return Some(person.into_iter().chain([format!("handed over by {via}")]).collect::<Vec<_>>().join(" · "));
+    }
     match (person, recorder) {
         (Some(person), Some(recorder)) => Some(format!("{person} · recorded by {recorder}")),
         (Some(person), None) => Some(person),

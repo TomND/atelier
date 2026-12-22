@@ -6,11 +6,11 @@
 //!
 //! Nothing here holds the hub's lock while it changes the book (see `mod.rs`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use canvas_model::bus::Event;
-use canvas_model::todos::{Actor, ActorKind, Applied, Ctx, Level, LogEntry, LogKind, NewTodo, Origin, RequestedBy, Resolution, Status, Todo, TodoBook, TodoOp, TodoUpdate};
+use canvas_model::todos::{Actor, ActorKind, Applied, Ctx, Level, LogEntry, LogKind, NewTodo, Origin, RequestedBy, Resolution, Status, Todo, TodoBook, TodoOp, TodoUpdate, Via, outside};
 use canvas_model::works::ask::{AskKind, NewAsk};
 use canvas_model::works::sources::{Ticket, TicketState};
 use serde::{Deserialize, Serialize};
@@ -26,10 +26,36 @@ pub(super) trait Book {
     fn change(&self, f: &mut dyn FnMut(&mut TodoBook) -> Result<(), String>) -> Result<(), String>;
 }
 
-/// Questions for the person. In the service: the asks of the factory.
+/// Questions for the person. In the service: [`raise`].
 pub(super) trait Asks {
     /// Raises an ask in a canvas group (an open one with an equal key is the same).
     fn raise(&self, group: &str, ask: NewAsk) -> Result<(), String>;
+}
+
+/// Why nothing is done for a source.
+const GONE: &str = "that source is not connected (any more)";
+
+/// Keeps a question with its source, for the windows to show, until a person
+/// answers it ([`answered`]) or it is settled in another way ([`reconcile`]).
+/// The caller does not hold the hub's lock.
+pub(super) fn raise(hub: &Mutex<Hub>, home: &std::path::Path, ask: NewAsk) -> Result<(), String> {
+    ask.validate()?;
+    {
+        let mut hub = lock(hub);
+        let source = source_of(&ask.key).ok_or("not an ask of a source")?;
+        let held = hub.boards.get_mut(source).ok_or(GONE)?;
+        if held.board.asks.get(&ask.key) != Some(&ask) {
+            held.board.asks.insert(ask.key.clone(), ask);
+            held.dirty = true;
+        }
+    }
+    flush(hub, home)
+}
+
+/// The source in the key of an ask.
+fn source_of(ask: &str) -> Option<&str> {
+    let rest = ask.strip_prefix(COMMENT).or_else(|| ask.strip_prefix("source:"))?;
+    rest.split_once(':').map(|(source, _)| source)
 }
 
 /// The service around the sources.
@@ -49,9 +75,6 @@ pub(super) struct Link {
     /// Our state, and since when: what is older than the switch is not sent.
     pub ours: TicketState,
     pub since_ms: u64,
-    /// The key of the ask that was raised last.
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub asked: String,
     /// The digest of the ticket's words that a person decided about last.
     pub words: String,
     /// A comment with links that the person was asked about, and the one they
@@ -98,13 +121,18 @@ pub(super) fn events(world: &World, book: &TodoBook, applied: &Applied, actor: &
     applied.events.iter().map(event).collect()
 }
 
+/// The service itself does it: only it says where a request came from.
+pub(super) fn service(now: u64) -> Ctx {
+    Ctx { via: Via::Service, ..Ctx::at(now) }
+}
+
 /// A todo whose fields the service set itself counts as changed.
-pub(super) fn touch(book: &mut TodoBook, id: &str, now: Option<u64>) {
+fn touch(book: &mut TodoBook, id: &str, now: u64) {
     book.rev += 1;
     let rev = book.rev;
     if let Some(todo) = book.todos.iter_mut().find(|t| t.id == id) {
         todo.rev = rev;
-        todo.updated_ms = now.unwrap_or(todo.updated_ms);
+        todo.updated_ms = now;
     }
 }
 
@@ -143,7 +171,7 @@ pub(super) fn use_ticket(hub: &Mutex<Hub>, home: &std::path::Path, world: &World
         if let Some((_, why)) = hub.locked_of(source) {
             return Err(format!("{why}; nothing was changed"));
         }
-        let config = hub.source(source).map(|s| s.config.clone()).ok_or("that source is not connected (any more)")?;
+        let config = hub.source(source).map(|s| s.config.clone()).ok_or(GONE)?;
         (hub.ticket(source, key).cloned().ok_or("the source has no such ticket")?, config)
     };
     let (title, body) = words(&ticket);
@@ -161,16 +189,11 @@ pub(super) fn use_ticket(hub: &Mutex<Hub>, home: &std::path::Path, world: &World
             return Err(format!("“{}” gave this ticket no lasting id: check it again first", config.name));
         }
         let origin = Origin { source: source.to_owned(), key: key.to_owned(), base: ticket.state, uid: ticket.uid.clone(), ..Default::default() };
-        let asker = asker(&ticket, &config.kind);
-        let new = NewTodo { board: board_for(book, &config.board)?, title: title.clone(), body: body.clone(), level: Some(Level::Request), requested_by: Some(asker.clone()), ..Default::default() };
+        let new = NewTodo { board: board_for(book, &config.board)?, title: title.clone(), body: body.clone(), level: Some(Level::Request), requested_by: Some(asker(&ticket, &config.kind)), origin: Some(origin), ..Default::default() };
         // The person who accepts it; the words are the asker's.
         let actor = Actor::human();
-        let applied = book.apply(TodoOp::Add(Box::new(new)), &actor, &Ctx::at(world.now))?;
+        let applied = book.apply(TodoOp::Add(Box::new(new)), &actor, &service(world.now))?;
         let id = applied.created.clone().ok_or("the request was not made")?;
-        // Only the service says where a request came from.
-        if let Some(todo) = book.todos.iter_mut().find(|t| t.id == id) {
-            (todo.level, todo.requested_by, todo.origin) = (Level::Request, Some(asker.clone()), Some(origin));
-        }
         done = (id, applied.message.clone(), events(world, book, &applied, &actor));
         Ok(())
     })?;
@@ -196,7 +219,7 @@ pub(super) fn decide_text(hub: &Mutex<Hub>, home: &std::path::Path, world: &Worl
         if let Some((_, why)) = hub.locked_of(source) {
             return Err(format!("{why}; nothing was changed"));
         }
-        let kind = hub.source(source).map(|s| s.config.kind.clone()).ok_or("that source is not connected (any more)")?;
+        let kind = hub.source(source).map(|s| s.config.kind.clone()).ok_or(GONE)?;
         (hub.ticket(source, key).cloned().ok_or("the source has no such ticket")?, kind)
     };
     if ticket.missing || digest(&ticket) != seen {
@@ -226,7 +249,7 @@ pub(super) fn decide_text(hub: &Mutex<Hub>, home: &std::path::Path, world: &Worl
             let text = if take { "took the ticket's new text" } else { "kept the accepted text; the ticket has another one" };
             todo.log.push(LogEntry { ms: world.now, by: actor.clone(), kind: LogKind::History, text: text.into() });
         }
-        touch(book, &id, Some(world.now));
+        touch(book, &id, world.now);
         message = if take { format!("{id} has the ticket's new text.") } else { format!("{id} keeps its text.") };
         Ok(())
     })?;
@@ -247,7 +270,7 @@ pub(super) fn propose_comment(hub: &Mutex<Hub>, home: &std::path::Path, world: &
         if let Some((_, why)) = hub.locked_of(source) {
             return Err(format!("{why}; nothing was changed"));
         }
-        let config = hub.source(source).map(|s| &s.config).ok_or("that source is not connected (any more)")?;
+        let config = hub.source(source).map(|s| &s.config).ok_or(GONE)?;
         if !config.write_back {
             return Err(format!("nothing is sent back to “{}”: turn that on first", config.name));
         }
@@ -265,7 +288,9 @@ pub(super) fn propose_comment(hub: &Mutex<Hub>, home: &std::path::Path, world: &
     let text = write_back::linked_comment(&request.links).ok_or_else(|| format!("{} has no public web link", request.id))?;
     {
         let mut hub = lock(hub);
-        let held = hub.boards.get_mut(source).ok_or("that source is not connected (any more)")?;
+        let held = hub.boards.get_mut(source).ok_or(GONE)?;
+        // A question about another text of it is out of date.
+        held.board.asks.retain(|ask, _| ask.rsplit_once(':').is_none_or(|(about, _)| about != format!("{COMMENT}{source}:{key}")));
         let link = held.board.links.entry(key.to_owned()).or_default();
         link.proposed.clone_from(&text);
         link.approved.clear();
@@ -273,7 +298,7 @@ pub(super) fn propose_comment(hub: &Mutex<Hub>, home: &std::path::Path, world: &
     }
     flush(hub, home)?;
     let ask = NewAsk {
-        key: format!("{COMMENT}{source}:{key}:{}", digest_of(&text, "")),
+        key: comment_key(source, key, &text),
         kind: AskKind::Approve,
         title: format!("Post these links in “{name}” when {} is done?", request.id),
         reason: text,
@@ -290,11 +315,17 @@ pub(super) fn propose_comment(hub: &Mutex<Hub>, home: &std::path::Path, world: &
 /// `comment`: an id ends in a number of its own.
 const COMMENT: &str = "source:comment:";
 
+/// The key of an ask about a comment: it stands for the exact text.
+fn comment_key(source: &str, key: &str, text: &str) -> String {
+    format!("{COMMENT}{source}:{key}:{}", digest_of(text, ""))
+}
+
 fn comment_answered(hub: &Mutex<Hub>, home: &std::path::Path, rest: &str, choice: usize) -> Result<String, String> {
     let (source, key, asked) = rest.split_once(':').and_then(|(source, rest)| rest.rsplit_once(':').map(|(key, asked)| (source, key, asked))).ok_or("not an ask of a source")?;
     {
         let mut hub = lock(hub);
-        let held = hub.boards.get_mut(source).ok_or("that source is not connected (any more)")?;
+        let held = hub.boards.get_mut(source).ok_or(GONE)?;
+        held.board.asks.remove(&format!("{COMMENT}{rest}"));
         let link = held.board.links.get_mut(key).filter(|l| !l.proposed.is_empty() && digest_of(&l.proposed, "") == asked).ok_or("another text was asked about since: nothing was done")?;
         let text = std::mem::take(&mut link.proposed);
         link.approved = if choice == 0 { text } else { String::new() };
@@ -356,46 +387,32 @@ pub(super) fn reconcile(hub: &Mutex<Hub>, home: &std::path::Path, world: &World,
     }
     if !updates.is_empty() {
         let name = lock(hub).source(source).map(|s| s.config.name.clone()).unwrap_or_default();
+        let mut refused = Vec::new();
         let changed = world.book.change(&mut |book| {
-            for update in &updates {
-                let Some(todo) = book.todos.iter_mut().find(|t| t.id == update.id && t.origin.as_ref() == Some(&update.was)) else { continue };
-                todo.origin = Some(update.origin.clone());
-                if update.origin.new_text && !update.was.new_text {
-                    // Not one word of it: agents read the log.
-                    let text = "the ticket has a new text at its source; this todo keeps the accepted one until a person takes it";
-                    todo.log.push(LogEntry { ms: world.now, by: Actor::bot(&name), kind: LogKind::History, text: text.into() });
-                }
-                touch(book, &update.id, None);
-            }
+            // One that changed since it was looked at is looked at again.
+            let still = updates.iter().filter(|u| book.todo(&u.id).is_some_and(|t| t.origin.as_ref() == Some(&u.was)));
+            let ops = still.map(|u| vec![TodoOp::SourceChanged { id: u.id.clone(), origin: Some(u.origin.clone()), suggestion: None }]).collect();
+            let results = book.apply_groups(ops, &Actor::bot(&name), &service(world.now), |_| Ok(()))?;
+            refused = results.into_iter().filter_map(Result::err).collect();
             Ok(())
         });
         errors.extend(changed.err());
+        errors.append(&mut refused);
     }
-    for (key, group, ask) in asks {
-        let name = ask.key.clone();
-        match world.asks.raise(&group, ask) {
-            Ok(()) => {
-                if let Some(held) = lock(hub).boards.get_mut(source)
-                    && let Some(link) = held.board.links.get_mut(&key)
-                {
-                    link.asked = name;
-                    held.dirty = true;
-                }
-                errors.extend(flush(hub, home).err());
-            }
-            Err(error) => errors.push(error),
-        }
+    for (group, ask) in asks {
+        errors.extend(world.asks.raise(&group, ask).err());
     }
     errors
 }
 
 /// The store's side of [`reconcile`]: what changes in the book, and the asks
-/// to raise (ticket key, group, ask).
-fn settle(hub: &mut Hub, world: &World, source: &str, requests: &[Linked]) -> (Vec<Update>, Vec<(String, String, NewAsk)>) {
+/// to raise (group, ask). A question that nobody needs to answer any more goes.
+fn settle(hub: &mut Hub, world: &World, source: &str, requests: &[Linked]) -> (Vec<Update>, Vec<(String, NewAsk)>) {
     let (mut updates, mut asks) = (Vec::new(), Vec::new());
     let Some(config) = hub.source(source).map(|s| s.config.clone()) else { return (updates, asks) };
     let mut plans = Vec::new();
     let mut dropped = Vec::new();
+    let mut open = BTreeSet::new();
     let Some(held) = hub.boards.get_mut(source) else { return (updates, asks) };
     let by_key: BTreeMap<&str, &Linked> = requests.iter().rev().map(|r| (r.origin.key.as_str(), r)).collect();
     for ticket in held.board.tickets.values_mut().filter(|t| t.todo.is_some() && !by_key.contains_key(t.key.as_str())) {
@@ -430,10 +447,18 @@ fn settle(hub: &mut Hub, world: &World, source: &str, requests: &[Linked]) -> (V
             link.ours = request.ours;
             link.since_ms = request.done_ms.unwrap_or(world.now);
         }
+        if request.ours != TicketState::Open {
+            // Its comment is made now: a later yes is for no comment.
+            link.proposed.clear();
+        }
+        if !link.proposed.is_empty() {
+            open.insert(comment_key(source, key, &link.proposed));
+        }
         let mut origin = Origin { offered: None, not_sent: false, missing: ticket.missing, uid: ticket.uid.clone(), ..request.origin.clone() };
         if ticket.missing {
             // Nothing else changes; its state is not known.
             (origin.offered, origin.not_sent) = (request.origin.offered, request.origin.not_sent);
+            open.extend(origin.offered.map(|theirs| question_key(source, key, origin.base, theirs)));
             dropped.push(key.to_owned());
         } else {
             origin.new_text = digest(ticket) != link.words;
@@ -457,8 +482,9 @@ fn settle(hub: &mut Hub, world: &World, source: &str, requests: &[Linked]) -> (V
                     origin.offered = Some(theirs);
                     dropped.push(key.to_owned());
                     let ask = question(&config.name, source, request, request.origin.base, ours, theirs);
-                    if link.asked != ask.key {
-                        asks.push((key.to_owned(), request.group.clone(), ask));
+                    open.insert(ask.key.clone());
+                    if !held.board.asks.contains_key(&ask.key) {
+                        asks.push((request.group.clone(), ask));
                     }
                 }
             }
@@ -471,6 +497,9 @@ fn settle(hub: &mut Hub, world: &World, source: &str, requests: &[Linked]) -> (V
             updates.push(Update { id: request.id.clone(), was: request.origin.clone(), origin });
         }
     }
+    let before = held.board.asks.len();
+    held.board.asks.retain(|key, _| open.contains(key));
+    held.dirty |= held.board.asks.len() != before;
     for key in dropped {
         hub.unplan(source, &key);
     }
@@ -482,11 +511,15 @@ fn settle(hub: &mut Hub, world: &World, source: &str, requests: &[Linked]) -> (V
     (updates, asks)
 }
 
+fn question_key(source: &str, key: &str, base: TicketState, theirs: TicketState) -> String {
+    format!("source:{source}:{key}:{}:{}", word(base), word(theirs))
+}
+
 fn question(name: &str, source: &str, request: &Linked, base: TicketState, ours: TicketState, theirs: TicketState) -> NewAsk {
     NewAsk {
-        key: format!("source:{source}:{}:{}:{}", request.origin.key, word(base), word(theirs)),
+        key: question_key(source, &request.origin.key, base, theirs),
         kind: AskKind::Decide,
-        title: format!("“{}” has two states", contract::clean_line(&request.title, 80)),
+        title: format!("{} has two states", outside::quote(&contract::clean_line(&request.title, 80))),
         reason: format!("{} is {} here and {} in “{}”.", request.id, word(ours), word(theirs), contract::clean_line(name, 80)),
         choices: vec!["Keep ours".into(), "Take theirs".into()],
         no_answer: "Both sides stay as they are.".into(),
@@ -505,6 +538,9 @@ pub(super) fn answered(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, 
     }
     if choice > 1 {
         return Err("not one of the choices".into());
+    }
+    if let Some((_, why)) = source_of(ask).and_then(|source| lock(hub).locked_of(source).cloned()) {
+        return Err(format!("{why}; nothing was changed"));
     }
     if let Some(rest) = ask.strip_prefix(COMMENT) {
         return comment_answered(hub, home, rest, choice);
@@ -542,17 +578,17 @@ pub(super) fn answered(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, 
         if let Some(origin) = book.todos.iter_mut().find(|t| t.id == id).and_then(|t| t.origin.as_mut()) {
             (origin.base, origin.offered) = (theirs, None);
         }
-        touch(book, &id, Some(world.now));
+        touch(book, &id, world.now);
         message = if choice == 1 { format!("{id} is now {}.", word(theirs)) } else { format!("{id} keeps its state.") };
         Ok(())
     })?;
     sent.into_iter().for_each(world.emit);
-    if let Some(held) = lock(hub).boards.get_mut(source)
-        && let Some(link) = held.board.links.get_mut(key)
-    {
-        link.asked.clear();
-        // The person decided now: that is what the switch looks at.
-        link.since_ms = world.now;
+    if let Some(held) = lock(hub).boards.get_mut(source) {
+        held.board.asks.remove(ask);
+        if let Some(link) = held.board.links.get_mut(key) {
+            // The person decided now: that is what the switch looks at.
+            link.since_ms = world.now;
+        }
         held.dirty = true;
     }
     flush(hub, home)?;

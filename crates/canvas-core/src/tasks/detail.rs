@@ -4,12 +4,13 @@
 //! log. With nothing selected the pane shows the selected board and the keys.
 
 use canvas_model::todos::{DoneState, Level, LinkKind, LogKind, Status, Todo, TodoBook, TodoOp, TodoUpdate, VerdictKind};
+use canvas_model::works::sources::{SourceOp, TicketState};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
 use super::book::{self, book, type_color, type_glyph};
-use super::{Action, Ask, Hit, View, canvas, people, views};
+use super::{Action, Ask, Hit, View, canvas, people, sources, views};
 use crate::app::App;
 use crate::dialogs::Hit as AppHit;
 use crate::input::MouseEventKind;
@@ -63,6 +64,11 @@ impl Out {
                 self.rows.push(Vec::new());
             }
         }
+    }
+
+    /// The text whole: a word longer than the width goes on in the next line.
+    fn whole(&mut self, text: &str, style: Style) {
+        self.rows.extend(views::whole(text, self.width).into_iter().map(|line| vec![seg(line, style)]));
     }
 
     /// A section's heading, with a button at its end.
@@ -234,10 +240,10 @@ pub fn draw_info(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u1
         ],
         Some(View::Sources) => &[
             ("1 2 3 4", "People · Agents · Intake · Sources"),
-            ("Up · Down · Enter", "select · its tickets"),
+            ("Up · Down · Enter", "select · its tickets, or answer"),
             ("C · K", "connect · check now"),
             ("B · S", "send back · sort"),
-            ("U", "use a ticket: makes a request"),
+            ("U · N", "use a ticket · its new text"),
         ],
         Some(View::Agents) | None => BOARD_KEYS,
     };
@@ -284,7 +290,7 @@ fn todo_lines(app: &App, b: &TodoBook, todo: &Todo, out: &mut Out) {
     out.line(head);
     out.wrap(&todo.title, bold(TEXT), Some(act(Action::Ask(Ask::RenameTodo(id.clone())))));
     if levels {
-        asked_lines(todo, out);
+        asked_lines(app, todo, out);
     }
     out.blank();
     let picker = |text: String, action: Action| link(format!("{text} ▾"), fg(TEXT).bg(PANEL_HI), act(action));
@@ -396,7 +402,7 @@ fn todo_lines(app: &App, b: &TodoBook, todo: &Todo, out: &mut Out) {
 }
 
 /// Whose words a todo holds, and how to try the result.
-fn asked_lines(todo: &Todo, out: &mut Out) {
+fn asked_lines(app: &App, todo: &Todo, out: &mut Out) {
     if let Some(asked) = &todo.requested_by {
         if !asked.words.trim().is_empty() {
             out.blank();
@@ -409,13 +415,45 @@ fn asked_lines(todo: &Todo, out: &mut Out) {
             line.push(link(format!("↗ {}", asked.link), fg(BLUE).add_modifier(Modifier::UNDERLINED), act(Action::OpenUrl(asked.link.clone()))));
         }
         out.line(line);
+        if !asked.via.is_empty() {
+            out.wrap(&format!("handed over by {}", asked.via), fg(MUTED), None);
+        }
     }
     if !todo.created_by.is_person() && todo.requested_by.is_some() {
         out.line(vec![seg(format!("recorded by {}", todo.created_by.label()), fg(MUTED))]);
     }
     if let Some(ticket) = &todo.origin {
-        let state = if ticket.missing { " · the source no longer has it" } else if ticket.not_sent { " · not sent back yet" } else { "" };
-        out.line(vec![seg(format!("ticket {}{state}", ticket.key), fg(MUTED))]);
+        let source = sources::source_of(app, todo);
+        let mut words = vec![match source {
+            Some(source) => format!("ticket {} of “{}”", ticket.key, source.name),
+            None => format!("ticket {}", ticket.key),
+        }];
+        words.extend(ticket.missing.then(|| "the source no longer has it".to_owned()));
+        words.extend(ticket.offered.map(|state| match state {
+            TicketState::Open => "the source says it is open".to_owned(),
+            TicketState::Done => "the source says it is done".into(),
+            TicketState::Declined => "the source says it is declined".into(),
+            TicketState::Unknown => "the source has a state that this version does not know".into(),
+        }));
+        words.extend(ticket.not_sent.then(|| "not sent back yet".to_owned()));
+        out.wrap(&words.join(" · "), fg(MUTED), None);
+        let mut buttons = Vec::new();
+        if ticket.new_text {
+            out.wrap("≠ The ticket has a new text. This request keeps the one that you accepted.", fg(ATTENTION), None);
+            buttons.push(("Look at the new text…".to_owned(), act(Action::NewText { source: ticket.source.clone(), key: ticket.key.clone() }), false));
+        }
+        let asks: Vec<_> = sources::asks_of(app, &todo.id).collect();
+        let links = todo.links.iter().map(|l| &l.target).chain(todo.proof.iter().map(|p| &p.target)).any(|l| crate::links::is_url(l));
+        if links && asks.is_empty() && todo.status.open() && source.is_some_and(|s| s.config.write_back) {
+            buttons.push(("Comment with links…".into(), act(Action::Source(SourceOp::ProposeComment { source: ticket.source.clone(), key: ticket.key.clone() })), false));
+        }
+        out.buttons(buttons);
+        for ask in asks {
+            out.blank();
+            out.whole(&format!("◆ {}", ask.title), bold(ATTENTION));
+            out.rows.extend(sources::about(ask, out.width).into_iter().map(|(line, style)| vec![seg(line, style)]));
+            out.buttons(sources::choices(ask).into_iter().map(|(label, action)| (label, act(action), false)).collect());
+        }
     }
     if let Some(try_it) = &todo.try_it {
         out.blank();

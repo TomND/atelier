@@ -7,10 +7,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 
 use canvas_model::bus::{Event, Routing};
-use canvas_model::todos::{Actor, Ctx, Level, NewTodo, Origin, RequestedBy, Status, TodoOp};
+use canvas_model::todos::{Actor, Level, NewTodo, Origin, RequestedBy, Status, TodoOp};
 use serde::{Deserialize, Serialize};
 
-use super::link::{World, board_for, events, todo_of};
+use super::link::{World, board_for, events, service, todo_of};
 use super::{CHAT, Hub, contract, flush};
 use crate::prs_cli::{Answer, write_answer};
 use crate::service::{Shared, lock, log};
@@ -91,29 +91,25 @@ pub(super) fn take(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, mess
         }
         let first = message.text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
         let title = contract::clean_line(first, 80);
-        let asker = RequestedBy { person: message.person.clone(), source: message.source.clone(), link: message.link.clone(), words: message.text.clone(), via: by.words() };
+        let requested_by = RequestedBy { person: message.person.clone(), source: message.source.clone(), link: message.link.clone(), words: message.text.clone(), via: by.words() };
         let new = NewTodo {
             board: board_for(book, &board)?,
             body: if title == message.text.trim() { String::new() } else { message.text.clone() },
             title,
             propose: true,
-            why: Some(format!("{} asked in {}, as {} says", message.person, message.source, by.words())),
             level: Some(Level::Request),
-            requested_by: Some(asker.clone()),
+            requested_by: Some(requested_by),
+            origin: Some(Origin { source: origin.clone(), key: message.id.clone(), ..Default::default() }),
             ..Default::default()
         };
         let actor = by.actor(&message.source);
-        let applied = book.apply(TodoOp::Add(Box::new(new)), &actor, &Ctx::at(world.now))?;
+        let applied = book.apply(TodoOp::Add(Box::new(new)), &actor, &service(world.now))?;
         let id = applied.created.clone().ok_or("the proposal was not made")?;
         let mut sent = events(world, book, &applied, &actor);
-        // Agents hear that something waits, not the words of a stranger.
+        // Agents hear that something waits and from whom, not the words.
+        let mark = book.todo(&id).map(|t| t.outside_mark()).unwrap_or_default();
         for data in sent.iter_mut().filter_map(|e| e.data.as_object_mut()) {
-            data.insert("title".into(), format!("A request from {}, handed over by {}", message.source, by.words()).into());
-            data.remove("why");
-        }
-        if let Some(todo) = book.todos.iter_mut().find(|t| t.id == id) {
-            (todo.level, todo.requested_by) = (Level::Request, Some(asker.clone()));
-            todo.origin = Some(Origin { source: origin.clone(), key: message.id.clone(), ..Default::default() });
+            data.insert("title".into(), mark.clone().into());
         }
         done = (id.clone(), format!("{id}: in the intake; a person accepts or declines it."), sent);
         Ok(())

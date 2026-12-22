@@ -1,7 +1,8 @@
 //! The Tasks space's dialogs: one-line prompts ([`Prompt`] for an [`Ask`]),
 //! a new todo ([`NewTodoForm`]), checkboxes ([`Checks`]: the boards of a
 //! group, the groups of a board, the labels of an old book), one of a list
-//! ([`Picker`]), a new source ([`ConnectForm`]), a todo's body in the editor
+//! ([`Picker`]), a new source ([`ConnectForm`]), a ticket's new text
+//! ([`NewText`]), a todo's body in the editor
 //! and a quick look at a card. Pickers, menus and confirmations use the app's own.
 
 use canvas_model::todos::{Level, NewTodo, Priority, Status, TodoBook, TodoOp, TodoType, TodoUpdate, VerdictKind};
@@ -11,7 +12,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 
 use super::book::{self, book, type_color, type_glyph};
-use super::{Action, Dialog, flows, sources, views};
+use super::{Action, Dialog, TicketText, flows, sources, views};
 use crate::app::App;
 use crate::dialogs::{Hit as AppHit, TextInput};
 use crate::input::{KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -369,6 +370,95 @@ impl ConnectForm {
     }
 }
 
+/// A ticket's new text beside the one that its request keeps.
+#[derive(Clone, Debug)]
+pub struct NewText {
+    pub source: String,
+    pub key: String,
+    pub ticket: TicketText,
+    /// The first line that shows.
+    pub scroll: usize,
+    /// 0 takes the new text, 1 keeps the accepted one, 2 closes.
+    pub focus: usize,
+}
+
+const NEW_TEXT: [&str; 3] = ["Take the new text", "Keep the accepted text", "Close"];
+
+impl NewText {
+    /// *Close* is chosen: nobody takes a text with one key before reading it.
+    pub fn new(source: String, key: String) -> Self {
+        NewText { source, key, ticket: TicketText::Asked, scroll: 0, focus: 2 }
+    }
+
+    /// Scrolls; `end`: the last line that can be the first (`State::text_end`).
+    fn turn(&mut self, rows: isize, end: usize) {
+        self.scroll = self.scroll.min(end).saturating_add_signed(rows).min(end);
+    }
+
+    /// The answer is for the text that shows here: it carries its digest.
+    fn press(&self, button: usize) -> Outcome {
+        let TicketText::Got(ticket) = &self.ticket else { return if button == 2 { Outcome::Close } else { Outcome::Keep } };
+        let (source, key, words) = (self.source.clone(), self.key.clone(), ticket.words.clone());
+        let op = match button {
+            0 => SourceOp::TakeText { source, key, words },
+            1 => SourceOp::KeepText { source, key, words },
+            _ => return Outcome::Close,
+        };
+        Outcome::CloseAndRun(crate::dialogs::Action::Tasks(Action::Source(op)))
+    }
+
+    /// Both texts whole.
+    fn lines(&self, app: &App, width: usize) -> Vec<(String, Style)> {
+        let ticket = match &self.ticket {
+            TicketText::Asked => return vec![("Reading the ticket…".into(), fg(MUTED))],
+            TicketText::Failed(why) => return views::whole(&format!("The ticket could not be read: {why}"), width).into_iter().map(|l| (l, fg(NEGATIVE))).collect(),
+            TicketText::Got(ticket) => ticket,
+        };
+        let todo = book(app).and_then(|b| b.todos.iter().find(|t| t.origin.as_ref().is_some_and(|o| o.source == self.source && o.key == self.key)));
+        let mut out = Vec::new();
+        let mut part = |head: String, title: &str, text: &str| {
+            out.push((head, bold(ACCENT)));
+            out.extend(views::whole(title, width).into_iter().map(|l| (l, bold(TEXT))));
+            out.push((String::new(), fg(TEXT)));
+            out.extend(views::whole(if text.trim().is_empty() { "(no text)" } else { text.trim_end() }, width).into_iter().map(|l| (l, fg(TEXT))));
+            out.push((String::new(), fg(TEXT)));
+        };
+        let by = if ticket.author.is_empty() { String::new() } else { format!(" · by {}", ticket.author) };
+        part(format!("THE TICKET NOW{by}"), &ticket.title, &ticket.text);
+        match todo {
+            Some(todo) => part(format!("WHAT {} KEEPS", todo.id), &todo.title, &todo.body),
+            None => part("ITS REQUEST".into(), "It is gone.", ""),
+        }
+        out.pop();
+        out
+    }
+}
+
+fn draw_new_text(app: &mut App, buf: &mut Buffer, screen: Rect, form: &NewText, ctx: &mut Ctx) -> Rect {
+    let rect = centered(screen, screen.width.saturating_sub(8).min(100), screen.height.saturating_sub(4).min(34));
+    panel(buf, rect, &truncate(&format!("Ticket {} has a new text", form.key), (rect.width as usize).saturating_sub(8)));
+    let (x, w) = (rect.x as i32 + 3, (rect.width as usize).saturating_sub(6));
+    let (lines, room) = (form.lines(app, w), (rect.height as usize).saturating_sub(6).max(1));
+    let end = lines.len().saturating_sub(room);
+    app.tasks.text_end = end;
+    let scroll = form.scroll.min(end);
+    for (i, (line, style)) in lines.iter().skip(scroll).take(room).enumerate() {
+        text_at(buf, x, rect.y as i32 + 2 + i as i32, line, *style, rect);
+    }
+    let y = rect.bottom() as i32 - 3;
+    text_at(buf, x, y, "Agents read the new text only when you take it.", fg(MUTED), rect);
+    if end > 0 {
+        let more = format!(" {} {}/{} ", if scroll < end { "↓" } else { "↑" }, scroll + 1, end + 1);
+        text_at(buf, rect.right() as i32 - 3 - text_width(&more) as i32, y, &more, fg(MUTED), rect);
+    }
+    let ready = matches!(form.ticket, TicketText::Got(_));
+    let mut at = x;
+    for (i, label) in NEW_TEXT.iter().enumerate().filter(|(i, _)| ready || *i == 2) {
+        at = button(buf, ctx, at, rect.bottom() as i32 - 2, label, form.focus == i, false, i, rect);
+    }
+    rect
+}
+
 /// Sends a connect form, or keeps it with why not.
 fn submit_connect(app: &mut App, form: &mut ConnectForm) -> Outcome {
     match form.op() {
@@ -448,6 +538,7 @@ pub fn draw(app: &mut App, buf: &mut Buffer, screen: Rect, dialog: &Dialog, ctx:
         Dialog::Peek { id } => (draw_peek(app, buf, screen, id), None),
         Dialog::Pick(picker) => draw_picker(buf, screen, picker, ctx),
         Dialog::Connect(form) => draw_connect(buf, screen, form, ctx),
+        Dialog::NewText(form) => (draw_new_text(app, buf, screen, form, ctx), None),
     }
 }
 
@@ -828,6 +919,25 @@ pub fn key(app: &mut App, dialog: &mut Dialog, key: KeyEvent) -> Outcome {
             }
             Outcome::Keep
         }
+        Dialog::NewText(form) => {
+            let end = app.tasks.text_end;
+            let step = |form: &mut NewText, by: usize| form.focus = if matches!(form.ticket, TicketText::Got(_)) { (form.focus + by) % 3 } else { 2 };
+            match key.code {
+                KeyCode::Esc => return Outcome::Close,
+                KeyCode::Enter => return form.press(form.focus),
+                KeyCode::Left | KeyCode::BackTab => step(form, 2),
+                KeyCode::Tab if back => step(form, 2),
+                KeyCode::Right | KeyCode::Tab => step(form, 1),
+                KeyCode::Up => form.turn(-1, end),
+                KeyCode::Down => form.turn(1, end),
+                KeyCode::PageUp => form.turn(-10, end),
+                KeyCode::PageDown => form.turn(10, end),
+                KeyCode::Home => form.scroll = 0,
+                KeyCode::End => form.scroll = end,
+                _ => {}
+            }
+            Outcome::Keep
+        }
         Dialog::Peek { id } => {
             if key.code == KeyCode::Enter {
                 flows::show_todo(app, &id.clone(), true);
@@ -947,6 +1057,16 @@ pub fn mouse(app: &mut App, dialog: &mut Dialog, mouse: MouseEvent, hit: Option<
             }
             _ => Outcome::Keep,
         },
+        Dialog::NewText(form) => {
+            let end = app.tasks.text_end;
+            match (mouse.kind, hit) {
+                (MouseEventKind::ScrollUp, _) => form.turn(-3, end),
+                (MouseEventKind::ScrollDown, _) => form.turn(3, end),
+                (MouseEventKind::Down(MouseButton::Left), Some(AppHit::Button(i))) => return form.press(i),
+                _ => {}
+            }
+            Outcome::Keep
+        }
         Dialog::Peek { .. } => {
             if matches!(mouse.kind, MouseEventKind::Down(_)) { Outcome::Close } else { Outcome::Keep }
         }

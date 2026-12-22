@@ -542,9 +542,9 @@ an argument or an instruction.
 
 | Where | Addition | An older peer |
 |---|---|---|
-| `ClientMsg::Bus` | `{"action": "sources", "request": <uuid>, "op": <SourceOp>}` from windows only (`connect`, `remove`, `set_write_back`, `set_sort`, `check_now`, `use`, `take_text`, `keep_text`, `propose_comment`); the same text in a file of the bus inbox does nothing | ignores unknown actions |
+| `ClientMsg::Bus` | `{"action": "sources", "request": <uuid>, "op": <SourceOp>}` from windows only (`connect`, `remove`, `set_write_back`, `set_sort`, `check_now`, `use`, `take_text`, `keep_text`, `propose_comment`, `answer`); the same text in a file of the bus inbox does nothing | ignores unknown actions |
 | `ServiceMsg::Works` | `Msg::Answer {request, ok, message}` to that window (only with `CAP_WORKS`) | is not sent |
-| `ServiceMsg::Bus` (`bus::Snapshot`) | `sources`: one `SourceSummary` for each source of the routed canvas; absent without one | ignores it |
+| `ServiceMsg::Bus` (`bus::Snapshot`) | `sources`: one `SourceSummary` for each source of the routed canvas, with its open questions (`asks`); absent without one | ignores it |
 | `Request` / `Response` | `SourceTickets` (the newest 100 open and every linked ticket, without text and comments), `SourceTicket` (one whole; `words` is the digest that `take_text` and `keep_text` send back). Both read the store: looking causes no call to the source | answers "does not support this request (update it)" |
 | `Todo` | `origin` (source, ticket, its lasting id `uid`, the state both sides had, `offered`, `missing`, `not_sent`, `new_text`), `requested_by` (`via`: who handed the words over), `suggestion` | leaves them out |
 | bus inbox | `{"type": "canvas.intake", "data": {"source", "id", "person", "link", "text", "request"}}` (`atelier intake add`), answered in `<home>/bus/answers/`. Only these fields are read | an ordinary event nobody subscribes to |
@@ -585,10 +585,21 @@ it is posted: after a stop at any point there is one comment. It has no link:
 a link can be private although its address looks public. For links a person
 approves the exact text in an ask (`propose_comment`), for one comment.
 
+**Questions.** What only a person can decide (two states, the exact text of a
+comment) is kept with its source as a `NewAsk` and shown in Tasks. Its key
+stands for the exact text or the two states, so an answer (`answer`) counts
+only for what the person saw. A question that is out of date goes by itself.
+
+**Whose words.** The service adds and follows these todos as `Via::Service`:
+`TodoOp::SourceChanged` sets the origin and the suggestion, and has no field for
+a title or a text. The mark and the quote that agents read come from
+`todos::outside` only, also in the input of the sorting agent.
+
 **The intake.** A message becomes one proposal by a bot; the same id is the
 same message, also after its proposal was deleted. `via` always says who handed
 it over (the session, or "a program on this computer"), and a session's message
-is that agent's proposal, not the chat's. At most 200 of one chat
+is that agent's proposal, not the chat's. The bus event says who asked and who
+handed it over, not the words. At most 200 of one chat
 wait.
 
 **The sorting agent** is off by default (*Sort*, for each source). It

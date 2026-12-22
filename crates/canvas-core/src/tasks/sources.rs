@@ -2,10 +2,12 @@
 //! and the tickets of the selected one. The changes go to the service as
 //! [`SourceOp`]s; no source is known by name here.
 
+use canvas_model::todos::Todo;
 use canvas_model::works::Msg;
+use canvas_model::works::ask::NewAsk;
 use canvas_model::works::sources::{SourceOp, SourceState, SourceSummary, Ticket, TicketState};
 
-use super::forms::ConnectForm;
+use super::forms::{ConnectForm, NewText};
 use super::views::{self, Line, Pick, button, primary, text};
 use super::{Action, Dialog, book, flows};
 use crate::app::{App, AppEvent};
@@ -13,12 +15,21 @@ use crate::dialogs::{Action as AppAction, Confirm, Modal};
 use crate::input::{KeyCode, KeyEvent, Modifiers};
 use crate::paint::{ACCENT, ATTENTION, GRAY, MUTED, NEGATIVE, TEXT, bold, fg, truncate};
 use crate::rpc::{Request, Response};
+use ratatui::style::Style;
 
 /// The tickets of a source as last asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tickets {
     Asked,
     Got(Vec<Ticket>),
+    Failed(String),
+}
+
+/// One ticket whole, as last asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TicketText {
+    Asked,
+    Got(Box<Ticket>),
     Failed(String),
 }
 
@@ -34,6 +45,7 @@ fn source<'a>(app: &'a App, id: &str) -> Option<&'a SourceSummary> {
 fn here(app: &App) -> Option<String> {
     match &app.tasks.source_pick {
         Some(Pick::Source(id)) => Some(id.clone()),
+        Some(Pick::Ask(key)) => all(app).iter().find(|s| s.asks.iter().any(|a| a.key == *key)).map(|s| s.id.clone()),
         Some(Pick::Ticket(_)) => app.tasks.tickets.as_ref().map(|(id, _)| id.clone()),
         _ => match all(app) {
             [one] => Some(one.id.clone()),
@@ -65,6 +77,9 @@ fn facts(source: &SourceSummary, now: u64) -> String {
     }
     if source.missing > 0 {
         out.push(format!("{} missing there", source.missing));
+    }
+    if !source.asks.is_empty() {
+        out.push(format!("{} for you to answer", source.asks.len()));
     }
     if let Some(last) = source.last_ms {
         out.push(format!("checked {} ago", views::span(now.saturating_sub(last))));
@@ -112,18 +127,66 @@ pub(super) fn lines(app: &App, width: usize) -> Vec<Line> {
                 button("Remove…", Action::RemoveSource(id.clone())),
             ],
         ));
+        for ask in &source.asks {
+            ask_rows(ask, wide, &mut out);
+        }
         if let Some((_, tickets)) = app.tasks.tickets.as_ref().filter(|(of, _)| *of == source.id) {
-            ticket_lines(source, tickets, wide, &mut out);
+            ticket_lines(app, source, tickets, wide, &mut out);
         }
         out.push(Line::default());
     }
     out.push(views::buttons(1, vec![button("Connect…", Action::ConnectSource)]));
     out.push(Line::default());
-    out.push(Line::of(vec![text(" C connect · K check now · B send back · S sort · Enter tickets · U use a ticket", fg(MUTED))]));
+    out.push(Line::of(vec![text(" C connect · K check now · B send back · S sort · Enter tickets, or answer · U use a ticket · N its new text", fg(MUTED))]));
     out
 }
 
-fn ticket_lines(source: &SourceSummary, tickets: &Tickets, wide: usize, out: &mut Vec<Line>) {
+/// A question whole: what the person says yes to stands here word by word.
+fn ask_rows(ask: &NewAsk, wide: usize, out: &mut Vec<Line>) {
+    let pick = Pick::Ask(ask.key.clone());
+    for (i, part) in views::whole(&ask.title, wide.saturating_sub(5)).into_iter().enumerate() {
+        out.push(Line::row(pick.clone(), vec![text(if i == 0 { "   ◆ " } else { "     " }, bold(ATTENTION)), text(part, bold(TEXT))]));
+    }
+    for (part, style) in about(ask, wide.saturating_sub(5)) {
+        out.push(Line::row(pick.clone(), vec![text("     ", fg(TEXT)), text(part, style)]));
+    }
+    let mut row = views::buttons(5, choices(ask).into_iter().map(|(label, action)| button(&label, action)).collect());
+    row.pick = Some(pick);
+    out.push(row);
+}
+
+/// The text of a question, whole, and what happens without an answer.
+pub(super) fn about(ask: &NewAsk, width: usize) -> Vec<(String, Style)> {
+    let mut out: Vec<(String, Style)> = views::whole(&ask.reason, width).into_iter().map(|l| (l, fg(TEXT))).collect();
+    if !ask.no_answer.is_empty() {
+        out.extend(views::whole(&format!("No answer: {}", ask.no_answer), width).into_iter().map(|l| (l, fg(MUTED))));
+    }
+    out
+}
+
+/// The answers to a question. The key of the ask stands for its exact text.
+pub(super) fn choices(ask: &NewAsk) -> Vec<(String, Action)> {
+    (0u8..).zip(&ask.choices).map(|(choice, label)| (label.clone(), send_op(SourceOp::Answer { ask: ask.key.clone(), choice }))).collect()
+}
+
+/// The questions about a todo.
+pub(super) fn asks_of<'a>(app: &'a App, todo: &str) -> impl Iterator<Item = &'a NewAsk> {
+    all(app).iter().flat_map(|s| &s.asks).filter(move |a| a.todo == todo)
+}
+
+/// What a request's row says about its ticket: a mark and a word each.
+pub(super) fn notes(app: &App, todo: &Todo) -> Vec<&'static str> {
+    let Some(origin) = &todo.origin else { return Vec::new() };
+    let asked = asks_of(app, &todo.id).next().is_some();
+    [(asked, "◆ a question for you"), (origin.new_text, "≠ new text at the source"), (origin.missing, "? missing at the source")].into_iter().filter(|(on, _)| *on).map(|(_, words)| words).collect()
+}
+
+/// The source of a todo's ticket, as windows know it.
+pub(super) fn source_of<'a>(app: &'a App, todo: &Todo) -> Option<&'a SourceSummary> {
+    source(app, &todo.origin.as_ref()?.source)
+}
+
+fn ticket_lines(app: &App, source: &SourceSummary, tickets: &Tickets, wide: usize, out: &mut Vec<Line>) {
     let list = match tickets {
         Tickets::Asked => return out.push(Line::of(vec![text("   Reading the tickets…", fg(MUTED))])),
         Tickets::Failed(why) => return views::words(out, 3, wide, &format!("The tickets could not be read: {why}"), fg(NEGATIVE)),
@@ -144,9 +207,19 @@ fn ticket_lines(source: &SourceSummary, tickets: &Tickets, wide: usize, out: &mu
             None if ticket.state == TicketState::Open && !ticket.missing => pieces.push(button("Use", send_op(SourceOp::Use { source: source.id.clone(), key: ticket.key.clone() }))),
             None => {}
         }
+        if has_new_text(app, ticket) {
+            pieces.push(text(" ", fg(TEXT)));
+            pieces.push(button("≠ New text…", Action::NewText { source: source.id.clone(), key: ticket.key.clone() }));
+        }
         pieces.push(text(format!(" {}", ticket.title), fg(TEXT)));
         out.push(Line::row(Pick::Ticket(ticket.key.clone()), pieces).right(state.to_owned()));
     }
+}
+
+/// The ticket says something else than its request.
+fn has_new_text(app: &App, ticket: &Ticket) -> bool {
+    let todo = ticket.todo.as_deref().and_then(|id| book::book(app)?.todo(id));
+    todo.and_then(|t| t.origin.as_ref()).is_some_and(|o| o.new_text)
 }
 
 fn send_op(op: SourceOp) -> Action {
@@ -167,8 +240,19 @@ pub(super) fn key(app: &mut App, key: KeyEvent) -> bool {
         Some(Pick::Ticket(key)) => Some(key.clone()),
         _ => None,
     };
+    if let (KeyCode::Enter, Some(Pick::Ask(ask))) = (key.code, app.tasks.source_pick.clone()) {
+        question(app, &ask);
+        return true;
+    }
     let action = match (key.code, ticket) {
         (KeyCode::Char('u' | 'U'), Some(key)) => Action::Source(SourceOp::Use { source: id, key }),
+        (KeyCode::Char('n' | 'N'), Some(key)) => {
+            if !ticket_of(app, &key).is_some_and(|t| has_new_text(app, t)) {
+                app.notify(format!("Ticket {key} has no new text for a request."), false);
+                return true;
+            }
+            Action::NewText { source: id, key }
+        }
         (KeyCode::Enter, Some(key)) => match ticket_of(app, &key).map(|t| t.url.clone()).filter(|u| crate::links::is_url(u)) {
             Some(url) => Action::OpenUrl(url),
             None => return false,
@@ -254,6 +338,45 @@ fn ask_tickets(app: &mut App, id: &str) {
             }
         })));
     });
+}
+
+/// Opens a ticket's new text beside the accepted one. The text comes from the
+/// service's store (no call to the source), on a thread.
+pub(super) fn new_text(app: &mut App, source: &str, key: &str) {
+    flows::push(app, Dialog::NewText(NewText::new(source.to_owned(), key.to_owned())));
+    let canvas = app.doc.canvas_id.clone().unwrap_or_default();
+    let (backend, tx, source, key) = (app.backend.clone(), app.app_tx.clone(), source.to_owned(), key.to_owned());
+    std::thread::spawn(move || {
+        let got = match backend.call(Request::SourceTicket { canvas, source: source.clone(), key: key.clone() }) {
+            Ok(Response::SourceTicket(Some(ticket))) if ticket.words.is_empty() => TicketText::Failed("the service is older than this window: restart it after updating Atelier".into()),
+            Ok(Response::SourceTicket(Some(ticket))) => TicketText::Got(Box::new(ticket)),
+            Ok(Response::SourceTicket(None)) => TicketText::Failed("the source has no such ticket".into()),
+            Ok(Response::Error(why)) => TicketText::Failed(why),
+            Ok(_) => TicketText::Failed("an answer this window cannot read".into()),
+            Err(e) => TicketText::Failed(format!("{e:#}")),
+        };
+        let _ = tx.send(AppEvent::Run(Box::new(move |app: &mut App| {
+            for modal in &mut app.modals {
+                if let Modal::Tasks(dialog) = modal
+                    && let Dialog::NewText(form) = &mut **dialog
+                    && (&form.source, &form.key) == (&source, &key)
+                {
+                    form.ticket = got.clone();
+                    app.needs_draw = true;
+                }
+            }
+        })));
+    });
+}
+
+/// A question about a ticket as a dialog; *Later* is chosen.
+pub(super) fn question(app: &mut App, ask: &str) {
+    let Some(ask) = all(app).iter().flat_map(|s| &s.asks).find(|a| a.key == ask) else { return app.notify("This is answered already.", false) };
+    let mut buttons: Vec<(String, AppAction)> = choices(ask).into_iter().map(|(label, action)| (label, AppAction::Tasks(action))).collect();
+    let sel = buttons.len();
+    buttons.push(("Later".into(), AppAction::Nothing));
+    let body = about(ask, 64).into_iter().map(|(line, _)| line).collect();
+    app.modals.push(Modal::Confirm(Confirm { title: truncate(&ask.title, 64), body, buttons, sel }));
 }
 
 /// *Send back* writes to a place that others read: it asks first.

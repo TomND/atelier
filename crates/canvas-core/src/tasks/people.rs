@@ -8,7 +8,7 @@ use canvas_model::works::RoundSummary;
 
 use super::layout::Filter;
 use super::views::{self, Line, Pick, button, primary, text};
-use super::{Action, book, flows};
+use super::{Action, book, flows, sources};
 use crate::app::App;
 use crate::input::{KeyCode, KeyEvent, Modifiers};
 use crate::paint::{ACCENT, ATTENTION, GRAY, MUTED, NEGATIVE, TEXT, bold, fg, text_width};
@@ -165,8 +165,14 @@ pub(super) fn lines(app: &App, width: usize) -> Vec<Line> {
                 let marks = todo.priority.marks();
                 let goal = if todo.level == Level::Goal { "◎ " } else { "" };
                 out.push(Line::row(Pick::Todo(id.clone()), vec![text(pad, fg(TEXT)), text(state, style), text(format!("{goal}{}", todo.title), title)]).right(marks.to_owned()));
-                if let Some(who) = views::asked_by(app, todo) {
-                    out.push(Line::row(Pick::Todo(id), vec![text(" ".repeat(indent), fg(MUTED)), text(who, fg(MUTED))]));
+                let mut about = Vec::new();
+                for note in sources::notes(app, todo) {
+                    about.push(text(format!("{note}  "), fg(ATTENTION)));
+                }
+                about.extend(views::asked_by(app, todo).map(|who| text(who, fg(MUTED))));
+                if !about.is_empty() {
+                    about.insert(0, text(" ".repeat(indent), fg(MUTED)));
+                    out.push(Line::row(Pick::Todo(id), about));
                 }
             }
         }
