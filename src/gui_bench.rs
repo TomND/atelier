@@ -73,6 +73,8 @@ pub fn run(options: Options) -> Result<()> {
     let result = match &options.probe {
         Probe::Standard => measure(&instance, &root, &options),
         Probe::Stress { sessions, agents } => stress(&instance, &root, &options, *sessions, *agents),
+        // Only the starts at the top of the standard probe: many rounds in little time.
+        Probe::PerfCanvas(file) if file == "start" => measure(&instance, &root, &options),
         Probe::PerfCanvas(file) => perf_canvas(&instance, &root, &options, file),
         Probe::Burn(burners) => burn(&instance, &root, &options, *burners),
         Probe::Effects => effects(&instance, &root, &options),
@@ -204,6 +206,15 @@ fn measure(instance: &Instance, root: &Path, options: &Options) -> Result<Value>
     drop(ui);
     if std::env::var_os("CANVAS_GUI_TRACE").is_some() {
         eprintln!("{}", std::fs::read_to_string(&log).unwrap_or_default());
+    }
+    let starts = json!({
+        "first_start_of_a_build_ms": first.as_millis() as u64,
+        "cold_service_start_ms": cold["first_paint_ms"],
+        "cold_canvas_text_visible_ms": shown.as_millis() as u64,
+        "cold_service_connected_ms": connected.as_millis() as u64,
+    });
+    if matches!(&options.probe, Probe::PerfCanvas(_)) {
+        return Ok(json!({ "client": "gui", "probe": "start", "first_paint": starts }));
     }
 
     eprintln!("launching an echo and three streaming terminals…");

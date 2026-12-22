@@ -9,7 +9,7 @@
 # factories, [day] is one day of it, [first] starts many services on Linux and connects to each once,
 # [update] updates real packages on each system and goes back to the old ones.
 # [upgrade] lets a window replace an older service many times on Windows.
-# [speed] compares the GUI bench with main.
+# [speed] compares the GUI bench with main; red when a number is over its limit.
 # Each has an instance and a home
 # folder of its own, only on the runner. The full suite (ci.yml) runs on the
 # branch that joins the parts.
