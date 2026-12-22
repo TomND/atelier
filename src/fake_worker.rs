@@ -48,6 +48,9 @@ struct Worker {
     reports: Vec<serde_json::Value>,
     /// Another one for each agent: the first own argument that has one here.
     of: std::collections::BTreeMap<String, serde_json::Value>,
+    /// What stands for `{said}` in its report: this text when its prompt (the
+    /// standard input) has it, else `nothing`. So a test sees what arrived.
+    said: Option<String>,
     /// Reports "done" with the value of this variable in its line.
     report_env: Option<String>,
     exit: i32,
@@ -99,6 +102,10 @@ pub fn run(text: &str, args: &[String]) -> Result<()> {
             Err(_) => writeln!(out, "{name}")?,
         }
     }
+    let said = match &worker.said {
+        Some(text) => std::io::read_to_string(std::io::stdin())?.contains(text.as_str()).then_some(text.as_str()).unwrap_or("nothing"),
+        None => "{said}",
+    };
     if worker.print_stdin {
         std::io::copy(&mut std::io::stdin(), &mut out)?;
     }
@@ -116,7 +123,7 @@ pub fn run(text: &str, args: &[String]) -> Result<()> {
     match worker.reports.get(starts.saturating_sub(1)).or(worker.reports.last()).or(worker.report.as_ref()) {
         None => {}
         Some(serde_json::Value::String(text)) => std::fs::write(run_dir()?.join("report.json"), text)?,
-        Some(report) => std::fs::write(run_dir()?.join("report.json"), report.to_string())?,
+        Some(report) => std::fs::write(run_dir()?.join("report.json"), report.to_string().replace("{said}", said))?,
     }
     std::process::exit(worker.exit)
 }

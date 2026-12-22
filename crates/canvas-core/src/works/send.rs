@@ -54,7 +54,7 @@ fn goals<'a>(book: &'a TodoBook, title: &'a str) -> impl Iterator<Item = &'a str
 /// The book has this very change now, not just any other one.
 fn confirmed(op: &TodoOp, before: &Before, book: &TodoBook) -> bool {
     match op {
-        TodoOp::Verdict { id, verdict, comment } => book.todo(id).and_then(|t| t.verdict.as_ref()).is_some_and(|v| {
+        TodoOp::Verdict { id, verdict, comment, .. } => book.todo(id).and_then(|t| t.verdict.as_ref()).is_some_and(|v| {
             let line = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
             let (mine, theirs) = (line(comment.as_deref().unwrap_or_default()), line(&v.comment));
             v.ms != before.verdict_ms && v.kind == *verdict && mine.is_empty() == theirs.is_empty() && mine.starts_with(theirs.trim_end_matches('…'))
@@ -84,6 +84,7 @@ pub(crate) fn subject(op: &Op) -> String {
         Op::Answer { need, .. } | Op::AskBack { need, .. } | Op::Reopen { need, .. } => need.clone(),
         Op::Tell { .. } => super::tell::SUBJECT.into(),
         Op::Undo { handled, .. } => handled.clone(),
+        Op::Standing { id, .. } => format!("standing:{id}"),
         Op::Loop { id, .. } => id.clone(),
         Op::PinTile { tile, .. } => format!("tile:{tile}"),
         Op::Control { act, .. } => format!("control:{}", serde_json::to_string(act).unwrap_or_default()),
@@ -123,12 +124,21 @@ pub fn send(app: &mut App, op: Op) -> bool {
     if blocked(app) || !busy(app, &subject).is_empty() {
         return false;
     }
-    let request = uuid::Uuid::new_v4().to_string();
+    // One that got no answer keeps its id: the service does it one time, also
+    // when the person sends it again.
+    let asked = asked_as(&op);
+    let request = app.works.unanswered.iter().find(|(_, of)| **of == asked).map(|(id, _)| id.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    app.works.unanswered.insert(request.clone(), asked);
     app.bus_action(serde_json::json!({ "action": "works", "request": request, "op": op }));
     let factory = serde_json::to_value(&op).ok().and_then(|v| v["factory"].as_str().map(str::to_owned)).unwrap_or_default();
     app.works.pending.insert(request, Pending { subject, factory, what: What::Works(op), at: Instant::now(), done: None });
     app.needs_draw = true;
     true
+}
+
+/// What makes two operations the same one.
+fn asked_as(op: &Op) -> String {
+    serde_json::to_string(op).unwrap_or_default()
 }
 
 /// Sends a todo operation about `subject`. The book on screen stays as it is
@@ -142,6 +152,9 @@ pub fn send_todo(app: &mut App, factory: &str, subject: &str, op: TodoOp) -> boo
     if let Some(canvas) = &app.doc.canvas_id {
         value["canvas"] = canvas.as_str().into();
     }
+    // The service answers it (an older one only changes the book).
+    let request = uuid::Uuid::new_v4().to_string();
+    value["request"] = request.as_str().into();
     app.bus_action(value);
     let before = served(app).map(|book| match &op {
         TodoOp::Verdict { id, .. } => Before { verdict_ms: verdict_ms(book, id), ..Before::default() },
@@ -149,13 +162,22 @@ pub fn send_todo(app: &mut App, factory: &str, subject: &str, op: TodoOp) -> boo
         _ => Before::default(),
     });
     let what = What::Todo(op, before.unwrap_or_default());
-    app.works.pending.insert(uuid::Uuid::new_v4().to_string(), Pending { subject: subject.into(), factory: factory.into(), what, at: Instant::now(), done: None });
+    app.works.pending.insert(request, Pending { subject: subject.into(), factory: factory.into(), what, at: Instant::now(), done: None });
     app.needs_draw = true;
     true
 }
 
 /// The service's answer to a request of this window.
 pub(crate) fn on_answer(app: &mut App, request: &str, ok: bool, message: &str) {
+    let late = app.works.unanswered.remove(request).is_some() && !app.works.pending.contains_key(request);
+    if late {
+        // The person was told that nothing came: now it is known.
+        let said = super::rows::clean(message);
+        let head = if ok { "The service did what you sent before." } else { "The service refused what you sent before." };
+        app.notify(format!("{head} {said}").trim_end().to_owned(), !ok);
+        app.needs_draw = true;
+        return;
+    }
     let Some(pending) = app.works.pending.get_mut(request) else { return };
     app.needs_draw = true;
     let message = super::rows::clean(message);
@@ -225,7 +247,7 @@ pub(crate) fn tick(app: &mut App, now: Instant) {
     let silent: Vec<String> = app.works.pending.iter().filter(|(_, p)| p.done.is_none() && !(connected && since(p.at) < WAIT)).map(|(id, _)| id.clone()).collect();
     if !silent.is_empty() {
         let what = if connected { "The service did not answer." } else { "The connection went away before the answer came." };
-        let text = format!("{what} Look at the page before you send it again.");
+        let text = format!("{what} Look at the page. The same thing sent again is done only one time.");
         app.notify(text.clone(), true);
         for pending in silent.iter().filter_map(|id| app.works.pending.remove(id)).collect::<Vec<_>>() {
             forms::give_back(app, &pending, &text);

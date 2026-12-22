@@ -1202,7 +1202,7 @@ fn write(home: &Path, words: &[&str], args: &Args, caller: &Caller, stdin: &mut 
                 return Err(args.usage_error("not-right needs --comment: say what is not right"));
             }
             let id = id_of(id)?;
-            (TodoOp::Verdict { id: id.clone(), verdict, comment }, format!("The verdict on {id}"))
+            (TodoOp::Verdict { id: id.clone(), verdict, comment, rev: None }, format!("The verdict on {id}"))
         }
         ["level", id, word] => {
             args.check(&["format"], &[], &[])?;

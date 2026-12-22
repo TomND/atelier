@@ -16,11 +16,11 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use canvas_common::protocol::{Activity, CAP_WORKS, SessionSummary};
 use canvas_model::bus::{BusState, Local, PassiveSpec, PassiveState, RouteGroup, Routing};
-use canvas_model::reports::clean_line;
+use canvas_model::reports::{clean_line, show_hidden};
 use canvas_model::todos::{Level, RelKind, Status, Todo, TodoBook};
 use canvas_model::works::{
     AnsweredView, Ask, AskAnswer, AskKind, FactoryPage, Fresh, GoalLine, GoalView, HandledView, Lane, LinkView, LoopKind, LoopSource, LoopState, LoopView, Msg, NeedKind, NeedView, NoteState, PageSource, PageTarget, ReadyView, RequestView,
-    RuleView, RunState, RunView, TileBody, TileKind, TileView, Unconnected, VerdictKind, WorksPage, WrongView, tiles,
+    RuleView, StandingView, RunState, RunView, TileBody, TileKind, TileView, Unconnected, VerdictKind, WorksPage, WrongView, tiles,
 };
 
 use super::factory_watch::{self, Watch};
@@ -72,7 +72,7 @@ pub(super) struct Sent {
 }
 
 impl Sent {
-    /// Takes a new page: true when it has to go out.
+    /// Takes a new page, and counts it when it has to go out.
     fn take(&mut self, page: WorksPage, now: u64) -> bool {
         let (whole, still) = (json(&page), json(&without_times(&page)));
         self.page = page;
@@ -123,6 +123,10 @@ fn without_times(page: &WorksPage) -> WorksPage {
         for link in &mut f.health.links {
             link.seen_ms = 0;
         }
+        // Free memory is another number at each look; whether it is enough is not.
+        for guard in &mut f.health.guards {
+            guard.text.clear();
+        }
         // The window counts it from the next run (`calm::late_ms`).
         for l in &mut f.loops {
             l.late_ms = 0;
@@ -137,11 +141,20 @@ pub(super) fn wake(shared: &Shared) {
 }
 
 /// The canvas of a window (until it told: the one opened last).
-fn routing_of(shared: &Shared, client: u64) -> Routing {
+pub(super) fn routing_of(shared: &Shared, client: u64) -> Routing {
     let own = lock(&shared.window_routing).get(&client).cloned();
     let last = lock(&shared.routing).clone();
     // Two windows on one canvas: what was told last is the newest.
     own.filter(|r| r.canvas != last.canvas).unwrap_or(last)
+}
+
+/// What is known of a canvas that some window shows (`None`: none does).
+pub(super) fn routing_for(shared: &Shared, canvas: &str) -> Option<Routing> {
+    let last = lock(&shared.routing).clone();
+    if last.canvas == canvas {
+        return Some(last);
+    }
+    lock(&shared.window_routing).values().find(|r| r.canvas == canvas).cloned()
 }
 
 /// The page for a window that just connected or opened another canvas.
@@ -192,10 +205,16 @@ pub(super) fn run(shared: Arc<Shared>, wake: crossbeam_channel::Receiver<()>) {
 fn make(shared: &Shared, routing: &Routing) {
     let now = now_ms();
     let inputs = inputs(shared, routing, now);
+    // Files are read without the lock: a slow disk does not hold a window that
+    // connects now.
+    let mut files = std::mem::take(&mut lock(&shared.works_pages).entry(routing.canvas.clone()).or_default().files);
+    let page = page(&routing.canvas, &inputs, &mut files, now);
     let mut pages = lock(&shared.works_pages);
     let sent = pages.entry(routing.canvas.clone()).or_default();
-    let page = page(&routing.canvas, &inputs, &mut sent.files, now);
-    sent.take(page, now);
+    sent.files = files;
+    if now >= sent.made_ms {
+        sent.take(page, now);
+    }
 }
 
 /// The page that a factory's brief is written from, also while no window shows
@@ -221,7 +240,10 @@ fn inputs(shared: &Shared, routing: &Routing, now: u64) -> Vec<PageInput> {
 /// `None`: the sources cannot be read.
 fn source_needs(inputs: &mut [PageInput], sources: Option<&[Questions]>) {
     let Some(sources) = sources else {
-        inputs.iter_mut().for_each(|i| i.gaps.push("The sources of requests cannot be read.".into()));
+        for input in inputs {
+            input.needs_unknown = true;
+            input.gaps.push("The sources of requests cannot be read.".into());
+        }
         return;
     };
     let mut order: Vec<usize> = (0..inputs.len()).collect();
@@ -230,6 +252,7 @@ fn source_needs(inputs: &mut [PageInput], sources: Option<&[Questions]>) {
         let name = clean_line(&source.name, 80);
         if source.unknown {
             for input in inputs.iter_mut().filter(|i| i.todos.iter().any(|t| t.board == source.board)) {
+                input.needs_unknown = true;
                 input.gaps.push(format!("What the source “{name}” asks is not known: it cannot be read."));
             }
         }
@@ -588,17 +611,8 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
                     ready.push(ReadyView { id: todo.id.clone(), rev: todo.rev, title: todo.title.clone(), try_it: todo.try_it.clone().unwrap_or_default(), goal: goal.clone(), undo: false });
                 }
             }
-            Status::InReview => {
-                // In a factory the lane says who judges; elsewhere the person does.
-                let person = match todo.lane {
-                    Some(Lane::Show | Lane::Ask) => true,
-                    Some(Lane::Do) => false,
-                    Some(Lane::Unknown) | None => todo.level == Level::Goal || input.source == PageSource::Group,
-                };
-                if person {
-                    needs.push((2, todo_need(todo, NeedKind::Review, goal)));
-                }
-            }
+            // The book's own rule: no button for a verdict that it refuses.
+            Status::InReview if todo.persons_verdict() && todo.lane != Some(Lane::Do) => needs.push((2, todo_need(todo, NeedKind::Review, goal))),
             _ => {}
         }
     }
@@ -621,6 +635,13 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
             },
         )
     }));
+    needs.extend(input.standing.iter().filter(|s| !s.granted).map(|s| (1, standing_need(s))));
+    for (_, need) in &mut needs {
+        see_through(need);
+    }
+    for one in &mut ready {
+        (one.title, one.try_it) = (show_hidden(&one.title), show_hidden(&one.try_it));
+    }
     needs.sort_by(|(a, x), (b, y)| a.cmp(b).then(x.at_ms.cmp(&y.at_ms)).then_with(|| x.id.cmp(&y.id)));
     let needs: Vec<NeedView> = needs.into_iter().map(|(_, n)| n).collect();
 
@@ -751,6 +772,7 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         fresh: input.fresh,
         gaps: input.gaps.clone(),
         todos_unknown: input.todos_unknown,
+        needs_unknown: input.needs_unknown || input.todos_unknown,
         rounds,
         ready,
         ready_total,
@@ -861,9 +883,32 @@ fn ask_need(ask: &Ask) -> (u8, NeedView) {
         todo: new.todo.clone(),
         round: new.round.clone(),
         stakes: new.stakes.clone(),
+        talk: ask.back.iter().flat_map(|b| [format!("You asked: {}", b.text), if b.answered_ms == 0 { "No answer yet.".to_owned() } else { format!("Answer: {}", b.answer) }]).collect(),
         ..NeedView::default()
     };
     (order, need)
+}
+
+/// A proposed standing approval: what the factory wants to do without asking.
+fn standing_need(one: &StandingView) -> NeedView {
+    NeedView {
+        id: format!("standing:{}", one.id),
+        rev: one.rev,
+        kind: NeedKind::Standing,
+        title: format!("May the factory do this without asking you: {}?", one.text),
+        reason: format!("{}{}At most {} times on one day.", one.why.trim(), if one.why.trim().is_empty() { "" } else { "\n" }, one.per_day),
+        no_answer: "It asks you each time.".into(),
+        undo: true,
+        by: one.by.clone(),
+        ..NeedView::default()
+    }
+}
+
+/// Marks what a person does not see in the texts that the person decides on.
+fn see_through(need: &mut NeedView) {
+    for text in [&mut need.title, &mut need.reason, &mut need.no_answer].into_iter().chain(&mut need.choices).chain(&mut need.difference).chain(&mut need.talk) {
+        *text = show_hidden(text);
+    }
 }
 
 fn todo_need(todo: &Todo, kind: NeedKind, goal: &str) -> NeedView {
@@ -1121,6 +1166,31 @@ mod tests {
         source_needs(&mut inputs, Some(&source(Vec::new(), true)));
         source_needs(&mut inputs, None);
         assert_eq!(inputs[0].gaps.len(), 2, "{:?}", inputs[0].gaps);
+        assert!(inputs[0].needs_unknown && project(&inputs[0], 1_000).needs_unknown);
+    }
+
+    #[test]
+    fn a_proposed_standing_approval_needs_the_person() {
+        let one = |id: &str, granted: bool| StandingView { id: id.into(), rev: 3, text: "push main to origin (only build)".into(), why: "It is routine.".into(), by: "keeper".into(), granted, per_day: 10, ..StandingView::default() };
+        let page = project(&PageInput { standing: vec![one("s1", false), one("s2", true)], ..input() }, 1_000);
+        let needs: Vec<&NeedView> = page.needs.iter().filter(|n| n.kind == NeedKind::Standing).collect();
+        assert_eq!((needs.len(), needs[0].id.as_str(), needs[0].rev), (1, "standing:s1", 3));
+        assert!(needs[0].title.contains("push main to origin (only build)") && needs[0].reason.contains("At most 10 times on one day"), "{needs:?}");
+    }
+
+    #[test]
+    fn what_a_person_decides_on_hides_nothing() {
+        let new = NewAsk { title: "Pay 1\u{200b}0 €?".into(), reason: "x\u{202e}y".into(), choices: vec!["Yes\u{a0}".into()], no_answer: "\u{feff}".into(), ..NewAsk::default() };
+        let mut ask = Ask { id: "a1".into(), new, ..Ask::default() };
+        ask.back.push(canvas_model::works::AskBack { text: "Why?".into(), at_ms: 1, ..Default::default() });
+        let shown = Todo { try_it: Some("Open it\u{2066}".into()), ..todo("P-1", Level::Request, Status::InReview) };
+        let page = project(&PageInput { asks: vec![ask.clone()], todos: vec![shown], ..input() }, 1_000);
+        let need = &page.needs[0];
+        assert_eq!((need.title.as_str(), need.reason.as_str(), need.choices[0].as_str(), need.no_answer.as_str()), (r"Pay 1\u{200b}0 €?", r"x\u{202e}y", r"Yes\u{a0}", r"\u{feff}"));
+        assert_eq!(page.ready[0].try_it, r"Open it\u{2066}");
+        assert_eq!(need.talk, ["You asked: Why?", "No answer yet."]);
+        (ask.back[0].answer, ask.back[0].answered_ms) = ("It costs that.".into(), 2);
+        assert_eq!(project(&PageInput { asks: vec![ask], ..input() }, 1_000).needs[0].talk, ["You asked: Why?", "Answer: It costs that."]);
     }
 
     #[test]
@@ -1221,7 +1291,7 @@ mod tests {
         let mut bus = BusState::default();
         bus.passive.insert("k".into(), PassiveState { last_run_ms: 1, ..PassiveState::default() });
         let sessions = [("s1".to_owned(), SessionSummary { activity: Activity::Working, ..Default::default() }), ("s2".to_owned(), SessionSummary { activity: Activity::Idle, ..Default::default() })].into();
-        let book = TodoBook { boards: vec![Board { id: "b".into(), canvas_groups: vec!["g1".into()], ..Board::default() }], todos: vec![Todo { board: "b".into(), created_by: Actor::agent("s1", "Main work"), ..todo("TB-1", Level::Step, Status::InReview) }], ..TodoBook::default() };
+        let book = TodoBook { boards: vec![Board { id: "b".into(), canvas_groups: vec!["g1".into()], ..Board::default() }], todos: vec![Todo { board: "b".into(), created_by: Actor::agent("s1", "Main work"), lane: Some(Lane::Show), ..todo("TB-1", Level::Step, Status::InReview) }, Todo { board: "b".into(), ..todo("TB-2", Level::Step, Status::InReview) }], ..TodoBook::default() };
         let watch = Watch::default();
         let known = |book| Known { bus: &bus, sessions: &sessions, book, watch: &watch, local: Local { year: 2026, month: 11, day: 12, hour: 2, minute: 0 } };
         let unread = project(&group_input(&routing, &routing.groups[0], &known(None), 2 * 3_600_000), 2 * 3_600_000);
@@ -1233,6 +1303,14 @@ mod tests {
         assert_eq!(page.loops.iter().map(|l| (l.source, l.state)).collect::<Vec<_>>(), [(LoopSource::Passive, LoopState::Late), (LoopSource::Automation, LoopState::Unknown)]);
         assert!(page.stages.is_empty() && page.controls.is_empty());
         assert_eq!((page.needs[0].kind, page.needs[0].by.as_str()), (NeedKind::Review, "Main work"));
+        assert_eq!(page.needs.len(), 1, "the book takes no verdict for a step that nobody shows: {:?}", page.needs);
+        // Each review on the page is one that the book takes, and only for the todo that was seen.
+        for need in page.needs.iter().filter(|n| n.kind == NeedKind::Review) {
+            let good = |rev| canvas_model::todos::TodoOp::Verdict { id: need.todo.clone(), verdict: VerdictKind::Good, comment: None, rev: Some(rev) };
+            let ctx = canvas_model::todos::Ctx::at(5);
+            assert!(book.clone().apply(good(need.rev + 1), &Actor::human(), &ctx).unwrap_err().contains("changed after you saw it"));
+            book.clone().apply(good(need.rev), &Actor::human(), &ctx).unwrap();
+        }
     }
 
     #[test]
@@ -1265,6 +1343,23 @@ mod tests {
         assert_eq!(errors, expected);
         assert!(matches!(&page.factories[0].tiles[0].body, TileBody::Graph { values, .. } if values == &[1.0, 2.0]));
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_number_of_a_guard_is_no_news_and_its_level_is() {
+        let with = |text: &str, ok: bool| {
+            let mut page = FactoryPage::default();
+            page.health.guards = vec![canvas_model::works::GuardView { name: "free memory".into(), ok, text: text.into() }];
+            WorksPage { factories: vec![page], ..WorksPage::default() }
+        };
+        let mut sent = Sent::default();
+        sent.take(with("20 GB", true), 1_000);
+        sent.take(with("21 GB", true), 3_000);
+        assert_eq!(sent.count, 1);
+        sent.take(with("21 GB", true), 1_000 + TIMES_MS);
+        assert_eq!(sent.count, 2, "once a minute");
+        sent.take(with("3 GB", false), 2_000 + TIMES_MS);
+        assert_eq!(sent.count, 3);
     }
 
     #[test]

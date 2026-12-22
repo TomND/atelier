@@ -37,8 +37,11 @@ fn later(app: &mut App, secs: u64) {
     super::send::tick(app, Instant::now() + Duration::from_secs(secs));
 }
 
+fn ready(id: &str) -> ReadyView {
+    ReadyView { id: id.into(), rev: 1, title: format!("Result {id}"), undo: true, ..Default::default() }
+}
+
 fn page_of_two() -> FactoryPage {
-    let ready = |id: &str| ReadyView { id: id.into(), rev: 1, title: format!("Result {id}"), undo: true, ..Default::default() };
     FactoryPage { ready: vec![ready("PA-7"), ready("PA-8")], ready_total: 2, ..with_needs(vec![need("PA-1", NeedKind::Review)]) }
 }
 
@@ -102,6 +105,103 @@ fn an_approval_hides_no_part_of_its_text() {
     key(&mut app, KeyCode::End);
     let text = screen(&mut app, 100, 24);
     assert!(text.contains("--delete-everything") && text.contains("End of the list."), "{text}");
+}
+
+#[test]
+fn a_known_factory_is_approved_again_also_when_only_the_order_changed() {
+    for difference in [Vec::new(), vec!["Only the order changed. Now: loop b, loop a.".to_owned()]] {
+        let factory = demo::paint_app();
+        let mut page = demo::of(vec![factory.clone()]);
+        page.unconnected = vec![Unconnected { group: factory.group.clone(), name: "Paint app".into(), path: r"C:\work\factory.yaml".into(), fingerprint: "f2".into(), parts: vec!["agent w: args \u{202e}x".into()], difference: difference.clone(), ..Default::default() }];
+        let (mut app, sent) = shown(Vec::new());
+        receive(&mut app, page);
+        run(&mut app, Action::Connect(factory.group.clone()));
+        let text = screen(&mut app, 100, 30);
+        assert!(text.contains(r"\u{202e}x") && difference.iter().all(|line| text.contains(line)), "{text}");
+        key(&mut app, KeyCode::End);
+        screen(&mut app, 100, 30);
+        key(&mut app, KeyCode::Tab);
+        key(&mut app, KeyCode::Enter);
+        let op = &ops(&sent)[0].0;
+        assert_eq!((op["op"].as_str(), op["factory"].as_str(), op["fingerprint"].as_str()), (Some("approve"), Some(factory.id.as_str()), Some("f2")));
+    }
+}
+
+#[test]
+fn a_verdict_carries_what_the_person_saw() {
+    let page = FactoryPage { ready: vec![ReadyView { rev: 4, ..ready("PA-7") }], ready_total: 1, ..demo::paint_app() };
+    let (mut app, sent) = shown(vec![page.clone()]);
+    run(&mut app, Action::Good("PA-7".into()));
+    assert_eq!(ops(&sent)[0].0["rev"], 4);
+    let (mut app, sent) = shown(vec![page.clone()]);
+    run(&mut app, Action::NotRight("PA-7".into()));
+    type_(&mut app, "too thin");
+    // It changes while the person writes: the words are for the one of before.
+    receive(&mut app, demo::of(vec![FactoryPage { ready: vec![ReadyView { rev: 5, ..ready("PA-7") }], ..page }]));
+    key(&mut app, KeyCode::Enter);
+    let (op, request) = ops(&sent)[0].clone();
+    assert_eq!((op["rev"].as_u64(), op["comment"].as_str()), (Some(4), Some("too thin")));
+    // Refused: the words come back, for the todo of now.
+    answer(&mut app, &request, false, "PA-7 changed after you saw it");
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("too thin") && text.contains("changed after you saw it"), "{text}");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(ops(&sent)[0].0["rev"], 5);
+}
+
+#[test]
+fn what_got_no_answer_goes_out_again_with_the_same_id() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    app.set_focus(Focus::Canvas);
+    let tell = |app: &mut App| {
+        key(app, KeyCode::Enter);
+        ops(&sent)[0].1.clone()
+    };
+    type_(&mut app, "/Make it blue");
+    let first = tell(&mut app);
+    later(&mut app, 11);
+    assert!(told(&app).contains("did not answer"), "{}", told(&app));
+    let second = tell(&mut app);
+    assert_eq!(first, second, "one paid task, not two");
+    answer(&mut app, &second, true, "");
+    later(&mut app, 6);
+    type_(&mut app, "Make it blue");
+    assert_ne!(tell(&mut app), first, "after an answer the same words are a new wish");
+}
+
+#[test]
+fn an_answer_that_comes_late_is_told() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    app.set_focus(Focus::Canvas);
+    type_(&mut app, "/Make it blue");
+    key(&mut app, KeyCode::Enter);
+    let request = ops(&sent)[0].1.clone();
+    later(&mut app, 11);
+    answer(&mut app, &request, true, "It is a request now.");
+    assert!(told(&app).contains("did what you sent before. It is a request now."), "{}", told(&app));
+}
+
+#[test]
+fn a_standing_approval_is_granted_with_its_scope_and_its_end() {
+    let ask = NeedView { rev: 3, choices: Vec::new(), title: "May the factory do this without asking you: push main to origin (only build)?".into(), reason: "It is routine.\nAt most 10 times on one day.".into(), ..need("standing:s1", NeedKind::Standing) };
+    let (mut app, sent) = shown(vec![with_needs(vec![ask])]);
+    go(&mut app, Screen::Needs, "standing:s1");
+    let page = screen(&mut app, 120, 40);
+    assert!(page.contains("Allow for 7 days") && page.contains("[No]"), "{page}");
+    run(&mut app, Action::Grant { need: "standing:s1".into(), rev: 3, days: 7 });
+    let text = screen(&mut app, 120, 40);
+    for part in ["push main to origin (only build)", "At most 10 times on one day.", "It ends in 7 days."] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(ops(&sent).is_empty(), "nothing before the yes");
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    let op = ops(&sent)[0].0.clone();
+    assert_eq!((op["op"].as_str(), op["id"].as_str()), (Some("standing"), Some("s1")));
+    assert_eq!(op["act"], serde_json::json!({ "do": "grant", "rev": 3, "until_ms": demo::NOW + 7 * 86_400_000 }), "{op}");
+    // An older one is not granted.
+    run(&mut app, Action::Grant { need: "standing:s1".into(), rev: 2, days: 7 });
+    assert!(app.modals.is_empty() && told(&app).contains("changed"));
 }
 
 #[test]

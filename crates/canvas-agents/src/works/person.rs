@@ -239,12 +239,20 @@ impl Doing<'_> {
         if ask.by == KEEPER && todo.is_empty() {
             return Err("the factory itself asks this, and it cannot say more".into());
         }
+        // First the ask: it brings the question to an agent, and its answer back.
+        self.asks.change(None, |asks| asks.ask_back(need, &text, self.by, self.now_ms))?.ok_or("nothing was changed")??;
         if !todo.is_empty() {
             let note = format!("About “{}”: {text}", ask.new.title);
             self.book(&mut |book: &mut TodoBook| book.apply(TodoOp::Note { id: todo.to_owned(), text: note.clone() }, self.by, &self.ctx()).map(|applied| applied.events))?;
         }
         self.outside.event("works.asked_back", serde_json::json!({ "factory": self.key, "ask": need, "by": ask.by, "title": ask.new.title, "todo": todo, "text": text }));
-        Ok(if todo.is_empty() { "Your question went to the group. This one stays open.".into() } else { format!("Your question is in {todo}. This one stays open.") })
+        let planner = self.file.is_some_and(|file| file.planner_agent().is_some());
+        Ok(match (planner, self.file.is_some() && !todo.is_empty()) {
+            (true, _) => "The Planner reads your question in its next run, and its answer comes here. This one stays open.".into(),
+            (_, true) => format!("The next agent that works on {todo} reads your question, and its answer comes here. This one stays open."),
+            _ if todo.is_empty() => "Your question is with this one, which stays open. No agent of a factory reads it by itself.".into(),
+            _ => format!("Your question is a note in {todo}. No agent of a factory reads it by itself. This one stays open."),
+        })
     }
 
     /// Takes back what the factory did, or chose, without the person.
@@ -440,6 +448,7 @@ mod tests {
         assert!(back(&one, "What do they cost?").unwrap().contains("PNT-001"));
         assert!(t.todo("PNT-001").log.iter().any(|line| line.text.contains("What do they cost?")));
         assert!(t.asks.get().unwrap().get(&one).unwrap().answer.is_none());
+        assert_eq!(t.asks.get().unwrap().questions().iter().map(|(id, _, q)| (id.clone(), q.text.clone())).collect::<Vec<_>>(), [(format!("{one}#1"), "What do they cost?".to_owned())]);
         assert!(back(&own, "Why?").unwrap_err().contains("cannot say more"));
         assert!(back("nothing", "Why?").is_err() && back(&one, " ").is_err());
     }

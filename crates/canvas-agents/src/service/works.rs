@@ -176,7 +176,8 @@ pub(super) fn factories(shared: &Shared) -> Arc<Factories> {
 /// A person's operation, from a window. That window gets the answer
 /// ([`Msg::Answer`]), one for each `request`.
 pub(super) fn person_op(shared: &Shared, client: &Arc<Client>, request: String, op: Op) {
-    let canvas = lock(&shared.routing).canvas.clone();
+    // The canvas that this window shows, not the one opened last.
+    let canvas = works_page::routing_of(shared, client.id).canvas;
     if shared.works.jobs.send(Job::Op { client: client.clone(), request: request.clone(), op: Box::new(op), canvas }).is_err() {
         answer(client, request, Reply { ok: false, message: "the service ends now: try again".into(), data: None });
     }
@@ -231,14 +232,14 @@ impl Service for Desks {
     }
 
     fn group(&self, canvas: &str, group: &str) -> Option<(PathBuf, String)> {
-        let routing = lock(&self.0.routing);
-        let found = routing.group(group).filter(|_| routing.canvas == canvas)?;
+        let routing = works_page::routing_for(&self.0, canvas)?;
+        let found = routing.group(group)?;
         Some((PathBuf::from(found.folder.clone()?), found.name.clone()))
     }
 
     fn registration(&self, canvas: &str, key: &str) -> Option<Registration> {
-        let routing = lock(&self.0.routing);
-        let group = routing.groups.iter().find(|group| routing.canvas == canvas && canvas_model::works::key(canvas, &group.id) == key)?;
+        let routing = works_page::routing_for(&self.0, canvas)?;
+        let group = routing.groups.iter().find(|group| canvas_model::works::key(canvas, &group.id) == key)?;
         Some(Registration { key: key.to_owned(), folder: group.folder.clone().unwrap_or_default(), canvas: canvas.to_owned(), group: group.id.clone(), name: group.name.clone(), connected_ms: 0 })
     }
 

@@ -31,7 +31,7 @@ pub(crate) fn calm_head(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let (headline, mut sub) = data::trouble(app, page).unwrap_or((calm.headline, calm.sub));
     let plain = !headline.starts_with(['!', '?', '◌']);
     rows.text(&headline, bold(if plain { TEXT } else { ATTENTION }));
-    if sub.is_empty() && plain && page.goals.is_empty() && page.requests.is_empty() && page.runs.is_empty() && page.rounds.is_empty() && !page.todos_unknown {
+    if sub.is_empty() && plain && page.goals.is_empty() && page.requests.is_empty() && page.runs.is_empty() && page.rounds.is_empty() && page.waits.is_empty() && !page.todos_unknown {
         sub = "Write a task below, or make a goal.".into();
     }
     if !sub.is_empty() {
@@ -376,7 +376,7 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
         for need in page.needs.iter().take(calm::LINES) {
             out.item(Item { buttons: Vec::new(), ..super::needs::line(app, need, w) });
         }
-        if total == 0 && page.todos_unknown {
+        if total == 0 && (page.todos_unknown || page.needs_unknown) {
             out.text("? not known", bold(ATTENTION));
         }
         out

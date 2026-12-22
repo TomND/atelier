@@ -113,6 +113,8 @@ data! {
         pub aside: Option<String>,
         /// The question that it waits for. (Whether it may start is asked anew.)
         pub question: Option<HandAsk>,
+        /// The last verdict that counted ([`ItemRec::verdict_ms`]).
+        pub verdict_ms: u64,
     }
 
     /// A question without its answer.
@@ -148,6 +150,7 @@ impl HandItem {
             settings: StepSettings { exempt: false, ..rec.settings.clone() },
             aside: rec.aside.clone(),
             question: question.map(|a| HandAsk { why: a.why, title: a.new.title.clone(), reason: a.new.reason.clone(), choices: a.new.choices.clone() }),
+            verdict_ms: rec.verdict_ms,
         }
     }
 

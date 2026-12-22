@@ -219,6 +219,11 @@ impl Core<'_> {
                 planner::add(&mut self.s.planner, why);
             }
         }
+        let questions: BTreeSet<String> = facts.asks.questions().into_iter().map(|(id, ..)| id).filter(|id| !self.s.waits_for(&format!("back:{id}"))).collect();
+        for why in questions.iter().map(|id| PlanWhy::Question(id.clone())).filter(|w| !running.contains(w)) {
+            planner::add(&mut self.s.planner, why);
+        }
+        self.s.planner.due.retain(|w| !matches!(w, PlanWhy::Question(id) if !questions.contains(id)));
         // A reason about something that is closed says nothing, except its end.
         let open = |id: &str| facts.items.iter().any(|i| i.id == id);
         let units = facts.items.iter().any(planner::is_unit);

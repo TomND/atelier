@@ -32,6 +32,7 @@ pub const REST_AFTER_MS: u64 = 604_800_000;
 pub const SHELF_AFTER_MS: u64 = 86_400_000;
 
 const TODOS_UNKNOWN: &str = "? the todos cannot be read";
+const NEEDS_UNKNOWN: &str = "? what needs you is not known";
 
 /// Runs named in a goal's lane; the others are a number.
 const LANE_RUNS: usize = 4;
@@ -288,6 +289,11 @@ impl Facts<'_> {
         self.pages().any(|p| p.todos_unknown)
     }
 
+    /// What can need the person is not all known, and why.
+    fn needs_gap(&self) -> Option<&'static str> {
+        if self.todos_unknown() { Some(TODOS_UNKNOWN) } else { self.pages().any(|p| p.needs_unknown).then_some(NEEDS_UNKNOWN) }
+    }
+
     fn boxes_in(&self, status: Status) -> usize {
         self.boxes.iter().filter(|b| b.status == status).count()
     }
@@ -328,8 +334,8 @@ impl Facts<'_> {
         let news = std::iter::once(self.news()).chain(self.inner.iter().map(|p| self.news_of(p))).find(|n| *n != News::Fresh);
         if let Some(text) = news.as_ref().and_then(News::text) {
             add(text, "?".into(), fg(GRAY), PageTarget::Health);
-        } else if self.todos_unknown() {
-            add(TODOS_UNKNOWN.into(), "?".into(), fg(GRAY), PageTarget::None);
+        } else if let Some(gap) = self.needs_gap() {
+            add(gap.into(), "?".into(), fg(GRAY), PageTarget::None);
         }
         let failed = self.failed();
         if failed > 0 {
@@ -381,8 +387,10 @@ impl Facts<'_> {
             let style = bold(ATTENTION);
             return Some(Line { wide: vec![(format!("◆ {}", need_text(needs)), style)], short: Some(("◆", needs.to_string(), style)), action: self.open(PageTarget::None) });
         }
-        if *news == News::Fresh && self.todos_unknown() {
-            return Some(Line { wide: vec![(TODOS_UNKNOWN.into(), fg(GRAY))], short: None, action: self.open(PageTarget::None) });
+        if *news == News::Fresh
+            && let Some(gap) = self.needs_gap()
+        {
+            return Some(Line { wide: vec![(gap.into(), fg(GRAY))], short: None, action: self.open(PageTarget::None) });
         }
         // With old status, or none, nobody knows whether something waits.
         (*news == News::Fresh && self.boxes_in(Status::Unknown) == 0).then(|| Line { wide: vec![("nothing needs you".into(), fg(MUTED))], short: None, action: None })
@@ -559,7 +567,7 @@ pub fn tile_rows(facts: &Facts, cols: u16, rows: u16) -> Vec<CardRow> {
         out.extend(facts.marks_row(cols));
         // What that row says, and the calm line when a line is cut off.
         let news = facts.news();
-        let said = [facts.needs_line(&news).filter(|_| facts.needs() > 0 || facts.todos_unknown() || lines.len() > rows as usize), facts.emergency_line(), facts.news_line(&news)];
+        let said = [facts.needs_line(&news).filter(|_| facts.needs() > 0 || facts.needs_gap().is_some() || lines.len() > rows as usize), facts.emergency_line(), facts.news_line(&news)];
         let said: Vec<_> = said.into_iter().flatten().map(|l| l.wide).collect();
         lines.retain(|l| !said.contains(&l.wide));
     }

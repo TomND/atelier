@@ -128,7 +128,7 @@ pub fn submit(app: &mut App, ask: &Ask, text: &str) -> Result<(), String> {
         Ask::Decline(id) => TodoOp::Decline { id: id.clone(), reason: Some(text).filter(|t| !t.is_empty()) },
         Ask::NotRight(id) => {
             needed("what is not right")?;
-            TodoOp::Verdict { id: id.clone(), verdict: VerdictKind::NotRight, comment: Some(text) }
+            TodoOp::Verdict { id: id.clone(), verdict: VerdictKind::NotRight, comment: Some(text), rev: None }
         }
         Ask::AddDone(id) => {
             needed("the line")?;

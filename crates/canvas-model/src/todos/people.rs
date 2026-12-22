@@ -12,7 +12,7 @@ use super::*;
 pub(super) fn run(book: &mut TodoBook, op: TodoOp, actor: &Actor, ctx: &Ctx) -> Result<Applied, String> {
     let mut out = Applied::default();
     match op {
-        TodoOp::Verdict { id, verdict, comment } => book.verdict(&id, verdict, comment.as_deref(), actor, ctx, &mut out)?,
+        TodoOp::Verdict { id, verdict, comment, rev } => book.verdict(&id, (verdict, rev), comment.as_deref(), actor, ctx, &mut out)?,
         TodoOp::SetLevel { id, level } => book.set_level(&id, level, actor, ctx, &mut out)?,
         TodoOp::Merge { id, into } => book.merge(&id, &into, actor, ctx, &mut out)?,
         TodoOp::NotNow { id, until_ms } => {
@@ -153,18 +153,21 @@ fn may_lift(todo: &Todo) -> bool {
 }
 
 impl TodoBook {
-    fn verdict(&mut self, id: &str, kind: VerdictKind, comment: Option<&str>, actor: &Actor, ctx: &Ctx, out: &mut Applied) -> Result<(), String> {
+    fn verdict(&mut self, id: &str, (kind, rev): (VerdictKind, Option<u64>), comment: Option<&str>, actor: &Actor, ctx: &Ctx, out: &mut Applied) -> Result<(), String> {
         let i = self.index(id)?;
         let todo = &self.todos[i];
         let (id, from) = (todo.id.clone(), todo.status);
         may(todo, actor, ctx, Ask::Decide)?;
-        if !todo.level.peoples() && todo.lane != Some(Lane::Show) {
+        if !todo.persons_verdict() {
             return Err(format!("{id} is a step that nobody is asked to judge: close, reopen or cancel it"));
         }
         match from {
             Status::Proposed => return Err(format!("{id} is a proposal: accept or decline it first")),
             Status::Canceled => return Err(format!("{id} is canceled: reopen it first")),
             _ => {}
+        }
+        if rev.is_some_and(|seen| seen != todo.rev) {
+            return Err(format!("{id} changed after you saw it: look at it again. Nothing was changed"));
         }
         let comment = rules::optional(comment, "comment")?;
         match kind {

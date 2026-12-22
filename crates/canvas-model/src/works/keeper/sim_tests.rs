@@ -1150,6 +1150,15 @@ fn a_run_that_had_a_runner_never_starts_again() {
 
 // ----- from the review: only a clear yes to exactly this opens a hard limit
 
+fn about_money_with_a_planner() -> Sim {
+    let mut s = sim().stage("build", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.money = true;
+    s.tick();
+    s.tick();
+    assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
+    s
+}
+
 /// A step about money, and the question whether it may start.
 fn about_money() -> Sim {
     let mut s = sim().no_planner().stage("build", 1).step("A");
@@ -1178,6 +1187,100 @@ fn not_right_and_free_text_are_no_yes() {
     s.answer(None, "stop, do not pay");
     s.wait(MIN);
     assert!(s.active().is_empty());
+}
+
+/// A person's word in the todo book.
+fn judge(s: &mut Sim, id: &str, good: bool, words: &str) -> u64 {
+    let ms = s.clock.wall_ms;
+    let item = s.item(id);
+    item.verdict = Some(super::queue::Judged { ms, good, words: words.into() });
+    if good {
+        let item = item.clone();
+        s.facts.items.retain(|i| i.id != id);
+        s.facts.judged.push(item);
+    } else {
+        (item.in_review, item.not_right) = (false, true);
+    }
+    ms
+}
+
+/// A finished step of the kind `draw` that waits for the person's judgement.
+fn shown() -> Sim {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.item("A").kind = "draw".into();
+    s.play(Outcome::Good);
+    s.tick();
+    s.item("A").in_review = true;
+    let rec = s.state.items.get_mut("A").unwrap();
+    (rec.finished, rec.finished_lane) = (Some("end".into()), Some(Lane::Show));
+    s.facts.done.insert("end".into());
+    s.state.outbox.clear();
+    s.tick();
+    assert_eq!(s.active().len(), 0);
+    s
+}
+
+#[test]
+fn a_verdict_in_the_todo_book_counts_one_time() {
+    let good = |s: &Sim| s.state.learned.kinds.get("draw").map_or(0, |k| k.good);
+    let mut s = shown();
+    judge(&mut s, "A", true, "");
+    s.tick();
+    assert_eq!(good(&s), 1);
+    s.wait(MIN);
+    assert_eq!(good(&s), 1, "a second look");
+
+    let mut s = shown();
+    s.state.learned.kinds.entry("draw".into()).or_default().good = 5;
+    s.state.items.get_mut("A").unwrap().yes = Some("yes".into());
+    let at = judge(&mut s, "A", false, "The blue is too dark");
+    s.tick();
+    let rec = &s.state.items["A"];
+    assert_eq!((good(&s), rec.yes.clone(), rec.finished.clone(), rec.verdict_ms), (0, None, None, at));
+    assert!(rec.last.as_ref().is_some_and(|l| l.words().contains("a person says that it is not right")), "{:?}", rec.last);
+    s.state.learned.kinds.entry("draw".into()).or_default().good = 5;
+    s.wait(MIN);
+    assert_eq!((good(&s), s.active().len()), (5, 1), "the same verdict counts no second time, and the work begins again");
+}
+
+#[test]
+fn a_verdict_from_before_the_factory_teaches_nothing() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.item("A").kind = "draw".into();
+    s.state.learned.kinds.entry("draw".into()).or_default().good = 5;
+    let at = judge(&mut s, "A", false, "Too dark");
+    s.tick();
+    assert_eq!((s.state.learned.kinds["draw"].good, s.state.items["A"].verdict_ms), (5, at));
+}
+
+#[test]
+fn a_question_back_is_asked_one_time_and_its_answer_comes_back() {
+    let mut s = about_money_with_a_planner();
+    let id = s.facts.asks.list[0].id.clone();
+    s.facts.asks.ask_back(&id, "What does it cost?", &crate::todos::Actor::human(), s.clock.wall_ms).unwrap();
+    let planner = |s: &mut Sim| {
+        for _ in 0..300 {
+            s.wait(MIN);
+            if let Some(run) = s.active().into_iter().find(|r| s.state.runs[r].role == Role::Planner) {
+                return run;
+            }
+        }
+        panic!("the Planner does not read it");
+    };
+    let run = planner(&mut s);
+    assert!(s.state.runs[&run].whys.contains(&super::planner::PlanWhy::Question(format!("{id}#1"))));
+    let mut report = Report { result: Word::Done, ..Report::default() };
+    report.free.insert("answers".into(), serde_json::json!([{ "question": format!("{id}#1"), "text": "Two euros." }]));
+    s.end(&run, Outcome::Good, Some(report));
+    s.tick();
+    assert_eq!(s.facts.asks.list[0].back[0].answer, "Two euros.");
+    assert!(super::asks::is_open(&s.facts.asks.list[0]), "the question of the factory stays open");
+    // One without an answer is not asked for ever.
+    s.facts.asks.ask_back(&id, "Why?", &crate::todos::Actor::human(), s.clock.wall_ms).unwrap();
+    let run = planner(&mut s);
+    s.end(&run, Outcome::Good, Some(Report { result: Word::Done, ..Report::default() }));
+    s.wait(MIN);
+    assert!(s.facts.asks.list[0].back[1].answer.contains("gave no answer") && s.facts.asks.questions().is_empty());
 }
 
 #[test]

@@ -996,7 +996,7 @@ fn work_fields_round_trip() {
     // And the operations that carry them; as JSON.
     let id = || "DEC-001".to_owned();
     for op in [
-        TodoOp::Verdict { id: id(), verdict: VerdictKind::Good, comment: None },
+        TodoOp::Verdict { id: id(), verdict: VerdictKind::Good, comment: None, rev: None },
         TodoOp::SetLevel { id: id(), level: Level::Goal },
         TodoOp::KeepSteps { ids: vec![id()] },
         TodoOp::Candidates { labels: vec!["owner".into()] },

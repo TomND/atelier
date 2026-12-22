@@ -726,6 +726,12 @@ pub struct Todo {
 }
 
 impl Todo {
+    /// A person's *Good* or *Not right* is taken for it: a goal, a request,
+    /// or a step to show. The one rule for the book and for every page.
+    pub fn persons_verdict(&self) -> bool {
+        self.level.peoples() || self.lane == Some(Lane::Show)
+    }
+
     /// Checklist items done and in all.
     pub fn checked(&self) -> (usize, usize) {
         (self.checklist.iter().filter(|c| c.done).count(), self.checklist.len())
@@ -1240,7 +1246,7 @@ impl TodoBook {
     /// A person judges it when it is finished: a goal, a request, or a step
     /// to show (every todo of a book from before levels).
     pub fn judged(&self, todo: &Todo) -> bool {
-        todo.level.peoples() || todo.lane == Some(Lane::Show) || self.version < 2
+        todo.persons_verdict() || self.version < 2
     }
 
     /// In review, and a person judges it.

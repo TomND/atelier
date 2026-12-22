@@ -9,7 +9,7 @@ use canvas_host::server::Client;
 use canvas_model::todos::TodoBook;
 use canvas_model::works::{LinkView, Msg, Op};
 
-use super::{Shared, lock, sources, works, works_page};
+use super::{Shared, sources, works, works_page};
 use crate::protocol::ServiceMsg;
 use crate::works::host::View;
 use crate::works::input::{Around, Offer, PageInput, offer, rounds, there, watch_link};
@@ -56,13 +56,16 @@ pub(super) fn for_brief(shared: &Shared, key: &str, book: &TodoBook, now: u64) -
 pub(super) fn without_factory(shared: &Shared, input: &mut PageInput, unread: &str) {
     if !unread.is_empty() {
         // Perhaps it is connected: then there is nothing to connect.
-        input.unconnected = None;
+        (input.unconnected, input.needs_unknown) = (None, true);
         input.gaps.push(format!("Nobody can say whether this group has a factory: {}.", unread.trim_end_matches('.')));
     }
     let home = &shared.instance.home;
     match person::asks(home, &input.key) {
         Ok(asks) => input.asks = asks,
-        Err(why) => input.gaps.push(format!("The questions cannot be read: {why}")),
+        Err(why) => {
+            input.needs_unknown = true;
+            input.gaps.push(format!("The questions cannot be read: {why}"));
+        }
     }
     match person::read(home, &input.key) {
         Ok(person) => input.rounds = rounds(&person),
@@ -117,11 +120,11 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
             return true;
         }
         Ok(Way::Source { factory, need, rev, choice }) => {
-            let routing = lock(&shared.routing).clone();
+            let routing = works_page::routing_of(shared, client.id);
             if routing.groups.iter().any(|g| canvas_model::works::key(&routing.canvas, &g.id) == factory) {
                 sources::answer_on_page(shared, &routing.canvas, &need, rev, choice)
             } else {
-                Err("Another window opened another canvas, and the service works with that one now. Nothing was changed.".to_owned())
+                Err("That factory is not on the canvas of this window any more. Nothing was changed.".to_owned())
             }
         }
         Ok(Way::Refused(why)) => Err(why),
