@@ -6,6 +6,7 @@
 //! works, typed in when it is idle (the existing mailbox, never mid-turn),
 //! blocked while it cannot get them, each change reported in the inbox.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -141,19 +142,48 @@ pub(super) fn ended(shared: &Shared, routing: &Routing) -> Vec<String> {
     hub.registry.prs.iter().filter(|p| p.state.ended()).map(|p| p.key.clone()).collect()
 }
 
-/// Keys of the pull requests the monitor knows as merged, and as open or
-/// closed without a merge (the routed canvas's).
-pub(super) fn facts(shared: &Shared, routing: &Routing) -> (std::collections::BTreeSet<String>, std::collections::BTreeSet<String>) {
+/// A poll older than this says nothing about a pull request that was open
+/// or closed (it may have been merged or opened again since).
+const FRESH_MS: u64 = 60_000;
+
+/// Keys of pull requests by what is known about them; in none of the sets:
+/// nobody knows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct PrFacts {
+    pub merged: BTreeSet<String>,
+    /// Open, or closed without a merge.
+    pub unmerged: BTreeSet<String>,
+    /// Those of them that are closed.
+    pub closed: BTreeSet<String>,
+}
+
+/// What the monitor knows about the routed canvas's pull requests now.
+pub(super) fn facts(shared: &Shared, routing: &Routing, now: u64) -> PrFacts {
     if !crate::doc::valid_canvas_id(&routing.canvas) {
-        return Default::default();
+        return PrFacts::default();
     }
     let mut hub = lock(&shared.prs);
     hub.open(&shared.instance.home, &routing.canvas);
-    // Not polled yet: its state is only the default.
-    let known = hub.registry.prs.iter().filter(|p| p.state.ended() || p.monitor.polls > 0);
-    let (merged, unmerged): (Vec<_>, Vec<_>) = known.partition(|p| p.state == PrState::Merged);
-    let keys = |prs: Vec<&TrackedPr>| prs.into_iter().map(|p| p.key.clone()).collect();
-    (keys(merged), keys(unmerged))
+    facts_of(&hub.registry.prs, now)
+}
+
+/// A merge is for good; everything else only from a poll that just worked.
+fn facts_of(prs: &[TrackedPr], now: u64) -> PrFacts {
+    let mut out = PrFacts::default();
+    for pr in prs {
+        let fresh = pr.monitor.polls > 0 && pr.monitor.failures == 0 && now.saturating_sub(pr.monitor.last_ms) <= FRESH_MS;
+        match pr.state {
+            PrState::Merged => _ = out.merged.insert(pr.key.clone()),
+            _ if !fresh => {}
+            state => {
+                out.unmerged.insert(pr.key.clone());
+                if state.ended() {
+                    out.closed.insert(pr.key.clone());
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Handles a request (`atelier pr …`, or a window's button); answers
@@ -694,6 +724,29 @@ mod tests {
             passive: vec![PassiveSpec { key: "kw".into(), session_id: "w".into(), name: "PR coordinator".into(), canvas_wide: true, prs: Some(Default::default()), ..Default::default() }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn only_a_fresh_poll_says_that_a_pull_request_is_not_merged() {
+        let pr = |n: u32, state, polls, failures, last_ms| {
+            let mut pr = TrackedPr::new(PrRef::parse(&format!("https://github.com/o/r/pull/{n}")).unwrap(), Role::Owned, "s1", "", "", "you", 0);
+            pr.state = state;
+            (pr.monitor.polls, pr.monitor.failures, pr.monitor.last_ms) = (polls, failures, last_ms);
+            pr
+        };
+        let now = 10_000_000;
+        let prs = [
+            pr(1, PrState::Merged, 1, 0, 0),
+            pr(2, PrState::Active, 1, 0, now),
+            pr(3, PrState::Closed, 1, 0, now),
+            pr(4, PrState::Active, 1, 0, now - FRESH_MS - 1),
+            // Closed long ago: it may be open again, and nobody polls it.
+            pr(5, PrState::Closed, 1, 0, 0),
+            pr(6, PrState::Active, 0, 0, now),
+            pr(7, PrState::Active, 4, 1, now),
+        ];
+        let keys = |ns: &[u32]| ns.iter().map(|n| format!("github.com/o/r#{n}")).collect::<BTreeSet<_>>();
+        assert_eq!(facts_of(&prs, now), PrFacts { merged: keys(&[1]), unmerged: keys(&[2, 3]), closed: keys(&[3]) });
     }
 
     #[test]

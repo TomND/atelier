@@ -12,7 +12,7 @@ use canvas_model::prs::{PrRef, PrState};
 use canvas_model::todos::{ARCHIVE_DAYS, Actor, TodoBook};
 use serde_json::json;
 
-use super::super::prs::PollError;
+use super::super::prs::{PollError, PrFacts};
 use super::super::{Shared, lock, log};
 use super::Hub;
 use crate::bus::{Event, Routing};
@@ -50,12 +50,15 @@ pub(in crate::service) struct Upkeep {
     busy: bool,
     /// Answers "merged" whose todos were not all changed yet.
     merged: Vec<PrRef>,
+    /// Pull request key → closed without a merge (else open), as last answered.
+    seen: BTreeMap<String, bool>,
 }
 
 impl Upkeep {
     /// The pull requests to ask about now: of steps in review, not known by
-    /// the PR monitor (`known`: merged, not merged), at most 5 a minute.
-    pub(super) fn due(&mut self, book: &TodoBook, known: &(BTreeSet<String>, BTreeSet<String>), now: u64) -> Vec<PrRef> {
+    /// the PR monitor (`known`), at most 5 a minute. One that was closed is
+    /// asked about like an open one: it can be opened again.
+    pub(super) fn due(&mut self, book: &TodoBook, known: &PrFacts, now: u64) -> Vec<PrRef> {
         if now < self.rest_until {
             return Vec::new();
         }
@@ -68,7 +71,7 @@ impl Upkeep {
                 break;
             }
             let key = pr.key();
-            if known.0.contains(&key) || known.1.contains(&key) || self.asked.get(&key).is_some_and(|(next, _)| now < *next) {
+            if known.merged.contains(&key) || known.unmerged.contains(&key) || self.asked.get(&key).is_some_and(|(next, _)| now < *next) {
                 continue;
             }
             let failures = self.asked.get(&key).map_or(0, |(_, f)| *f);
@@ -83,6 +86,11 @@ impl Upkeep {
     /// → after 1, 2, 4 … 24 hours; no way to ask → nothing for an hour.
     pub(super) fn answered(&mut self, pr: &PrRef, state: &Result<PrState, PollError>, now: u64) {
         let failures = self.asked.get(&pr.key()).map_or(0, |(_, f)| *f);
+        match state {
+            Ok(PrState::Merged) => _ = self.seen.remove(&pr.key()),
+            Ok(state) => _ = self.seen.insert(pr.key(), state.ended()),
+            Err(_) => {}
+        }
         let next = match state {
             Ok(PrState::Merged) => {
                 if !self.merged.contains(pr) {
@@ -98,6 +106,15 @@ impl Upkeep {
             Err(PollError::Failed(_)) => (now + (HOUR << failures.min(5)).min(DAY), failures + 1),
         };
         self.asked.insert(pr.key(), next);
+    }
+
+    /// Adds the last answers to what the monitor knows (which is newer).
+    pub(super) fn add_to(&self, known: &mut PrFacts) {
+        for (key, closed) in &self.seen {
+            if !known.merged.contains(key) && known.unmerged.insert(key.clone()) && *closed {
+                known.closed.insert(key.clone());
+            }
+        }
     }
 
     /// The archive runs now (true once a day).
@@ -152,9 +169,10 @@ pub(in crate::service) fn tick(shared: &Arc<Shared>, routing: &Routing, now: u64
     if !crate::doc::valid_canvas_id(&routing.canvas) || !lock(&shared.todo_upkeep).pass(&routing.canvas, now) {
         return Vec::new();
     }
-    let known = super::super::prs::facts(shared, routing);
+    let known = super::super::prs::facts(shared, routing, now);
     let home = &shared.instance.home;
-    let (mut events, mut archived, mut ask) = (Vec::new(), None, Vec::new());
+    let (mut archived, mut ask) = (None, Vec::new());
+    let events;
     {
         // Always in this order: the upkeep's lock, then the book's.
         let mut upkeep = lock(&shared.todo_upkeep);
@@ -164,15 +182,13 @@ pub(in crate::service) fn tick(shared: &Arc<Shared>, routing: &Routing, now: u64
             return Vec::new();
         }
         let mut merged = std::mem::take(&mut upkeep.merged);
-        merged.extend(hub.book.awaited_prs().iter().filter_map(|l| PrRef::parse(l).ok()).filter(|pr| known.0.contains(&pr.key())));
-        let mut left = CHANGES;
-        for pr in merged {
-            let (sent, changed) = super::finish_merged_pr(&mut hub, home, routing, &pr, 0, now, left);
-            events.extend(sent);
-            left -= changed.min(left);
-            if left == 0 && !upkeep.merged.contains(&pr) {
-                upkeep.merged.push(pr);
-            }
+        merged.extend(hub.book.awaited_prs().iter().filter_map(|l| PrRef::parse(l).ok()).filter(|pr| known.merged.contains(&pr.key())));
+        let mut all = known.clone();
+        upkeep.add_to(&mut all);
+        let more;
+        (events, more) = super::follow_prs(&mut hub, home, routing, &merged, &all, (0, now), CHANGES);
+        if more {
+            upkeep.merged = merged;
         }
         if upkeep.archive_due(now) {
             archived = archive_pass(&mut hub, home, now, &|_| ARCHIVE_DAYS);
