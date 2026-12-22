@@ -1094,7 +1094,7 @@ fn play(seed: u64, ticks: u32) -> (u32, u32) {
 
 /// Seeds that broke a rule once, and what it was. A change of the dice changes
 /// their worlds: the sequence itself is the test in `sim_tests` that is named.
-const FOUND: [(u64, &str); 11] = [
+const FOUND: [(u64, &str); 12] = [
     (721, "live_work_has_its_one_more_place_also_when_a_todo_closes_in_that_moment (the judge was wrong)"),
     (1166, "an_old_question_that_is_still_open_never_stands_beside_the_new_one"),
     (1340, "an_old_question_that_is_still_open_never_stands_beside_the_new_one"),
@@ -1105,6 +1105,7 @@ const FOUND: [(u64, &str); 11] = [
     (23, "a_yes_that_a_person_takes_back_is_no_yes"),
     (611, "a_late_no_to_the_start_leaves_the_question_about_the_finished_work"),
     (530, "a_new_engine_does_not_ask_again_about_a_request_without_a_step"),
+    (2127, "a_request_that_comes_back_still_knows_that_it_has_no_step (it lost what it works on; the judge was wrong too)"),
     (1398, "a_yes_that_a_person_takes_back_is_no_yes"),
 ];
 
