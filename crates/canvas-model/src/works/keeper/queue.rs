@@ -77,6 +77,16 @@ data! {
         pub created_ms: u64,
         /// The step of a plan that made it: `<effect key>#<n>`, n from 1.
         pub made_by: String,
+        /// What a person said last about its result.
+        pub verdict: Option<Judged>,
+    }
+
+    /// *Good* or *Not right*, with the person's own words. They tell a worker
+    /// what to do better; they are never an approval.
+    pub struct Judged {
+        pub ms: u64,
+        pub good: bool,
+        pub words: String,
     }
 
     /// A step does not start until then.
@@ -173,6 +183,16 @@ data! {
         pub proofs: Vec<Proof>,
         /// Paused at a limit: the hold (program, number) that the sender knows.
         pub sender_told: Option<(String, u32)>,
+        /// The time of the last verdict of a person that was seen: each one
+        /// counts one time.
+        pub verdict_ms: u64,
+    }
+}
+
+impl WorkItem {
+    /// What the person said is not right, until the next verdict.
+    pub fn not_right_words(&self) -> Option<&str> {
+        self.verdict.as_ref().filter(|v| !v.good).map(|v| v.words.trim()).filter(|words| !words.is_empty())
     }
 }
 

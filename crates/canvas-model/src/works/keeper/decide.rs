@@ -164,7 +164,13 @@ impl<'a> Core<'a> {
         let open: BTreeSet<&str> = facts.items.iter().map(|i| i.id.as_str()).collect();
         let gone: Vec<String> = self.s.items.keys().filter(|id| !open.contains(id.as_str())).cloned().collect();
         for id in gone {
-            if let Some(rec) = self.s.items.remove(&id) {
+            if let Some(mut rec) = self.s.items.remove(&id) {
+                if let Some(item) = facts.judged.iter().find(|i| i.id == id)
+                    && let Some(said) = item.verdict.as_ref().filter(|v| v.ms > rec.verdict_ms)
+                {
+                    self.learn_from(&rec, item, said.good);
+                    rec.verdict_ms = said.ms;
+                }
                 let known = HandItem::of(&id, &rec, &self.s.asked);
                 if known.says_something() {
                     self.s.closed.insert(id.clone(), (self.s.seq, known));
@@ -178,6 +184,17 @@ impl<'a> Core<'a> {
             let closed = if new { self.s.closed.remove(&item.id) } else { None };
             let pending = self.s.items.get(&item.id).and_then(|r| r.finished.clone()).is_some_and(|key| self.s.waits_for(&key));
             let rec = self.s.items.entry(item.id.clone()).or_default();
+            // Closed as good, and now not right: that counts too.
+            let back = closed.as_ref().filter(|(_, known)| item.verdict.as_ref().is_some_and(|v| !v.good && v.ms > known.verdict_ms)).map(|(_, known)| ItemRec { hint: known.hint.clone().unwrap_or_default(), ..ItemRec::default() });
+            // A verdict from before this record is not new.
+            let said = item.verdict.as_ref().filter(|v| v.ms > rec.verdict_ms);
+            rec.verdict_ms = said.map_or(rec.verdict_ms, |v| v.ms);
+            let not_right = !new && said.is_some_and(|v| !v.good);
+            let judged = (not_right && rec.finished.is_some()).then(|| rec.clone());
+            if not_right {
+                // It never keeps a yes to a start.
+                rec.yes = None;
+            }
             if let Some(step) = planned {
                 (rec.settings, rec.hint, rec.not_before_ms) = (step.settings, step.hint, step.not_before_ms);
                 rec.suggested = step.lane;
@@ -192,12 +209,23 @@ impl<'a> Core<'a> {
             }
             // The book did what it was told, and the item is open: a person
             // opened it again, or it was "not right".
-            if rec.finished.is_some() && rec.finished_lane != Some(crate::works::Lane::Ask) && !pending && !item.in_review {
-                again(rec, item, facts, "the person opened it again");
+            if judged.is_some() || rec.finished.is_some() && rec.finished_lane != Some(crate::works::Lane::Ask) && !pending && !item.in_review {
+                // The person's own words have a place of their own in the prompt.
+                let why = if item.not_right { "a person says that it is not right" } else { "the person opened it again" };
+                again(rec, item, facts, why);
+            }
+            if let Some(before) = back {
+                self.learn(&super::ends::kind_of(&before, Some(item)), crate::works::Lane::Show, false);
+            }
+            if let Some(before) = judged {
+                // An end that is on its way to the todo book does not go there.
+                self.s.outbox.retain(|e| Some(&e.key) != before.finished.as_ref());
+                self.learn_from(&before, item, false);
             }
             if item.level != Level::Step {
                 continue;
             }
+            let Some(rec) = self.s.items.get_mut(&item.id) else { continue };
             let role = role_stage(facts, item);
             let fits = facts.file.stage(&rec.stage).is_some() && role.is_none_or(|r| r == rec.stage || facts.file.check_of(r) == Some(&rec.stage));
             if !fits {

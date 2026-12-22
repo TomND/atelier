@@ -48,6 +48,9 @@ struct Worker {
     reports: Vec<serde_json::Value>,
     /// Another one for each agent: the first own argument that has one here.
     of: std::collections::BTreeMap<String, serde_json::Value>,
+    /// A text, and the report when the prompt (the standard input) has it:
+    /// each one time, before the others. So a test sees what arrived.
+    said: Vec<(String, serde_json::Value)>,
     /// Reports "done" with the value of this variable in its line.
     report_env: Option<String>,
     /// Plays its part in any factory, and logs its start in this folder ([`crate::fake_part`]).
@@ -99,6 +102,16 @@ pub fn run(text: &str, args: &[String]) -> Result<()> {
         match std::env::var(name) {
             Ok(value) => writeln!(out, "{name}={value}")?,
             Err(_) => writeln!(out, "{name}")?,
+        }
+    }
+    if !worker.said.is_empty() {
+        let prompt = std::io::read_to_string(std::io::stdin())?;
+        for (n, (text, report)) in worker.said.iter().enumerate() {
+            let mark = format!("{}.said{n}", worker.append.as_deref().context("`said` needs `append`")?);
+            if prompt.contains(text.as_str()) && std::fs::File::create_new(mark).is_ok() {
+                std::fs::write(run_dir()?.join("report.json"), report.to_string())?;
+                return Ok(());
+            }
         }
     }
     if worker.print_stdin {

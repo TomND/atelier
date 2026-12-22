@@ -347,7 +347,7 @@ fn no_answer_is_said() {
     super::send::tick(&mut app, Instant::now() + Duration::from_secs(9));
     assert!(app.notice.is_none());
     super::send::tick(&mut app, Instant::now() + Duration::from_secs(11));
-    assert_eq!(told(&app), "The service did not answer. Look at the page before you send it again.");
+    assert_eq!(told(&app), "The service did not answer. Look at the page. The same thing sent again is done only one time.");
     assert!(ops(&sent).is_empty() && app.works.pending.is_empty() && app.works.tell.input.text == "Go");
 }
 

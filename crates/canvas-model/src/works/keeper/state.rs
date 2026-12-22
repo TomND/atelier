@@ -323,6 +323,8 @@ data! {
         pub refused: BTreeMap<String, String>,
         /// Kinds of events since the last tick.
         pub events: Vec<String>,
+        /// Todos that a person closed with a verdict in the last days.
+        pub judged: Vec<WorkItem>,
     }
 
     /// Something that somebody did in a window, with a command or a message.
@@ -423,6 +425,8 @@ pub enum What {
     StandingEnd { id: String, why: String },
     /// The ask with this key is taken back: nothing waits for it any more.
     Withdraw(String),
+    /// An agent answers what the person asked back ([`super::asks::Asks::questions`]).
+    AnswerBack { question: String, text: String },
 }
 
 impl Default for What {

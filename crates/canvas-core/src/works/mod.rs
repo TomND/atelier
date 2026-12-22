@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
 
 use canvas_model::todos::{TodoOp, VerdictKind};
-use canvas_model::works::{ControlAct, FactoryPage, LoopAct, NoteState, Op, PageTarget, TellKind, WorksPage, calm};
+use canvas_model::works::{ControlAct, FactoryPage, LoopAct, NoteState, Op, PageTarget, StandingAct, TellKind, WorksPage, calm};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
@@ -129,6 +129,9 @@ pub struct State {
     drafts: forms::Texts,
     /// Requests on their way (their ids).
     pub(crate) pending: BTreeMap<String, send::Pending>,
+    /// Operations without an answer yet: request → the operation. They stay
+    /// after the wait, so that the same one goes out with the same id.
+    pub(crate) unanswered: BTreeMap<String, String>,
     /// The page changed places under the person's hand, then.
     pub(crate) moved: Option<Instant>,
     /// Notes that go with the answers to asks (by ask).
@@ -258,6 +261,11 @@ pub enum Action {
     StopNow(bool),
     /// An operation that a dialog confirmed.
     Send(Op),
+    /// Lets the factory do something without asking for some days: a dialog
+    /// says all of it first.
+    Grant { need: String, rev: u64, days: u64 },
+    /// Ends a standing approval, or declines one (its id).
+    EndStanding(String),
     /// Copies an example factory into the folder of a group, after a question.
     Example { group: String, id: String },
 }
@@ -269,7 +277,7 @@ impl Action {
         use Action::*;
         matches!(
             self,
-            Answer { .. } | AskBack(_) | NeedNote(_) | Reopen(_) | Propose { .. } | Good(_) | NotRight(_) | EndRound(_) | Undo(_) | Loop { .. } | LoopFeedback(_) | PinTile { .. } | Control(_) | StopNow(_) | Send(_)
+            Answer { .. } | AskBack(_) | NeedNote(_) | Reopen(_) | Propose { .. } | Good(_) | NotRight(_) | EndRound(_) | Undo(_) | Loop { .. } | LoopFeedback(_) | PinTile { .. } | Control(_) | StopNow(_) | Send(_) | Grant { .. } | EndStanding(_)
         )
     }
 }
@@ -396,13 +404,14 @@ pub fn run(app: &mut App, action: Action) {
         }
         Action::Good(todo) => {
             if ready(app) {
-                data::send_todo(app, &factory, &todo, TodoOp::Verdict { id: todo.clone(), verdict: VerdictKind::Good, comment: None });
+                data::send_todo(app, &factory, &todo, TodoOp::Verdict { id: todo.clone(), verdict: VerdictKind::Good, comment: None, rev: data::current(app).and_then(|p| rev_of(p, &todo)) });
             }
         }
         Action::NotRight(todo) => {
             if ready(app) {
                 let title = data::current(app).map(|p| title_of(p, &todo)).unwrap_or_default();
-                form(app, forms::Form::not_right(&todo, &title));
+                let rev = data::current(app).and_then(|p| rev_of(p, &todo));
+                form(app, forms::Form { rev, ..forms::Form::not_right(&todo, &title) });
             }
         }
         Action::StartRound => {
@@ -443,6 +452,12 @@ pub fn run(app: &mut App, action: Action) {
         Action::StopNow(sure) => health::stop_now(app, sure),
         Action::Send(op) => {
             data::send(app, op);
+        }
+        Action::Grant { need, rev, days } => needs::grant(app, &need, rev, days),
+        Action::EndStanding(id) => {
+            if ready(app) {
+                data::send(app, Op::Standing { factory, id, act: StandingAct::End });
+            }
         }
         Action::Example { group, id } => examples::ask(app, group, id),
     }
@@ -508,6 +523,14 @@ fn ready(app: &mut App) -> bool {
 fn title_of(page: &FactoryPage, todo: &str) -> String {
     let note = page.rounds.iter().flat_map(|r| &r.notes).find(|n| n.todo == todo).map(|n| &n.words);
     note.or_else(|| page.ready.iter().find(|r| r.id == todo).map(|r| &r.title)).or_else(|| page.needs.iter().find(|n| n.todo == todo).map(|n| &n.title)).cloned().unwrap_or_default()
+}
+
+/// The todo as this page shows it: a verdict is for that, not for a later one.
+pub(crate) fn rev_of(page: &FactoryPage, todo: &str) -> Option<u64> {
+    let note = page.rounds.iter().flat_map(|r| &r.notes).find(|n| n.todo == todo).map(|n| n.rev);
+    let ready = || page.ready.iter().find(|r| r.id == todo).map(|r| r.rev);
+    let need = || page.needs.iter().find(|n| n.todo == todo && n.kind == canvas_model::works::NeedKind::Review).map(|n| n.rev);
+    note.or_else(ready).or_else(need).filter(|rev| *rev > 0)
 }
 
 fn note_facts(app: &mut App, id: &str) {

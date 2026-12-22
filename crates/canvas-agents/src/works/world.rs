@@ -332,6 +332,7 @@ impl World {
         Ok(Facts {
             passed,
             live_request: book::live_request(&todos, &items),
+            judged: book::judged(&todos, &self.reg.group, clock.wall_ms),
             items,
             waits: now.waits,
             approved: approval.is_some(),
@@ -917,6 +918,7 @@ impl Hands for World {
             },
             What::Withdraw(of) => stored(self.asks.change(Some(key), |asks| asks.keepers(of).map(|ask| ask.id.clone()).map(|id| asks.withdraw(&id, &me))).map(drop)),
             What::Taken(taken) => stored(self.asks.change(Some(key), |asks| asks.apply(taken, now)).map(drop)),
+            What::AnswerBack { question, text } => stored(self.asks.change(Some(key), |asks| asks.answer_back(question, text, now)).map(drop)),
             What::StandingLog(line) => stored(self.log_use(key, line)),
             What::StandingEnd { id, why } => stored(self.standing(key, |list| standing::end(list, id, why, now))),
             What::Alert { kind, text, .. } => {

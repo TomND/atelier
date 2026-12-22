@@ -73,6 +73,8 @@ pub struct Form {
     pub focus: usize,
     pub yes: &'static str,
     pub error: Option<String>,
+    /// The todo as it was when this opened, for a verdict.
+    pub rev: Option<u64>,
 }
 
 fn entry(label: &'static str, hint: &'static str, text: &str) -> Field {
@@ -81,7 +83,7 @@ fn entry(label: &'static str, hint: &'static str, text: &str) -> Field {
 
 impl Form {
     fn new(what: What, title: &str, text: &str, fields: Vec<Field>, yes: &'static str) -> Form {
-        Form { what, factory: String::new(), title: title.into(), text: text.into(), fields, focus: 0, yes, error: None }
+        Form { what, factory: String::new(), title: title.into(), text: text.into(), fields, focus: 0, yes, error: None, rev: None }
     }
 
     pub fn not_right(todo: &str, title: &str) -> Form {
@@ -141,6 +143,11 @@ pub(crate) fn unconnected<'a>(app: &'a App, group: &str) -> Option<&'a Unconnect
     app.works.page.as_ref()?.unconnected.iter().find(|u| u.group == group)
 }
 
+/// The factory that a group has already.
+fn factory_of(app: &App, group: &str) -> Option<String> {
+    app.works.page.as_ref()?.factories.iter().find(|f| f.group == group && f.source != canvas_model::works::PageSource::Group).map(|f| f.id.clone())
+}
+
 /// All of what is approved: nothing in it is cut.
 fn connect_lines(file: &Unconnected, width: usize) -> Vec<(String, Style)> {
     let mut lines: Vec<(String, Style)> = Vec::new();
@@ -178,11 +185,10 @@ fn approve(app: &mut App, dialog: &Connect) -> Outcome {
         app.notify("Read the list to its end first.", false);
         return Outcome::Keep;
     }
-    let known = app.works.page.as_ref().and_then(|p| p.factories.iter().find(|f| f.group == dialog.group && f.source != canvas_model::works::PageSource::Group)).map(|f| f.id.clone());
-    let op = match known {
-        // It runs already: only its new parts are approved.
-        Some(factory) if !file.difference.is_empty() => Op::Approve { factory, fingerprint: file.fingerprint.clone() },
-        _ => Op::Connect { group: dialog.group.clone(), fingerprint: file.fingerprint.clone() },
+    let op = match factory_of(app, &dialog.group) {
+        // It is connected already, whatever changed in its file.
+        Some(factory) => Op::Approve { factory, fingerprint: file.fingerprint.clone() },
+        None => Op::Connect { group: dialog.group.clone(), fingerprint: file.fingerprint.clone() },
     };
     if data::send(app, op) { Outcome::Close } else { Outcome::Keep }
 }
@@ -218,7 +224,7 @@ fn submit(app: &mut App, form: &mut Form) -> Outcome {
             }
             true
         }
-        What::NotRight(todo) => data::send_todo(app, &factory, todo, TodoOp::Verdict { id: todo.clone(), verdict: VerdictKind::NotRight, comment: Some(first) }),
+        What::NotRight(todo) => data::send_todo(app, &factory, todo, TodoOp::Verdict { id: todo.clone(), verdict: VerdictKind::NotRight, comment: Some(first), rev: form.rev }),
         What::AskBack(need) => data::send(app, Op::AskBack { factory, need: need.clone(), text: first }),
         What::LoopFeedback(id) => data::send(app, Op::LoopFeedback { factory, id: id.clone(), text: first }),
         What::Note(round) => {
@@ -261,6 +267,10 @@ pub(super) fn give_back(app: &mut App, pending: &super::send::Pending, why: &str
         _ => return,
     };
     form.factory = pending.factory.clone();
+    if let What::NotRight(todo) = &form.what {
+        // The person reads the todo of now before the words go out again.
+        form.rev = app.works.factory(&form.factory).and_then(|page| super::rev_of(page, todo));
+    }
     form.error = Some(if why.is_empty() { "The service refused it.".into() } else { why.to_owned() });
     app.works.kept.push(form);
     show_kept(app);

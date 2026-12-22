@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::todos::Actor;
-use crate::works::{Ask, AskAnswer, NewAsk, Stake};
+use crate::works::{Ask, AskAnswer, AskBack, NewAsk, Stake};
 
 use super::lanes::{LaneHint, Seen, hard_limit};
 use super::standing::Standing;
@@ -14,6 +14,8 @@ use super::{Clock, KEEPER, KEEPER_KEYS, MIN, is_person};
 pub const MIN_DEFAULT_MS: u64 = 30 * MIN;
 /// Answered and withdrawn asks that are kept.
 const MAX_ANSWERED: usize = 200;
+/// Questions back about one ask.
+const MAX_BACK: usize = 10;
 /// Things that only a person decides, however long it takes (`NewAsk::about`,
 /// alone or before a `:`).
 const NEVER: [&str; 7] = ["trust", "standing", "freedom", "lane", "money", "rights", "rules"];
@@ -116,7 +118,7 @@ impl Asks {
         }
         self.next += 1;
         let id = format!("q{}", self.next);
-        self.list.push(Ask { id: id.clone(), rev: 1, new, by, at_ms: clock.wall_ms, times: 1, answer: None, withdrawn: false });
+        self.list.push(Ask { id: id.clone(), rev: 1, new, by, at_ms: clock.wall_ms, times: 1, answer: None, withdrawn: false, back: Vec::new() });
         self.prune();
         Ok(id)
     }
@@ -151,6 +153,34 @@ impl Asks {
         ask.answer = Some(answer.clone());
         self.prune();
         Ok(answer)
+    }
+
+    /// The person asks something about an open ask. It stays open, and its
+    /// text is the same: an answer that is on its way still fits.
+    pub fn ask_back(&mut self, id: &str, text: &str, by: &Actor, now_ms: u64) -> Result<(), String> {
+        if !is_person(by) {
+            return Err("only a person asks back".into());
+        }
+        let ask = self.open_mut(id)?;
+        if ask.back.len() >= MAX_BACK {
+            return Err(format!("{MAX_BACK} questions about it are enough: answer it, or say what you need in a note"));
+        }
+        ask.back.push(AskBack { text: super::cut(text, 1_000), at_ms: now_ms, ..AskBack::default() });
+        Ok(())
+    }
+
+    /// What the person asked back about open asks, and nobody answered:
+    /// (`<ask>#<n>`, the ask, the question).
+    pub fn questions(&self) -> Vec<(String, &Ask, &AskBack)> {
+        self.list.iter().filter(|a| is_open(a)).flat_map(|ask| ask.back.iter().enumerate().filter(|(_, b)| b.answered_ms == 0).map(move |(n, b)| (format!("{}#{}", ask.id, n + 1), ask, b))).collect()
+    }
+
+    /// Writes what an agent said to one question; `false`: nobody waits for it.
+    pub fn answer_back(&mut self, question: &str, text: &str, now_ms: u64) -> bool {
+        let Some((id, n)) = question.split_once('#').and_then(|(id, n)| Some((id, n.parse::<usize>().ok()?.checked_sub(1)?))) else { return false };
+        let Some(one) = self.list.iter_mut().find(|a| a.id == id).and_then(|a| a.back.get_mut(n)).filter(|b| b.answered_ms == 0) else { return false };
+        (one.answer, one.answered_ms) = (super::cut(text, 1_000), now_ms.max(1));
+        true
     }
 
     /// The asker takes it back.

@@ -846,6 +846,26 @@ pub(super) fn window_op(hub: &mut Hub, home: &Path, routing: &Routing, value: &s
     (outcome.result.err().map(|why| format!("Todo change refused: {why}")), outcome.events)
 }
 
+/// As [`window_op`], for a window that shows another canvas than the one that
+/// was opened last: its own book gets the change.
+fn window_op_elsewhere(shared: &Shared, routing: &Routing, value: &serde_json::Value, now: u64) -> (Option<String>, Vec<Event>) {
+    let op = match serde_json::from_value::<TodoOp>(value["op"].clone()) {
+        Ok(op) => op,
+        Err(error) => return (Some(format!("Todo change not understood by the service ({error}): restart the service after updating Atelier")), Vec::new()),
+    };
+    let me = Actor::human();
+    let op = resolve_groups(routing, op);
+    let ctx = Ctx { now, groups: group_names(routing), live: Some(live_sessions(shared, routing)), sessions: session_names(routing), facts: facts_for(shared, routing, Some(&op), false), ..Default::default() };
+    let made = with_book(shared, &routing.canvas, |book| {
+        let applied = book.apply(op, &me, &ctx)?;
+        Ok(applied.events.iter().map(|event| Event { canvas: routing.canvas.clone(), ..bus_event(book, routing, &me, event, 0) }).collect::<Vec<_>>())
+    });
+    match made {
+        Ok(events) => (None, events),
+        Err(why) => (Some(format!("Todo change refused: {why}")), Vec::new()),
+    }
+}
+
 /// A window's todo action (false: `value` is none). Applied now, not on
 /// the bus loop's next pass; every window gets the new book at once, and a
 /// refusal goes back to the window that asked (with the book as it is, so
@@ -855,9 +875,23 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
         return false;
     }
     let routing = lock(&shared.routing).clone();
-    let live = live_sessions(shared, &routing);
-    let facts = facts_for(shared, &routing, serde_json::from_value(value["op"].clone()).ok().as_ref(), false);
-    let (refused, events) = window_op(&mut lock(&shared.todos), &shared.instance.home, &routing, value, Some(live), facts, now_ms());
+    let own = super::works_page::routing_of(shared, client.id);
+    // A page that shows a canvas can change its book, also when another one was
+    // opened last. The todo panel shows the last one only, and names no request.
+    let asked = value["request"].as_str().filter(|r| !r.is_empty());
+    let (refused, events) = if asked.is_some() && own.canvas != routing.canvas && value["canvas"].as_str() == Some(own.canvas.as_str()) && crate::doc::valid_canvas_id(&own.canvas) {
+        window_op_elsewhere(shared, &own, value, now_ms())
+    } else {
+        let live = live_sessions(shared, &routing);
+        let facts = facts_for(shared, &routing, serde_json::from_value(value["op"].clone()).ok().as_ref(), false);
+        window_op(&mut lock(&shared.todos), &shared.instance.home, &routing, value, Some(live), facts, now_ms())
+    };
+    // The Factory page waits for the answer to exactly this change.
+    if let Some(request) = asked {
+        let said = canvas_model::works::Msg::Answer { request: request.to_owned(), ok: refused.is_none(), message: refused.clone().unwrap_or_default() };
+        client.send(ServiceMsg::Works { json: serde_json::to_string(&said).unwrap_or_default() });
+        super::works_page::wake(shared);
+    }
     // Written after the lock is released (R2-C-02); the window is told when it could not be (R3-B-03).
     let errors = flush(shared);
     for error in &errors {
@@ -870,7 +904,9 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     match refused {
         Some(notice) => {
             log(&shared.instance, &format!("todo {} from a window: {notice}", value["op"]["op"].as_str().unwrap_or("?")));
-            client.send(ServiceMsg::Error { id: None, message: notice });
+            if asked.is_none() {
+                client.send(ServiceMsg::Error { id: None, message: notice });
+            }
             super::passive::send_snapshot_now(shared, Some(client.as_ref()));
         }
         None => super::passive::send_snapshot_now(shared, None),
@@ -1971,7 +2007,7 @@ mod tests {
         let (home, routing, mut hub) = in_review(&[Level::Request, Level::Step], "https://github.com/o/r/pull/4");
         let you = |hub: &mut Hub, op| applied(hub, &home, &routing, op, &Actor::human(), Run { now: NOW, ..Default::default() }).result.unwrap();
         finish_merged(&mut hub, &home, &routing, &merge_of(4), &PrFacts::default(), NOW);
-        you(&mut hub, TodoOp::Verdict { id: "DEC-001".into(), verdict: todos::VerdictKind::NotRight, comment: Some("Too dark".into()) });
+        you(&mut hub, TodoOp::Verdict { id: "DEC-001".into(), verdict: todos::VerdictKind::NotRight, comment: Some("Too dark".into()), rev: None });
         you(&mut hub, TodoOp::Reopen { id: "DEC-002".into() });
         for id in ["DEC-001", "DEC-002"] {
             you(&mut hub, TodoOp::Move { id: id.into(), status: Some(Status::InProgress), board: None, after: None, before: None, rank: None });

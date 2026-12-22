@@ -362,6 +362,9 @@ pub enum TodoOp {
         verdict: VerdictKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         comment: Option<String>,
+        /// The todo as the person saw it: another one is refused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<u64>,
     },
     SetLevel {
         id: String,

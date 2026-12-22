@@ -93,6 +93,21 @@ pub struct Ask {
     /// The asker took it back.
     #[serde(skip_serializing_if = "super::is_default")]
     pub withdrawn: bool,
+    /// What the person asked back, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub back: Vec<AskBack>,
+}
+
+/// A question of the person about an ask, and what an agent said to it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AskBack {
+    pub text: String,
+    pub at_ms: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub answer: String,
+    #[serde(skip_serializing_if = "super::is_default")]
+    pub answered_ms: u64,
 }
 
 impl NewAsk {

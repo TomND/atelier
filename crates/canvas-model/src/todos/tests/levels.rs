@@ -177,7 +177,7 @@ fn a_step_closes_with_proof_only() {
 fn a_verdict_is_the_persons() {
     let mut book = book();
     add(&mut book, at(Level::Request, "R", None), &you()).unwrap();
-    let verdict = |verdict, comment: Option<&str>| TodoOp::Verdict { id: "DEC-001".into(), verdict, comment: comment.map(str::to_owned) };
+    let verdict = |verdict, comment: Option<&str>| TodoOp::Verdict { id: "DEC-001".into(), verdict, comment: comment.map(str::to_owned), rev: None };
     for actor in [agent("s1"), bot()] {
         assert!(book.apply(verdict(VerdictKind::Good, None), &actor, &ctx()).is_err());
     }
@@ -193,6 +193,24 @@ fn a_verdict_is_the_persons() {
     assert_eq!(status(&gone, "DEC-001"), Status::Todo, "nobody works on it");
     book.apply(verdict(VerdictKind::Good, None), &you(), &ctx()).unwrap();
     assert_eq!((status(&book, "DEC-001"), book.todo("DEC-001").unwrap().verdict.as_ref().unwrap().kind), (Status::Done, VerdictKind::Good));
+}
+
+#[test]
+fn a_verdict_is_for_the_todo_that_the_person_saw() {
+    let mut book = book();
+    add(&mut book, at(Level::Request, "R", None), &you()).unwrap();
+    let seen = book.todo("DEC-001").unwrap().rev;
+    book.apply(TodoOp::Submit { id: "DEC-001".into(), pr: None, summary: None }, &agent("s1"), &ctx()).unwrap();
+    let now = book.todo("DEC-001").unwrap().rev;
+    assert_ne!(seen, now);
+    for (verdict, comment) in [(VerdictKind::Good, None), (VerdictKind::NotRight, Some("Too dark".to_owned()))] {
+        let op = |rev| TodoOp::Verdict { id: "DEC-001".into(), verdict, comment: comment.clone(), rev };
+        let before = book.clone();
+        assert!(book.apply(op(Some(seen)), &you(), &ctx()).unwrap_err().contains("changed after you saw it"));
+        assert_eq!(book, before);
+        book.clone().apply(op(Some(now)), &you(), &ctx()).unwrap();
+        book.clone().apply(op(None), &you(), &ctx()).unwrap();
+    }
 }
 
 #[test]
@@ -360,8 +378,8 @@ fn no_operation_lets_others_touch_the_peoples_list() {
             TodoOp::Cancel { id: id(n), reason: Some("x".into()), resolution: None },
             TodoOp::Reopen { id: id(n) },
             TodoOp::Delete { id: id(n) },
-            TodoOp::Verdict { id: id(n), verdict: VerdictKind::Good, comment: None },
-            TodoOp::Verdict { id: id(n), verdict: VerdictKind::NotRight, comment: Some("x".into()) },
+            TodoOp::Verdict { id: id(n), verdict: VerdictKind::Good, comment: None, rev: None },
+            TodoOp::Verdict { id: id(n), verdict: VerdictKind::NotRight, comment: Some("x".into()), rev: None },
             TodoOp::SetLevel { id: id(n), level: Level::Step },
             TodoOp::NotNow { id: id(n), until_ms: NOW + 1 },
             mv(n, Some(Status::Done)),
@@ -395,7 +413,7 @@ fn no_operation_lets_others_touch_the_peoples_list() {
     // The person may, from a window and with --as-me.
     for via in [Via::Window, Via::Command { as_me: true }] {
         let mut book = start.clone();
-        book.apply(TodoOp::Verdict { id: id(2), verdict: VerdictKind::Good, comment: None }, &you(), &Ctx { via, ..ctx() }).unwrap();
+        book.apply(TodoOp::Verdict { id: id(2), verdict: VerdictKind::Good, comment: None, rev: None }, &you(), &Ctx { via, ..ctx() }).unwrap();
         book.apply(TodoOp::Accept { id: id(4), status: None }, &you(), &Ctx { via, ..ctx() }).unwrap();
     }
 }

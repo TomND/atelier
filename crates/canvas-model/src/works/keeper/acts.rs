@@ -134,7 +134,15 @@ impl Core<'_> {
         }
     }
 
-    fn learn(&mut self, kind: &str, lane: Lane, good: bool) {
+    /// A verdict about the finished work of `rec`, from the todo book.
+    pub(super) fn learn_from(&mut self, rec: &queue::ItemRec, item: &queue::WorkItem, good: bool) {
+        // Without a result of the factory it says nothing about its work.
+        if rec.finished.is_some() {
+            self.learn(&kind_of(rec, Some(item)), rec.finished_lane.unwrap_or(Lane::Show), good);
+        }
+    }
+
+    pub(super) fn learn(&mut self, kind: &str, lane: Lane, good: bool) {
         if let Some(Offer { kind, from, to }) = self.s.learned.answer(kind, lane, good) {
             let word = |lane: Lane| match lane {
                 Lane::Do => "done without you",

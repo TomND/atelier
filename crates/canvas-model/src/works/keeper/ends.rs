@@ -59,6 +59,11 @@ impl Core<'_> {
         if (run.yes.is_some() || run.standing.is_some()) && matches!(run.kill, Some(Why::NoYes | Why::Closed)) {
             self.tell_what_it_did(id, &run, &outcome, report);
         }
+        if outcome == Outcome::Good
+            && let Some(report) = report
+        {
+            self.answers_back(&run, report);
+        }
         match run.role {
             Role::Probe => {}
             Role::Planner if never_came(&run) => {
@@ -81,6 +86,21 @@ impl Core<'_> {
                 }
                 let ran = now.saturating_sub(run.started_active);
                 self.item_end(&item, id, &run, outcome, report, flags, started, ran);
+            }
+        }
+    }
+
+    /// What it says to the questions that the person asked back.
+    fn answers_back(&mut self, run: &RunRec, report: &Report) {
+        let facts = self.f;
+        let said = report.answers();
+        for (id, ask, _) in facts.asks.questions() {
+            let asked = run.whys.contains(&PlanWhy::Question(id.clone()));
+            let may = run.role == Role::Planner || run.role == Role::Maker && !ask.new.todo.is_empty() && run.item.as_ref() == Some(&ask.new.todo);
+            let text = said.iter().find(|(of, _)| may && *of == id).map(|(_, text)| text.clone());
+            // Asked one time: the person sees that there is no answer.
+            if let Some(text) = text.or_else(|| (asked && report.result != Word::Failed).then(|| "The Planner read your question and gave no answer.".to_owned())) {
+                self.effect(&format!("back:{id}"), What::AnswerBack { question: id, text });
             }
         }
     }

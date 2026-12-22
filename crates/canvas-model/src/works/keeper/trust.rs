@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256};
 
+use crate::reports::show_exact;
 use crate::works::LoopRun;
 
 use super::file::inside;
@@ -223,8 +224,32 @@ fn fields(part: &TrustPart) -> BTreeMap<&str, &str> {
     part.fields.iter().filter_map(|f| f.split_once(' ')).filter(|(key, _)| *key != "file" || part.what.starts_with("control ")).collect()
 }
 
-/// One readable line for each change.
+/// A part as a person reads it. Only here hidden characters are marked: the
+/// part itself, and its fingerprint, stay as they are.
+pub fn readable(part: &TrustPart) -> String {
+    show_exact(&format!("{}: {}", part.what, part.fields.join(" · ")))
+}
+
+/// One readable line for each change. With another fingerprint there is at
+/// least one line, also when only the order is another one.
 pub fn difference(old: &[TrustPart], new: &[TrustPart]) -> Vec<String> {
+    let mut lines = changes(old, new);
+    if lines.is_empty() && old != new {
+        let sorted = |parts: &[TrustPart]| {
+            let mut all: Vec<(String, Vec<String>)> = parts.iter().map(|p| (p.what.clone(), p.fields.clone())).collect();
+            all.iter_mut().for_each(|(_, fields)| fields.sort());
+            all.sort();
+            all
+        };
+        let place = |n: usize| old.get(n).map(|p| &p.what) != new.get(n).map(|p| &p.what);
+        let moved: Vec<&str> = new.iter().enumerate().filter(|(n, _)| place(*n)).map(|(_, p)| p.what.as_str()).collect();
+        let now = if moved.is_empty() { String::new() } else { format!(" Now: {}.", moved.join(", ")) };
+        lines.push(if sorted(old) == sorted(new) { format!("Only the order changed.{now}") } else { "Something changed that this list cannot name: read all of it.".into() });
+    }
+    lines.iter().map(|line| show_exact(line)).collect()
+}
+
+fn changes(old: &[TrustPart], new: &[TrustPart]) -> Vec<String> {
     let mut lines = Vec::new();
     let find = |parts: &[TrustPart], what: &str| parts.iter().find(|p| p.what == what).cloned();
     for part in new {
@@ -401,6 +426,32 @@ mod tests {
 
     fn print(file: &EngineFile) -> String {
         fingerprint(&parts(file, &BTreeMap::new()))
+    }
+
+    #[test]
+    fn a_changed_order_has_a_line() {
+        let part = |what: &str| TrustPart { what: what.into(), fields: vec!["program a".into(), "file x 1".into()] };
+        let (old, new) = ([part("agent w"), part("loop a"), part("loop b")], [part("agent w"), part("loop b"), part("loop a")]);
+        assert_ne!(fingerprint(&old), fingerprint(&new));
+        assert_eq!(difference(&old, &new), ["Only the order changed. Now: loop b, loop a."]);
+        assert!(difference(&old, &old).is_empty());
+        // The same names, and a field that is there two times.
+        let twice = [TrustPart { fields: vec!["name a".into(), "name a".into()], ..part("control c") }];
+        let once = [TrustPart { fields: vec!["name a".into()], ..part("control c") }];
+        assert_eq!(difference(&once, &twice), ["Something changed that this list cannot name: read all of it."]);
+        // The order of arguments is a change of its own.
+        let args = |args: &str| [TrustPart { what: "agent w".into(), fields: vec![format!("args {args}")] }];
+        assert_eq!(difference(&args("[a, b]"), &args("[b, a]")), ["agent w: args [a, b] → [b, a]"]);
+    }
+
+    #[test]
+    fn what_a_person_does_not_see_is_marked_in_the_approval() {
+        let hidden = TrustPart { what: "agent w\u{200b}".into(), fields: vec![format!("args {}", list(&["rm\u{202e}txt".into(), "a  b".into(), "c\u{a0}d".into(), "é".into()]))] };
+        let line = readable(&hidden);
+        assert_eq!(line, r#"agent w\u{200b}: args ["rm\u{202e}txt", "a \u{20}b", "c\u{a0}d", "é"]"#);
+        assert_eq!(difference(&[], std::slice::from_ref(&hidden)).len(), 1);
+        assert!(difference(&[], std::slice::from_ref(&hidden))[0].contains(r"\u{202e}"));
+        assert_eq!(hidden.fields[0], "args [\"rm\u{202e}txt\", \"a  b\", \"c\u{a0}d\", \"é\"]", "the part keeps its characters: old approvals stay good");
     }
 
     #[test]

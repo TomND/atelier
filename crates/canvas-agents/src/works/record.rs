@@ -113,7 +113,7 @@ fn dids(before: &KeeperState, after: &KeeperState, actions: &[Action], told: &mu
                     What::Steps { steps, by, .. } => all.extend(steps.iter().map(|step| one("step", &format!("{} by {by}", step.title)))),
                     What::StandingEnd { id, .. } => all.push(one("standing_end", id)),
                     // They follow from the others.
-                    What::Taken(_) | What::LoopEvent { .. } | What::StandingLog(_) | What::TellSender { .. } | What::Withdraw(_) => {}
+                    What::Taken(_) | What::LoopEvent { .. } | What::StandingLog(_) | What::TellSender { .. } | What::Withdraw(_) | What::AnswerBack { .. } => {}
                 }
             }
             Action::Apply(_) => {}

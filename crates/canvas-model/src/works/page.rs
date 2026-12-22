@@ -110,6 +110,9 @@ data! {
         pub emergency: bool,
         pub standing: Vec<StandingView>,
         pub resources: Vec<ResourceView>,
+        /// Something that can need the person could not be read (the todo book
+        /// too): `needs` is not all.
+        pub needs_unknown: bool,
     }
 
     /// A standing approval: an action allowed until a time.
@@ -124,6 +127,8 @@ data! {
         pub until_ms: u64,
         pub uses: u32,
         pub last_ms: u64,
+        /// How often it may be used on one day (0: not known).
+        pub per_day: u32,
     }
 
     /// Something only one can use at a time.
@@ -212,6 +217,8 @@ data! {
         pub stakes: Vec<Stake>,
         /// It takes one of its choices only: no note, no question back.
         pub choices_only: bool,
+        /// What the person asked back, and what an agent said to it.
+        pub talk: Vec<String>,
     }
 
     pub struct AnsweredView {
@@ -466,6 +473,8 @@ words! {
         Review,
         Message,
         Loop,
+        /// An action that the factory wants to do without asking.
+        Standing,
     }
 
     pub enum TileKind {
