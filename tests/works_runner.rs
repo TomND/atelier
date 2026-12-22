@@ -1,0 +1,385 @@
+//! Real runners with real workers (`src/fake_worker.rs`) in temporary homes:
+//! what starts, what survives, and what ends with a run.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use canvas_agents::works::spawn::{self, Claim, RunSpec};
+use canvas_model::works::keeper::spec::Program;
+use canvas_model::works::keeper::state::{Outcome, RunFact};
+use canvas_sys::process;
+use serde_json::{Value, json};
+
+const EXE: &str = env!("CARGO_BIN_EXE_atelier");
+
+/// A process that a test saw: ended at the test's end, and only it.
+#[derive(Clone, Debug)]
+struct Seen {
+    pid: u32,
+    identity: String,
+}
+
+impl Seen {
+    fn runs(&self) -> bool {
+        process::is(self.pid, &self.identity)
+    }
+}
+
+struct Sandbox {
+    root: PathBuf,
+    runs: PathBuf,
+    claude: PathBuf,
+    daemon: PathBuf,
+    seen: std::cell::RefCell<Vec<Seen>>,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!("cc-works-run-{}", uuid::Uuid::new_v4()));
+        let (bin, runs) = (root.join("bin"), root.join("home").join("works").join("paint-app-1").join("runs"));
+        for dir in [&bin, &runs, &root.join("work")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let copy = |name: &str| {
+            let path = bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            if std::fs::hard_link(EXE, &path).is_err() {
+                std::fs::copy(EXE, &path).unwrap();
+            }
+            path
+        };
+        Sandbox { claude: copy("claude"), daemon: copy("paintd"), root, runs, seen: Default::default() }
+    }
+
+    fn spec(&self, dir: &Path, worker: Value) -> RunSpec {
+        RunSpec {
+            id: dir.file_name().unwrap().to_string_lossy().into_owned(),
+            program: self.claude.display().to_string(),
+            args: ["-p", "Read prompt.md in the run folder."].map(str::to_owned).to_vec(),
+            cwd: self.root.join("work").display().to_string(),
+            env: vec![("ATELIER_FAKE_COPILOT".into(), "1".into()), ("ATELIER_FAKE_WORKER".into(), worker.to_string()), ("ATELIER_RUN_DIR".into(), dir.display().to_string())],
+            limit_ms: 60_000,
+            ..RunSpec::default()
+        }
+    }
+
+    fn prepare_with(&self, worker: Value, change: impl FnOnce(&mut RunSpec)) -> PathBuf {
+        let dir = self.runs.join(format!("r{}", std::fs::read_dir(&self.runs).unwrap().count() + 1));
+        let mut spec = self.spec(&dir, worker);
+        change(&mut spec);
+        spawn::prepare(&dir, &spec, "Paint the fence blue.").unwrap();
+        dir
+    }
+
+    fn prepare(&self, worker: Value) -> PathBuf {
+        self.prepare_with(worker, |_| {})
+    }
+
+    fn start(&self, dir: &Path) {
+        spawn::start(Path::new(EXE), dir).unwrap();
+    }
+
+    fn run(&self, worker: Value, change: impl FnOnce(&mut RunSpec)) -> (PathBuf, RunFact) {
+        let dir = self.prepare_with(worker, change);
+        self.start(&dir);
+        let end = self.wait(&dir);
+        (dir, end)
+    }
+
+    fn until<T>(&self, what: &str, mut found: impl FnMut() -> Option<T>) -> T {
+        let end = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(found) = found() {
+                return found;
+            }
+            assert!(Instant::now() < end, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+
+    /// The end of a run.
+    fn wait(&self, dir: &Path) -> RunFact {
+        self.until("the end of the run", || Some(spawn::look(dir)).filter(|fact| !matches!(fact, RunFact::Live(_) | RunFact::Unclaimed)))
+    }
+
+    fn claim(&self, dir: &Path) -> Claim {
+        self.until("the claim", || serde_json::from_slice(&std::fs::read(dir.join("claim")).ok()?).ok())
+    }
+
+    fn file(&self, name: &str) -> String {
+        self.root.join(name).display().to_string()
+    }
+
+    fn lines(&self, name: &str) -> Vec<String> {
+        std::fs::read_to_string(self.root.join(name)).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+
+    /// The process that wrote its pid as the first line of `name`.
+    fn process(&self, name: &str) -> Seen {
+        let seen = self.until(name, || {
+            let text = std::fs::read_to_string(self.root.join(name)).ok()?;
+            let pid = text.split_once('\n')?.0.parse().ok()?;
+            Some(Seen { pid, identity: process::identity(pid).unwrap_or_default() })
+        });
+        self.seen.borrow_mut().push(seen.clone());
+        seen
+    }
+
+    fn gone(&self, process: &Seen) {
+        self.until("the end of a process", || (!process.runs()).then_some(()));
+    }
+
+    fn log(&self, dir: &Path) -> String {
+        std::fs::read_to_string(dir.join("out.log")).unwrap_or_default().replace('\r', "")
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        for run in std::fs::read_dir(&self.runs).into_iter().flatten().flatten() {
+            // A runner that is still on its way gets nothing more to do.
+            spawn::void(&run.path());
+            let _ = spawn::kill(&run.path());
+        }
+        for seen in self.seen.borrow().iter() {
+            process::kill_if(seen.pid, &seen.identity);
+        }
+        for _ in 0..50 {
+            if std::fs::remove_dir_all(&self.root).is_ok() || !self.root.exists() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+fn good() -> impl Fn(&RunFact) -> bool {
+    |fact| matches!(fact, RunFact::Result(Outcome::Good, ..))
+}
+
+#[test]
+fn a_worker_runs_to_its_result() {
+    let t = Sandbox::new();
+    let (dir, end) = t.run(json!({"print": "Blue it is.", "report": {"result": "done", "line": "The fence is blue."}}), |_| {});
+    let RunFact::Result(Outcome::Good, Some(report), flags) = end else { panic!("{end:?}") };
+    assert_eq!((report.line.as_str(), flags.len()), ("The fence is blue.", 0));
+    assert_eq!(t.log(&dir), "Blue it is.\n");
+    let result = spawn::result_of(&dir).unwrap();
+    assert_eq!((result.exit, result.tail.as_str()), (Some(0), "Blue it is."));
+    assert_eq!(std::fs::read_to_string(dir.join("prompt.md")).unwrap(), "Paint the fence blue.");
+    t.until("the end of the runner", || (!process::is(t.claim(&dir).pid, &t.claim(&dir).identity)).then_some(()));
+    assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|f| !f.file_name().to_string_lossy().ends_with(".tmp")));
+}
+
+#[test]
+fn a_worker_survives_its_starter() {
+    let t = Sandbox::new();
+    let dir = t.prepare(json!({"append": t.file("starts.txt"), "sleep_ms": 1_500}));
+    let status = std::process::Command::new(&t.claude).env("ATELIER_FAKE_COPILOT", "1").args(["works-start", EXE]).arg(&dir).status().unwrap();
+    assert!(status.success());
+    if cfg!(windows) && {
+        // The starter's job may take the runner with it before the claim.
+        std::thread::sleep(Duration::from_millis(1_000));
+        std::fs::read(dir.join("claim")).ok().and_then(|c| serde_json::from_slice::<Claim>(&c).ok()).is_none_or(|c| c.contained)
+    } {
+        eprintln!("this machine's outer job refuses breakaway");
+        assert!(matches!(spawn::void(&dir), RunFact::Dead | RunFact::Void));
+        return;
+    }
+    assert!(good()(&t.wait(&dir)));
+    assert_eq!(t.lines("starts.txt").len(), 1);
+}
+
+#[test]
+fn two_runners_for_one_folder_start_one_agent() {
+    let t = Sandbox::new();
+    let dir = t.prepare(json!({"append": t.file("starts.txt"), "sleep_ms": 200}));
+    for _ in 0..4 {
+        t.start(&dir);
+    }
+    assert!(good()(&t.wait(&dir)));
+    // The runners that lost have ended without a start.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(t.lines("starts.txt").len(), 1);
+}
+
+#[test]
+fn a_void_run_never_starts() {
+    let t = Sandbox::new();
+    let dir = t.prepare(json!({"append": t.file("starts.txt")}));
+    assert_eq!(spawn::void(&dir), RunFact::Void);
+    let status = std::process::Command::new(EXE).arg("works-run").arg(&dir).status().unwrap();
+    assert!(status.success());
+    assert_eq!((spawn::look(&dir), t.lines("starts.txt").len()), (RunFact::Void, 0));
+}
+
+fn family(t: &Sandbox) -> Value {
+    json!({"append": t.file("agent.txt"), "child": {"append": t.file("child.txt"), "sleep_ms": 40_000}, "sleep_ms": 40_000})
+}
+
+#[test]
+fn a_kill_ends_the_whole_run_and_nothing_else() {
+    let t = Sandbox::new();
+    let (one, other) = (t.prepare(family(&t)), t.prepare(json!({"append": t.file("other.txt"), "sleep_ms": 40_000})));
+    t.start(&one);
+    t.start(&other);
+    let (agent, child, neighbour) = (t.process("agent.txt"), t.process("child.txt"), t.process("other.txt"));
+    let claim = t.claim(&one);
+    assert!(matches!(spawn::look(&one), RunFact::Live(_)));
+    spawn::kill(&one).unwrap();
+    assert!(!agent.runs() && !child.runs() && !process::is(claim.pid, &claim.identity));
+    // Its starter, this process, lives: no zombie counts as a live runner.
+    assert_eq!(spawn::look(&one), RunFact::Dead);
+    assert!(neighbour.runs() && matches!(spawn::look(&other), RunFact::Live(_)));
+}
+
+#[test]
+fn a_killed_runner_takes_its_agent_and_grandchild_with_it() {
+    let t = Sandbox::new();
+    let dir = t.prepare(family(&t));
+    t.start(&dir);
+    let (agent, child) = (t.process("agent.txt"), t.process("child.txt"));
+    let claim = t.claim(&dir);
+    t.until("the tree on the disk", || std::fs::read_to_string(dir.join("child.json")).ok());
+    assert!(process::kill_if(claim.pid, &claim.identity));
+    // The system does it on Windows; elsewhere the next look at the run does.
+    if !cfg!(windows) {
+        t.until("the end of the runner", || (!process::is(claim.pid, &claim.identity)).then_some(()));
+        assert_eq!(spawn::look(&dir), RunFact::Dead);
+        assert!(!agent.runs() && !child.runs(), "a run is dead only when nothing of it runs");
+    }
+    t.gone(&agent);
+    t.gone(&child);
+    assert_eq!(t.wait(&dir), RunFact::Dead);
+}
+
+#[test]
+fn a_grandchild_that_keeps_the_pipe_open_does_not_block_the_result() {
+    let t = Sandbox::new();
+    let dir = t.prepare(json!({"child": {"append": t.file("child.txt"), "sleep_ms": 40_000}, "sleep_ms": 1_000, "append": t.file("agent.txt")}));
+    t.start(&dir);
+    let (agent, child) = (t.process("agent.txt"), t.process("child.txt"));
+    t.gone(&agent);
+    let ended = Instant::now();
+    assert!(good()(&t.wait(&dir)));
+    assert!(ended.elapsed() < Duration::from_secs(2), "{:?}", ended.elapsed());
+    assert!(!child.runs());
+}
+
+#[test]
+fn more_output_than_the_limit_does_not_block() {
+    let t = Sandbox::new();
+    let (dir, end) = t.run(json!({"print_bytes": 9_000_000}), |_| {});
+    assert!(good()(&end));
+    assert_eq!(std::fs::metadata(dir.join("out.log")).unwrap().len(), 8 << 20);
+}
+
+#[test]
+fn the_time_limit_ends_the_tree() {
+    let t = Sandbox::new();
+    let dir = t.prepare_with(family(&t), |spec| spec.limit_ms = 1_500);
+    t.start(&dir);
+    let child = t.process("child.txt");
+    assert!(matches!(t.wait(&dir), RunFact::Result(Outcome::OverTime, None, _)));
+    assert!(!child.runs());
+}
+
+#[test]
+fn a_stop_file_ends_the_run_with_stopped() {
+    let t = Sandbox::new();
+    let dir = t.prepare(family(&t));
+    t.start(&dir);
+    let child = t.process("child.txt");
+    std::fs::write(t.runs.parent().unwrap().join("STOP"), "").unwrap();
+    assert!(matches!(t.wait(&dir), RunFact::Result(Outcome::Stopped, None, _)));
+    assert!(!child.runs());
+    // And a runner that comes after the stop starts nothing.
+    let (_, end) = t.run(json!({"append": t.file("late.txt")}), |_| {});
+    assert!(matches!(end, RunFact::Result(Outcome::Stopped, ..)));
+    assert_eq!(t.lines("late.txt").len(), 0);
+}
+
+#[test]
+fn programs_that_cannot_start_are_failed_with_their_name() {
+    let t = Sandbox::new();
+    for (program, word) in [(t.file("no-such-program"), "no-such-program"), (t.file("agent.cmd"), "batch"), ("claude".to_owned(), "full path")] {
+        let (_, end) = t.run(json!({}), |spec| spec.program = program);
+        assert!(matches!(&end, RunFact::Result(Outcome::Failed(why), ..) if why.contains(word)), "{end:?}");
+    }
+    let (_, end) = t.run(json!({"exit": 3}), |_| {});
+    assert!(matches!(&end, RunFact::Result(Outcome::Crashed(why), ..) if why.contains('3')), "{end:?}");
+}
+
+#[test]
+fn the_prompt_is_a_file_and_not_on_the_command_line() {
+    let t = Sandbox::new();
+    let (dir, _) = t.run(json!({"print_args": true}), |_| {});
+    assert_eq!(t.log(&dir), "-p\nRead prompt.md in the run folder.\n");
+    let (dir, _) = t.run(json!({"print_stdin": true}), |spec| spec.stdin = Some("prompt.md".into()));
+    assert_eq!(t.log(&dir), "Paint the fence blue.");
+    let (_, end) = t.run(json!({}), |spec| spec.stdin = Some("../r1/prompt.md".into()));
+    assert!(matches!(end, RunFact::Result(Outcome::Failed(_), ..)));
+}
+
+#[test]
+fn the_check_program_reads_the_run_and_can_flag_it() {
+    let t = Sandbox::new();
+    let check = |words: &[&str]| Some(Program { program: [t.claude.to_str().unwrap(), "works-check", "{run}"].iter().chain(words).map(|w| (*w).to_owned()).collect(), limit_ms: 20_000 });
+    for (words, flags) in [(&["No picture", "Too short"][..], vec!["No picture", "Too short"]), (&[], vec![]), (&["fail"], vec!["the check did not run"])] {
+        let (_, end) = t.run(json!({}), |spec| spec.check = check(words));
+        assert!(matches!(&end, RunFact::Result(Outcome::Good, _, found) if *found == flags), "{end:?}");
+    }
+}
+
+#[test]
+fn a_program_of_never_stop_lives_on() {
+    let t = Sandbox::new();
+    for (n, how) in ["good", "limit", "kill"].into_iter().enumerate() {
+        let (daemon, plain) = (format!("daemon{n}.txt"), format!("plain{n}.txt"));
+        let sleep = if how == "good" { 3_000 } else { 40_000 };
+        // The worker starts a second one, and that one starts the daemon.
+        let below = json!({"append": t.file(&plain), "sleep_ms": 40_000, "child_program": t.daemon, "child": {"append": t.file(&daemon), "sleep_ms": 40_000}});
+        let dir = t.prepare_with(json!({"sleep_ms": sleep, "child": below}), |spec| {
+            spec.never_stop = vec!["paintd".into()];
+            if how == "limit" {
+                spec.limit_ms = 3_000;
+            }
+        });
+        t.start(&dir);
+        let (daemon, plain) = (t.process(&daemon), t.process(&plain));
+        if how == "kill" {
+            spawn::kill(&dir).unwrap();
+        }
+        t.wait(&dir);
+        t.gone(&plain);
+        assert!(daemon.runs(), "{how}");
+    }
+}
+
+#[test]
+fn helpers_end_with_the_run() {
+    let t = Sandbox::new();
+    let dir = t.prepare(json!({"helper": {"append": t.file("helper.txt"), "sleep_ms": 40_000}, "sleep_ms": 1_500}));
+    // Lines for this test itself, with a wrong identity and with the right one: it is older than the run.
+    let me = std::process::id();
+    let lines = [json!({"pid": me, "identity": "1"}), json!({"pid": me, "identity": process::identity(me)})].map(|l| format!("{l}\n")).concat();
+    std::thread::sleep(Duration::from_millis(2_500));
+    std::fs::write(dir.join("helpers.json"), lines + "{\"pid\":").unwrap();
+    std::fs::File::options().append(true).open(dir.join("helpers.json")).and_then(|mut f| std::io::Write::write_all(&mut f, b"\n")).unwrap();
+    t.start(&dir);
+    let helper = t.process("helper.txt");
+    assert!(good()(&t.wait(&dir)));
+    assert!(!helper.runs());
+}
+
+#[test]
+fn a_worker_that_computes_shows_it() {
+    let t = Sandbox::new();
+    let dir = t.prepare(json!({"spin_ms": 13_000}));
+    t.start(&dir);
+    let cpu = t.until("processor time in the beat", || match spawn::look(&dir) {
+        RunFact::Live(beat) if beat.cpu_ms > 0 => Some(beat.cpu_ms),
+        RunFact::Live(_) | RunFact::Unclaimed => None,
+        other => panic!("{other:?}"),
+    });
+    assert!(cpu > 100, "{cpu}");
+}

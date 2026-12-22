@@ -5,9 +5,14 @@
 //! group's folder (but for the lock there): `state.json` ([`store`]),
 //! `engine.lock` ([`lock`]) and a folder for each run (`runs/<id>/`).
 
+pub mod helpers;
 pub mod input;
 pub mod lock;
+pub mod runner;
+pub mod secrets;
+pub mod spawn;
 pub mod store;
+mod tree;
 
 use std::io;
 use std::path::{Path, PathBuf};

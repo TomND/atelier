@@ -1,0 +1,186 @@
+//! Secrets of workers: `<home>/works/secrets.json` has each value sealed
+//! (`canvas_sys::secret`), and everything else has only its name. The runner
+//! opens them for the worker's environment and takes the values out of the
+//! output ([`Redactor`]).
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// Why a secret is not there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoSecret {
+    /// Nobody set it, or its text is damaged: a failure with its name.
+    Missing(String),
+    /// The store cannot be opened now: the step waits, and it is no try.
+    Locked(String),
+}
+
+impl std::fmt::Display for NoSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            NoSecret::Missing(name) => write!(f, "The secret {name} is not set (atelier factory secret set {name})."),
+            NoSecret::Locked(why) => write!(f, "The store of secrets cannot be opened now: {why}"),
+        }
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Sealed {
+    version: u32,
+    secrets: BTreeMap<String, String>,
+}
+
+fn path(home: &Path) -> PathBuf {
+    super::root(home).join("secrets.json")
+}
+
+fn read(home: &Path) -> io::Result<Sealed> {
+    let sealed: Sealed = match std::fs::read(path(home)) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Sealed::default()),
+        Err(e) => return Err(e),
+    };
+    if sealed.version > 1 { Err(io::Error::other("it is of a newer version of Atelier")) } else { Ok(sealed) }
+}
+
+fn is_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+}
+
+/// Sets a secret. A value is one line of at least 6 characters: a shorter one
+/// cannot be taken out of an output without damage to other words.
+pub fn set(home: &Path, name: &str, value: &str) -> Result<(), String> {
+    if !is_name(name) {
+        return Err(format!("{name:?} is not a name for a secret (letters, digits, - _ .)."));
+    }
+    if value.len() < 6 || value.chars().any(char::is_control) {
+        return Err("A secret is one line of 6 characters or more.".into());
+    }
+    let written = || -> io::Result<()> {
+        super::make_dir(&super::root(home))?;
+        let mut all = read(home)?;
+        all.version = 1;
+        all.secrets.insert(name.to_owned(), canvas_sys::secret::seal(home, value.as_bytes(), "Atelier worker secret")?);
+        canvas_sys::fs::write_private(&path(home), &serde_json::to_vec_pretty(&all)?)
+    };
+    written().map_err(|e| format!("The secret {name} cannot be stored: {e}"))
+}
+
+pub fn get(home: &Path, name: &str) -> Result<String, NoSecret> {
+    let all = read(home).map_err(|e| NoSecret::Locked(e.to_string()))?;
+    let sealed = all.secrets.get(name).ok_or_else(|| NoSecret::Missing(name.to_owned()))?;
+    let bytes = canvas_sys::secret::open(home, sealed).map_err(|e| if e.kind() == io::ErrorKind::InvalidData { NoSecret::Missing(name.to_owned()) } else { NoSecret::Locked(e.to_string()) })?;
+    String::from_utf8(bytes).map_err(|_| NoSecret::Missing(name.to_owned()))
+}
+
+pub fn names(home: &Path) -> Vec<String> {
+    read(home).map(|all| all.secrets.into_keys().collect()).unwrap_or_default()
+}
+
+/// Whether all secrets of a run can be opened: asked before the run starts,
+/// so that a locked store holds the step.
+pub fn ready(home: &Path, wanted: &[(String, String)]) -> Result<(), NoSecret> {
+    wanted.iter().try_for_each(|(_, name)| get(home, name).map(drop))
+}
+
+/// Takes the values of secrets out of a stream, also one that comes in parts.
+#[derive(Default)]
+pub struct Redactor {
+    /// (value, what stands in its place), the longest first.
+    secrets: Vec<(Vec<u8>, Vec<u8>)>,
+    /// The end of the last part, which can be the start of a value.
+    open: Vec<u8>,
+}
+
+impl Redactor {
+    /// (name, value) of each secret.
+    pub fn new(secrets: &[(String, String)]) -> Redactor {
+        let mut secrets: Vec<_> = secrets.iter().filter(|(_, value)| !value.is_empty()).map(|(name, value)| (value.clone().into_bytes(), format!("[secret {name}]").into_bytes())).collect();
+        secrets.sort_by_key(|(value, _)| std::cmp::Reverse(value.len()));
+        Redactor { secrets, open: Vec::new() }
+    }
+
+    /// What can be shown after `bytes` came.
+    pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        if self.secrets.is_empty() {
+            return bytes.to_vec();
+        }
+        self.open.extend_from_slice(bytes);
+        let mut out = Vec::with_capacity(self.open.len());
+        let mut at = 0;
+        while at < self.open.len() {
+            let rest = &self.open[at..];
+            // A longer secret that is not whole yet comes before a shorter one in it.
+            match self.secrets.iter().find(|(value, _)| rest.starts_with(value) || value.starts_with(rest)) {
+                Some((value, name)) if rest.len() >= value.len() => {
+                    out.extend_from_slice(name);
+                    at += value.len();
+                }
+                Some(_) => break,
+                None => {
+                    out.push(rest[0]);
+                    at += 1;
+                }
+            }
+        }
+        self.open.drain(..at);
+        out
+    }
+
+    /// The rest at the end of the stream. A part of a value is not shown.
+    pub fn finish(&mut self) -> Vec<u8> {
+        let rest = std::mem::take(&mut self.open);
+        if rest.len() >= 4 { b"[part of a secret]".to_vec() } else { rest }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::works::testing::Temp;
+
+    #[test]
+    fn a_secret_is_stored_without_its_value() {
+        let home = Temp::new("secrets");
+        assert_eq!(get(&home, "tracker"), Err(NoSecret::Missing("tracker".into())));
+        set(&home, "tracker", "s3cret-value").unwrap();
+        set(&home, "other", "another-value").unwrap();
+        assert_eq!(get(&home, "tracker").unwrap(), "s3cret-value");
+        assert_eq!(names(&home), ["other", "tracker"]);
+        assert!(!std::fs::read_to_string(path(&home)).unwrap().contains("s3cret"));
+        for (name, value) in [("a b", "long-enough"), ("", "long-enough"), ("x", "short"), ("x", "two\nlines")] {
+            assert!(set(&home, name, value).is_err(), "{name:?} {value:?}");
+        }
+    }
+
+    #[test]
+    fn a_locked_store_is_a_hold_and_not_a_try() {
+        let home = Temp::new("locked");
+        let wanted = [("KEY".to_owned(), "tracker".to_owned())];
+        assert_eq!(ready(&home, &wanted), Err(NoSecret::Missing("tracker".into())));
+        set(&home, "tracker", "s3cret-value").unwrap();
+        assert_eq!(ready(&home, &wanted), Ok(()));
+        // A store that cannot be read: here of a newer version.
+        std::fs::write(path(&home), r#"{"version":2}"#).unwrap();
+        assert!(matches!(ready(&home, &wanted), Err(NoSecret::Locked(_))));
+        assert!(set(&home, "x", "long-enough").is_err());
+        assert_eq!(std::fs::read(path(&home)).unwrap(), br#"{"version":2}"#);
+    }
+
+    #[test]
+    fn a_value_is_taken_out_wherever_the_parts_end() {
+        let secrets = [("short".to_owned(), "abcdef".to_owned()), ("long".to_owned(), "abcdefgh".to_owned())];
+        let text = b"x abcdefgh y abcdef-ababcdef\nabcde";
+        for size in 1..text.len() {
+            let mut redactor = Redactor::new(&secrets);
+            let mut out: Vec<u8> = text.chunks(size).flat_map(|part| redactor.feed(part)).collect();
+            out.extend(redactor.finish());
+            assert_eq!(String::from_utf8(out).unwrap(), "x [secret long] y [secret short]-ab[secret short]\n[part of a secret]", "parts of {size}");
+        }
+        assert_eq!(Redactor::new(&[]).feed(text), text);
+    }
+}
