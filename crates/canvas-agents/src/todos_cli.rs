@@ -84,9 +84,9 @@ const USAGE: &str = "usage: atelier todo prime
        atelier todo list [--board B] [--status S] [--type T] [--level L] [--mine] [--all] [--archived] [--stuck] [--find TEXT] [--format json]
        atelier todo show ID [--format json]
        atelier todo ready [--board B] [--format json]
-       atelier todo add TITLE --type T [--level goal|request|step] [--parent ID] [--board B] [--priority P] [--status backlog|todo] [--body FILE|-] [--label L]… [--check TEXT]… [--requested-by NAME --source KIND --link URL --words TEXT] [--done-when TEXT]… [--round ID] [--lane do|show|ask] [--try-it TEXT] [--discovered-from ID] [--as-me]
-       atelier todo propose TITLE --type T --why TEXT [--level goal|request|step] [--parent ID] [--board B] [--discovered-from ID] [--priority P] [--body FILE|-]
-       atelier todo update ID [--title T] [--type T] [--priority P] [--blocked WHY|none] [--blocker yes|no] [--body FILE|-] [--label L|-L]… [--parent ID|none] [--lane do|show|ask] [--try-it TEXT|none] [--round ID|none] [--done-when TEXT]…
+       atelier todo add TITLE --type T [--level goal|request|step] [--parent ID] [--stage NAME] [--board B] [--priority P] [--status backlog|todo] [--body FILE|-] [--label L]… [--check TEXT]… [--requested-by NAME --source KIND --link URL --words TEXT] [--done-when TEXT]… [--round ID] [--lane do|show|ask] [--try-it TEXT] [--discovered-from ID] [--as-me]
+       atelier todo propose TITLE --type T --why TEXT [--level goal|request|step] [--parent ID] [--stage NAME] [--board B] [--discovered-from ID] [--priority P] [--body FILE|-]
+       atelier todo update ID [--title T] [--type T] [--priority P] [--blocked WHY|none] [--blocker yes|no] [--body FILE|-] [--label L|-L]… [--parent ID|none] [--lane do|show|ask] [--stage NAME|none] [--try-it TEXT|none] [--round ID|none] [--done-when TEXT]…
        atelier todo move ID --status S [--board B]
        atelier todo claim ID [--session NAME|ID] [--force] · todo release ID
        atelier todo note ID TEXT · todo check ID N [--undo] · todo check ID --add TEXT
@@ -855,6 +855,9 @@ fn show(place: &Place, id: &str, json: bool) -> Result<String> {
     if let Some(try_it) = &todo.try_it {
         out.push(format!("  try it: {try_it}"));
     }
+    if let Some(stage) = &todo.stage {
+        out.push(format!("  stage: {stage}"));
+    }
     if let Some(verdict) = &todo.verdict {
         let word = if verdict.kind == VerdictKind::Good { "good" } else { "not right" };
         out.push(format!("  verdict: {word}{} ({} {})", if verdict.comment.is_empty() { String::new() } else { format!(": {}", verdict.comment.replace('\n', " ")) }, verdict.by.label(), date(verdict.ms)));
@@ -1011,10 +1014,10 @@ fn write(home: &Path, words: &[&str], args: &Args, caller: &Caller, stdin: &mut 
         ["add", title @ ..] | ["propose", title @ ..] => {
             let propose = words[0] == "propose";
             if propose {
-                args.check(&["type", "why", "board", "discovered-from", "priority", "body", "level", "parent", "format"], &[], &[])?;
+                args.check(&["type", "why", "board", "discovered-from", "priority", "body", "level", "parent", "stage", "format"], &[], &[])?;
             } else {
                 args.check(
-                    &["type", "board", "priority", "status", "body", "parent", "level", "requested-by", "source", "link", "words", "round", "lane", "try-it", "discovered-from", "format"],
+                    &["type", "board", "priority", "status", "body", "parent", "level", "requested-by", "source", "link", "words", "round", "lane", "try-it", "stage", "discovered-from", "format"],
                     &["label", "check", "done-when"],
                     &[],
                 )?;
@@ -1075,12 +1078,16 @@ fn write(home: &Path, words: &[&str], args: &Args, caller: &Caller, stdin: &mut 
                 round: args.get("round").map(str::to_owned),
                 lane: lane()?,
                 try_it: args.get("try-it").map(str::to_owned),
+                stage: match args.get("stage").map(str::trim) {
+                    Some("") => return Err(args.usage_error("--stage takes the id of a stage of the factory")),
+                    stage => stage.map(str::to_owned),
+                },
                 ..Default::default()
             };
             (TodoOp::Add(Box::new(new)), format!("The todo “{title}”"))
         }
         ["update", id] => {
-            args.check(&["title", "type", "priority", "blocked", "blocker", "body", "parent", "lane", "try-it", "round", "format"], &["label", "done-when"], &[])?;
+            args.check(&["title", "type", "priority", "blocked", "blocker", "body", "parent", "lane", "try-it", "stage", "round", "format"], &["label", "done-when"], &[])?;
             let mut update = TodoUpdate { id: id_of(id)?, ..Default::default() };
             if let Some(title) = args.get("title") {
                 if title.trim().is_empty() {
@@ -1104,6 +1111,7 @@ fn write(home: &Path, words: &[&str], args: &Args, caller: &Caller, stdin: &mut 
             };
             update.lane = lane()?;
             update.try_it = line_or_none("try-it");
+            update.stage = line_or_none("stage");
             update.round = line_or_none("round");
             let lines: Vec<String> = args.all("done-when").iter().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).collect();
             update.done_when = (!args.all("done-when").is_empty()).then_some(lines);
@@ -1761,6 +1769,12 @@ mod tests {
         let asked = one(&["add", "Blue"], &[("type", "feature"), ("level", "request"), ("requested-by", "Sam"), ("source", "chat"), ("link", "https://chat.example/1"), ("words", "Make it blue")], &[], &me);
         let TodoOp::Add(new) = serde_json::from_value(asked.data.clone()).unwrap() else { panic!() };
         assert_eq!((new.level, new.requested_by.unwrap().words.as_str()), (Some(Level::Request), "Make it blue"));
+        for (words, options) in [(&["add", "Blue"][..], &[("type", "feature"), ("parent", "DEC-1"), ("stage", "polish")][..]), (&["propose", "Blue"], &[("type", "feature"), ("why", "It is dull"), ("stage", "polish")])] {
+            let TodoOp::Add(new) = serde_json::from_value(one(words, options, &[], &me).data).unwrap() else { panic!() };
+            assert_eq!(new.stage.as_deref(), Some("polish"));
+        }
+        let TodoOp::Update(update) = serde_json::from_value(one(&["update", "DEC-1"], &[("stage", "none")], &[], &me).data).unwrap() else { panic!() };
+        assert_eq!(update.stage.as_deref(), Some("none"));
         assert_eq!(asked.data["via"]["as_me"], false);
         let mine = one(&["verdict", "DEC-1", "not-right"], &[("comment", "Too dark")], &["as-me"], &you);
         assert_eq!(mine.data["via"]["as_me"], true);

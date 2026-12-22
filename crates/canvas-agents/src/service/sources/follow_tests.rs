@@ -1019,6 +1019,27 @@ fn take(stage: &Stage, message: &Message) -> Result<String, String> {
 }
 
 #[test]
+fn a_message_keeps_the_account_that_wrote_it() {
+    let stage = Stage::new(0);
+    let of = |id: &str| stage.todo(id).requested_by.unwrap().account;
+    let mine = Message { account: "42".into(), ..message("m-1") };
+    take(&stage, &mine).unwrap();
+    // The same person changes the message: another proposal, with the same account; the first one keeps its words.
+    take(&stage, &Message { text: "Please paint the door red".into(), ..mine.clone() }).unwrap();
+    // The same name and words from another account are another message.
+    take(&stage, &Message { account: "43".into(), ..mine.clone() }).unwrap();
+    // The word of an agent is no proof.
+    let agent = Deliverer { session: "s1".into(), name: "One".into() };
+    take_from(&stage, &Message { id: "m-2".into(), ..mine.clone() }, &agent).unwrap();
+    assert_eq!(["WRK-001", "WRK-002", "WRK-003", "WRK-004"].map(of), ["42", "42", "43", ""]);
+    assert_eq!(stage.todo("WRK-001").title, "Please paint the door blue");
+    for id in ["WRK-001", "WRK-002", "WRK-003", "WRK-004"] {
+        assert_eq!(stage.todo(id).status, Status::Proposed, "a person accepts it, whoever wrote it");
+    }
+    assert!(take(&stage, &mine).unwrap().contains("already in the intake"));
+}
+
+#[test]
 fn a_message_becomes_a_proposal_in_the_intake() {
     let stage = Stage::new(0);
     assert!(take(&stage, &message("m-1")).unwrap().starts_with("WRK-001"));

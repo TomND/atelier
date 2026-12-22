@@ -621,7 +621,7 @@ impl Core<'_> {
             Some("its lane is \"ask first\"")
         } else if item.lane == Some(Lane::Unknown) {
             Some("this version does not know its lane")
-        } else if rec.hint.new_feature && !item.owner {
+        } else if rec.hint.new_feature && (!item.owner || item.by_message) {
             Some("it is a new feature")
         } else if rec.hint.changes_decision {
             Some("it changes an earlier decision")

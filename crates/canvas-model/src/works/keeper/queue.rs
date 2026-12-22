@@ -50,6 +50,9 @@ data! {
         pub text: String,
         /// Kind of action or of work (`merge`, `spacing`, …).
         pub kind: String,
+        /// The one stage that does it, when its todo names one. The stage
+        /// that the file gives to its kind (`roles`) comes first.
+        pub stage: Option<String>,
         /// Workers do steps; goals and requests go to the Planner.
         pub level: Level,
         pub class: ItemClass,
@@ -65,6 +68,9 @@ data! {
         pub needs: Vec<(String, NeedState)>,
         /// It is a person's own, or a step of a person's request.
         pub owner: bool,
+        /// The person wrote it in a chat (or it is a step of such a request).
+        /// It has their order and place, and is no yes to anything.
+        pub by_message: bool,
         /// Its words come from outside.
         pub outside: bool,
         /// Its steps that are not closed.

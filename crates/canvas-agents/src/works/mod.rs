@@ -34,6 +34,8 @@ pub mod world;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use canvas_model::todos::FactoryStages;
+use canvas_model::works::keeper::file;
 use serde::{Deserialize, Serialize};
 
 /// Everything about factories in a data home.
@@ -77,6 +79,24 @@ pub fn connected(home: &Path) -> io::Result<Vec<Registration>> {
         store::Loaded::Good(all) | store::Loaded::Previous(all, _) => Ok(all.factories),
         store::Loaded::Refused(why) => Err(io::Error::other(why)),
     }
+}
+
+/// The stages for work of the factories of a canvas, as their files are now (a
+/// file with an error: its last good version). What cannot be read says so.
+pub fn stages(home: &Path, canvas: &str) -> Vec<FactoryStages> {
+    let all = match connected(home) {
+        Ok(all) => all,
+        Err(e) => return vec![FactoryStages { unread: Some(format!("the list of the factories cannot be read: {e}")), ..FactoryStages::default() }],
+    };
+    let of = |reg: &Registration| {
+        let known = FactoryStages { group: reg.group.clone(), name: reg.name.clone(), ..FactoryStages::default() };
+        let read = |path: PathBuf| world::read_text(&path).and_then(|text| file::parse(&text).file.ok_or_else(|| "it has an error".to_owned()));
+        match read(Path::new(&reg.folder).join(".canvas").join(world::FILE)).or_else(|why| read(dir(home, &reg.key).join("good.yaml")).map_err(|_| why)) {
+            Ok(file) => FactoryStages { stages: file.base.stages.iter().filter(|s| s.checks.is_none()).map(|s| s.id.clone()).collect(), roles: file.more.roles, ..known },
+            Err(why) => FactoryStages { unread: Some(why), ..known },
+        }
+    };
+    all.iter().filter(|reg| reg.canvas == canvas).map(of).collect()
 }
 
 pub fn set_connected(home: &Path, factories: &[Registration]) -> io::Result<()> {

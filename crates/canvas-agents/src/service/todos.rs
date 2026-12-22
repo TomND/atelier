@@ -686,13 +686,21 @@ fn facts_for(shared: &Shared, routing: &Routing, op: Option<&TodoOp>, vm: bool) 
         let closed = read_book(shared, &routing.canvas).map_or_else(|_| Ok(Vec::new()), |book| closed::to_open(&shared.instance.home, &routing.canvas, &book, id));
         return Facts { closed: closed.unwrap_or_else(|why| { log(&shared.instance, &format!("todos: {why:#}")); Vec::new() }), ..Facts::default() };
     }
+    let names_stage = match op {
+        Some(TodoOp::Add(new)) => new.stage.is_some(),
+        Some(TodoOp::Update(update)) => update.stage.is_some(),
+        _ => false,
+    };
+    if names_stage {
+        return Facts { factories: crate::works::stages(&shared.instance.home, &routing.canvas), ..Facts::default() };
+    }
     let proofs = op.map(proofs_of).unwrap_or_default();
     if proofs.is_empty() {
         return Facts::default();
     }
     let PrFacts { merged, unmerged, .. } = super::prs::facts(shared, routing, now_ms());
     let files = proofs.iter().filter(|p| p.kind.trim().eq_ignore_ascii_case("file")).map(|p| p.target.as_str()).take(todos::MAX_LINKS);
-    Facts { merged, unmerged, files: file_facts(files, vm), closed: Vec::new() }
+    Facts { merged, unmerged, files: file_facts(files, vm), ..Facts::default() }
 }
 
 /// Applies an operation to the routed canvas's book as `actor`, then keeps

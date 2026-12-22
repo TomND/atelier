@@ -191,6 +191,12 @@ pub fn parts(file: &EngineFile, hashes: &BTreeMap<String, String>) -> Vec<TrustP
     if !free.is_empty() {
         whole.push(format!("stages_without_places {}", list(&free)));
     }
+    // Whoever is an owner decides the order of the work: agents that can write
+    // the file must not make themselves one.
+    let owners: Vec<String> = file.more.owners.iter().flat_map(|(chat, ids)| ids.iter().map(move |id| format!("{chat}: {id}"))).collect();
+    if !owners.is_empty() {
+        whole.push(format!("owners {}", list(&owners)));
+    }
     add("factory", whole);
     for control in &file.base.controls {
         add(&format!("control {}", control.id), vec![format!("name {}", word(&control.name)), format!("file {} {:?}", word(&control.file), control.does)]);
@@ -409,6 +415,11 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, hashes: &BTreeM
     (starts.per_hour, starts.per_day) = (starts.per_hour.min(old.more.starts.per_hour), starts.per_day.min(old.more.starts.per_day));
     file.more.planner.steps = file.more.planner.steps.min(old.more.planner.steps);
     file.more.never_stop = old.more.never_stop.clone();
+    // One less counts at once, a new one only after the approval.
+    file.more.owners.retain(|chat, ids| {
+        ids.retain(|id| old.more.owners.get(chat).is_some_and(|known| known.contains(id)));
+        !ids.is_empty()
+    });
     file.base.controls = old.base.controls.clone();
     file.base.status = old.base.status.clone();
     file.base.brief.send = old.base.brief.send.clone();
@@ -617,6 +628,20 @@ mod tests {
             let now = effective(&other, Some(&approve(&base)), &BTreeMap::new());
             assert!(!serde_json::to_string(&now.file).unwrap().contains("\"other\""), "{place}");
         }
+    }
+
+    #[test]
+    fn a_new_owner_in_a_chat_counts_only_after_the_approval() {
+        let with = |owners: &str| file(&format!("name: Todo bot\n{owners}"));
+        let (none, one, two) = (with(""), with("owners: { chat: [\"1\"] }\n"), with("owners: { chat: [\"1\", \"2\"], other: [\"1\"] }\n"));
+        let owners = |live: &EngineFile, approved: Option<&EngineFile>| effective(live, approved.map(approve).as_ref(), &BTreeMap::new()).file.more.owners;
+        let ana = BTreeMap::from([("chat".to_owned(), vec!["1".to_owned()])]);
+        assert_eq!(owners(&one, Some(&one)), ana);
+        assert_eq!(owners(&two, Some(&one)), ana, "no other account, and no other chat");
+        assert_eq!(owners(&one, Some(&two)), ana, "one that is gone is gone at once");
+        assert!(owners(&one, Some(&none)).is_empty() && owners(&one, None).is_empty());
+        assert!(effective(&one, Some(&approve(&none)), &BTreeMap::new()).difference.is_some_and(|(_, lines)| lines.iter().any(|l| l.contains("owners") && l.contains("chat: 1"))));
+        assert!(!parts(&none, &BTreeMap::new()).iter().any(|p| p.fields.iter().any(|f| f.starts_with("owners"))), "an approval from before stays");
     }
 
     #[test]

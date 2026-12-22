@@ -1006,9 +1006,11 @@ pub(super) fn unknown_hint() -> LaneHint {
     LaneHint { action: Some(StandingAction::Unknown), ..LaneHint::default() }
 }
 
-/// The one stage that does this kind of action.
+/// The one stage that does this item: the file's for its kind of action, or
+/// the one that its todo names.
 pub(super) fn role_stage<'a>(facts: &'a Facts, item: &WorkItem) -> Option<&'a str> {
-    facts.file.more.roles.get(&item.kind).map(String::as_str).filter(|id| facts.file.stage(id).is_some())
+    let role = facts.file.more.roles.get(&item.kind).map(String::as_str).filter(|id| facts.file.stage(id).is_some());
+    role.or_else(|| facts.file.work_stage(item.stage.as_deref()?))
 }
 
 /// Stages that make something, in the order of the file. A stage that is

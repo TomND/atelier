@@ -17,6 +17,7 @@ use canvas_model::works::keeper::lanes::Seen;
 use canvas_model::works::keeper::resources::ResourceFact;
 use canvas_model::works::keeper::spec::{AlertKind, EngineFile, MAX_STARTS, Program, Watch};
 use canvas_model::works::keeper::standing::{self, LogLine, Standing, StandingAction};
+use canvas_model::works::keeper::queue::NeedState;
 use canvas_model::works::keeper::state::{Act, Effect, Facts, KeeperState, Role, RunFact, RunRec, Stop, What};
 use canvas_model::works::keeper::trust::{Approval, effective, files_to_hash, fingerprint, parts};
 use canvas_model::works::keeper::watched::{self, FileAct};
@@ -377,7 +378,13 @@ impl World {
         *lock(&self.file) = now.file.clone();
         *lock(&self.different) = self.to_offer(approval.as_ref(), now.difference);
         let todos = self.outside.book()?;
-        let mut items = book::items(&todos, &self.reg.group, clock.wall_ms);
+        let mut items = book::items(&todos, &self.reg.group, clock.wall_ms, &now.file.more.owners);
+        for item in &mut items {
+            // Not in another place: whoever named the stage said that it needs it.
+            if let Some(stage) = item.stage.as_ref().filter(|stage| now.file.work_stage(stage).is_none()) {
+                item.needs.push((format!("the stage {stage}, which {FILE} does not have"), NeedState::Open));
+            }
+        }
         self.measure(state, &now.file);
         let seen = {
             let mut looks = lock(&self.looks);
@@ -1073,7 +1080,7 @@ pub(super) fn is_person(by: &Actor) -> bool {
     by.kind == ActorKind::Human && by.session.is_none()
 }
 
-fn read_text(path: &Path) -> Result<String, String> {
+pub(crate) fn read_text(path: &Path) -> Result<String, String> {
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
     if meta.len() > file::MAX_BYTES as u64 {
         return Err("it is too large".into());
@@ -1287,6 +1294,36 @@ mod tests {
         drop(t.world);
         std::fs::remove_dir_all(t.temp.join("home").join("works").join("paint-app-1")).unwrap();
         assert_eq!(open(&t.temp, &t.desk).0.facts(&KeeperState::default(), &t.clock).unwrap().last_run, 7);
+    }
+
+    #[test]
+    fn a_stage_that_the_file_lost_is_a_wait_with_its_reason() {
+        let t = test("world-stage");
+        let home = t.temp.join("home");
+        let file = t.temp.join("Paint app").join(".canvas").join(FILE);
+        let named = |stage: &str| lock(&t.desk.book).todos[0].stage = Some(stage.into());
+        named("work");
+        let one = facts(&t).unwrap().items.remove(0);
+        assert_eq!((one.stage.as_deref(), one.needs.len()), (Some("work"), 1), "a file with no agent has no stage");
+        std::fs::write(&file, "name: Paint app\nagents: { w: { program: claude } }\nstages: [{ id: build, agent: w }, { id: look, agent: w, checks: build }]\nroles: { merge: build }\n").unwrap();
+        for (stage, waits) in [("build", 0), ("look", 1), ("ghost", 1)] {
+            named(stage);
+            let one = facts(&t).unwrap().items.remove(0);
+            assert_eq!((one.stage.as_deref(), one.needs.len()), (Some(stage), waits), "{:?}", one.needs);
+        }
+        // What the service compares a new step with.
+        assert!(crate::works::stages(&home, "c1").is_empty());
+        let reg = Registration { key: "paint-app-1".into(), folder: t.temp.join("Paint app").display().to_string(), canvas: "c1".into(), group: "g1".into(), name: "Paint app".into(), ..Registration::default() };
+        crate::works::set_connected(&home, &[reg]).unwrap();
+        let now = || crate::works::stages(&home, "c1").remove(0);
+        assert_eq!((now().group.as_str(), now().stages, now().roles.len(), now().unread), ("g1", vec!["build".to_owned()], 1, None));
+        assert!(crate::works::stages(&home, "c2").is_empty(), "another canvas");
+        std::fs::write(&file, "name: [\n").unwrap();
+        assert_eq!(now().stages, ["build"], "its last good version");
+        std::fs::remove_file(home.join("works").join("paint-app-1").join("good.yaml")).unwrap();
+        assert!(now().unread.is_some() && now().stages.is_empty());
+        std::fs::write(home.join("works").join("factories.json"), "{").unwrap();
+        assert!(crate::works::stages(&home, "c1").iter().all(|f| f.unread.is_some()) && !crate::works::stages(&home, "c1").is_empty(), "unreadable is not none");
     }
 
     #[test]

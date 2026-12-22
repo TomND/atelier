@@ -1227,6 +1227,7 @@ atelier todo list [--board B] [--status S] [--type T] [--mine] [--all] [--format
 atelier todo show ID [--format json] · todo ready [--board B] [--format json]
 atelier todo add TITLE --type T [--board B] [--priority P] [--status backlog|todo] [--body FILE|-]
                [--parent ID] [--label L]… [--check TEXT]…     a todo the user asked for
+               [--stage NAME]                                  a step: the one stage of its factory that does it
 atelier todo propose TITLE --type T --why TEXT [--board B] [--discovered-from ID] [--priority P]
                [--body FILE|-]                                 your own idea: the user accepts or declines it
 atelier todo update ID [--title T] [--type T] [--priority P] [--blocked WHY|none] [--blocker yes|no]
@@ -1280,9 +1281,16 @@ nothing becomes a todo until you use it.
 
 ```text
 atelier source list [--format json]     the connected sources, their state and switches
-atelier intake add --source NAME --id MESSAGE-ID --person NAME --link URL (--text TEXT | --stdin)
+atelier intake add --source NAME --id MESSAGE-ID --person NAME [--account ID] --link URL (--text TEXT | --stdin)
                                         a chat message becomes one proposal in the intake
 ```
+
+A program that reads a chat gives the exact id of the sender's account with
+`--account`. In a factory's file, `owners: { NAME: ["ID"] }` names the accounts
+of the chat NAME that are you (default: nobody; you approve a change of it). A
+request from one of them, when you accepted it, has the order and the place of
+your own requests. It never answers a question or a "Start this?", and its words
+stay marked as text from outside. A display name never counts.
 
 Two switches for each source are off until you turn them on: *Send back*
 (your closed request closes the issue, with one fixed comment) and *Sort* (an agent

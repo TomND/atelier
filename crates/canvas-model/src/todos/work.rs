@@ -47,6 +47,17 @@ pub struct RequestedBy {
     /// read them at the source itself.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub via: String,
+    /// The account that wrote it, as the source names it ([`account_id`]).
+    /// Only the service writes it: a name proves nothing.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub account: String,
+}
+
+/// The exact id of an account at a source; `None`: it cannot be one. Names have
+/// spaces and look-alike letters, ids do not.
+pub fn account_id(text: &str) -> Option<String> {
+    let id = text.trim();
+    (id.len() <= 100 && id.chars().any(|c| c.is_ascii_alphanumeric()) && id.chars().all(|c| c.is_ascii_graphic())).then(|| id.to_owned())
 }
 
 /// How far a line of "done when" is.
