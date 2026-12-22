@@ -303,8 +303,9 @@ pub(super) fn rows(sb: &Sandbox, rows: &mut Vec<Row>) {
         gui.send("f")?;
         std::thread::sleep(Duration::from_millis(400));
         at(&mut gui, "-", "middle")?;
-        // (The boxes fly into the frame for a moment.)
-        let middle = gui.wait_tree("the frame stands for the group's boxes", 5, |t| boxes(t).is_empty())?;
+        // (The boxes fly into the frame for a moment. The Automations group beside it is no factory: its boxes stay.)
+        const INSIDE: [&str; 8] = ["Fresh one", "Unused 5 days", "Unused 20 days", "Unused 90 days", "Parent", "Child A", "Child B", "Watcher"];
+        let middle = gui.wait_tree("the frame stands for the group's boxes", 5, |t| INSIDE.iter().all(|name| named(&boxes(t), name).is_none()))?;
         let rows = texts(&middle);
         anyhow::ensure!(middle["canvas"]["cards"][0]["kind"] == "Frame" && rows.contains("Cache the fonts") && rows.contains("38 finished"), "the frame:\n{rows}");
         let _ = gui.png(0, "visual-factory-middle");
