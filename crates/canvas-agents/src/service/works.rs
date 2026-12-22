@@ -52,6 +52,9 @@ enum Job {
     End(Sender<()>),
 }
 
+/// A book, when it was read, and of which file.
+type ReadBook = (Instant, Stamp, Arc<TodoBook>);
+
 /// The service's hold on the thread.
 pub(super) struct Works {
     jobs: Sender<Job>,
@@ -60,9 +63,8 @@ pub(super) struct Works {
     now: Mutex<Arc<Factories>>,
     /// Rises when more than times changed in `now`.
     version: AtomicU64,
-    /// The book of each canvas as it was read last, one for all its factories:
-    /// when, and of which file.
-    books: Mutex<HashMap<String, (Instant, Stamp, Arc<TodoBook>)>>,
+    /// The book of each canvas as it was read last, one for all its factories.
+    books: Mutex<HashMap<String, ReadBook>>,
     /// Wakes the thread of the watch entry.
     watch: (Sender<()>, Receiver<()>),
 }
