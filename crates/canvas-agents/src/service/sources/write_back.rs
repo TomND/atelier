@@ -240,7 +240,7 @@ fn look(hub: &Mutex<Hub>, env: &Env, out: &Outgoing, connection: &dyn Connection
     same_place(hub, env, &out.source, connection, false)?;
     let found = connection.get(&out.key).map_err(Stop::Error)?;
     let (theirs, moved) = (found.state, found.moved_to.is_some());
-    if false && !moved && (out.uid.is_empty() || found.uid != out.uid) {
+    if !moved && (out.uid.is_empty() || found.uid != out.uid) {
         return Err(Stop::Error(another_ticket(&out.key)).into());
     }
     let took = if take {
@@ -293,7 +293,7 @@ fn send_steps(hub: &Mutex<Hub>, env: &Env, id: &str) -> Result<(), Halt> {
         // Late: much can have happened since the state was sent. At once: a
         // board may still answer with the old state, which says nothing.
         let found = look(hub, env, &out, connection.as_ref(), late)?;
-        if found.moved || (false && late && found.theirs != out.state) || lock(hub).changed_again(&out) {
+        if found.moved || (late && found.theirs != out.state) || lock(hub).changed_again(&out) {
             // "Done." is not true any more.
             let _ = note(hub, env, id, Step::Done);
             return Err(Halt::Rest(found.changes));

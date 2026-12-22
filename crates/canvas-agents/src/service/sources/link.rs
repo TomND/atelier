@@ -330,7 +330,6 @@ struct Update {
     id: String,
     was: Origin,
     origin: Origin,
-    words: Option<(String, String)>,
 }
 
 /// Brings the requests of a source and its tickets together: states by
@@ -361,9 +360,6 @@ pub(super) fn reconcile(hub: &Mutex<Hub>, home: &std::path::Path, world: &World,
             for update in &updates {
                 let Some(todo) = book.todos.iter_mut().find(|t| t.id == update.id && t.origin.as_ref() == Some(&update.was)) else { continue };
                 todo.origin = Some(update.origin.clone());
-                if let Some((title, body)) = &update.words {
-                    (todo.title, todo.body) = (title.clone(), body.clone());
-                }
                 if update.origin.new_text && !update.was.new_text {
                     // Not one word of it: agents read the log.
                     let text = "the ticket has a new text at its source; this todo keeps the accepted one until a person takes it";
@@ -435,13 +431,12 @@ fn settle(hub: &mut Hub, world: &World, source: &str, requests: &[Linked]) -> (V
             link.since_ms = request.done_ms.unwrap_or(world.now);
         }
         let mut origin = Origin { offered: None, not_sent: false, missing: ticket.missing, uid: ticket.uid.clone(), ..request.origin.clone() };
-        let mut replaced = None;
         if ticket.missing {
             // Nothing else changes; its state is not known.
             (origin.offered, origin.not_sent) = (request.origin.offered, request.origin.not_sent);
             dropped.push(key.to_owned());
         } else {
-            replaced = Some(words(ticket)).filter(|_| digest(ticket) != link.words);
+            origin.new_text = digest(ticket) != link.words;
             match decide(request.origin.base, request.ours, ticket.state) {
                 Sync::Agree(state) => {
                     origin.base = state;
@@ -472,15 +467,15 @@ fn settle(hub: &mut Hub, world: &World, source: &str, requests: &[Linked]) -> (V
             held.board.links.insert(key.to_owned(), link);
             held.dirty = true;
         }
-        if origin != request.origin || replaced.is_some() {
-            updates.push(Update { id: request.id.clone(), was: request.origin.clone(), origin, words: replaced });
+        if origin != request.origin {
+            updates.push(Update { id: request.id.clone(), was: request.origin.clone(), origin });
         }
     }
     for key in dropped {
         hub.unplan(source, &key);
     }
     for (key, request, state, since_ms, approved) in plans {
-        let comment = (state != TicketState::Open).then(|| approved.or_else(|| write_back::linked_comment(&request.links)).unwrap_or_else(|| write_back::result_comment(state).to_owned()));
+        let comment = (state != TicketState::Open).then(|| approved.unwrap_or_else(|| write_back::result_comment(state).to_owned()));
         let uid = hub.ticket(source, &key).map(|t| t.uid.clone()).unwrap_or_default();
         hub.plan(write_back::Outgoing { source: source.to_owned(), key, uid, base: request.origin.base, state, comment, ..Default::default() }, &request.id, since_ms);
     }

@@ -55,7 +55,7 @@ impl Deliverer {
 
     /// An agent's proposal is the agent's, whatever chat it names.
     fn actor(&self, chat: &str) -> Actor {
-        if self.session.is_empty() || !chat.is_empty() { Actor::bot(chat) } else { Actor::agent(&self.session, &self.name) }
+        if self.session.is_empty() { Actor::bot(chat) } else { Actor::agent(&self.session, &self.name) }
     }
 }
 
@@ -91,7 +91,7 @@ pub(super) fn take(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, mess
         }
         let first = message.text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
         let title = contract::clean_line(first, 80);
-        let asker = RequestedBy { person: message.person.clone(), source: message.source.clone(), link: message.link.clone(), words: message.text.clone() , ..Default::default() };
+        let asker = RequestedBy { person: message.person.clone(), source: message.source.clone(), link: message.link.clone(), words: message.text.clone(), via: by.words() };
         let new = NewTodo {
             board: board_for(book, &board)?,
             body: if title == message.text.trim() { String::new() } else { message.text.clone() },

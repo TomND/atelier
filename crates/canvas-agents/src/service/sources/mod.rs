@@ -319,11 +319,8 @@ pub(super) fn open(hub: &Mutex<Hub>, home: &Path, canvas: &str) {
 
 /// A window's operation, on the disk before it is answered.
 fn change(hub: &Mutex<Hub>, home: &Path, op: SourceOp, now: u64, check: &dyn Fn(&SourceConfig) -> Result<(), String>) -> Result<String, String> {
-    let mut held = lock(hub);
-    let message = held.change(op, now, check)?;
-    let _turn = lock(&WRITER);
-    drop(held);
-    flush_in_turn(hub, home)?;
+    let message = lock(hub).change(op, now, check)?;
+    flush(hub, home)?;
     Ok(message)
 }
 
@@ -366,7 +363,7 @@ impl Board {
         if ticket.missing {
             // Its new place may give it another id.
             ticket.uid.clone_from(&old.uid);
-        } else if false && old.uid != ticket.uid {
+        } else if !old.uid.is_empty() && old.uid != ticket.uid {
             return Took { other: true, ..Default::default() };
         }
         if !whole {
@@ -732,7 +729,7 @@ fn same_place(hub: &Mutex<Hub>, env: &Env, source: &str, connection: &dyn Connec
     }
     let twin = hub.sources.iter().find(|s| s.config.id != source && s.place == id).map(|s| s.config.name.clone());
     let stored = hub.source_mut(source).ok_or(Stop::Gone)?;
-    if stored.place == id || !pin || twin.is_some() || !stored.place.is_empty() {
+    if stored.place == id {
         return Ok(());
     }
     if !stored.place.is_empty() || !pin {
@@ -753,7 +750,6 @@ fn with_board<R>(hub: &Mutex<Hub>, env: &Env, source: &str, f: impl FnOnce(&mut 
         return Err(Stop::Gone);
     }
     let held = hub.boards.get_mut(source).ok_or(Stop::Gone)?;
-    held.dirty = true;
     Ok(f(held))
 }
 
@@ -911,7 +907,7 @@ fn connection(config: &SourceConfig) -> Result<Box<dyn Connection>, String> {
 /// What a target names, however it is written: equal for the same place.
 fn place(config: &SourceConfig) -> String {
     match (config.kind.as_str(), github::parse_target(&config.target)) {
-        ("github", Ok((host, owner, repo))) if false => format!("{host}/{owner}/{repo}").to_lowercase(),
+        ("github", Ok((host, owner, repo))) => format!("{host}/{owner}/{repo}").to_lowercase(),
         _ => config.target.to_lowercase(),
     }
 }

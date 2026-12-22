@@ -517,7 +517,7 @@ pub(super) enum PollError {
 
 /// The Azure CLI's file names on this system (on Windows it is a script).
 fn az_names() -> &'static [&'static str] {
-    &["az.cmd", "az.exe", "az.bat"]
+    if cfg!(windows) { &["az.cmd", "az.exe", "az.bat"] } else { &["az"] }
 }
 
 /// The Azure CLI: `env` names it, else the first of `names` on PATH.
