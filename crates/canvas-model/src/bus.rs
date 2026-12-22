@@ -168,6 +168,16 @@ pub struct Event {
     pub canvas: String,
 }
 
+impl Event {
+    /// Someone is waiting for an answer: a message from you or a session
+    /// (not from another agent's run, whose chains `hop` counts), your "run
+    /// now", or a follow-up the agent scheduled for itself. These run even
+    /// when the daily budget is used up.
+    pub fn bypasses_budget(&self) -> bool {
+        self.hop == 0 && matches!(self.kind.as_str(), "message" | "manual.run" | "timer.followup")
+    }
+}
+
 /// Service-side state of one passive session (persisted).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct PassiveState {
@@ -617,13 +627,17 @@ impl PassiveState {
     }
 
     /// Ready for a run now (events waited out the debounce, budget left, not retrying).
+    /// The daily budget caps what the agent is woken for by itself (subscribed
+    /// events, schedules, other agents' chains); it never silences someone
+    /// talking to it: a message from a person or a session, your "run now" and
+    /// the agent's own follow-ups always get their run.
     pub fn ready(&self, spec: &PassiveSpec, now: u64) -> bool {
         !self.pending.is_empty()
             && !self.running
             && !spec.paused
             && now.saturating_sub(self.first_pending_ms) >= DEBOUNCE_MS
             && now >= self.retry_at_ms
-            && (spec.max_runs_per_day == 0 || self.runs_today < spec.max_runs_per_day)
+            && (spec.max_runs_per_day == 0 || self.runs_today < spec.max_runs_per_day || self.pending.iter().any(Event::bypasses_budget))
     }
 
     /// Start a fresh conversation for the next run.
@@ -1181,6 +1195,13 @@ mod tests {
         assert!(state.ready(&s, 1_000 + DEBOUNCE_MS));
         state.runs_today = 24;
         assert!(!state.ready(&s, 100_000), "daily budget");
+        for kind in ["message", "manual.run", "timer.followup"] {
+            let mut asked = state.clone();
+            asked.enqueue(event(kind), 100_000);
+            assert!(asked.ready(&s, 100_000), "{kind} is answered past the budget");
+            asked.pending.last_mut().unwrap().hop = 1;
+            assert!(!asked.ready(&s, 100_000), "another agent's {kind} (hop 1) keeps to the budget");
+        }
         state.roll_day("2026-10-28");
         assert!(state.ready(&s, 100_000));
         state.fail("exit 1", 100_000);
