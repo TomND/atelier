@@ -345,6 +345,13 @@ fn holds(room: &Room, window: &Window) -> String {
         Some((held, kept)) => format!("the service holds {} KB, the C library counts {} KB as free (a part can be back with the system)", held / 1024, kept / 1024),
         None => "what the C library keeps is not known here".into(),
     }];
+    // Of the service that runs now: it writes the file anew.
+    if let Ok(text) = std::fs::read_to_string(room.clock().with_extension("trim")) {
+        let mut took: Vec<u64> = text.split(' ').filter_map(|us| us.parse().ok()).collect();
+        took.sort_unstable();
+        lines.push(format!("memory given back {} times: half took under {} us, the longest {} us", took.len(), took[took.len() / 2], took[took.len() - 1]));
+        assert!(took[took.len() / 2] < 20_000, "to give memory back holds the factories up: {took:?} us");
+    }
     lines.push(format!("page now {} KB", serde_json::to_string(&window.page).unwrap().len() / 1024));
     let home = &room.instance.home;
     lines.push(format!("book: {}", parts(&read(home.join("canvas-agents").join(CANVAS).join("todos").join("book.json")))));
