@@ -754,6 +754,9 @@ impl App {
                 if ids.is_empty() {
                     return self.notify("Select sessions first (Shift-drag or right-drag to select several).", false);
                 }
+                if self.unseen(&ids).is_empty() { self.run(Action::GroupBoxes(ids)) } else { self.confirm_group(ids) }
+            }
+            Action::GroupBoxes(ids) => {
                 if let Some(id) = self.doc.group_around(&ids, "New group") {
                     self.mark_dirty();
                     self.select_group(&id);

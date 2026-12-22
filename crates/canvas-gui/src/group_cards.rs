@@ -1,7 +1,8 @@
 //! The tiles and frames of groups (`canvas_core::group_cards`): rows of one
 //! text size at every zoom, in the grid's cells below the group's title, so a
 //! row is where a click finds it. The rows were cut for the group's size on
-//! screen; what still does not fit in whole pixels is left out.
+//! screen; what still does not fit in whole pixels is left out. A group too
+//! low for a row says what matters in its title (`GroupCard::badge`).
 
 use canvas_core::group_cards::{CardKind, GroupCard, pad};
 use canvas_core::paint;
@@ -15,6 +16,14 @@ use crate::theme::{self, BG};
 
 /// How long the cards fade in when they appear (ms; only with motion on).
 pub const FADE_MS: f32 = 120.0;
+
+/// What stands before a group's name on its title row; returns its right edge.
+pub(crate) fn paint_badge(p: &mut Painter, card: &GroupCard, size: f32, (mut x, y): (f32, f32), clip: [f32; 4]) -> f32 {
+    for (text, style) in &card.badge {
+        x += p.text(scene::CANVAS, Spec::ui(text, size).bold(true), x, y, rgb(style.fg.unwrap_or(paint::TEXT)), clip);
+    }
+    x
+}
 
 /// One card over its group, `shown` (0 to 1) of the way faded in.
 pub(crate) fn paint(p: &mut Painter, cx: &Ctx, card: &GroupCard, shown: f32) {
@@ -35,15 +44,15 @@ pub(crate) fn paint(p: &mut Painter, cx: &Ctx, card: &GroupCard, shown: f32) {
     }
     // The size in cells that the rows were made for (`App::group_screen`).
     let cells = |len: f32, least: i32| ((len * cx.model.scale).round() as i32).max(least);
-    let (cols, rows) = (cells(card.rect.w, 6), cells(card.rect.h, 2));
+    let cols = cells(card.rect.w, 6);
     let clip = [left.max(cx.clip[0]), r[1].max(cx.clip[1]), right.min(cx.clip[2]), bottom.min(cx.clip[3])];
     if clip[0] >= clip[2] || clip[1] >= clip[3] {
         return;
     }
     let from = r[0] + pad(cols) as f32 * cell_w;
     for (i, row) in card.rows.iter().enumerate() {
-        let y = r[1] + (card.first_row(rows) + i as i32) as f32 * cell_h;
-        // (A tile two cells high has its one row on the bottom edge.)
+        let y = r[1] + (1 + i) as f32 * cell_h;
+        // (A tile two cells high has its one row on the bottom edge; a lower one has none.)
         if y + cell_h > r[1] + r[3] + 0.5 || from + cell_w > right {
             break;
         }
@@ -69,7 +78,7 @@ mod tests {
 
     fn card(w: f32, h: f32, texts: &[&str]) -> GroupCard {
         let rows = texts.iter().map(|t| CardRow { parts: vec![("◆ ".into(), Style::default()), (t.to_string(), Style::default())], action: None }).collect();
-        GroupCard { group: "g".into(), kind: CardKind::Tile, rect: WRect::new(4.0, 2.0, w, h), rows }
+        GroupCard { group: "g".into(), kind: CardKind::Tile, rect: WRect::new(4.0, 2.0, w, h), rows, badge: Vec::new() }
     }
 
     /// What a card paints at a scale: its rectangle, and the scene.
@@ -112,6 +121,40 @@ mod tests {
                 let [x0, y0, x1, y1] = text.clip;
                 assert!(inside(x0, y0, x1, y1) && text.y >= r[1] && text.x >= r[0], "{:?} in {r:?} at {scale}", text.clip);
             }
+        }
+    }
+
+    /// The texts that a frame of `app`'s canvas paints.
+    fn canvas_texts(app: &mut canvas_core::app::App) -> Vec<String> {
+        let mut fonts = crate::text::load();
+        let grid = Grid::new(fonts.advance, 1.25);
+        let model = canvas_core::ui_canvas::canvas_model(app, app.layout.canvas);
+        let (mut scene, mut cache) = (Scene::new(1200, 800, BG), ShapeCache::default());
+        crate::canvas::paint(&mut Painter { scene: &mut scene, cache: &mut cache, fonts: &mut fonts }, &grid, &model, 0, 1.0);
+        let text = |key| cache.buffer(key).unwrap().lines.iter().map(|l| l.text().to_owned()).collect::<String>();
+        scene.layers.iter().flat_map(|l| &l.texts).map(|t| text(t.key)).collect()
+    }
+
+    /// A group as *Group selection* makes it around one box is under two cells high from far: its mark and number are painted all the same.
+    #[test]
+    fn the_lowest_tile_paints_what_needs_you() {
+        use canvas_model::works::{FactoryPage, Fresh, PageSource, WorksPage};
+        for scale in [0.0625, 0.1, 0.2, 0.25, 0.28] {
+            let mut doc = canvas_core::doc::Doc::default();
+            let node = serde_json::json!({ "id": "p", "kind": "session", "name": "p", "x": 2, "y": 2, "reviewed_ms": 1, "cwd": "." });
+            doc.nodes.push(serde_json::from_value(node).unwrap());
+            let group = doc.group_around(&["p".to_owned()], "Team").unwrap();
+            assert_eq!(doc.groups[0].h, 7);
+            let ((tx, _sent), (_service, rx), (app_tx, _app_rx)) = (crossbeam_channel::bounded(64), crossbeam_channel::bounded(1), crossbeam_channel::unbounded());
+            let conn = canvas_core::conn::Conn::detached(tx, rx);
+            let mut app = canvas_core::app::App::new(conn, std::sync::Arc::new(canvas_core::rpc::Offline), canvas_core::sync::Opened::detached(doc), false, ".".into(), app_tx, None);
+            app.render_mode = canvas_core::view::RenderMode::Gpu;
+            app.layout.canvas = ratatui::layout::Rect::new(0, 0, 120, 40);
+            (app.doc.view.x, app.doc.view.y, app.view_scale) = (0, 0, scale);
+            let page = FactoryPage { id: "f".into(), group, source: PageSource::Engine, needs_total: 2, fresh: Fresh::Unknown, ..Default::default() };
+            app.works.page = Some(WorksPage { sent_ms: 5, factories: vec![page], ..Default::default() });
+            let texts = canvas_texts(&mut app);
+            assert!(texts.iter().any(|t| t.contains("◆2")) && texts.iter().any(|t| t.contains('?')), "{scale}: {texts:?}");
         }
     }
 

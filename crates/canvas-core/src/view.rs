@@ -611,7 +611,8 @@ impl CanvasModel {
             out.push(format!("edge {:?} color={} from={} to={} path={}", e.kind, color_name(e.color), wrect(e.from), wrect(e.to), path(&e.path)));
         }
         for card in &self.cards {
-            out.push(format!("card {} {:?} rect={}", card.group, card.kind, wrect(card.rect)));
+            let badge = if card.badge.is_empty() { String::new() } else { format!(" badge={:?}", card.badge_text()) };
+            out.push(format!("card {} {:?} rect={}{badge}", card.group, card.kind, wrect(card.rect)));
             out.extend(card.rows.iter().map(|r| format!("  row {:?} action={:?}", r.text(), r.action)));
         }
         for b in &self.boxes {

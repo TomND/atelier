@@ -440,8 +440,8 @@ mod input_tests {
     fn row_at(app: &App, wanted: impl Fn(&Action) -> bool) -> (f32, f32) {
         let card = app.cards(0).into_iter().find(|c| c.group == "g").unwrap();
         let row = card.rows.iter().position(|r| r.action.as_ref().is_some_and(&wanted)).unwrap();
-        let (x, y, w, h) = app.group_screen(app.doc.group("g").unwrap());
-        ((x + crate::group_cards::pad(w)) as f32 + 0.5, (y + card.first_row(h) + row as i32) as f32 + 0.5)
+        let (x, y, w, _) = app.group_screen(app.doc.group("g").unwrap());
+        ((x + crate::group_cards::pad(w)) as f32 + 0.5, (y + 1 + row as i32) as f32 + 0.5)
     }
 
     #[test]
@@ -506,6 +506,27 @@ mod input_tests {
             assert!(x >= 0 && y >= 0 && x + w <= 200 && y + h <= 60);
             key(&mut app, KeyCode::Enter, NONE);
             assert_eq!(launched(&sent), 1);
+        }
+    }
+
+    /// `G` names the boxes that are not drawn and asks, as Delete does.
+    #[test]
+    fn g_asks_before_it_groups_what_you_cannot_see() {
+        for gpu in [false, true] {
+            let (mut app, _sent) = far(gpu);
+            select(&mut app, &["z", "o"]);
+            let groups = app.doc.groups.len();
+            key(&mut app, KeyCode::Char('g'), NONE);
+            assert_eq!(app.doc.groups.len(), groups, "gpu {gpu}");
+            let Some(Modal::Confirm(confirm)) = app.modals.pop() else { panic!("asks first") };
+            assert!(confirm.body.iter().any(|l| l.contains("Not drawn at this distance: o.")), "{:?}", confirm.body);
+            app.run(confirm.buttons[0].1.clone());
+            assert_eq!(app.doc.groups.len(), groups + 1);
+            // Boxes that are drawn need no question.
+            let (mut app, _sent) = far(gpu);
+            select(&mut app, &["z"]);
+            key(&mut app, KeyCode::Char('g'), NONE);
+            assert_eq!(app.doc.groups.len(), groups + 1);
         }
     }
 

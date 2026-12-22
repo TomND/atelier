@@ -279,6 +279,28 @@ impl Gui {
         }
     }
 
+    /// The canvas has the level it was left at, not far, and `name` is one of
+    /// its boxes, without any key: what a person finds after a restart or a
+    /// reattach. Returns the level.
+    fn finds_again(&self, name: &str, left_at: Option<&str>) -> Result<String> {
+        let tree = self.wait_tree(&format!("{name} on the canvas at the level it was left at ({left_at:?}), before any zoom"), 10, |t| {
+            let level = t["canvas"]["level"].as_str().unwrap_or("far");
+            level != "far" && left_at.is_none_or(|l| l == level) && t["canvas"]["boxes"].as_array().is_some_and(|b| b.iter().any(|b| b["name"] == name))
+        })?;
+        Ok(tree["canvas"]["level"].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// Leaves with the quit dialog; the sessions keep running.
+    fn detach(&mut self) -> Result<()> {
+        self.canvas_focus()?;
+        self.send("q")?;
+        self.wait("quit dialog", 5, |t| t.contains("Detach (keep running)"))?;
+        self.send("\r")?;
+        let code = self.driver.wait_exit(Duration::from_secs(10))?;
+        anyhow::ensure!(code == 0, "exit code {code}");
+        Ok(())
+    }
+
     /// Starts (or focuses) a box's terminal with a double-click, waits for
     /// its terminal to have the keyboard and for `ready` in the screen.
     fn open(&mut self, name: &str, ready: &str) -> Result<()> {
@@ -2133,17 +2155,19 @@ fn inspect_in_deck(gui: &mut Gui, root: &str, name: &str) -> Result<()> {
 /// Rows that restart the GUI or use other clients.
 fn late_rows(sb: &Sandbox, rows: &mut Vec<Row>) {
     check(rows, "11b", "Terminals survive client exit (detach, reattach)", "detach_and_reattach", || {
+        // The rows before left the canvas far away: this one leaves it at the box.
+        let mut gui = sb.start(&[], "gui-detach.log")?;
+        gui.wait("canvas", 25, |t| t.contains("Parity group"))?;
+        gui.open("Shell A", "PS ")?;
+        let level = gui.finds_again("Shell A", None)?;
+        gui.detach()?;
         let mut gui = sb.start(&[], "gui-reattach.log")?;
         gui.wait("canvas again", 25, |t| t.contains("Parity group"))?;
+        gui.finds_again("Shell A", Some(&level))?;
         gui.open("Shell A", "PS ")?;
         gui.wait_tile("the shell kept running (its output is back)", 15, |t| t.contains("KITTY_DEMO_END") || t.contains("OSC8LINK"))?;
-        gui.canvas_focus()?;
-        gui.send("q")?;
-        gui.wait("quit dialog", 5, |t| t.contains("Detach (keep running)"))?;
-        gui.send("\r")?;
-        let code = gui.driver.wait_exit(Duration::from_secs(10))?;
-        anyhow::ensure!(code == 0, "exit code {code}");
-        Ok("reattached with output; detached cleanly".into())
+        gui.detach()?;
+        Ok(format!("the box found again ({level}) before any key; reattached with output; detached cleanly"))
     });
 
     check(rows, "39b", "The remembered default model after the client restarts", "remembered_model_after_restart", || {
@@ -2213,6 +2237,7 @@ fn late_rows(sb: &Sandbox, rows: &mut Vec<Row>) {
         gui.wait("canvas over TCP", 25, |t| t.contains("Parity group"))?;
         let log = std::fs::read_to_string(sb.instance.log_path()).unwrap_or_default();
         anyhow::ensure!(log.contains("connected (gui, protocol 8"), "the service saw a remote GUI");
+        gui.finds_again("Shell A", None)?;
         gui.open("Shell A", "PS ")?;
         let file = sb.root.join("upload me.txt");
         std::fs::write(&file, "uploaded by the parity suite")?;
@@ -2404,8 +2429,8 @@ fn trackpad_canvas(gui: &mut Gui) -> Result<String> {
         // (MAC-LINUX-PLAN §6.1): the pan is the row there.
         return Ok("pan 17 × 7.5 cells exact, momentum latched, no glide (pinch, smart zoom, force click: no Linux input in winit 0.30)".into());
     }
-    // Pinch: the world point under the fingers stays put.
-    let p = (at.0 - 10.0, at.1 - 5.0);
+    // Pinch, with the fingers on the box used next: the world point under them stays put.
+    let p = gui.box_center("Idle one")?;
     let world = |o: (f64, f64), s: f64| (o.0 + (p.0 - area[0]) / s, o.1 + (p.1 - area[1]) / s);
     let (o0, s0, _, _) = trackpad_view(gui)?;
     gesture(gui, "pinch", p, json!({ "phase": "began", "delta": 0.2 }))?;
@@ -2415,9 +2440,9 @@ fn trackpad_canvas(gui: &mut Gui) -> Result<String> {
     anyhow::ensure!((s1 / s0 - 1.44).abs() < 0.01, "pinched ×1.44: {s0} → {s1}");
     anyhow::ensure!((w0.0 - w1.0).abs() < 0.05 && (w0.1 - w1.1).abs() < 0.05, "anchored at the pointer: {w0:?} → {w1:?}");
     // A pinch that ends near a level (a power of two) settles on it: aim just
-    // above the level at or below where the row began (never closer in than
-    // that, so the boxes it uses next stay in view), whatever earlier rows left.
-    let near = 2f64.powf(s0.log2().floor() + 0.03);
+    // above the one at or below where the row began, but not below 50 %: at 25 %
+    // the groups are tiles and draw no box (the levels), whatever earlier rows left.
+    let near = 2f64.powf(s0.log2().floor().max(-1.0) + 0.03);
     gesture(gui, "pinch", p, json!({ "phase": "changed", "delta": near / s1 - 1.0 }))?;
     gesture(gui, "pinch", p, json!({ "phase": "ended", "delta": 0.0 }))?;
     let (_, s2, _, _) = trackpad_view(gui)?;

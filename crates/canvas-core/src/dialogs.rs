@@ -116,6 +116,8 @@ pub enum Action {
     NewSession { at: Option<(i32, i32)>, parent: Option<String> },
     Rename(Target),
     GroupSelection,
+    /// Groups these boxes (after a question about those that are not drawn).
+    GroupBoxes(Vec<String>),
     NewGroupAt(i32, i32),
     DeleteGroup(String),
     FitGroup(String),

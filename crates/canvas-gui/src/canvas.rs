@@ -96,11 +96,17 @@ pub fn paint(p: &mut Painter, grid: &Grid, model: &CanvasModel, clock_ms: u64, c
         // Title in the top row (the row that drags the group), up to its chips.
         let size = label_px.max(9.0 * cx.dpi).min(uy.max(9.0 * cx.dpi) * 0.9);
         let title = format!("{} {} · {}", group.icon, group.name, group.members);
-        let left = r[0] + (0.9 * ux).max(6.0 * cx.dpi);
+        let mut left = r[0] + (0.9 * ux).max(6.0 * cx.dpi);
+        let top = r[1] + ((uy.max(size * 1.3) - size * 1.3) / 2.0).max(2.0 * cx.dpi);
+        let card = model.cards.iter().find(|c| c.group == group.id);
+        if let Some(card) = card.filter(|c| !c.badge.is_empty()) {
+            // Never cut: on the smallest groups it reaches past the edge.
+            let start = left.min(r[0] + 0.2 * r[2]);
+            left = crate::group_cards::paint_badge(p, card, size, (start, top), clip) + 0.5 * size;
+        }
         let chips_left = group.chips.first().map(|c| cx.rect(c.rect)[0]).unwrap_or(r[0] + r[2]);
         let room = chips_left.min(r[0] + r[2]) - left - 6.0 * cx.dpi;
         if room > 20.0 * cx.dpi {
-            let top = r[1] + ((uy.max(size * 1.3) - size * 1.3) / 2.0).max(2.0 * cx.dpi);
             p.text(layer, Spec::ui(&title, size).bold(true).fit(room), left, top, color, clip);
         }
         for chip in &group.chips {
@@ -121,7 +127,6 @@ pub fn paint(p: &mut Painter, grid: &Grid, model: &CanvasModel, clock_ms: u64, c
                 p.text(layer, Spec::ui(family, label_px * 0.9).italic(true).fit(width), x, y + (uy - label_px * 1.2) / 2.0, rgb(paint::MUTED), clip);
             }
         }
-        let card = model.cards.iter().find(|c| c.group == group.id);
         if let Some(card) = card {
             crate::group_cards::paint(p, &cx, card, cards);
         }
