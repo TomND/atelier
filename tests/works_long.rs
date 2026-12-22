@@ -34,6 +34,7 @@ const MB: u64 = 1 << 20;
 /// A fault of the product that its owner knows and has not corrected yet. The
 /// month goes around it, and at its end it must still happen: if not, take it
 /// out of the list, and the month takes no way around it any more.
+#[allow(dead_code)] // The list is empty now.
 struct Fault {
     name: &'static str,
     /// What to do to see it.
@@ -46,19 +47,12 @@ struct Fault {
     happens: fn(&Room, &mut Window, &mut Seen, &mut Time) -> bool,
 }
 
-const FAULTS: &[Fault] = &[Fault {
-    name: "a watcher proposes the same thing again while its proposal waits",
-    sequence: "one open line in requests.md of the todo-bot, and nobody answers: each run of the loop makes one more equal proposal",
-    owner: "the todo book of the factories (works/book.rs, add_steps)",
-    told: "2026-12-22 18:30",
-    around: "the person says yes to each of them, so a line is done twice",
-    happens: same_proposal,
-}];
+const FAULTS: &[Fault] = &[];
 
 /// Faults that were here and are corrected: at its end the month does the
 /// same again, and they must not come back.
 type Again = fn(&Room, &mut Window, &mut Seen, &mut Time) -> bool;
-const CORRECTED: [(&str, Again); 3] = [("the steps of a plan are lost when another factory has the same run number", same_number), ("an endless question after a lost state", lost_state), ("a question for each request that a full plan has no room for", full_plan)];
+const CORRECTED: [(&str, Again); 4] = [("the steps of a plan are lost when another factory has the same run number", same_number), ("an endless question after a lost state", lost_state), ("a question for each request that a full plan has no room for", full_plan), ("a watcher proposes the same thing again while its proposal waits", same_proposal)];
 
 /// Lines of "went wrong" that are true: what the month itself does causes
 /// them. (part of the text, the event that must be there, why)
@@ -588,6 +582,17 @@ fn life(days: usize, hard: bool) {
         assert_eq!(count, days, "briefs of {name}: {:?}", seen.briefs.keys());
     }
     assert_eq!(seen.digests.len(), days, "one digest a day");
+    // Each line of the file was done once, also when the loop saw it open two times.
+    let mut lines: BTreeMap<String, usize> = BTreeMap::new();
+    for entry in std::fs::read_dir(room.folder("todo-bot").join("results")).unwrap().flatten() {
+        let text = std::fs::read_to_string(entry.path()).unwrap();
+        if let Some(title) = text.lines().next().and_then(|line| line.strip_prefix("# ")).filter(|title| title.starts_with("a line of day ")) {
+            *lines.entry(title.to_owned()).or_default() += 1;
+        }
+    }
+    assert_eq!(lines.len(), month, "a line a day: {lines:?}");
+    let twice: Vec<_> = lines.iter().filter(|(_, n)| **n != 1).collect();
+    assert!(twice.is_empty(), "a line was done two times: {twice:?}");
 
     if hard {
         rules_while_it_runs(&room, &mut window, &mut seen, &mut time);
