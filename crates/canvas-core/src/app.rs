@@ -2349,6 +2349,7 @@ impl App {
                     // A todo change of this window refused (the book as it is follows): it is undone now.
                     if message.starts_with("Todo change ") {
                         crate::tasks::refused(self);
+                        crate::works::todo_refused(self, &message);
                     }
                     self.notify(message, true);
                 }

@@ -4,10 +4,10 @@
     R╭─ Report · Morning brief · day 100 (read-only) ───────────────────────────────────────────────────────────────────────────────────────────╮────┐
  ▤  E│ ⚠ warn · from Fix flaky test · 4m ago · Markdown                                                                                         │    │
      │ from ▤ Fix flaky test  ·  ↗ PR github.com/org/repo/pull/1234  ·  ↗ Board                                                                 │    │
- ◷  1│ lines 1–20 of 20 · ↑↓ PgUp/PgDn scroll · Tab buttons · Esc close                                                                         │    │
+ ◷  N│ lines 1–20 of 20 · ↑↓ PgUp/PgDn scroll · Tab buttons · Esc close                                                                         │    │
    ▎ │ Morning brief · day 100                                                                                                                  │    │
  ⧉   │ ━━━━━━━━━━━━━━━━━━━━━━━                                                                                                                  │    │
-     │                                                                                                                                          │    │
+    1│                                                                                                                                          │    │
  ⌁   │ Needs you                                                                                                                                │    │
      │ ─────────                                                                                                                                │    │
  ✦   │                                                                                                                                          │    │

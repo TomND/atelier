@@ -259,6 +259,9 @@ impl Facts<'_> {
             let style = bold(ATTENTION);
             return Some(Line { wide: vec![(format!("◆ {}", need_text(needs)), style)], short: Some(("◆", needs.to_string(), style)), action: self.open(PageTarget::None) });
         }
+        if *news == News::Fresh && self.page.is_some_and(|p| p.todos_unknown) {
+            return Some(Line { wide: vec![("? the todos cannot be read".into(), fg(GRAY))], short: None, action: self.open(PageTarget::None) });
+        }
         // With old status nobody knows whether something waits.
         (*news == News::Fresh).then(|| Line { wide: vec![("nothing needs you".into(), fg(MUTED))], short: None, action: None })
     }
@@ -855,7 +858,7 @@ impl App {
         let mut facts = Facts {
             page: self.factory_of(&group.id),
             now: self.works.service_now(),
-            connected: self.connected,
+            connected: self.connected && (self.demo || crate::works::data::is_now(self)),
             sent_ms: self.works.page.as_ref().map_or(0, |p| p.sent_ms),
             ..Facts::default()
         };

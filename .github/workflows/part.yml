@@ -176,8 +176,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      RUST_BACKTRACE: "1"
       ATELIER_SECRETS: file
+      RUST_BACKTRACE: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
@@ -203,7 +203,8 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends pkg-config libssl-dev \
             libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
             libvulkan-dev mesa-vulkan-drivers libfontconfig1-dev xvfb xauth xclip \
-            libxkbcommon-x11-0 libvulkan1 libegl1 libegl-mesa0 libgl1-mesa-dri libgles2 dbus dbus-x11 gnome-keyring cron at-spi2-core \
+            libxkbcommon-x11-0 libvulkan1 libegl1 libegl-mesa0 libgl1-mesa-dri libgles2 dbus dbus-x11 at-spi2-core \
+            gnome-keyring cron \
             libwebkit2gtk-4.1-0 bubblewrap xdg-dbus-proxy fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji fonts-noto-cjk
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings

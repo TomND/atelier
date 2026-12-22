@@ -1,0 +1,110 @@
+ ◆ Atelier   ◫  ✎  ☑  ◈    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   ?   ⏻ Quit                0 sessions
+    FACTORIES                    │▌Paint app                                                     Calm  [ Working view ]
+▌▤ ▎▶ Paint app               ◆1 │ ▶ Running · 3 agents · budget 55 %
+    ○ Todo bot                   │ [Pause new work]
+ ◷  ▶ Weekly digest              │ Check is full: 6 wait and the limit is 2. New work waits for it.
+    + Add a factory              │
+ ⧉                               │ ┌ Plan ────────────┐ ┌ Build ───────────┐ ┏ Check ◆ full ━━━━┓ ┌ Done ────────────┐
+    THIS FACTORY                 │ │ 0 of 2 run       │→│ 1 of 2 run       │→┃ 2 of 2 run       ┃→│ 10 today         │
+ ⌁ ▎Overview                     │ │ 4 wait           │ │ 1 wait           │ ┃ 6 wait, 1 failed ┃ │                  │
+    Feedback round            ▷3 │ └──────────────────┘ └──────────────────┘ ┗━━━━━━━━━━━━━━━━━━┛ └──────────────────┘
+ ✦  Needs you                 ◆1 │ LOOPS ✓ 1 on time · ◔ 1 late · ✗ 1 missed · Ⅱ 1 paused · ○ 1 new                open
+    Goals                        │
+ ◈  Loops                     ✗1 │ RUNNING NOW 3                             │ WAITING, AND WHY 7
+    Rules & skills               │ ▶ The dark theme hides the grid           │ ◷ Export to SVG          needs an answer
+ ⇄  Outbox                       │   Build · 9m                              │ ◷ Zoom with the wheel      Check is full
+    Health                       │ ▶ The color picker closes too early       │ ◷ Faster start: measure    Check is full
+ ≡                               │   Check · 12m                             │ and 4 more
+    MADE FROM                    │ ▶ Broken links                Check · 2m  │
+ ✉   factory.yaml                │                                           │ YOUR REQUESTS 2
+                                 │ NEEDS YOU 1                         open  │ ▷ Undo works after a save
+                                 │ ◆ Export format: PNG only, or also SVG?   │   ready to try · 4 of 4
+                                 │                                           │ ◔ The dark theme hides the grid
+                                 │                                           │   in Build · 1 of 4
+                                 │
+                                 │ TILES OF THIS FACTORY
+                                 │ ┌ "Frame time" from this factory ──────┐  ┌ "Release 2.0" from this factory ─────┐
+                                 │ │ 25.4 ms   limit 28                   │  │ ▇▇▇▇▇▇▇░░░░░  3 of 5                 │
+                                 │ │ ▂▃▁▃▄▃▄▆▆▇                           │  │ parts are ready                      │
+                                 │ │ [Show on the calm view]              │  │ [Show on the calm view]              │
+                                 │ └────────────────────────────── 2h ago ┘  └────────────────────────────── 1h ago ┘
+                                 │ ┌ "Size of the a…" from this factory ──┐  ┌ "Tests" from this factory ───────────┐
+                                 │ │ 31.5 MB   limit 30  ! over the limit │  │ part                     tests  time │
+                                 │ │ with the new icons                   │  │ brush                    120    4 s  │
+                                 │ │ [Show on the calm view]              │  │ export with a long name  61     12 s │
+                                 │ └────────────────────────────── 1h ago ┘  │ and 12 more                          │
+                                 │ ┌ "Links" from this factory ───────────┐  │ [Show on the calm view]              │
+                                 │ │ ✓ The start page                  1h │  └────────────────────────────── 1h ago ┘
+                                 │ │ ◔ The help page                   2d │  ┌ "Release notes" from this factory ───┐
+                                 │ │ ✗ The shop                      gone │  │ Version 2                            │
+                                 │ │ ○ The blog                           │  │ ━━━━━━━━━                            │
+                                 │ │ and 5 more                           │  │                                      │
+                                 │ │ [Show on the calm view]              │  │ • The brush keeps its size           │
+                                 │ └────────────────────────────── 1h ago ┘  │ • Undo works after a save            │
+                                 │ ┌ "Screens" from this factory ─────────┐  │ [Show on the calm view]              │
+                                 │ │ ▣ The new toolbar                    │  └────────────────────────────── 1h ago ┘
+                                 │ │ shots/new.png                        │  ┌ "The first sen…" from this factory ──┐
+                                 │ │ ▣ shots/dark.png                     │  │ ▣ before                             │
+                                 │ │ shots/dark.png                       │  │ Welcome to the app.                  │
+                                 │ │ [Show on the calm view]              │  │ ▣ after                              │
+                                 │ └────────────────────────────── 1h ago ┘  │ Draw something.                      │
+                                 │ ┌ "SVG?" from this factory ────────────┐  │ [Show on the calm view]              │
+                                 │ │ ◆ Export format: PNG only, or also   │  └────────────────────────────── 1h ago ┘
+                                 │ │   SVG?                               │  ┌ "An old questi…" from this factory ──┐
+                                 │ │   [PNG only] [Both]                  │  │ This question is not open.           │
+                                 │ │ [Show on the calm view]              │  │ [Show on the calm view]              │
+                                 │ └────────────────────────────── 1h ago ┘  └────────────────────────────── 1h ago ┘
+                                 │ ┌ "Report of the…" from this factory ──┐  ┌ "NEEDS YOU 3" from this factory ─────┐
+                                 │ │ The page is on its way.              │  │ ! broken.json: It is not JSON (line  │
+                                 │ │ [Show on the calm view]              │  │ 1).                                  │
+                                 │ └────────────────────────────── 1h ago ┘  │ [Show on the calm view]              │
+                                 │                                           └────────────────────────────── 1h ago ┘
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │──────────────────────────────────────────────────────────────────────────────────────
+                                 │ / Tell the factory: a task, a question or a rule                 Do it now ▾  [Send]
+ N next that needs you · 1-4 answer · / tell the factory · V view · Alt+, back · Alt+. forward · ? help

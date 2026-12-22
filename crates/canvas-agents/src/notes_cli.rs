@@ -50,6 +50,8 @@ notes for agents dimmed.
   overwrites a note: a taken name gets `-2`, `-3`.
 - `--md FILE|-` or `--html FILE|-` (`-` reads standard input); `--audience ai|human`
   (default ai); `--folder REL` (a subfolder); `--name FILE` (default: from the title).
+- `--goal ID`, `--loop ID`, `--round ID`: the goal, loop or round it belongs to. A
+  session that works on a step of a goal needs none: the note gets that goal.
 - To change a note later, edit the file at that path and keep its front matter.
 - A Markdown note you write yourself starts with front matter:
 

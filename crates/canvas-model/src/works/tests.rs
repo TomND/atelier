@@ -189,7 +189,7 @@ fn ops_round_trip() {
         round_trip(op);
     }
     let page = FactoryPage { id: f(), fresh: Fresh::At { ms: 1, old_after_ms: 2 }, tiles: vec![TileView { body: TileBody::Number { value: 2.5, unit: t("ms"), limit: Some(3.0), text: String::new() }, ..Default::default() }], ..Default::default() };
-    round_trip(Msg::Page(WorksPage { sent_ms: 5, factories: vec![page], unconnected: vec![Unconnected { group: t("g2"), ..Default::default() }], canvas: t("c1") }));
+    round_trip(Msg::Page(WorksPage { sent_ms: 5, more: 3, factories: vec![page], unconnected: vec![Unconnected { group: t("g2"), ..Default::default() }], canvas: t("c1") }));
     // How the service's outbox tells a page (the newest is enough) from an answer.
     assert!(serde_json::to_string(&Msg::Page(WorksPage::default())).unwrap().starts_with(canvas_common::protocol::WORKS_PAGE));
     assert!(!serde_json::to_string(&Msg::Answer { request: t("q1"), ok: true, message: String::new() }).unwrap().starts_with(canvas_common::protocol::WORKS_PAGE));

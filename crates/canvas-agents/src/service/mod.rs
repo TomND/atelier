@@ -15,6 +15,7 @@ pub mod restore;
 pub(crate) mod sources;
 mod todos;
 mod works;
+pub(crate) mod works_page;
 pub use canvas_host::{keys, term};
 
 use std::collections::{HashMap, HashSet};
@@ -353,6 +354,12 @@ pub struct Agents {
     reviews: Mutex<reviews::Hub>,
     /// The routed canvas's todo boards (`todos.rs`).
     todos: Mutex<todos::Hub>,
+    /// The factory page as it was sent last.
+    works: Mutex<works_page::Pages>,
+    /// What each window told of its canvas last (by connection): the page
+    /// is of the window's own canvas, whichever one was opened last.
+    window_routing: Mutex<HashMap<u64, crate::bus::Routing>>,
+    works_wake: Sender<()>,
     /// Held while the book's files are written (after the book's lock is
     /// released): one writer at a time, in the order of the changes.
     todos_writer: Mutex<()>,
@@ -432,6 +439,7 @@ impl Agents {
         let (bulky_tx, bulky_rx) = unbounded::<RpcJob>();
         let (quick_tx, quick_rx) = unbounded::<RpcJob>();
         let (tunnel_tx, tunnel_rx) = bounded::<()>(1);
+        let (works_tx, works_rx) = bounded::<()>(1);
         let agents = Arc::new(Agents {
             host,
             sessions: Mutex::new(HashMap::new()),
@@ -462,6 +470,9 @@ impl Agents {
             sources: Mutex::new(sources::Hub::default()),
             reviews: Mutex::new(reviews::Hub::default()),
             todos: Mutex::new(todos::Hub::default()),
+            works: Mutex::default(),
+            window_routing: Mutex::default(),
+            works_wake: works_tx,
             todos_writer: Mutex::new(()),
             todo_upkeep: Mutex::new(todos::upkeep::Upkeep::default()),
             last_bus: Mutex::new(None),
@@ -516,6 +527,7 @@ impl Agents {
         let _ = std::fs::remove_dir_all(canvas_model::skills::group_plugins_dir(&instance.home, &instance.name));
         server::spawn_named("bus", { let a = agents.clone(); move || passive::bus_loop(a, bus_rx) });
         server::spawn_named("reports", { let a = agents.clone(); move || inbox::run(a) });
+        server::spawn_named("works-page", { let a = agents.clone(); move || works_page::run(a, works_rx) });
         server::spawn_named("prs", { let a = agents.clone(); move || prs::run(a) });
         server::spawn_named("sources", { let a = agents.clone(); move || sources::run(a) });
         // What ran before a restart starts again (no client needed); then the running set is kept.
@@ -936,6 +948,10 @@ impl HostApp for Agents {
         passive::send_last_snapshot(self, client.as_ref());
         // Only clients that show the inbox get it (`CAP_REPORTS`).
         client.send(inbox::message(self));
+        // The factory page, for those that show it (it is made for them only).
+        if client.caps() & canvas_common::protocol::CAP_WORKS != 0 {
+            client.send(works_page::message(self, client.id));
+        }
         if client.caps() & CAP_TUNNEL_ACCESS != 0 {
             let now = now_ms();
             let access = lock(&self.tunnel_access).clone();
@@ -949,6 +965,7 @@ impl HostApp for Agents {
     }
 
     fn client_disconnected(&self, client: u64) {
+        lock(&self.window_routing).remove(&client);
         let gone = lock(&self.tracked).remove(&client);
         if let Some(ids) = gone.filter(|ids| !ids.is_empty()) {
             lock(&self.lingering).push((now_ms() + TRACK_GRACE_MS, ids));
@@ -972,6 +989,7 @@ impl HostApp for Agents {
             }
             ClientMsg::Routing { json } => {
                 let routing: crate::bus::Routing = serde_json::from_str(&json).context("invalid routing")?;
+                let before = lock(&self.window_routing).insert(client.id, routing.clone());
                 let changed = {
                     let mut current = lock(&self.routing);
                     (*current != routing).then(|| {
@@ -983,11 +1001,15 @@ impl HostApp for Agents {
                 if let Some(version) = changed {
                     routing_changed(self, version, &routing);
                 }
+                // Another canvas in this window: its page at once.
+                if before.is_none_or(|b| b.canvas != routing.canvas) && client.caps() & canvas_common::protocol::CAP_WORKS != 0 {
+                    client.send(works_page::message(self, client.id));
+                }
             }
             ClientMsg::Bus { json } => {
                 // Inbox requests travel as bus requests (older services ignore them);
                 // todo operations are applied at once, as you.
-                let handled = serde_json::from_str::<serde_json::Value>(&json).is_ok_and(|value| inbox::action(self, &value) || todos::action(self, client, &value) || sources::action(self, client, &value) || restore::action(self, &value) || works::action(self, client, &value));
+                let handled = serde_json::from_str::<serde_json::Value>(&json).is_ok_and(|value| inbox::action(self, &value) || todos::action(self, client, &value) || sources::action(self, client, &value) || works_page::action(self, client, &value) || works::action(self, client, &value) || restore::action(self, &value));
                 if !handled {
                     passive::action(self, &json, &self.bus_tx);
                 }

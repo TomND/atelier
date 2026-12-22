@@ -1694,7 +1694,7 @@ pub fn run(remote: Option<&str>, client: Client) -> Result<()> {
     result
 }
 
-/// The 47 steps (the last six on canvases of their own; the upgrade from the
+/// The 48 steps (the last six on canvases of their own; the upgrade from the
 /// build before the rename only without `--remote`; the last, a box on a VM,
 /// on the VM lane's local sandboxes, skipped without git), against any front
 /// end (client: its name in the service log; start: launches it with the

@@ -22,7 +22,7 @@ pub const MAX_WORDS: usize = 4 * 1024 - 3;
 pub struct Message {
     /// The chat's name.
     pub source: String,
-    /// The message's id there: the same id is the same message.
+    /// The message's id there: the same id, words and sender are the same message.
     pub id: String,
     pub person: String,
     /// The web address of the message.

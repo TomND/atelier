@@ -1,0 +1,40 @@
+ ◆ Atelier   ◫  ✎  ☑  ◈   + New   ⇩ Import   ⟳ VS Code   ◎ A
+    FACTORIES          │▌Health
+▌▤ ▎▶ Paint app     ◆1 │ [Pause new work] [Stop now]
+    ○ Todo bot         │ The factory is alive, and it can
+ ◷  ▶ Weekly digest    │ repair itself.
+    + Add a factory    │
+ ⧉                     │ ✓ System watch    ok · every 5 min
+    THIS FACTORY       │ ✓ Service               ok · up 3d
+ ⌁  Overview           │ ✓ Keeper                ok · no AI
+    Feedback round  ▷3 │ ✓ Planner           ok · AI, short
+ ✦  Needs you       ◆1 │ ✓ Workers    ok · 3, one task each
+    Goals              │
+ ◈  Loops           ✗1 │ WENT WRONG 1
+    Rules & skills     │▎✗ The nightly check did not run
+ ⇄  Outbox             │▎  again in 2h
+   ▎Health             │
+ ≡                     │ LAST START AND REPAIRS
+    MADE FROM          │ ✓ A worker stopped: continued
+ ✉   factory.yaml      │   2h ago
+                       │ ✓ Usage limit: waited 22m   6h ago
+                       │
+                       │ RUNS THAT FAILED 2
+                       │ 2 of 410 runs
+                       │ ✗ Dark theme    Build · try 2 of 3
+                       │   The test "dark grid" fails.
+                       │
+                       │ RUNNING NOW 3
+                       │ ▶ The dark theme hides the grid
+                       │   Build · 9m
+                       │ ▶ The color picker closes too
+                       │   early
+                       │   Check · 12m
+                       │ ▶ Broken links          Check · 2m
+                       │
+                       │ BUDGET
+                       │ claude · normal
+                       │ ▇▇▇▇▇▇░░░░ 55 % used, 5 % kept for
+                       │─ ▼ below: GUARDS ──────────────────
+                       │ / Tell the f…  Do it now ▾  [Send]
+ N next that needs you · 1-4 answer · / tell the factory ·…
