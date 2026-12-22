@@ -515,7 +515,8 @@ merged PR's).
   dialog shows both texts whole; *Take* and *Keep* send the digest
   (`Ticket::words`) of the text that showed. The request's details have the
   same questions, what the source says, who handed the words over, and
-  *Comment with links…*.
+  *Comment with links…*. Messages that came with one id say so in Intake
+  (*≠ two messages have this id*), in their details and at a connected chat.
 
 - **Sidebar**: NEEDS YOU (proposed, in review, stale claims: claimed by a
   session that is gone or stopped), READY (boards linked to the last viewed
