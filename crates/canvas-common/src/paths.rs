@@ -224,9 +224,17 @@ pub fn own_exe() -> std::io::Result<PathBuf> {
     Ok(exe)
 }
 
+static BUILD: OnceLock<String> = OnceLock::new();
+
+/// Whether [`build_id`] answers at once: the first call reads the whole program.
+pub fn build_known() -> bool {
+    BUILD.get().is_some()
+}
+
 /// Content hash of the build's executable; identifies compatible client/service pairs.
+/// The first call of a process reads and hashes the whole program (seconds on a
+/// cold or busy disk): make it before a connection whose other end waits.
 pub fn build_id() -> &'static str {
-    static BUILD: OnceLock<String> = OnceLock::new();
     BUILD.get_or_init(|| {
         let digest = build_exe()
             .ok()
