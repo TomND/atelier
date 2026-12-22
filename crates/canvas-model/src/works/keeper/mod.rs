@@ -55,6 +55,11 @@ pub const RUN_LIMIT_MS: u64 = 4 * HOUR;
 pub const LOOP_LIMIT_MS: u64 = HOUR;
 pub const PLANNER_LIMIT_MS: u64 = 10 * MIN;
 
+/// The name with which the Keeper asks and answers: `Actor::bot(KEEPER)`.
+pub const KEEPER: &str = "factory";
+/// How the keys of its asks begin. Nobody else uses them.
+pub const KEEPER_KEYS: &str = "ask:";
+
 /// This moment, given by the caller.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

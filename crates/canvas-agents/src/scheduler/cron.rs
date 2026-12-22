@@ -180,6 +180,13 @@ fn section(m: &Manifest, d: &Defaults) -> String {
     out
 }
 
+/// The watch entry of the factories (`works::watch`): after a start of the
+/// computer and every `minutes`.
+pub fn watch_text(name: &str, argv: &[String], minutes: u64) -> String {
+    let command = argv.iter().map(|w| common::sh_quote(w)).collect::<Vec<_>>().join(" ").replace('%', "\\%");
+    format!("{TASK}{name} | enabled | logon · every {minutes}m\n@reboot {command}\n*/{minutes} * * * * {command}\n")
+}
+
 /// The section with its lines switched on or off.
 fn switched(section: &str, enabled: bool) -> String {
     let mut out = String::new();
@@ -327,12 +334,12 @@ impl Scheduler for Cron {
         true
     }
 
-    fn importable(&self, _task: &TaskInfo) -> bool {
-        true
+    fn importable(&self, task: &TaskInfo) -> bool {
+        !crate::works::watch::is_entry(&task.name)
     }
 
-    fn launched_by(&self, _task: &TaskInfo, _d: &Defaults) -> bool {
-        true
+    fn launched_by(&self, task: &TaskInfo, _d: &Defaults) -> bool {
+        !crate::works::watch::is_entry(&task.name)
     }
 }
 

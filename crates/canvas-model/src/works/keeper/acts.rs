@@ -1,7 +1,7 @@
 //! What people do, and what their answers mean.
 
 use crate::todos::{Actor, Resolution, TodoOp};
-use crate::works::{AskKind, BudgetMode, ControlAct, Lane, LoopAct, NewAsk};
+use crate::works::{AskKind, BudgetMode, ControlAct, Lane, LoopAct, NewAsk, QueueAct};
 
 use super::budget::Override;
 use super::decide::{Core, again};
@@ -10,7 +10,7 @@ use super::lanes::Offer;
 use super::planner::{self, PlanWhy};
 use super::state::{Act, AskWhy, AskedRec, Engine, LoopDue, Stop, What};
 use super::talk::Again;
-use super::{is_person, live, queue};
+use super::{KEEPER_KEYS, is_person, live, queue};
 
 impl Core<'_> {
     pub fn acts(&mut self) {
@@ -28,6 +28,10 @@ impl Core<'_> {
                     if let Some(rec) = self.s.items.get_mut(item) {
                         // What is not allowed changes nothing: the service told it.
                         let _ = queue::act(rec, act, &one.by, now);
+                        if person && matches!(act, QueueAct::Aside { .. }) {
+                            // "Not now" is no yes.
+                            rec.yes = None;
+                        }
                     }
                 }
                 _ if !person => {}
@@ -90,7 +94,7 @@ impl Core<'_> {
             LoopAct::Run => {
                 // Also when it is paused.
                 let since_ms = self.c.wall_ms;
-                self.s.due.entry(id.to_owned()).or_insert(LoopDue { since_ms, again: false });
+                self.s.due.entry(id.to_owned()).or_insert(LoopDue { since_ms, ..LoopDue::default() });
             }
             LoopAct::Pause => {
                 rec.paused = true;
@@ -124,9 +128,8 @@ impl Core<'_> {
         if let (Some(item), Some(rec)) = (self.item(id), self.s.items.get_mut(id)) {
             // An end that is on its way to the todo book does not go there.
             let stale = rec.finished.take();
+            // It is not a yes to what it does: that is asked again.
             again(rec, item, facts, &why);
-            // The person wants it done once more.
-            rec.approved = true;
             self.s.outbox.retain(|e| Some(&e.key) != stale.as_ref());
         }
     }
@@ -152,12 +155,51 @@ impl Core<'_> {
         }
     }
 
+    /// The Keeper's open questions that nothing waits for: another engine had
+    /// the factory, or a person took an answer back. They are withdrawn.
+    fn old_questions(&mut self) {
+        let facts = self.f;
+        for ask in facts.asks.old_questions(&self.s.asked) {
+            self.effect(&format!("withdraw:{}:{}", ask.new.key, ask.rev), What::Withdraw(ask.new.key.clone()));
+        }
+    }
+
+    /// A person took an answer back, or gave another one after it, or answered
+    /// a question that nothing waits for: what the step may do is not sure any
+    /// more, and is asked again.
+    fn other_answers(&mut self) {
+        let facts = self.f;
+        let ours = facts.asks.of_the_keeper();
+        self.s.heard.retain(|key, _| ours.iter().any(|a| a.new.key == *key));
+        let mut last_words = Vec::new();
+        for ask in ours {
+            if ask.withdrawn || self.s.asked.contains_key(&ask.new.key) || self.s.heard.get(&ask.new.key) == Some(&ask.rev) {
+                continue;
+            }
+            let known = self.s.heard.insert(ask.new.key.clone(), ask.rev).is_some();
+            if let Some(rec) = self.s.items.get_mut(&ask.new.todo) {
+                rec.yes = None;
+            }
+            // "Not now" and "Cancel it" need no new question; a yes does.
+            if known
+                && ask.new.key.starts_with(&format!("{KEEPER_KEYS}start:"))
+                && let Some(answer) = ask.answer.as_ref().filter(|a| matches!(a.choice, Some(1 | 2)))
+            {
+                last_words.push((AskedRec { new: ask.new.clone(), why: AskWhy::Start, of: ask.new.todo.clone(), ..AskedRec::default() }, answer.choice, answer.text.trim().to_owned()));
+            }
+        }
+        for (asked, choice, text) in last_words {
+            self.answer_item(&asked, choice, &text, false);
+        }
+    }
+
     /// Answers to the asks that something waits for.
     pub fn answers(&mut self) {
+        self.old_questions();
         let facts = self.f;
         let asked: Vec<(String, AskedRec)> = self.s.asked.iter().map(|(k, a)| (k.clone(), a.clone())).collect();
         for (key, rec) in asked {
-            let Some(ask) = facts.asks.by_key(&key) else {
+            let Some(ask) = facts.asks.keepers(&key) else {
                 if !self.s.waits_for(&key) {
                     // It got lost: ask again, with a new key.
                     self.s.asked.remove(&key);
@@ -169,6 +211,12 @@ impl Core<'_> {
                 continue;
             }
             self.s.asked.remove(&key);
+            self.s.heard.insert(key.clone(), ask.rev);
+            if ask.answer.as_ref().is_some_and(|a| a.taken) {
+                // Nobody but a person answers a question of the Keeper.
+                self.ask_once_more(&key, &rec);
+                continue;
+            }
             let (choice, text) = ask.answer.as_ref().map_or((Some(1), String::new()), |a| (a.choice, a.text.trim().to_owned()));
             match rec.why {
                 AskWhy::Keep => match choice {
@@ -178,9 +226,14 @@ impl Core<'_> {
                 },
                 AskWhy::Offer => self.offer_answer(&rec.of, choice == Some(0) && ask.answer.is_some()),
                 _ if self.s.items.get(&rec.of).is_some_and(|r| r.asked.as_ref() == Some(&key)) => self.answer_item(&rec, choice, &text, ask.answer.is_none()),
-                _ => {}
+                _ => {
+                    if let Some(item) = self.s.items.get_mut(&rec.of).filter(|_| choice != Some(0)) {
+                        item.yes = None;
+                    }
+                }
             }
         }
+        self.other_answers();
         // An item never waits for an ask that nobody knows.
         let known = &self.s.asked;
         for rec in self.s.items.values_mut() {
@@ -191,6 +244,13 @@ impl Core<'_> {
     }
 
     fn ask_once_more(&mut self, old: &str, rec: &AskedRec) {
+        if matches!(rec.why, AskWhy::Start | AskWhy::Need) {
+            // The queue asks it anew, with what is true now.
+            if let Some(item) = self.s.items.get_mut(&rec.of).filter(|i| i.asked.as_deref() == Some(old)) {
+                item.asked = None;
+            }
+            return;
+        }
         let key = self.ask(rec.why, &rec.of, rec.new.clone());
         if let Some(item) = self.s.items.get_mut(&rec.of)
             && item.asked.as_deref() == Some(old)
@@ -208,6 +268,10 @@ impl Core<'_> {
         let seq = self.s.seq;
         let Some(rec) = self.s.items.get_mut(&id) else { return };
         rec.asked = None;
+        if choice != Some(0) {
+            // No, or the person's own words: an earlier yes is over too.
+            rec.yes = None;
+        }
         let finished = asked.why == AskWhy::Finished;
         let kind = kind_of(rec, self.f.items.iter().find(|i| i.id == id));
         let note = |start: &str| if text.is_empty() { start.to_owned() } else { format!("a person says: {text}") };
@@ -222,7 +286,9 @@ impl Core<'_> {
                 }
             }
             (AskWhy::Finished, Some(0)) => {
-                let key = format!("done:{id}:{seq}");
+                // The todo book takes this key, and `cancel:`, as the
+                // person's own act; every other key is the Keeper's.
+                let key = format!("accepted:{id}:{seq}");
                 (rec.finished, rec.finished_lane) = (Some(key.clone()), Some(Lane::Do));
                 self.effect(&key, What::Todo(vec![TodoOp::Done { id: id.clone(), note: Some(note("Accepted.")), proof: Vec::new() }]));
                 self.learn(&kind, Lane::Ask, true);
@@ -237,10 +303,10 @@ impl Core<'_> {
                 self.effect(&key, What::Todo(vec![TodoOp::Cancel { id, reason: Some(note("You cancelled it.")), resolution: None::<Resolution> }]));
             }
             (_, Some(1)) => rec.aside = Some(note("by you")),
-            (AskWhy::Start, Some(_)) => rec.approved = true,
-            (AskWhy::Need, Some(_)) => rec.waived.extend(self.f.items.iter().filter(|i| i.id == id).flat_map(|i| i.needs.iter().map(|(n, _)| n.clone()))),
+            (AskWhy::Start, Some(0)) => rec.yes = Some(asked.yes_for.clone()),
+            (AskWhy::Need, Some(0)) => rec.waived.extend(self.f.items.iter().filter(|i| i.id == id).flat_map(|i| i.needs.iter().map(|(n, _)| n.clone()))),
             // The person's own words, and no choice: they are not a yes.
-            (AskWhy::Start | AskWhy::Need, None) => {
+            (AskWhy::Start | AskWhy::Need, _) => {
                 rec.last = Some(Again::Failed(note("")));
                 if planner {
                     (rec.planning, rec.blocked) = (true, Some(note("")));

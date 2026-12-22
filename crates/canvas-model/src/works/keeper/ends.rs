@@ -6,15 +6,17 @@ use crate::works::{AskKind, Lane, LoopResult, LoopRun, LoopWord, NewAsk};
 
 use super::budget::Fault;
 use super::decide::{Core, new_stage, next_stage};
-use super::lanes::{LaneHint, hard_limit, settle};
+use super::lanes::{LaneHint, settle};
 use super::planner::{self, PlanWhy};
 use super::queue::ItemRec;
 use super::spec::AlertKind;
-use super::standing::{LogLine, Standing, place_mismatch};
+use super::standing::{LogLine, Standing, StandingAction, place_mismatch};
 use super::state::{AskWhy, Failure, LoopDue, Outcome, Phase, Role, RunRec, What, Why};
 use super::talk::{Again, Report, Word, accept_plan, accept_steps};
 use super::{HOUR, MIN, SECOND, loops, resources};
 
+/// How the reason of a run begins that a person's no stopped.
+pub(super) const NO_YES: &str = "you took your yes back while it worked";
 /// A continued conversation that fails so early did not continue.
 const EARLY_MS: u64 = 60 * SECOND;
 /// Partial results in a row without a new proof, and in all: then it is a try.
@@ -30,6 +32,8 @@ const LATER_MS: u64 = 30 * MIN;
 const LATER_MAX_MS: u64 = 24 * HOUR;
 /// The Planner, or a loop, fails so often in a row before a person hears it.
 const FAILS: u32 = 3;
+/// A runner that did not come after so many starts gives its place back.
+pub(super) const MAX_ASKED_AGAIN: u32 = 4;
 
 impl Core<'_> {
     /// A run is over, whoever says it.
@@ -41,7 +45,7 @@ impl Core<'_> {
             Some(why) if outcome != Outcome::Good || report.is_none() => match why {
                 Why::NoProgress => Outcome::NoProgress,
                 Why::OverTime => Outcome::OverTime,
-                Why::Stop | Why::Emergency | Why::Closed => Outcome::Stopped,
+                Why::Stop | Why::Emergency | Why::Closed | Why::NoYes => Outcome::Stopped,
                 Why::NotStarted | Why::Unknown => Outcome::Interrupted,
             },
             _ => outcome,
@@ -52,8 +56,21 @@ impl Core<'_> {
         resources::give_back(&mut self.s.resources, id);
         self.program(id, &run, &outcome);
         self.used(id, &run, &outcome, report);
+        if (run.yes.is_some() || run.standing.is_some()) && matches!(run.kill, Some(Why::NoYes | Why::Closed)) {
+            self.tell_what_it_did(id, &run, &outcome, report);
+        }
         match run.role {
             Role::Probe => {}
+            Role::Planner if never_came(&run) => {
+                // Its reasons are still there; the next one waits longer.
+                (self.s.planner.run, self.s.planner.last_ms, self.s.planner.last_active) = (None, self.c.wall_ms, now);
+                self.s.planner.failed += 1;
+                for why in run.whys {
+                    if !self.s.planner.due.contains(&why) {
+                        self.s.planner.due.push(why);
+                    }
+                }
+            }
             Role::Planner => self.planner_end(id, &run, &outcome, report),
             Role::Loop => self.loop_end(id, &run, &outcome, report, started),
             Role::Maker | Role::Checker => {
@@ -66,6 +83,24 @@ impl Core<'_> {
                 self.item_end(&item, id, &run, outcome, report, flags, started, ran);
             }
         }
+    }
+
+    /// The person's no came while it worked: what is done already?
+    fn tell_what_it_did(&mut self, id: &str, run: &RunRec, outcome: &Outcome, report: Option<&Report>) {
+        let item = run.item.clone().unwrap_or_default();
+        let name = self.item(&item).map_or_else(|| item.clone(), |i| super::cut(&i.title, 80));
+        let did = if !run.seen {
+            format!("the run {id} had not begun")
+        } else {
+            let said = report.map(|r| r.line.as_str()).filter(|l| !l.is_empty()).map(|l| format!("; it said: {}", super::cut(l, 150))).unwrap_or_default();
+            let minutes = self.now.saturating_sub(run.started_active) / MIN;
+            let end = if *outcome == Outcome::Good { "it was finished before the stop reached it" } else { "it can have done a part" };
+            format!("it had worked for {minutes} min, and {end}: look at the run {id}{said}")
+        };
+        if let Some(rec) = self.s.items.get_mut(&item).filter(|_| *outcome != Outcome::Good) {
+            rec.last = Some(Again::Interrupted(format!("{NO_YES}: {did}")));
+        }
+        self.alert(&format!("no:{id}"), AlertKind::Wrong, format!("\"{name}\" was stopped, because you said no: {did}"));
     }
 
     /// What it says about its agent program.
@@ -81,6 +116,10 @@ impl Core<'_> {
         }
         match outcome {
             Outcome::Fault(fault) => budget.hit(fault, clock),
+            Outcome::Interrupted if probe && (never_came(run) || (run.kill.is_none() && !self.repair)) => {
+                budget.hold = None;
+                budget.hit(&Fault::Limit { resets_ms: None }, clock);
+            }
             Outcome::Good => {
                 budget.good += 1;
                 if probe {
@@ -115,6 +154,7 @@ impl Core<'_> {
         let wall = self.c.wall_ms;
         let good_runs = self.s.budgets.get(&run.program).map_or(0, |b| b.good);
         let limit_name = run.program.clone();
+        let mut often = 0;
         let Some(rec) = self.s.items.get_mut(item) else { return };
         if outcome != Outcome::Interrupted {
             rec.interrupted = 0;
@@ -131,13 +171,19 @@ impl Core<'_> {
                     self.try_failed(item, Again::Failed(format!("{limit_name} reached its limit three times on this step, and not on others")));
                 }
             }
+            // What it did is told already.
+            Outcome::Stopped if run.kill == Some(Why::NoYes) => {}
             Outcome::Stopped => rec.last = Some(Again::Interrupted("it was stopped".into())),
             Outcome::Interrupted => {
-                if started && run.kill.is_none() {
+                if never_came(run) {
+                    rec.interrupted += 1;
+                    rec.deferred = Some((wall, wall + lost_wait(rec.interrupted)));
+                } else if (started || !self.repair) && run.kill.is_none() {
+                    // Also when nobody saw it live: else it starts without end.
                     rec.interrupted += 1;
                     if rec.interrupted >= INTERRUPTED {
-                        let wait = INTERRUPTED_WAIT_MS << (rec.interrupted - INTERRUPTED).min(8);
-                        rec.deferred = Some((wall, wall + wait.min(INTERRUPTED_MAX_MS)));
+                        rec.deferred = Some((wall, wall + lost_wait(rec.interrupted - INTERRUPTED + 1)));
+                        often = rec.interrupted;
                     }
                 }
                 if started {
@@ -155,6 +201,10 @@ impl Core<'_> {
                     self.reported(item, id, run, report, flags);
                 }
             },
+        }
+        if often > 0 {
+            let name = self.item(item).map_or_else(|| item.to_owned(), |i| super::cut(&i.title, 80));
+            self.alert(&format!("interrupted:{item}"), AlertKind::Wrong, format!("the work on \"{name}\" ended {often} times without a result: its runner stops; the next start waits"));
         }
     }
 
@@ -267,12 +317,10 @@ impl Core<'_> {
         let facts = self.f;
         let check = facts.file.check_of(&run.stage).map(str::to_owned);
         let Some(rec) = self.s.items.get_mut(item) else { return };
-        let before = hard_limit(&[&rec.hint], &Default::default(), None);
+        // A person's yes was for what was known then: `yes` holds what that was.
         rec.hint = join(&rec.hint, &report.hint);
         rec.hint.proof = !report.proof.is_empty();
-        // A person approved what was known then.
-        rec.approved &= before == hard_limit(&[&rec.hint], &Default::default(), None);
-        rec.seen = facts.seen.get(id).cloned().unwrap_or_default();
+        rec.seen = rec.seen.and(facts.seen.get(id).unwrap_or(&Default::default()));
         rec.suggested = report.lane.or(rec.suggested);
         (rec.maker_run, rec.said, rec.blocked) = (Some(id.to_owned()), line, None);
         (rec.last, rec.partial, rec.partial_all) = (None, 0, 0);
@@ -363,7 +411,8 @@ impl Core<'_> {
                     self.s.planner.due.push(why.clone());
                 }
             }
-            if !matches!(outcome, Outcome::Fault(_) | Outcome::Stopped | Outcome::Interrupted) {
+            let lost = *outcome == Outcome::Interrupted && (run.kill.is_some() || self.repair);
+            if !lost && !matches!(outcome, Outcome::Fault(_) | Outcome::Stopped) {
                 self.s.planner.failed += 1;
             }
             if self.s.planner.failed >= FAILS {
@@ -420,6 +469,21 @@ impl Core<'_> {
         let Some(spec) = facts.file.loop_spec(&name).filter(|_| !self.s.retired.contains(&name)) else { return };
         let once = run.due.as_ref().is_some_and(|d| d.again);
         let since_ms = run.due.as_ref().map_or(self.c.wall_ms, |d| d.since_ms);
+        if never_came(run) {
+            let lost = run.due.as_ref().map_or(0, |d| d.lost) + 1;
+            self.s.due.insert(name, LoopDue { since_ms, again: once, lost, not_before: self.now + lost_wait(lost) });
+            return;
+        }
+        if !started && *outcome == Outcome::Interrupted && run.kill.is_none() && !self.repair {
+            // Nobody saw it live: a few times at once, then it waits.
+            let lost = run.due.as_ref().map_or(0, |d| d.lost) + 1;
+            let wait = if lost >= INTERRUPTED { lost_wait(lost - INTERRUPTED + 1) } else { 0 };
+            self.s.due.insert(name.clone(), LoopDue { since_ms, again: once, lost, not_before: self.now + wait });
+            if lost >= INTERRUPTED {
+                self.alert(&format!("interrupted:{name}"), AlertKind::Wrong, format!("the loop {} ended {lost} times before it began: its runner stops; the next start waits", spec.name));
+            }
+            return;
+        }
         // Its program does not work now: it runs when that is over.
         let later = match outcome {
             Outcome::Fault(_) => Some(once),
@@ -429,7 +493,7 @@ impl Core<'_> {
             _ => None,
         };
         if let Some(again) = later {
-            self.s.due.insert(name, LoopDue { since_ms, again });
+            self.s.due.insert(name, LoopDue { since_ms, again, ..LoopDue::default() });
             return;
         }
         let program = matches!(spec.run, LoopRun::Program(_));
@@ -472,8 +536,20 @@ impl Core<'_> {
     }
 }
 
+/// Its runner did not come, however often it was asked for.
+fn never_came(run: &RunRec) -> bool {
+    run.kill == Some(Why::NotStarted) && run.asked_again >= MAX_ASKED_AGAIN
+}
+
+/// The wait after the nth run in a row whose runner did not come.
+fn lost_wait(times: u32) -> u64 {
+    (INTERRUPTED_WAIT_MS << times.saturating_sub(1).min(8)).min(INTERRUPTED_MAX_MS)
+}
+
 /// What two people of the work say: a warning of one is enough.
 fn join(a: &LaneHint, b: &LaneHint) -> LaneHint {
+    // An action that nobody knows stays one, whatever else is said.
+    let unknown = [a, b].iter().any(|h| h.action == Some(StandingAction::Unknown));
     let undo = if a.undo == Some(false) || b.undo == Some(false) { Some(false) } else { b.undo.or(a.undo) };
     LaneHint {
         kind: if b.kind.is_empty() { a.kind.clone() } else { b.kind.clone() },
@@ -488,7 +564,7 @@ fn join(a: &LaneHint, b: &LaneHint) -> LaneHint {
         undo,
         restores: b.restores,
         proof: b.proof,
-        action: b.action.clone().or_else(|| a.action.clone()),
+        action: if unknown { Some(StandingAction::Unknown) } else { b.action.clone().or_else(|| a.action.clone()) },
     }
 }
 

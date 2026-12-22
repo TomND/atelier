@@ -118,6 +118,6 @@ pub fn due(state: &KeeperState, facts: &Facts, clock: &Clock) -> Option<Vec<Plan
     let first = rec.last_ms == 0 && rec.last_active == 0;
     let waited = first || state.active_ms.saturating_sub(rec.last_active) >= gap_ms(state, facts);
     // The owner is here and waits.
-    let hurry = state.live.is_some() && whys.iter().any(owners);
+    let hurry = state.live.is_some() && whys.iter().any(owners) && rec.failed < 3;
     (waited || hurry).then_some(whys)
 }

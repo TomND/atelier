@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::works::Lane;
+use crate::works::{Lane, Stake};
 
 use super::standing::{Standing, StandingAction};
 
@@ -122,33 +122,64 @@ impl Learned {
     }
 }
 
-/// The limits that no learning and no agent can move: why this is an ask.
-/// `approval` must be the one that covers the action of this work.
-pub fn hard_limit(hints: &[&LaneHint], seen: &Seen, approval: Option<&Standing>) -> Option<&'static str> {
+/// The limits that no learning and no agent can move, all of them: what a yes
+/// to this work opens. `approval` is the standing approval that covers it, and
+/// it takes away only what it names: its own action, at its own place.
+pub fn stakes(hints: &[&LaneHint], seen: &Seen, approval: Option<&Standing>) -> Vec<Stake> {
     let any = |f: fn(&LaneHint) -> bool| hints.iter().any(|h| f(h));
-    if any(|h| h.money) {
-        return Some("it is about money");
+    let approved = approval.map(|a| &a.action);
+    let actions: Vec<&StandingAction> = hints.iter().filter_map(|h| h.action.as_ref()).collect();
+    let publish = |a: &StandingAction| matches!(a, StandingAction::Publish { .. } | StandingAction::Push { .. } | StandingAction::MergeAfter { .. });
+    let delete = |a: &StandingAction| matches!(a, StandingAction::DeleteWithCopy { .. });
+    // Of one kind: something of it happens, and not only what is approved.
+    let open = |said: bool, kind: &dyn Fn(&StandingAction) -> bool| {
+        let mut named = actions.iter().filter(|a| kind(a)).peekable();
+        (said || named.peek().is_some()) && !(approved.is_some_and(kind) && named.all(|a| Some(*a) == approved))
+    };
+    let undo = any(|h| h.undo == Some(true)) && hints.iter().all(|h| h.undo != Some(false));
+    let all = [
+        (Stake::Money, any(|h| h.money)),
+        (Stake::Rights, any(|h| h.rights)),
+        (Stake::Rules, any(|h| h.rules) || seen.changed_rules),
+        (Stake::Publish, open(any(|h| h.publishes), &publish)),
+        (Stake::Delete, open(any(|h| h.deletes) || (seen.deleted_files > 0 && !undo), &delete)),
+        (Stake::Outside, seen.outside_folder),
+        (Stake::Unknown, actions.iter().any(|a| **a == StandingAction::Unknown)),
+    ];
+    all.into_iter().filter(|(_, is)| *is).map(|(stake, _)| stake).collect()
+}
+
+/// Why a stake is a question for a person.
+pub fn stake_words(stake: Stake) -> &'static str {
+    match stake {
+        Stake::Money => "it is about money",
+        Stake::Rights => "it changes rights",
+        Stake::Rules => "it changes the rules",
+        Stake::Publish => "it publishes something",
+        Stake::Delete => "it deletes something",
+        Stake::Outside => "it changed something outside the factory's folder",
+        Stake::Unknown => "nobody can say what it does",
     }
-    if any(|h| h.rights) {
-        return Some("it changes rights");
+}
+
+/// The first of the [`stakes`]: why this is an ask.
+pub fn hard_limit(hints: &[&LaneHint], seen: &Seen, approval: Option<&Standing>) -> Option<&'static str> {
+    stakes(hints, seen, approval).first().map(|s| stake_words(*s))
+}
+
+/// What a yes is for: the text of the work, everything that asks for it, and
+/// the exact action. Any other text, limit or place needs another yes.
+pub fn yes_for(hint: &LaneHint, text_hash: &str) -> String {
+    let words = [("money", hint.money), ("rights", hint.rights), ("rules", hint.rules), ("publishes", hint.publishes), ("deletes", hint.deletes), ("feature", hint.new_feature), ("decision", hint.changes_decision), ("large", hint.large)];
+    let words: Vec<&str> = words.into_iter().filter(|(_, is)| *is).map(|(word, _)| word).collect();
+    serde_json::json!([text_hash, words, hint.action]).to_string()
+}
+
+impl Seen {
+    /// What two runs of one work did.
+    pub fn and(&self, other: &Seen) -> Seen {
+        Seen { changed_rules: self.changed_rules || other.changed_rules, deleted_files: self.deleted_files.max(other.deleted_files), changed_lines: self.changed_lines.max(other.changed_lines), outside_folder: self.outside_folder || other.outside_folder }
     }
-    if any(|h| h.rules) || seen.changed_rules {
-        return Some("it changes the rules");
-    }
-    let action = approval.map(|a| &a.action);
-    let publishes = any(|h| h.publishes) || hints.iter().any(|h| matches!(h.action, Some(StandingAction::Publish { .. } | StandingAction::Push { .. } | StandingAction::MergeAfter { .. })));
-    if publishes && !matches!(action, Some(StandingAction::Publish { .. } | StandingAction::Push { .. } | StandingAction::MergeAfter { .. })) {
-        return Some("it publishes something");
-    }
-    let undo = hints.iter().any(|h| h.undo == Some(true)) && hints.iter().all(|h| h.undo != Some(false));
-    let deletes = any(|h| h.deletes) || hints.iter().any(|h| matches!(h.action, Some(StandingAction::DeleteWithCopy { .. }))) || (seen.deleted_files > 0 && !undo);
-    if deletes && !matches!(action, Some(StandingAction::DeleteWithCopy { .. })) {
-        return Some("it deletes something");
-    }
-    if seen.outside_folder {
-        return Some("it changed something outside the factory's folder");
-    }
-    None
 }
 
 /// The lane of finished work, and why.
@@ -274,5 +305,21 @@ mod tests {
         assert_eq!(offers(&mut l, 9), 0);
         assert_eq!(offers(&mut l, 1), 1);
         assert_eq!((0..40).filter(|_| l.answer("", Lane::Show, true).is_some()).count(), 0, "work without a kind");
+    }
+
+    #[test]
+    fn every_limit_is_a_stake_and_an_approval_takes_one_away() {
+        let publish = |place: &str| StandingAction::Publish { place: place.into() };
+        let hint = LaneHint { money: true, publishes: true, deletes: true, action: Some(publish("site")), ..LaneHint::default() };
+        let seen = Seen { outside_folder: true, ..Seen::default() };
+        assert_eq!(stakes(&[&hint], &seen, None), [Stake::Money, Stake::Publish, Stake::Delete, Stake::Outside]);
+        assert_eq!(stakes(&[&hint], &seen, Some(&approval(publish("site")))), [Stake::Money, Stake::Delete, Stake::Outside]);
+        // Of the same kind, and another place.
+        assert_eq!(stakes(&[&hint], &Seen::default(), Some(&approval(publish("shop")))), [Stake::Money, Stake::Publish, Stake::Delete]);
+        let checker = LaneHint { action: Some(publish("shop")), ..LaneHint::default() };
+        let maker = LaneHint { action: Some(publish("site")), ..LaneHint::default() };
+        assert_eq!(stakes(&[&maker, &checker], &Seen::default(), Some(&approval(publish("site")))), [Stake::Publish]);
+        let unknown = LaneHint { action: Some(StandingAction::Unknown), ..LaneHint::default() };
+        assert_eq!(stakes(&[&unknown], &Seen::default(), Some(&approval(StandingAction::Unknown))), [Stake::Unknown]);
     }
 }

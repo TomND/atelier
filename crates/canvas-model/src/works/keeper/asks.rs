@@ -4,11 +4,11 @@
 use std::collections::BTreeMap;
 
 use crate::todos::Actor;
-use crate::works::{Ask, AskAnswer, NewAsk};
+use crate::works::{Ask, AskAnswer, NewAsk, Stake};
 
 use super::lanes::{LaneHint, Seen, hard_limit};
-use super::standing::{Standing, covers};
-use super::{Clock, MIN, is_person};
+use super::standing::Standing;
+use super::{Clock, KEEPER, KEEPER_KEYS, MIN, is_person};
 
 /// A default needs at least this time.
 pub const MIN_DEFAULT_MS: u64 = 30 * MIN;
@@ -33,12 +33,16 @@ data! {
         /// By ask: what its work is about. An ask with work and without an
         /// entry is not taken.
         pub hints: BTreeMap<String, LaneHint>,
-        pub standing: Vec<Standing>,
+        /// By ask: the standing approval that covers its work now (with the
+        /// named check passed).
+        pub approvals: BTreeMap<String, Standing>,
     }
 
     /// "Taken by the factory": never an answer of a person.
     pub struct Taken {
         pub ask: String,
+        /// The text that the default was for ([`Ask::rev`]).
+        pub rev: u64,
         pub choice: u8,
         /// The standing approval that allowed it.
         pub by_approval: Option<String>,
@@ -61,15 +65,42 @@ impl Asks {
         Ok(ask)
     }
 
-    /// The newest ask with this key.
-    pub fn by_key(&self, key: &str) -> Option<&Ask> {
-        self.list.iter().rev().find(|a| a.new.key == key)
+    /// The newest ask of the Keeper with this key. Another asker can have an
+    /// equal key: that is not its question.
+    pub fn keepers(&self, key: &str) -> Option<&Ask> {
+        self.list.iter().rev().find(|a| a.new.key == key && a.by == KEEPER)
+    }
+
+    /// Open questions of the Keeper that it does not know (any more).
+    pub fn old_questions(&self, known: &BTreeMap<String, super::state::AskedRec>) -> Vec<&Ask> {
+        self.of_the_keeper().into_iter().filter(|a| is_open(a) && !known.contains_key(&a.new.key)).collect()
+    }
+
+    /// The questions that the Keeper asked itself.
+    pub fn of_the_keeper(&self) -> Vec<&Ask> {
+        self.list.iter().filter(|a| a.by == KEEPER && a.new.key.starts_with(KEEPER_KEYS)).collect()
     }
 
     /// Adds an ask, or counts an equal one of the same asker. Returns its id.
-    pub fn add(&mut self, new: NewAsk, by: &Actor, clock: &Clock) -> Result<String, String> {
+    /// The stakes only grow: those of the earlier text and of `about` stay.
+    pub fn add(&mut self, mut new: NewAsk, by: &Actor, clock: &Clock) -> Result<String, String> {
         new.validate()?;
+        let keeper = *by == Actor::bot(KEEPER);
         let by = by.label();
+        if !keeper && (by == KEEPER || new.key.starts_with(KEEPER_KEYS)) {
+            return Err(format!("the name `{KEEPER}` and the keys that begin with `{KEEPER_KEYS}` are the Keeper's own"));
+        }
+        let old = self.list.iter().find(|a| !new.key.is_empty() && a.new.key == new.key && a.by == by && is_open(a));
+        let mut stakes = old.map(|a| a.new.stakes.clone()).unwrap_or_default();
+        for stake in new.stakes.into_iter().chain(about_stake(&new.about)) {
+            if !stakes.contains(&stake) {
+                stakes.push(stake);
+            }
+        }
+        if !stakes.is_empty() {
+            (new.default_choice, new.default_after_ms) = (None, 0);
+        }
+        new.stakes = stakes;
         if !new.key.is_empty()
             && let Some(old) = self.list.iter_mut().find(|a| a.new.key == new.key && a.by == by && is_open(a))
         {
@@ -159,7 +190,8 @@ impl Asks {
             let (Some(choice), after) = (ask.new.default_choice, ask.new.default_after_ms) else { continue };
             let waited = after >= MIN_DEFAULT_MS && clock.wall_ms >= ask.at_ms.saturating_add(after) && active_ms.saturating_sub(since) >= after;
             let about = ask.new.about.split(':').next().unwrap_or_default().trim().to_lowercase();
-            if !waited || NEVER.contains(&about.as_str()) || usize::from(choice) >= ask.new.choices.len() {
+            // Its own questions wait for a person, whatever a store says.
+            if !waited || ask.by == KEEPER || !ask.new.stakes.is_empty() || NEVER.contains(&about.as_str()) || usize::from(choice) >= ask.new.choices.len() {
                 continue;
             }
             let hint = match away.hints.get(&ask.id) {
@@ -167,26 +199,37 @@ impl Asks {
                 None if ask.new.todo.is_empty() => LaneHint::default(),
                 None => continue,
             };
-            let approval = hint.action.as_ref().and_then(|action| covers(&away.standing, action, "", clock));
+            let approval = away.approvals.get(&ask.id);
             if hard_limit(&[&hint], &Seen::default(), approval).is_some() || !(ask.new.undo || approval.is_some()) {
                 continue;
             }
-            let taken_one = Taken { ask: ask.id.clone(), choice, by_approval: approval.map(|a| a.id.clone()) };
+            let taken_one = Taken { ask: ask.id.clone(), rev: ask.rev, choice, by_approval: approval.map(|a| a.id.clone()) };
             self.apply(&taken_one, clock.wall_ms);
             taken.push(taken_one);
         }
         taken
     }
 
-    /// Writes a default as taken; `false`: a person was faster.
+    /// Writes a default as taken; `false`: a person was faster, or the ask
+    /// changed in the meantime.
     pub fn apply(&mut self, taken: &Taken, now_ms: u64) -> bool {
         match self.open_mut(&taken.ask) {
-            Ok(ask) => {
+            Ok(ask) if ask.rev == taken.rev => {
                 ask.answer = Some(AskAnswer { choice: Some(taken.choice), text: "taken by the factory".into(), by: "factory".into(), at_ms: now_ms, taken: true });
                 true
             }
-            Err(_) => false,
+            _ => false,
         }
+    }
+}
+
+/// What the kind of an ask says about its stake.
+fn about_stake(about: &str) -> Option<Stake> {
+    match about.split(':').next().unwrap_or_default().trim().to_lowercase().as_str() {
+        "money" => Some(Stake::Money),
+        "rights" | "trust" | "standing" | "freedom" => Some(Stake::Rights),
+        "rules" | "lane" => Some(Stake::Rules),
+        _ => None,
     }
 }
 
@@ -196,7 +239,7 @@ pub fn is_open(ask: &Ask) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::standing::{StandingAction, grant, propose};
+    use super::super::standing::{StandingAction, covers, grant, propose};
     use super::super::{DAY, HOUR};
     use super::*;
     use crate::works::AskKind;
@@ -238,7 +281,8 @@ mod tests {
                 propose(&mut standing, action.clone(), vec![], "", &Actor::human()).unwrap();
                 grant(&mut standing, "s1", 1, NOW + 9 * DAY, &Actor::human(), NOW).unwrap();
             }
-            let away = AwayFacts { hints: [(id.clone(), self.hint.clone())].into(), standing };
+            let approvals = self.hint.action.as_ref().and_then(|a| covers(&standing, a, "", &at(NOW))).map(|s| (id.clone(), s.clone())).into_iter().collect();
+            let away = AwayFacts { hints: [(id.clone(), self.hint.clone())].into(), approvals };
             assert_eq!(asks.take_defaults(&away, &at(NOW), 1_000), []);
             if self.answered {
                 asks.answer(&id, 1, Some(1), "", &Actor::human(), NOW).unwrap();
@@ -366,7 +410,7 @@ mod tests {
         assert_ne!(add(&mut asks, "", "A?"), add(&mut asks, "", "A?"), "an empty key never folds");
         asks.answer("q1", 2, Some(0), "", &Actor::human(), NOW).unwrap();
         assert_eq!(add(&mut asks, "k", "B?"), "q4", "an answered ask is another one");
-        assert_eq!(asks.by_key("k").unwrap().id, "q4");
+        assert_eq!(asks.list.last().unwrap().id, "q4");
     }
 
     #[test]
@@ -379,5 +423,49 @@ mod tests {
             }
         }
         assert_eq!((asks.list.len(), asks.list[0].id.as_str()), (201, "q1"), "the ask of an ended run stays");
+    }
+
+    #[test]
+    fn a_default_of_an_old_text_is_not_taken() {
+        let (taken, _) = ok().run();
+        let mut asks = Asks::default();
+        for title in ["Which one?", "Delete all of them?"] {
+            asks.add(NewAsk { todo: "A".into(), ..new("k", title) }, &Actor::agent("s1", ""), &at(NOW)).unwrap();
+        }
+        assert_eq!((taken[0].ask.as_str(), taken[0].rev, asks.list[0].rev), ("q1", 1, 2));
+        // The service fell over before it wrote the default.
+        assert!(!asks.apply(&taken[0], NOW));
+        assert!(is_open(&asks.list[0]));
+    }
+
+    #[test]
+    fn an_asker_adds_a_stake_and_never_takes_one_away() {
+        use crate::works::Stake;
+        let agent = Actor::agent("s1", "");
+        let mut asks = Asks::default();
+        asks.add(NewAsk { stakes: vec![Stake::Money], ..new("k", "Pay?") }, &agent, &at(NOW)).unwrap();
+        asks.add(NewAsk { stakes: vec![Stake::Publish], ..new("k", "Pay?") }, &agent, &at(NOW)).unwrap();
+        asks.add(new("k", "It is nothing"), &agent, &at(NOW)).unwrap();
+        assert_eq!(asks.list[0].new.stakes, [Stake::Money, Stake::Publish]);
+        // Also a store that has a default beside a stake gives none.
+        let mut old = ok().run().1;
+        (old.list[0].answer, old.list[0].new.stakes) = (None, vec![Stake::Unknown]);
+        let away = AwayFacts { hints: [("q1".into(), LaneHint::default())].into(), ..AwayFacts::default() };
+        old.seen.insert("q1".into(), 1);
+        assert_eq!(old.take_defaults(&away, &at(NOW + DAY), DAY), []);
+    }
+
+    #[test]
+    fn the_keepers_name_and_keys_are_its_own() {
+        let mut asks = Asks::default();
+        for (by, key) in [(Actor::agent("s1", ""), "ask:start:A:12"), (Actor::agent("s1", "factory"), "k"), (Actor::bot("Factory "), "ask:x"), (Actor::human(), "ask:start:A:12")] {
+            assert!(asks.add(new(key, "Which?"), &by, &at(NOW)).is_err(), "{by:?}");
+        }
+        asks.add(new("ask:start:A:12", "Which?"), &Actor::bot(KEEPER), &at(NOW)).unwrap();
+        asks.list.push(Ask { id: "q9".into(), by: "session s1".into(), ..asks.list[0].clone() });
+        assert_eq!(asks.keepers("ask:start:A:12").unwrap().id, "q1");
+        assert!(asks.add(NewAsk { about: "money: a font".into(), default_choice: Some(0), default_after_ms: HOUR, ..new("", "Buy it?") }, &Actor::agent("s1", ""), &at(NOW)).is_ok());
+        let last = &asks.list.last().unwrap().new;
+        assert_eq!((last.stakes.as_slice(), last.default_choice), ([Stake::Money].as_slice(), None));
     }
 }

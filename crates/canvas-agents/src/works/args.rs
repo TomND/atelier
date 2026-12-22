@@ -297,7 +297,7 @@ fn known(ctx: &RunCtx, kind: AgentKind, agent: &AgentSpec, more: &AgentMore, mod
         }
     }
     words.extend(args);
-    words.extend(filled(ctx, &agent.args)?);
+    words.extend(filled(ctx.folder, ctx.dir, &agent.args)?);
     spec.program = command.program;
     spec.args = words;
     spec.env.extend(command.env);
@@ -318,32 +318,58 @@ fn first_folder(ctx: &RunCtx, resume: &Resume) -> Result<PathBuf, String> {
     if !named && cwd.components().any(|part| part == std::path::Component::ParentDir) {
         return Err(refused());
     }
-    // As the system sees them: a link can lead out of an allowed folder.
-    let real = std::fs::canonicalize(&cwd).map_err(|e| format!("The folder {} cannot be opened: {e}", cwd.display()))?;
-    let is = |allowed: PathBuf, inside: bool| std::fs::canonicalize(allowed).is_ok_and(|allowed| if inside { real.starts_with(allowed) } else { real == allowed });
-    let allowed = is(ctx.folder.to_owned(), true) || ctx.file.more.folders.iter().any(|folder| is(ctx.folder.join(folder), false));
-    if allowed { Ok(cwd) } else { Err(refused()) }
+    inside(ctx, &cwd).map_err(|why| format!("{} {why}", refused()))?;
+    Ok(cwd)
+}
+
+/// Whether `folder` is, as the system sees it, in the group's folder or an
+/// entry of `folders`: a link can lead out of an allowed folder.
+fn inside(ctx: &RunCtx, folder: &Path) -> Result<(), String> {
+    let real = |path: &Path| std::fs::canonicalize(path).map_err(|e| format!("The folder {} cannot be opened: {e}", path.display()));
+    let (group, found) = (real(ctx.folder)?, real(folder)?);
+    // An entry in the group's folder can be changed for a link by a worker;
+    // the person approved only its name.
+    let listed = |name: &String| {
+        let path = ctx.folder.join(name);
+        let in_group = file::inside(name).is_ok();
+        real(&path).is_ok_and(|entry| entry == found && (!in_group || entry.starts_with(&group)))
+    };
+    if found.starts_with(&group) || ctx.file.more.folders.iter().any(listed) { Ok(()) } else { Err(format!("{} leads out of the folders that you approved, to {}.", folder.display(), found.display())) }
 }
 
 /// A folder of the file: an entry of `folders`, or one in the group's folder.
 fn approved_folder(ctx: &RunCtx, named: &str) -> Result<PathBuf, String> {
-    if ctx.file.more.folders.iter().any(|folder| folder == named) {
-        return Ok(ctx.folder.join(named));
-    }
-    Ok(match named.trim() {
-        "" | "." => ctx.folder.to_owned(),
-        named => ctx.folder.join(file::inside(named)?),
-    })
+    let folder = if ctx.file.more.folders.iter().any(|folder| folder == named) {
+        ctx.folder.join(named)
+    } else {
+        match named.trim() {
+            "" | "." => return Ok(ctx.folder.to_owned()),
+            named => ctx.folder.join(file::inside(named)?),
+        }
+    };
+    inside(ctx, &folder)?;
+    Ok(folder)
 }
 
 /// A program of the file as a full path, and its arguments.
 fn program_run(ctx: &RunCtx, words: &[String]) -> Result<(String, Vec<String>), String> {
+    program_in(ctx.folder, ctx.dir, words)
+}
+
+/// [`program_run`] of a program beside the runs (a guard, a meter, an alert),
+/// in one list: `{run}` is the folder `dir`.
+pub(super) fn small_program(folder: &Path, dir: &Path, words: &[String]) -> Result<Vec<String>, String> {
+    let (program, args) = program_in(folder, dir, words)?;
+    Ok([vec![program], args].concat())
+}
+
+fn program_in(folder: &Path, dir: &Path, words: &[String]) -> Result<(String, Vec<String>), String> {
     let (name, args) = words.split_first().filter(|(name, _)| !name.trim().is_empty()).ok_or("There is no program.")?;
     let path = Path::new(name);
     let found = if path.is_absolute() {
         path.to_owned()
     } else if name.contains(['/', '\\']) {
-        ctx.folder.join(file::inside(name)?)
+        folder.join(file::inside(name)?)
     } else {
         // Only a real program: `cmd.exe` would read the arguments of a batch script as commands.
         let exe = if cfg!(windows) && path.extension().is_none() { canvas_sys::host::exe_name(name) } else { name.clone() };
@@ -352,12 +378,12 @@ fn program_run(ctx: &RunCtx, words: &[String]) -> Result<(String, Vec<String>), 
     if agents::is_batch(&found) {
         return Err(format!("{name} is a batch script, which cannot be started safely."));
     }
-    Ok((text(&found)?, filled(ctx, args)?))
+    Ok((text(&found)?, filled(folder, dir, args)?))
 }
 
 /// Fills `{run}` and `{folder}`, in one pass: a brace in a path stays as it is.
-fn filled(ctx: &RunCtx, args: &[String]) -> Result<Vec<String>, String> {
-    let places = [("{run}", text(ctx.dir)?), ("{folder}", text(ctx.folder)?)];
+fn filled(folder: &Path, dir: &Path, args: &[String]) -> Result<Vec<String>, String> {
+    let places = [("{run}", text(dir)?), ("{folder}", text(folder)?)];
     let fill = |arg: &String| {
         let (mut out, mut rest) = (String::new(), arg.as_str());
         while let Some((at, name, value)) = places.iter().filter_map(|(name, value)| Some((rest.find(name)?, name, value))).min_by_key(|(at, ..)| *at) {
@@ -636,6 +662,26 @@ mod tests {
         let mut t = paint("claude");
         t.file.base.agents.get_mut("builder").unwrap().args = vec!["--resume=x".into()];
         assert!(t.build().is_err(), "the file cannot choose a conversation");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_does_not_lead_out_of_an_approved_folder() {
+        let mut t = paint("claude");
+        let away = t.temp.join("away");
+        std::fs::create_dir(&away).unwrap();
+        for (name, to) in [("out", &away), ("listed", &away), ("near", &t.folder.join("site"))] {
+            std::os::unix::fs::symlink(to, t.folder.join(name)).unwrap();
+        }
+        t.file.more.folders.push("listed".into());
+        let folder = |name: &str| approved_folder(&t.ctx(), name);
+        for good in ["site", "near", "../assets", "."] {
+            assert!(folder(good).is_ok(), "{good}: {:?}", folder(good));
+        }
+        for bad in ["out", "listed", "missing"] {
+            assert!(folder(bad).is_err(), "{bad}");
+        }
+        assert!(folder("out").unwrap_err().contains("leads out"));
     }
 
     #[test]

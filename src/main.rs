@@ -27,6 +27,7 @@ mod vm_lane;
 mod vm_probe;
 mod vm_real;
 mod vm_soak;
+mod watch_probe;
 #[cfg(windows)]
 mod uia;
 #[cfg(target_os = "linux")]
@@ -124,6 +125,7 @@ USAGE
                                         stand-in; no cloud, no model)
   atelier selftest automations  apply, run, a scheduled run, report, enable, drift, import and
                                         remove of a probe task on this machine's scheduler (not Windows)
+  atelier selftest watch                the watch entry of the factories on the real scheduler (GitHub machines only)
   atelier selftest --remote paired
                                         pairing, a Dev Tunnel stand-in, the canvas through it, drops,
                                         a killed tunnel child, revocation, wrong secrets
@@ -321,6 +323,21 @@ REVIEW FOLLOW-UPS (a canvas-wide agent messages the authors of PRs you reviewed;
   atelier review list [--format json]
                                         reviews, their messages, watched conversations and requests
 
+FACTORIES (a group's work done by agents, from its .canvas/factory.yaml)
+  atelier factory status         every connected factory: its state and what is wrong (--format json;
+                                        `factory list` is the same)
+  atelier factory request TEXT   a new request for the factory
+  atelier factory pause|resume|stop
+                                        pause: runs finish; stop: runs end too
+  atelier factory hold TODO WHY  a step waits until a person releases it
+  atelier factory export FILE    gives the factory to another engine (this one starts nothing more)
+  atelier factory import FILE    takes it over; it is paused until you resume it
+  atelier factory replay FILE    decides again on a record of a factory and names each difference; it
+                                        starts and writes nothing (docs/FACTORY-RECORD.md)
+  atelier factory stop --emergency [FACTORY]
+                                        ends every worker now, also with no service
+                                        (--factory NAME picks one when there are more)
+
 AUTOMATIONS (scheduled tasks defined by manifests; folder: --dir, ATELIER_AUTOMATIONS,
              the canvas setting, or <home>/automations)
   atelier automations [list]     every automation: task state, last result, report, drift
@@ -404,7 +421,7 @@ fn parse() -> Result<Args> {
             "--canvas" => args.canvas = Some(PathBuf::from(value("--canvas")?)),
             "--cwd" => args.cwd = Some(PathBuf::from(value("--cwd")?)),
             "--remote" => args.remote = Some(value("--remote")?),
-            "--yes" | "--force" | "--parity" | "--stress" | "--hardening" | "--prompt" | "--golden" | "--update" | "--paste" | "--plain" | "--kitty" | "--keys" | "--raw" | "--effects" | "--loops" | "--pulse" | "--unread" | "--sent" | "--qr" | "--mine" | "--as-me" | "--archived" | "--stuck" | "--tree" | "--all" | "--internal" | "--undo" | "--with-todos" | "--detach" | "--lite" | "--self-check" | "--keep" | "--clone" | "--prepare" | "--start" | "--discard" | "--real" | "--dry-run" | "--soak" | "--stdin" | "--no-undo" | "--working" => {
+            "--yes" | "--force" | "--parity" | "--stress" | "--hardening" | "--prompt" | "--golden" | "--update" | "--paste" | "--plain" | "--kitty" | "--keys" | "--raw" | "--effects" | "--loops" | "--pulse" | "--unread" | "--sent" | "--qr" | "--mine" | "--as-me" | "--archived" | "--stuck" | "--tree" | "--all" | "--internal" | "--undo" | "--with-todos" | "--detach" | "--lite" | "--self-check" | "--keep" | "--clone" | "--prepare" | "--start" | "--discard" | "--real" | "--dry-run" | "--soak" | "--stdin" | "--emergency" | "--no-undo" | "--working" => {
                 args.flags.push(arg.trim_start_matches("--").to_owned())
             }
             "--" => {
@@ -631,6 +648,15 @@ fn real_main() -> Result<()> {
     {
         std::process::exit(canvas_agents::works::runner::run(Path::new(dir), rest.first().is_some_and(|word| word == "contained")));
     }
+    // The watch entry: a data home that is gone (or on a disk that is away) is not made again.
+    if args.command.first().is_some_and(|word| word == "works-watch") {
+        let home = args.home.clone().context("works-watch needs --home")?;
+        anyhow::ensure!(home.is_dir(), "the data home {} is not there", home.display());
+        let instance = paths::Instance::new(args.instance.clone(), Some(home), args.sessions_dir.clone())?;
+        let done = canvas_agents::works::watch::check(&instance, &watch_probe::Local(&instance));
+        println!("{done}");
+        std::process::exit(i32::from(matches!(done, canvas_agents::works::watch::Done::Failed(_))));
+    }
     // The paste probe touches no data folder either.
     if args.command.first().map(String::as_str) == Some("paste-probe") {
         let flag = |name: &str| args.flags.iter().any(|f| f == name);
@@ -768,6 +794,7 @@ fn real_main() -> Result<()> {
             let options = canvas_agents::todos_cli::options_with_canvas(words, &args.rest, args.canvas.as_deref());
             canvas_agents::todos_cli::run(&instance.home, words, &options, &args.flags)
         }
+        ["factory", words @ ..] => canvas_agents::works::cli::run(&instance.home, words, &args.flags, option("factory"), option("format").is_some_and(|f| f.eq_ignore_ascii_case("json"))),
         ["note", words @ ..] => canvas_agents::notes_cli::run(&instance.home, words, &args.rest, &args.flags),
         ["pr", "track", url] => prs_cli::track(&instance.home, url, option("session"), option("title")),
         ["pr", "untrack", url] => prs_cli::untrack(&instance.home, url),
@@ -990,6 +1017,7 @@ fn real_main() -> Result<()> {
             })
         }
         ["selftest", "automations"] => automations_probe::run(),
+        ["selftest", "watch"] => watch_probe::run(),
         ["selftest", "vm"] if flag("soak") => vm_soak::run(option("minutes").as_deref().map(str::parse).transpose().context("--minutes takes a number")?.unwrap_or(20)),
         ["selftest", "vm"] if flag("real") => vm_real::run(&instance, flag("dry-run"), option("agent").as_deref().unwrap_or("copilot"), option("json").as_deref().map(Path::new)),
         ["selftest", "vm"] => vm_probe::run(&std::env::current_exe()?),

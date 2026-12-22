@@ -41,15 +41,15 @@ const STEP_MAX: Duration = Duration::from_secs(5);
 const END: Duration = Duration::from_millis(1_000);
 const DRAIN: Duration = Duration::from_millis(500);
 
-/// The files that stop all work of a data home, and of one factory: beside
-/// and above the folder of its runs.
+/// The files that stop a run, all work of its factory, and all work of its
+/// data home.
 pub fn stop_files(dir: &Path) -> Vec<PathBuf> {
     // <home>/works/<key>/runs/<id>
-    dir.ancestors().skip(2).take(2).map(|folder| folder.join("STOP")).collect()
+    dir.ancestors().take(4).enumerate().filter(|(n, _)| *n != 1).map(|(_, folder)| folder).map(|folder| folder.join(super::STOP)).collect()
 }
 
 fn stopped(dir: &Path) -> bool {
-    stop_files(dir).iter().any(|file| file.exists())
+    stop_files(dir).iter().any(|file| super::is_there(file))
 }
 
 /// Runs the worker of `dir` to its end; the exit code of the runner.
@@ -608,7 +608,7 @@ mod tests {
     fn the_stop_files_are_of_the_home_and_of_the_factory() {
         let works = Path::new("home").join("works");
         let dir = works.join("paint-app-1").join("runs").join("r1");
-        assert_eq!(stop_files(&dir), [works.join("paint-app-1").join("STOP"), works.join("STOP")]);
+        assert_eq!(stop_files(&dir), [dir.join("STOP"), works.join("paint-app-1").join("STOP"), works.join("STOP")]);
     }
 
     #[test]

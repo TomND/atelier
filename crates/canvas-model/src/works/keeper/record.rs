@@ -1,14 +1,21 @@
 //! The record of the decisions, its replay, and the handover to another
 //! engine.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::works::{AskKind, Lane, NewAsk};
+
 use super::budget::{HoldRec, HoldWhy};
-use super::queue::{Hold, order};
-use super::state::{Action, AlertRec, Engine, Facts, KeeperState};
+use super::decide::unknown_hint;
+use super::lanes::{LaneHint, Seen};
+use super::queue::{Hold, ItemRec, order};
+use super::state::{Action, AlertRec, AskWhy, AskedRec, Engine, Facts, KeeperState, What};
+use super::talk::StepSettings;
 use super::when::{local_minute, slot};
-use super::{Clock, decide, loops};
+use super::{Clock, KEEPER_KEYS, decide, loops};
 
 data! {
     /// What a decision got.
@@ -98,6 +105,22 @@ data! {
         pub queued_ms: Option<u64>,
         pub hold: Option<Hold>,
         pub not_before_ms: Option<u64>,
+        /// What it does, as far as it is known. `None` (an engine that does
+        /// not say it): it is asked first.
+        pub hint: Option<LaneHint>,
+        pub seen: Seen,
+        pub settings: StepSettings,
+        pub aside: Option<String>,
+        /// The question that it waits for. (Whether it may start is asked anew.)
+        pub question: Option<HandAsk>,
+    }
+
+    /// A question without its answer.
+    pub struct HandAsk {
+        pub why: AskWhy,
+        pub title: String,
+        pub reason: String,
+        pub choices: Vec<String>,
     }
 
     pub struct HandLoop {
@@ -106,6 +129,31 @@ data! {
         pub last_slot: String,
         pub paused: bool,
         pub freedom: u8,
+    }
+}
+
+impl HandItem {
+    pub fn of(id: &str, rec: &ItemRec, asked: &BTreeMap<String, AskedRec>) -> HandItem {
+        let question = rec.asked.as_ref().and_then(|key| asked.get(key)).filter(|a| !matches!(a.why, AskWhy::Start | AskWhy::Need));
+        HandItem {
+            id: id.to_owned(),
+            stage: rec.stage.clone(),
+            tries: rec.tries,
+            queued_ms: rec.queued_ms,
+            hold: rec.hold.clone(),
+            not_before_ms: rec.not_before_ms,
+            hint: Some(rec.hint.clone()),
+            seen: rec.seen.clone(),
+            // That a step ignores the slow mode is a person's choice here.
+            settings: StepSettings { exempt: false, ..rec.settings.clone() },
+            aside: rec.aside.clone(),
+            question: question.map(|a| HandAsk { why: a.why, title: a.new.title.clone(), reason: a.new.reason.clone(), choices: a.new.choices.clone() }),
+        }
+    }
+
+    /// Something that a new record of the item would not have.
+    pub fn says_something(&self) -> bool {
+        self.hint != Some(LaneHint::default()) || self.seen != Seen::default() || self.settings != StepSettings::default() || self.aside.is_some() || self.hold.is_some() || self.not_before_ms.is_some()
     }
 }
 
@@ -122,12 +170,17 @@ impl Handover {
         if let Some((id, _)) = state.runs.iter().find(|(_, r)| r.active()) {
             return Err(format!("the run {id} still works: pause the factory and wait for its end, or stop it"));
         }
+        // An end that is not in the todo book, or steps that are on their way
+        // to it, would be lost.
+        if let Some(effect) = state.outbox.iter().find(|e| matches!(e.what, What::Todo(_) | What::Steps { .. } | What::StandingLog(_) | What::Taken(_))) {
+            return Err(format!("the todo book does not have everything yet ({}): try again in a moment", effect.key));
+        }
         Ok(Handover {
             format: HANDOVER_FORMAT,
             factory: facts.file.base.name.clone(),
             at_ms: 0,
             from: state.owner.clone(),
-            items: state.items.iter().map(|(id, r)| HandItem { id: id.clone(), stage: r.stage.clone(), tries: r.tries, queued_ms: r.queued_ms, hold: r.hold.clone(), not_before_ms: r.not_before_ms }).collect(),
+            items: state.items.iter().map(|(id, r)| HandItem::of(id, r, &state.asked)).collect(),
             loops: state.loops.iter().map(|(id, r)| HandLoop { id: id.clone(), last_ms: r.last_ms, last_slot: r.last_slot.clone(), paused: r.paused, freedom: loops::freedom(r) }).collect(),
             alerts: state.alerts.iter().map(|(fold, a)| (fold.clone(), a.told_ms)).collect(),
             budgets: state.budgets.iter().filter_map(|(p, b)| Some((p.clone(), b.hold.as_ref()?.until_ms))).collect(),
@@ -163,6 +216,19 @@ impl Handover {
             }
             (rec.tries, rec.hold, rec.not_before_ms) = (item.tries.min(tries - 1), item.hold, item.not_before_ms);
             rec.queued_ms = item.queued_ms.map(|q| q.min(now));
+            (rec.hint, rec.seen, rec.aside) = (item.hint.unwrap_or_else(unknown_hint), item.seen, item.aside);
+            rec.settings = StepSettings { exempt: false, ..item.settings };
+            if let Some(ask) = item.question {
+                // A key that no ask has: so it is asked here, and only an
+                // answer that comes after that counts.
+                let key = format!("{KEEPER_KEYS}handover:{}:{}", item.id, state.seq);
+                rec.asked = Some(key.clone());
+                if ask.why == AskWhy::Finished {
+                    (rec.finished, rec.finished_lane) = (Some(key.clone()), Some(Lane::Ask));
+                }
+                let new = NewAsk { key: key.clone(), kind: AskKind::Decide, title: ask.title, reason: ask.reason, choices: ask.choices, no_answer: "It waits.".into(), todo: item.id.clone(), ..NewAsk::default() };
+                state.asked.insert(key, AskedRec { new, why: ask.why, of: item.id, active_ms: state.active_ms, yes_for: String::new() });
+            }
         }
         let all = self.order.len() as i64;
         for (n, id) in self.order.iter().enumerate() {

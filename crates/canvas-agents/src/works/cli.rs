@@ -1,0 +1,167 @@
+//! `atelier factory …`: what works with no service, and requests to it.
+
+use std::io::{Read, Write};
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+
+use super::{helpers, secrets, stop};
+use crate::prs_cli;
+
+const USAGE: &str = "usage: atelier factory status (--format json) · factory request TEXT · factory pause | resume | stop · factory hold TODO WHY (each with --factory NAME when there is more than one) · factory stop --emergency [FACTORY] · factory export FILE · factory import FILE · factory replay FILE · factory helper PID · factory secret set NAME (the value on standard input)";
+
+pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String>, json: bool) -> Result<()> {
+    let flag = |name: &str| flags.iter().any(|f| f == name);
+    match words {
+        ["stop", rest @ ..] if flag("emergency") && rest.len() < 2 => {
+            let key = rest.first().map(|name| key(home, name)).transpose()?;
+            let report = stop::emergency(home, key.as_deref());
+            println!("{report}");
+            anyhow::ensure!(report.all(), "not everything is stopped");
+            Ok(())
+        }
+        ["helper", pid] => {
+            let dir = std::env::var_os(super::args::ENV_RUN_DIR).context("only a worker of a factory can name a helper")?;
+            helpers::add(Path::new(&dir), pid.parse().context("a helper is a process number")?).map_err(anyhow::Error::msg)
+        }
+        ["secret", "set", name] => {
+            let mut value = String::new();
+            std::io::stdin().read_to_string(&mut value).context("the value comes on standard input")?;
+            secrets::set(home, name, value.trim_end_matches(['\n', '\r'])).map_err(anyhow::Error::msg)?;
+            println!("The secret {name} is set.");
+            Ok(())
+        }
+        // It must be there before the factory is given away; nothing is written over.
+        ["export", file] => {
+            // A request that waits would give it away later, and nobody would get the answer.
+            anyhow::ensure!(crate::reports::service_alive(home), "the service does not run: start it first");
+            let mut out = std::fs::File::options().write(true).create_new(true).open(file).with_context(|| format!("{file} cannot be made"))?;
+            let answer = prs_cli::ask(home, "works.export", json!({ "factory": of(factory) }));
+            let Ok(Some(answer)) = &answer else {
+                drop(out);
+                let _ = std::fs::remove_file(file);
+                answer?;
+                bail!("the service gave no answer: the factory may be given away or not. Look with `atelier factory status`, and export again");
+            };
+            let Some(given) = answer.data.as_ref().filter(|_| answer.ok) else {
+                drop(out);
+                let _ = std::fs::remove_file(file);
+                bail!("{}", answer.message);
+            };
+            let text = serde_json::to_string_pretty(given)?;
+            if let Err(e) = out.write_all(text.as_bytes()).and_then(|()| out.sync_all()) {
+                println!("{text}");
+                bail!("{file} cannot be written ({e}): the handover is above");
+            }
+            println!("{}\nThe handover is in {file}.", answer.message);
+            Ok(())
+        }
+        // Only reads: the past is decided again, and nothing starts.
+        ["replay", file] => {
+            let open = std::fs::File::open(file).with_context(|| format!("{file} cannot be read"))?;
+            println!("{}", super::record::replay(std::io::BufReader::new(open)).map_err(anyhow::Error::msg)?);
+            Ok(())
+        }
+        ["import", file] => {
+            let text = std::fs::read_to_string(file).with_context(|| format!("{file} cannot be read"))?;
+            let given: Value = serde_json::from_str(&text).with_context(|| format!("{file} is not a handover"))?;
+            say(prs_cli::ask(home, "works.import", json!({ "factory": of(factory), "handover": given }))?)
+        }
+        _ => {
+            let (kind, data) = request(words, factory).context(USAGE)?;
+            let answer = prs_cli::ask(home, &kind, data)?;
+            if let Some(data) = answer.as_ref().filter(|answer| answer.ok && json).and_then(|answer| answer.data.as_ref()) {
+                println!("{}", serde_json::to_string_pretty(data)?);
+                return Ok(());
+            }
+            // Half an answer must not look like JSON to a program.
+            anyhow::ensure!(!json || answer.is_some(), "the service gave no answer");
+            say(answer)
+        }
+    }
+}
+
+fn say(answer: Option<prs_cli::Answer>) -> Result<()> {
+    match answer {
+        Some(answer) if answer.ok => println!("{}", answer.message),
+        Some(answer) => bail!("{}", answer.message),
+        None => println!("The service gave no answer. It does this when it runs again; `atelier service status` says how it is."),
+    }
+    Ok(())
+}
+
+/// A worker means its own factory.
+fn of(factory: Option<String>) -> String {
+    factory.or_else(|| std::env::var(canvas_model::works::ENV_WORKS).ok()).unwrap_or_default()
+}
+
+/// The request to the service: its kind and its data.
+fn request(words: &[&str], factory: Option<String>) -> Option<(String, Value)> {
+    let mut data = match words {
+        ["list" | "status" | "pause" | "resume" | "stop"] => json!({}),
+        ["request", text @ ..] if !text.is_empty() => json!({ "text": text.join(" ") }),
+        ["hold", todo, why @ ..] if !why.is_empty() => json!({ "todo": todo, "why": why.join(" ") }),
+        _ => return None,
+    };
+    data["factory"] = of(factory).into();
+    let verb = if words[0] == "list" { "status" } else { words[0] };
+    Some((format!("works.{verb}"), data))
+}
+
+/// The key of a factory by its key or name. The names come from the list of
+/// factories; when it cannot be read, a key still works.
+fn key(home: &Path, name: &str) -> Result<String> {
+    // A key is one folder name.
+    let one = Path::new(name).components().count() == 1 && Path::new(name).file_name().is_some_and(|only| only == name);
+    if one && super::dir(home, name).is_dir() {
+        return Ok(name.to_owned());
+    }
+    let all = super::connected(home).context("the list of factories cannot be read: use the key (the folder name in works), or stop all")?;
+    let mut found = all.iter().filter(|f| f.name.eq_ignore_ascii_case(name) || f.group.eq_ignore_ascii_case(name));
+    match (found.next(), found.next()) {
+        (Some(factory), None) => Ok(factory.key.clone()),
+        (None, _) => bail!("there is no factory {name:?}. Factories: {}", all.iter().map(|f| f.key.as_str()).collect::<Vec<_>>().join(", ")),
+        (Some(a), Some(b)) => bail!("{name:?} is the name of more than one factory: use the key, {} or {}", a.key, b.key),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::works::testing::Temp;
+    use crate::works::{Registration, set_connected};
+
+    #[test]
+    fn a_command_becomes_a_request() {
+        let (kind, data) = request(&["request", "Make", "it red"], Some("Paint app".into())).unwrap();
+        assert_eq!((kind.as_str(), data["text"].as_str(), data["factory"].as_str()), ("works.request", Some("Make it red"), Some("Paint app")));
+        assert_eq!((request(&["pause"], None).unwrap().0, request(&["list"], None).unwrap().0), ("works.pause".into(), "works.status".into()));
+        for bad in [&["request"][..], &["hold", "PNT-1"], &["start"], &[]] {
+            assert!(request(bad, None).is_none());
+        }
+    }
+
+    #[test]
+    fn replay_writes_no_file() {
+        let temp = Temp::new("cli-replay");
+        let file = temp.join("record.jsonl");
+        std::fs::write(&file, "{\"record\":1}\n{\"clock\":{\"wall_ms\":1000,\"mono_ms\":1000}}\n").unwrap();
+        run(&temp, &["replay", &file.to_string_lossy()], &[], None, false).unwrap();
+        assert!(run(&temp, &["replay", &temp.join("none").to_string_lossy()], &[], None, false).is_err());
+        let there: Vec<_> = std::fs::read_dir(&*temp).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(there, ["record.jsonl"]);
+    }
+
+    #[test]
+    fn a_factory_is_found_by_its_key_or_name() {
+        let temp = Temp::new("cli-key");
+        let factory = |key: &str, name: &str| Registration { key: key.into(), name: name.into(), ..Registration::default() };
+        set_connected(&temp, &[factory("paint-app-1", "Paint app"), factory("todo-bot-1", "Todo bot"), factory("todo-bot-2", "Todo bot")]).unwrap();
+        std::fs::create_dir(crate::works::dir(&temp, "old-1")).unwrap();
+        assert_eq!((key(&temp, "paint app").unwrap(), key(&temp, "old-1").unwrap()), ("paint-app-1".into(), "old-1".into()));
+        for bad in ["Todo bot", "none", "..", "", "../x"] {
+            assert!(key(&temp, bad).is_err(), "{bad}");
+        }
+    }
+}

@@ -464,7 +464,7 @@ fn actor_of(routing: &Routing, source: &str, bot: Option<&str>) -> Actor {
 
 /// An applied operation's event on the bus: in the first canvas group
 /// linked to the board, from the actor's session (so it never goes back to it).
-fn bus_event(book: &TodoBook, routing: &Routing, actor: &Actor, event: &todos::TodoEvent, hop: u32) -> Event {
+pub(super) fn bus_event(book: &TodoBook, routing: &Routing, actor: &Actor, event: &todos::TodoEvent, hop: u32) -> Event {
     Event {
         kind: event.kind.clone(),
         group: book.event_group(&event.board).unwrap_or_default().to_owned(),

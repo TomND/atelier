@@ -319,7 +319,7 @@ impl Sim {
                 self.facts.asks.add(new.clone(), &Actor::bot("factory"), &self.clock).unwrap();
             }
             What::Withdraw(key) => {
-                if let Some(id) = self.facts.asks.by_key(key).map(|a| a.id.clone()) {
+                if let Some(id) = self.facts.asks.keepers(key).map(|a| a.id.clone()) {
                     let _ = self.facts.asks.withdraw(&id, &Actor::bot("factory"));
                 }
             }

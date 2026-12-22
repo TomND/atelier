@@ -322,6 +322,11 @@ pub(crate) fn accept_steps(steps: &[PlannedStep], open: &[WorkItem], file: &Engi
         step.needs.truncate(20);
         step.needs.retain(|need| {
             let known = need.starts_with('#') || open.iter().any(|i| i.id == *need);
+            if known && *need == step.parent {
+                // The parent waits for it: they would wait for each other.
+                said.push(format!("step {} does not wait for `{}`, which it is made for", n + 1, cut(need, 40)));
+                return false;
+            }
             if !known {
                 said.push(format!("step {} does not wait for `{}`, which is not open here", n + 1, cut(need, 40)));
             }
