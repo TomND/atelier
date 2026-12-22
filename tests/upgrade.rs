@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use canvas_common::paths::Instance;
-use canvas_common::protocol::ClientMsg;
+use canvas_common::protocol::{ClientMsg, LaunchKind};
 use canvas_core::conn::{self, Conn};
+use canvas_core::replace::{self, Replaced};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_atelier");
 
@@ -67,6 +68,73 @@ impl Drop for Room {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
+}
+
+/// The client is on this build's service, which is the only one, and it was
+/// started once.
+fn on_the_new_one(room: &Room, replaced: &Replaced) {
+    assert!(replaced.kept.is_none() && !replaced.conn.outdated(), "{:?}\n{}", replaced.kept, room.log());
+    assert!(!canvas_sys::ipc::is_served(&room.instance.legacy_pipe_name().unwrap()), "the old service ended");
+    assert_eq!(room.log().matches("service started, build").count(), 2, "{}", room.log());
+}
+
+fn replaced(room: &Room, old: Option<Conn>) -> Replaced {
+    replace::replace(&room.instance, old, 0, || conn::connect(&room.instance, true)).unwrap()
+}
+
+#[test]
+fn a_look_that_fails_does_not_end_the_wait_for_a_slow_service() {
+    let room = Room::new(Duration::from_secs(3));
+    let mut looks = 0;
+    let look = |instance: &Instance| {
+        looks += 1;
+        if looks <= 2 { Err(anyhow::anyhow!("busy for a moment")) } else { conn::try_connect(instance) }
+    };
+    // The connection that asked is gone too: only the looks tell.
+    let old = room.old();
+    old.close();
+    let replaced = replace::replace_with(&room.instance, Some(old), 0, Duration::from_secs(30), look, || conn::connect(&room.instance, true)).unwrap();
+    on_the_new_one(&room, &replaced);
+    assert!(looks > 2);
+}
+
+#[test]
+fn a_question_that_was_lost_is_asked_again() {
+    let room = Room::new(Duration::ZERO);
+    drop(room.old());
+    // Nobody asked it yet, as after a question that did not arrive.
+    on_the_new_one(&room, &replaced(&room, None));
+}
+
+#[test]
+fn a_service_that_does_not_end_is_named_and_the_next_try_works() {
+    let room = Room::new(Duration::from_secs(9));
+    let kept = replace::replace_with(&room.instance, Some(room.old()), 0, Duration::from_secs(2), conn::try_connect, || conn::connect(&room.instance, true)).unwrap();
+    assert!(kept.conn.outdated() && kept.kept.as_deref().is_some_and(|why| why.contains("did not")), "{:?}", kept.kept);
+    assert_eq!(room.log().matches("service started, build").count(), 1, "no second one beside it");
+    on_the_new_one(&room, &replaced(&room, Some(kept.conn)));
+}
+
+#[test]
+fn a_service_with_sessions_that_nobody_agreed_to_stop_stays() {
+    let room = Room::new(Duration::ZERO);
+    let conn = room.old();
+    let (program, args) = if cfg!(windows) { ("cmd.exe", vec!["/k".to_owned()]) } else { ("/bin/sh", vec![]) };
+    let kind = LaunchKind::Command { program: program.into(), args };
+    conn.tx.send(ClientMsg::Launch { id: "work".into(), kind, cwd: room.root.display().to_string(), cols: 80, rows: 24 }).unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    while replace::sessions(&conn).unwrap().0 == 0 {
+        assert!(Instant::now() < end, "{}", room.log());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let connect = || conn::connect(&room.instance, true);
+    let kept = replace::replace_with(&room.instance, None, 0, Duration::from_secs(2), conn::try_connect, connect).unwrap();
+    assert!(kept.kept.as_deref().is_some_and(|why| why.contains("1 session(s) run there")), "{:?}", kept.kept);
+    assert_eq!(replace::sessions(&kept.conn).unwrap().0, 1);
+    assert!(!room.log().contains("shutdown requested"), "{}", room.log());
+    drop(conn);
+    // With a yes for it.
+    on_the_new_one(&room, &replace::replace(&room.instance, Some(kept.conn), 1, connect).unwrap());
 }
 
 /// All processors have work while this lives.

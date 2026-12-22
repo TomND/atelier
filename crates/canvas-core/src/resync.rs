@@ -255,7 +255,7 @@ mod tests {
         let (tx, sent) = bounded(256);
         let (_service, service_rx) = bounded(1);
         app.restarting = Some(vec!["a".into()]);
-        app.on_app_event(crate::app::AppEvent::ServiceRestarted { result: Ok(Conn::detached(tx, service_rx)), mouse: false });
+        app.on_app_event(crate::app::AppEvent::ServiceRestarted { result: Ok(crate::replace::Replaced { conn: Conn::detached(tx, service_rx), kept: None }), mouse: false });
         draw(&mut app);
         let messages: Vec<ClientMsg> = sent.try_iter().collect();
         assert!(messages.iter().any(|m| matches!(m, ClientMsg::Launch { id, .. } if id == "a")), "{messages:?}");
