@@ -26,6 +26,7 @@ pub mod folders;
 pub mod gesture;
 pub mod glide;
 pub mod glow;
+pub mod group_cards;
 pub mod input;
 pub mod inspect;
 pub mod interact;

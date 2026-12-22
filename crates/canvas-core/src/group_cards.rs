@@ -1,0 +1,518 @@
+//! What a group says when a tile (from far) or a frame (a factory from the
+//! middle distance) stands for its boxes: a few rows of text, the same in
+//! both clients. The rows come from the factory's page that the service sent
+//! (`crate::works`) and from the group's boxes; nothing here is stored, and a
+//! row's action only views.
+
+use std::collections::HashSet;
+
+use canvas_model::works::{FactoryPage, Fresh, LinkState, LoopState, PageSource, PageTarget, RunState};
+use ratatui::style::{Color, Style};
+
+use crate::app::App;
+use crate::dialogs::Action;
+use crate::doc::{Group, Node, NodeKind};
+use crate::paint::{self, ACCENT, ATTENTION, FINISHED, GRAY, MUTED, NEGATIVE, TEXT, bold, fg, text_width};
+use crate::paths::format_age;
+use crate::status::Status;
+
+/// Status older than this is not shown as the state of now.
+pub const OLD_AFTER_MS: u64 = 15 * 60_000;
+/// Narrower rows show a mark and a number only.
+const NARROW: u16 = 14;
+
+/// One line of a tile or frame.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CardRow {
+    pub parts: Vec<(String, Style)>,
+    /// What a click on it views (`None`: it selects the group).
+    pub action: Option<Action>,
+}
+
+impl CardRow {
+    pub fn text(&self) -> String {
+        self.parts.iter().map(|(t, _)| t.as_str()).collect()
+    }
+
+    pub fn width(&self) -> usize {
+        self.parts.iter().map(|(t, _)| text_width(t)).sum()
+    }
+}
+
+/// A box of the group, as its rows use it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BoxFact {
+    pub id: String,
+    pub name: String,
+    pub status: Status,
+}
+
+/// What is known of a group: a factory's page, or only its boxes.
+#[derive(Clone, Debug, Default)]
+pub struct Facts<'a> {
+    pub page: Option<&'a FactoryPage>,
+    /// The service's clock (the page's times are of it).
+    pub now: u64,
+    /// The service answers, so a page without a time of its own is of now.
+    pub connected: bool,
+    /// When the page was sent.
+    pub sent_ms: u64,
+    pub boxes: Vec<BoxFact>,
+    pub passive: usize,
+}
+
+/// How far the page's facts can be trusted.
+#[derive(Debug, PartialEq)]
+enum News {
+    Fresh,
+    Old(String),
+    Unknown,
+}
+
+/// A line before its width is known: whole, and as a mark and a number.
+struct Line {
+    wide: Vec<(String, Style)>,
+    short: Option<(&'static str, String, Style)>,
+    action: Option<Action>,
+}
+
+/// One line of a text from a file or a program: no control characters, and
+/// never longer than a card can be wide.
+fn clean(text: &str) -> String {
+    text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control()).take(400).collect::<String>().trim().to_owned()
+}
+
+/// `parts` within `cols` cells: the part that does not fit ends with `…`.
+fn fit(parts: Vec<(String, Style)>, cols: usize) -> Vec<(String, Style)> {
+    let mut left = cols;
+    let total: usize = parts.iter().map(|(t, _)| text_width(t)).sum();
+    if total <= cols {
+        return parts;
+    }
+    let mut out = Vec::new();
+    for (text, style) in parts {
+        let width = text_width(&text);
+        // The cut shows, also when it falls between two parts.
+        if width < left {
+            left -= width;
+            out.push((text, style));
+            continue;
+        }
+        let cut = paint::truncate(&format!("{text}…"), left);
+        if !cut.is_empty() {
+            out.push((cut, style));
+        }
+        break;
+    }
+    out
+}
+
+/// "1 run", "3 runs".
+fn count(n: usize, one: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
+}
+
+/// "3 need you".
+fn need_text(n: usize) -> String {
+    if n == 1 { "1 needs you".into() } else { format!("{n} need you") }
+}
+
+/// Parts with ` · ` between them.
+fn joined(items: Vec<(String, Style)>) -> Vec<(String, Style)> {
+    let mut out: Vec<(String, Style)> = Vec::with_capacity(items.len() * 2);
+    for item in items {
+        if !out.is_empty() {
+            out.push((" · ".into(), fg(MUTED)));
+        }
+        out.push(item);
+    }
+    out
+}
+
+fn loop_color(state: LoopState) -> Color {
+    match state {
+        LoopState::OnTime | LoopState::New | LoopState::Paused | LoopState::Unknown => GRAY,
+        LoopState::Late => ATTENTION,
+        LoopState::Missed | LoopState::Failed => NEGATIVE,
+    }
+}
+
+fn run_state(state: RunState) -> (&'static str, &'static str, Color) {
+    match state {
+        RunState::Running => ("▶", "running", TEXT),
+        RunState::Idle => ("○", "idle", GRAY),
+        RunState::Paused => ("Ⅱ", "paused", GRAY),
+        RunState::Held => ("◷", "held", ATTENTION),
+        RunState::Stopped => ("■", "stopped", GRAY),
+        RunState::Failed => ("!", "failed", NEGATIVE),
+        RunState::Unknown => ("?", "state not known", GRAY),
+    }
+}
+
+/// A box's state on a card: its mark, word and colour (still: a card has no spinner).
+fn box_state(status: Status) -> (&'static str, &'static str, Color) {
+    match status {
+        Status::Waiting => ("◆", "needs you", ATTENTION),
+        Status::Failed => ("✗", "failed", NEGATIVE),
+        Status::Interrupted => (canvas_model::status::INTERRUPTED_GLYPH, "interrupted", NEGATIVE),
+        Status::Working | Status::Running | Status::Preparing | Status::Resuming => ("▶", "working", TEXT),
+        Status::JustFinished => ("✓", "done", FINISHED),
+        _ => ("○", "quiet", GRAY),
+    }
+}
+
+impl Facts<'_> {
+    /// What needs the person: the factory's list, and boxes that wait and are
+    /// not on it.
+    pub fn needs(&self) -> usize {
+        let listed: HashSet<&str> = self.page.iter().flat_map(|p| &p.needs).map(|n| n.node.as_str()).collect();
+        let boxes = self.boxes.iter().filter(|b| b.status == Status::Waiting && !listed.contains(b.id.as_str())).count();
+        boxes + self.page.map_or(0, |p| (p.needs_total as usize).max(p.needs.len()))
+    }
+
+    fn news(&self) -> News {
+        let Some(page) = self.page else { return News::Fresh };
+        let old = |since: u64, after: u64| (self.now.saturating_sub(since) > after).then(|| News::Old(format_age(since, self.now)));
+        let after = |ms: u64| if ms == 0 { OLD_AFTER_MS } else { ms };
+        let by_time = match page.fresh {
+            Fresh::Unknown => return News::Unknown,
+            // A time from the future: a wrong clock says nothing about the age.
+            Fresh::At { ms, .. } if ms > self.now.saturating_add(OLD_AFTER_MS) => return News::Unknown,
+            Fresh::At { ms, old_after_ms } => old(ms, after(old_after_ms)),
+            Fresh::Live if !self.connected => old(self.sent_ms, OLD_AFTER_MS),
+            Fresh::Live => None,
+        };
+        let keeper = page.health.links.iter().find(|l| page.source == PageSource::Engine && l.name == "keeper");
+        let by_keeper = keeper.and_then(|k| old(k.seen_ms, after(k.old_after_ms)).or((k.state == LinkState::Bad).then(|| News::Old(format_age(k.seen_ms, self.now)))));
+        by_time.or(by_keeper).unwrap_or(News::Fresh)
+    }
+
+    /// Views the factory at a place of its page.
+    fn open(&self, target: PageTarget) -> Option<Action> {
+        self.page.map(|p| Action::OpenWorks { factory: p.id.clone(), target })
+    }
+
+    fn needs_line(&self, news: &News) -> Option<Line> {
+        let needs = self.needs();
+        if needs > 0 {
+            let style = bold(ATTENTION);
+            return Some(Line { wide: vec![(format!("◆ {}", need_text(needs)), style)], short: Some(("◆", needs.to_string(), style)), action: self.open(PageTarget::None) });
+        }
+        // With old status nobody knows whether something waits.
+        (*news == News::Fresh).then(|| Line { wide: vec![("nothing needs you".into(), fg(MUTED))], short: None, action: None })
+    }
+
+    fn news_line(&self, news: &News) -> Option<Line> {
+        let (text, age) = match news {
+            News::Fresh => return None,
+            News::Old(age) => (format!("? status is old · {age}"), age.clone()),
+            News::Unknown => ("? status is not known".to_owned(), String::new()),
+        };
+        Some(Line { wide: vec![(text, fg(GRAY))], short: Some(("?", age, fg(GRAY))), action: self.open(PageTarget::Health) })
+    }
+
+    fn stages_line(&self) -> Option<Line> {
+        let page = self.page.filter(|p| !p.stages.is_empty())?;
+        let mut items = Vec::new();
+        for stage in page.stages.iter().take(24) {
+            let limit = if stage.limit > 0 { format!("/{}", stage.limit) } else { String::new() };
+            items.push((format!("{} {}{limit}", clean(&stage.name), stage.running), fg(TEXT)));
+            if stage.failed > 0 {
+                items.push((format!("✗ {} failed", stage.failed), fg(NEGATIVE)));
+            }
+        }
+        Some(Line { wide: joined(items), short: Some(("▶", self.runs().to_string(), fg(TEXT))), action: self.open(PageTarget::None) })
+    }
+
+    fn runs(&self) -> usize {
+        self.page.map_or(0, |p| (p.runs_total as usize).max(p.runs.len()))
+    }
+
+    fn goals_line(&self) -> Option<Line> {
+        let page = self.page?;
+        let (goals, runs, failed) = (page.goals.len(), self.runs(), (page.failed_total as usize).max(page.failed.len()));
+        if goals + runs + failed == 0 {
+            return None;
+        }
+        let mut items = Vec::new();
+        if goals > 0 {
+            items.push((count(goals, "goal"), fg(TEXT)));
+        }
+        items.push((count(runs, "run"), fg(TEXT)));
+        if failed > 0 {
+            items.push((format!("✗ {failed} failed"), fg(NEGATIVE)));
+        }
+        Some(Line { wide: joined(items), short: Some(("●", runs.to_string(), fg(TEXT))), action: self.open(PageTarget::None) })
+    }
+
+    /// The loops by state, those that run as they should first; they are the
+    /// first to go when the row is narrower than `cols`.
+    fn loops_line(&self, cols: usize) -> Option<Line> {
+        let page = self.page.filter(|p| !p.loops.is_empty())?;
+        let mut items = Vec::new();
+        let mut worst = LoopState::OnTime;
+        for state in [LoopState::OnTime, LoopState::New, LoopState::Paused, LoopState::Unknown, LoopState::Late, LoopState::Missed, LoopState::Failed] {
+            let n = page.loops.iter().filter(|l| l.state == state).count();
+            if n > 0 {
+                items.push((format!("{} {n} {}", state.glyph(), state.word()), fg(loop_color(state))));
+                worst = state;
+            }
+        }
+        while items.len() > 1 && joined(items.clone()).iter().map(|(t, _)| text_width(t)).sum::<usize>() > cols {
+            items.remove(0);
+        }
+        let n = page.loops.iter().filter(|l| l.state == worst).count();
+        // One loop in trouble: the row leads to it.
+        let mut trouble = page.loops.iter().filter(|l| matches!(l.state, LoopState::Late | LoopState::Missed | LoopState::Failed));
+        let target = match (trouble.next(), trouble.next()) {
+            (Some(one), None) => PageTarget::Loop { id: one.id.clone() },
+            _ => PageTarget::None,
+        };
+        Some(Line { wide: joined(items), short: Some((worst.glyph(), n.to_string(), fg(loop_color(worst)))), action: self.open(target) })
+    }
+
+    fn boxes_line(&self) -> Option<Line> {
+        // (rank, mark, word, colour, how many); those that wait have their own row.
+        let mut kinds: Vec<(&'static str, &'static str, Color, usize)> = Vec::new();
+        for status in [Status::Working, Status::Failed, Status::Interrupted, Status::JustFinished, Status::Idle] {
+            let (glyph, word, color) = box_state(status);
+            let n = self.boxes.iter().filter(|b| box_state(b.status).1 == word).count();
+            if n > 0 {
+                kinds.push((glyph, word, color, n));
+            }
+        }
+        let first = *kinds.first()?;
+        let items = kinds.into_iter().map(|(glyph, word, color, n)| (format!("{glyph} {n} {word}"), fg(color))).collect();
+        Some(Line { wide: joined(items), short: Some((first.0, first.3.to_string(), fg(first.2))), action: None })
+    }
+
+    fn state_line(&self) -> Option<Line> {
+        let page = self.page?;
+        let (glyph, word, color) = run_state(page.state);
+        let mut items = vec![(format!("{glyph} {word}"), fg(color))];
+        if page.last_activity_ms > 0 {
+            items.push((format_age(page.last_activity_ms, self.now), fg(MUTED)));
+        }
+        Some(Line { wide: joined(items), short: Some((glyph, String::new(), fg(color))), action: self.open(PageTarget::None) })
+    }
+
+    fn emergency_line(&self) -> Option<Line> {
+        self.page.filter(|p| p.emergency)?;
+        let style = bold(NEGATIVE);
+        Some(Line { wide: vec![("■ emergency stop".into(), style)], short: Some(("■", String::new(), style)), action: self.open(PageTarget::None) })
+    }
+
+    /// A tile's lines, the most important first.
+    fn lines(&self, cols: usize) -> Vec<Line> {
+        let news = self.news();
+        let fresh = news == News::Fresh;
+        let mut out: Vec<Option<Line>> = vec![self.needs_line(&news), self.emergency_line(), self.news_line(&news)];
+        if fresh {
+            out.extend([self.stages_line(), self.goals_line(), self.loops_line(cols)]);
+        }
+        out.push(self.boxes_line());
+        if self.passive > 0 {
+            let text = format!("◎ {} passive", self.passive);
+            out.push(Some(Line { wide: vec![(text, fg(GRAY))], short: Some(("◎", self.passive.to_string(), fg(GRAY))), action: None }));
+        }
+        if fresh {
+            out.push(self.state_line());
+        }
+        out.into_iter().flatten().collect()
+    }
+}
+
+impl Line {
+    /// The line in `cols` cells (`None`: it says nothing in so few).
+    fn row(self, cols: u16) -> Option<CardRow> {
+        if cols >= NARROW {
+            return Some(CardRow { parts: fit(self.wide, cols as usize), action: self.action });
+        }
+        let (glyph, number, style) = self.short?;
+        let whole = format!("{glyph}{number}");
+        // Without room for the number: the mark alone, never half a number.
+        let text = if text_width(&whole) <= cols as usize { whole } else { glyph.to_owned() };
+        (cols > 0).then(|| CardRow { parts: vec![(text, style)], action: self.action })
+    }
+}
+
+/// What a tile says in `rows` rows of `cols` cells: what needs the person
+/// first, so it is the last thing that goes when the tile is small.
+pub fn tile_rows(facts: &Facts, cols: u16, rows: u16) -> Vec<CardRow> {
+    facts.lines(cols as usize).into_iter().filter_map(|l| l.row(cols)).take(rows as usize).collect()
+}
+
+impl App {
+    /// What is known of a group now: its own boxes (not those of a group in
+    /// it) and, for a factory, its page.
+    pub fn group_facts(&self, group: &Group) -> Facts<'_> {
+        let groups = self.doc.groups_by_node();
+        self.facts_of(group, self.doc.nodes.iter().filter(|n| groups.get(n.id.as_str()).is_some_and(|g| g.id == group.id)))
+    }
+
+    fn facts_of<'a>(&'a self, group: &Group, boxes: impl Iterator<Item = &'a Node>) -> Facts<'a> {
+        let mut facts = Facts {
+            page: self.factory_of(&group.id),
+            now: self.works.service_now(),
+            connected: self.connected,
+            sent_ms: self.works.page.as_ref().map_or(0, |p| p.sent_ms),
+            ..Facts::default()
+        };
+        for node in boxes {
+            facts.passive += usize::from(node.kind == NodeKind::Session && node.passive.is_some());
+            facts.boxes.push(BoxFact { id: node.id.clone(), name: node.name.clone(), status: self.node_status(node) });
+        }
+        facts
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use canvas_model::works::{GoalView, LinkView, LoopView, NeedView, StageView};
+
+    use super::*;
+
+    const NOW: u64 = 100_000_000;
+
+    fn texts(rows: &[CardRow]) -> Vec<String> {
+        rows.iter().map(CardRow::text).collect()
+    }
+
+    fn boxed(id: &str, status: Status) -> BoxFact {
+        BoxFact { id: id.into(), name: id.into(), status }
+    }
+
+    /// An invented factory: two stages, three goals, five runs, five loops.
+    fn paint_app() -> FactoryPage {
+        let stage = |name: &str, running, limit| StageView { id: name.into(), name: name.into(), running, limit, ..Default::default() };
+        let looped = |id: &str, state| LoopView { id: id.into(), name: id.into(), state, ..Default::default() };
+        FactoryPage {
+            id: "paint".into(),
+            group: "g".into(),
+            name: "Paint app".into(),
+            source: PageSource::Engine,
+            state: RunState::Running,
+            needs_total: 3,
+            stages: vec![stage("Write", 2, 2), stage("Check", 1, 1)],
+            goals: (0..3).map(|i| GoalView { id: format!("PA-{i}"), title: format!("Goal {i}"), ..Default::default() }).collect(),
+            runs_total: 5,
+            loops: vec![looped("a", LoopState::OnTime), looped("b", LoopState::OnTime), looped("c", LoopState::OnTime), looped("d", LoopState::OnTime), looped("e", LoopState::Late)],
+            last_activity_ms: NOW - 240_000,
+            ..Default::default()
+        }
+    }
+
+    fn facts(page: &FactoryPage) -> Facts<'_> {
+        Facts { page: Some(page), now: NOW, connected: true, sent_ms: NOW, ..Default::default() }
+    }
+
+    #[test]
+    fn a_factory_tile_says_four_things() {
+        let page = paint_app();
+        let rows = tile_rows(&facts(&page), 30, 6);
+        assert_eq!(texts(&rows), ["◆ 3 need you", "Write 2/2 · Check 1/1", "3 goals · 5 runs", "✓ 4 on time · ◔ 1 late", "▶ running · 4m"]);
+        // Too narrow for all loops: the late one stays.
+        assert_eq!(texts(&tile_rows(&facts(&page), 16, 6))[3], "◔ 1 late");
+        // Each row views; the late loop's leads to it.
+        assert_eq!(rows[3].action, Some(Action::OpenWorks { factory: "paint".into(), target: PageTarget::Loop { id: "e".into() } }));
+        assert!(rows.iter().all(|r| matches!(r.action, Some(Action::OpenWorks { .. }))));
+    }
+
+    #[test]
+    fn the_smallest_tile_still_says_needs_you() {
+        let mut page = paint_app();
+        assert_eq!(texts(&tile_rows(&facts(&page), 6, 1)), ["◆3"]);
+        assert_eq!(texts(&tile_rows(&facts(&page), 1, 1)), ["◆"]);
+        assert!(tile_rows(&facts(&page), 6, 0).is_empty() && tile_rows(&facts(&page), 0, 3).is_empty());
+        for stage in &mut page.stages {
+            stage.name = "漢\u{7}\n\u{1b}[31m".repeat(1_000);
+        }
+        for cols in 1..=40 {
+            for (i, row) in tile_rows(&facts(&page), cols, 9).iter().enumerate() {
+                assert!(row.width() <= cols as usize, "{cols}: {:?}", row.text());
+                assert!(!row.text().chars().any(char::is_control));
+                assert!(i > 0 || row.text().starts_with('◆'), "{cols}: {:?}", row.text());
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_to_say_is_calm() {
+        let page = FactoryPage { needs_total: 0, ..paint_app() };
+        let rows = tile_rows(&facts(&page), 30, 6);
+        assert_eq!(rows[0].parts, [("nothing needs you".to_owned(), fg(MUTED))]);
+        assert_eq!(rows[0].action, None);
+    }
+
+    #[test]
+    fn old_status_is_not_shown_as_new() {
+        let at = |ago: u64| FactoryPage { fresh: Fresh::At { ms: NOW - ago, old_after_ms: 0 }, needs_total: 0, ..paint_app() };
+        let old = at(16 * 60_000);
+        let mut f = facts(&old);
+        f.boxes = vec![boxed("a", Status::Waiting)];
+        assert_eq!(texts(&tile_rows(&f, 30, 6)), ["◆ 1 needs you", "? status is old · 16m"]);
+        f.boxes.clear();
+        assert_eq!(texts(&tile_rows(&f, 30, 6)), ["? status is old · 16m"], "nobody knows whether something waits");
+        assert_eq!(facts(&at(OLD_AFTER_MS)).news(), News::Fresh, "exactly 15 minutes is not old");
+        // A clock that is wrong, a word of a newer version: not known.
+        for fresh in [Fresh::At { ms: NOW * 2, old_after_ms: 0 }, Fresh::Unknown] {
+            let page = FactoryPage { fresh, ..paint_app() };
+            assert_eq!(texts(&tile_rows(&facts(&page), 30, 6)), ["◆ 3 need you", "? status is not known"]);
+        }
+        // Live, but the service is gone, or its keeper is silent.
+        let page = paint_app();
+        assert_eq!(Facts { connected: false, sent_ms: NOW - 1_000_000, ..facts(&page) }.news(), News::Old("16m".into()));
+        assert_eq!(Facts { sent_ms: NOW - 1_000_000, ..facts(&page) }.news(), News::Fresh);
+        let mut page = paint_app();
+        page.health.links = vec![LinkView { name: "keeper".into(), state: LinkState::Ok, seen_ms: NOW - 200_000, old_after_ms: 120_000, ..Default::default() }];
+        assert_eq!(facts(&page).news(), News::Old("3m".into()));
+    }
+
+    #[test]
+    fn a_plain_group_uses_its_sessions() {
+        let f = Facts { boxes: vec![boxed("a", Status::Working), boxed("b", Status::Waiting), boxed("c", Status::Working), boxed("d", Status::Stopped)], passive: 1, ..Default::default() };
+        assert_eq!(texts(&tile_rows(&f, 30, 6)), ["◆ 1 needs you", "▶ 2 working · ○ 1 quiet", "◎ 1 passive"]);
+        assert_eq!(texts(&tile_rows(&f, 6, 6)), ["◆1", "▶2", "◎1"]);
+    }
+
+    #[test]
+    fn a_box_on_the_factorys_list_counts_once() {
+        let mut page = paint_app();
+        page.needs_total = 1;
+        page.needs = vec![NeedView { id: "n".into(), node: "a".into(), ..Default::default() }];
+        let f = Facts { boxes: vec![boxed("a", Status::Waiting), boxed("b", Status::Waiting)], ..facts(&page) };
+        assert_eq!(f.needs(), 2);
+    }
+
+    #[test]
+    fn a_state_is_never_only_a_colour() {
+        let marked = |text: &str| text.chars().next().is_some_and(|c| !c.is_alphanumeric()) && text.chars().any(|c| c.is_ascii_alphabetic());
+        for state in [LoopState::New, LoopState::OnTime, LoopState::Late, LoopState::Missed, LoopState::Failed, LoopState::Paused, LoopState::Unknown] {
+            let page = FactoryPage { loops: vec![LoopView { state, ..Default::default() }], ..Default::default() };
+            let text = joined(facts(&page).loops_line(60).unwrap().wide)[0].0.clone();
+            assert!(marked(&text), "{text}");
+        }
+        for state in [RunState::Running, RunState::Idle, RunState::Paused, RunState::Held, RunState::Stopped, RunState::Failed, RunState::Unknown] {
+            let (glyph, word, _) = run_state(state);
+            assert!(text_width(glyph) == 1 && !word.is_empty());
+        }
+        use Status::*;
+        for status in [Working, Waiting, JustFinished, Idle, Running, External, Stopped, Failed, Preparing, Interrupted, Resuming, Unknown] {
+            let f = Facts { boxes: vec![boxed("a", status)], ..Default::default() };
+            let rows = texts(&tile_rows(&f, 40, 9));
+            assert!(rows.iter().any(|t| marked(t)), "{status:?}: {rows:?}");
+        }
+    }
+
+    #[test]
+    fn a_group_knows_its_own_boxes_and_its_page() {
+        let (mut app, _sent) = crate::undo::fixture::app(false);
+        let group = app.doc.group("g").unwrap().clone();
+        let ids = |app: &App| app.group_facts(&group).boxes.iter().map(|b| b.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&app), ["p", "p:helper", "o"], "not those of the group in it");
+        assert!(app.group_facts(&group).page.is_none());
+        app.works.page = Some(canvas_model::works::WorksPage { sent_ms: 7, factories: vec![paint_app()], ..Default::default() });
+        let facts = app.group_facts(&group);
+        assert_eq!((facts.page.map(|p| p.name.as_str()), facts.now), (Some("Paint app"), 7));
+    }
+}
