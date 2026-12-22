@@ -943,6 +943,7 @@ fn the_minimum_gap_and_the_back_off() {
         let from = s.state.active_ms;
         while whys(&s).is_empty() {
             s.wait(10 * SECOND);
+            assert!(s.state.active_ms - from < 3 * HOUR, "the Planner never comes: {:?}", s.state.planner);
         }
         gaps.push((s.state.active_ms - from) / MIN);
     }
