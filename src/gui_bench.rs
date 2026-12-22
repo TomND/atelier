@@ -183,6 +183,15 @@ fn measure(instance: &Instance, root: &Path, options: &Options) -> Result<Value>
     let log = root.join("gui-stderr.log");
     let size = (200, 56);
 
+    // The first start of a build in a home copies its stores and installs the
+    // command: one time. What is measured is the start of each day after it.
+    let first = Instant::now();
+    drop(conn::open(&ConnTarget::Local(instance.clone()), &ConnOptions { start: true, name: "bench".into(), ..Default::default() }, &ClientSession::new())?);
+    let first = first.elapsed();
+    stop_service(instance);
+    // A window does not start a service that was stopped on purpose.
+    let _ = canvas_common::stopped::clear(instance);
+
     eprintln!("first paint: the GUI starts the service…");
     let started = Instant::now();
     let ui = GuiDriver::start(&args(instance, root, &[&["--demo"], remote].concat()), &[], size, &log)?;
@@ -299,6 +308,7 @@ fn measure(instance: &Instance, root: &Path, options: &Options) -> Result<Value>
         "present_mode": gpu["present_mode"],
         "dpi_scale": gpu["scale"],
         "first_paint": {
+            "first_start_of_a_build_ms": first.as_millis() as u64,
             "cold_service_start_ms": cold["first_paint_ms"],
             "cold_canvas_text_visible_ms": shown.as_millis() as u64,
             "cold_service_connected_ms": connected.as_millis() as u64,
