@@ -193,26 +193,44 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, 
 }
 
 /// `1 People 4 · 2 Agents 31 · 3 Intake 2 · 4 Sources`: the view that shows
-/// is bold and underlined. Narrow: only its name, and the numbers.
+/// is bold and underlined. Narrow, or when the notices of the Agents view
+/// need the room: only its name, and the numbers.
 fn tab_bar(app: &mut App, buf: &mut Buffer, bar: Rect, view: View) {
     fill(buf, bar.x as i32, bar.y as i32, bar.width as i32, 1, Style::default().bg(PANEL), bar);
     let Some(book) = book(app) else { return };
     let open = |people: bool| book.todos.iter().filter(|t| t.archived_ms.is_none() && t.status.open() && matches!(t.level, Level::Goal | Level::Request) == people).count();
     let counts = [open(true), open(false), book.intake(crate::paths::now_ms()).len() + book.candidates().len(), app.bus.sources.as_ref().map_or(0, Vec::len)];
     let (orphans, stuck) = (book.orphans().len(), book.stuck().len());
-    let narrow = bar.width < 60;
+    // The steps in review that nothing closes any more, and those that no goal or request explains: long and short words.
+    let noun = |n: usize, one: &str, more: &str| format!("{n} {}", if n == 1 { one } else { more });
+    let mut notices = Vec::new();
+    for (count, on, words, short, action) in [
+        (stuck, app.tasks.stuck, noun(stuck, "step in review waits for nobody", "steps in review wait for nobody"), format!("{stuck} stuck"), Action::Stuck(!app.tasks.stuck)),
+        (orphans, app.tasks.orphans, noun(orphans, "step has no parent", "steps have no parent"), format!("{orphans} no parent"), Action::Orphans(!app.tasks.orphans)),
+    ] {
+        if view == View::Agents && (count > 0 || on) {
+            notices.push(([format!("{words} · "), format!("{short} · ")], if on { " All " } else { " Show " }, action));
+        }
+    }
+    let label = |narrow: bool, i: usize, tab: View| match (narrow && tab != view, counts[i]) {
+        (true, _) => format!("{}", i + 1),
+        (false, 0) => format!("{} {}", i + 1, tab.label()),
+        (false, n) => format!("{} {} {n}", i + 1, tab.label()),
+    };
+    let between = |narrow: bool| if narrow { "  " } else { " · " };
+    let tabs_width = |narrow: bool| View::ALL.into_iter().enumerate().map(|(i, tab)| text_width(&label(narrow, i, tab)) + if i > 0 { text_width(between(narrow)) } else { 0 }).sum::<usize>();
+    let notices_width = |short: usize| notices.iter().map(|(words, button, _)| text_width(&words[short]) + text_width(button) + 2).sum::<usize>();
+    // All in words where that fits; the button's words get short first, then the tabs.
+    let room = (bar.width as usize).saturating_sub(2);
+    let (narrow, short) = [(false, 0), (false, 1), (true, 0), (true, 1)].into_iter().find(|(narrow, short)| !(bar.width < 60 && !narrow) && tabs_width(*narrow) + notices_width(*short) <= room).unwrap_or((true, 1));
     let mut hits = Vec::new();
     let mut x = bar.x as i32 + 1;
     for (i, tab) in View::ALL.into_iter().enumerate() {
         if i > 0 {
-            x = put(buf, x, bar.y as i32, if narrow { "  " } else { " · " }, fg(MUTED).bg(PANEL), bar);
+            x = put(buf, x, bar.y as i32, between(narrow), fg(MUTED).bg(PANEL), bar);
         }
         let on = tab == view;
-        let label = match (narrow && !on, counts[i]) {
-            (true, _) => format!("{}", i + 1),
-            (false, 0) => format!("{} {}", i + 1, tab.label()),
-            (false, n) => format!("{} {} {n}", i + 1, tab.label()),
-        };
+        let label = label(narrow, i, tab);
         let style = if on { bold(SELECT).bg(PANEL).add_modifier(Modifier::UNDERLINED) } else { fg(GRAY).bg(PANEL) };
         let end = put(buf, x, bar.y as i32, &label, style, bar);
         if end > x {
@@ -220,22 +238,14 @@ fn tab_bar(app: &mut App, buf: &mut Buffer, bar: Rect, view: View) {
         }
         x = end;
     }
-    // From the right: the steps in review that nothing closes any more, and those that no goal or request explains.
+    // From the right; in a very narrow bar only what fits.
     let mut right = bar.right() as i32 - 1;
-    let noun = |n: usize, one: &str, more: &str| format!("{n} {}", if n == 1 { one } else { more });
-    for (count, on, words, short, action) in [
-        (stuck, app.tasks.stuck, noun(stuck, "step in review waits for nobody", "steps in review wait for nobody"), format!("{stuck} stuck"), Action::Stuck(!app.tasks.stuck)),
-        (orphans, app.tasks.orphans, noun(orphans, "step has no parent", "steps have no parent"), format!("{orphans} no parent"), Action::Orphans(!app.tasks.orphans)),
-    ] {
-        if view != View::Agents || (count == 0 && !on) {
-            continue;
-        }
-        let label = if on { " All " } else { " Show " };
-        let words = format!("{} · ", if narrow { short } else { words });
-        let at = right - (text_width(&words) + text_width(label)) as i32;
-        if at > x + 1 {
-            let bx = put(buf, at, bar.y as i32, &words, fg(MUTED).bg(PANEL), bar);
-            let end = put(buf, bx, bar.y as i32, label, fg(TEXT).bg(crate::paint::PANEL_HI), bar);
+    for (words, button, action) in notices {
+        let words = &words[short];
+        let at = right - (text_width(words) + text_width(button)) as i32;
+        if at > x {
+            let bx = put(buf, at, bar.y as i32, words, fg(MUTED).bg(PANEL), bar);
+            let end = put(buf, bx, bar.y as i32, button, fg(TEXT).bg(crate::paint::PANEL_HI), bar);
             hits.push((Rect::new(bx as u16, bar.y, (end - bx) as u16, 1), Hit::Do(action)));
             right = at - 2;
         }

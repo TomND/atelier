@@ -151,8 +151,11 @@ fn the_board_finds_steps_in_review_that_wait_for_nobody() {
     let ids: Vec<String> = book.todos.iter().filter(|t| t.level == Level::Step && t.status == Status::Todo).map(|t| t.id.clone()).take(2).collect();
     book.todos.iter_mut().find(|t| t.id == ids[0]).unwrap().status = Status::InReview;
     run(&mut rig.app, Action::Show(View::Agents));
-    let shown = text(&render(&mut rig.app, 200, 50));
-    assert!(shown.contains("1 step in review waits for nobody"), "{shown}");
+    // In words on a wide screen, short on a small one, and never left out.
+    for (width, words) in [(260, "1 step in review waits for nobody"), (200, "1 stuck"), (150, "1 stuck")] {
+        let shown = text(&render(&mut rig.app, width, 50));
+        assert!(shown.contains(words), "{width}: {shown}");
+    }
     run(&mut rig.app, Action::Stuck(true));
     render(&mut rig.app, 200, 50);
     assert!(rig.app.tasks.scene.card(&ids[0]).is_some() && rig.app.tasks.scene.card(&ids[1]).is_none());
