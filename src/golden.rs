@@ -23,7 +23,10 @@
 //! text that is too small a share of the image for the pixel fraction. On a
 //! mismatch `<name>.actual.png` and `<name>.diff.png` (differing pixels red,
 //! failing blocks outlined yellow, masks blue) are written next to the golden.
-//! `--update` rewrites the goldens. They belong to the reference machine (its
+//! `<name>.look.png` is for the person who looks: old, new and difference side
+//! by side, and below the same in grey, where a state that only a colour shows
+//! is lost. `--update` rewrites the goldens and says which are new or changed;
+//! those have such a sheet too. They belong to the reference machine (its
 //! GPU, fonts and DPI); elsewhere the sizes or the anti-aliasing may differ.
 
 use std::path::{Path, PathBuf};
@@ -265,6 +268,31 @@ fn blank(image: &mut Image, masks: &[PxRect]) {
     }
 }
 
+/// Old, new and difference side by side (what is not there is left out), and
+/// below the same in grey.
+fn look(images: &[Option<&Image>]) -> Image {
+    const GAP: u32 = 12;
+    let images: Vec<&Image> = images.iter().copied().flatten().collect();
+    let row = images.iter().map(|i| i.height).max().unwrap_or(0);
+    let width = images.iter().map(|i| i.width + GAP).sum::<u32>().saturating_sub(GAP);
+    let mut sheet = Image { width, height: row * 2 + GAP, rgba: [255, 255, 255, 255].repeat((width * (row * 2 + GAP)) as usize) };
+    let mut left = 0;
+    for image in images {
+        for y in 0..image.height {
+            for x in 0..image.width {
+                let p = image.px(x, y);
+                let grey = luma(p).round() as u8;
+                for (top, p) in [(0, p), (row + GAP, [grey, grey, grey, 255])] {
+                    let i = (((top + y) * width + left + x) * 4) as usize;
+                    sheet.rgba[i..i + 4].copy_from_slice(&p);
+                }
+            }
+        }
+        left += image.width + GAP;
+    }
+    sheet
+}
+
 /// Where the goldens live: `CANVAS_GOLDEN_DIR`, else `tests/golden/gui` of
 /// the repository this executable was built in (`target\release\…`), else
 /// of the current folder.
@@ -321,6 +349,8 @@ impl Shots {
         let golden_path = self.goldens.join(format!("{name}.png"));
         let actual_path = self.goldens.join(format!("{name}.actual.png"));
         let diff_path = self.goldens.join(format!("{name}.diff.png"));
+        let look_path = self.goldens.join(format!("{name}.look.png"));
+        let _ = std::fs::remove_file(&look_path);
         let mut why: Vec<&str> = Vec::new();
         for m in &masks {
             if !why.contains(&m.why) {
@@ -328,19 +358,37 @@ impl Shots {
             }
         }
         let masked = if why.is_empty() { String::new() } else { format!("; masked: {}", why.join(", ")) };
+        let mut stored = image.clone();
+        blank(&mut stored, &px);
         if self.update {
-            let mut stored = image.clone();
-            blank(&mut stored, &px);
+            let old = golden_path.is_file().then(|| Image::read(&golden_path)).transpose()?;
+            let compared = old.as_ref().map(|old| compare(old, &image, &px, &TOLERANCE));
+            let state = match &compared {
+                None => "NEW".to_owned(),
+                Some(Ok((c, _))) if c.passes(&TOLERANCE) => "as before".to_owned(),
+                Some(Ok((c, _))) => format!("CHANGED: {}", c.describe(&TOLERANCE)),
+                Some(Err(error)) => format!("CHANGED: {error:#}"),
+            };
+            if state != "as before" {
+                let diff = compared.as_ref().and_then(|c| c.as_ref().ok()).map(|(_, diff)| diff);
+                look(&[old.as_ref(), Some(&stored), diff]).write(&look_path)?;
+            }
             stored.write(&golden_path)?;
             let _ = std::fs::remove_file(&actual_path);
             let _ = std::fs::remove_file(&diff_path);
-            return Ok(format!("golden written ({}x{} px){masked}", image.width, image.height));
+            return Ok(format!("golden written ({}x{} px), {state}{masked}", image.width, image.height));
         }
-        let golden = Image::read(&golden_path).with_context(|| format!("no golden for {name} (run with --update to create it)"))?;
+        if !golden_path.is_file() {
+            image.write(&actual_path)?;
+            look(&[Some(&stored)]).write(&look_path)?;
+            bail!("no golden for {name} (run with --update to create it); capture kept in {}", actual_path.display());
+        }
+        let golden = Image::read(&golden_path)?;
         let (comparison, diff) = match compare(&golden, &image, &px, &TOLERANCE) {
             Ok(result) => result,
             Err(error) => {
                 image.write(&actual_path)?;
+                look(&[Some(&golden), Some(&stored)]).write(&look_path)?;
                 return Err(error.context(format!("capture kept in {}", actual_path.display())));
             }
         };
@@ -352,7 +400,8 @@ impl Shots {
         }
         image.write(&actual_path)?;
         diff.write(&diff_path)?;
-        bail!("{stats}; {} block(s) over Δ {}; see {} and {}", comparison.failed_blocks, TOLERANCE.block_luma, actual_path.display(), diff_path.display())
+        look(&[Some(&golden), Some(&stored), Some(&diff)]).write(&look_path)?;
+        bail!("{stats}; {} block(s) over Δ {}; see {} and {}", comparison.failed_blocks, TOLERANCE.block_luma, actual_path.display(), look_path.display())
     }
 }
 
@@ -940,6 +989,17 @@ mod tests {
         let mut img = image(8, 4, None, [0, 0, 0]);
         blank(&mut img, &[(0, 0, 4, 2)]);
         assert_eq!((img.px(0, 0), img.px(2, 1), img.px(5, 3)), ([70, 76, 100, 255], [40, 44, 58, 255], [0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn the_sheet_to_look_at_has_all_pictures_in_colour_and_in_grey() {
+        // Red and green of the same brightness: in grey they are one.
+        let (old, new) = (image(4, 3, None, [200, 0, 0]), image(5, 2, None, [0, 102, 0]));
+        let sheet = look(&[Some(&old), Some(&new), None]);
+        assert_eq!((sheet.width, sheet.height), (4 + 12 + 5, 3 * 2 + 12));
+        assert_eq!((sheet.px(0, 0), sheet.px(16, 0), sheet.px(10, 0)), ([200, 0, 0, 255], [0, 102, 0, 255], [255; 4]));
+        assert_eq!((sheet.px(0, 15), sheet.px(16, 15)), ([60, 60, 60, 255], [60, 60, 60, 255]));
+        assert_eq!(look(&[Some(&new)]).width, 5);
     }
 
     #[test]
