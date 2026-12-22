@@ -1,0 +1,141 @@
+//! What a person's window sends about a factory: `ClientMsg::Bus` with
+//! `{"action": "works", "request": "<uuid>", "op": …}`. The service answers
+//! each request once ([`Msg::Answer`](super::Msg)), to the window that asked;
+//! an older service ignores it. A verdict, a proposal and a new goal are todo
+//! operations (`todos::TodoOp`), not these.
+
+use serde::{Deserialize, Serialize};
+
+use super::ConnectedTask;
+
+/// The inbox event of `atelier ask` (data: `{"op": "new" | "list" | "show" | "withdraw", …}`).
+pub const ASK_REQUEST: &str = "canvas.ask";
+
+words! {
+    pub enum LoopAct {
+        Run,
+        Pause,
+        Resume,
+        /// It ends for good.
+        Retire,
+        /// The answer to "Keep it?".
+        Keep,
+        /// One step more freedom, or one less.
+        Up,
+        Down,
+    }
+
+    /// How much of an agent program's budget the factory uses.
+    pub enum BudgetMode {
+        Normal,
+        /// Everything, until a time.
+        Turbo,
+        Slow,
+        Hold,
+    }
+}
+
+/// What a line for the factory is. A word this version does not know is
+/// refused, not guessed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TellKind {
+    /// The person waits for it.
+    Live,
+    Task,
+    Question,
+    Rule,
+}
+
+/// A button of the factory's controls.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum ControlAct {
+    /// Runs finish, nothing new starts.
+    Pause,
+    Resume,
+    StopNow,
+    Budget {
+        /// The agent program.
+        agent: String,
+        mode: BudgetMode,
+        /// `None`: until it is changed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until_ms: Option<u64>,
+        /// Until the program's own limit resets.
+        #[serde(default, skip_serializing_if = "super::is_default")]
+        until_reset: bool,
+        /// The largest share to use (0 to 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cap: Option<f32>,
+    },
+    /// A control of the factory's file.
+    Named { id: String },
+    /// The person is no longer here: live work ends.
+    EndLive,
+    EndEmergency,
+    /// The person uses a shared resource until then; workers wait.
+    Claim { resource: String, until_ms: u64 },
+    Release { resource: String },
+}
+
+/// What the person does with a standing approval.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum StandingAct {
+    /// Grants it as it was at `rev`.
+    Grant { rev: u64, until_ms: u64 },
+    End,
+}
+
+/// What the person does with a todo in the queue.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum QueueAct {
+    /// It does not start (`until_ms` `None`: until it is released).
+    Hold {
+        why: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until_ms: Option<u64>,
+    },
+    Release,
+    /// Out of the way for now.
+    Aside { why: String },
+    First,
+    Last,
+    /// The queue's limits do not count for it.
+    Exempt { on: bool },
+}
+
+/// `factory` is the factory's [`key`](super::key).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Op {
+    /// Answers `need` as it was at `rev`; `choice` counts from 0.
+    Answer { factory: String, need: String, rev: u64, choice: u8, #[serde(default)] note: String },
+    /// Asks something back before answering.
+    AskBack { factory: String, need: String, text: String },
+    /// Takes an answer back while that is possible.
+    Reopen { factory: String, need: String },
+    Tell { factory: String, kind: TellKind, text: String },
+    RoundStart { factory: String, #[serde(default)] title: String, #[serde(default)] build: String },
+    RoundNote { factory: String, round: String, words: String, #[serde(default)] picture: String, #[serde(default)] build: String },
+    RoundEnd { factory: String, round: String },
+    /// Undoes something that was handled without the person.
+    Undo { factory: String, handled: String },
+    Loop { factory: String, id: String, act: LoopAct },
+    /// "Less of this", "always show this".
+    LoopFeedback { factory: String, id: String, text: String },
+    Control { factory: String, act: ControlAct },
+    PinTile { factory: String, tile: String, on: bool },
+    /// Connects the `factory.yaml` of a group, as the person saw it.
+    Connect { group: String, fingerprint: String },
+    Disconnect { factory: String },
+    /// Approves the changed programs, folders and controls the person saw.
+    Approve { factory: String, fingerprint: String },
+    ConnectTask { factory: String, task: ConnectedTask },
+    /// Accepts or declines to move a kind of work one lane down.
+    Offer { factory: String, kind: String, accept: bool },
+    Standing { factory: String, id: String, act: StandingAct },
+    Queue { factory: String, todo: String, act: QueueAct },
+}

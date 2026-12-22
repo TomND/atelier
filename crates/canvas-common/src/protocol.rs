@@ -61,6 +61,13 @@ pub const CAP_ACK: u32 = 1 << 7;
 /// never the connect snapshot, broadcasts or frames; it gets no input
 /// session. Older services ignore the bit and serve it as a whole client.
 pub const CAP_REQUESTS_ONLY: u32 = 1 << 8;
+/// The client shows factories: it gets `ServiceMsg::Works`.
+pub const CAP_WORKS: u32 = 1 << 9;
+
+/// How the JSON of a `ServiceMsg::Works` that carries the whole page starts
+/// (`canvas_model::works::Msg::Page`): only the newest page is worth sending,
+/// while an answer always is.
+pub const WORKS_PAGE: &str = "{\"kind\":\"page\"";
 
 /// `ServiceMsg::Caps::bits`: the service reads `ClientMsg::Received` and
 /// paces what it sends by it; a `CAP_ACK` client acknowledges from the frame
@@ -333,6 +340,9 @@ pub enum ServiceMsg {
     /// Protocol 8, `CAP_ACK`: what this service does (`SERVICE_*` bits),
     /// sent once right after `Ready8`. Older services never send it.
     Caps { bits: u64 },
+    /// Protocol 8, `CAP_WORKS`: the factories of the open canvas, or the
+    /// answer to a window's request about one (`canvas_model::works::Msg` as JSON).
+    Works { json: String },
 }
 
 /// Where an image is drawn in a terminal's viewport (`ServiceMsg::Placements`).
@@ -388,6 +398,7 @@ impl ServiceMsg {
             | ServiceMsg::TunnelAccess { .. }
             | ServiceMsg::Sat(_)
             | ServiceMsg::Caps { .. }
+            | ServiceMsg::Works { .. }
                 if protocol < 8 =>
             {
                 None
@@ -400,7 +411,8 @@ impl ServiceMsg {
     /// only to clients with `CAP_IMAGES`, notifications only to clients with
     /// `CAP_NOTIFY`, the reports inbox only to clients with `CAP_REPORTS`,
     /// satellite messages only to satellites (`CAP_SATELLITE`), `Caps` only to
-    /// clients that read it (`CAP_ACK`) (a protocol-8 client of an older build
+    /// clients that read it (`CAP_ACK`), `Works` only to clients with
+    /// `CAP_WORKS` (a protocol-8 client of an older build
     /// cannot decode them).
     pub fn shaped_for(self, protocol: u32, caps: u32) -> Option<ServiceMsg> {
         match &self {
@@ -410,6 +422,7 @@ impl ServiceMsg {
             ServiceMsg::TunnelAccess { .. } if caps & CAP_TUNNEL_ACCESS == 0 => None,
             ServiceMsg::Sat(_) if caps & CAP_SATELLITE == 0 => None,
             ServiceMsg::Caps { .. } if caps & CAP_ACK == 0 => None,
+            ServiceMsg::Works { .. } if caps & CAP_WORKS == 0 => None,
             _ => self.shaped(protocol, caps & CAP_FRAME8 != 0),
         }
     }
@@ -945,6 +958,7 @@ pub(crate) mod tests {
             (28, ServiceMsg::TunnelAccess { url: "wss://atelier-47600.usw2.devtunnels.ms".into(), token: "eyJ.x.y".into(), expires_ms: 9 }),
             (29, ServiceMsg::Sat(Box::new(crate::sat::SatDown::Resync { term: "t".into(), generation: 1, have: 42 }))),
             (30, ServiceMsg::Caps { bits: SERVICE_ACKS | SERVICE_REQUESTS_ONLY }),
+            (31, ServiceMsg::Works { json: "{\"kind\":\"page\"}".into() }),
         ];
         for (index, message) in service {
             let bytes = postcard::to_stdvec(&message).unwrap();
@@ -980,6 +994,7 @@ pub(crate) mod tests {
             ServiceMsg::TunnelAccess { url: String::new(), token: "t".into(), expires_ms: 1 },
             ServiceMsg::Sat(Box::new(crate::sat::SatDown::Welcome { json: "{}".into() })),
             ServiceMsg::Caps { bits: SERVICE_ACKS },
+            ServiceMsg::Works { json: "{}".into() },
         ];
         for message in all.clone() {
             let Some(shaped) = message.shaped(7, true) else { continue };
@@ -1090,6 +1105,23 @@ pub(crate) mod tests {
         let info = ClientInfo { name: "gui".into(), caps: older | CAP_ACK | CAP_REQUESTS_ONLY, session: vec![1; 16], remote_id: None };
         let bytes = postcard::to_stdvec(&info).unwrap();
         assert_eq!(postcard::from_bytes::<ClientInfo>(&bytes).unwrap(), info);
+    }
+
+    #[test]
+    fn old_messages_keep_their_bytes() {
+        // Recorded before `Works` came: new variants only go to the end.
+        assert_eq!(postcard::to_stdvec(&ServiceMsg::Caps { bits: 3 }).unwrap(), [30, 3]);
+    }
+
+    #[test]
+    fn works_goes_only_to_clients_that_know_it() {
+        let works = ServiceMsg::Works { json: "{}".into() };
+        // Every bit there was before: such a client cannot decode it and stays connected.
+        let older = CAP_WORKS - 1;
+        assert_eq!(works.clone().shaped_for(8, older), None);
+        assert_eq!(works.clone().shaped_for(7, older | CAP_WORKS), None, "protocol 7");
+        assert_eq!(works.clone().shaped_for(8, CAP_WORKS).as_ref(), Some(&works));
+        assert_eq!(works.clone().shaped_for(8, older | CAP_WORKS).as_ref(), Some(&works));
     }
 
     #[test]

@@ -111,6 +111,8 @@ pub enum Action {
     /// A subagent's own conversation in a terminal of its own (a new linked subsession).
     ResumeChild(String),
     OpenGroup(String),
+    /// Views a factory (its key), at a place of its page. Never starts anything.
+    OpenWorks { factory: String, target: canvas_model::works::PageTarget },
     NewSession { at: Option<(i32, i32)>, parent: Option<String> },
     Rename(Target),
     GroupSelection,

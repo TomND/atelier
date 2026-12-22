@@ -238,6 +238,11 @@ pub enum Request {
     VmBudget,
     /// What `atelier vm pack check` finds (`Response::VmPack`; never a pack value).
     VmPackStatus,
+    /// The tickets of a connected source, from the service's store, without
+    /// their text and comments (`Response::SourceTickets`).
+    SourceTickets { canvas: String, source: String },
+    /// One ticket whole (`Response::SourceTicket`).
+    SourceTicket { canvas: String, source: String, key: String },
 }
 
 /// Largest file an upload writes.
@@ -283,6 +288,10 @@ pub enum Response {
     Vm(Box<crate::vm::VmView>),
     /// The pack's check (`Request::VmPackStatus`).
     VmPack(Box<crate::vm::PackStatus>),
+    /// A source's tickets (`Request::SourceTickets`).
+    SourceTickets(Vec<crate::works::Ticket>),
+    /// One ticket (`Request::SourceTicket`; `None`: the store has none with that key).
+    SourceTicket(Option<Box<crate::works::Ticket>>),
 }
 
 /// An open pairing code (`Request::PairCode`).
@@ -513,6 +522,8 @@ impl Request {
             Request::VmImageBuild { .. } => "VM image build",
             Request::VmBudget => "VM budget",
             Request::VmPackStatus => "VM pack check",
+            Request::SourceTickets { .. } => "source tickets",
+            Request::SourceTicket { .. } => "source ticket",
         }
     }
 
@@ -1240,5 +1251,28 @@ mod tests {
         assert!(backend.vm_image_build("r").is_err());
         let reply = Response::VmPack(Box::new(crate::vm::PackStatus { folder: Some("/p".into()), findings: vec![crate::vm::Finding { level: crate::vm::Level::Error, file: "vm.yaml".into(), line: 3, text: "x".into() }] }));
         assert_eq!(serde_json::from_str::<Response>(&serde_json::to_string(&reply).unwrap()).unwrap(), reply);
+    }
+    #[test]
+    fn old_messages_keep_their_bytes() {
+        // Recorded before the next variants came: new ones only go to the end.
+        assert_eq!(postcard::to_stdvec(&Request::VmPackStatus).unwrap(), [66]);
+        assert_eq!(postcard::to_stdvec(&Response::VmPack(Box::default())).unwrap(), [29, 0, 0]);
+        // And the new ones follow at once.
+        assert_eq!(postcard::to_stdvec(&Request::SourceTickets { canvas: String::new(), source: String::new() }).unwrap(), [67, 0, 0]);
+        assert_eq!(postcard::to_stdvec(&Response::SourceTickets(vec![])).unwrap(), [30, 0]);
+    }
+    #[test]
+    fn source_requests_round_trip_and_old_services_say_so() {
+        let ticket = crate::works::Ticket { key: "42".into(), title: "Crash".into(), ..Default::default() };
+        for request in [Request::SourceTickets { canvas: "c1".into(), source: "s1".into() }, Request::SourceTicket { canvas: "c1".into(), source: "s1".into(), key: "42".into() }] {
+            let json = serde_json::to_string(&request).unwrap();
+            assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), request, "{json}");
+            assert!(request.is_quick() && !request.is_service_state(), "read from the store");
+            let reply = answer_json(&json.replacen("Source", "FutureSource", 1), |_| Response::Done);
+            assert!(matches!(serde_json::from_str::<Response>(&reply).unwrap(), Response::Error(e) if e.contains("does not support")), "{json}");
+        }
+        for reply in [Response::SourceTickets(vec![ticket.clone()]), Response::SourceTicket(Some(Box::new(ticket))), Response::SourceTicket(None)] {
+            assert_eq!(serde_json::from_str::<Response>(&serde_json::to_string(&reply).unwrap()).unwrap(), reply);
+        }
     }
 }

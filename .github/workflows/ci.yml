@@ -61,6 +61,8 @@ jobs:
         with:
           name: ghostty
           path: target/ghostty
+      - name: names (the repository's old address)
+        run: python tools/check-names.py
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       # The release build and its ZIP come first, so a Windows build is

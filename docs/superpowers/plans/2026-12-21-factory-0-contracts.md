@@ -137,7 +137,7 @@ Each plan ends with "Needs from plan 0". Those lists give the exact fields. Wher
 ### Task 5: Names and version
 
 **Files:**
-- Modify: `README.md`, `PLAN.md`, `crates/canvas-core/src/tasks/tests.rs`, `crates/canvas-mobile/src/todos.rs`, `crates/canvas-mock/src/lib.rs`, and each other place that `git grep "TomND/copilot-canvas"` finds; the plugin version in its two places in `cli.rs` and in the documents
+- Modify: `README.md`, `PLAN.md`, `crates/canvas-core/src/tasks/tests.rs`, `crates/canvas-mobile/src/todos.rs`, `crates/canvas-mock/src/lib.rs`, and each other place that `git grep "TomND/copilot-canvas"` finds; the plugin version in its two places in `cli.rs` and in the documents <!-- rename:keep -->
 - Test: `tools/check-names.py` with its own `--self-test`
 
 **Interfaces:**

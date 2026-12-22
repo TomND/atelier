@@ -96,6 +96,22 @@ pub struct NewTodo {
     pub blocked: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub blocker: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<Level>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_by: Option<RequestedBy>,
+    /// Goals: the lines of "done when".
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub done_when: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lane: Option<Lane>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub try_it: Option<String>,
+    /// The ticket of a source it is made from (only the service says so).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
 }
 
 /// Field changes (`TodoOp::Update`); `None` keeps a field.
@@ -129,6 +145,15 @@ pub struct TodoUpdate {
     /// The spec note's path; empty: none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Replaces the lines of "done when".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub done_when: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lane: Option<Lane>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub try_it: Option<String>,
 }
 
 /// Every change to a todo book (JSON: `{"op": "claim", "id": "DEC-031", …}`).
@@ -284,6 +309,9 @@ pub enum TodoOp {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
+        /// What shows that it is done.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        proof: Vec<Proof>,
     },
     Cancel {
         id: String,
@@ -323,6 +351,61 @@ pub enum TodoOp {
         id: String,
         index: usize,
     },
+    /// A person's judgement of a goal or request.
+    Verdict {
+        id: String,
+        verdict: VerdictKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        comment: Option<String>,
+    },
+    SetLevel {
+        id: String,
+        level: Level,
+    },
+    /// Of the migration's candidates, these stay steps.
+    KeepSteps {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ids: Vec<String>,
+    },
+    /// Chooses the migration's candidates by labels.
+    Candidates {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        labels: Vec<String>,
+    },
+    /// The same ask as `into`: joins it.
+    Merge {
+        id: String,
+        into: String,
+    },
+    /// It comes back at `until_ms`.
+    NotNow {
+        id: String,
+        until_ms: u64,
+    },
+    AddProof {
+        id: String,
+        proof: Proof,
+    },
+    /// Line `index` (0-based) of a goal's "done when".
+    SetDone {
+        id: String,
+        index: usize,
+        state: DoneState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proof: Option<Proof>,
+    },
+    /// The ticket of a linked request changed at its source (only the service).
+    SourceChanged {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<Origin>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suggestion: Option<Suggestion>,
+    },
 }
 
 fn yes() -> bool {
@@ -352,7 +435,14 @@ impl TodoOp {
             | TodoOp::Done { id, .. }
             | TodoOp::Cancel { id, .. }
             | TodoOp::Reopen { id }
-            | TodoOp::Delete { id } => Some(id),
+            | TodoOp::Delete { id }
+            | TodoOp::Verdict { id, .. }
+            | TodoOp::SetLevel { id, .. }
+            | TodoOp::Merge { id, .. }
+            | TodoOp::NotNow { id, .. }
+            | TodoOp::AddProof { id, .. }
+            | TodoOp::SetDone { id, .. }
+            | TodoOp::SourceChanged { id, .. } => Some(id),
             _ => None,
         }
     }
@@ -520,7 +610,6 @@ impl TodoBook {
         for (board, status) in columns {
             next.tidy_ranks(&board, status, &mut applied);
         }
-        next.version = VERSION;
         next.rev += 1;
         let mut seen = BTreeSet::new();
         applied.changed.retain(|id| seen.insert(id.clone()));
@@ -532,6 +621,29 @@ impl TodoBook {
         check(&next)?;
         *self = next;
         Ok(applied)
+    }
+
+    /// Applies `ops` in order, all or nothing, and at most once per `key`: a
+    /// key it knows changes nothing and answers no events, so whoever cannot
+    /// tell whether its last try arrived just tries again (the last
+    /// [`MAX_APPLIED`] keys are known). A refusal does not use the key.
+    pub fn apply_once(&mut self, key: &str, ops: Vec<TodoOp>, actor: &Actor, ctx: &Ctx) -> Result<Vec<TodoEvent>, String> {
+        if key.is_empty() {
+            return Err("a change made once needs a key".into());
+        }
+        if self.applied.iter().any(|k| k == key) {
+            return Ok(Vec::new());
+        }
+        let mut next = self.clone();
+        let mut events = Vec::new();
+        for op in ops {
+            events.extend(next.apply(op, actor, ctx)?.events);
+        }
+        next.applied.push(key.to_owned());
+        let extra = next.applied.len().saturating_sub(MAX_APPLIED);
+        next.applied.drain(..extra);
+        *self = next;
+        Ok(events)
     }
 
     /// The todos a merged pull request finishes: in progress or in review with a link to it.
@@ -1181,6 +1293,16 @@ impl TodoBook {
     fn run_todo(&mut self, op: TodoOp, actor: &Actor, ctx: &Ctx, out: &mut Applied) -> Result<(), String> {
         let now = ctx.now;
         let id = match &op {
+            // Their rules come with the parts that use them.
+            TodoOp::Verdict { .. }
+            | TodoOp::SetLevel { .. }
+            | TodoOp::KeepSteps { .. }
+            | TodoOp::Candidates { .. }
+            | TodoOp::Merge { .. }
+            | TodoOp::NotNow { .. }
+            | TodoOp::AddProof { .. }
+            | TodoOp::SetDone { .. }
+            | TodoOp::SourceChanged { .. } => return Err("not supported yet".into()),
             TodoOp::SetMirror { path } => return self.set_mirror(path.as_deref(), actor, out),
             TodoOp::Import { board, prefix, text } => return self.import(board, prefix.as_deref(), text, actor, ctx, out),
             other => other.todo_id().map(str::to_owned).ok_or_else(|| format!("{} is not a todo operation", other.word()))?,

@@ -9,10 +9,10 @@ cask "atelier" do
   version "0.3.0"
   sha256 :no_check
 
-  url "https://github.com/TomND/copilot-canvas/releases/download/v#{version}/Atelier-#{version}-macos-universal.dmg"
+  url "https://github.com/TomND/atelier/releases/download/v#{version}/Atelier-#{version}-macos-universal.dmg"
   name "Atelier"
   desc "Canvas of AI agent sessions and terminals that keep running"
-  homepage "https://github.com/TomND/copilot-canvas"
+  homepage "https://github.com/TomND/atelier"
 
   depends_on macos: ">= :ventura"
 

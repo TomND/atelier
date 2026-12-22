@@ -542,6 +542,39 @@ older service ignores them). They change `state.json` (or delete the item
 folder) and broadcast the new inbox, so every window and every remote client
 shows the same read state.
 
+## Factories on the wire
+
+The contracts of factories (design:
+[superpowers/specs/2026-12-21-factory-design.md](superpowers/specs/2026-12-21-factory-design.md)).
+**Types here, behaviour in the service:** `canvas_model::works` and
+`canvas_model::todos` are pure data with checks and texts, the same for
+every client; what a factory does is in `canvas-agents`. The service does not
+send pages or act on requests yet.
+
+| Where | Addition | An older peer |
+|---|---|---|
+| `ServiceMsg::Works { json }` | `works::Msg`: `{"kind": "page", …}` (`WorksPage`: every factory of `canvas`, a small projection, never the stores; a window ignores the page of another canvas) or `{"kind": "answer", "request", "ok", "message"}` to the window that asked. A page waiting in a client's outbox is replaced by a newer one; an answer never is | a client without `CAP_WORKS` gets none and stays connected |
+| `ClientMsg::Bus` | `{"action": "works", "request": <uuid>, "op": <works::Op>}` and `{"action": "sources", "request": <uuid>, "op": <works::SourceOp>}` | ignores unknown actions |
+| `Request` / `Response` | `SourceTickets { canvas, source }` and `SourceTicket { canvas, source, key }`, with answers of the same names | answers "does not support …" (this one too, until sources are there) |
+| `bus::Snapshot` | `rounds` (`RoundSummary`), `sources` (`SourceSummary`; absent: no sources) | absent |
+| `TodoBook`, `Todo`, `NewTodo`, `TodoUpdate`, `TodoOp` | goals, requests and steps (`level`), "done when", proof, verdict, round, lane, origin; `applied` (the keys of `TodoBook::apply_once`). The new operations answer "not supported yet" | drops the fields on its next write. An operation keeps the version of the book it changes; only a migration raises it |
+
+Words of these enums that a peer does not know load as `Unknown` and lose
+nothing beside them; fields with their default are not written.
+
+A factory is named by `works::key(canvas, group)`: a stable text, safe as a
+folder name. A canvas keeps its factories while another canvas is open in the
+windows, so the service changes a todo book by canvas id with
+`service/todos.rs::with_book`: the open canvas's through the hub (windows get
+the change), another one's from its file. One lock covers every book, so a
+canvas opened meanwhile reads the change. Every book is read by one function,
+`Hub::load_book`, open or not: a migration belongs there. A refusal, a book of a newer version
+or one that cannot be read changes nothing.
+
+Clients keep the last page in `App::works` (`page`, `arrived`,
+`service_now()`: the service's clock, for ages). `Action::OpenWorks` selects
+the factory's group and never starts anything.
+
 ## Restore after a restart
 
 `canvas-agents/src/service/restore.rs` (README "Restore after a restart"). The
@@ -697,6 +730,7 @@ All new messages are protocol 8 and appended at the end of the enums:
 | `Reports { json }` (the reports inbox; only to clients with `CAP_REPORTS`, `1 << 4`, which the TUI and the GUI set) | 27 |
 | `Sat(Box<SatDown>)` (only to a satellite: `CAP_SATELLITE`, `1 << 6`) | 29 |
 | `Caps { bits }` (what the service does, `SERVICE_*`; sent right after `Ready8`, only to clients with `CAP_ACK`, `1 << 7`) | 30 |
+| `Works { json }` (factories, `works::Msg` as JSON; only to clients with `CAP_WORKS`, `1 << 9`, which the TUI and the GUI set) | 31 |
 
 Client capability bits an older service ignores: `CAP_ACK` (`1 << 7`: the
 client reads `Caps` and acknowledges what it reads when the service says

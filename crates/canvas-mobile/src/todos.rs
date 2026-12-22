@@ -463,7 +463,7 @@ mod tests {
         assert_eq!((momentum.claimed_by.as_str(), momentum.claimed_session.as_str(), momentum.claim_working), ("Momentum work", "demo-main", true), "named by its box");
         let review = card("WI-003");
         assert_eq!((review.claimed_by.as_str(), review.claimed_session.as_str()), ("Review implementation", ""), "not on this canvas: the name it had");
-        assert_eq!(review.prs, ["https://github.com/TomND/copilot-canvas/pull/42"]);
+        assert_eq!(review.prs, ["https://github.com/TomND/atelier/pull/42"]);
         let flaky = card("WI-005");
         assert!(flaky.blocked && flaky.blocked_reason == "waiting for the new CI runner image" && !flaky.ready);
         let (crash, rename) = (card("DEC-003"), card("DEC-004"));

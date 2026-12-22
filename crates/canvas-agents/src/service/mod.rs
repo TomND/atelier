@@ -12,6 +12,7 @@ mod reviews;
 mod push;
 pub mod restore;
 mod todos;
+mod works;
 pub use canvas_host::{keys, term};
 
 use std::collections::{HashMap, HashSet};

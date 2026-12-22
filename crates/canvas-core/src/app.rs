@@ -465,6 +465,8 @@ pub struct App {
     pub new_window_requested: bool,
     /// Passive sessions, mailbox and recent events from the service.
     pub bus: crate::bus::Snapshot,
+    /// The factories of the canvas, as the service last sent them.
+    pub works: crate::works::State,
     /// Routing last sent to the service (JSON).
     pub routing_sent: String,
     pub routing_check_at: Instant,
@@ -742,6 +744,7 @@ impl App {
             notified_at: HashMap::new(),
             new_window_requested: false,
             bus: crate::bus::Snapshot::default(),
+            works: crate::works::State::default(),
             routing_sent: String::new(),
             routing_check_at: Instant::now(),
             pulses: Vec::new(),
@@ -2359,6 +2362,10 @@ impl App {
             ServiceMsg::Placements { term, placements } => self.views.entry(term).or_default().set_placements(placements),
             ServiceMsg::Notification { term, title, body } => self.on_notification(&term, &title, &body),
             ServiceMsg::Reports { json } => self.on_reports(&json),
+            ServiceMsg::Works { json } => {
+                self.works.canvas = self.doc.canvas_id.clone().unwrap_or_default();
+                self.works.on_message(&json, Instant::now());
+            }
             ServiceMsg::Ready { .. }
             | ServiceMsg::Ready8 { .. }
             | ServiceMsg::Heartbeat { .. }

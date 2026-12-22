@@ -231,6 +231,9 @@ pub struct Provenance {
     /// Marked reviewed (`reviewed: true`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reviewed: bool,
+    /// The goal, round and loop it belongs to.
+    #[serde(flatten, default)]
+    pub work: crate::todos::WorkRefs,
 }
 
 /// The parts of a relative path (`/` or `\` separators).
@@ -293,6 +296,7 @@ pub fn classify(rel_path: &str, meta: &Meta, place: Place) -> Provenance {
         session: text("source_session"),
         created: text("created"),
         reviewed: meta.get("reviewed").is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "yes" | "1")),
+        work: Default::default(),
     }
 }
 

@@ -163,7 +163,7 @@ fn agents_never_accept_decline_delete_or_close_unless_the_board_lets_them_close(
         TodoOp::Accept { id: "DEC-002".into(), status: None },
         TodoOp::Decline { id: "DEC-002".into(), reason: None },
         TodoOp::Delete { id: "DEC-001".into() },
-        TodoOp::Done { id: "DEC-001".into(), note: None },
+        TodoOp::Done { id: "DEC-001".into(), note: None, proof: vec![] },
         TodoOp::Cancel { id: "DEC-001".into(), reason: None, resolution: None },
         TodoOp::Move { id: "DEC-001".into(), status: Some(Status::Done), board: None, after: None, before: None, rank: None },
         TodoOp::Move { id: "DEC-002".into(), status: Some(Status::Backlog), board: None, after: None, before: None, rank: None },
@@ -200,7 +200,7 @@ fn agents_never_accept_decline_delete_or_close_unless_the_board_lets_them_close(
     // A board that lets agents close.
     let policy = AgentPolicy { agent_adds: AddPolicy::Direct, agents_may_close: true, start_on_vm: false };
     book.apply(TodoOp::UpdateBoard { board: "Decomps".into(), name: None, prefix: None, wip: None, color: None, notes: None, policy: Some(policy), statuses: None }, &you(), &ctx()).unwrap();
-    book.apply(TodoOp::Done { id: "DEC-001".into(), note: None }, &bot, &ctx()).unwrap();
+    book.apply(TodoOp::Done { id: "DEC-001".into(), note: None, proof: vec![] }, &bot, &ctx()).unwrap();
     book.apply(TodoOp::Reopen { id: "DEC-001".into() }, &bot, &ctx()).unwrap();
     book.apply(TodoOp::Cancel { id: "DEC-001".into(), reason: Some("dup".into()), resolution: Some(Resolution::Duplicate) }, &bot, &ctx()).unwrap();
     assert!(book.apply(TodoOp::Accept { id: "DEC-002".into(), status: None }, &bot, &ctx()).is_err(), "accepting stays the user's");
@@ -248,7 +248,7 @@ fn claims_belong_to_one_live_session_unless_the_user_forces_them() {
     let column = view.columns.iter().find(|c| c.status == Status::InProgress).unwrap();
     assert_eq!((column.count, column.wip, column.over), (2, Some(1), true));
     // Done and canceled todos cannot be claimed; closing releases the claim.
-    book.apply(TodoOp::Done { id: "DEC-002".into(), note: None }, &you(), &ctx()).unwrap();
+    book.apply(TodoOp::Done { id: "DEC-002".into(), note: None, proof: vec![] }, &you(), &ctx()).unwrap();
     assert!(book.todo("DEC-002").unwrap().claimed_by.is_none());
     assert!(book.apply(claim("DEC-002", false), &agent("s2"), &ctx()).unwrap_err().contains("reopening"));
 }
@@ -346,7 +346,7 @@ fn blocked_todos_wait_and_ready_ones_sort_by_priority_then_rank() {
     let claimed = book.apply(TodoOp::Claim { id: "DEC-002".into(), force: false, session: None }, &agent("s1"), &ctx()).unwrap();
     assert!(claimed.warnings.iter().any(|w| w.contains("waits for DEC-001")), "claiming a blocked todo warns: {:?}", claimed.warnings);
     book.apply(TodoOp::Release { id: "DEC-002".into() }, &agent("s1"), &ctx()).unwrap();
-    book.apply(TodoOp::Done { id: "DEC-001".into(), note: None }, &you(), &ctx()).unwrap();
+    book.apply(TodoOp::Done { id: "DEC-001".into(), note: None, proof: vec![] }, &you(), &ctx()).unwrap();
     assert!(!book.is_blocked(book.todo("DEC-002").unwrap()), "done blockers block nothing");
     assert_eq!(ids(book.ready(None)), ["DEC-004", "DEC-002", "DEC-003"]);
     book.apply(TodoOp::Update(Box::new(TodoUpdate { id: "DEC-005".into(), blocked: Some("none".into()), ..Default::default() })), &you(), &ctx()).unwrap();
@@ -426,7 +426,7 @@ fn notes_checklists_links_and_submissions() {
     book.apply(TodoOp::Unlink { id: "DEC-001".into(), target: "o/r#4".into() }, &s1, &ctx()).unwrap();
     assert_eq!(book.todo("DEC-001").unwrap().prs().count(), 0);
     assert!(book.apply(TodoOp::Unlink { id: "DEC-001".into(), target: "nothing".into() }, &s1, &ctx()).is_err());
-    let made = book.apply(TodoOp::Done { id: "DEC-001".into(), note: Some("Merged.".into()) }, &you(), &ctx()).unwrap();
+    let made = book.apply(TodoOp::Done { id: "DEC-001".into(), note: Some("Merged.".into()), proof: vec![] }, &you(), &ctx()).unwrap();
     assert_eq!(made.events[0].kind, "todo.done");
     assert!(book.todo("DEC-001").unwrap().claimed_by.is_none());
     assert!(book.apply(TodoOp::Submit { id: "DEC-001".into(), pr: None, summary: None }, &you(), &ctx()).unwrap_err().contains("reopening"));
@@ -505,7 +505,7 @@ fn groups_see_their_boards_counts_and_events() {
     add(&mut book, NewTodo { status: Some(Status::InProgress), ..new("Parser", "B") }, &you()).unwrap();
     add(&mut book, NewTodo { propose: true, why: Some("w".into()), ..new("Decomps", "C") }, &agent("s1")).unwrap();
     add(&mut book, NewTodo { status: Some(Status::Todo), ..new("Decomps", "D") }, &you()).unwrap();
-    book.apply(TodoOp::Done { id: "DEC-004".into(), note: None }, &you(), &ctx()).unwrap();
+    book.apply(TodoOp::Done { id: "DEC-004".into(), note: None, proof: vec![] }, &you(), &ctx()).unwrap();
     assert_eq!(book.group_counts("g1"), Some(TodoCounts { open: 2, in_progress: 1, proposed: 1 }));
     assert_eq!(book.event_group("decomps-parser"), Some("g1"), "a swimlane's events go to its parent's group");
     book.apply(TodoOp::LinkBoard { board: "Parser".into(), group: "g2".into(), unlink: false }, &you(), &ctx()).unwrap();
@@ -799,9 +799,9 @@ fn agents_leave_proposals_declines_and_other_sessions_claims_to_their_owners() {
     book.apply(TodoOp::Claim { id: "DEC-002".into(), force: false, session: None }, &agent("s1"), &ctx()).unwrap();
     let before = book.clone();
     // Even where agents may close todos: a proposal is the user's to accept, and s1's claim is s1's.
-    assert!(book.apply(TodoOp::Done { id: "DEC-001".into(), note: None }, &agent("s2"), &ctx()).unwrap_err().contains("proposal"));
+    assert!(book.apply(TodoOp::Done { id: "DEC-001".into(), note: None, proof: vec![] }, &agent("s2"), &ctx()).unwrap_err().contains("proposal"));
     for op in [
-        TodoOp::Done { id: "DEC-002".into(), note: None },
+        TodoOp::Done { id: "DEC-002".into(), note: None, proof: vec![] },
         TodoOp::Cancel { id: "DEC-002".into(), reason: None, resolution: None },
         TodoOp::Move { id: "DEC-002".into(), status: Some(Status::Todo), board: None, after: None, before: None, rank: None },
     ] {
@@ -812,7 +812,7 @@ fn agents_leave_proposals_declines_and_other_sessions_claims_to_their_owners() {
     // Its owner may; so may another session once s1 is gone (a stale claim), and the user always.
     let gone = Ctx { live: Some(["s2".to_owned()].into()), ..ctx() };
     book.apply(TodoOp::Move { id: "DEC-002".into(), status: Some(Status::InReview), board: None, after: None, before: None, rank: None }, &agent("s2"), &gone).unwrap();
-    book.apply(TodoOp::Done { id: "DEC-002".into(), note: None }, &agent("s1"), &ctx()).unwrap();
+    book.apply(TodoOp::Done { id: "DEC-002".into(), note: None, proof: vec![] }, &agent("s1"), &ctx()).unwrap();
     // A declined proposal is reopened by the user only.
     book.apply(TodoOp::Decline { id: "DEC-001".into(), reason: None }, &you(), &ctx()).unwrap();
     assert!(book.apply(TodoOp::Reopen { id: "DEC-001".into() }, &agent("s1"), &ctx()).unwrap_err().contains("declined proposal"));
@@ -909,4 +909,159 @@ fn imports_read_any_file_within_the_books_limits() {
         let imported = import_markdown(odd, "b", "");
         assert!(imported.todos.iter().all(|t| !t.title.is_empty()), "{odd:?}");
     }
+}
+
+/// A stored book of version 1, from before goals and requests.
+const OLD_BOOK: &str = r#"{
+  "version": 1, "rev": 7,
+  "boards": [{ "id": "decomps", "name": "Decomps", "prefix": "DEC", "x": 1, "y": 2, "w": 150, "h": 40, "color": 3, "wip": 4, "canvas_groups": ["g1"],
+    "policy": { "agent_adds": "direct", "agents_may_close": true }, "created_by": { "kind": "human" }, "created_ms": 5 }],
+  "todos": [
+    { "id": "DEC-001", "title": "Fix the loader", "type": "bug", "status": "in_review", "priority": "high", "blocked": "the vendor", "blocker": true,
+      "board": "decomps", "rank": "V", "body": "Why", "note": "notes/a.md", "labels": ["io"], "checklist": [{ "text": "repro", "done": true }],
+      "relations": [{ "kind": "related", "id": "DEC-002" }], "links": [{ "kind": "pr", "target": "https://github.com/o/r/pull/4", "title": "o/r#4" }],
+      "log": [{ "ms": 6, "by": { "kind": "agent", "session": "s1", "name": "Fixer" }, "kind": "note", "text": "found it" }],
+      "proposal": { "why": "It crashes", "ms": 5 }, "created_by": { "kind": "agent", "session": "s1" }, "claimed_by": { "by": { "kind": "agent", "session": "s1" }, "ms": 6 },
+      "created_ms": 5, "updated_ms": 6, "rev": 7 },
+    { "id": "DEC-002", "title": "Old", "type": "chore", "status": "done", "resolution": "done", "priority": "none", "board": "decomps", "parent": "DEC-001",
+      "rank": "V", "created_by": { "kind": "bot", "name": "TODO bot" }, "created_ms": 5, "updated_ms": 6, "done_ms": 6, "rev": 3 }
+  ],
+  "seq": { "DEC": 2 }, "settings": { "mirror": "TODOs.md" }
+}"#;
+
+#[test]
+fn old_book_keeps_its_data() {
+    let mut expected: serde_json::Value = serde_json::from_str(OLD_BOOK).unwrap();
+    let book: TodoBook = serde_json::from_str(OLD_BOOK).unwrap();
+    for todo in expected["todos"].as_array_mut().unwrap() {
+        todo["level"] = "step".into();
+    }
+    assert_eq!(serde_json::to_value(&book).unwrap(), expected);
+}
+
+fn proof() -> Proof {
+    Proof { kind: "pr".into(), target: "https://github.com/o/r/pull/4".into(), checked_ms: Some(NOW), checked_by: Some("Atelier".into()) }
+}
+
+fn origin() -> Origin {
+    Origin { source: "s1".into(), key: "42".into(), base: TicketState::Open, offered: Some(TicketState::Declined), missing: true, not_sent: true }
+}
+
+fn suggestion() -> Suggestion {
+    Suggestion { goal: Some("DEC-001".into()), duplicate_of: Some("DEC-002".into()) }
+}
+
+#[test]
+fn work_fields_round_trip() {
+    let todo = Todo {
+        id: "DEC-001".into(),
+        level: Level::Request,
+        requested_by: Some(RequestedBy { person: "Sam".into(), source: "chat".into(), link: "https://example.com/1".into(), words: "Please fix it".into() }),
+        done_when: vec![DoneLine { text: "It loads".into(), state: DoneState::Partly, proof: Some(proof()) }],
+        proof: vec![proof()],
+        archived_ms: Some(1),
+        round: Some("r1".into()),
+        verdict: Some(Verdict { kind: VerdictKind::NotRight, comment: "Too slow".into(), by: you(), ms: NOW }),
+        lane: Some(Lane::Show),
+        try_it: Some("Open the page".into()),
+        later_ms: Some(2),
+        live: true,
+        origin: Some(origin()),
+        suggestion: Some(suggestion()),
+        ..Default::default()
+    };
+    let book = TodoBook {
+        todos: vec![todo],
+        migration: Some(Migration { ms: NOW, labels: vec!["owner".into()], candidates: vec!["DEC-001".into()], decided: true }),
+        applied: vec!["k1".into()],
+        ..Default::default()
+    };
+    let text = serde_json::to_string(&book).unwrap();
+    assert_eq!(serde_json::from_str::<TodoBook>(&text).unwrap(), book);
+    // And the operations that carry them; the parts that use the new ones fill them in.
+    let mut held = self::book();
+    add(&mut held, new("Decomps", "One"), &you()).unwrap();
+    let id = || "DEC-001".to_owned();
+    for op in [
+        TodoOp::Verdict { id: id(), verdict: VerdictKind::Good, comment: None },
+        TodoOp::SetLevel { id: id(), level: Level::Goal },
+        TodoOp::KeepSteps { ids: vec![id()] },
+        TodoOp::Candidates { labels: vec!["owner".into()] },
+        TodoOp::Merge { id: id(), into: "DEC-002".into() },
+        TodoOp::NotNow { id: id(), until_ms: NOW },
+        TodoOp::AddProof { id: id(), proof: proof() },
+        TodoOp::SetDone { id: id(), index: 0, state: DoneState::Proven, proof: Some(proof()) },
+        TodoOp::SourceChanged { id: id(), title: Some("T".into()), body: None, origin: Some(origin()), suggestion: Some(suggestion()) },
+    ] {
+        let text = serde_json::to_string(&op).unwrap();
+        assert_eq!(serde_json::from_str::<TodoOp>(&text).unwrap(), op, "{text}");
+        assert_eq!(held.apply(op, &you(), &ctx()).unwrap_err(), "not supported yet");
+    }
+    // What older windows and commands send reads as before.
+    assert_eq!(serde_json::from_str::<TodoOp>(r#"{"op":"done","id":"DEC-001"}"#).unwrap(), TodoOp::Done { id: id(), note: None, proof: vec![] });
+}
+
+#[test]
+fn a_word_of_a_newer_version_loses_only_itself() {
+    let text = r#"{"id":"A-1","title":"T","level":"later","lane":"later","done_when":[{"text":"x","state":"later"}],
+        "verdict":{"kind":"later","comment":"c"},"origin":{"key":"4","base":"later"}}"#;
+    let todo: Todo = serde_json::from_str(text).unwrap();
+    assert_eq!((todo.title.as_str(), todo.level, todo.lane), ("T", Level::Unknown, Some(Lane::Unknown)));
+    assert_eq!((todo.done_when[0].text.as_str(), todo.done_when[0].state), ("x", DoneState::Unknown));
+    assert_eq!(todo.verdict.map(|v| (v.kind, v.comment)), Some((VerdictKind::Unknown, "c".into())));
+    assert_eq!(todo.origin.map(|o| (o.key, o.base)), Some(("4".into(), TicketState::Unknown)));
+}
+
+#[test]
+fn work_refs_sit_beside_the_other_fields() {
+    let work = WorkRefs { goal: "DEC-001".into(), round: "r1".into(), loop_id: "links".into() };
+    let report = crate::reports::Report { id: "1".into(), work: work.clone(), ..Default::default() };
+    let value = serde_json::to_value(&report).unwrap();
+    assert_eq!((value["goal"].as_str(), value["round"].as_str(), value["loop"].as_str()), (Some("DEC-001"), Some("r1"), Some("links")));
+    assert_eq!(serde_json::from_value::<crate::reports::Report>(value).unwrap(), report);
+    let submission = crate::reports::Submission { id: "1".into(), work: work.clone(), ..Default::default() };
+    assert_eq!(serde_json::from_value::<crate::reports::Submission>(serde_json::to_value(&submission).unwrap()).unwrap(), submission);
+    let note = crate::notebook::Provenance { work, ..Default::default() };
+    assert_eq!(serde_json::from_value::<crate::notebook::Provenance>(serde_json::to_value(&note).unwrap()).unwrap(), note);
+    // None: nothing is written, and older data reads.
+    let plain = serde_json::to_value(crate::notebook::Provenance::default()).unwrap();
+    assert!(plain.get("goal").is_none() && plain.get("work").is_none(), "{plain}");
+    assert_eq!(serde_json::from_value::<crate::notebook::Provenance>(plain).unwrap(), Default::default());
+}
+
+#[test]
+fn apply_once_runs_one_time() {
+    let mut book = book();
+    let add = |title: &str| vec![TodoOp::Add(Box::new(new("Decomps", title)))];
+    let events = book.apply_once("k0", add("One"), &you(), &ctx()).unwrap();
+    assert_eq!(events.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["todo.created"]);
+    let before = book.clone();
+    assert_eq!(book.apply_once("k0", add("One"), &you(), &ctx()), Ok(vec![]));
+    assert_eq!(book, before);
+    for n in 1..=MAX_APPLIED {
+        book.apply_once(&format!("k{n}"), vec![], &you(), &ctx()).unwrap();
+    }
+    assert_eq!(book.applied.len(), MAX_APPLIED);
+    assert_eq!((book.applied[0].as_str(), book.applied.last().map(String::as_str)), ("k1", Some("k500")), "the oldest is gone");
+    assert!(book.apply_once("", vec![], &you(), &ctx()).is_err(), "no key, no promise");
+}
+
+#[test]
+fn apply_once_is_all_or_nothing() {
+    let mut book = book();
+    let before = book.clone();
+    let ops = vec![TodoOp::Add(Box::new(new("Decomps", "One"))), TodoOp::Reopen { id: "DEC-001".into() }];
+    assert!(book.apply_once("k", ops, &you(), &ctx()).unwrap_err().contains("not done or canceled"));
+    assert_eq!(book, before);
+    book.apply_once("k", vec![TodoOp::Add(Box::new(new("Decomps", "One")))], &you(), &ctx()).unwrap();
+    assert_eq!(book.todos.len(), 1, "a refusal does not use the key");
+}
+
+#[test]
+fn an_operation_keeps_the_version_of_the_book() {
+    let first: TodoBook = serde_json::from_str("{}").unwrap();
+    assert_eq!(first.version, 1, "no version: the first one, whatever this build writes");
+    let mut old: TodoBook = serde_json::from_str(r#"{"version":0}"#).unwrap();
+    old.apply(TodoOp::AddBoard { name: "Decomps".into(), prefix: None, parent: None, groups: vec![], x: None, y: None }, &Actor::human(), &Ctx::at(NOW)).unwrap();
+    assert_eq!((old.version, old.boards.len()), (0, 1), "only a migration raises it");
 }

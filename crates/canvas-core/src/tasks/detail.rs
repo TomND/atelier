@@ -315,7 +315,7 @@ fn todo_lines(app: &App, b: &TodoBook, todo: &Todo, out: &mut Out) {
         buttons.push(("Release".into(), op(TodoOp::Release { id: id.clone() }), false));
     }
     if !proposal && !closed {
-        buttons.push(("Done".into(), op(TodoOp::Done { id: id.clone(), note: None }), false));
+        buttons.push(("Done".into(), op(TodoOp::Done { id: id.clone(), note: None, proof: vec![] }), false));
     }
     if !closed {
         buttons.push(("Cancel".into(), act(Action::ConfirmCancel(id.clone())), false));
