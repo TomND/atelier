@@ -40,7 +40,7 @@ pub use levels::{Via, default_level, parent_allowed};
 pub use markdown::{Imported, import_markdown, mirror_markdown};
 pub use ops::{Applied, Ctx, NewTodo, TodoEvent, TodoOp, TodoUpdate, date};
 pub use rules::{Ask, Checked, Entry, Facts, check_proof, entry, may};
-pub use upkeep::ARCHIVE_DAYS;
+pub use upkeep::{ARCHIVE_DAYS, CLOSED_PR};
 pub use work::{DoneLine, DoneState, Lane, Level, MAX_APPLIED, Migration, Origin, Proof, RequestedBy, Suggestion, TicketState, Verdict, VerdictKind, WorkRefs};
 
 /// The book's format version. Bump it when a change adds data an older

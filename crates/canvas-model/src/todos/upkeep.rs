@@ -7,6 +7,9 @@ use super::*;
 /// A step nobody touched for this many days goes to the archive.
 pub const ARCHIVE_DAYS: u32 = 14;
 const DAY: u64 = 86_400_000;
+/// How the reason starts that the service gives a step in review whose pull
+/// request was closed without a merge.
+pub const CLOSED_PR: &str = "its pull request was closed without a merge";
 
 impl TodoBook {
     /// Puts quiet steps in the archive: backlog or todo, not changed for
@@ -48,6 +51,10 @@ impl TodoBook {
         }
         self.version = VERSION;
         self.migration = Some(Migration { ms: now, ..Default::default() });
+    }
+
+    pub fn stuck(&self) -> Vec<&Todo> {
+        Vec::new()
     }
 
     /// The pull requests (links) that steps in review wait for, in book order.

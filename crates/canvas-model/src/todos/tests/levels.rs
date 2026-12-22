@@ -3,7 +3,7 @@
 
 use super::*;
 
-fn at(level: Level, title: &str, parent: Option<&str>) -> NewTodo {
+pub(super) fn at(level: Level, title: &str, parent: Option<&str>) -> NewTodo {
     NewTodo { level: Some(level), parent: parent.map(str::to_owned), ..new("Decomps", title) }
 }
 
@@ -53,7 +53,7 @@ fn deleting_a_parent_leaves_steps_with_no_parent() {
     assert_eq!(book.todo("DEC-002").unwrap().parent, None);
 }
 
-fn bot() -> Actor {
+pub(super) fn bot() -> Actor {
     Actor::bot("Triage")
 }
 
@@ -132,7 +132,7 @@ fn a_step_is_canceled_with_a_reason() {
 
 const PR: &str = "https://github.com/o/r/pull/4";
 
-fn proof(text: &str) -> Proof {
+pub(super) fn proof(text: &str) -> Proof {
     Proof::parse(text).unwrap()
 }
 
@@ -255,8 +255,8 @@ fn each_list_holds_its_own() {
     book.apply(TodoOp::NotNow { id: "DEC-007".into(), until_ms: NOW + 10 }, &you(), &ctx()).unwrap();
     assert_eq!((ids(book.intake(NOW)).len(), ids(book.intake(NOW + 10)).len()), (0, 1));
     // A step in review is the agents' business, unless it is one to show.
-    for id in ["DEC-003", "DEC-004"] {
-        book.apply(TodoOp::Submit { id: id.into(), pr: None, summary: None }, &agent("s1"), &ctx()).unwrap();
+    for (id, pr) in [("DEC-003", None), ("DEC-004", Some("https://github.com/o/r/pull/9".to_owned()))] {
+        book.apply(TodoOp::Submit { id: id.into(), pr, summary: None }, &agent("s1"), &ctx()).unwrap();
     }
     let waits = |book: &TodoBook| book.needs_you(NOW, |_| false).iter().map(|n| n.todo.id.clone()).collect::<Vec<_>>();
     assert_eq!(waits(&book), ["DEC-003"]);
