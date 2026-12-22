@@ -481,7 +481,7 @@ fn with_an_archive() -> (Rig, std::sync::Arc<ArchiveOf>) {
     let board = book.boards[0].id.clone();
     book.left.insert(board.clone(), canvas_model::todos::Left { steps: 2, asked: 1, ..Default::default() });
     let old = |id: &str, title: &str| Todo { id: id.into(), title: title.into(), board: board.clone(), status: Status::Done, body: format!("All the words of {title}."), done_ms: Some(1_700_000_000_000), ..Default::default() };
-    let request = Todo { level: Level::Request, links: vec![Link { kind: LinkKind::Url, target: "https://example.com/door".into(), ..Default::default() }], log: vec![canvas_model::todos::LogEntry { ms: 1_700_000_000_000, text: "The hinge was new".into(), ..Default::default() }], checklist: vec![canvas_model::todos::CheckItem { text: "Try the lock".into(), done: true }], ..old("BRD-030", "Paint the door") };
+    let request = Todo { level: Level::Request, links: vec![Link { kind: LinkKind::Url, target: "https://example.com/door".into(), title: String::new() }], log: vec![canvas_model::todos::LogEntry { ms: 1_700_000_000_000, text: "The hinge was new".into(), ..Default::default() }], checklist: vec![canvas_model::todos::CheckItem { text: "Try the lock".into(), done: true }], ..old("BRD-030", "Paint the door") };
     let step = Todo { parent: Some("BRD-030".into()), ..old("BRD-031", "Buy paint") };
     let service = std::sync::Arc::new(ArchiveOf(vec![old("BRD-032", "Clean the floor"), step, request], Default::default()));
     let mut rig = with_book(book);

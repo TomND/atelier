@@ -225,7 +225,7 @@ fn with_a_family_that_left() -> (TodoBook, TodoBook, Vec<Todo>) {
         let i = book.index(id).unwrap();
         book.set_status(i, status, None, &you, ctx().now);
     }
-    book.todos[1].verdict = Some(Verdict { kind: VerdictKind::Good, by: you.clone(), ..Default::default() });
+    book.todos[1].verdict = Some(Verdict { kind: VerdictKind::Good, by: you.clone(), ms: ctx().now, comment: String::new() });
     book.todos[1].live = true;
     let before = book.clone();
     let left = book.leave(before.todos[1].updated_ms + (LEAVE_DAYS + 1) * 86_400_000, &[before.todos[0].board.clone()].into());
