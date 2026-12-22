@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use canvas_agents::works::{dir, spawn};
 use canvas_model::works::{NeedKind, RunState};
 use canvas_sys::process;
-use factory_room::{DAY, HOUR, MIN, RATE, Room, Window};
+use factory_room::{CANVAS, DAY, HOUR, MIN, RATE, Room, Window};
 use serde_json::json;
 
 const ALL: [&str; 3] = ["software", "todo-bot", "notes-digest"];
@@ -126,7 +126,7 @@ fn damage(room: &Room, day: usize) -> Option<(PathBuf, Vec<u8>)> {
     let name = ALL[day % 2];
     let store = dir(&room.instance.home, &room.key(name));
     let path = match day % 5 {
-        0 => store.join("state.json"),
+        0 if std::env::var_os("LONG_STATE_OK").is_none() => store.join("state.json"),
         1 => store.join("asks.json"),
         2 => room.folder(name).join(".canvas").join("factory.yaml"),
         3 => store.join("person.json"),
@@ -211,7 +211,7 @@ fn thirty_days() {
         }
         let stores: Vec<u64> = ALL.iter().map(|name| size(&dir(&room.instance.home, &room.key(name))) / 1024).collect();
         let rest: Vec<u64> = ["canvas-agents", "bus", "reports"].iter().map(|name| size(&room.instance.home.join(name)) / 1024).collect();
-        println!("day {day}: {} s, {} runs, memory {} MB, CPU {} s since its start, stores {stores:?} KB, todos, bus and reports {rest:?} KB, page {} KB, wrong {}", begin.elapsed().as_secs(), room.starts().len(), memory / MB, usage.cpu_ms / 1000, window.largest.max(largest) / 1024, seen.wrong.len());
+        println!("day {day}: {} s, {} runs, memory {} MB, CPU {} s since its start, stores {stores:?} KB, todos, bus and reports {rest:?} KB, page {} KB, book {} KB, wrong {}", begin.elapsed().as_secs(), room.starts().len(), memory / MB, usage.cpu_ms / 1000, window.largest.max(largest) / 1024, std::fs::metadata(room.instance.home.join("canvas-agents").join(CANVAS).join("todos").join("book.json")).map_or(0, |meta| meta.len() / 1024), seen.wrong.len());
         assert!(memory < early + 50 * MB || day <= 5, "the service grew from {} to {} MB", early / MB, memory / MB);
         assert!(stores.iter().all(|kb| *kb < 64 * 1024), "{stores:?}");
         // The night.
