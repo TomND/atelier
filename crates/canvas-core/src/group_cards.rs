@@ -19,6 +19,7 @@ use crate::paint::{self, ACCENT, ATTENTION, FINISHED, GRAY, LOOP, MUTED, NEGATIV
 use crate::paths::format_age;
 use crate::status::Status;
 use crate::view::{RenderMode, WRect};
+use crate::works::data::{Condition, condition};
 
 /// A page that came longer ago than this, with no service since, is not the
 /// state of now.
@@ -30,6 +31,8 @@ pub const REST_AFTER_MS: u64 = 604_800_000;
 /// A subagent box that ended this long ago goes on the shelf (a day).
 pub const SHELF_AFTER_MS: u64 = 86_400_000;
 
+const TODOS_UNKNOWN: &str = "? the todos cannot be read";
+
 /// Runs named in a goal's lane; the others are a number.
 const LANE_RUNS: usize = 4;
 
@@ -40,7 +43,8 @@ pub enum CardKind {
     Tile,
     /// From the middle: a factory with its stages, goals, loops and sessions.
     Frame,
-    /// From far, a group that holds groups: one row about its own boxes.
+    /// From far, a group that holds groups: only its badge, on the title row
+    /// (the groups in it cover the rest).
     Outline,
     /// From the middle, a group that rests: one quiet row (and the boxes that
     /// need you, drawn as boxes).
@@ -54,21 +58,29 @@ pub struct GroupCard {
     pub kind: CardKind,
     /// The group's rectangle (world units).
     pub rect: WRect,
+    /// The rows that are painted (none in a window when the group is lower
+    /// than a title and a row): a click finds these and no others.
     pub rows: Vec<CardRow>,
+    /// What needs the person, failed or is not known, before the name on the
+    /// title row, when no row says it (empty: nothing, or a row does).
+    pub badge: Vec<(String, Style)>,
 }
 
 impl GroupCard {
-    /// The first row's cells below the group's top edge, for a group `h` cells
-    /// high: under the title row, or (an outline, whose boxes and groups start
-    /// at the top) on the last rows inside.
-    pub fn first_row(&self, h: i32) -> i32 {
-        if self.kind == CardKind::Outline { (h - 1 - self.rows.len() as i32).max(1) } else { 1 }
+    pub fn badge_text(&self) -> String {
+        self.badge.iter().map(|(t, _)| t.as_str()).collect()
     }
 
-    /// The row at a cell row below the group's top edge.
-    pub fn row_at(&self, down: i32, h: i32) -> Option<&CardRow> {
-        self.rows.get(usize::try_from(down - self.first_row(h)).ok()?)
+    /// The row at a cell row below the group's top edge (the first is under the title).
+    pub fn row_at(&self, down: i32) -> Option<&CardRow> {
+        self.rows.get(usize::try_from(down - 1).ok()?)
     }
+}
+
+/// Whether a window paints a row in a group of `w` x `h` cells: whole cells
+/// only, inside the outline.
+pub fn row_fits(w: f32, h: f32) -> bool {
+    h >= 2.0 && w >= pad(w.round() as i32) as f32 + 1.5
 }
 
 /// Free cells left and right of a row in a group `w` cells wide (with the border).
@@ -108,6 +120,10 @@ pub struct BoxFact {
 #[derive(Clone, Debug, Default)]
 pub struct Facts<'a> {
     pub page: Option<&'a FactoryPage>,
+    /// The factories in this one that its frame stands for.
+    pub inner: Vec<&'a FactoryPage>,
+    /// The service is away, or its first page is on its way: no page says nothing.
+    pub blind: bool,
     /// The service's clock (the page's times are of it).
     pub now: u64,
     /// The service answers, so a page without a time of its own is of now.
@@ -117,8 +133,40 @@ pub struct Facts<'a> {
     pub boxes: Vec<BoxFact>,
     pub passive: usize,
     pub shelf: Shelf,
+    /// Sessions and automations of which nothing is known (a subagent's box
+    /// often outlives what is known of it).
+    pub lost: usize,
     /// The group rests: since when ("unused 12d").
     pub rest: Option<String>,
+}
+
+/// Something the person must see at every level: a mark with words, and with
+/// a number only.
+struct Mark {
+    wide: String,
+    short: String,
+    style: Style,
+    action: Option<Action>,
+}
+
+/// The marks in `cols` cells: with words, from the last one on as marks and
+/// numbers, then closer together, then marks alone. The first goes last.
+fn pack(marks: &[Mark], cols: usize) -> Vec<(String, Style)> {
+    let width = |parts: &[(String, Style)]| parts.iter().map(|(t, _)| text_width(t)).sum::<usize>();
+    if cols >= NARROW as usize {
+        for wide in (1..=marks.len()).rev() {
+            let parts = joined(marks.iter().enumerate().map(|(i, m)| (if i < wide { &m.wide } else { &m.short }.clone(), m.style)).collect());
+            if width(&parts) <= cols {
+                return parts;
+            }
+        }
+    }
+    let shorts = |space: &str| -> Vec<(String, Style)> { marks.iter().enumerate().map(|(i, m)| (format!("{}{}", if i > 0 { space } else { "" }, m.short), m.style)).collect() };
+    let glyphs: Vec<(String, Style)> = marks.iter().map(|m| (m.short.chars().take(1).collect(), m.style)).collect();
+    if let Some(parts) = [shorts(" "), shorts(""), glyphs.clone()].into_iter().find(|p| width(p) <= cols) {
+        return parts;
+    }
+    glyphs.into_iter().take(cols).collect()
 }
 
 /// How far the page's facts can be trusted.
@@ -223,23 +271,97 @@ fn box_state(status: Status) -> (&'static str, &'static str, Color) {
         Status::Interrupted => (canvas_model::status::INTERRUPTED_GLYPH, "interrupted", NEGATIVE),
         Status::Working | Status::Running | Status::Preparing | Status::Resuming => ("▶", "working", TEXT),
         Status::JustFinished => ("✓", "done", FINISHED),
-        _ => ("○", "quiet", GRAY),
+        Status::External => ("↗", "open elsewhere", GRAY),
+        Status::Unknown => ("?", "not known", GRAY),
+        Status::Idle | Status::Stopped => ("○", "quiet", GRAY),
     }
 }
 
 impl Facts<'_> {
+    /// Its page and those of the factories in it.
+    fn pages(&self) -> impl Iterator<Item = &FactoryPage> {
+        self.page.into_iter().chain(self.inner.iter().copied())
+    }
+
+    /// A factory whose todos cannot be read: what waits there is not known.
+    fn todos_unknown(&self) -> bool {
+        self.pages().any(|p| p.todos_unknown)
+    }
+
+    fn boxes_in(&self, status: Status) -> usize {
+        self.boxes.iter().filter(|b| b.status == status).count()
+    }
+
     /// What needs the person: the factory's list, and boxes that wait and are
     /// not on it.
     pub fn needs(&self) -> usize {
-        let listed: HashSet<&str> = self.page.iter().flat_map(|p| &p.needs).map(|n| n.node.as_str()).collect();
+        let listed: HashSet<&str> = self.pages().flat_map(|p| &p.needs).map(|n| n.node.as_str()).collect();
         let boxes = self.boxes.iter().filter(|b| b.status == Status::Waiting && !listed.contains(b.id.as_str())).count();
-        boxes + self.page.map_or(0, |p| (p.needs_total as usize).max(p.needs.len()))
+        boxes + self.pages().map(|p| (p.needs_total as usize).max(p.needs.len())).sum::<usize>()
+    }
+
+    /// Runs, loops and boxes that failed (a box of a failed run counts once),
+    /// or a factory that did without one of them.
+    fn failed(&self) -> usize {
+        let runs: HashSet<&str> = self.pages().flat_map(|p| &p.failed).map(|r| r.node.as_str()).collect();
+        let boxes = self.boxes.iter().filter(|b| b.status == Status::Failed && !runs.contains(b.id.as_str())).count();
+        let of = |p: &FactoryPage| {
+            let stages = p.stages.iter().map(|s| s.failed as usize).sum::<usize>();
+            let loops = p.loops.iter().filter(|l| l.state == LoopState::Failed).count();
+            ((p.failed_total as usize).max(p.failed.len()).max(stages) + loops).max(usize::from(p.state == RunState::Failed))
+        };
+        boxes + self.pages().map(of).sum::<usize>()
+    }
+
+    /// What the person must see at every level, the most important first.
+    fn marks(&self) -> Vec<Mark> {
+        let mut out = Vec::new();
+        let mut add = |wide: String, short: String, style: Style, target: PageTarget| out.push(Mark { wide, short, style, action: self.open(target) });
+        let needs = self.needs();
+        if needs > 0 {
+            add(format!("◆ {}", need_text(needs)), format!("◆{needs}"), bold(ATTENTION), PageTarget::None);
+        }
+        if self.pages().any(|p| p.emergency) {
+            add("■ emergency stop".into(), "■".into(), bold(NEGATIVE), PageTarget::None);
+        }
+        // (The news of the factories in it when its own are fresh.)
+        let news = std::iter::once(self.news()).chain(self.inner.iter().map(|p| self.news_of(p))).find(|n| *n != News::Fresh);
+        if let Some(text) = news.as_ref().and_then(News::text) {
+            add(text, "?".into(), fg(GRAY), PageTarget::Health);
+        } else if self.todos_unknown() {
+            add(TODOS_UNKNOWN.into(), "?".into(), fg(GRAY), PageTarget::None);
+        }
+        let failed = self.failed();
+        if failed > 0 {
+            add(format!("✗ {failed} failed"), format!("✗{failed}"), fg(NEGATIVE), PageTarget::None);
+        }
+        for (status, n) in [(Status::Interrupted, self.boxes_in(Status::Interrupted)), (Status::Unknown, self.lost)] {
+            let (glyph, word, color) = box_state(status);
+            if n > 0 {
+                add(format!("{glyph} {n} {word}"), format!("{glyph}{n}"), fg(color), PageTarget::None);
+            }
+        }
+        out
+    }
+
+    /// The marks as one row of `cols` cells (`None`: nothing to say).
+    fn marks_row(&self, cols: u16) -> Option<CardRow> {
+        let marks = self.marks();
+        let action = marks.first().filter(|_| cols > 0)?.action.clone();
+        Some(CardRow { parts: pack(&marks, cols as usize), action })
     }
 
     /// As the Factory space judges the page, and old also when this window is
     /// offline for longer than [`OLD_AFTER_MS`].
     fn news(&self) -> News {
-        let Some(page) = self.page else { return News::Fresh };
+        match self.page {
+            Some(page) => self.news_of(page),
+            None if self.blind => News::Unknown,
+            None => News::Fresh,
+        }
+    }
+
+    fn news_of(&self, page: &FactoryPage) -> News {
         match calm::news(page, self.now) {
             calm::News::Unknown => News::Unknown,
             calm::News::Old { since_ms } | calm::News::Late { since_ms } => News::Old(format_age(self.now.saturating_sub(since_ms), self.now)),
@@ -259,20 +381,16 @@ impl Facts<'_> {
             let style = bold(ATTENTION);
             return Some(Line { wide: vec![(format!("◆ {}", need_text(needs)), style)], short: Some(("◆", needs.to_string(), style)), action: self.open(PageTarget::None) });
         }
-        if *news == News::Fresh && self.page.is_some_and(|p| p.todos_unknown) {
-            return Some(Line { wide: vec![("? the todos cannot be read".into(), fg(GRAY))], short: None, action: self.open(PageTarget::None) });
+        if *news == News::Fresh && self.todos_unknown() {
+            return Some(Line { wide: vec![(TODOS_UNKNOWN.into(), fg(GRAY))], short: None, action: self.open(PageTarget::None) });
         }
-        // With old status nobody knows whether something waits.
-        (*news == News::Fresh).then(|| Line { wide: vec![("nothing needs you".into(), fg(MUTED))], short: None, action: None })
+        // With old status, or none, nobody knows whether something waits.
+        (*news == News::Fresh && self.boxes_in(Status::Unknown) == 0).then(|| Line { wide: vec![("nothing needs you".into(), fg(MUTED))], short: None, action: None })
     }
 
     fn news_line(&self, news: &News) -> Option<Line> {
-        let (text, age) = match news {
-            News::Fresh => return None,
-            News::Old(age) => (format!("? status is old · {age}"), age.clone()),
-            News::Unknown => ("? status is not known".to_owned(), String::new()),
-        };
-        Some(Line { wide: vec![(text, fg(GRAY))], short: Some(("?", age, fg(GRAY))), action: self.open(PageTarget::Health) })
+        let age = if let News::Old(age) = news { age.clone() } else { String::new() };
+        Some(Line { wide: vec![(news.text()?, fg(GRAY))], short: Some(("?", age, fg(GRAY))), action: self.open(PageTarget::Health) })
     }
 
     fn stages_line(&self) -> Option<Line> {
@@ -345,7 +463,7 @@ impl Facts<'_> {
     fn boxes_line(&self) -> Option<Line> {
         // (rank, mark, word, colour, how many); those that wait have their own row.
         let mut kinds: Vec<(&'static str, &'static str, Color, usize)> = Vec::new();
-        for status in [Status::Working, Status::Failed, Status::Interrupted, Status::JustFinished, Status::Idle] {
+        for status in [Status::Working, Status::Failed, Status::Interrupted, Status::JustFinished, Status::Idle, Status::External, Status::Unknown] {
             let (glyph, word, color) = box_state(status);
             let n = self.boxes.iter().filter(|b| box_state(b.status).1 == word).count();
             if n > 0 {
@@ -402,7 +520,21 @@ impl Facts<'_> {
     }
 }
 
+impl News {
+    fn text(&self) -> Option<String> {
+        match self {
+            News::Fresh => None,
+            News::Old(age) => Some(format!("? status is old · {age}")),
+            News::Unknown => Some("? status is not known".to_owned()),
+        }
+    }
+}
+
 impl Line {
+    fn width(&self) -> usize {
+        self.wide.iter().map(|(t, _)| text_width(t)).sum()
+    }
+
     /// The line in `cols` cells (`None`: it says nothing in so few).
     fn row(self, cols: u16) -> Option<CardRow> {
         if cols >= NARROW {
@@ -418,14 +550,20 @@ impl Line {
 
 /// What a tile says in `rows` rows of `cols` cells: what needs the person
 /// first, so it is the last thing that goes when the tile is small.
-/// "nothing needs you" gives its row to a fact when there is no room for all.
+/// When not every line fits, the first row has all that needs the person,
+/// failed or is not known, and "nothing needs you" gives its row to a fact.
 pub fn tile_rows(facts: &Facts, cols: u16, rows: u16) -> Vec<CardRow> {
-    let calm = facts.needs() == 0 && facts.needs_line(&facts.news()).is_some();
-    let mut out: Vec<CardRow> = facts.lines(cols as usize).into_iter().filter_map(|l| l.row(cols)).collect();
-    // (Narrow rows have no calm line.)
-    if calm && cols >= NARROW && out.len() > rows as usize {
-        out.remove(0);
+    let mut lines = facts.lines(cols as usize);
+    let mut out = Vec::new();
+    if cols < NARROW || lines.len() > rows as usize || lines.iter().any(|l| l.width() > cols as usize) {
+        out.extend(facts.marks_row(cols));
+        // What that row says, and the calm line when a line is cut off.
+        let news = facts.news();
+        let said = [facts.needs_line(&news).filter(|_| facts.needs() > 0 || facts.todos_unknown() || lines.len() > rows as usize), facts.emergency_line(), facts.news_line(&news)];
+        let said: Vec<_> = said.into_iter().flatten().map(|l| l.wide).collect();
+        lines.retain(|l| !said.contains(&l.wide));
     }
+    out.extend(lines.into_iter().filter_map(|l| l.row(cols)));
     out.truncate(rows as usize);
     out
 }
@@ -494,26 +632,23 @@ impl Facts<'_> {
         row
     }
 
-    /// The first row of a frame: what needs the person, and the stages.
+    /// The first row of a frame: what needs the person, failed or is not
+    /// known (in the factories in it too), and the stages.
     fn head_row(&self, news: &News, cols: u16) -> Option<CardRow> {
-        let needs = self.needs_line(news).filter(|_| self.needs() > 0);
-        let state = match news {
-            News::Fresh => self.emergency_line().or_else(|| self.stages_line()).or_else(|| self.state_line()),
-            _ => self.news_line(news),
-        };
-        if cols < NARROW {
-            return needs.or(state)?.row(cols);
+        let stopped = self.page.is_some_and(|p| p.emergency);
+        let state = if *news == News::Fresh && !stopped { self.stages_line().or_else(|| self.state_line()) } else { None };
+        self.marks_then(state, cols)
+    }
+
+    /// The marks, and `line` after them as far as there is room.
+    fn marks_then(&self, line: Option<Line>, cols: u16) -> Option<CardRow> {
+        let Some(mut row) = self.marks_row(cols) else { return line?.row(cols) };
+        if let Some(line) = line.filter(|_| cols >= NARROW && row.width() + 4 < cols as usize) {
+            row.parts.push((" · ".to_owned(), fg(MUTED)));
+            row.parts.extend(line.wide);
+            row.parts = fit(row.parts, cols as usize);
         }
-        let lines: Vec<Line> = needs.into_iter().chain(state).collect();
-        let action = lines.first()?.action.clone();
-        let mut parts = Vec::new();
-        for line in lines {
-            if !parts.is_empty() {
-                parts.push((" · ".to_owned(), fg(MUTED)));
-            }
-            parts.extend(line.wide);
-        }
-        Some(CardRow { parts: fit(parts, cols as usize), action })
+        Some(row)
     }
 
     /// The boxes, those that need the person first.
@@ -624,37 +759,20 @@ pub fn frame_rows(facts: &Facts, cols: u16, rows: u16) -> Vec<CardRow> {
     out
 }
 
-/// The one row of a group that holds other groups: its own boxes.
-fn outline_rows(facts: &Facts, cols: u16, rows: u16) -> Vec<CardRow> {
-    let needs = facts.needs();
-    if needs == 0 && facts.boxes.len() + facts.shelf.agents == 0 {
-        return Vec::new();
+/// What stands before the name on a title row with `cols` cells for it: the
+/// marks, and a group's boxes that loop. With words when those fit too.
+fn badge(facts: &Facts, looping: bool, cols: usize) -> Vec<(String, Style)> {
+    let mut marks = facts.marks();
+    if let Some(Line { wide, short: Some((glyph, n, style)), action }) = facts.looping_line().filter(|_| looping) {
+        marks.push(Mark { wide: wide.into_iter().map(|(t, _)| t).collect(), short: format!("{glyph}{n}"), style, action });
     }
-    let mut wide = Vec::new();
-    if needs > 0 {
-        wide.push((format!("◆ {}", need_text(needs)), bold(ATTENTION)));
-    }
-    let n = facts.boxes.len() + facts.shelf.agents;
-    wide.push((boxes_text(n), fg(GRAY)));
-    if let Some(loops) = facts.looping_line() {
-        wide.extend(loops.wide);
-    }
-    let short = if needs > 0 { ("◆", needs.to_string(), bold(ATTENTION)) } else { ("▢", n.to_string(), fg(GRAY)) };
-    let line = Line { wide: joined(wide), short: Some(short), action: facts.open(PageTarget::None) };
-    line.row(cols).into_iter().take(rows as usize).collect()
+    let short = marks.iter().map(|m| text_width(&m.short) + 1).sum::<usize>();
+    pack(&marks, if short > cols { short } else { cols })
 }
 
 /// The one quiet row of a resting group, after what needs the person.
 fn resting_rows(facts: &Facts, cols: u16, rows: u16) -> Vec<CardRow> {
-    let needs = facts.needs();
-    let Some(mut line) = facts.rest_line() else { return Vec::new() };
-    if needs > 0 {
-        let need = (format!("◆ {}", need_text(needs)), bold(ATTENTION));
-        line.wide.splice(0..0, [need, (" · ".to_owned(), fg(MUTED))]);
-        line.short = Some(("◆", needs.to_string(), bold(ATTENTION)));
-        line.action = facts.open(PageTarget::None);
-    }
-    line.row(cols).into_iter().take(rows as usize).collect()
+    facts.marks_then(facts.rest_line(), cols).into_iter().take(rows as usize).collect()
 }
 
 /// Draws a card in the group's cells `(x, y, w, h)` (the border is the
@@ -666,7 +784,7 @@ pub fn draw_cells(card: &GroupCard, (x, y, w, h): (i32, i32, i32, i32), buf: &mu
     if solid {
         paint::fill(buf, x + 1, y + 1, w - 2, h - 2, Style::default().bg(PANEL), clip);
     }
-    let top = y + card.first_row(h);
+    let top = y + 1;
     for (i, row) in card.rows.iter().enumerate() {
         let (mut cx, cy) = (x + pad(w), top + i as i32);
         let edge = cy >= y + h - 1;
@@ -691,20 +809,27 @@ pub struct Shelf {
     pub agents: usize,
 }
 
+/// Every box by its id.
+type ById<'a> = HashMap<&'a str, &'a Node>;
+
 impl App {
+    fn by_id(&self) -> ById<'_> {
+        self.doc.nodes.iter().map(|n| (n.id.as_str(), n)).collect()
+    }
+
     /// When a box was used last, as far as anything recorded it.
-    fn last_use(&self, node: &Node) -> Option<u64> {
-        let agent = self.agent_finished(node);
+    fn last_use(&self, node: &Node, by_id: &ById) -> Option<u64> {
+        let agent = self.agent_finished(node, by_id);
         let run = self.passive_view(node).map(|v| v.last_run_ms).filter(|ms| *ms > 0);
         node.last_used_ms.max(agent).max(run)
     }
 
     /// When a subagent box's subagent ended.
-    fn agent_finished(&self, node: &Node) -> Option<u64> {
+    fn agent_finished(&self, node: &Node, by_id: &ById) -> Option<u64> {
         if node.kind != NodeKind::Agent {
             return None;
         }
-        self.summary(node)?.agents.iter().find(|a| Some(&a.key) == node.agent_key.as_ref())?.finished_ms
+        self.summary_by(node, |id| by_id.get(id).copied())?.agents.iter().find(|a| Some(&a.key) == node.agent_key.as_ref())?.finished_ms
     }
 
     /// The groups that rest at `now`, with when they were used last: nothing
@@ -712,6 +837,11 @@ impl App {
     /// [`REST_AFTER_MS`]. A box that needs you does not end the rest; it is
     /// drawn all the same.
     pub fn resting_groups(&self, now: u64) -> HashMap<String, u64> {
+        self.resting_among(&self.doc.groups_by_node(), now)
+    }
+
+    /// [`App::resting_groups`] with the group of every box (`Doc::groups_by_node`).
+    fn resting_among(&self, by_node: &HashMap<&str, &Group>, now: u64) -> HashMap<String, u64> {
         if self.demo || self.doc.groups.is_empty() {
             return HashMap::new();
         }
@@ -723,11 +853,16 @@ impl App {
                 *last = (*last).max(at);
             }
         };
-        let by_node = self.doc.groups_by_node();
+        // (First each group's own boxes: there are many, and few groups.)
+        let (by_id, mut own) = (self.by_id(), HashMap::<&str, (&Group, u64)>::new());
         for node in &self.doc.nodes {
-            if let (Some(group), Some(at)) = (by_node.get(node.id.as_str()), self.last_use(node)) {
-                count(group, at);
+            if let (Some(group), Some(at)) = (by_node.get(node.id.as_str()), self.last_use(node, &by_id)) {
+                let last = own.entry(&group.id).or_insert((group, at));
+                last.1 = last.1.max(at);
             }
+        }
+        for (group, at) in own.into_values() {
+            count(group, at);
         }
         for page in self.works.page.iter().flat_map(|p| &p.factories) {
             if let Some(group) = self.doc.group(&page.group).filter(|_| page.last_activity_ms > 0) {
@@ -744,7 +879,7 @@ impl App {
         for node in &self.doc.nodes {
             let Some(group) = by_node.get(node.id.as_str()) else { continue };
             let around = self.with_groups_around(group);
-            if around.iter().any(|g| resting.contains_key(&g.id)) && (self.owned_alive(&node.id) || matches!(self.node_status(node), Status::Working | Status::Running | Status::Preparing | Status::Resuming | Status::External)) {
+            if around.iter().any(|g| resting.contains_key(&g.id)) && (self.owned_alive(&node.id) || matches!(self.node_status_by(node, |id| by_id.get(id).copied()), Status::Working | Status::Running | Status::Preparing | Status::Resuming | Status::External)) {
                 for g in around {
                     resting.remove(&g.id);
                 }
@@ -782,14 +917,15 @@ impl App {
         if level == Level::Near || self.doc.groups.is_empty() {
             return Vec::new();
         }
-        let resting = self.resting_groups(now);
+        let by_node = self.doc.groups_by_node();
+        let resting = self.resting_among(&by_node, now);
         let framed = self.framed_groups();
         let offset = self.drag_offset();
         let (_, dragged) = crate::ui_canvas::dragged(self);
         let area = self.layout.canvas;
         // The boxes each card stands for.
         let mut boxes: HashMap<&str, Vec<&Node>> = HashMap::new();
-        let by_node = self.doc.groups_by_node();
+        let by_id = self.by_id();
         for node in &self.doc.nodes {
             let Some(own) = by_node.get(node.id.as_str()) else { continue };
             let group = if level == Level::Middle { self.factory_around(own).unwrap_or(own) } else { own };
@@ -797,35 +933,70 @@ impl App {
         }
         let mut groups: Vec<&Group> = self.doc.groups.iter().filter(|g| !framed.contains(&g.id)).collect();
         groups.sort_by_key(|g| std::cmp::Reverse((g.w as i64) * (g.h as i64)));
-        let mut out = Vec::new();
+        let gpu = self.render_mode == RenderMode::Gpu;
+        let mut out: Vec<GroupCard> = Vec::new();
+        // Marks that the title of a group in it covers, with the name of the group they are of, by the id of the one that covers them.
+        let mut carried: Vec<(String, Vec<(String, Style)>)> = Vec::new();
         for group in groups {
             let (x, y, w, h) = self.group_screen(group);
             if x + w < area.x as i32 || x > area.right() as i32 || y + h < area.y as i32 || y > area.bottom() as i32 {
                 continue;
             }
             let own = group.rect();
-            let holds = || self.doc.groups.iter().any(|g| g.id != group.id && g.rect() != own && own.contains_rect(&g.rect()));
+            let holds = |g: &Group| g.id != group.id && g.rect() != own && own.contains_rect(&g.rect());
             let kind = match level {
-                Level::Far if holds() => CardKind::Outline,
+                Level::Far if self.doc.groups.iter().any(holds) => CardKind::Outline,
                 Level::Far => CardKind::Tile,
                 _ if resting.contains_key(&group.id) => CardKind::Resting,
                 _ if self.is_factory(&group.id) => CardKind::Frame,
                 _ => continue,
             };
-            let mut facts = self.facts_of(group, boxes.remove(group.id.as_str()).unwrap_or_default().into_iter(), now);
+            let mut facts = self.facts_of(group, boxes.remove(group.id.as_str()).unwrap_or_default().into_iter(), &by_id, now);
             facts.rest = resting.get(&group.id).map(|last| canvas_model::visual::unused_text(*last, now));
+            if level == Level::Middle && facts.page.is_some() {
+                let shown_here = |g: &&Group| framed.contains(&g.id) && self.factory_around(g).is_some_and(|f| f.id == group.id);
+                facts.inner = self.doc.groups.iter().filter(shown_here).filter_map(|g| self.factory_of(&g.id)).collect();
+            }
+            let rect = WRect::from(own);
             // (Two rows high there is no inside: one row stands on the bottom edge.)
             let (cols, rows) = ((w - 2 * pad(w)).max(0) as u16, (h - 2).max(1) as u16);
+            let scale = self.scale_f();
             let rows = match kind {
+                CardKind::Outline => Vec::new(),
+                _ if gpu && !row_fits(rect.w * scale, rect.h * scale) => Vec::new(),
                 CardKind::Tile => tile_rows(&facts, cols, rows),
                 CardKind::Frame => frame_rows(&facts, cols, rows),
-                CardKind::Outline => outline_rows(&facts, cols, rows),
                 CardKind::Resting => resting_rows(&facts, cols, rows),
             };
-            let rect = WRect::from(own);
-            out.push(GroupCard { group: group.id.clone(), kind, rect: if dragged.contains(&group.id) { rect.offset(offset) } else { rect }, rows });
+            let mut card = GroupCard { group: group.id.clone(), kind, rect: if dragged.contains(&group.id) { rect.offset(offset) } else { rect }, rows, badge: Vec::new() };
+            if card.rows.is_empty() {
+                // A group drawn later on this title row covers it from there on.
+                let cover = self.title_cover(group).filter(|_| level == Level::Far);
+                let clear = cover.map_or(w - 4, |(_, left)| left - x - 3);
+                let name = text_width(&group.name) as i32 + 9;
+                card.badge = badge(&facts, kind == CardKind::Outline, (clear - name).max(0) as usize);
+                let width = card.badge.iter().map(|(t, _)| text_width(t)).sum::<usize>() as i32;
+                if let Some((cover, _)) = cover.filter(|_| width > clear.max(0)) {
+                    let whose = (format!("{} ", paint::truncate(&clean(&group.name), 16)), fg(TEXT));
+                    let marks = std::iter::once(whose).chain(card.badge.drain(..)).chain([(" │ ".to_owned(), fg(MUTED))]);
+                    carried.push((cover.id.clone(), marks.collect()));
+                }
+            }
+            // What it covers of the groups around it stands before its own.
+            let before: Vec<(String, Style)> = carried.iter().filter(|(to, _)| *to == group.id).flat_map(|(_, marks)| marks.clone()).collect();
+            card.badge.splice(0..0, before);
+            out.push(card);
         }
         out
+    }
+
+    /// The first group in `group` that starts on its title row and is drawn
+    /// over it (*Group selection* gives both the same edges), and its left cell.
+    fn title_cover(&self, group: &Group) -> Option<(&Group, i32)> {
+        let (own, (_, top, ..)) = (group.rect(), self.group_screen(group));
+        let same_row = |g: &Group| if self.render_mode == RenderMode::Gpu { (g.y - group.y) as f32 * self.scale_f() < 1.0 } else { self.group_screen(g).1 == top };
+        let inside = self.doc.groups.iter().filter(|g| g.id != group.id && g.rect() != own && own.contains_rect(&g.rect()) && same_row(g));
+        inside.map(|g| (g, self.group_screen(g).0)).min_by_key(|(g, left)| (*left, std::cmp::Reverse(g.w as i64 * g.h as i64)))
     }
 
     /// What a click at a cell does when a row of a tile or frame is there
@@ -833,7 +1004,7 @@ impl App {
     pub fn card_row_at(&self, x: u16, y: u16) -> Option<Action> {
         let CanvasHit::GroupBody(id) = self.canvas_hit(x, y) else { return None };
         let card = self.cards(self.visual_now()).into_iter().find(|c| c.group == id)?;
-        let (left, top, w, h) = self.group_screen(self.doc.group(&id)?);
+        let (left, top, w, _) = self.group_screen(self.doc.group(&id)?);
         let (right, down) = if self.render_mode == RenderMode::Gpu {
             // Rows are painted from the group's own edge, between cells too.
             let ((px, py), (gx, gy)) = (self.point_in(x, y), self.to_screen_f(card.rect.x, card.rect.y));
@@ -841,7 +1012,7 @@ impl App {
         } else {
             (x as i32 - left, y as i32 - top)
         };
-        let row = card.row_at(down, h)?;
+        let row = card.row_at(down)?;
         // Beside a row's text is the tile.
         let at = usize::try_from(right - pad(w)).ok()?;
         row.action.clone().filter(|_| at < row.width())
@@ -851,26 +1022,30 @@ impl App {
     /// it) and, for a factory, its page.
     pub fn group_facts(&self, group: &Group, now: u64) -> Facts<'_> {
         let groups = self.doc.groups_by_node();
-        self.facts_of(group, self.doc.nodes.iter().filter(|n| groups.get(n.id.as_str()).is_some_and(|g| g.id == group.id)), now)
+        self.facts_of(group, self.doc.nodes.iter().filter(|n| groups.get(n.id.as_str()).is_some_and(|g| g.id == group.id)), &self.by_id(), now)
     }
 
-    fn facts_of<'a>(&'a self, group: &Group, boxes: impl Iterator<Item = &'a Node>, now: u64) -> Facts<'a> {
+    fn facts_of<'a>(&'a self, group: &Group, boxes: impl Iterator<Item = &'a Node>, by_id: &ById, now: u64) -> Facts<'a> {
+        let blind = matches!(condition(self), Condition::Waiting | Condition::Offline { .. });
         let mut facts = Facts {
             page: self.factory_of(&group.id),
             now: self.works.service_now(),
-            connected: self.connected && (self.demo || crate::works::data::is_now(self)),
+            connected: self.connected && !blind && (self.demo || crate::works::data::is_now(self)),
             sent_ms: self.works.page.as_ref().map_or(0, |p| p.sent_ms),
+            blind,
             ..Facts::default()
         };
         facts.shelf.runs = facts.page.map_or(0, |p| p.finished_total as usize);
         for node in boxes {
             // Without a time nobody knows that it ended long ago: it stays a row.
-            if self.agent_finished(node).is_some_and(|at| now.checked_sub(at).is_some_and(|ago| ago >= SHELF_AFTER_MS)) {
+            if self.agent_finished(node, by_id).is_some_and(|at| now.checked_sub(at).is_some_and(|ago| ago >= SHELF_AFTER_MS)) {
                 facts.shelf.agents += 1;
                 continue;
             }
             facts.passive += usize::from(node.kind == NodeKind::Session && node.passive.is_some());
-            facts.boxes.push(BoxFact { id: node.id.clone(), name: node.name.clone(), status: self.node_status(node), looping: self.node_loop(node).is_some() });
+            let status = self.node_status_by(node, |id| by_id.get(id).copied());
+            facts.lost += usize::from(node.kind != NodeKind::Agent && status == Status::Unknown);
+            facts.boxes.push(BoxFact { id: node.id.clone(), name: node.name.clone(), status, looping: self.node_loop(node).is_some() });
         }
         facts
     }
@@ -999,7 +1174,8 @@ mod tests {
         // A low tile: the calm line goes first, what needs you never.
         assert_eq!(texts(&tile_rows(&f, 30, 1)), ["↻ 2 looping"]);
         assert_eq!(texts(&tile_rows(&f, 6, 1)), ["↻2"]);
-        assert_eq!(texts(&outline_rows(&f, 30, 1)), ["3 boxes · ↻ 2 looping"]);
+        let title = |f: &Facts, cols| badge(f, true, cols).into_iter().map(|(t, _)| t).collect::<String>();
+        assert_eq!((title(&f, 30), title(&f, 0)), ("↻ 2 looping".to_owned(), "↻2".to_owned()));
         f.boxes.push(boxed("d", Status::Waiting));
         assert_eq!(texts(&tile_rows(&f, 30, 2)), ["◆ 1 needs you", "↻ 2 looping"]);
         // A factory's own loops say more; without them, or with old status, the boxes do.
@@ -1018,6 +1194,16 @@ mod tests {
         page.needs = vec![NeedView { id: "n".into(), node: "a".into(), ..Default::default() }];
         let f = Facts { boxes: vec![boxed("a", Status::Waiting), boxed("b", Status::Waiting)], ..facts(&page) };
         assert_eq!(f.needs(), 2);
+    }
+
+    #[test]
+    fn todos_that_cannot_be_read_show_at_every_size() {
+        let page = FactoryPage { needs_total: 0, todos_unknown: true, ..paint_app() };
+        let f = facts(&page);
+        assert_eq!(texts(&tile_rows(&f, 40, 9))[0], TODOS_UNKNOWN);
+        assert_eq!(texts(&tile_rows(&f, 40, 1)), [TODOS_UNKNOWN]);
+        assert_eq!(texts(&tile_rows(&f, 6, 1)), ["?"]);
+        assert!(texts(&frame_rows(&f, 60, 9))[0].starts_with(TODOS_UNKNOWN));
     }
 
     #[test]
@@ -1193,6 +1379,28 @@ mod tests {
         let cards = app.cards(WEEKS);
         assert_eq!((cards[0].group.as_str(), cards[0].kind), ("g", CardKind::Resting));
         assert_eq!(texts(&cards[0].rows), ["◆ 1 needs you · z resting · 3 boxes · unused 7d"]);
+    }
+
+    /// The boxes of a resting group are not drawn: its row says which failed or were interrupted.
+    #[test]
+    fn a_resting_group_says_what_failed() {
+        let (mut app, _sent) = used(REST_AFTER_MS);
+        app.terms.insert("p".into(), crate::protocol::TermInfo { id: "p".into(), alive: false, exit_code: Some(1), ..Default::default() });
+        app.sessions.insert("o".into(), crate::protocol::SessionSummary { live: false, activity: crate::protocol::Activity::Working, ..summary("o") });
+        assert_eq!(["p", "o"].map(|id| app.node_status(app.doc.node(id).unwrap())), [Status::Failed, Status::Interrupted]);
+        let cards = app.cards(WEEKS);
+        assert_eq!((cards[0].group.as_str(), cards[0].kind), ("g", CardKind::Resting));
+        let row = cards[0].rows[0].text();
+        assert!(row.contains("✗ 1 failed") && row.contains("↯ 1 interrupted") && row.contains("z resting"), "{row}");
+    }
+
+    #[test]
+    fn unknown_and_elsewhere_are_not_quiet() {
+        let words = [Status::Unknown, Status::External, Status::Idle].map(|s| (box_state(s).0, box_state(s).1));
+        assert_eq!(words, [("?", "not known"), ("↗", "open elsewhere"), ("○", "quiet")]);
+        let f = Facts { boxes: vec![boxed("a", Status::Unknown), boxed("b", Status::External)], ..Default::default() };
+        let rows = texts(&tile_rows(&f, 60, 6)).join("\n");
+        assert!(rows.contains("↗ 1 open elsewhere") && rows.contains("? 1 not known") && !rows.contains("nothing needs you"), "{rows}");
     }
 
     #[test]

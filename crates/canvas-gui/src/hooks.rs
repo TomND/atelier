@@ -125,7 +125,7 @@ pub fn tree(app: &canvas_core::app::App, view: &View, chrome: &Buffer) -> Value 
             // Near, middle or far, and whether it is locked there.
             "level": app.canvas_level().word(),
             "locked": app.level_lock().is_some(),
-            "cards": model.cards.iter().map(|c| json!({ "group": c.group, "kind": format!("{:?}", c.kind), "rect": screen(c.rect), "rows": c.rows.iter().map(|r| r.text()).collect::<Vec<_>>() })).collect::<Vec<_>>(),
+            "cards": model.cards.iter().map(|c| json!({ "group": c.group, "kind": format!("{:?}", c.kind), "rect": screen(c.rect), "badge": c.badge_text(), "rows": c.rows.iter().map(|r| r.text()).collect::<Vec<_>>() })).collect::<Vec<_>>(),
             "origin": [model.origin.0, model.origin.1],
             // `level`: the drawing layer (a box overlapping an earlier one is drawn above it).
             "boxes": model.boxes.iter().zip(&levels).map(|(b, level)| json!({

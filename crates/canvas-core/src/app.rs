@@ -1649,12 +1649,18 @@ impl App {
     /// History summary of a session box (its agent's session), or of a
     /// subagent box's parent.
     pub fn summary(&self, node: &Node) -> Option<&SessionSummary> {
+        self.summary_by(node, |id| self.doc.node(id))
+    }
+
+    /// [`App::summary`] with the boxes found by `find`: a pass over all of them
+    /// brings a map, so that a subagent's session is not searched for each.
+    pub(crate) fn summary_by<'a>(&self, node: &Node, find: impl Fn(&str) -> Option<&'a Node>) -> Option<&SessionSummary> {
         match node.kind {
             NodeKind::Session => self.sessions.get(native_id(node)),
             NodeKind::Agent => {
                 let parent = node.parent.as_deref()?;
                 // Usually the parent box id is its session id (one hash lookup per box).
-                self.sessions.get(parent).or_else(|| self.doc.node(parent).map(native_id).filter(|n| *n != parent).and_then(|n| self.sessions.get(n)))
+                self.sessions.get(parent).or_else(|| find(parent).map(native_id).filter(|n| *n != parent).and_then(|n| self.sessions.get(n)))
             }
             NodeKind::Automation => None,
         }
@@ -1693,6 +1699,11 @@ impl App {
     }
 
     pub fn node_status(&self, node: &Node) -> Status {
+        self.node_status_by(node, |id| self.doc.node(id))
+    }
+
+    /// [`App::node_status`] with the boxes found by `find` ([`App::summary_by`]).
+    pub(crate) fn node_status_by<'a>(&self, node: &Node, find: impl Fn(&str) -> Option<&'a Node>) -> Status {
         let now = now_ms();
         match node.kind {
             NodeKind::Session if node.is_canvas_agent() => self.canvas_agent_status(node),
@@ -1731,7 +1742,7 @@ impl App {
             },
             NodeKind::Agent => {
                 let parent = node.parent.as_deref().unwrap_or_default();
-                let summary = self.summary(node);
+                let summary = self.summary_by(node, find);
                 let running = self.owned_alive(parent) || summary.is_some_and(|s| s.live);
                 match summary.and_then(|s| s.agents.iter().find(|a| Some(&a.key) == node.agent_key.as_ref())) {
                     Some(agent) => status::agent_status(agent.status, agent.finished_ms, running, now),
