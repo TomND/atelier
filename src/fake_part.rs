@@ -25,6 +25,11 @@ pub fn play(log: &Path) -> Result<()> {
     if let ("maker", Some(parent)) = (role.as_str(), task["parent"].as_str()) {
         append(&known, parent)?;
     }
+    // A test holds the work here while it changes something beside it.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while role == "maker" && log.join("hold").exists() && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     let report = match role.as_str() {
         "planner" => plan(&known, task["text"].as_str().unwrap_or_default(), prompt.contains("`merge`"))?,
         "checker" => json!({ "result": "done", "verdict": true, "line": "It does what the step asks.", "proof": [{ "kind": "test", "target": "the stand-in looked at it" }], "hint": { "undo": true } }),

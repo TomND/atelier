@@ -34,7 +34,6 @@ const MB: u64 = 1 << 20;
 /// A fault of the product that its owner knows and has not corrected yet. The
 /// month goes around it, and at its end it must still happen: if not, take it
 /// out of the list, and the month takes no way around it any more.
-#[allow(dead_code)] // The list is empty now.
 struct Fault {
     name: &'static str,
     /// What to do to see it.
@@ -47,7 +46,14 @@ struct Fault {
     happens: fn(&Room, &mut Window, &mut Seen, &mut Time) -> bool,
 }
 
-const FAULTS: &[Fault] = &[];
+const FAULTS: &[Fault] = &[Fault {
+    name: "a watcher proposes the same thing again while its proposal waits",
+    sequence: "one open line in requests.md of the todo-bot, and nobody answers: each run of the loop makes one more equal proposal",
+    owner: "the todo book of the factories (works/book.rs, add_steps)",
+    told: "2026-12-22 18:30",
+    around: "the person says yes to each of them, so a line is done twice",
+    happens: same_proposal,
+}];
 
 /// Faults that were here and are corrected: at its end the month does the
 /// same again, and they must not come back.
@@ -140,7 +146,18 @@ fn work(window: &mut Window, seen: &mut Seen) {
             } else if need.title.ends_with(NO_STEP) {
                 *seen.no_step.entry(need.title.clone()).or_default() += 1;
             }
-            seen.questions.insert(need.title.clone());
+            // The person mended factory.yaml while the work ran: nobody can say who changed the rules,
+            // so its result is a question. For the only step of a request that is its verdict.
+            let rules = seen.events.contains_key("rules") && need.reason.contains("it changes the rules");
+            if let Some(title) = need.title.strip_suffix(": is this right?").filter(|title| seen.told.iter().any(|(_, told)| told == title)) {
+                println!("    a question for the result of {title:?}: {:?}", need.reason);
+                if rules && need.reason.contains("the only step of your request") {
+                    seen.judged.entry(title.to_owned()).or_default().insert(need.id.clone());
+                }
+            }
+            if !rules {
+                seen.questions.insert(need.title.clone());
+            }
             if need.kind == NeedKind::Review {
                 if factory.group == "todo-bot" && seen.told.iter().any(|(_, title)| *title == need.title) {
                     println!("    a step has its own review: {}", steps_of(&seen.home, &factory.id, &need.todo));
@@ -251,6 +268,61 @@ fn same_number(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut Tim
     panic!("the two factories never planned with the same number");
 }
 
+/// One open line, and nobody is there to accept it.
+fn same_proposal(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut Time) -> bool {
+    let end = Instant::now() + Duration::from_secs(300);
+    while !is_idle(window) {
+        assert!(Instant::now() < end, "it does not come to rest: {}", serde_json::to_string_pretty(&window.page).unwrap());
+        work(window, seen);
+    }
+    let line = "a line that waits for a yes";
+    let file = room.folder("todo-bot").join("requests.md");
+    std::fs::write(&file, format!("{}- [ ] {line}\n", std::fs::read_to_string(&file).unwrap())).unwrap();
+    let key = room.key("todo-bot");
+    let looks = || room.starts().iter().filter(|start| start.factory == key && start.role == "loop").count();
+    for _ in 0..3 {
+        let before = looks();
+        time.sleep(31 * MIN);
+        window.until("one more look at the file", |_| (looks() > before).then_some(()));
+        // Its report is read, and the page shows what came of it.
+        let end = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < end {
+            window.take();
+        }
+    }
+    let count = window.page.factories.iter().flat_map(|one| &one.needs).filter(|need| need.kind == NeedKind::Proposal && need.title == line).count();
+    println!("    {count} equal proposals after 3 looks");
+    assert!(count > 0, "no proposal: {}", serde_json::to_string_pretty(&window.page).unwrap());
+    count > 1
+}
+
+/// A person writes in factory.yaml while the only step of a request runs: one
+/// question says so, and its answer is the verdict of the request.
+fn rules_while_it_runs(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut Time) {
+    time.sleep(2 * HOUR);
+    let title = "a request while the rules change";
+    let (hold, file) = (room.clock().with_file_name("log").join("hold"), room.folder("todo-bot").join(".canvas").join("factory.yaml"));
+    std::fs::write(&hold, "").unwrap();
+    let (before, key) = (room.starts().len(), room.key("todo-bot"));
+    window.tell("todo-bot", title);
+    seen.told.push(("todo-bot", title.into()));
+    window.until("the work of the request", |_| room.starts()[before..].iter().any(|start| start.factory == key && start.role == "maker").then_some(()));
+    let old = std::fs::read(&file).unwrap();
+    std::fs::write(&file, [old.as_slice(), b"\n# A person was here.\n"].concat()).unwrap();
+    seen.events.insert("rules", usize::MAX - 1);
+    std::fs::remove_file(hold).unwrap();
+    let end = Instant::now() + Duration::from_secs(120);
+    while !(seen.judged.contains_key(title) && is_idle(window)) {
+        assert!(Instant::now() < end, "no end: {}", serde_json::to_string_pretty(&window.page).unwrap());
+        work(window, seen);
+    }
+    // Not also ready for a second verdict.
+    assert_eq!(seen.judged[title].len(), 1, "{:?}", seen.judged[title]);
+    assert!(seen.judged[title].iter().all(|id| id.starts_with('q')), "it was no question: {:?}", seen.judged[title]);
+    println!("    the rules changed while it ran: one question, and it was the verdict");
+    std::fs::write(&file, old).unwrap();
+}
+
 /// More requests at once than one plan has steps.
 fn full_plan(_: &Room, window: &mut Window, seen: &mut Seen, time: &mut Time) -> bool {
     time.sleep(2 * HOUR);
@@ -305,6 +377,9 @@ fn damage(room: &Room, seen: &mut Seen, day: usize) -> Option<(PathBuf, Vec<u8>)
     std::fs::write(&path, [&old[..old.len() / 2], b"\xff\xfe\x00"].concat()).unwrap();
     println!("    damaged: {}", path.display());
     seen.events.insert("damage", day);
+    if day % 5 == 2 {
+        seen.events.insert("rules", day);
+    }
     // The service has the version before of its own files; a person mends the others.
     matches!(day % 5, 2 | 4).then_some((path, old))
 }
@@ -514,6 +589,9 @@ fn life(days: usize, hard: bool) {
     }
     assert_eq!(seen.digests.len(), days, "one digest a day");
 
+    if hard {
+        rules_while_it_runs(&room, &mut window, &mut seen, &mut time);
+    }
     for (name, again) in CORRECTED.iter().filter(|_| hard) {
         assert!(!again(&room, &mut window, &mut seen, &mut time), "it is back: {name}");
         println!("corrected, and tried again: {name}");
