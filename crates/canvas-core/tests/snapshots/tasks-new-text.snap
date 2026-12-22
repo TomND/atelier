@@ -1,0 +1,80 @@
+# tasks-new-text (120x40 cells)
+## cells (the TUI screen)
+ ◆ Atelier   ◫  ✎  ☑  ◈    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   ?   ⏻ Quit                3 sessions
+    ☑ TASKS                      │▌1  2  3  4 Sources 1                 │┌─────────────────────────────────────────────┐
+▌☑  / filter        all types ▾  │                                      ││ ▦ Canvas App · WI   ≡                       │
+          ╭─ Ticket 41 has a new text ───────────────────────────────────────────────────────────────────────╮         │
+ ◷  NEEDS │                                                                                                  │         │
+     ◇ WI-│  THE TICKET NOW · by sam                                                                         │         │
+ ⧉   ◇ DEC│  Paint the door, and the wall                                                                    │         │
+     ◎ WI-│                                                                                                  │         │
+ ⌁        │  The door is still grey.                                                                         │         │
+    READY │                                                                                                  │         │
+ ✦   ✱ DEC│  The wall too:                                                                                   │         │
+     ✚ DEC│                                                                                                  │         │
+ ◈   ¶ WI-│  - the left side                                                                                 │         │
+          │  - the right side                                                                                │         │
+ ⇄  CLAIME│                                                                                                  │         │
+     ◫ Bui│  WHAT WI-009 KEEPS                                                                               │ · Inta… │
+ ≡     ✚ W│  Let me see the work of every group in one place                                                 │ckets, … │
+     ◫ Rev│                                                                                                  │ now     │
+ ✉     ✚ W│  (no text)                                                                                       │t        │
+          │                                                                                                  │its new… │
+    BOARDS│                                                                                                  │         │
+     ▦ Can│                                                                                                  │         │
+     ▦ Dec│                                                                                                  │         │
+       └ P│                                                                                                  │         │
+     + New│                                                                                                  │         │
+          │                                                                                                  │         │
+          │                                                                                                  │         │
+          │                                                                                                  │         │
+          │                                                                                                  │         │
+          │                                                                                                  │         │
+          │                                                                                                  │         │
+          │                                                                                                  │         │
+          │                                                                                                  │         │
+          │                                                                                                  │         │
+          │  Agents read the new text only when you take it.                                                 │         │
+          │   Take the new text    Keep the accepted text    Close                                           │         │
+          ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯         │
+                                 │                                      ││                                             │
+                                 │  C connect · K check now · B send b… │└─────────────────────────────────────────────┘
+ Ctrl+1 Canvas · Ctrl+2 Notebook · Ctrl+3 Tasks · Ctrl+4 Factory · Alt+, back · Alt+. forward · Ctrl+P go to · F6 focu…
+## gpu view model
+view cursor=none modal=10,3 100x34 banner=None
+canvas none
+## gpu overlay at 10,3
+╭─ Ticket 41 has a new text ───────────────────────────────────────────────────────────────────────╮
+│                                                                                                  │
+│  THE TICKET NOW · by sam                                                                         │
+│  Paint the door, and the wall                                                                    │
+│                                                                                                  │
+│  The door is still grey.                                                                         │
+│                                                                                                  │
+│  The wall too:                                                                                   │
+│                                                                                                  │
+│  - the left side                                                                                 │
+│  - the right side                                                                                │
+│                                                                                                  │
+│  WHAT WI-009 KEEPS                                                                               │
+│  Let me see the work of every group in one place                                                 │
+│                                                                                                  │
+│  (no text)                                                                                       │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│                                                                                                  │
+│  Agents read the new text only when you take it.                                                 │
+│   Take the new text    Keep the accepted text    Close                                           │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯

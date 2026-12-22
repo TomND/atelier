@@ -430,7 +430,7 @@ fn a_new_text_is_taken_or_kept_for_the_words_that_showed() {
     receive_one(&mut rig);
     assert!(rig.app.modals.is_empty(), "a late answer opens nothing");
     run(&mut rig.app, Action::Show(View::People));
-    assert!(text(&render(&mut rig.app, W, 50)).contains("≠ new text at the source"));
+    assert!(text(&render(&mut rig.app, W, 50)).contains("≠ new text"));
     run(&mut rig.app, Action::Select(id.clone()));
     let details = detail_text(&mut rig);
     assert!(details.contains("≠ The ticket has a new text") && details.contains("Look at the new text…") && !details.contains("New words"), "{details}");

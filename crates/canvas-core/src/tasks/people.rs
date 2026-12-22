@@ -165,14 +165,10 @@ pub(super) fn lines(app: &App, width: usize) -> Vec<Line> {
                 let marks = todo.priority.marks();
                 let goal = if todo.level == Level::Goal { "◎ " } else { "" };
                 out.push(Line::row(Pick::Todo(id.clone()), vec![text(pad, fg(TEXT)), text(state, style), text(format!("{goal}{}", todo.title), title)]).right(marks.to_owned()));
-                let mut about = Vec::new();
-                for note in sources::notes(app, todo) {
-                    about.push(text(format!("{note}  "), fg(ATTENTION)));
-                }
-                about.extend(views::asked_by(app, todo).map(|who| text(who, fg(MUTED))));
-                if !about.is_empty() {
-                    about.insert(0, text(" ".repeat(indent), fg(MUTED)));
-                    out.push(Line::row(Pick::Todo(id), about));
+                let notes = sources::notes(app, todo);
+                let notes = (!notes.is_empty()).then(|| text(notes.join(" · "), fg(ATTENTION)));
+                for about in notes.into_iter().chain(views::asked_by(app, todo).map(|who| text(who, fg(MUTED)))) {
+                    out.push(Line::row(Pick::Todo(id.clone()), vec![text(" ".repeat(indent), fg(MUTED)), about]));
                 }
             }
         }

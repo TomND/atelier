@@ -137,7 +137,7 @@ pub(super) fn lines(app: &App, width: usize) -> Vec<Line> {
     }
     out.push(views::buttons(1, vec![button("Connect…", Action::ConnectSource)]));
     out.push(Line::default());
-    out.push(Line::of(vec![text(" C connect · K check now · B send back · S sort · Enter tickets, or answer · U use a ticket · N its new text", fg(MUTED))]));
+    views::words(&mut out, 1, wide, "C connect · K check now · B send back · S sort · Enter tickets, or answer · U use a ticket · N its new text", fg(MUTED));
     out
 }
 
@@ -178,7 +178,7 @@ pub(super) fn asks_of<'a>(app: &'a App, todo: &str) -> impl Iterator<Item = &'a 
 pub(super) fn notes(app: &App, todo: &Todo) -> Vec<&'static str> {
     let Some(origin) = &todo.origin else { return Vec::new() };
     let asked = asks_of(app, &todo.id).next().is_some();
-    [(asked, "◆ a question for you"), (origin.new_text, "≠ new text at the source"), (origin.missing, "? missing at the source")].into_iter().filter(|(on, _)| *on).map(|(_, words)| words).collect()
+    [(asked, "◆ a question for you"), (origin.new_text, "≠ new text"), (origin.missing, "? missing there")].into_iter().filter(|(on, _)| *on).map(|(_, words)| words).collect()
 }
 
 /// The source of a todo's ticket, as windows know it.
