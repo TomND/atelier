@@ -7,6 +7,7 @@ mod factory_preview;
 mod fake_copilot;
 mod fake_gh;
 mod fake_issues;
+mod fake_part;
 mod fake_worker;
 mod golden;
 mod gui_bench;

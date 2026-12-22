@@ -544,6 +544,13 @@ impl Store {
     }
 }
 
+/// The group of the factory whose worker published it. A worker is no box of
+/// the canvas, so it names its factory; a session of the canvas cannot.
+fn own_group(s: &Submission, routing: &Routing, context: &Context) -> Option<String> {
+    let worker = !s.factory.is_empty() && !s.source.is_empty() && s.passive.is_empty() && !routing.members.contains_key(&s.source);
+    context.factories.iter().find(|(_, key)| worker && **key == s.factory).map(|(group, _)| group.clone())
+}
+
 /// The stored form of a checked submission: its source resolved through the
 /// canvas's routing (the box's name and group when it is on the canvas).
 fn stored_report(s: &Submission, routing: &Routing, context: &Context, now: u64) -> Report {
@@ -555,6 +562,8 @@ fn stored_report(s: &Submission, routing: &Routing, context: &Context, now: u64)
         (spec.name.clone(), "passive", spec.group.clone())
     } else if let Some(spec) = (!s.source.is_empty()).then(|| routing.passive_by_session(&s.source)).flatten() {
         (spec.name.clone(), "passive", spec.group.clone())
+    } else if let Some(group) = own_group(s, routing, context) {
+        (fallback(&format!("run {}", s.source)), "session", group)
     } else if !s.source.is_empty() {
         let name = routing.names.get(&s.source).cloned().unwrap_or_else(|| fallback(&format!("session {}", s.source.chars().take(8).collect::<String>())));
         (name, if s.passive.is_empty() { "session" } else { "passive" }, routing.members.get(&s.source).cloned().unwrap_or_default())
@@ -829,7 +838,7 @@ pub fn publish(home: &Path, args: PublishArgs, who: &Identity, wait: Duration) -
         thread: args.thread.clone().map(|t| t.trim().to_owned()).unwrap_or_default(),
         work,
         asked: args.asked.clone().map(|a| a.trim().to_owned()).unwrap_or_default(),
-        factory: String::new(),
+        factory: who.factory.clone(),
     };
     submission.validate()?;
     let file = spool(home, &submission)?;
@@ -1155,6 +1164,22 @@ mod tests {
         change(&mut s);
         spool(home, &s).unwrap();
         s.id
+    }
+
+    #[test]
+    fn a_report_of_a_worker_belongs_to_its_factory() {
+        let home = home("worker");
+        let mut store = Store::open(&home, 1_000);
+        let of = |source: &str, factory: &str| spool_with(&home, 1_000, |s| (s.source, s.factory) = (source.into(), factory.into()));
+        let ids = [of("r3", "paint"), of("r3", "unknown"), of("box-1", "other")];
+        let mut context = factory();
+        context.factories.insert("g2".into(), "other".into());
+        let done = store.ingest(&routing(), &context, 1_000);
+        let place = |id: &String| done.stored.iter().find(|r| r.id == *id).map(|r| (r.factory.as_str(), r.group.as_str(), r.source_name.as_str(), r.filed)).unwrap();
+        assert_eq!(place(&ids[0]), ("paint", "g1", "run r3", true));
+        assert_eq!(place(&ids[1]), ("", "", "session r3", false), "a factory that is not connected");
+        assert_eq!(place(&ids[2]), ("paint", "g1", "Fix flaky test", true), "a session belongs to its own group, whatever it says");
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]

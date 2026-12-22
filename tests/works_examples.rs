@@ -1,0 +1,81 @@
+//! The example factories work as they are: `atelier factory check` finds
+//! nothing, and each one comes to a result that a person can judge.
+
+mod factory_room;
+
+use std::process::Command;
+
+use canvas_model::works::LoopWord;
+use factory_room::{EXE, Room, example};
+use serde_json::{Value, json};
+
+const ALL: [&str; 3] = ["software", "todo-bot", "notes-digest"];
+
+#[test]
+fn each_example_has_no_finding() {
+    let room = Room::new(&[]);
+    let mut wrong = Vec::new();
+    for name in ALL {
+        let out = Command::new(EXE).args(["factory", "check"]).arg(example(name)).args(["--format", "json", "--home"]).arg(&room.instance.home).output().unwrap();
+        let found: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{name}: {e}: {}", String::from_utf8_lossy(&out.stderr)));
+        if !out.status.success() || found != json!([]) {
+            wrong.push(format!("{name}: {found}"));
+        }
+        assert!(example(name).join("README.md").is_file());
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn the_software_factory_merges_only_after_a_yes() {
+    let room = Room::new(&["software"]);
+    let mut window = room.start(&[]);
+    window.approve("software");
+    window.tell("software", "The start page shows the version");
+    // Built, reviewed by another run, and then the person is asked.
+    let ask = window.need("software", "the question before the merge", |need| need.choices.iter().any(|one| one == "Start it"));
+    assert!(ask.title.contains("Merge"), "{ask:?}");
+    assert_eq!((room.runs("software", "build"), room.runs("software", "review"), room.runs("software", "merge")), (1, 1, 0), "nothing is merged before a yes");
+    window.answer("software", &ask, "Start it");
+    let ready = window.factory("software", "the result", |page| page.ready.first().cloned());
+    assert_eq!(ready.title, "The start page shows the version");
+    assert_eq!((room.runs("software", "build"), room.runs("software", "review"), room.runs("software", "merge")), (1, 1, 1), "each step once");
+    window.todo(json!({ "op": "verdict", "id": ready.id, "verdict": "good" }));
+    window.factory("software", "the end of the request", |page| (page.ready.is_empty() && page.requests.is_empty() && page.needs.is_empty()).then_some(()));
+}
+
+#[test]
+fn the_todo_bot_does_a_line_and_a_request() {
+    let room = Room::new(&["todo-bot"]);
+    let mut window = room.start(&[]);
+    window.approve("todo-bot");
+    // The loop is due at once and proposes the first line of the file.
+    let line = window.accept_proposal("todo-bot");
+    assert_eq!(line.title, "Write a packing list for a weekend trip into packing.md");
+    window.factory("todo-bot", "the work on the line", |page| page.handled.iter().any(|one| one.text.contains("packing")).then_some(()));
+    let file = std::fs::read_to_string(room.folder("todo-bot").join("requests.md")).unwrap();
+    assert!(file.contains("- [x] Write a packing list"), "{file}");
+    window.tell("todo-bot", "A list of birthdays");
+    let ready = window.factory("todo-bot", "the result", |page| page.ready.first().cloned());
+    assert_eq!((ready.title.as_str(), room.runs("todo-bot", "do")), ("A list of birthdays", 2));
+}
+
+/// No `git` can be found, and the folder is in no repository.
+#[test]
+fn the_digest_needs_no_git() {
+    let room = Room::new(&["notes-digest"]);
+    assert!(room.folder("notes-digest").ancestors().all(|dir| !dir.join(".git").exists()));
+    let path = room.root.join("bin").display().to_string();
+    let mut window = room.start(&[("PATH", path.as_str())]);
+    window.approve("notes-digest");
+    let next = window.factory("notes-digest", "the loop", |page| page.loops.first().cloned());
+    assert!(next.next_ms > 0 && next.last_ms == 0, "it waits for the morning: {next:?}");
+    let key = room.key("notes-digest");
+    window.yes(json!({ "op": "loop", "factory": key, "id": "digest", "act": "run" }));
+    let done = window.factory("notes-digest", "the result of the loop", |page| page.loops.iter().find(|one| one.history.last().is_some_and(|last| last.word == LoopWord::Found)).cloned());
+    assert_eq!(done.last, "1 notes in the digest.");
+    let report = window.until("the report", |window| window.reports.reports.iter().find(|one| one.title == "Notes digest").cloned());
+    assert_eq!((report.factory.as_str(), report.group.as_str(), report.filed), (key.as_str(), "notes-digest", true), "it is in the outbox of its factory");
+    assert_eq!(report.work.loop_id, "digest");
+    window.factory("notes-digest", "the way from the loop to its report", |page| page.loops.iter().any(|one| one.report == report.id).then_some(()));
+}
