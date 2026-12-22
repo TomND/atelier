@@ -617,7 +617,8 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         if asked(&todo.id) || todo.later_ms.is_some_and(|l| l > now) {
             continue;
         }
-        let judged = todo.verdict.is_some();
+        // After "not right" it is in review only with a new result.
+        let judged = todo.verdict.as_ref().is_some_and(|v| v.kind != VerdictKind::NotRight);
         match todo.status {
             Status::Proposed => needs.push((3, todo_need(todo, NeedKind::Proposal, goal))),
             Status::InReview if judged => {}

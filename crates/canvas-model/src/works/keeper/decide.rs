@@ -204,7 +204,7 @@ impl<'a> Core<'a> {
                 // It begins again, with what is known of it, and without the
                 // yes that it had.
                 (rec.settings, rec.aside, rec.hold, rec.not_before_ms) = (known.settings, known.aside, known.hold, known.not_before_ms);
-                (rec.hint, rec.seen, rec.no_step) = (known.hint.unwrap_or_else(unknown_hint), known.seen, known.no_step);
+                (rec.hint, rec.seen, rec.thing, rec.no_step) = (known.hint.unwrap_or_else(unknown_hint), known.seen, known.thing, known.no_step);
             } else if new && !item.made_by.is_empty() {
                 // The Planner or a loop made it, and what it said of it is lost.
                 rec.hint = unknown_hint();
@@ -506,6 +506,7 @@ impl<'a> Core<'a> {
             let more = facts.file.more.budget.get(program).cloned().unwrap_or_default();
             let probe = self.s.budgets.get(program).and_then(|b| b.probe.clone());
             let lost = probe.is_some_and(|run| !self.s.runs.get(&run).is_some_and(|r| r.active()));
+            let runs = self.s.runs.values().filter(|r| r.active() && r.program == program).count() as u32;
             let budget = self.s.budgets.entry(program.to_owned()).or_default();
             if lost {
                 budget.probe = None;
@@ -513,7 +514,7 @@ impl<'a> Core<'a> {
             if let Some(sample) = facts.meters.get(program) {
                 budget.sample(sample.clone());
             }
-            budget.pace(&facts.file.base.budget, &more, self.c);
+            budget.pace(runs, &facts.file.base.budget, &more, self.c);
             let silent = budget.silent_ms(self.c);
             if budget.hold.as_ref().is_some_and(|h| h.why == HoldWhy::Login) {
                 self.alert(&format!("login:{program}"), AlertKind::Login, format!("{program} is not signed in: sign in, and its work goes on"));
