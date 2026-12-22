@@ -32,3 +32,4 @@ pub mod transcript;
 pub mod visual;
 pub mod vm;
 pub mod vscode;
+pub mod works;

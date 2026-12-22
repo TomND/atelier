@@ -1,0 +1,111 @@
+//! Asks: a question only a person answers (design §9).
+
+use serde::{Deserialize, Serialize};
+
+/// Longest title of an ask (characters).
+pub const MAX_ASK_TITLE: usize = 120;
+/// Longest reason (characters).
+pub const MAX_ASK_REASON: usize = 600;
+pub const MAX_ASK_CHOICES: usize = 4;
+
+words! {
+    pub enum AskKind {
+        /// Which one?
+        Decide,
+        /// Yes or no.
+        Approve,
+        /// Something only the person can do.
+        Do,
+    }
+}
+
+data! {
+    /// A new ask. Texts are empty when not set.
+    pub struct NewAsk {
+        /// An open ask with an equal key is the same ask (its `times` grows);
+        /// empty: always a new one.
+        pub key: String,
+        pub kind: AskKind,
+        pub title: String,
+        pub reason: String,
+        pub choices: Vec<String>,
+        /// An index of `choices` (from 0).
+        pub recommended: Option<u8>,
+        /// What happens with no answer.
+        pub no_answer: String,
+        /// The choice the factory may take itself, and how long after it
+        /// asked (0: never); set by the asker, both or none.
+        pub default_choice: Option<u8>,
+        pub default_after_ms: u64,
+        /// The answer can be undone.
+        pub undo: bool,
+        /// What it belongs to: a goal, a todo, a round (ids).
+        pub goal: String,
+        pub todo: String,
+        pub round: String,
+        /// What else it is about (free text).
+        pub about: String,
+    }
+
+    pub struct AskAnswer {
+        /// An index of the ask's choices.
+        pub choice: Option<u8>,
+        pub text: String,
+        pub by: String,
+        pub at_ms: u64,
+        /// The factory took the default: no person answered.
+        pub taken: bool,
+    }
+}
+
+/// A stored ask.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ask {
+    pub id: String,
+    /// Grows when its text changes: an answer names the text it is for.
+    pub rev: u64,
+    #[serde(flatten)]
+    pub new: NewAsk,
+    /// Who asked (the service says it, never the asker).
+    pub by: String,
+    pub at_ms: u64,
+    /// How often it was asked.
+    pub times: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<AskAnswer>,
+    /// The asker took it back.
+    #[serde(skip_serializing_if = "super::is_default")]
+    pub withdrawn: bool,
+}
+
+impl NewAsk {
+    /// Whether it can be shown as it is; refusals say what to change.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.kind == AskKind::Unknown {
+            return Err("an ask needs a kind that this version knows: decide, approve or do".into());
+        }
+        if self.title.trim().is_empty() {
+            return Err("an ask needs a title".into());
+        }
+        if self.title.chars().count() > MAX_ASK_TITLE {
+            return Err(format!("the title is longer than {MAX_ASK_TITLE} characters: put the details in the reason"));
+        }
+        if self.reason.chars().count() > MAX_ASK_REASON {
+            return Err(format!("the reason is longer than {MAX_ASK_REASON} characters: put the details in a note"));
+        }
+        if self.choices.len() > MAX_ASK_CHOICES {
+            return Err(format!("an ask has at most {MAX_ASK_CHOICES} choices, not {}", self.choices.len()));
+        }
+        if self.recommended.is_some_and(|r| usize::from(r) >= self.choices.len()) {
+            return Err("the recommendation is not one of the choices".into());
+        }
+        if self.default_choice.is_some_and(|d| usize::from(d) >= self.choices.len()) {
+            return Err("the default is not one of the choices".into());
+        }
+        if self.default_choice.is_some() != (self.default_after_ms > 0) {
+            return Err("a default needs both the choice and the time after which it is taken".into());
+        }
+        Ok(())
+    }
+}

@@ -737,6 +737,16 @@ impl App {
             Action::Inspect(id) => self.inspect(&id),
             Action::ResumeChild(id) => self.resume_child(&id),
             Action::OpenGroup(id) => self.open_group(&id),
+            // There is no page to go to yet: its group on the canvas.
+            Action::OpenWorks { factory, target: _ } => {
+                let Some(group) = self.works.factory(&factory).map(|f| f.group.clone()).filter(|g| self.doc.group(g).is_some()) else {
+                    return self.notify("That factory is not on this canvas any more.", false);
+                };
+                if self.space != crate::spaces::Space::Canvas {
+                    return self.navigate(crate::spaces::Space::Canvas, crate::spaces::NavTarget::Group(group));
+                }
+                self.select_group(&group);
+            }
             Action::NewSession { at, parent } => self.open_new_session(at, parent),
             Action::Rename(target) => {
                 let current = match &target {

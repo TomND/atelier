@@ -269,7 +269,7 @@ pub fn demo_book() -> TodoBook {
     };
     // Canvas App.
     run(&mut book, add("Canvas App", "Easier group selection", TodoType::Improvement, Priority::Medium, Status::Todo), &you);
-    run(&mut book, TodoOp::Done { id: "WI-001".into(), note: Some("Shipped in da03e6f.".into()) }, &you);
+    run(&mut book, TodoOp::Done { id: "WI-001".into(), note: Some("Shipped in da03e6f.".into()), proof: vec![] }, &you);
     run(&mut book, TodoOp::Add(Box::new(NewTodo { board: "Canvas App".into(), title: "Gentle momentum when panning".into(), kind: TodoType::Feature, priority: Some(Priority::High), status: Some(Status::Todo), body: "A flick keeps the canvas gliding and slows down gently.".into(), checklist: vec!["Velocity from the last 60 ms".into(), "Friction curve".into(), "Stop on click".into(), "Reduced motion: no glide".into()], ..Default::default() })), &you);
     run(&mut book, TodoOp::Claim { id: "WI-002".into(), force: false, session: None }, &main);
     run(&mut book, TodoOp::Check { id: "WI-002".into(), index: 0, done: true }, &main);
@@ -277,7 +277,7 @@ pub fn demo_book() -> TodoBook {
     run(&mut book, TodoOp::Note { id: "WI-002".into(), text: "Glide works; tuning the friction next.".into() }, &main);
     run(&mut book, add("Canvas App", "Todo boards in the Tasks space", TodoType::Feature, Priority::Urgent, Status::Todo), &you);
     run(&mut book, TodoOp::Claim { id: "WI-003".into(), force: false, session: None }, &review);
-    run(&mut book, TodoOp::Submit { id: "WI-003".into(), pr: Some("https://github.com/TomND/copilot-canvas/pull/42".into()), summary: Some("Boards, columns, swimlanes and details.".into()) }, &review);
+    run(&mut book, TodoOp::Submit { id: "WI-003".into(), pr: Some("https://github.com/TomND/atelier/pull/42".into()), summary: Some("Boards, columns, swimlanes and details.".into()) }, &review);
     run(&mut book, add("Canvas App", "Docs for the Tasks space", TodoType::Docs, Priority::Medium, Status::Todo), &you);
     run(&mut book, add("Canvas App", "Flaky reconnect test", TodoType::Bug, Priority::High, Status::Todo), &you);
     run(&mut book, TodoOp::Update(Box::new(TodoUpdate { id: "WI-005".into(), blocked: Some("waiting for the new CI runner image".into()), ..Default::default() })), &you);
@@ -285,7 +285,7 @@ pub fn demo_book() -> TodoBook {
     run(&mut book, add("Canvas App", "Keyboard shortcuts cheat sheet", TodoType::Docs, Priority::Low, Status::Backlog), &you);
     // Decomps.
     run(&mut book, add("Decomps", "Decompile the save-game loader", TodoType::Feature, Priority::High, Status::Todo), &you);
-    run(&mut book, TodoOp::Done { id: "DEC-001".into(), note: None }, &you);
+    run(&mut book, TodoOp::Done { id: "DEC-001".into(), note: None, proof: vec![] }, &you);
     run(&mut book, add("Decomps", "Map the inventory structs", TodoType::Research, Priority::Medium, Status::Todo), &you);
     run(&mut book, TodoOp::Claim { id: "DEC-002".into(), force: false, session: None }, &you);
     run(&mut book, TodoOp::Add(Box::new(NewTodo { board: "Decomps".into(), title: "Crash when a chunk header is truncated".into(), kind: TodoType::Bug, priority: Some(Priority::Urgent), status: Some(Status::Todo), blocker: true, ..Default::default() })), &you);

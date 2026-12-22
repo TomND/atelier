@@ -312,8 +312,8 @@ OpenCode; docs/AGENT-PROVIDERS.md).
 3. The plugin version: the same string in `write_plugin`'s `plugin.json` and
    in `CLAUDE_PLUGIN`, and where the docs name it (README *Passive sessions
    and events*, docs/AGENT-PROVIDERS.md). It went to 1.2.0 with `canvas-prs`,
-   to 1.3.0 with `canvas-todos` and `canvas-notes`, to 1.4.0 with the rename to Atelier, and to
-   1.5.0 with the lines on VM sessions.
+   to 1.3.0 with `canvas-todos` and `canvas-notes`, to 1.4.0 with the rename to Atelier, to
+   1.5.0 with the lines on VM sessions, and to 1.6.0 for factories.
 4. Tests: `cli.rs` test `effects_are_checked_and_posted_for_the_service`
    writes the plugin and checks each skill's contract (the commands and rules
    it must mention, and which skills point at which). Add the new skill's
@@ -992,9 +992,10 @@ variables, `~/.atelier`). The workspace crates keep their `canvas-*` names
 and "the canvas" stays the name of the session canvas. What belongs to
 GitHub Copilot the agent keeps its names (`AgentKind::Copilot`,
 `copilot_cfg`, `~/.copilot`, `COPILOT_*` variables, "GitHub Copilot CLI",
-`github-copilot/...` model ids), and so do the iPhone app's bundle id
-`com.thomashorga.copilotcanvas` and the repository URL (until the owner
-renames the repository).
+`github-copilot/...` model ids), and so does the iPhone app's bundle id
+`com.thomashorga.copilotcanvas`. The repository is `TomND/atelier`:
+`tools/check-names.py` (in CI) finds links to its old address, and with
+`--words FILE` the words of a private list (kept outside the repository).
 
 **The script.** `tools/rename-to-atelier.py` is the mechanical part: it
 renames tracked files and folders whose path names the old product (`git
@@ -1002,8 +1003,7 @@ mv`), then rewrites text (`Copilot Canvas` → `Atelier`, `copilot-canvas` →
 `atelier`, `COPILOT_CANVAS_` → `ATELIER_`, `com.copilot-canvas.` →
 `com.thomashorga.atelier.`, …; in Rust, `std::env::var("ATELIER_…")`
 becomes `canvas_common::env::var`, which falls back to the old name). It is
-idempotent: what must keep an old name is in its `KEEP` list (the repository
-URL, cryptographic context strings old and new builds share, the owner's Dev
+idempotent: what must keep an old name is in its `KEEP` list (cryptographic context strings old and new builds share, the owner's Dev
 Tunnel ids), in `crates/canvas-common/src/legacy.rs` (never rewritten), or on
 a line holding `rename:keep` (or between `rename:keep-begin` and
 `rename:keep-end`, in Markdown inside `<!-- -->`). View snapshots are not

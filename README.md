@@ -10,7 +10,7 @@
 <!-- rename:keep-end -->
 
 <p align="center">
-  <a href="https://github.com/TomND/copilot-canvas/releases"><strong>🚀 Grab the preview</strong></a>
+  <a href="https://github.com/TomND/atelier/releases"><strong>🚀 Grab the preview</strong></a>
   &nbsp;&middot;&nbsp;
   <a href="#quick-start">Get started</a>
   &nbsp;&middot;&nbsp;
@@ -22,8 +22,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TomND/copilot-canvas/actions/workflows/ci.yml">
-    <img src="https://github.com/TomND/copilot-canvas/actions/workflows/ci.yml/badge.svg" alt="Windows CI">
+  <a href="https://github.com/TomND/atelier/actions/workflows/ci.yml">
+    <img src="https://github.com/TomND/atelier/actions/workflows/ci.yml/badge.svg" alt="Windows CI">
   </a>
 </p>
 
@@ -119,7 +119,7 @@ PC to the same canvas and live terminals.
 
 ### Download the Windows preview
 
-Get the ZIP from [Releases](https://github.com/TomND/copilot-canvas/releases)
+Get the ZIP from [Releases](https://github.com/TomND/atelier/releases)
 and extract it. Keep **`atelier.exe` and `atelier-gui.exe` together**.
 No Rust or Zig installation is needed to run the prebuilt programs.
 
@@ -143,7 +143,7 @@ the Windows SDK. The default terminal engine also needs **Zig 0.17.0**;
 see the [Ghostty build guide](docs/GHOSTTY.md).
 
 ```powershell
-git clone https://github.com/TomND/copilot-canvas.git atelier
+git clone https://github.com/TomND/atelier.git atelier
 cd atelier
 cargo xtask build-ghostty                 # once per pinned engine version
 cargo build --release                    # builds both executables
@@ -184,7 +184,7 @@ Automations and `atelier service install` use systemd's user manager
 ```sh
 sudo apt install build-essential pkg-config libssl-dev libfontconfig1-dev libvulkan-dev \
   libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev
-git clone https://github.com/TomND/copilot-canvas.git atelier && cd atelier
+git clone https://github.com/TomND/atelier.git atelier && cd atelier
 cargo xtask build-ghostty --target x86_64-unknown-linux-gnu   # Zig 0.17.0: ZIG=…, ~/.local/zig-0.17.0 or PATH
 cargo build --release
 ./target/release/atelier --gui --demo
@@ -232,7 +232,7 @@ in `~/Library/LaunchAgents`). To build from source (Xcode's command line
 tools, Rust, Zig 0.17.0):
 
 ```sh
-git clone https://github.com/TomND/copilot-canvas.git atelier && cd atelier
+git clone https://github.com/TomND/atelier.git atelier && cd atelier
 cargo xtask build-ghostty --target aarch64-apple-darwin   # Zig 0.17.0: ZIG=…, ~/.local/zig-0.17.0 or PATH
 cargo build --release
 ./target/release/atelier --gui --demo
@@ -590,7 +590,7 @@ folder).
 - **Events**: sessions launched from the canvas get the `canvas-events`,
   `canvas-passive`, `canvas-reports`, `canvas-prs`, `canvas-review-followup`,
   `canvas-todos` and `canvas-notes` skills (`--plugin-dir
-  ~/.atelier/plugin`, plugin 1.5.0) and the `atelier` CLI on `PATH` (the
+  ~/.atelier/plugin`, plugin 1.6.0) and the `atelier` CLI on `PATH` (the
   demo's shells get the command too). `git push`, PR creation/update/merge/comments
   (git, `gh`, `az repos`, ADO MCP tools) are also **detected from session
   history** automatically. You can send one by hand from a group's menu
@@ -1835,5 +1835,5 @@ service starts at login, `atelier service install`.
   &nbsp;&middot;&nbsp;
   <a href="#documentation">Documentation</a>
   &nbsp;&middot;&nbsp;
-  <a href="https://github.com/TomND/copilot-canvas/issues">Issues &amp; ideas</a>
+  <a href="https://github.com/TomND/atelier/issues">Issues &amp; ideas</a>
 </p>

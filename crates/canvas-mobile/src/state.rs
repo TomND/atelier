@@ -1115,7 +1115,7 @@ mod tests {
         use crate::model::{TodoDraft, TodoKind, TodoNeed, TodoPriority, TodoStatus};
         let mut state = online();
         assert!(!state.todos_overview(0).loaded, "no book yet");
-        assert!(state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None }, 0).unwrap_err().contains("not loaded"));
+        assert!(state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None, proof: vec![] }, 0).unwrap_err().contains("not loaded"));
         // The book comes in the bus snapshot; the session working on WI-002 is on this canvas.
         state.doc.nodes.push(node("demo-main", "Momentum work", 80));
         state.on_service(ServiceMsg::Terminals(vec![TermInfo { id: "demo-main".into(), alive: true, ..Default::default() }]), 0);
@@ -1144,14 +1144,14 @@ mod tests {
         assert!(sent(&effects).iter().any(|m| matches!(m, ClientMsg::Bus { json } if json.contains("\"op\":\"move\"") && json.contains("\"in_progress\""))));
         let (change, _) = state.todo_op(TodoOp::Move { id: "WI-005".into(), status: Some(TodoStatus::InProgress.into()), board: None, after: None, before: None, rank: None }, 6).unwrap();
         assert!(change.message.contains('⚠'), "over the WIP limit of 2: a warning, not a refusal: {}", change.message);
-        state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None }, 7).unwrap();
+        state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None, proof: vec![] }, 7).unwrap();
         assert_eq!(status(&state, "WI-004"), Some(TodoStatus::Done));
         let draft = TodoDraft { board: "Canvas App".into(), title: "Todos on the phone".into(), kind: TodoKind::Feature, priority: TodoPriority::High, status: None, body: "From the train.".into(), blocker: false };
         let (change, effects) = state.todo_op(crate::todos::add_op(draft), 8).unwrap();
         assert_eq!(change.id, "WI-008");
         assert!(matches!(sent(&effects)[0], ClientMsg::Bus { json } if json.contains("\"op\":\"add\"") && json.contains("Todos on the phone")));
         assert_eq!(state.todo_detail("WI-008", 8).map(|d| (d.item.status, d.body)), Some((TodoStatus::Backlog, "From the train.".to_owned())));
-        assert!(state.todo_op(TodoOp::Done { id: "NOPE-001".into(), note: None }, 9).is_err());
+        assert!(state.todo_op(TodoOp::Done { id: "NOPE-001".into(), note: None, proof: vec![] }, 9).is_err());
         // A book the service sent before it had them keeps them on top; once
         // they have been out for `PENDING_MS` without coming back, its book stands.
         state.on_service(ServiceMsg::Bus { json: snapshot.clone() }, 10);
@@ -1159,7 +1159,7 @@ mod tests {
         state.on_service(ServiceMsg::Bus { json: snapshot }, 8 + crate::todos::PENDING_MS);
         assert_eq!((status(&state, &proposal), status(&state, "WI-008")), (Some(TodoStatus::Proposed), None));
         state.on_disconnected(ConnState::Offline, String::new());
-        assert!(state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None }, 11).unwrap_err().contains("Offline"));
+        assert!(state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None, proof: vec![] }, 11).unwrap_err().contains("Offline"));
     }
 
     /// A bus snapshot from the service with its todo book.
@@ -1224,9 +1224,9 @@ mod tests {
         let first = canvas_model::todos::demo_book();
         state.on_service(book_message(&first), 0);
         let status = |state: &State, id: &str| state.todo_detail(id, 0).map(|t| t.item.status);
-        state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None }, 1).unwrap();
+        state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None, proof: vec![] }, 1).unwrap();
         state.todo_op(TodoOp::Reopen { id: "WI-004".into() }, 2).unwrap();
-        state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None }, 3).unwrap();
+        state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None, proof: vec![] }, 3).unwrap();
         // Another error leaves the changes alone.
         state.on_service(ServiceMsg::Error { id: None, message: "The canvas could not be saved".into() }, 4);
         assert_eq!(status(&state, "WI-004"), Some(TodoStatus::Done));

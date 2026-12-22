@@ -190,7 +190,7 @@ pub fn todo_menu(app: &mut App, id: &str, at: (u16, u16)) {
         item("Open spec note", "", Action::SpecNote(id.clone()), true),
         item("Claim for…", "", Action::ClaimFor(id.clone()), open),
         item("Release", "", op(TodoOp::Release { id: id.clone() }), todo.claimed_by.is_some()),
-        item("Done", "", op(TodoOp::Done { id: id.clone(), note: None }), open),
+        item("Done", "", op(TodoOp::Done { id: id.clone(), note: None, proof: vec![] }), open),
         item("Cancel…", "Del", Action::ConfirmCancel(id.clone()), !status.closed()),
         item("Reopen", "", op(TodoOp::Reopen { id: id.clone() }), status.closed()),
         item("Rename…", "R", Action::Ask(Ask::RenameTodo(id.clone())), true),
@@ -231,7 +231,7 @@ fn pick_status(app: &mut App, id: &str) {
         .map(|s| {
             let action = match s {
                 Status::Canceled => Action::ConfirmCancel(id.to_owned()),
-                Status::Done => op(TodoOp::Done { id: id.to_owned(), note: None }),
+                Status::Done => op(TodoOp::Done { id: id.to_owned(), note: None, proof: vec![] }),
                 _ => op(TodoOp::Move { id: id.to_owned(), status: Some(s), board: None, after: None, before: None, rank: None }),
             };
             item(&name(s), if s == current { "●" } else { "" }, action, s != current)

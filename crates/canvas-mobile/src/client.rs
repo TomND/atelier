@@ -452,7 +452,7 @@ impl Client {
     }
 
     pub fn done_todo(&self, id: String) -> Result<TodoChange, CoreError> {
-        self.todo_op(TodoOp::Done { id, note: None })
+        self.todo_op(TodoOp::Done { id, note: None, proof: vec![] })
     }
 
     /// Ticks (or unticks) checklist item `index` (0-based).

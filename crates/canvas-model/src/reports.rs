@@ -9,6 +9,8 @@
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::todos::WorkRefs;
+
 /// Largest body (Markdown or HTML, images inline as `data:` URIs included).
 pub const MAX_BODY: usize = 2 << 20;
 /// Longest short message (characters).
@@ -113,6 +115,9 @@ pub struct Submission {
     /// Reports with the same thread key show as one inbox row (`--thread`).
     #[serde(default)]
     pub thread: String,
+    /// The goal, round and loop it belongs to.
+    #[serde(flatten, default)]
+    pub work: WorkRefs,
 }
 
 /// A stored report (`meta.json`) with its read state.
@@ -156,6 +161,9 @@ pub struct Report {
     /// When it was read (0: unread).
     #[serde(default)]
     pub read_ms: u64,
+    /// The goal, round and loop it belongs to.
+    #[serde(flatten, default)]
+    pub work: WorkRefs,
 }
 
 impl Report {

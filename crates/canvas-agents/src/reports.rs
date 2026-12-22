@@ -434,6 +434,7 @@ fn stored_report(s: &Submission, routing: &Routing, now: u64) -> Report {
         preview: reports::preview(s.format, &s.body),
         size: s.body.len() as u64,
         read_ms: 0,
+        work: Default::default(),
     }
 }
 
@@ -613,6 +614,7 @@ pub fn publish(home: &Path, args: PublishArgs, who: &Identity, wait: Duration) -
         pr: args.pr.clone().map(|p| p.trim().to_owned()).unwrap_or_default(),
         links,
         thread: args.thread.clone().map(|t| t.trim().to_owned()).unwrap_or_default(),
+        work: Default::default(),
     };
     submission.validate()?;
     let file = spool(home, &submission)?;
@@ -692,6 +694,7 @@ pub fn notice(home: &Path, notice: Notice, now: u64) -> Result<String> {
         pr: if reports::parse_link(&format!("PR={}", notice.pr)).is_ok() { notice.pr } else { String::new() },
         links,
         thread: notice.thread.chars().take(120).collect(),
+        work: Default::default(),
     };
     submission.validate()?;
     spool(home, &submission)?;

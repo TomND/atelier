@@ -6,6 +6,8 @@ name: ci
 
 on:
   push:
+    # Parts of a large change have their own fast check (part.yml).
+    branches-ignore: ['factory-*']
   pull_request:
 
 # A newer push to the same branch cancels the run it supersedes.
@@ -61,6 +63,8 @@ jobs:
         with:
           name: ghostty
           path: target/ghostty
+      - name: names (the repository's old address)
+        run: python tools/check-names.py
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       # The release build and its ZIP come first, so a Windows build is

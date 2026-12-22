@@ -247,6 +247,7 @@ fn run(ctx: &Ctx, request: Request) -> Result<Response> {
         request @ (Request::VmList | Request::VmPool | Request::VmImages | Request::VmAction { .. } | Request::VmImageBuild { .. } | Request::VmBudget | Request::VmPackStatus) => {
             Response::Error(format!("{} is answered by the Atelier service; ask it over its connection", request.name()))
         }
+        request @ (Request::SourceTickets { .. } | Request::SourceTicket { .. }) => Response::Error(format!("the service does not support {} yet", request.name())),
     })
 }
 
