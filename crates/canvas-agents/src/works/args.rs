@@ -312,8 +312,17 @@ fn known(ctx: &RunCtx, kind: AgentKind, agent: &AgentSpec, more: &AgentMore, mod
 fn first_folder(ctx: &RunCtx, resume: &Resume) -> Result<PathBuf, String> {
     let first = spawn::spec_of(resume.run).map_err(|e| format!("The run that began the conversation is gone: {e}"))?;
     let cwd = PathBuf::from(first.cwd);
-    let allowed = cwd.starts_with(ctx.folder) || ctx.file.more.folders.iter().any(|folder| ctx.folder.join(folder) == cwd);
-    if allowed { Ok(cwd) } else { Err(format!("The folder {} is not allowed any more.", cwd.display())) }
+    let refused = || format!("The folder {} is not allowed any more.", cwd.display());
+    // Only an entry of `folders` may have `..`, and then as the file has it.
+    let named = ctx.file.more.folders.iter().any(|folder| ctx.folder.join(folder) == cwd);
+    if !named && cwd.components().any(|part| part == std::path::Component::ParentDir) {
+        return Err(refused());
+    }
+    // As the system sees them: a link can lead out of an allowed folder.
+    let real = std::fs::canonicalize(&cwd).map_err(|e| format!("The folder {} cannot be opened: {e}", cwd.display()))?;
+    let is = |allowed: PathBuf, inside: bool| std::fs::canonicalize(allowed).is_ok_and(|allowed| if inside { real.starts_with(allowed) } else { real == allowed });
+    let allowed = is(ctx.folder.to_owned(), true) || ctx.file.more.folders.iter().any(|folder| is(ctx.folder.join(folder), false));
+    if allowed { Ok(cwd) } else { Err(refused()) }
 }
 
 /// A folder of the file: an entry of `folders`, or one in the group's folder.
@@ -615,6 +624,9 @@ mod tests {
             for bad in ["", "--continue", "ses_", "1234"] {
                 assert!(resume(bad).is_err(), "{program}: {bad}");
             }
+            let listed = t.folder.join("../assets").display().to_string();
+            spawn::prepare(&first, &RunSpec { cwd: listed.clone(), ..RunSpec::default() }, "").unwrap();
+            assert_eq!(resume(id).unwrap().cwd, listed, "an entry of folders");
             let site = t.folder.join("site");
             for bad in [t.temp.display().to_string(), t.folder.join("..").display().to_string(), site.join("..").join("..").display().to_string(), t.folder.join("gone").display().to_string()] {
                 spawn::prepare(&first, &RunSpec { cwd: bad.clone(), ..RunSpec::default() }, "").unwrap();
