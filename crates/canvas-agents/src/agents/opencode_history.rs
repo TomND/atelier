@@ -1008,7 +1008,8 @@ mod tests {
         db.part(SES, "msg_3", "prt_bad", failing);
         history.poll(&tracked(), Duration::from_secs(60));
         let detected = history.take_detected();
-        assert_eq!(detected.len(), 1);
+        let since = history.entries[SES].tracked.as_ref().map(|t| t.since_ms as i64 - now as i64);
+        assert_eq!(detected.len(), 1, "looks at parts from {since:?} ms after the test's now, which was {} ms ago; {:?}", now_ms() - now, history.warnings);
         assert_eq!((detected[0].0.as_str(), detected[0].1.as_str(), detected[0].2["commit"].as_str()), (SES, "pr.pushed", Some("5d6e7f8")));
         db.part(SES, "msg_3", "prt_other", tool("read", "completed", serde_json::json!({}), "", now + 2));
         history.poll(&tracked(), Duration::from_secs(60));
