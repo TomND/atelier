@@ -26,8 +26,8 @@
        └ Parser                2 │                                                                 ││                                                                              │
      + New board                 │   Connect…                                                      ││                                                                              │
                                  │                                                                 ││                                                                              │
-                                 │  C connect · K check now · B send back · S sort · Enter ticket… ││                                                                              │
-                                 │                                                                 ││                                                                              │
+                                 │  C connect · K check now · B send back · S sort · Enter         ││                                                                              │
+                                 │  tickets, or answer · U use a ticket · N its new text           ││                                                                              │
                                  │                                                                 ││                                                                              │
                                  │                                                                 ││                                                                              │
                                  │                                                                 ││                                                                              │
