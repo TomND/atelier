@@ -33,7 +33,8 @@ pub fn copy(folder: &Path, name: &str) -> Result<String, String> {
         }
         made.push(to);
     }
-    Ok(format!("The example is in {}. Read what it may run, and approve it.", folder.display()))
+    // Short: a long answer comes as a dialog over the page.
+    Ok("The example is in the folder. Read what it may run, and approve it.".into())
 }
 
 #[cfg(test)]
