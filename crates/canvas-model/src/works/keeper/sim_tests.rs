@@ -373,7 +373,7 @@ fn an_effect_that_can_never_be_done_is_told() {
     let key = s.state.outbox[0].key.clone();
     s.facts.refused.insert(key, "the todo is locked".into());
     s.tick();
-    assert_eq!(s.alerts(), ["something could not be done: the todo is locked"]);
+    assert_eq!(s.alerts(), ["something could not be done: the todo is locked (\"A\")"]);
     assert!(s.waits("A").contains("locked"));
     assert!(s.active().is_empty());
 }
@@ -831,6 +831,60 @@ fn only_the_person_or_another_place_ends_the_approval() {
     s.wait(MIN);
     assert!(s.standing_ended() && s.facts.standing[0].ended_why.contains("you said that the run"), "{:?}", s.facts.standing[0]);
     assert_eq!(s.asks(), ["Start this? B"], "without an approval it asks");
+}
+
+/// A push with a standing approval did not say where, and its check is about
+/// money: both questions are open.
+#[test]
+fn what_you_say_of_a_run_after_your_yes_ends_that_yes() {
+    let answer = |s: &mut Sim, title: &str, choice: &str| {
+        let ask = s.facts.asks.list.iter().find(|a| super::asks::is_open(a) && a.new.title.starts_with(title)).unwrap_or_else(|| panic!("{title}: {:?}", s.asks())).clone();
+        let at = ask.new.choices.iter().position(|c| c == choice).map(|at| at as u8);
+        s.clock.wall_ms += 1;
+        s.facts.asks.answer(&ask.id, ask.rev, at, if at.is_none() { choice } else { "" }, &crate::todos::Actor::human(), s.clock.wall_ms).unwrap();
+    };
+    let both = || {
+        let mut s = sim().no_planner().stage("build", 1).check("check", "build").step("A").approve(push("origin", "main"));
+        s.auto = true;
+        s.state.items.entry("A".into()).or_default().hint.action = Some(push("origin", "main"));
+        s.wait(MIN);
+        let run = s.start();
+        assert!(run.standing.is_some());
+        s.end(&run.id, Outcome::Good, Some(Report { hint: super::lanes::LaneHint { money: true, ..good().hint }, ..good() }));
+        s.wait(10 * MIN);
+        assert_eq!((s.asks().len(), s.active().len()), (2, 0), "{:?}", s.asks());
+        s
+    };
+    for no in ["It was something else", "stop, do not do that"] {
+        let mut s = both();
+        answer(&mut s, "Start this?", "Start it");
+        answer(&mut s, "Did it", no);
+        s.wait(MIN);
+        assert_eq!(s.active().len(), 0, "{no}: the last word was no yes");
+        let ask = s.facts.asks.list.iter().rfind(|a| super::asks::is_open(a) && a.new.title.starts_with("Start this?")).unwrap();
+        assert!(ask.new.reason.starts_with("You said yes before. Since then: your answer about the run"), "{}", ask.new.reason);
+        // Also while the next run works already.
+        let mut s = both();
+        answer(&mut s, "Start this?", "Start it");
+        s.wait(MIN);
+        assert_eq!(s.active().len(), 1, "{no}");
+        answer(&mut s, "Did it", no);
+        s.tick();
+        assert_eq!(s.kills().len(), 1, "{no}");
+    }
+    // The yes comes last, or the run did what is approved: it counts.
+    for no_first in [true, false] {
+        let mut s = both();
+        if no_first {
+            answer(&mut s, "Did it", "It was something else");
+        }
+        answer(&mut s, "Start this?", "Start it");
+        if !no_first {
+            answer(&mut s, "Did it", "It was there");
+        }
+        s.wait(MIN);
+        assert_eq!(s.active().len(), 1, "{no_first}");
+    }
 }
 
 #[test]

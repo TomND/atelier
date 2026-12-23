@@ -135,6 +135,7 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, (boards, goals): (&BTreeSet<St
         // The forge says it, not the book.
         thing: Default::default(),
         forge: Default::default(),
+        links: Vec::new(),
         pulls: if todo.status == Status::InReview { todo.pending_prs() } else { todo.pull_requests().into_iter().map(|(pr, _)| pr).collect() }.iter().map(|pr| pr.short()).collect(),
         review: if todo.persons_verdict() || todo.status != Status::InReview {
             ReviewBy::Person
