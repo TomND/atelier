@@ -90,10 +90,13 @@ budget:
         slow: { places: 1, planner_every: 4h, model: sonnet }
 
 live: { for: 45m, extra: 1 }        # new  default 45m and 1
+mix: { repair: 0.3, feature: 0.7 }  # shares of the last 20 starts by kind of work, inside each class of the order; together at
+                                    # most 1, other kinds have the rest; a kind without work gives its share away; default: none
 fast: { stage: build, limit: 30m, target: 20m }   # a small "Do it now" of yours starts a worker at once, without a plan;
                                     # `target`: from your words to "ready for you"; default: no fast lane
 
 limits: { goals: 7, archive_days: 14, findings_share: 0.25, tries: 3, long_wait: 24h, storm: 4,   # the last two are new
+  waiting_checks: 8,               # while more finished steps than this wait for their check, no new work of the factory; default: none
   starts_per_hour: 60, starts_per_day: 600 }   # P  new  runs with an agent program that start at most; at most 150 and 1500
 
 brief: { at: "08:00", words: 150, send: [] }   # P for send

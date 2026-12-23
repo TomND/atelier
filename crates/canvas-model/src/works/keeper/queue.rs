@@ -278,6 +278,8 @@ pub enum Waits {
     Steps(u32),
     /// Several stages share this many places, and all are in use.
     PoolFull(String),
+    /// So many finished steps wait for their check: no new work before that.
+    ChecksFull(u32),
 }
 
 impl Waits {
@@ -287,6 +289,7 @@ impl Waits {
             Waits::Ready => "it is next".into(),
             Waits::Running => "it is in work".into(),
             Waits::PoolFull(name) => format!("every place of {name}, which several stages share, is in use"),
+            Waits::ChecksFull(n) => format!("no new work: {n} finished steps wait for their check"),
             Waits::StageFull => "every place of its stage is in use".into(),
             Waits::Hold(why) if why.is_empty() => "it is on hold".into(),
             Waits::Hold(why) => format!("it is on hold: {why}"),
@@ -328,7 +331,7 @@ impl Waits {
 
     /// Only a place or a moment is missing: the work itself could run.
     pub fn for_a_place(&self) -> bool {
-        matches!(self, Waits::Ready | Waits::StageFull | Waits::PoolFull(_) | Waits::PlaceForGoals | Waits::Share | Waits::Resource(..) | Waits::Budget(..))
+        matches!(self, Waits::Ready | Waits::StageFull | Waits::PoolFull(_) | Waits::PlaceForGoals | Waits::Share | Waits::Resource(..) | Waits::Budget(..) | Waits::ChecksFull(_))
     }
 }
 

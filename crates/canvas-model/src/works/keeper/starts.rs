@@ -407,6 +407,8 @@ impl Core<'_> {
             }
             list.push((item.id.clone(), wait));
         }
+        self.checks_full(&mut list);
+        self.mix(&mut list);
         // A goal's step that waits only for a place.
         let mut goal_ready: BTreeMap<String, bool> = BTreeMap::new();
         // The same for a pool, when nothing but the pool can stop that step.
@@ -478,6 +480,7 @@ impl Core<'_> {
                         *wait = why;
                     } else if start && self.start_item(item, &rec, with, uses.clone(), care, &standing) {
                         *wait = Waits::Running;
+                        self.mixed(item, &rec.stage);
                         findings += u32::from(class == ItemClass::Finding);
                         if !care {
                             let one = used.entry(rec.stage.clone()).or_default();

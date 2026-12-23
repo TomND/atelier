@@ -50,6 +50,8 @@ data! {
         pub at_once: BTreeMap<String, Vec<String>>,
         /// `None`: small requests go the way of the others.
         pub fast: Option<FastSpec>,
+        /// Kind of work → its share of the starts ([`super::mix`]).
+        pub mix: BTreeMap<String, f32>,
     }
 
     /// Small requests of the owner start a worker at once ([`super::fast`]).
@@ -248,11 +250,13 @@ pub struct MoreLimits {
     pub long_wait_ms: u64,
     /// Different items that fail in a short time pause the factory.
     pub storm: u32,
+    /// More steps than this that wait for their check hold new work.
+    pub waiting_checks: Option<u32>,
 }
 
 impl Default for MoreLimits {
     fn default() -> Self {
-        MoreLimits { long_wait_ms: 24 * HOUR, storm: 4 }
+        MoreLimits { long_wait_ms: 24 * HOUR, storm: 4, waiting_checks: None }
     }
 }
 

@@ -20,6 +20,7 @@ pub mod guards;
 pub mod lanes;
 pub mod live;
 pub mod loops;
+pub mod mix;
 pub mod planner;
 pub mod queue;
 pub mod record;

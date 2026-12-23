@@ -194,6 +194,8 @@ data! {
         pub slow: SlowRec,
         /// The last times of the fast lane: (when it was ready, how long).
         pub fast_times: Vec<(u64, u64)>,
+        /// The last starts that count for the work mix: (when, kind).
+        pub mix_starts: Vec<(u64, String)>,
     }
 
     pub struct RunRec {

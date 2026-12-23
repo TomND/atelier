@@ -306,7 +306,7 @@ pub fn parse(text: &str) -> Parsed {
     }
     let mut r = Reader::default();
     let mut top = r.block(Some(root), "the file");
-    for key in ["guards", "limits", "budget", "never_stop", "emergency", "live", "fast"] {
+    for key in ["guards", "limits", "budget", "never_stop", "emergency", "live", "fast", "mix"] {
         r.not_empty(&top, key);
     }
     for (key, most) in [("loops", MAX_LOOPS), ("stages", MAX_STAGES), ("agents", 100), ("resources", 100), ("pools", 100), ("tiles", 100), ("controls", 100), ("alerts", 100)] {
@@ -388,6 +388,7 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
     more.live = LiveSpec { for_ms: r.time(&mut live, "for").unwrap_or(45 * MIN), extra: r.count(&mut live, "extra", 0, 8).unwrap_or(1) };
     r.end(live, "`live`");
     fast(r, top, &base, &mut more);
+    mix(r, top, &mut more);
 
     let node = top.take("limits");
     let mut limits = r.block(node, "`limits`");
@@ -399,7 +400,7 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
         tries: r.count(&mut limits, "tries", 1, 20).unwrap_or(d.tries),
     };
     let d = MoreLimits::default();
-    more.limits = MoreLimits { long_wait_ms: r.time(&mut limits, "long_wait").unwrap_or(d.long_wait_ms), storm: r.count(&mut limits, "storm", 2, 100).unwrap_or(d.storm) };
+    more.limits = MoreLimits { long_wait_ms: r.time(&mut limits, "long_wait").unwrap_or(d.long_wait_ms), storm: r.count(&mut limits, "storm", 2, 100).unwrap_or(d.storm), waiting_checks: r.count(&mut limits, "waiting_checks", 1, 1_000) };
     let d = StartLimits::default();
     more.starts = StartLimits {
         per_hour: r.count(&mut limits, "starts_per_hour", 1, MAX_STARTS.per_hour).unwrap_or(d.per_hour),
@@ -573,6 +574,23 @@ fn fast(r: &mut Reader, top: &mut Block, base: &FactoryFile, more: &mut EngineSp
     }
     more.fast = Some(FastSpec { stage, limit_ms: r.time(&mut block, "limit").unwrap_or(30 * MIN), target_ms: r.time(&mut block, "target").unwrap_or(20 * MIN) });
     r.end(block, "`fast`");
+}
+
+/// `mix: { repair: 0.3, feature: 0.7 }`: shares of the starts by kind.
+fn mix(r: &mut Reader, top: &mut Block, more: &mut EngineSpec) {
+    let Some(node) = top.take("mix") else { return };
+    let line = node.line;
+    let mut block = r.block(Some(node), "`mix`");
+    let kinds: Vec<String> = block.entries.iter().map(|(kind, ..)| kind.clone()).collect();
+    for kind in kinds {
+        if let Some(share) = r.number(&mut block, &kind, 0.0, 1.0) {
+            more.mix.insert(kind, share as f32);
+        }
+    }
+    let all: f32 = more.mix.values().sum();
+    if all > 1.001 {
+        r.error(line, format!("the shares of `mix` are {all:.2} together: at most 1"));
+    }
 }
 
 fn planner(r: &mut Reader, top: &mut Block, base: &FactoryFile, more: &mut EngineSpec, first: Option<&str>) {
@@ -979,6 +997,18 @@ pub(crate) mod tests {
             assert_eq!(wrong(&format!("{stages}fast: {bad}\n")), [6], "{bad}");
         }
         assert_eq!(parse(&format!("{AGENT}{stages}")).file.unwrap().more.fast, None);
+    }
+
+    #[test]
+    fn shares_over_1_are_an_error_with_a_line() {
+        let more = |text: &str| parse(&format!("{AGENT}{text}\n")).file.map(|f| f.more);
+        let good = more("mix: { repair: 0.3, feature: 0.7 }").unwrap();
+        assert_eq!(good.mix.into_iter().collect::<Vec<_>>(), [("feature".to_owned(), 0.7), ("repair".to_owned(), 0.3)]);
+        assert_eq!(wrong("mix: { repair: 0.5, feature: 0.6 }\n"), [3]);
+        assert_eq!(wrong("mix:\n  repair: 0.5\n  feature: much\n"), [5]);
+        assert_eq!(wrong("mix:\n"), [3]);
+        assert_eq!(more("limits: { waiting_checks: 8 }").unwrap().limits.waiting_checks, Some(8));
+        assert_eq!(more("limits: { tries: 3 }").unwrap().limits.waiting_checks, None);
     }
 
     #[test]
