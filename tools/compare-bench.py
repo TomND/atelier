@@ -3,7 +3,7 @@
     python tools/compare-bench.py OLD_EXE NEW_EXE ROUNDS OUT_FOLDER
     python tools/compare-bench.py --read OUT_FOLDER
 
-Both must have the same bench (see part.yml, [speed]). Each round runs every
+Both must have the same bench (see `speed` in long.yml). Each round runs every
 probe with both builds, the second round in the opposite order; the start
 alone gets STARTS rounds, because it varies most. For each number: the median
 and the range of the rounds, and the median of the ratios new / old of the

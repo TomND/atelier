@@ -192,9 +192,9 @@ fn hears(chat: usize) -> bool {
     false
 }
 
-/// Counts for the report ([upgrade] in part.yml).
+/// Counts for the report (`upgrade` in long.yml).
 #[test]
-#[ignore = "a measurement: only [upgrade] in part.yml runs it"]
+#[ignore = "a measurement: only `upgrade` in long.yml runs it"]
 fn how_often_a_client_that_goes_at_once_is_not_heard() {
     const TIMES: usize = 40;
     for (busy, chat) in [(false, 0), (false, 200), (true, 0), (true, 200)] {
@@ -206,7 +206,7 @@ fn how_often_a_client_that_goes_at_once_is_not_heard() {
 
 /// The other suspicion: one look that fails while the old service still ends.
 #[test]
-#[ignore = "a measurement: only [upgrade] in part.yml runs it"]
+#[ignore = "a measurement: only `upgrade` in long.yml runs it"]
 fn a_look_that_fails_once_as_before() {
     let room = Room::new(Duration::from_secs(4));
     let conn = as_before(&room.instance, room.old(), true);
