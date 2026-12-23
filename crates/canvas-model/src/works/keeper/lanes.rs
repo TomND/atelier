@@ -41,6 +41,8 @@ data! {
     }
 }
 
+/// So many names of changed files are kept.
+pub const RULE_FILES: usize = 5;
 /// More changed lines than this is large work.
 const LARGE_LINES: usize = 600;
 /// Equal good answers before the offer.
@@ -51,6 +53,8 @@ data! {
     /// What code saw of a finished run.
     pub struct Seen {
         pub changed_rules: bool,
+        /// Their first names.
+        pub rule_files: Vec<String>,
         pub deleted_files: usize,
         pub changed_lines: usize,
         /// Nobody can say what it changed: always a question.
@@ -287,7 +291,10 @@ impl Thing {
 impl Seen {
     /// What two runs of one work did.
     pub fn and(&self, other: &Seen) -> Seen {
-        Seen { changed_rules: self.changed_rules || other.changed_rules, deleted_files: self.deleted_files.max(other.deleted_files), changed_lines: self.changed_lines.max(other.changed_lines), outside_folder: self.outside_folder || other.outside_folder, unknown: self.unknown || other.unknown, ..self.clone() }
+        let mut rule_files = self.rule_files.clone();
+        rule_files.extend(other.rule_files.iter().filter(|name| !self.rule_files.contains(name)).cloned());
+        rule_files.truncate(RULE_FILES);
+        Seen { rule_files, changed_rules: self.changed_rules || other.changed_rules, deleted_files: self.deleted_files.max(other.deleted_files), changed_lines: self.changed_lines.max(other.changed_lines), outside_folder: self.outside_folder || other.outside_folder, unknown: self.unknown || other.unknown, ..self.clone() }
     }
 }
 
