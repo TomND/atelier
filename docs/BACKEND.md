@@ -560,10 +560,10 @@ an argument or an instruction.
 
 | Where | Addition | An older peer |
 |---|---|---|
-| `ClientMsg::Bus` | `{"action": "sources", "request": <uuid>, "op": <SourceOp>}` from windows only (`connect`, `remove`, `set_write_back`, `set_sort`, `check_now`, `use`, `take_text`, `keep_text`, `propose_comment`, `answer`); the same text in a file of the bus inbox does nothing | ignores unknown actions |
+| `ClientMsg::Bus` | `{"action": "sources", "request": <uuid>, "op": <SourceOp>}` from windows only (`connect`, `remove`, `set_write_back`, `set_sort`, `check_now`, `use`, `take_text`, `keep_text`, `propose_comment`, `set_owners`, `test_message`, `answer`); the same text in a file of the bus inbox does nothing | ignores unknown actions |
 | `ServiceMsg::Works` | `Msg::Answer {request, ok, message}` to that window (only with `CAP_WORKS`) | is not sent |
-| `ServiceMsg::Bus` (`bus::Snapshot`) | `sources`: one `SourceSummary` for each source of the routed canvas, with its open questions (`asks`); an empty list: this service can connect one; absent: an older service, or a canvas without an id | ignores it |
-| `Request` / `Response` | `SourceTickets` (the newest 100 open and every linked ticket, without text and comments), `SourceTicket` (one whole; `words` is the digest that `take_text` and `keep_text` send back). Both read the store: looking causes no call to the source | answers "does not support this request (update it)" |
+| `ServiceMsg::Bus` (`bus::Snapshot`) | `sources`: one `SourceSummary` for each source of the routed canvas, with its open questions (`asks`) and whether it is a chat (`chat`: `last_ms` is then its last message); an empty list: this service can connect one; absent: an older service, or a canvas without an id | ignores it |
+| `Request` / `Response` | `SourceTickets` (the newest 100 open and every linked ticket, without text and comments), `SourceTicket` (one whole; `words` is the digest that `take_text` and `keep_text` send back). `SourceChat` (a connected chat: its factory, the accounts in that file, whether each counts now). All read files here: looking causes no call to the source | answers "does not support this request (update it)" |
 | `Todo` | `origin` (source, ticket, its lasting id `uid`, the state both sides had, `offered`, `missing`, `not_sent`, `new_text`, `same_id`), `requested_by` (`via`: who handed the words over; `account`: the exact id of the sender's account, only from the intake and not from an agent; `by_rule`: a factory file accepted it), `suggestion` | leaves them out |
 | bus inbox | `{"type": "canvas.intake", "data": {"source", "id", "person", "account", "board", "link", "text", "request"}}` (`atelier intake add`), answered in `<home>/bus/answers/`. Only these fields are read | an ordinary event nobody subscribes to |
 
@@ -577,7 +577,9 @@ version, or one that cannot be read, is never written and its source stops.
 **Reading.** Only the routed canvas's sources are read, every 5 minutes, with
 `gh` of the service's machine and the sign-in it has there. A limit that the
 source names is waited for; a failure waits longer each time, at most an hour. A ticket that
-is not found is `missing`: its request stays as it is.
+is not found is `missing`: its request stays as it is, and without a request it leaves
+the store. What was deleted is found when the whole list is read: once a day, and at
+*Check now*.
 
 **The first read.** Until all open tickets were read once and are on the disk,
 `SourceSummary::first_read` is set: windows and `source list` then say *first
@@ -588,7 +590,9 @@ that it ended. A list that shows is asked for again after each read.
 **The right place.** The first read keeps the lasting id of the repository, and
 each ticket has its own. When a name or a number leads to another one, the
 source says so (`failed`): nothing is read into the store and nothing is
-written. Both ids are compared again before every change.
+written. Both ids are compared again before every change. The same id under a new name
+is the same place: the target follows, and so does the source's name when it was the
+old target.
 
 **Words.** A request keeps the words that a person accepted; `requested_by`
 says whose they are. When the ticket's text changes, the request gets only a
@@ -649,8 +653,18 @@ wait.
 connected chat, else the board of the one factory whose approved file names the
 account in `owners` (its `board:`, or the first board of its group). When there is
 none, more than one, or an approval cannot be read, the message is refused with
-what to add; it never goes silently to another board. (Follow-up: a window that
-connects a chat.)
+what to add; it never goes silently to another board.
+
+**A chat in a window.** `connect` with the kind `chat` (a name and a board, no target)
+makes a source that nobody asks for tickets. `set_owners` writes the accounts into the
+`owners` of the file of the factory whose group has the board (`works::owners`,
+`keeper::owners::set`): only that block changes, the new text is read again and refused
+when anything else in it would differ, and it is not written when the file is another
+one than the window saw (`ChatView::seen`). It approves nothing: `ChatOwner::counts`
+and `counts_at_once` come from `works::chats`, so from the approved version. `remove`
+takes the accounts of that chat out of the file too. `test_message` is a message of the
+chat without an account, so no rule accepts it. An agent can do none of these, and a
+window that the service cannot tell from one cannot connect or name accounts.
 
 **Accepted at once.** An account in `owners` of a factory's file can have
 `accept: at-once` (`{ id: "81726354", accept: at-once }`). The service reads the
@@ -737,7 +751,7 @@ pages and answers each request of a window once.
 |---|---|---|
 | `ServiceMsg::Works { json }` | `works::Msg`: `{"kind": "page", …}` (`WorksPage`: every factory of `canvas`, a small projection, never the stores; each window gets the page of its own canvas, `more` counts the groups that did not fit; a page of another canvas marks the one shown as old) or `{"kind": "answer", "request", "ok", "message"}` to the window that asked. A page waiting in a client's outbox is replaced by a newer one; an answer never is | a client without `CAP_WORKS` gets none and stays connected |
 | `ClientMsg::Bus` | `{"action": "works", "request": <uuid>, "op": <works::Op>}` and `{"action": "sources", "request": <uuid>, "op": <works::SourceOp>}` | ignores unknown actions |
-| `Request` / `Response` | `SourceTickets { canvas, source }` and `SourceTicket { canvas, source, key }`, with answers of the same names | answers "does not support …" (this one too, until sources are there) |
+| `Request` / `Response` | `SourceTickets { canvas, source }` and `SourceTicket { canvas, source, key }`, with answers of the same names | answers "does not support …" |
 | `Request` / `Response` | `ClosedTodos { canvas, find, before }` and `ClosedTodo { canvas, id }`, with answers of the same names | answers "does not support …": the window says that the archive cannot be read |
 | `bus::Snapshot` | `rounds` (`RoundSummary`), `sources` (`SourceSummary`; absent: no sources) | absent |
 | `TodoBook`, `Todo`, `NewTodo`, `TodoUpdate`, `TodoOp` | goals, requests and steps (`level`), "done when", proof, verdict, round, lane, origin; `applied` (the keys of `TodoBook::apply_once`). New operations: `verdict`, `set_level`, `keep_steps`, `candidates`, `merge`, `not_now`, `add_proof`, `set_done`, and `source_changed` (the service only) | refuses to write a book of version 2 (it shows it). An operation keeps the version of the book it changes; only a migration raises it |
@@ -825,7 +839,18 @@ else is "not passed", also Azure DevOps. The name of a check stage works too:
 then its last good result for the same text of the todo counts.
 
 **Questions of agents**: `atelier ask` posts the inbox event `canvas.ask` (`{"op":
-"new" \| "list" \| "show" \| "withdraw", …}`), as `atelier todo` does.
+"new" \| "list" \| "show" \| "withdraw", …}`), as `atelier todo` does. A run of a
+factory is no session of the canvas, so its request also has `factory` (the key from
+`ATELIER_WORKS`). The answer's `data` is the list of open questions, or the question.
+
+**Rights of a worker.** `works/args.rs` starts each known agent program with its
+permission questions off (`allow_all`), because nobody answers them. `denied` in the
+file takes tools away. The approval decides which programs start and a standing
+approval who decides; neither is a sandbox: a worker has the rights of the user.
+
+**In the contract, and in no window yet:** `Op::Disconnect`, `Op::Queue`,
+`Op::ConnectTask`, and `ControlAct::{Budget, Claim, Release, EndLive}`. `Op::Tell` keeps
+only whether its kind is `live`: a question and a rule become the same request as a task.
 
 **Reports of a factory** (`canvas_model::reports_route`): for a connected factory
 the inbox takes the brief, asked reports, alerts (one call for one alert) and what

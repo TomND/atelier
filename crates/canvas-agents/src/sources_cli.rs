@@ -16,6 +16,9 @@ pub const REQUEST: &str = "canvas.intake";
 /// Longest text of a message (bytes).
 pub const MAX_WORDS: usize = 4 * 1024 - 3;
 
+/// Longest name of a chat (characters).
+pub const MAX_CHAT: usize = 40;
+
 /// One message of a chat, as the program that read it hands it over.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
@@ -40,7 +43,7 @@ pub struct Message {
 impl Message {
     /// Its texts made safe; `Err`: what is missing.
     pub fn checked(&self) -> Result<Message, String> {
-        let message = Message { source: clean_line(&self.source, 40), id: clean_line(&self.id, 200), person: clean_line(&self.person, 100), link: clean_link(&self.link), text: clean(&self.text, MAX_WORDS).trim().to_owned(), account: canvas_model::todos::account_id(&self.account).unwrap_or_default(), board: clean_line(&self.board, 80) };
+        let message = Message { source: clean_line(&self.source, MAX_CHAT), id: clean_line(&self.id, 200), person: clean_line(&self.person, 100), link: clean_link(&self.link), text: clean(&self.text, MAX_WORDS).trim().to_owned(), account: canvas_model::todos::account_id(&self.account).unwrap_or_default(), board: clean_line(&self.board, 80) };
         for (name, value) in [("--source NAME", &message.source), ("--id MESSAGE-ID", &message.id), ("--person NAME", &message.person)] {
             if value.is_empty() {
                 return Err(format!("a message needs {name}"));
@@ -88,6 +91,11 @@ pub fn list(home: &Path, json: bool) -> Result<String> {
     }
     let mut out = Vec::new();
     for line in lines {
+        if line.chat {
+            let last = line.last_ms.map_or("no message came yet".to_owned(), |ms| format!("last message {} ago", crate::paths::format_age(ms, now)));
+            out.push(format!("{} {}  chat  {last}", line.state.glyph(), line.name));
+            continue;
+        }
         let checked = line.last_ms.map_or("not checked yet".to_owned(), |ms| format!("checked {} ago", crate::paths::format_age(ms, now)));
         out.push(format!("{} {}  {}  {}", line.state.glyph(), line.name, line.state.word(), if line.next_ms.is_some() || line.last_ms.is_some() { checked } else { String::new() }).trim_end().to_owned());
         out.push(format!("    {} {} · {}, {} in use{} · send back {} · sort {}", line.kind, line.config.target, line.open_words(), line.linked, if line.missing > 0 { format!(", {} missing", line.missing) } else { String::new() }, if line.config.write_back { "on" } else { "off" }, if line.config.sort { "on" } else { "off" }));

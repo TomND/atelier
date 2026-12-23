@@ -1149,7 +1149,7 @@ get the book with the service's bus snapshot.
 
   | | You: a window, the phone, or a command with `--as-me` | A command without a name | Agents and automations (sessions, passive sessions, `AUTOMATION_NAME`) |
   |---|---|---|---|
-  | Goals and requests: create, accept, judge, close, lift, merge | yes | never; `todo add --level request` becomes a proposal | never; a proposal, or a person's own words with a web link (`--for`, `--link`), marked *recorded by* |
+  | Goals and requests: create, accept, judge, close, lift, merge | yes | never; `todo add --level request` becomes a proposal | never; a proposal, or a person's own words with a web link (`--requested-by`, `--link`), marked *recorded by* |
   | Proposals: accept, decline, merge, not now | yes | never | never |
   | Steps: add, change, note, check, link, claim | yes | yes | yes, not one that another live session claimed; a step keeps its parent |
   | Steps: close | yes | yes | with a proof (`--proof KIND:TARGET`), or by a merged pull request; a step with the lane `show` goes to In review, for you |
@@ -1222,25 +1222,35 @@ get the book with the service's bus snapshot.
 atelier todo prime             the boards linked to this session's group, its claims, what is
                                       ready, the rules and the commands (agents: run it first)
 atelier todo boards [--tree] [--format json]
-atelier todo list [--board B] [--status S] [--type T] [--mine] [--all] [--format json]
-                                      open todos of this group's boards (--all: every board, done too)
+atelier todo list [--board B] [--status S] [--type T] [--level goal|request|step] [--find TEXT]
+               [--mine] [--all] [--archived] [--stuck] [--format json]
+                                      open todos of this group's boards (--all: every board, done too;
+                                      --archived: the steps nobody touched for 14 days, and the archive)
 atelier todo show ID [--format json] · todo ready [--board B] [--format json]
-atelier todo add TITLE --type T [--board B] [--priority P] [--status backlog|todo] [--body FILE|-]
-               [--parent ID] [--label L]… [--check TEXT]…     a todo the user asked for
+atelier todo add TITLE --type T [--level goal|request|step] [--parent ID] [--board B] [--priority P]
+               [--status backlog|todo] [--body FILE|-] [--label L]… [--check TEXT]… [--discovered-from ID]
+               [--done-when TEXT]… [--round ID] [--lane do|show|ask] [--try-it TEXT] [--as-me]
+               [--requested-by NAME --source KIND --link URL --words TEXT]
+                                      a step needs a parent (a goal, a request or a step); goals and
+                                      requests are yours: --requested-by records what a person asked
                [--stage NAME]                                  a step: the one stage of its factory that does it
-atelier todo propose TITLE --type T --why TEXT [--board B] [--discovered-from ID] [--priority P]
-               [--body FILE|-]                                 your own idea: the user accepts or declines it
+atelier todo propose TITLE --type T --why TEXT [--level L] [--parent ID] [--board B] [--discovered-from ID]
+               [--priority P] [--body FILE|-]                  your own idea: the user accepts or declines it
 atelier todo update ID [--title T] [--type T] [--priority P] [--blocked WHY|none] [--blocker yes|no]
-               [--body FILE|-] [--label L|-L]…
+               [--body FILE|-] [--label L|-L]… [--parent ID|none] [--lane L] [--try-it TEXT|none]
+               [--stage NAME|none] [--round ID|none] [--done-when TEXT]…
 atelier todo move ID --status S [--board B]
 atelier todo claim ID [--session NAME|ID] [--force] · todo release ID · todo note ID TEXT
                                       (--session: you assign it to a session of the canvas)
 atelier todo check ID N [--undo] · todo check ID --add TEXT
 atelier todo link ID (--pr URL | --note PATH | --session ID | --url URL | --file PATH)
 atelier todo relate ID (--blocked-by ID | --related ID | --duplicate-of ID)
-atelier todo submit ID [--pr URL] [--summary FILE|-]    a step: with its pull request, its merge closes it
-atelier todo accept ID · decline ID [--reason TEXT] · done ID · cancel ID [--reason TEXT]
-               · reopen ID · delete ID                         (you; agents never close todos)
+atelier todo submit ID [--pr URL] [--summary FILE|-]    in review: a step needs a pull request, its merge closes it
+atelier todo done ID [--proof KIND:TARGET]… [--note TEXT] · proof ID KIND:TARGET · cancel ID [--reason TEXT]
+atelier todo line ID N open|partly|proven [--proof KIND:TARGET]     line N of "done when" of a goal
+atelier todo verdict ID good|not-right [--comment TEXT] · level ID goal|request|step · merge ID --into ID
+               · later ID [--days N] · accept ID [--status S] · decline ID [--reason TEXT]
+               · reopen ID · delete ID                         (yours: outside the window with --as-me)
 atelier todo board add NAME [--prefix P] [--parent B] · todo board link B [--group NAME|ID]
 atelier todo board unlink B --group NAME|ID · todo board delete B [--with-todos]   (you; --with-todos: its todos too)
 atelier todo import FILE [--board B] [--prefix P]       the TODOs.md format (keeps the ids)
@@ -1265,19 +1275,25 @@ atelier todo mirror [--out FILE | --set FILE|off]       that format (--set: rewr
   command asks for `--board` (a board's id, name, `Parent/Child` or prefix).
 - **The `canvas-todos` skill**: run `todo prime` first; `todo ready` →
   `todo show ID` → `todo claim ID` (never one another session claimed) →
-  `todo note` and `todo check` as you go → `todo submit ID --pr URL`; never
-  `todo done` (Done is the user's or a merged pull request's); `todo add` when
-  the user asked, `todo propose --why` for your own ideas, `--discovered-from
-  ID` for work found while doing another todo; `--blocked "why"` or `relate
-  --blocked-by`; release with a note when stopping; never edit the book's
-  files or a TODOs.md mirror. Passive sessions are told to propose what they
-  find and never close todos.
+  `todo note` and `todo check` as you go → `todo done ID --proof KIND:TARGET`, or
+  `todo submit ID --pr URL` when a pull request must be merged first; `todo add
+  --parent ID` for a step, `todo propose --why` for your own ideas,
+  `--discovered-from ID` for work found while doing another todo; `--blocked
+  "why"` or `relate --blocked-by`; release with a note when stopping; never edit
+  the book's files or a TODOs.md mirror. Goals and requests are the user's:
+  agents only submit them. Passive sessions are told to propose what they find
+  and never close todos.
 
 ### Requests from outside
 
 A canvas can follow the issues of a GitHub repository, and take messages of a
 chat. The service reads issues with `gh` and the sign-in this computer has;
 nothing becomes a todo until you use it.
+
+**Connect a repository**: *Tasks › 4 Sources › Connect…*, then the repository
+(`owner/name`) and the board for its requests. *Tickets* shows its issues, and
+*Use* makes a request from one. The service looks every 5 minutes, for the canvas that
+a window opened last; *Check now* does it at once.
 
 ```text
 atelier source list [--format json]     the connected sources, their state and switches
@@ -1289,6 +1305,16 @@ atelier intake add --source NAME --id MESSAGE-ID --person NAME [--account ID] [-
 stands to the approval: `approval` (`approved`, `changed`, `error`, `never` or
 `unknown`), `changed_ms` (the last change after the approval) and `approved_ms`
 (when the version that still counts was approved; `null`: none counts).
+
+**Connect a chat**: *Tasks › 4 Sources › Connect a chat…*, then its name and the
+board for its requests. Atelier signs in to no chat: a program of yours reads it
+and hands each message over with `atelier intake add`. The chat's window shows that
+command, when the last message came and how many wait for you, makes a *Test message*
+(it always waits in the intake; decline it) and disconnects the chat. There you also
+name *your accounts* in the chat, when the board belongs to a factory. *Save accounts*
+writes them into that factory's file, and nothing else in it changes. A new account or
+mark counts after you approve the file on the Factory page (`◆ after your approval`,
+then `✓ counts`); what you take away counts no more at once.
 
 A program that reads a chat gives the exact id of the sender's account with
 `--account`. In a factory's file, `owners: { NAME: ["ID"] }` names the accounts
@@ -1302,7 +1328,8 @@ the board of the chat when it is connected, else to the board of the one factory
 whose approved file names the account. When there is none, or more than one, the
 command says so and nothing is made.
 
-To accept the messages of an account without a click, write
+To accept the messages of an account without a click, choose *accept at once* for it
+in the chat's window, or write
 `owners: { NAME: [{ id: "ID", accept: at-once }] }` and approve the file. Money,
 publishing, deletion, rights, rules, changed decisions and large work still ask
 you. The limit: a program on this computer with your rights can pretend to be
@@ -1310,15 +1337,100 @@ this account.
 
 Two switches for each source are off until you turn them on: *Send back*
 (your closed request closes the issue, with one fixed comment) and *Sort* (an agent
-without tools suggests a goal or a duplicate). Connecting, using and the
-switches are yours, in a window; no command does them. (The screen for it is
-not part of this build yet.)
+without tools suggests a goal or a duplicate; its runs use your agent program).
+Connecting, using and the switches are yours, in a window; no command does them.
+
+Limits: GitHub issues are the only ticket list. The list shows the newest 100 open
+tickets (it says when there are more) and every ticket that a request uses, each with
+its first labels. A ticket that was deleted there leaves the list at *Check now*, else
+within a day; one that a request uses stays, as missing. A new name of the repository
+is taken over. The state of a chat says when the last message came, not whether the
+program that reads it runs.
 
 ## Factories
 
-A **factory** is a canvas group whose work goes on without you. The
-**Factory** space (`Ctrl+4`) is where you read what it did and answer what only
-you can decide.
+A **factory** is a canvas group whose work goes on without you. You write what
+you want. Agents plan it, do it and check it, one step after the other, also
+when no window is open. The **Factory** space (`Ctrl+4`) is where you read what
+they did and answer what only you can decide. It can make software, but also notes,
+research or anything else that agents do with files; it needs no git.
+
+### Start your first factory
+
+You need one agent program that is installed and signed in on the computer of the
+service: Claude Code, Copilot CLI or OpenCode. The examples name Claude Code.
+
+1. Make a group on the canvas and give it a folder. For a first look, take an
+   empty folder.
+2. Open the Factory space (`Ctrl+4`) and choose the group. Under *Or start with an
+   example* press *Todo bot* and say yes. Its files are now in the folder.
+3. Press *Make it a factory*. Read the list to its end: it names each program that
+   can start, its arguments and its folders. Then press *Approve*. Until now nothing
+   ran.
+4. Press `/`, write a small task and press Enter. An agent does it, and the result
+   comes under *Ready for you*: `G` for good, `B` for not right.
+
+This example also has a loop: every 30 minutes an agent looks for a new line in
+`requests.md`, and each look is a run. Press *Pause* on the *Loops* screen when you do
+not need it.
+
+You can also tell an agent of the group: "Make this group a factory." The skill
+`canvas-factory` teaches it how. [examples/factories](examples/factories)
+explains the three examples; before you approve a file, `atelier factory check
+FOLDER` finds its mistakes and `atelier factory preview FOLDER` shows its page. Both
+only read.
+
+### Stop it
+
+| What you want | How |
+|---|---|
+| Nothing new starts, and what runs may finish | *Pause new work*, or `atelier factory pause` |
+| Everything stops now | *Health › Stop now*, or `atelier factory stop`. The work goes back to the queue |
+| Everything stops, also when the service does not answer | `atelier factory stop --emergency`. It ends the workers of all factories (or of the one you name), says what it could not end, and nothing starts, also not after a restart, before you end the emergency stop on the page |
+| It goes on | *Start new work again*, on the page. No command does this |
+
+To close the window stops nothing: the service goes on. While a factory is connected,
+an entry in the system's scheduler (`Atelier-Watch`) looks every 5 minutes and at
+sign-in whether the service is there, and starts it again. After `atelier service
+stop` it does not.
+
+### What it may do without asking you
+
+- **An agent of a factory runs without permission questions**, because nobody
+  is there to answer them: it can use every tool of its program and has the rights
+  of your account. Your approval of the file says *which* programs may start. It is
+  no cage around them. Name tools that an agent must not have in `denied:`, give a
+  factory a folder of its own, and use an account or a computer with fewer rights
+  when the work is not harmless.
+- **You are asked first** when a step is about money, publishing, deletion, rights or
+  rules, when it changes an earlier decision, is large, or is a new feature. Atelier
+  knows this from what the planner and the workers say, and from a look at the files
+  after each run (deleted files, changed rules and, with git, more than 600 changed
+  lines and files outside the folder). The look comes after the work, and it does not
+  see what git ignores.
+- **All else is done**, and you find it on the page: what you should judge under
+  *Ready for you*, small and proven things as a count under *Handled without you*.
+- You can allow one exact action for a time (a push to one branch, a merge after a
+  named check, publishing to one place, a deletion with a copy). It ends by itself,
+  and *Health* lists it with *End it*. Money, rights and rules cannot be allowed so.
+
+### What it costs
+
+- Each run is a run of your agent program and uses its subscription or its credit, as
+  when you start it yourself. The checks and the loops cost something too, and so do the
+  short runs of the planner: after a new request or a result, and from time to time
+  while a goal or request is open (at the latest every 2 hours). With nothing open and
+  no loop, nothing runs.
+- Atelier never buys use. When the program says that its limit is reached, the
+  factory waits for the reset and then tries one small run.
+- By default at most 60 runs start in an hour and 600 in a day. For a start, write less
+  in the file: `limits: { starts_per_hour: 10, starts_per_day: 40 }`. The `limit` of a
+  stage says how many work at the same time.
+- Atelier does not know how much of your subscription is used unless the file names a
+  program that measures it (`budget: programs: … meter:`). Without one, the page says
+  "use not known", and the share that is kept for you (`reserve`, 5 %) cannot be kept.
+
+### The page and the file
 
 - **The page** has a calm view (a few lines) and a working view (`V`). The
   sidebar has its other screens: the open round, *Needs you*, *Goals*, *Loops*,
@@ -1328,8 +1440,10 @@ you can decide.
 - **Answers** go out once. The line shows *sending…*, then *sent ✓*, or says why
   not; the page never sends one again by itself. An answer that cannot be taken
   back asks first.
-- **Tell the factory** (`/`, the last line): a task, a question or a rule.
-- **Start with an example**: the page of a group with a folder and no factory
+- **Tell the factory** (`/`, the last line). What you write becomes a request. As *Do
+  it now* it goes before all other work; Tab changes that to *Task*, which waits its
+  turn.
+- **An example**: the page of a group with a folder and no factory
   offers three (*Software*, *Todo bot*, *Notes digest*;
   [examples/factories](examples/factories)). A press and a yes copy its files
   into the folder. No file that is there is changed, and nothing starts before
@@ -1372,6 +1486,38 @@ you can decide.
   factory work as before.
 
 The skill `canvas-factory` teaches agents all this.
+
+### Commands
+
+```text
+atelier factory check [DIR] [--format json]             every mistake in .canvas/factory.yaml and in the files it names
+atelier factory preview [DIR] [--screen S] [--working] [--size 120x40]     the page as text, without live data
+atelier factory status [--format json]                  every connected factory and what is wrong
+atelier factory request TEXT                            a new request; you accept it in Tasks › Intake
+atelier factory pause | stop                            pause: runs finish; stop: runs end too
+atelier factory stop --emergency [FACTORY]              ends every worker now, also with no service
+atelier factory export FILE                             gives the factory to another engine (this one starts nothing more)
+atelier factory replay FILE [SECONDS]                   decides again on a record (docs/FACTORY-RECORD.md)
+atelier factory secret set NAME                         stores a secret for `secrets:` (the value on standard input)
+```
+
+`--factory NAME` picks one when there are more. `check`, `preview`, `replay` and the
+emergency stop need no service.
+
+### What it does not do yet
+
+- The *Question* and the *Rule* of the last line become a request like a *Task*. The
+  agents do not see which word you chose, so say it in the text.
+- No window has a button to disconnect a factory, to change its budget mode, to take a
+  shared resource for yourself, or to release a step that `atelier factory hold` holds.
+- `brief: send:` and `limits: archive_days:` are read and do nothing. The brief comes to
+  the Reports inbox, and a step goes to the archive after 14 days.
+- The iPhone app has no Factory page.
+- "Merge when the checks pass" knows only pull requests on GitHub.
+- On Windows and macOS, a run whose helper program was named before the computer's clock
+  was set back can lose that helper: it is refused, not counted as a sign of life.
+- The engine was tested with a stand-in agent, over simulated weeks. It has not done real
+  work with Claude Code, Copilot CLI or OpenCode yet. Begin with something small.
 
 ## Automations (scheduled tasks from manifests)
 
@@ -1756,12 +1902,14 @@ atelier service restart [--yes]
                                       (Windows: the Atelier-Service task; macOS: its LaunchAgent; Linux:
                                       its systemd unit; else as `service start`); --yes while sessions run
 atelier note path|new|list …   notes with their provenance in the canvas notebook (Notebook, above)
-atelier factory check [DIR] | preview [DIR] [--screen S] [--working] [--size 120x40]     (a factory's file)
+atelier factory check|preview|status|request|pause|stop|hold|export|replay|secret …
+                                      the factories (Factories, above); stop --emergency needs no service
 atelier ask TITLE --why TEXT --no-answer TEXT [--kind decide|approve|do] [--choice TEXT]…
                [--recommend N] [--no-undo] [--goal ID] [--step ID] [--round ID]
 atelier ask list [--format json] | show ID | withdraw ID     (questions to you, on the Factory page)
 atelier todo prime|boards|list|show|ready|add|propose|update|move|claim|release|note|check|link|
-               relate|submit|accept|decline|done|cancel|reopen|delete|board|import|mirror|export …
+               relate|submit|accept|decline|done|cancel|proof|line|verdict|level|merge|later|
+               reopen|delete|board|import|mirror|export …
                                       the canvas's todo boards (Todos, above; atelier --help)
 atelier bench [--terminals N] [--seconds S] [--json FILE]
 atelier bench --client gui     the GPU client's latency, frame cost, idle CPU, memory, first paint

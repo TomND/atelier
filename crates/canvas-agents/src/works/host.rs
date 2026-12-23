@@ -1272,7 +1272,12 @@ mod tests {
         // But it has asks.
         let ask = json!({ "op": "new", "ask": { "kind": "decide", "title": "Red or blue?" } });
         assert!(host.ask(&ask, &Actor::agent("s1", "One"), "c1", "g1").ok);
-        assert!(host.ask(&json!({ "op": "list" }), &Actor::human(), "c1", "g1").message.contains("Red or blue?"));
+        let listed = host.ask(&json!({ "op": "list" }), &Actor::human(), "c1", "g1");
+        assert!(listed.message.contains("Red or blue?"));
+        // `atelier ask list` and `ask show` read exactly this.
+        let open: Vec<Ask> = crate::asks_cli::read(listed.data).unwrap();
+        let one: Ask = crate::asks_cli::read(host.ask(&json!({ "op": "show", "id": open[0].id }), &Actor::human(), "c1", "g1").data).unwrap();
+        assert_eq!((open.len(), one.new.title.as_str()), (1, "Red or blue?"));
     }
 
     #[test]

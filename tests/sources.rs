@@ -266,6 +266,30 @@ fn a_ticket_that_is_edited_later_waits_for_the_person() {
 }
 
 #[test]
+fn a_chat_is_connected_tested_and_heard() {
+    let sandbox = Sandbox::new();
+    let mut window = sandbox.start("1");
+    window.until("a service that can connect sources", |s| s.sources.as_ref().is_some_and(Vec::is_empty));
+    let board = window.snapshot.todos.as_ref().unwrap().boards[0].id.clone();
+    window.op(SourceOp::Connect { kind: "chat".into(), name: "Team chat".into(), target: String::new(), board });
+    window.until("the chat", |s| line(s).is_some_and(|l| l.chat && l.last_ms.is_none()));
+    let source = line(&window.snapshot).unwrap().id.clone();
+    let Response::SourceChat(Some(view)) = window.backend.call(Request::SourceChat { canvas: CANVAS.into(), source: source.clone() }).unwrap() else { panic!("no chat") };
+    assert!(view.factory.is_empty() && view.owners.is_empty() && view.problem.is_empty(), "{view:?}");
+    // The test comes into the intake, and is no message of the chat.
+    window.op(SourceOp::TestMessage { source: source.clone() });
+    window.until("the test", |s| s.todos.as_ref().is_some_and(|b| b.todos.iter().any(|t| t.title == "Test message")));
+    assert!(line(&window.snapshot).unwrap().last_ms.is_none());
+    let message = json!({ "type": "canvas.intake", "data": { "source": "team chat", "id": "m1", "person": "Ana", "link": "https://chat.example.org/m/1", "text": "Paint it" } });
+    let inbox = canvas_model::bus::inbox_dir(&sandbox.instance.home);
+    std::fs::create_dir_all(&inbox).unwrap();
+    std::fs::write(inbox.join("m1.json"), message.to_string()).unwrap();
+    window.until("the message", |s| line(s).is_some_and(|l| l.last_ms.is_some()) && s.todos.as_ref().is_some_and(|b| b.todos.iter().any(|t| t.title == "Paint it")));
+    window.op(SourceOp::Remove { source });
+    window.until("the end", |s| s.sources.as_ref().is_some_and(Vec::is_empty));
+}
+
+#[test]
 fn an_inbox_file_connects_nothing() {
     let sandbox = Sandbox::new();
     sandbox.write(true, &[issue(1, "Paint the door")]);

@@ -12,7 +12,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 
 use super::book::{self, book, type_color, type_glyph};
-use super::{Action, Dialog, TicketText, flows, sources, views};
+use super::{Action, Dialog, TicketText, chat, flows, sources, views};
 use crate::app::App;
 use crate::dialogs::{Hit as AppHit, TextInput};
 use crate::input::{KeyCode, KeyEvent, Modifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -341,19 +341,35 @@ pub struct ConnectForm {
     /// 0 to 2: the fields, 3 the board, 4 Connect, 5 Cancel.
     pub focus: usize,
     pub error: Option<String>,
+    /// A chat: it has a name and a board, and nothing that is read.
+    pub chat: bool,
 }
 
 /// The labels and examples of a connect form's fields.
 const CONNECT: [(&str, &str); 3] = [("Kind", "github"), ("Reads", "owner/repository"), ("Name", "shown here; empty: as what it reads")];
 
 impl ConnectForm {
-    pub fn new(boards: Vec<(String, String)>, board: usize) -> Self {
-        ConnectForm { fields: Default::default(), boards, board, focus: 0, error: None }
+    pub fn new(boards: Vec<(String, String)>, board: usize, chat: bool) -> Self {
+        ConnectForm { fields: Default::default(), boards, board, focus: if chat { 2 } else { 0 }, error: None, chat }
+    }
+
+    /// The next place with Tab, or the one before.
+    fn step(&mut self, back: bool) {
+        let first = if self.chat { 2 } else { 0 };
+        let n = 6 - first;
+        self.focus = first + (self.focus - first + if back { n - 1 } else { 1 }) % n;
     }
 
     /// The operation it makes; `Err`: what is missing (the field, why).
     pub fn op(&self) -> Result<SourceOp, (usize, String)> {
         let [kind, target, name] = [0, 1, 2].map(|i| self.fields[i].text.trim().to_owned());
+        if self.chat {
+            if name.is_empty() {
+                return Err((2, "Type the name of the chat first.".into()));
+            }
+            let Some((board, _)) = self.boards.get(self.board) else { return Err((3, "Choose a board first.".into())) };
+            return Ok(SourceOp::Connect { kind: "chat".into(), name, target: String::new(), board: board.clone() });
+        }
         if kind.is_empty() {
             return Err((0, "Type the kind of source first, for example github.".into()));
         }
@@ -462,7 +478,12 @@ fn draw_new_text(app: &mut App, buf: &mut Buffer, screen: Rect, form: &NewText, 
 /// Sends a connect form, or keeps it with why not.
 fn submit_connect(app: &mut App, form: &mut ConnectForm) -> Outcome {
     match form.op() {
-        Ok(op) if sources::send(app, &op) => Outcome::Close,
+        Ok(op) if sources::send(app, &op) => {
+            if let SourceOp::Connect { name, .. } = op {
+                app.tasks.new_chat = form.chat.then_some(name);
+            }
+            Outcome::Close
+        }
         Ok(_) => {
             form.error = app.notice.as_ref().map(|n| n.text.clone());
             Outcome::Keep
@@ -538,6 +559,7 @@ pub fn draw(app: &mut App, buf: &mut Buffer, screen: Rect, dialog: &Dialog, ctx:
         Dialog::Peek { id } => (draw_peek(app, buf, screen, id), None),
         Dialog::Pick(picker) => draw_picker(buf, screen, picker, ctx),
         Dialog::Connect(form) => draw_connect(buf, screen, form, ctx),
+        Dialog::Chat(form) => chat::draw(app, buf, screen, form, ctx),
         Dialog::NewText(form) => (draw_new_text(app, buf, screen, form, ctx), None),
     }
 }
@@ -629,24 +651,28 @@ fn draw_picker(buf: &mut Buffer, screen: Rect, picker: &Picker, ctx: &mut Ctx) -
 }
 
 fn draw_connect(buf: &mut Buffer, screen: Rect, form: &ConnectForm, ctx: &mut Ctx) -> (Rect, Option<(u16, u16)>) {
-    let rect = centered(screen, 74, 14);
-    panel(buf, rect, "Connect a source");
+    // A chat has the last field only.
+    let skip = if form.chat { 2 } else { 0 };
+    let rect = centered(screen, 74, if form.chat { 10 } else { 14 });
+    panel(buf, rect, if form.chat { "Connect a chat" } else { "Connect a source" });
     let (x, w) = (rect.x as i32 + 3, rect.width as i32 - 16);
     let mut cursor = None;
     let label = |buf: &mut Buffer, y: i32, text: &str, focused: bool| text_at(buf, x, y, text, if focused { bold(ACCENT) } else { fg(GRAY) }, rect);
-    for (i, (name, example)) in CONNECT.iter().enumerate() {
-        let y = rect.y as i32 + 2 + 2 * i as i32;
+    for (i, (name, example)) in CONNECT.iter().enumerate().skip(skip) {
+        let example = &if form.chat { "as the program that reads it names it" } else { *example };
+        let y = rect.y as i32 + 2 + 2 * (i - skip) as i32;
         label(buf, y, name, form.focus == i);
         cursor = field(buf, x + 10, y, w, &form.fields[i], form.focus == i, example, rect).filter(|_| form.focus == i).or(cursor);
         ctx.hit(Rect::new((x + 10) as u16, y as u16, w.max(0) as u16, 1), AppHit::ListRow(i));
     }
-    let y = rect.y as i32 + 8;
+    let y = rect.y as i32 + 8 - 2 * skip as i32;
     label(buf, y, "Board", form.focus == 3);
     let board = form.boards.get(form.board).map(|b| b.1.as_str()).unwrap_or_default();
     text_at(buf, x + 10, y, &truncate(&format!("‹ {board} ›"), w.max(0) as usize), if form.focus == 3 { bold(SELECT) } else { fg(TEXT) }, rect);
     ctx.hit(Rect::new((x + 10) as u16, y as u16, w.max(0) as u16, 1), AppHit::ListRow(3));
     let (note, style) = match &form.error {
         Some(error) => (error.as_str(), fg(NEGATIVE)),
+        None if form.chat => ("Then you see its command, and you name your accounts.", fg(MUTED)),
         None => ("It only reads. The sign-in is the one on the service's machine.", fg(MUTED)),
     };
     text_at(buf, x, y + 2, &truncate(note, (rect.width as usize).saturating_sub(6)), style, rect);
@@ -907,7 +933,7 @@ pub fn key(app: &mut App, dialog: &mut Dialog, key: KeyEvent) -> Outcome {
                 KeyCode::Esc => return Outcome::Close,
                 KeyCode::Enter if form.focus == 5 => return Outcome::Close,
                 KeyCode::Enter => return submit_connect(app, form),
-                KeyCode::Tab | KeyCode::BackTab | KeyCode::Down | KeyCode::Up => form.focus = if back || key.code == KeyCode::Up { (form.focus + 5) % 6 } else { (form.focus + 1) % 6 },
+                KeyCode::Tab | KeyCode::BackTab | KeyCode::Down | KeyCode::Up => form.step(back || key.code == KeyCode::Up),
                 KeyCode::Left | KeyCode::Right if form.focus == 3 => form.turn(key.code == KeyCode::Right),
                 KeyCode::Left | KeyCode::Right if form.focus > 3 => form.focus = 9 - form.focus,
                 _ => {
@@ -919,6 +945,7 @@ pub fn key(app: &mut App, dialog: &mut Dialog, key: KeyEvent) -> Outcome {
             }
             Outcome::Keep
         }
+        Dialog::Chat(form) => chat::key(app, form, key),
         Dialog::NewText(form) => {
             let end = app.tasks.text_end;
             let step = |form: &mut NewText, by: usize| form.focus = if matches!(form.ticket, TicketText::Got(_)) { (form.focus + by) % 3 } else { 2 };
@@ -1057,6 +1084,7 @@ pub fn mouse(app: &mut App, dialog: &mut Dialog, mouse: MouseEvent, hit: Option<
             }
             _ => Outcome::Keep,
         },
+        Dialog::Chat(form) => chat::mouse(app, form, mouse, hit),
         Dialog::NewText(form) => {
             let end = app.tasks.text_end;
             match (mouse.kind, hit) {
@@ -1094,6 +1122,7 @@ pub fn text(app: &mut App, dialog: &mut Dialog, text: &str) {
                 form.error = None;
             }
         }
+        Dialog::Chat(form) => chat::text(form, text),
         Dialog::Body { .. } => {
             if let Some((_, editor)) = app.tasks.body.as_mut() {
                 editor.insert_text(text);

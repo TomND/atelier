@@ -188,6 +188,8 @@ fn ops_round_trip() {
         SourceOp::TakeText { source: t("s1"), key: t("42"), words: t("ab12") },
         SourceOp::KeepText { source: t("s1"), key: t("42"), words: t("ab12") },
         SourceOp::ProposeComment { source: t("s1"), key: t("42") },
+        SourceOp::SetOwners { source: t("s1"), seen: t("ab12"), owners: vec![crate::works::ChatOwner { account: t("42"), at_once: true, ..Default::default() }] },
+        SourceOp::TestMessage { source: t("s1") },
     ] {
         round_trip(op);
     }

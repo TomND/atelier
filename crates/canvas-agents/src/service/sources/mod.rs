@@ -41,7 +41,7 @@ use canvas_host::server::Client;
 use canvas_model::bus::Routing;
 use canvas_model::todos::{Actor, TodoBook};
 use canvas_model::works::ask::NewAsk;
-use canvas_model::works::sources::{SourceConfig, SourceOp, SourceState, SourceSummary, Ticket, TicketState};
+use canvas_model::works::sources::{ChatView, SourceConfig, SourceOp, SourceState, SourceSummary, Ticket, TicketState};
 use serde::{Deserialize, Serialize};
 
 use super::{Shared, lock, log};
@@ -405,11 +405,12 @@ impl Board {
         self.listed_ms = listing.started_ms;
     }
 
-    /// Old closed tickets leave, and what is more than the store holds
+    /// Old closed tickets leave, those that the source no longer has, and
+    /// what is more than the store holds
     /// (closed ones first, then the oldest). A linked ticket always stays.
     fn trim(&mut self, now: u64) {
         let closed = |t: &Ticket| matches!(t.state, TicketState::Done | TicketState::Declined);
-        self.tickets.retain(|_, t| t.todo.is_some() || !closed(t) || now.saturating_sub(t.updated_ms) <= KEEP_CLOSED_MS);
+        self.tickets.retain(|_, t| t.todo.is_some() || (!t.missing && (!closed(t) || now.saturating_sub(t.updated_ms) <= KEEP_CLOSED_MS)));
         let extra = self.tickets.len().saturating_sub(MAX_TICKETS);
         if extra > 0 {
             let mut free: Vec<(bool, u64, String)> = self.tickets.values().filter(|t| t.todo.is_none()).map(|t| (!closed(t), t.updated_ms, t.key.clone())).collect();
@@ -670,11 +671,30 @@ impl Hub {
                 }
                 stored.next_ms = 0;
                 stored.asked = true;
+                // Whole: also what was deleted there is seen now, not tomorrow.
+                if let Some(held) = self.boards.get_mut(&source) {
+                    held.board.listed_ms = 0;
+                }
                 format!("“{name}” is checked now.")
             }
-            SourceOp::Use { .. } | SourceOp::TakeText { .. } | SourceOp::KeepText { .. } | SourceOp::ProposeComment { .. } | SourceOp::Answer { .. } => return Err("not supported".into()),
+            SourceOp::SetOwners { .. } | SourceOp::TestMessage { .. } | SourceOp::Use { .. } | SourceOp::TakeText { .. } | SourceOp::KeepText { .. } | SourceOp::ProposeComment { .. } | SourceOp::Answer { .. } => return Err("not supported".into()),
         };
         Ok(message)
+    }
+
+    /// The place of a source is called `target` now. Its shown name follows
+    /// when it was the old target; a name that the person gave stays.
+    fn renamed(&mut self, id: &str, target: &str) {
+        let Some(old) = self.source(id).map(|s| s.config.clone()) else { return };
+        let config = SourceConfig { target: target.to_owned(), ..old.clone() };
+        if place(&old) == place(&config) {
+            return;
+        }
+        let taken = self.sources.iter().any(|s| s.config.id != id && s.config.name.eq_ignore_ascii_case(target));
+        let follows = old.name.eq_ignore_ascii_case(&old.target) && !taken;
+        if let Some(stored) = self.source_mut(id) {
+            stored.config = SourceConfig { name: if follows { contract::clean_line(target, 80) } else { old.name }, ..config };
+        }
     }
 
     fn new_id(&self, name: &str) -> String {
@@ -735,12 +755,17 @@ pub(super) fn pass(hub: &Mutex<Hub>, env: &Env, source: &str) -> Vec<Change> {
 }
 
 /// Whether `connection` still leads to the place that was connected; the
-/// first read (`pin`) says which one that is.
+/// first read (`pin`) says which one that is. A place that was renamed is
+/// known by its new name from now on.
 fn same_place(hub: &Mutex<Hub>, env: &Env, source: &str, connection: &dyn Connection, pin: bool) -> Result<(), Stop> {
-    let id = connection.identity()?;
+    let contract::Place { id, target } = connection.identity()?;
     let mut hub = lock(hub);
     if hub.canvas != env.canvas {
         return Err(Stop::Gone);
+    }
+    let known = hub.source(source).is_some_and(|s| s.place == id);
+    if known && !target.is_empty() {
+        hub.renamed(source, &target);
     }
     let twin = hub.sources.iter().find(|s| s.config.id != source && s.place == id).map(|s| s.config.name.clone());
     let stored = hub.source_mut(source).ok_or(Stop::Gone)?;
@@ -902,6 +927,7 @@ pub(super) fn lines(hub: &Hub, now: u64) -> Vec<SourceSummary> {
             first_read: polls(&s.config.kind) && !s.listed && hub.locked_of(id).is_none(),
             config: s.config.clone(),
             asks: hub.boards.get(id).into_iter().flat_map(|h| h.board.asks.values().cloned()).collect(),
+            chat: s.config.kind == CHAT,
         }
     };
     hub.sources.iter().map(line).collect()
@@ -933,7 +959,11 @@ fn place(config: &SourceConfig) -> String {
 
 /// Whether a new source can be: its kind and its target are known.
 fn check(config: &SourceConfig) -> Result<(), String> {
-    if polls(&config.kind) { connection(config).map(|_| ()) } else { Ok(()) }
+    if polls(&config.kind) {
+        return connection(config).map(|_| ());
+    }
+    // A message names its chat with at most this much (`Message::checked`).
+    if contract::clean_line(&config.name, crate::sources_cli::MAX_CHAT) == config.name { Ok(()) } else { Err(format!("the name of a chat has at most {} characters", crate::sources_cli::MAX_CHAT)) }
 }
 
 /// The todo book through the service.
@@ -1026,6 +1056,11 @@ pub(super) fn answer_on_page(shared: &Shared, canvas: &str, ask: &str, rev: u64,
     result
 }
 
+/// The connection of a chat.
+fn chat_of(hub: &Hub, source: &str) -> Result<SourceConfig, String> {
+    hub.source(source).filter(|s| s.config.kind == CHAT).map(|s| s.config.clone()).ok_or_else(|| "that chat is not connected (any more)".to_owned())
+}
+
 /// A window's operation: the text for that window.
 pub(super) fn window_op(shared: &Shared, op: SourceOp) -> Result<String, String> {
     let canvas = lock(&shared.routing).canvas.clone();
@@ -1037,6 +1072,28 @@ pub(super) fn window_op(shared: &Shared, op: SourceOp) -> Result<String, String>
         SourceOp::ProposeComment { source, key } => link::propose_comment(&shared.sources, home, world, &source, &key),
         // Only a window comes here: it is the person's answer.
         SourceOp::Answer { ask, choice } => link::answered(&shared.sources, home, world, &ask, choice.into(), &Actor::human()),
+        SourceOp::TestMessage { source } => {
+            let chat = chat_of(&lock(&shared.sources), &source)?;
+            intake::test(&shared.sources, home, world, &chat.name)
+        }
+        SourceOp::SetOwners { source, seen, owners } => {
+            let chat = chat_of(&lock(&shared.sources), &source)?;
+            let book = crate::todos_cli::try_load(home, &canvas)?;
+            let said = crate::works::owners::set(home, &canvas, &book, &chat.name, &chat.board, Some(&seen), &owners)?;
+            Ok(if said.is_empty() { "The file says this already.".into() } else { said })
+        }
+        SourceOp::Remove { source } => {
+            let chat = chat_of(&lock(&shared.sources), &source).ok();
+            let message = change(&shared.sources, home, SourceOp::Remove { source }, world.now, &check)?;
+            let Some(chat) = chat else { return Ok(message) };
+            // Without this its accounts go on to count for messages that name a board.
+            let book = crate::todos_cli::try_load(home, &canvas);
+            Ok(match book.and_then(|book| crate::works::owners::set(home, &canvas, &book, &chat.name, &chat.board, None, &[])) {
+                Ok(said) if said.is_empty() => message,
+                Ok(_) => format!("{message} Its accounts are out of the factory's file."),
+                Err(why) => format!("{message} Its accounts can still be in the factory's file and count: remove them there. {why}"),
+            })
+        }
         op => change(&shared.sources, home, op, world.now, &check),
     })
 }
@@ -1051,7 +1108,7 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     let who = super::who::of(shared, client);
     let result = match serde_json::from_value::<SourceOp>(value["op"].clone()) {
         Ok(_) if who.is_agent() => Err("Only a person does this, in a window of Atelier. Nothing was changed.".into()),
-        Ok(SourceOp::Connect { .. } | SourceOp::Answer { .. } | SourceOp::TakeText { .. } | SourceOp::SetWriteBack { on: true, .. } | SourceOp::SetSort { on: true, .. }) if who == super::who::Who::Unknown => Err(crate::works::host::WHERE.into()),
+        Ok(SourceOp::Connect { .. } | SourceOp::SetOwners { .. } | SourceOp::Answer { .. } | SourceOp::TakeText { .. } | SourceOp::SetWriteBack { on: true, .. } | SourceOp::SetSort { on: true, .. }) if who == super::who::Who::Unknown => Err(crate::works::host::WHERE.into()),
         Ok(op) => window_op(shared, op),
         Err(_) => Err("the service does not know this: restart it after updating Atelier".into()),
     };
@@ -1096,6 +1153,15 @@ pub(crate) fn stored_tickets(home: &Path, canvas: &str, source: &str) -> Vec<Tic
 pub(crate) fn stored_ticket(home: &Path, canvas: &str, source: &str, key: &str) -> Option<Ticket> {
     let ticket = Hub::load(home, canvas).ticket(source, key).cloned()?;
     Some(Ticket { words: link::digest(&ticket), ..ticket })
+}
+
+/// A connected chat for the window that sets it up. Reads files only.
+pub(crate) fn stored_chat(home: &Path, canvas: &str, source: &str) -> Option<ChatView> {
+    let chat = chat_of(&Hub::load(home, canvas), source).ok()?;
+    Some(match crate::todos_cli::try_load(home, canvas) {
+        Ok(book) => crate::works::owners::view(home, canvas, &book, &chat.name, &chat.board),
+        Err(problem) => ChatView { problem, ..Default::default() },
+    })
 }
 
 /// The thread of the sources: what is due is read, requests follow, what a
