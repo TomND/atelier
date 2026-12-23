@@ -99,7 +99,7 @@ fn pair(instance: &Instance) -> Result<[String; 2]> {
 }
 
 const EXAMPLES: [&str; 5] = ["not a factory yet", "Or start with an example", "Software", "Todo bot", "Notes digest"];
-const LOOK_ONLY: &str = "You cannot approve or answer in this window.";
+const LOOK_ONLY: &str = "You cannot approve, answer or release work in this window.";
 
 fn run<U: Ui>(instance: &Instance, folder: &Path, canvas: &Path, words: &[String], remote: &[String], env: &[(&str, &Path)], start: &impl Fn(&[String], &[(&str, &Path)]) -> Result<U>) -> Result<()> {
     let file = folder.join(".canvas").join("factory.yaml");

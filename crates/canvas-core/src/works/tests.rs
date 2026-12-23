@@ -1130,7 +1130,7 @@ fn a_window_that_cannot_decide_says_so_before_a_press() {
 
     receive(&mut app, WorksPage { look_only: true, ..demo::of(vec![demo::paint_app()]) });
     let text = screen(&mut app, 170, 46);
-    assert!(text.contains("You cannot approve or answer in this window.") && text.contains("atelier remote pair"), "{text}");
+    assert!(text.contains("You cannot approve, answer or release work in this window.") && text.contains("atelier remote pair"), "{text}");
     assert_eq!(answers(&app), 0, "{text}");
     assert!(app.works.drawn.buttons.iter().any(|(a, _)| *a == Action::Say(NOT_HERE.into())));
     while sent.try_recv().is_ok() {}
@@ -1138,6 +1138,30 @@ fn a_window_that_cannot_decide_says_so_before_a_press() {
     assert!(app.notice.as_ref().is_some_and(|n| n.text == NOT_HERE));
     run(&mut app, Action::Example { group: "g-todo".into(), id: "todo-bot".into() });
     assert!(app.modals.is_empty() && sent.try_recv().is_err(), "nothing goes out");
+
+    // A verdict and an answer to a proposal are of the person too.
+    run(&mut app, Action::Show { factory: String::new(), screen: Screen::Round, item: String::new() });
+    screen(&mut app, 170, 46);
+    assert!(!app.works.drawn.buttons.iter().any(|(a, _)| matches!(a, Action::Good(_) | Action::NotRight(_) | Action::GoodAsk(_))));
+    app.notice = None;
+    key(&mut app, KeyCode::Char('g'));
+    assert!(app.notice.as_ref().is_some_and(|n| n.text == NOT_HERE) && sent.try_recv().is_err());
+    assert!(refused(&app, &Action::Propose { todo: "PA-1".into(), accept: true }));
+
+    // Work can be put on hold here, but not released or moved.
+    run(&mut app, Action::Show { factory: String::new(), screen: Screen::Queue, item: String::new() });
+    screen(&mut app, 170, 46);
+    assert!(app.works.drawn.buttons.iter().any(|(a, _)| *a == Action::Say(NOT_HERE.into())) && !app.works.drawn.buttons.iter().any(|(a, _)| matches!(a, Action::QueueAsk { .. })));
+    let one = |act: QueueAct| Action::Send(Op::Queue { factory: "f".into(), todo: "PA-1".into(), act });
+    let many = |act: QueueAct| Action::QueueMany { ids: vec!["PA-1".into()], act };
+    for act in [QueueAct::Release, QueueAct::First, QueueAct::Last] {
+        assert!(refused(&app, &one(act.clone())) && refused(&app, &many(act.clone())), "{act:?}");
+    }
+    let hold = QueueAct::Hold { why: String::new(), until_ms: None };
+    assert!(!refused(&app, &one(hold.clone())) && !refused(&app, &many(hold)));
+    assert!(!refused(&app, &Action::QueueAsk { bulk: Bulk::Hold, group: None }));
+    run(&mut app, Action::QueueAsk { bulk: Bulk::Release, group: None });
+    assert!(app.modals.is_empty() && app.notice.as_ref().is_some_and(|n| n.text == NOT_HERE), "no question for what is refused");
 
     // A pause and its end are allowed, the end of a stop is not.
     let resume = Action::Control(ControlAct::Resume);

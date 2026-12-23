@@ -328,7 +328,7 @@ impl Action {
 }
 
 /// On the page of a window that the service does not know.
-const LOOK_ONLY: &str = "◌ You cannot approve or answer in this window. Do it on the computer where Atelier runs, or pair this device: `atelier remote pair` there.";
+const LOOK_ONLY: &str = "◌ You cannot approve, answer or release work in this window. Do it on the computer where Atelier runs, or pair this device: `atelier remote pair` there.";
 /// A press on such a button.
 const NOT_HERE: &str = "Not in this window: use the computer where Atelier runs, or pair this device there (atelier remote pair).";
 
@@ -347,6 +347,11 @@ fn refused(app: &App, action: &Action) -> bool {
         // A pause can end from here, a stop cannot.
         Action::Control(ControlAct::Resume) => data::current(app).is_some_and(|page| page.emergency || page.state == RunState::Stopped),
         Action::Send(op) => op.decides(),
+        // On the boards of a factory such a window may only propose.
+        Action::Good(_) | Action::NotRight(_) | Action::Propose { .. } => data::current(app).is_some_and(|page| page.source != PageSource::Group),
+        // Holding work is allowed from here, starting it sooner is not.
+        Action::QueueAsk { bulk, .. } => *bulk != queue::Bulk::Hold,
+        Action::QueueMany { act, .. } => Op::QueueMany { factory: String::new(), todos: Vec::new(), act: act.clone() }.decides(),
         _ => false,
     }
 }
@@ -613,7 +618,7 @@ fn press(app: &mut App, subject: &str, is: impl Fn(&Action) -> bool) {
         return;
     }
     let Some((action, line)) = app.works.drawn.buttons.iter().find(|(a, _)| is(a)).cloned() else {
-        return app.notify("The page changed. Look again.", false);
+        return if looks_only(app) { app.notify(NOT_HERE, true) } else { app.notify("The page changed. Look again.", false) };
     };
     let (screen, height) = (app.works.screen, app.works.drawn.height);
     let top = app.works.scroll.get(&screen).copied().unwrap_or(0);
