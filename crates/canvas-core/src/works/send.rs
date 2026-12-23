@@ -88,6 +88,8 @@ pub(crate) fn subject(op: &Op) -> String {
         Op::Standing { id, .. } => format!("standing:{id}"),
         Op::Loop { id, .. } => id.clone(),
         Op::PinTile { tile, .. } => format!("tile:{tile}"),
+        Op::Queue { todo, .. } => super::queue::subject(todo),
+        Op::QueueMany { todos, .. } => format!("{}{}:{}", super::queue::MANY, todos.first().map_or("", String::as_str), todos.len()),
         Op::Control { act, .. } => format!("control:{}", serde_json::to_string(act).unwrap_or_default()),
         // Two different notes may be on their way at one time.
         other => serde_json::to_string(other).unwrap_or_default(),

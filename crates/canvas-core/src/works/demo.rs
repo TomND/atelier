@@ -200,6 +200,10 @@ pub fn paint_app() -> FactoryPage {
             WaitView { id: "w-3".into(), title: "Faster start: measure".into(), why: "Check is full".into(), since_ms: ago(HOUR) },
         ],
         waits_total: 7,
+        queue: ["w-1", "w-2", "w-3"].map(str::to_owned).to_vec(),
+        queue_total: 3,
+        held: vec![HeldView { ids: ["PA-041", "PA-042", "PA-043", "PA-044"].map(str::to_owned).to_vec(), why: "From the old list".into(), ..Default::default() }],
+        held_total: 4,
         loops: vec![
             LoopView {
                 missed: 2,
@@ -258,6 +262,29 @@ pub fn paint_app() -> FactoryPage {
         last_activity_ms: ago(2 * MIN),
         ..Default::default()
     }
+}
+
+/// The day after a switch to the factory: a thousand old todos are on hold,
+/// questions have answers, one thing is claimed, and a rule is new.
+pub fn after_a_switch() -> FactoryPage {
+    let mut page = paint_app();
+    page.held = vec![
+        HeldView { ids: (100..1_080).map(|n| format!("PA-{n}")).collect(), why: "From the old list".into(), ..Default::default() },
+        HeldView { ids: vec!["PA-041".into()], why: "It waits for the new icons".into(), by: "the Keeper".into(), until_ms: NOW + 3 * HOUR, ..Default::default() },
+        HeldView { ids: (50..69).map(|n| format!("PA-{n}")).collect(), why: "Not now".into(), aside: true, ..Default::default() },
+    ];
+    page.held_total = 1_000;
+    let answer = |text: &str, ms: u64| Some(NoteAnswer { text: text.into(), at_ms: ago(ms) });
+    page.requests.insert(0, RequestView { id: "t1".into(), title: "Why does a save take two seconds?".into(), state: NoteState::Accepted, at_ms: ago(20 * MIN), question: true, answer: answer("It writes the whole file. A change of only one layer could take a tenth of that.", 20 * MIN), ..Default::default() });
+    page.requests.insert(1, RequestView { id: "t2".into(), title: "How many people use the wheel?".into(), state: NoteState::InWork, at_ms: ago(5 * MIN), question: true, ..Default::default() });
+    page.requests_total += 2;
+    page.resources = vec![
+        ResourceView { id: "tablet".into(), name: "The test tablet".into(), by: "you".into(), since_ms: ago(12 * MIN), until_ms: NOW + 48 * MIN, yours_until_ms: NOW + 48 * MIN, ready: true },
+        ResourceView { id: "printer".into(), name: "The printer".into(), ready: true, ..Default::default() },
+    ];
+    page.live_until_ms = NOW + 25 * MIN;
+    page.rules.push(RuleView { text: "Say a time in minutes, not in seconds.".into(), path: r"C:\work\paint\RULES.md".into(), heading: "Rules".into(), since_ms: ago(10 * MIN) });
+    page
 }
 
 /// "Paint app" with one tile of each kind.
@@ -345,6 +372,10 @@ pub fn nothing_to_do() -> FactoryPage {
         failed_total: 0,
         waits: Vec::new(),
         waits_total: 0,
+        queue: Vec::new(),
+        queue_total: 0,
+        held: Vec::new(),
+        held_total: 0,
         ..paint_app()
     };
     for stage in &mut page.stages {

@@ -113,6 +113,17 @@ pub fn calm(app: &App, page: &FactoryPage, width: u16) -> Rows {
         }
         more(&mut rows, calm.needs_more, Screen::Needs);
     }
+    let answers: Vec<_> = page.requests.iter().filter(|r| r.question && r.answer.is_some()).collect();
+    if !answers.is_empty() {
+        space(&mut rows);
+        rows.heading("ANSWERS TO YOUR QUESTIONS", Some(answers.len() as u32), None);
+        for request in answers.iter().take(calm::LINES) {
+            rows.item(question(request, data::now(app)));
+        }
+        if answers.len() > calm::LINES {
+            rows.text(&format!("and {} more: see the working view", answers.len() - calm::LINES), fg(MUTED));
+        }
+    }
     space(&mut rows);
     let wrong = calm.wrong.len() as u32 + calm.wrong_more;
     if wrong == 0 {
@@ -313,6 +324,18 @@ pub(crate) fn working_head(app: &App, page: &FactoryPage, width: u16) -> Rows {
     rows
 }
 
+/// A question to the factory: that it is one, and what an agent said.
+fn question(request: &canvas_model::works::RequestView, now: u64) -> Item {
+    let (right, detail) = match &request.answer {
+        Some(answer) => (format!("answered {} ago", format_age(answer.at_ms, now)), format!("Answer: {}", answer.text)),
+        None if request.state == NoteState::Question => ("question · it needs you".into(), String::new()),
+        None => ("question · no answer yet".into(), String::new()),
+    };
+    // It is no todo: there is nothing to open in Tasks.
+    let open = if request.answer.is_some() { Some(Action::ReadAnswer(request.id.clone())) } else { (request.state == NoteState::Question).then(|| show(Screen::Needs, "")) };
+    Item { id: format!("request:{}", request.id), glyph: request.state.glyph(), text: request.title.clone(), right, detail, open, ..Item::default() }
+}
+
 pub(crate) fn run_line(app: &App, run: &canvas_model::works::RunView, narrow: bool) -> Item {
     let age = format_age(run.since_ms, data::now(app));
     let stage = clean(&run.stage);
@@ -367,7 +390,7 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let waiting = |w: u16| {
         let mut out = Rows::new(w);
         let total = page.waits_total.max(page.waits.len() as u32);
-        out.heading("WAITING, AND WHY", Some(total), None);
+        out.heading("WAITING, AND WHY", Some(total), (page.source == PageSource::Engine).then(|| ("open", show(Screen::Queue, ""))));
         for wait in page.waits.iter().take(LINES) {
             let why = clean(&wait.why);
             let tone = if why.is_empty() { Tone::Wrong } else { Tone::Plain };
@@ -401,6 +424,10 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
         for request in page.requests.iter().take(LINES) {
             let place = if request.state == NoteState::InWork && !request.stage.is_empty() { format!("in {}", clean(&request.stage)) } else { request.state.word().to_owned() };
             let steps = if request.of > 0 { format!(" · {} of {}", request.done, request.of) } else { String::new() };
+            if request.question {
+                out.item(question(request, now));
+                continue;
+            }
             out.item(Item {
                 id: format!("request:{}", request.id),
                 glyph: request.state.glyph(),
@@ -435,8 +462,7 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
         rows.gap();
         rows.heading("ONE AT A TIME", None, None);
         for r in &page.resources {
-            let who = if !r.by.is_empty() { format!("{} has it{}", clean(&r.by), if r.until_ms > now { format!(", {} more", format_age(now, r.until_ms)) } else { String::new() }) } else if r.ready { "free".into() } else { "not ready".into() };
-            rows.item(Item { id: format!("resource:{}", r.id), glyph: if r.by.is_empty() && r.ready { "○" } else { "■" }, text: r.name.clone(), right: who, ..Item::default() });
+            rows.item(super::health::resource(r, now));
         }
     }
     if !page.tiles.is_empty() {
