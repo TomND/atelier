@@ -96,10 +96,10 @@ pub(super) fn unproven(book: &TodoBook, facts: &Facts, factories: &Factories, op
         TodoOp::Add(new) => {
             let mut new = new.clone();
             new.propose = true;
-            new.why.get_or_insert_with(|| "added by a command without a session: nobody can say who it was".into());
+            new.why.get_or_insert_with(|| "added by a program without a session: nobody can say who it was".into());
             TodoOp::Add(new)
         }
-        _ => return refused("a command without a session can be any program: it may only propose a todo or add a note"),
+        _ => return refused("nobody can say which program asks for this: it may only propose a todo or add a note"),
     };
     // The Keeper's name would make it the Keeper's own work.
     let name = bot.map(str::trim).filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case(KEEPER)).unwrap_or("a command");

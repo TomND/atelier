@@ -1035,7 +1035,7 @@ impl HostApp for Agents {
                 // todo operations are applied at once, as you.
                 let handled = serde_json::from_str::<serde_json::Value>(&json).is_ok_and(|value| inbox::action(self, &value) || todos::action(self, client, &value) || sources::action(self, client, &value) || restore::action(self, &value) || works_input::action(self, client, &value));
                 if !handled {
-                    passive::action(self, &json, &self.bus_tx);
+                    passive::action(self, client, &json, &self.bus_tx);
                 }
             }
             ClientMsg::DocOpen { path, demo, cwd } => self.docs.open(&self.instance.home, path.as_deref(), demo, &cwd, client.id, |key, version, reply| {

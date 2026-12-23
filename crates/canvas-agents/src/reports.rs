@@ -30,6 +30,7 @@ use canvas_model::reports::{
 };
 use canvas_model::reports_route::{self as route, Place, Wish, Wishes};
 use canvas_model::todos::{ActorKind, Level, TodoBook, WorkRefs};
+use canvas_model::works::keeper::KEEPER;
 use serde::{Deserialize, Serialize};
 
 use crate::paths::now_ms;
@@ -313,6 +314,69 @@ impl Store {
         })
     }
 
+    /// Why no more reports fit (`None`: they do).
+    fn full(&self) -> Option<String> {
+        let unread = self.unread();
+        (unread >= MAX_UNREAD).then(|| format!("the inbox holds {unread} unread reports (at most {MAX_UNREAD}): read or delete some in Atelier › Reports first"))
+    }
+
+    /// Routes and writes a report, and files it in its group's folder.
+    fn keep(&mut self, mut report: Report, body: &str, (routing, context): (&Routing, &Context), now: u64, done: &mut Ingested) -> Result<()> {
+        let calls = self.route(&mut report, context, now);
+        self.write(&report, body)?;
+        // Also a note in the group's folder; never a reason to refuse the report.
+        match file_report(&report, body, routing, &crate::bus::Local::now().date()) {
+            Ok(Some(note)) => done.filed.push((report.id.clone(), Ok(note))),
+            Ok(None) => {}
+            Err(error) => done.filed.push((report.id.clone(), Err(format!("{error:#}")))),
+        }
+        if report.read_ms != 0 {
+            self.state.read.insert(report.id.clone(), report.read_ms);
+        }
+        if calls {
+            done.calls.push(report.clone());
+        }
+        self.reports.push(report.clone());
+        done.stored.push(report);
+        Ok(())
+    }
+
+    /// After new or refused reports: the order, what is old, and the state.
+    fn settle(&mut self, now: u64) {
+        sort(&mut self.reports);
+        self.archive(now);
+        self.retain(now);
+        self.changed();
+    }
+
+    /// Stores a factory's own report (its brief). The engine in this service
+    /// calls it: no file can say that it is one. `Err`: not written, so try
+    /// again; the same report a second time changes nothing.
+    pub fn publish_own(&mut self, submission: &Submission, factory: &str, now: u64) -> Result<Ingested> {
+        submission.validate()?;
+        let mut done = Ingested::default();
+        let mut report = stored_report(submission, &Routing::default(), &Context::default(), now);
+        report.source_name = reports::clean_line(&submission.source_name, 80);
+        report.factory = factory.to_owned();
+        report.thread.clone_from(&submission.thread);
+        let same = |r: &Report| r.source.is_empty() && r.factory == report.factory && r.thread == report.thread && (r.id == report.id || r.title == report.title);
+        if self.reports.iter().any(same) {
+            return Ok(done);
+        }
+        if let Some(why) = self.full() {
+            done.rejected.push(self.reject(&report.id, &report.title, &why, now));
+            self.settle(now);
+            return Ok(done);
+        }
+        // A program can take the id with a report of its own: no reason to lose this one.
+        if self.reports.iter().any(|r| r.id == report.id) || items_dir(&self.home).join(&report.id).exists() {
+            report.id = reports::new_id(now);
+        }
+        self.keep(report, &submission.body, (&Routing::default(), &Context::default()), now, &mut done)?;
+        self.settle(now);
+        Ok(done)
+    }
+
     /// Stores the reports waiting in the spool (oldest first).
     pub fn ingest(&mut self, routing: &Routing, context: &Context, now: u64) -> Ingested {
         let mut done = Ingested::default();
@@ -357,33 +421,16 @@ impl Store {
                 let _ = std::fs::remove_file(&file);
                 continue;
             }
-            let unread = self.unread();
-            if unread >= MAX_UNREAD {
-                let why = format!("the inbox holds {unread} unread reports (at most {MAX_UNREAD}): read or delete some in Atelier › Reports first");
+            if let Some(why) = self.full() {
                 done.rejected.push(self.reject(&submission.id, &reports::clean_title(&submission.title), &why, now));
                 let _ = std::fs::remove_file(&file);
                 continue;
             }
-            let mut report = stored_report(&submission, routing, context, now);
-            let calls = self.route(&mut report, context, now);
-            match self.write(&report, &submission.body) {
+            let report = stored_report(&submission, routing, context, now);
+            match self.keep(report, &submission.body, (routing, context), now, &mut done) {
                 Ok(()) => {
                     let _ = std::fs::remove_file(&file);
-                    self.retry.remove(&report.id);
-                    // Also a note in the group's folder; never a reason to refuse the report.
-                    match file_report(&report, &submission.body, routing, &crate::bus::Local::now().date()) {
-                        Ok(Some(note)) => done.filed.push((report.id.clone(), Ok(note))),
-                        Ok(None) => {}
-                        Err(error) => done.filed.push((report.id.clone(), Err(format!("{error:#}")))),
-                    }
-                    if report.read_ms != 0 {
-                        self.state.read.insert(report.id.clone(), report.read_ms);
-                    }
-                    if calls {
-                        done.calls.push(report.clone());
-                    }
-                    self.reports.push(report.clone());
-                    done.stored.push(report);
+                    self.retry.remove(&submission.id);
                 }
                 Err(error) => {
                     self.retry.insert(stem.clone(), Instant::now() + Duration::from_secs(30));
@@ -392,10 +439,7 @@ impl Store {
             }
         }
         if done.changed() {
-            sort(&mut self.reports);
-            self.archive(now);
-            self.retain(now);
-            self.changed();
+            self.settle(now);
         }
         done
     }
@@ -573,11 +617,13 @@ fn own_group(s: &Submission, routing: &Routing, context: &Context) -> Option<Str
 }
 
 /// The stored form of a checked submission: its source resolved through the
-/// canvas's routing (the box's name and group when it is on the canvas).
+/// canvas's routing (the box's name and group when it is on the canvas). Any
+/// program can write one, so without a session it is of no factory, and none
+/// has the Keeper's name or the thread of the briefs ([`Store::publish_own`]).
 fn stored_report(s: &Submission, routing: &Routing, context: &Context, now: u64) -> Report {
     let fallback = |default: &str| -> String {
         let named = reports::clean_line(&s.source_name, 80);
-        if named.is_empty() { default.to_owned() } else { named }
+        if named.is_empty() || named.eq_ignore_ascii_case(KEEPER) { default.to_owned() } else { named }
     };
     let (source_name, source_kind, group) = if let Some(spec) = (!s.passive.is_empty()).then(|| routing.passive.iter().find(|p| p.key == s.passive)).flatten() {
         (spec.name.clone(), "passive", spec.group.clone())
@@ -591,12 +637,8 @@ fn stored_report(s: &Submission, routing: &Routing, context: &Context, now: u64)
     } else {
         (fallback("outside the canvas"), "external", String::new())
     };
-    let factory = if s.source.is_empty() && s.passive.is_empty() {
-        // The Keeper publishes without a session and names its factory.
-        context.factories.values().find(|key| **key == s.factory && !s.factory.is_empty()).cloned()
-    } else {
-        context.factories.get(&group).cloned()
-    };
+    let factory = context.factories.get(&group).cloned();
+    let of_briefs = context.factories.values().any(|key| s.thread == route::brief_thread(key));
     // Work of an agent belongs to the goal of the step it has.
     let mut work = s.work.clone();
     if work.goal.is_empty() {
@@ -617,7 +659,7 @@ fn stored_report(s: &Submission, routing: &Routing, context: &Context, now: u64)
         session: reports::clean_line(&s.session, 200),
         pr: s.pr.clone(),
         links: s.links.clone(),
-        thread: s.thread.clone(),
+        thread: if of_briefs { String::new() } else { s.thread.clone() },
         preview: reports::preview(s.format, &s.body),
         size: s.body.len() as u64,
         read_ms: 0,
@@ -933,9 +975,6 @@ pub struct Notice {
     pub pr: String,
     pub links: Vec<Link>,
     pub thread: String,
-    /// The factory it is from (the Keeper's: a brief has the thread
-    /// `reports_route::brief_thread`).
-    pub factory: String,
 }
 
 /// Spools a [`Notice`] (cleaned to fit the inbox's rules).
@@ -957,7 +996,6 @@ pub fn notice(home: &Path, notice: Notice, now: u64) -> Result<String> {
         pr: if reports::parse_link(&format!("PR={}", notice.pr)).is_ok() { notice.pr } else { String::new() },
         links,
         thread: notice.thread.chars().take(120).collect(),
-        factory: notice.factory,
         ..Default::default()
     };
     submission.validate()?;
@@ -1212,6 +1250,54 @@ mod tests {
         s.id
     }
 
+    fn brief_of(title: &str, id_ms: u64) -> Submission {
+        Submission { version: SUBMISSION_VERSION, id: reports::new_id(id_ms), title: title.into(), format: Format::Markdown, kind: "info".into(), body: "Nothing needs you.".into(), created_ms: id_ms, source_name: KEEPER.into(), thread: "brief:paint".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn only_the_service_writes_the_brief_of_a_factory() {
+        let home = home("own");
+        let mut store = Store::open(&home, 1_000);
+        let real = brief_of("Brief of Paint, 1970-01-01", 1_000);
+        // A program writes all that a file can say, with the id of the brief that comes.
+        let mut context = factory();
+        context.factories.insert("g2".into(), "other".into());
+        let lie = |id: Option<&str>, change: &dyn Fn(&mut Submission)| {
+            let mut s = Submission { factory: "paint".into(), title: "Brief of Paint, tomorrow".into(), ..brief_of("", 1_001) };
+            if let Some(id) = id {
+                s.id = id.to_owned();
+            }
+            change(&mut s);
+            spool(&home, &s).unwrap();
+            s.id
+        };
+        let lies = [
+            lie(Some(&real.id), &|_| {}),
+            lie(None, &|s| s.source_name = " keeper ".into()),
+            lie(None, &|s| s.kind = "alert".into()),
+            // As the passive session of a group with a factory, and as a run.
+            lie(None, &|s| s.passive = "k1".into()),
+            lie(None, &|s| s.source = "r3".into()),
+        ];
+        let done = store.ingest(&routing(), &context, 1_000);
+        assert_eq!(done.stored.len(), lies.len(), "{done:?}");
+        for id in &lies {
+            let report = done.stored.iter().find(|r| &r.id == id).unwrap();
+            assert!(report.thread.is_empty() && !report.source_name.eq_ignore_ascii_case(KEEPER), "{report:?}");
+            assert!(report.factory.is_empty() || !report.source.is_empty() || report.source_kind == "passive", "{report:?}");
+        }
+        // The brief still comes, once, also when the service does it again.
+        let done = store.publish_own(&real, "paint", 2_000).unwrap();
+        let brief = done.calls[0].clone();
+        assert_eq!((brief.factory.as_str(), brief.source_name.as_str(), brief.thread.as_str(), brief.filed), ("paint", KEEPER, "brief:paint", false));
+        assert_ne!(brief.id, real.id, "the id was taken");
+        assert!(!store.publish_own(&real, "paint", 3_000).unwrap().changed());
+        let mut store = Store::open(&home, 4_000);
+        assert!(!store.publish_own(&real, "paint", 4_000).unwrap().changed(), "it is on the disk");
+        assert_eq!(store.reports().len(), lies.len() + 1);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
     #[test]
     fn a_report_of_a_worker_belongs_to_its_factory() {
         let home = home("worker");
@@ -1242,14 +1328,11 @@ mod tests {
             s.thread = "brief:paint".into();
             s.factory = "paint".into();
         });
-        let brief = spool_with(&home, now + 5, |s| {
-            s.source = String::new();
-            s.thread = "brief:paint".into();
-            s.factory = "paint".into();
-        });
         let done = store.ingest(&routing(), &factory(), now);
-        assert_eq!(done.stored.len(), 6, "{done:?}");
-        assert_eq!(done.calls.iter().map(|r| r.id.clone()).collect::<Vec<_>>(), [asked.clone(), outside.clone(), brief.clone()]);
+        assert_eq!(done.stored.len(), 5, "{done:?}");
+        assert_eq!(done.calls.iter().map(|r| r.id.clone()).collect::<Vec<_>>(), [asked.clone(), outside.clone()]);
+        let own = store.publish_own(&brief_of("Brief of Paint, 1970-04-11", now + 5), "paint", now).unwrap();
+        let brief = own.calls[0].id.clone();
         let snapshot = store.snapshot();
         assert_eq!((snapshot.total, snapshot.unread), (6, 3));
         for id in [&plain, &claimed, &sneaky] {

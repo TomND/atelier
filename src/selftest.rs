@@ -2406,7 +2406,17 @@ const PR_OWNER_ID: &str = "5e1f7e57-0000-4000-8000-0000000000a1";
 
 /// `atelier ARGS` in this instance's home, as you (no canvas session).
 fn canvas_cli(home: &Path, args: &[&str]) -> Result<String> {
-    let output = std::process::Command::new(std::env::current_exe()?).args(args).args(["--home", &home.display().to_string()]).env_remove("ATELIER_SESSION").output()?;
+    canvas_cli_as(home, "", args)
+}
+
+/// [`canvas_cli`] in the session `session` (empty: in none).
+fn canvas_cli_as(home: &Path, session: &str, args: &[&str]) -> Result<String> {
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command.args(args).args(["--home", &home.display().to_string()]).env_remove("ATELIER_SESSION");
+    if !session.is_empty() {
+        command.env("ATELIER_SESSION", session);
+    }
+    let output = command.output()?;
     let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     anyhow::ensure!(output.status.success(), "atelier {} failed: {text}", args.join(" "));
     Ok(text)
@@ -2504,7 +2514,7 @@ fn pr_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
 
 /// Review follow-ups (WI-016), with the stand-in agent: its Follow-ups…
 /// prompt sets the `outbox` channel (a folder); a review of "PR owner" is
-/// handed off (as you, with private notes); a draft quoting the notes is
+/// handed off (by a command, with private notes); a draft quoting the notes is
 /// refused, a proper one waits for your approval (Reports says so);
 /// *Approve & send* in the panel makes the agent send it into the outbox and
 /// record it (the author's conversation is watched); the author's reply
@@ -2529,10 +2539,10 @@ fn review_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
     ui.send(format!("\x15outbox {} approval every 60m\r", outbox.display()).as_bytes())?;
     ui.wait("its follow-ups", Duration::from_secs(10), |t| t.contains("Follow-ups") && t.contains("you approve messages"))?;
     let deadline = Instant::now() + Duration::from_secs(10);
-    let canvas = loop {
+    let (canvas, agent) = loop {
         let routing = canvas_agents::cli::routing(home);
-        if routing.passive.iter().any(|p| p.reviews.as_ref().is_some_and(|r| r.channel == "outbox")) {
-            break routing.canvas;
+        if let Some(agent) = routing.passive.iter().find(|p| p.reviews.as_ref().is_some_and(|r| r.channel == "outbox")).map(|p| p.session_id.clone()) {
+            break (routing.canvas, agent);
         }
         anyhow::ensure!(Instant::now() < deadline, "review follow-ups never reached the service");
         std::thread::sleep(Duration::from_millis(200));
@@ -2558,11 +2568,14 @@ fn review_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
     // A draft that quotes the private notes is refused; a proper one waits for you.
     let leaking = home.join("draft-leak.md");
     std::fs::write(&leaking, format!("Hi Ana, {URL}: Ben thinks this repeats the March outage."))?;
-    let refused = std::process::Command::new(std::env::current_exe()?).args(["review", "message", &review, "--draft", &leaking.display().to_string(), "--home", &home.display().to_string()]).env_remove("ATELIER_SESSION").output()?;
-    anyhow::ensure!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("private review notes"), "a draft with private notes was taken: {}", String::from_utf8_lossy(&refused.stdout));
+    let refused = canvas_cli_as(home, &agent, &["review", "message", &review, "--draft", &leaking.display().to_string()]).err().map(|e| e.to_string()).unwrap_or_default();
+    anyhow::ensure!(refused.contains("private review notes"), "a draft with private notes was taken: {refused}");
     let draft = home.join("draft.md");
     std::fs::write(&draft, format!("Hi Ana, I reviewed {URL}: changes requested. The retry loop never stops; a test for the 429 path is missing."))?;
-    let out = canvas_cli(home, &["review", "message", &review, "--draft", &draft.display().to_string()])?;
+    // Only the agent records a draft: a command without a session is any program.
+    let refused = canvas_cli(home, &["review", "message", &review, "--draft", &draft.display().to_string()]).err().map(|e| e.to_string()).unwrap_or_default();
+    anyhow::ensure!(refused.contains("decide this in a window of Atelier"), "a draft without a session was taken: {refused}");
+    let out = canvas_cli_as(home, &agent, &["review", "message", &review, "--draft", &draft.display().to_string()])?;
     anyhow::ensure!(out.contains("awaiting the user's approval"), "{out}");
     // ◎ Agents › Review follow-ups: Approve & send.
     let (x, y) = ui.find("◎ Agents").context("the top bar's ◎ Agents")?;

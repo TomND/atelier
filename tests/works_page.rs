@@ -280,12 +280,17 @@ fn only_a_known_person_gives_power() {
     assert!(!window.page.look_only);
     window.does(connect);
     window.factory("the factory", |page| (page.source == PageSource::Engine && page.state == RunState::Idle).then_some(()));
-    // What is safe goes on, and what a person did there with todos too.
+    // What is safe goes on; for todos of a factory it is a program: it proposes.
     loopback.does(op("pause"));
     loopback.does(op("resume"));
     let add = |title: &str| json!({ "op": "add", "board": "PNT", "title": title, "status": "backlog", "level": "step" });
-    let (ok, why) = loopback.todo(CANVAS, add("Over TCP"));
+    let (ok, why) = loopback.todo(CANVAS, json!({ "op": "add", "board": "PNT", "title": "Over TCP", "status": "backlog", "level": "request" }));
     assert!(ok, "{why}");
+    let book: Value = serde_json::from_slice(&std::fs::read(canvas_agents::todos_cli::book_path(&sandbox.instance.home, CANVAS)).unwrap()).unwrap();
+    let made = book["todos"].as_array().unwrap().iter().find(|todo| todo["title"] == "Over TCP").unwrap();
+    assert_eq!((made["status"].as_str(), made["created_by"]["kind"].as_str()), (Some("proposed"), Some("bot")), "{made}");
+    let (ok, why) = loopback.todo(CANVAS, json!({ "op": "accept", "id": made["id"] }));
+    assert!(!ok && why.contains("decide this in a window of Atelier"), "{why}");
     loopback.does(op("stop_now"));
     refused(&mut loopback, op("resume"));
     refused(&mut loopback, json!({ "op": "answer", "factory": factory, "need": "q1", "rev": 1, "choice": 0 }));
