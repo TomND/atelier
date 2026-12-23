@@ -213,7 +213,7 @@ fn a_deleted_ticket_leaves_the_list_when_a_person_checks() {
     board.delete("1");
     board.delete("2");
     home.pass(&hub, &board, &source, LATER);
-    assert_eq!(lines(&lock(&hub), LATER)[0].items, 3, "a short look sees no deletion");
+    assert_eq!(lines(&lock(&hub), LATER)[0].items, 2, "a short look sees only that the ticket of a request is gone");
     change(&hub, &home.0, SourceOp::CheckNow { source: source.clone() }, LATER + 1, &|_| Ok(())).unwrap();
     home.pass(&hub, &board, &source, LATER + 1);
     let line = lines(&lock(&hub), LATER).pop().unwrap();
