@@ -390,16 +390,23 @@ fn first_folder(ctx: &RunCtx, resume: &Resume) -> Result<PathBuf, String> {
 /// Whether `folder` is, as the system sees it, in the group's folder or an
 /// entry of `folders`: a link can lead out of an allowed folder.
 fn inside(ctx: &RunCtx, folder: &Path) -> Result<(), String> {
-    let real = |path: &Path| std::fs::canonicalize(path).map_err(|e| format!("The folder {} cannot be opened: {e}", path.display()));
-    let (group, found) = (real(ctx.folder)?, real(folder)?);
-    // An entry in the group's folder can be changed for a link by a worker;
-    // the person approved only its name.
-    let listed = |name: &String| {
-        let path = ctx.folder.join(name);
-        let in_group = file::inside(name).is_ok();
-        real(&path).is_ok_and(|entry| entry == found && (!in_group || entry.starts_with(&group)))
-    };
-    if found.starts_with(&group) || ctx.file.more.folders.iter().any(listed) { Ok(()) } else { Err(format!("{} leads out of the folders that you approved, to {}.", folder.display(), found.display())) }
+    let found = real(folder)?;
+    if found.starts_with(real(ctx.folder)?) || ctx.file.more.folders.iter().any(|name| listed(ctx.folder, name).is_ok_and(|entry| entry == found)) { Ok(()) } else { Err(format!("{} leads out of the folders that you approved, to {}.", folder.display(), found.display())) }
+}
+
+fn real(path: &Path) -> Result<PathBuf, String> {
+    std::fs::canonicalize(path).map_err(|e| format!("The folder {} cannot be opened: {e}", path.display()))
+}
+
+/// The entry `name` of the approved `folders`, as the system sees it. One in the
+/// group's folder can be changed for a link by a worker; the person approved
+/// only its name.
+pub(super) fn listed(group: &Path, name: &str) -> Result<PathBuf, String> {
+    let entry = real(&group.join(name))?;
+    if file::inside(name).is_ok() && !entry.starts_with(real(group)?) {
+        return Err(format!("{name} leads out of the group's folder."));
+    }
+    Ok(entry)
 }
 
 /// A folder of the file: an entry of `folders`, or one in the group's folder.

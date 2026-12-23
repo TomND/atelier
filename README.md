@@ -1681,7 +1681,8 @@ emergency stop need no service.
   factory's file believes the account that a program names.
 - `repeat_limit` sees the calls of Claude Code only. For other agent programs it sees
   what they print.
-- "Merge when the checks pass" knows only pull requests on GitHub.
+- "Merge when the checks pass" knows only pull requests on GitHub. When the agents work in
+  a repository outside the group's folder, name its folder in `folders`, or each merge asks you.
 - On Windows and macOS, a run whose helper program was named before the computer's clock
   was set back can lose that helper: it is refused, not counted as a sign of life.
 - The engine was tested with a stand-in agent, over simulated weeks. It has not done real

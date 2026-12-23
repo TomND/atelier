@@ -897,8 +897,9 @@ old answer never counts for a new question.
 
 **"Merge when the checks pass"** (`works/passed.rs`): the service asks GitHub
 itself (`gh pr view`), each minute while a step waits. An answer counts for 3
-minutes. The pull request must be open, of the repository of the group's folder,
-and to the approved branch, and the named check must have ended with success. All
+minutes. The pull request must be open, of a repository that is a remote of the
+group's folder or of an entry of `folders` in the approved file (a folder that
+cannot be read says nothing), and to the approved branch, and the named check must have ended with success. All
 else is "not passed", also Azure DevOps. The name of a check stage works too:
 then its last good result for the same text of the todo counts.
 

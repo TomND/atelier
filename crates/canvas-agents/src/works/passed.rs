@@ -5,8 +5,9 @@
 //! is no other thing either.
 //!
 //! A check counts only when each pull request of the step is open, belongs to the
-//! repository of the group's folder, goes to the approved branch, and has the
-//! named check with a good end. A check that was left out did not pass.
+//! repository of the group's folder or of an approved entry of `folders`, goes to
+//! the approved branch, and has the named check with a good end. A check that was
+//! left out did not pass.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -18,7 +19,7 @@ use canvas_model::works::keeper::standing::StandingAction;
 use canvas_model::works::keeper::state::KeeperState;
 use serde_json::Value;
 
-use super::changes;
+use super::{args, changes};
 
 /// The fields that [`good`] and [`thing`] read (`gh pr view --json`).
 pub const FIELDS: &str = "state,baseRefName,headRefOid,statusCheckRollup";
@@ -63,12 +64,27 @@ pub fn wanted(state: &KeeperState, book: &TodoBook) -> Vec<Wanted> {
     state.items.iter().filter_map(of).collect()
 }
 
-/// Asks one time for each pull request.
-pub fn look(folder: &Path, wanted: &[Wanted], ask: impl Fn(&PrRef) -> Result<String, String>) -> Said {
+/// The remotes of the group's folder and of the approved folders, and the folders
+/// that cannot be read. The makers can work in a repository beside the group's
+/// folder, which then has no git.
+fn remotes(group: &Path, folders: &[String]) -> (Vec<String>, Vec<String>) {
+    let (mut urls, mut unread) = (Vec::new(), Vec::new());
+    let all = [(".", Ok(group.to_owned()))].into_iter().chain(folders.iter().map(|name| (name.as_str(), args::listed(group, name))));
+    for (name, folder) in all {
+        match folder.and_then(|folder| changes::git(&folder, &["remote", "-v"])) {
+            Ok(text) => urls.extend(text.lines().filter_map(|line| line.split_whitespace().nth(1)).map(str::to_owned)),
+            Err(why) => unread.push(format!("{name}: {}", why.trim())),
+        }
+    }
+    (urls, unread)
+}
+
+/// Asks one time for each pull request. `folders`: those of the approved file.
+pub fn look(group: &Path, folders: &[String], wanted: &[Wanted], ask: impl Fn(&PrRef) -> Result<String, String>) -> Said {
     let mut said = Said::default();
     let mut views: BTreeMap<String, Result<String, String>> = BTreeMap::new();
     let mut ask = |pr: &PrRef| views.entry(format!("{} {}", pr.server, pr.short())).or_insert_with(|| ask(pr)).clone();
-    let remotes = changes::git(folder, &["remote", "-v"]).unwrap_or_default();
+    let (urls, unread) = if wanted.iter().any(|one| !one.check.is_empty()) { remotes(group, folders) } else { Default::default() };
     for one in wanted {
         let views: Option<Vec<(String, String)>> = one.prs.iter().map(|pr| if pr.host == Host::GitHub { Some((pr.short(), ask(pr).ok()?)) } else { None }).collect();
         if let Some(thing) = views.and_then(|views| thing(&views)) {
@@ -81,8 +97,9 @@ pub fn look(folder: &Path, wanted: &[Wanted], ask: impl Fn(&PrRef) -> Result<Str
             if pr.host != Host::GitHub {
                 return Err(format!("the checks of {} cannot be read: only GitHub is known", pr.short()));
             }
-            if !remotes.lines().filter_map(|line| line.split_whitespace().nth(1)).any(|url| same_repository(url, pr)) {
-                return Err(format!("{} is not of the repository of this folder", pr.short()));
+            if !urls.iter().any(|url| same_repository(url, pr)) {
+                let not_read = if unread.is_empty() { String::new() } else { format!(" (not read: {})", unread.join("; ")) };
+                return Err(format!("{} is not of the repository of this folder or of an approved folder{not_read}", pr.short()));
             }
             good(&ask(pr)?, &one.target).map(|names| names.contains(&one.check))
         });
@@ -202,7 +219,7 @@ mod tests {
             }
         };
         let both = ["octo/paint#5", "octo/paint#6"];
-        let said = look(&temp, &[step("A", &both), step("B", &both[1..]), step("C", &["octo/paint#6", "octo/paint#7"]), step("D", &["octo/paint#5", "octo/paint#8"])], ask);
+        let said = look(&temp, &[], &[step("A", &both), step("B", &both[1..]), step("C", &["octo/paint#6", "octo/paint#7"]), step("D", &["octo/paint#5", "octo/paint#8"])], ask);
         assert_eq!(said.things.keys().collect::<Vec<_>>(), ["A", "B"], "merged or not readable is not known");
         let thing = &said.things["A"];
         assert_eq!(thing.pulls, [("octo/paint#5".to_owned(), "c5".to_owned()), ("octo/paint#6".to_owned(), "c6".to_owned())].into());
@@ -228,6 +245,36 @@ mod tests {
     }
 
     #[test]
+    fn the_repository_of_an_approved_folder_counts() {
+        let temp = Temp::new("passed-folders");
+        let (group, sub) = (temp.join("notes"), temp.join("notes").join("sub"));
+        std::fs::create_dir_all(&sub).unwrap();
+        for (name, url) in [("app", "https://github.com/octo/paint.git"), ("fork", "https://github.com/other/paint.git"), ("like", "https://github.com.example.com/octo/paint.git")] {
+            let dir = temp.join(name);
+            std::fs::create_dir(&dir).unwrap();
+            changes::git(&dir, &["init", "-q"]).unwrap();
+            changes::git(&dir, &["remote", "add", "origin", url]).unwrap();
+        }
+        let one = [Wanted { item: "A".into(), check: "build".into(), target: "main".into(), prs: vec![PrRef::parse("octo/paint#5").unwrap()] }];
+        let said = |folders: &[&str]| look(&group, &folders.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>(), &one, |_| Ok(view("OPEN", "main", BUILD)));
+        let yes = [("A".to_owned(), "build".to_owned())];
+        assert_eq!(said(&["../app"]).passed, yes);
+        assert_eq!(said(&["../gone", "../fork", "../app"]).passed, yes, "one that is not there takes nothing from the others");
+        for folders in [&[][..], &["../fork"], &["../like"], &["../gone"], &["sub"]] {
+            let said = said(folders);
+            assert!(said.passed.is_empty() && said.unknown[0].contains("not of the repository"), "{folders:?}: {said:?}");
+        }
+        assert!(said(&["../gone"]).unknown[0].contains("not read: ") && said(&["../gone"]).unknown[0].contains("../gone"));
+        // Not approved: a worker changed the folder for a link.
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir(&sub).unwrap();
+            std::os::unix::fs::symlink(temp.join("app"), &sub).unwrap();
+            assert!(said(&["sub"]).passed.is_empty());
+        }
+    }
+
+    #[test]
     fn what_is_not_known_did_not_pass() {
         let temp = Temp::new("passed");
         let mut book = TodoBook::default();
@@ -241,16 +288,16 @@ mod tests {
         let none = wanted(&state, &book);
         assert_eq!((none.len(), none[0].prs.len()), (1, 0));
         let ask = |_: &PrRef| Ok(view("OPEN", "main", BUILD));
-        assert_eq!(look(&temp, &none, ask), Said::default(), "no pull request");
+        assert_eq!(look(&temp, &[], &none, ask), Said::default(), "no pull request");
         let one = [Wanted { prs: vec![PrRef::parse("octo/paint#5").unwrap()], ..none[0].clone() }];
-        assert!(look(&temp, &one, ask).passed.is_empty(), "no repository");
+        assert!(look(&temp, &[], &one, ask).passed.is_empty(), "no repository");
         if changes::git(&temp, &["init", "-q"]).is_err() {
             return;
         }
         changes::git(&temp, &["remote", "add", "origin", "https://github.com/octo/paint.git"]).unwrap();
-        let said = look(&temp, &one, ask);
+        let said = look(&temp, &[], &one, ask);
         assert_eq!((said.passed, said.unknown), (vec![(id, "build".into())], Vec::new()));
-        let Said { passed, unknown, things } = look(&temp, &one, |_| Err("gh is not signed in".into()));
+        let Said { passed, unknown, things } = look(&temp, &[], &one, |_| Err("gh is not signed in".into()));
         assert!(passed.is_empty() && things.is_empty() && unknown[0].contains("not signed in"), "{unknown:?}");
     }
 }

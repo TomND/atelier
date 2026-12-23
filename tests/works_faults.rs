@@ -12,7 +12,7 @@ use canvas_common::paths::Instance;
 use canvas_common::protocol::ClientMsg;
 use canvas_core::conn::{self, Conn};
 use canvas_model::todos::{Status, TodoBook};
-use canvas_model::works::keeper::state::{Engine, KeeperState, Outcome, Phase, What};
+use canvas_model::works::keeper::state::{AskWhy, Engine, KeeperState, Outcome, Phase, What};
 use canvas_model::works::key;
 use canvas_sys::process;
 use serde_json::{Value, json};
@@ -77,7 +77,8 @@ impl Factory {
 
     fn spawn(&self, exe: &Path, worker: &Value, fault: &str) {
         let (copilot, worker) = (self.root.join("copilot").display().to_string(), worker.to_string());
-        let env = [("COPILOT_HOME", copilot.as_str()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_SELFTEST", "1"), ("ATELIER_FAKE_WORKER", worker.as_str()), (fault::ENV, fault)];
+        let (gh, prs) = (self.copy("gh").display().to_string(), self.root.join("prs").display().to_string());
+        let env = [("COPILOT_HOME", copilot.as_str()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_SELFTEST", "1"), ("ATELIER_FAKE_WORKER", worker.as_str()), ("ATELIER_GH", gh.as_str()), ("ATELIER_FAKE_PRS", prs.as_str()), (fault::ENV, fault)];
         conn::spawn_service_exe(exe, &self.instance, &env).unwrap();
     }
 
@@ -430,6 +431,86 @@ fn a_missed_loop_runs_once_after_a_long_stop() {
     ran(2);
     t.stop(conn);
     assert_eq!(t.workers().len(), 2, "seven times were missed, and it runs once");
+}
+
+/// "Merge when the checks pass" in a group whose folder has no git: the makers
+/// work in a repository beside it.
+fn merge_factory(approved: bool) -> (Factory, Conn) {
+    let t = Factory::new("Paint app");
+    let app = t.root.join("app");
+    std::fs::create_dir(&app).unwrap();
+    for args in [&["init", "-q"][..], &["remote", "add", "origin", "https://github.com/octo/paint.git"]] {
+        assert!(std::process::Command::new("git").args(args).current_dir(&app).status().unwrap().success());
+    }
+    std::fs::create_dir(t.root.join("prs")).unwrap();
+    for (number, end) in [(1, "SUCCESS"), (2, "FAILURE")] {
+        let pull = json!({ "state": "OPEN", "title": "Paint", "author": "maker", "head": format!("c{number}"), "checks": [{ "name": "tests", "conclusion": end }] });
+        std::fs::write(t.root.join("prs").join(format!("github-com-octo-paint-{number}.json")), pull.to_string()).unwrap();
+    }
+    let stages = "stages:\n  - { id: build, name: Build, agent: builder, limit: 1 }\n  - { id: merge, name: Merge, agent: builder, limit: 1 }\n";
+    let with_app = format!("{stages}folders: [../app]\n");
+    t.file(if approved { &with_app } else { stages });
+    let action = json!({ "kind": "merge_after", "target": "main", "check": "tests" });
+    let mut worker = t.worker(100);
+    worker["report"]["hint"] = json!({ "undo": true, "publishes": true, "action": action });
+    let conn = t.start(&worker, "");
+    t.fill(&conn, &[]);
+    t.connect(&conn);
+    assert!(t.answer("connect").0);
+    let said = prs_cli::ask_from(&t.instance.home, "works.standing", "", json!({ "factory": key(CANVAS, "g1"), "proposal": action, "why": "Each week." })).unwrap().expect("an answer");
+    assert!(said.ok, "{}", said.message);
+    let until = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64 + 3_600_000;
+    let id = said.message.trim_start_matches("Proposed as ").split('.').next().unwrap().to_owned();
+    t.op(&conn, "grant", json!({ "op": "standing", "id": id, "act": { "do": "grant", "rev": 1, "until_ms": until } }));
+    let (ok, why) = t.answer("grant");
+    assert!(ok, "{why}");
+    // Nobody approved this change.
+    t.file(&with_app);
+    (t, conn)
+}
+
+/// A step with the pull request `number`; its id.
+fn merge_step(t: &Factory, conn: &Conn, number: u32) -> String {
+    let title = format!("Merge the work {number}");
+    send(conn, json!({ "action": "todos", "op": { "op": "add", "board": "PNT", "title": title, "status": "backlog", "level": "step" } }));
+    let id = t.until("the step", || Some(t.book()?.todos.iter().find(|todo| todo.title == title)?.id.clone()));
+    send(conn, json!({ "action": "todos", "op": { "op": "link", "id": id, "kind": "pr", "target": format!("https://github.com/octo/paint/pull/{number}") } }));
+    t.until("the link", || t.book()?.todos.iter().any(|todo| todo.id == id && !todo.links.is_empty()).then_some(()));
+    send(conn, json!({ "action": "todos", "op": { "op": "move", "id": id, "status": "todo" } }));
+    id
+}
+
+fn asks_to_start(t: &Factory, id: &str) -> Option<()> {
+    t.state()?.asked.values().any(|asked| asked.of == id && asked.why == AskWhy::Start).then_some(())
+}
+
+fn uses(t: &Factory) -> usize {
+    std::fs::read_to_string(t.works().join("standing.log")).unwrap_or_default().lines().filter(|line| serde_json::from_str::<Value>(line).unwrap()["outcome"].is_null()).count()
+}
+
+#[test]
+fn a_merge_in_an_approved_folder_runs_without_a_question_when_its_check_passed() {
+    let (t, conn) = merge_factory(true);
+    merge_step(&t, &conn, 1);
+    t.finished();
+    assert_eq!((t.workers().len(), uses(&t)), (2, 1), "built and merged");
+    let second = merge_step(&t, &conn, 2);
+    t.until("the question before a merge with a failed check", || asks_to_start(&t, &second));
+    assert_eq!((t.workers().len(), uses(&t)), (3, 1), "built, and not merged");
+    t.stop(conn);
+}
+
+#[test]
+fn a_folder_that_nobody_approved_makes_no_merge() {
+    let (t, conn) = merge_factory(false);
+    let id = merge_step(&t, &conn, 1);
+    t.until("the question before the merge", || asks_to_start(&t, &id));
+    // The forge had the time to answer.
+    t.until("the reason", || t.lines("prs/calls.log").iter().any(|line| line.contains("pr view")).then_some(()));
+    std::thread::sleep(Duration::from_secs(5));
+    asks_to_start(&t, &id).expect("it still asks");
+    assert_eq!((t.workers().len(), uses(&t)), (1, 0));
+    t.stop(conn);
 }
 
 #[test]

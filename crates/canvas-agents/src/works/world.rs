@@ -253,8 +253,9 @@ struct Slow {
 struct Passed {
     busy: bool,
     at: Option<Instant>,
-    /// What was asked: an answer to another question says nothing.
-    of: Vec<Wanted>,
+    /// What was asked, and the approved folders: an answer to another question
+    /// says nothing.
+    of: (Vec<Wanted>, Vec<String>),
     said: passed::Said,
 }
 
@@ -436,7 +437,7 @@ impl World {
             looks.seen.clone()
         };
         self.tell_owner(&now.file, &todos, &items, clock.wall_ms);
-        let mut forge = self.passed(passed::wanted(state, &todos));
+        let mut forge = self.passed(passed::wanted(state, &todos), if approval.is_some() { &now.file.more.folders } else { &[] });
         for item in &mut items {
             item.thing = forge.things.remove(&item.id).unwrap_or_default();
         }
@@ -864,13 +865,14 @@ impl World {
 
     /// What the forge said, not older than [`PASSED_OLD`]. It is asked on a
     /// thread, and only while a step waits for a check or acts on a pull request.
-    fn passed(&self, wanted: Vec<Wanted>) -> passed::Said {
+    fn passed(&self, wanted: Vec<Wanted>, folders: &[String]) -> passed::Said {
         let mut now = lock(&self.passed);
         if wanted.is_empty() {
             *now = Passed { busy: now.busy, ..Passed::default() };
             return passed::Said::default();
         }
-        let same = now.of == wanted;
+        let of = (wanted, folders.to_vec());
+        let same = now.of == of;
         let known = if same && now.at.is_some_and(|at| at.elapsed() < PASSED_OLD) { now.said.clone() } else { passed::Said::default() };
         if now.busy || same && now.at.is_some_and(|at| at.elapsed() < PASSED_EVERY) {
             return known;
@@ -881,9 +883,9 @@ impl World {
         let work = move || {
             // The age counts from the question.
             let at = Instant::now();
-            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| passed::look(&folder, &wanted, |pr| outside.pull_request(pr))));
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| passed::look(&folder, &of.1, &of.0, |pr| outside.pull_request(pr))));
             let said = done.unwrap_or_else(|_| passed::Said { unknown: vec!["The checks are not known: an error in Atelier.".into()], ..passed::Said::default() });
-            *lock(&values) = Passed { busy: false, at: Some(at), of: wanted, said };
+            *lock(&values) = Passed { busy: false, at: Some(at), of, said };
         };
         if std::thread::Builder::new().name("works-passed".into()).spawn(work).is_err() {
             lock(&self.passed).busy = false;
