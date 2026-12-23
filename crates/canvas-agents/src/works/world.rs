@@ -32,6 +32,7 @@ use sha2::{Digest, Sha256};
 
 use super::changes::{self, Shared, Shot};
 use super::engine::{Applied, Hands, NotMade, Runs, Starts, Whose};
+use super::last::LastLook;
 use super::making::{self, Place};
 use super::messages::{Around, Event, Messages};
 use super::passed::{self, Wanted};
@@ -105,6 +106,10 @@ pub trait Outside: Send + Sync {
     /// ([`passed::FIELDS`]). It can take a minute.
     fn pull_request(&self, _pr: &canvas_model::prs::PrRef) -> Result<String, String> {
         Err("nobody can ask the forge".into())
+    }
+    /// The file of the todo book, for the runners.
+    fn book_file(&self) -> Option<PathBuf> {
+        None
     }
     /// An event for the group.
     fn event(&self, kind: &str, data: serde_json::Value);
@@ -301,6 +306,8 @@ pub struct World {
     trust: Store<Option<Approval>>,
     asks: Store<Asks>,
     starts: Store<Starts>,
+    /// The list of the starts was damaged or gone when it was opened.
+    starts_older: bool,
     messages: Messages,
     recorder: Mutex<Recorder>,
     live: Mutex<Live>,
@@ -342,6 +349,7 @@ impl World {
             trust,
             asks,
             starts,
+            starts_older: c.is_some(),
             messages: Messages::open(&dir),
             recorder: Mutex::new(Recorder::new(&dir)),
             live: Mutex::default(),
@@ -875,14 +883,17 @@ impl World {
             let shared = file.more.shared.clone();
             let wrote = if shared.is_empty() { Default::default() } else { super::wrote::of_run(&dir, &folder) };
             let mut seen = changes::compare(&folder, &before, &after, &file.more.folders, &Shared { folders: shared, wrote });
-            // Its writer is known: the owner in the Notebook, or another run,
-            // which answers for it.
+            // Its writer is known: the owner in the Notebook, or the maker of
+            // another run that names it. The look before that run must show the
+            // change too: then it answers for it, however it ends.
             seen.unsure_rules.retain(|name, content| !super::wrote::by_owner(&folder.join(name), content));
             if !seen.unsure_rules.is_empty() {
                 let since = began.unwrap_or(0);
                 for other in others.iter().filter(|other| spawn::at_ms(other).is_none_or(|at| at >= since)) {
+                    let first = std::fs::read(look_file(other)).ok().and_then(|text| serde_json::from_slice::<Result<Shot, String>>(&text).ok()?.ok());
+                    let Some(first) = first.filter(|_| spawn::spec_of(other).is_ok_and(|spec| spec.role == Role::Maker)) else { continue };
                     let wrote = super::wrote::of_run(other, &folder);
-                    seen.unsure_rules.retain(|name, _| !wrote.has(&folder.join(name)));
+                    seen.unsure_rules.retain(|name, content| !wrote.has(&folder.join(name)) || first.rule(name).map_or("", String::as_str) == content);
                 }
             }
             Ok(seen)
@@ -1127,7 +1138,12 @@ impl Hands for World {
         if now.file != facts.file {
             return Err(NotMade::Later("the factory's file changed at this moment".into()));
         }
-        let made = making::make(self.place(), dir, id, state, facts)?;
+        let mut made = making::make(self.place(), dir, id, state, facts)?;
+        if let Some(run) = state.runs.get(id).filter(|run| !run.spends.is_empty()) {
+            let yes = run.yes.as_ref().filter(|_| run.standing.is_none()).and_then(|_| Some(state.items.get(&made.item.id)?.yes_id.clone()));
+            let book = self.outside.book_file().map(|path| path.display().to_string()).unwrap_or_default();
+            made.spec.last = Some(LastLook { book, todo: made.item.id.clone(), text: made.item.text_hash.clone(), standing: run.standing.clone(), yes });
+        }
         if state.runs.get(id).is_none_or(|run| run.role != Role::Maker) {
             return making::write(dir, &made);
         }
@@ -1164,7 +1180,7 @@ impl Hands for World {
     fn look(&self, dir: &Path) -> RunFact {
         let fact = self.runs.look(dir);
         // The work of a maker counts when code has seen what it changed.
-        if matches!(fact, RunFact::Result(..)) && spawn::spec_of(dir).map_or(true, |spec| spec.role == Role::Maker) {
+        if matches!(fact, RunFact::Result(..) | RunFact::Dead) && spawn::spec_of(dir).map_or(true, |spec| spec.role == Role::Maker) {
             let id = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
             if !lock(&self.looks).told.contains(&id) {
                 self.look_after(&id, dir);
@@ -1200,6 +1216,10 @@ impl Hands for World {
 
     fn starts(&self) -> Result<Starts, String> {
         self.starts.get()
+    }
+
+    fn starts_older(&self) -> bool {
+        self.starts_older
     }
 
     fn keep_starts(&self, starts: &Starts) -> Result<(), String> {
@@ -1559,9 +1579,18 @@ mod tests {
         std::fs::write(folder.join("GOALS.md"), "two\n").unwrap();
         let seen = after();
         assert_eq!((seen.changed_rules, seen.unsure_rules.keys().cloned().collect::<Vec<_>>()), (false, vec!["GOALS.md".to_owned()]), "{seen:?}");
-        // Another run names it, or the owner saved exactly this in a window.
+        // Another run names it: only a maker, whose own look shows the change.
         report("r2", "\"GOALS.md\"");
-        assert!(after().unsure_rules.is_empty());
+        for (role, is_known) in [(Role::Checker, false), (Role::Planner, false), (Role::Maker, true)] {
+            spawn::prepare(&dir("r2"), &spawn::RunSpec { id: "r2".into(), role, ..spawn::RunSpec::default() }, "").unwrap();
+            assert_eq!(after().unsure_rules.is_empty(), is_known, "{role:?}");
+        }
+        let first = std::fs::read(look_file(&dir("r2"))).unwrap();
+        let now: Result<Shot, String> = changes::look(&folder, &changes::rules(&file), None);
+        std::fs::write(look_file(&dir("r2")), serde_json::to_vec(&now).unwrap()).unwrap();
+        assert_eq!(after().unsure_rules.len(), 1, "it was so before that run began");
+        std::fs::write(look_file(&dir("r2")), first).unwrap();
+        // Or the owner saved exactly this in a window.
         report("r2", "");
         crate::works::wrote::owner_saved(&folder.join("GOALS.md"), &canvas_model::notebook::rev_of(b"two\n"));
         assert!(after().unsure_rules.is_empty());

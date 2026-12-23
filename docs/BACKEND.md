@@ -824,13 +824,19 @@ run. A changed file of `rules` without a known writer is a question
 
 **One yes, one start** (`works/engine.rs::Starts.spent`): each yes has an identity
 (key and revision of its question, stage, and how often it certainly did not
-start or changed nothing outside). It is written and synced into `starts.json`
+start, or failed and changed nothing outside, as its worker says). It is written and synced into `starts.json`
 before the program starts, with the records of the run and its step, and stands
 in the `run.json` of the run (`spends`). Nothing starts whose identity is there.
 A run that the state lost comes back when both say the same and it works or left a
-report; else a person is asked ("Run this again?"). An entry goes only when its
-todo is closed, it is 30 days old and this service runs for more than an hour, so
-both copies of the state are newer. The revision of a question is random, so an
+report; else a person is asked ("Run this again?"). An entry goes only when
+neither `state.json` nor `state.json.prev` has its run or its yes. The list has a
+number that grows with each entry, and the state keeps the newest one that it
+knows: a list that is behind it, damaged or gone proves nothing, so each step
+that acts outside asks once. The runner looks last (`works/last.rs`): when the
+yes, the approval or the text is not the same any more, it makes the run void
+before it claims it. What the yes is for (`Thing`) is a part of its question: a
+question whose thing changes, or is known only later, is taken back and asked
+anew. The revision of a question is random, so an
 old answer never counts for a new question.
 
 **"Merge when the checks pass"** (`works/passed.rs`): the service asks GitHub

@@ -241,6 +241,8 @@ data! {
         /// without a word on whether they are easy to undo.
         pub unproven: u32,
         pub unsaid: u32,
+        /// Requests: a step of it made something new, for the next round.
+        pub new_part: bool,
         /// Paused at a limit: the hold (program, number) that the sender knows.
         pub sender_told: Option<(String, u32)>,
         /// The time of the last verdict of a person that was seen: each one

@@ -45,8 +45,8 @@ data! {
         /// The lane that the worker suggests.
         pub lane: Option<Lane>,
         pub hint: LaneHint,
-        /// Of work that acts outside: it is not done, and nothing outside is
-        /// changed. Not said: nobody knows.
+        /// Of work that acts outside: it failed, and nothing outside is changed.
+        /// Not said: nobody knows.
         pub nothing_outside: bool,
         /// Checkers: whether the work is right.
         pub verdict: Option<bool>,
@@ -275,7 +275,7 @@ fn contract(ctx: &PromptCtx) -> String {
         String::new()
     };
     let outside = if role == Role::Maker {
-        "\n\nWork that acts outside (it publishes, merges, sends, pays, deletes or changes rights) runs again only when the owner says so. When it is `blocked`, `deferred` or `failed`, and you are certain that it changed nothing outside, add `\"nothing_outside\": true`: then nobody is asked."
+        "\n\nWork that acts outside (it publishes, merges, sends, pays, deletes or changes rights) runs again only when the owner says so. Only when it is `failed`, and you are certain that it changed nothing outside, add `\"nothing_outside\": true`: then it is tried again without a question."
     } else {
         ""
     };

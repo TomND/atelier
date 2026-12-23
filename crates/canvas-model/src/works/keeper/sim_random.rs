@@ -146,7 +146,7 @@ struct World {
 fn did_nothing(fact: Option<&RunFact>) -> bool {
     match fact {
         Some(RunFact::Void | RunFact::Result(Outcome::Failed(_), ..)) => true,
-        Some(RunFact::Result(_, Some(report), _)) => report.nothing_outside && report.result != Word::Partial,
+        Some(RunFact::Result(_, Some(report), _)) => report.nothing_outside && report.result == Word::Failed,
         _ => false,
     }
 }
@@ -1183,7 +1183,13 @@ impl World {
     fn little_noise(&mut self, before: &KeeperState, actions: &[Action]) {
         for item in self.s.facts.items.iter().filter(|i| i.thing.known()) {
             if self.read.insert(item.id.clone(), item.thing.clone()).is_none() {
-                // Nobody could name it before: it is only more exact now.
+                // Nobody could name it before: what a run began with is only more
+                // exact now. A question to start it, and a yes that nothing used,
+                // were for something that nobody could name: they do not count.
+                let nameless = |(id, what): &(String, String)| *id == item.id && what.ends_with(" None");
+                let used: BTreeSet<(String, String)> = self.used.keys().map(|(id, what, _)| (id.clone(), what.clone())).collect();
+                self.yes.retain(|one| !nameless(one) || used.contains(one));
+                self.asked_about.retain(|one| !nameless(one));
                 let now = |(id, what): (String, String)| match what.strip_suffix(" None") {
                     Some(rest) if id == item.id => (id, format!("{rest} {:?}", Some(&item.thing))),
                     _ => (id, what),
@@ -1192,7 +1198,8 @@ impl World {
                     *all = std::mem::take(all).into_iter().map(now).collect();
                 }
                 self.used = std::mem::take(&mut self.used).into_iter().map(|((id, what, stage), run)| (now((id, what)), stage, run)).map(|((id, what), stage, run)| ((id, what, stage), run)).collect();
-                self.by_yes.values_mut().chain(self.shown.values_mut()).for_each(|one| *one = now(std::mem::take(one)));
+                let finished = self.shown.iter_mut().filter(|(key, _)| key.starts_with("ask:finished:")).map(|(_, one)| one);
+                self.by_yes.values_mut().chain(finished).for_each(|one| *one = now(std::mem::take(one)));
             }
         }
         let (state, facts, file, wall) = (&self.s.state, &self.s.facts, &self.s.facts.file, self.s.clock.wall_ms);

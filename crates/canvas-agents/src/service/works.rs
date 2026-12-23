@@ -358,6 +358,10 @@ impl Outside for Desk {
         Ok(book)
     }
 
+    fn book_file(&self) -> Option<std::path::PathBuf> {
+        Some(crate::todos_cli::book_path(&self.shared.instance.home, &self.canvas))
+    }
+
     fn change(&self, change: &mut Change) -> Result<(), BookError> {
         self.change_as(change, &Said::default())
     }

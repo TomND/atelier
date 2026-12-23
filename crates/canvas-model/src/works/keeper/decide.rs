@@ -87,6 +87,14 @@ fn held_by(items: &[WorkItem], id: &str) -> usize {
 }
 
 /// The work of one decision.
+/// What is another thing `now`, also when nobody could name it before.
+fn first_known(before: &super::lanes::Thing, now: &super::lanes::Thing) -> Option<String> {
+    if before.known() || !now.known() {
+        return before.changed(now);
+    }
+    Some(format!("it is known now what it is about: {}", now.pulls.keys().cloned().collect::<Vec<_>>().join(", ")))
+}
+
 pub(super) struct Core<'a> {
     pub s: KeeperState,
     pub f: &'a Facts,
@@ -103,11 +111,13 @@ pub(super) struct Core<'a> {
     raised: BTreeSet<String>,
     /// The first run number that this state did not give.
     lost_from: u64,
+    /// Lost runs that came back in this decision ([`Core::take_back`]).
+    back: BTreeSet<String>,
 }
 
 impl<'a> Core<'a> {
     pub fn new(state: &KeeperState, facts: &'a Facts, clock: &'a Clock) -> Self {
-        Core { s: state.clone(), f: facts, c: clock, now: state.active_ms, kills: Vec::new(), starts: Vec::new(), helps: BTreeMap::new(), repair: false, raised: BTreeSet::new(), lost_from: state.next_run }
+        Core { s: state.clone(), f: facts, c: clock, now: state.active_ms, kills: Vec::new(), starts: Vec::new(), helps: BTreeMap::new(), repair: false, raised: BTreeSet::new(), lost_from: state.next_run, back: BTreeSet::new() }
     }
 
     pub fn file(&self) -> &'a EngineFile {
@@ -335,25 +345,51 @@ impl<'a> Core<'a> {
     /// A yes is for one exact thing: another one ends it. What nobody can say
     /// now is as it was.
     fn things(&mut self) {
-        for item in &self.f.items {
-            let Some(rec) = self.s.items.get_mut(&item.id) else { continue };
-            if item.thing.known() {
-                rec.thing = item.thing.clone();
-                // Nobody could name it when the question was asked: the answer
-                // is for what was known first, not for what comes after it.
-                for asked in self.s.asked.values_mut().filter(|a| a.of == item.id && matches!(a.why, AskWhy::Start | AskWhy::Finished) && !a.thing.known()) {
-                    asked.thing = item.thing.clone();
-                }
-            }
-            if rec.yes.is_none() {
+        let facts = self.f;
+        for item in &facts.items {
+            let id = &item.id;
+            if !self.s.items.contains_key(id) {
                 continue;
             }
-            if let Some(change) = rec.yes_thing.changed(&rec.thing) {
+            if item.thing.known() {
+                for asked in self.s.asked.values_mut().filter(|a| a.of == *id && a.why == AskWhy::Finished && !a.thing.known()) {
+                    asked.thing = item.thing.clone();
+                }
+                // What a yes would be for is a part of its question. Another
+                // thing, or one that nobody could name then, is another
+                // question: an answer to the old one starts nothing.
+                let old: Vec<(String, String)> = self.s.asked.iter().filter(|(_, a)| a.of == *id && a.why == AskWhy::Start).filter_map(|(key, a)| Some((key.clone(), first_known(&a.thing, &item.thing)?))).collect();
+                for (key, change) in old {
+                    if let Some(ask) = facts.asks.keepers(&key).filter(|ask| !super::asks::is_open(ask)) {
+                        self.s.heard.insert(key.clone(), ask.rev);
+                    }
+                    self.take_question_back(key.clone());
+                    if let Some(rec) = self.s.items.get_mut(id).filter(|rec| rec.asked.as_ref() == Some(&key)) {
+                        (rec.asked, rec.changed) = (None, change);
+                    }
+                }
+            }
+            let used = self.yes_used(id);
+            let Some(rec) = self.s.items.get_mut(id) else { continue };
+            if item.thing.known() {
+                rec.thing = item.thing.clone();
+            }
+            let Some(yes) = &rec.yes else { continue };
+            let change = if used || !super::lanes::is_act(yes) { rec.yes_thing.changed(&rec.thing) } else { first_known(&rec.yes_thing, &rec.thing) };
+            if let Some(change) = change {
                 (rec.yes, rec.changed) = (None, change);
             } else if !rec.yes_thing.known() {
                 rec.yes_thing = rec.thing.clone();
             }
         }
+    }
+
+    /// A run began with the yes that the step has: what it opens now is its own.
+    fn yes_used(&self, item: &str) -> bool {
+        let Some(rec) = self.s.items.get(item).filter(|rec| rec.yes.is_some()) else { return false };
+        let of = format!("{item}|{}|", rec.yes_id);
+        let waits = |run: &str| self.s.runs.get(run).is_some_and(|run| run.phase == Phase::Intended && !run.seen);
+        self.f.spent.iter().any(|(what, run)| what.starts_with(&of) && !waits(run)) || self.s.runs.iter().any(|(id, run)| run.spends.starts_with(&of) && !waits(id))
     }
 
     /// A lost run that is certainly of its step is a run like each other: its
@@ -402,6 +438,14 @@ impl<'a> Core<'a> {
             // The active time of the lost state is not the one of this state.
             self.s.runs.insert(id.clone(), super::state::RunRec { phase: Phase::Running, seen: true, started_active: self.now, asked_active: self.now, beat_active_ms: self.now, kill: None, unknown_since: None, ..back.run.clone() });
             self.s.items.insert(item.clone(), ItemRec { asked: None, ..back.item.clone() });
+            // It has its things too, whoever took one in the meantime.
+            for one in &back.run.uses {
+                if let Some(by) = facts.resources.get(one).and_then(|fact| fact.outside.as_ref()) {
+                    self.alert(&format!("back:{id}:{one}"), AlertKind::Wrong, format!("the run {id} came back after the state was lost, and it uses {one}; {by} uses it too"));
+                }
+                self.s.resources.entry(one.clone()).or_default().run = Some(id.clone());
+            }
+            self.back.insert(id.clone());
         }
     }
 
@@ -410,6 +454,17 @@ impl<'a> Core<'a> {
     /// because the next number is after it now.)
     fn lost_runs(&mut self) {
         let before = self.s.clone();
+        if self.f.spent_unsure {
+            // What the list does not name is no proof that it did not run.
+            let works: BTreeSet<&String> = before.runs.values().filter(|run| run.active()).filter_map(|run| run.item.as_ref()).collect();
+            for (_, rec) in self.s.items.iter_mut().filter(|(id, _)| !works.contains(id)) {
+                rec.yes = rec.yes.take().filter(|yes| !super::lanes::is_act(yes));
+                rec.logged = None;
+                rec.ran.get_or_insert_with(|| super::starts::SOME_RUN.to_owned());
+            }
+            self.s.spent_seq = self.f.spent_seq;
+        }
+        self.s.spent_seq = self.s.spent_seq.max(self.f.spent_seq);
         for (id, lost) in self.f.lost_runs.iter().filter(|(id, _)| before.may_have_lost(id, self.lost_from)) {
             // Known from the list of the starts only, its number is taken too.
             self.s.next_run = self.s.next_run.max(KeeperState::run_number(id) + 1);
@@ -499,6 +554,11 @@ impl<'a> Core<'a> {
                 if matches!(fact, Some(RunFact::Live(_) | RunFact::Unknown(_))) {
                     self.kills.push((id, Why::Unknown));
                 }
+                continue;
+            }
+            // It came back just now. The next look at it sees what it changed,
+            // as for each run, before its report counts.
+            if self.back.contains(&id) {
                 continue;
             }
             let seen = self.s.runs.get(&id).is_some_and(|r| r.seen);
@@ -605,10 +665,10 @@ impl<'a> Core<'a> {
         self.s.failures.retain(|f| now.saturating_sub(f.active_ms) < slow::FAILURE_KEEP_MS);
         let limit = self.file().more.limits.storm as usize;
         let failed: BTreeSet<&str> = self.s.failures.iter().filter(|f| now.saturating_sub(f.active_ms) < STORM_MS).map(|f| f.item.as_str()).collect();
-        if limit > 0 && failed.len() >= limit && self.s.engine == Engine::Running {
+        if limit > 0 && failed.len() >= limit {
             let last = self.s.failures.last().map(|f| super::cut(&f.text, 80)).unwrap_or_default();
             let why = format!("{} different steps failed in a short time (the last: {last})", failed.len());
-            self.s.engine = Engine::Paused { by: "the factory".into(), why, since_ms: self.c.wall_ms };
+            self.s.pause("the factory", why, self.c.wall_ms);
         }
         if let Engine::Paused { by, why, .. } = &self.s.engine
             && by == "the factory"
@@ -652,6 +712,14 @@ impl<'a> Core<'a> {
             let has = self.s.resources.get(id).and_then(|r| r.run.clone());
             if has.is_some_and(|run| !self.s.runs.get(&run).is_some_and(|r| r.active())) {
                 self.s.resources.entry(id.clone()).or_default().run = None;
+            }
+            let mut users = self.s.runs.iter().filter(|(_, run)| run.active() && run.uses.contains(id)).map(|(run, _)| run.clone()).collect::<Vec<_>>();
+            users.sort_by_key(|run| KeeperState::run_number(run));
+            let rec = self.s.resources.entry(id.clone()).or_default();
+            // Of two, the one that stays has it.
+            rec.run = rec.run.take().or_else(|| users.first().cloned());
+            if users.len() > 1 {
+                self.alert(&format!("twice:{id}"), AlertKind::Wrong, format!("{} is used by {} runs at the same time ({}): the state of the factory was lost, and one of them came back", spec.name, users.len(), users.join(", ")));
             }
             let rec = self.s.resources.entry(id.clone()).or_default();
             let repair = resources::see(rec, &fact, self.now);
@@ -777,9 +845,11 @@ impl<'a> Core<'a> {
     /// that back.
     fn yes_is_over(&self, run: &super::state::RunRec) -> bool {
         let said = run.yes.is_some() && run.item.as_ref().and_then(|i| self.s.items.get(i)).is_none_or(|r| r.yes != run.yes);
-        // Its time can end while the run waits for its start.
+        // Its time can end while the run waits for its start, and its text can
+        // become another one.
         let waits = run.phase == Phase::Intended && !run.seen;
-        said || run.standing.as_ref().is_some_and(|id| self.f.standing.iter().any(|s| s.id == *id && (s.ended_ms.is_some() || waits && !s.active(self.c.wall_ms))))
+        let other = || run.role == Role::Maker && run.yes.as_ref().is_some_and(|yes| run.item.as_ref().and_then(|id| Some((self.s.items.get(id)?, self.item(id)?))).is_some_and(|(rec, item)| *yes != super::lanes::yes_for(&rec.hint, &item.text_hash)));
+        said || waits && other() || run.standing.as_ref().is_some_and(|id| self.f.standing.iter().any(|s| s.id == *id && (s.ended_ms.is_some() || waits && !s.active(self.c.wall_ms))))
     }
 
     /// Which runs the Keeper ends.
@@ -1149,7 +1219,7 @@ pub(super) fn again(rec: &mut ItemRec, item: &WorkItem, facts: &Facts, why: &str
     new_stage(rec);
     (rec.finished, rec.finished_lane, rec.asked, rec.blocked) = (None, None, None, None);
     (rec.yes, rec.used, rec.accepted) = (None, None, None);
-    (rec.steps, rec.steps_before, rec.unproven, rec.unsaid) = (0, item.closed_steps, 0, 0);
+    (rec.steps, rec.steps_before, rec.unproven, rec.unsaid, rec.new_part) = (0, item.closed_steps, 0, 0, false);
     rec.changed.clear();
     rec.passed.clear();
     rec.planned = None;

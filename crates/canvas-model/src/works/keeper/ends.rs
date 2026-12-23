@@ -73,6 +73,9 @@ pub(super) fn how_it_ended(last: Option<&Again>) -> String {
     }
 }
 
+/// Before what the owner looks at in the round instead of a question.
+const NEW_PART: &str = "New, please look: ";
+
 impl<'a> Core<'a> {
     /// A run is over, whoever says it.
     pub fn end_run(&mut self, id: &str, outcome: Outcome, report: Option<&Report>, flags: &[String]) {
@@ -94,6 +97,10 @@ impl<'a> Core<'a> {
         resources::give_back(&mut self.s.resources, id);
         self.program(id, &run, &outcome);
         self.changed_files(id, &run);
+        // However it ended: the next look before a run has these changes in it.
+        if let Some(item) = run.item.as_ref().filter(|_| run.role == Role::Maker) {
+            self.saw(item, id);
+        }
         self.used(id, &run, &outcome, report);
         if (run.yes.is_some() || run.standing.is_some()) && matches!(run.kill, Some(Why::NoYes | Why::Closed)) {
             self.tell_what_it_did(id, &run, &outcome, report);
@@ -223,7 +230,6 @@ impl<'a> Core<'a> {
         let mut often = 0;
         if matches!(run.again, Some(Again::Unclear(_))) && flags.is_empty() && run.kill != Some(Why::NoYes) && !(outcome == Outcome::Good && report.is_some_and(|r| matches!(r.result, Word::Done | Word::Partial | Word::Blocked | Word::Failed))) {
             // The work was done before: only the words are missing.
-            self.saw(item, id);
             self.no_words(item);
             return;
         }
@@ -234,9 +240,9 @@ impl<'a> Core<'a> {
         // One yes, or one use of an approval, starts work that acts outside one
         // time. Only a program that never began did certainly nothing.
         let began = !matches!(outcome, Outcome::Failed(_)) && (run.seen || self.f.spent.contains_key(&run.spends)) && self.f.runs.get(id) != Some(&RunFact::Void);
-        // Or one that says itself that nothing is changed outside. Half of the
-        // work is always something.
-        let nothing = report.is_some_and(|r| r.nothing_outside && !matches!(r.result, Word::Partial));
+        // Or one that says itself that it failed and changed nothing outside:
+        // it is tried again as often as other work. No other word counts.
+        let nothing = outcome == Outcome::Good && report.is_some_and(|r| r.nothing_outside && r.result == Word::Failed);
         let acts = run.role == Role::Maker && run.kill != Some(Why::NoYes) && !run.spends.is_empty();
         let said = |how: &str| report.map_or_else(|| how.to_owned(), |r| format!("{how} (\"{}\")", super::cut(&r.line, 150)));
         let used_up = (acts && began && !nothing && report.is_none_or(|r| r.result != Word::Done)).then(|| match (&outcome, report.map(|r| r.result)) {
@@ -437,7 +443,6 @@ impl<'a> Core<'a> {
         let words_only = matches!(run.again, Some(Again::Unclear(_)));
         let last = facts.file.check_of(&run.stage).is_some() || self.item(item).is_some_and(|i| next_stage(facts, i, &run.stage).is_none());
         let now = self.now;
-        self.saw(item, id);
         let program = facts.file.runs_commands(&run.stage);
         let Some(rec) = self.s.items.get_mut(item) else { return };
         // A person's yes was for what was known then: `yes` holds what that was.
@@ -657,7 +662,7 @@ impl<'a> Core<'a> {
         if happened {
             lane = Lane::Do;
         }
-        let in_round = |lane: Lane, said: &str| if for_round && lane == Lane::Show { format!("New, please look: {said}") } else { said.to_owned() };
+        let in_round = |lane: Lane, said: &str| if for_round && lane == Lane::Show { format!("{NEW_PART}{said}") } else { said.to_owned() };
         let (said, proofs, yes_ends) = (super::cut(&rec.said, 300), rec.proofs.clone(), rec.yes.is_some() && rec.yes_ends);
         let (kind, limits) = (rec.hint.kind.clone(), !stakes(&[&all], &rec.seen, approval).is_empty());
         // The person judges the request: its only step is not judged before.
@@ -694,6 +699,7 @@ impl<'a> Core<'a> {
                 && let Some(rec) = self.s.items.get_mut(&request.id)
             {
                 (rec.unproven, rec.unsaid) = (rec.unproven + u32::from(!proof), rec.unsaid + u32::from(undo.is_none()));
+                rec.new_part |= for_round;
             }
         }
         let title = super::cut(&todo.title, 90);
@@ -753,6 +759,7 @@ impl<'a> Core<'a> {
             Some(rec) if rec.unproven + rec.unsaid > 0 => format!("{said}\n\n{}", missing_words(rec)),
             _ => said,
         };
+        let said = if self.s.items.get(item).is_some_and(|rec| rec.new_part) && !said.starts_with(NEW_PART) { format!("{NEW_PART}{said}") } else { said };
         let proof = self.s.items.get(item).map(|rec| rec.proofs.iter().rev().take(20).cloned().collect()).unwrap_or_default();
         self.effect(&key, What::Todo(vec![TodoOp::Submit { id: item.to_owned(), pr: None, summary: Some(said), proof }]));
         key

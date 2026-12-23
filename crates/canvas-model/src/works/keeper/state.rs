@@ -176,6 +176,9 @@ data! {
         pub heard: BTreeMap<String, u64>,
         /// Ask → active time when it was first seen.
         pub ask_seen: BTreeMap<String, u64>,
+        /// The newest entry of the list of the starts that it knows
+        /// ([`Facts::spent_seq`]).
+        pub spent_seq: u64,
         /// Ids of acts that were done (the last ones).
         pub acts: Vec<String>,
         /// Time that the engine really ran.
@@ -366,6 +369,11 @@ data! {
         /// What the starts of open steps used up ([`RunRec::spends`]), and which
         /// run it was, from the list that is on the disk before each start.
         pub spent: BTreeMap<String, String>,
+        /// The number of the newest entry of that list.
+        pub spent_seq: u64,
+        /// The list is not certainly the last one: it is older than what this
+        /// state knows of it, or damaged. What it does not name can have run.
+        pub spent_unsure: bool,
     }
 
     /// What is known of a run that the state lost.
@@ -513,6 +521,16 @@ impl RunRec {
 }
 
 impl KeeperState {
+    /// Atelier stops new work for a reason. A pause of a person gets the
+    /// reason too: who ends that pause must see it.
+    pub fn pause(&mut self, by: &str, why: String, since_ms: u64) {
+        match &mut self.engine {
+            Engine::Running => self.engine = Engine::Paused { by: by.to_owned(), why, since_ms },
+            Engine::Paused { by: old, why: said, .. } if said.is_empty() => (*old, *said) = (by.to_owned(), why),
+            _ => {}
+        }
+    }
+
     /// A lost state knew more than this one of the run: its number comes after
     /// `next`, or it is only kept for the use of an approval.
     pub fn may_have_lost(&self, id: &str, next: u64) -> bool {

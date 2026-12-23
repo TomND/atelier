@@ -41,6 +41,14 @@ fn said_yes(item: &WorkItem, rec: &ItemRec) -> bool {
     rec.yes.as_ref().is_some_and(|yes| *yes == yes_for(&rec.hint, &item.text_hash))
 }
 
+/// A run that nobody can name ([`ItemRec::ran`]): the list of the starts is not
+/// certainly the last one.
+pub const SOME_RUN: &str = "?";
+
+/// What a person's yes to work that acts outside permits, word for word as in
+/// the documents.
+pub const PROMISE: &str = "One yes, one start; again without a question only when the start is proven not to have happened, or the worker says that it failed and changed nothing outside.";
+
 /// What a maker of this stage uses up of the yes that the step has now.
 pub fn yes_key(item: &str, rec: &ItemRec) -> String {
     format!("{item}|{}|{}|{}", rec.yes_id, rec.stage, rec.yes_free)
@@ -708,10 +716,11 @@ impl Core<'_> {
             Some(yes) => since_yes(yes, &rec.hint, &Default::default(), &item.text_hash, false).join(", and "),
             None => rec.changed.clone(),
         };
-        let changed = if changed.is_empty() { changed } else { format!("You said yes before. Since then: {}. ", super::cut(&changed, 200)) };
+        let changed = if changed.is_empty() { changed } else { format!("{}: {}. ", if rec.yes_id.is_empty() { "Since the last question" } else { "You said yes before. Since then" }, super::cut(&changed, 200)) };
         // When it has happened, nothing is left to judge for its request.
         let only = if self.only_step(item).is_some() && is_act(&yes_for(&rec.hint, &item.text_hash)) { ONLY_START } else { "" };
-        let mut new = NewAsk { kind: AskKind::Approve, title: format!("{} {}", if ran.is_some() { "Run this again?" } else { "Start this?" }, super::cut(&item.title, 90)), reason: format!("{changed}You decide, because {why}.{only}{}{}\n\n{}", match &rec.last {
+        let promise = if is_act(&yes_for(&rec.hint, &item.text_hash)) { format!(" {PROMISE}") } else { String::new() };
+        let mut new = NewAsk { kind: AskKind::Approve, title: format!("{} {}", if ran.is_some() { "Run this again?" } else { "Start this?" }, super::cut(&item.title, 90)), reason: format!("{changed}You decide, because {why}.{only}{}{}{promise}\n\n{}", match &rec.last {
             Some(Again::Interrupted(text)) if text.starts_with(NO_YES) || text.starts_with(CHANGED) => format!(" {text}."),
             _ => String::new(),
         }, rec.hint.action.as_ref().map(|a| format!(" It wants to {}.", super::cut(&a.words(), 150))).unwrap_or_default(), super::cut(&item.text, 300)), choices: match &ran {
@@ -737,6 +746,9 @@ impl Core<'_> {
         }
         if !is_act(&yes_for(&rec.hint, &item.text_hash)) && stakes(&[&rec.hint, &lost.hint], &Default::default(), None).is_empty() {
             return None;
+        }
+        if id == SOME_RUN {
+            return Some((false, "the list of what was started is gone or is an older one, so nobody can say if this step ran already. Look before you say yes".into(), false));
         }
         let at = lost.last_ms.map(|ms| format!(" at {}", super::when::slot(i64::from(self.c.offset_min) + (ms / super::MIN) as i64).replace('T', " "))).unwrap_or_default();
         let whose = if lost.item.is_some() { "this step already ran" } else { "this step can have run already" };

@@ -60,6 +60,13 @@ fn stopped(dir: &Path) -> bool {
 pub fn run(dir: &Path, contained: bool) -> i32 {
     let Ok(dir) = std::path::absolute(dir) else { return 2 };
     let Ok(spec) = spawn::spec_of(&dir) else { return 2 };
+    // A run that acts outside looks once more if it still may. Void is the proof
+    // that it did not start.
+    if let (Some(last), Some(factory)) = (&spec.last, dir.ancestors().nth(2))
+        && (stopped(&dir) || super::last::stands(factory, last, super::now_ms()).is_err())
+    {
+        return i32::from(spawn::claim(&dir, &Claim { v: spawn::VERSION, void: true, at_ms: super::now_ms(), ..Claim::default() }).is_err());
+    }
     // First the room for the result: without it the run stays free, and the
     // Keeper gives the step to nobody until there is room.
     let Ok(room) = Room::take(&dir) else { return 3 };
@@ -677,6 +684,18 @@ mod tests {
         let works = Path::new("home").join("works");
         let dir = works.join("paint-app-1").join("runs").join("r1");
         assert_eq!(stop_files(&dir), [dir.join("STOP"), works.join("paint-app-1").join("STOP"), works.join("STOP")]);
+    }
+
+    #[test]
+    fn a_run_whose_yes_does_not_stand_any_more_is_void_and_starts_nothing() {
+        // The factory has no approval any more.
+        let temp = Temp::new("runner-last");
+        let dir = temp.join("runs").join("r1");
+        let spec = RunSpec { id: "r1".into(), program: temp.join("nothing").display().to_string(), last: Some(crate::works::last::LastLook::default()), ..RunSpec::default() };
+        spawn::prepare(&dir, &spec, "").unwrap();
+        assert_eq!(run(&dir, false), 0);
+        assert!(matches!(spawn::look(&dir), canvas_model::works::keeper::state::RunFact::Void), "{:?}", spawn::look(&dir));
+        assert!(!spawn::record_path(&dir).exists() && spawn::result_of(&dir).is_none());
     }
 
     #[test]

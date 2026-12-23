@@ -272,18 +272,27 @@ fn fields(part: &TrustPart) -> BTreeMap<&str, &str> {
 /// The field of the accounts whose messages are accepted at once.
 const AT_ONCE: &str = "accept_at_once";
 
+/// What a message that is accepted at once still asks. The page of the chats
+/// shows the same words.
+pub const STILL_ASKS: &str = "Money, publishing, deletion, rights, rules and changed decisions still ask you. Large work asks too, but not a new feature with `features: round`, which stands in the round.";
+
+/// What the service cannot know about such an account.
+pub const SAME_RIGHTS: &str = "The limit: a program on this computer with your rights can pretend to be this account.";
+
 /// What the option permits, and what it cannot know.
-const AT_ONCE_WORDS: &str = "become accepted requests of yours at once. Money, publishing, deletion, rights, rules, changed decisions and large work still ask you. The limit: a program on this computer with your rights can pretend to be this account.";
+fn at_once_permits() -> String {
+    format!("become accepted requests of yours at once. {STILL_ASKS} {SAME_RIGHTS}")
+}
 
 /// A sentence for each account whose messages are accepted at once.
 pub fn at_once_words(file: &EngineFile) -> Vec<String> {
-    file.more.at_once.iter().flat_map(|(chat, ids)| ids.iter().map(move |id| show_exact(&format!("Messages of the account {id} in the chat {chat} {AT_ONCE_WORDS}")))).collect()
+    file.more.at_once.iter().flat_map(|(chat, ids)| ids.iter().map(move |id| show_exact(&format!("Messages of the account {id} in the chat {chat} {}", at_once_permits())))).collect()
 }
 
 /// A part as a person reads it. Only here hidden characters are marked: the
 /// part itself, and its fingerprint, stay as they are.
 pub fn readable(part: &TrustPart) -> String {
-    let more = if fields(part).contains_key(AT_ONCE) { format!(" — {AT_ONCE}: messages of these accounts {AT_ONCE_WORDS}") } else { String::new() };
+    let more = if fields(part).contains_key(AT_ONCE) { format!(" — {AT_ONCE}: messages of these accounts {}", at_once_permits()) } else { String::new() };
     show_exact(&format!("{}: {}{more}", part.what, part.fields.join(" · ")))
 }
 
@@ -322,7 +331,7 @@ fn changes(old: &[TrustPart], new: &[TrustPart]) -> Vec<String> {
                 lines.push(format!("{what}: {key} {a} → {b}"));
             }
             if a != b && *key == AT_ONCE && b != "\"\"" {
-                lines.push(format!("{AT_ONCE}: messages of these accounts {AT_ONCE_WORDS}"));
+                lines.push(format!("{AT_ONCE}: messages of these accounts {}", at_once_permits()));
             }
         }
         lines.extend(changed_files(Some(&before), Some(part)).into_iter().map(|line| format!("{what}: {line}")));

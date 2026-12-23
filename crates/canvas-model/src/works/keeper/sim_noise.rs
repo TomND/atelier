@@ -99,8 +99,10 @@ fn one_yes_starts_work_that_acts_outside_one_time_whatever_it_reports() {
         (Word::Failed, false, "failed (\"half of it\")"),
         (Word::Blocked, false, "was blocked (\"half of it\")"),
         (Word::Deferred, false, "put the step off (\"half of it\")"),
+        // Only `failed` can say that nothing is changed.
+        (Word::Blocked, true, "was blocked (\"half of it\")"),
+        (Word::Deferred, true, "put the step off (\"half of it\")"),
         (Word::Failed, true, ""),
-        (Word::Deferred, true, ""),
     ];
     for (result, nothing_outside, says) in cases {
         let mut s = asked_merge();
@@ -293,8 +295,6 @@ fn another_thing_needs_one_new_question_that_says_what_changed() {
             } else {
                 // It changes while the question waits.
                 s.item("A").thing = now.clone();
-                s.wait(MIN);
-                s.answer(Some(0), "");
                 s.wait(MIN);
             }
             assert_eq!((s.asks(), s.active().len(), questions(&s)), (vec!["Start this? A".to_owned()], 0, 2), "{word}");
@@ -1668,21 +1668,131 @@ fn a_yes_that_was_taken_back_stays_so_when_the_state_that_knew_it_is_lost() {
 }
 
 #[test]
-fn an_answer_is_for_what_was_known_first() {
+fn an_answer_is_only_for_what_its_question_was_about() {
     let thing = |head: &str| Thing { pulls: [("octo/paint#2".to_owned(), head.to_owned())].into(), target: "main".into(), ..Thing::default() };
-    // (what is there when the person answers, whether it starts)
-    for (now, starts) in [("c1", true), ("c2", false)] {
+    // (what was known when it was asked, and what is there when the answer is
+    // read, whether it starts)
+    for (then, now, starts) in [(None, None, true), (Some("c1"), Some("c1"), true), (Some("c1"), Some("c2"), false), (None, Some("c1"), false)] {
         let mut s = sim().no_planner().stage("build", 1).step("A");
         s.state.items.entry("A".into()).or_default().hint.publishes = true;
+        s.item("A").thing = then.map(thing).unwrap_or_default();
         s.wait(MIN);
-        for head in ["c1", now] {
-            s.item("A").thing = thing(head);
-            s.tick();
+        let ask = s.facts.asks.list.last().unwrap().clone();
+        let start = ask.new.choices.iter().position(|c| c == "Start it").unwrap() as u8;
+        // The state did not hear it before the other one was known.
+        s.facts.asks.answer(&ask.id, ask.rev, Some(start), "", &Actor::human(), s.clock.wall_ms).unwrap();
+        s.item("A").thing = now.map(thing).unwrap_or_default();
+        s.wait(MIN);
+        assert_eq!((s.active().len(), questions(&s)), if starts { (1, 1) } else { (0, 2) }, "{then:?} {now:?}: {:?}", s.asks());
+        if !starts {
+            s.answer(Some(0), "");
+            s.wait(MIN);
+            assert_eq!(s.active().len(), 1, "the new question is for what is there");
         }
-        s.answer(Some(0), "");
-        s.wait(MIN);
-        assert_eq!((s.active().len(), questions(&s)), if starts { (1, 1) } else { (0, 2) }, "{now}: {:?}", s.asks());
     }
+}
+
+#[test]
+fn a_text_that_changes_before_the_start_ends_the_yes() {
+    let mut s = asked_merge();
+    s.answer(Some(0), "");
+    let id = s.active()[0].clone();
+    // Its folder cannot be made yet.
+    s.facts.runs.insert(id.clone(), RunFact::Unclaimed);
+    s.item("A").text_hash = "another text".into();
+    s.tick();
+    assert!(s.killed.iter().any(|(run, why)| *run == id && *why == Why::NoYes), "{:?}", s.killed);
+}
+
+#[test]
+fn a_run_that_comes_back_has_its_things_and_its_changes_are_looked_at() {
+    let mut s = asked_merge().resource("rig");
+    s.stage_more("build").uses = vec!["rig".into()];
+    s.facts.resources.insert("rig".into(), super::resources::ResourceFact { outside: None, ready: Some(true) });
+    let older = s.state.clone();
+    s.answer(Some(0), "");
+    s.tick();
+    let id = s.active()[0].clone();
+    // It ended, and nobody has looked at what it changed.
+    s.facts.runs.insert(id.clone(), RunFact::Result(Outcome::Good, Some(good()), Vec::new()));
+    s.lose_all_but_files(older);
+    s.facts.lost_runs.get_mut(&id).unwrap().item = Some("A".into());
+    s.tick();
+    assert!(s.state.runs[&id].active(), "its report waits for the look");
+    assert_eq!(s.state.resources["rig"].run.as_ref(), Some(&id));
+    // Another one that the older state knows has the same thing.
+    let other = super::state::RunRec { uses: vec!["rig".into()], limit_ms: HOUR, ..super::state::RunRec::default() };
+    s.state.runs.insert("r1000".into(), other);
+    s.facts.runs.insert(id.clone(), RunFact::Live(Default::default()));
+    s.facts.runs.insert("r1000".into(), RunFact::Live(Default::default()));
+    s.tick();
+    assert_eq!(s.state.resources["rig"].run.as_ref(), Some(&id));
+    assert!(s.effects.iter().any(|(_, what)| matches!(what, What::Alert { text, .. } if text.contains("rig") && text.contains("r1000") && text.contains(&id))), "the page says it");
+}
+
+#[test]
+fn a_new_part_without_a_word_is_still_new_in_the_round() {
+    let mut s = in_work(Level::Request);
+    s.facts.file.more.features_round = true;
+    for item in &mut s.facts.items {
+        (item.owner, item.wanted) = (true, true);
+    }
+    let new = || { let mut report = forgetful(false, false); report.hint.new_feature = true; report };
+    ends(&mut s, "A0", Outcome::Good, Some(new()));
+    ends(&mut s, "A0", Outcome::Good, Some(new()));
+    assert!(s.asks().is_empty() && s.state.items["R"].new_part, "{:?}", s.asks());
+}
+
+#[test]
+fn a_list_of_starts_that_is_not_the_last_one_frees_no_yes() {
+    let mut s = asked_merge();
+    s.control(ControlAct::Pause);
+    s.answer(Some(0), "");
+    s.wait(MIN);
+    assert!(s.state.items["A"].yes.is_some());
+    s.facts.spent_unsure = true;
+    s.tick();
+    s.facts.spent_unsure = false;
+    s.control(ControlAct::Resume);
+    s.wait(MIN);
+    let ask = s.facts.asks.list.last().unwrap().new.clone();
+    assert!(s.active().is_empty() && ask.title.starts_with("Run this again?") && ask.reason.contains("nobody can say if this step ran already"), "{ask:?}");
+    assert_eq!(ask.choices[0], super::asks::LOOK_FIRST);
+    s.answer(Some(0), "");
+    s.wait(MIN);
+    assert_eq!(s.active().len(), 1);
+}
+
+#[test]
+fn a_changed_file_is_known_however_its_run_ended() {
+    for word in [Word::Done, Word::Partial, Word::Blocked, Word::Failed] {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        s.wait(MIN);
+        let id = s.active()[0].clone();
+        s.facts.seen.insert(id.clone(), Seen { changed_rules: true, ..Seen::default() });
+        s.end(&id, Outcome::Good, Some(Report { result: word, ..good() }));
+        s.tick();
+        assert!(s.state.items["A"].seen.changed_rules, "{word:?}");
+    }
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.wait(MIN);
+    let id = s.active()[0].clone();
+    s.facts.seen.insert(id.clone(), Seen { changed_rules: true, ..Seen::default() });
+    s.end(&id, Outcome::Crashed("it fell".into()), None);
+    s.tick();
+    assert!(s.state.items["A"].seen.changed_rules);
+}
+
+#[test]
+fn a_pause_of_a_person_gets_the_reason_of_atelier() {
+    let mut state = KeeperState { engine: Engine::Paused { by: "you".into(), why: String::new(), since_ms: 1 }, ..KeeperState::default() };
+    state.pause("the factory", "many steps failed".into(), 5);
+    assert_eq!(state.engine, Engine::Paused { by: "the factory".into(), why: "many steps failed".into(), since_ms: 1 });
+    state.pause("Atelier", "another reason".into(), 9);
+    assert!(matches!(&state.engine, Engine::Paused { why, .. } if why == "many steps failed"));
+    state.engine = Engine::Stopped { by: "you".into(), since_ms: 1 };
+    state.pause("Atelier", "a reason".into(), 9);
+    assert!(matches!(state.engine, Engine::Stopped { .. }));
 }
 
 #[test]
