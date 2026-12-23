@@ -565,7 +565,7 @@ an argument or an instruction.
 | `ServiceMsg::Bus` (`bus::Snapshot`) | `sources`: one `SourceSummary` for each source of the routed canvas, with its open questions (`asks`); absent without one | ignores it |
 | `Request` / `Response` | `SourceTickets` (the newest 100 open and every linked ticket, without text and comments), `SourceTicket` (one whole; `words` is the digest that `take_text` and `keep_text` send back). Both read the store: looking causes no call to the source | answers "does not support this request (update it)" |
 | `Todo` | `origin` (source, ticket, its lasting id `uid`, the state both sides had, `offered`, `missing`, `not_sent`, `new_text`, `same_id`), `requested_by` (`via`: who handed the words over; `account`: the exact id of the sender's account, only from the intake and not from an agent; `by_rule`: a factory file accepted it), `suggestion` | leaves them out |
-| bus inbox | `{"type": "canvas.intake", "data": {"source", "id", "person", "account", "link", "text", "request"}}` (`atelier intake add`), answered in `<home>/bus/answers/`. Only these fields are read | an ordinary event nobody subscribes to |
+| bus inbox | `{"type": "canvas.intake", "data": {"source", "id", "person", "account", "board", "link", "text", "request"}}` (`atelier intake add`), answered in `<home>/bus/answers/`. Only these fields are read | an ordinary event nobody subscribes to |
 
 **The store** is `<home>/canvas-agents/<canvas id>/sources/`: `config.json`
 (what is connected, the switches), `<source id>.json` (tickets and how far
@@ -645,10 +645,17 @@ is that agent's proposal, not the chat's. The bus event says who asked and who
 handed it over, not the words. At most 200 of one chat
 wait.
 
+**Its board.** `board` of the message (`--board KEY`), else the board of the
+connected chat, else the board of the one factory whose approved file names the
+account in `owners` (its `board:`, or the first board of its group). When there is
+none, more than one, or an approval cannot be read, the message is refused with
+what to add; it never goes silently to another board. (Follow-up: a window that
+connects a chat.)
+
 **Accepted at once.** An account in `owners` of a factory's file can have
 `accept: at-once` (`{ id: "81726354", accept: at-once }`). The service reads the
 approved version of the file of each factory of the canvas for each such message
-(`works::at_once`; what it cannot read accepts nothing). When the board is one of
+(`works::chats`; what it cannot read accepts nothing). When the board is one of
 that factory's group, the chat and the account are exactly those, and no session
 handed the message over, the message is added and accepted in one change
 (`TodoBook::accept_by_rule`, which no operation reaches). The history says

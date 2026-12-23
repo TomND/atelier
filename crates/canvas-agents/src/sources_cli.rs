@@ -31,12 +31,16 @@ pub struct Message {
     /// The exact id of the sender's account there (not the name it shows).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub account: String,
+    /// The board for its request, as a person writes it (empty: the board of
+    /// the connected chat, or of the one factory that names the account).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub board: String,
 }
 
 impl Message {
     /// Its texts made safe; `Err`: what is missing.
     pub fn checked(&self) -> Result<Message, String> {
-        let message = Message { source: clean_line(&self.source, 40), id: clean_line(&self.id, 200), person: clean_line(&self.person, 100), link: clean_link(&self.link), text: clean(&self.text, MAX_WORDS).trim().to_owned(), account: canvas_model::todos::account_id(&self.account).unwrap_or_default() };
+        let message = Message { source: clean_line(&self.source, 40), id: clean_line(&self.id, 200), person: clean_line(&self.person, 100), link: clean_link(&self.link), text: clean(&self.text, MAX_WORDS).trim().to_owned(), account: canvas_model::todos::account_id(&self.account).unwrap_or_default(), board: clean_line(&self.board, 80) };
         for (name, value) in [("--source NAME", &message.source), ("--id MESSAGE-ID", &message.id), ("--person NAME", &message.person)] {
             if value.is_empty() {
                 return Err(format!("a message needs {name}"));
