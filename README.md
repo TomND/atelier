@@ -1332,9 +1332,9 @@ To accept the messages of an account without a click, choose *accept at once* fo
 in the chat's window, or write
 `owners: { NAME: [{ id: "ID", accept: at-once }] }` and approve the file. Money,
 publishing, deletion, rights, rules and changed decisions still ask you. Large
-work asks too, but not a new feature with `features: round`, which stands in the
-round. The limit: a program on this computer with your rights can pretend to be
-this account.
+work asks too. A finished new feature asks you at its end, or stands in the
+feedback round if the file says so (`features: round`). The limit: a program on
+this computer with your rights can pretend to be this account.
 
 What else you may do from a chat is `may` at the same entry (default: nothing):
 `{ id: "ID", may: [pause, resume, live] }`. The program of the chat then runs
