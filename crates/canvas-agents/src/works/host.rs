@@ -949,6 +949,8 @@ fn named_runs(state: &KeeperState, asks: &[Ask], items: &[WorkItem], lines: &[St
     // The end itself is not a reference to the proof.
     let mut state = state.clone();
     state.runs.retain(|_, run| run.active());
+    // Nor is a question that has its answer; an open one is in the list of questions.
+    state.heard.clear();
     let text = [serde_json::to_string(&state).ok()?, serde_json::to_string(&open).ok()?, serde_json::to_string(items).ok()?, lines.join("\n")].join("\n");
     let run = |word: &&str| word.strip_prefix('r').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
     Some(text.split(|c: char| !c.is_ascii_alphanumeric()).filter(run).map(str::to_owned).collect())
@@ -987,10 +989,11 @@ fn step(home: &Path, exe: &Path, reg: &Registration, open: &mut Open, clock: &Cl
         // The state is on the disk: what these changed is counted.
         let active: BTreeSet<String> = state.runs.iter().filter(|(_, run)| run.active()).map(|(id, _)| id.clone()).collect();
         let key = reg.key.clone();
+        let pass = open.cleanup.begin();
         let work = move || {
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 super::world::drop_looks(&dir, &active);
-                super::retention::clean(&dir, &keep, &named, now_ms)
+                super::retention::clean(&dir, &keep, &named, now_ms, &pass)
             }));
         };
         if let Err(e) = std::thread::Builder::new().name("works-clean".into()).spawn(work) {
@@ -1186,6 +1189,19 @@ mod tests {
         let items = [WorkItem { id: "PNT-2".into(), made_by: "r5:steps#1".into(), ..WorkItem::default() }];
         let named = named_runs(&state, &asks, &items, &[" \"r6\"".into(), "The run r7 cannot be read.".into()]).unwrap();
         assert_eq!(named.iter().map(String::as_str).collect::<Vec<_>>(), ["r1", "r2", "r3", "r5", "r6", "r7"], "an answered question needs nothing");
+    }
+
+    #[test]
+    fn a_question_about_a_place_needs_its_run_only_until_the_answer() {
+        let key = "ask:place:s1|r5:1800000000000-ab";
+        let state = KeeperState { heard: [(key.to_owned(), 1)].into(), ..KeeperState::default() };
+        let mut ask = Ask { id: "q1".into(), new: NewAsk { key: key.into(), ..NewAsk::default() }, ..Ask::default() };
+        assert!(named_runs(&state, std::slice::from_ref(&ask), &[], &[]).unwrap().contains("r5"));
+        ask.answer = Some(Default::default());
+        assert!(named_runs(&state, &[ask], &[], &[]).unwrap().is_empty());
+        // Nobody knows the place yet, and the question is not there yet.
+        let state = KeeperState { places: [("s1|r5".to_owned(), (1, String::new()))].into(), ..KeeperState::default() };
+        assert!(named_runs(&state, &[], &[], &[]).unwrap().contains("r5"));
     }
 
     #[test]

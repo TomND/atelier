@@ -1,48 +1,113 @@
 // engine.rs: on the second thread (`works-clean` in host::step), after Schedule::due:
-// super::retention::clean(&dir, &keep, &named, now_ms)
+// super::retention::clean(&dir, &keep, &named, now_ms, &pass)
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::UNIX_EPOCH;
 
 use canvas_model::works::keeper::spec::KeepSpec;
 use canvas_model::works::keeper::state::{KeeperState, Outcome, Phase, STATE_VERSION};
-use canvas_model::works::keeper::{Clock, HOUR, MIN};
+use canvas_model::works::keeper::{Clock, DAY, HOUR, MIN};
 
 use super::{helpers, record, spawn, store, tree::Proc};
 
+/// So many folders go in one cleaning.
 const LIMIT: usize = 50;
+/// The next cleaning, when more folders are over their time.
+const SOON: u64 = 5 * MIN;
+/// A longer jump forward is a wrong clock, and no sleep.
+const SLEEP: u64 = 3 * DAY;
+/// What counts whatever the file says (README, "What stays on the disk").
+const LIMITS: Limits = Limits { most: 10_000, last: 20 };
 
-// Require an hour of steady time, also after a restart or a clock change.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// Never more folders of finished runs, against a runaway.
+    most: usize,
+    /// The newest finished runs always stay.
+    last: usize,
+}
+
+/// What one cleaning leaves for the next one.
+#[derive(Default)]
+pub(super) struct Pass {
+    busy: AtomicBool,
+    more: AtomicBool,
+    /// Finished runs that were walked through one time: 10,000 of them take
+    /// seconds. Each one is looked at again before it is deleted.
+    known: Mutex<BTreeMap<String, Known>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Known {
+    at_ms: u64,
+    end_ms: u64,
+    bytes: u64,
+    failed: bool,
+}
+
+/// The pass works; the next one waits for its end, also after a panic.
+pub(super) struct Works(Arc<Pass>);
+
+impl Drop for Works {
+    fn drop(&mut self) {
+        self.0.busy.store(false, Ordering::Release);
+    }
+}
+
+impl std::ops::Deref for Works {
+    type Target = Pass;
+    fn deref(&self) -> &Pass {
+        &self.0
+    }
+}
+
+// Require an hour of awake time without a wrong clock, also after a restart. A
+// sleep does not begin the hour again: a computer that sleeps often would never
+// clean.
 #[derive(Default)]
 pub(super) struct Schedule {
     last: Option<Clock>,
     since: u64,
+    pass: Arc<Pass>,
 }
 
 impl Schedule {
     pub(super) fn due(&mut self, now: &Clock) -> bool {
         let steady = self.last.replace(*now).is_some_and(|last| {
-            now.wall_ms >= last.wall_ms && now.mono_ms >= last.mono_ms
-                && (now.wall_ms - last.wall_ms).abs_diff(now.mono_ms - last.mono_ms) < MIN
+            let (wall, awake) = (now.wall_ms.checked_sub(last.wall_ms), now.mono_ms.checked_sub(last.mono_ms));
+            matches!((wall, awake), (Some(wall), Some(awake)) if wall.saturating_add(MIN) > awake && wall.saturating_sub(awake) <= SLEEP)
         });
         if !steady {
             self.since = now.mono_ms;
+            self.pass.more.store(false, Ordering::Release);
         }
-        if now.mono_ms.saturating_sub(self.since) < HOUR {
+        let wait = if self.pass.more.load(Ordering::Acquire) { SOON } else { HOUR };
+        if now.mono_ms.saturating_sub(self.since) < wait || self.pass.busy.load(Ordering::Acquire) {
             return false;
         }
         self.since = now.mono_ms;
         true
     }
+
+    /// For the cleaning that begins now.
+    pub(super) fn begin(&self) -> Works {
+        self.pass.busy.store(true, Ordering::Release);
+        Works(self.pass.clone())
+    }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunFolder {
     pub path: PathBuf,
+    /// The newest time of its files.
     pub at_ms: u64,
+    /// When the run ended, as its result says (0: unknown).
+    pub end_ms: u64,
     pub bytes: u64,
     pub failed: bool,
     pub alive: bool,
@@ -50,24 +115,44 @@ pub struct RunFolder {
     pub ended_in_both: bool,
 }
 
+impl RunFolder {
+    /// The later one counts: a copy or a backup gives a file an older time.
+    fn last_ms(&self) -> u64 {
+        self.at_ms.max(self.end_ms)
+    }
+}
+
 pub fn plan(folders: &[RunFolder], keep: &KeepSpec, now_ms: u64) -> Vec<PathBuf> {
+    over(folders, keep, now_ms, LIMITS).into_iter().take(LIMIT).map(|f| f.path.clone()).collect()
+}
+
+/// Everything that may go, in its order.
+fn over<'a>(folders: &'a [RunFolder], keep: &KeepSpec, now_ms: u64, limits: Limits) -> Vec<&'a RunFolder> {
     if folders.iter().any(|f| f.at_ms > now_ms) {
         return Vec::new();
     }
     let mut bytes: u128 = folders.iter().map(|f| u128::from(f.bytes)).sum();
-    let mut candidates: Vec<_> = folders.iter().filter(|f| f.ended_in_both && !f.alive && !f.open_proof && f.at_ms != 0).collect();
-    let expired = |f: &RunFolder| now_ms - f.at_ms >= if f.failed { keep.failed_ms } else { keep.runs_ms };
+    // Those that something still names count, and stay.
+    let mut numbers: Vec<u64> = folders.iter().filter(|f| f.ended_in_both && (!f.alive || f.open_proof)).filter_map(|f| Some(run_id(&f.path)?.1)).collect();
+    numbers.sort_unstable();
+    let mut left = numbers.len();
+    // By number: a wrong clock does not change which ones are the last.
+    let last = numbers.split_off(left.saturating_sub(limits.last));
+    // An end that is not yet by this clock: that folder stays, and only that one.
+    let mut candidates: Vec<_> = folders.iter().filter(|f| f.ended_in_both && !f.alive && !f.open_proof && f.at_ms != 0 && f.end_ms <= now_ms && run_id(&f.path).is_some_and(|(_, number)| last.binary_search(&number).is_err())).collect();
+    let expired = |f: &RunFolder| now_ms - f.last_ms() >= if f.failed { keep.failed_ms } else { keep.runs_ms };
     // Count expired folders first so they do not cost a newer run too.
-    candidates.sort_by(|a, b| (!expired(a), a.failed, a.at_ms, &a.path).cmp(&(!expired(b), b.failed, b.at_ms, &b.path)));
-    let mut paths = Vec::new();
+    candidates.sort_by(|a, b| (!expired(a), a.failed, a.last_ms(), &a.path).cmp(&(!expired(b), b.failed, b.last_ms(), &b.path)));
+    let mut go = Vec::new();
     for f in candidates {
-        if paths.len() == LIMIT || (!expired(f) && bytes <= (u128::from(keep.size_gb) << 30)) {
+        if !expired(f) && bytes <= (u128::from(keep.size_gb) << 30) && left <= limits.most {
             break;
         }
-        paths.push(f.path.clone());
+        go.push(f);
         bytes -= u128::from(f.bytes);
+        left -= 1;
     }
-    paths
+    go
 }
 
 pub(super) fn plain(meta: &fs::Metadata) -> bool {
@@ -205,28 +290,54 @@ fn quiet(dir: &Path, factory: &Path) -> io::Result<bool> {
 }
 
 pub fn folders(factory: &Path, named: &BTreeSet<String>) -> io::Result<Vec<RunFolder>> {
+    known_folders(factory, named, &mut BTreeMap::new())
+}
+
+/// `known`: runs that ended, and did not have to be walked through again.
+fn known_folders(factory: &Path, named: &BTreeSet<String>, known: &mut BTreeMap<String, Known>) -> io::Result<Vec<RunFolder>> {
     let Some(states) = copies(factory) else { return Ok(Vec::new()) };
     let mut found = Vec::new();
+    let mut still = BTreeMap::new();
     for entry in fs::read_dir(factory.join("runs"))? {
-        let path = entry?.path();
+        let entry = entry?;
+        let path = entry.path();
         let Some((id, number)) = run_id(&path) else { continue };
-        if !directory(&path) {
+        if !entry.metadata().is_ok_and(|meta| plain(&meta) && meta.is_dir()) {
             continue;
         }
-        let Some((bytes, at_ms)) = measure(&path) else { continue };
-        let ended_in_both = ended(&states, id, number);
-        let open_proof = named.contains(id);
-        let alive = !ended_in_both || open_proof || !quiet(&path, factory).unwrap_or(false);
-        let failed = alive || failed(&states, id, &path);
-        found.push(RunFolder { path, at_ms, bytes, failed, alive, open_proof, ended_in_both });
+        if let Some(old) = known.get(id).filter(|_| ended(&states, id, number)) {
+            let open_proof = named.contains(id);
+            still.insert(id.to_owned(), *old);
+            found.push(RunFolder { at_ms: old.at_ms, end_ms: old.end_ms, bytes: old.bytes, failed: open_proof || old.failed, alive: open_proof, open_proof, ended_in_both: true, path });
+            continue;
+        }
+        let Some(one) = look(factory, &states, named, &path) else { continue };
+        if one.ended_in_both && !one.alive {
+            still.insert(id.to_owned(), Known { at_ms: one.at_ms, end_ms: one.end_ms, bytes: one.bytes, failed: one.failed });
+        }
+        found.push(one);
     }
+    *known = still;
     Ok(found)
 }
 
-fn delete(factory: &Path, planned: &[PathBuf], named: &BTreeSet<String>) -> io::Result<()> {
+fn look(factory: &Path, states: &[KeeperState; 2], named: &BTreeSet<String>, path: &Path) -> Option<RunFolder> {
+    let (id, number) = run_id(path)?;
+    let (bytes, at_ms) = measure(path)?;
+    let end_ms = spawn::result_of(path).map_or(0, |result| result.at_ms);
+    let ended_in_both = ended(states, id, number);
+    let open_proof = named.contains(id);
+    let alive = !ended_in_both || open_proof || !quiet(path, factory).unwrap_or(false);
+    let failed = alive || failed(states, id, path);
+    Some(RunFolder { path: path.to_owned(), at_ms, end_ms, bytes, failed, alive, open_proof, ended_in_both })
+}
+
+/// How many went. One that cannot go does not hold up the others.
+fn delete(factory: &Path, planned: &[PathBuf], named: &BTreeSet<String>) -> io::Result<usize> {
     let runs = factory.join("runs");
-    let Some(_factory) = pin(factory) else { return Ok(()) };
-    let Some(_runs) = pin(&runs) else { return Ok(()) };
+    let Some(_factory) = pin(factory) else { return Ok(0) };
+    let Some(_runs) = pin(&runs) else { return Ok(0) };
+    let (mut gone, mut fault) = (0, None);
     #[cfg(target_os = "linux")]
     let parent = {
         use std::os::fd::AsRawFd;
@@ -247,21 +358,49 @@ fn delete(factory: &Path, planned: &[PathBuf], named: &BTreeSet<String>) -> io::
         }
         let Some(states) = copies(factory) else { break };
         if ended(&states, id, number) && directory(&dir) && quiet(&dir, factory).unwrap_or(false) {
-            fs::remove_dir_all(dir)?;
+            match fs::remove_dir_all(dir) {
+                Ok(()) => gone += 1,
+                Err(e) => fault = Some(e),
+            }
         }
     }
-    Ok(())
+    fault.filter(|_| gone == 0).map_or(Ok(gone), Err)
 }
 
-pub(super) fn clean(dir: &Path, keep: &KeepSpec, named: &BTreeSet<String>, now_ms: u64) -> io::Result<()> {
+pub(super) fn clean(dir: &Path, keep: &KeepSpec, named: &BTreeSet<String>, now_ms: u64, pass: &Pass) -> io::Result<()> {
+    clean_to(dir, keep, named, now_ms, pass, LIMITS)
+}
+
+fn clean_to(dir: &Path, keep: &KeepSpec, named: &BTreeSet<String>, now_ms: u64, pass: &Pass, limits: Limits) -> io::Result<()> {
+    pass.more.store(false, Ordering::Release);
     let Some(_factory) = pin(dir) else { return Ok(()) };
     let Some(_runs) = pin(&dir.join("runs")) else { return Ok(()) };
-    let folders = folders(dir, named)?;
-    if folders.iter().any(|f| f.at_ms > now_ms) || copies(dir).is_none() {
+    let mut known = pass.known.lock().unwrap_or_else(PoisonError::into_inner);
+    let folders = known_folders(dir, named, &mut known)?;
+    let Some(states) = copies(dir) else { return Ok(()) };
+    if folders.iter().any(|f| f.at_ms > now_ms) {
         return Ok(());
     }
     record::clean(dir, now_ms, keep.records_ms)?;
-    delete(dir, &plan(&folders, keep, now_ms), named)?;
+    let go = over(&folders, keep, now_ms, limits);
+    let (mut gone, mut tried) = (0, 0);
+    for f in &go {
+        if gone == LIMIT {
+            break;
+        }
+        tried += 1;
+        // What is remembered of it can be old.
+        let id = f.path.file_name().unwrap_or_default().to_string_lossy();
+        if look(dir, &states, named, &f.path).as_ref() != Some(*f) {
+            known.remove(&*id);
+            continue;
+        }
+        if delete(dir, std::slice::from_ref(&f.path), named).is_ok_and(|n| n == 1) {
+            known.remove(&*id);
+            gone += 1;
+        }
+    }
+    pass.more.store(gone == LIMIT && tried < go.len(), Ordering::Release);
     Ok(())
 }
 
@@ -269,7 +408,18 @@ pub(super) fn clean(dir: &Path, keep: &KeepSpec, named: &BTreeSet<String>, now_m
 mod tests {
     use super::*;
     use crate::works::testing::Temp;
-    use canvas_model::works::keeper::{DAY, state::RunRec};
+    use canvas_model::works::keeper::state::RunRec;
+
+    /// Without the runs that always stay.
+    const ALL: Limits = Limits { last: 0, ..LIMITS };
+
+    fn planned(folders: &[RunFolder], keep: &KeepSpec, now_ms: u64) -> Vec<PathBuf> {
+        over(folders, keep, now_ms, ALL).into_iter().take(LIMIT).map(|f| f.path.clone()).collect()
+    }
+
+    fn clean_all(dir: &Path, keep: &KeepSpec, named: &BTreeSet<String>, now_ms: u64, pass: &Pass) -> io::Result<()> {
+        clean_to(dir, keep, named, now_ms, pass, ALL)
+    }
 
     fn run(n: u64) -> RunFolder {
         RunFolder { path: format!("r{n}").into(), at_ms: n * DAY, ended_in_both: true, ..RunFolder::default() }
@@ -278,17 +428,17 @@ mod tests {
     #[test]
     fn a_live_run_and_an_open_proof_are_never_deleted() {
         let list = [RunFolder { alive: true, bytes: 9 << 30, ..run(1) }, RunFolder { open_proof: true, ..run(2) }, RunFolder { ended_in_both: false, ..run(3) }, run(4)];
-        assert_eq!(plan(&list, &KeepSpec::default(), 100 * DAY), [run(4).path]);
+        assert_eq!(planned(&list, &KeepSpec::default(), 100 * DAY), [run(4).path]);
     }
 
     #[test]
     fn over_the_size_the_oldest_good_runs_go_first() {
         let list = [4, 1, 3, 2].map(|n| RunFolder { failed: n == 1, bytes: 2 << 30, ..run(n) });
-        assert_eq!(plan(&list, &KeepSpec::default(), 6 * DAY), [run(2).path, run(3).path]);
+        assert_eq!(planned(&list, &KeepSpec::default(), 6 * DAY), [run(2).path, run(3).path]);
         let keep = KeepSpec { size_gb: 10, ..KeepSpec::default() };
-        assert_eq!(plan(&list, &keep, 50 * DAY), [run(2).path, run(3).path, run(4).path]);
-        assert_eq!(plan(&list, &keep, 100 * DAY).len(), 4);
-        assert_eq!(plan(&(1..=60).map(run).collect::<Vec<_>>(), &keep, 100 * DAY).len(), 50);
+        assert_eq!(planned(&list, &keep, 50 * DAY), [run(2).path, run(3).path, run(4).path]);
+        assert_eq!(planned(&list, &keep, 100 * DAY).len(), 4);
+        assert_eq!(planned(&(1..=60).map(run).collect::<Vec<_>>(), &keep, 100 * DAY).len(), 50);
     }
 
     #[test]
@@ -312,7 +462,205 @@ mod tests {
         let mut schedule = Schedule::default();
         assert!(!schedule.due(&Clock { wall_ms: 2 * DAY, ..Clock::default() }));
         assert!(!schedule.due(&Clock { wall_ms: DAY, mono_ms: HOUR, offset_min: 0 }));
-        assert!(plan(&[run(1), run(100)], &KeepSpec::default(), 99 * DAY).is_empty());
+        assert!(planned(&[run(1), run(100)], &KeepSpec::default(), 99 * DAY).is_empty());
+    }
+
+    /// (wall, awake) that go by, and whether a cleaning is due then.
+    fn steps(schedule: &mut Schedule, now: &mut Clock, all: &[(i64, u64, bool)]) {
+        for (n, (wall, awake, due)) in all.iter().enumerate() {
+            now.wall_ms = now.wall_ms.checked_add_signed(*wall).unwrap();
+            now.mono_ms += awake;
+            assert_eq!(schedule.due(now), *due, "step {n}");
+        }
+    }
+
+    #[test]
+    fn a_sleep_does_not_begin_the_hour_again() {
+        let day = DAY as i64;
+        let (half, min) = (30 * MIN, MIN as i64);
+        let start = || (Schedule::default(), Clock { wall_ms: 100 * DAY, ..Clock::default() });
+        let (mut schedule, mut now) = start();
+        // Awake for 30 minutes between two nights, and never for an hour.
+        steps(&mut schedule, &mut now, &[(0, 0, false), (30 * min, half, false), (day / 3, 0, false), (30 * min, half, true), (day / 3, 0, false), (30 * min, half, false), (3 * day, 0, false), (30 * min, half, true)]);
+        // Longer than a sleep, a step back, and a clock that stands still.
+        for jump in [3 * day + 1, -1, -day] {
+            let (mut schedule, mut now) = start();
+            steps(&mut schedule, &mut now, &[(0, 0, false), (30 * min, half, false), (jump, 0, false), (30 * min, half, false), (30 * min, half, true)]);
+        }
+        let (mut schedule, mut now) = start();
+        steps(&mut schedule, &mut now, &[(0, 0, false), (30 * min, half, false), (0, half, false), (30 * min, half, false), (30 * min, half, true)]);
+    }
+
+    #[test]
+    fn more_folders_over_their_time_follow_after_five_minutes() {
+        let (temp, _) = many(120);
+        let keep = KeepSpec::default();
+        let mut schedule = Schedule::default();
+        let mut now = Clock { wall_ms: real_ms() + 31 * DAY, ..Clock::default() };
+        steps(&mut schedule, &mut now, &[(0, 0, false), (HOUR as i64, HOUR, true)]);
+        let left = || fs::read_dir(temp.join("runs")).unwrap().count();
+        for (n, wait) in [(70, SOON), (20, SOON), (0, HOUR)] {
+            let pass = schedule.begin();
+            assert!(!schedule.due(&Clock { wall_ms: now.wall_ms, mono_ms: now.mono_ms, offset_min: 0 }));
+            clean_all(&temp, &keep, &BTreeSet::new(), now.wall_ms, &pass).unwrap();
+            drop(pass);
+            assert_eq!(left(), n);
+            steps(&mut schedule, &mut now, &[(wait as i64 - 1, wait - 1, false), (1, 1, true)]);
+        }
+        // Not when the clock is wrong in between.
+        schedule.pass.more.store(true, Ordering::Release);
+        steps(&mut schedule, &mut now, &[(-1, 0, false), (SOON as i64, SOON, false), ((HOUR - SOON) as i64, HOUR - SOON, true)]);
+    }
+
+    #[test]
+    fn the_next_cleaning_waits_for_the_end_of_this_one() {
+        let mut schedule = Schedule::default();
+        let mut now = Clock::default();
+        steps(&mut schedule, &mut now, &[(0, 0, false), (HOUR as i64, HOUR, true)]);
+        let pass = schedule.begin();
+        steps(&mut schedule, &mut now, &[(HOUR as i64, HOUR, false)]);
+        drop(pass);
+        steps(&mut schedule, &mut now, &[(1, 1, true)]);
+    }
+
+    fn real_ms() -> u64 {
+        std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64
+    }
+
+    /// So many good runs that both copies of the state cleaned out, and some
+    /// files in each.
+    fn many(count: u64) -> (Temp, PathBuf) {
+        let temp = Temp::new("retention-many");
+        let mut state = KeeperState { version: STATE_VERSION, next_run: count + 1, ..KeeperState::default() };
+        for seq in 1..=2 {
+            state.seq = seq;
+            fs::create_dir_all(&*temp).unwrap();
+            store::save(&temp.join("state.json"), &state).unwrap();
+        }
+        for n in 1..=count {
+            let path = temp.join("runs").join(format!("r{n}"));
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join(spawn::CLAIM), serde_json::to_vec(&spawn::Claim { v: spawn::VERSION, void: true, ..Default::default() }).unwrap()).unwrap();
+            fs::write(path.join(spawn::RESULT), r#"{"v":1,"outcome":"good","exit":0,"flags":[],"clean":true,"at_ms":1}"#).unwrap();
+        }
+        let first = temp.join("runs").join("r1");
+        (temp, first)
+    }
+
+    #[test]
+    fn the_ceiling_takes_the_oldest_good_runs_first_and_never_a_named_one() {
+        let keep = KeepSpec::default();
+        let list = [RunFolder { failed: true, ..run(1) }, RunFolder { open_proof: true, alive: true, ..run(2) }, run(3), RunFolder { alive: true, ..run(4) }, RunFolder { ended_in_both: false, alive: true, ..run(5) }, run(6), run(7)];
+        let go = |most| over(&list, &keep, 8 * DAY, Limits { most, last: 0 }).into_iter().map(|f| f.path.display().to_string()).collect::<Vec<_>>();
+        // Five are finished: r2 counts, and stays.
+        assert!(go(5).is_empty());
+        assert_eq!(go(4), ["r3"]);
+        assert_eq!(go(2), ["r3", "r6", "r7"]);
+        assert_eq!(go(0), ["r3", "r6", "r7", "r1"]);
+        let full: Vec<_> = (1..=LIMITS.most as u64 + 1).map(|n| RunFolder { at_ms: DAY + n, ..run(n) }).collect();
+        assert_eq!(plan(&full, &keep, 2 * DAY), [run(1).path]);
+        assert!(plan(&full[1..], &keep, 2 * DAY).is_empty());
+    }
+
+    #[test]
+    fn the_last_twenty_finished_runs_always_stay() {
+        let ids = |go: Vec<&RunFolder>| go.into_iter().map(|f| f.path.display().to_string()).collect::<Vec<_>>();
+        // Over the time, the size and the ceiling. A run that works is none of them.
+        let mut list: Vec<_> = (1..=23).map(|n| RunFolder { bytes: 9 << 30, ..run(n) }).collect();
+        (list[21].alive, list[21].ended_in_both) = (true, false);
+        assert_eq!(ids(over(&list, &KeepSpec::default(), 500 * DAY, Limits { most: 0, ..LIMITS })), ["r1", "r2"]);
+        assert_eq!(plan(&list, &KeepSpec::default(), 500 * DAY).len(), 2);
+        assert!(plan(&list[2..], &KeepSpec::default(), 500 * DAY).is_empty());
+        let (temp, first) = many(21);
+        clean(&temp, &KeepSpec::default(), &BTreeSet::new(), real_ms() + 500 * DAY, &Pass::default()).unwrap();
+        assert!(!first.exists());
+        assert_eq!(fs::read_dir(temp.join("runs")).unwrap().count(), 20);
+    }
+
+    #[test]
+    fn a_file_without_keep_has_the_documented_standard() {
+        assert_eq!(KeepSpec::default(), KeepSpec { runs_ms: 30 * DAY, failed_ms: 90 * DAY, records_ms: 7 * DAY, size_gb: 5 });
+        // 600 runs of a megabyte: more than the old limits, and all stay.
+        let list: Vec<_> = (1..=600).map(|n| RunFolder { at_ms: DAY, bytes: 1 << 20, ..run(n) }).collect();
+        assert!(plan(&list, &KeepSpec::default(), 30 * DAY).is_empty());
+    }
+
+    #[test]
+    fn the_ceiling_deletes_no_folder_that_is_named_or_works() {
+        let (temp, _) = many(6);
+        let runs = temp.join("runs");
+        let pid = std::process::id();
+        let claim = spawn::Claim { v: spawn::VERSION, pid, identity: canvas_sys::process::identity(pid).unwrap(), ..Default::default() };
+        fs::write(runs.join("r2").join(spawn::CLAIM), serde_json::to_vec(&claim).unwrap()).unwrap();
+        let named = BTreeSet::from(["r1".to_owned(), "r5".to_owned()]);
+        let pass = Pass::default();
+        for _ in 0..2 {
+            clean_to(&temp, &KeepSpec::default(), &named, real_ms() + DAY, &pass, Limits { most: 0, last: 0 }).unwrap();
+            let mut left: Vec<_> = fs::read_dir(&runs).unwrap().map(|one| one.unwrap().file_name().into_string().unwrap()).collect();
+            left.sort();
+            assert_eq!(left, ["r1", "r2", "r5"]);
+        }
+        // Remembered as finished, and named after that: it stays too.
+        let (temp, first) = many(1);
+        let pass = Pass::default();
+        clean_all(&temp, &KeepSpec::default(), &BTreeSet::new(), real_ms() + DAY, &pass).unwrap();
+        assert_eq!(pass.known.lock().unwrap().len(), 1);
+        clean_to(&temp, &KeepSpec::default(), &named, real_ms() + 100 * DAY, &pass, Limits { most: 0, last: 0 }).unwrap();
+        assert!(first.exists());
+        clean_to(&temp, &KeepSpec::default(), &BTreeSet::new(), real_ms() + DAY, &pass, Limits { most: 0, last: 0 }).unwrap();
+        assert!(!first.exists());
+    }
+
+    #[test]
+    fn a_finished_run_is_walked_through_one_time_and_looked_at_before_it_goes() {
+        let (temp, first) = many(1);
+        let (keep, named, pass) = (KeepSpec::default(), BTreeSet::new(), Pass::default());
+        clean_all(&temp, &keep, &named, real_ms() + DAY, &pass).unwrap();
+        let before = pass.known.lock().unwrap()["r1"];
+        // It has more now, and a run that is remembered hears nothing of that.
+        fs::write(first.join("late.txt"), "more").unwrap();
+        clean_all(&temp, &keep, &named, real_ms() + DAY, &pass).unwrap();
+        assert_eq!(pass.known.lock().unwrap()["r1"], before);
+        // Before it goes it is looked at: this time it stays, and the next one knows.
+        let due = real_ms() + 31 * DAY;
+        clean_all(&temp, &keep, &named, due, &pass).unwrap();
+        assert!(first.exists() && pass.known.lock().unwrap().is_empty());
+        clean_all(&temp, &keep, &named, due, &pass).unwrap();
+        assert!(!first.exists());
+    }
+
+    #[test]
+    fn the_later_of_the_file_time_and_the_end_counts() {
+        let keep = KeepSpec::default();
+        let old = |end_ms| RunFolder { end_ms, ..run(1) };
+        assert_eq!(planned(&[old(0)], &keep, 40 * DAY).len(), 1);
+        assert!(planned(&[old(20 * DAY)], &keep, 40 * DAY).is_empty());
+        assert_eq!(planned(&[old(20 * DAY)], &keep, 50 * DAY).len(), 1);
+        // An end that is still to come holds only its own folder.
+        assert_eq!(planned(&[old(60 * DAY), run(2)], &keep, 50 * DAY), [run(2).path]);
+        let (temp, first) = many(1);
+        fs::write(first.join(spawn::RESULT), r#"{"v":1,"outcome":"good","exit":0,"flags":[],"clean":true,"at_ms":77}"#).unwrap();
+        assert_eq!(folders(&temp, &BTreeSet::new()).unwrap()[0].end_ms, 77);
+    }
+
+    /// `cargo test --release -p canvas-agents --lib -- --ignored --nocapture ten_thousand`
+    #[test]
+    #[ignore = "measures the time, and makes 80,000 files"]
+    fn ten_thousand_folders_are_a_short_pass() {
+        let (temp, _) = many(10_000);
+        for dir in fs::read_dir(temp.join("runs")).unwrap() {
+            for name in ["run.json", "prompt.md", "out.log", "report.json", "beat.json", "tree.json"] {
+                let text = if name == "tree.json" { "{}".to_owned() } else { "x".repeat(2_000) };
+                fs::write(dir.as_ref().unwrap().path().join(name), text).unwrap();
+            }
+        }
+        let (named, pass) = (BTreeSet::new(), Pass::default());
+        for name in ["first", "second", "third"] {
+            let begin = std::time::Instant::now();
+            clean_all(&temp, &KeepSpec::default(), &named, real_ms() + DAY, &pass).unwrap();
+            println!("the {name} pass over 10,000 folders: {} ms", begin.elapsed().as_millis());
+            assert_eq!(pass.known.lock().unwrap().len(), 10_000);
+        }
     }
 
     fn folder() -> (Temp, PathBuf) {
@@ -342,8 +690,8 @@ mod tests {
         let list = folders(&temp, &named).unwrap();
         let due = list[0].at_ms + keep.runs_ms;
         assert!(list[0].ended_in_both && !list[0].failed);
-        assert!(plan(&list, &keep, due - 1).is_empty());
-        clean(&temp, &keep, &named, due).unwrap();
+        assert!(planned(&list, &keep, due - 1).is_empty());
+        clean_all(&temp, &keep, &named, due, &Pass::default()).unwrap();
         assert!(!path.exists());
     }
 
@@ -379,9 +727,9 @@ mod tests {
         let now = old.at_ms + DAY;
         let recent = RunFolder { at_ms: now, bytes: 1 << 30, ..run(2) };
         let keep = KeepSpec { size_gb: 1, ..KeepSpec::default() };
-        let planned = plan(&[recent, old], &keep, now);
-        assert_eq!(planned, std::slice::from_ref(&path));
-        delete(&temp, &planned, &named).unwrap();
+        let paths = planned(&[recent, old], &keep, now);
+        assert_eq!(paths, std::slice::from_ref(&path));
+        delete(&temp, &paths, &named).unwrap();
         assert!(!path.exists());
     }
 
@@ -393,8 +741,8 @@ mod tests {
             fs::write(path.join(spawn::RESULT), result).unwrap();
             let list = folders(&temp, &BTreeSet::new()).unwrap();
             assert!(list[0].ended_in_both && list[0].failed);
-            assert!(plan(&list, &keep, list[0].at_ms + keep.runs_ms).is_empty());
-            assert_eq!(plan(&list, &keep, list[0].at_ms + keep.failed_ms), std::slice::from_ref(&path));
+            assert!(planned(&list, &keep, list[0].at_ms + keep.runs_ms).is_empty());
+            assert_eq!(planned(&list, &keep, list[0].at_ms + keep.failed_ms), std::slice::from_ref(&path));
         }
     }
 
@@ -451,7 +799,7 @@ mod tests {
         fs::create_dir(&other).unwrap();
         let named = BTreeSet::new();
         let list = folders(&temp, &named).unwrap();
-        let paths = plan(&list, &KeepSpec::default(), list[0].at_ms + 91 * DAY);
+        let paths = planned(&list, &KeepSpec::default(), list[0].at_ms + 91 * DAY);
         assert_eq!(paths, std::slice::from_ref(&path));
         let pid = std::process::id();
         let claim = spawn::Claim { v: spawn::VERSION, pid, identity: canvas_sys::process::identity(pid).unwrap(), ..Default::default() };

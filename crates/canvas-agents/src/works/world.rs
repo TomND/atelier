@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use canvas_model::todos::{Actor, ActorKind, Ctx, Level, NewTodo, TodoBook, TodoEvent, TodoOp, Via};
+use canvas_model::todos::{Actor, ActorKind, Ctx, Level, NewTodo, Status, TodoBook, TodoEvent, TodoOp, Via};
 use canvas_model::works::keeper::always::ALWAYS;
 use canvas_model::works::keeper::asks::{Asks, LIST_LINES, meant};
 use canvas_model::works::keeper::budget::Sample;
@@ -466,8 +466,7 @@ impl World {
     // The work queue omits deferred items and proof targets.
     pub(super) fn open_proofs(&self) -> Result<String, String> {
         let book = self.outside.book()?;
-        let open: Vec<_> = book.todos.iter().filter(|todo| todo.status.open()).collect();
-        serde_json::to_string(&open).map_err(|e| e.to_string())
+        serde_json::to_string(&shown_todos(&book.todos)).map_err(|e| e.to_string())
     }
 
     /// The answers to the lines that the person saw, in one change of the
@@ -1159,6 +1158,15 @@ impl FileApproval {
     }
 }
 
+/// What a person can still look at: everything that is not closed, and the
+/// finished steps of an open request, because its result shows theirs. (Not of
+/// a goal: it is open for months, and shows no steps.)
+fn shown_todos(all: &[canvas_model::todos::Todo]) -> Vec<&canvas_model::todos::Todo> {
+    let is_shown = |status: Status| status.open() || status == Status::Proposed;
+    let requests: BTreeSet<&str> = all.iter().filter(|todo| todo.level == Level::Request && is_shown(todo.status)).map(|todo| todo.id.as_str()).collect();
+    all.iter().filter(|todo| is_shown(todo.status) || todo.status == Status::Done && todo.parent.as_deref().is_some_and(|of| requests.contains(of))).collect()
+}
+
 /// Looks at the files themselves, so it does not wait for the next look of the engine.
 pub(super) fn approval_of(home: &Path, reg: &super::Registration) -> FileApproval {
     let approval = match trust(&super::dir(home, &reg.key)).0.get() {
@@ -1634,12 +1642,27 @@ pub(super) fn drop_looks(factory: &Path, active: &BTreeSet<String>) {
 
 #[cfg(test)]
 mod tests {
-    use canvas_model::todos::Status;
     use canvas_model::works::AskKind;
 
     use super::super::engine::Factory;
     use super::*;
     use crate::works::testing::Temp;
+
+    #[test]
+    fn the_steps_that_an_open_request_shows_are_still_needed() {
+        let todo = |id: &str, level, status, parent: &str| canvas_model::todos::Todo { id: id.into(), level, status, parent: Some(parent.to_owned()).filter(|of| !of.is_empty()), ..Default::default() };
+        let book = [
+            todo("R1", Level::Request, Status::InReview, ""),
+            todo("S1", Level::Step, Status::Done, "R1"),
+            todo("S2", Level::Step, Status::Canceled, "R1"),
+            todo("R2", Level::Request, Status::Done, ""),
+            todo("S3", Level::Step, Status::Done, "R2"),
+            todo("G1", Level::Goal, Status::InProgress, ""),
+            todo("S4", Level::Step, Status::Done, "G1"),
+            todo("P1", Level::Step, Status::Proposed, ""),
+        ];
+        assert_eq!(shown_todos(&book).iter().map(|todo| todo.id.as_str()).collect::<Vec<_>>(), ["R1", "S1", "G1", "P1"]);
+    }
 
     #[test]
     fn a_sleep_makes_a_new_look_due() {
