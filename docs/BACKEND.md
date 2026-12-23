@@ -381,7 +381,7 @@ reads it for `pr list`). Everything is JSON with defaults:
 | `Doc` / `ClientMsg::Routing` | `Passive::prs` / `PassiveSpec::prs` (`PrSettings`: `poll_minutes`, `auto_track`, `allow`) on canvas-wide agents | ignores it: the agent is routed without PR coordination, nothing is monitored |
 | bus inbox | requests `{"type": "canvas.pr", "source": <session>, "data": {"op": "track" \| "untrack" \| "check" \| "dispatch" \| "dismiss" \| "retry" \| "reassign", "request": <uuid>, "url", "session", "title", "key", "event", "text", "dispatch", "to"}}` (`atelier pr …`); intercepted by the bus loop, never routed to agents | an older service would route it as an ordinary event nobody subscribes to; the command then says the service did not answer |
 | `<home>/bus/answers/<request>.json` | `{ok, message, state}`: the service's answer the command waits for (10 s; removed by the command, stale ones after an hour) | — |
-| `ClientMsg::Bus` | `{"action": "prs", "op": …}` from windows (the panel's buttons), handled as the same request from you | ignores unknown actions |
+| `ClientMsg::Bus` | `{"action": "prs", "op": …}` from windows (the panel's buttons), handled as the same request, from you when the service knows the window. A request without a session is "a program on this computer": it cannot `untrack`, `dismiss`, `retry` or `reassign` (`prs::gate`), and its follow-up carries `by_program` | ignores unknown actions |
 | `ServiceMsg::Bus` (`bus::Snapshot`) | `prs`: a `PrsView` (canvas id, the running coordinators, why monitoring is paused, their permissions, the tracked pull requests without watermarks, the last 6 follow-ups each); absent while the canvas tracks nothing and has no coordinator | ignores it |
 | bus events | `pr.tracked`, `pr.comment.new`, `pr.checks.failed`, `pr.approved`, `pr.changes_requested`, `pr.merged`, `pr.closed` from the PR monitor, with the owner as `source` and the canvas id set (see AGENT-PROVIDERS.md) | ordinary events |
 | mailbox | follow-ups are `Mail` with the dispatch's id (`d-…`), so delivery (one per bus pass, idle owners only) confirms them | — |
@@ -400,7 +400,7 @@ The same pattern (`service/reviews.rs`; records in
 |---|---|---|
 | `Doc` / `ClientMsg::Routing` | `Passive::reviews` / `PassiveSpec::reviews` (`ReviewSettings`: `channel`, `tool`, `recipients`, `approval`, `check_minutes`, `paused`); *Pause checks* sets `paused` in the document | ignores it |
 | bus inbox | requests `{"type": "canvas.review", "data": {"op": "handoff" \| "draft" \| "sent" \| "needs-you" \| "failed" \| "checked" \| "request" \| "done", "request": <uuid>, …}}` (`atelier review …`), answered in `<home>/bus/answers/` | as for `canvas.pr` |
-| `ClientMsg::Bus` | `{"action": "reviews", "op": "approve" \| "dismiss-message" \| "assign" \| "dismiss" \| "unwatch" \| "check-now", …}` (the panel's buttons, as you; only you approve, and only from a window: an `approve` found in the bus inbox, where any process can drop a file, is ignored like `canvas.stop_run`) | ignores unknown actions |
+| `ClientMsg::Bus` | `{"action": "reviews", "op": "approve" \| "dismiss-message" \| "assign" \| "dismiss" \| "unwatch" \| "check-now", …}` (the panel's buttons, as you; only you approve or dismiss a message, and only from a window that the service knows. Without a window, only the follow-up agent's own session does the rest; `done` and `dismiss` need a session: `reviews::gate`) | ignores unknown actions |
 | `ServiceMsg::Bus` (`bus::Snapshot`) | `reviews`: a `ReviewsView` (the agents, their settings, why checks are off, the check state, the newest 20 reviews **without private notes** and with shortened results, the conversations, the newest 30 requests) | ignores it |
 | bus events | `review.completed` (subscribers), `review.message.approved` and `review.check_due` (addressed to the agent, `to` = its key) | ordinary events |
 | mailbox | requests are `Mail` with their id (`q-…`); delivery confirms them | — |
@@ -462,15 +462,17 @@ sessions, and the sessions that run here or elsewhere (`live`: a claim by any
 other session is stale). Window operations are applied as you with hop 0;
 requests with their sender and hop.
 
-**Merged pull requests.** A `pr.merged` event that came from the service
-itself (the PR monitor, a session's history), never from an inbox file,
-finishes the steps linked to that pull request that are in progress or in
-review: `TodoOp::Done` as the bot "pull request merged", the link matched by
-the pull request's key. A request or a step that the person judges goes to In
+**Merged pull requests.** A `pr.merged` event from the PR monitor, a session's
+history or a window, never from an inbox file, finishes the steps linked to
+that pull request that are in progress or in review: `TodoOp::Done` as the bot
+"pull request merged", the link matched by the pull request's key. A request or a step that the person judges goes to In
 review with the proof instead. A step with more linked pull requests waits
 until none of them is open or unknown. A merge that the todo already carries as
 a checked proof is not used again: a person who said "not right" or reopened
-the todo is not overruled. A step in review whose only pull requests were
+the todo is not overruled. On a board of a factory only what the service read at
+the forge itself counts: `Event::from_forge`, which only the PR monitor sets and
+nothing serializes, and the looks of the upkeep. The word of a window or a session
+changes nothing there, also no proof. A step in review whose only pull requests were
 closed without a merge is marked as blocked with that reason; the mark goes
 when one is opened again.
 
@@ -485,6 +487,15 @@ a proof says "checked by Atelier" only from there. A pull request counts as
 not merged only when the PR monitor asked its host in the last 60 seconds;
 with an older answer the proof waits for the next one. A link to a pull
 request is a proof of the kind `pr`, whatever kind was given.
+
+**Whose word it is.** `Event::by_person` is set only for a connection that is a
+person (`service/who.rs`); no file or message can carry it. `Todo::by_command` marks a
+person's todo that a command without a session made, or that an agent moved or linked
+to another group's board: a factory takes it for a proposal (`Todo::persons_own`) until
+a person accepts it in a window. `decide_many` (at most 500 ids) accepts or declines
+proposals, `good_many` accepts finished work as it was seen (id and revision); both
+only from a window that the service knows, with one log line for each todo. An older
+service refuses an operation that it does not know.
 
 **Words from outside** (`todos/outside.rs`). A todo with an `origin`, or with
 a `requested_by`, holds the words of somebody else. Each text that Atelier
@@ -817,9 +828,11 @@ one for a group of another canvas or for a question that changed (`rev`), and
 settles it as Tasks does (`sources::link::answered`).
 
 **Who may do what with a factory** (`works/host.rs::allowed`): only a window
-connects, approves, answers, grants, resumes, ends an emergency or takes a
-factory over. A command or a session may only make things safer (pause, stop,
-hold) and send a request, which is a proposal. A command without a session is
+connects, approves, answers, grants, releases or moves work in the queue, resumes,
+ends an emergency or takes a factory over. `Op::decides` says it to the window, which
+greys these out when `WorksPage::look_only` is set. A command or a session may
+only make things safer (pause, stop, hold) and send a request, which is a
+proposal. A command without a session is
 "a command", never the person. *Stop now* first ends the runs that are known,
 with no todos and no disk, and names what still lives.
 
@@ -895,13 +908,24 @@ permission questions off (`allow_all`), because nobody answers them. `denied` in
 file takes tools away. The approval decides which programs start and a standing
 approval who decides; neither is a sandbox: a worker has the rights of the user.
 
-**In the contract, and in no window yet:** `Op::Disconnect`, `Op::Queue`,
-`Op::ConnectTask`, and `ControlAct::{Budget, Claim, Release, EndLive}`. `Op::Tell` keeps
-only whether its kind is `live`: a question and a rule become the same request as a task.
+**In the contract, and in no window yet:** `Op::ConnectTask`.
+
+**The queue and the controls.** `Op::Queue` changes one todo, `Op::QueueMany` at most 500
+(`QUEUE_MANY`) as one act: the answer names those that are refused, with the reason. A
+window sends more in parts. A hold of a command or an agent never replaces the hold of a
+person. `ControlAct::{Budget, Claim, Release, EndLive}` and `Op::Disconnect` stand in
+*Health*; a disconnect is refused while workers run. `StandingAct::Grant` has `per_day`
+(1 to 50).
+
+**"Tell the factory".** `task` and `live` become a request, and `live` also starts live
+mode. `question` starts one run that can only read; its answer is a report of the
+factory. `rule` goes to the first file of `rules`, only from a window that is known.
 
 **Reports of a factory** (`canvas_model::reports_route`): for a connected factory
 the inbox takes the brief, asked reports, alerts (one call for one alert) and what
 the person always wants; the rest is stored with `filed`, already read. The
+brief and the answers are written by the service itself (`Store::publish_own`); a
+submission from the spool is never the factory's own, whatever it says. The
 person's rules are bus requests: `{"action": "reports", "op": "wish", "key",
 "wish": "less" \| "always" \| null}`.
 

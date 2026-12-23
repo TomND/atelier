@@ -401,7 +401,10 @@ parent, a request may have a goal, a step a goal, a request or a step.
   and has no effect any more.
 - **Boards of factories** (`service/todos/guard.rs`): there a `canvas.todo` request
   without a session is `Actor::bot`, whatever `via.as_me` or `bot` says. `add` becomes
-  a proposal, `note` works, all else is refused and logged. A board counts when it, or
+  a proposal, `note` works, all else is refused and logged. `Todo::by_command` keeps that a
+  command made a todo, or that an agent moved or linked it to the board: there it is a
+  proposal until a person accepts it in a window (*Accept as mine*). An agent does not
+  link a board to a group with a factory. A board counts when it, or
   the board above it, is linked to a group in `works/factories.json`; when that file
   cannot be read, each linked board counts. Operations that reach such a board from
   another one (a link, a move, a parent, a relation) count too. Windows, the phone and
@@ -456,8 +459,9 @@ parent, a request may have a goal, a step a goal, a request or a step.
   actor's own session.
 - `pr.merged` for a pull request linked to a todo that is In progress or In
   review moves it to Done (as Bot "pull request merged"), when no other linked
-  pull request is open or unknown; only events from
-  the service itself (the PR monitor, session history) count, never inbox files.
+  pull request is open or unknown; events of the PR monitor, a session's history and
+  windows count, never inbox files. On a board of a factory only the PR monitor and the
+  service's own look at the forge count.
 - The mirror file, when set, is rewritten after every change.
 - Group catalogs: `bus::ensure_catalog` (the `EnsureCatalog` request and each
   group passive run) gives an existing `events.yaml` without `todo.*` events
@@ -520,6 +524,10 @@ merged PR's).
   (an older service) has no tab bar and shows the board with every todo. The
   lists are `views::Line`s: one drawing, scrolling and selection for all; a
   state is always a mark and a word, never only a colour.
+- **Intake, many at once** (`intake.rs`): *Accept these N…* (`T`) and *Decline these N…*
+  (`X`) ask one time about the proposals that the filter shows (the number, three
+  titles, the words of the filter, *Cancel* selected) and send one `decide_many`. The
+  filter here also finds who asked for a todo or recorded it.
 - **Sources** sends `{"action": "sources", "request", "op": <SourceOp>}` and
   shows the service's answer; the tickets come from `Request::SourceTickets`.
   *Send back* asks first. Under a source stand its state with the fault, and

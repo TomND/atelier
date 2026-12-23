@@ -163,6 +163,26 @@ mod tests {
         assert_eq!(s.asks(), ["Start this? Publish the page"], "a hard limit in its words asks first");
     }
 
+    /// The owner accepted the line as a proposal: that it belongs to no goal
+    /// is no second question. Only a result that they can see waits for a look.
+    #[test]
+    fn an_accepted_line_asks_nothing_and_waits_only_with_what_is_to_see() {
+        for (visible, waits) in [(Some(false), false), (Some(true), true), (None, true)] {
+            let mut s = list("- [ ] One\n").check("tests", "build");
+            s.tick();
+            let run = s.start();
+            let mut report = super::super::sim::good();
+            report.hint.visible = visible;
+            s.end(&run.id, Outcome::Good, Some(report));
+            s.tick();
+            let check = s.start();
+            s.end(&check.id, Outcome::Good, Some(super::super::sim::good()));
+            s.wait(MIN);
+            assert!(s.asks().is_empty(), "{visible:?}: {:?}", s.asks());
+            assert_eq!(s.facts.items.iter().any(|i| i.in_review), waits, "{visible:?}");
+        }
+    }
+
     #[test]
     fn the_same_line_moved_is_the_same_item() {
         let mut s = list("- [ ] One\n- [ ] Two\n");
