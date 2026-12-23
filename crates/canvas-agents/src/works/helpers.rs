@@ -50,6 +50,16 @@ pub fn live(dir: &Path) -> Vec<(u32, String)> {
     procs(dir).unwrap_or_default().into_iter().map(|p| (p.pid, p.identity)).collect()
 }
 
+// Cleanup must keep even an uncertain helper. It needs no right to stop one.
+pub(super) fn all_gone(dir: &Path) -> io::Result<bool> {
+    let text = match std::fs::read_to_string(dir.join(FILE)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(e),
+    };
+    Ok(text.lines().all(|line| serde_json::from_str::<Line>(line).is_ok_and(|line| line.proc.gone())))
+}
+
 /// [`live`] for the runner and for the end of a run. Each line is judged
 /// again, because any program of this user can write the file. An error is
 /// not "no helper".

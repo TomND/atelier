@@ -306,7 +306,7 @@ pub fn parse(text: &str) -> Parsed {
     }
     let mut r = Reader::default();
     let mut top = r.block(Some(root), "the file");
-    for key in ["guards", "limits", "budget", "never_stop", "emergency", "live"] {
+    for key in ["guards", "limits", "budget", "never_stop", "emergency", "live", "keep"] {
         r.not_empty(&top, key);
     }
     for (key, most) in [("loops", MAX_LOOPS), ("stages", MAX_STAGES), ("agents", 100), ("resources", 100), ("pools", 100), ("tiles", 100), ("controls", 100), ("alerts", 100)] {
@@ -387,6 +387,16 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
     let mut live = r.block(node, "`live`");
     more.live = LiveSpec { for_ms: r.time(&mut live, "for").unwrap_or(45 * MIN), extra: r.count(&mut live, "extra", 0, 8).unwrap_or(1) };
     r.end(live, "`live`");
+
+    let mut keep = r.block(top.take("keep"), "`keep`");
+    let d = KeepSpec::default();
+    more.keep = KeepSpec {
+        runs_ms: r.time(&mut keep, "runs").unwrap_or(d.runs_ms),
+        failed_ms: r.time(&mut keep, "failed").unwrap_or(d.failed_ms),
+        records_ms: r.time(&mut keep, "records").unwrap_or(d.records_ms),
+        size_gb: r.count(&mut keep, "size_gb", 1, 1_000_000).unwrap_or(d.size_gb),
+    };
+    r.end(keep, "`keep`");
 
     let node = top.take("limits");
     let mut limits = r.block(node, "`limits`");
@@ -926,6 +936,19 @@ pub(crate) mod tests {
 
     pub(crate) const FULL: &str = include_str!("testdata/weekly-digest.yaml"); // the example of spec section 5
     pub(crate) const REFERENCE: &str = include_str!("testdata/reference.yaml"); // Appendix A of the plan
+
+    #[test]
+    fn keep_has_defaults_and_names_the_wrong_line() {
+        let read = |keys: &str| parse(&format!("name: work\n{keys}")).file.unwrap().more;
+        let old = read("");
+        assert_eq!(old, read("keep: { runs: 30d, failed: 90d, records: 7d, size_gb: 5 }"));
+        assert!(serde_json::to_value(&old).unwrap().get("keep").is_none());
+        assert_eq!(read("keep: { runs: 2h, size_gb: 1 }").keep, KeepSpec { runs_ms: 2 * HOUR, size_gb: 1, ..KeepSpec::default() });
+        for bad in ["runs: never", "failed: 0d", "records:", "size_gb: -1"] {
+            let parsed = parse(&format!("name: work\nkeep:\n  {bad}\n"));
+            assert!(parsed.file.is_none() && parsed.findings[0].line == 3, "{bad}");
+        }
+    }
 
     #[test]
     fn the_example_of_the_design_parses_without_findings() {

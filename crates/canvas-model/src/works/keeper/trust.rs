@@ -201,6 +201,11 @@ pub fn parts(file: &EngineFile, hashes: &BTreeMap<String, String>) -> Vec<TrustP
     if !at_once.is_empty() {
         whole.push(format!("{AT_ONCE} {}", list(&at_once)));
     }
+    // An edit by a worker must not shorten the life of its logs.
+    let keep = file.more.keep;
+    if keep != Default::default() {
+        whole.push(format!("keep runs {} ms, failed {} ms, records {} ms, size {} GB", keep.runs_ms, keep.failed_ms, keep.records_ms, keep.size_gb));
+    }
     add("factory", whole);
     for control in &file.base.controls {
         add(&format!("control {}", control.id), vec![format!("name {}", word(&control.name)), format!("file {} {:?}", word(&control.file), control.does)]);
@@ -434,6 +439,7 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, hashes: &BTreeM
     (starts.per_hour, starts.per_day) = (starts.per_hour.min(old.more.starts.per_hour), starts.per_day.min(old.more.starts.per_day));
     file.more.planner.steps = file.more.planner.steps.min(old.more.planner.steps);
     file.more.never_stop = old.more.never_stop.clone();
+    file.more.keep = old.more.keep;
     // One less counts at once, a new one only after the approval.
     file.more.owners.retain(|chat, ids| {
         ids.retain(|id| old.more.owners.get(chat).is_some_and(|known| known.contains(id)));
@@ -652,6 +658,16 @@ mod tests {
             let now = effective(&other, Some(&approve(&base)), &BTreeMap::new());
             assert!(!serde_json::to_string(&now.file).unwrap().contains("\"other\""), "{place}");
         }
+    }
+
+    #[test]
+    fn shorter_retention_waits_for_approval() {
+        let old = parse("name: work").file.unwrap();
+        let new = parse("name: work\nkeep: { runs: 1h }").file.unwrap();
+        let now = effective(&new, Some(&approve(&old)), &BTreeMap::new());
+        assert!(now.difference.is_some());
+        assert_eq!(now.file.more.keep, old.more.keep);
+        assert_eq!(effective(&new, Some(&approve(&new)), &BTreeMap::new()).file.more.keep, new.more.keep);
     }
 
     #[test]

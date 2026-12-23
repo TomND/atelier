@@ -214,6 +214,8 @@ impl Looked {
 /// What takes too long for a tick, measured on a thread of its own.
 #[derive(Default)]
 struct Slow {
+    ticks: Option<(u64, u64)>,
+    machine: canvas_model::works::MachineView,
     busy: bool,
     at: Option<Looked>,
     meters_at: Option<Looked>,
@@ -416,6 +418,13 @@ impl World {
             file: now.file,
             ..Facts::default()
         })
+    }
+
+    // The work queue omits deferred items and proof targets.
+    pub(super) fn open_proofs(&self) -> Result<String, String> {
+        let book = self.outside.book()?;
+        let open: Vec<_> = book.todos.iter().filter(|todo| todo.status.open()).collect();
+        serde_json::to_string(&open).map_err(|e| e.to_string())
     }
 
     /// The answers to the lines that the person saw, in one change of the
@@ -789,6 +798,10 @@ impl World {
         }
     }
 
+    pub(super) fn machine(&self) -> canvas_model::works::MachineView {
+        lock(&self.slow).machine.clone()
+    }
+
     /// Measures what is slow, on a thread, when the last values are old.
     fn measure(&self, state: &KeeperState, file: &EngineFile) {
         let mut slow = lock(&self.slow);
@@ -797,11 +810,12 @@ impl World {
         }
         slow.busy = true;
         let meters = slow.meters_at.is_none_or(|at| at.due(METER_EVERY, now_ms()));
+        let ticks = slow.ticks;
         drop(slow);
         let active: Vec<PathBuf> = state.runs.iter().filter(|(_, rec)| rec.active()).map(|(run, _)| self.dir.join("runs").join(run)).collect();
         let (values, file, folder, dir) = (self.slow.clone(), file.clone(), self.folder.clone(), self.dir.clone());
         let work = move || {
-            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| measured(&file, &folder, &dir, &active, meters)));
+            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| measured(&file, &folder, &dir, &active, meters, ticks)));
             let mut slow = lock(&values);
             (slow.busy, slow.at) = (false, Some(Looked::now()));
             let Ok(new) = run else {
@@ -810,6 +824,18 @@ impl World {
                 return;
             };
             (slow.guards, slow.resources) = (new.guards, new.resources);
+            slow.ticks = new.ticks;
+            // Keep the actual age of a reading when the next attempt fails.
+            let machine = &mut slow.machine;
+            if new.machine.load_percent.is_some() {
+                machine.load_percent = new.machine.load_percent;
+            }
+            if new.machine.disk_free_bytes.is_some() {
+                machine.disk_free_bytes = new.machine.disk_free_bytes;
+            }
+            if new.machine.memory_free_bytes.is_some() {
+                machine.memory_free_bytes = new.machine.memory_free_bytes;
+            }
             if meters {
                 slow.meters_at = Some(Looked::now());
                 slow.failed.retain(|what, _| !what.starts_with("Meter "));
@@ -1221,8 +1247,19 @@ pub struct Others {
     pub unknown: Option<String>,
 }
 
-fn measured(file: &EngineFile, folder: &Path, dir: &Path, active: &[PathBuf], meters: bool) -> Slow {
-    let mut new = Slow::default();
+fn measured(file: &EngineFile, folder: &Path, dir: &Path, active: &[PathBuf], meters: bool, previous: Option<(u64, u64)>) -> Slow {
+    let ticks = canvas_sys::memory::cpu_ticks();
+    let mut new = Slow { ticks, ..Slow::default() };
+    let reading = |value| canvas_model::works::Reading { value, at_ms: now_ms() };
+    if let (Some((total, idle)), Some((before, rest))) = (ticks, previous)
+        && total > before && idle >= rest && idle - rest <= total - before {
+        let busy = total - before - (idle - rest);
+        new.machine.load_percent = Some(reading(busy.saturating_mul(100) / (total - before)));
+    }
+    let memory = canvas_sys::memory::free();
+    new.machine.memory_free_bytes = memory.map(reading);
+    let disk = canvas_sys::fs::space(folder).ok().map(|(free, _)| free);
+    new.machine.disk_free_bytes = disk.map(reading);
     let run = |program: &Program| {
         let limit = if program.limit_ms == 0 { SMALL_LIMIT_MS } else { program.limit_ms };
         args::small_program(folder, dir, &program.program).and_then(|words| small::run(&words, folder, "", Duration::from_millis(limit)))
@@ -1230,8 +1267,9 @@ fn measured(file: &EngineFile, folder: &Path, dir: &Path, active: &[PathBuf], me
     for guard in &file.more.guards {
         let bytes = |bytes: Option<u64>| bytes.map(|bytes| bytes as f64 / GB);
         let value = match &guard.watch {
-            Watch::Disk(drive) => bytes(canvas_sys::fs::space(if drive.is_empty() { folder } else { Path::new(drive) }).ok().map(|(free, _)| free)),
-            Watch::Memory => bytes(canvas_sys::memory::free()),
+            Watch::Disk(drive) if drive.is_empty() => bytes(disk),
+            Watch::Disk(drive) => bytes(canvas_sys::fs::space(Path::new(drive)).ok().map(|(free, _)| free)),
+            Watch::Memory => bytes(memory),
             Watch::Commit => bytes(canvas_sys::memory::commit_free()),
             Watch::Check(program) => run(program).ok().and_then(|text| number(&text)),
         };
@@ -1286,16 +1324,13 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Deletes the look before each run that is not active any more: it has a line
-/// for each file of the folder. `active`: from the state on the disk.
-pub(super) fn drop_looks(factory: &Path, active: &BTreeSet<String>) {
-    for dir in spawn::all(factory).unwrap_or_default() {
-        let look = dir.join(BEFORE);
-        let old = std::fs::metadata(&look).and_then(|meta| meta.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LOOK_STAYS));
-        if old && dir.file_name().is_some_and(|id| !active.contains(&*id.to_string_lossy())) {
-            // One that stays is tried again in an hour.
-            let _ = std::fs::remove_file(look);
-        }
+/// An ended run no longer needs a line for every file in its folder.
+pub(super) fn drop_look(dir: &Path) {
+    let look = dir.join(BEFORE);
+    if let Ok(meta) = std::fs::symlink_metadata(&look)
+        && super::retention::plain(&meta) && meta.is_file()
+        && let Ok(at) = meta.modified() && at.elapsed().is_ok_and(|age| age > LOOK_STAYS) {
+        let _ = std::fs::remove_file(look);
     }
 }
 
@@ -1329,7 +1364,9 @@ mod tests {
                 std::fs::File::options().write(true).open(look(id)).unwrap().set_modified(SystemTime::now() - Duration::from_secs(7_200)).unwrap();
             }
         }
-        drop_looks(&temp, &BTreeSet::from(["active".to_owned()]));
+        for id in ["over", "new"] {
+            drop_look(look(id).parent().unwrap());
+        }
         assert!(!look("over").exists() && look("active").exists());
         assert!(look("new").exists(), "it can be of a run that began after the state was read");
     }

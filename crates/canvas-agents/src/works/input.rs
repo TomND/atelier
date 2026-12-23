@@ -379,7 +379,7 @@ fn health(view: &View, engine: Option<&Seen>, watch: &LinkView) -> HealthView {
         }
         None => links.extend([link("planner", LinkState::Unknown, String::new()), link("workers", LinkState::Unknown, String::new())]),
     }
-    HealthView { links, repairs: engine.map(Seen::repairs).unwrap_or_default(), budgets: engine.map(Seen::budgets).unwrap_or_default(), guards: engine.map(Seen::guards).unwrap_or_default(), kept_places: engine.map(Seen::kept).unwrap_or_default() }
+    HealthView { links, repairs: engine.map(Seen::repairs).unwrap_or_default(), budgets: engine.map(Seen::budgets).unwrap_or_default(), guards: engine.map(Seen::guards).unwrap_or_default(), kept_places: engine.map(Seen::kept).unwrap_or_default(), machine: view.machine.clone() }
 }
 
 /// The factory in one line, as its page says it.
@@ -826,6 +826,7 @@ mod tests {
             state: RunState::Idle,
             summary: "Nothing to do.".into(),
             health: Vec::new(),
+            machine: Default::default(),
             keeper: Some(Arc::new(state)),
             facts: Some(Arc::new(facts)),
             unread: String::new(),
@@ -898,7 +899,7 @@ mod tests {
             needs_unknown,
             lists,
         } = input;
-        let HealthView { links, repairs, budgets, guards, kept_places } = health;
+        let HealthView { links, repairs, budgets, guards, kept_places, machine } = health;
         [
             ("key", !key.is_empty()),
             ("group", !group.is_empty()),
@@ -928,6 +929,7 @@ mod tests {
             ("budgets", !budgets.is_empty()),
             ("guards", !guards.is_empty()),
             ("kept_places", !kept_places.is_empty()),
+            ("machine", machine.load_percent.is_some() && machine.disk_free_bytes.is_some() && machine.memory_free_bytes.is_some()),
             ("findings", !findings.is_empty()),
             ("unconnected", unconnected.is_some()),
             ("live_until_ms", *live_until_ms > 0),
@@ -967,6 +969,11 @@ mod tests {
         asks.extend((0..5).map(finished));
         let view = View {
             state: RunState::Stopped,
+            machine: canvas_model::works::MachineView {
+                load_percent: Some(canvas_model::works::Reading { value: 40, at_ms: NOW - 1_000 }),
+                disk_free_bytes: Some(canvas_model::works::Reading { value: 8 << 30, at_ms: NOW - 2_000 }),
+                memory_free_bytes: Some(canvas_model::works::Reading { value: 2 << 30, at_ms: NOW - 3_000 }),
+            },
             summary: "The emergency stop is on.".into(),
             health: vec!["The log cannot be written.".into(), format!("{NOT_APPROVED}: a new agent")],
             findings: vec![Finding { level: FindingLevel::Warning, line: 3, text: "Careful.".into() }],
@@ -1020,6 +1027,10 @@ mod tests {
         assert!(engine.gaps.iter().any(|gap| gap.contains("the last look failed")));
         assert_eq!(engine.health.links.iter().map(|link| link.name.as_str()).collect::<Vec<_>>(), ["watch entry", "service", "keeper", "planner", "workers"]);
         assert!(engine.health.repairs[0].text.contains("The test screen: It is on again."));
+        assert_eq!(engine.health.machine, view.machine);
+        let old: HealthView = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.machine, canvas_model::works::MachineView::default());
+        assert!(serde_json::to_value(old).unwrap().get("machine").is_none());
         assert!(watched.controls[0].on && watched.health == HealthView::default());
     }
 

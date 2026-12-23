@@ -9,6 +9,21 @@ use crate::works::{BudgetMode, FactoryFile};
 
 use super::{HOUR, LOOP_LIMIT_MS, MIN, PLANNER_LIMIT_MS, QUIET_MS, RUN_LIMIT_MS};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeepSpec {
+    pub runs_ms: u64,
+    pub failed_ms: u64,
+    pub records_ms: u64,
+    pub size_gb: u32,
+}
+
+impl Default for KeepSpec {
+    fn default() -> Self {
+        Self { runs_ms: 30 * super::DAY, failed_ms: 90 * super::DAY, records_ms: 7 * super::DAY, size_gb: 5 }
+    }
+}
+
 data! {
     /// The whole file as it is understood.
     pub struct EngineFile {
@@ -48,6 +63,7 @@ data! {
         /// Those of [`EngineSpec::owners`] whose messages the service accepts
         /// at once (`accept: at-once`). Default: nobody's.
         pub at_once: BTreeMap<String, Vec<String>>,
+        pub keep: KeepSpec,
     }
 
     /// So many runs at a time in all its stages together, whatever the mix.

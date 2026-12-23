@@ -100,6 +100,36 @@ fn wrong(page: &FactoryPage, rows: &mut Rows) {
     rows.gap();
 }
 
+fn machine_lines(machine: &canvas_model::works::MachineView, now: u64) -> Vec<String> {
+    if machine == &Default::default() {
+        return Vec::new();
+    }
+    let mut lines = Vec::new();
+    for (name, sample, percent) in [("Load", &machine.load_percent, true), ("Disk free", &machine.disk_free_bytes, false), ("Memory free", &machine.memory_free_bytes, false)] {
+        let line = match sample {
+            Some(s) => {
+                let value = if percent { format!("{}%", s.value) } else { format!("{:.1} GB", s.value as f64 / (1_u64 << 30) as f64) };
+                let age = if s.at_ms > now { "age unknown".into() } else { format!("{} ago", format_age(s.at_ms, now)) };
+                format!("{name}: {value} · {age}")
+            }
+            None => format!("{name}: not known"),
+        };
+        lines.push(line);
+    }
+    lines
+}
+
+#[test]
+fn health_shows_load_disk_and_memory_with_their_age() {
+    use canvas_model::works::{MachineView, Reading};
+    let machine = MachineView {
+        load_percent: Some(Reading { value: 25, at_ms: 99_000 }),
+        disk_free_bytes: Some(Reading { value: 8 << 30, at_ms: 98_000 }),
+        memory_free_bytes: Some(Reading { value: 2 << 30, at_ms: 40_000 }),
+    };
+    assert_eq!(machine_lines(&machine, 100_000), ["Load: 25% · 1s ago", "Disk free: 8.0 GB · 2s ago", "Memory free: 2.0 GB · 1m ago"]);
+}
+
 pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let now = data::now(app);
     let mut rows = Rows::new(width);
@@ -119,6 +149,9 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let two = width >= NORMAL;
     let left_w = if two { (width - 2) / 2 } else { width };
     let mut left = Rows::new(left_w);
+    for line in machine_lines(&page.health.machine, now) {
+        left.text(&line, fg(TEXT));
+    }
     left.heading("LAST START AND REPAIRS", None, None);
     if page.health.repairs.is_empty() {
         left.text("none", fg(MUTED));
