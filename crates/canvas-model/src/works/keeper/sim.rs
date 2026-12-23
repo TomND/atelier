@@ -40,6 +40,8 @@ pub struct Sim {
     /// Steps whose proof is a pull request: the book closes them only when it
     /// is merged ([`Sim::merged`]).
     pub by_pull: BTreeSet<String>,
+    /// The book has what a loop finds already, and makes no todo of it.
+    pub found_before: bool,
 }
 
 /// A run with its id.
@@ -68,7 +70,7 @@ pub fn sim() -> Sim {
     file.more.care_places = 1;
     let facts = Facts { file, approved: true, ..Facts::default() };
     let state = KeeperState { brief_day: "2027-01-15".into(), ..KeeperState::default() };
-    Sim { state, facts, clock: Clock { wall_ms: NOW, mono_ms: 1_000, offset_min: 0 }, effects: Vec::new(), auto: true, killed: Vec::new(), new: Vec::new(), started: BTreeMap::new(), acts: 0, made: 0, parents: BTreeMap::new(), by_pull: BTreeSet::new() }
+    Sim { state, facts, clock: Clock { wall_ms: NOW, mono_ms: 1_000, offset_min: 0 }, effects: Vec::new(), auto: true, killed: Vec::new(), new: Vec::new(), started: BTreeMap::new(), acts: 0, made: 0, parents: BTreeMap::new(), by_pull: BTreeSet::new(), found_before: false }
 }
 
 pub fn good() -> Report {
@@ -370,6 +372,8 @@ impl Sim {
             What::Taken(taken) => {
                 self.facts.asks.apply(taken, now);
             }
+            What::Steps { propose, by, .. } if self.found_before && (*propose || !matches!(by.as_str(), "planner" | "keeper")) => {}
+            What::Steps { steps, propose: true, .. } => self.facts.proposed.extend((1..=steps.len()).map(|n| format!("{key}#{n}"))),
             What::Steps { steps, propose, .. } if !propose => {
                 let first = self.made;
                 for (n, step) in steps.iter().enumerate() {
