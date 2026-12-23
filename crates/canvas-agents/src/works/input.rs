@@ -466,6 +466,13 @@ impl Seen<'_> {
         self.state.emergency || self.state.engine != Engine::Running || self.facts.stop != Stop::No
     }
 
+    /// A loop that also runs while the factory is only paused.
+    fn looks_on(&self, id: &str) -> bool {
+        let paused = !self.state.emergency && !matches!(self.state.engine, Engine::HandedOver { .. } | Engine::Stopped { .. }) && matches!(self.facts.stop, Stop::Pause | Stop::No);
+        let file = &self.facts.file;
+        paused && file.more.loops.get(id).is_some_and(|more| more.during_pause) && file.loop_spec(id).is_some_and(|spec| matches!(spec.run, LoopRun::Program(_)))
+    }
+
     /// The agent programs of the file.
     fn programs(&self) -> BTreeSet<String> {
         self.facts.file.base.agents.values().map(|agent| agent.program.clone()).collect()
@@ -616,7 +623,7 @@ impl Seen<'_> {
             // The Keeper asks "Keep it?" as a question of its own.
             one.keep_it = false;
             one.can.retain(|act| *act != LoopAct::Keep);
-            if self.halted() {
+            if self.halted() && !self.looks_on(plain_loop(&one.id)) {
                 // It has no next run, and what does not run now is not late.
                 (one.next_ms, one.late_ms, one.missed) = (0, 0, 0);
                 // Resume is for a loop that is paused itself: here the factory is.
@@ -1112,6 +1119,29 @@ mod tests {
         for input in [late(paused, Stop::No), late(Engine::Running, Stop::Now)] {
             assert!(input.loops.iter().all(|one| one.state == LoopState::Paused && (one.next_ms, one.late_ms, one.missed) == (0, 0, 0) && !one.can.contains(&LoopAct::Resume)), "{:?}", input.loops);
             assert!(!input.wrong.iter().any(|one| one.id.starts_with("loop:")), "{:?}", input.wrong);
+        }
+    }
+
+    #[test]
+    fn a_loop_that_looks_during_a_pause_is_not_shown_as_paused() {
+        let look = |engine: Engine, stop: Stop, during_pause: bool| {
+            let mut file = spec();
+            let one = &mut file.base.loops[0];
+            one.run = LoopRun::Program(vec!["look".into()]);
+            one.every_ms = Some(60 * MIN);
+            let id = one.id.clone();
+            file.more.loops.entry(id.clone()).or_default().during_pause = during_pause;
+            let record = LoopRecord { last_ms: Some(NOW - 10 * MIN), results: vec![LoopResult { at_ms: NOW - 10 * MIN, word: LoopWord::Nothing, ..LoopResult::default() }], ..LoopRecord::default() };
+            let state = KeeperState { engine, loops: [(id.clone(), record)].into(), ..KeeperState::default() };
+            let input = plain(&view(state, Facts { file, approved: true, stop, ..Facts::default() }));
+            let one = input.loops.iter().find(|one| plain_loop(&one.id) == id).unwrap();
+            (one.state, one.next_ms > NOW)
+        };
+        let paused = || Engine::Paused { by: "you".into(), why: String::new(), since_ms: NOW };
+        assert_eq!(look(paused(), Stop::No, true), look(Engine::Running, Stop::No, true));
+        assert_eq!(look(Engine::Running, Stop::Pause, true), (LoopState::OnTime, true));
+        for halted in [look(paused(), Stop::No, false), look(paused(), Stop::Now, true), look(Engine::Stopped { by: "you".into(), since_ms: NOW }, Stop::No, true)] {
+            assert_eq!(halted, (LoopState::Paused, false));
         }
     }
 
