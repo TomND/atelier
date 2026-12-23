@@ -177,6 +177,9 @@ impl Rules {
         self.pass(10);
         std::fs::write(&file, text).unwrap();
         assert_eq!((self.times("Sharpen the icon"), self.times("An old line")), (1, 0));
+        // It was accepted one time: that it belongs to no goal is no second question.
+        let asked: Vec<_> = self.asked.iter().filter(|(_, title)| title.contains("Sharpen the icon")).map(|(kind, _)| kind.as_str()).collect();
+        assert!(asked.contains(&"Proposal") && !asked.contains(&"Decide"), "{asked:?}");
     }
 
     /// Without `fast` the step has the key of a run of the Planner.
