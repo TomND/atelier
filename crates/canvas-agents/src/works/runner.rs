@@ -99,7 +99,7 @@ pub fn run(dir: &Path, contained: bool) -> i32 {
         return 0;
     }
     let program = Path::new(&spec.program).file_name().unwrap_or_default().to_string_lossy().into_owned();
-    room.fill(&dir, RunResult { v: spawn::VERSION, outcome: done.outcome, exit: done.exit, at_ms: super::now_ms(), tail: output.tail(), flags: Some(done.flags), clean: done.clean, role: spec.role, program });
+    room.fill(&dir, RunResult { v: spawn::VERSION, outcome: done.outcome, exit: done.exit, at_ms: super::now_ms(), tail: output.tail(), flags: Some(done.flags), clean: done.clean, role: spec.role, program, plain_loop: spec.plain_loop });
     spawn::forget(&dir);
     0
 }
@@ -628,7 +628,7 @@ mod tests {
     use crate::works::testing::Temp;
 
     fn result(tail: String) -> RunResult {
-        RunResult { v: 1, outcome: Outcome::Crashed("x".repeat(5_000)), exit: Some(1), at_ms: 5, tail, flags: Some(vec!["\"→".repeat(2_000); 40]), clean: true, role: Role::default(), program: "claude".into() }
+        RunResult { v: 1, outcome: Outcome::Crashed("x".repeat(5_000)), exit: Some(1), at_ms: 5, tail, flags: Some(vec!["\"→".repeat(2_000); 40]), clean: true, role: Role::default(), program: "claude".into(), plain_loop: false }
     }
 
     #[test]

@@ -952,8 +952,12 @@ fn named_runs(state: &KeeperState, asks: &[Ask], items: &[WorkItem], lines: &[St
     // Nor is a question that has its answer; an open one is in the list of questions.
     state.heard.clear();
     let text = [serde_json::to_string(&state).ok()?, serde_json::to_string(&open).ok()?, serde_json::to_string(items).ok()?, lines.join("\n")].join("\n");
+    Some(run_ids(&text))
+}
+
+fn run_ids(text: &str) -> BTreeSet<String> {
     let run = |word: &&str| word.strip_prefix('r').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    Some(text.split(|c: char| !c.is_ascii_alphanumeric()).filter(run).map(str::to_owned).collect())
+    text.split(|c: char| !c.is_ascii_alphanumeric()).filter(run).map(str::to_owned).collect()
 }
 
 fn step(home: &Path, exe: &Path, reg: &Registration, open: &mut Open, clock: &Clock) {
@@ -985,6 +989,8 @@ fn step(home: &Path, exe: &Path, reg: &Registration, open: &mut Open, clock: &Cl
         // Without the questions nobody knows what a person still has to see.
         let Ok(asks) = open.factory.hands().asks() else { return };
         let Ok(proofs) = open.factory.hands().open_proofs() else { return };
+        let Ok(ever) = open.factory.hands().all_todos() else { return };
+        let ever = [ever, serde_json::to_string(&asks).unwrap_or_default()].join("\n");
         let Some(named) = named_runs(state, &asks, &facts.items, &[open.factory.stray_ids(), open.tick.health.join("\n"), proofs]) else { return };
         // The state is on the disk: what these changed is counted.
         let active: BTreeSet<String> = state.runs.iter().filter(|(_, run)| run.active()).map(|(id, _)| id.clone()).collect();
@@ -993,7 +999,7 @@ fn step(home: &Path, exe: &Path, reg: &Registration, open: &mut Open, clock: &Cl
         let work = move || {
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 super::world::drop_looks(&dir, &active);
-                super::retention::clean(&dir, &keep, &named, now_ms, &pass)
+                super::retention::clean(&dir, &keep, &named, &run_ids(&ever), now_ms, &pass)
             }));
         };
         if let Err(e) = std::thread::Builder::new().name("works-clean".into()).spawn(work) {
@@ -1189,6 +1195,11 @@ mod tests {
         let items = [WorkItem { id: "PNT-2".into(), made_by: "r5:steps#1".into(), ..WorkItem::default() }];
         let named = named_runs(&state, &asks, &items, &[" \"r6\"".into(), "The run r7 cannot be read.".into()]).unwrap();
         assert_eq!(named.iter().map(String::as_str).collect::<Vec<_>>(), ["r1", "r2", "r3", "r5", "r6", "r7"], "an answered question needs nothing");
+    }
+
+    #[test]
+    fn a_done_todo_and_an_answered_question_say_what_a_run_led_to() {
+        assert_eq!(run_ids(r#"{"made":{"key":"r12:steps#1"},"by":"r3","text":"r3x, for4, r"}"#), ["r12", "r3"].map(str::to_owned).into());
     }
 
     #[test]
