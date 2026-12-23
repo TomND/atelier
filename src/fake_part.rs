@@ -40,8 +40,8 @@ pub fn play(log: &Path) -> Result<()> {
         "loop" => json!({ "result": "nothing", "line": "Nothing new." }),
         "maker" => {
             let mut report = make(&env(ENV_STEP), &task, words, if prompt.contains("the lane `do`") { "do" } else { "show" })?;
-            if log.join("forget").exists() {
-                forget(&mut report, &env(ENV_STEP), words);
+            if let Ok(shift) = std::fs::read_to_string(log.join("forget")) {
+                forget(&mut report, &env(ENV_STEP), words, shift.trim().parse().unwrap_or(0));
             }
             report
         }
@@ -53,16 +53,16 @@ pub fn play(log: &Path) -> Result<()> {
 
 /// Some workers forget to say what shows their work, or if it is easy to undo:
 /// each 7th and each 11th step, when the test wants it. Asked again, only a
-/// step with an even number knows it.
-fn forget(report: &mut Value, step: &str, words: bool) {
+/// step with an even number knows it. `shift` chooses other steps.
+fn forget(report: &mut Value, step: &str, words: bool, shift: u64) {
     let number = step.rsplit('-').next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(1);
     if words && number.is_multiple_of(2) {
         return;
     }
-    if number.is_multiple_of(7) {
+    if (number + shift).is_multiple_of(7) {
         report["proof"] = json!([]);
     }
-    if number.is_multiple_of(11)
+    if (number + shift).is_multiple_of(11)
         && let Some(hint) = report["hint"].as_object_mut()
     {
         hint.remove("undo");

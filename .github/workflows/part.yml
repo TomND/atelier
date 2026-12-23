@@ -12,7 +12,7 @@
 # [speed] compares the GUI bench with main; red when a number is over its limit.
 # [pictures] makes the golden pictures of each system, to look at.
 # Each has an instance and a home
-# folder of its own, only on the runner. The full suite (ci.yml) runs on the
+# folder of its own, only on the runner. [long] is four months in one process. The full suite (ci.yml) runs on the
 # branch that joins the parts.
 name: part
 
@@ -278,6 +278,35 @@ jobs:
           LONG_DAYS: ${{ !contains(github.event.head_commit.message, '[month]') && '1' || '' }}
           RUST_BACKTRACE: "1"
         run: cargo test --no-default-features --test works_long ${{ matrix.life }} -- --ignored --nocapture
+
+  # The memory of one service over four months, with two seeds: about 90 s for
+  # each day. It says the mean of each ten days for each part that it keeps.
+  factory-long:
+    if: contains(github.event.head_commit.message, '[long]')
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: factory-month
+          save-if: false
+      - name: system packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends pkg-config libssl-dev \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libfontconfig1-dev
+      - name: four months
+        env:
+          ATELIER_SECRETS: file
+          CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+          LONG_SEED: ${{ matrix.seed }}
+          RUST_BACKTRACE: "1"
+        run: cargo test --no-default-features --test works_long four_months_in_one_process -- --ignored --nocapture
 
   first-connection:
     if: contains(github.event.head_commit.message, '[first]')

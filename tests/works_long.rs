@@ -3,7 +3,9 @@
 //! service is killed and one file is damaged; once the computer sleeps for
 //! three days, and once the disk is full for an hour. It runs in a job of its
 //! own: `cargo test --test works_long -- --ignored --nocapture`.
-//! `LONG_DAYS=2` is a short look on a developer's computer.
+//! `LONG_DAYS=2` is a short look on a developer's computer. `LONG_SEED=1` (or
+//! another number) takes other pauses between the requests and other workers
+//! that forget something.
 //!
 //! It is a proof only when [`FAULTS`] is empty and the month has its 30 days;
 //! the output says which of the two it is.
@@ -420,6 +422,65 @@ fn forty_five_days_in_one_process() {
     life(45, false);
 }
 
+/// The same for as long as a job can take: it shows if the memory levels off,
+/// and else which part grows. It says all its numbers before it fails.
+#[test]
+#[ignore = "runs for hours: it has a job of its own"]
+fn four_months_in_one_process() {
+    life(120, false);
+}
+
+/// What the service keeps on purpose, and what it has in memory: name and KB
+/// (or a count). Files stand for the memory that holds the same.
+fn kept(room: &Room, memory: u64) -> Vec<(String, u64)> {
+    let home = &room.instance.home;
+    let heap = std::fs::read_to_string(room.clock().with_extension("heap")).unwrap_or_default();
+    let mut heap = heap.split_whitespace().map(|n| n.parse::<u64>().unwrap_or(0) / 1024);
+    let todos = home.join("canvas-agents").join(CANVAS).join("todos");
+    let book = std::fs::metadata(todos.join("book.json")).map_or(0, |meta| meta.len()) / 1024;
+    let mut all = vec![
+        ("memory".to_owned(), memory / 1024),
+        ("held by the service".into(), heap.next().unwrap_or(0)),
+        ("free in the C library".into(), heap.next().unwrap_or(0)),
+        ("book".into(), book),
+        ("todos beside the book".into(), (size(&todos) / 1024).saturating_sub(book)),
+        ("bus".into(), size(&home.join("bus")) / 1024),
+        ("reports".into(), size(&home.join("reports")) / 1024),
+        ("reports, files".into(), std::fs::read_dir(home.join("reports")).into_iter().flatten().count() as u64),
+    ];
+    for name in ALL {
+        let dir = dir(home, &room.key(name));
+        for (file, what) in [("state.json", "state"), ("asks.json", "questions")] {
+            all.push((format!("{name}, {what}"), std::fs::metadata(dir.join(file)).map_or(0, |meta| meta.len()) / 1024));
+        }
+        all.push((format!("{name}, folders of runs"), std::fs::read_dir(dir.join("runs")).into_iter().flatten().count() as u64));
+        all.push((format!("{name}, all files"), size(&dir) / 1024));
+    }
+    all
+}
+
+/// By how much `days` rise in ten days: the slope of the line through them.
+fn rise(days: &[u64]) -> i64 {
+    let n = days.len() as f64;
+    let (x, y) = ((n - 1.0) / 2.0, days.iter().sum::<u64>() as f64 / n);
+    let (mut up, mut wide) = (0.0, 0.0);
+    for (at, day) in days.iter().enumerate() {
+        up += (at as f64 - x) * (*day as f64 - y);
+        wide += (at as f64 - x).powi(2);
+    }
+    if wide == 0.0 { 0 } else { (up / wide * 10.0) as i64 }
+}
+
+/// The mean of each block of ten days for each part, and the rise of the last 40.
+fn blocks(all: &[Vec<(String, u64)>]) {
+    println!("MEAN OF EACH 10 DAYS, in KB (files and folders: a count); then the rise in 10 days over the last 40:");
+    for (at, (name, _)) in all.first().into_iter().flatten().enumerate() {
+        let days: Vec<u64> = all.iter().map(|day| day[at].1).collect();
+        let means: Vec<u64> = days.chunks(10).map(|ten| ten.iter().sum::<u64>() / ten.len() as u64).collect();
+        println!("    {name}: {means:?}, rise {}", rise(&days[days.len().saturating_sub(40)..]));
+    }
+}
+
 /// Looks ten times a second how much memory the service has: a burst between
 /// two looks is not seen.
 struct Peak {
@@ -499,18 +560,21 @@ fn holds(room: &Room, window: &Window) -> String {
 /// `hard`: with a kill and a damaged file each day, a long sleep and a full disk.
 fn life(days: usize, hard: bool) {
     let days: usize = std::env::var("LONG_DAYS").ok().and_then(|days| days.parse().ok()).unwrap_or(days);
+    let seed: u64 = std::env::var("LONG_SEED").ok().and_then(|seed| seed.parse().ok()).unwrap_or(0);
     let room = Room::new(&ALL);
     let mut time = room.time();
     let mut window = room.start(&[]);
     let mut seen = Seen { home: room.instance.home.clone(), ..Seen::default() };
     seen.morning(0);
     // Some reports do not say everything.
-    std::fs::write(room.clock().with_file_name("log").join("forget"), "").unwrap();
+    std::fs::write(room.clock().with_file_name("log").join("forget"), seed.to_string()).unwrap();
     for fault in FAULTS {
         println!("KNOWN FAULT: {}\n    {}\n    owner: {}, told {}\n    the month goes around it: {}", fault.name, fault.sequence, fault.owner, fault.told, fault.around);
     }
     ALL.iter().for_each(|name| window.approve(name));
     let (mut each, mut peaks): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
+    // Of more than 45 days all numbers are wanted, also behind a limit.
+    let (mut parts, mut grew) = (Vec::new(), Vec::new());
     let peak = Peak::new(&room);
     let (mut early, mut largest, begin) = (0, 0, Instant::now());
     let first = service_of(&room);
@@ -557,7 +621,9 @@ fn life(days: usize, hard: bool) {
             }
             let done = is_idle(&window) && seen.judged.len() == seen.told.len();
             if rounds < ROUNDS && done {
-                time.sleep(2 * HOUR);
+                // Up to an hour more, another one each time.
+                let more = if seed == 0 { 0 } else { (seed * 7_919 + day as u64 * 104_729 + rounds as u64 * 1_299_709) % 61 };
+                time.sleep(2 * HOUR + more * MIN);
                 for (name, count) in [("software", SOFTWARE / ROUNDS), ("todo-bot", BOT / ROUNDS)] {
                     for n in 0..count {
                         let title = format!("{name} day {day} request {rounds}.{n}");
@@ -592,7 +658,18 @@ fn life(days: usize, hard: bool) {
         let twice: Vec<_> = seen.merges.iter().filter(|(_, ids)| ids.len() > 1).collect();
         assert!(twice.is_empty(), "more than one question before one merge, on day {day}: {twice:?}");
         each.push(memory);
-        assert!(memory < early + 50 * MB || day <= 5, "the service grew from {} to {} MB", early / MB, memory / MB);
+        if memory >= early + 50 * MB && day > 5 {
+            let line = format!("the service grew from {} to {} MB on day {day}", early / MB, memory / MB);
+            assert!(days > 45, "{line}");
+            println!("    OVER THE LIMIT: {line}");
+            grew.push(line);
+        }
+        if days > 45 {
+            parts.push(kept(&room, memory));
+            if (day + 1) % 10 == 0 {
+                blocks(&parts);
+            }
+        }
         assert!(stores.iter().all(|kb| *kb < 64 * 1024), "{stores:?}");
         // The night.
         let next = morning + DAY * (1 + time.now().saturating_sub(morning) / DAY);
@@ -600,6 +677,7 @@ fn life(days: usize, hard: bool) {
     }
     println!("memory of each day in MB: {:?}", each.iter().map(|bytes| bytes / MB).collect::<Vec<_>>());
     println!("peak of each day in MB: {:?}", peaks.iter().map(|bytes| bytes / MB).collect::<Vec<_>>());
+    assert!(grew.is_empty(), "{grew:#?}");
     if days >= 40 && !hard {
         let mean = |days: &[u64]| days.iter().sum::<u64>() / days.len() as u64;
         let (before, last) = (mean(&each[days - 20..days - 10]), mean(&each[days - 10..]));
