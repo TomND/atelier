@@ -1,31 +1,33 @@
-# Only on this short-lived branch: many random worlds of the decision core.
+# Only on this short-lived branch: many random worlds, and each old fault put back once.
 name: part
 on:
   push:
     branches: ['factory-*']
 env:
   CARGO_TERM_COLOR: never
+  CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: true
+  CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: true
 jobs:
-  worlds:
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
+  faults:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        from: [1, 100001, 200001]
-        which: [when_the_last_state_is_lost, when_everything_goes_wrong, with_messages_of_the_owner]
+        part: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@v7
-      - shell: bash
-        run: 'KEEPER_SEEDS=2400 KEEPER_FROM=${{ matrix.from }} cargo test --release -p canvas-model --lib --no-fail-fast -- ${{ matrix.which }} --nocapture 2>&1 | tee out.txt'
-      - if: failure()
+      - run: git apply faults.patch
+      - name: each fault is found by a test
         shell: bash
         run: |
-          set +e +o pipefail
-          one() { KEEPER_SEED=$1 KEEPER_TRACE=$2 cargo test --release -p canvas-model --lib --no-fail-fast -- ${{ matrix.which }} --nocapture 2>&1; }
-          awk '/": \[$/ {getline; gsub(/[^0-9]/,""); print}' out.txt | sort -u | head -9 | while read s; do
-            line=$(one $s none | grep -A1 'panicked at' | grep -v 'panicked\|^--' | head -1)
-            item=$(echo "$line" | grep -oE '\b[IP][0-9]+' | head -1)
-            echo "TRACE $s $item $line" | cut -c1-600
-            [ -n "$item" ] && one $s $item | sed '/panicked at/q' | awk -v i="$item" '$2 == i":" { k=$0; sub(/^[0-9]+ /,"",k); if (k==old) next; old=k } {print}' | tail -90 | cut -c1-2600
-          done
+          set +o pipefail  # it always ends with its list
+          FAULT_PART=${{ matrix.part }} cargo test --release -p canvas-model --lib -- each_old_fault_is_found --nocapture 2>&1 | cut -c1-1500 | tee out.txt
+          grep -q 'FAULTS THAT NO TEST FINDS: \[\]' out.txt
+      - name: what the judge of the worlds finds alone
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set +o pipefail  # it always ends with its list
+          FAULT_WORLDS=1 KEEPER_SEEDS=200 FAULT_PART=${{ matrix.part }} cargo test --release -p canvas-model --lib -- each_old_fault_is_found --nocapture 2>&1 | cut -c1-1500 | tee worlds.txt
+          grep -q 'FAULT none: 0 red' worlds.txt
