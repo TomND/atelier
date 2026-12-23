@@ -184,7 +184,7 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         right.text("none", fg(MUTED));
     }
     for g in &page.health.guards {
-        right.item(Item { id: format!("guard:{}", g.name), glyph: if g.ok { "✓" } else { "!" }, tone: if g.ok { Tone::Plain } else { Tone::Wrong }, text: g.name.clone(), right: format!("{}{}", clean(&g.text), if g.ok { "" } else { " · holds new work" }), ..Item::default() });
+        right.item(Item { id: format!("guard:{}", g.name), glyph: if g.ok { "✓" } else { "!" }, tone: if g.ok { Tone::Plain } else { Tone::Wrong }, text: g.name.clone(), right: format!("{}{}", clean(&g.text), if g.ok { "" } else { " · new work waits" }), ..Item::default() });
     }
     if !page.health.kept_places.is_empty() {
         right.gap();

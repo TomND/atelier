@@ -691,11 +691,11 @@ impl Seen<'_> {
     }
 
     fn guard_text(&self, guard: &GuardSpec) -> String {
-        let number = |value: f64| if value < 10.0 { format!("{value:.1}") } else { format!("{value:.0}") };
-        let unit = if matches!(guard.watch, Watch::Check(_)) { "" } else { " GB" };
+        let number = |value: f64| if value < 10.0 { format!("{value:.1}").replace(".0", "") } else { format!("{value:.0}") };
+        let (unit, free) = if matches!(guard.watch, Watch::Check(_)) { ("", "") } else { (" GB", " free") };
         match self.facts.guards.get(&guard.id).copied().flatten() {
-            Some(value) => format!("{}{unit}, and the floor is {}{unit}", number(value), number(guard.floor)),
-            None => format!("not known now; the floor is {}{unit}", number(guard.floor)),
+            Some(value) => format!("{}{unit}{free}, needs {}{unit}", number(value), number(guard.floor)),
+            None => format!("not known now, needs {}{unit}", number(guard.floor)),
         }
     }
 
@@ -1036,6 +1036,18 @@ mod tests {
         let yaml = "name: Paint app\nstatus: out/status.json\ncontrols:\n  - { id: pause, name: Pause, file: out/PAUSE, does: create }\n";
         let file = file::parse(yaml).file.unwrap();
         View { state: RunState::Running, summary: "It works.".into(), keeper: None, facts: None, watched: Some(Arc::new(WatchedStatus { at_ms: NOW, ..WatchedStatus::default() })), file: Some(Arc::new(file)), ..view(KeeperState::default(), Facts::default()) }
+    }
+
+    #[test]
+    fn a_guard_says_what_is_free_and_what_it_needs() {
+        let text = |watch: Watch, value: Option<f64>| {
+            let mut file = spec();
+            file.more.guards = vec![GuardSpec { id: "g".into(), watch, floor: 4.0, ..GuardSpec::default() }];
+            let facts = Facts { file, guards: [("g".to_owned(), value)].into(), ..Facts::default() };
+            plain(&view(KeeperState::default(), facts)).health.guards[0].text.clone()
+        };
+        assert_eq!(text(Watch::Memory, Some(3.2)), "3.2 GB free, needs 4 GB");
+        assert_eq!(text(Watch::Disk(String::new()), None), "not known now, needs 4 GB");
     }
 
     #[test]
