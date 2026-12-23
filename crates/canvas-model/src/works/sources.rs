@@ -98,7 +98,43 @@ data! {
         pub first_read: bool,
         /// What a person is asked about its tickets (`SourceOp::Answer`).
         pub asks: Vec<NewAsk>,
+        /// It is a chat: a program hands its messages over (`atelier intake
+        /// add`), nobody asks it. `last_ms`: the last message.
+        pub chat: bool,
     }
+
+    /// A connected chat for the window that sets it up (`Request::SourceChat`).
+    pub struct ChatView {
+        /// The factory whose group has its board (all empty: none, and then no
+        /// account can be named), and the factory's file.
+        pub group: String,
+        pub factory: String,
+        pub path: String,
+        /// A digest of the file as it was read, for `SourceOp::SetOwners`.
+        pub seen: String,
+        pub owners: Vec<ChatOwner>,
+        /// The file waits for the person's approval.
+        pub waits: bool,
+        /// Why the accounts cannot be shown or do not count.
+        pub problem: String,
+    }
+
+    /// An account in a chat that is the person.
+    pub struct ChatOwner {
+        /// The id that the chat gives to it.
+        pub account: String,
+        /// Its messages become accepted requests at once.
+        pub at_once: bool,
+        /// Whether the approved file says so too (only in an answer).
+        pub counts: bool,
+        pub counts_at_once: bool,
+    }
+}
+
+/// The origin of the requests of a chat (`todos::Origin::source`). The colon
+/// keeps it apart from the ids of sources: a message can never pass for a ticket.
+pub fn chat_origin(name: &str) -> String {
+    format!("chat:{}", name.to_lowercase())
 }
 
 impl SourceSummary {
@@ -187,6 +223,12 @@ pub enum SourceOp {
     /// Asks the person about the exact text of a result comment with the
     /// request's web links. Without a yes the comment has no link.
     ProposeComment { source: String, key: String },
+    /// Writes which accounts of a chat are the person into the file of the
+    /// factory. They count after the approval of that file, never before.
+    /// `seen`: `ChatView::seen`; another file is not written.
+    SetOwners { source: String, seen: String, owners: Vec<ChatOwner> },
+    /// Puts a test message of this chat into the intake, as a proposal.
+    TestMessage { source: String },
     /// The person's answer to one of `SourceSummary::asks`: `ask` is its key,
     /// which stands for the exact text they saw; `choice` counts from 0.
     Answer { ask: String, choice: u8 },

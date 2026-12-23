@@ -17,6 +17,7 @@ pub mod input;
 pub mod lock;
 pub mod making;
 pub mod outward;
+pub(crate) mod owners;
 pub mod passed;
 pub mod person;
 pub mod record;

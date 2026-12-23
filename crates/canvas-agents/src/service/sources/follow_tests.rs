@@ -1132,6 +1132,21 @@ fn a_message_goes_to_the_board_that_is_known_and_never_silently_to_another() {
 }
 
 #[test]
+fn a_test_message_waits_whatever_the_file_accepts() {
+    let (stage, _) = ruled();
+    let connect = |name: &str| change(&stage.hub, &stage.home.0, SourceOp::Connect { kind: CHAT.into(), name: name.into(), target: String::new(), board: stage.book().boards[0].id.clone() }, NOW, &check);
+    assert!(connect(&"x".repeat(41)).unwrap_err().contains("at most 40"), "no message could name it");
+    connect("Team chat").unwrap();
+    let test = || stage.world(|w| intake::test(&stage.hub, &stage.home.0, w, "Team chat"));
+    let said = test().unwrap();
+    assert!(said.starts_with("WRK-001: in the intake") && said.contains("was not asked"), "{said}");
+    let todo = stage.todo("WRK-001");
+    assert_eq!((todo.status, todo.origin.unwrap().source, todo.requested_by.unwrap().account), (Status::Proposed, "chat:team chat".to_owned(), String::new()));
+    stage.now.set(NOW + 1);
+    assert!(test().unwrap().starts_with("WRK-002"), "each test is one message");
+}
+
+#[test]
 fn a_message_that_came_first_by_another_way_is_still_one_request() {
     let (stage, rules) = ruled();
     let take = |message: &Message, by: &Deliverer| stage.world(|w| intake::take(&stage.hub, &stage.home.0, w, message, by, &rules)).unwrap();

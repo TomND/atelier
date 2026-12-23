@@ -9,7 +9,7 @@ use canvas_model::works::sources::{SourceOp, SourceState, SourceSummary, Ticket,
 
 use super::forms::{ConnectForm, NewText};
 use super::views::{self, Line, Pick, button, primary, text};
-use super::{Action, Dialog, book, flows};
+use super::{Action, Dialog, book, chat, flows};
 use crate::app::{App, AppEvent};
 use crate::dialogs::{Action as AppAction, Confirm, Modal};
 use crate::input::{KeyCode, KeyEvent, Modifiers};
@@ -101,7 +101,7 @@ pub(super) fn lines(app: &App, width: usize) -> Vec<Line> {
         if app.bus.sources.is_some() {
             views::words(&mut out, 1, wide, "To connect one: choose Connect, give its kind, what to read there and the board for its requests. The service reads it with the sign-in that is on its machine. Nothing is written to the source before you turn on Send back.", fg(MUTED));
             out.push(Line::default());
-            out.push(views::buttons(1, vec![primary("Connect…", Action::ConnectSource)]));
+            out.push(views::buttons(1, vec![primary("Connect…", Action::ConnectSource), button("Connect a chat…", Action::ConnectChat)]));
         } else {
             views::words(&mut out, 1, wide, "The service of this canvas cannot connect sources yet: update Atelier on its machine, then choose Connect here.", fg(MUTED));
         }
@@ -111,19 +111,28 @@ pub(super) fn lines(app: &App, width: usize) -> Vec<Line> {
     for source in all(app) {
         let pick = Pick::Source(source.id.clone());
         out.push(Line::row(pick.clone(), state_line(source)));
-        out.push(Line::row(pick, vec![text(format!("   {}", facts(source, now)), fg(MUTED))]));
+        let facts = if source.chat { chat::facts(app, source, now) } else { facts(source, now) };
+        out.push(Line::row(pick, vec![text(format!("   {facts}"), fg(MUTED))]));
         if !source.error.is_empty() {
             views::words(&mut out, 3, wide, &source.error, fg(if source.state == SourceState::Failed { NEGATIVE } else { ATTENTION }));
         }
         let (id, config) = (source.id.clone(), &source.config);
         let on = |on: bool| if on { "on" } else { "off" };
+        let sort = button(&format!("Sort: {}", on(config.sort)), send_op(SourceOp::SetSort { source: id.clone(), on: !config.sort }));
+        if source.chat {
+            // Nobody asks a chat for its messages, and nothing is written there.
+            out.push(views::buttons(3, vec![button("Accounts and test…", Action::Chat(id.clone())), sort, button("Disconnect…", Action::RemoveSource(id.clone()))]));
+            source.asks.iter().for_each(|ask| ask_rows(ask, wide, &mut out));
+            out.push(Line::default());
+            continue;
+        }
         out.push(views::buttons(
             3,
             vec![
                 button("Tickets", Action::Tickets(id.clone())),
                 button("Check now", send_op(SourceOp::CheckNow { source: id.clone() })),
                 button(&format!("Send back: {}", on(config.write_back)), Action::SendBack { source: id.clone(), on: !config.write_back }),
-                button(&format!("Sort: {}", on(config.sort)), send_op(SourceOp::SetSort { source: id.clone(), on: !config.sort })),
+                sort,
                 button("Remove…", Action::RemoveSource(id.clone())),
             ],
         ));
@@ -135,9 +144,9 @@ pub(super) fn lines(app: &App, width: usize) -> Vec<Line> {
         }
         out.push(Line::default());
     }
-    out.push(views::buttons(1, vec![button("Connect…", Action::ConnectSource)]));
+    out.push(views::buttons(1, vec![button("Connect…", Action::ConnectSource), button("Connect a chat…", Action::ConnectChat)]));
     out.push(Line::default());
-    views::words(&mut out, 1, wide, "C connect · K check now · B send back · S sort · Enter tickets, or answer · U use a ticket · N its new text", fg(MUTED));
+    views::words(&mut out, 1, wide, "C connect · H connect a chat · K check now · B send back · S sort · Enter tickets, or answer · U use a ticket · N its new text", fg(MUTED));
     out
 }
 
@@ -265,6 +274,7 @@ fn first_read(source: &SourceSummary) -> &'static str {
 /// when their source was read, or got a result, since (`before`: what was
 /// known of it).
 pub(crate) fn came(app: &mut App, before: &[SourceSummary]) {
+    chat::came(app);
     let Some(id) = app.tasks.tickets.as_ref().map(|(id, _)| id.clone()) else { return };
     let read = |all: &[SourceSummary]| all.iter().find(|s| s.id == id).map(|s| (s.last_ms, s.first_read, s.items, s.linked, s.missing));
     if read(all(app)).is_some_and(|now| Some(now) != read(before)) {
@@ -286,12 +296,12 @@ pub(super) fn key(app: &mut App, key: KeyEvent) -> bool {
     if key.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT) {
         return false;
     }
-    if matches!(key.code, KeyCode::Char('c' | 'C')) {
-        flows::run(app, Action::ConnectSource);
+    if let KeyCode::Char(c @ ('c' | 'C' | 'h' | 'H')) = key.code {
+        flows::run(app, if c.eq_ignore_ascii_case(&'c') { Action::ConnectSource } else { Action::ConnectChat });
         return true;
     }
     let Some(id) = here(app) else { return false };
-    let Some((write_back, sort)) = source(app, &id).map(|s| (s.config.write_back, s.config.sort)) else { return false };
+    let Some((write_back, sort, is_chat)) = source(app, &id).map(|s| (s.config.write_back, s.config.sort, s.chat)) else { return false };
     let ticket = match &app.tasks.source_pick {
         Some(Pick::Ticket(key)) => Some(key.clone()),
         _ => None,
@@ -313,6 +323,8 @@ pub(super) fn key(app: &mut App, key: KeyEvent) -> bool {
             Some(url) => Action::OpenUrl(url),
             None => return false,
         },
+        (KeyCode::Enter, None) if is_chat => Action::Chat(id),
+        (KeyCode::Char('k' | 'K' | 'b' | 'B'), _) if is_chat => return false,
         (KeyCode::Enter, None) => Action::Tickets(id),
         (KeyCode::Char('k' | 'K'), _) => Action::Source(SourceOp::CheckNow { source: id }),
         (KeyCode::Char('b' | 'B'), _) => Action::SendBack { source: id, on: !write_back },
@@ -353,6 +365,7 @@ pub(crate) fn answered(app: &mut App, json: &str) {
     let Ok(Msg::Answer { request, ok, message }) = serde_json::from_str(json) else { return };
     let Some(at) = app.tasks.source_requests.iter().position(|r| *r == request) else { return };
     app.tasks.source_requests.remove(at);
+    chat::answered(app, ok, &message);
     if !message.is_empty() {
         app.notify(message, !ok);
     } else if !ok {
@@ -455,7 +468,10 @@ pub(super) fn send_back(app: &mut App, id: &str, on: bool) {
 }
 
 pub(super) fn remove(app: &mut App, id: &str) {
-    let Some(name) = source(app, id).map(|s| s.name.clone()) else { return };
+    let Some((name, is_chat)) = source(app, id).map(|s| (s.name.clone(), s.chat)) else { return };
+    if is_chat {
+        return chat::disconnect(app, id, &name);
+    }
     app.modals.push(Modal::Confirm(Confirm {
         title: format!("Remove the source “{}”?", truncate(&name, 40)),
         body: vec!["Atelier stops reading it. The requests made from it stay,".into(), "and the source itself does not change.".into()],
@@ -464,8 +480,8 @@ pub(super) fn remove(app: &mut App, id: &str) {
     }));
 }
 
-/// The form for a new source.
-pub(super) fn connect(app: &mut App) {
+/// The form for a new source, or a new chat.
+pub(super) fn connect(app: &mut App, chat: bool) {
     if app.bus.sources.is_none() {
         return app.notify("The service of this canvas cannot connect sources yet (update Atelier on its machine).", true);
     }
@@ -474,6 +490,6 @@ pub(super) fn connect(app: &mut App) {
         return app.notify("Make a todo board first: the requests from a source go to a board.", true);
     }
     let at = app.tasks.board.as_deref().and_then(|id| boards.iter().position(|(b, _)| b == id)).unwrap_or(0);
-    flows::push(app, Dialog::Connect(ConnectForm::new(boards, at)));
+    flows::push(app, Dialog::Connect(ConnectForm::new(boards, at, chat)));
 }
 

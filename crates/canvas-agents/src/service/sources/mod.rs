@@ -41,7 +41,7 @@ use canvas_host::server::Client;
 use canvas_model::bus::Routing;
 use canvas_model::todos::{Actor, TodoBook};
 use canvas_model::works::ask::NewAsk;
-use canvas_model::works::sources::{SourceConfig, SourceOp, SourceState, SourceSummary, Ticket, TicketState};
+use canvas_model::works::sources::{ChatView, SourceConfig, SourceOp, SourceState, SourceSummary, Ticket, TicketState};
 use serde::{Deserialize, Serialize};
 
 use super::{Shared, lock, log};
@@ -677,7 +677,7 @@ impl Hub {
                 }
                 format!("“{name}” is checked now.")
             }
-            SourceOp::Use { .. } | SourceOp::TakeText { .. } | SourceOp::KeepText { .. } | SourceOp::ProposeComment { .. } | SourceOp::Answer { .. } => return Err("not supported".into()),
+            SourceOp::SetOwners { .. } | SourceOp::TestMessage { .. } | SourceOp::Use { .. } | SourceOp::TakeText { .. } | SourceOp::KeepText { .. } | SourceOp::ProposeComment { .. } | SourceOp::Answer { .. } => return Err("not supported".into()),
         };
         Ok(message)
     }
@@ -927,6 +927,7 @@ pub(super) fn lines(hub: &Hub, now: u64) -> Vec<SourceSummary> {
             first_read: polls(&s.config.kind) && !s.listed && hub.locked_of(id).is_none(),
             config: s.config.clone(),
             asks: hub.boards.get(id).into_iter().flat_map(|h| h.board.asks.values().cloned()).collect(),
+            chat: s.config.kind == CHAT,
         }
     };
     hub.sources.iter().map(line).collect()
@@ -958,7 +959,11 @@ fn place(config: &SourceConfig) -> String {
 
 /// Whether a new source can be: its kind and its target are known.
 fn check(config: &SourceConfig) -> Result<(), String> {
-    if polls(&config.kind) { connection(config).map(|_| ()) } else { Ok(()) }
+    if polls(&config.kind) {
+        return connection(config).map(|_| ());
+    }
+    // A message names its chat with at most this much (`Message::checked`).
+    if contract::clean_line(&config.name, crate::sources_cli::MAX_CHAT) == config.name { Ok(()) } else { Err(format!("the name of a chat has at most {} characters", crate::sources_cli::MAX_CHAT)) }
 }
 
 /// The todo book through the service.
@@ -1051,6 +1056,11 @@ pub(super) fn answer_on_page(shared: &Shared, canvas: &str, ask: &str, rev: u64,
     result
 }
 
+/// The connection of a chat.
+fn chat_of(hub: &Hub, source: &str) -> Result<SourceConfig, String> {
+    hub.source(source).filter(|s| s.config.kind == CHAT).map(|s| s.config.clone()).ok_or_else(|| "that chat is not connected (any more)".to_owned())
+}
+
 /// A window's operation: the text for that window.
 pub(super) fn window_op(shared: &Shared, op: SourceOp) -> Result<String, String> {
     let canvas = lock(&shared.routing).canvas.clone();
@@ -1062,6 +1072,28 @@ pub(super) fn window_op(shared: &Shared, op: SourceOp) -> Result<String, String>
         SourceOp::ProposeComment { source, key } => link::propose_comment(&shared.sources, home, world, &source, &key),
         // Only a window comes here: it is the person's answer.
         SourceOp::Answer { ask, choice } => link::answered(&shared.sources, home, world, &ask, choice.into(), &Actor::human()),
+        SourceOp::TestMessage { source } => {
+            let chat = chat_of(&lock(&shared.sources), &source)?;
+            intake::test(&shared.sources, home, world, &chat.name)
+        }
+        SourceOp::SetOwners { source, seen, owners } => {
+            let chat = chat_of(&lock(&shared.sources), &source)?;
+            let book = crate::todos_cli::try_load(home, &canvas)?;
+            let said = crate::works::owners::set(home, &canvas, &book, &chat.name, &chat.board, Some(&seen), &owners)?;
+            Ok(if said.is_empty() { "The file says this already.".into() } else { said })
+        }
+        SourceOp::Remove { source } => {
+            let chat = chat_of(&lock(&shared.sources), &source).ok();
+            let message = change(&shared.sources, home, SourceOp::Remove { source }, world.now, &check)?;
+            let Some(chat) = chat else { return Ok(message) };
+            // Without this its accounts go on to count for messages that name a board.
+            let book = crate::todos_cli::try_load(home, &canvas);
+            Ok(match book.and_then(|book| crate::works::owners::set(home, &canvas, &book, &chat.name, &chat.board, None, &[])) {
+                Ok(said) if said.is_empty() => message,
+                Ok(_) => format!("{message} Its accounts are out of the factory's file."),
+                Err(why) => format!("{message} Its accounts can still be in the factory's file and count: remove them there. {why}"),
+            })
+        }
         op => change(&shared.sources, home, op, world.now, &check),
     })
 }
@@ -1076,7 +1108,7 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     let who = super::who::of(shared, client);
     let result = match serde_json::from_value::<SourceOp>(value["op"].clone()) {
         Ok(_) if who.is_agent() => Err("Only a person does this, in a window of Atelier. Nothing was changed.".into()),
-        Ok(SourceOp::Connect { .. } | SourceOp::Answer { .. } | SourceOp::TakeText { .. } | SourceOp::SetWriteBack { on: true, .. } | SourceOp::SetSort { on: true, .. }) if who == super::who::Who::Unknown => Err(crate::works::host::WHERE.into()),
+        Ok(SourceOp::Connect { .. } | SourceOp::SetOwners { .. } | SourceOp::Answer { .. } | SourceOp::TakeText { .. } | SourceOp::SetWriteBack { on: true, .. } | SourceOp::SetSort { on: true, .. }) if who == super::who::Who::Unknown => Err(crate::works::host::WHERE.into()),
         Ok(op) => window_op(shared, op),
         Err(_) => Err("the service does not know this: restart it after updating Atelier".into()),
     };
@@ -1121,6 +1153,15 @@ pub(crate) fn stored_tickets(home: &Path, canvas: &str, source: &str) -> Vec<Tic
 pub(crate) fn stored_ticket(home: &Path, canvas: &str, source: &str, key: &str) -> Option<Ticket> {
     let ticket = Hub::load(home, canvas).ticket(source, key).cloned()?;
     Some(Ticket { words: link::digest(&ticket), ..ticket })
+}
+
+/// A connected chat for the window that sets it up. Reads files only.
+pub(crate) fn stored_chat(home: &Path, canvas: &str, source: &str) -> Option<ChatView> {
+    let chat = chat_of(&Hub::load(home, canvas), source).ok()?;
+    Some(match crate::todos_cli::try_load(home, canvas) {
+        Ok(book) => crate::works::owners::view(home, canvas, &book, &chat.name, &chat.board),
+        Err(problem) => ChatView { problem, ..Default::default() },
+    })
 }
 
 /// The thread of the sources: what is due is read, requests follow, what a
