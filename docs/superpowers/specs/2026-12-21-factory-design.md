@@ -208,7 +208,7 @@ status: out/status.json       # only for a factory that another program runs
 
 | Lane | When | The owner sees |
 |---|---|---|
-| `do` | It restores decided behaviour, has a proof, is easy to undo, is small | A count, with a list and *Undo* or *Log* |
+| `do` | It restores decided behaviour or no user of the product sees it, has a proof and a check, is easy to undo, is small | A count, with a list and *Undo* or *Log* |
 | `show` | The owner must judge the result; inside an accepted goal or note; easy to undo | A line in "Ready for you": *Good*, *Not right* |
 | `ask` | New feature, change of an earlier decision, money, deletion that cannot be undone, publishing outside, rules or rights, large work | An ask |
 
@@ -222,6 +222,16 @@ status: out/status.json       # only for a factory that another program runs
   used a yes or a standing approval, is never sent back, and nobody does the
   work a second time for this. The finished work waits at most 10 minutes for
   the words.
+- **What closes without a look:** a step that the owner did not write by name,
+  with a proof, easy to undo, when the worker *and* the checker say
+  `hint.visible: false` (no user of the product can see or notice it). Only one
+  of them, `true`, or no word: the owner looks. A step inside an open request is
+  looked at with its request. A kind of work that the owner moved to `do`
+  (below) needs no such word. A yes to an action, and a standing approval, is no
+  look at its result: a change that a user sees, and that the owner did not see
+  yet with its step, its pull request or its request, comes to the owner one
+  time. Hard limits, new features and large work ask as
+  before.
 - When they are still missing, a step inside an open request does not ask: the
   steps after it go on, and the finished request says "No proof given for N
   steps." where the owner judges it. A step that says that it is *not* easy to
@@ -287,7 +297,14 @@ delay the switch.
   can only propose one. Money cannot have one. After two equal yeses to one
   exact merge or push, the next question about it also offers "always, for this
   kind" (30 days, one time for each); publishing and deletion never get this
-  offer, and only an answer in a window of the owner grants it.
+  offer, and only an answer in a window of the owner grants it. It counts at most
+  10 times in 24 hours, or another number from 1 to 50 that the owner says when
+  they grant it; no proposal, run or file changes the number.
+  When a run is done and does not say where it acted, a run that only reads looks
+  for it, one time. It counts when it names exactly the approved action with a
+  proof, and the page says which run said it. Else the owner gets one question
+  about this run. Until then the approval starts nothing more, and it stays. It ends when the report names another action or place, when the owner
+  answers "It was something else", or when the owner ends it, and it says which.
 - **The owner is away:** an ask can have a time limit and a safe default that its
   author wrote. The Keeper takes it only if it is easy to undo or covered by a
   standing approval, and logs "taken by the factory", never "answered". Before a

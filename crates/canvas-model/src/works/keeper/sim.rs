@@ -69,7 +69,7 @@ pub fn sim() -> Sim {
 }
 
 pub fn good() -> Report {
-    Report { result: Word::Done, line: "ready".into(), verdict: Some(true), proof: vec![Proof { kind: "test".into(), target: "all tests".into(), ..Proof::default() }], hint: super::lanes::LaneHint { undo: Some(true), ..Default::default() }, ..Report::default() }
+    Report { result: Word::Done, line: "ready".into(), verdict: Some(true), proof: vec![Proof { kind: "test".into(), target: "all tests".into(), ..Proof::default() }], hint: super::lanes::LaneHint { undo: Some(true), visible: Some(false), ..Default::default() }, ..Report::default() }
 }
 
 pub fn push(remote: &str, branch: &str) -> StandingAction {
@@ -374,12 +374,8 @@ impl Sim {
                 }
             }
             What::StandingLog(line) => {
-                if let Some(outcome) = line.outcome {
-                    let used = self.facts.standing.iter_mut().flat_map(|s| s.used.iter_mut()).find(|u| u.run == line.run);
-                    used.unwrap().outcome = Some(outcome);
-                } else {
-                    let _ = super::standing::reserve(&mut self.facts.standing, &line.approval, &line.item, &line.run, now);
-                }
+                assert!(line.outcome.is_none() || self.facts.standing.iter().any(|s| s.used.iter().any(|u| u.run == line.run)));
+                super::standing::log(&mut self.facts.standing, line);
             }
             What::Propose { action, why, by } => drop(propose(&mut self.facts.standing, action.clone(), vec![], why, &Actor::agent(by, ""))),
             What::StandingEnd { id, why } => super::standing::end(&mut self.facts.standing, id, why, now).unwrap(),

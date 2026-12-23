@@ -529,7 +529,13 @@ impl World {
             }
             Op::Standing { id, act, .. } => {
                 let done = |list: &mut Vec<Standing>| match act {
-                    StandingAct::Grant { rev, until_ms } => standing::grant(list, id, *rev, *until_ms, by, now_ms),
+                    StandingAct::Grant { rev, until_ms, per_day } => {
+                        // The number first: a wrong one grants nothing.
+                        if *per_day > 0 {
+                            standing::set_per_day(list, id, *per_day, by)?;
+                        }
+                        standing::grant(list, id, *rev, *until_ms, by, now_ms)
+                    }
                     StandingAct::End => standing::end(list, id, "a person ended it", now_ms),
                 };
                 self.with_standing(done)??;
@@ -1034,11 +1040,7 @@ impl World {
             let mut file = std::fs::File::options().create(true).append(true).open(&path).map_err(cannot)?;
             file.write_all(format!("{text}\n").as_bytes()).and_then(|()| file.sync_all()).map_err(cannot)?;
         }
-        self.standing(once, |list| match line.outcome {
-            None => drop(standing::reserve(list, &line.approval, &line.item, &line.run, line.at_ms)),
-            // The core compared the place; a wrong one ends the approval by itself.
-            Some(good) => list.iter_mut().filter(|one| one.id == line.approval).flat_map(|one| &mut one.used).filter(|used| used.run == line.run).for_each(|used| used.outcome = Some(good)),
-        })
+        self.standing(once, |list| standing::log(list, line))
     }
 
     fn book(&self, change: &mut Change, said: Said) -> Applied {
@@ -1883,7 +1885,7 @@ mod tests {
         let id = standing::propose(&mut list, action.clone(), vec![], "it is routine", &Actor::bot(KEEPER)).unwrap();
         standing::grant(&mut list, &id, 1, t.clock.wall_ms + day, &Actor::human(), t.clock.wall_ms).unwrap();
         t.world.trust.change(None, |approval| *approval = Some(Approval { standing: list, ..Approval::default() })).unwrap();
-        let line = |outcome| LogLine { at_ms: t.clock.wall_ms, approval: id.clone(), item: "PNT-1".into(), run: "r1".into(), place: action.place(), action: action.clone(), outcome };
+        let line = |outcome| LogLine { at_ms: t.clock.wall_ms, approval: id.clone(), item: "PNT-1".into(), run: "r1".into(), place: action.place(), action: action.clone(), outcome, ..LogLine::default() };
         let used = |world: &World| world.trust.get().unwrap().unwrap().standing[0].used.clone();
         let log = t.temp.join("home").join("works").join("paint-app-1").join("standing.log");
         // Without the log nothing counts.

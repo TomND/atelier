@@ -100,7 +100,7 @@ pub(crate) fn grant(app: &mut App, id: &str, rev: u64, days: u64) {
     let mut lines = vec![clean_all(&need.title)];
     lines.extend(need.reason.lines().map(clean_all));
     lines.extend([String::new(), format!("It ends in {}. Until then it does this without a question.", days_text(days)), "You can end it at any time: Health, \"May do without asking\".".into()]);
-    let op = Op::Standing { factory: page.id.clone(), id: standing_id(id).to_owned(), act: StandingAct::Grant { rev, until_ms } };
+    let op = Op::Standing { factory: page.id.clone(), id: standing_id(id).to_owned(), act: StandingAct::Grant { rev, until_ms, per_day: 0 } };
     super::confirm(app, forms::Confirm::new("Allow this without asking?", lines, "Allow", Action::Send(op)));
 }
 

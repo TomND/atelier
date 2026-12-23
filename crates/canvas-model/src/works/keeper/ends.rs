@@ -10,7 +10,7 @@ use super::lanes::{LaneHint, is_act, settle, since_yes, stakes};
 use super::planner::{self, PlanWhy};
 use super::queue::{ItemRec, WorkItem};
 use super::spec::AlertKind;
-use super::standing::{LogLine, Standing, StandingAction, place_mismatch};
+use super::standing::{LogLine, Standing, StandingAction, Fits, fits};
 use super::state::{AskWhy, Failure, LoopDue, Outcome, Phase, Role, RunFact, RunRec, What, Why};
 use super::talk::{Again, Report, Word, accept_plan, accept_steps};
 use super::{HOUR, MIN, SECOND, loops, resources};
@@ -22,8 +22,9 @@ pub(super) const CHANGED: &str = "it was stopped while it worked";
 /// What the next run is told when the last one may have acted outside.
 const LOOK_FIRST: &str = "It may already have done what it was started for: look first whether that is so, and do not do it a second time";
 /// How a question says that its answer is also for the request of the step.
-pub(super) const ONLY_START: &str = " It is the only step of your request, so your yes ends the request too when this has happened.";
+pub(super) const ONLY_START: &str = " It is the only step of your request, so your yes ends the request too when this has happened and no user of the product sees a change.";
 pub(super) const ONLY_END: &str = " It is the only step of your request, so \"Accept\" is for the request too.";
+const MAX_SHOWN: usize = 500;
 /// So many full plans without a step for a request: then it has none.
 const LEFT_OUT: u32 = 3;
 /// A continued conversation that fails so early did not continue.
@@ -113,7 +114,7 @@ impl<'a> Core<'a> {
         }
         match run.role {
             Role::Probe => {}
-            Role::Planner if super::told::only_answers(&run) => self.told_end(&run, &outcome, report),
+            Role::Planner if super::told::only_answers(&run) => self.told_end(id, &run, &outcome, report),
             Role::Planner if never_came(&run) => {
                 // Its reasons are still there; the next one waits longer.
                 (self.s.planner.run, self.s.planner.last_ms, self.s.planner.last_active) = (None, self.c.wall_ms, now);
@@ -213,10 +214,10 @@ impl<'a> Core<'a> {
         let Some(approval) = &run.standing else { return };
         let Some(it) = self.f.standing.iter().find(|s| s.id == *approval) else { return };
         let good = *outcome == Outcome::Good && report.is_some_and(|r| r.result == Word::Done);
-        let wrong = place_mismatch(&it.action, good, report.and_then(|r| r.hint.action.as_ref()));
-        let line = LogLine { at_ms: self.c.wall_ms, approval: it.id.clone(), item: run.item.clone().unwrap_or_default(), run: id.to_owned(), action: it.action.clone(), place: it.action.place(), outcome: Some(good && wrong.is_none()) };
+        let fit = fits(&it.action, good, report.and_then(|r| r.hint.action.as_ref()));
+        let line = LogLine { at_ms: self.c.wall_ms, approval: it.id.clone(), item: run.item.clone().unwrap_or_default(), run: id.to_owned(), action: it.action.clone(), place: it.action.place(), outcome: Some(good && fit == Fits::Yes), unsaid: fit == Fits::Unsaid, said_by: String::new() };
         self.effect(&format!("{id}:used"), What::StandingLog(line));
-        if let Some(why) = wrong {
+        if let Fits::No(why) = fit {
             self.alert(&format!("standing:{approval}"), AlertKind::Wrong, format!("a standing approval ended: {why}"));
             self.effect(&format!("{id}:standing-end"), What::StandingEnd { id: approval.clone(), why });
         }
@@ -448,6 +449,10 @@ impl<'a> Core<'a> {
         // A person's yes was for what was known then: `yes` holds what that was.
         let before = rec.hint.proof;
         rec.hint = join(&rec.hint, &report.hint);
+        if report.hint.visible.is_none() && !words_only {
+            // An earlier "no user sees it" was not about this work.
+            rec.hint.visible = rec.hint.visible.filter(|sees| *sees);
+        }
         rec.hint.proof = !report.proof.is_empty() || words_only && before;
         rec.suggested = report.lane.or(rec.suggested);
         rec.blocked = None;
@@ -605,7 +610,7 @@ impl<'a> Core<'a> {
         let facts = self.f;
         let Some(todo) = self.item(item) else { return };
         let next = next_stage(facts, todo, stage);
-        let in_request = self.in_request(todo);
+        let (in_request, open_request, was_shown) = (self.in_request(todo), self.request_of(todo).is_some(), self.was_shown(todo));
         let Some(rec) = self.s.items.get_mut(item) else { return };
         if let Some(next) = next {
             rec.stage = next;
@@ -623,7 +628,8 @@ impl<'a> Core<'a> {
             // check: nobody has to say it. What was said, and each limit, counts.
             looked.hint.undo.get_or_insert(true);
             looked.suggested.get_or_insert(Lane::Do);
-            checked.get_or_insert_default();
+            looked.hint.visible.get_or_insert(false);
+            checked.get_or_insert_default().visible.get_or_insert(false);
         }
         let for_round = facts.file.more.features_round && todo.wanted && !rec.seen.unknown && (rec.hint.new_feature || checker.is_some_and(|c| c.new_feature));
         if for_round {
@@ -659,8 +665,18 @@ impl<'a> Core<'a> {
             clear = false;
             why = format!("{why}, and this changed since your yes: {}", rec.changed);
         }
+        // What a user sees, and what the owner asked for by name, waits for
+        // their look: here, or with the open request that it belongs to. Not
+        // when they said themselves that this kind of work needs none.
+        let by_name = !rec.programs && todo.owner && !todo.by_agent && todo.made_by.is_empty() && !in_request;
+        if lane == Lane::Do && (by_name || !super::lanes::unseen(&looked.hint, checked.as_ref())) && self.s.learned.lane(&looked.hint.kind) != Some(Lane::Do) && !open_request {
+            lane = Lane::Show;
+        }
+        // A yes to an action is no look at its result: what a user sees comes
+        // to the owner one time, alone or with its request.
+        let sees = self.s.learned.lane(&looked.hint.kind) != Some(Lane::Do) && (looked.hint.visible != Some(false) || checked.as_ref().is_some_and(|c| c.visible != Some(false))) && !was_shown;
         if happened {
-            lane = Lane::Do;
+            lane = if sees && !open_request { Lane::Show } else { Lane::Do };
         }
         let in_round = |lane: Lane, said: &str| if for_round && lane == Lane::Show { format!("{NEW_PART}{said}") } else { said.to_owned() };
         let (said, proofs, yes_ends) = (super::cut(&rec.said, 300), rec.proofs.clone(), rec.yes.is_some() && rec.yes_ends);
@@ -670,7 +686,7 @@ impl<'a> Core<'a> {
         let mut only = "";
         if let Some(request) = request {
             if happened {
-                if yes_ends {
+                if yes_ends && !sees {
                     self.accepted(request);
                 }
             } else if matches!(lane, Lane::Ask | Lane::Unknown) && limits {
@@ -702,6 +718,9 @@ impl<'a> Core<'a> {
                 rec.new_part |= for_round;
             }
         }
+        if lane != Lane::Do || request.is_some() || open_request {
+            self.is_shown(todo);
+        }
         let title = super::cut(&todo.title, 90);
         let said = in_round(lane, &said);
         let key = match lane {
@@ -731,6 +750,25 @@ impl<'a> Core<'a> {
         if let Some(rec) = self.s.items.get_mut(&request.id) {
             rec.accepted = Some(request.text_hash.clone());
         }
+    }
+
+    /// The owner saw this change already: the step that made it, or its pull
+    /// request.
+    fn was_shown(&self, todo: &WorkItem) -> bool {
+        let pulls = |thing: &super::lanes::Thing| thing.pulls.keys().map(|pull| format!("pull:{pull}")).collect::<Vec<_>>();
+        let rec = self.s.items.get(&todo.id);
+        let known = todo.needs.iter().map(|(id, _)| id.clone()).chain(pulls(&todo.thing)).chain(rec.map(|rec| pulls(&rec.thing)).unwrap_or_default());
+        known.into_iter().any(|one| self.s.shown.contains(&one))
+    }
+
+    fn is_shown(&mut self, todo: &WorkItem) {
+        let thing = if todo.thing.known() { todo.thing.clone() } else { self.s.items.get(&todo.id).map(|rec| rec.thing.clone()).unwrap_or_default() };
+        for one in std::iter::once(todo.id.clone()).chain(thing.pulls.keys().map(|pull| format!("pull:{pull}"))) {
+            self.s.shown.retain(|old| *old != one);
+            self.s.shown.push(one);
+        }
+        let over = self.s.shown.len().saturating_sub(MAX_SHOWN);
+        self.s.shown.drain(..over);
     }
 
     /// The Keeper closes a step itself.
@@ -1013,6 +1051,7 @@ fn join(a: &LaneHint, b: &LaneHint) -> LaneHint {
         rules: a.rules || b.rules,
         large: a.large || b.large,
         undo,
+        visible: if a.visible == Some(true) { a.visible } else { b.visible.or(a.visible) },
         restores: b.restores,
         proof: b.proof,
         action: if unknown { Some(StandingAction::Unknown) } else { b.action.clone().or_else(|| a.action.clone()) },
