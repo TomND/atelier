@@ -32,7 +32,7 @@ pub struct Sim {
     /// Runs that started and that no test asked for yet.
     pub new: Vec<String>,
     /// What the list of the starts keeps of those that act outside.
-    started: BTreeMap<String, super::state::Back>,
+    pub started: BTreeMap<String, super::state::Back>,
     acts: u32,
     made: u32,
     /// The parent of each step that the book ever had.
