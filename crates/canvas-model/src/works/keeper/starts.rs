@@ -49,9 +49,10 @@ pub const SOME_RUN: &str = "?";
 /// the documents.
 pub const PROMISE: &str = "One yes, one start; again without a question only when the start is proven not to have happened, or the worker says that it failed and changed nothing outside.";
 
-/// What a maker of this stage uses up of the yes that the step has now.
+/// What a maker uses up of the yes that the step has now: the yes is for the
+/// step, whichever of its stages runs first.
 pub fn yes_key(item: &str, rec: &ItemRec) -> String {
-    format!("{item}|{}|{}|{}", rec.yes_id, rec.stage, rec.yes_free)
+    format!("{item}|{}|{}", rec.yes_id, rec.yes_free)
 }
 
 /// The same for a use of an approval that is in its log.
@@ -73,7 +74,9 @@ impl Core<'_> {
         let yes = (!checker && rec.yes.as_deref().is_some_and(is_act)).then(|| yes_key(&item.id, rec));
         let logged = rec.logged.as_ref().map(|(_, run, _)| use_key(run));
         let run = [yes, logged].into_iter().flatten().find_map(|key| self.spent_by(&key))?;
-        let how = self.s.runs.get(&run).map(|_| super::ends::how_it_ended(rec.last.as_ref()));
+        // The file does not say which of several stages acts outside, so the
+        // first one had the yes, and the next one asks.
+        let how = self.s.runs.get(&run).map(|ran| if ran.stage == rec.stage { super::ends::how_it_ended(rec.last.as_ref()) } else { format!("did the stage \"{}\" with your yes (the stage \"{}\" needs its own)", ran.stage, rec.stage) });
         let rec = self.s.items.get_mut(&item.id)?;
         (rec.yes, rec.logged) = (None, None);
         if rec.ran.as_ref() != Some(&run) {
@@ -664,8 +667,8 @@ impl Core<'_> {
         let limits: Vec<&str> = stakes(&[&rec.hint], &Default::default(), approval).into_iter().map(stake_words).collect();
         let words = limits.join(", and ");
         // Its approval permits another use, and the next run is told to look first.
-        let ran = ran.filter(|_| rec.ran_said.is_empty() || approval.is_none() || !limits.is_empty());
-        let why = if let Some((_, said, _)) = &ran {
+        let asks = ran.as_ref().filter(|_| rec.ran_said.is_empty() || approval.is_none() || !limits.is_empty());
+        let why = if let Some((_, said, _)) = asks {
             Some(said.as_str())
         } else if !limits.is_empty() {
             Some(words.as_str())
@@ -685,6 +688,10 @@ impl Core<'_> {
             None
         };
         let Some(why) = why else { return wait };
+        // A question names the run before it, whatever it asks for.
+        let why = ran.as_ref().map_or(why, |(_, said, _)| said);
+        // This stage did not run yet: only the one before it did.
+        let next = ran.is_some() && rec.ran.as_ref().and_then(|id| self.s.runs.get(id)).is_some_and(|ran| ran.stage != rec.stage);
         // An earlier yes, and what is another thing now.
         let changed = match &rec.yes {
             Some(yes) => since_yes(yes, &rec.hint, &Default::default(), &item.text_hash, false).join(", and "),
@@ -694,10 +701,10 @@ impl Core<'_> {
         // When it has happened, nothing is left to judge for its request.
         let only = if self.only_step(item).is_some() && is_act(&yes_for(&rec.hint, &item.text_hash)) { ONLY_START } else { "" };
         let promise = if is_act(&yes_for(&rec.hint, &item.text_hash)) { format!(" {PROMISE}") } else { String::new() };
-        let new = NewAsk { kind: AskKind::Approve, title: format!("{} {}", if ran.is_some() { "Run this again?" } else { "Start this?" }, super::cut(&item.title, 90)), reason: format!("{changed}You decide, because {why}.{only}{}{}{promise}\n\n{}", match &rec.last {
+        let new = NewAsk { kind: AskKind::Approve, title: format!("{} {}", if ran.is_some() && !next { "Run this again?" } else { "Start this?" }, super::cut(&item.title, 90)), reason: format!("{changed}You decide, because {why}.{only}{}{}{promise}\n\n{}", match &rec.last {
             Some(Again::Interrupted(text)) if text.starts_with(NO_YES) || text.starts_with(CHANGED) => format!(" {text}."),
             _ => String::new(),
-        }, rec.hint.action.as_ref().map(|a| format!(" It wants to {}.", super::cut(&a.words(), 150))).unwrap_or_default(), super::cut(&item.text, 300)), choices: match &ran {
+        }, rec.hint.action.as_ref().map(|a| format!(" It wants to {}.", super::cut(&a.words(), 150))).unwrap_or_default(), super::cut(&item.text, 300)), choices: match ran.as_ref().filter(|_| !next) {
             Some((_, _, true)) => vec![IS_DONE.into(), "Run it again".into(), "Not now".into(), "Cancel it".into()],
             Some(_) => vec![LOOK_FIRST.into(), "Run it again".into(), IS_DONE.into(), "Cancel it".into()],
             None => vec!["Not now".into(), "Start it".into(), "Cancel it".into()],
@@ -719,7 +726,7 @@ impl Core<'_> {
             return None;
         }
         if id == SOME_RUN {
-            return Some((false, "the list of what was started is gone or is an older one, so nobody can say if this step ran already. Look before you say yes".into(), false));
+            return Some((false, "an earlier run of it, or the list of what was started, is not known here any more, so nobody can say if this step ran already. Look before you say yes".into(), false));
         }
         let at = lost.last_ms.map(|ms| format!(" at {}", super::when::slot(i64::from(self.c.offset_min) + (ms / super::MIN) as i64).replace('T', " "))).unwrap_or_default();
         let whose = if lost.item.is_some() { "this step already ran" } else { "this step can have run already" };
@@ -773,15 +780,27 @@ impl Core<'_> {
         }
         let limit_ms = if words_only { if with.limit_ms == 0 { WORDS_LIMIT_MS } else { with.limit_ms.min(WORDS_LIMIT_MS) } } else { with.limit_ms };
         let role = if checker { Role::Checker } else { Role::Maker };
+        let mut again = rec.last.clone();
+        if !checker
+            && (!rec.ran_said.is_empty() || is_act(&yes_for(&rec.hint, &item.text_hash)))
+            && let Some(rec) = self.s.items.get_mut(&item.id)
+        {
+            super::ends::tell_of_it(rec);
+            again = rec.last.clone();
+        }
         let yes = rec.yes.clone().filter(|_| said_yes(item, rec));
         let spends = match (&id, &yes) {
             (Some(run), _) => use_key(run),
             (_, Some(yes)) if !checker && is_act(yes) => yes_key(&item.id, rec),
             _ => String::new(),
         };
-        self.start(id, RunRec { item: Some(item.id.clone()), role, stage: rec.stage.clone(), agent: with.agent, program: with.program, model: with.model, effort: with.effort, folder: with.folder, limit_ms, uses, care, goal: item.class == ItemClass::Goal, finding: item.class == ItemClass::Finding, standing: approval, yes, spends, resume, again: rec.last.clone(), ..RunRec::default() });
+        self.start(id, RunRec { item: Some(item.id.clone()), role, stage: rec.stage.clone(), agent: with.agent, program: with.program, model: with.model, effort: with.effort, folder: with.folder, limit_ms, uses, care, goal: item.class == ItemClass::Goal, finding: item.class == ItemClass::Finding, standing: approval, yes, spends, resume, again, ..RunRec::default() });
         if let Some(rec) = self.s.items.get_mut(&item.id) {
-            (rec.logged, rec.ran, rec.ran_said) = (None, None, String::new());
+            rec.logged = None;
+            if !checker {
+                // A check acts on nothing: the next maker still hears of it.
+                (rec.ran, rec.ran_said) = (None, String::new());
+            }
         }
         true
     }

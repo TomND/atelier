@@ -78,6 +78,9 @@ pub trait Hands {
     /// Returns at once; [`Hands::look`] says when the run has ended.
     fn kill(&self, dir: &Path);
     fn save(&self, state: &KeeperState) -> Result<(), WriteError>;
+    /// Both copies of the state that are on the disk now, the last one last.
+    /// `None`: one is not there, or cannot be read.
+    fn saved(&self) -> Option<[KeeperState; 2]>;
     fn apply(&self, effect: &Effect) -> Applied;
     /// The folders of all runs of the factory.
     fn all(&self) -> io::Result<Vec<PathBuf>>;
@@ -332,9 +335,8 @@ pub struct Factory<H> {
     /// The state is the one before the last: said until a person can have seen it.
     older: Option<String>,
     lost: bool,
-    /// What the two copies of the state on the disk use of the list of the
-    /// starts, the last one last. `None`: not from this service.
-    kept: [Option<Uses>; 2],
+    /// New runs that this process never gave to a runner.
+    unlaunched: BTreeSet<String>,
     /// [`Hands::starts_older`].
     list_older: bool,
     /// The first run number that the state on the disk did not give, at the start.
@@ -384,7 +386,7 @@ impl<H: Hands> Factory<H> {
         }
         Factory {
             dir: dir.to_owned(),
-            kept: [None, None],
+            unlaunched: BTreeSet::new(),
             list_older: hands.starts_older(),
             hands,
             lost_from: state.next_run,
@@ -539,7 +541,6 @@ impl<H: Hands> Factory<H> {
             match self.hands.save(&next) {
                 Ok(()) => {
                     (self.saved, self.saved_mono_ms) = (Some(quiet), clock.mono_ms);
-                    self.kept = [self.kept[1].take(), Some(Uses::of(&next))];
                 }
                 Err(WriteError::Lost) => {
                     self.lost = true;
@@ -553,6 +554,8 @@ impl<H: Hands> Factory<H> {
             }
         }
         fault::saved(&self.state, &next, &actions);
+        self.unlaunched.retain(|id| next.runs.get(id).is_some_and(RunRec::active));
+        self.unlaunched.extend(next.runs.iter().filter(|(id, run)| run.phase == Phase::Intended && !self.state.runs.contains_key(*id)).map(|(id, _)| id.clone()));
         let recorded = self.hands.record(&Decided { before: &self.state, after: &next, facts: &facts, clock, actions: &actions });
         self.state = next;
         self.repaired = true;
@@ -600,7 +603,6 @@ impl<H: Hands> Factory<H> {
         match self.hands.save(&next) {
             Ok(()) => {
                 (self.saved, self.saved_mono_ms) = (Some(without_times(&next)), clock.mono_ms);
-                self.kept = [self.kept[1].take(), Some(Uses::of(&next))];
                 self.state = next;
                 Ok(())
             }
@@ -730,10 +732,12 @@ impl<H: Hands> Factory<H> {
                 // It had a runner. Without its folder and its record nobody
                 // can say that the worker is gone; a stop by a person ends it.
                 RunFact::Void if rec.seen && rec.kill.is_none() => RunFact::Unknown("its folder and its record are gone; if its worker does not run any more, stop the factory and resume it".into()),
-                // It can have come, worked and gone while nobody looked: only a
-                // folder that says that nobody took it is a proof, or the last
-                // list of the starts, when it does not name it.
-                RunFact::Void if !rec.spends.is_empty() && self.hands.whose(&dir).is_none() && self.hands.starts().map_or(true, |starts| self.unsure(&starts) || starts.spent.values().any(|spent| spent.run == *id)) => RunFact::Dead,
+                // It can have come, worked and gone while nobody looked. The
+                // state named it before its start, so a list of the starts
+                // without it can be an older one: only a folder that says that
+                // nobody took it is a proof, or that this process did not start
+                // it.
+                RunFact::Void if !rec.spends.is_empty() && self.hands.whose(&dir).is_none() && !self.unlaunched.contains(id) => RunFact::Dead,
                 fact => fact,
             };
             runs.insert(id.clone(), fact);
@@ -769,7 +773,7 @@ impl<H: Hands> Factory<H> {
             let text = if open(&fact) {
                 format!("The run {id}{of} works, but the state of the factory does not know it: the state was lost or is an older one. It is not ended, and the factory is paused. Stop the factory to end it.")
             } else {
-                format!("The run {id}{of} has ended, and the state of the factory did not know it. Its result is in {}. Look at it before you resume.", dir.display())
+                format!("The run {id}{of} has ended, and the state of the factory did not know it. Its files are in {}. Look at it before you resume.", dir.display())
             };
             if self.strays.get(&id) != Some(&text) {
                 let fold = format!("stray:{id}");
@@ -827,9 +831,12 @@ impl<H: Hands> Factory<H> {
             let item = run.item.as_ref().and_then(|item| self.state.items.get(item));
             may = starts.spend(&run.spends, id, run.item.as_deref().unwrap_or_default(), clock.wall_ms, item.map(|item| Back { run: run.clone(), item: item.clone() }));
         }
-        // Only what neither copy of the state on the disk can use any more.
-        if let [Some(before), Some(last)] = &self.kept {
-            starts.forget_spent([before, last]);
+        // Only what neither copy of the state on the disk can use any more, as
+        // they are now: a copy that somebody deleted changed which ones they are.
+        if !run.spends.is_empty()
+            && let Some([before, last]) = self.hands.saved()
+        {
+            starts.forget_spent([&Uses::of(&before), &Uses::of(&last)]);
         }
         self.hands.keep_starts(&starts).map_err(|why| format!("The run {id} waits: {why}"))?;
         if may.is_ok() && agent {
@@ -915,9 +922,6 @@ impl<H: Hands> Factory<H> {
                 WriteError::Disk(why) => why,
             }),
         };
-        if saved.is_ok() {
-            self.kept = [self.kept[1].take(), Some(Uses::of(&self.state))];
-        }
         // The next tick writes it again.
         self.saved = None;
         self.others_mono_ms = None;
@@ -983,10 +987,12 @@ impl<H: Hands> Factory<H> {
                             if let Err(why) = self.count(&id, facts, clock) {
                                 trouble.push(why);
                                 self.waiting.insert(id);
-                            } else if let Err(e) = self.hands.start(&dir) {
-                                trouble.push(format!("The run {id} cannot be started: {e}"));
                             } else {
-                                fault::at("runner-started");
+                                self.unlaunched.remove(&id);
+                                match self.hands.start(&dir) {
+                                    Ok(()) => fault::at("runner-started"),
+                                    Err(e) => trouble.push(format!("The run {id} cannot be started: {e}")),
+                                }
                             }
                         }
                         Err(NotMade::Soon) => {
@@ -1140,6 +1146,8 @@ mod tests {
         items: RefCell<BTreeMap<String, String>>,
         alerts: RefCell<Vec<String>>,
         disk: RefCell<Option<KeeperState>>,
+        /// The copy before it.
+        before: RefCell<Option<KeeperState>>,
     }
 
     fn id(dir: &Path) -> String {
@@ -1182,7 +1190,8 @@ mod tests {
         }
         fn kill(&self, dir: &Path) {
             self.log.borrow_mut().push(format!("kill {}", id(dir)));
-            if !self.hangs.get() {
+            // Without a folder there is nothing to end.
+            if !self.hangs.get() && self.runs.borrow().contains_key(&id(dir)) {
                 self.runs.borrow_mut().insert(id(dir), RunFact::Dead);
             }
         }
@@ -1195,8 +1204,13 @@ mod tests {
                 return Err(WriteError::Disk("full".into()));
             }
             self.log.borrow_mut().push("save".into());
-            *self.disk.borrow_mut() = Some(state.clone());
+            if let Some(last) = self.disk.replace(Some(state.clone())) {
+                self.before.replace(Some(last));
+            }
             Ok(())
+        }
+        fn saved(&self) -> Option<[KeeperState; 2]> {
+            Some([self.before.borrow().clone()?, self.disk.borrow().clone()?])
         }
         fn apply(&self, effect: &Effect) -> Applied {
             if self.busy.get() {
@@ -1561,7 +1575,7 @@ mod tests {
             t.tick();
         }
         assert_eq!((world.count("start"), world.count("kill")), (1, 0));
-        assert!(t.tick().health.iter().any(|line| line.contains("Its result is in")));
+        assert!(t.tick().health.iter().any(|line| line.contains("Its files are in")));
         assert_eq!(world.alerts.borrow().iter().filter(|fold| *fold == "stray:r7").count(), 2, "that it works, and that it ended");
     }
 
@@ -1652,8 +1666,9 @@ mod tests {
 
     #[test]
     fn a_list_of_starts_that_is_older_or_gone_frees_no_yes() {
-        // (what became of the list, whether it is known as damaged)
-        for (gone, damaged) in [(true, false), (false, true), (false, false)] {
+        // (what became of the list, whether it is known as damaged, whether a
+        // saved state saw the entry)
+        for (gone, damaged, saw) in [(true, false, true), (false, true, false), (false, false, true), (false, false, false)] {
             let world = World::default();
             let mut t = engine(&world);
             t.factory.state.engine = Course::Paused { by: "you".into(), why: String::new(), since_ms: 1 };
@@ -1661,8 +1676,7 @@ mod tests {
             let before = world.starts.borrow().clone();
             assert!(before.seq > 0, "it is there before the first start");
             let run = t.started();
-            if !damaged {
-                // The state saw the entry.
+            if saw {
                 t.tick();
             }
             let mut state = world.disk.borrow().clone().unwrap();
@@ -1677,9 +1691,54 @@ mod tests {
             for _ in 0..70 {
                 t.tick();
             }
-            assert_eq!(world.count("start"), 0, "{gone} {damaged}: {:?}", world.log());
-            assert!(t.factory.state().asked.values().any(|ask| ask.new.title == "Run this again? A"), "{gone} {damaged}: {:?}", t.factory.state().items);
+            assert_eq!(world.count("start"), 0, "{gone} {damaged} {saw}: {:?}", world.log());
+            assert!(t.factory.state().asked.values().any(|ask| ask.new.title == "Run this again? A"), "{gone} {damaged} {saw}: {:?}", t.factory.state().items);
         }
+    }
+
+    #[test]
+    fn a_run_that_this_service_never_started_gives_its_yes_back() {
+        let world = World::default();
+        let mut t = engine(&world);
+        t.factory.state.engine = Course::Paused { by: "you".into(), why: String::new(), since_ms: 1 };
+        said_yes(&mut t);
+        world.not_yet.set(1_000);
+        for _ in 0..5 {
+            t.tick();
+        }
+        assert!(t.factory.state().runs.values().any(|run| run.active() && !run.spends.is_empty()) && world.count("start") == 0, "it waits for its folder");
+        t.factory.act(PersonAct { id: "stop".into(), by: Actor::human(), act: Act::Control(ControlAct::StopNow) });
+        for _ in 0..5 {
+            t.tick();
+        }
+        assert!(!t.factory.state().runs.values().any(RunRec::active));
+        world.not_yet.set(0);
+        t.factory.act(PersonAct { id: "go".into(), by: Actor::human(), act: Act::Control(ControlAct::Resume) });
+        t.started();
+        assert_eq!(t.facts.asks.list.len(), 1);
+    }
+
+    #[test]
+    fn the_list_forgets_only_what_the_copies_on_the_disk_do_not_have() {
+        use canvas_model::works::keeper::queue::ItemRec;
+        let world = World::default();
+        let mut t = engine(&world);
+        t.tick();
+        // The last state was deleted between two saves: the copy before it is
+        // still the old one, and this service saw none of it.
+        let old = KeeperState { items: [("A".to_owned(), ItemRec { yes_id: "k@1".into(), ..ItemRec::default() })].into(), ..KeeperState::default() };
+        world.before.replace(Some(old));
+        world.starts.borrow_mut().spend("A|k@1|0", "r50", "A", 0, None).unwrap();
+        t.factory.state.runs.insert("r60".into(), RunRec { item: Some("A".into()), spends: "A|z@1|0".into(), ..RunRec::default() });
+        t.factory.count("r60", &t.facts, &t.clock).unwrap();
+        assert!(world.starts.borrow().spent.contains_key("A|k@1|0"));
+        // And nothing at all without both.
+        world.before.replace(None);
+        t.factory.count("r60", &t.facts, &t.clock).unwrap();
+        assert!(world.starts.borrow().spent.contains_key("A|k@1|0"));
+        world.before.replace(Some(KeeperState::default()));
+        t.factory.count("r60", &t.facts, &t.clock).unwrap();
+        assert!(!world.starts.borrow().spent.contains_key("A|k@1|0"));
     }
 
     #[test]
@@ -1722,17 +1781,17 @@ mod tests {
     #[test]
     fn a_used_yes_is_kept_as_long_as_a_state_can_have_it() {
         let mut starts = Starts::default();
-        starts.spend("A|k|build|0", "r1", "A", 0, None).unwrap();
-        starts.spend("B|k|build|0", "r2", "B", 0, None).unwrap();
-        assert!(starts.spend("A|k|build|0", "r1", "A", 9, None).is_ok(), "the same start again");
-        assert!(starts.spend("A|k|build|0", "r3", "A", 9, None).unwrap_err().contains("the run r1 already used"));
+        starts.spend("A|k|0", "r1", "A", 0, None).unwrap();
+        starts.spend("B|k|0", "r2", "B", 0, None).unwrap();
+        assert!(starts.spend("A|k|0", "r1", "A", 9, None).is_ok(), "the same start again");
+        assert!(starts.spend("A|k|0", "r3", "A", 9, None).unwrap_err().contains("the run r1 already used"));
         use canvas_model::works::keeper::queue::ItemRec;
         let with = |yes: &str, run: &str| Uses::of(&KeeperState { items: [("A".to_owned(), ItemRec { yes_id: yes.into(), ..ItemRec::default() })].into(), runs: [(run.to_owned(), RunRec::default())].into(), ..KeeperState::default() });
-        starts.spend("A|k@1|build|0", "r5", "A", 9, None).unwrap();
+        starts.spend("A|k@1|0", "r5", "A", 9, None).unwrap();
         assert_eq!(starts.seq, 3);
         // One of the two saved states has it: its run, or the yes.
         starts.forget_spent([&with("k@1", "r9"), &with("other@1", "r2")]);
-        assert_eq!(starts.spent.keys().collect::<Vec<_>>(), ["A|k@1|build|0", "B|k|build|0"]);
+        assert_eq!(starts.spent.keys().collect::<Vec<_>>(), ["A|k@1|0", "B|k|0"]);
         starts.forget_spent([&with("other@1", "r9"), &with("other@1", "r9")]);
         assert!(starts.spent.is_empty() && starts.seq == 3, "however old it is, only they decide");
     }

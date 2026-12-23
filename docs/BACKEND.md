@@ -832,21 +832,30 @@ changes says it (`works::UNSEEN_CHANGES`). The look before a run is in
 set, and a person is always asked. In a folder that the file calls shared, only
 what the report names or the transcript shows (`works/wrote.rs`) counts for a
 run. A changed file of `rules` without a known writer is a question
-(`AskWhy::File`), once for each content.
+(`AskWhy::File`), once for each content. Another run that names the file is its
+writer only when the look after that run (`looks/<run>.after.json`) has the content
+that is asked about; while that run works, the question waits for it.
 
 **One yes, one start** (`works/engine.rs::Starts.spent`): each yes has an identity
-(key and revision of its question, stage, and how often it certainly did not
-start, or failed and changed nothing outside, as its worker says). It is written and synced into `starts.json`
+(key and revision of its question, and how often it certainly did not start, or
+failed and changed nothing outside, as its worker says; not the stage, so a second
+maker stage finds it used up and asks). It is written and synced into `starts.json`
 before the program starts, with the records of the run and its step, and stands
 in the `run.json` of the run (`spends`). Nothing starts whose identity is there.
 A run that the state lost comes back when both say the same and it works or left a
 report; else a person is asked ("Run this again?"). An entry goes only when
-neither `state.json` nor `state.json.prev` has its run or its yes. The list has a
+neither `state.json` nor `state.json.prev`, both read from the disk at that moment,
+has its run or its yes. The state names each run before its start; when its folder
+is gone later, no list proves that it did not start, only a void claim or the memory
+of the service that did not start it. The list has a
 number that grows with each entry, and the state keeps the newest one that it
 knows: a list that is behind it, damaged or gone proves nothing, so each step
-that acts outside asks once. The runner looks last (`works/last.rs`): when the
+that acts outside asks once. The same after a handover, and for a step that was
+closed and opens again (`HandItem::ran`). The runner looks last (`works/last.rs`): when the
 yes, the approval or the text is not the same any more, it makes the run void
-before it claims it. The run gets the approved pull requests and their commits in
+before it claims it. When that look is older than a minute directly before the
+program starts, it looks again and ends the run as `failed`, which is a start that
+did not happen. The run gets the approved pull requests and their commits in
 its prompt, `ATELIER_TARGET` and `ATELIER_TARGET_HEAD` (more than one: a space
 between them, in the same order), so that the forge itself can refuse another
 commit; that refusal is `failed` with nothing changed outside. What the yes is for (`Thing`) is a part of its question: a
