@@ -302,6 +302,8 @@ fn only_a_known_person_gives_power() {
     loopback.does(op("stop_now"));
     refused(&mut loopback, op("resume"));
     refused(&mut loopback, json!({ "op": "answer", "factory": factory, "need": "q1", "rev": 1, "choice": 0 }));
+    let (ok, why) = loopback.todo(CANVAS, json!({ "op": "decide_many", "ids": [made["id"]], "accept": true }));
+    assert!(!ok && why.contains("decide this in a window of Atelier"), "{why}");
     refused(&mut loopback, json!({ "op": "take_over", "factory": factory, "handover": {} }));
 
     // A device that the person paired has a secret of its own.
@@ -316,6 +318,15 @@ fn only_a_known_person_gives_power() {
     let mut phone = sandbox.window_at(&ConnTarget::Tcp { addr, remote_id: Some(id), secret });
     phone.until("the page of the device", |page| (page.sent_ms > 0).then_some(()));
     assert!(!phone.page.look_only);
+    // It is the person: it accepts, it judges, and its answers and releases are looked at.
+    for op in [json!({ "op": "decide_many", "ids": [made["id"]], "accept": true }), json!({ "op": "verdict", "id": made["id"], "verdict": "good" })] {
+        let (ok, why) = phone.todo(CANVAS, op.clone());
+        assert!(ok, "{op}: {why}");
+    }
+    for op in [json!({ "op": "answer", "factory": factory, "need": "q1", "rev": 1, "choice": 0 }), json!({ "op": "queue", "factory": factory, "todo": made["id"], "act": { "do": "release" } })] {
+        let (_, message) = phone.op(op.clone());
+        assert!(!message.contains("paired") && !message.contains("only a person"), "{op}: {message}");
+    }
     phone.does(op("resume"));
     let (ok, why) = phone.todo(CANVAS, add("From the phone"));
     assert!(ok, "{why}");
