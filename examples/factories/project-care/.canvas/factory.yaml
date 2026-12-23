@@ -15,6 +15,8 @@ stages:                             # The way of a step, from top to bottom.
     agent: worker
     limit: 1                        # One after the other: all work in the same folder.
     prompt: .canvas/prompts/build.md
+    repeat_limit: 12                # The same call with the same result 12 times in a row, and still more
+                                    # a minute later: the run ends, and the step is tried again.
   - id: tests
     name: Tests
     checks: build                   # It checks the work of "build". A failure sends the step back.
@@ -44,6 +46,13 @@ limits:
   tries: 3                          # After three failed tries, you are asked.
   put_back: 3                       # A worker may say "not now" three times in a row. Once more is a failed try.
   waiting_checks: 2                 # More finished steps than this wait for the tests: nothing new starts from the list.
+
+keep: { runs: 7d, failed: 30d }     # So long the folders of good and of failed runs stay.
+
+# helpers:                          # A program that runs as long as the factory, also in a pause.
+#   - id: preview                   # Take the "#" away when your project has one.
+#     program: [python, -m, http.server, "8000"]
+#     restart: 3                    # After three starts in an hour it stays off, and the page tells you.
 
 loops:                              # Work that comes back.
   - id: look
