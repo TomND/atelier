@@ -20,8 +20,8 @@ limits below. This is the only current version. The plans are in
   Linux and macOS.
 
 **Not built**
-- Of plan 2b: repeated calls (`repeat_limit`), a watched helper program (`helpers`),
-  machine health, retention by kind and metrics. Folders of runs go after 30 days.
+- `repeat_limit` for the calls of other programs than Claude Code: there only the output
+  counts.
 - A page for a factory in the iPhone app. There a person can accept, decline and finish
   todos, but not answer a question of the factory.
 - `Op::ConnectTask` has no window.
@@ -47,11 +47,11 @@ limits below. This is the only current version. The plans are in
 - A run whose claim cannot be read counts as alive until a person looks. Of two lost runs
   of one step only the newest is named.
 - The forge is asked each minute, so a commit in the seconds before a merge is not seen.
+  The worker gets the approved commit and names it, and then the forge refuses another one.
+  A worker that does not name it is not stopped.
+- A second start is possible only when several files are lost together (section 9).
 
 **Known faults**
-- The simulated month on Linux once asked again about five merges that had their yes
-  (run 51228012540). After the work on "one yes, one start" the 30 days passed on Linux
-  and Windows (run 51278898221).
 - On Windows and macOS, a helper of a run can be refused after the clock was set back.
 - A deleted ticket that no request uses can stay "open" for up to a day, or until
   *Check now*.
@@ -429,10 +429,13 @@ it?" once.
   for it goes on at once. When nothing else can go on before these answers, the
   list is first in "Needs you". A hard limit, and "Start this?", are never in a
   list: a yes is for exactly one thing.
-- One yes, one start; again without a question only when the start is proven not
+- One yes, one start: when several stages make something, the first one uses the yes
+  and the next one asks. Again without a question only when the start is proven not
   to have happened, or the worker says that it failed and changed nothing
   outside. A proof is the word of its runner that it did not begin, or the memory
-  of the service that it did not start it. When files are lost, a person is asked:
+  of the service that it did not start it. A claim that the service itself makes void
+  during a recovery, because it finds nobody who has the run, proves nothing.
+  When files are lost, a person is asked:
   one question too many is better than a second start. Known limits:
   - The state, the list of the starts and the folder of the run are lost, and
     right after that the state once more; or the whole folder of the factory goes
