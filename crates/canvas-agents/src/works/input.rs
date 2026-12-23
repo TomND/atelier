@@ -12,7 +12,7 @@ use canvas_model::works::keeper::asks::{AskList, Asks};
 use canvas_model::works::keeper::budget::{Fault, Places, ProgramBudget, SAMPLE_OLD_MS, Who};
 use canvas_model::works::keeper::decide;
 use canvas_model::works::keeper::guards::{GuardLevel, GuardRec};
-use canvas_model::works::keeper::planner::PlanWhy;
+use canvas_model::works::keeper::planner::{PlanWhy, looks_again_ms};
 use canvas_model::works::keeper::queue::{Until, Waits, order};
 use canvas_model::works::keeper::resources::{Free, free};
 use canvas_model::works::keeper::rounds::shown;
@@ -410,7 +410,7 @@ fn health(view: &View, engine: Option<&Seen>, watch: &LinkView) -> HealthView {
             links.push(match seen.facts.file.planner_agent() {
                 None => link("planner", LinkState::Off, "The file has no agent that plans.".into()),
                 Some(_) if planner.failed > 0 => link("planner", LinkState::Bad, if planner.failed == 1 { "It failed the last time.".into() } else { format!("It failed {} times in a row.", planner.failed) }),
-                Some(_) => link("planner", LinkState::Ok, String::new()),
+                Some(_) => link("planner", LinkState::Ok, seen.resting()),
             });
             let lost = seen.active().filter(|(_, run)| run.unknown_since.is_some()).count();
             links.push(if lost > 0 { link("workers", LinkState::Late, format!("Nobody can say how {lost} of them are.")) } else { link("workers", LinkState::Ok, String::new()) });
@@ -437,6 +437,17 @@ struct Seen<'a> {
 }
 
 impl Seen<'_> {
+    /// Goals for which nothing new was found, and that wait for the person too:
+    /// when the Planner looks at them again. That is no fault.
+    fn resting(&self) -> String {
+        let Some(again) = looks_again_ms(self.state, self.facts, &self.clock) else { return String::new() };
+        let goals: Vec<&str> = self.state.planner.resting.iter().filter_map(|id| self.facts.items.iter().find(|item| item.id == *id)).map(|item| item.title.as_str()).collect();
+        let Some(first) = goals.first() else { return String::new() };
+        let more = if goals.len() > 1 { format!(" and {} more", goals.len() - 1) } else { String::new() };
+        let at = slot(local_minute(&Clock { wall_ms: again, ..self.clock }));
+        format!("Goal \"{}\"{more}: no new step found; looks again at {}.", first.chars().take(60).collect::<String>(), &at[11..])
+    }
+
     fn active(&self) -> impl Iterator<Item = (&String, &RunRec)> {
         self.state.runs.iter().filter(|(_, run)| run.active())
     }
@@ -1111,6 +1122,21 @@ mod tests {
         };
         assert_eq!(text(Watch::Memory, Some(3.2)), "3.2 GB free, needs 4");
         assert_eq!(text(Watch::Disk(String::new()), None), "not known now, needs 4 GB");
+    }
+
+    #[test]
+    fn a_goal_that_rests_says_when_it_is_looked_at_again() {
+        let mut state = KeeperState { active_ms: HOUR, ..KeeperState::default() };
+        (state.planner.owners_turn, state.planner.resting, state.planner.empty) = (true, vec!["G".into(), "H".into()], 1);
+        state.planner.last_active = HOUR;
+        let goal = |id: &str| WorkItem { level: Level::Goal, ..item(id) };
+        let facts = Facts { file: spec(), items: vec![goal("G"), goal("H")], ..Facts::default() };
+        let said = |state: KeeperState| page(&view(state, facts.clone()), None, Person::default(), &Offer::default(), NOW).health.links.into_iter().find(|link| link.name == "planner").unwrap();
+        let link = said(state.clone());
+        let every = facts.file.more.planner.every_ms;
+        assert_eq!((link.state, link.note), (LinkState::Ok, format!("Goal \"Todo G\" and 1 more: no new step found; looks again at {:02}:{:02}.", (12 + every / HOUR) % 24, every % HOUR / MIN)));
+        state.planner.owners_turn = false;
+        assert_eq!(said(state).note, "");
     }
 
     #[test]
