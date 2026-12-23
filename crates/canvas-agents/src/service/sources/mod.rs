@@ -1098,6 +1098,17 @@ pub(super) fn window_op(shared: &Shared, op: SourceOp) -> Result<String, String>
     })
 }
 
+/// What only a person does whom the service can be sure of: what gives power
+/// or a yes, and what makes a stranger's words the person's request or hides
+/// them. The rest stops something, looks again, or only asks the person.
+fn needs_person(op: &SourceOp) -> bool {
+    match op {
+        SourceOp::Connect { .. } | SourceOp::SetOwners { .. } | SourceOp::Answer { .. } | SourceOp::Use { .. } | SourceOp::TakeText { .. } | SourceOp::KeepText { .. } => true,
+        SourceOp::SetWriteBack { on, .. } | SourceOp::SetSort { on, .. } => *on,
+        SourceOp::Remove { .. } | SourceOp::CheckNow { .. } | SourceOp::ProposeComment { .. } | SourceOp::TestMessage { .. } => false,
+    }
+}
+
 /// A window's source action (`{"action": "sources", "request": …, "op": …}`;
 /// false: `value` is none). Only windows' messages come here, never a file of
 /// the bus inbox: this is the person's word.
@@ -1108,7 +1119,7 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     let who = super::who::of(shared, client);
     let result = match serde_json::from_value::<SourceOp>(value["op"].clone()) {
         Ok(_) if who.is_agent() => Err("Only a person does this, in a window of Atelier. Nothing was changed.".into()),
-        Ok(SourceOp::Connect { .. } | SourceOp::SetOwners { .. } | SourceOp::Answer { .. } | SourceOp::TakeText { .. } | SourceOp::SetWriteBack { on: true, .. } | SourceOp::SetSort { on: true, .. }) if who == super::who::Who::Unknown => Err(crate::works::host::WHERE.into()),
+        Ok(op) if who == super::who::Who::Unknown && needs_person(&op) => Err(crate::works::host::WHERE.into()),
         Ok(op) => window_op(shared, op),
         Err(_) => Err("the service does not know this: restart it after updating Atelier".into()),
     };

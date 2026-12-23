@@ -112,6 +112,11 @@ impl Filter<'_> {
     }
 
     pub fn matches(&self, todo: &Todo) -> bool {
+        self.matches_with(todo, "")
+    }
+
+    /// The same, where the words can also be in `more` (what else the list says about it).
+    pub fn matches_with(&self, todo: &Todo, more: &str) -> bool {
         if self.kind.is_some_and(|k| k != todo.kind) {
             return false;
         }
@@ -121,8 +126,8 @@ impl Filter<'_> {
         if self.stuck && !todo.waits_for_nobody() {
             return false;
         }
-        let needle = self.text.trim().to_lowercase();
-        needle.is_empty() || needle.split_whitespace().all(|word| todo.id.to_lowercase().contains(word) || todo.title.to_lowercase().contains(word) || todo.labels.iter().any(|l| l.to_lowercase().contains(word)))
+        let (needle, more) = (self.text.trim().to_lowercase(), more.to_lowercase());
+        needle.is_empty() || needle.split_whitespace().all(|word| todo.id.to_lowercase().contains(word) || todo.title.to_lowercase().contains(word) || todo.labels.iter().any(|l| l.to_lowercase().contains(word)) || more.contains(word))
     }
 }
 

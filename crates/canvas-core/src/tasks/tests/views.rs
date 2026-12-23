@@ -238,6 +238,57 @@ fn intake_answers_a_proposal_in_four_ways() {
 }
 
 #[test]
+fn one_question_answers_the_proposals_of_the_list() {
+    let mut book = people_book(); // one proposal, "Idea" of Listener
+    let night = Actor::agent("s8", "Night shift");
+    for n in 1..=29 {
+        let why = Some("The owner said it".into());
+        book.apply(TodoOp::Add(Box::new(NewTodo { board: "Board".into(), title: format!("Note {n}"), level: Some(Level::Request), propose: true, why, ..Default::default() })), &night, &Ctx::at(2_000)).unwrap();
+    }
+    let titles = |app: &App, status: Status| super::book(app).unwrap().todos.iter().filter(|t| t.status == status && t.created_by.is_agent() && t.title != "R2").count();
+    for (letter, accept, word) in [('t', true, "Accept"), ('x', false, "Decline")] {
+        let mut rig = with_book(book.clone());
+        run(&mut rig.app, Action::Show(View::Intake));
+        assert!(text(&render(&mut rig.app, W, 50)).contains("Accept these 30… (T)"));
+        // The filter knows who wrote them down: the idea of the other session stays out.
+        rig.app.tasks.filter = crate::dialogs::TextInput::new("night");
+        let shown = text(&render(&mut rig.app, W, 50));
+        assert!(shown.contains("Accept these 29… (T)") && shown.contains("Decline these 29… (X)") && !shown.contains("Idea"), "{shown}");
+        press(&mut rig.app, letter);
+        let shown = text(&render(&mut rig.app, W, 50));
+        for part in [format!("{word} 29 proposals?").as_str(), "Note 1", "Note 2", "Note 3", "and 26 more", "“night”"] {
+            assert!(shown.contains(part), "{part} in\n{shown}");
+        }
+        // Cancel is chosen.
+        key(&mut rig.app, KeyCode::Enter);
+        assert!(rig.app.modals.is_empty() && sent_ops(&rig).is_empty());
+        press(&mut rig.app, letter);
+        key(&mut rig.app, KeyCode::Left);
+        key(&mut rig.app, KeyCode::Enter);
+        let sent = sent_ops(&rig);
+        assert!(matches!(&sent[..], [TodoOp::DecideMany { ids, accept: yes }] if ids.len() == 29 && *yes == accept), "{sent:?}");
+        assert_eq!((titles(&rig.app, if accept { Status::Backlog } else { Status::Canceled }), titles(&rig.app, Status::Proposed)), (29, 1));
+        press(&mut rig.app, letter);
+        assert!(rig.app.modals.is_empty(), "nothing of the filter is left");
+    }
+}
+
+#[test]
+fn what_a_command_wrote_is_accepted_from_its_details() {
+    let mut book = people_book();
+    let id = book.todos.iter().find(|t| t.title == "R3").unwrap().id.clone();
+    let mut rig = with_book(book.clone());
+    run(&mut rig.app, Action::Select(id.clone()));
+    assert!(!detail_text(&mut rig).contains("Accept as mine"));
+    book.todos.iter_mut().find(|t| t.id == id).unwrap().by_command = true;
+    let mut rig = with_book(book);
+    run(&mut rig.app, Action::Select(id.clone()));
+    assert!(detail_text(&mut rig).contains("Accept as mine"));
+    run(&mut rig.app, Action::Op(Box::new(TodoOp::Accept { id: id.clone(), status: None })));
+    assert!(!todo(&rig.app, &id).by_command && !detail_text(&mut rig).contains("Accept as mine"));
+}
+
+#[test]
 fn an_old_books_steps_are_lifted_from_one_list() {
     let mut book = people_book();
     book.migration = Some(Migration { ms: 1, ..Default::default() });

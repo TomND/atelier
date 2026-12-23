@@ -67,6 +67,7 @@ impl Look<'_> {
             TodoOp::AddBoard { parent, groups, .. } => parent.as_deref().is_some_and(|b| self.board(b)) || groups.iter().any(|g| self.factories.has(g)),
             TodoOp::LinkBoard { board, group, .. } => self.board(board) || self.factories.has(group),
             TodoOp::UpdateBoard { board, .. } | TodoOp::MoveBoard { board, .. } | TodoOp::DeleteBoard { board, .. } | TodoOp::Import { board, .. } => self.board(board),
+            TodoOp::DecideMany { ids, .. } => ids.iter().any(|id| self.todo(id)),
             // These change the levels of todos on all boards.
             TodoOp::KeepSteps { .. } | TodoOp::Candidates { .. } => self.book.boards.iter().any(|b| self.works(&b.id)),
             // A file with the same text as `todo list`.
@@ -76,6 +77,15 @@ impl Look<'_> {
             TodoOp::Relate { id, other, .. } | TodoOp::Unrelate { id, other, .. } | TodoOp::Merge { id, into: other } => self.todo(id) || self.todo(other),
             other => other.todo_id().is_some_and(|id| self.todo(id)),
         }
+    }
+}
+
+/// A session or an automation does not bring a board to a factory: what is on
+/// it was said for other work.
+pub(super) fn links(factories: &Factories, op: &TodoOp) -> Result<(), String> {
+    match op {
+        TodoOp::LinkBoard { group, unlink: false, .. } if factories.has(group.trim()) => Err("a factory works in this group, so an agent does not link a board to it: decide this in a window of Atelier".into()),
+        _ => Ok(()),
     }
 }
 
@@ -96,10 +106,10 @@ pub(super) fn unproven(book: &TodoBook, facts: &Facts, factories: &Factories, op
         TodoOp::Add(new) => {
             let mut new = new.clone();
             new.propose = true;
-            new.why.get_or_insert_with(|| "added by a command without a session: nobody can say who it was".into());
+            new.why.get_or_insert_with(|| "added by a program without a session: nobody can say who it was".into());
             TodoOp::Add(new)
         }
-        _ => return refused("a command without a session can be any program: it may only propose a todo or add a note"),
+        _ => return refused("nobody can say which program asks for this: it may only propose a todo or add a note"),
     };
     // The Keeper's name would make it the Keeper's own work.
     let name = bot.map(str::trim).filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case(KEEPER)).unwrap_or("a command");

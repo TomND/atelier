@@ -1034,7 +1034,7 @@ fn todo_need(todo: &Todo, kind: NeedKind, goal: &str) -> NeedView {
             _ => String::new(),
         },
         undo: true,
-        by: todo.created_by.label(),
+        by: if todo.by_command && todo.created_by.is_person() { "a command".into() } else { todo.created_by.label() },
         at_ms: todo.updated_ms,
         goal: goal.to_owned(),
         todo: todo.id.clone(),

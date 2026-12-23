@@ -4,14 +4,15 @@
 
 use std::collections::BTreeSet;
 
-use canvas_model::todos::{Level, Status, Todo, TodoBook, TodoOp};
+use canvas_model::todos::{DECIDE_MANY, Level, Status, Todo, TodoBook, TodoOp};
 
 use super::forms::{Checks, Picker};
 use super::views::{self, Line, Pick, button, primary, text};
 use super::{Action, Ask, Dialog, book, flows};
 use crate::app::App;
+use crate::dialogs::{Action as AppAction, Confirm, Modal};
 use crate::input::{KeyCode, KeyEvent, Modifiers};
-use crate::paint::{ACCENT, ATTENTION, MUTED, PURPLE, TEXT, bold, fg};
+use crate::paint::{ACCENT, ATTENTION, MUTED, PURPLE, TEXT, bold, fg, truncate};
 
 /// *Not now* hides a proposal for this long.
 pub const NOT_NOW_DAYS: u64 = 7;
@@ -27,6 +28,14 @@ fn undecided(book: &TodoBook) -> bool {
 /// The labels of the open steps of the book.
 pub(super) fn labels(book: &TodoBook) -> BTreeSet<String> {
     book.todos.iter().filter(|t| t.level == Level::Step && t.status.open() && t.archived_ms.is_none()).flat_map(|t| t.labels.iter().cloned()).collect()
+}
+
+/// The proposals that the list shows: with a filter those that match it, also
+/// by who asked or wrote them down.
+fn waiting(app: &App) -> Vec<&Todo> {
+    let Some((book, filter)) = views::filtered(app) else { return Vec::new() };
+    let fits = |t: &&Todo| filter.matches(t) || filter.active() && filter.matches_with(t, &views::asked_by(app, t).unwrap_or_default());
+    book.intake(crate::paths::now_ms()).into_iter().filter(fits).collect()
 }
 
 pub(super) fn lines(app: &App, width: usize) -> Vec<Line> {
@@ -61,11 +70,16 @@ pub(super) fn lines(app: &App, width: usize) -> Vec<Line> {
         }
         out.push(Line::default());
     }
-    let waiting: Vec<&Todo> = book.intake(crate::paths::now_ms()).into_iter().filter(|t| filter.matches(t)).collect();
+    let waiting = waiting(app);
     if waiting.is_empty() {
         let words = if filter.active() { "No proposal matches the filter." } else { "No proposal waits for you. What agents and other people propose comes here first." };
         views::words(&mut out, 1, wide, words, fg(MUTED));
         return out;
+    }
+    if waiting.len() > 1 {
+        let n = waiting.len();
+        out.push(views::buttons(1, vec![button(&format!("Accept these {n}… (T)"), Action::AskMany { accept: true }), button(&format!("Decline these {n}… (X)"), Action::AskMany { accept: false })]));
+        out.push(Line::default());
     }
     for todo in waiting {
         let pick = Pick::Todo(todo.id.clone());
@@ -103,6 +117,10 @@ pub(super) fn key(app: &mut App, key: KeyEvent) -> bool {
     }
     if matches!(key.code, KeyCode::Char('p' | 'P')) && book::book(app).is_some_and(undecided) {
         flows::run(app, Action::PickLabels);
+        return true;
+    }
+    if let KeyCode::Char(c @ ('t' | 'T' | 'x' | 'X')) = key.code {
+        flows::run(app, Action::AskMany { accept: c.eq_ignore_ascii_case(&'t') });
         return true;
     }
     let Some(id) = app.tasks.selected.clone() else { return false };
@@ -156,6 +174,53 @@ pub(super) fn accept_under(app: &mut App, id: &str, level: Option<Level>, parent
         return;
     }
     book::apply(app, TodoOp::Accept { id: id.to_owned(), status: None });
+}
+
+/// The question before many proposals get one answer. It is about those that
+/// the list shows now, by their ids: what comes later is not in it.
+pub(super) fn ask_many(app: &mut App, accept: bool) {
+    let list = waiting(app);
+    if list.is_empty() {
+        return app.notify("No proposal is in the list.", false);
+    }
+    let n = if list.len() == 1 { "1 proposal".to_owned() } else { format!("{} proposals", list.len()) };
+    let mut body = Vec::new();
+    if accept {
+        body.push("They go to the backlog, each at the level that it has now.".to_owned());
+        let alone = list.iter().filter(|t| t.level == Level::Step && t.parent.is_none()).count();
+        if alone > 0 {
+            body.push(if alone == 1 { "1 is a step for no goal or request. It stays so.".into() } else { format!("{alone} are steps for no goal or request. They stay so.") });
+        }
+        body.extend(["A factory still asks you before it starts work that needs".to_owned(), "your yes, for example to pay, to publish or to delete.".to_owned()]);
+    } else {
+        body.push("They are declined without a reason. You can reopen each one.".to_owned());
+    }
+    let (words, kind) = (app.tasks.filter.text.trim(), app.tasks.kind);
+    let filter: Vec<String> = kind.map(|k| k.word().to_owned()).into_iter().chain((!words.is_empty()).then(|| format!("“{}”", truncate(words, 40)))).collect();
+    if !filter.is_empty() {
+        body.push(format!("Only those of your filter: {}", filter.join(" · ")));
+    }
+    body.push(String::new());
+    body.extend(list.iter().take(3).map(|t| truncate(&format!("{}: {}", t.id, t.title), 64)));
+    if list.len() > 3 {
+        body.push(format!("and {} more", list.len() - 3));
+    }
+    let ids = list.iter().map(|t| t.id.clone()).collect();
+    let word = if accept { "Accept" } else { "Decline" };
+    app.modals.push(Modal::Confirm(Confirm { title: format!("{word} {n}?"), body, buttons: vec![(word.into(), AppAction::Tasks(Action::DecideMany { ids, accept })), ("Cancel".into(), AppAction::Nothing)], sel: 1 }));
+}
+
+/// One change for all of them, in parts; one that is refused ends it.
+pub(super) fn decide_many(app: &mut App, ids: &[String], accept: bool) {
+    for part in ids.chunks(DECIDE_MANY) {
+        if book::apply(app, TodoOp::DecideMany { ids: part.to_vec(), accept }).is_none() {
+            break;
+        }
+    }
+    let answered = |id: &String| book::book(app).and_then(|b| b.todo(id)).is_none_or(|t| t.status != Status::Proposed);
+    if app.tasks.selected.as_ref().is_some_and(|id| ids.contains(id) && answered(id)) {
+        flows::run(app, Action::CloseDetail);
+    }
 }
 
 pub(super) fn not_now(app: &mut App, id: &str) {

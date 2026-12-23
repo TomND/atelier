@@ -144,6 +144,8 @@ pub fn run(app: &mut App, action: Action) {
             left_intake(app, &id);
         }
         Action::MergeInto(id) => intake::merge(app, &id),
+        Action::AskMany { accept } => intake::ask_many(app, accept),
+        Action::DecideMany { ids, accept } => intake::decide_many(app, &ids, accept),
         Action::NotNow(id) => {
             intake::not_now(app, &id);
             left_intake(app, &id);
@@ -281,6 +283,9 @@ pub fn todo_menu(app: &mut App, id: &str, at: (u16, u16)) {
         items.push(item("Accept", "A", op(TodoOp::Accept { id: id.clone(), status: None }), true));
         items.push(item("Decline", "D", op(TodoOp::Decline { id: id.clone(), reason: None }), true));
         items.push(item("Decline with a reason…", "", Action::Ask(Ask::Decline(id.clone())), true));
+    }
+    if levels && open && todo.by_command {
+        items.push(item("Accept as mine", "", op(TodoOp::Accept { id: id.clone(), status: None }), true));
     }
     if levels && open {
         if peoples || app_waits(app, &id) {

@@ -285,6 +285,10 @@ pub enum Action {
     AcceptUnder { id: String, level: Option<Level>, parent: Option<String> },
     /// Picks the request or goal that a proposal joins.
     MergeInto(String),
+    /// Asks once before it accepts, or declines, all proposals that the intake shows.
+    AskMany { accept: bool },
+    /// The yes to that: exactly these todos (ids).
+    DecideMany { ids: Vec<String>, accept: bool },
     /// Hides a proposal for [`NOT_NOW_DAYS`].
     NotNow(String),
     /// Of a book from before levels: the labels of your asks.

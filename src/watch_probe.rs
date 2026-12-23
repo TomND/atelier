@@ -85,11 +85,13 @@ impl Probe {
         bail!("timed out: {what}")
     }
 
-    /// Runs the entry through the scheduler and waits for its check.
+    /// Runs the entry through the scheduler and waits for its check. The
+    /// scheduler also runs it at its own time (every 5 minutes): a check that
+    /// was made before this call says nothing, also when its file comes later.
     fn entry(&self) -> Result<Done> {
-        let before = watch::last(&self.instance.home)?.map(|last| last.at_ms);
+        let asked = canvas_common::paths::now_ms();
         self.scheduler.run(&watch::name(&self.instance))?;
-        self.until("a check of the entry", || watch::last(&self.instance.home).ok().flatten().filter(|last| Some(last.at_ms) != before)).map(|last| last.done)
+        self.until("a check of the entry", || watch::last(&self.instance.home).ok().flatten().filter(|last| last.at_ms >= asked)).map(|last| last.done)
     }
 
     fn stop(&self) -> Result<()> {
