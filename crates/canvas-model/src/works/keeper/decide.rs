@@ -1178,11 +1178,15 @@ impl<'a> Core<'a> {
 
     /// Old things go.
     fn forget(&mut self) {
-        let mut ended: Vec<String> = self.s.runs.iter().filter(|(_, r)| !r.active()).map(|(id, _)| id.clone()).collect();
-        ended.sort_by_key(|id| KeeperState::run_number(id));
-        let over = ended.len().saturating_sub(MAX_ENDED);
-        for id in ended.into_iter().take(over) {
-            self.s.runs.remove(&id);
+        // Each kind for itself: the programs of loops can run a thousand times in
+        // a day, and would push out the others within minutes.
+        for plain in [false, true] {
+            let mut ended: Vec<String> = self.s.runs.iter().filter(|(_, r)| !r.active() && r.plain_loop() == plain).map(|(id, _)| id.clone()).collect();
+            ended.sort_by_key(|id| KeeperState::run_number(id));
+            let over = ended.len().saturating_sub(MAX_ENDED);
+            for id in ended.into_iter().take(over) {
+                self.s.runs.remove(&id);
+            }
         }
         self.forget_steps();
         self.forget_closed();

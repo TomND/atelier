@@ -550,6 +550,11 @@ impl RunRec {
     pub fn active(&self) -> bool {
         !matches!(self.phase, Phase::Ended(_))
     }
+
+    /// The program of a loop: no agent runs in it.
+    pub fn plain_loop(&self) -> bool {
+        self.role == Role::Loop && self.agent.is_empty()
+    }
 }
 
 impl KeeperState {

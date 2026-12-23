@@ -102,7 +102,7 @@ pub struct PageInput {
 
 /// A look of the Keeper older than this is not "now".
 const FRESH_MS: u64 = 30_000;
-/// The core keeps so many runs that ended.
+/// The core keeps so many runs that ended, beside those of programs of loops.
 const KEPT_RUNS: usize = 50;
 /// How long what a file offers is taken as read.
 const OFFER_OLD: Duration = Duration::from_secs(10);
@@ -598,7 +598,7 @@ impl Seen<'_> {
 
     /// Runs of today can be missing: the state keeps only the last ones.
     fn cut_today(&self) -> bool {
-        let ended: Vec<&RunRec> = self.state.runs.values().filter(|run| !run.active()).collect();
+        let ended: Vec<&RunRec> = self.state.runs.values().filter(|run| !run.active() && !run.plain_loop()).collect();
         ended.len() >= KEPT_RUNS && ended.iter().all(|run| run.started_ms >= self.midnight())
     }
 
