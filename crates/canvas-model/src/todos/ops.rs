@@ -681,8 +681,14 @@ impl TodoBook {
 
     /// One operation on this very book (a refusal may leave half of it: only for a copy).
     fn apply_here(&mut self, op: TodoOp, actor: &Actor, ctx: &Ctx) -> Result<Applied, String> {
+        let mut applied = self.run(op, actor, ctx)?;
+        self.touched(&mut applied, ctx.now);
+        Ok(applied)
+    }
+
+    /// What each change of the book ends with: the new `rev` of what it changed.
+    pub(super) fn touched(&mut self, applied: &mut Applied, now: u64) {
         let next = self;
-        let mut applied = next.run(op, actor, ctx)?;
         // Columns whose ranks grew long are spread again.
         let changed: BTreeSet<&str> = applied.changed.iter().map(String::as_str).collect();
         let columns: BTreeSet<(String, Status, bool)> = next.todos.iter().filter(|t| changed.contains(t.id.as_str())).map(|t| (t.board.clone(), t.status, t.level == Level::Goal)).collect();
@@ -695,10 +701,9 @@ impl TodoBook {
         let rev = next.rev;
         for todo in next.todos.iter_mut().filter(|t| seen.contains(&t.id)) {
             todo.rev = rev;
-            todo.updated_ms = ctx.now;
+            todo.updated_ms = now;
             todo.archived_ms = None;
         }
-        Ok(applied)
     }
 
     /// Applies `ops` in order, all or nothing, and at most once per `key`: a

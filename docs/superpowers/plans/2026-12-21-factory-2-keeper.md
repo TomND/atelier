@@ -1369,6 +1369,8 @@ folders: ["../paint-assets"]        # P  new  more folders, relative or absolute
 never_stop: [adb]                   # P  new  names of programs that a clean-up leaves alone; default: none
 owners: { team-chat: ["81726354"] } # P  new  chat (the --source of `intake add`): account ids that are you, never names;
                                     # their requests get your order and place, and are no answer or yes; default: nobody
+                                    # { id: "81726354", accept: at-once } instead of the id: P  new  also accepts their
+                                    # messages without a click; default: a person accepts each one
 
 planner:                            # new; a text is short for { agent: <text> }
   agent: builder                    # default: the first agent

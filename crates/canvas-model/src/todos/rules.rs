@@ -217,7 +217,7 @@ pub(super) fn clean_asked(asked: &RequestedBy, ctx: &Ctx) -> Result<RequestedBy,
     if !asked.link.trim().is_empty() && !web_link(&asked.link) {
         return Err(format!("{:?} is not a web link (http:// or https://)", asked.link.trim()));
     }
-    Ok(RequestedBy { person: line(&asked.person, "person's name", 200)?, source: line(&asked.source, "source", 60)?, link: asked.link.trim().to_owned(), words, via: line(&asked.via, "hand-over", 200)?, account: line(&asked.account, "account", 100)? })
+    Ok(RequestedBy { person: line(&asked.person, "person's name", 200)?, source: line(&asked.source, "source", 60)?, link: asked.link.trim().to_owned(), words, via: line(&asked.via, "hand-over", 200)?, account: line(&asked.account, "account", 100)?, by_rule: false })
 }
 
 /// The lines of "done when" as stored; a line that was there keeps its state.

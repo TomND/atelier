@@ -331,6 +331,47 @@ impl TodoBook {
         Ok(())
     }
 
+    /// Accepts the message `id` because the approved file of a factory says so
+    /// for its account, and closes `same`: proposals of this same message that
+    /// came another way. No operation does this, so no program can ask for it:
+    /// the service calls it, and the history says that no person did it.
+    pub fn accept_by_rule(&mut self, id: &str, same: &[String], by: &Actor, now: u64) -> Result<Applied, String> {
+        let mut next = self.clone();
+        let mut out = Applied::default();
+        let i = next.index(id)?;
+        let id = next.todos[i].id.clone();
+        if next.todos[i].status != Status::Proposed || next.todos[i].level != Level::Request {
+            return Err(format!("{id} is not a request that waits in the intake"));
+        }
+        let Some(asked) = next.todos[i].requested_by.as_mut().filter(|asked| !asked.account.is_empty()) else {
+            return Err(format!("nobody knows which account wrote {id}"));
+        };
+        asked.by_rule = true;
+        next.set_status(i, Status::Backlog, None, by, now);
+        record(&mut next.todos[i], by, now, LogKind::History, "accepted by the rule of the factory file; no person looked at it".into());
+        out.events.push(next.event("todo.accepted", i, by, json!({ "from": Status::Proposed.word(), "to": Status::Backlog.word() })));
+        out.message = format!("{id}: accepted by the rule of the factory file.");
+        out.changed.push(id.clone());
+        for other in same {
+            let at = next.index(other)?;
+            let from = next.todos[at].status;
+            if at == i || from != Status::Proposed {
+                return Err(format!("{other} does not wait in the intake"));
+            }
+            next.todos[at].relations.truncate(MAX_RELATIONS - 1);
+            next.todos[at].relations.push(Relation { kind: RelKind::DuplicateOf, id: id.clone() });
+            next.set_status(at, Status::Canceled, Some(Resolution::Duplicate), by, now);
+            record(&mut next.todos[at], by, now, LogKind::History, format!("the same message as {id}, which the rule of the factory file accepted"));
+            let mut event = next.status_event(at, from, by);
+            event.data["resolution"] = Resolution::Duplicate.word().into();
+            out.events.push(event);
+            out.changed.push(next.todos[at].id.clone());
+        }
+        next.touched(&mut out, now);
+        *self = next;
+        Ok(out)
+    }
+
     /// Adds checked proofs to a todo; one it has already is replaced.
     pub(super) fn keep_proofs(&mut self, i: usize, proofs: Vec<Proof>, actor: &Actor, now: u64) -> Result<(), String> {
         for proof in proofs {

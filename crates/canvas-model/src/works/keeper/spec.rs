@@ -45,6 +45,9 @@ data! {
         /// Chat (small letters) → the accounts there that are the person who
         /// owns the factory: exact ids, never names. Default: nobody.
         pub owners: BTreeMap<String, Vec<String>>,
+        /// Those of [`EngineSpec::owners`] whose messages the service accepts
+        /// at once (`accept: at-once`). Default: nobody's.
+        pub at_once: BTreeMap<String, Vec<String>>,
     }
 
     /// So many runs at a time in all its stages together, whatever the mix.
