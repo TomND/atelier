@@ -366,9 +366,13 @@ impl Rules {
         self.window.yes(json!({ "op": "control", "factory": self.room.key(NAME), "act": { "do": "resume" } }));
         // It ends each time: after three starts in an hour the person hears it.
         let wrong = |rules: &Rules| rules.window.page.factories.iter().flat_map(|one| &one.wrong).find(|one| one.id.contains("helper:preview")).map(|one| one.text.clone());
-        let kill = || pids().into_iter().for_each(|pid| drop(process::process_start_ms(pid).map(|started| process::kill_started(pid, started))));
+        // Each one is ended only one time: later its number can be of another program.
+        let ended = std::cell::Cell::new(0);
         let why = self.until("the alert", |rules| {
-            kill();
+            for pid in pids().into_iter().skip(ended.get()) {
+                ended.set(ended.get() + 1);
+                process::process_start_ms(pid).map(|started| process::kill_started(pid, started));
+            }
             wrong(rules)
         });
         // The first one was no longer in this hour.
