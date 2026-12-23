@@ -1616,6 +1616,11 @@ stop` it does not.
   programs that it started. A program outside the run is not seen, such as an editor
   that was open before or a build on a server: where an agent waits for one, set
   `quiet` longer than the longest wait (`quiet: 2h`).
+- **Variables of each run**: `env:` at the top of the file is for all runs (agents,
+  the programs of loops, the `commands` of a stage); an agent's own `env:` wins for the
+  same name. It is part of your approval and is no place for a secret. With it a
+  factory can also give git a setting: `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0` and
+  `GIT_CONFIG_VALUE_0`. Guards, meters and `helpers` are no runs and do not get it.
 - **Work that repeats**: a run that makes the same call with the same result 12
   times in a row (also a cycle of 2 to 4 calls), and goes on with it for a minute,
   ends as "no progress" with that line, and its step is tried again.

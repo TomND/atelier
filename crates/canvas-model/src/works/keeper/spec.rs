@@ -54,6 +54,8 @@ data! {
         pub emergency: Option<Program>,
         /// Names of programs that a clean-up leaves alone.
         pub never_stop: Vec<String>,
+        /// Variables of each run, agent or program; an agent's own value wins.
+        pub env: BTreeMap<String, String>,
         /// Starts of runs with an agent program, in all.
         pub starts: StartLimits,
         /// One limit for several stages.

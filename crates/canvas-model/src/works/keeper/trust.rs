@@ -200,6 +200,9 @@ pub fn parts(file: &EngineFile, hashes: &BTreeMap<String, String>) -> Vec<TrustP
     let starts = file.more.starts;
     let whole = [("starts_per_hour", starts.per_hour.to_string()), ("starts_per_day", starts.per_day.to_string()), ("folders", list(&file.more.folders)), ("never_stop", list(&file.more.never_stop)), ("status", word(file.base.status.as_deref().unwrap_or_default())), ("send", list(&file.base.brief.send))];
     let mut whole = whole.map(|(key, value)| format!("{key} {value}")).to_vec();
+    if !file.more.env.is_empty() {
+        whole.push(format!("env {}", map(&file.more.env)));
+    }
     // Only when the file says another number: an approval from before stays.
     if file.more.planner.steps != PlannerSpec::default().steps {
         whole.push(format!("plan_steps {}", file.more.planner.steps));
@@ -499,6 +502,7 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, hashes: &BTreeM
     (starts.per_hour, starts.per_day) = (starts.per_hour.min(old.more.starts.per_hour), starts.per_day.min(old.more.starts.per_day));
     file.more.planner.steps = file.more.planner.steps.min(old.more.planner.steps);
     file.more.never_stop = old.more.never_stop.clone();
+    file.more.env = old.more.env.clone();
     file.more.keep = old.more.keep;
     // One less counts at once, a new one only after the approval.
     file.more.owners.retain(|chat, ids| {
@@ -831,6 +835,17 @@ mod tests {
         let is = |live: &EngineFile, approved: &EngineFile| effective(live, Some(&approve(approved)), &BTreeMap::new()).file.more.features_round;
         assert_eq!([is(&round, &round), is(&round, &ask), is(&ask, &round)], [true, false, false]);
         assert!(effective(&round, Some(&approve(&ask)), &BTreeMap::new()).difference.is_some_and(|(_, lines)| lines.iter().any(|l| l.contains("new_features"))));
+    }
+
+    #[test]
+    fn a_variable_of_each_run_counts_only_after_the_approval_and_so_does_its_end() {
+        let (without, with) = (file("name: Todo bot\n"), file("name: Todo bot\nenv: { LANG: C }\n"));
+        let none = BTreeMap::new();
+        assert!(difference(&parts(&without, &none), &parts(&with, &none)).iter().any(|line| line.contains("LANG")));
+        for (old, live) in [(&without, &with), (&with, &without)] {
+            let now = effective(live, Some(&approve(old)), &none);
+            assert!(now.file.more.env == old.more.env && now.difference.is_some());
+        }
     }
 
     #[test]

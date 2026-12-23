@@ -6,6 +6,7 @@
 //! conversation id in the form of the agent program. Titles, texts and reasons
 //! go into `prompt.md` and `task.json`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use canvas_common::protocol::AgentLaunch;
@@ -213,7 +214,7 @@ pub fn build(ctx: &RunCtx) -> Result<RunSpec, String> {
         spec.program = text(&std::env::current_exe().map_err(|e| format!("Atelier does not find itself: {e}"))?)?;
         spec.args = vec!["factory".into(), "commands".into()];
         spec.cwd = text(ctx.folder)?;
-        spec.env.extend(quiet(&[]));
+        spec.env.extend(variables(ctx, &BTreeMap::new()));
         spec.limit_ms = ctx.stage.map_or(0, |stage| ctx.file.stage_limit_ms(stage));
     } else if ctx.program.is_none() || asked.is_some() {
         let name = asked.or(ctx.agent).ok_or("The run has no agent and no program.")?;
@@ -228,7 +229,7 @@ pub fn build(ctx: &RunCtx) -> Result<RunSpec, String> {
         (spec.program, spec.args) = program_run(ctx, &program.program)?;
         spec.plain_loop = ctx.role == Role::Loop;
         spec.cwd = text(ctx.folder)?;
-        spec.env.extend(quiet(&[]));
+        spec.env.extend(variables(ctx, &BTreeMap::new()));
         spec.limit_ms = match program.limit_ms {
             0 => ctx.loop_id.map_or(LOOP_LIMIT_MS, |id| ctx.file.loop_limit_ms(id)),
             limit => limit,
@@ -264,8 +265,11 @@ fn is_id(text: &str) -> bool {
     !text.is_empty() && text.len() <= 80 && text.starts_with(|c: char| c.is_ascii_alphanumeric()) && text.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c))
 }
 
-fn quiet(set: &[&str]) -> Vec<(String, String)> {
-    QUIET.iter().filter(|(name, _)| !set.iter().any(|set| set.eq_ignore_ascii_case(name))).map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect()
+/// Those of Atelier, then those of the file for each run, then the agent's:
+/// each name one time, with its last value (Windows does not know its case).
+fn variables(ctx: &RunCtx, own: &BTreeMap<String, String>) -> Vec<(String, String)> {
+    let all: Vec<(String, String)> = QUIET.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).chain(ctx.file.more.env.clone()).chain(own.clone()).collect();
+    all.iter().enumerate().filter(|(n, (name, _))| !all[n + 1..].iter().any(|(later, _)| later.eq_ignore_ascii_case(name))).map(|(_, one)| one.clone()).collect()
 }
 
 fn agent_run(ctx: &RunCtx, name: &str, agent: &AgentSpec, spec: &mut RunSpec) -> Result<(), String> {
@@ -310,9 +314,7 @@ fn agent_run(ctx: &RunCtx, name: &str, agent: &AgentSpec, spec: &mut RunSpec) ->
         spec.stdin = Some(spawn::PROMPT.to_owned());
     }
     spec.priority = more.priority;
-    let set: Vec<&str> = more.env.keys().map(String::as_str).collect();
-    spec.env.extend(quiet(&set));
-    spec.env.extend(more.env.iter().map(|(name, value)| (name.clone(), value.clone())));
+    spec.env.extend(variables(ctx, &more.env));
     spec.secrets = more.secrets.iter().map(|(variable, name)| (variable.clone(), name.clone())).collect();
     Ok(())
 }
@@ -673,6 +675,23 @@ mod tests {
         t.more().env = [("CI".to_owned(), "false".to_owned()), ("LANG".to_owned(), "C".to_owned())].into();
         let spec = t.build().unwrap();
         assert_eq!((env(&spec, "CI"), env(&spec, "LANG"), env(&spec, "NO_COLOR")), (Some("false"), Some("C"), Some("1")));
+    }
+
+    #[test]
+    fn a_variable_of_the_file_reaches_each_run_and_the_agents_own_wins() {
+        let set = |all: &[(&str, &str)]| all.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect();
+        let mut t = paint("claude");
+        t.file.more.env = set(&[("GIT_CONFIG_COUNT", "1"), ("LANG", "C"), ("CI", "2")]);
+        t.more().env = set(&[("LANG", "de")]);
+        let spec = t.build().unwrap();
+        assert_eq!(["GIT_CONFIG_COUNT", "LANG", "CI", "NO_COLOR"].map(|name| env(&spec, name)), [Some("1"), Some("de"), Some("2"), Some("1")]);
+        assert_eq!(spec.env.iter().filter(|(name, _)| name == "LANG").count(), 1);
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        let program = Program { program: vec![exe], limit_ms: 7 };
+        let spec = build(&RunCtx { agent: None, program: Some(&program), loop_id: Some("clean-up"), ..t.ctx() }).unwrap();
+        assert_eq!(["GIT_CONFIG_COUNT", "LANG", "CI"].map(|name| env(&spec, name)), [Some("1"), Some("C"), Some("2")]);
+        t.file.more.stages.entry("build".into()).or_default().commands = vec![program];
+        assert_eq!(env(&t.build().unwrap(), "GIT_CONFIG_COUNT"), Some("1"));
     }
 
     #[test]
