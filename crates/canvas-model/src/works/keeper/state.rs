@@ -8,6 +8,7 @@ use crate::todos::{Actor, TodoOp};
 use crate::works::{ControlAct, LoopAct, LoopRecord, LoopResult, NewAsk, QueueAct};
 
 use super::asks::{Asks, Taken};
+use super::checklist::CheckLine;
 use super::budget::{Fault, ProgramBudget, Sample};
 use super::guards::GuardRec;
 use super::lanes::{Learned, Seen, Thing};
@@ -196,6 +197,8 @@ data! {
         pub fast_times: Vec<(u64, u64)>,
         /// The last starts that count for the work mix: (when, kind).
         pub mix_starts: Vec<(u64, String)>,
+        /// Lines of the checklist that have their step ([`CheckLine::id`]).
+        pub listed: BTreeSet<String>,
     }
 
     pub struct RunRec {
@@ -340,6 +343,9 @@ data! {
         /// (0: none). New runs come after it, also when their folders and the
         /// state are lost.
         pub last_run: u64,
+        /// The lines of the checklist; `None`: there is none, or nobody can
+        /// read it now.
+        pub checklist: Option<Vec<CheckLine>>,
     }
 
     /// Something that somebody did in a window, with a command or a message.

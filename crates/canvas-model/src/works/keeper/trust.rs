@@ -112,24 +112,27 @@ fn candidates(command: &[String], cwd: &str) -> BTreeSet<String> {
 }
 
 /// Every command of the file: (what, field, command, folder).
-fn commands(file: &EngineFile) -> Vec<(String, &'static str, Vec<String>, String)> {
+fn commands(file: &EngineFile) -> Vec<(String, String, Vec<String>, String)> {
     let here = || ".".to_owned();
     let mut found = Vec::new();
     for (id, agent) in &file.base.agents {
-        found.push((format!("agent {id}"), "program", [std::slice::from_ref(&agent.program), &agent.args].concat(), agent.cwd.clone()));
+        found.push((format!("agent {id}"), "program".to_owned(), [std::slice::from_ref(&agent.program), &agent.args].concat(), agent.cwd.clone()));
     }
     for l in &file.base.loops {
         if let LoopRun::Program(program) = &l.run {
-            found.push((format!("loop {}", l.id), "program", program.clone(), here()));
+            found.push((format!("loop {}", l.id), "program".to_owned(), program.clone(), here()));
         }
     }
-    let mut small = |what: String, field: &'static str, program: Option<&Program>| {
+    let mut small = |what: String, field: &str, program: Option<&Program>| {
         if let Some(program) = program {
-            found.push((what, field, program.program.clone(), here()));
+            found.push((what, field.to_owned(), program.program.clone(), here()));
         }
     };
     for (id, stage) in &file.more.stages {
         small(format!("stage {id}"), "check", stage.check.as_ref());
+        for (n, command) in stage.commands.iter().enumerate() {
+            small(format!("stage {id}"), &format!("command_{}", n + 1), Some(command));
+        }
     }
     for (id, resource) in &file.more.resources {
         small(format!("resource {id}"), "ready", resource.ready.as_ref());
@@ -376,12 +379,17 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, hashes: &BTreeM
         };
     }
     for (id, stage) in &mut file.more.stages {
-        let before = old.more.stages.get(id).and_then(|s| s.check.clone());
-        let known = stage.check.is_none() || before.is_some();
-        stage.check = before.filter(|_| keep(format!("stage {id}"), true));
+        let before = old.more.stages.get(id).cloned().unwrap_or_default();
+        let (known, runs) = (stage.check.is_none() || before.check.is_some(), !stage.commands.is_empty());
+        let good = (before.check.is_some() || runs && !before.commands.is_empty()) && keep(format!("stage {id}"), true);
+        stage.check = before.check.filter(|_| good);
         if !known {
             keep(format!("the check program of stage {id}"), false);
         }
+        if runs && before.commands.is_empty() {
+            keep(format!("the commands of stage {id}"), false);
+        }
+        stage.commands = if runs && good { before.commands } else { Vec::new() };
     }
     for spec in &file.base.stages {
         // With more runs at a time it is not what was approved.
@@ -566,6 +574,26 @@ mod tests {
         assert!(!without(&more.file) && more.difference.is_some());
         assert!(!without(&effective(&old, Some(&approve(&new)), &BTreeMap::new()).file));
         assert_eq!(print(&old), print(&text(", places: true", 1)), "an approval from before stays");
+    }
+
+    #[test]
+    fn each_command_is_a_part_of_the_approval() {
+        let text = |stage: &str| file(&format!("name: A\nagents: {{ w: {{ program: claude }} }}\nstages:\n  - {{ id: write, agent: w }}\n  - {{ id: look, checks: write, {stage} }}\n"));
+        let (agent, old) = (text("agent: w"), text("commands: [[cargo, test], [python, tools/look.py]]"));
+        assert!(named_files(&old).contains(&"tools/look.py".to_owned()));
+        let programs = |now: &Effective| now.file.more.stages["look"].commands.iter().map(|c| c.program.join(" ")).collect::<Vec<_>>();
+        for (new, line) in [("commands: [[cargo, test], [python, tools/other.py]]", "command_2"), ("commands: [[cargo, test]]", "command_2"), ("commands: [[python, tools/look.py], [cargo, test]]", "command_1")] {
+            let now = effective(&text(new), Some(&approve(&old)), &BTreeMap::new());
+            assert_eq!(programs(&now), ["cargo test", "python tools/look.py"], "the approved ones run");
+            assert!(now.difference.clone().unwrap().1.iter().any(|l| l.contains(line)), "{now:?}");
+        }
+        // Commands in place of an agent: they wait, and nothing runs there.
+        let now = effective(&old, Some(&approve(&agent)), &BTreeMap::new());
+        assert!(programs(&now).is_empty() && now.waits.iter().any(|w| w.contains("the commands of stage look")), "{:?}", now.waits);
+        // Another script under an approved command.
+        let now = effective(&old, Some(&approve_with(&old, &hashes("tools/look.py", "aa"))), &hashes("tools/look.py", "bb"));
+        assert!(programs(&now).is_empty() && now.waits == ["stage look: tools/look.py changed"], "{:?}", now.waits);
+        assert!(programs(&effective(&old, None, &BTreeMap::new())).is_empty());
     }
 
     #[test]

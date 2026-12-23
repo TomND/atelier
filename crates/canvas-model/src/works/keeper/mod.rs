@@ -12,6 +12,7 @@ mod acts;
 pub mod asks;
 pub mod brief;
 pub mod budget;
+pub mod checklist;
 pub mod decide;
 mod ends;
 pub mod fast;

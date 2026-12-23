@@ -373,6 +373,10 @@ pub struct Chosen {
 /// `None`: the agent is not in the approved file.
 pub fn chosen(settings: &StepSettings, stage: &str, file: &EngineFile, modes: &BTreeMap<String, ModeSpec>) -> Option<Chosen> {
     let spec = file.stage(stage)?;
+    if file.runs_commands(stage) {
+        // Whatever agent the step names: the file's own programs run.
+        return Some(Chosen { limit_ms: settings.limit_ms.unwrap_or_else(|| file.stage_limit_ms(stage)), ..Chosen::default() });
+    }
     // An agent that is not in the file any more does not hold the step.
     let agent = settings.agent.clone().filter(|a| file.base.agents.contains_key(a)).unwrap_or_else(|| spec.agent.clone());
     let base = file.base.agents.get(&agent)?;
@@ -495,7 +499,7 @@ pub fn waits(item: &WorkItem, rec: &ItemRec, file: &EngineFile, view: &QueueView
         return Waits::Role(role.clone());
     }
     let Some(chosen) = chosen(&rec.settings, &rec.stage, file, &view.modes) else {
-        return Waits::NotApproved(file.stage(&rec.stage).map_or_else(|| "its stage".into(), |s| format!("the agent {}", s.agent)));
+        return Waits::NotApproved(file.stage(&rec.stage).map_or_else(|| "its stage".into(), |s| if s.agent.is_empty() { "what its stage runs".into() } else { format!("the agent {}", s.agent) }));
     };
     if let Some(why) = &view.paused {
         return Waits::Paused(why.clone());

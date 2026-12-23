@@ -156,7 +156,18 @@ pub fn build(ctx: &RunCtx) -> Result<RunSpec, String> {
     spec.env = ids(ctx, id);
     let stage = ctx.stage.and_then(|stage| ctx.file.more.stages.get(stage));
     let asked = ctx.settings.agent.as_deref();
-    if ctx.program.is_none() || asked.is_some() {
+    if let Some(stage) = stage.filter(|stage| ctx.loop_id.is_none() && !stage.commands.is_empty()) {
+        // Whatever agent the step names: these are the approved programs.
+        for command in &stage.commands {
+            let (program, args) = program_run(ctx, &command.program)?;
+            spec.commands.push([vec![program], args].concat());
+        }
+        spec.program = text(&std::env::current_exe().map_err(|e| format!("Atelier does not find itself: {e}"))?)?;
+        spec.args = vec!["factory".into(), "commands".into()];
+        spec.cwd = text(ctx.folder)?;
+        spec.env.extend(quiet(&[]));
+        spec.limit_ms = ctx.stage.map_or(0, |stage| ctx.file.stage_limit_ms(stage));
+    } else if ctx.program.is_none() || asked.is_some() {
         let name = asked.or(ctx.agent).ok_or("The run has no agent and no program.")?;
         let agent = ctx.file.base.agents.get(name).ok_or_else(|| format!("The agent {:?} is not in the file.", short(name)))?;
         agent_run(ctx, name, agent, &mut spec)?;
@@ -536,6 +547,23 @@ mod tests {
             assert!(!spec.env.iter().any(|(n, _)| n.trim_start_matches('-') == name), "{name} stays");
         }
         assert!(env(&spec, "PATH").unwrap().contains("cli"));
+    }
+
+    #[test]
+    fn a_stage_with_commands_starts_atelier_with_the_approved_programs() {
+        let mut t = paint("claude");
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        let commands = vec![Program { program: vec![exe.clone(), "a b".into(), "{run}".into()], limit_ms: 0 }, Program { program: vec![exe.clone()], limit_ms: 0 }];
+        t.file.more.stages.insert("build".into(), StageMore { commands, ..StageMore::default() });
+        t.settings.agent = Some("builder".into());
+        let spec = t.build().unwrap();
+        assert_eq!((spec.program.as_str(), spec.args.as_slice()), (exe.as_str(), ["factory".to_owned(), "commands".to_owned()].as_slice()));
+        assert_eq!(spec.commands[0][1], "a b");
+        assert!(!spec.commands[0][2].contains('{') && spec.commands[1].len() == 1, "{:?}", spec.commands);
+        assert_eq!(env(&spec, ENV_RUN_DIR), Some(t.dir.to_string_lossy().as_ref()));
+        assert!(spec.conversation.is_none());
+        t.file.more.stages.get_mut("build").unwrap().commands[1].program = vec!["no-such-program-here".into()];
+        assert!(t.build().unwrap_err().contains("no-such-program-here"));
     }
 
     #[test]

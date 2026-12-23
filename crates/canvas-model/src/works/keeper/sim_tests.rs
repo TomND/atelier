@@ -1870,3 +1870,25 @@ fn words_of_a_person_end_an_earlier_yes() {
     s.wait(MIN);
     assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
 }
+
+#[test]
+fn a_program_stage_uses_no_agent_and_no_budget() {
+    let mut s = sim().stage("build", 1).check("tests", "build").step("A");
+    s.facts.file.base.stages[1].agent.clear();
+    s.stage_more("tests").commands = vec![super::spec::Program { program: vec!["cargo".into(), "test".into()], limit_ms: 0 }];
+    s.play(Outcome::Good);
+    // The agent program rests: its limit is no matter for the commands.
+    s.state.budgets.entry("claude".into()).or_default().hit(&Fault::Limit { resets_ms: Some(s.clock.wall_ms + 5 * HOUR) }, &s.clock);
+    let run = s.start();
+    assert_eq!((run.role, run.stage.as_str(), run.program.as_str(), run.agent.as_str()), (Role::Checker, "tests", "", ""));
+    // The commands fail: the work goes back to its maker, with their words.
+    s.end(&run.id, Outcome::Good, Some(Report { result: Word::Done, verdict: Some(false), line: "the command 1 of 1 ended with 1".into(), ..Report::default() }));
+    s.tick();
+    assert_eq!((s.state.items["A"].stage.as_str(), s.state.items["A"].tries), ("build", 1));
+    // Without approved commands nothing runs there, and it says so.
+    s.at_stage("A", "tests");
+    s.stage_more("tests").commands.clear();
+    s.state.budgets.clear();
+    s.tick();
+    assert_eq!(s.waits("A"), "what its stage runs is not approved");
+}

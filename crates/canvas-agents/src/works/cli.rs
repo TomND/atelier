@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
-use super::{helpers, secrets, stop};
+use super::{commands, helpers, secrets, stop};
 use crate::prs_cli;
 
 const USAGE: &str = "usage: atelier factory status (--format json) · factory request TEXT · factory pause | stop · factory hold TODO WHY (each with --factory NAME when there is more than one) · factory stop --emergency [FACTORY] · factory export FILE · factory replay FILE [PAIR_SECONDS] (--format json) · factory helper PID · factory secret set NAME (the value on standard input)";
@@ -28,6 +28,11 @@ pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String
         ["helper", pid] => {
             let dir = std::env::var_os(super::args::ENV_RUN_DIR).context("only a worker of a factory can name a helper")?;
             helpers::add(Path::new(&dir), pid.parse().context("a helper is a process number")?).map_err(anyhow::Error::msg)
+        }
+        // What the runner starts for a stage with `commands`.
+        ["commands"] => {
+            let dir = std::env::var_os(super::args::ENV_RUN_DIR).context("only a run of a factory has commands")?;
+            commands::run(Path::new(&dir)).map_err(anyhow::Error::msg)
         }
         ["secret", "set", name] => {
             let mut value = String::new();

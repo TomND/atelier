@@ -170,6 +170,7 @@ pub fn prompt(ctx: &PromptCtx) -> Result<String, String> {
         return Ok(format!("{}\n\n## Your report\n\n{}\n", again.words(), contract(ctx.role, ctx.run, ctx.plan_steps)));
     }
     let item = ctx.item;
+    let ctx = &PromptCtx { outside: ctx.outside || super::checklist::is_step(item), again: ctx.again.clone(), ..*ctx };
     // The mark is random, and still: nothing in the text can close the block.
     let block = |about: &str, text: String| {
         let text = if ctx.mark.is_empty() { text } else { text.replace(ctx.mark, "(mark)") };
