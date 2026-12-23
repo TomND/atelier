@@ -425,7 +425,8 @@ pub enum TodoOp {
     },
     /// *Good* for many finished todos ([`GOOD_MANY`] at most), as one act of a
     /// person in a window. Each one is judged alone and only as the person saw
-    /// it; the message names those that stay.
+    /// it; the message names those that stay. All its verdicts have the same
+    /// time (`Verdict::ms`): so they are known as one answer.
     GoodMany {
         todos: Vec<Seen>,
     },

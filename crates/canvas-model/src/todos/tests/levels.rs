@@ -289,6 +289,8 @@ fn one_good_for_many_is_only_for_what_the_person_saw() {
     for n in [1, 2] {
         assert!(book.todo(&id(n)).unwrap().log.iter().any(|l| l.text == "verdict: good"), "its own history");
     }
+    let ms = |n| book.todo(&id(n)).unwrap().verdict.as_ref().unwrap().ms;
+    assert_eq!(ms(1), ms(2), "the mark of one answer: the Keeper counts them as one");
     // The same again finds nothing, and changes nothing.
     let before = book.clone();
     assert!(book.apply(op, &you(), &ctx()).unwrap_err().starts_with("Nothing was changed."));
