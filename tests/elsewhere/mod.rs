@@ -164,7 +164,7 @@ impl Yard {
 
     /// The titles on `trunk`, one for each merge, and the steps that used the approval.
     fn merges(&self, room: &Room) -> (Vec<String>, BTreeSet<String>) {
-        let merged = git(&self.store, &["log", "--merges", "--format=%s", "trunk"]).lines().map(str::to_owned).collect();
+        let merged = git(&self.store, &["log", "--merges", "--format=%s", "trunk"]).lines().filter(|line| line.starts_with("Merge ")).map(str::to_owned).collect();
         let log = std::fs::read_to_string(dir(&room.instance.home, &room.key(NAME)).join("standing.log")).unwrap_or_default();
         let used = log.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).filter(|line| line["outcome"] == true).map(|line| line["item"].as_str().unwrap().to_owned()).collect();
         (merged, used)

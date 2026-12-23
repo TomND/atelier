@@ -64,7 +64,8 @@ const CORRECTED: [(&str, Again); 4] = [("the steps of a plan are lost when anoth
 
 /// Lines of "went wrong" that are true: what the month itself does causes
 /// them. (part of the text, the event that must be there, why)
-const CAUSED: [(&str, &str, &str); 11] = [
+const CAUSED: [(&str, &str, &str); 12] = [
+    ("the work was checked and is not right: the second wall is not painted", "reviews", "a review sends work back each day"),
     ("is not known, so it did not pass", "forge down", "the forge could not be asked"),
     ("no scheduler that Atelier can use", "always", "the test forbids the scheduler of the computer"),
     ("did not run when it should", "always", "the clock jumps some hours for each part of a day, as in a sleep"),
@@ -1003,6 +1004,9 @@ fn life(days: usize, hard: bool) {
         let file = room.folder("todo-bot").join("requests.md");
         std::fs::write(&file, format!("{}- [ ] {line}\n", std::fs::read_to_string(&file).unwrap_or_default())).unwrap();
         let (mut rounds, mut killed) = (0, !hard);
+        if yard.is_some() {
+            seen.events.insert("reviews", day);
+        }
         if yard.as_ref().is_some_and(|yard| yard.tell(&mut window, day)) {
             seen.events.insert("forge down", day);
         }
