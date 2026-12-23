@@ -3,7 +3,7 @@
  ◆ Atelier   ◫  ✎  ☑  ◈    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   ?   ⏻ Quit                3 sessions
     ☑ TASKS                      │▌1  2  3  4 Sources 1                 │┌─────────────────────────────────────────────┐
 ▌☑  / filter        all types ▾  │                                      ││ ▦ Canvas App · WI   ≡                       │
-                                 │  Team chat ✓ up to date · github · … ││ 1 of 6 done · ⚑ 1 blocked                   │
+                                 │  Team chat ✓ connected · chat        ││ 1 of 6 done · ⚑ 1 blocked                   │
  ◷  NEEDS YOU 3                  │    no message came yet               ││ Groups   Canvas project                     │
      ◇ WI-006 Show tod… proposed │     Accounts and test…   Sort: off   ││ Agents   add todos directly                 │
  ⧉   ◇ DEC-007 Cache d… proposed │                                      ││ Proposed 1                                  │
@@ -13,11 +13,11 @@
  ✦   ✱ DEC-003 ╭─ Chat: Team chat ──────────────────────────────────────────────────────────────────────╮              │
      ✚ DEC-005 │                                                                                        │              │
  ◈   ¶ WI-004 D│  ✓ connected · no message came yet                                                     │              │
-               │  Its requests go to the board (it is gone) · factory Paint                             │              │
+               │  Its requests go to the board Canvas App · factory Paint                               │              │
  ⇄  CLAIMED BY │  The program that reads the chat hands each message over with this command:            │              │
      ◫ Build se│  atelier intake add --source "Team chat" --id MESSAGE-ID --person NAME --account ID    │gents · Inta… │
  ≡     ✚ WI-002│  --link URL --stdin                                                                    │ts tickets, … │
-     ◫ Review i│                                                                                        │check now     │
+     ◫ Review i│                                                                                        │a chat · che… │
  ✉     ✚ WI-003│  Your accounts in this chat (the id that the chat gives, not the name)                 │· sort        │
                │  4200                              [x] accept at once   ✓ counts                       │et · its new… │
     BOARDS 2   │  7700                              [ ] accept at once   ◆ after your approval          │              │
@@ -47,7 +47,7 @@ canvas none
 ╭─ Chat: Team chat ──────────────────────────────────────────────────────────────────────╮
 │                                                                                        │
 │  ✓ connected · no message came yet                                                     │
-│  Its requests go to the board (it is gone) · factory Paint                             │
+│  Its requests go to the board Canvas App · factory Paint                               │
 │  The program that reads the chat hands each message over with this command:            │
 │  atelier intake add --source "Team chat" --id MESSAGE-ID --person NAME --account ID    │
 │  --link URL --stdin                                                                    │
