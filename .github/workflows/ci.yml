@@ -486,7 +486,8 @@ jobs:
           ATELIER_SECRETS: file
           CARGO_PROFILE_DEV_OPT_LEVEL: "1"
           RUST_BACKTRACE: "1"
-        run: cargo test --no-default-features --test works_long ${{ matrix.life }} -- --ignored --nocapture
+        shell: bash
+        run: bash tools/named-test.sh --no-default-features --test works_long ${{ matrix.life }} -- --ignored --nocapture
 
   linux:
     needs: ghostty-linux
@@ -530,7 +531,7 @@ jobs:
       - name: Secret Service backend
         run: |
           dbus-run-session -- sh -c 'printf runner | gnome-keyring-daemon --unlock --components=secrets >/dev/null &&
-            ATELIER_SECRET_SERVICE_TESTS=1 cargo test -p canvas-sys --lib secret -- --nocapture'
+            ATELIER_SECRET_SERVICE_TESTS=1 bash tools/named-test.sh -p canvas-sys --lib secret -- --nocapture'
       - name: alacritty-only build (no Zig)
         if: ${{ !cancelled() }}
         run: cargo build --no-default-features

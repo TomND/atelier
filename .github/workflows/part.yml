@@ -126,7 +126,8 @@ jobs:
         run: cargo build --release
       # How often it fails; the last step says whether it is good.
       - name: what a service hears
-        run: cargo test --test upgrade -- --include-ignored --nocapture --test-threads=1
+        shell: bash
+        run: bash tools/named-test.sh --test upgrade -- --include-ignored --nocapture --test-threads=1
       - name: thirty upgrades of the TUI
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: target\release\atelier.exe selftest upgrade --times 30
@@ -278,7 +279,8 @@ jobs:
           # Empty: all days.
           LONG_DAYS: ${{ !contains(github.event.head_commit.message, '[month]') && '1' || '' }}
           RUST_BACKTRACE: "1"
-        run: cargo test --no-default-features --test works_long ${{ matrix.life }} -- --ignored --nocapture
+        shell: bash
+        run: bash tools/named-test.sh --no-default-features --test works_long ${{ matrix.life }} -- --ignored --nocapture
 
   first-connection:
     if: contains(github.event.head_commit.message, '[first]')
