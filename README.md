@@ -1458,9 +1458,10 @@ stop` it does not.
 - **Many finished results**: *All of these N are good* accepts what shows in *Needs
   you* or in a round, after one question with the number and the first titles. A
   filter (`F`) says which ones show. A result that changed after you saw it stays
-  open, and *Not right* is for one at a time. Work of which only the worker says
-  that a user sees nothing is one closed line, *Nothing visible, says the worker*,
-  with its own *All of these N are good*. *Needs you* does not count it.
+  open, and so does one about which a question came meanwhile. *Not right* is for
+  one at a time. Work of which only the worker says that a user sees nothing is one
+  closed line, *Nothing visible, says the worker*, with its own *All of these N are
+  good*. *Needs you* does not count it.
 - **Tell the factory** (`/`, the last line): *Do it now* goes before all other work;
   Tab changes that to *Task*, which waits its turn, *Question* or *Rule*. One run
   that can only read answers a question; the answer comes to its line and into the
@@ -1992,7 +1993,7 @@ atelier bench [--terminals N] [--seconds S] [--json FILE]
 atelier bench --client gui     the GPU client's latency, frame cost, idle CPU, memory, first paint
 atelier selftest               end-to-end UI test in a hidden console (demo shells only; its
                                       last step, a box on a VM, uses local sandboxes, never a cloud)
-atelier selftest --client gui  the same 49 steps against the GPU client (over its test hooks)
+atelier selftest --client gui  the same 50 steps against the GPU client (over its test hooks)
 atelier selftest --client gui --parity
                                       one GUI check per row of the parity matrix (docs/PARITY.md)
 atelier kitty-demo             print a small test image (iTerm2 inline image; the GPU client shows it)
