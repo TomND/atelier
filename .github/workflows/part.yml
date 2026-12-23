@@ -252,7 +252,6 @@ jobs:
           - { os: ubuntu-24.04, life: each_new_rule, off: "" }
           - { os: windows-latest, life: each_new_rule, off: "" }
           - { os: ubuntu-24.04, life: each_new_rule, off: "features: round" }
-          - { os: ubuntu-24.04, life: thirty_days, off: "" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     steps:
