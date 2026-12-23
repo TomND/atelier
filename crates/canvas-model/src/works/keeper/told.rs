@@ -213,7 +213,7 @@ pub fn prompt(rules: &[(String, String)], open: &str, questions: &[&Told], run: 
 #[cfg(test)]
 mod tests {
     use super::super::sim::{Sim, sim};
-    use super::super::state::Role;
+    use super::super::state::{Role, Stop};
     use super::super::{HOUR, MIN, SECOND};
     use super::*;
     use crate::works::ControlAct;
@@ -277,6 +277,16 @@ mod tests {
         s.end(&run.id, Outcome::Good, Some(said(serde_json::json!([{ "question": "t1", "text": "So." }]))));
         s.wait(5 * MIN);
         assert!(!only_answers(&s.start()), "the request is planned after it");
+    }
+
+    #[test]
+    fn a_stop_is_a_stop_for_questions_too() {
+        for stop in [Stop::Now, Stop::Emergency] {
+            let mut s = asked("Why?");
+            s.facts.stop = stop;
+            s.wait(5 * MIN);
+            assert!(s.active().is_empty() && told(&s).due(), "{stop:?}");
+        }
     }
 
     #[test]

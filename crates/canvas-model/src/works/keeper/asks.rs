@@ -466,6 +466,15 @@ mod tests {
     }
 
     #[test]
+    fn only_the_keeper_offers_always() {
+        let mut asks = Asks::default();
+        for (by, offered) in [(Actor::bot(super::super::KEEPER), true), (Actor::agent("s1", ""), false), (Actor::human(), false), (Actor::bot("links"), false)] {
+            let id = asks.add(NewAsk { always: Some(publish("site")), ..new("", &format!("For {}?", by.label())) }, &by, &at(NOW)).unwrap();
+            assert_eq!(asks.get(&id).unwrap().new.always.is_some(), offered, "{by:?}");
+        }
+    }
+
+    #[test]
     fn a_default_is_taken_only_when_all_conditions_are_true() {
         assert!(ok().taken());
         for (why, case) in [
