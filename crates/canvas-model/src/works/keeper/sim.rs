@@ -369,8 +369,8 @@ impl Sim {
                     let item = self.add(&id, class);
                     (item.title, item.parent, item.made_by, item.needs) = (step.title.clone(), Some(step.parent.clone()).filter(|p| !p.is_empty()), format!("{key}#{}", n + 1), needs);
                     item.goal = parent.as_ref().and_then(|p| if p.level == Level::Goal { Some(p.id.clone()) } else { p.goal.clone() });
-                    (item.owner, item.kind) = (parent.is_some_and(|p| p.owner && p.class != ItemClass::Goal), step.kind.clone());
-                    item.wanted = item.owner && parent.is_some_and(|p| p.wanted);
+                    (item.owner, item.kind) = (parent.as_ref().is_some_and(|p| p.owner && p.class != ItemClass::Goal), step.kind.clone());
+                    item.wanted = item.owner && parent.as_ref().is_some_and(|p| p.wanted);
                 }
             }
             What::StandingLog(line) => {
