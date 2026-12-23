@@ -1689,6 +1689,30 @@ fn a_question_after_an_answer_to_an_older_one_says_why_it_comes() {
 }
 
 #[test]
+fn an_answer_to_only_the_older_question_claims_no_yes() {
+    let thing = |head: &str| Thing { pulls: [("octo/paint#2".to_owned(), head.to_owned())].into(), target: "main".into(), ..Thing::default() };
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.publishes = true;
+    s.item("A").thing = thing("c1");
+    s.wait(MIN);
+    s.item("A").thing = thing("c2");
+    s.wait(MIN);
+    s.facts.asks.list[0].withdrawn = false;
+    // The older one is the first open one.
+    s.answer(Some(0), "");
+    s.wait(MIN);
+    assert!(s.state.items["A"].yes.is_none() && s.state.items["A"].changed != super::acts::OLDER_ANSWER);
+    // The open question, and the next one, which has a cause of its own.
+    for head in ["c2", "c3"] {
+        s.item("A").thing = thing(head);
+        s.wait(MIN);
+        assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0), "{head}");
+        let reason = &s.facts.asks.list.last().unwrap().new.reason;
+        assert!(reason.starts_with("Since the last question: ") && !reason.contains("You said yes before") && !reason.contains(super::acts::OLDER_ANSWER), "{head}: {reason}");
+    }
+}
+
+#[test]
 fn an_answer_is_only_for_what_its_question_was_about() {
     let thing = |head: &str| Thing { pulls: [("octo/paint#2".to_owned(), head.to_owned())].into(), target: "main".into(), ..Thing::default() };
     // (what was known when it was asked, and what is there when the answer is
