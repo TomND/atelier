@@ -135,12 +135,16 @@ fn plan(known: &Path, text: &str, merge: bool, trunk: bool) -> Result<Value> {
     let mut steps: Vec<Value> = Vec::new();
     for open in text.lines().filter_map(|line| serde_json::from_str::<Value>(line.strip_prefix("- ")?).ok()) {
         let (Some(id), Some(level)) = (open["id"].as_str(), open["level"].as_str()) else { continue };
-        if !matches!(level, "goal" | "request") || open["in_review"] == true || open["open_steps"].as_u64().unwrap_or_default() > 0 || planned.lines().any(|line| line == id) || steps.len() + 1 + usize::from(merge) > 12 {
+        if !matches!(level, "goal" | "request") || open["in_review"] == true || open["open_steps"].as_u64().unwrap_or_default() > 0 || planned.lines().any(|line| line == id) {
             continue;
         }
         let title = open["title"].as_str().unwrap_or_default();
         // The only step of a request is judged with it, one of two steps is not.
         let parts = if title.ends_with("in two parts") { vec![format!("{title}: one"), format!("{title}: two")] } else { vec![title.to_owned()] };
+        // All steps of a request or none: the service leaves out what is too much.
+        if steps.len() + parts.len() + usize::from(merge) > 12 {
+            continue;
+        }
         let first = steps.len() + 1;
         for part in parts {
             // With pull requests the second part goes on from the first one.

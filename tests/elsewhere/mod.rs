@@ -175,6 +175,9 @@ impl Yard {
         let pulls = self.fixtures();
         let text = format!("    elsewhere: {} pull requests, {} merges on trunk, {} on the approval, {} were a question before their check passed", pulls.len(), merged.len(), used.len(), waited.len());
         println!("{text}");
+        // What went wrong in the stand-in itself: only the crash that a title asks for is meant.
+        let errors = std::fs::read_to_string(room.root.join("log").join("errors.log")).unwrap_or_default();
+        errors.lines().filter(|line| !line.ends_with("the first try breaks")).for_each(|line| println!("    the stand-in: {line}"));
         text
     }
 
