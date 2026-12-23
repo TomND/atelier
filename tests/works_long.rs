@@ -110,9 +110,11 @@ impl Seen {
     }
 }
 
+const AGAIN: &str = "Run this again? ";
+
 /// The step that a question wants to start, the first time or once more.
 fn start_of(question: &str) -> Option<&str> {
-    ["Start this? ", "Run this again? "].iter().find_map(|words| question.strip_prefix(words))
+    ["Start this? ", AGAIN].iter().find_map(|words| question.strip_prefix(words))
 }
 
 /// Reads what came, and answers as a person who is there.
@@ -189,11 +191,23 @@ fn work(window: &mut Window, seen: &mut Seen) {
                 NeedKind::Proposal => window.todo(json!({ "op": "accept", "id": need.todo })),
                 NeedKind::Review => window.todo(json!({ "op": "verdict", "id": need.todo, "verdict": "good" })),
                 _ if !need.choices.is_empty() => {
-                    let choice = need.choices.iter().position(|one| one == "Start it").unwrap_or(0);
+                    // A run without a result may be repeated; one that came to its end is done.
+                    let again = need.title.starts_with(AGAIN);
+                    let word = match (again, again && ["left no result that can be read", "was interrupted at"].iter().any(|words| need.reason.contains(words))) {
+                        (true, true) => "Run it again",
+                        (true, false) => "It is done",
+                        _ => "Start it",
+                    };
+                    if again {
+                        println!("    {:?}: {word:?}, because {:?}", need.title, need.reason);
+                    }
+                    let choice = need.choices.iter().position(|one| one == word);
+                    assert!(choice.is_some() || !again, "no {word:?} in {need:?}");
+                    let choice = choice.unwrap_or(0);
                     let (ok, message) = window.op(json!({ "op": "answer", "factory": factory.id, "need": need.id, "rev": need.rev, "choice": choice }));
                     if !ok {
                         eprintln!("    {}: {:?} was not answered: {message}", factory.group, need.title);
-                    } else if let Some(title) = start_of(&need.title) {
+                    } else if let Some(title) = start_of(&need.title).filter(|_| word != "It is done") {
                         seen.yeses.entry(title.to_owned()).or_default().insert(need.id.clone());
                     }
                 }
