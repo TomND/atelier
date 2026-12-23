@@ -8,7 +8,7 @@ use canvas_model::works::keeper::spec::Program;
 use canvas_model::works::keeper::state::{Facts, KeeperState, Role, RunRec};
 use canvas_model::works::keeper::talk::{PromptCtx, StepSettings, prompt};
 use canvas_model::works::keeper::file;
-use canvas_model::works::{LoopRun, Proof};
+use canvas_model::works::{ENV_TARGET, ENV_TARGET_HEAD, LoopRun, Proof};
 
 use super::args::{self, Resume, RunCtx};
 use super::engine::NotMade;
@@ -76,7 +76,14 @@ pub fn make(place: Place, dir: &Path, id: &str, state: &KeeperState, facts: &Fac
     let round = None;
     let is_item = matches!(rec.role, Role::Maker | Role::Checker);
     let ctx = RunCtx { home: place.home, key: place.key, dir, folder: place.folder, file: approved, role: rec.role, agent: Some(rec.agent.as_str()).filter(|agent| !agent.is_empty()), program: program.as_ref(), settings: &settings, stage, loop_id: rec.loop_id.as_deref(), item: is_item.then_some(&item), round, resume };
-    let spec = RunSpec { spends: rec.spends.clone(), ..args::build(&ctx).map_err(NotMade::Never)? };
+    let mut spec = RunSpec { spends: rec.spends.clone(), ..args::build(&ctx).map_err(NotMade::Never)? };
+    let target = target(rec, state, &item);
+    if !target.is_empty() {
+        let all = |part: fn(&(String, String)) -> &str| target.iter().map(part).collect::<Vec<_>>().join(" ");
+        for (name, value) in [(ENV_TARGET, all(|one| &one.0)), (ENV_TARGET_HEAD, all(|one| &one.1))] {
+            spec.env.extend(canvas_common::env::both(name, &value));
+        }
+    }
     if program.is_some() {
         return Ok(Made { spec, prompt: String::new(), item });
     }
@@ -90,8 +97,17 @@ pub fn make(place: Place, dir: &Path, id: &str, state: &KeeperState, facts: &Fac
     // A plan has the words of all todos in it.
     let outside = item.outside || rec.role == Role::Planner && facts.items.iter().any(|item| item.outside);
     let run = dir.to_string_lossy();
-    let prompt = prompt(&PromptCtx { template: template.as_deref(), rules: &rules, item: &item, stage: &rec.stage, role: rec.role, run: &run, again: rec.again.clone(), proof, outside, mark: &mark, questions: &questions, plan_steps: approved.more.planner.steps, shared: &approved.more.shared }).map_err(NotMade::Never)?;
+    let prompt = prompt(&PromptCtx { template: template.as_deref(), rules: &rules, item: &item, stage: &rec.stage, role: rec.role, run: &run, again: rec.again.clone(), proof, outside, mark: &mark, questions: &questions, plan_steps: approved.more.planner.steps, shared: &approved.more.shared, target: &target }).map_err(NotMade::Never)?;
     Ok(Made { spec, prompt, item })
+}
+
+/// The pull requests and commits that the yes, or the use of the standing
+/// approval, is for. The forge says them: another form is no name or commit.
+fn target(rec: &RunRec, state: &KeeperState, item: &WorkItem) -> Vec<(String, String)> {
+    let Some(known) = rec.item.as_ref().and_then(|id| state.items.get(id)).filter(|_| rec.role == Role::Maker && !rec.spends.is_empty()) else { return Vec::new() };
+    let thing = if rec.yes.is_some() && known.yes_thing.known() { &known.yes_thing } else { &item.thing };
+    let is = |text: &str, more: &str| !text.is_empty() && text.len() <= 200 && text.chars().all(|c| c.is_ascii_alphanumeric() || more.contains(c));
+    thing.pulls.iter().filter(|(name, head)| is(name, "-_./#") && is(head, "")).map(|(name, head)| (name.clone(), head.clone())).collect()
 }
 
 /// Writes the folder of a run. One that somebody has claimed is there already.
@@ -152,4 +168,27 @@ fn short(text: &str) -> String {
         short.push('…');
     }
     short
+}
+
+#[cfg(test)]
+mod tests {
+    use canvas_model::works::keeper::lanes::Thing;
+    use canvas_model::works::keeper::queue::ItemRec;
+
+    use super::*;
+
+    #[test]
+    fn a_run_that_acts_outside_has_the_commit_that_was_approved() {
+        let thing = |name: &str, head: &str| Thing { pulls: [(name.to_owned(), head.to_owned())].into(), ..Thing::default() };
+        let state = |yes: Thing| KeeperState { items: [("A".to_owned(), ItemRec { yes_thing: yes, ..ItemRec::default() })].into(), ..KeeperState::default() };
+        let run = RunRec { role: Role::Maker, item: Some("A".into()), yes: Some("merge".into()), spends: "A|k@1|build|0".into(), ..RunRec::default() };
+        let now = WorkItem { id: "A".into(), thing: thing("octo/paint#5", "c6"), ..WorkItem::default() };
+        assert_eq!(target(&run, &state(thing("octo/paint#5", "c5")), &now), [("octo/paint#5".to_owned(), "c5".to_owned())], "not that of now");
+        // A standing approval is for what the step has now.
+        assert_eq!(target(&RunRec { yes: None, ..run.clone() }, &state(Thing::default()), &now)[0].1, "c6");
+        assert!(target(&RunRec { spends: String::new(), ..run.clone() }, &state(thing("octo/paint#5", "c5")), &now).is_empty(), "it does not act outside");
+        for (name, head) in [("a b", "c5"), ("octo/paint#5", "c5; rm"), ("octo/paint#5", "")] {
+            assert!(target(&run, &state(thing(name, head)), &now).is_empty(), "{name} {head}");
+        }
+    }
 }
