@@ -14,6 +14,7 @@ pub mod brief;
 pub mod budget;
 pub mod decide;
 mod ends;
+pub mod fast;
 pub mod file;
 pub mod guards;
 pub mod lanes;

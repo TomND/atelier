@@ -48,6 +48,17 @@ data! {
         /// Those of [`EngineSpec::owners`] whose messages the service accepts
         /// at once (`accept: at-once`). Default: nobody's.
         pub at_once: BTreeMap<String, Vec<String>>,
+        /// `None`: small requests go the way of the others.
+        pub fast: Option<FastSpec>,
+    }
+
+    /// Small requests of the owner start a worker at once ([`super::fast`]).
+    pub struct FastSpec {
+        pub stage: String,
+        /// Of its run.
+        pub limit_ms: u64,
+        /// From the words of the owner to "ready for you".
+        pub target_ms: u64,
     }
 
     /// So many runs at a time in all its stages together, whatever the mix.

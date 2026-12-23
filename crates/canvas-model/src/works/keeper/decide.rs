@@ -145,6 +145,7 @@ impl<'a> Core<'a> {
         self.ends_of_runs();
         self.late_words();
         self.due_loops();
+        self.fast_lane();
         self.plan_reasons();
         if start {
             self.start_loops();
@@ -278,6 +279,9 @@ impl<'a> Core<'a> {
             if let Some(step) = planned {
                 (rec.settings, rec.hint, rec.not_before_ms) = (step.settings, step.hint, step.not_before_ms);
                 rec.suggested = step.lane;
+                if super::fast::is_step(item) {
+                    rec.stage = facts.file.more.fast.as_ref().map(|f| f.stage.clone()).unwrap_or_default();
+                }
             } else if let Some((_, known)) = closed {
                 // It begins again, with what is known of it, and without the
                 // yes that it had.
@@ -447,7 +451,8 @@ impl<'a> Core<'a> {
                 }
                 Some(RunFact::Result(outcome, report, flags)) => {
                     self.ran(&id);
-                    self.end_run(&id, outcome.clone(), report.as_ref(), flags);
+                    let less = report.as_ref().filter(|_| self.s.runs.get(&id).is_some_and(|r| r.role == Role::Planner)).and_then(|r| self.without_fast(r));
+                    self.end_run(&id, outcome.clone(), less.as_ref().or(report.as_ref()), flags);
                 }
                 // No news. A stopped run whose folder is gone has ended.
                 None => {
@@ -831,7 +836,8 @@ impl<'a> Core<'a> {
 
     /// The Planner can do something for this goal or request.
     pub fn plannable(&self, item: &WorkItem) -> bool {
-        !item.in_review && self.s.items.get(&item.id).is_none_or(|r| r.finished.is_none() && r.aside.is_none() && r.hold.is_none() && r.asked.is_none())
+        // (A worker of the fast lane has it: one plan is enough.)
+        !item.in_review && !self.fast_works(&item.id) && self.s.items.get(&item.id).is_none_or(|r| r.finished.is_none() && r.aside.is_none() && r.hold.is_none() && r.asked.is_none())
     }
 
     /// Something that a person should know, folded by its key. It is told
