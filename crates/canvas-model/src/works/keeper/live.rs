@@ -6,6 +6,10 @@ use super::Clock;
 use super::state::{Facts, KeeperState, Live};
 use super::talk::PlannedStep;
 
+/// The key of a clean-up step begins with it. Its words are fixed here and are
+/// no agent's, so the owner need not accept it, whatever became of its request.
+pub const CLEAN_UP: &str = "live:";
+
 /// Starts or ends the live time. `Some`: it ended now; the one clean-up step
 /// and the key of its effect.
 pub fn update(state: &mut KeeperState, facts: &Facts, clock: &Clock) -> Option<(String, PlannedStep)> {
@@ -27,5 +31,5 @@ pub fn end(state: &mut KeeperState, facts: &Facts) -> Option<(String, PlannedSte
     let live = state.live.take()?;
     let parent = if facts.items.iter().any(|i| i.id == live.request) { live.request.clone() } else { String::new() };
     let step = PlannedStep { title: "Clean up after the live work".into(), text: "The owner worked along and is gone. Look for what the quick work left open: files that do not belong here, tests that were not run, notes that nobody wrote down. Put it in order; change nothing else.".into(), kind: "clean-up".into(), parent, ..PlannedStep::default() };
-    Some((format!("live:{}:{}", live.request, live.since_ms), step))
+    Some((format!("{CLEAN_UP}{}:{}", live.request, live.since_ms), step))
 }

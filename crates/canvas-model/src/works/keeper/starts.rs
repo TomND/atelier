@@ -730,6 +730,9 @@ impl Core<'_> {
             Some("its lane is \"ask first\"")
         } else if item.lane == Some(Lane::Unknown) {
             Some("this version does not know its lane")
+        } else if self.file().stage(&rec.stage).is_some_and(|s| s.checks.is_some()) {
+            // It is built: what it is, is a question about the result.
+            None
         } else if rec.hint.new_feature && (!item.owner || item.by_message || item.by_agent) {
             Some("it is a new feature")
         } else if rec.hint.changes_decision {

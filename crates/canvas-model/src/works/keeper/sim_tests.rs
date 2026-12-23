@@ -2146,3 +2146,47 @@ fn only_a_marked_watcher_runs_in_a_pause() {
     assert!(begin(|s| s.facts.stop = Stop::Now).is_empty());
     assert!(begin(|s| s.state.emergency = true).is_empty());
 }
+
+/// What the worker says of its own work is a question at the end, and not
+/// before the check: everything is built then.
+#[test]
+fn a_check_of_finished_work_asks_nothing_before_it() {
+    let hints: [fn(&mut super::lanes::LaneHint); 3] = [|h| h.new_feature = true, |h| h.changes_decision = true, |h| h.large = true];
+    for hint in hints {
+        for check in [true, false] {
+            let mut s = sim().no_planner().stage("build", 1);
+            s = if check { s.check("tests", "build") } else { s.stage("tests", 1) };
+            s.add("A", ItemClass::Goal);
+            let run = s.start();
+            let mut report = good();
+            hint(&mut report.hint);
+            s.end(&run.id, Outcome::Good, Some(report));
+            s.wait(MIN);
+            // A stage that works on it more still asks.
+            assert_eq!((s.active().len(), s.asks().len()), if check { (1, 0) } else { (0, 1) }, "{:?}", s.asks());
+            if check {
+                let id = s.active()[0].clone();
+                s.end(&id, Outcome::Good, Some(good()));
+                s.wait(MIN);
+                assert_eq!(s.asks().len(), 1, "one question about the result: {:?}", s.asks());
+            }
+        }
+    }
+}
+
+#[test]
+fn the_clean_up_of_a_closed_request_asks_nothing() {
+    for (made_by, asks) in [("live:L:1#1", 0), ("r1:steps#1", 1)] {
+        let mut s = sim().no_planner().stage("build", 1).check("tests", "build");
+        s.add("A", ItemClass::Finding);
+        s.state.items.entry("A".into()).or_default();
+        s.item("A").made_by = made_by.into();
+        for _ in 0..2 {
+            let run = s.start();
+            s.end(&run.id, Outcome::Good, Some(good()));
+            s.tick();
+        }
+        s.wait(MIN);
+        assert_eq!(s.asks().len(), asks, "{made_by}: {:?}", s.asks());
+    }
+}

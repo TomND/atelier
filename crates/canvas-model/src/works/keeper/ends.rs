@@ -649,7 +649,7 @@ impl<'a> Core<'a> {
         // round. That it is new, and so large, is no question then; all else is.
         let mut looked = rec.clone();
         let mut checked = checker.cloned();
-        let inside = todo.goal.is_some() || todo.owner || rec.programs || in_request;
+        let inside = todo.made_by.starts_with(super::live::CLEAN_UP) || todo.goal.is_some() || todo.owner || rec.programs || in_request;
         if rec.programs {
             // The person approved exactly these programs, and their end is the
             // check: nobody has to say it. What was said, and each limit, counts.
