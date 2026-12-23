@@ -103,6 +103,8 @@ pub enum Again {
 /// Other fields of a report that are kept.
 const MAX_FREE: usize = 16 * 1024;
 const MAX_REPORT: usize = 1024 * 1024;
+/// Files that one report names.
+const MAX_FILES: usize = 2_000;
 /// Steps that a loop gives at one time, and answers of one report.
 const MAX_STEPS: usize = 12;
 
@@ -129,9 +131,18 @@ pub struct PromptCtx<'a> {
     pub questions: &'a [(String, String, String)],
     /// The Planner: the most steps of one plan.
     pub plan_steps: u32,
+    /// Folders where others write, too.
+    pub shared: &'a [String],
 }
 
 impl Report {
+    /// The files that the worker says it wrote: `files`, and its proofs.
+    pub fn files(&self) -> Vec<String> {
+        let list = self.free.get("files").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let proofs = self.proof.iter().filter(|p| matches!(p.kind.as_str(), "file" | "picture")).map(|p| p.target.as_str());
+        list.iter().filter_map(Value::as_str).chain(proofs).map(str::trim).filter(|path| !path.is_empty()).take(MAX_FILES).map(str::to_owned).collect()
+    }
+
     /// `answers`: what it says to questions of the owner, as (id, text).
     /// One of another form is not an answer, and the report stays good.
     pub fn answers(&self) -> Vec<(String, String)> {
@@ -167,7 +178,7 @@ pub fn prompt(ctx: &PromptCtx) -> Result<String, String> {
     };
     if let (Role::Maker, Some(again @ Again::Unclear(_))) = (ctx.role, &ctx.again) {
         // Its conversation goes on, and has all the rest.
-        return Ok(format!("{}\n\n## Your report\n\n{}\n", again.words(), contract(ctx.role, ctx.run, ctx.plan_steps)));
+        return Ok(format!("{}\n\n## Your report\n\n{}\n", again.words(), contract(ctx)));
     }
     let item = ctx.item;
     let ctx = &PromptCtx { outside: ctx.outside || super::checklist::is_step(item), again: ctx.again.clone(), ..*ctx };
@@ -236,7 +247,7 @@ pub fn prompt(ctx: &PromptCtx) -> Result<String, String> {
         let proof = ctx.proof.iter().map(|p| format!("- {}: {}", p.kind, p.target)).collect::<Vec<_>>().join("\n");
         add("proof", "Proof to look at".into(), &proof);
     }
-    add("report", "Your report".into(), &contract(ctx.role, ctx.run, ctx.plan_steps));
+    add("report", "Your report".into(), &contract(ctx));
     out.push('\n');
     Ok(out)
 }
@@ -245,7 +256,8 @@ pub fn prompt(ctx: &PromptCtx) -> Result<String, String> {
 const ACTIONS: &str = "When the step merges, pushes, publishes or deletes, name the action and its exact place in `hint.action`, and use the same words each time: {\"kind\": \"merge_after\", \"target\": \"main\", \"check\": \"the stage or check that passed\"}, {\"kind\": \"push\", \"remote\": \"origin\", \"branch\": \"main\"}, {\"kind\": \"publish\", \"place\": \"…\"} or {\"kind\": \"delete_with_copy\", \"folder\": \"…\", \"copy_to\": \"…\"}. When the owner is asked for the same action again and again, you may propose a standing approval: put that object in `propose`, and in `line` say why. It is only a proposal: nothing changes until the owner accepts it, so never act as if it was accepted. There is none for money, rights or rules.";
 
 /// How a worker reports.
-fn contract(role: Role, run: &str, plan_steps: u32) -> String {
+fn contract(ctx: &PromptCtx) -> String {
+    let (role, run, plan_steps) = (ctx.role, ctx.run, ctx.plan_steps);
     let what = match role {
         Role::Checker => "{\"result\": \"done\", \"verdict\": true, \"line\": \"one line: what you checked\", \"proof\": [{\"kind\": \"test\", \"target\": \"what shows it\"}], \"hint\": {\"undo\": true}}\n\n`verdict` is false when the work is not right; `line` then says what is wrong. A `true` needs a proof.",
         Role::Planner => "{\"result\": \"done\", \"line\": \"one line\", \"steps\": [{\"title\": \"…\", \"text\": \"what to do\", \"parent\": \"id of the goal, request or step\", \"kind\": \"one word\", \"done_when\": [\"…\"], \"needs\": [\"an id, or #2 for the second step here\"], \"hint\": {}}]}\n\nAt most {plan_steps} steps; what has no room comes in the next plan, so give each request its first step before one gets many. When you give fewer, a request without a step here needs none. In `hint` say `money`, `publishes`, `deletes`, `rights`, `rules`, `new_feature` or `changes_decision` when it is true for the step.",
@@ -254,7 +266,12 @@ fn contract(role: Role, run: &str, plan_steps: u32) -> String {
     }
     .replace("{plan_steps}", &plan_steps.to_string());
     let what = if role == Role::Probe { what } else { format!("{what}\n\n{ACTIONS}") };
-    format!("At the end write the file `{run}/report.json`. Without it the run counts as a crash.\n\n{what}")
+    let shared = if role == Role::Maker && !ctx.shared.is_empty() {
+        format!("\n\nOthers write in these folders, too: {}. Name there each file that you made, changed or deleted, with its path: `\"files\": [\"notes/plan.md\"]`. What you do not name counts as the work of another one.", ctx.shared.iter().map(|dir| if dir == "." { "the group's folder".to_owned() } else { format!("`{dir}`") }).collect::<Vec<_>>().join(", "))
+    } else {
+        String::new()
+    };
+    format!("At the end write the file `{run}/report.json`. Without it the run counts as a crash.\n\n{what}{shared}")
 }
 
 /// Reads `report.json`. No file, or a broken one, is a crash, whatever the
@@ -438,7 +455,17 @@ mod tests {
     }
 
     fn ctx(item: &WorkItem, role: Role) -> PromptCtx<'_> {
-        PromptCtx { template: None, rules: &[], item, stage: "build", role, run: "runs/r1", again: None, proof: &[], outside: false, mark: "a1b2c3d4e5", questions: &[], plan_steps: 12 }
+        PromptCtx { template: None, rules: &[], item, stage: "build", role, run: "runs/r1", again: None, proof: &[], outside: false, mark: "a1b2c3d4e5", questions: &[], plan_steps: 12, shared: &[] }
+    }
+
+    #[test]
+    fn a_shared_folder_is_named_to_the_maker_and_its_files_are_read() {
+        let (item, shared) = (WorkItem::default(), [".".to_owned(), "../notes".to_owned()]);
+        let said = |role| prompt(&PromptCtx { shared: &shared, ..ctx(&item, role) }).unwrap();
+        assert!(said(Role::Maker).contains("the group's folder, `../notes`") && !said(Role::Checker).contains("Others write"));
+        assert!(!prompt(&ctx(&item, Role::Maker)).unwrap().contains("Others write"));
+        let read = report(Role::Maker, Some(r#"{"result":"done","files":["a.md"," ",7],"proof":[{"kind":"file","target":"b.md"},{"kind":"test","target":"ok"}]}"#)).unwrap();
+        assert_eq!(read.files(), ["a.md", "b.md"]);
     }
 
     #[test]

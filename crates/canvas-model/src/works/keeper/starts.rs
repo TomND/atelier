@@ -643,6 +643,8 @@ impl Core<'_> {
         let approval = self.approval(item, rec, standing, logged);
         let limits: Vec<&str> = stakes(&[&rec.hint], &Default::default(), approval).into_iter().map(stake_words).collect();
         let words = limits.join(", and ");
+        // Its approval permits another use, and the next run is told to look first.
+        let ran = ran.filter(|_| rec.ran_said.is_empty() || approval.is_none() || !limits.is_empty());
         let why = if let Some((_, said)) = &ran {
             Some(said.as_str())
         } else if !limits.is_empty() {
@@ -687,6 +689,9 @@ impl Core<'_> {
     fn lost_run(&self, item: &WorkItem, rec: &ItemRec) -> Option<(bool, String)> {
         let id = rec.ran.as_ref()?;
         let lost = self.f.lost_runs.get(id).cloned().unwrap_or_default();
+        if !rec.ran_said.is_empty() {
+            return Some((false, format!("this step already ran: the run {id} {}, and may already have acted. Look at what it did before you say yes", rec.ran_said)));
+        }
         if !is_act(&yes_for(&rec.hint, &item.text_hash)) && stakes(&[&rec.hint, &lost.hint], &Default::default(), None).is_empty() {
             return None;
         }
@@ -744,7 +749,7 @@ impl Core<'_> {
         let role = if checker { Role::Checker } else { Role::Maker };
         self.start(id, RunRec { item: Some(item.id.clone()), role, stage: rec.stage.clone(), agent: with.agent, program: with.program, model: with.model, effort: with.effort, folder: with.folder, limit_ms, uses, care, goal: item.class == ItemClass::Goal, finding: item.class == ItemClass::Finding, standing: approval, yes: rec.yes.clone().filter(|_| said_yes(item, rec)), resume, again: rec.last.clone(), ..RunRec::default() });
         if let Some(rec) = self.s.items.get_mut(&item.id) {
-            (rec.logged, rec.ran) = (None, None);
+            (rec.logged, rec.ran, rec.ran_said) = (None, None, String::new());
         }
         true
     }

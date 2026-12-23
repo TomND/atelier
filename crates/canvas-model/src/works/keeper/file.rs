@@ -352,7 +352,7 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
             Err(why) => r.error(line, why),
         }
     }
-    more.folders = r.texts(top, "folders");
+    folders(r, top, &mut more);
     more.never_stop = r.texts(top, "never_stop");
     owners(r, top, &mut more);
 
@@ -392,6 +392,13 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
     mix(r, top, &mut more);
     r.not_empty(top, "checklist");
     more.checklist = r.path(top, "checklist");
+
+    if let Some((line, word)) = r.text_at(&mut top, "features") {
+        more.features_round = word == "round";
+        if !matches!(word.as_str(), "ask" | "round") {
+            r.error(line, format!("`features` must be ask or round, not `{}`", cut(&word, 40)));
+        }
+    }
 
     let node = top.take("limits");
     let mut limits = r.block(node, "`limits`");
@@ -542,6 +549,33 @@ fn agents(r: &mut Reader, top: &mut Block, base: &mut FactoryFile, more: &mut En
         more.agents.insert(id, extra);
     }
     first
+}
+
+/// More folders, and which of them others write in.
+fn folders(r: &mut Reader, top: &mut Block, more: &mut EngineSpec) {
+    for node in r.list(top, "folders") {
+        let (path, shared) = if let Value::Map(_) = &node.value {
+            let line = node.line;
+            let mut block = r.block(Some(node), "a folder");
+            let (path, shared) = (r.text(&mut block, "path"), r.flag(&mut block, "shared"));
+            r.end(block, "a folder");
+            let Some(path) = path else {
+                r.error(line, "a folder needs its `path`");
+                continue;
+            };
+            (path, shared)
+        } else {
+            let Some((_, path)) = r.scalar(node, "folders") else { continue };
+            (path, false)
+        };
+        if shared {
+            more.shared.push(path.clone());
+        }
+        // The group's own folder is always there.
+        if path != "." {
+            more.folders.push(path);
+        }
+    }
 }
 
 /// A folder in the group's folder, or an entry of `folders`.
@@ -1194,6 +1228,22 @@ pub(crate) mod tests {
         assert_eq!(owners("owners: { Team-Chat: [81726354, \"0042\"], other: [] }\n"), Some([("team-chat".to_owned(), vec!["81726354".to_owned(), "0042".to_owned()])].into()));
         for bad in ["owners: { chat: 81726354 }", "owners: { chat: [\"Ana Silva\"] }", "owners: { chat: [\"*\"] }", "owners: { chat: [\"\"] }", "owners: { chat: [\"\u{430}na\"] }", "owners: [ana]"] {
             assert_eq!(wrong(&format!("{bad}\n")), [3], "{bad}");
+        }
+    }
+
+    #[test]
+    fn new_features_ask_or_stand_in_the_round() {
+        let round = |text: &str| parse(&format!("{AGENT}{text}")).file.map(|f| f.more.features_round);
+        assert_eq!([round(""), round("features: ask\n"), round("features: round\n")], [Some(false), Some(false), Some(true)]);
+        assert!(!parse(&format!("{AGENT}features: never\n")).findings.is_empty());
+    }
+
+    #[test]
+    fn a_folder_says_that_others_write_in_it() {
+        let more = |text: &str| parse(&format!("{AGENT}{text}")).file.map(|f| (f.more.folders, f.more.shared));
+        assert_eq!(more("folders: [../a, { path: ., shared: true }, { path: ../b, shared: true }, { path: ../c }]\n"), Some((["../a", "../b", "../c"].map(String::from).to_vec(), [".", "../b"].map(String::from).to_vec())));
+        for bad in ["folders: [{ shared: true }]\n", "folders: [{ path: a, shared: yes please }]\n", "folders: [{ path: a, share: true }]\n"] {
+            assert!(!parse(&format!("{AGENT}{bad}")).findings.is_empty(), "{bad}");
         }
     }
 

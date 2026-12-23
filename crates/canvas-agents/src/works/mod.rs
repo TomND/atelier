@@ -31,6 +31,7 @@ pub mod store;
 mod tree;
 pub mod watch;
 pub mod world;
+mod wrote;
 
 use std::collections::BTreeMap;
 use std::io;

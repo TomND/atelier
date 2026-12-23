@@ -48,6 +48,12 @@ data! {
         /// Those of [`EngineSpec::owners`] whose messages the service accepts
         /// at once (`accept: at-once`). Default: nobody's.
         pub at_once: BTreeMap<String, Vec<String>>,
+        /// Folders where others write, too (`shared: true`): `.` is the group's
+        /// own. A change there counts for a run only when the run did it.
+        pub shared: Vec<String>,
+        /// `features: round`: a finished new feature that the owner asked for
+        /// is no question at its end; it stands with the work to look at.
+        pub features_round: bool,
         /// `None`: small requests go the way of the others.
         pub fast: Option<FastSpec>,
         /// Kind of work → its share of the starts ([`super::mix`]).

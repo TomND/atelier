@@ -61,7 +61,7 @@ enum Real {
     Over,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct LiveTime {
     active_ms: u64,
     mono_ms: u64,
@@ -129,6 +129,9 @@ struct World {
     more: bool,
     /// The last state gets lost. Only in worlds of their own, too.
     lossy: bool,
+    /// Its own dice: the other worlds stay as they are, and the time can stand
+    /// still while a person's act waits for a state on the disk.
+    own: Dice,
     /// Steps with a run that was lost: only a new yes starts them again, and
     /// no approval, when they act outside.
     used_up: BTreeSet<String>,
@@ -230,7 +233,7 @@ fn world(seed: u64) -> World {
     let hostile = dice.chance(40);
     let away = if hostile { 400 } else { 0 };
     let full = s.facts.file.clone();
-    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), chats: false, more: false, lossy: false, used_up: BTreeSet::new() }
+    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), chats: false, more: false, lossy: false, own: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), used_up: BTreeSet::new() }
 }
 
 impl World {
@@ -823,14 +826,13 @@ impl World {
         for action in actions.into_iter().take(done) {
             self.act(action);
         }
-        let mut own = Dice((self.seed << 20 ^ self.s.clock.wall_ms).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-        if self.lossy && !self.quiet && own.chance(4) {
-            self.lose(before, &mut own);
+        if self.lossy && !self.quiet && self.own.chance(4) {
+            self.lose(before);
         }
     }
 
     /// The service falls, and the last state is lost.
-    fn lose(&mut self, older: KeeperState, own: &mut Dice) {
+    fn lose(&mut self, older: KeeperState) {
         // A runner that did not come finds a void run. One that works ends by
         // itself, before the person resumes.
         for id in self.s.active().into_iter().filter(|id| !older.runs.contains_key(id)) {
@@ -838,9 +840,11 @@ impl World {
             if was == Some(Real::Over) {
                 continue;
             }
-            self.s.facts.runs.insert(id, if was.is_none() { RunFact::Void } else if own.chance(50) { RunFact::Dead } else { RunFact::Result(Outcome::Good, Some(good()), vec![]) });
+            self.s.facts.runs.insert(id, if was.is_none() { RunFact::Void } else if self.own.chance(50) { RunFact::Dead } else { RunFact::Result(Outcome::Good, Some(good()), vec![]) });
         }
         let first = older.next_run;
+        // The active time since then is lost, too: a live time ends later.
+        (self.live.active_ms, self.live.until, self.live.last) = (older.active_ms, older.live.as_ref().map(|live| live.until_active), Some(older.live_last.clone()).filter(|id| !id.is_empty()));
         self.s.lose(older);
         // Also those of a loss before, when this older state does not know them.
         for item in self.s.facts.lost_runs.iter().filter(|(id, _)| KeeperState::run_number(id) >= first).filter_map(|(_, lost)| lost.item.clone()) {
@@ -937,6 +941,16 @@ impl World {
 
     /// What must always hold.
     fn check(&mut self, before: &KeeperState, actions: &[Action], repaired: bool) {
+        // A run that may have acted, and did not say what it did, used up its yes.
+        let facts = &self.s.facts;
+        let over: Vec<String> = self.s.state.runs.iter().filter(|(id, r)| {
+            let silent = matches!(facts.runs.get(*id), Some(RunFact::Dead)) || matches!(facts.runs.get(*id), Some(RunFact::Result(outcome, report, _)) if !matches!(outcome, Outcome::Failed(_)) && (*outcome != Outcome::Good || report.is_none()));
+            r.role == Role::Maker && !r.active() && before.runs.get(*id).is_some_and(|r| r.active()) && r.kill != Some(super::state::Why::NoYes) && (r.standing.is_some() || self.by_yes.contains_key(*id)) && silent
+        }).filter_map(|(_, r)| r.item.clone()).collect();
+        for item in &over {
+            self.yes.retain(|(id, _)| id != item);
+            self.asked_about.retain(|(id, _)| id != item);
+        }
         self.little_noise(before, actions);
         let (state, facts, file) = (&self.s.state, &self.s.facts, &self.s.facts.file);
         let helps = super::queue::helpers(&facts.items, &state.items);
@@ -983,7 +997,7 @@ impl World {
             let here: Vec<&(&String, &super::state::RunRec)> = active.iter().filter(|(_, r)| r.item.is_some() && r.stage == stage.id && !r.care).collect();
             let live = here.iter().filter(|(id, _)| class_of(id) == ItemClass::Live).count() as u32;
             let all = here.len() as u32;
-            assert!(all <= stage.limit + live.min(file.more.live.extra), "{} has {all} runs of {}, {live} live: {here:?}", stage.id, stage.limit);
+            assert!(all <= stage.limit + live.min(file.more.live.extra), "{} has {all} runs of {}, {live} live: {here:?}\nlive: {:?}, for the judge {:?}", stage.id, stage.limit, state.live, self.live);
             // Who starts when a goal waits leaves a place for it.
             let goal_waits = facts.items.iter().any(|i| i.class == ItemClass::Goal && i.level == Level::Step && state.items[&i.id].stage == stage.id && matches!(wait_of.get(i.id.as_str()), Some(Waits::StageFull | Waits::PlaceForGoals)));
             let goal_runs = here.iter().any(|(_, r)| r.goal);

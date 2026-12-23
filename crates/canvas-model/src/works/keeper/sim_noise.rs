@@ -6,11 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::todos::{Actor, Level, TodoOp};
 use crate::works::{BudgetMode, ControlAct, Lane, QueueAct};
 
-use super::{DAY, HOUR, MIN};
+use super::{DAY, HOUR, MIN, SECOND};
 use super::budget::Sample;
-use super::lanes::{LaneHint, Thing};
+use super::lanes::{LaneHint, Seen, Thing};
 use super::planner::PlanWhy;
-use super::queue::{ItemClass, ItemRec, NeedState};
+use super::queue::{ItemClass, ItemRec, NeedState, WorkItem};
 use super::sim::{Sim, good, push, sim};
 use super::standing::StandingAction;
 use super::state::{KeeperState, LostRun, Outcome, Role, RunFact, What, Why};
@@ -72,11 +72,10 @@ fn a_yes_to_a_merge_is_the_only_question() {
 }
 
 #[test]
-fn a_yes_holds_over_a_failure_a_restart_and_an_interruption() {
+fn a_yes_holds_over_a_failure_and_a_restart() {
     let mut s = asked_merge();
     s.answer(Some(0), "");
     s.play(Outcome::Failed("the network".into()));
-    s.play(Outcome::Interrupted);
     s.start();
     s.restart();
     // For a time nobody can read the pull request: it did not change.
@@ -1388,6 +1387,189 @@ fn an_approval_does_not_run_lost_work_again() {
     s.wait(MIN);
     assert_eq!((s.asks(), s.active().len()), (vec!["Run this again? A".to_owned()], 0));
     assert!(last_reason(&s).contains(&id), "{}", last_reason(&s));
+}
+
+#[test]
+fn an_interrupted_run_that_may_have_acted_uses_up_its_yes() {
+    let began = |publishes: bool| {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        s.state.items.entry("A".into()).or_default().hint = LaneHint { publishes, ..LaneHint::default() };
+        s.wait(MIN);
+        if publishes {
+            s.answer(Some(0), "");
+            s.wait(MIN);
+        }
+        s
+    };
+    for (outcome, how) in [(Outcome::Interrupted, "was interrupted at "), (Outcome::Crashed("code 1".into()), "crashed at "), (Outcome::Stopped, "was stopped at "), (Outcome::OverTime, "took too long and was ended at "), (Outcome::Good, "left no report at ")] {
+        let mut s = began(true);
+        let id = s.active()[0].clone();
+        s.end(&id, outcome.clone(), None);
+        s.wait(MIN);
+        assert_eq!((s.asks(), s.active().len()), (vec!["Run this again? A".to_owned()], 0), "{outcome:?}");
+        assert!(last_reason(&s).contains(&format!("the run {id} {how}")) && last_reason(&s).contains("may already have acted"), "{}", last_reason(&s));
+        // The new yes starts one, which is told to look first.
+        s.answer(Some(0), "");
+        s.wait(MIN);
+        let run = &s.state.runs[&s.active()[0]];
+        assert!(run.again.as_ref().is_some_and(|again| again.words().contains("look first")), "{:?}", run.again);
+        // Without an effect outside it starts again by itself.
+        let mut s = began(false);
+        let id = s.active()[0].clone();
+        s.end(&id, outcome.clone(), None);
+        s.wait(MIN);
+        assert_eq!((questions(&s), s.active().len()), (0, 1), "{outcome:?}");
+    }
+    // Certainly nothing was done: the yes still counts.
+    for fact in [RunFact::Void, RunFact::Result(Outcome::Failed("no program".into()), None, vec![])] {
+        let mut s = began(true);
+        let id = s.active()[0].clone();
+        s.facts.runs.insert(id.clone(), fact.clone());
+        s.wait(11 * MIN);
+        assert!(s.active().len() == 1 && s.active()[0] != id, "{fact:?}: {:?}", s.asks());
+    }
+}
+
+#[test]
+fn an_interrupted_use_of_an_approval_is_a_use_and_the_next_one_looks_first() {
+    let mut s = sim().no_planner().stage("build", 1).step("A").approve(push("origin", "main"));
+    s.auto = true;
+    s.state.items.entry("A".into()).or_default().hint.action = Some(push("origin", "main"));
+    s.wait(MIN);
+    let id = s.active()[0].clone();
+    s.end(&id, Outcome::Interrupted, None);
+    s.wait(MIN);
+    let next = s.active();
+    assert!(next.len() == 1 && next[0] != id && s.asks().is_empty(), "{next:?} {:?}", s.asks());
+    assert!(s.state.runs[&next[0]].again.as_ref().is_some_and(|again| again.words().contains("look first")));
+    assert_eq!(s.facts.standing[0].used.len(), 2, "each start is a use of the day");
+}
+
+#[test]
+fn two_losses_in_a_row_still_know_the_first_lost_run() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.publishes = true;
+    s.wait(MIN);
+    s.answer(Some(0), "");
+    let older = s.state.clone();
+    s.tick();
+    let id = s.active()[0].clone();
+    s.end(&id, Outcome::Good, Some(good()));
+    // The first decision after the loss gets lost, too.
+    for _ in 0..2 {
+        s.move_clock(SECOND);
+        s.lose(older.clone());
+        s.restart();
+    }
+    s.wait(MIN);
+    assert_eq!((s.asks(), s.active().len()), (vec!["Run this again? A".to_owned()], 0));
+}
+
+#[test]
+fn a_new_feature_of_the_owner_asks_one_time_and_only_at_its_end() {
+    // `by_message` is not set for an account with `accept: at-once`.
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    (s.item("A").owner, s.item("A").outside) = (true, true);
+    s.state.items.entry("A".into()).or_default().hint.new_feature = true;
+    s.wait(MIN);
+    assert_eq!((questions(&s), s.active().len()), (0, 1), "no question at its start");
+    let id = s.active()[0].clone();
+    s.end(&id, Outcome::Good, Some(good()));
+    s.wait(MIN);
+    assert_eq!(questions(&s), 1, "{:?}", s.asks());
+    assert!(s.asks()[0].contains("is this right?"), "{:?}", s.asks());
+}
+
+#[test]
+fn a_yes_that_was_taken_back_stays_so_when_the_state_that_knew_it_is_lost() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.publishes = true;
+    s.wait(MIN);
+    s.control(ControlAct::Pause);
+    s.tick();
+    s.answer(Some(0), "");
+    s.tick();
+    let older = s.state.clone();
+    assert!(older.items["A"].yes.is_some());
+    let id = s.facts.asks.list[0].id.clone();
+    s.facts.asks.reopen(&id, &Actor::human()).unwrap();
+    s.tick();
+    assert!(s.state.items["A"].yes.is_none() && s.facts.asks.list[0].withdrawn);
+    s.lose(older);
+    s.restart();
+    s.control(ControlAct::Resume);
+    s.wait(MIN);
+    assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
+}
+
+#[test]
+fn an_answer_is_for_what_was_known_first() {
+    let thing = |head: &str| Thing { pulls: [("octo/paint#2".to_owned(), head.to_owned())].into(), target: "main".into(), ..Thing::default() };
+    // (what is there when the person answers, whether it starts)
+    for (now, starts) in [("c1", true), ("c2", false)] {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        s.state.items.entry("A".into()).or_default().hint.publishes = true;
+        s.wait(MIN);
+        for head in ["c1", now] {
+            s.item("A").thing = thing(head);
+            s.tick();
+        }
+        s.answer(Some(0), "");
+        s.wait(MIN);
+        assert_eq!((s.active().len(), questions(&s)), if starts { (1, 1) } else { (0, 2) }, "{now}: {:?}", s.asks());
+    }
+}
+
+#[test]
+fn the_work_of_others_in_a_shared_folder_is_a_line_and_no_question() {
+    let mut s = sim().no_planner().stage("build", 1).step("A").step("B");
+    let look = |s: &mut Sim, rule: &str| {
+        s.wait(MIN);
+        let id = s.active()[0].clone();
+        s.facts.seen.insert(id.clone(), Seen { unsure: 7, unsure_files: vec!["plan.md".into()], unsure_rules: [("GOALS.md".to_owned(), rule.to_owned())].into(), ..Seen::default() });
+        s.end(&id, Outcome::Good, Some(good()));
+        s.wait(MIN);
+        s.alerts().iter().filter(|a| a.contains("GOALS.md")).count()
+    };
+    assert_eq!((look(&mut s, "c1"), questions(&s)), (1, 0), "{:?}", s.asks());
+    // The same content is said once, whatever run saw it.
+    assert_eq!((look(&mut s, "c1"), questions(&s)), (1, 0), "{:?}", s.asks());
+}
+
+#[test]
+fn a_feature_for_the_round_asks_nothing_and_stands_with_the_work_to_look_at() {
+    type Set = fn(&mut WorkItem, &mut LaneHint);
+    let cases: [(&str, bool, Set, usize); 7] = [
+        ("the owner wanted it", true, |_, _| {}, 0),
+        ("a large one", true, |_, h| h.large = true, 0),
+        ("the default", false, |_, _| {}, 1),
+        ("a finding", true, |i, _| i.owner = false, 1),
+        ("a chat that is not accepted at once", true, |i, _| (i.outside, i.by_message) = (true, true), 1),
+        ("another decision", true, |_, h| h.changes_decision = true, 1),
+        ("rules", true, |_, h| h.rules = true, 1),
+    ];
+    for (name, round, set, asked) in cases {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        s.facts.file.more.features_round = round;
+        s.item("A").owner = true;
+        let mut hint = LaneHint { new_feature: true, ..good().hint };
+        set(s.item("A"), &mut hint);
+        s.wait(MIN);
+        if s.active().is_empty() {
+            // It asks before it starts.
+            assert_eq!(questions(&s), asked, "{name}");
+            continue;
+        }
+        let id = s.active()[0].clone();
+        s.end(&id, Outcome::Good, Some(Report { hint, ..good() }));
+        s.wait(MIN);
+        assert_eq!(questions(&s), asked, "{name}: {:?}", s.asks());
+        if asked == 0 {
+            assert!(s.item("A").in_review, "{name}");
+            // "Not right" sends it back.
+            s.state.items.get("A").map(|r| assert_eq!(r.finished_lane, Some(Lane::Show))).unwrap();
+        }
+    }
 }
 
 // ----- a limit for "not now" (`limits.put_back`)

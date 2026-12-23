@@ -208,6 +208,13 @@ pub fn parts(file: &EngineFile, hashes: &BTreeMap<String, String>) -> Vec<TrustP
     if !at_once.is_empty() {
         whole.push(format!("{AT_ONCE} {}", list(&at_once)));
     }
+    // Work there is judged less: only what a run did for certain.
+    if !file.more.shared.is_empty() {
+        whole.push(format!("shared_folders {}", list(&file.more.shared)));
+    }
+    if file.more.features_round {
+        whole.push("new_features stand in the round and ask nothing, when the owner wanted them".to_owned());
+    }
     add("factory", whole);
     for control in &file.base.controls {
         add(&format!("control {}", control.id), vec![format!("name {}", word(&control.name)), format!("file {} {:?}", word(&control.file), control.does)]);
@@ -444,6 +451,8 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, hashes: &BTreeM
     // The emergency program runs from its own copy with its own hash check.
     file.more.emergency = old.more.emergency.clone();
     file.more.folders = old.more.folders.clone();
+    file.more.shared.retain(|folder| old.more.shared.contains(folder));
+    file.more.features_round &= old.more.features_round;
     // Fewer starts count at once, more of them only after the approval.
     let starts = &mut file.more.starts;
     (starts.per_hour, starts.per_day) = (starts.per_hour.min(old.more.starts.per_hour), starts.per_day.min(old.more.starts.per_day));
@@ -713,6 +722,24 @@ mod tests {
         assert!(owners(&one, Some(&none)).is_empty() && owners(&one, None).is_empty());
         assert!(effective(&one, Some(&approve(&none)), &BTreeMap::new()).difference.is_some_and(|(_, lines)| lines.iter().any(|l| l.contains("owners") && l.contains("chat: 1"))));
         assert!(!parts(&none, &BTreeMap::new()).iter().any(|p| p.fields.iter().any(|f| f.starts_with("owners"))), "an approval from before stays");
+    }
+
+    #[test]
+    fn features_without_a_question_count_only_after_the_approval() {
+        let (ask, round) = (file("name: Todo bot\n"), file("name: Todo bot\nfeatures: round\n"));
+        let is = |live: &EngineFile, approved: &EngineFile| effective(live, Some(&approve(approved)), &BTreeMap::new()).file.more.features_round;
+        assert_eq!([is(&round, &round), is(&round, &ask), is(&ask, &round)], [true, false, false]);
+        assert!(effective(&round, Some(&approve(&ask)), &BTreeMap::new()).difference.is_some_and(|(_, lines)| lines.iter().any(|l| l.contains("new_features"))));
+    }
+
+    #[test]
+    fn a_shared_folder_counts_only_after_the_approval() {
+        let with = |folders: &str| file(&format!("name: Todo bot\n{folders}"));
+        let (none, one) = (with(""), with("folders: [{ path: ., shared: true }]\n"));
+        let shared = |live: &EngineFile, approved: &EngineFile| effective(live, Some(&approve(approved)), &BTreeMap::new()).file.more.shared;
+        assert_eq!(shared(&one, &one), ["."]);
+        assert!(shared(&one, &none).is_empty() && shared(&none, &one).is_empty());
+        assert!(effective(&one, Some(&approve(&none)), &BTreeMap::new()).difference.is_some_and(|(_, lines)| lines.iter().any(|l| l.contains("shared_folders"))));
     }
 
     #[test]

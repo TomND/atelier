@@ -55,6 +55,12 @@ data! {
         pub changed_lines: usize,
         /// It wrote outside the group's folder.
         pub outside_folder: bool,
+        /// Files that changed in a shared folder while it worked, when nobody
+        /// can say that it did it: how many, and the first names.
+        pub unsure: usize,
+        pub unsure_files: Vec<String>,
+        /// The same for files that must stay as they are: name and content.
+        pub unsure_rules: BTreeMap<String, String>,
     }
 
     /// What the owner's answers taught, by kind of work.
@@ -276,7 +282,7 @@ impl Thing {
 impl Seen {
     /// What two runs of one work did.
     pub fn and(&self, other: &Seen) -> Seen {
-        Seen { changed_rules: self.changed_rules || other.changed_rules, deleted_files: self.deleted_files.max(other.deleted_files), changed_lines: self.changed_lines.max(other.changed_lines), outside_folder: self.outside_folder || other.outside_folder }
+        Seen { changed_rules: self.changed_rules || other.changed_rules, deleted_files: self.deleted_files.max(other.deleted_files), changed_lines: self.changed_lines.max(other.changed_lines), outside_folder: self.outside_folder || other.outside_folder, ..self.clone() }
     }
 }
 

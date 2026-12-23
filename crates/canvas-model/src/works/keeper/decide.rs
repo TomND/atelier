@@ -333,6 +333,11 @@ impl<'a> Core<'a> {
             let Some(rec) = self.s.items.get_mut(&item.id) else { continue };
             if item.thing.known() {
                 rec.thing = item.thing.clone();
+                // Nobody could name it when the question was asked: the answer
+                // is for what was known first, not for what comes after it.
+                for asked in self.s.asked.values_mut().filter(|a| a.of == item.id && matches!(a.why, AskWhy::Start | AskWhy::Finished) && !a.thing.known()) {
+                    asked.thing = item.thing.clone();
+                }
             }
             if rec.yes.is_none() {
                 continue;
@@ -353,7 +358,7 @@ impl<'a> Core<'a> {
             for (_, rec) in self.s.items.iter_mut().filter(|(item, _)| lost.item.as_ref().is_none_or(|of| of == *item)) {
                 (rec.yes, rec.logged) = (None, None);
                 if rec.ran.as_ref().is_none_or(|old| KeeperState::run_number(old) < KeeperState::run_number(id)) {
-                    rec.ran = Some(id.clone());
+                    (rec.ran, rec.ran_said) = (Some(id.clone()), String::new());
                 }
             }
         }
