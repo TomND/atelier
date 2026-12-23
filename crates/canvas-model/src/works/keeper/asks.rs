@@ -28,6 +28,9 @@ data! {
         pub next: u64,
         /// Ask → active time when it was first seen.
         pub seen: BTreeMap<String, u64>,
+        /// What the person asked the factory, oldest first ([`super::told`]).
+        pub told: Vec<super::told::Told>,
+        pub next_told: u64,
     }
 
     /// What the rules of the absence look at.
@@ -242,6 +245,8 @@ impl Asks {
         }
         let answer = AskAnswer { choice, text: super::cut(note, 2_000), by: by.label(), at_ms: now_ms, taken: false };
         ask.answer = Some(answer.clone());
+        let key = (ask.by == KEEPER).then(|| ask.new.key.clone()).unwrap_or_default();
+        self.cleared(&key, choice, note, now_ms);
         self.prune();
         Ok(answer)
     }
@@ -268,6 +273,9 @@ impl Asks {
 
     /// Writes what an agent said to one question; `false`: nobody waits for it.
     pub fn answer_back(&mut self, question: &str, text: &str, now_ms: u64) -> bool {
+        if !question.contains('#') {
+            return self.answer_told(question, text, now_ms);
+        }
         let Some((id, n)) = question.split_once('#').and_then(|(id, n)| Some((id, n.parse::<usize>().ok()?.checked_sub(1)?))) else { return false };
         let Some(one) = self.list.iter_mut().find(|a| a.id == id).and_then(|a| a.back.get_mut(n)).filter(|b| b.answered_ms == 0) else { return false };
         (one.answer, one.answered_ms) = (super::cut(text, 1_000), now_ms.max(1));

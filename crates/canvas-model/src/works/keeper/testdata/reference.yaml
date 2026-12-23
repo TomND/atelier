@@ -99,6 +99,7 @@ fast: { stage: build, limit: 30m, target: 20m }   # a small "Do it now" of yours
                                     # `target`: from your words to "ready for you"; default: no fast lane
 
 limits: { goals: 7, archive_days: 14, findings_share: 0.25, tries: 3, long_wait: 24h, storm: 4,   # the last two are new
+  put_back: 3,                     # a worker can put its step off so many times in a row, and once more is a failed try; default: a person is asked after 8 times or 3 days
   waiting_checks: 8,               # while more finished steps than this wait for their check, no new work of the factory; default: none
   starts_per_hour: 60, starts_per_day: 600 }   # P  new  runs with an agent program that start at most; at most 150 and 1500
 

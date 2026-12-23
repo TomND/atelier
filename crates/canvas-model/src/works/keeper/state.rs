@@ -452,6 +452,8 @@ pub enum What {
     Withdraw(String),
     /// An agent answers what the person asked back ([`super::asks::Asks::questions`]).
     AnswerBack { question: String, text: String },
+    /// The words of a question of the person are not clear ([`super::told`]).
+    Unclear { question: String, text: String },
 }
 
 impl Default for What {

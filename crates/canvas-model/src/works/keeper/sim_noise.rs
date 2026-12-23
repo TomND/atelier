@@ -4,7 +4,7 @@
 use crate::todos::{Level, TodoOp};
 use crate::works::{BudgetMode, ControlAct, Lane, QueueAct};
 
-use super::{HOUR, MIN};
+use super::{DAY, HOUR, MIN};
 use super::budget::Sample;
 use super::lanes::{LaneHint, Thing};
 use super::planner::PlanWhy;
@@ -1241,4 +1241,67 @@ fn an_old_limit_message_after_the_reset_does_not_hold_the_program() {
     s.wait(MIN);
     let next = s.active();
     assert!(next.len() == 1 && s.state.runs[&next[0]].role == Role::Probe, "it is tried at once, not in 5 hours: {}", s.waits("A"));
+}
+
+// ----- a limit for "not now" (`limits.put_back`)
+
+fn puts_off(s: &mut Sim, until_ms: Option<u64>) {
+    let run = s.start();
+    s.end(&run.id, Outcome::Good, Some(Report { result: Word::Deferred, line: "the tool is busy".into(), until_ms, ..Report::default() }));
+    s.tick();
+}
+
+fn three() -> Sim {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.facts.file.more.limits.put_back = Some(3);
+    s
+}
+
+/// Puts it off three times, each time until the next minute.
+fn three_times(s: &mut Sim) {
+    for _ in 0..3 {
+        let until = s.clock.wall_ms + MIN;
+        puts_off(s, Some(until));
+        assert!(matches!(s.state.items["A"].last, Some(Again::Interrupted(_))));
+        s.wait(MIN);
+    }
+}
+
+#[test]
+fn deferred_is_no_try_up_to_the_limit() {
+    let mut s = three();
+    three_times(&mut s);
+    assert_eq!((s.state.items["A"].tries, s.asks().len()), (0, 0));
+    assert_eq!(s.active().len(), 1, "it comes again");
+}
+
+#[test]
+fn the_fourth_time_is_a_try() {
+    let mut s = three();
+    three_times(&mut s);
+    puts_off(&mut s, None);
+    let rec = &s.state.items["A"];
+    assert_eq!((rec.tries, rec.put_off, s.asks().len()), (1, 0, 0), "a failed try, and no question of its own");
+    assert!(matches!(&rec.last, Some(Again::Failed(why)) if why.contains("more than 3 times")), "{:?}", rec.last);
+}
+
+#[test]
+fn a_finished_run_resets_the_number_and_a_restart_does_not() {
+    let mut s = three();
+    three_times(&mut s);
+    s.state = serde_json::from_str(&serde_json::to_string(&s.state).unwrap()).unwrap();
+    assert_eq!(s.state.items["A"].put_off, 3);
+    let run = s.start();
+    s.end(&run.id, Outcome::Good, Some(Report { result: Word::Partial, line: "a part".into(), ..Report::default() }));
+    s.tick();
+    assert_eq!(s.state.items["A"].put_off, 0);
+}
+
+#[test]
+fn the_named_time_is_at_most_24_hours() {
+    let mut s = three();
+    let later = s.clock.wall_ms + 9 * DAY;
+    puts_off(&mut s, Some(later));
+    let until = s.state.items["A"].deferred.unwrap().1;
+    assert!(until <= s.clock.wall_ms + DAY && until > s.clock.wall_ms + DAY - MIN);
 }

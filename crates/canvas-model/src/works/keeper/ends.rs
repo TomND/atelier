@@ -83,6 +83,7 @@ impl<'a> Core<'a> {
         }
         match run.role {
             Role::Probe => {}
+            Role::Planner if super::told::only_answers(&run) => self.told_end(&run, &outcome, report),
             Role::Planner if never_came(&run) => {
                 // Its reasons are still there; the next one waits longer.
                 (self.s.planner.run, self.s.planner.last_ms, self.s.planner.last_active) = (None, self.c.wall_ms, now);
@@ -311,6 +312,7 @@ impl<'a> Core<'a> {
         let wall = self.c.wall_ms;
         let line = if report.line.is_empty() { "it said nothing more".to_owned() } else { report.line.clone() };
         let planner = self.file().planner_agent().is_some();
+        let limit = self.file().more.limits.put_back;
         let Some(rec) = self.s.items.get_mut(item) else { return };
         if report.result != Word::Deferred {
             (rec.put_off, rec.put_off_since) = (0, None);
@@ -359,11 +361,15 @@ impl<'a> Core<'a> {
             Word::Deferred => {
                 // Later is no failure and no try.
                 rec.last = Some(Again::Interrupted(format!("it put the step off: {line}")));
-                if put_off(&mut rec.put_off, &mut rec.put_off_since, wall) {
+                let more = put_off(&mut rec.put_off, &mut rec.put_off_since, wall);
+                if limit.map_or(more, |limit| rec.put_off <= limit) {
                     rec.deferred = Some((wall, comes_again(report, wall)));
                     return;
                 }
                 (rec.put_off, rec.put_off_since, rec.deferred) = (0, None, None);
+                if let Some(limit) = limit {
+                    return self.try_failed(item, Again::Failed(format!("it put the step off more than {limit} times in a row: {line}")));
+                }
                 let title = self.item(item).map(|i| super::cut(&i.title, 80)).unwrap_or_default();
                 let new = NewAsk { kind: AskKind::Decide, title: format!("{title} puts itself off again and again"), reason: line, choices: vec!["Try again".into(), "Put aside".into(), "Cancel it".into()], no_answer: "It waits.".into(), undo: true, todo: item.to_owned(), ..NewAsk::default() };
                 self.ask_item(AskWhy::Blocked, item, new);
@@ -834,7 +840,7 @@ fn comes_again(report: &Report, now_ms: u64) -> u64 {
 }
 
 /// Its runner did not come, however often it was asked for.
-fn never_came(run: &RunRec) -> bool {
+pub(super) fn never_came(run: &RunRec) -> bool {
     run.kill == Some(Why::NotStarted) && run.asked_again >= MAX_ASKED_AGAIN
 }
 

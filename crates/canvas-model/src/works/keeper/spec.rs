@@ -261,11 +261,14 @@ pub struct MoreLimits {
     pub storm: u32,
     /// More steps than this that wait for their check hold new work.
     pub waiting_checks: Option<u32>,
+    /// So many times in a row a worker puts its step off; once more is a
+    /// failed try. `None`: after 8 times or 3 days a person is asked.
+    pub put_back: Option<u32>,
 }
 
 impl Default for MoreLimits {
     fn default() -> Self {
-        MoreLimits { long_wait_ms: 24 * HOUR, storm: 4, waiting_checks: None }
+        MoreLimits { long_wait_ms: 24 * HOUR, storm: 4, waiting_checks: None, put_back: None }
     }
 }
 

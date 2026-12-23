@@ -35,6 +35,7 @@ pub mod standing;
 mod starts;
 pub mod state;
 pub mod talk;
+pub mod told;
 pub mod trust;
 pub mod watched;
 pub mod when;

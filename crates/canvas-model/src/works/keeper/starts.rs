@@ -282,11 +282,31 @@ impl Core<'_> {
         self.s.planner.due.retain(|w| if matches!(w, PlanWhy::Result(_)) { units } else { w.item().is_none_or(open) });
     }
 
+    /// A run for the questions of the person alone: it can only read, so it
+    /// may never plan too.
+    fn start_answers(&mut self) {
+        let off = self.s.emergency || matches!(self.f.stop, Stop::Now | Stop::Emergency) || matches!(self.s.engine, Engine::Stopped { .. } | Engine::HandedOver { .. });
+        let told = self.told_due();
+        if off || told.is_empty() || self.s.planner.run.is_some() || !self.told_may() {
+            return;
+        }
+        let file = self.file();
+        let Some((agent, spec)) = file.planner_agent().and_then(|a| Some((a, file.base.agents.get(a)?))) else { return };
+        if self.place(&spec.program, Who::Owner, None, true, true).is_err() {
+            return;
+        }
+        let model = Some(spec.model.clone()).filter(|m| !m.is_empty());
+        let whys = told.into_iter().map(PlanWhy::Question).collect();
+        let id = self.start(None, RunRec { role: Role::Planner, agent: agent.to_owned(), program: spec.program.clone(), model, limit_ms: file.more.planner.limit_ms, whys, ..RunRec::default() });
+        self.s.planner.run = Some(id);
+    }
+
     pub fn start_planner(&mut self) {
         // A run that is over, or that nobody knows, is not in the way.
         if self.s.planner.run.as_ref().is_some_and(|id| !self.s.runs.get(id).is_some_and(|r| r.active())) {
             self.s.planner.run = None;
         }
+        self.start_answers();
         let Some(mut whys) = planner::due(&self.s, self.f, self.c) else { return };
         if self.plans_rest() {
             // Only what the person waits for; the rest is still due after it.

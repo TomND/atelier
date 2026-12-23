@@ -377,7 +377,7 @@ impl Host {
         let key = factory_of(op).unwrap_or_default().to_owned();
         if let Op::Tell { kind, text, .. } = op {
             let from = if matches!(via, Via::Window | Via::Network) { todos::Via::Window } else { todos::Via::Command { as_me: false } };
-            return self.world(&key)?.tell(text, *kind == TellKind::Live, by, from, now_ms());
+            return self.world(&key)?.tell(text, *kind, by, from, now_ms());
         }
         // A group without a factory has questions and rounds too. One that is
         // connected and does not run has another owner of them.

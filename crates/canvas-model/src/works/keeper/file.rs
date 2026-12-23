@@ -403,7 +403,7 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
         tries: r.count(&mut limits, "tries", 1, 20).unwrap_or(d.tries),
     };
     let d = MoreLimits::default();
-    more.limits = MoreLimits { long_wait_ms: r.time(&mut limits, "long_wait").unwrap_or(d.long_wait_ms), storm: r.count(&mut limits, "storm", 2, 100).unwrap_or(d.storm), waiting_checks: r.count(&mut limits, "waiting_checks", 1, 1_000) };
+    more.limits = MoreLimits { long_wait_ms: r.time(&mut limits, "long_wait").unwrap_or(d.long_wait_ms), storm: r.count(&mut limits, "storm", 2, 100).unwrap_or(d.storm), put_back: r.count(&mut limits, "put_back", 1, 100), waiting_checks: r.count(&mut limits, "waiting_checks", 1, 1_000) };
     let d = StartLimits::default();
     more.starts = StartLimits {
         per_hour: r.count(&mut limits, "starts_per_hour", 1, MAX_STARTS.per_hour).unwrap_or(d.per_hour),
@@ -1043,6 +1043,8 @@ pub(crate) mod tests {
         assert_eq!(wrong("mix:\n"), [3]);
         assert_eq!(more("limits: { waiting_checks: 8 }").unwrap().limits.waiting_checks, Some(8));
         assert_eq!(more("limits: { tries: 3 }").unwrap().limits.waiting_checks, None);
+        assert_eq!(more("limits: { put_back: 3 }").unwrap().limits.put_back, Some(3));
+        assert!(more("limits: { put_back: 0 }").is_none());
     }
 
     #[test]

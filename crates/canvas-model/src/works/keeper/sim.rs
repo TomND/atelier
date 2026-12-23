@@ -331,6 +331,7 @@ impl Sim {
             What::AnswerBack { question, text } => {
                 self.facts.asks.answer_back(question, text, now);
             }
+            What::Unclear { question, text } => self.facts.asks.unclear(question, text, &self.clock.clone()).unwrap(),
             What::Withdraw(key) => {
                 if let Some(id) = self.facts.asks.keepers(key).map(|a| a.id.clone()) {
                     let _ = self.facts.asks.withdraw(&id, &Actor::bot("factory"));

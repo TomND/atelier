@@ -282,6 +282,15 @@ data! {
         pub done: u8,
         pub of: u8,
         pub at_ms: u64,
+        /// The person asked something: it is no work, and `answer` ends it.
+        pub question: bool,
+        pub answer: Option<NoteAnswer>,
+    }
+
+    /// What the factory answered to a question of the person.
+    pub struct NoteAnswer {
+        pub text: String,
+        pub at_ms: u64,
     }
 
     pub struct GoalView {
