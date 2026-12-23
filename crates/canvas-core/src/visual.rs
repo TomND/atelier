@@ -463,6 +463,7 @@ impl App {
     fn sync_transitions(&mut self) -> (HashMap<String, String>, HashMap<String, String>) {
         let animate = self.render_mode == RenderMode::Gpu && self.motion() == Motion::On;
         let now = Instant::now();
+        let was_moving = self.visual.animating();
         let stacked: HashSet<String> = self.doc.nodes.iter().filter(|n| n.stacked).map(|n| n.id.clone()).collect();
         if animate && let Some(known) = &self.visual.known_stacks {
             let changes: Vec<(String, bool)> = stacked.difference(known).map(|id| (id.clone(), true)).chain(known.difference(&stacked).filter(|id| self.doc.node(id).is_some()).map(|id| (id.clone(), false))).collect();
@@ -509,6 +510,11 @@ impl App {
             self.visual.known_ids = self.doc.nodes.iter().map(|n| n.id.clone()).collect();
         }
         self.visual.hides.retain(|id, (t, _)| !t.done_at(now) && self.doc.node(id).is_some());
+        // The last one ended here, maybe in a tick and not in a frame: what is
+        // on the screen is a picture from the middle of it.
+        if was_moving && !self.visual.animating() {
+            self.needs_draw = true;
+        }
         (under, hidden)
     }
 
@@ -1927,6 +1933,27 @@ mod tests {
         std::thread::sleep(Duration::from_millis(320));
         let frame = app.visual_frame();
         assert!(!app.visual.animating() && frame.moving.is_empty() && frame.decks.is_empty(), "idle again: no continuous redraw");
+    }
+
+    #[test]
+    fn a_transition_that_ends_in_a_tick_gets_its_last_frame() {
+        let mut doc = Doc::default();
+        doc.nodes.push(session("p", None, 0, 0));
+        doc.nodes.push(session("a", Some("p"), 40, 0));
+        doc.node_mut("p").unwrap().stacked = true;
+        let mut app = app(doc);
+        app.render_mode = RenderMode::Gpu;
+        app.visual_frame();
+        app.doc.node_mut("p").unwrap().stacked = false;
+        assert!(app.visual_frame().moving.contains_key("a"), "drawn on its way");
+        app.needs_draw = false;
+        // The next frame would be late: a tick comes first, after the end.
+        std::thread::sleep(Duration::from_millis(320));
+        app.visual_tick();
+        assert!(!app.visual.animating() && app.needs_draw, "the end is drawn too");
+        app.needs_draw = false;
+        app.visual_tick();
+        assert!(!app.needs_draw, "one time");
     }
 
     #[test]

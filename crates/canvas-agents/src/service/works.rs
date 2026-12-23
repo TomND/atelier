@@ -21,7 +21,6 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
 use sha2::{Digest, Sha256};
 
 use super::{Shared, lock, log, todos, works_page};
-use crate::reports;
 use crate::bus::{Event, Routing};
 use crate::paths::now_ms;
 use crate::protocol::ServiceMsg;
@@ -420,23 +419,23 @@ impl Outside for Desk {
     }
 
     fn brief(&self, day: &str, words: u32) -> Result<bool, String> {
-        let (now, home) = (now_ms(), &self.shared.instance.home);
+        let now = now_ms();
         let Some(page) = self.page(now) else { return Ok(false) };
-        let report = brief(&canvas_model::works::key(&self.canvas, &self.group), &page.name, day, calm::brief_markdown(&page, now, words), now)?;
-        // A crash after the last try can leave it there already.
-        if reports::items_dir(home).join(&report.id).exists() || reports::spool_dir(home).join(format!("{}.json", report.id)).exists() {
-            return Ok(true);
-        }
-        reports::spool(home, &report).map(|_| true).map_err(|e| format!("{e:#}"))
+        let key = canvas_model::works::key(&self.canvas, &self.group);
+        let report = brief(&key, &page.name, day, calm::brief_markdown(&page, now, words), now)?;
+        // Not through the spool: every program can write there.
+        let done = lock(&self.shared.reports).publish_own(&report, &key, now).map_err(|e| format!("{e:#}"))?;
+        super::inbox::tell(&self.shared, &done);
+        Ok(true)
     }
 
     fn report(&self, id: &str, title: &str, text: &str, now_ms: u64) -> Result<(), String> {
-        let (home, key) = (&self.shared.instance.home, canvas_model::works::key(&self.canvas, &self.group));
+        let key = canvas_model::works::key(&self.canvas, &self.group);
         let report = answer_report(&key, id, title, text, now_ms)?;
-        if reports::items_dir(home).join(&report.id).exists() || reports::spool_dir(home).join(format!("{}.json", report.id)).exists() {
-            return Ok(());
-        }
-        reports::spool(home, &report).map(drop).map_err(|e| format!("{e:#}"))
+        // As the brief: not through the spool.
+        let done = lock(&self.shared.reports).publish_own(&report, &key, now_ms).map_err(|e| format!("{e:#}"))?;
+        super::inbox::tell(&self.shared, &done);
+        Ok(())
     }
 
     fn brief_words(&self, words: u32) -> Option<String> {
@@ -490,8 +489,7 @@ fn brief(key: &str, name: &str, day: &str, text: String, now: u64) -> Result<Sub
         body: text,
         created_ms: now,
         source_name: KEEPER.into(),
-        thread: format!("brief:{key}"),
-        factory: key.into(),
+        thread: canvas_model::reports_route::brief_thread(key),
         ..Submission::default()
     };
     report.validate().map_err(|e| format!("{e:#}"))?;

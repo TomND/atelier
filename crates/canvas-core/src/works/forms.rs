@@ -4,10 +4,10 @@
 use std::collections::BTreeMap;
 
 use canvas_model::todos::{Level, NewTodo, TodoOp, VerdictKind};
-use canvas_model::works::{Op, Unconnected};
+use canvas_model::works::{BudgetMode, ControlAct, Op, QueueAct, StandingAct, Unconnected};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 
 use super::rows::{clean, clean_all, wrap};
 use super::{Action, Dialog, data};
@@ -15,7 +15,7 @@ use crate::app::App;
 use crate::dialogs::{Hit as AppHit, Modal, TextInput};
 use crate::input::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use crate::modals::Outcome;
-use crate::paint::{ATTENTION, GRAY, MODAL, MUTED, TEXT, bold, fg, put, truncate};
+use crate::paint::{ATTENTION, GRAY, MODAL, MUTED, PANEL_HI, TEXT, bold, fg, put, truncate};
 use crate::ui_modals::{Ctx, button, centered, field, panel};
 
 /// A question before something that cannot be taken back. Cancel is selected.
@@ -25,19 +25,52 @@ pub struct Confirm {
     pub lines: Vec<String>,
     pub yes: String,
     pub action: Action,
-    /// 0: yes, 1: Cancel.
+    /// 0: yes, 1: Cancel, then the choices.
     pub sel: usize,
     /// The first line shown.
     pub top: usize,
     /// The factory it is for: it closes when that one goes away.
     pub factory: String,
+    /// Choices above the buttons (`sel` from 2 on).
+    pub picks: Vec<Pick>,
+    /// What they mean for a standing approval: its ends, and how often.
+    pub grant: (Vec<u64>, Vec<u32>),
 }
 
 impl Confirm {
     pub fn new(title: &str, lines: Vec<String>, yes: &str, action: Action) -> Confirm {
-        Confirm { title: title.into(), lines, yes: yes.into(), action, sel: 1, top: 0, factory: String::new() }
+        Confirm { title: title.into(), lines, yes: yes.into(), action, sel: 1, top: 0, factory: String::new(), picks: Vec::new(), grant: (Vec::new(), Vec::new()) }
+    }
+
+    /// A question with how long and how often: `ends` and `times` are what the
+    /// words mean, `at` is what is chosen first.
+    pub fn granting(self, ends: Vec<(String, u64)>, times: Vec<u32>, at: (usize, usize)) -> Confirm {
+        let (words, ends) = ends.into_iter().unzip();
+        let often = times.iter().map(|n| if *n == 1 { "1 time in 24 hours".to_owned() } else { format!("{n} times in 24 hours") }).collect();
+        let picks = vec![Pick { label: "How long", options: words, at: at.0 }, Pick { label: "At most", options: often, at: at.1 }];
+        // The first choice has the keyboard: Enter alone never says yes.
+        Confirm { picks, grant: (ends, times), sel: 2, ..self }
+    }
+
+    /// The next part that Tab reaches: the choices, then the two buttons.
+    fn step(&mut self, back: bool) {
+        let order: Vec<usize> = (2..2 + self.picks.len()).chain([0, 1]).collect();
+        let at = order.iter().position(|part| *part == self.sel).unwrap_or(0);
+        self.sel = order[(at + if back { order.len() - 1 } else { 1 }) % order.len()];
+    }
+
+    /// What it does, with the choices of now.
+    fn chosen(&self) -> Action {
+        let mut action = self.action.clone();
+        if let ([long, often], Action::Send(Op::Standing { act: StandingAct::Grant { until_ms, per_day, .. }, .. })) = (self.picks.as_slice(), &mut action) {
+            (*until_ms, *per_day) = (self.grant.0.get(long.at).copied().unwrap_or_default(), self.grant.1.get(often.at).copied().unwrap_or_default());
+        }
+        action
     }
 }
+
+/// The row of a pick whose left arrow is pressed: this and its number.
+const BACK: usize = 1_000;
 
 /// What a form is for.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,6 +87,53 @@ pub enum What {
     Goal,
     /// The handover file of another engine.
     TakeOver,
+    /// How much of the budget of an agent program it uses, and until when.
+    Budget(String),
+    /// A resource that the person takes for a time.
+    Claim(String),
+    /// These todos do not start.
+    Hold(Vec<String>),
+    /// Which todos of the queue show: the ids of the goals and the boards
+    /// that can be chosen.
+    /// `finished`: of the finished work instead.
+    Filter { finished: bool, goals: Vec<String>, boards: Vec<String> },
+}
+
+/// One of some words: Left and Right (or a click) take another one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pick {
+    pub label: &'static str,
+    pub options: Vec<String>,
+    pub at: usize,
+}
+
+impl Pick {
+    fn new(label: &'static str, options: &[&str], at: usize) -> Pick {
+        Pick { label, options: options.iter().map(|o| (*o).to_owned()).collect(), at }
+    }
+
+    fn turn(&mut self, by: isize) {
+        self.at = (self.at as isize + by).rem_euclid(self.options.len().max(1) as isize) as usize;
+    }
+}
+
+/// The modes of a budget, with what each one means.
+const MODES: [(BudgetMode, &str); 4] = [
+    (BudgetMode::Normal, "Normal: an even use of the week"),
+    (BudgetMode::Slow, "Slow: less than normal"),
+    (BudgetMode::Turbo, "Turbo: all that is left"),
+    (BudgetMode::Hold, "On hold: nothing new starts"),
+];
+
+/// How long something is so.
+const TIMES: [(&str, u64); 7] = [("for 30 minutes", 30), ("for 1 hour", 60), ("for 2 hours", 120), ("for 4 hours", 240), ("for 12 hours", 720), ("for 1 day", 1_440), ("for 1 week", 10_080)];
+/// After [`TIMES`].
+const NO_END: &str = "until you change it";
+const RESET: &str = "until its limit starts again";
+
+/// The time that is chosen (`None`: another word, after the times).
+fn until(now: u64, at: usize) -> Option<u64> {
+    TIMES.get(at).map(|(_, minutes)| now + minutes * 60_000)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,7 +151,9 @@ pub struct Form {
     pub title: String,
     pub text: String,
     pub fields: Vec<Field>,
-    /// A field, then the two buttons.
+    /// Below the fields.
+    pub picks: Vec<Pick>,
+    /// A field, then a pick, then the two buttons.
     pub focus: usize,
     pub yes: &'static str,
     pub error: Option<String>,
@@ -85,7 +167,7 @@ fn entry(label: &'static str, hint: &'static str, text: &str) -> Field {
 
 impl Form {
     fn new(what: What, title: &str, text: &str, fields: Vec<Field>, yes: &'static str) -> Form {
-        Form { what, factory: String::new(), title: title.into(), text: text.into(), fields, focus: 0, yes, error: None, rev: None }
+        Form { what, factory: String::new(), title: title.into(), text: text.into(), fields, picks: Vec::new(), focus: 0, yes, error: None, rev: None }
     }
 
     pub fn not_right(todo: &str, title: &str) -> Form {
@@ -122,6 +204,46 @@ impl Form {
     pub fn take_over() -> Form {
         let text = "The factory goes on where another engine ended. It is paused after that, and you look at it first.";
         Form::new(What::TakeOver, "Take over from another engine", text, vec![entry("Its handover file", "The path on this computer", "")], "Read it")
+    }
+
+    pub fn budget(agent: &str, mode: BudgetMode) -> Form {
+        let words = MODES.map(|(_, words)| words);
+        let ends: Vec<&str> = TIMES.iter().map(|(words, _)| *words).chain([RESET, NO_END]).collect();
+        let at = MODES.iter().position(|(m, _)| *m == mode).unwrap_or(0);
+        let picks = vec![Pick::new("Use", &words, at), Pick::new("How long", &ends, ends.len() - 1)];
+        Form { picks, ..Form::new(What::Budget(agent.into()), &format!("Budget of {}", clean(agent)), "Work that runs goes on. When the time is over, it is normal again.", Vec::new(), "Set it") }
+    }
+
+    pub fn claim(resource: &str, name: &str) -> Form {
+        let words = TIMES.map(|(words, _)| words);
+        let text = "Agents wait for it until you give it back, or until the time is over. An agent that has it now keeps it to the end of its run.";
+        Form { picks: vec![Pick::new("How long", &words, 1)], ..Form::new(What::Claim(resource.into()), &format!("Take “{}” for yourself", clean(name)), text, Vec::new(), "Take it") }
+    }
+
+    pub fn hold(ids: Vec<String>, text: &str) -> Form {
+        let ends: Vec<&str> = TIMES.iter().map(|(words, _)| *words).chain(["until you release them"]).collect();
+        let title = if ids.len() == 1 { "Hold 1 todo".to_owned() } else { format!("Hold {} todos", ids.len()) };
+        Form { picks: vec![Pick::new("How long", &ends, ends.len() - 1)], ..Form::new(What::Hold(ids), &title, text, vec![entry("Reason", "Why they wait (you can leave it empty)", "")], "Hold them") }
+    }
+
+    /// `goals`, `boards`: (id, name).
+    pub fn filter(now: &super::queue::Filter, finished: bool, goals: Vec<(String, String)>, boards: Vec<(String, String)>) -> Form {
+        let pick = |label: &'static str, all: &str, list: &[(String, String)], chosen: &str| Pick {
+            label,
+            options: std::iter::once(all.to_owned()).chain(list.iter().map(|(_, name)| name.clone())).collect(),
+            at: list.iter().position(|(id, _)| id == chosen).map_or(0, |n| n + 1),
+        };
+        let picks = vec![pick("Goal", "all goals", &goals, &now.goal), pick("Board", "all boards", &boards, &now.board)];
+        let ids = |list: Vec<(String, String)>| list.into_iter().map(|(id, _)| id).collect();
+        let what = What::Filter { finished, goals: ids(goals), boards: ids(boards) };
+        let title = if finished { "Filter the finished work" } else { "Filter the queue" };
+        let text = if finished { "It only changes what you see. The button for many results then acts on what you see." } else { "It only changes what you see. The buttons for many todos then act on what you see." };
+        let hint = if finished { "In the title or the number" } else { "In the title, the number or the reason" };
+        Form { picks, ..Form::new(what, title, text, vec![entry("Words", hint, &now.words)], "Show them") }
+    }
+
+    fn picked(&self, i: usize) -> usize {
+        self.picks.get(i).map_or(0, |pick| pick.at)
     }
 
     fn value(&self, i: usize) -> String {
@@ -209,7 +331,8 @@ fn submit(app: &mut App, form: &mut Form) -> Outcome {
     let factory = page.id.clone();
     let group = page.group.clone();
     let first = form.value(0);
-    if first.trim().is_empty() && !matches!(form.what, What::Round | What::NeedNote(_)) {
+    let words = !matches!(form.what, What::Round | What::NeedNote(_) | What::Budget(_) | What::Claim(_) | What::Hold(_) | What::Filter { .. });
+    if first.trim().is_empty() && words {
         form.focus = 0;
         form.error = Some(
             match form.what {
@@ -235,8 +358,32 @@ fn submit(app: &mut App, form: &mut Form) -> Outcome {
             }
         };
     }
+    let now = data::now(app);
     let sent = match &form.what {
         What::TakeOver => false,
+        What::Budget(agent) => {
+            let (mode, end) = (MODES[form.picked(0).min(MODES.len() - 1)].0, form.picked(1));
+            // Normal has no end: nothing comes after it.
+            let ends = mode != BudgetMode::Normal;
+            let act = ControlAct::Budget { agent: agent.clone(), mode, until_ms: until(now, end).filter(|_| ends), until_reset: ends && end == TIMES.len(), cap: None };
+            data::send(app, Op::Control { factory, act })
+        }
+        What::Claim(resource) => {
+            let until_ms = until(now, form.picked(0)).unwrap_or(now);
+            data::send(app, Op::Control { factory, act: ControlAct::Claim { resource: resource.clone(), until_ms } })
+        }
+        What::Hold(ids) => super::queue::send(app, &factory, ids, &QueueAct::Hold { why: first.trim().to_owned(), until_ms: until(now, form.picked(0)) }),
+        What::Filter { finished, goals, boards } => {
+            let id = |list: &[String], at: usize| at.checked_sub(1).and_then(|at| list.get(at)).cloned().unwrap_or_default();
+            let filter = super::queue::Filter { goal: id(goals, form.picked(0)), board: id(boards, form.picked(1)), words: first.trim().to_owned() };
+            if *finished {
+                super::filter_finished(app, filter);
+            } else {
+                app.works.queue = filter;
+                app.works.scroll.remove(&super::Screen::Queue);
+            }
+            true
+        }
         What::NeedNote(need) => {
             if first.trim().is_empty() {
                 app.works.notes.remove(&of(&factory, need));
@@ -403,14 +550,18 @@ pub(super) fn draw(app: &mut App, buf: &mut Buffer, screen: Rect, dialog: &Dialo
         }
         Dialog::Confirm(confirm) => {
             let text: Vec<String> = confirm.lines.iter().flat_map(|l| wrap(&clean_all(l), room)).collect();
-            let rect = centered(screen, width, text.len().min(500) as u16 + 6);
+            let picks = confirm.picks.len() as u16 * 2;
+            let rect = centered(screen, width, text.len().min(500) as u16 + 6 + picks);
             panel(buf, rect, &clean(&confirm.title));
-            let shown = rect.height.saturating_sub(5) as usize;
+            let shown = rect.height.saturating_sub(5 + picks) as usize;
             let top = confirm.top.min(text.len().saturating_sub(shown));
             let end = top + shown >= text.len();
             app.works.confirm_seen |= end;
             for (i, line) in text.iter().skip(top).take(shown).enumerate() {
                 put(buf, rect.x as i32 + 3, rect.y as i32 + 2 + i as i32, line, base(fg(TEXT)), rect);
+            }
+            for (i, pick) in confirm.picks.iter().enumerate() {
+                draw_pick(buf, ctx, rect, rect.bottom() as i32 - 2 - picks as i32 + 2 * i as i32, pick, i, confirm.sel == 2 + i);
             }
             let y = rect.bottom() as i32 - 2;
             let x = button(buf, ctx, rect.x as i32 + 3, y, &confirm.yes, confirm.sel == 0, false, 0, rect);
@@ -422,7 +573,7 @@ pub(super) fn draw(app: &mut App, buf: &mut Buffer, screen: Rect, dialog: &Dialo
         }
         Dialog::Form(form) => {
             let text: Vec<String> = wrap(&clean(&form.text), room).into_iter().take(3).collect();
-            let rect = centered(screen, width, (text.len() + form.fields.len() * 2 + 7) as u16);
+            let rect = centered(screen, width, (text.len() + (form.fields.len() + form.picks.len()) * 2 + 7) as u16);
             panel(buf, rect, &clean(&form.title));
             let mut y = rect.y as i32 + 2;
             for line in &text {
@@ -437,11 +588,16 @@ pub(super) fn draw(app: &mut App, buf: &mut Buffer, screen: Rect, dialog: &Dialo
                 ctx.hit(Rect::new(rect.x + 3, y as u16, rect.width - 6, 1), AppHit::ListRow(i));
                 y += 2;
             }
+            for (i, pick) in form.picks.iter().enumerate() {
+                let i = form.fields.len() + i;
+                draw_pick(buf, ctx, rect, y, pick, i, form.focus == i);
+                y += 2;
+            }
             if let Some(error) = &form.error {
                 put(buf, rect.x as i32 + 3, y, &truncate(&format!("! {error}"), room), base(bold(ATTENTION)), rect);
             }
             let y = rect.bottom() as i32 - 2;
-            let n = form.fields.len();
+            let n = form.fields.len() + form.picks.len();
             let x = button(buf, ctx, rect.x as i32 + 3, y, form.yes, form.focus == n, true, 0, rect);
             button(buf, ctx, x, y, "Cancel", form.focus == n + 1, false, 1, rect);
             (rect, cursor)
@@ -478,6 +634,21 @@ pub(super) fn draw(app: &mut App, buf: &mut Buffer, screen: Rect, dialog: &Dialo
     }
 }
 
+/// A choice on one line; `row`: its number for a click.
+fn draw_pick(buf: &mut Buffer, ctx: &mut Ctx, rect: Rect, y: i32, pick: &Pick, row: usize, on: bool) {
+    put(buf, rect.x as i32 + 3, y, pick.label, fg(GRAY).bg(MODAL), rect);
+    let words = pick.options.get(pick.at).map(String::as_str).unwrap_or_default();
+    let text = format!("◂ {} ▸", truncate(words, (rect.width as usize).saturating_sub(25)));
+    let style = if on { bold(TEXT).bg(PANEL_HI).add_modifier(Modifier::UNDERLINED) } else { fg(TEXT).bg(PANEL_HI) };
+    let end = put(buf, rect.x as i32 + 18, y, &text, style, rect);
+    if pick.options.len() > 2 {
+        put(buf, end + 1, y, &format!("{} of {}", pick.at + 1, pick.options.len()), fg(MUTED).bg(MODAL), rect);
+    }
+    // The left arrow goes back, all the rest goes on.
+    ctx.hit(Rect::new(rect.x + 3, y as u16, rect.width - 6, 1), AppHit::ListRow(row));
+    ctx.hit(Rect::new(rect.x + 18, y as u16, 2, 1), AppHit::ListRow(BACK + row));
+}
+
 /// Takes over what the last drawing of the approval showed.
 fn seen(app: &App, connect: &mut Connect) {
     if let Some((fingerprint, end, last)) = &app.works.connect_seen {
@@ -499,7 +670,7 @@ fn yes(app: &mut App, confirm: &Confirm) -> Outcome {
         app.notify("The page shows another factory now. Nothing was sent.", true);
         return Outcome::Close;
     }
-    let action = confirm.action.clone();
+    let action = confirm.chosen();
     app.needs_draw = true;
     Outcome::CloseAndRun(crate::dialogs::Action::Works(action))
 }
@@ -518,16 +689,29 @@ pub(super) fn key(app: &mut App, dialog: &mut Dialog, key: KeyEvent) -> Outcome 
             _ => {}
         },
         Dialog::Confirm(confirm) => match key.code {
-            KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => confirm.sel = 1 - confirm.sel,
+            KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if confirm.sel > 1 => {
+                if let Some(pick) = confirm.picks.get_mut(confirm.sel - 2) {
+                    pick.turn(if key.code == KeyCode::Left { -1 } else { 1 });
+                }
+            }
+            KeyCode::Tab | KeyCode::BackTab => confirm.step(key.code == KeyCode::BackTab),
+            KeyCode::Left | KeyCode::Right => confirm.sel = 1 - confirm.sel,
             KeyCode::Up => confirm.top = confirm.top.saturating_sub(1),
             KeyCode::Down => confirm.top += 1,
+            KeyCode::Enter if confirm.sel > 1 => confirm.step(false),
             KeyCode::Enter if confirm.sel == 0 => return yes(app, confirm),
             KeyCode::Enter => return Outcome::Close,
             _ => {}
         },
         Dialog::Form(form) => {
-            let n = form.fields.len();
+            let n = form.fields.len() + form.picks.len();
+            let pick = form.focus.checked_sub(form.fields.len()).filter(|i| *i < form.picks.len());
             match key.code {
+                KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if pick.is_some() => {
+                    if let Some(pick) = pick.and_then(|i| form.picks.get_mut(i)) {
+                        pick.turn(if key.code == KeyCode::Left { -1 } else { 1 });
+                    }
+                }
                 KeyCode::Tab | KeyCode::Down => form.focus = (form.focus + 1) % (n + 2),
                 KeyCode::BackTab | KeyCode::Up => form.focus = (form.focus + n + 1) % (n + 2),
                 KeyCode::Enter if form.focus == n + 1 => return Outcome::Close,
@@ -578,13 +762,26 @@ pub(super) fn mouse(app: &mut App, dialog: &mut Dialog, mouse: MouseEvent, hit: 
             match pressed {
                 Some(AppHit::Button(0)) => return yes(app, confirm),
                 Some(AppHit::Button(_)) => return Outcome::Close,
+                Some(AppHit::ListRow(i)) => {
+                    let (at, by) = if i >= BACK { (i - BACK, -1) } else { (i, 1) };
+                    if let Some(pick) = confirm.picks.get_mut(at) {
+                        pick.turn(by);
+                        confirm.sel = 2 + at;
+                    }
+                }
                 _ => {}
             }
         }
         Dialog::Form(form) => match pressed {
             Some(AppHit::Button(0)) => return submit(app, form),
             Some(AppHit::Button(_)) => return Outcome::Close,
-            Some(AppHit::ListRow(i)) => form.focus = i,
+            Some(AppHit::ListRow(i)) => {
+                let (at, by) = if i >= BACK { (i - BACK, -1) } else { (i, 1) };
+                form.focus = at;
+                if let Some(pick) = at.checked_sub(form.fields.len()).and_then(|i| form.picks.get_mut(i)) {
+                    pick.turn(by);
+                }
+            }
             _ => {}
         },
         Dialog::Connect(connect) => {

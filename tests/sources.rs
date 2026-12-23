@@ -72,14 +72,24 @@ impl Sandbox {
     fn start(&self, poll_secs: &str) -> Window {
         let text = |path: PathBuf| path.display().to_string();
         let (home, gh, prs) = (text(self.root.join("copilot")), text(self.root.join("bin").join(canvas_sys::host::exe_name("gh"))), text(self.root.join("prs")));
-        let env = [("COPILOT_HOME", home.as_str()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_SELFTEST", "1"), ("ATELIER_GH", gh.as_str()), ("ATELIER_FAKE_PRS", prs.as_str()), ("ATELIER_SOURCE_POLL_SECS", poll_secs)];
+        let env = [("COPILOT_HOME", home.as_str()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_SELFTEST", "1"), ("ATELIER_GH", gh.as_str()), ("ATELIER_FAKE_PRS", prs.as_str()), ("ATELIER_SOURCE_POLL_SECS", poll_secs), ("ATELIER_LISTEN", "127.0.0.1:0")];
         conn::spawn_service_exe(Path::new(env!("CARGO_BIN_EXE_atelier")), &self.instance, &env).unwrap();
+        let mut window = self.window(&ConnTarget::Local(self.instance.clone()));
+        let routing = json!({ "canvas": CANVAS, "groups": [{ "id": "g1", "name": "Paint", "folder": null }], "members": {}, "names": {}, "no_messages": [], "passive": [] });
+        window.conn.tx.send(ClientMsg::Routing { json: routing.to_string() }).unwrap();
+        window.todo(json!({ "op": "add_board", "name": "Work", "prefix": "WRK", "groups": ["g1"] }));
+        window.until("the board", |s| s.todos.as_ref().is_some_and(|b| b.boards.len() == 1));
+        window
+    }
+
+    /// One more connection to the service that runs.
+    fn window(&self, target: &ConnTarget) -> Window {
         let deadline = Instant::now() + Duration::from_secs(30);
         let backend = RemoteBackend::new();
         // As a real window: only one that reads the factory's messages gets answers.
         let options = ConnOptions { caps: CAP_WORKS, rpc: Some(backend.clone()), ..Default::default() };
         let conn = loop {
-            match conn::open(&ConnTarget::Local(self.instance.clone()), &options, &ClientSession::new()) {
+            match conn::open(target, &options, &ClientSession::new()) {
                 Ok(conn) => break conn,
                 Err(error) => {
                     assert!(Instant::now() < deadline, "cannot connect: {error:#}");
@@ -87,12 +97,7 @@ impl Sandbox {
                 }
             }
         };
-        let mut window = Window { conn, backend, snapshot: Snapshot::default(), answers: Vec::new() };
-        let routing = json!({ "canvas": CANVAS, "groups": [{ "id": "g1", "name": "Paint", "folder": null }], "members": {}, "names": {}, "no_messages": [], "passive": [] });
-        window.conn.tx.send(ClientMsg::Routing { json: routing.to_string() }).unwrap();
-        window.todo(json!({ "op": "add_board", "name": "Work", "prefix": "WRK", "groups": ["g1"] }));
-        window.until("the board", |s| s.todos.as_ref().is_some_and(|b| b.boards.len() == 1));
-        window
+        Window { conn, backend, snapshot: Snapshot::default(), answers: Vec::new() }
     }
 }
 
@@ -142,13 +147,18 @@ impl Window {
 
     /// A person's click; the service's words.
     fn op(&mut self, op: SourceOp) -> String {
+        let (ok, message) = self.ask(op);
+        assert!(ok, "{message}");
+        message
+    }
+
+    fn ask(&mut self, op: SourceOp) -> (bool, String) {
         let request = uuid::Uuid::new_v4().to_string();
         self.conn.tx.send(ClientMsg::Bus { json: json!({ "action": "sources", "request": request, "op": op }).to_string() }).unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             if let Some((_, ok, message)) = self.answers.iter().find(|(r, _, _)| *r == request) {
-                assert!(ok, "{message}");
-                return message.clone();
+                return (*ok, message.clone());
             }
             assert!(Instant::now() < deadline, "no answer");
             self.take(Duration::from_millis(200));
@@ -215,6 +225,35 @@ fn a_board_is_connected_used_closed_and_told() {
 }
 
 #[test]
+fn a_connection_that_nobody_can_name_takes_no_ticket() {
+    let sandbox = Sandbox::new();
+    sandbox.write(true, &[issue(1, "Paint the door")]);
+    let mut window = sandbox.start("1");
+    let source = window.connect();
+    let mut nameless = sandbox.window(&ConnTarget::Loopback(sandbox.instance.clone()));
+    let (key, words) = ("1".to_owned(), String::new());
+    for op in [
+        SourceOp::Connect { kind: "github".into(), name: "More".into(), target: "example/more".into(), board: "work".into() },
+        SourceOp::Use { source: source.clone(), key: key.clone() },
+        SourceOp::TakeText { source: source.clone(), key: key.clone(), words: words.clone() },
+        SourceOp::KeepText { source: source.clone(), key: key.clone(), words },
+        SourceOp::SetWriteBack { source: source.clone(), on: true },
+        SourceOp::SetSort { source: source.clone(), on: true },
+        SourceOp::SetOwners { source: source.clone(), seen: String::new(), owners: Vec::new() },
+        SourceOp::Answer { ask: "q".into(), choice: 0 },
+    ] {
+        let (ok, why) = nameless.ask(op.clone());
+        assert!(!ok && why.contains("on the computer where Atelier runs"), "{op:?}: {why}");
+    }
+    assert!(window.snapshot.todos.as_ref().unwrap().todos.is_empty());
+    // What only looks or stops goes on.
+    nameless.op(SourceOp::CheckNow { source: source.clone() });
+    nameless.op(SourceOp::SetWriteBack { source: source.clone(), on: false });
+    window.op(SourceOp::Use { source, key });
+    window.until("the request of the person", |s| s.todos.as_ref().is_some_and(|b| b.todos.len() == 1));
+}
+
+#[test]
 fn a_person_says_yes_to_the_exact_text_of_a_comment() {
     let sandbox = Sandbox::new();
     sandbox.write(true, &[issue(1, "Paint the door")]);
@@ -263,6 +302,30 @@ fn a_ticket_that_is_edited_later_waits_for_the_person() {
     assert_eq!(ticket.text, "I accept this.");
     window.op(SourceOp::TakeText { source, key: "1".into(), words: ticket.words });
     window.until("the new text", |s| todo(s).is_some_and(|t| t.title.contains("The owner says") && !t.origin.unwrap().new_text));
+}
+
+#[test]
+fn a_chat_is_connected_tested_and_heard() {
+    let sandbox = Sandbox::new();
+    let mut window = sandbox.start("1");
+    window.until("a service that can connect sources", |s| s.sources.as_ref().is_some_and(Vec::is_empty));
+    let board = window.snapshot.todos.as_ref().unwrap().boards[0].id.clone();
+    window.op(SourceOp::Connect { kind: "chat".into(), name: "Team chat".into(), target: String::new(), board });
+    window.until("the chat", |s| line(s).is_some_and(|l| l.chat && l.last_ms.is_none()));
+    let source = line(&window.snapshot).unwrap().id.clone();
+    let Response::SourceChat(Some(view)) = window.backend.call(Request::SourceChat { canvas: CANVAS.into(), source: source.clone() }).unwrap() else { panic!("no chat") };
+    assert!(view.factory.is_empty() && view.owners.is_empty() && view.problem.is_empty(), "{view:?}");
+    // The test comes into the intake, and is no message of the chat.
+    window.op(SourceOp::TestMessage { source: source.clone() });
+    window.until("the test", |s| s.todos.as_ref().is_some_and(|b| b.todos.iter().any(|t| t.title == "Test message")));
+    assert!(line(&window.snapshot).unwrap().last_ms.is_none());
+    let message = json!({ "type": "canvas.intake", "data": { "source": "team chat", "id": "m1", "person": "Ana", "link": "https://chat.example.org/m/1", "text": "Paint it" } });
+    let inbox = canvas_model::bus::inbox_dir(&sandbox.instance.home);
+    std::fs::create_dir_all(&inbox).unwrap();
+    std::fs::write(inbox.join("m1.json"), message.to_string()).unwrap();
+    window.until("the message", |s| line(s).is_some_and(|l| l.last_ms.is_some()) && s.todos.as_ref().is_some_and(|b| b.todos.iter().any(|t| t.title == "Paint it")));
+    window.op(SourceOp::Remove { source });
+    window.until("the end", |s| s.sources.as_ref().is_some_and(Vec::is_empty));
 }
 
 #[test]

@@ -17,18 +17,18 @@
  ⇄  CLAIMED BY SESSIONS 2        │      No answer: The comment has no link.                        ││ KEYS                                                                         │
      ◫ Build session canvas      │       Post this text   No links                                 ││ 1 2 3 4             People · Agents · Intake · Sources                       │
  ≡     ✚ WI-002 Gen… In progress │    ◆ “Let me see the work of every group in one place” has two  ││ Up · Down · Enter   select · its tickets, or answer                          │
-     ◫ Review implementation     │      states                                                     ││ C · K               connect · check now                                      │
+     ◫ Review implementation     │      states                                                     ││ C · H · K           connect · a chat · check now                             │
  ✉     ✚ WI-003 Todo … In review │      WI-009 is done here and declined in “Paint”.               ││ B · S               send back · sort                                         │
                                  │      No answer: Both sides stay as they are.                    ││ U · N               use a ticket · its new text                              │
     BOARDS 2                     │       Keep ours   Take theirs                                   ││                                                                              │
      ▦ Canvas App · WI         7 │    41  → WI-009   ≠ New text…  Paint the door, and the wa… open ││                                                                              │
-     ▦ Decomps · DEC           4 │    42  Use  Paint the roof                                 open ││                                                                              │
+     ▦ Decomps · DEC           4 │    42  Use  [bug][good first issue] +2 Paint the roof      open ││                                                                              │
        └ Parser                2 │                                                                 ││                                                                              │
-     + New board                 │   Connect…                                                      ││                                                                              │
+     + New board                 │   Connect…   Connect a chat…                                    ││                                                                              │
                                  │                                                                 ││                                                                              │
-                                 │  C connect · K check now · B send back · S sort · Enter         ││                                                                              │
-                                 │  tickets, or answer · U use a ticket · N its new text           ││                                                                              │
-                                 │                                                                 ││                                                                              │
+                                 │  C connect · H connect a chat · K check now · B send back · S   ││                                                                              │
+                                 │  sort · Enter tickets, or answer · U use a ticket · N its new   ││                                                                              │
+                                 │  text                                                           ││                                                                              │
                                  │                                                                 ││                                                                              │
                                  │                                                                 ││                                                                              │
                                  │                                                                 ││                                                                              │

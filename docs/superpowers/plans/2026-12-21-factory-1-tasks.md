@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Status (2026-12-22):** built. The boxes below were not ticked during the work. Known limits: section "Known limits" of the spec.
+
 **Goal:** The todo book has three levels (goal, request, step), the service keeps every actor that is not a person out of the people's list, and Tasks opens on what people asked for.
 
 **Architecture:** The rules live in `canvas-model` (`TodoOp` + `TodoBook::apply`), in new files next to `ops.rs`. The service tells the model where an operation came from (`Via`) and what it verified (`Facts`), migrates an old book after a dated copy, and does a small daily upkeep. `canvas-core/src/tasks` gets a view switch (People, Agents, Intake, Sources) in front of the existing board, so the TUI, the GUI and remote windows get it together.

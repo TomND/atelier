@@ -10,14 +10,14 @@
     Feedback round  ▷3 │ ✓ Planner           ok · AI, short
  ✦  Needs you       ◆1 │ ✓ Workers    ok · 3, one task each
     Goals              │
- ◈  Loops           ✗1 │ WENT WRONG 1
-    Rules & skills     │▎✗ The nightly check did not run
- ⇄  Outbox             │▎  again in 2h
-   ▎Health             │
- ≡                     │ LAST START AND REPAIRS
-    MADE FROM          │ ✓ A worker stopped: continued
- ✉   factory.yaml      │   2h ago
-                       │ ✓ Usage limit: waited 22m   6h ago
+ ◈  Queue    4 on hold │ WENT WRONG 1
+    Loops           ✗1 │▎✗ The nightly check did not run
+ ⇄  Rules & skills     │▎  again in 2h
+    Outbox             │
+ ≡ ▎Health             │ LAST START AND REPAIRS
+                       │ ✓ A worker stopped: continued
+ ✉  MADE FROM          │   2h ago
+     factory.yaml      │ ✓ Usage limit: waited 22m   6h ago
                        │
                        │ RUNS THAT FAILED 2
                        │ 2 of 410 runs
@@ -35,6 +35,6 @@
                        │ BUDGET
                        │ claude · normal
                        │ ▇▇▇▇▇▇░░░░ 55 % used, 5 % kept for
-                       │─ ▼ below: GUARDS · FROM ANOTHER E…─
+                       │─ ▼ below: GUARDS · CONNECTION ─────
                        │ / Tell the f…  Do it now ▾  [Send]
  N next that needs you · 1-4 answer · / tell the factory ·…

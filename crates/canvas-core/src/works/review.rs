@@ -6,6 +6,7 @@ use std::time::Duration;
 use canvas_model::todos::{Level, Status, Todo, TodoBook, Verdict};
 use canvas_model::works::{LinkState, LoopState, NeedKind, NeedView, NoteState, PageSource, ReadyView, Stake, Unconnected, WrongView};
 
+use super::finished::Group;
 use super::tests::{Sent, answer, go, key, ops, receive, screen, shown, told, type_};
 use super::*;
 
@@ -187,21 +188,43 @@ fn a_standing_approval_is_granted_with_its_scope_and_its_end() {
     let (mut app, sent) = shown(vec![with_needs(vec![ask])]);
     go(&mut app, Screen::Needs, "standing:s1");
     let page = screen(&mut app, 120, 40);
-    assert!(page.contains("Allow for 7 days") && page.contains("[No]"), "{page}");
-    run(&mut app, Action::Grant { need: "standing:s1".into(), rev: 3, days: 7 });
+    assert!(page.contains("[Allow it for some time]") && page.contains("[No]"), "{page}");
+    run(&mut app, Action::Grant { need: "standing:s1".into(), rev: 3 });
     let text = screen(&mut app, 120, 40);
-    for part in ["push main to origin (only", "build)?", "At most 10 times on one day.", "It ends in 7 days."] {
+    for part in ["push main to origin (only", "build)?", "At most 10 times on one day.", "◂ for 7 days ▸", "◂ 10 times in 24 hours ▸"] {
         assert!(text.contains(part), "{part}: {text}");
     }
-    assert!(ops(&sent).is_empty(), "nothing before the yes");
+    // Enter goes from one choice to the next: it is no yes.
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Left);
+    assert!(screen(&mut app, 120, 40).contains("◂ 8 times in 24 hours ▸"));
     key(&mut app, KeyCode::Tab);
+    assert!(ops(&sent).is_empty(), "nothing before the yes");
     key(&mut app, KeyCode::Enter);
     let op = ops(&sent)[0].0.clone();
     assert_eq!((op["op"].as_str(), op["id"].as_str()), (Some("standing"), Some("s1")));
-    assert_eq!(op["act"], serde_json::json!({ "do": "grant", "rev": 3, "until_ms": demo::NOW + 7 * 86_400_000 }), "{op}");
+    assert_eq!(op["act"], serde_json::json!({ "do": "grant", "rev": 3, "until_ms": demo::NOW + 7 * 86_400_000, "per_day": 8 }), "{op}");
     // An older one is not granted.
-    run(&mut app, Action::Grant { need: "standing:s1".into(), rev: 2, days: 7 });
+    run(&mut app, Action::Grant { need: "standing:s1".into(), rev: 2 });
     assert!(app.modals.is_empty() && told(&app).contains("changed"));
+}
+
+#[test]
+fn an_approval_that_holds_is_changed_in_health() {
+    let why = "It is routine.\nIt starts nothing more until you say where the run r5 did its work.";
+    let one = canvas_model::works::StandingView { id: "s1".into(), rev: 4, text: "push main to origin".into(), why: why.into(), granted: true, until_ms: demo::NOW + 3 * 86_400_000, uses: 2, last_ms: demo::NOW - 3_600_000, per_day: 7, ..Default::default() };
+    let (mut app, sent) = shown(vec![FactoryPage { standing: vec![one], ..demo::paint_app() }]);
+    go(&mut app, Screen::Health, "");
+    let text = screen(&mut app, 160, 60);
+    assert!(text.contains("at most 7 in 24 hours") && text.contains("[Change it] [End it]") && text.contains("until you say where the run r5"), "{text}");
+    run(&mut app, Action::Grant { need: "s1".into(), rev: 4 });
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("Change this approval?") && text.contains("◂ as now, for 3d more ▸") && text.contains("◂ 7 times in 24 hours ▸"), "{text}");
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Right);
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(ops(&sent)[0].0["act"], serde_json::json!({ "do": "grant", "rev": 4, "until_ms": demo::NOW + 3 * 86_400_000, "per_day": 8 }));
 }
 
 #[test]
@@ -310,6 +333,135 @@ fn a_question_that_takes_choices_only_offers_nothing_else() {
     key(&mut app, KeyCode::Char('2'));
     let sent = ops(&sent);
     assert_eq!((sent.len(), sent[0].0["need"].as_str(), sent[0].0["choice"].as_u64()), (1, Some("source:s1:7:open:done"), Some(1)));
+}
+
+/// Two questions, a review and three results; a round with three notes, two ready.
+fn a_full_day() -> FactoryPage {
+    use canvas_model::works::{NoteView, RoundView};
+    let note = |id: &str, state: NoteState| NoteView { id: id.into(), todo: format!("PA-{id}"), rev: 7, words: format!("Words {id}"), state, ..Default::default() };
+    let start = NeedView { title: "Start this?".into(), todo: "PA-90".into(), ..need("ask-start", NeedKind::Decide) };
+    let idea = NeedView { todo: "PA-91".into(), ..need("PA-91", NeedKind::Proposal) };
+    FactoryPage {
+        ready: vec![ready("PA-7"), ready("PA-8"), ReadyView { rev: 0, ..ready("PA-9") }],
+        ready_total: 3,
+        rounds: vec![RoundView { id: "r1".into(), title: "Try it".into(), notes: vec![note("20", NoteState::Ready), note("21", NoteState::InWork), note("22", NoteState::Ready)], total: 3, ..Default::default() }],
+        ..with_needs(vec![start, idea, need("PA-1", NeedKind::Review)])
+    }
+}
+
+#[test]
+fn one_question_accepts_all_finished_work_that_shows() {
+    let (mut app, sent) = shown(vec![a_full_day()]);
+    go(&mut app, Screen::Needs, "");
+    let text = screen(&mut app, 120, 40);
+    // PA-9 has no revision: nobody could tell whether it changed.
+    assert!(text.contains("4 finished results wait for your verdict.") && text.contains("[All of these 3 are good]") && text.contains("[Filter]"), "{text}");
+    run(&mut app, Action::GoodAsk(Group::Outside));
+    let text = screen(&mut app, 120, 40);
+    for part in ["Are these 3 results good?", "PA-1: Title of PA-1", "PA-7: Result PA-7", "PA-8: Result PA-8", "stays open"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains("PA-90:") && !text.contains("PA-91:"), "no question is in it: {text}");
+    key(&mut app, KeyCode::Enter);
+    assert!(ops(&sent).is_empty() && app.modals.is_empty(), "Cancel is selected");
+    run(&mut app, Action::GoodAsk(Group::Outside));
+    screen(&mut app, 120, 40);
+    // One changes and one comes while the person reads: the answer is for what stood there.
+    let mut later = a_full_day();
+    later.ready[0].rev = 2;
+    later.ready.push(ready("PA-10"));
+    receive(&mut app, demo::of(vec![later]));
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    let out = ops(&sent);
+    assert_eq!(out.len(), 1, "one act");
+    assert_eq!(out[0].0, serde_json::json!({ "op": "good_many", "todos": [{ "id": "PA-1", "rev": 1 }, { "id": "PA-7", "rev": 1 }, { "id": "PA-8", "rev": 1 }] }));
+    assert!(screen(&mut app, 120, 40).contains("is on its way"));
+    answer(&mut app, &out[0].1, true, "2 todos are accepted as done.\nNot done, because it changed after you saw it: PA-7.");
+    tick(&mut app);
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("2 todos are accepted as done.") && text.contains("changed after you saw it: PA-7."), "{text}");
+}
+
+#[test]
+fn what_no_user_sees_is_one_closed_line_with_its_own_good() {
+    let quiet = |n: usize| ReadyView { holds_up: u32::from(n == 1), ..ready(&format!("PA-{}", 40 + n)) };
+    let page = FactoryPage { quiet: (1..=25).map(quiet).collect(), quiet_total: 25, ..a_full_day() };
+    let calm_before = canvas_model::works::calm::calm(&a_full_day(), demo::NOW).headline;
+    assert_eq!(canvas_model::works::calm::calm(&page, demo::NOW).headline, calm_before, "the calm overview counts only what the owner sees");
+    let (mut app, sent) = shown(vec![page]);
+    go(&mut app, Screen::Needs, "");
+    let text = screen(&mut app, 140, 50);
+    for part in ["▸ Nothing visible, says the worker 25", "[All of these 25 are good]", "[All of these 3 are good]", "4 finished results wait for your verdict."] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains("Result PA-41"), "closed: {text}");
+    run(&mut app, Action::QuietOpen);
+    let text = screen(&mut app, 140, 60);
+    assert!(text.contains("▾ Nothing visible, says the worker 25") && text.contains("Result PA-41") && text.contains("Result PA-65") && text.contains("1 of them holds up other steps."), "{text}");
+    // One of them opens, and is judged alone.
+    go(&mut app, Screen::Needs, "ready:PA-41");
+    let text = screen(&mut app, 140, 60);
+    assert!(text.contains("G Good") && text.contains("B Not right") && text.contains("Holds up 1 step"), "{text}");
+    run(&mut app, Action::QuietOpen);
+    run(&mut app, Action::GoodAsk(Group::Quiet));
+    let text = screen(&mut app, 140, 50);
+    assert!(text.contains("Are these 25 results good?") && text.contains("The worker says that a user sees nothing"), "{text}");
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    let todos = ops(&sent)[0].0["todos"].clone();
+    let todos = todos.as_array().unwrap();
+    assert!(todos.len() == 25 && todos.iter().all(|one| !["PA-1", "PA-7", "PA-8"].contains(&one["id"].as_str().unwrap())), "only its own group: {todos:?}");
+}
+
+#[test]
+fn only_quiet_work_is_no_question() {
+    let page = FactoryPage { quiet: vec![ready("PA-41"), ready("PA-42")], quiet_total: 2, ..with_needs(Vec::new()) };
+    let (mut app, _sent) = shown(vec![page]);
+    go(&mut app, Screen::Needs, "");
+    let text = screen(&mut app, 160, 40);
+    assert!(text.contains("Nothing needs you.") && text.contains("Nothing visible, says the worker 2") && !text.contains("Needs you 2"), "{text}");
+}
+
+#[test]
+fn the_filter_says_which_finished_work_is_good() {
+    let (mut app, sent) = shown(vec![a_full_day()]);
+    go(&mut app, Screen::Needs, "");
+    screen(&mut app, 120, 40);
+    key(&mut app, KeyCode::Char('f'));
+    assert!(screen(&mut app, 120, 40).contains("Filter the finished work"));
+    type_(&mut app, "result");
+    key(&mut app, KeyCode::Enter);
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("words: result") && text.contains("[All of these 2 are good]") && text.contains("[Show all]"), "{text}");
+    assert!(!text.contains("Start this?") && !text.contains("Title of PA-1"), "only finished work that fits: {text}");
+    run(&mut app, Action::GoodAsk(Group::Outside));
+    screen(&mut app, 120, 40);
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(ops(&sent)[0].0["todos"], serde_json::json!([{ "id": "PA-7", "rev": 1 }, { "id": "PA-8", "rev": 1 }]));
+    // The next question shows, whatever the filter was.
+    run(&mut app, Action::NextNeed);
+    assert!(screen(&mut app, 120, 40).contains("Start this?") && app.works.finished == Default::default());
+}
+
+#[test]
+fn the_ready_notes_of_a_round_are_good_with_one_question() {
+    let (mut app, sent) = shown(vec![a_full_day()]);
+    go(&mut app, Screen::Round, "");
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("[All of these 2 are good]") && text.contains("Not right"), "{text}");
+    run(&mut app, Action::GoodAsk(Group::Round("r1".into())));
+    screen(&mut app, 120, 40);
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(ops(&sent)[0].0["todos"], serde_json::json!([{ "id": "PA-20", "rev": 7 }, { "id": "PA-22", "rev": 7 }]));
+    // A window that cannot decide is told so, and asks nothing.
+    let mut page = demo::of(vec![a_full_day()]);
+    page.look_only = true;
+    receive(&mut app, page);
+    run(&mut app, Action::GoodAsk(Group::Round("r1".into())));
+    assert!(app.modals.is_empty() && ops(&sent).is_empty());
 }
 
 #[test]

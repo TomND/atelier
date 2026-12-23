@@ -10,14 +10,14 @@
     Feedback round               │
  ✦  Needs you                    │
     Goals                        │
- ◈ ▎Loops                        │
-    Rules & skills               │
- ⇄  Outbox                       │
-    Health                       │
- ≡                               │
-    MADE FROM                    │
- ✉   factory.yaml                │
+ ◈  Queue                        │
+   ▎Loops                        │
+ ⇄  Rules & skills               │
+    Outbox                       │
+ ≡  Health                       │
                                  │
+ ✉  MADE FROM                    │
+     factory.yaml                │
                                  │
                                  │
                                  │

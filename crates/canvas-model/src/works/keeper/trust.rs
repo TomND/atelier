@@ -274,7 +274,7 @@ const AT_ONCE: &str = "accept_at_once";
 
 /// What a message that is accepted at once still asks. The page of the chats
 /// shows the same words.
-pub const STILL_ASKS: &str = "Money, publishing, deletion, rights, rules and changed decisions still ask you. Large work asks too, but not a new feature with `features: round`, which stands in the round.";
+pub const STILL_ASKS: &str = "Money, publishing, deletion, rights, rules and changed decisions still ask you. Large work asks too. A finished new feature asks you at its end, or stands in the feedback round if the factory file says so.";
 
 /// What the service cannot know about such an account.
 pub const SAME_RIGHTS: &str = "The limit: a program on this computer with your rights can pretend to be this account.";

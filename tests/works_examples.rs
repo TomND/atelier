@@ -50,6 +50,37 @@ fn the_software_factory_merges_only_after_a_yes() {
     window.factory("software", "the end of the request", |page| (page.ready.is_empty() && page.requests.is_empty() && page.needs.is_empty()).then_some(()));
 }
 
+/// A file that does not say which stage merges: the step goes through "build"
+/// and "merge", each with a worker that can merge. One yes starts one of them.
+#[test]
+fn each_stage_of_a_merge_needs_its_own_yes() {
+    let room = Room::new(&["software"]);
+    let file = room.folder("software").join(".canvas").join("factory.yaml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let less: String = text.lines().filter(|line| !line.starts_with("roles:")).map(|line| format!("{line}\n")).collect();
+    assert_eq!(less.lines().count() + 1, text.lines().count());
+    std::fs::write(&file, less).unwrap();
+    room.time();
+    let mut window = room.start(&[]);
+    window.approve("software");
+    window.tell("software", "The start page shows the version");
+    let merge = "Merge: The start page shows the version";
+    let stages = || room.starts().into_iter().filter(|start| start.title == merge && start.role == "maker").map(|start| start.stage).collect::<Vec<_>>();
+    let question = |need: &canvas_model::works::NeedView| need.title.contains(merge) && need.choices.iter().any(|one| one == "Start it");
+    let first = window.need("software", "the question before the first stage", question);
+    assert!(stages().is_empty(), "{:?}", stages());
+    window.answer("software", &first, "Start it");
+    let second = window.need("software", "the question before the second stage", |need| question(need) && need.id != first.id);
+    assert_eq!(stages(), ["build"]);
+    assert!(second.reason.contains("needs its own"), "{second:?}");
+    window.answer("software", &second, "Start it");
+    window.factory("software", "the result", |page| {
+        assert!(!page.needs.iter().any(|need| question(need) && need.id != first.id && need.id != second.id), "{:?}", page.needs);
+        page.ready.first().cloned()
+    });
+    assert_eq!(stages(), ["build", "merge"]);
+}
+
 #[test]
 fn the_todo_bot_does_a_line_and_a_request() {
     let room = Room::new(&["todo-bot"]);

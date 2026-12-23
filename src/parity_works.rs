@@ -1,9 +1,10 @@
 //! The parity suite's checks of the Factory space on the sandbox canvas
-//! (rows 66, 66b, 66c): the sandbox's group has a `factory.yaml` that nobody
+//! (rows 66, 66b to 66j): the sandbox's group has a `factory.yaml` that nobody
 //! approved, so the page shows the group's own work and offers the file. No
 //! factory runs in the sandbox; a page with one is in the self-test (the
 //! demo's) and in the snapshots `works-*`. Row 66b gives the window an invented
-//! page with an HTML tile, as the service would send it.
+//! page with an HTML tile, as the service would send it, and rows 66d to 66j
+//! one with a queue and all that a person can change.
 
 use std::io::ErrorKind;
 use std::net::TcpListener;
@@ -56,7 +57,7 @@ pub(super) fn rows(sb: &Sandbox, gui: &mut Gui, rows: &mut Vec<Row>) {
         result?;
         std::thread::sleep(Duration::from_millis(500));
         anyhow::ensure!(launches(sb) == before, "the Factory space started something");
-        Ok("eight screens, both views, the file offered, nothing launched".into())
+        Ok("nine screens, both views, the file offered, nothing launched".into())
     });
 
     let only = Kind::Only("GUI only: the TUI shows the page as text (snapshot works-tiles)");
@@ -68,6 +69,206 @@ pub(super) fn rows(sb: &Sandbox, gui: &mut Gui, rows: &mut Vec<Row>) {
         let _ = gui.req(json!({ "cmd": "works", "page": {} }));
         result
     });
+
+    for (row, feature, test, control) in CONTROLS {
+        check(rows, row, feature, test, || {
+            let result = control(gui);
+            let _ = gui.key("Esc", &[]);
+            let _ = gui.canvas_focus();
+            let _ = gui.chord('1', &["ctrl"]);
+            let _ = gui.req(json!({ "cmd": "works", "page": {} }));
+            result
+        });
+    }
+}
+
+type Control = fn(&mut Gui) -> Result<String>;
+
+/// What a person can do with a factory, on an invented page. The sandbox has
+/// no factory, so the service refuses each one: that its words come back shows
+/// that the order went the whole way, and nothing is changed.
+const CONTROLS: [(&str, &str, &str, Control); 7] = [
+    ("66d", "New: the queue of a factory: a thousand todos on hold are released with one question, in parts; a filter; one todo is moved", "factory_queue", queue),
+    ("66e", "New: disconnect a factory: a stop comes first when agents work; the question says what ends and what stays", "factory_disconnect", disconnect),
+    ("66f", "New: the budget mode of an agent program, with its end", "factory_budget_mode", budget),
+    ("66g", "New: a shared resource for yourself, and back; who has it and since when", "factory_claim", claim),
+    ("66h", "New: live mode ends before its time", "factory_end_live", end_live),
+    ("66i", "New: a question and a rule for the factory: each kind says what it does, the answer stands at its question, a new rule says so", "factory_question_and_rule", question_and_rule),
+    ("66j", "New: many finished results are accepted with one question, each one as it was seen; a filter says which ones show", "factory_good_for_many", good_for_many),
+];
+
+/// The invented page (`works::demo`) in the place of the one that shows.
+fn invented(gui: &mut Gui) -> Result<Value> {
+    gui.canvas_focus()?;
+    gui.chord('4', &["ctrl"])?;
+    let shown = gui.wait_tree("the group's page", 15, |t| t["spaces"]["works"]["factory"].as_str().is_some_and(|f| !f.is_empty()))?;
+    let mut page = serde_json::to_value(canvas_core::works::demo::of(vec![canvas_core::works::demo::after_a_switch()]))?;
+    page["factories"][0]["id"] = shown["spaces"]["works"]["factory"].clone();
+    Ok(page)
+}
+
+/// Gives the page again until `needle` is on the screen: the service sends
+/// its own when something changes. The page scrolls to find it.
+fn until(gui: &Gui, page: &Value, needle: &str) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut looks = 0;
+    loop {
+        let given = gui.req(json!({ "cmd": "works", "page": page }))?;
+        anyhow::ensure!(given["ok"] == true, "the page: {given}");
+        std::thread::sleep(Duration::from_millis(150));
+        if gui.screen().contains(needle) {
+            return Ok(());
+        }
+        anyhow::ensure!(Instant::now() < deadline, "{needle:?} is not on the screen\n{}", gui.screen());
+        looks += 1;
+        if looks % 3 == 0 && gui.tree()?["modals"].as_u64() == Some(0) {
+            gui.key(if looks % 24 == 0 { "Home" } else { "PageDown" }, &[])?;
+        }
+    }
+}
+
+fn click_text(gui: &Gui, needle: &str) -> Result<()> {
+    let (x, y) = gui.driver.find(needle).with_context(|| format!("{needle:?}\n{}", gui.screen()))?;
+    gui.click((x as f64 + 0.5, y as f64 + 0.5), &[])
+}
+
+/// The words of the service: it has no such factory.
+fn refused(gui: &Gui) -> Result<()> {
+    let says = |t: &Value| t["notice"]["error"] == true && t["notice"]["text"].as_str().is_some_and(|n| n.contains("factory"));
+    gui.wait_tree("the answer of the service", 15, says).map(drop)
+}
+
+fn queue(gui: &mut Gui) -> Result<String> {
+    let page = invented(gui)?;
+    until(gui, &page, "Queue")?;
+    click_side(gui, "Queue")?;
+    until(gui, &page, "Release all 1000")?;
+    gui.chord('f', &[])?;
+    until(gui, &page, "Filter the queue")?;
+    gui.key("Esc", &[])?;
+    until(gui, &page, "Release all 1000")?;
+    click_text(gui, "Release all 1000")?;
+    until(gui, &page, "Release 1000 todos?")?;
+    until(gui, &page, "2 parts")?;
+    gui.key("Tab", &[])?;
+    gui.key("Enter", &[])?;
+    refused(gui)?;
+    Ok("1,000 todos in 2 parts after one question; the filter opens with F; the service answered".into())
+}
+
+fn health(gui: &mut Gui, needle: &str) -> Result<Value> {
+    let page = invented(gui)?;
+    until(gui, &page, "Health")?;
+    click_side(gui, "Health")?;
+    until(gui, &page, needle)?;
+    Ok(page)
+}
+
+fn disconnect(gui: &mut Gui) -> Result<String> {
+    let mut page = health(gui, "[Disconnect this factory]")?;
+    click_text(gui, "[Disconnect this factory]")?;
+    until(gui, &page, "Stop the factory first?")?;
+    gui.key("Esc", &[])?;
+    page["factories"][0]["runs"] = json!([]);
+    page["factories"][0]["runs_total"] = json!(0);
+    until(gui, &page, "[Disconnect this factory]")?;
+    click_text(gui, "[Disconnect this factory]")?;
+    for words in ["What ends:", "What stays:", "To connect it again:"] {
+        until(gui, &page, words)?;
+    }
+    gui.key("Tab", &[])?;
+    gui.key("Enter", &[])?;
+    refused(gui)?;
+    Ok("the stop first, then the question; the service answered".into())
+}
+
+fn budget(gui: &mut Gui) -> Result<String> {
+    let page = health(gui, "[Change the budget of claude]")?;
+    click_text(gui, "[Change the budget of claude]")?;
+    until(gui, &page, "Normal: an even use")?;
+    gui.key("Right", &[])?;
+    until(gui, &page, "Slow: less than normal")?;
+    gui.key("Tab", &[])?;
+    gui.key("Right", &[])?;
+    until(gui, &page, "for 30 minutes")?;
+    gui.key("Enter", &[])?;
+    refused(gui)?;
+    Ok("Slow, for 30 minutes, with the arrows; the service answered".into())
+}
+
+fn claim(gui: &mut Gui) -> Result<String> {
+    let page = health(gui, "[Take it for yourself]")?;
+    anyhow::ensure!(gui.screen().contains("you have it for 12m"), "since when\n{}", gui.screen());
+    click_text(gui, "[Take it for yourself]")?;
+    until(gui, &page, "for 1 hour")?;
+    gui.key("Enter", &[])?;
+    refused(gui)?;
+    until(gui, &page, "[Give it back]")?;
+    Ok("one resource has you and since when, the other one is taken for 1 hour; the service answered".into())
+}
+
+fn end_live(gui: &mut Gui) -> Result<String> {
+    health(gui, "[I am away: end this now]")?;
+    click_text(gui, "[I am away: end this now]")?;
+    refused(gui)?;
+    Ok("one press in Health; the service answered".into())
+}
+
+fn question_and_rule(gui: &mut Gui) -> Result<String> {
+    let page = invented(gui)?;
+    until(gui, &page, "ANSWERS TO YOUR QUESTIONS")?;
+    until(gui, &page, "Answer: It writes the whole file.")?;
+    click_side(gui, "Rules & skills")?;
+    until(gui, &page, "new, 10m ago")?;
+    gui.chord('/', &[])?;
+    // Tab goes over the kinds, whichever one was the last.
+    for words in ["An agent answers it. Nothing is changed", "It goes into the rules that all agents follow"] {
+        let mut turns = 0;
+        while !gui.screen().contains(words) {
+            anyhow::ensure!(turns < 8, "{words:?}\n{}", gui.screen());
+            gui.key("Tab", &[])?;
+            std::thread::sleep(Duration::from_millis(200));
+            turns += 1;
+        }
+    }
+    gui.key("Esc", &[])?;
+    Ok("the answer at its question, the new rule marked, both kinds with their meaning".into())
+}
+
+fn good_for_many(gui: &mut Gui) -> Result<String> {
+    let mut page = invented(gui)?;
+    let ready: Vec<Value> = (1..=12).map(|n| json!({ "id": format!("PARITY-{n}"), "rev": 1, "title": format!("Finished step {n}") })).collect();
+    page["factories"][0]["ready"] = json!(ready);
+    page["factories"][0]["ready_total"] = json!(ready.len());
+    page["factories"][0]["needs"] = json!([]);
+    page["factories"][0]["needs_total"] = json!(0);
+    until(gui, &page, "Needs you")?;
+    click_side(gui, "Needs you")?;
+    until(gui, &page, "[All of these 12 are good]")?;
+    gui.chord('f', &[])?;
+    until(gui, &page, "Filter the finished work")?;
+    gui.key("Esc", &[])?;
+    until(gui, &page, "[All of these 12 are good]")?;
+    click_text(gui, "[All of these 12 are good]")?;
+    until(gui, &page, "Are these 12 results good?")?;
+    until(gui, &page, "and 7 more")?;
+    gui.key("Tab", &[])?;
+    gui.key("Enter", &[])?;
+    // The sandbox's book has none of them: the service says so, and changes nothing.
+    until(gui, &page, "Nothing was changed.")?;
+    gui.key("Esc", &[])?;
+    // What no user sees, says the worker, is a closed line with its own button.
+    let quiet: Vec<Value> = (1..=3).map(|n| json!({ "id": format!("PARITY-Q{n}"), "rev": 1, "title": format!("Tidy part {n}") })).collect();
+    page["factories"][0]["quiet"] = json!(quiet);
+    page["factories"][0]["quiet_total"] = json!(quiet.len());
+    until(gui, &page, "[All of these 3 are good]")?;
+    anyhow::ensure!(!gui.screen().contains("Tidy part 1"), "the group is closed first\n{}", gui.screen());
+    click_text(gui, "Nothing visible")?;
+    until(gui, &page, "Tidy part 1")?;
+    click_text(gui, "[All of these 3 are good]")?;
+    until(gui, &page, "Are these 3 results good?")?;
+    gui.key("Esc", &[])?;
+    Ok("12 results after one question; the filter opens with F; the service looked at each one and said why not; the closed line of what no user sees".into())
 }
 
 /// The web view's state once `ok`. The service sends its own page when
@@ -157,6 +358,6 @@ pub(super) fn late_rows(sb: &Sandbox, rows: &mut Vec<Row>) {
         anyhow::ensure!(launches(sb) == before, "the remote Factory space started something");
         let _ = gui.req(json!({ "cmd": "quit" }));
         let _ = gui.driver.wait_exit(Duration::from_secs(10));
-        Ok("over loopback TCP: eight screens and both views, nothing launched".into())
+        Ok("over loopback TCP: nine screens and both views, nothing launched".into())
     });
 }

@@ -53,6 +53,8 @@ fn count(app: &App, page: &FactoryPage, screen: Screen) -> String {
         Screen::Round => mark("▷", page.rounds.iter().flat_map(|r| &r.notes).filter(|n| n.state == NoteState::Ready).count()),
         Screen::Needs => mark("◆", (page.needs_total as usize).max(page.needs.len())),
         Screen::Loops => mark("✗", page.loops.iter().filter(|l| matches!(l.state, LoopState::Missed | LoopState::Failed)).count()),
+        // In words: with a number behind it the sign looks like one more digit.
+        Screen::Queue if page.held_total > 0 => format!("{} on hold", page.held_total),
         _ => String::new(),
     }
 }
@@ -80,7 +82,8 @@ pub(crate) fn rows(app: &App) -> Vec<Row> {
     let Some(page) = current else { return rows };
     rows.push(Row::Gap);
     rows.push(Row::Head("THIS FACTORY"));
-    for screen in Screen::ALL {
+    // Only a factory that runs here has a queue that a person can change.
+    for screen in Screen::ALL.into_iter().filter(|s| *s != Screen::Queue || page.source == PageSource::Engine) {
         rows.push(Row::Screen { screen, name: screen.name(page), right: count(app, page, screen), shown: screen == app.works.screen });
     }
     rows.push(Row::Gap);
@@ -161,7 +164,12 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, area: Rect) {
         let style = if lit { bold(TEXT) } else { fg(TEXT) };
         put(buf, x, y, &truncate(&text, room), style.bg(bg), area);
         if !right.is_empty() {
-            let color = if right.starts_with('✗') { NEGATIVE } else { ATTENTION };
+            let color = match right.chars().next() {
+                Some('✗') => NEGATIVE,
+                // What is on hold asks for nothing.
+                Some('0'..='9') => GRAY,
+                _ => ATTENTION,
+            };
             put(buf, area.right() as i32 - 1 - text_width(right) as i32, y, right, bold(color).bg(bg), area);
         }
         if let Some(action) = row.action() {

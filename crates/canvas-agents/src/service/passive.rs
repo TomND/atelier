@@ -960,8 +960,6 @@ pub(super) fn bus_loop(shared: Arc<Shared>, incoming: Receiver<Event>) {
             if let Ok(bytes) = std::fs::read(&file) {
                 match serde_json::from_slice::<Event>(&bytes) {
                     Ok(event) if event.kind == STOP_RUN => log(&shared.instance, &format!("ignored {} from the inbox (only windows stop runs)", file.display())),
-                    // Approving a message to an author is yours, in a window: never a file anyone can drop.
-                    Ok(event) if super::reviews::window_only(&event) => log(&shared.instance, &format!("ignored {} from the inbox (only you approve review messages, in a window)", file.display())),
                     Ok(event) => events.push(event),
                     Err(error) => log(&shared.instance, &format!("unreadable event {}: {error}", file.display())),
                 }
@@ -1303,7 +1301,7 @@ pub(super) fn send_snapshot_now(shared: &Shared, to: Option<&Client>) {
 }
 
 /// Client requests: run now, resume after done, discard mail, emit from the UI.
-pub(super) fn action(shared: &Shared, json: &str, incoming: &crossbeam_channel::Sender<Event>) {
+pub(super) fn action(shared: &Shared, client: &Client, json: &str, incoming: &crossbeam_channel::Sender<Event>) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else { return };
     let key = value["key"].as_str().unwrap_or_default().to_owned();
     let now = now_ms();
@@ -1354,14 +1352,20 @@ pub(super) fn action(shared: &Shared, json: &str, incoming: &crossbeam_channel::
             let event = Event { kind: STOP_RUN.into(), data: serde_json::json!({ "key": key }), ms: now, ..Default::default() };
             let _ = incoming.try_send(event);
         }
-        "prs" => {
-            // A window's pull request buttons (untrack, check, dismiss, retry, reassign): as you.
-            let event = Event { kind: crate::prs_cli::REQUEST.into(), source_name: "you".into(), data: value.clone(), ms: now, ..Default::default() };
-            let _ = incoming.try_send(event);
-        }
-        "reviews" => {
-            // A window's review follow-up buttons (approve, dismiss, assign, unwatch, check now): as you.
-            let event = Event { kind: crate::reviews_cli::REQUEST.into(), source_name: "you".into(), data: value.clone(), ms: now, ..Default::default() };
+        // A window's buttons for pull requests (untrack, check, dismiss, retry,
+        // reassign) and review follow-ups (approve, dismiss, assign, unwatch,
+        // check now): as you, when a person is at the other end.
+        what @ ("prs" | "reviews") => {
+            let who = super::who::of(shared, client);
+            let kind = if what == "prs" { crate::prs_cli::REQUEST } else { crate::reviews_cli::REQUEST };
+            let event = Event { kind: kind.into(), data: value.clone(), ms: now, by_person: who.is_person(), ..Default::default() };
+            let routing = lock(&shared.routing).clone();
+            let allowed = if what == "prs" { super::prs::gate(&event) } else { super::reviews::gate(&routing, &event) };
+            if let Err(why) = allowed {
+                log(&shared.instance, &format!("{what} {} from a window refused: {why} ({})", value["op"].as_str().unwrap_or("?"), who.words()));
+                client.send(ServiceMsg::Error { id: None, message: format!("Refused: {why}") });
+                return;
+            }
             let _ = incoming.try_send(event);
         }
         _ => {}

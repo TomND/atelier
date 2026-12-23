@@ -89,6 +89,14 @@ fn read<T: DeserializeOwned>(path: &Path, newest: u32) -> Found<T> {
     }
 }
 
+/// Cleanup needs both copies, so a fallback would hide a missing one.
+pub(super) fn exact<T: DeserializeOwned>(path: &Path, newest: u32) -> Option<T> {
+    match read(path, newest) {
+        Found::Good(value) => Some(value),
+        _ => None,
+    }
+}
+
 /// Where the version before of `path` is.
 pub fn previous(path: &Path) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_owned();

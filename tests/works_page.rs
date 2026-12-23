@@ -281,16 +281,31 @@ fn only_a_known_person_gives_power() {
     window.does(connect);
     window.factory("the factory", |page| (page.source == PageSource::Engine && page.state == RunState::Idle).then_some(()));
     // Less work is always allowed, and only a known person goes on after it.
-    // What a person did there with todos works too.
+    // For todos of a factory it is a program: it proposes.
     loopback.does(op("pause"));
     refused(&mut loopback, op("resume"));
     window.does(op("resume"));
     let add = |title: &str| json!({ "op": "add", "board": "PNT", "title": title, "status": "backlog", "level": "step" });
-    let (ok, why) = loopback.todo(CANVAS, add("Over TCP"));
+    let (ok, why) = loopback.todo(CANVAS, json!({ "op": "add", "board": "PNT", "title": "Over TCP", "status": "backlog", "level": "request" }));
     assert!(ok, "{why}");
+    // The answer comes before the book is on the disk.
+    let end = Instant::now() + Duration::from_secs(20);
+    let made = loop {
+        let book: Value = std::fs::read(canvas_agents::todos_cli::book_path(&sandbox.instance.home, CANVAS)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        if let Some(made) = book["todos"].as_array().into_iter().flatten().find(|todo| todo["title"] == "Over TCP") {
+            break made.clone();
+        }
+        assert!(Instant::now() < end, "it is not in the book: {book}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!((made["status"].as_str(), made["created_by"]["kind"].as_str()), (Some("proposed"), Some("bot")), "{made}");
+    let (ok, why) = loopback.todo(CANVAS, json!({ "op": "accept", "id": made["id"] }));
+    assert!(!ok && why.contains("decide this in a window of Atelier"), "{why}");
     loopback.does(op("stop_now"));
     refused(&mut loopback, op("resume"));
     refused(&mut loopback, json!({ "op": "answer", "factory": factory, "need": "q1", "rev": 1, "choice": 0 }));
+    let (ok, why) = loopback.todo(CANVAS, json!({ "op": "decide_many", "ids": [made["id"]], "accept": true }));
+    assert!(!ok && why.contains("decide this in a window of Atelier"), "{why}");
     refused(&mut loopback, json!({ "op": "take_over", "factory": factory, "handover": {} }));
 
     // A device that the person paired has a secret of its own.
@@ -305,6 +320,15 @@ fn only_a_known_person_gives_power() {
     let mut phone = sandbox.window_at(&ConnTarget::Tcp { addr, remote_id: Some(id), secret });
     phone.until("the page of the device", |page| (page.sent_ms > 0).then_some(()));
     assert!(!phone.page.look_only);
+    // It is the person: it accepts, it judges, and its answers and releases are looked at.
+    for op in [json!({ "op": "decide_many", "ids": [made["id"]], "accept": true }), json!({ "op": "verdict", "id": made["id"], "verdict": "good" })] {
+        let (ok, why) = phone.todo(CANVAS, op.clone());
+        assert!(ok, "{op}: {why}");
+    }
+    for op in [json!({ "op": "answer", "factory": factory, "need": "q1", "rev": 1, "choice": 0 }), json!({ "op": "queue", "factory": factory, "todo": made["id"], "act": { "do": "release" } })] {
+        let (_, message) = phone.op(op.clone());
+        assert!(!message.contains("paired") && !message.contains("only a person"), "{op}: {message}");
+    }
     phone.does(op("resume"));
     let (ok, why) = phone.todo(CANVAS, add("From the phone"));
     assert!(ok, "{why}");

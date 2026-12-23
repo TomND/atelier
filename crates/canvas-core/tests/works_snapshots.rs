@@ -16,8 +16,8 @@ use canvas_core::doc::Doc;
 use canvas_core::protocol::ServiceMsg;
 use canvas_core::spaces::Space;
 use canvas_core::view::RenderMode;
-use canvas_core::works::{Action, Screen, demo};
-use canvas_model::works::{FactoryPage, Finding, Msg, PageSource, Unconnected, WorksPage};
+use canvas_core::works::{self, Action, Bulk, Screen, demo};
+use canvas_model::works::{FactoryPage, Finding, Msg, PageSource, ReadyView, Unconnected, WorksPage};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
@@ -160,6 +160,13 @@ fn needs_you() {
     let mut app = on(demo::nothing_to_do());
     show(&mut app, Screen::Needs, "");
     check_at("needs-empty", &mut app, BIG);
+    // What no user sees, says the worker: closed, then open.
+    let quiet = |n: usize| ReadyView { id: format!("PA-{}", 60 + n), rev: 1, title: format!("Tidy part {n} of the file reader"), holds_up: u32::from(n == 2), ..ReadyView::default() };
+    let mut app = on(FactoryPage { quiet: (1..=4).map(quiet).collect(), quiet_total: 4, ..demo::paint_app() });
+    show(&mut app, Screen::Needs, "");
+    check_at("needs-quiet", &mut app, BIG);
+    works::run(&mut app, Action::QuietOpen);
+    check_at("needs-quiet-open", &mut app, BIG);
 }
 
 #[test]
@@ -198,6 +205,36 @@ fn rules_outbox_and_health() {
     let mut app = on(demo::everything_wrong());
     show(&mut app, Screen::Health, "");
     check_at("health-wrong", &mut app, BIG);
+}
+
+/// The queue after a switch, its filter and its question, the answers to
+/// questions, a claim, and the dialogs of Health.
+#[test]
+fn the_queue_and_the_controls() {
+    let mut app = on(demo::after_a_switch());
+    check_at("calm-answers", &mut app, BIG);
+    show(&mut app, Screen::Queue, "step:w-2");
+    check("queue", &mut app);
+    app.run(AppAction::Works(Action::QueueFilter { clear: false }));
+    check("queue-filter-dialog", &mut app);
+    app.modals.clear();
+    app.run(AppAction::Works(Action::QueueAsk { bulk: Bulk::Release, group: None }));
+    check("queue-release-dialog", &mut app);
+    app.modals.clear();
+    show(&mut app, Screen::Rules, "");
+    check_at("rules-new", &mut app, BIG);
+    show(&mut app, Screen::Health, "");
+    check_at("health-controls", &mut app, (120, 60));
+    app.run(AppAction::Works(Action::BudgetAsk("claude".into())));
+    check("budget-dialog", &mut app);
+    app.modals.clear();
+    app.run(AppAction::Works(Action::DisconnectAsk));
+    check_at("disconnect-busy-dialog", &mut app, BIG);
+    app.modals.clear();
+    let page = &mut app.works.page.as_mut().unwrap().factories[0];
+    (page.runs, page.runs_total) = (Vec::new(), 0);
+    app.run(AppAction::Works(Action::DisconnectAsk));
+    check_at("disconnect-dialog", &mut app, BIG);
 }
 
 /// The narrowest window that still shows a page.

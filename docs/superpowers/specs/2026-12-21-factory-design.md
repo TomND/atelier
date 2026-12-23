@@ -1,8 +1,43 @@
 # Factory and Tasks: design
 
-Status: approved by the owner on 2026-12-21. One full update, on the branch
-`factory`. This is the only current version. The plans are in
+Status: built on the branch `factory` (approved by the owner on 2026-12-21), with the
+limits below. This is the only current version. The plans are in
 `docs/superpowers/plans/2026-12-21-factory-*.md`.
+
+### Known limits (2026-12-22)
+
+**Not proven**
+- No run with a real agent program yet: every test uses a stand-in. So the real text of
+  a usage limit, a denied tool, a continued conversation and the real use of a budget
+  are not proven (plan 6, task 6; `tests/works_real.rs` is run by hand).
+- A sign-out and a restart of a real computer while a worker runs.
+- The phone's page over its WebSocket. The iPhone app shows no factory.
+- GitHub: an account that can only read, a real rate limit, another repository under an
+  old name, and the Sources screen of the GPU client. The rest of section 4 was tried by
+  hand with the real GitHub in the TUI.
+- The speed on a real graphics card.
+- The look of the new screens against reference pictures: none are recorded yet.
+
+**Not built**
+- All of plan 2b, the points marked (s) in section 7.1: fast lane, a worker that puts
+  itself back, work mix, repeated calls, a watched helper program, a program stage with a
+  list of commands, a checklist as a source, retention by kind, metrics. Folders of runs
+  go after 30 days.
+- No window can: disconnect a factory, choose a budget mode, claim a resource, end live
+  mode, or change the queue (also release a hold). The service knows them.
+- *Question* and *Rule* of "Tell the factory" become a request like a task.
+- `brief.send` and `limits.archive_days` are read and do nothing (14 days are fixed).
+- The Sources screen shows the newest 100 open tickets.
+- Atelier reads no chat itself: a program of the owner hands the messages over. The
+  window of a chat cannot see whether that program runs.
+
+**Known faults**
+- The simulated month on Linux once asked "is this right?" for five merges that had their
+  yes (`thirty_days`, run 51228012540). The cause is not known yet.
+- On Windows and macOS, a helper of a run can be refused after the clock was set back.
+- A deleted ticket that no request uses can stay "open" for up to a day, or until
+  *Check now*.
+- Speed: the differences that were accepted are in plan 6, task 4.
 
 ## 1. Intent
 

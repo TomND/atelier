@@ -7,9 +7,13 @@ use canvas_model::works::FactoryPage;
 
 use super::overview::NORMAL;
 use super::rows::{Item, Rows, columns};
-use super::{Action, tell};
+use super::{Action, data, tell};
 use crate::app::App;
 use crate::paint::{GRAY, MUTED, TEXT, fg};
+use crate::paths::format_age;
+
+/// A rule is new for so long.
+const NEW_MS: u64 = 24 * 3_600_000;
 
 pub fn head(_app: &App, _page: &FactoryPage, width: u16) -> Rows {
     let mut rows = Rows::new(width);
@@ -39,6 +43,7 @@ fn skills(app: &App, page: &FactoryPage) -> Vec<(String, String, String)> {
 
 pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let two = width >= NORMAL;
+    let now = data::now(app);
     let left_w = if two { (width - 2) / 2 } else { width };
     let mut left = Rows::new(left_w);
     let note = |path: &str| Action::OpenNote(path.to_owned());
@@ -51,6 +56,7 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         left.item(Item {
             id: format!("rule:{i}"),
             text: format!("{}  {}", i + 1, rule.text),
+            right: if rule.since_ms > 0 && now.saturating_sub(rule.since_ms) < NEW_MS { format!("new, {} ago", format_age(rule.since_ms, now)) } else { String::new() },
             open: (!path.is_empty()).then(|| note(path)),
             ..Item::default()
         });

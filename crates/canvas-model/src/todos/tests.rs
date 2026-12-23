@@ -999,6 +999,7 @@ fn work_fields_round_trip() {
         TodoOp::Verdict { id: id(), verdict: VerdictKind::Good, comment: None, rev: None },
         TodoOp::SetLevel { id: id(), level: Level::Goal },
         TodoOp::KeepSteps { ids: vec![id()] },
+        TodoOp::DecideMany { ids: vec![id()], accept: true },
         TodoOp::Candidates { labels: vec!["owner".into()] },
         TodoOp::Merge { id: id(), into: "DEC-002".into() },
         TodoOp::NotNow { id: id(), until_ms: NOW },
@@ -1076,4 +1077,111 @@ fn an_operation_keeps_the_version_of_the_book() {
     let mut old: TodoBook = serde_json::from_str(r#"{"version":0}"#).unwrap();
     old.apply(TodoOp::AddBoard { name: "Decomps".into(), prefix: None, parent: None, groups: vec![], x: None, y: None }, &Actor::human(), &Ctx::at(NOW)).unwrap();
     assert_eq!((old.version, old.boards.len()), (0, 1), "only a migration raises it");
+}
+
+#[test]
+fn what_a_command_wrote_is_the_persons_own_after_a_yes_in_a_window() {
+    let you = Actor::human();
+    let window = Ctx::at(1);
+    let command = |as_me: bool| Ctx { via: Via::Command { as_me }, ..Ctx::at(1) };
+    let nameless = Ctx { nameless: true, ..Ctx::at(1) };
+    let mut book = TodoBook::default();
+    book.apply(TodoOp::AddBoard { name: "Free".into(), prefix: Some("FRE".into()), parent: None, groups: vec![], x: None, y: None }, &you, &window).unwrap();
+    let mut add = |level: Level, ctx: &Ctx| book.apply(TodoOp::Add(Box::new(NewTodo { board: "FRE".into(), title: "Paint".into(), level: Some(level), ..Default::default() })), &you, ctx).unwrap().created.unwrap();
+    let (own, asked, step, unknown) = (add(Level::Request, &window), add(Level::Request, &command(true)), add(Level::Step, &command(false)), add(Level::Request, &nameless));
+    let mine = |book: &TodoBook, id: &str| book.todo(id).unwrap().persons_own();
+    assert_eq!([&own, &asked, &step, &unknown].map(|id| mine(&book, id)), [true, false, false, false]);
+    // It is in the file, and an old file has no mark.
+    let text = serde_json::to_string(&book).unwrap();
+    assert_eq!(text.matches("by_command").count(), 3);
+    assert_eq!(serde_json::from_str::<TodoBook>(&text).unwrap(), book);
+    // Only a yes in a window takes the mark away, and it keeps the place of the work.
+    let accept = |id: &str| TodoOp::Accept { id: id.into(), status: None };
+    let moved = TodoOp::Move { id: asked.clone(), status: Some(Status::Todo), board: None, after: None, before: None, rank: None };
+    book.apply(moved, &you, &window).unwrap();
+    assert!(!mine(&book, &asked));
+    for ctx in [&command(true), &nameless] {
+        assert!(book.apply(accept(&asked), &you, ctx).is_err());
+    }
+    assert!(book.apply(accept(&asked), &Actor::agent("s1", "One"), &window).is_err());
+    book.apply(accept(&asked), &you, &window).unwrap();
+    assert_eq!((mine(&book, &asked), book.todo(&asked).unwrap().status), (true, Status::Todo));
+    assert!(book.apply(accept(&own), &you, &window).is_err(), "nothing to accept");
+    // Other words from a command make it the command's; how the work goes does not.
+    let update = |change: TodoUpdate| TodoOp::Update(Box::new(TodoUpdate { id: own.clone(), ..change }));
+    book.apply(update(TodoUpdate { priority: Some(Priority::High), ..Default::default() }), &you, &command(true)).unwrap();
+    book.apply(TodoOp::Note { id: own.clone(), text: "I saw it".into() }, &you, &command(true)).unwrap();
+    assert!(mine(&book, &own));
+    book.apply(update(TodoUpdate { body: Some("Red".into()), ..Default::default() }), &you, &command(true)).unwrap();
+    assert!(!mine(&book, &own));
+    // A proposal of an agent that a command accepted, and then a person.
+    let add = TodoOp::Add(Box::new(NewTodo { board: "FRE".into(), title: "Idea".into(), level: Some(Level::Request), propose: true, why: Some("It helps".into()), ..Default::default() }));
+    let idea = book.apply(add, &Actor::agent("s1", "One"), &window).unwrap().created.unwrap();
+    assert!(!book.todo(&idea).unwrap().by_command);
+    book.apply(accept(&idea), &you, &command(true)).unwrap();
+    assert!(book.todo(&idea).unwrap().by_command);
+    book.apply(accept(&idea), &you, &window).unwrap();
+    assert!(!book.todo(&idea).unwrap().by_command);
+}
+
+#[test]
+fn many_proposals_have_one_answer_and_each_its_own_entry() {
+    let mut book = book();
+    let propose = |book: &mut TodoBook, title: &str| add(book, NewTodo { propose: true, why: Some("It helps".into()), ..new("Decomps", title) }, &agent("s1")).unwrap().created.unwrap();
+    let ids: Vec<String> = ["One", "Pay the bill", "Three"].iter().map(|title| propose(&mut book, title)).collect();
+    let other = propose(&mut book, "Other");
+    let decide = |ids: &[String], accept: bool| TodoOp::DecideMany { ids: ids.to_vec(), accept };
+    // Only a person in a window that has a name.
+    let before = book.clone();
+    for (actor, ctx) in [(you(), Ctx { via: Via::Command { as_me: true }, ..ctx() }), (you(), Ctx { nameless: true, ..ctx() }), (agent("s1"), ctx()), (Actor::bot("Night bot"), ctx())] {
+        for accept in [true, false] {
+            assert!(book.apply(decide(&ids, accept), &actor, &ctx).unwrap_err().contains("in a window of Atelier"));
+        }
+    }
+    assert!(book.apply(decide(&vec![ids[0].clone(); DECIDE_MANY + 1], true), &you(), &ctx()).is_err());
+    assert_eq!(book, before);
+    // One of them has an answer already: it stays as it is.
+    book.apply(TodoOp::Decline { id: ids[2].clone(), reason: None }, &you(), &ctx()).unwrap();
+    let made = book.apply(decide(&ids, true), &you(), &ctx()).unwrap();
+    assert_eq!(made.message, "Accepted 2 proposals. 1 had an answer already.");
+    assert_eq!(made.events.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["todo.accepted", "todo.accepted"]);
+    assert_eq!(ids.iter().chain([&other]).map(|id| status(&book, id)).collect::<Vec<_>>(), [Status::Backlog, Status::Backlog, Status::Canceled, Status::Proposed]);
+    for id in &ids[..2] {
+        let last = book.todo(id).unwrap().log.last().unwrap().clone();
+        assert_eq!((last.by, last.text.contains("Backlog")), (you(), true));
+    }
+    assert!(book.apply(decide(&ids, true), &you(), &ctx()).unwrap_err().contains("none of these"));
+    book.apply(decide(std::slice::from_ref(&other), false), &you(), &ctx()).unwrap();
+    assert_eq!((status(&book, &other), book.todo(&other).unwrap().resolution), (Status::Canceled, Some(Resolution::Declined)));
+}
+
+#[test]
+fn what_an_agent_brings_to_a_group_is_not_the_persons_own_there() {
+    let mut start = book();
+    add_board(&mut start, "Elsewhere", Some("ELS"), None, &[]);
+    add_board(&mut start, "Free", Some("FRE"), None, &[]);
+    let id = add(&mut start, new("Elsewhere", "Mine"), &you()).unwrap().created.unwrap();
+    let to = |board: &str| TodoOp::Move { id: id.clone(), status: None, board: Some(board.into()), after: None, before: None, rank: None };
+    let link = || TodoOp::LinkBoard { board: "ELS".into(), group: "g1".into(), unlink: false };
+    let own = |book: &TodoBook| book.todo(&id).unwrap().persons_own();
+    // The person, in a window: nothing changes.
+    for op in [to("Decomps"), link()] {
+        let mut book = start.clone();
+        book.apply(op, &you(), &ctx()).unwrap();
+        assert!(own(&book));
+        // On the boards of the group it stays theirs, whoever moves it.
+        book.apply(to("Parser"), &agent("s1"), &ctx()).unwrap();
+        assert!(own(&book));
+    }
+    // An agent, or an automation: it waits for a yes in a window.
+    for (op, actor) in [(to("Decomps"), agent("s1")), (to("Parser"), agent("s1")), (link(), agent("s1")), (to("Decomps"), Actor::bot("Night bot"))] {
+        let mut book = start.clone();
+        book.apply(op, &actor, &ctx()).unwrap();
+        assert!(!own(&book));
+        book.apply(TodoOp::Accept { id: id.clone(), status: None }, &you(), &ctx()).unwrap();
+        assert!(own(&book));
+    }
+    // To a board of no group: that is no factory's work.
+    start.apply(to("Free"), &agent("s1"), &ctx()).unwrap();
+    assert!(own(&start));
 }
