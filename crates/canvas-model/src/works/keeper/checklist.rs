@@ -282,7 +282,7 @@ mod tests {
         let run = s.start();
         s.end(&run.id, Outcome::Good, Some(Report { result: Word::Done, line: "done".into(), ..Report::default() }));
         let run = s.start();
-        assert_eq!(run.rec.stage, "tests");
+        assert_eq!(s.state.runs[&run.id].stage, "tests");
         s.end(&run.id, Outcome::Good, Some(by_runner()));
         s.wait(MIN);
         assert_eq!(s.asks(), ["A: is this right?"], "nobody said if the work of the agent can be undone");
