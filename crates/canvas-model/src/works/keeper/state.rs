@@ -177,6 +177,9 @@ data! {
         /// (active time, clock) since when steps wait because the forge
         /// cannot be read.
         pub forge_since: Option<(u64, u64)>,
+        /// Work that waits only for other waiting work: since when (active
+        /// time), and the alert that told it.
+        pub still: BTreeMap<String, (u64, String)>,
         /// Effects that are not done yet, oldest first.
         pub outbox: Vec<Effect>,
         /// Planned steps that no item has yet, by `<effect key>#<n>`.
@@ -255,6 +258,8 @@ data! {
         pub beat: Beat,
         /// Active time of its last progress.
         pub beat_active_ms: u64,
+        /// What it acts on, when it acts outside.
+        pub on: super::lanes::Thing,
         /// The processor time of its whole tree at the begin of a window, with
         /// the active time and the clock then.
         pub cpu_from: Option<(u64, u64, u64)>,

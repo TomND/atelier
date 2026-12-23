@@ -173,8 +173,16 @@ impl TodoBook {
         let comment = rules::optional(comment, "comment")?;
         match kind {
             VerdictKind::Good => {
-                self.set_status(i, Status::Done, Some(Resolution::Done), actor, ctx.now);
-                out.message = format!("{id} is accepted as done.");
+                self.see_merged(i, actor, ctx)?;
+                if self.waits_for_merge(i) {
+                    // The work is good: that is no merge. Nobody is asked again.
+                    self.set_status(i, Status::InReview, None, actor, ctx.now);
+                    self.todos[i].lane = Some(Lane::Do);
+                    out.message = format!("{id} is good. It closes when its pull request is merged.");
+                } else {
+                    self.set_status(i, Status::Done, Some(Resolution::Done), actor, ctx.now);
+                    out.message = format!("{id} is accepted as done.");
+                }
             }
             VerdictKind::NotRight => {
                 if comment.is_none() {
@@ -197,6 +205,21 @@ impl TodoBook {
         self.keep_verdict(i, kind, comment, actor, ctx.now, out);
         out.changed.push(id);
         Ok(())
+    }
+
+    /// An open step whose pull request is not merged, as far as the book knows:
+    /// only the merge closes it.
+    fn waits_for_merge(&self, i: usize) -> bool {
+        let todo = &self.todos[i];
+        self.version >= 2 && todo.level == Level::Step && todo.status.open() && !todo.closed_pr() && !todo.pending_prs().is_empty()
+    }
+
+    /// Its pull requests that the forge says are merged are proven now.
+    pub(super) fn see_merged(&mut self, i: usize, actor: &Actor, ctx: &Ctx) -> Result<(), String> {
+        let merged = self.todos[i].pending_prs().into_iter().filter(|pr| ctx.facts.merged.contains(&pr.key()));
+        let proof = merged.map(|pr| Proof { kind: "pr".into(), target: pr.url(), ..Proof::default() }).collect();
+        let (proofs, _) = rules::check_all(proof, actor, ctx)?;
+        self.keep_proofs(i, proofs, actor, ctx.now)
     }
 
     /// *Good* for each of `todos` that is still as the person saw it. What is

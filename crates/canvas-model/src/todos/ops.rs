@@ -1545,6 +1545,9 @@ impl TodoBook {
             record(todo, actor, now, LogKind::History, format!("moved to the board {board_name:?}"));
         }
         if status != from {
+            if status == Status::Done {
+                self.see_merged(i, actor, ctx)?;
+            }
             // A proposal dropped on Canceled is declined.
             let resolution = (from == Status::Proposed && status == Status::Canceled).then_some(Resolution::Declined);
             self.set_status(i, status, resolution, actor, now);
@@ -1890,6 +1893,7 @@ impl TodoBook {
                 }
                 let (proofs, waits) = rules::check_all(proof, actor, ctx)?;
                 self.keep_proofs(i, proofs, actor, now)?;
+                self.see_merged(i, actor, ctx)?;
                 let note = optional(note.as_deref(), "note")?;
                 if let Some(note) = &note {
                     record(&mut self.todos[i], actor, now, LogKind::Note, note.clone());

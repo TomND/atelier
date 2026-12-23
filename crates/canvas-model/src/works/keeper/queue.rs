@@ -12,6 +12,7 @@ use super::budget::Places;
 use super::lanes::{LaneHint, Seen, Thing};
 use super::resources::Free;
 use super::spec::{EngineFile, ModeSpec};
+use super::standing::StandingAction;
 use super::talk::{Again, StepSettings};
 use super::{DAY, MIN, is_person};
 
@@ -38,6 +39,8 @@ pub enum NeedState {
     Done,
     Failed,
     Cancelled,
+    /// Closed, and its pull request is not merged: its work is not there.
+    NotMerged,
     #[default]
     Missing,
 }
@@ -97,6 +100,10 @@ data! {
         pub thing: Thing,
         /// How its pull requests are at the forge.
         pub forge: super::lanes::PullIs,
+        /// Its own pull requests, as its todo has them.
+        pub pulls: Vec<String>,
+        /// Of a finished item that is in review: what ends the review.
+        pub review: ReviewBy,
         /// A run or a session of an agent added it, or a step above it: nobody
         /// said what it does, so its words can ask before it starts.
         pub by_agent: bool,
@@ -117,6 +124,19 @@ data! {
         pub by: String,
         pub until: Until,
     }
+}
+
+/// Who or what ends the review of a finished item.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewBy {
+    /// A person says whether it is good.
+    #[default]
+    Person,
+    /// The merge of its pull request, and nothing else.
+    Merge,
+    /// Nobody: its pull request was closed, or it has none.
+    Nobody,
 }
 
 /// What ends a hold.
@@ -242,6 +262,10 @@ data! {
         pub check_since: Option<u64>,
         /// Which end of its pull request by hand a person was asked about.
         pub hand_told: String,
+        /// The forge refused its merge, and nothing is changed: what that run
+        /// was for, what it said, and the active time. It waits for a new look
+        /// at the pull request.
+        pub look: Option<(Thing, String, u64)>,
         /// Every proof that it gave.
         pub proofs: Vec<Proof>,
         /// Active time when its worker was asked for what the report did not
@@ -305,6 +329,10 @@ pub enum Waits {
     Verdict,
     /// Finished: the todo book follows.
     Book,
+    /// Finished, and its pull request is open.
+    Merge,
+    /// In review, and nothing ends that by itself.
+    Nobody,
     /// A goal or request that has open steps.
     Steps(u32),
     /// Several stages share this many places, and all are in use.
@@ -331,6 +359,7 @@ impl Waits {
                 NeedState::Failed => "failed",
                 NeedState::Cancelled => "is cancelled",
                 NeedState::Missing => "does not exist",
+                NeedState::NotMerged => "was closed before its pull request was merged",
                 NeedState::Open => "waits for it",
                 NeedState::Done => "is done",
             }),
@@ -347,6 +376,8 @@ impl Waits {
             Waits::Planner(why) => format!("the Planner looks at it first: {why}"),
             Waits::Verdict => "it waits for your verdict".into(),
             Waits::Book => "it is finished".into(),
+            Waits::Merge => "it is finished, and its pull request waits for the merge".into(),
+            Waits::Nobody => "it is in review, and nothing ends that".into(),
             Waits::Steps(n) => format!("{n} of its steps are open"),
         }
     }
@@ -379,6 +410,8 @@ pub struct QueueView {
     pub made: BTreeSet<String>,
     /// Items that need each other ([`circles`]).
     pub circles: BTreeSet<String>,
+    /// (item, need): the need is open, and does not hold it ([`before_merge`]).
+    pub passes: BTreeSet<(String, String)>,
     /// By resource: its name and whether it is free.
     pub resources: BTreeMap<String, (String, Free)>,
     /// By stage: the guard that holds it, readable.
@@ -473,6 +506,123 @@ pub fn circles(items: &[WorkItem], recs: &BTreeMap<String, ItemRec>) -> BTreeSet
     names.iter().enumerate().filter(|(n, _)| first[*n] && second[*n]).map(|(_, id)| (*id).to_owned()).collect()
 }
 
+/// The step merges pull requests: this one, when it names its own.
+pub fn merges(item: &WorkItem, rec: &ItemRec, pulls: &[String]) -> bool {
+    let named = matches!(rec.hint.action, Some(StandingAction::MergeAfter { .. })) || rec.hint.action.is_none() && item.kind == "merge";
+    item.level == Level::Step && !item.in_review && named && (item.pulls.is_empty() || pulls.iter().all(|pull| item.pulls.contains(pull)))
+}
+
+/// What each item waits for: its open needs, and the steps that were made for it.
+struct Before<'a> {
+    items: BTreeMap<&'a str, &'a WorkItem>,
+    of: BTreeMap<&'a str, Vec<&'a str>>,
+}
+
+impl<'a> Before<'a> {
+    fn new(items: &'a [WorkItem], recs: &BTreeMap<String, ItemRec>) -> Self {
+        let by_id: BTreeMap<&str, &WorkItem> = items.iter().map(|i| (i.id.as_str(), i)).collect();
+        let made: BTreeMap<&str, &str> = items.iter().filter(|i| !i.made_by.is_empty()).map(|i| (i.made_by.as_str(), i.id.as_str())).collect();
+        let nothing = ItemRec::default();
+        let of = items.iter().map(|item| {
+            let rec = recs.get(&item.id).unwrap_or(&nothing);
+            let needs = item.needs.iter().filter(|(id, state)| *state == NeedState::Open && !rec.waived.contains(id)).filter_map(|(id, _)| by_id.get(id.as_str()));
+            (item.id.as_str(), needs.map(|need| need.id.as_str()).chain(rec.after.iter().filter_map(|key| made.get(key.as_str()).copied())).collect())
+        });
+        Before { of: of.collect(), items: by_id }
+    }
+
+    /// `id`, and all that it waits for, also through others; not through `end`.
+    fn all(&self, id: &'a str, end: &str) -> BTreeSet<&'a str> {
+        let (mut all, mut look) = (BTreeSet::from([id]), vec![id]);
+        while let Some(id) = look.pop() {
+            look.extend(self.of.get(id).into_iter().flatten().copied().filter(|next| id != end && all.insert(next)));
+        }
+        all
+    }
+
+    /// The steps that can merge the pull requests of `pull`: each merge that
+    /// comes after it, and one that names them itself.
+    fn merges(&self, recs: &BTreeMap<String, ItemRec>, pull: &WorkItem) -> Vec<&'a str> {
+        let nothing = ItemRec::default();
+        let can = self.items.values().filter(|m| merges(m, recs.get(&m.id).unwrap_or(&nothing), &pull.pulls));
+        can.filter(|m| !m.pulls.is_empty() && !pull.pulls.is_empty() || self.all(&m.id, &pull.id).contains(pull.id.as_str())).map(|m| m.id.as_str()).collect()
+    }
+}
+
+/// The needs that do not hold an item although they are open: the work is
+/// over, and only its pull request is open. The step that merges it can start,
+/// and so can a step that each such merge comes after: nobody waits for a
+/// merge that can only come after itself. All others wait for the merged code.
+/// `works`: items with a run.
+pub fn before_merge(items: &[WorkItem], recs: &BTreeMap<String, ItemRec>, works: &BTreeSet<String>) -> BTreeSet<(String, String)> {
+    let over = |item: &&WorkItem| {
+        // With a review of the factory before it: that one has passed.
+        let reviewed = recs.get(&item.id).is_none_or(|rec| rec.finished.is_some() || rec.maker_run.is_none());
+        item.level == Level::Step && item.in_review && item.review == ReviewBy::Merge && !works.contains(&item.id) && reviewed
+    };
+    let done: Vec<&WorkItem> = items.iter().filter(over).collect();
+    if done.is_empty() {
+        return BTreeSet::new();
+    }
+    let before = Before::new(items, recs);
+    let mut passes = BTreeSet::new();
+    for pull in done {
+        let merges = before.merges(recs, pull);
+        let first = merges.iter().map(|m| before.all(m, &pull.id)).reduce(|a, b| a.intersection(&b).copied().collect()).unwrap_or_default();
+        let of = before.of.iter().filter(|(id, needs)| needs.contains(&pull.id.as_str()) && (merges.contains(id) || first.contains(*id)));
+        passes.extend(of.map(|(id, _)| ((*id).to_owned(), pull.id.clone())));
+    }
+    passes
+}
+
+/// The needs of a step whose pull requests are open, with those pull
+/// requests: its worker begins from them. Not for the step that merges them.
+pub fn not_merged(item: &WorkItem, rec: &ItemRec, items: &[WorkItem]) -> Vec<(String, Vec<String>)> {
+    let open = |id: &str| items.iter().find(|i| i.id == id && i.in_review && i.review == ReviewBy::Merge);
+    let needs = item.needs.iter().filter(|(_, state)| *state == NeedState::Open).filter_map(|(id, _)| open(id));
+    needs.filter(|need| !merges(item, rec, &need.pulls)).map(|need| (need.id.clone(), need.pulls.clone())).collect()
+}
+
+/// Open work that waits only for other waiting work, and what each waits for:
+/// no run, answer, time or thing from outside ends that. A finished step whose
+/// pull request no step merges is no such work by itself: only what waits for
+/// it is.
+pub fn stands_still(items: &[WorkItem], recs: &BTreeMap<String, ItemRec>, waits: &[(String, Waits)]) -> BTreeMap<String, String> {
+    let nothing = ItemRec::default();
+    let rec_of = |id: &str| recs.get(id).unwrap_or(&nothing);
+    let wait_of: BTreeMap<&str, &Waits> = waits.iter().map(|(id, wait)| (id.as_str(), wait)).collect();
+    if !waits.iter().any(|(_, wait)| matches!(wait, Waits::Step(_) | Waits::Steps(_))) {
+        return BTreeMap::new();
+    }
+    let before = Before::new(items, recs);
+    // What each of them waits for; `None`: something else can end its wait.
+    let ends = |item: &WorkItem| -> Option<Vec<String>> {
+        let all = |ids: Vec<&str>| (!ids.is_empty() && ids.iter().all(|id| wait_of.contains_key(id))).then(|| ids.into_iter().map(str::to_owned).collect());
+        match wait_of.get(item.id.as_str())? {
+            Waits::Step(id) if wait_of.contains_key(id.as_str()) => Some(vec![id.clone()]),
+            Waits::Step(_) if !rec_of(&item.id).after.is_empty() => all(items.iter().filter(|i| rec_of(&item.id).after.contains(&i.made_by)).map(|i| i.id.as_str()).collect()),
+            Waits::Steps(_) => all(items.iter().filter(|i| !i.in_review && i.parent.as_ref() == Some(&item.id)).map(|i| i.id.as_str()).collect()),
+            Waits::Merge => Some(before.merges(recs, item).into_iter().map(str::to_owned).collect()),
+            Waits::Nobody => Some(Vec::new()),
+            _ => None,
+        }
+    };
+    let mut still: BTreeMap<&str, Vec<String>> = items.iter().filter_map(|item| Some((item.id.as_str(), ends(item)?))).collect();
+    loop {
+        // A request goes on with one step that goes on; a step needs all, and
+        // one that nothing ends holds it.
+        let moves: Vec<&str> = still.iter().filter(|(_, on)| on.iter().any(|id| !still.contains_key(id.as_str()))).map(|(id, _)| *id).collect();
+        if moves.is_empty() {
+            break;
+        }
+        for id in moves {
+            still.remove(id);
+        }
+    }
+    let waiting = |id: &str| !matches!(wait_of.get(id), Some(Waits::Merge | Waits::Nobody));
+    still.iter().filter(|(id, _)| waiting(id)).map(|(id, on)| ((*id).to_owned(), on.join(", "))).collect()
+}
+
 /// Whether a hold is over.
 pub fn hold_over(hold: &Hold, view: &QueueView) -> bool {
     match &hold.until {
@@ -488,14 +638,19 @@ pub fn hold_over(hold: &Hold, view: &QueueView) -> bool {
 /// The first bad need of an item: failed, cancelled, missing or in a circle.
 pub fn bad_need(item: &WorkItem, rec: &ItemRec, view: &QueueView) -> Option<(String, NeedState)> {
     let circle = view.circles.contains(&item.id);
-    item.needs.iter().filter(|(id, _)| !rec.waived.contains(id)).find(|(id, state)| matches!(state, NeedState::Failed | NeedState::Cancelled | NeedState::Missing) || (*state == NeedState::Open && circle && view.circles.contains(id))).cloned()
+    item.needs.iter().filter(|(id, _)| !rec.waived.contains(id)).find(|(id, state)| matches!(state, NeedState::Failed | NeedState::Cancelled | NeedState::NotMerged | NeedState::Missing) || (*state == NeedState::Open && circle && view.circles.contains(id))).cloned()
 }
 
 /// Why an item waits, apart from the places of its stage (the decision core
 /// gives those in the order of work).
 pub fn waits(item: &WorkItem, rec: &ItemRec, file: &EngineFile, view: &QueueView) -> Waits {
     if rec.finished.is_some() || item.in_review {
-        return if item.in_review || rec.finished_lane != Some(Lane::Do) { Waits::Verdict } else { Waits::Book };
+        return match item.review {
+            ReviewBy::Merge if item.in_review => Waits::Merge,
+            ReviewBy::Nobody if item.in_review => Waits::Nobody,
+            _ if item.in_review || rec.finished_lane != Some(Lane::Do) => Waits::Verdict,
+            _ => Waits::Book,
+        };
     }
     if let Some(why) = &rec.aside {
         return Waits::Aside(why.clone());
@@ -507,10 +662,13 @@ pub fn waits(item: &WorkItem, rec: &ItemRec, file: &EngineFile, view: &QueueView
     if rec.asked.is_some() {
         return Waits::NeedsAnswer;
     }
+    if rec.look.is_some() {
+        return Waits::Paused("its last run changed nothing: it looks at the pull request again first".into());
+    }
     if let Some((id, state)) = bad_need(item, rec, view) {
         return Waits::BadNeed { id, state };
     }
-    if let Some((id, _)) = item.needs.iter().find(|(id, state)| *state == NeedState::Open && !rec.waived.contains(id)) {
+    if let Some((id, _)) = item.needs.iter().find(|(id, state)| *state == NeedState::Open && !rec.waived.contains(id) && !view.passes.contains(&(item.id.clone(), id.clone()))) {
         return Waits::Step(id.clone());
     }
     if rec.planning {
@@ -920,5 +1078,78 @@ roles: { merge: release }
         let mut file = file();
         file.base.agents.clear();
         assert_eq!(waits(&step("A"), &rec(), &file, &view()).words(), "the agent w is not approved");
+    }
+
+    /// What passes, as "item<need".
+    fn passing(items: &[WorkItem], recs: &BTreeMap<String, ItemRec>, works: &[&str]) -> Vec<String> {
+        before_merge(items, recs, &works.iter().map(|id| (*id).to_owned()).collect()).into_iter().map(|(id, need)| format!("{id}<{need}")).collect()
+    }
+
+    fn in_review(id: &str) -> WorkItem {
+        WorkItem { in_review: true, review: ReviewBy::Merge, pulls: vec![format!("octo/paint#{id}")], ..step(id) }
+    }
+
+    fn merge(id: &str) -> WorkItem {
+        WorkItem { kind: "merge".into(), ..step(id) }
+    }
+
+    #[test]
+    fn nobody_waits_for_a_merge_that_can_only_come_after_itself() {
+        let open = NeedState::Open;
+        let none = BTreeMap::new();
+        // The merge, and nothing else: C needs the merged code.
+        let plain = [in_review("A"), merge("M").needs("A", open), step("C").needs("A", open), step("D").needs("A", open).needs("M", open)];
+        assert_eq!(passing(&plain, &none, &[]), ["M<A"]);
+        // Stacked: with a merge of both, of the last one, and far away.
+        assert_eq!(passing(&[in_review("A"), step("B").needs("A", open), merge("M").needs("A", open).needs("B", open)], &none, &[]), ["B<A", "M<A"]);
+        assert_eq!(passing(&[in_review("A"), step("B").needs("A", open), merge("M").needs("B", open)], &none, &[]), ["B<A"]);
+        assert_eq!(passing(&[in_review("A"), step("B").needs("A", open), step("C").needs("B", open).needs("A", open), merge("M").needs("C", open)], &none, &[]), ["B<A", "C<A"]);
+        // One merge can come first: B waits for it, and each merge can start.
+        let two = [in_review("A"), step("B").needs("A", open), merge("M").needs("A", open), merge("N").needs("A", open).needs("B", open)];
+        assert_eq!(passing(&two, &none, &[]), ["M<A", "N<A"]);
+        // Work after that merge, with a merge of its own.
+        let later = [in_review("A"), merge("M").needs("A", open), step("X").needs("M", open).needs("A", open), merge("N").needs("X", open)];
+        assert_eq!(passing(&later, &none, &[]), ["M<A"]);
+        // Nobody merges it here; a merge of another pull request; a run or a
+        // review of the factory that is not over; a person judges it; closed.
+        assert!(passing(&[in_review("A"), step("B").needs("A", open)], &none, &[]).is_empty());
+        let other = WorkItem { pulls: vec!["octo/paint#9".into()], ..merge("M") };
+        assert!(passing(&[in_review("A"), other.needs("A", open)], &none, &[]).is_empty());
+        let two = |a: WorkItem| [a, merge("M").needs("A", open)];
+        assert!(passing(&two(in_review("A")), &none, &["A"]).is_empty());
+        let made = |finished: Option<String>| BTreeMap::from([("A".to_owned(), ItemRec { maker_run: Some("r1".into()), finished, ..rec() })]);
+        assert!(passing(&two(in_review("A")), &made(None), &[]).is_empty());
+        assert_eq!(passing(&two(in_review("A")), &made(Some("done:A:1".into())), &[]), ["M<A"]);
+        for review in [ReviewBy::Person, ReviewBy::Nobody] {
+            assert!(passing(&two(WorkItem { review, ..in_review("A") }), &none, &[]).is_empty());
+        }
+        assert!(passing(&two(WorkItem { in_review: false, ..in_review("A") }), &none, &[]).is_empty());
+        // The worker of B hears of it, the one of the merge does not.
+        assert_eq!(not_merged(&step("B").needs("A", open), &rec(), &plain), [("A".to_owned(), vec!["octo/paint#A".to_owned()])]);
+        assert!(not_merged(&plain[1], &rec(), &plain).is_empty() && not_merged(&step("B").needs("C", open), &rec(), &plain).is_empty());
+    }
+
+    #[test]
+    fn work_that_waits_only_for_waiting_work_stands_still() {
+        let of = |items: &[WorkItem], waits: &[(&str, Waits)]| {
+            let waits: Vec<(String, Waits)> = waits.iter().map(|(id, wait)| ((*id).to_owned(), wait.clone())).collect();
+            stands_still(items, &BTreeMap::new(), &waits).into_iter().map(|(id, on)| format!("{id}>{on}")).collect::<Vec<_>>()
+        };
+        let step_of = |id: &str| Waits::Step(id.into());
+        let child = |id: &str, parent: &str| WorkItem { parent: Some(parent.into()), ..step(id) };
+        // Over two requests: each waits for a step of the other one.
+        let two = [WorkItem { level: Level::Request, ..step("R") }, WorkItem { level: Level::Request, ..step("Q") }, child("A", "R"), child("B", "Q")];
+        assert_eq!(of(&two, &[("R", Waits::Steps(1)), ("Q", Waits::Steps(1)), ("A", step_of("Q")), ("B", step_of("R"))]), ["A>Q", "B>R", "Q>B", "R>A"]);
+        // One thing that can end it is enough: a run, an answer, a time, words of a person.
+        for ends in [Waits::Running, Waits::NeedsAnswer, Waits::Time(5), Waits::Hold(String::new()), Waits::Aside(String::new()), Waits::Budget(String::new(), None), Waits::Paused(String::new()), Waits::Verdict, step_of("the new brushes")] {
+            assert!(of(&two, &[("R", Waits::Steps(1)), ("Q", Waits::Steps(1)), ("A", step_of("Q")), ("B", ends)]).is_empty());
+        }
+        // A pull request that no step merges stops only what waits for it.
+        let open = NeedState::Open;
+        let alone = [in_review("A"), step("B").needs("A", open)];
+        assert_eq!(of(&alone, &[("A", Waits::Merge), ("B", step_of("A"))]), ["B>A"]);
+        assert!(of(&alone[..1], &[("A", Waits::Merge)]).is_empty());
+        let merged = [in_review("A"), step("B").needs("A", open), merge("M").needs("A", open)];
+        assert!(of(&merged, &[("A", Waits::Merge), ("B", step_of("A")), ("M", Waits::NeedsAnswer)]).is_empty());
     }
 }
