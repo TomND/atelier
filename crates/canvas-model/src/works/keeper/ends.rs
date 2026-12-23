@@ -200,10 +200,7 @@ impl<'a> Core<'a> {
         let mut often = 0;
         if matches!(run.again, Some(Again::Unclear(_))) && flags.is_empty() && run.kill != Some(Why::NoYes) && !(outcome == Outcome::Good && report.is_some_and(|r| matches!(r.result, Word::Done | Word::Partial | Word::Blocked | Word::Failed))) {
             // The work was done before: only the words are missing.
-            let facts = self.f;
-            if let Some(rec) = self.s.items.get_mut(item) {
-                rec.seen = rec.seen.and(facts.seen.get(id).unwrap_or(&Default::default()));
-            }
+            self.saw(item, id);
             self.no_words(item);
             return;
         }
@@ -402,12 +399,12 @@ impl<'a> Core<'a> {
         let words_only = matches!(run.again, Some(Again::Unclear(_)));
         let last = facts.file.check_of(&run.stage).is_some() || self.item(item).is_some_and(|i| next_stage(facts, i, &run.stage).is_none());
         let now = self.now;
+        self.saw(item, id);
         let Some(rec) = self.s.items.get_mut(item) else { return };
         // A person's yes was for what was known then: `yes` holds what that was.
         let before = rec.hint.proof;
         rec.hint = join(&rec.hint, &report.hint);
         rec.hint.proof = !report.proof.is_empty() || words_only && before;
-        rec.seen = rec.seen.and(facts.seen.get(id).unwrap_or(&Default::default()));
         rec.suggested = report.lane.or(rec.suggested);
         rec.blocked = None;
         if !words_only {
@@ -426,6 +423,26 @@ impl<'a> Core<'a> {
             return;
         }
         self.after_maker(item, &run.stage);
+    }
+
+    /// What code saw of its work. What nobody can say of a shared folder is a
+    /// line in the history, and one notice for each new content of a file that
+    /// must stay as it is: no question.
+    fn saw(&mut self, item: &str, id: &str) {
+        let Some(seen) = self.f.seen.get(id) else { return };
+        if let Some(rec) = self.s.items.get_mut(item) {
+            rec.seen = rec.seen.and(seen);
+        }
+        if seen.unsure > 0 {
+            let more = if seen.unsure > seen.unsure_files.len() { ", …" } else { "" };
+            let text = format!("{} files changed in a shared folder while the run {id} worked, and nobody can say that it did it. They do not count for it: {}{more}", seen.unsure, seen.unsure_files.join(", "));
+            self.effect(&format!("{id}:others"), What::Todo(vec![TodoOp::Note { id: item.to_owned(), text }]));
+        }
+        for (name, content) in &seen.unsure_rules {
+            if self.s.told_files.insert(name.clone(), content.clone()).as_ref() != Some(content) {
+                self.alert(&format!("file:{name}"), AlertKind::Wrong, format!("the file {name} must stay as it is, and it changed in a shared folder while the run {id} worked. Nobody can say who did it: look at it"));
+            }
+        }
     }
 
     /// The work of a maker's stage is done: its check comes, or the next stage.

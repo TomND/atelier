@@ -1347,6 +1347,11 @@ you can decide.
 - **`.canvas/factory.yaml`** in the group's folder describes a factory. It can
   start programs, so nothing in it runs until you approve its programs, folders
   and controls on the page.
+- **Shared folders**: `folders: [{ path: ../notes, shared: true }]` (or `path: .`)
+  marks a folder where others write, too. There a change counts for a run only
+  when its report names the file, or the transcript of its Claude session shows
+  that it wrote it. Other changes are a line in the history. A file that must
+  stay as it is (`rules`) gives one alert, not one for each run.
 - **Tiles** show a small data file (at most 1 MiB) in a frame that names the
   factory, below the page's own parts. An agent adds tiles; only you put one on
   the calm view (two at most).

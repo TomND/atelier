@@ -18,7 +18,8 @@ agents:                             # default: none
     secrets: { TRACKER_KEY: tracker }   # P  new  variable: name in the store
     prompt_by: file                 # new  file (default) or stdin
     priority: low                   # new  low (default) or normal
-folders: ["../paint-assets"]        # P  new  more folders, relative or absolute; default: none
+folders: ["../paint-assets"]        # P  new  more folders, relative or absolute; default: none; { path: ../notes, shared: true }
+                                    # when others write there, too (`.` is the group's own): only what a run did for certain counts for it
 never_stop: [adb]                   # P  new  names of programs that a clean-up leaves alone; default: none
 owners: { team-chat: ["81726354"] } # P  new  chat (the --source of `intake add`): account ids that are you, never names;
                                     # their requests get your order and place, and are no answer or yes; default: nobody

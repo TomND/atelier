@@ -163,6 +163,8 @@ data! {
         pub failures: Vec<Failure>,
         /// By fold key.
         pub alerts: BTreeMap<String, AlertRec>,
+        /// Files of a shared folder that a person heard of, with their content.
+        pub told_files: BTreeMap<String, String>,
         /// Effects that are not done yet, oldest first.
         pub outbox: Vec<Effect>,
         /// Planned steps that no item has yet, by `<effect key>#<n>`.

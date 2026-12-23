@@ -122,9 +122,11 @@ fn state(status: Status) -> NeedState {
     }
 }
 
-/// Its words come from a ticket, a chat or a program that is not the Keeper.
+/// Its words come from a ticket, a chat, a file with a list, or a program that
+/// is not the Keeper.
 fn outside(todo: &Todo) -> bool {
-    todo.origin.is_some() || todo.requested_by.as_ref().is_some_and(|by| !by.source.is_empty()) || todo.created_by.kind == ActorKind::Bot && todo.created_by != Actor::bot(KEEPER)
+    let of_list = todo.made.as_ref().is_some_and(|made| made.key.starts_with("list:"));
+    of_list || todo.origin.is_some() || todo.requested_by.as_ref().is_some_and(|by| !by.source.is_empty()) || todo.created_by.kind == ActorKind::Bot && todo.created_by != Actor::bot(KEEPER)
 }
 
 /// The person wrote it in a chat: the account is one of theirs, whatever name

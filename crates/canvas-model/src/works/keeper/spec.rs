@@ -48,6 +48,9 @@ data! {
         /// Those of [`EngineSpec::owners`] whose messages the service accepts
         /// at once (`accept: at-once`). Default: nobody's.
         pub at_once: BTreeMap<String, Vec<String>>,
+        /// Folders where others write, too (`shared: true`): `.` is the group's
+        /// own. A change there counts for a run only when the run did it.
+        pub shared: Vec<String>,
     }
 
     /// So many runs at a time in all its stages together, whatever the mix.

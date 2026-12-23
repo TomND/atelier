@@ -4,6 +4,8 @@
 //!
 //! The folder is looked at before the run and after it. Work of others at the
 //! same time counts too: that asks a person once too often, never too seldom.
+//! Only in a folder that the approved file calls shared a change counts when
+//! the run did it for certain (`wrote.rs`); the rest is a line in the history.
 //! What git ignores, and folders beside the repository, nobody sees: a page
 //! that shows changes says it ([`canvas_model::works::UNSEEN_CHANGES`]).
 
@@ -16,6 +18,7 @@ use canvas_model::works::keeper::spec::EngineFile;
 use canvas_model::works::keeper::trust::files_to_hash;
 use serde::{Deserialize, Serialize};
 
+use super::wrote::{Wrote, one_form};
 use super::{small, world};
 
 const GIT_LIMIT: Duration = Duration::from_secs(60);
@@ -26,6 +29,8 @@ const MAX_FILES: usize = 50_000;
 /// New files whose lines are counted, and their largest size.
 const COUNTED: usize = 1_000;
 const COUNTED_BYTES: u64 = 1 << 20;
+/// Files of others that a line names.
+const NAMED: usize = 5;
 
 /// A folder at one moment.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -79,26 +84,59 @@ pub fn look(folder: &Path, rules: &[String], since: Option<&Shot>) -> Result<Sho
     Ok(Shot { rules, commit: Some(commit), prefix, changed, files })
 }
 
+/// Folders where others write, too, and what the run wrote itself.
+#[derive(Debug, Default)]
+pub struct Shared {
+    pub folders: Vec<String>,
+    pub wrote: Wrote,
+}
+
+impl Shared {
+    /// Whether nobody can say that a change of this file is from the run.
+    fn unsure(&self, folder: &Path, path: &Path) -> bool {
+        !self.folders.is_empty() && !self.wrote.has(path) && self.folders.iter().any(|dir| one_form(path).starts_with(one_form(&folder.join(dir))))
+    }
+}
+
 /// What is different after a run. `allowed`: folders outside the group's
 /// folder that a person approved, from the group's folder.
-pub fn compare(folder: &Path, before: &Shot, after: &Shot, allowed: &[String]) -> Seen {
-    let mut seen = Seen { changed_rules: before.rules != after.rules, ..Seen::default() };
+pub fn compare(folder: &Path, before: &Shot, after: &Shot, allowed: &[String], shared: &Shared) -> Seen {
+    let mut seen = Seen::default();
+    for name in before.rules.keys().chain(after.rules.keys()).filter(|name| before.rules.get(*name) != after.rules.get(*name)) {
+        if shared.unsure(folder, &folder.join(name)) {
+            seen.unsure_rules.insert(name.clone(), after.rules.get(name).cloned().unwrap_or_default());
+        } else {
+            seen.changed_rules = true;
+        }
+    }
+    let top = top(folder, &after.prefix);
+    let mut others: BTreeSet<&str> = BTreeSet::new();
     let mut touched: BTreeSet<&str> = BTreeSet::new();
     for name in before.changed.keys().chain(after.changed.keys()) {
         let (old, new) = (before.changed.get(name), after.changed.get(name));
-        if old == new || !touched.insert(name) {
+        if old == new || touched.contains(name.as_str()) {
             continue;
         }
+        if shared.unsure(folder, &top.join(name)) {
+            others.insert(name);
+            continue;
+        }
+        touched.insert(name);
         // One that was new in the folder and is in a commit now has its lines here.
         seen.changed_lines += old.map_or(0, |o| o.0).abs_diff(new.map_or(0, |n| n.0)).max(1);
         seen.deleted_files += usize::from(new.is_some_and(|n| n.1) && !old.is_some_and(|o| o.1));
     }
-    let top = top(folder, &after.prefix);
-    for (n, name) in after.files.difference(&before.files).enumerate() {
+    let (theirs, new): (Vec<&String>, Vec<&String>) = after.files.difference(&before.files).partition(|name| shared.unsure(folder, &top.join(name)));
+    others.extend(theirs.into_iter().map(String::as_str));
+    for (n, name) in new.into_iter().enumerate() {
         touched.insert(name);
         seen.changed_lines += if n < COUNTED { lines(&top.join(name)) } else { 1 };
     }
     for name in before.files.difference(&after.files) {
+        if shared.unsure(folder, &top.join(name)) {
+            others.insert(name);
+            continue;
+        }
         touched.insert(name);
         // It can be in a commit now.
         seen.deleted_files += usize::from(!after.changed.get(name).is_some_and(|now| !now.1));
@@ -108,7 +146,15 @@ pub fn compare(folder: &Path, before: &Shot, after: &Shot, allowed: &[String]) -
         let path = plain(&top.join(name));
         !allowed.iter().any(|dir| path.starts_with(dir))
     });
+    seen.unsure = others.len();
+    seen.unsure_files = others.into_iter().take(NAMED).map(str::to_owned).collect();
     seen
+}
+
+/// The whole folder is shared, and nobody can compare it: that says nothing
+/// about the run.
+pub fn unsure(why: &str) -> Seen {
+    Seen { unsure: 1, unsure_files: vec![format!("nobody can say which ({why})")], ..Seen::default() }
 }
 
 /// Nobody can say what the run changed, so a person looks at it.
@@ -125,7 +171,7 @@ fn top(folder: &Path, prefix: &str) -> PathBuf {
 }
 
 /// Without `..` and `.`, by its words only.
-fn plain(path: &Path) -> PathBuf {
+pub(super) fn plain(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
@@ -185,7 +231,7 @@ mod tests {
         let before = look(folder, &rules, None).unwrap();
         work();
         let after = look(folder, &rules, Some(&before)).unwrap();
-        compare(folder, &before, &after, &["../assets".into()])
+        compare(folder, &before, &after, &["../assets".into()], &Shared::default())
     }
 
     /// A repository with the group's folder `site`, and work that somebody
@@ -231,11 +277,33 @@ mod tests {
     }
 
     #[test]
+    fn in_a_shared_folder_only_the_work_of_the_run_counts() {
+        let temp = Temp::new("changes-shared");
+        for name in ["mine.md", "theirs.md", "own/tree.md"] {
+            write(temp.join(name), "1\n2\n");
+        }
+        let shot = |files: &[&str], rule: &str| Shot { rules: [("GOALS.md".to_owned(), rule.to_owned())].into(), files: files.iter().map(|f| (*f).to_owned()).collect(), ..Shot::default() };
+        let (before, after) = (shot(&["gone.md", "lost.md"], "a"), shot(&["mine.md", "theirs.md", "own/tree.md"], "b"));
+        let see = |folders: &[&str], wrote: &[&str]| compare(&temp, &before, &after, &[], &Shared { folders: folders.iter().map(|f| (*f).to_owned()).collect(), wrote: Wrote::of(&wrote.iter().map(|f| temp.join(f)).collect::<Vec<_>>()) });
+        // Nothing is shared: all counts, as always.
+        let all = see(&[], &[]);
+        assert_eq!((all.changed_rules, all.changed_lines, all.deleted_files, all.unsure), (true, 6, 2, 0));
+        // What the run did counts in full, also a rule and a deleted file.
+        let some = see(&["."], &["mine.md", "gone.md"]);
+        assert_eq!((some.changed_rules, some.changed_lines, some.deleted_files, some.unsure), (false, 2, 1, 3));
+        assert_eq!((some.unsure_files, some.unsure_rules), (["lost.md", "own/tree.md", "theirs.md"].map(String::from).to_vec(), [("GOALS.md".to_owned(), "b".to_owned())].into()));
+        assert!(see(&["."], &["GOALS.md"]).changed_rules);
+        // Only that folder is shared.
+        let part = see(&["own"], &[]);
+        assert_eq!((part.changed_rules, part.changed_lines, part.deleted_files, part.unsure), (true, 4, 2, 1));
+    }
+
+    #[test]
     fn a_folder_without_git_still_shows_what_is_gone() {
         let temp = Temp::new("changes-plain");
         // The folder of the test can be in a repository of its own.
         let shot = |files: &[&str]| Shot { files: files.iter().map(|f| (*f).to_owned()).collect(), ..Shot::default() };
-        let seen = compare(&temp, &shot(&["a", "b"]), &shot(&["b", "c"]), &[]);
+        let seen = compare(&temp, &shot(&["a", "b"]), &shot(&["b", "c"]), &[], &Shared::default());
         assert_eq!((seen.deleted_files, seen.outside_folder), (1, false));
         write(temp.join("x/y.txt"), "1\n");
         let mut files = BTreeSet::new();

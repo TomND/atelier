@@ -8,7 +8,7 @@ use crate::works::{BudgetMode, ControlAct, Lane, QueueAct};
 
 use super::{HOUR, MIN, SECOND};
 use super::budget::Sample;
-use super::lanes::{LaneHint, Thing};
+use super::lanes::{LaneHint, Seen, Thing};
 use super::planner::PlanWhy;
 use super::queue::{ItemClass, ItemRec, NeedState};
 use super::sim::{Sim, good, push, sim};
@@ -1518,4 +1518,20 @@ fn an_answer_is_for_what_was_known_first() {
         s.wait(MIN);
         assert_eq!((s.active().len(), questions(&s)), if starts { (1, 1) } else { (0, 2) }, "{now}: {:?}", s.asks());
     }
+}
+
+#[test]
+fn the_work_of_others_in_a_shared_folder_is_a_line_and_no_question() {
+    let mut s = sim().no_planner().stage("build", 1).step("A").step("B");
+    let look = |s: &mut Sim, rule: &str| {
+        s.wait(MIN);
+        let id = s.active()[0].clone();
+        s.facts.seen.insert(id.clone(), Seen { unsure: 7, unsure_files: vec!["plan.md".into()], unsure_rules: [("GOALS.md".to_owned(), rule.to_owned())].into(), ..Seen::default() });
+        s.end(&id, Outcome::Good, Some(good()));
+        s.wait(MIN);
+        s.alerts().iter().filter(|a| a.contains("GOALS.md")).count()
+    };
+    assert_eq!((look(&mut s, "c1"), questions(&s)), (1, 0), "{:?}", s.asks());
+    // The same content is said once, whatever run saw it.
+    assert_eq!((look(&mut s, "c1"), questions(&s)), (1, 0), "{:?}", s.asks());
 }

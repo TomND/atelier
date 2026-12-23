@@ -28,7 +28,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::changes::{self, Shot};
+use super::changes::{self, Shared, Shot};
 use super::engine::{Applied, Hands, NotMade, Runs, Starts, Whose};
 use super::making::{self, Place};
 use super::passed::{self, Wanted};
@@ -756,14 +756,19 @@ impl World {
         if lock(&self.looks).seen.contains_key(id) {
             return;
         }
-        let (folder, file, path) = (self.folder.clone(), lock(&self.file).clone(), dir.join(BEFORE));
+        let (folder, file, dir) = (self.folder.clone(), lock(&self.file).clone(), dir.to_owned());
+        let path = dir.join(BEFORE);
+        let all_shared = file.more.shared.iter().any(|shared| shared == ".");
         let look = move || {
             let text = std::fs::read(&path).map_err(|e| format!("the look before it cannot be read: {e}"))?;
             let before = serde_json::from_slice::<Result<Shot, String>>(&text).map_err(|e| format!("the look before it is damaged: {e}"))??;
             let after = changes::look(&folder, &changes::rules(&file), Some(&before))?;
-            Ok(changes::compare(&folder, &before, &after, &file.more.folders))
+            let shared = file.more.shared.clone();
+            let wrote = if shared.is_empty() { Default::default() } else { super::wrote::of_run(&dir, &folder) };
+            Ok(changes::compare(&folder, &before, &after, &file.more.folders, &Shared { folders: shared, wrote }))
         };
-        self.looking(id, look, |looks, id, seen| {
+        self.looking(id, look, move |looks, id, seen| {
+            let seen = seen.or_else(|why| if all_shared { Ok(changes::unsure(&why)) } else { Err(why) });
             if let Err(why) = &seen {
                 looks.failed.insert(id.clone(), format!("Nobody can say what the run {id} changed, so a person looks at it: {why}"));
             }
