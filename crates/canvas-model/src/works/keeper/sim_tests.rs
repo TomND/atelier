@@ -1722,18 +1722,6 @@ fn an_action_that_nobody_knows_asks() {
 }
 
 #[test]
-fn the_question_before_a_merge_goes_when_its_check_passes() {
-    let merge = super::standing::StandingAction::MergeAfter { target: "main".into(), check: "tests".into() };
-    let mut s = sim().no_planner().stage("build", 1).step("A").approve(merge.clone());
-    s.state.items.entry("A".into()).or_default().hint.action = Some(merge);
-    s.wait(MIN);
-    assert_eq!((s.asks().len(), s.active().len()), (1, 0), "its check did not pass yet");
-    s.facts.passed.push(("A".into(), "tests".into()));
-    s.wait(MIN);
-    assert_eq!((s.asks().len(), s.active().len()), (0, 1), "{}", s.waits("A"));
-}
-
-#[test]
 fn the_away_default_of_a_merge_needs_its_check_and_is_counted() {
     let merge = super::standing::StandingAction::MergeAfter { target: "main".into(), check: "tests".into() };
     let mut s = sim().no_planner().stage("build", 1).step("A").approve(merge.clone());

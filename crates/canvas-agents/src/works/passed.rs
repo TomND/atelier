@@ -14,14 +14,14 @@ use std::path::Path;
 
 use canvas_model::prs::{Host, PrRef};
 use canvas_model::todos::TodoBook;
-use canvas_model::works::keeper::lanes::Thing;
+use canvas_model::works::keeper::lanes::{CheckIs, Thing};
 use canvas_model::works::keeper::standing::StandingAction;
 use canvas_model::works::keeper::state::KeeperState;
 use serde_json::Value;
 
 use super::{args, changes};
 
-/// The fields that [`good`] and [`thing`] read (`gh pr view --json`).
+/// The fields that [`check`] and [`thing`] read (`gh pr view --json`).
 pub const FIELDS: &str = "state,baseRefName,headRefOid,statusCheckRollup";
 
 /// A step that waits for a check, or whose action has a pull request.
@@ -42,8 +42,22 @@ pub struct Said {
     pub passed: Vec<(String, String)>,
     /// By step, what its action works on.
     pub things: BTreeMap<String, Thing>,
-    /// Why a check is not known.
+    /// By step, how it is with a check that did not pass.
+    pub checks: BTreeMap<String, CheckIs>,
+    /// Why a check is not known, or can never pass here.
     pub unknown: Vec<String>,
+}
+
+impl Said {
+    /// Only what it says of these steps: another step has a new question, and
+    /// the answers for the others are as good as before.
+    pub fn of(&self, same: impl Fn(&str) -> bool) -> Said {
+        let mut said = self.clone();
+        said.passed.retain(|(item, _)| same(item));
+        said.things.retain(|item, _| same(item));
+        said.checks.retain(|item, _| same(item));
+        said
+    }
 }
 
 /// The open steps whose action needs a check or has a pull request.
@@ -64,19 +78,43 @@ pub fn wanted(state: &KeeperState, book: &TodoBook) -> Vec<Wanted> {
     state.items.iter().filter_map(of).collect()
 }
 
-/// The remotes of the group's folder and of the approved folders, and the folders
-/// that cannot be read. The makers can work in a repository beside the group's
+/// The repositories of the group's folder and of the approved folders. The makers can work in a repository beside the group's
 /// folder, which then has no git.
-fn remotes(group: &Path, folders: &[String]) -> (Vec<String>, Vec<String>) {
-    let (mut urls, mut unread) = (Vec::new(), Vec::new());
+#[derive(Default)]
+struct Remotes {
+    urls: Vec<String>,
+    /// Folders without a remote that can be read, and why.
+    without: Vec<String>,
+    /// One of them can have a repository all the same.
+    unread: bool,
+}
+
+fn remotes(group: &Path, folders: &[String]) -> Remotes {
+    let mut found = Remotes::default();
+    // Only a look at each folder above it says that there is no git.
+    let no_git = |folder: &Path| folder.is_dir() && folder.ancestors().all(|dir| dir.join(".git").try_exists().is_ok_and(|there| !there));
     let all = [(".", Ok(group.to_owned()))].into_iter().chain(folders.iter().map(|name| (name.as_str(), args::listed(group, name))));
     for (name, folder) in all {
-        match folder.and_then(|folder| changes::git(&folder, &["remote", "-v"])) {
-            Ok(text) => urls.extend(text.lines().filter_map(|line| line.split_whitespace().nth(1)).map(str::to_owned)),
-            Err(why) => unread.push(format!("{name}: {}", why.trim())),
-        }
+        let why = match folder {
+            Ok(folder) if no_git(&folder) => "no git".to_owned(),
+            Ok(folder) => match changes::git(&folder, &["remote", "-v"]) {
+                Ok(text) => {
+                    found.urls.extend(text.lines().filter_map(|line| line.split_whitespace().nth(1)).map(str::to_owned));
+                    continue;
+                }
+                Err(why) => {
+                    found.unread = true;
+                    why
+                }
+            },
+            Err(why) => {
+                found.unread = true;
+                why
+            }
+        };
+        found.without.push(format!("{name}: {}", why.trim()));
     }
-    (urls, unread)
+    found
 }
 
 /// Asks one time for each pull request. `folders`: those of the approved file.
@@ -84,7 +122,7 @@ pub fn look(group: &Path, folders: &[String], wanted: &[Wanted], ask: impl Fn(&P
     let mut said = Said::default();
     let mut views: BTreeMap<String, Result<String, String>> = BTreeMap::new();
     let mut ask = |pr: &PrRef| views.entry(format!("{} {}", pr.server, pr.short())).or_insert_with(|| ask(pr)).clone();
-    let (urls, unread) = if wanted.iter().any(|one| !one.check.is_empty()) { remotes(group, folders) } else { Default::default() };
+    let here = if wanted.iter().any(|one| !one.check.is_empty()) { remotes(group, folders) } else { Default::default() };
     for one in wanted {
         let views: Option<Vec<(String, String)>> = one.prs.iter().map(|pr| if pr.host == Host::GitHub { Some((pr.short(), ask(pr).ok()?)) } else { None }).collect();
         if let Some(thing) = views.and_then(|views| thing(&views)) {
@@ -93,20 +131,38 @@ pub fn look(group: &Path, folders: &[String], wanted: &[Wanted], ask: impl Fn(&P
         if one.check.is_empty() {
             continue;
         }
-        let all = one.prs.iter().map(|pr| {
+        // (how it is, what Health says of it)
+        let mut wrong: Vec<(CheckIs, Option<String>)> = Vec::new();
+        for pr in &one.prs {
             if pr.host != Host::GitHub {
-                return Err(format!("the checks of {} cannot be read: only GitHub is known", pr.short()));
+                wrong.push((CheckIs::Failed("cannot pass: only pull requests on GitHub are known".into()), Some(format!("the checks of {} cannot be read: only GitHub is known", pr.short()))));
+                continue;
             }
-            if !urls.iter().any(|url| same_repository(url, pr)) {
-                let not_read = if unread.is_empty() { String::new() } else { format!(" (not read: {})", unread.join("; ")) };
-                return Err(format!("{} is not of the repository of this folder or of an approved folder{not_read}", pr.short()));
+            if !here.urls.iter().any(|url| same_repository(url, pr)) {
+                let without = if here.without.is_empty() { String::new() } else { format!(" (without a remote: {})", here.without.join("; ")) };
+                let is = if here.unread { CheckIs::Unknown } else { CheckIs::Failed("cannot pass: the pull request is of another repository".into()) };
+                wrong.push((is, Some(format!("{} is not of the repository of this folder or of an approved folder{without}", pr.short()))));
+                continue;
             }
-            good(&ask(pr)?, &one.target).map(|names| names.contains(&one.check))
+            match ask(pr).and_then(|view| check(&view, &one.target, &one.check)) {
+                Ok(None) => {}
+                Ok(Some(is)) => wrong.push((is, None)),
+                Err(why) => wrong.push((CheckIs::Unknown, Some(why))),
+            }
+        }
+        said.unknown.extend(wrong.iter().filter_map(|(_, why)| why.as_ref()).map(|why| format!("The check \"{}\" of {} is not known, so it did not pass: {why}", one.check, one.item)));
+        // What waiting does not help comes first.
+        let first = wrong.iter().map(|(is, _)| is).min_by_key(|is| match is {
+            CheckIs::Failed(_) => 0,
+            CheckIs::Unknown => 1,
+            CheckIs::Pending => 2,
         });
-        match all.collect::<Result<Vec<bool>, String>>() {
-            Ok(all) if !all.is_empty() && all.iter().all(|good| *good) => said.passed.push((one.item.clone(), one.check.clone())),
-            Ok(_) => {}
-            Err(why) => said.unknown.push(format!("The check \"{}\" of {} is not known, so it did not pass: {why}", one.check, one.item)),
+        if one.prs.is_empty() {
+            said.checks.insert(one.item.clone(), CheckIs::Unknown);
+        } else if let Some(is) = first {
+            said.checks.insert(one.item.clone(), is.clone());
+        } else {
+            said.passed.push((one.item.clone(), one.check.clone()));
         }
     }
     said
@@ -137,23 +193,46 @@ fn thing(views: &[(String, String)]) -> Option<Thing> {
     thing.known().then_some(thing)
 }
 
-/// The checks with a good end of an open pull request to `target`.
-pub fn good(view: &str, target: &str) -> Result<BTreeSet<String>, String> {
+/// How it is with the check `name` of an open pull request to `target`; `None`:
+/// it has a good end.
+pub fn check(view: &str, target: &str, name: &str) -> Result<Option<CheckIs>, String> {
     let view: Value = serde_json::from_str(view.trim()).map_err(|e| format!("the answer of gh is not readable: {e}"))?;
     let (state, base, checks) = (view["state"].as_str(), view["baseRefName"].as_str(), view["statusCheckRollup"].as_array());
     let (Some(state), Some(base), Some(checks)) = (state, base, checks) else { return Err("the answer of gh has not the state, the branch and the checks".into()) };
-    if state != "OPEN" || base != target {
-        return Ok(BTreeSet::new());
+    let failed = |why: &str| Ok(Some(CheckIs::Failed(why.into())));
+    match state {
+        "OPEN" => {}
+        "MERGED" => return failed("cannot pass: the pull request is merged"),
+        _ => return failed("cannot pass: the pull request is closed"),
     }
-    let (mut good, mut bad) = (BTreeSet::new(), BTreeSet::new());
+    if base != target {
+        return failed("cannot pass: the pull request goes to another branch");
+    }
+    let (mut good, mut waits) = (false, false);
     for check in checks {
         let word = |field: &str| check[field].as_str().unwrap_or_default();
         // A commit status has `context` and `state`; a check run has the others.
-        let (name, passed) = if check.get("context").is_some() { (word("context"), word("state") == "SUCCESS") } else { (word("name"), word("status") == "COMPLETED" && word("conclusion") == "SUCCESS") };
-        if passed { good.insert(name.to_owned()) } else { bad.insert(name.to_owned()) };
+        let status = check.get("context").is_some();
+        if name != if status { word("context") } else { word("name") } {
+            continue;
+        }
+        let end = match (status, word("status")) {
+            (true, _) => word("state"),
+            (false, "COMPLETED") => word("conclusion"),
+            _ => "PENDING",
+        };
+        // Two checks can have one name: then both must be good.
+        match end {
+            "SUCCESS" => good = true,
+            "PENDING" | "EXPECTED" => waits = true,
+            "CANCELLED" => return failed("was cancelled"),
+            "SKIPPED" | "NEUTRAL" => return failed("was left out"),
+            "TIMED_OUT" => return failed("took too long"),
+            _ => return failed("failed"),
+        }
     }
-    // Two checks can have one name: then both must be good.
-    Ok(&good - &bad)
+    // One that is not in the list yet can still come.
+    Ok((waits || !good).then_some(CheckIs::Pending))
 }
 
 fn same_repository(url: &str, pr: &PrRef) -> bool {
@@ -179,16 +258,24 @@ mod tests {
 
     #[test]
     fn only_a_good_end_is_passed() {
-        let names = |view: &str| good(view, "main").unwrap().into_iter().collect::<Vec<_>>();
-        assert_eq!(names(&view("OPEN", "main", BUILD)), ["build"]);
-        assert_eq!(names(&view("OPEN", "main", r#"{"context":"ci","state":"SUCCESS"},{"context":"old","state":"PENDING"}"#)), ["ci"]);
-        for other in [view("MERGED", "main", BUILD), view("OPEN", "test", BUILD), view("OPEN", "main", ""), view("OPEN", "main", &format!("{BUILD},{}", BUILD.replace("SUCCESS", "FAILURE")))] {
-            assert_eq!(names(&other), Vec::<String>::new(), "{other}");
+        let is = |view: &str, name: &str| check(view, "main", name).unwrap();
+        let failed = |why: &str| Some(CheckIs::Failed(why.into()));
+        assert_eq!(is(&view("OPEN", "main", BUILD), "build"), None);
+        let two = view("OPEN", "main", r#"{"context":"ci","state":"SUCCESS"},{"context":"old","state":"PENDING"},{"context":"bad","state":"ERROR"}"#);
+        assert_eq!([is(&two, "ci"), is(&two, "old"), is(&two, "bad"), is(&two, "build")], [None, Some(CheckIs::Pending), failed("failed"), Some(CheckIs::Pending)]);
+        assert_eq!(is(&view("OPEN", "main", &BUILD.replace("COMPLETED", "IN_PROGRESS").replace("SUCCESS", "")), "build"), Some(CheckIs::Pending));
+        for (view, why) in [
+            (view("MERGED", "main", BUILD), "cannot pass: the pull request is merged"),
+            (view("CLOSED", "main", BUILD), "cannot pass: the pull request is closed"),
+            (view("OPEN", "test", BUILD), "cannot pass: the pull request goes to another branch"),
+            (view("OPEN", "main", &format!("{BUILD},{}", BUILD.replace("SUCCESS", "FAILURE"))), "failed"),
+        ] {
+            assert_eq!(is(&view, "build"), failed(why), "{view}");
         }
-        for end in ["SKIPPED", "NEUTRAL", "CANCELLED", ""] {
-            assert_eq!(names(&view("OPEN", "main", &BUILD.replace("SUCCESS", end))), Vec::<String>::new(), "{end}");
+        for (end, why) in [("SKIPPED", "was left out"), ("NEUTRAL", "was left out"), ("CANCELLED", "was cancelled"), ("TIMED_OUT", "took too long"), ("", "failed")] {
+            assert_eq!(is(&view("OPEN", "main", &BUILD.replace("SUCCESS", end)), "build"), failed(why), "{end}");
         }
-        assert!(good("", "main").is_err() && good("{}", "main").is_err());
+        assert!(check("", "main", "build").is_err() && check("{}", "main", "build").is_err());
     }
 
     #[test]
@@ -263,8 +350,11 @@ mod tests {
         for folders in [&[][..], &["../fork"], &["../like"], &["../gone"], &["sub"]] {
             let said = said(folders);
             assert!(said.passed.is_empty() && said.unknown[0].contains("not of the repository"), "{folders:?}: {said:?}");
+            // A folder that cannot be read can be the right one.
+            let known = !folders.contains(&"../gone");
+            assert_eq!(matches!(said.checks["A"], CheckIs::Failed(_)), known, "{folders:?}: {said:?}");
         }
-        assert!(said(&["../gone"]).unknown[0].contains("not read: ") && said(&["../gone"]).unknown[0].contains("../gone"));
+        assert!(said(&["../gone"]).unknown[0].contains("../gone"));
         // Not approved: a worker changed the folder for a link.
         #[cfg(unix)]
         {
@@ -288,7 +378,7 @@ mod tests {
         let none = wanted(&state, &book);
         assert_eq!((none.len(), none[0].prs.len()), (1, 0));
         let ask = |_: &PrRef| Ok(view("OPEN", "main", BUILD));
-        assert_eq!(look(&temp, &[], &none, ask), Said::default(), "no pull request");
+        assert_eq!(look(&temp, &[], &none, ask), Said { checks: [(id.clone(), CheckIs::Unknown)].into(), ..Said::default() }, "no pull request");
         let one = [Wanted { prs: vec![PrRef::parse("octo/paint#5").unwrap()], ..none[0].clone() }];
         assert!(look(&temp, &[], &one, ask).passed.is_empty(), "no repository");
         if changes::git(&temp, &["init", "-q"]).is_err() {
@@ -297,7 +387,12 @@ mod tests {
         changes::git(&temp, &["remote", "add", "origin", "https://github.com/octo/paint.git"]).unwrap();
         let said = look(&temp, &[], &one, ask);
         assert_eq!((said.passed, said.unknown), (vec![(id, "build".into())], Vec::new()));
-        let Said { passed, unknown, things } = look(&temp, &[], &one, |_| Err("gh is not signed in".into()));
+        let Said { passed, unknown, things, checks } = look(&temp, &[], &one, |_| Err("gh is not signed in".into()));
         assert!(passed.is_empty() && things.is_empty() && unknown[0].contains("not signed in"), "{unknown:?}");
+        assert_eq!(checks.values().collect::<Vec<_>>(), [&CheckIs::Unknown]);
+        // One that waiting does not help says more than one that runs.
+        let both = [Wanted { prs: ["octo/paint#5", "octo/paint#6"].map(|pr| PrRef::parse(pr).unwrap()).into(), ..one[0].clone() }];
+        let said = look(&temp, &[], &both, |pr| Ok(view("OPEN", "main", &if pr.number == 5 { String::new() } else { BUILD.replace("SUCCESS", "FAILURE") })));
+        assert_eq!((said.checks.into_values().collect::<Vec<_>>(), said.passed.len()), (vec![CheckIs::Failed("failed".into())], 0));
     }
 }

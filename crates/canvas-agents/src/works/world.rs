@@ -444,6 +444,7 @@ impl World {
         let slow = lock(&self.slow);
         Ok(Facts {
             passed: forge.passed,
+            checks: forge.checks,
             live_request: book::live_request(&todos, &items),
             judged: book::judged(&todos, &self.reg.group, clock.wall_ms),
             last_run: book::last_run(&todos, &self.reg.group),
@@ -873,7 +874,7 @@ impl World {
         }
         let of = (wanted, folders.to_vec());
         let same = now.of == of;
-        let known = if same && now.at.is_some_and(|at| at.elapsed() < PASSED_OLD) { now.said.clone() } else { passed::Said::default() };
+        let known = if now.of.1 == of.1 && now.at.is_some_and(|at| at.elapsed() < PASSED_OLD) { now.said.of(|item| now.of.0.iter().find(|one| one.item == item) == of.0.iter().find(|one| one.item == item)) } else { passed::Said::default() };
         if now.busy || same && now.at.is_some_and(|at| at.elapsed() < PASSED_EVERY) {
             return known;
         }
