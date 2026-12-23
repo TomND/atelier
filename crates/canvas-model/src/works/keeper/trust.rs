@@ -146,6 +146,9 @@ fn commands(file: &EngineFile) -> Vec<(String, &'static str, Vec<String>, String
         small(format!("alert {}", n + 1), "program", Some(&alert.run));
     }
     small("emergency stop".into(), "program", file.more.emergency.as_ref());
+    for helper in &file.more.helpers {
+        found.push((format!("helper {}", helper.id), "program", helper.program.clone(), here()));
+    }
     found
 }
 
@@ -179,6 +182,9 @@ pub fn parts(file: &EngineFile, hashes: &BTreeMap<String, String>) -> Vec<TrustP
         }
         let files: Vec<String> = candidates(&command, &cwd).into_iter().filter_map(|path| hashes.get(&path).map(|hash| format!("file {} {}", word(&path), word(hash)))).collect();
         add(&what, files);
+    }
+    for helper in &file.more.helpers {
+        add(&format!("helper {}", helper.id), vec![format!("restart {}", helper.restart)]);
     }
     let starts = file.more.starts;
     let whole = [("starts_per_hour", starts.per_hour.to_string()), ("starts_per_day", starts.per_day.to_string()), ("folders", list(&file.more.folders)), ("never_stop", list(&file.more.never_stop)), ("status", word(file.base.status.as_deref().unwrap_or_default())), ("send", list(&file.base.brief.send))];
@@ -421,6 +427,8 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, hashes: &BTreeM
             keep(format!("the meter of {id}"), false);
         }
     }
+    // A replacement waits for approval with the old helper stopped.
+    file.more.helpers.retain(|helper| keep(format!("helper {}", helper.id), old.more.helpers.contains(helper)));
     // Each alert runs an approved program, with the part of that one.
     let place = |alert: &super::spec::AlertSpec| old.more.alerts.iter().position(|a| a.run == alert.run).or_else(|| old.more.alerts.iter().position(|a| a.run.program == alert.run.program));
     if !file.more.alerts.iter().all(|a| place(a).is_some()) {
@@ -644,12 +652,13 @@ mod tests {
     #[test]
     fn every_command_of_the_file_is_a_part() {
         let mut base = file(REFERENCE);
+        base.more.helpers = file("name: work\nhelpers: [{ id: watch, program: [tool, script] }]").more.helpers;
         // The guard of the reference watches a disk; one with a program too.
         base.more.guards.push(GuardSpec { id: "heat".into(), watch: Watch::Check(Program { program: vec!["heat".into()], limit_ms: 1 }), ..GuardSpec::default() });
         let json = serde_json::to_value(&base).unwrap();
         let mut found = Vec::new();
         programs(&json, String::new(), &mut found);
-        assert!(found.len() >= 9, "agent, check, ready, guard, meter, alert, emergency and two loops: {found:?}");
+        assert!(found.iter().any(|path| path.contains("/helpers/")) && found.len() >= 10, "{found:?}");
         for place in found {
             let mut other = json.clone();
             let value = other.pointer_mut(&place).unwrap();
@@ -659,6 +668,22 @@ mod tests {
             // And the approved one is what runs.
             let now = effective(&other, Some(&approve(&base)), &BTreeMap::new());
             assert!(!serde_json::to_string(&now.file).unwrap().contains("\"other\""), "{place}");
+        }
+    }
+
+    #[test]
+    fn a_helper_needs_its_approved_arguments_script_and_start_limit() {
+        let base = file("name: work\nhelpers: [{ id: watch, program: [tool, script], restart: 3 }]");
+        let before = hashes("script", "a");
+        let approval = approve_with(&base, &before);
+        assert!(named_files(&base).contains(&"script".to_owned()));
+        assert_eq!(effective(&base, Some(&approval), &before).file.more.helpers, base.more.helpers);
+        assert!(effective(&base, None, &before).file.more.helpers.is_empty());
+        assert!(effective(&base, Some(&approval), &hashes("script", "b")).file.more.helpers.is_empty());
+        for key in ["program: [tool, other]", "program: [tool, script], restart: 4"] {
+            let changed = file(&format!("name: work\nhelpers: [{{ id: watch, {key} }}]"));
+            let now = effective(&changed, Some(&approval), &before);
+            assert!(now.file.more.helpers.is_empty() && now.difference.is_some());
         }
     }
 

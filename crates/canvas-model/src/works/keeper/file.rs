@@ -306,10 +306,10 @@ pub fn parse(text: &str) -> Parsed {
     }
     let mut r = Reader::default();
     let mut top = r.block(Some(root), "the file");
-    for key in ["guards", "limits", "budget", "never_stop", "emergency", "live", "keep"] {
+    for key in ["guards", "limits", "budget", "never_stop", "emergency", "live", "keep", "helpers"] {
         r.not_empty(&top, key);
     }
-    for (key, most) in [("loops", MAX_LOOPS), ("stages", MAX_STAGES), ("agents", 100), ("resources", 100), ("pools", 100), ("tiles", 100), ("controls", 100), ("alerts", 100)] {
+    for (key, most) in [("loops", MAX_LOOPS), ("stages", MAX_STAGES), ("agents", 100), ("resources", 100), ("pools", 100), ("tiles", 100), ("controls", 100), ("alerts", 100), ("helpers", 100)] {
         if let Some((_, line, node)) = top.entries.iter().find(|(k, ..)| k == key) {
             let n = match &node.value {
                 Value::List(items) => items.len(),
@@ -429,6 +429,7 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
     r.end(brief, "`brief`");
 
     alerts(r, top, &mut more);
+    helpers(r, top, &mut more);
     let node = top.take("emergency");
     more.emergency = r.program(node, "`emergency`").map(|p| Program { limit_ms: p.limit_ms.min(30 * SECOND), ..p });
 
@@ -819,6 +820,26 @@ fn budget(r: &mut Reader, top: &mut Block, base: &mut FactoryFile, more: &mut En
     r.end(block, "`budget`");
 }
 
+fn helpers(r: &mut Reader, top: &mut Block, more: &mut EngineSpec) {
+    let mut seen = BTreeSet::new();
+    for node in r.list(top, "helpers") {
+        let mut block = r.block(Some(node), "a helper");
+        let id = r.id(&mut block, &mut seen);
+        let restart = r.count(&mut block, "restart", 1, u32::MAX).unwrap_or(3);
+        let program = match block.take("program") {
+            Some(node @ Node { value: Value::List(_), .. }) => r.command(node, "program"),
+            node => {
+                r.error(node.map_or(block.line, |n| n.line), "a helper needs `program`: a list of the program and its arguments");
+                None
+            }
+        };
+        if let (Some(id), Some(program)) = (id, program) {
+            more.helpers.push(HelperSpec { id, program, restart });
+        }
+        r.end(block, "a helper");
+    }
+}
+
 fn alerts(r: &mut Reader, top: &mut Block, more: &mut EngineSpec) {
     const KINDS: &str = "all, wrong, paused, login, guard, long_wait, slow, emergency";
     for node in r.list(top, "alerts") {
@@ -937,6 +958,22 @@ pub(crate) mod tests {
 
     pub(crate) const FULL: &str = include_str!("testdata/weekly-digest.yaml"); // the example of spec section 5
     pub(crate) const REFERENCE: &str = include_str!("testdata/reference.yaml"); // Appendix A of the plan
+
+    #[test]
+    fn helpers_need_plain_distinct_names_and_a_command() {
+        let read = |items: &str| parse(&format!("name: work\nhelpers:\n  - {{ id: one, program: [tool] }}\n  - {{ {items} }}\n"));
+        let file = read("id: two, program: [tool, arg], restart: 4").file.unwrap();
+        assert_eq!(file.more.helpers[0].restart, 3);
+        assert_eq!(file.more.helpers[1].restart, 4);
+        assert_eq!(file.more.helpers[1].program, ["tool", "arg"]);
+        for bad in ["id: one, program: [x]", "id: ../x, program: [x]", "program: [x]", "id: x", "id: x, program: []", "id: x, program: tool", "id: x, program: [x], restart: 0"] {
+            let parsed = read(bad);
+            assert!(parsed.file.is_none() && parsed.findings[0].line == 4, "{bad}");
+        }
+        let old = serde_json::to_value(EngineSpec::default()).unwrap();
+        assert!(old.get("helpers").is_none());
+        assert!(serde_json::from_value::<EngineSpec>(old).unwrap().helpers.is_empty());
+    }
 
     #[test]
     fn repeat_limit_defaults_to_twelve_and_zero_turns_it_off() {

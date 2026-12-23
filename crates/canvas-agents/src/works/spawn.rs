@@ -190,7 +190,9 @@ pub(super) fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
 
 /// The record of a run in [`LIVE`].
 pub(super) fn record_path(dir: &Path) -> PathBuf {
-    let name = format!("{}.json", dir.file_name().unwrap_or_default().to_string_lossy());
+    // Keep the same stop files, but never list a helper as a run in `all`.
+    let suffix = if dir.parent().and_then(Path::file_name).is_some_and(|name| name == "helpers") { "helper" } else { "json" };
+    let name = format!("{}.{suffix}", dir.file_name().unwrap_or_default().to_string_lossy());
     // <home>/works/<key>/runs/<id>
     dir.parent().and_then(Path::parent).unwrap_or(dir).join(LIVE).join(name)
 }

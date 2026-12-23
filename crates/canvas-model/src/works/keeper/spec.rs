@@ -50,6 +50,7 @@ data! {
         pub live: LiveSpec,
         pub limits: MoreLimits,
         pub alerts: Vec<AlertSpec>,
+        pub helpers: Vec<HelperSpec>,
         pub emergency: Option<Program>,
         /// Names of programs that a clean-up leaves alone.
         pub never_stop: Vec<String>,
@@ -64,6 +65,13 @@ data! {
         /// at once (`accept: at-once`). Default: nobody's.
         pub at_once: BTreeMap<String, Vec<String>>,
         pub keep: KeepSpec,
+    }
+
+    pub struct HelperSpec {
+        pub id: String,
+        pub program: Vec<String>,
+        /// Starts in one hour, including the first.
+        pub restart: u32,
     }
 
     /// So many runs at a time in all its stages together, whatever the mix.
