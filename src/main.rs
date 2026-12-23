@@ -1,5 +1,8 @@
 //! Atelier: a spatial session manager for agent CLIs.
 
+#[global_allocator]
+static COUNT: canvas_sys::count::Count = canvas_sys::count::Count;
+
 mod agent_prompt;
 mod automations_probe;
 mod bench;

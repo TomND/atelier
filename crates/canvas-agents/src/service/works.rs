@@ -85,6 +85,7 @@ pub(super) fn run(shared: Arc<Shared>) {
     let (mut next, mut looked) = (Instant::now(), Instant::now());
     let mut back = canvas_sys::memory::GiveBack::default();
     let mut took = Vec::new();
+    let mut told = Instant::now();
     loop {
         publish(&shared, &host);
         // Without a factory the thread sleeps.
@@ -107,6 +108,10 @@ pub(super) fn run(shared: Arc<Shared>) {
                             took.join(" ")
                         });
                     }
+                }
+                if told.elapsed() >= Duration::from_secs(5) {
+                    canvas_common::clock::note("alloc", canvas_sys::count::report);
+                    told = Instant::now();
                 }
                 canvas_common::clock::note("heap", || canvas_sys::memory::heap().map_or_else(String::new, |(held, kept)| format!("{held} {kept}\n")));
                 None
