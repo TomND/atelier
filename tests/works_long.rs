@@ -567,13 +567,14 @@ const BOT_KEEPS: (u64, u64) = (7, 14);
 /// So many finished runs of a factory always stay, whatever their age.
 const NEWEST: usize = 20;
 
+/// When a run ended (by the clock of the factory), and if it ended well.
+type End = (u64, bool);
+
 /// The folders of all runs that this test saw. Each one stays as long as `keep`
 /// says, and not much longer.
 #[derive(Default)]
 struct Folders {
-    /// When the folder was first seen, and when its run ended (by the clock of
-    /// the factory) and if it ended well. `None`: nobody knows its end.
-    seen: BTreeMap<(&'static str, String), (u64, Option<(u64, bool)>)>,
+    seen: BTreeMap<(&'static str, String), Option<End>>,
     gone: BTreeSet<(&'static str, String)>,
     /// So many starts at the end of each day.
     starts: BTreeMap<&'static str, Vec<usize>>,
@@ -586,15 +587,16 @@ impl Folders {
             let runs = dir(&room.instance.home, &room.key(name)).join("runs");
             let there: BTreeSet<String> = std::fs::read_dir(&runs).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
             for id in &there {
-                let (_, end) = self.seen.entry((name, id.clone())).or_insert((now, None));
+                let end = self.seen.entry((name, id.clone())).or_default();
                 if end.is_none() {
                     *end = spawn::result_of(&runs.join(id)).map(|end| (end.at_ms, end.outcome == Outcome::Good && end.exit == Some(0) && end.flags.is_some_and(|flags| flags.is_empty())));
                 }
             }
             let (good, bad) = if name == "todo-bot" { BOT_KEEPS } else { (30, 90) };
-            for ((_, id), (first, end)) in self.seen.iter().filter(|((of, id), _)| *of == name && !there.contains(id)) {
+            for ((_, id), end) in self.seen.iter().filter(|((of, id), _)| *of == name && !there.contains(id)) {
                 if self.gone.insert((name, id.clone())) {
-                    let (at, well) = end.unwrap_or((*first, true));
+                    // Without an end only the times of its files count, and those are of the real clock.
+                    let Some((at, well)) = *end else { continue };
                     let days = if well { good } else { bad };
                     assert!(now.saturating_sub(at) >= days * DAY, "{name}: the folder of {id} is gone after {} hours, and it stays {days} days (it ended well: {well})", now.saturating_sub(at) / HOUR);
                 }
@@ -615,7 +617,7 @@ impl Folders {
             let mine: Vec<_> = all.iter().filter(|start| start.factory == room.key(name)).collect();
             let unseen: Vec<_> = mine.iter().filter(|start| !self.seen.contains_key(&(name, start.run.clone()))).map(|start| &start.run).collect();
             assert!(unseen.is_empty(), "{name}: runs without a folder: {unseen:?}");
-            let left: Vec<_> = self.seen.iter().filter(|((of, id), _)| *of == name && !self.gone.contains(&(name, id.clone()))).map(|((_, id), (_, end))| (id, *end)).collect();
+            let left: Vec<_> = self.seen.iter().filter(|((of, id), _)| *of == name && !self.gone.contains(&(name, id.clone()))).map(|((_, id), end)| (id, *end)).collect();
             // A clean-up comes after an hour of work, and the computer works less than
             // an hour on most days here. After the three days of sleep there is more to do.
             let late = if hard && (9..=13).contains(&day) { 6 } else { 3 };
