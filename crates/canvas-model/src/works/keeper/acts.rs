@@ -299,6 +299,14 @@ impl Core<'_> {
                 }
                 continue;
             }
+            // Its withdrawal is on the way, and nobody said anything there: a yes
+            // to another question stays.
+            if !known
+                && super::asks::is_open(ask)
+                && self.s.items.get(&ask.new.todo).and_then(|rec| rec.yes_id.rsplit_once('@')).is_some_and(|(of, _)| of != ask.new.key)
+            {
+                continue;
+            }
             let used = self.yes_used(&ask.new.todo);
             if let Some(rec) = self.s.items.get_mut(&ask.new.todo)
                 && rec.yes.take().is_some()
