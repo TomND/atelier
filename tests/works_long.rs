@@ -1098,18 +1098,18 @@ fn life(days: usize, hard: bool) {
         }
         if day == 0 && fill > 0 {
             kill(&room);
-            let store = dir(&room.instance.home, &room.key("software"));
-            let next = |text: &str| text.split_once("\"next_run\":").unwrap().1.trim_start().split(|c: char| !c.is_ascii_digit()).next().unwrap().parse::<usize>().unwrap();
-            let from = next(&std::fs::read_to_string(store.join("state.json")).unwrap());
-            for file in ["state.json", "state.json.prev"] {
-                let text = std::fs::read_to_string(store.join(file)).unwrap();
-                let old = next(&text);
-                std::fs::write(store.join(file), text.replace(&format!("\"next_run\":{old}"), &format!("\"next_run\":{}", from + fill))).unwrap();
-            }
-            let good: Vec<PathBuf> = std::fs::read_dir(store.join("runs")).unwrap().flatten().map(|entry| entry.path()).filter(|path| path.join("result.json").is_file()).collect();
+            let folder = dir(&room.instance.home, &room.key("software"));
+            let path = folder.join("state.json");
+            let Loaded::Good(mut state) = store::load::<KeeperState>(&path, STATE_VERSION) else { panic!("not whole") };
+            let from = state.next_run as usize;
+            state.next_run += fill as u64;
+            // Two times: the version before says the same.
+            store::save(&path, &state).unwrap();
+            store::save(&path, &state).unwrap();
+            let good: Vec<PathBuf> = std::fs::read_dir(folder.join("runs")).unwrap().flatten().map(|entry| entry.path()).filter(|path| path.join("result.json").is_file()).collect();
             assert!(!good.is_empty());
             for n in 0..fill {
-                copy(&good[n % good.len()], &store.join("runs").join(format!("r{}", from + n)));
+                copy(&good[n % good.len()], &folder.join("runs").join(format!("r{}", from + n)));
             }
             window = room.start(&[]);
             window.until("the factories after a restart", |window| (window.page.factories.len() >= ALL.len()).then_some(()));

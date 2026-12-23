@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 pub struct Count;
-const EACH: i64 = 32 * 1024;
+const EACH: i64 = 256 * 1024;
 const DEEP: usize = 48;
 static LIVE: AtomicI64 = AtomicI64::new(0);
 static BLOCKS: AtomicI64 = AtomicI64::new(0);
@@ -47,7 +47,8 @@ fn slot(p: usize) -> usize {
 }
 
 fn add(p: *mut u8, size: usize) {
-    if p.is_null() {
+    // Not what this module needs for itself.
+    if p.is_null() || OFF.try_with(Cell::get).unwrap_or(true) {
         return;
     }
     let bytes = size as i64;
@@ -87,6 +88,9 @@ fn add(p: *mut u8, size: usize) {
 
 /// Before the block is freed: after that another thread can have it.
 fn sub(p: *mut u8, size: usize) {
+    if OFF.try_with(Cell::get).unwrap_or(true) {
+        return;
+    }
     LIVE.fetch_sub(size as i64, Relaxed);
     BLOCKS.fetch_sub(1, Relaxed);
     CLASS[(usize::BITS - size.leading_zeros()) as usize].fetch_sub(size as i64, Relaxed);
@@ -138,7 +142,7 @@ fn name(at: usize) -> String {
     static READY: std::sync::Once = std::sync::Once::new();
     unsafe {
         READY.call_once(|| {
-            SymInitialize(GetCurrentProcess(), std::ptr::null(), 1);
+            SymInitialize(GetCurrentProcess(), concat!(env!("CARGO_MANIFEST_DIR"), "\\..\\..\\target\\debug;", env!("CARGO_MANIFEST_DIR"), "\\..\\..\\target\\debug\\deps\0").as_ptr(), 1);
         });
         // SYMBOL_INFO: 88 bytes, the name from byte 84; its length is at 76, its room at 80.
         let mut info = [0_u64; 140];
@@ -198,11 +202,11 @@ pub fn report() -> String {
     let _ = writeln!(text, "ALLOC by size {}", classes.join(", "));
     let mut all: Vec<_> = by.into_iter().collect();
     all.sort_by_key(|(_, one)| -one.0);
-    for (who, (bytes, n, _)) in all.iter().take(25) {
+    for (who, (bytes, n, _)) in all.iter().take(40) {
         let _ = writeln!(text, "HOLDS {} KB, {n} samples: {who}", bytes / 1024);
     }
     all.sort_by_key(|(_, one)| -one.2);
-    for (who, (.., total)) in all.iter().take(20) {
+    for (who, (.., total)) in all.iter().take(40) {
         let _ = writeln!(text, "TAKES {} MB: {who}", total >> 20);
     }
     drop(all);
