@@ -291,6 +291,13 @@ fn one_good_for_many_is_only_for_what_the_person_saw() {
     }
     let ms = |n| book.todo(&id(n)).unwrap().verdict.as_ref().unwrap().ms;
     assert_eq!(ms(1), ms(2), "the mark of one answer: the Keeper counts them as one");
+    // A question came while the person read: that todo stays open too.
+    submit(&mut book, 4);
+    let todos: Vec<Seen> = [3, 4].map(|n| Seen { id: id(n), rev: book.todo(&id(n)).unwrap().rev }).into();
+    let asked = Ctx { facts: Facts { asked: [id(3)].into(), ..Facts::default() }, ..ctx() };
+    let applied = book.clone().apply(TodoOp::GoodMany { todos }, &you(), &asked).unwrap();
+    assert_eq!(applied.changed, [id(4)]);
+    assert!(applied.message.contains("a question about it waits for you: DEC-003."), "{}", applied.message);
     // The same again finds nothing, and changes nothing.
     let before = book.clone();
     assert!(book.apply(op, &you(), &ctx()).unwrap_err().starts_with("Nothing was changed."));

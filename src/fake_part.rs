@@ -33,6 +33,7 @@ pub fn play(log: &Path) -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     let report = match role.as_str() {
+        "planner" if prompt.contains("## The questions") => answer(&prompt)?,
         "planner" => plan(&known, task["text"].as_str().unwrap_or_default(), prompt.contains("`merge`"))?,
         "checker" => json!({ "result": "done", "verdict": true, "line": "It does what the step asks.", "proof": [{ "kind": "test", "target": "the stand-in looked at it" }], "hint": { "undo": true } }),
         "loop" if prompt.contains("requests.md") => next_request()?,
@@ -73,6 +74,13 @@ fn forget(report: &mut Value, step: &str, words: bool) {
     {
         hint.remove("undo");
     }
+}
+
+/// The answer to each question of the owner: a run that can only read.
+fn answer(prompt: &str) -> Result<Value> {
+    let asked = prompt.split("## The questions").nth(1).and_then(|rest| rest.split("## What is open").next()).context("the questions")?;
+    let ids = asked.lines().filter_map(|line| line.strip_prefix("- ")?.split_once(": ")).map(|(id, _)| id);
+    Ok(json!({ "result": "done", "line": "One answer.", "answers": ids.map(|id| json!({ "question": id, "text": "Seven brushes are in the box." })).collect::<Vec<_>>() }))
 }
 
 fn append(file: &Path, line: &str) -> Result<()> {

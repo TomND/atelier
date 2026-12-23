@@ -32,6 +32,9 @@ pub struct Facts {
     pub closed: Vec<Todo>,
     /// For a step that names its stage: the canvas's factories.
     pub factories: Vec<FactoryStages>,
+    /// For [`TodoOp::GoodMany`]: the todos that a question to the person is
+    /// open about.
+    pub asked: BTreeSet<String>,
 }
 
 /// The stages of one factory where work is done.
