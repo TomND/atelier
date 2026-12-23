@@ -7,6 +7,7 @@
 # the GUI bench). [faults] repeats the
 # fault tests of the factories, [month] is the long run of the example
 # factories, [day] is one day of it, [first] starts many services on Linux and connects to each once,
+# [ten] measures one service with ten factories that work,
 # [update] updates real packages on each system and goes back to the old ones.
 # [upgrade] lets a window replace an older service many times on Windows.
 # [speed] compares the GUI bench with main; red when a number is over its limit.
@@ -278,6 +279,34 @@ jobs:
           LONG_DAYS: ${{ !contains(github.event.head_commit.message, '[month]') && '1' || '' }}
           RUST_BACKTRACE: "1"
         run: cargo test --no-default-features --test works_long ${{ matrix.life }} -- --ignored --nocapture
+
+  # One service with ten factories that work, beside one with one factory
+  # (tests/works_ten.rs): memory, processor time, and a press until its page.
+  ten-factories:
+    if: contains(github.event.head_commit.message, '[ten]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: factory-month
+      - name: system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends pkg-config libssl-dev \
+            libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libfontconfig1-dev
+      # As people have it: the release build.
+      - name: ten factories
+        env:
+          ATELIER_SECRETS: file
+          RUST_BACKTRACE: "1"
+        run: cargo test --release --no-default-features --test works_ten -- --ignored --nocapture
 
   first-connection:
     if: contains(github.event.head_commit.message, '[first]')
@@ -736,6 +765,8 @@ jobs:
         run: |
           unset WAYLAND_DISPLAY
           xvfb-run -a -s "-screen 0 1920x1080x24" dbus-run-session -- target/release/atelier selftest --client gui --remote loopback
+          # Over TCP a window that is not paired cannot press the controls of a factory.
+          xvfb-run -a -s "-screen 0 1920x1080x24" dbus-run-session -- env CANVAS_SELFTEST_ONLY=controls target/release/atelier selftest --client gui
       - name: GUI parity suite on X11
         if: ${{ !cancelled() && contains(github.event.head_commit.message, '[selftest]') }}
         timeout-minutes: 30
