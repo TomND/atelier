@@ -91,6 +91,9 @@ data! {
         pub verdict: Option<Judged>,
         /// What its action works on, when somebody can say it.
         pub thing: Thing,
+        /// A run or a session of an agent added it, or a step above it, to the
+        /// work: it is not the wish of a person, whatever it is part of.
+        pub by_agent: bool,
     }
 
     /// *Good* or *Not right*, with the person's own words. They tell a worker
@@ -235,6 +238,8 @@ data! {
         /// The time of the last verdict of a person that was seen: each one
         /// counts one time.
         pub verdict_ms: u64,
+        /// Only approved programs of the file (`commands`) worked on it.
+        pub programs: bool,
         /// Requests: active time when the fast lane took it, one time only, and
         /// whether its time to "ready for you" is measured.
         pub fast: Option<u64>,

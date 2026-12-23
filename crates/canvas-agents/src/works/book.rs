@@ -62,12 +62,14 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, o
     let person = |todo: &Todo| todo.created_by.kind == ActorKind::Human;
     let of = |who: &dyn Fn(&Todo) -> bool| who(todo) || chain[1..].iter().any(|above| above.level == Level::Request && who(above));
     let in_window = of(&person);
-    let owner = in_window || of(&|todo| wrote(todo, chats.owners));
+    // What an agent adds below a request serves it, and is no wish of the owner.
+    let by_agent = !person(todo) && chain.iter().take_while(|todo| todo.level != Level::Request).any(|todo| todo.created_by.kind == ActorKind::Agent);
+    let owner = !by_agent && (in_window || of(&|todo| wrote(todo, chats.owners)));
     // Accepted by the rule, which still counts: as if they wrote it in a window.
     let by_rule = of(&|todo| todo.requested_by.as_ref().is_some_and(|by| by.by_rule) && wrote(todo, chats.at_once));
     // The steps of a live request are the live work.
     let class = if of(&|todo| todo.live) {
-        ItemClass::Live
+        if by_agent { ItemClass::Request } else { ItemClass::Live }
     } else if todo.round.is_some() {
         ItemClass::RoundNote
     } else if chain.iter().any(|todo| todo.level == Level::Request) {
@@ -111,6 +113,7 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, o
         verdict: todo.verdict.as_ref().filter(|v| v.kind != VerdictKind::Unknown).map(|v| Judged { ms: v.ms, good: v.kind == VerdictKind::Good, words: v.comment.trim().chars().take(MAX_SAID).collect() }),
         // The forge says it, not the book.
         thing: Default::default(),
+        by_agent,
     }
 }
 
@@ -387,7 +390,11 @@ mod tests {
         let from_ticket = add(&mut book, &you, new("Ticket"));
         todo(&mut book, &from_ticket).origin = Some(Origin::default());
         let all = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
-        assert_eq!((of(&all, &step).class, of(&all, &step).owner, of(&all, &step).goal.clone()), (ItemClass::Request, true, Some(goal.clone())));
+        assert_eq!((of(&all, &step).class, of(&all, &step).owner, of(&all, &step).goal.clone()), (ItemClass::Request, false, Some(goal.clone())), "an agent added it: it is a part of the request, and no wish of the owner");
+        assert!(of(&all, &step).by_agent && !of(&all, &request).by_agent && of(&all, &request).owner);
+        let (own, below) = (add(&mut book, &you, NewTodo { parent: Some(request.clone()), ..new("Own step") }), add(&mut book, &agent, NewTodo { parent: Some(step.clone()), ..new("Below") }));
+        let more = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
+        assert_eq!((of(&more, &own).owner, of(&more, &below).owner), (true, false));
         assert_eq!((of(&all, &of_goal).class, of(&all, &of_goal).owner, of(&all, &of_goal).goal_rank), (ItemClass::Goal, false, 0));
         assert_eq!((of(&all, &found).class, of(&all, &found).goal_rank), (ItemClass::Finding, u32::MAX));
         assert_eq!((of(&all, &goal).open_steps, of(&all, &request).open_steps), (2, 1));

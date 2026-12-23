@@ -295,6 +295,11 @@ impl<'a> Core<'a> {
                 // The Planner or a loop made it, and what it said of it is lost.
                 rec.hint = unknown_hint();
             }
+            // An agent added it and said nothing of what it does; its words can
+            // change later, too.
+            if item.by_agent && item.made_by.is_empty() && rec.hint == Default::default() && (super::fast::careful(&item.title) || super::fast::careful(&item.text)) {
+                rec.hint = unknown_hint();
+            }
             // The book did what it was told, and the item is open: a person
             // opened it again, or it was "not right".
             if judged.is_some() || rec.finished.is_some() && rec.finished_lane != Some(crate::works::Lane::Ask) && !pending && !item.in_review {

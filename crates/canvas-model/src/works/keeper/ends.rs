@@ -407,6 +407,7 @@ impl<'a> Core<'a> {
         let last = facts.file.check_of(&run.stage).is_some() || self.item(item).is_some_and(|i| next_stage(facts, i, &run.stage).is_none());
         let now = self.now;
         self.saw(item, id);
+        let program = facts.file.runs_commands(&run.stage);
         let Some(rec) = self.s.items.get_mut(item) else { return };
         // A person's yes was for what was known then: `yes` holds what that was.
         let before = rec.hint.proof;
@@ -415,13 +416,15 @@ impl<'a> Core<'a> {
         rec.suggested = report.lane.or(rec.suggested);
         rec.blocked = None;
         if !words_only {
+            rec.programs = program && (rec.maker_run.is_none() || rec.programs);
             (rec.maker_run, rec.said, rec.used) = (Some(id.to_owned()), line, run.standing.clone());
         }
         (rec.last, rec.partial, rec.partial_all) = (None, 0, 0);
         // What cannot be done twice is never sent back; nor is work whose
         // conversation is gone: it would be done again.
         let acts = run.standing.is_some() || run.yes.is_some() || rec.hint.action.is_some() || !stakes(&[&rec.hint], &rec.seen, None).is_empty();
-        let missing = missing(rec);
+        // Nobody is there to ask: the approved program did what it does.
+        let missing = if rec.programs { vec![] } else { missing(rec) };
         let known = rec.clone();
         if last && !words_only && !acts && !missing.is_empty() && known.unclear.is_none() && self.can_go_on(&known) {
             let Some(rec) = self.s.items.get_mut(item) else { return };
@@ -491,6 +494,12 @@ impl<'a> Core<'a> {
         }
     }
 
+    /// Whether it is a part of an open request: the person judges that one.
+    fn in_request(&self, step: &WorkItem) -> bool {
+        let above = |item: &WorkItem| item.parent.as_deref().and_then(|id| self.item(id));
+        std::iter::successors(above(step), |item| above(item)).take(10).any(|item| item.level == Level::Request)
+    }
+
     /// The open request that a step belongs to, also through other steps. A
     /// person judges it at its end.
     fn request_of(&self, step: &WorkItem) -> Option<&'a WorkItem> {
@@ -540,6 +549,7 @@ impl<'a> Core<'a> {
         let facts = self.f;
         let Some(todo) = self.item(item) else { return };
         let next = next_stage(facts, todo, stage);
+        let in_request = self.in_request(todo);
         let Some(rec) = self.s.items.get_mut(item) else { return };
         if let Some(next) = next {
             rec.stage = next;
@@ -551,6 +561,14 @@ impl<'a> Core<'a> {
         // round. That it is new, and so large, is no question then; all else is.
         let mut looked = rec.clone();
         let mut checked = checker.cloned();
+        let inside = todo.goal.is_some() || todo.owner || rec.programs || in_request;
+        if rec.programs {
+            // The person approved exactly these programs, and their end is the
+            // check: nobody has to say it. What was said, and each limit, counts.
+            looked.hint.undo.get_or_insert(true);
+            looked.suggested.get_or_insert(Lane::Do);
+            checked.get_or_insert_default();
+        }
         let for_round = facts.file.more.features_round && todo.owner && !todo.by_message && (rec.hint.new_feature || checker.is_some_and(|c| c.new_feature));
         if for_round {
             for hint in std::iter::once(&mut looked.hint).chain(checked.as_mut()) {
@@ -560,9 +578,9 @@ impl<'a> Core<'a> {
         }
         // With the words that are missing it would be no question.
         let said_all = ItemRec { hint: LaneHint { undo: rec.hint.undo.or(Some(true)), proof: true, ..looked.hint.clone() }, ..looked.clone() };
-        let rec_hint = rec.hint.clone();
-        let mut clear = !matches!(lane(&said_all, checked.as_ref(), todo.goal.is_some() || todo.owner, &self.s.learned, approval).0, Lane::Ask | Lane::Unknown);
-        let (mut lane, why) = lane(&looked, checked.as_ref(), todo.goal.is_some() || todo.owner, &self.s.learned, approval);
+        let rec_hint = LaneHint { undo: rec.hint.undo.or(looked.hint.undo), ..rec.hint.clone() };
+        let mut clear = !matches!(lane(&said_all, checked.as_ref(), inside, &self.s.learned, approval).0, Lane::Ask | Lane::Unknown);
+        let (mut lane, why) = lane(&looked, checked.as_ref(), inside, &self.s.learned, approval);
         if for_round && lane == Lane::Do {
             lane = Lane::Show;
         }

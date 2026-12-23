@@ -127,6 +127,8 @@ struct World {
     chats: bool,
     /// All later keys ([`with_more`]).
     more: bool,
+    /// The lines of its list that ask first.
+    lines: BTreeSet<String>,
     /// The last state gets lost. Only in worlds of their own, too.
     lossy: bool,
     /// Its own dice: the other worlds stay as they are, and the time can stand
@@ -233,7 +235,7 @@ fn world(seed: u64) -> World {
     let hostile = dice.chance(40);
     let away = if hostile { 400 } else { 0 };
     let full = s.facts.file.clone();
-    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), chats: false, more: false, lossy: false, own: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), used_up: BTreeSet::new() }
+    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), chats: false, more: false, lines: BTreeSet::new(), lossy: false, own: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), used_up: BTreeSet::new() }
 }
 
 impl World {
@@ -252,7 +254,9 @@ impl World {
             0 => self.s.facts.checklist = None,
             1..4 => {
                 let lines: String = (0..own.below(9)).map(|n| format!("- [{}] {} {n}\n", if own.chance(20) { "x" } else { " " }, ["Draw", "Publish", "Sharpen"][own.below(3) as usize])).collect();
-                self.s.facts.checklist = Some(super::checklist::read(&lines));
+                let lines = super::checklist::read(&lines);
+                self.lines.extend(lines.iter().filter(|l| !l.done && l.text.contains("Publish")).map(|l| l.id.clone()));
+                self.s.facts.checklist = Some(lines);
             }
             _ => {}
         }
@@ -1010,6 +1014,11 @@ impl World {
             let slow = state.budgets.get("claude").is_some_and(|b| b.mode(&file.base.budget, &self.s.clock) == BudgetMode::Slow);
             let using = active.iter().filter(|(_, r)| r.program == "claude" && !r.care && !matches!(r.role, Role::Probe | Role::Planner) && (slow || !without(&r.stage))).count() as u32;
             let room = state.budgets.get("claude").is_none_or(|b| matches!(b.places(all_places, Who::Other, &file.base.budget, &more, &self.s.clock), Places::Up(n) if n > using));
+            // Too many checks waited: no new work of the factory, also when one
+            // of them starts in this decision.
+            let checks = |stage: &str| file.stage(stage).is_some_and(|s| s.checks.is_some());
+            let waited = list.iter().filter(|(id, w)| w.for_a_place() && state.items.get(id).is_some_and(|r| checks(&r.stage))).count() + new.iter().filter(|(_, r)| r.item.is_some() && checks(&r.stage)).count();
+            let goal_waits = goal_waits && file.more.limits.waiting_checks.is_none_or(|limit| waited as u32 <= limit);
             assert!(!(room && stage.limit > 1 && goal_waits && !goal_runs && taken && all >= stage.limit), "no place stays for goals at {}", stage.id);
         }
         // One limit for several stages, whatever the mix.
@@ -1356,7 +1365,8 @@ fn play(seed: u64, ticks: u32, chats: bool, lossy: bool, more: bool) -> (u32, u3
     // These worlds are full of failures, limits and merges, and still: the
     // worst of 4,800 had 42 in one day.
     let asked = noise(&w.questions);
-    assert!(asked[0] <= MOST_QUESTIONS, "{} questions in one day: {:?}", asked[0], w.questions);
+    // Each line of the list that sounds like a hard limit is one question more.
+    assert!(asked[0] <= MOST_QUESTIONS + w.lines.len(), "{} questions in one day: {:?}", asked[0], w.questions);
     (w.starts, last, asked, w.s.clock.wall_ms.saturating_sub(super::sim::NOW) / HOUR)
 }
 
