@@ -1669,7 +1669,7 @@ mod tests {
         let ask = |by: &Actor, via| t.world.tell("How many brushes?", TellKind::Question, by, via, 7);
         assert!(ask(&Actor::human(), Via::Window).unwrap_err().contains("planner"), "nobody can answer");
         std::fs::write(t.temp.join("Paint app").join(".canvas").join(FILE), "name: Paint app\nagents: { w: { program: claude } }\nplanner: w\n").unwrap();
-        t.world.trust.change(None, |approval| *approval = Some(Approval { file: file::parse("name: Paint app\nagents: { w: { program: claude } }\nplanner: w\n").file.unwrap(), ..Approval::default() })).unwrap();
+        t.world.trust.change(None, |approval| *approval = Some(Approval::default().renew(&file::parse("name: Paint app\nagents: { w: { program: claude } }\nplanner: w\n").file.unwrap(), &Default::default(), "human", 0))).unwrap();
         assert!(ask(&Actor::agent("s1", ""), Via::Window).is_err() && ask(&Actor::human(), Via::Command { as_me: false }).is_err());
         let todos = lock(&t.desk.book).todos.len();
         assert!(ask(&Actor::human(), Via::Window).unwrap().contains("t1"));
