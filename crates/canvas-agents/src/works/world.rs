@@ -442,6 +442,7 @@ impl World {
         let mut forge = self.passed(passed::wanted(state, &todos), if approval.is_some() { &now.file.more.folders } else { &[] });
         for item in &mut items {
             item.thing = forge.things.remove(&item.id).unwrap_or_default();
+            item.forge = forge.forge.remove(&item.id).unwrap_or_default();
         }
         let slow = lock(&self.slow);
         Ok(Facts {
