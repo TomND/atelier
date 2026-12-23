@@ -2,6 +2,7 @@
 //! selected one with its reason and answers. An answer carries the text it is
 //! for (its revision), goes out once, and one that cannot be undone asks first.
 
+use canvas_model::works::keeper::standing::MAX_PER_DAY;
 use canvas_model::works::ops::LineAnswer;
 use canvas_model::works::{FactoryPage, LoopAct, NeedKind, NeedView, Op, ProofView, ReadyView, StandingAct, calm};
 
@@ -54,9 +55,8 @@ fn buttons(need: &NeedView, detail: bool, width: u16) -> Vec<Button> {
         NeedKind::Loop => vec![Button::new("Run now", Action::Loop { id: need.id.clone(), act: LoopAct::Run }), Button::new("Open", show(Screen::Loops, &need.id))],
         NeedKind::Standing if !detail => vec![Button::new("Open", show(Screen::Needs, &need.id))],
         NeedKind::Standing => {
-            let mut all: Vec<Button> = [1, 7, 30].map(|days| Button::new(&format!("Allow for {}", days_text(days)), Action::Grant { need: need.id.clone(), rev: need.rev, days })).into();
-            all.push(Button::new("No", Action::EndStanding(standing_id(&need.id).to_owned())));
-            all
+            // How long and how often come in the dialog.
+            vec![Button::new("Allow it for some time", Action::Grant { need: need.id.clone(), rev: need.rev }), Button::new("No", Action::EndStanding(standing_id(&need.id).to_owned()))]
         }
         NeedKind::Unknown => Vec::new(),
     }
@@ -86,22 +86,49 @@ fn standing_id(need: &str) -> &str {
     need.strip_prefix("standing:").unwrap_or(need)
 }
 
-/// The dialog that says all that a standing approval allows, and its end.
-pub(crate) fn grant(app: &mut App, id: &str, rev: u64, days: u64) {
+/// How many days an approval can hold. The last one is a little less than the
+/// longest time that the service takes: two clocks are never equal.
+const DAYS: [u64; 4] = [1, 7, 30, 90];
+/// So often in 24 hours, when nobody said another number.
+const OFTEN: u32 = 10;
+
+/// The dialog of a standing approval: all that it allows, how long and how
+/// often. The same one changes an approval that holds already.
+pub(crate) fn grant(app: &mut App, id: &str, rev: u64) {
     let Some(page) = data::current(app) else { return };
     if let Some(why) = data::off(app, page) {
         return app.notify(why, true);
     }
-    let Some(need) = page.needs.iter().find(|n| n.id == id && n.kind == NeedKind::Standing) else { return app.notify("This question is no longer open.", false) };
-    if need.rev != rev || data::moved(app) {
+    let (id, now) = (standing_id(id), data::now(app));
+    let need = page.needs.iter().find(|n| n.kind == NeedKind::Standing && standing_id(&n.id) == id);
+    let view = page.standing.iter().find(|s| s.id == id);
+    let holds = view.filter(|s| s.granted && s.until_ms > now);
+    let (of, mut lines) = match (need, holds) {
+        (Some(need), _) => (need.rev, std::iter::once(need.title.as_str()).chain(need.reason.lines()).map(clean_all).collect::<Vec<_>>()),
+        (None, Some(one)) => (one.rev, std::iter::once(one.text.as_str()).chain(one.why.lines()).map(clean_all).collect()),
+        (None, None) => return app.notify("This question is no longer open.", false),
+    };
+    if of != rev || data::moved(app) {
         return app.notify("The question changed. Read it again.", false);
     }
-    let until_ms = data::now(app) + days * 24 * 3_600_000;
-    let mut lines = vec![clean_all(&need.title)];
-    lines.extend(need.reason.lines().map(clean_all));
-    lines.extend([String::new(), format!("It ends in {}. Until then it does this without a question.", days_text(days)), "You can end it at any time: Health, \"May do without asking\".".into()]);
-    let op = Op::Standing { factory: page.id.clone(), id: standing_id(id).to_owned(), act: StandingAct::Grant { rev, until_ms, per_day: 0 } };
-    super::confirm(app, forms::Confirm::new("Allow this without asking?", lines, "Allow", Action::Send(op)));
+    let day = 24 * 3_600_000;
+    let mut ends: Vec<(String, u64)> = DAYS.iter().map(|days| (format!("for {}", days_text(*days)), now + days * day - if *days == 90 { 3_600_000 } else { 0 })).collect();
+    let mut long = 1;
+    if let Some(one) = holds {
+        ends.insert(0, (format!("as now, for {} more", format_age(now, one.until_ms)), one.until_ms));
+        long = 0;
+    }
+    let often = view.map(|s| s.per_day).filter(|n| (1..=MAX_PER_DAY).contains(n)).unwrap_or(OFTEN);
+    let mut times = vec![1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, MAX_PER_DAY];
+    if !times.contains(&often) {
+        times.push(often);
+        times.sort_unstable();
+    }
+    let at = times.iter().position(|n| *n == often).unwrap_or(0);
+    lines.extend([String::new(), "Until its end, and so many times at most, it does this without a question.".into(), "You can change it or end it at any time: Health, \"May do without asking\".".into()]);
+    let op = Op::Standing { factory: page.id.clone(), id: id.to_owned(), act: StandingAct::Grant { rev, until_ms: ends[long].1, per_day: often } };
+    let (title, yes) = if holds.is_some() { ("Change this approval?", "Change it") } else { ("Allow this without asking?", "Allow") };
+    super::confirm(app, forms::Confirm::new(title, lines, yes, Action::Send(op)).granting(ends, times, (long, at)));
 }
 
 /// Good and Not right, with their keys where the keys work.
@@ -267,6 +294,11 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         }
     } else if chosen == super::finished::QUIET {
         right.whole("The worker says that a user sees nothing of these changes. Nobody else said it.", fg(TEXT));
+        match page.quiet.iter().filter(|r| r.holds_up > 0).count() {
+            0 => {}
+            1 => right.whole("1 of them holds up other steps.", fg(TEXT)),
+            n => right.whole(&format!("{n} of them hold up other steps."), fg(TEXT)),
+        }
         right.whole("They wait for your verdict too. Enter opens and closes the list.", fg(MUTED));
     }
     right.gap();
@@ -288,7 +320,6 @@ fn quiet(app: &App, page: &FactoryPage, rows: &mut Rows) {
         return;
     }
     let all = if finished::filtered(app) { shown.len() as u32 } else { page.quiet_total.max(page.quiet.len() as u32) };
-    let waits = shown.iter().filter(|r| r.holds_up > 0).count();
     let good = finished::buttons(app, page, Group::Quiet).into_iter().filter(|b| matches!(b.action, Action::GoodAsk(_))).collect();
     let open = app.works.quiet_open;
     rows.gap();
@@ -297,11 +328,6 @@ fn quiet(app: &App, page: &FactoryPage, rows: &mut Rows) {
         glyph: if open { "▾" } else { "▸" },
         tone: Tone::Dim,
         text: format!("Nothing visible, says the worker {all}"),
-        detail: match waits {
-            0 => String::new(),
-            1 => "1 of them holds up other steps".into(),
-            n => format!("{n} of them hold up other steps"),
-        },
         buttons: good,
         open: Some(Action::QuietOpen),
         ..Item::default()

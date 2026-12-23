@@ -251,7 +251,7 @@ impl PageInput {
             lists,
             queue: engine.map(Seen::queue).unwrap_or_default(),
             held: engine.map(Seen::held).unwrap_or_default(),
-            unseen: BTreeSet::new(),
+            unseen: engine.map(Seen::unseen).unwrap_or_default(),
         }
     }
 }
@@ -609,6 +609,16 @@ impl Seen<'_> {
             },
             since_ms: self.state.items.get(id).and_then(|rec| rec.queued_ms).unwrap_or(0),
         }).collect()
+    }
+
+    /// Steps, open and closed, of which the last worker said that a user sees
+    /// nothing. A checker that says another thing changes the record.
+    fn unseen(&self) -> BTreeSet<String> {
+        let open = self.state.items.iter().map(|(id, rec)| (id, rec.hint.visible));
+        // One that is open again has its own word.
+        let closed = self.state.closed.iter().filter(|(id, _)| !self.state.items.contains_key(*id));
+        let closed = closed.map(|(id, (_, item))| (id, item.hint.as_ref().and_then(|hint| hint.visible)));
+        open.chain(closed).filter(|(_, visible)| *visible == Some(false)).map(|(id, _)| id.clone()).collect()
     }
 
     /// What waits and is not on hold, in the order in which it starts.
@@ -1037,7 +1047,7 @@ mod tests {
         state.items.insert("PNT-2".into(), ItemRec { stage: "build".into(), queued_ms: Some(NOW - HOUR), tries: 1, not_before_ms: Some(NOW + HOUR), ..ItemRec::default() });
         let hold = Hold { why: "old".into(), ..Hold::default() };
         state.items.insert("PNT-5".into(), ItemRec { stage: "build".into(), hold: Some(hold), ..ItemRec::default() });
-        state.closed.insert("PNT-3".into(), (1, HandItem { id: "PNT-3".into(), hint: Some(LaneHint { undo: Some(true), ..LaneHint::default() }), ..HandItem::default() }));
+        state.closed.insert("PNT-3".into(), (1, HandItem { id: "PNT-3".into(), hint: Some(LaneHint { undo: Some(true), visible: Some(false), ..LaneHint::default() }), ..HandItem::default() }));
         state.loops.insert("fix-screen".into(), LoopRecord { results: vec![LoopResult { at_ms: NOW - HOUR, line: "It is on again.".into(), ..LoopResult::default() }], last_ms: Some(NOW - HOUR), ..LoopRecord::default() });
         state.alerts.insert("item:PNT-2".into(), AlertRec { text: "PNT-2 failed".into(), since_ms: NOW, on: true, ..AlertRec::default() });
         let mut told = Asks::default();
@@ -1105,6 +1115,7 @@ mod tests {
         assert_eq!((engine.runs[0].title.as_str(), engine.runs[0].stage.as_str(), engine.runs[0].tries), ("Todo PNT-1", "Build", 1));
         assert_eq!((engine.failed[0].id.as_str(), engine.failed[0].error.as_str(), engine.finished_total), ("r2", "The test is red.", 2));
         assert_eq!((engine.waits.len(), engine.waits[0].id.as_str(), engine.waits[0].since_ms), (2, "PNT-2", NOW - HOUR));
+        assert_eq!(engine.unseen, ["PNT-3".to_owned()].into(), "a missing word is not a no");
         assert_eq!(engine.queue, ["PNT-2"], "what is on hold has its own list");
         assert_eq!(engine.held, [HeldView { ids: vec!["PNT-5".into()], why: "old".into(), ..HeldView::default() }]);
         assert_eq!(engine.standing.iter().map(|one| one.id.as_str()).collect::<Vec<_>>(), ["s1"], "one that has ended does not count");

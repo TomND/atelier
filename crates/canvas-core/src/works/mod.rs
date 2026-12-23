@@ -289,9 +289,9 @@ pub enum Action {
     StopNow(bool),
     /// An operation that a dialog confirmed.
     Send(Op),
-    /// Lets the factory do something without asking for some days: a dialog
-    /// says all of it first.
-    Grant { need: String, rev: u64, days: u64 },
+    /// Lets the factory do something without asking, or changes such an
+    /// approval: a dialog says all of it first, with how long and how often.
+    Grant { need: String, rev: u64 },
     /// Asks for the handover file of another engine.
     TakeOver,
     /// Ends a standing approval, or declines one (its id).
@@ -545,7 +545,7 @@ pub fn run(app: &mut App, action: Action) {
         Action::Send(op) => {
             data::send(app, op);
         }
-        Action::Grant { need, rev, days } => needs::grant(app, &need, rev, days),
+        Action::Grant { need, rev } => needs::grant(app, &need, rev),
         Action::TakeOver => {
             if ready(app) {
                 form(app, forms::Form::take_over());

@@ -257,7 +257,18 @@ fn good_for_many(gui: &mut Gui) -> Result<String> {
     // The sandbox's book has none of them: the service says so, and changes nothing.
     until(gui, &page, "Nothing was changed.")?;
     gui.key("Esc", &[])?;
-    Ok("12 results after one question; the filter opens with F; the service looked at each one and said why not".into())
+    // What no user sees, says the worker, is a closed line with its own button.
+    let quiet: Vec<Value> = (1..=3).map(|n| json!({ "id": format!("PARITY-Q{n}"), "rev": 1, "title": format!("Tidy part {n}") })).collect();
+    page["factories"][0]["quiet"] = json!(quiet);
+    page["factories"][0]["quiet_total"] = json!(quiet.len());
+    until(gui, &page, "[All of these 3 are good]")?;
+    anyhow::ensure!(!gui.screen().contains("Tidy part 1"), "the group is closed first\n{}", gui.screen());
+    click_text(gui, "Nothing visible")?;
+    until(gui, &page, "Tidy part 1")?;
+    click_text(gui, "[All of these 3 are good]")?;
+    until(gui, &page, "Are these 3 results good?")?;
+    gui.key("Esc", &[])?;
+    Ok("12 results after one question; the filter opens with F; the service looked at each one and said why not; the closed line of what no user sees".into())
 }
 
 /// The web view's state once `ok`. The service sends its own page when

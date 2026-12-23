@@ -188,21 +188,43 @@ fn a_standing_approval_is_granted_with_its_scope_and_its_end() {
     let (mut app, sent) = shown(vec![with_needs(vec![ask])]);
     go(&mut app, Screen::Needs, "standing:s1");
     let page = screen(&mut app, 120, 40);
-    assert!(page.contains("Allow for 7 days") && page.contains("[No]"), "{page}");
-    run(&mut app, Action::Grant { need: "standing:s1".into(), rev: 3, days: 7 });
+    assert!(page.contains("[Allow it for some time]") && page.contains("[No]"), "{page}");
+    run(&mut app, Action::Grant { need: "standing:s1".into(), rev: 3 });
     let text = screen(&mut app, 120, 40);
-    for part in ["push main to origin (only", "build)?", "At most 10 times on one day.", "It ends in 7 days."] {
+    for part in ["push main to origin (only", "build)?", "At most 10 times on one day.", "◂ for 7 days ▸", "◂ 10 times in 24 hours ▸"] {
         assert!(text.contains(part), "{part}: {text}");
     }
-    assert!(ops(&sent).is_empty(), "nothing before the yes");
+    // Enter goes from one choice to the next: it is no yes.
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Left);
+    assert!(screen(&mut app, 120, 40).contains("◂ 8 times in 24 hours ▸"));
     key(&mut app, KeyCode::Tab);
+    assert!(ops(&sent).is_empty(), "nothing before the yes");
     key(&mut app, KeyCode::Enter);
     let op = ops(&sent)[0].0.clone();
     assert_eq!((op["op"].as_str(), op["id"].as_str()), (Some("standing"), Some("s1")));
-    assert_eq!(op["act"], serde_json::json!({ "do": "grant", "rev": 3, "until_ms": demo::NOW + 7 * 86_400_000 }), "{op}");
+    assert_eq!(op["act"], serde_json::json!({ "do": "grant", "rev": 3, "until_ms": demo::NOW + 7 * 86_400_000, "per_day": 8 }), "{op}");
     // An older one is not granted.
-    run(&mut app, Action::Grant { need: "standing:s1".into(), rev: 2, days: 7 });
+    run(&mut app, Action::Grant { need: "standing:s1".into(), rev: 2 });
     assert!(app.modals.is_empty() && told(&app).contains("changed"));
+}
+
+#[test]
+fn an_approval_that_holds_is_changed_in_health() {
+    let why = "It is routine.\nIt starts nothing more until you say where the run r5 did its work.";
+    let one = canvas_model::works::StandingView { id: "s1".into(), rev: 4, text: "push main to origin".into(), why: why.into(), granted: true, until_ms: demo::NOW + 3 * 86_400_000, uses: 2, last_ms: demo::NOW - 3_600_000, per_day: 7, ..Default::default() };
+    let (mut app, sent) = shown(vec![FactoryPage { standing: vec![one], ..demo::paint_app() }]);
+    go(&mut app, Screen::Health, "");
+    let text = screen(&mut app, 160, 60);
+    assert!(text.contains("at most 7 in 24 hours") && text.contains("[Change it] [End it]") && text.contains("until you say where the run r5"), "{text}");
+    run(&mut app, Action::Grant { need: "s1".into(), rev: 4 });
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("Change this approval?") && text.contains("◂ as now, for 3d more ▸") && text.contains("◂ 7 times in 24 hours ▸"), "{text}");
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Right);
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(ops(&sent)[0].0["act"], serde_json::json!({ "do": "grant", "rev": 4, "until_ms": demo::NOW + 3 * 86_400_000, "per_day": 8 }));
 }
 
 #[test]
@@ -370,13 +392,13 @@ fn what_no_user_sees_is_one_closed_line_with_its_own_good() {
     let (mut app, sent) = shown(vec![page]);
     go(&mut app, Screen::Needs, "");
     let text = screen(&mut app, 140, 50);
-    for part in ["▸ Nothing visible, says the worker 25", "[All of these 25 are good]", "[All of these 3 are good]", "4 finished results wait for your verdict.", "1 of them holds up other steps"] {
+    for part in ["▸ Nothing visible, says the worker 25", "[All of these 25 are good]", "[All of these 3 are good]", "4 finished results wait for your verdict."] {
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(!text.contains("Result PA-41"), "closed: {text}");
     run(&mut app, Action::QuietOpen);
     let text = screen(&mut app, 140, 60);
-    assert!(text.contains("▾ Nothing visible, says the worker 25") && text.contains("Result PA-41") && text.contains("Result PA-65"), "{text}");
+    assert!(text.contains("▾ Nothing visible, says the worker 25") && text.contains("Result PA-41") && text.contains("Result PA-65") && text.contains("1 of them holds up other steps."), "{text}");
     // One of them opens, and is judged alone.
     go(&mut app, Screen::Needs, "ready:PA-41");
     let text = screen(&mut app, 140, 60);
