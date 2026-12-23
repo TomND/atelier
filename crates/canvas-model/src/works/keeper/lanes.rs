@@ -280,6 +280,19 @@ pub fn since_yes(yes: &str, hint: &LaneHint, seen: &Seen, text_hash: &str, ended
     new
 }
 
+/// How the check of a `merge_after` is that did not pass.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckIs {
+    /// Nobody could read it, or nobody asked yet.
+    #[default]
+    Unknown,
+    /// It runs, or did not begin.
+    Pending,
+    /// It ended badly, or it can never pass; how, for people ("failed").
+    Failed(String),
+}
+
 impl Thing {
     /// Somebody can say what it is.
     pub fn known(&self) -> bool {
