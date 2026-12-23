@@ -1236,7 +1236,7 @@ fn an_old_limit_message_after_the_reset_does_not_hold_the_program() {
             s.state.budgets.get_mut("claude").unwrap().hit(&limit, &s.clock);
         }
     }
-    assert_eq!(s.active(), [run.clone()]);
+    assert_eq!(s.active(), std::slice::from_ref(&run));
     s.end(&run, Outcome::Fault(limit), None);
     s.wait(MIN);
     let next = s.active();
