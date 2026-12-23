@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Status (2026-12-22):** built, and tried by hand with the real GitHub in the TUI. No window connects a chat; labels are not shown. The boxes below were not ticked during the work. Known limits: section "Known limits" of the spec.
+
 **Goal:** Tickets of an outside board and messages of a chat reach the Intake, stay linked to their request, and get the state back only when a person allows it.
 
 **Architecture:** The service owns a small store for each canvas and one thread that polls each connected source through one trait, `Connection`. GitHub Issues is the first implementation and uses the user's own `gh`. Chat programs hand messages over with `atelier intake add`. All decisions (missing, conflict, rate limit) are pure functions.

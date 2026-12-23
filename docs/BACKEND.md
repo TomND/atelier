@@ -737,7 +737,7 @@ pages and answers each request of a window once.
 |---|---|---|
 | `ServiceMsg::Works { json }` | `works::Msg`: `{"kind": "page", …}` (`WorksPage`: every factory of `canvas`, a small projection, never the stores; each window gets the page of its own canvas, `more` counts the groups that did not fit; a page of another canvas marks the one shown as old) or `{"kind": "answer", "request", "ok", "message"}` to the window that asked. A page waiting in a client's outbox is replaced by a newer one; an answer never is | a client without `CAP_WORKS` gets none and stays connected |
 | `ClientMsg::Bus` | `{"action": "works", "request": <uuid>, "op": <works::Op>}` and `{"action": "sources", "request": <uuid>, "op": <works::SourceOp>}` | ignores unknown actions |
-| `Request` / `Response` | `SourceTickets { canvas, source }` and `SourceTicket { canvas, source, key }`, with answers of the same names | answers "does not support …" (this one too, until sources are there) |
+| `Request` / `Response` | `SourceTickets { canvas, source }` and `SourceTicket { canvas, source, key }`, with answers of the same names | answers "does not support …" |
 | `Request` / `Response` | `ClosedTodos { canvas, find, before }` and `ClosedTodo { canvas, id }`, with answers of the same names | answers "does not support …": the window says that the archive cannot be read |
 | `bus::Snapshot` | `rounds` (`RoundSummary`), `sources` (`SourceSummary`; absent: no sources) | absent |
 | `TodoBook`, `Todo`, `NewTodo`, `TodoUpdate`, `TodoOp` | goals, requests and steps (`level`), "done when", proof, verdict, round, lane, origin; `applied` (the keys of `TodoBook::apply_once`). New operations: `verdict`, `set_level`, `keep_steps`, `candidates`, `merge`, `not_now`, `add_proof`, `set_done`, and `source_changed` (the service only) | refuses to write a book of version 2 (it shows it). An operation keeps the version of the book it changes; only a migration raises it |
@@ -825,7 +825,18 @@ else is "not passed", also Azure DevOps. The name of a check stage works too:
 then its last good result for the same text of the todo counts.
 
 **Questions of agents**: `atelier ask` posts the inbox event `canvas.ask` (`{"op":
-"new" \| "list" \| "show" \| "withdraw", …}`), as `atelier todo` does.
+"new" \| "list" \| "show" \| "withdraw", …}`), as `atelier todo` does. A run of a
+factory is no session of the canvas, so its request also has `factory` (the key from
+`ATELIER_WORKS`). The answer's `data` is the list of open questions, or the question.
+
+**Rights of a worker.** `works/args.rs` starts each known agent program with its
+permission questions off (`allow_all`), because nobody answers them. `denied` in the
+file takes tools away. The approval decides which programs start and a standing
+approval who decides; neither is a sandbox: a worker has the rights of the user.
+
+**In the contract, and in no window yet:** `Op::Disconnect`, `Op::Queue`,
+`Op::ConnectTask`, and `ControlAct::{Budget, Claim, Release, EndLive}`. `Op::Tell` keeps
+only whether its kind is `live`: a question and a rule become the same request as a task.
 
 **Reports of a factory** (`canvas_model::reports_route`): for a connected factory
 the inbox takes the brief, asked reports, alerts (one call for one alert) and what

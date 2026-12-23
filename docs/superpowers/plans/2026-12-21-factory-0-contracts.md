@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Status (2026-12-22):** built. The boxes below were not ticked during the work. Known limits: section "Known limits" of the spec.
+
 **Goal:** One set of shared types, wire messages and store access, so that plans 1 to 5 can be built at the same time.
 
 **Architecture:** Pure data in `canvas-model` (`todos/work.rs` and `works/`), one new service message behind a capability flag, and access to the todo book of any canvas. No behaviour that a user can see.

@@ -115,7 +115,7 @@ atelier". It does not run factories. The state of the reports loses what only
 the newer version knows (what is archived, and "less of this"). To work with
 the older version as before the update:
 
-1. Disconnect each factory (or stop its workers), then `atelier service stop`.
+1. Stop each factory (*Stop now*, or `atelier factory stop`), then `atelier service stop`.
 2. Copy the content of the copy over the home. What was added to the canvas
    and to the todo boards after the update is then not there; keep a copy of
    the home if you want it back.
