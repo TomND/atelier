@@ -898,7 +898,7 @@ pub(super) fn serve_held(hub: &mut Hub, home: &Path, routing: &Routing, event: &
                         }
                     }
                 }
-                let outcome = apply(hub, home, routing, op, &actor, Run { now, hop: event.hop, live, via: Via::Command { as_me }, facts, said: Some(said.clone()) });
+                let outcome = apply(hub, home, routing, op, &actor, Run { now, hop: event.hop, live, via: Via::Command { as_me }, facts, nameless: false, said: Some(said.clone()) });
                 (answer_of(&hub.book, &outcome.result), outcome.events)
             }
             Err(error) => (Answer { ok: false, message: format!("not a todo operation this service knows ({error}): is atelier newer than the service?"), state: "refused".into(), data: None }, Vec::new()),
