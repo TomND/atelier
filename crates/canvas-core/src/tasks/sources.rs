@@ -58,12 +58,14 @@ fn state_line(source: &SourceSummary) -> Vec<views::Piece> {
     let bad = matches!(source.state, SourceState::Failed | SourceState::NoAccess | SourceState::Newer);
     let waits = matches!(source.state, SourceState::SignIn | SourceState::ReadOnly);
     let style = if bad { bold(NEGATIVE) } else if waits { bold(ATTENTION) } else { fg(GRAY) };
+    // Nobody reads a chat, so nothing can be up to date.
+    let word = if source.chat && source.state == SourceState::Ok { "connected" } else { source.state.word() };
     let mut about = vec![source.kind.clone()];
     if !source.config.target.is_empty() {
         about.push(source.config.target.clone());
     }
     about.retain(|t| !t.is_empty());
-    let mut out = vec![text(format!(" {} ", source.name), bold(TEXT)), text(format!("{} {}", source.state.glyph(), source.state.word()), style)];
+    let mut out = vec![text(format!(" {} ", source.name), bold(TEXT)), text(format!("{} {}", source.state.glyph(), word), style)];
     if !about.is_empty() {
         out.push(text(format!(" · {}", about.join(" · ")), fg(MUTED)));
     }

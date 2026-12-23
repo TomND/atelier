@@ -257,7 +257,7 @@ pub fn draw_info(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u1
         Some(View::Sources) => &[
             ("1 2 3 4", "People · Agents · Intake · Sources"),
             ("Up · Down · Enter", "select · its tickets, or answer"),
-            ("C · K", "connect · check now"),
+            ("C · H · K", "connect · a chat · check now"),
             ("B · S", "send back · sort"),
             ("U · N", "use a ticket · its new text"),
         ],

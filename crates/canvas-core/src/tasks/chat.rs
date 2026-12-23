@@ -279,9 +279,9 @@ pub(super) fn draw(app: &App, buf: &mut Buffer, screen: Rect, form: &ChatForm, c
     match source {
         Some(s) => {
             lines.push((format!("{} {} · {}", s.state.glyph(), if s.error.is_empty() { "connected" } else { s.error.as_str() }, facts(app, s, crate::paths::now_ms())), fg(TEXT)));
-            let board = book(app).and_then(|b| b.find_board(&s.config.board)).map_or("(it is gone)", |b| b.name.as_str());
+            let board = book(app).and_then(|b| b.find_board(&s.config.board)).map_or("Its board is gone: connect the chat again".to_owned(), |b| format!("Its requests go to the board {}", b.name));
             let factory = form.view().filter(|v| !v.factory.is_empty()).map(|v| format!(" · factory {}", v.factory)).unwrap_or_default();
-            lines.push((format!("Its requests go to the board {board}{factory}"), fg(TEXT)));
+            lines.push((format!("{board}{factory}"), fg(TEXT)));
         }
         None => lines.push(("✗ This chat is not connected any more.".into(), bold(NEGATIVE))),
     }
@@ -382,7 +382,7 @@ pub(super) fn key(app: &mut App, form: &mut ChatForm, key: KeyEvent) -> Outcome 
         }
         KeyCode::Enter => return press(app, form, Press::Save),
         KeyCode::Char(' ') if form.focus % 2 == 1 => form.mark(form.focus / 2),
-        _ if !on_button && form.focus % 2 == 0 => {
+        _ if !on_button && form.focus.is_multiple_of(2) => {
             let before = form.rows[form.focus / 2].0.text.clone();
             form.rows[form.focus / 2].0.handle(&key);
             if form.rows[form.focus / 2].0.text != before {
@@ -416,7 +416,7 @@ pub(super) fn mouse(app: &mut App, form: &mut ChatForm, mouse: MouseEvent, hit: 
 
 /// Text that was pasted.
 pub(super) fn text(form: &mut ChatForm, text: &str) {
-    if form.focus % 2 == 0
+    if form.focus.is_multiple_of(2)
         && let Some((input, _)) = form.rows.get_mut(form.focus / 2)
     {
         input.insert(text.trim());

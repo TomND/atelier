@@ -24,11 +24,11 @@
      ▦ Canvas App · WI         7 │    41  → WI-009   ≠ New text…  Paint the door, and the wa… open ││                                                                              │
      ▦ Decomps · DEC           4 │    42  Use  [bug][good first issue] +2 Paint the roof      open ││                                                                              │
        └ Parser                2 │                                                                 ││                                                                              │
-     + New board                 │   Connect…                                                      ││                                                                              │
+     + New board                 │   Connect…   Connect a chat…                                    ││                                                                              │
                                  │                                                                 ││                                                                              │
-                                 │  C connect · K check now · B send back · S sort · Enter         ││                                                                              │
-                                 │  tickets, or answer · U use a ticket · N its new text           ││                                                                              │
-                                 │                                                                 ││                                                                              │
+                                 │  C connect · H connect a chat · K check now · B send back · S   ││                                                                              │
+                                 │  sort · Enter tickets, or answer · U use a ticket · N its new   ││                                                                              │
+                                 │  text                                                           ││                                                                              │
                                  │                                                                 ││                                                                              │
                                  │                                                                 ││                                                                              │
                                  │                                                                 ││                                                                              │

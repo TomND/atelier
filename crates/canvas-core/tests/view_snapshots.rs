@@ -712,7 +712,10 @@ fn tasks_chat_and_its_accounts() {
     use canvas_core::tasks::{ChatForm, Dialog, Seen, View};
     use canvas_model::works::sources::{ChatOwner, ChatView, SourceState};
     let mut app = tasks_linked(View::Sources);
+    let board = app.bus.todos.as_ref().unwrap().boards[0].id.clone();
     let source = &mut app.bus.sources.as_mut().unwrap()[0];
+    source.kind = "chat".into();
+    source.config = SourceConfig { id: "chat-1".into(), kind: "chat".into(), name: "Team chat".into(), board, ..Default::default() };
     (source.id, source.name, source.chat, source.state) = ("chat-1".into(), "Team chat".into(), true, SourceState::Ok);
     source.error.clear();
     source.asks.clear();

@@ -38,7 +38,7 @@
           │   Take the new text    Keep the accepted text    Close                                           │         │
           ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯         │
                                  │                                      ││                                             │
-                                 │  C connect · K check now · B s ↓ 1/4 │└─────────────────────────────────────────────┘
+                                 │  C connect · H connect a chat  ↓ 1/4 │└─────────────────────────────────────────────┘
  Ctrl+1 Canvas · Ctrl+2 Notebook · Ctrl+3 Tasks · Ctrl+4 Factory · Alt+, back · Alt+. forward · Ctrl+P go to · F6 focu…
 ## gpu view model
 view cursor=none modal=10,3 100x34 banner=None
