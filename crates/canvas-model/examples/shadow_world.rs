@@ -140,7 +140,7 @@ fn main() {
             }
         }
         // ----- runs
-        facts.runs = alive.iter().map(|(id, a)| (id.clone(), if a.ends <= now { RunFact::Result(a.outcome.clone(), a.report.clone(), vec![]) } else { RunFact::Live(Beat { bytes, cpu_ms: bytes * 1000, helpers: 0 }) })).collect();
+        facts.runs = alive.iter().map(|(id, a)| (id.clone(), if a.ends <= now { RunFact::Result(a.outcome.clone(), a.report.clone(), vec![]) } else { RunFact::Live(Beat { bytes, cpu_ms: bytes * 1000, helpers: 0, ..Beat::default() }) })).collect();
         facts.seen = state.runs.iter().filter(|(_, r)| r.active() && r.role == Role::Maker && r.item.is_some()).filter_map(|(id, _)| alive.get(id).filter(|a| a.ends <= now).map(|a| {
             let mut seen = Seen { changed_lines: a.own, ..Seen::default() };
             for (when, lines, gone, rule) in w.others.iter().filter(|o| o.0 > a.began && o.0 <= a.ends) {
