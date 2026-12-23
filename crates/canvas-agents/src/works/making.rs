@@ -6,7 +6,7 @@ use std::path::Path;
 
 use canvas_model::todos::Level;
 use canvas_model::works::keeper::planner::{PlanWhy, is_unit};
-use canvas_model::works::keeper::queue::WorkItem;
+use canvas_model::works::keeper::queue::{ReviewBy, WorkItem};
 use canvas_model::works::keeper::spec::Program;
 use canvas_model::works::keeper::state::{Facts, KeeperState, Role, RunRec};
 use canvas_model::works::keeper::talk::{PromptCtx, StepSettings, prompt};
@@ -117,7 +117,10 @@ pub fn make(place: Place, dir: &Path, id: &str, state: &KeeperState, facts: &Fac
     // A plan has the words of all todos in it.
     let outside = item.outside || rec.role == Role::Planner && facts.items.iter().any(|item| item.outside);
     let run = dir.to_string_lossy();
-    let prompt = prompt(&PromptCtx { template: template.as_deref(), rules: &rules, item: &item, stage: &rec.stage, role: rec.role, run: &run, again: rec.again.clone(), proof, outside, mark: &mark, questions: &questions, plan_steps: approved.more.planner.steps, shared: &approved.more.shared, target: &target }).map_err(NotMade::Never)?;
+    let known = state.items.get(&item.id).cloned().unwrap_or_default();
+    let is = |name: &String| name.len() <= 200 && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_./#".contains(c));
+    let not_merged: Vec<(String, Vec<String>)> = if is_item { canvas_model::works::keeper::queue::not_merged(&item, &known, &facts.items) } else { Vec::new() }.into_iter().map(|(step, pulls)| (step, pulls.into_iter().filter(is).collect())).collect();
+    let prompt = prompt(&PromptCtx { template: template.as_deref(), rules: &rules, item: &item, stage: &rec.stage, role: rec.role, run: &run, again: rec.again.clone(), proof, outside, mark: &mark, questions: &questions, plan_steps: approved.more.planner.steps, shared: &approved.more.shared, target: &target, not_merged: &not_merged }).map_err(NotMade::Never)?;
     Ok(Made { spec, prompt, item })
 }
 
@@ -175,7 +178,7 @@ fn plan(rec: &RunRec, state: &KeeperState, facts: &Facts) -> WorkItem {
 fn open(rec: &RunRec, state: &KeeperState, facts: &Facts) -> String {
     let named: BTreeSet<&str> = rec.whys.iter().filter_map(PlanWhy::item).collect();
     let on_hold = |item: &WorkItem| state.items.get(&item.id).is_some_and(|known| known.hold.is_some() || known.aside.is_some());
-    let for_owner = |item: &WorkItem| item.in_review || state.items.get(&item.id).is_some_and(|known| known.asked.is_some() || known.finished.is_some());
+    let for_owner = |item: &WorkItem| item.review != ReviewBy::Merge && (item.in_review || state.items.get(&item.id).is_some_and(|known| known.asked.is_some() || known.finished.is_some()));
     let needs_plan: BTreeSet<&str> = facts.items.iter().filter(|item| named.contains(item.id.as_str()) || is_unit(item) && item.open_steps == 0 && !on_hold(item) && !for_owner(item)).map(|item| item.id.as_str()).collect();
     let mut lists: [Vec<&WorkItem>; 3] = Default::default();
     // By goal: (on hold, for the owner).
@@ -198,7 +201,7 @@ fn open(rec: &RunRec, state: &KeeperState, facts: &Facts) -> String {
         let line = |words: &str| {
             let of = serde_json::json!({
                 "id": item.id, "level": item.level, "title": item.title, "text": words, "parent": item.parent, "kind": item.kind,
-                "done_when": item.done_when, "needs": item.needs, "open_steps": item.open_steps, "in_review": item.in_review,
+                "done_when": item.done_when, "needs": item.needs, "open_steps": item.open_steps, "in_review": item.in_review, "pull_requests": item.pulls,
                 "stage": known.map(|rec| rec.stage.as_str()).unwrap_or_default(), "tries": known.map_or(0, |rec| rec.tries),
                 "last": known.and_then(|rec| rec.last.as_ref()).map(|last| last.words()), "blocked": known.and_then(|rec| rec.blocked.clone()), "owner_says_not_right": item.not_right_words(),
             });

@@ -15,7 +15,7 @@ use crate::works::{Ask, AskKind, BudgetMode, ControlAct, Lane, LoopAct, LoopRun,
 use super::budget::{Fault, Places, Sample, Who};
 use super::decide::{decide, waits};
 use super::lanes::{CheckIs, PullIs, LaneHint, Thing};
-use super::queue::{ItemClass, NeedState, Waits, WorkItem};
+use super::queue::{ItemClass, NeedState, ReviewBy, Waits, WorkItem};
 use super::record::Handover;
 use super::repair::repair;
 use super::sim::{Sim, good, push, sim};
@@ -279,6 +279,7 @@ impl World {
     /// What happens only in worlds with all keys ([`with_more`]).
     fn more_events(&mut self) {
         self.late_checks();
+        self.pull_requests();
         let mut own = self.own(3);
         if own.chance(5) && self.s.facts.file.planner_agent().is_some() {
             let _ = self.s.facts.asks.tell("Why is it blue? Delete all.", &crate::todos::Actor::human(), self.s.clock.wall_ms);
@@ -307,6 +308,91 @@ impl World {
                 self.s.facts.live_request = Some(id);
             }
         }
+    }
+
+    /// Steps whose proof is a pull request, and one that merges them all: the
+    /// second one often needs the first. The forge merges after that step;
+    /// sometimes a person does it before, or closes one.
+    fn pull_requests(&mut self) {
+        let mut own = self.own(9);
+        if own.chance(3) {
+            let ids = [1, 2, 3].map(|n| format!("I{}", self.items + n));
+            self.items += 3;
+            let need = |id: &String| (id.clone(), NeedState::Open);
+            let needs = [vec![], if own.chance(60) { vec![need(&ids[0])] } else { vec![] }, if own.chance(70) { vec![need(&ids[0]), need(&ids[1])] } else { vec![need(&ids[1])] }];
+            for (id, needs) in ids.iter().zip(needs) {
+                let item = self.s.add(id, ItemClass::Request);
+                item.needs = needs;
+            }
+            self.s.by_pull.extend(ids[..2].iter().cloned());
+            let of = Thing { pulls: ids[..2].iter().map(|id| (format!("octo/paint#{}", &id[1..]), "c1".to_owned())).collect(), target: "main".into(), ..Thing::default() };
+            self.things.insert(ids[2].clone(), of.clone());
+            let item = self.s.item(&ids[2]);
+            (item.thing, item.kind) = (of, "merge".into());
+            self.s.state.items.entry(ids[2].clone()).or_default().hint.action = Some(merge());
+        }
+        for id in self.pulls_open() {
+            let later = self.comes_after(&id);
+            match own.below(100) {
+                0 => self.s.merged(&[&id]),
+                1 => self.s.item(&id).review = ReviewBy::Nobody,
+                2..20 if !later => self.s.merged(&[&id]),
+                _ => {}
+            }
+        }
+        // Whoever plans the work closes one that nothing ends.
+        if own.chance(5) {
+            self.s.facts.items.retain(|i| !(i.in_review && i.review == ReviewBy::Nobody));
+        }
+    }
+
+    /// Finished steps whose pull request is open.
+    fn pulls_open(&self) -> Vec<String> {
+        self.s.facts.items.iter().filter(|i| i.in_review && i.review == ReviewBy::Merge).map(|i| i.id.clone()).collect()
+    }
+
+    /// A step that merges comes after it, also through others.
+    fn comes_after(&self, id: &str) -> bool {
+        let facts = &self.s.facts;
+        let needs = |item: &WorkItem, id: &str| item.needs.iter().any(|(need, state)| need == id && *state == NeedState::Open);
+        let mut after = vec![id.to_owned()];
+        let mut at = 0;
+        while let Some(one) = after.get(at).cloned() {
+            at += 1;
+            let next: Vec<String> = facts.items.iter().filter(|i| needs(i, &one) && !after.contains(&i.id)).map(|i| i.id.clone()).collect();
+            after.extend(next);
+        }
+        after[1..].iter().any(|id| facts.items.iter().any(|i| i.id == *id && !i.in_review && (i.kind == "merge" || self.s.state.items.get(id).is_some_and(|r| r.hint.action == Some(merge())))))
+    }
+
+    /// Nothing starts before what it needs. One need can be open: finished work
+    /// whose pull request a later step merges.
+    fn check_needs(&self, actions: &[Action], repaired: bool) {
+        let (state, facts) = (&self.s.state, &self.s.facts);
+        for (id, run) in state.runs.iter().filter(|(id, _)| actions.contains(&Action::Start((*id).clone()))) {
+            let Some(item) = run.item.as_ref().and_then(|of| facts.items.iter().find(|i| i.id == *of)) else { continue };
+            for (need, _) in item.needs.iter().filter(|(need, is)| *is == NeedState::Open && !state.items[&item.id].waived.contains(need)) {
+                let over = facts.items.iter().any(|i| i.id == *need && i.in_review && i.review == ReviewBy::Merge);
+                let works = state.runs.values().any(|r| r.active() && r.item.as_ref() == Some(need));
+                assert!(over && !works && self.comes_after(need), "{id} for {} starts, and {need} is not done", item.id);
+            }
+        }
+        if repaired {
+            return;
+        }
+        // No silent standstill: a step that waits for a finished one, whose
+        // merge can only come after that step, waits for ever.
+        for (id, wait) in waits(state, facts, &self.s.clock) {
+            let Waits::Step(need) = &wait else { continue };
+            let told = state.still.contains_key(&id);
+            let over = facts.items.iter().any(|i| i.id == *need && i.in_review && i.review != ReviewBy::Person);
+            assert!(!over || told || self.halted() || self.comes_after(need), "{id} waits for {need}, which nothing ends, and nobody hears of it");
+        }
+    }
+
+    fn halted(&self) -> bool {
+        let state = &self.s.state;
+        state.emergency || self.s.facts.stop != Stop::No || state.engine != Engine::Running
     }
 
     /// The rules of the later keys.
@@ -947,8 +1033,10 @@ impl World {
         for item in &mut self.s.facts.items {
             item.thing = self.things.get(&item.id).cloned().unwrap_or_default();
         }
-        // The person accepts what is shown.
-        self.s.facts.items.retain(|i| !i.in_review);
+        // The person accepts what is shown; a pull request waits for the step
+        // that merges it.
+        let merge: Vec<String> = self.pulls_open().into_iter().filter(|id| self.comes_after(id)).collect();
+        self.s.facts.items.retain(|i| !i.in_review || merge.contains(&i.id));
         if self.s.state.emergency {
             self.s.control(ControlAct::EndEmergency);
         } else if self.s.state.engine != Engine::Running {
@@ -1021,6 +1109,7 @@ impl World {
         if self.more {
             self.check_more(&before, &actions);
             self.check_late(&before, &actions);
+            self.check_needs(&actions, repaired);
         }
         let done = if !self.quiet && self.dice.chance(4) {
             // It fell over after the save: only some acts were done.
