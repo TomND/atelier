@@ -205,7 +205,9 @@ beside the yeses of the person, and is red when one yes had two runs, or a whole
 There the todo bot keeps its run folders 7 days (14 after a bad end) and the others the usual
 30 and 90. The month is red when a folder goes too early or stays more than 3 days too long (6 after the long sleep),
 when something open on the page names a folder that is gone, and when all
-other files of a factory have more than 24 MB. A fault
+other files of a factory have more than 24 MB.
+`ten_days_of_looks` has programs that look about 1,100 times a day and mostly find nothing:
+those run folders go after a day, and those of all other runs stay their full time. A fault
 that is known and not corrected yet stands in `FAULTS` there, with its sequence
 and owner; the month is a proof only while that list is empty. `LONG_DAYS=2 cargo
 test --test works_long thirty_days -- --ignored --nocapture` is a short look.
