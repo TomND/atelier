@@ -1035,7 +1035,7 @@ pub(super) fn without_times(state: &KeeperState) -> KeeperState {
     let mut state = state.clone();
     (state.seq, state.active_ms, state.last_mono_ms) = (0, 0, 0);
     for run in state.runs.values_mut() {
-        (run.beat, run.beat_active_ms) = (Default::default(), 0);
+        (run.beat, run.beat_active_ms, run.cpu_from) = (Default::default(), 0, None);
     }
     state
 }
