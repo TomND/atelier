@@ -34,14 +34,27 @@ const LOST: u64 = 10 * MINUTE;
 /// Asks a pull request's host for its state.
 pub(in crate::service) type Probe = dyn Fn(&PrRef) -> Result<PrState, PollError> + Send + Sync;
 
+/// One pull request that was asked about.
+#[derive(Clone, Copy, Default)]
+struct Asked {
+    /// When it may be asked about again.
+    next: u64,
+    /// In a row.
+    failures: u32,
+    /// When it was asked about.
+    at: u64,
+    /// The newest change of a todo that names it, at that time.
+    touched: u64,
+}
+
 /// What was asked and when to ask again.
 #[derive(Default)]
 pub(in crate::service) struct Upkeep {
     canvas: String,
     /// The next look at the book.
     next_pass: u64,
-    /// Pull request key → when it may be asked about again, failures in a row.
-    asked: BTreeMap<String, (u64, u32)>,
+    /// By the key of the pull request.
+    asked: BTreeMap<String, Asked>,
     /// The start of the minute being counted, and what was asked in it.
     minute: (u64, usize),
     /// Nothing is asked until then (no `gh`, not signed in).
@@ -59,7 +72,9 @@ pub(in crate::service) struct Upkeep {
 impl Upkeep {
     /// The pull requests to ask about now: of steps in review, not known by
     /// the PR monitor (`known`), at most 5 a minute. One that was closed is
-    /// asked about like an open one: it can be opened again.
+    /// asked about like an open one: it can be opened again. A todo that names it
+    /// and changed since the question is a reason to ask at once: a step that
+    /// merged it has just ended.
     pub(super) fn due(&mut self, book: &TodoBook, known: &PrFacts, now: u64) -> Vec<PrRef> {
         if now < self.rest_until {
             return Vec::new();
@@ -68,46 +83,58 @@ impl Upkeep {
             self.minute = (now, 0);
         }
         let mut out = Vec::new();
+        let mut touched: BTreeMap<String, u64> = BTreeMap::new();
+        if self.minute.1 < A_MINUTE && !book.awaited_prs().is_empty() {
+            for todo in book.todos.iter().filter(|todo| todo.updated_ms.saturating_add(DAY) > now) {
+                for (pr, _) in todo.pull_requests() {
+                    let at = touched.entry(pr.key()).or_default();
+                    *at = todo.updated_ms.max(*at);
+                }
+            }
+        }
         for pr in book.awaited_prs().iter().filter_map(|l| PrRef::parse(l).ok()) {
             if self.minute.1 >= A_MINUTE {
                 break;
             }
             let key = pr.key();
-            if known.merged.contains(&key) || known.unmerged.contains(&key) || self.asked.get(&key).is_some_and(|(next, _)| now < *next) {
+            let last = self.asked.get(&key).copied().unwrap_or_default();
+            let touched = touched.get(&key).copied().unwrap_or_default().max(last.touched);
+            let news = touched > last.touched && last.failures == 0 && now.saturating_sub(last.at) >= MINUTE;
+            if known.merged.contains(&key) || known.unmerged.contains(&key) || (now < last.next && !news) {
                 continue;
             }
-            let failures = self.asked.get(&key).map_or(0, |(_, f)| *f);
-            self.asked.insert(key, (now + LOST, failures));
+            self.asked.insert(key, Asked { next: now + LOST, failures: last.failures, at: now, touched });
             self.minute.1 += 1;
             out.push(pr);
         }
         out
     }
 
-    /// What the host said: not merged → asked again after 6 hours; an error
-    /// → after 1, 2, 4 … 24 hours; no way to ask → nothing for an hour.
+    /// What the host said: not merged → asked again after 6 hours, and after 10
+    /// minutes while a todo of it is that new (a host can be late); an error →
+    /// after 1, 2, 4 … 24 hours; no way to ask → nothing for an hour.
     pub(super) fn answered(&mut self, pr: &PrRef, state: &Result<PrState, PollError>, now: u64) {
-        let failures = self.asked.get(&pr.key()).map_or(0, |(_, f)| *f);
+        let Asked { failures, touched, .. } = self.asked.get(&pr.key()).copied().unwrap_or_default();
         match state {
             Ok(PrState::Merged) => _ = self.seen.remove(&pr.key()),
             Ok(state) => _ = self.seen.insert(pr.key(), state.ended()),
             Err(_) => {}
         }
-        let next = match state {
+        let (next, failures) = match state {
             Ok(PrState::Merged) => {
                 if !self.merged.contains(pr) {
                     self.merged.push(pr.clone());
                 }
                 (now + 6 * HOUR, 0)
             }
-            Ok(_) => (now + 6 * HOUR, 0),
+            Ok(_) => (now + if now.saturating_sub(touched) < LOST { LOST } else { 6 * HOUR }, 0),
             Err(PollError::Unavailable(_)) => {
                 self.rest_until = now + HOUR;
                 (now + HOUR, failures)
             }
             Err(PollError::Failed(_)) => (now + (HOUR << failures.min(5)).min(DAY), failures + 1),
         };
-        self.asked.insert(pr.key(), next);
+        self.asked.insert(pr.key(), Asked { next, failures, at: now, touched });
     }
 
     /// Adds the last answers to what the monitor knows (which is newer).
@@ -305,7 +332,7 @@ mod tests {
         assert!(upkeep.pass("c1", 0) && !upkeep.pass("c1", 1) && upkeep.pass("c1", PASS));
         for hours in [1, 2, 4, 8, 16, 24, 24] {
             upkeep.answered(&pr, &Err(PollError::Failed("x".into())), 0);
-            assert_eq!(upkeep.asked[&pr.key()].0, hours * HOUR);
+            assert_eq!(upkeep.asked[&pr.key()].next, hours * HOUR);
         }
         assert!(upkeep.archive_due(0) && !upkeep.archive_due(1));
         assert!(upkeep.pass("c2", PASS + 1) && upkeep.asked.is_empty() && upkeep.archive_due(1), "each canvas has its own book");
