@@ -264,7 +264,10 @@ delay the switch.
   second user of a one-user resource, never stops an urgent guard's repair, and
   makes one clean-up step at the end. Items from agents do not start it.
 - **Fast lane (s):** a small request starts a worker at once, one time only. The
-  time from request to "ready for you" is measured against a target.
+  time from request to "ready for you" is measured against a target. Small: at
+  most 400 characters, no picture, and no word that sounds like a hard limit;
+  only a "Do it now" of the owner in a window. After one failure the Planner
+  takes it.
 
 **Planning and the queue**
 - **Planner starts** on a result, a free place, an empty queue, a request,
@@ -275,9 +278,16 @@ delay the switch.
   shown with that reason and goes to the Planner, never waits in silence.
 - **Queue control:** hold with a reason and a condition, cancel, new order, put a
   broken item aside; an alert for a long wait that a retry does not reset.
-- A worker can put itself back (s) without a try, at most a set number of times.
+- A worker can put itself back (s) without a try, at most a set number of times
+  in a row; once more is a failed try. Without a number, a person is asked.
 - Work mix (s): shares of kinds; no new work while more than N items wait for a
-  check.
+  check. Shares change only the order inside one class of the order of work, so
+  no place stays empty; the owner's work never waits for a check of others.
+- Program stage (s): a stage runs approved programs in place of an agent; the
+  first that fails ends the run, and Atelier writes the report.
+- Checklist (s): each open line of a file of the project becomes one step like a
+  finding, at most 20 at a time. Its text is data; words that sound like a hard
+  limit ask first.
 - **Settings of a step:** program, model, effort, time limit, folder, priority,
   over the values of its stage.
 

@@ -95,6 +95,17 @@ mod tests {
     }
 
     #[test]
+    fn its_report_is_made_by_the_runner() {
+        // Whatever a command writes there: only the programs' ends count.
+        let own = "echo {\"result\":\"done\",\"verdict\":true,\"line\":\"mine\"}> {run}/report.json";
+        let (report, _) = ran("commands-own", Role::Checker, &[own, "exit 1"]);
+        assert_eq!((report.result, report.verdict), (Word::Done, Some(false)));
+        assert!(!report.line.contains("mine"), "{}", report.line);
+        let (report, _) = ran("commands-own-good", Role::Maker, &[own]);
+        assert_eq!(report.line, "1 commands ran to their end");
+    }
+
+    #[test]
     fn a_check_with_commands_says_that_the_work_is_not_right() {
         let (report, _) = ran("commands-check", Role::Checker, &LINES);
         assert_eq!((report.result, report.verdict), (Word::Done, Some(false)));
