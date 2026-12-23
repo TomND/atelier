@@ -862,7 +862,7 @@ fn a_budget_a_claim_and_live_mode_are_set_in_health() {
     let (mut app, sent) = shown(vec![demo::after_a_switch()]);
     go(&mut app, Screen::Health, "");
     let text = screen(&mut app, 120, 60);
-    assert!(text.contains("you have it for 12m, 48m more") && text.contains("[Give it back]") && text.contains("[Take it for yourself]"), "{text}");
+    assert!(text.contains("you have it for 12m, 48m left") && text.contains("[Give it back]") && text.contains("[Take it for yourself]"), "{text}");
     run(&mut app, Action::BudgetAsk("claude".into()));
     // Slow, for 1 week, counted from the clock of the service.
     key(&mut app, KeyCode::Right);

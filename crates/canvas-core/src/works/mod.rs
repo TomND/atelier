@@ -748,14 +748,15 @@ pub fn draw_side(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u1
     None
 }
 
-/// Widest text of the calm view: longer lines are hard to read.
+/// Widest text of the calm view and of the queue: what stands at the right of
+/// a longer line is hard to find.
 const CALM: u16 = 100;
 
 /// The main area: the page, and "tell the factory" in its last two rows.
 pub fn draw_main(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
     let tell = if area.height >= 8 { 2 } else { 0 };
     let page = Rect { height: area.height - tell, ..area };
-    let calm = app.works.screen == Screen::Overview && !app.works.working;
+    let calm = app.works.screen == Screen::Queue || app.works.screen == Screen::Overview && !app.works.working;
     let width = if calm { page.width.min(CALM) } else { page.width };
     let rows = page_rows(app, width).fit(page.height as usize);
     let area_of_rows = Rect { x: page.x + (page.width - width) / 2, width, ..page };
