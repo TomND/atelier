@@ -61,12 +61,15 @@ const CORRECTED: [(&str, Again); 4] = [("the steps of a plan are lost when anoth
 
 /// Lines of "went wrong" that are true: what the month itself does causes
 /// them. (part of the text, the event that must be there, why)
-const CAUSED: [(&str, &str, &str); 7] = [
+const CAUSED: [(&str, &str, &str); 10] = [
     ("no scheduler that Atelier can use", "always", "the test forbids the scheduler of the computer"),
     ("did not run when it should", "always", "the clock jumps some hours for each part of a day, as in a sleep"),
     ("is not whole", "damage", "a file was damaged"),
     ("factory.yaml has an error, so its last good version is used", "damage", "a file was damaged"),
     ("The last state was damaged", "damage", "a file was damaged"),
+    ("the state of the factory does not know it", "damage", "a run began after the state that is left"),
+    ("the state of the factory did not know it", "damage", "a run began after the state that is left"),
+    ("when the runs that its state does not know have ended", "damage", "a run began after the state that is left"),
     ("no storage space", "full disk", "the disk was full"),
     ("Disk is below its floor", "full disk", "the disk was full"),
 ];
