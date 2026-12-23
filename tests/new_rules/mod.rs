@@ -20,10 +20,12 @@ struct Rules {
     room: Room,
     window: Window,
     time: Time,
-    /// The titles of the questions so far, and the results with a verdict.
-    asked: BTreeSet<String>,
+    /// The questions so far (kind and title), and the results with a verdict.
+    asked: BTreeSet<(String, String)>,
     judged: BTreeSet<String>,
 }
+
+type Event = fn(&mut Rules);
 
 /// A program outside the factory, which ends with the test.
 struct Outside(Child);
@@ -49,7 +51,7 @@ pub fn all() {
     let mut window = room.start(&[]);
     window.approve(NAME);
     let mut rules = Rules { room, window, time, asked: BTreeSet::new(), judged: BTreeSet::new() };
-    let events: [(&str, fn(&mut Rules)); 8] = [
+    let events: [(&str, Event); 8] = [
         ("checklist", Rules::a_line_is_done_one_time),
         ("fast", Rules::a_small_request_needs_no_plan),
         ("commands", Rules::a_program_sends_work_back),
@@ -86,10 +88,11 @@ impl Rules {
         }
         for need in page.needs {
             // One answer is enough: the page can still show it for a moment.
-            if !self.asked.insert(need.title.clone()) {
+            // A proposal and the look at its result have the same title.
+            if !self.asked.insert((format!("{:?}", need.kind), need.title.clone())) {
                 continue;
             }
-            println!("    asked: {:?}", need.title);
+            println!("    asked ({:?}, after {} starts): {:?}: {:?}", need.kind, self.makers().len(), need.title, need.reason);
             match need.kind {
                 NeedKind::Proposal => self.window.todo(json!({ "op": "accept", "id": need.todo })),
                 NeedKind::Review => self.window.todo(json!({ "op": "verdict", "id": need.todo, "verdict": "good" })),
@@ -136,6 +139,11 @@ impl Rules {
 
     fn times(&self, title: &str) -> usize {
         self.makers().iter().filter(|one| *one == title).count()
+    }
+
+    /// Its result waited for a yes.
+    fn asked_at_end(&self, title: &str) -> bool {
+        self.asked.iter().any(|(kind, asked)| kind == "Review" && asked == title || *asked == format!("{title}: is this right?"))
     }
 
     fn tell(&mut self, text: &str) {
@@ -217,9 +225,9 @@ impl Rules {
         let (own, strange) = ("Feature: a page of help", "Feature: a second colour");
         self.tell(own);
         self.lines(&[&format!("- [ ] {strange}")]);
-        self.until("both features", |rules| (rules.judged.contains(own) && rules.asked.contains(&format!("{strange}: is this right?"))).then_some(()));
+        self.until("both features", |rules| (rules.judged.contains(own) && rules.asked_at_end(strange)).then_some(()));
         self.rest();
-        assert!(!self.asked.iter().any(|title| title.contains(own)), "{:?}", self.asked);
+        assert!(!self.asked.iter().any(|(_, title)| title.contains(own)), "{:?}", self.asked);
     }
 
     /// Without `mix` the repairs start first: they came first.
