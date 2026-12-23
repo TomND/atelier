@@ -62,6 +62,8 @@ pub fn all() {
     window.approve(NAME);
     let mut rules = Rules { room, window, time, asked: BTreeSet::new(), judged: BTreeSet::new() };
     let events: [(&str, Event); 11] = [
+        // The first one: at most 50 folders go in an hour, the oldest first.
+        ("keep", Rules::old_folders_go_and_failed_ones_stay),
         ("checklist", Rules::a_line_is_done_one_time),
         ("fast", Rules::a_small_request_needs_no_plan),
         ("commands", Rules::a_program_sends_work_back),
@@ -71,7 +73,6 @@ pub fn all() {
         ("limits.waiting_checks", Rules::nothing_new_while_the_tests_wait),
         ("during_pause", Rules::one_loop_looks_in_a_pause),
         ("repeat_limit", Rules::the_same_again_and_again_ends),
-        ("keep", Rules::old_folders_go_and_failed_ones_stay),
         // The last one: it ends the factory.
         ("helpers", Rules::a_program_runs_as_long_as_the_factory),
     ];
@@ -343,7 +344,8 @@ impl Rules {
         }
         let files: Vec<_> = std::fs::read_dir(run).into_iter().flatten().flatten().map(|file| file.file_name()).collect();
         let left = std::fs::read_dir(dir.join("runs")).into_iter().flatten().flatten().count();
-        format!("{id}, {left} folders left, its files {files:?}, named at {found:#?}")
+        let health = self.window.page.factories.iter().map(|one| format!("{} {:?}", one.summary, one.health)).collect::<Vec<_>>();
+        format!("{id}, {left} folders left, its files {files:?}, named at {found:#?}, the factory {health:?}")
     }
 
     /// With `repeat_limit: 0` the first run goes on to its end, and is the only one.
