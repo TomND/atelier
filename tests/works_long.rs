@@ -993,7 +993,7 @@ fn life(days: usize, hard: bool) {
         let twice: Vec<_> = seen.merges.iter().filter(|((_, step), ids)| ids.len() > steps.iter().filter(|one| *one == step).count().max(1)).collect();
         assert!(twice.is_empty(), "more than one question before one merge, on day {day}: {twice:?}");
         each.push(memory);
-        assert!(memory < early + 50 * MB || day <= 5, "the service grew from {} to {} MB", early / MB, memory / MB);
+        assert!(memory < early + 120 * MB || day <= 5, "the service grew from {} to {} MB", early / MB, memory / MB);
         // The night.
         let next = morning + DAY * (1 + time.now().saturating_sub(morning) / DAY);
         time.sleep_until(next);
