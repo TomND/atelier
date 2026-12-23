@@ -1,9 +1,11 @@
 //! What a new run gets: its command line ([`args`]) and its prompt, from the
 //! approved file, the todo and what the Keeper remembers.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use canvas_model::works::keeper::planner::PlanWhy;
+use canvas_model::todos::Level;
+use canvas_model::works::keeper::planner::{PlanWhy, is_unit};
 use canvas_model::works::keeper::queue::WorkItem;
 use canvas_model::works::keeper::spec::Program;
 use canvas_model::works::keeper::state::{Facts, KeeperState, Role, RunRec};
@@ -17,8 +19,11 @@ use super::spawn::{self, RunSpec};
 
 /// The largest template or file of rules.
 const MAX_TEXT: u64 = 256 << 10;
-/// Open todos that the Planner sees.
+/// Open todos that the Planner sees, and the largest list of them (bytes).
 const MAX_OPEN: usize = 200;
+const MAX_LIST: usize = 256 << 10;
+/// Goals of which it hears how many todos wait.
+const MAX_GOALS: usize = 50;
 
 /// Where a factory is.
 #[derive(Clone, Copy, Debug)]
@@ -157,24 +162,79 @@ fn plan(rec: &RunRec, state: &KeeperState, facts: &Facts) -> WorkItem {
     for why in &rec.whys {
         text += &format!("- {}\n", serde_json::to_string(why).unwrap_or_default());
     }
-    text += "\nWhat is open (a JSON object for each todo):\n";
-    for item in facts.items.iter().take(MAX_OPEN) {
-        let known = state.items.get(&item.id);
-        let of = serde_json::json!({
-            "id": item.id, "level": item.level, "title": item.title, "text": short(&item.text), "parent": item.parent, "kind": item.kind,
-            "done_when": item.done_when, "needs": item.needs, "open_steps": item.open_steps, "in_review": item.in_review,
-            "stage": known.map(|rec| rec.stage.as_str()).unwrap_or_default(), "tries": known.map_or(0, |rec| rec.tries),
-            "last": known.and_then(|rec| rec.last.as_ref()).map(|last| last.words()), "blocked": known.and_then(|rec| rec.blocked.clone()), "owner_says_not_right": item.not_right_words(),
-        });
-        text += &format!("- {of}\n");
-    }
-    if facts.items.len() > MAX_OPEN {
-        text += &format!("- and {} more\n", facts.items.len() - MAX_OPEN);
-    }
+    text += &open(rec, state, facts);
     if !state.planner.said.is_empty() {
         text += &format!("\nOf your last plan this was left out:\n{}\n", state.planner.said.iter().map(|line| format!("- {line}")).collect::<Vec<_>>().join("\n"));
     }
     WorkItem { id: "plan".into(), title: "Plan the next steps".into(), text, ..WorkItem::default() }
+}
+
+/// What is open: first the goals and requests that need a plan, with their
+/// steps, then the rest that can go on. What is on hold or waits only for the
+/// owner is a number for each goal. It says what is not in it.
+fn open(rec: &RunRec, state: &KeeperState, facts: &Facts) -> String {
+    let named: BTreeSet<&str> = rec.whys.iter().filter_map(PlanWhy::item).collect();
+    let on_hold = |item: &WorkItem| state.items.get(&item.id).is_some_and(|known| known.hold.is_some() || known.aside.is_some());
+    let for_owner = |item: &WorkItem| item.in_review || state.items.get(&item.id).is_some_and(|known| known.asked.is_some() || known.finished.is_some());
+    let needs_plan: BTreeSet<&str> = facts.items.iter().filter(|item| named.contains(item.id.as_str()) || is_unit(item) && item.open_steps == 0 && !on_hold(item) && !for_owner(item)).map(|item| item.id.as_str()).collect();
+    let mut lists: [Vec<&WorkItem>; 3] = Default::default();
+    // By goal: (on hold, for the owner).
+    let mut waits: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for item in &facts.items {
+        let of_plan = item.parent.as_deref().is_some_and(|parent| needs_plan.contains(parent)) || item.goal.as_deref().is_some_and(|goal| needs_plan.contains(goal));
+        if needs_plan.contains(item.id.as_str()) {
+            lists[0].push(item);
+        } else if on_hold(item) || for_owner(item) {
+            let of = waits.entry(item.goal.as_deref().or(item.parent.as_deref()).unwrap_or(if item.level == Level::Goal { &item.id } else { "" })).or_default();
+            if on_hold(item) { of.0 += 1 } else { of.1 += 1 }
+        } else {
+            lists[if of_plan { 1 } else { 2 }].push(item);
+        }
+    }
+    let mut text = String::from("\nWhat is open and can go on (a JSON object for each todo; first what needs a plan):\n");
+    let (mut shown, mut units, mut steps) = (0, 0, 0);
+    for item in lists.into_iter().flatten() {
+        let known = state.items.get(&item.id);
+        let line = |words: &str| {
+            let of = serde_json::json!({
+                "id": item.id, "level": item.level, "title": item.title, "text": words, "parent": item.parent, "kind": item.kind,
+                "done_when": item.done_when, "needs": item.needs, "open_steps": item.open_steps, "in_review": item.in_review,
+                "stage": known.map(|rec| rec.stage.as_str()).unwrap_or_default(), "tries": known.map_or(0, |rec| rec.tries),
+                "last": known.and_then(|rec| rec.last.as_ref()).map(|last| last.words()), "blocked": known.and_then(|rec| rec.blocked.clone()), "owner_says_not_right": item.not_right_words(),
+            });
+            format!("- {of}\n")
+        };
+        // Near the end of the room the title must be enough.
+        let line = if text.len() < MAX_LIST / 2 { line(&short(&item.text)) } else { line("(left out: no room)") };
+        if shown < MAX_OPEN && text.len() + line.len() <= MAX_LIST {
+            text += &line;
+            shown += 1;
+        } else if is_unit(item) {
+            units += 1;
+        } else {
+            steps += 1;
+        }
+    }
+    if units + steps > 0 {
+        text += &format!("- and {} more that this list has no room for: {units} goals and requests, {steps} steps\n", units + steps);
+    }
+    if !waits.is_empty() {
+        text += "\nOpen too, and not in the list, because nothing of it can go on now (do not plan it a second time):\n";
+        let over = waits.len().saturating_sub(MAX_GOALS);
+        let (mut hold, mut owner) = (0, 0);
+        for (n, (goal, (on_hold, for_owner))) in waits.into_iter().enumerate() {
+            if n >= MAX_GOALS {
+                (hold, owner) = (hold + on_hold, owner + for_owner);
+                continue;
+            }
+            let of = if goal.is_empty() { "without a goal".to_owned() } else { format!("of {goal}") };
+            text += &format!("- {of}: {on_hold} on hold, {for_owner} that wait only for the owner\n");
+        }
+        if over > 0 {
+            text += &format!("- of {over} others: {hold} on hold, {owner} that wait only for the owner\n");
+        }
+    }
+    text
 }
 
 fn short(text: &str) -> String {
@@ -188,9 +248,53 @@ fn short(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use canvas_model::works::keeper::lanes::Thing;
-    use canvas_model::works::keeper::queue::ItemRec;
+    use canvas_model::works::keeper::queue::{Hold, ItemRec};
 
     use super::*;
+
+    fn todo(id: &str, level: Level, goal: Option<&str>, text: &str) -> WorkItem {
+        WorkItem { id: id.into(), title: format!("Title {id}"), level, goal: goal.map(str::to_owned), text: text.into(), ..WorkItem::default() }
+    }
+
+    #[test]
+    fn the_planner_sees_each_goal_that_needs_a_plan_in_a_very_large_book() {
+        let mut state = KeeperState::default();
+        let mut facts = Facts::default();
+        // A thousand steps that wait stand before what needs a plan.
+        for n in 0..1_000 {
+            let id = format!("OLD{n}");
+            let mut item = todo(&id, Level::Step, Some("G1"), "old");
+            item.in_review = n >= 900;
+            facts.items.push(item);
+            state.items.insert(id, ItemRec { hold: (n < 900).then(Hold::default), ..ItemRec::default() });
+        }
+        facts.items.extend((0..300).map(|n| todo(&format!("GO{n}"), Level::Step, Some("G1"), "goes on")));
+        facts.items.push(WorkItem { open_steps: 1_300, ..todo("G1", Level::Goal, None, "large") });
+        facts.items.push(todo("G2", Level::Goal, None, "has no step"));
+        facts.items.push(todo("Q1", Level::Request, None, "is new"));
+        facts.items.push(WorkItem { open_steps: 1, ..todo("Q2", Level::Request, None, "is the reason") });
+        facts.items.push(WorkItem { parent: Some("Q2".into()), ..todo("S1", Level::Step, None, "its step") });
+        state.items.insert("Q2".into(), ItemRec { hold: Some(Hold::default()), ..ItemRec::default() });
+        let rec = RunRec { whys: vec![PlanWhy::Request("Q2".into())], ..RunRec::default() };
+        let text = plan(&rec, &state, &facts).text;
+        let at = |id: &str| text.find(&format!("\"id\":\"{id}\"")).unwrap_or_else(|| panic!("{id} is not in the list"));
+        assert!(["G2", "Q1", "Q2", "S1"].iter().all(|id| at(id) < at("GO0")), "what needs a plan is first");
+        assert!(!text.contains("OLD"), "what waits is only a number");
+        assert!(text.contains("- of G1: 900 on hold, 100 that wait only for the owner"), "{}", &text[text.len() - 600..]);
+        assert!(text.contains("- and 105 more that this list has no room for: 1 goals and requests, 104 steps"), "{}", &text[text.len() - 600..]);
+        assert_eq!(text.matches("\"id\"").count(), MAX_OPEN);
+    }
+
+    #[test]
+    fn the_list_of_the_planner_has_a_largest_size() {
+        let long = "ä".repeat(30_000);
+        let facts = Facts { items: (0..1_000).map(|n| WorkItem { done_when: vec!["it is good ".repeat(50); 4], ..todo(&format!("Q{n}"), Level::Request, None, &long) }).collect(), ..Facts::default() };
+        let text = open(&RunRec::default(), &KeeperState::default(), &facts);
+        assert!(text.len() < MAX_LIST + 1_000, "{}", text.len());
+        let shown = text.matches("\"id\"").count();
+        assert!(shown > 60 && text.contains(&format!("- and {} more", 1_000 - shown)), "{shown}");
+        assert!(text.contains("no room)"), "the title at least");
+    }
 
     #[test]
     fn a_run_that_acts_outside_has_the_commit_that_was_approved() {
