@@ -1077,7 +1077,8 @@ impl World {
                     let feature = effect.key.starts_with("ask:start:") && new.reason.contains("it is a new feature");
                     assert!(!feature || item_of(&new.todo).is_none_or(|i| !i.owner || i.by_message), "the owner asked for {} already: {}", new.todo, new.reason);
                     let Some(what) = what_of(&new.todo) else { continue };
-                    assert!(effect.key.starts_with("ask:start:") || !self.covered.contains(&what), "an approval covers it, and the person is asked: {what:?}: {}", new.reason);
+                    // (An approval of the action does not judge a new feature.)
+                    assert!(effect.key.starts_with("ask:start:") || new.reason.contains("it is a new feature") || !self.covered.contains(&what), "an approval covers it, and the person is asked: {what:?}: {}", new.reason);
                     // What the check says is not in the step's own hint: a new
                     // question names it, and that one comes once too.
                     let since = new.reason.split_once("new since your yes to the start: ").map(|(_, words)| words.to_owned()).unwrap_or_default();
