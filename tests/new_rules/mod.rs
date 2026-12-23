@@ -189,6 +189,11 @@ impl Rules {
         assert!(keys.iter().any(|key| key.starts_with("fast:")), "{keys:?}");
         self.rest();
         self.window.yes(json!({ "op": "control", "factory": self.room.key(NAME), "act": { "do": "end_live" } }));
+        // Its request is closed already: the factory's own step needs no yes for that.
+        let clean = "Clean up after the live work";
+        self.until("the clean-up", |rules| (rules.times(clean) == 1).then_some(()));
+        self.rest();
+        assert!(!self.asked.iter().any(|(kind, title)| kind != "Review" && title.contains(clean)), "{:?}", self.asked);
     }
 
     /// Without `commands` nobody sees the spaces that the first try leaves.
@@ -228,6 +233,8 @@ impl Rules {
         self.until("both features", |rules| (rules.judged.contains(own) && rules.asked_at_end(strange)).then_some(()));
         self.rest();
         assert!(!self.asked.iter().any(|(_, title)| title.contains(own)), "{:?}", self.asked);
+        // It was built already when it was known to be new: before its tests nobody is asked.
+        assert!(!self.asked.iter().any(|(_, title)| *title == format!("Start this? {strange}")), "{:?}", self.asked);
     }
 
     /// Without `mix` the repairs start first: they came first.
