@@ -293,7 +293,26 @@ pub enum CheckIs {
     Failed(String),
 }
 
+/// What the forge says of all pull requests of a step together.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PullIs {
+    /// One of them cannot be read, or nobody asked yet.
+    #[default]
+    Unknown,
+    Open,
+    /// All of them are merged: into which branch (empty: that is not known).
+    Merged(String),
+    /// Somebody closed one without a merge.
+    Closed,
+}
+
 impl Thing {
+    /// Its pull requests, for people.
+    pub fn names(&self) -> String {
+        if self.known() { self.pulls.keys().cloned().collect::<Vec<_>>().join(", ") } else { "its pull request".into() }
+    }
+
     /// Somebody can say what it is.
     pub fn known(&self) -> bool {
         !self.pulls.is_empty()

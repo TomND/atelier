@@ -8,7 +8,7 @@ use crate::works::{AskKind, BudgetMode, ControlAct, Lane, NewAsk, QueueAct};
 
 use super::{Clock, DAY, HOUR, MIN, SECOND};
 use super::budget::Sample;
-use super::lanes::{CheckIs, LaneHint, Seen, Thing};
+use super::lanes::{CheckIs, LaneHint, PullIs, Seen, Thing};
 use super::planner::PlanWhy;
 use super::queue::{ItemClass, ItemRec, NeedState, WorkItem};
 use super::sim::{Sim, good, push, sim};
@@ -2464,6 +2464,28 @@ fn a_new_commit_takes_back_only_a_question_about_work_that_acts() {
     }
 }
 
+#[test]
+fn a_yes_is_used_up_also_when_its_run_is_forgotten() {
+    let mut s = sim().no_planner().stage("build", 1).stage("polish", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.publishes = true;
+    s.wait(MIN);
+    s.answer(Some(0), "");
+    s.start();
+    s.control(ControlAct::Pause);
+    s.play_report(good());
+    s.wait(MIN);
+    assert_eq!(s.state.items["A"].stage, "polish");
+    // The list of the starts began anew while it worked, and since then so many
+    // others ended that the state does not keep it.
+    s.facts.spent.clear();
+    s.state.runs.clear();
+    s.facts.runs.clear();
+    s.control(ControlAct::Resume);
+    s.wait(MIN);
+    assert_eq!((s.active().len(), s.asks().len()), (0, 1), "one yes, one start: {:?}", s.asks());
+    assert!(last_reason(&s).contains("did the stage \"build\" with your yes"), "{}", last_reason(&s));
+}
+
 // ----- a pull request that nobody can read, and a check that comes late
 
 #[test]
@@ -2607,4 +2629,116 @@ fn after_a_lost_state_a_run_that_can_have_merged_asks_also_with_an_approval() {
     s.lose(older);
     s.wait(5 * MIN);
     assert_eq!((s.asks(), s.active().len()), (vec!["Run this again? A".to_owned()], 0), "{}", s.waits("A"));
+}
+
+// ----- what somebody does with the pull request by hand
+
+fn at_the_forge(s: &mut Sim, id: &str, is: PullIs) {
+    let item = s.item(id);
+    (item.thing, item.forge) = (Thing::default(), is);
+}
+
+#[test]
+fn a_merge_by_hand_ends_the_step_without_a_question() {
+    for with_yes in [false, true] {
+        let mut s = covered_merge();
+        if with_yes {
+            s.facts.standing.clear();
+            s.wait(MIN);
+            at_the_forge(&mut s, "A", PullIs::Unknown);
+            s.answer(Some(0), "");
+        }
+        s.wait(MIN);
+        let before = questions(&s);
+        at_the_forge(&mut s, "A", PullIs::Merged("main".into()));
+        s.wait(MIN);
+        assert_eq!((s.has("A"), questions(&s), s.state.runs.len(), s.asks().len()), (false, before, 0, 0), "{with_yes}: {}", s.waits("A"));
+        let (_, done) = s.effects_with("done:A")[0];
+        let What::Todo(ops) = done else { panic!("{done:?}") };
+        assert!(ops.iter().any(|op| matches!(op, TodoOp::Done { note: Some(note), proof, .. } if note.contains("octo/paint#5 is in main") && proof[0].target == "octo/paint#5")), "{ops:?}");
+    }
+}
+
+#[test]
+fn a_merge_by_hand_to_another_place_or_for_an_unnamed_action_is_one_question() {
+    for named in [false, true] {
+        let mut s = if named { covered_merge() } else { asked_merge() };
+        s.wait(MIN);
+        at_the_forge(&mut s, "A", PullIs::Merged("next".into()));
+        s.wait(HOUR);
+        assert_eq!((s.asks(), s.state.runs.len()), (vec!["A: its pull request is merged".to_owned()], 0), "{named}");
+        assert!(last_reason(&s).contains("to next"), "{}", last_reason(&s));
+        let ask = s.facts.asks.list.last().unwrap().clone();
+        let at = ask.new.choices.iter().position(|c| c == "It is done").unwrap() as u8;
+        s.facts.asks.answer(&ask.id, ask.rev, Some(at), "", &Actor::human(), s.clock.wall_ms).unwrap();
+        s.wait(MIN);
+        assert!(!s.has("A") && s.state.runs.is_empty(), "{}", s.waits("A"));
+    }
+}
+
+#[test]
+fn the_merge_of_its_own_run_is_no_merge_by_hand() {
+    let mut s = asked_merge();
+    s.answer(Some(0), "");
+    at_the_forge(&mut s, "A", PullIs::Merged("main".into()));
+    s.busy(5 * MIN);
+    assert_eq!((s.active().len(), questions(&s), s.has("A")), (1, 1, true));
+    s.play_report(merged());
+    s.wait(MIN);
+    assert_eq!((s.has("A"), questions(&s), s.state.runs.len()), (false, 1, 1), "{:?}", s.asks());
+}
+
+#[test]
+fn a_pull_request_that_was_closed_by_hand_is_one_question_and_ends_the_yes() {
+    for (word, planner) in [("Put aside", false), ("Build it again", false), ("Build it again", true), ("End it", false)] {
+        let mut s = asked_merge();
+        if planner {
+            s.facts.file.more.planner.agent = Some("p".into());
+        }
+        at_the_forge(&mut s, "A", PullIs::Unknown);
+        s.answer(Some(0), "");
+        s.wait(MIN);
+        at_the_forge(&mut s, "A", PullIs::Closed);
+        s.wait(3 * HOUR);
+        assert_eq!((s.asks(), questions(&s)), (vec!["A: its pull request was closed".to_owned()], 2), "{word}");
+        assert!(last_reason(&s).contains("octo/paint#5: was closed by hand") && last_reason(&s).contains("End the step, or build it again?"), "{}", last_reason(&s));
+        let ask = s.facts.asks.list.last().unwrap().clone();
+        let at = ask.new.choices.iter().position(|c| c == word).unwrap() as u8;
+        s.facts.asks.answer(&ask.id, ask.rev, Some(at), "", &Actor::human(), s.clock.wall_ms).unwrap();
+        s.wait(5 * MIN);
+        assert!(s.state.runs.values().all(|r| r.item.is_none()), "{word}: the old yes starts nothing");
+        assert!(!s.asks().iter().any(|title| title.contains("was closed")), "{word}: asked one time, {:?}", s.asks());
+        assert_eq!(s.effects_with("cancel:A").len(), usize::from(word == "End it"));
+        if planner {
+            assert!(s.state.items["A"].planning || s.state.planner.run.is_some(), "the Planner plans a new one: {}", s.waits("A"));
+        }
+    }
+}
+
+#[test]
+fn a_forge_that_nobody_can_read_is_one_alert_for_all_its_steps() {
+    let mut s = sim().no_planner().stage("build", 3).steps(["A", "B", "C"]).approve(merge());
+    s.auto = true;
+    for id in ["A", "B", "C"] {
+        s.state.items.entry(id.into()).or_default().hint.action = Some(merge());
+        s.item(id).thing = thing("c1");
+    }
+    s.wait(MIN);
+    for id in ["A", "B", "C"] {
+        at_the_forge(&mut s, id, PullIs::Unknown);
+    }
+    s.wait(55 * MIN);
+    assert!(s.effects_with("alert:forge").is_empty());
+    s.wait(HOUR);
+    let alerts = s.effects_with("alert:forge");
+    assert!(alerts.len() == 1 && matches!(&alerts[0].1, What::Alert { text, .. } if text.contains("GitHub cannot be read since") && text.contains("3 steps")), "{alerts:?}");
+    assert_eq!((questions(&s), s.active().len()), (0, 0), "{:?}", s.asks());
+    assert!(s.waits("A").contains("cannot be read now"), "{}", s.waits("A"));
+    for id in ["A", "B", "C"] {
+        (s.item(id).thing, s.item(id).forge) = (thing("c1"), PullIs::Open);
+        s.facts.passed.push((id.into(), "tests".into()));
+    }
+    s.wait(MIN);
+    assert_eq!((questions(&s), s.state.forge_since), (0, None));
+    assert!(!s.active().is_empty(), "{}", s.waits("A"));
 }
