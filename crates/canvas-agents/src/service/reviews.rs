@@ -152,6 +152,8 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
     }
     let data = &event.data;
     let text = |key: &str| data[key].as_str().unwrap_or_default().trim().to_owned();
+    // A command's own `request` is the name of its answer.
+    let request_id = || Some(text("id")).filter(|id| !id.is_empty()).unwrap_or_else(|| text("request"));
     let followed = agent(routing);
     gate(routing, event)?;
     let own = own_agent(routing, event);
@@ -322,7 +324,7 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
                 }
             }
             "done" | "dismiss" => {
-                let id = text("request");
+                let id = request_id();
                 let q = book.requests.iter().find(|q| q.id == id).cloned().ok_or_else(|| format!("no request {id:?}"))?;
                 if !wide(routing, event) && source != q.to {
                     return Err("only the review session it went to, a canvas-wide agent or you finish a request".into());
@@ -332,7 +334,7 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
                 Answer { ok: true, message: format!("Request {id} {}.", if op == "dismiss" { "dismissed" } else { "done" }), state: op.into(), data: None }
             }
             "assign" => {
-                book.assign(&text("request"), &text("review"), now)?;
+                book.assign(&request_id(), &text("review"), now)?;
                 Answer { ok: true, message: "Assigned: it goes to that review's session when it is idle.".into(), state: "assigned".into(), data: None }
             }
             "unwatch" => {

@@ -59,7 +59,7 @@ pub fn judged(book: &TodoBook, group: &str, now_ms: u64) -> Vec<WorkItem> {
 fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, open_steps: u32, place: usize, chats: Chats) -> WorkItem {
     let chain: Vec<&Todo> = std::iter::successors(Some(todo), |todo| all.get(todo.parent.as_deref()?).copied()).take(MAX_CHAIN).collect();
     let goal = chain[1..].iter().find(|above| above.level == Level::Goal).map(|goal| goal.id.clone());
-    let person = |todo: &Todo| todo.created_by.kind == ActorKind::Human;
+    let person = |todo: &Todo| todo.persons_own();
     let of = |who: &dyn Fn(&Todo) -> bool| who(todo) || chain[1..].iter().any(|above| above.level == Level::Request && who(above));
     let in_window = of(&person);
     let owner = in_window || of(&|todo| wrote(todo, chats.owners));
@@ -123,7 +123,7 @@ fn state(status: Status) -> NeedState {
 
 /// Its words come from a ticket, a chat or a program that is not the Keeper.
 fn outside(todo: &Todo) -> bool {
-    todo.origin.is_some() || todo.requested_by.as_ref().is_some_and(|by| !by.source.is_empty()) || todo.created_by.kind == ActorKind::Bot && todo.created_by != Actor::bot(KEEPER)
+    todo.by_command || todo.origin.is_some() || todo.requested_by.as_ref().is_some_and(|by| !by.source.is_empty()) || todo.created_by.kind == ActorKind::Bot && todo.created_by != Actor::bot(KEEPER)
 }
 
 /// The person wrote it in a chat: the account is one of theirs, whatever name
@@ -331,6 +331,30 @@ mod tests {
         assert_eq!(ids(NOW), std::slice::from_ref(&open));
         assert_eq!(ids(NOW + 1), [open, later]);
         assert!(items(&book, "none", NOW, &Owners::new(), &Owners::new()).is_empty());
+    }
+
+    #[test]
+    fn what_a_command_wrote_is_not_the_persons_until_they_accept_it() {
+        let mut book = book();
+        let you = Actor::human();
+        let ctx = |via| canvas_model::todos::Ctx { via, ..canvas_model::todos::Ctx::at(NOW) };
+        let add = |level| TodoOp::Add(Box::new(NewTodo { board: "PNT".into(), level: Some(level), ..new("Paint") }));
+        let request = book.apply(add(Level::Request), &you, &ctx(Via::Command { as_me: true })).unwrap().created.unwrap();
+        let step = book.apply(add(Level::Step), &you, &ctx(Via::Command { as_me: false })).unwrap().created.unwrap();
+        let below = book.apply(TodoOp::Add(Box::new(NewTodo { board: "PNT".into(), level: Some(Level::Step), parent: Some(request.clone()), ..new("Blue") })), &Actor::agent("s1", "One"), &ctx(Via::Command { as_me: false })).unwrap().created.unwrap();
+        let who = |book: &TodoBook, id: &str| {
+            let all = items(book, "g1", NOW, &Owners::new(), &Owners::new());
+            (of(&all, id).owner, of(&all, id).outside)
+        };
+        for id in [&request, &step, &below] {
+            assert_eq!(who(&book, id), (false, true), "{id}");
+        }
+        for id in [&request, &step] {
+            book.apply(TodoOp::Accept { id: id.clone(), status: None }, &you, &ctx(Via::Window)).unwrap();
+        }
+        for id in [&request, &step, &below] {
+            assert_eq!(who(&book, id), (true, false), "{id}");
+        }
     }
 
     #[test]

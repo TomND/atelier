@@ -14,6 +14,7 @@ use canvas_common::protocol::{ClientMsg, ServiceMsg};
 use canvas_core::conn::{self, ClientSession, Conn, ConnOptions, ConnTarget};
 use canvas_model::prs::DispatchState;
 use canvas_model::reviews::{MessageState, Review};
+use canvas_model::works::keeper::KEEPER;
 use serde_json::{Value, json};
 
 const EXE: &str = env!("CARGO_BIN_EXE_atelier");
@@ -293,8 +294,8 @@ fn reports_of_a_session_are_stored_as_its_skill_says() {
         let said = sandbox.does("s-own", args);
         assert!(said.contains("Report stored"), "{said}");
     }
-    let said = sandbox.does("", &["report", "publish", "--message", "Backup done", "--source", "Keeper"]);
+    let said = sandbox.does("", &["report", "publish", "--message", "Backup done", "--source", KEEPER]);
     assert!(said.contains("Report stored"), "{said}");
     let list = sandbox.does("", &["report", "list"]);
-    assert!(list.contains("Owner") && list.contains("Backup done") && !list.contains("Keeper"), "{list}");
+    assert!(list.contains("Owner") && list.contains("Backup done — from outside the canvas"), "{list}");
 }

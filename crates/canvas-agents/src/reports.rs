@@ -29,7 +29,7 @@ use canvas_model::reports::{
     self, Content, Format, KEEP_READ, KEEP_READ_DAYS, Link, MAX_BODY, MAX_UNREAD, Rejected, Report, SNAPSHOT_ITEMS, SUBMISSION_VERSION, Snapshot, Submission,
 };
 use canvas_model::reports_route::{self as route, Place, Wish, Wishes};
-use canvas_model::todos::{ActorKind, Level, TodoBook, WorkRefs};
+use canvas_model::todos::{Level, TodoBook, WorkRefs};
 use canvas_model::works::keeper::KEEPER;
 use serde::{Deserialize, Serialize};
 
@@ -98,7 +98,7 @@ impl Context {
     pub fn of(factories: BTreeMap<String, String>, book: &TodoBook) -> Context {
         let mut context = Context { factories, ..Context::default() };
         for todo in &book.todos {
-            if todo.level == Level::Request && (todo.created_by.kind == ActorKind::Human || todo.requested_by.as_ref().is_some_and(|r| !r.person.is_empty())) {
+            if todo.level == Level::Request && !todo.by_command && (todo.persons_own() || todo.requested_by.as_ref().is_some_and(|r| !r.person.is_empty())) {
                 context.asked.insert(todo.id.clone());
             }
             if let Some(session) = todo.claimed_by.as_ref().and_then(|c| c.by.session.clone())

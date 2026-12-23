@@ -470,7 +470,7 @@ impl Book {
         if let Some(existing) = self.reviews.iter().find(|r| r.pr == key && r.reviewer == h.reviewer && fnv(&r.results) == hash) {
             return Ok((existing.id.clone(), false));
         }
-        let id = new_id("rv", now, &format!("{key}{}", h.reviewer));
+        let id = new_id("rv", now, &format!("{key}{}{hash}", h.reviewer));
         for request in self.requests.iter_mut().filter(|q| q.pr == key && (q.state.active() || q.state == RequestState::Waiting)) {
             request.state = RequestState::Done;
             request.reason = "reviewed again (a new review was handed off)".into();

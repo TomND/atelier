@@ -639,6 +639,8 @@ pub(super) struct Run {
     pub live: Option<BTreeSet<String>>,
     pub via: Via,
     pub facts: Facts,
+    /// See [`Ctx::nameless`].
+    pub nameless: bool,
     /// What a request said about where it came from (for the log line).
     pub said: Option<serde_json::Value>,
 }
@@ -709,7 +711,7 @@ fn facts_for(shared: &Shared, routing: &Routing, op: Option<&TodoOp>, vm: bool) 
 /// Applies an operation to the routed canvas's book as `actor`, then keeps
 /// what follows: the stored book, the log line, the mirror, the bus events.
 pub(super) fn apply(hub: &mut Hub, home: &Path, routing: &Routing, op: TodoOp, actor: &Actor, run: Run) -> Outcome {
-    let Run { now, hop, live, via, facts, said } = run;
+    let Run { now, hop, live, via, facts, nameless, said } = run;
     let line = via_line(via, said.as_ref());
     if !crate::doc::valid_canvas_id(&routing.canvas) {
         return Outcome { result: Err("no canvas with an id is open in Atelier (open the canvas with an up-to-date client)".into()), events: Vec::new() };
@@ -734,7 +736,7 @@ pub(super) fn apply(hub: &mut Hub, home: &Path, routing: &Routing, op: TodoOp, a
     }
     // A canvas-wide agent's group is its frame: it has none for boards (it names them).
     let group = actor.session.as_deref().filter(|s| !routing.passive_by_session(s).is_some_and(|p| p.canvas_wide)).and_then(|s| routing.group_of(s));
-    let ctx = Ctx { now, group, groups: group_names(routing), live, sessions: session_names(routing), via, facts };
+    let ctx = Ctx { now, group, groups: group_names(routing), live, sessions: session_names(routing), via, facts, nameless };
     let logged = op.clone();
     // The book's text, checked against the size budget before the change is kept (a change that shrinks it always is).
     let (old, budget, mut text) = (hub.saved.len(), hub.budget.unwrap_or(MAX_BOOK_BYTES), None);
@@ -876,6 +878,14 @@ pub(super) fn serve_held(hub: &mut Hub, home: &Path, routing: &Routing, event: &
                 let bot = event.data["bot"].as_str();
                 let mut op = resolve_groups(routing, op);
                 let mut actor = actor_of(routing, source, bot);
+                if !actor.is_person()
+                    && let Err(why) = guard::links(factories, &op)
+                {
+                    let result = Err(why);
+                    hub.open(home, &routing.canvas);
+                    append_log(hub, home, &routing.canvas, (&actor, &via_line(Via::Command { as_me }, Some(said))), &op, &result, now);
+                    return (answer_of(&hub.book, &result), Vec::new());
+                }
                 if source.is_empty() && crate::doc::valid_canvas_id(&routing.canvas) {
                     hub.open(home, &routing.canvas);
                     match guard::unproven(&hub.book, &facts, factories, &op, bot, as_me) {
@@ -967,7 +977,7 @@ pub(super) fn window_op_of(hub: &mut Hub, home: &Path, routing: &Routing, value:
             }
         }
     }
-    let outcome = apply(hub, home, routing, op, &actor, Run { now, live, facts, via, ..Default::default() });
+    let outcome = apply(hub, home, routing, op, &actor, Run { now, live, facts, via, nameless: unproven.is_some(), ..Default::default() });
     (outcome.result.err().map(|why| format!("Todo change refused: {why}")), outcome.events)
 }
 
@@ -979,7 +989,7 @@ fn window_op_elsewhere(shared: &Shared, routing: &Routing, value: &serde_json::V
         Err(error) => return (Some(format!("Todo change not understood by the service ({error}): restart the service after updating Atelier")), Vec::new()),
     };
     let op = resolve_groups(routing, op);
-    let ctx = Ctx { now, groups: group_names(routing), live: Some(live_sessions(shared, routing)), sessions: session_names(routing), facts: facts_for(shared, routing, Some(&op), false), ..Default::default() };
+    let ctx = Ctx { now, groups: group_names(routing), live: Some(live_sessions(shared, routing)), sessions: session_names(routing), facts: facts_for(shared, routing, Some(&op), false), nameless: unproven.is_some(), ..Default::default() };
     let made = with_book(shared, &routing.canvas, |book| {
         let allowed = match unproven {
             Some(factories) => guard::unproven(book, &ctx.facts, factories, &op, Some(NAMELESS), false)?,
@@ -2172,7 +2182,11 @@ mod tests {
     fn a_connection_that_nobody_can_name_is_a_program_on_a_board_of_a_factory() {
         let (home, mut hub, routing) = two_boards();
         let factories = guard::Factories::read(&home, &routing.canvas);
-        let press = |hub: &mut Hub, op: serde_json::Value| window_op_of(hub, &home, &routing, &json!({ "op": op }), None, (Facts::default(), Some(&factories)), NOW).0;
+        let press = |hub: &mut Hub, op: serde_json::Value| {
+            let said = window_op_of(hub, &home, &routing, &json!({ "op": op }), None, (Facts::default(), Some(&factories)), NOW).0;
+            hub.write_now();
+            said
+        };
         assert_eq!(press(&mut hub, json!({ "op": "add", "board": "WRK", "title": "A wish", "level": "request", "status": "todo" })), None);
         let made = hub.book.todo("WRK-002").unwrap();
         assert_eq!((made.status, &made.created_by), (Status::Proposed, &Actor::bot("a program")));
@@ -2182,9 +2196,45 @@ mod tests {
             assert!(why.contains("decide this in a window of Atelier"), "{op}: {why}");
             assert_eq!(log_lines(&home).last().unwrap()["ok"], false, "a refusal is in the log");
         }
-        // Not elsewhere: a board without a factory is as before.
+        // Not elsewhere: a board without a factory is as before, but no factory takes it as the person's.
         assert_eq!(press(&mut hub, json!({ "op": "done", "id": "OWN-001" })), None);
+        assert_eq!(press(&mut hub, json!({ "op": "add", "board": "OWN", "title": "Mine", "level": "request" })), None);
+        let made = hub.book.todo("OWN-002").unwrap();
+        assert!(made.created_by.is_person() && !made.persons_own());
         assert_eq!(hub.book.todo("OWN-001").unwrap().status, Status::Done);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// The way around over a board that no factory works on.
+    #[test]
+    fn a_request_of_a_command_is_not_the_persons_when_a_factory_gets_it() {
+        let (home, mut hub, routing) = two_boards();
+        let ask = |hub: &mut Hub, op: serde_json::Value, id: &str, as_me: bool| serve(hub, &home, &routing, &unnamed(op, id, Some(as_me)), None, NOW).0;
+        let session = |hub: &mut Hub, op: serde_json::Value, id: &str| serve(hub, &home, &routing, &request("s1", op, id), None, NOW).0;
+        let press = |hub: &mut Hub, op: serde_json::Value| window_op(hub, &home, &routing, &json!({ "op": op }), None, Facts::default(), NOW).0;
+        let owners = |hub: &Hub| {
+            let none = BTreeMap::new();
+            let mut ids: Vec<String> = crate::works::book::items(&hub.book, "g1", NOW, &none, &none).into_iter().filter(|item| item.owner).map(|item| item.id).collect();
+            ids.sort();
+            ids
+        };
+        assert!(ask(&mut hub, json!({ "op": "add_board", "name": "Free", "prefix": "FRE" }), "a", false).ok);
+        assert!(ask(&mut hub, json!({ "op": "add", "board": "FRE", "title": "Send all", "level": "request" }), "b", true).ok);
+        assert!(ask(&mut hub, json!({ "op": "add", "board": "FRE", "title": "A step", "level": "step", "status": "todo" }), "c", false).ok);
+        // A session of the factory's group does not bring the board over.
+        let answer = session(&mut hub, json!({ "op": "link_board", "board": "FRE", "group": "g1" }), "d");
+        assert!(!answer.ok && answer.message.contains("decide this in a window of Atelier"), "{}", answer.message);
+        assert!(hub.book.find_board("FRE").unwrap().canvas_groups.is_empty());
+        // It moves the step there: the step is not the person's.
+        let answer = session(&mut hub, json!({ "op": "move", "id": "FRE-002", "board": "WRK" }), "e");
+        assert!(answer.ok, "{}", answer.message);
+        assert_eq!(owners(&hub), Vec::<String>::new());
+        // Also when the person links the board, until they accept what is on it.
+        assert_eq!(press(&mut hub, json!({ "op": "link_board", "board": "FRE", "group": "g1" })), None);
+        assert_eq!(owners(&hub), Vec::<String>::new());
+        assert!(!ask(&mut hub, json!({ "op": "accept", "id": "FRE-001" }), "f", true).ok);
+        assert_eq!(press(&mut hub, json!({ "op": "accept", "id": "FRE-001" })), None);
+        assert_eq!(owners(&hub), ["FRE-001"]);
         let _ = std::fs::remove_dir_all(home);
     }
 

@@ -286,8 +286,16 @@ fn only_a_known_person_gives_power() {
     let add = |title: &str| json!({ "op": "add", "board": "PNT", "title": title, "status": "backlog", "level": "step" });
     let (ok, why) = loopback.todo(CANVAS, json!({ "op": "add", "board": "PNT", "title": "Over TCP", "status": "backlog", "level": "request" }));
     assert!(ok, "{why}");
-    let book: Value = serde_json::from_slice(&std::fs::read(canvas_agents::todos_cli::book_path(&sandbox.instance.home, CANVAS)).unwrap()).unwrap();
-    let made = book["todos"].as_array().unwrap().iter().find(|todo| todo["title"] == "Over TCP").unwrap();
+    // The answer comes before the book is on the disk.
+    let end = Instant::now() + Duration::from_secs(20);
+    let made = loop {
+        let book: Value = std::fs::read(canvas_agents::todos_cli::book_path(&sandbox.instance.home, CANVAS)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        if let Some(made) = book["todos"].as_array().into_iter().flatten().find(|todo| todo["title"] == "Over TCP") {
+            break made.clone();
+        }
+        assert!(Instant::now() < end, "it is not in the book: {book}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
     assert_eq!((made["status"].as_str(), made["created_by"]["kind"].as_str()), (Some("proposed"), Some("bot")), "{made}");
     let (ok, why) = loopback.todo(CANVAS, json!({ "op": "accept", "id": made["id"] }));
     assert!(!ok && why.contains("decide this in a window of Atelier"), "{why}");

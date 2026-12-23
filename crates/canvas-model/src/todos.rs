@@ -677,6 +677,11 @@ pub struct Todo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proposal: Option<Proposal>,
     pub created_by: Actor,
+    /// A command without a session wrote or accepted it, so any program can
+    /// have: a factory does not take it as the person's until a person accepts
+    /// it in a window. No operation sets this.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub by_command: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claimed_by: Option<Claim>,
     pub created_ms: u64,
@@ -746,6 +751,12 @@ impl Todo {
     /// The session that claimed it.
     pub fn claim_session(&self) -> Option<&str> {
         self.claimed_by.as_ref().and_then(|c| c.by.session.as_deref())
+    }
+
+    /// It is the person's own for a factory: they made it, and not a command
+    /// that can be any program.
+    pub fn persons_own(&self) -> bool {
+        self.created_by.kind == ActorKind::Human && !self.by_command
     }
 
     /// An agent created it (the card's `◇`).

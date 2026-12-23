@@ -32,6 +32,9 @@ pub struct Ctx {
     pub via: Via,
     /// What the service looked up for the operation's proofs.
     pub facts: Facts,
+    /// It comes over a connection that does not say which program it is
+    /// ([`Todo::by_command`]).
+    pub nameless: bool,
 }
 
 impl Ctx {
@@ -681,7 +684,22 @@ impl TodoBook {
 
     /// One operation on this very book (a refusal may leave half of it: only for a copy).
     fn apply_here(&mut self, op: TodoOp, actor: &Actor, ctx: &Ctx) -> Result<Applied, String> {
+        // Any program can write a command, and say --as-me.
+        let program = actor.is_person() && (ctx.nameless || matches!(ctx.via, Via::Command { .. }));
+        let before: BTreeMap<String, (Todo, bool)> = if program { self.todos.iter().map(|t| (t.id.clone(), (words_of(t), t.status.open()))).collect() } else { BTreeMap::new() };
+        let accepted = match &op {
+            TodoOp::Accept { id, .. } if !program && actor.is_person() && ctx.via == Via::Window => Some(self.todo_id(id)?),
+            _ => None,
+        };
         let mut applied = self.run(op, actor, ctx)?;
+        for todo in self.todos.iter_mut().filter(|t| applied.changed.contains(&t.id)) {
+            if program {
+                // How the work goes is no word of the person: its words, and a start, are.
+                todo.by_command |= before.get(&todo.id).is_none_or(|(words, open)| *words != words_of(todo) || (!open && todo.status.open()));
+            } else if accepted.as_ref() == Some(&todo.id) {
+                todo.by_command = false;
+            }
+        }
         self.touched(&mut applied, ctx.now);
         Ok(applied)
     }
@@ -1263,6 +1281,25 @@ impl TodoBook {
         Ok(())
     }
 }
+/// What a worker takes as said by whoever wrote the todo.
+fn words_of(todo: &Todo) -> Todo {
+    Todo {
+        title: todo.title.clone(),
+        body: todo.body.clone(),
+        done_when: todo.done_when.iter().map(|line| DoneLine { text: line.text.clone(), ..Default::default() }).collect(),
+        checklist: todo.checklist.iter().map(|item| CheckItem { text: item.text.clone(), done: false }).collect(),
+        level: todo.level,
+        parent: todo.parent.clone(),
+        requested_by: todo.requested_by.clone(),
+        verdict: todo.verdict.clone(),
+        lane: todo.lane,
+        stage: todo.stage.clone(),
+        round: todo.round.clone(),
+        live: todo.live,
+        ..Default::default()
+    }
+}
+
 /// Where `TodoOp::Move` takes a todo.
 struct MoveTo {
     id: String,
@@ -1504,9 +1541,12 @@ impl TodoBook {
         match op {
             TodoOp::Accept { status: to, .. } => {
                 may(&self.todos[i], actor, ctx, Ask::Decide)?;
-                if status != Status::Proposed {
+                // A command wrote it: this makes it the person's own.
+                let of_command = self.todos[i].by_command && status.open() && ctx.via == Via::Window && !ctx.nameless;
+                if status != Status::Proposed && !of_command {
                     return Err(format!("{id} is not a proposal (it is {})", status.label().to_lowercase()));
                 }
+                let to = if of_command { Some(to.unwrap_or(status)) } else { to };
                 let to = to.unwrap_or(Status::Backlog);
                 if !to.open() {
                     return Err("an accepted todo goes to backlog, todo, in progress or in review".into());

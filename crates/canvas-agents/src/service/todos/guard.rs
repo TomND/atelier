@@ -79,6 +79,15 @@ impl Look<'_> {
     }
 }
 
+/// A session or an automation does not bring a board to a factory: what is on
+/// it was said for other work.
+pub(super) fn links(factories: &Factories, op: &TodoOp) -> Result<(), String> {
+    match op {
+        TodoOp::LinkBoard { group, unlink: false, .. } if factories.has(group.trim()) => Err("a factory works in this group, so an agent does not link a board to it: decide this in a window of Atelier".into()),
+        _ => Ok(()),
+    }
+}
+
 /// An operation of a command that names no session (`bot`: the automation that
 /// it names). `None`: no factory has to do with it, so it goes on as ever.
 /// `Some`: who does it, and the operation as it may be done. `Err`: only a
