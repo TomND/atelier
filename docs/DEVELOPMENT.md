@@ -205,6 +205,8 @@ beside the yeses of the person, and is red when one yes had two runs, or a whole
 that is known and not corrected yet stands in `FAULTS` there, with its sequence
 and owner; the month is a proof only while that list is empty. `LONG_DAYS=2 cargo
 test --test works_long thirty_days -- --ignored --nocapture` is a short look.
+After the days, `tests/new_rules/mod.rs` has one event for each rule that only the
+example `project-care` uses (`each_new_rule` runs these alone).
 
 ## 2. Code map by task
 
