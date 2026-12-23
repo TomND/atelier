@@ -114,6 +114,9 @@ struct World {
     /// What the person was asked about already: (step, what it was). A word
     /// that is no yes ends it.
     asked_about: BTreeSet<(String, String)>,
+    /// Steps that act outside and whose start was a question, and no person
+    /// said anything else of them since then: the next one names its cause.
+    start_asked: BTreeSet<String>,
     /// What an approval covered when it began: nobody is asked whether it is
     /// right. When the approval ends before the act, one question is right.
     covered: BTreeSet<(String, String)>,
@@ -257,7 +260,7 @@ fn world(seed: u64) -> World {
     let hostile = dice.chance(40);
     let away = if hostile { 400 } else { 0 };
     let full = s.facts.file.clone();
-    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), sees: BTreeSet::new(), chats: false, more: false, lines: BTreeSet::new(), lossy: false, own: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), used_up: BTreeSet::new(), told: BTreeSet::new(), list_gone: 0, used: BTreeMap::new() }
+    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), start_asked: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), sees: BTreeSet::new(), chats: false, more: false, lines: BTreeSet::new(), lossy: false, own: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), used_up: BTreeSet::new(), told: BTreeSet::new(), list_gone: 0, used: BTreeMap::new() }
 }
 
 impl World {
@@ -593,6 +596,7 @@ impl World {
                 let item = self.s.item(&some);
                 (item.in_review, item.not_right) = (false, item.in_review);
                 self.asked_about.retain(|(i, _)| *i != some);
+                self.start_asked.remove(&some);
                 self.covered.retain(|(i, _)| *i != some);
                 self.later.remove(&some);
             }
@@ -743,6 +747,7 @@ impl World {
     fn no(&mut self, item: &str) {
         self.yes.retain(|(i, _)| i != item);
         self.asked_about.retain(|(i, _)| i != item);
+        self.start_asked.remove(item);
         self.covered.retain(|(i, _)| i != item);
         self.both.retain(|(step, request, _)| step != item && request != item);
         self.later.remove(item);
@@ -785,6 +790,7 @@ impl World {
         // live time.
         self.yes.clear();
         self.asked_about.clear();
+        self.start_asked.clear();
         self.covered.clear();
         self.later.clear();
         self.both.clear();
@@ -986,6 +992,7 @@ impl World {
         }
         // What the state does not know was not asked, planned or put off.
         self.asked_about.clear();
+        self.start_asked.clear();
         self.covered.clear();
         self.no_step.clear();
         self.later.clear();
@@ -1427,7 +1434,10 @@ impl World {
             }
             if let What::Ask(new) = &effect.what {
                 let kind = new.key.split(':').nth(1).unwrap_or_default().to_owned();
-                let alone = !facts.asks.lists().iter().any(|l| l.kind == kind && new.stakes.is_empty());
+                // Whether a step that acts outside may start is asked for each
+                // of them; its own rule is below, and no number of a day.
+                let kind = if kind == "start" && state.items.get(&new.todo).is_some_and(|rec| is_hard(&rec.hint)) { MAY_ACT.to_owned() } else { kind };
+                let alone = !facts.asks.lists().iter().any(|l| l.kind == new.key.split(':').nth(1).unwrap_or_default() && new.stakes.is_empty());
                 self.questions.push((wall, kind, alone));
             }
             match &effect.what {
@@ -1445,6 +1455,13 @@ impl World {
                     if facts.asks.keepers(&new.key).is_some_and(|ask| !super::asks::is_open(ask)) {
                         // Asked and answered before the state was lost.
                         continue;
+                    }
+                    if effect.key.starts_with("ask:start:") && is_hard(&state.items[&new.todo].hint) {
+                        // One question for a step, and another one only for a
+                        // cause that it names: another commit or text, the next
+                        // stage, a run or a file that is lost.
+                        let named = CAUSES.iter().any(|cause| new.reason.contains(cause));
+                        assert!(self.start_asked.insert(new.todo.clone()) || named, "a second question about a start, and it names no cause: {:?}, {what:?}: {}", new.title, new.reason);
                     }
                     let again = (new.title.starts_with("Run this again?") || new.reason.contains("needs its own")) && self.used.keys().any(|(item, was)| (item, was) == (&what.0, &what.1));
                     let what = (what.0, format!("{since} {}", what.1));
@@ -1504,21 +1521,29 @@ impl World {
     }
 }
 
-/// So many questions in one day are too many in any of these worlds. (Of
-/// 21,600 worlds, 25 had more than 45, and the worst 54: nearly all of them ask
-/// whether a step may start.)
-const MOST_QUESTIONS: usize = 60;
+/// So many questions in one day are too many in any of these worlds, without
+/// those whether a step that acts outside may start.
+const MOST_QUESTIONS: usize = 45;
+/// The kind of a question whether a step that acts outside may start.
+const MAY_ACT: &str = "act";
+/// What such a question says when it is not the first one of its step.
+const CAUSES: [&str; 6] = ["Since the last question: ", "You said yes before. Since then", "needs its own", "already ran", "can have run already", "ran already"];
 
 /// The most questions in one day, and how many in all: with the lists, and
-/// one by one.
-fn noise(questions: &[(u64, String, bool)]) -> [usize; 4] {
+/// one by one. Then the most in one day whether a step may act, and the most of
+/// the others.
+fn noise(questions: &[(u64, String, bool)]) -> [usize; 6] {
     let day = |at: usize, alone: bool| questions[at..].iter().take_while(|q| q.0 < questions[at].0 + DAY).filter(|q| q.2 || !alone).count();
     let most = |alone| (0..questions.len()).map(|at| day(at, alone)).max().unwrap_or(0);
-    [most(true), questions.iter().filter(|q| q.2).count(), most(false), questions.len()]
+    let of = |act: bool| {
+        let times: Vec<u64> = questions.iter().filter(|q| q.2 && (q.1 == MAY_ACT) == act).map(|q| q.0).collect();
+        (0..times.len()).map(|at| times[at..].iter().take_while(|ms| **ms < times[at] + DAY).count()).max().unwrap_or(0)
+    };
+    [most(true), questions.iter().filter(|q| q.2).count(), most(false), questions.len(), of(true), of(false)]
 }
 
 /// Runs, the length of the quiet end, the questions, and the hours in all.
-fn play(seed: u64, ticks: u32, chats: bool, lossy: bool, more: bool) -> (u32, u32, [usize; 4], u64) {
+fn play(seed: u64, ticks: u32, chats: bool, lossy: bool, more: bool) -> (u32, u32, [usize; 6], u64) {
     let mut w = world(seed);
     (w.chats, w.lossy) = (chats, lossy);
     if more {
@@ -1556,12 +1581,10 @@ fn play(seed: u64, ticks: u32, chats: bool, lossy: bool, more: bool) -> (u32, u3
     // The reason can be with something that is not the owner's: show all.
     assert!(open.is_empty(), "these wait for ever (seed {seed}): {}\nall: {:?}\nthe Planner: {:?}\nbudgets: {:?}\nruns: {:?}", open.join(", "), waits(&w.s.state, &w.s.facts, &w.s.clock), w.s.state.planner, w.s.state.budgets, w.s.state.runs.iter().filter(|(_, r)| r.active()).collect::<Vec<_>>());
 
-    // These worlds are full of failures, limits and merges, and still: the
-    // worst had 54 in one day.
+    // These worlds are full of failures, limits and merges, and still:
     let asked = noise(&w.questions);
-    // (When the state or the list is lost, each step that acts asks again.)
     // Each line of the list that sounds like a hard limit is one question more.
-    assert!(asked[0] <= MOST_QUESTIONS * if lossy { 2 } else { 1 } + w.lines.len(), "{} questions in one day: {:?}", asked[0], w.questions);
+    assert!(asked[5] <= MOST_QUESTIONS + w.lines.len(), "{} questions in one day: {:?}", asked[5], w.questions.iter().filter(|q| q.1 != MAY_ACT).collect::<Vec<_>>());
     (w.starts, last, asked, w.s.clock.wall_ms.saturating_sub(super::sim::NOW) / HOUR)
 }
 
@@ -1586,7 +1609,7 @@ const FOUND: [(u64, &str); 12] = [
 fn worlds(part: u64, chats: bool, lossy: bool, more: bool) {
     let seeds: u64 = std::env::var("KEEPER_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(8).max(4);
     let (mut count, mut starts, mut longest, mut broken) = (0, 0, 0, BTreeMap::<String, Vec<u64>>::new());
-    let (mut days, mut asked, mut hours) = (Vec::new(), [0; 2], 0);
+    let (mut days, mut asked, mut hours, mut worst) = (Vec::new(), [0; 2], 0, [(0, 0); 2]);
     // One world alone: KEEPER_SEED.
     let one: Option<u64> = std::env::var("KEEPER_SEED").ok().and_then(|n| n.parse().ok());
     // Other worlds than the known ones: KEEPER_FROM.
@@ -1596,7 +1619,8 @@ fn worlds(part: u64, chats: bool, lossy: bool, more: bool) {
     for seed in all.into_iter().filter(|s| s % 4 == part) {
         count += 1;
         match std::panic::catch_unwind(|| play(seed, 300, chats, lossy, more)) {
-            Ok((some, last, [most, all, most_alone, every], time)) => {
+            Ok((some, last, [most, all, most_alone, every, act, other], time)) => {
+                worst = [worst[0].max((act, seed)), worst[1].max((other, seed))];
                 starts += some;
                 days.push((most, most_alone, seed));
                 (asked, hours) = ([asked[0] + all, asked[1] + every], hours + time);
@@ -1613,6 +1637,7 @@ fn worlds(part: u64, chats: bool, lossy: bool, more: bool) {
     println!("{count} worlds, {starts} runs, {} came back in all, the longest end took {longest} decisions", BACKS.load(std::sync::atomic::Ordering::Relaxed));
     days.sort_unstable();
     println!("questions: {asked:?} (with lists, one by one) in {} days; the middle worst day {:?}, the worst {:?}", hours / 24, days.get(days.len() / 2), days.last());
+    println!("the most in one day (number, seed): {:?} whether a step that acts may start, {:?} others", worst[0], worst[1]);
     assert!(broken.is_empty(), "the worlds with these seeds break a rule: {broken:#?}");
     assert!(starts >= count * 10, "the worlds are alive: {starts} runs");
 }
