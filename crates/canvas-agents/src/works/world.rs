@@ -50,6 +50,8 @@ const LOOKS: &str = "looks";
 
 /// A look that is younger can be of a run that `active` does not have yet.
 const LOOK_STAYS: Duration = Duration::from_secs(10 * 60);
+/// A look of this size is worth no work.
+const THIN_LOOK: u64 = 64 << 10;
 /// Keys of effects that a store remembers.
 const MAX_APPLIED: usize = 500;
 /// The largest named file that is hashed.
@@ -253,8 +255,9 @@ struct Slow {
 struct Passed {
     busy: bool,
     at: Option<Instant>,
-    /// What was asked: an answer to another question says nothing.
-    of: Vec<Wanted>,
+    /// What was asked, and the approved folders: an answer to another question
+    /// says nothing.
+    of: (Vec<Wanted>, Vec<String>),
     said: passed::Said,
 }
 
@@ -436,13 +439,14 @@ impl World {
             looks.seen.clone()
         };
         self.tell_owner(&now.file, &todos, &items, clock.wall_ms);
-        let mut forge = self.passed(passed::wanted(state, &todos));
+        let mut forge = self.passed(passed::wanted(state, &todos), if approval.is_some() { &now.file.more.folders } else { &[] });
         for item in &mut items {
             item.thing = forge.things.remove(&item.id).unwrap_or_default();
         }
         let slow = lock(&self.slow);
         Ok(Facts {
             passed: forge.passed,
+            checks: forge.checks,
             live_request: book::live_request(&todos, &items),
             judged: book::judged(&todos, &self.reg.group, clock.wall_ms),
             last_run: book::last_run(&todos, &self.reg.group),
@@ -864,14 +868,15 @@ impl World {
 
     /// What the forge said, not older than [`PASSED_OLD`]. It is asked on a
     /// thread, and only while a step waits for a check or acts on a pull request.
-    fn passed(&self, wanted: Vec<Wanted>) -> passed::Said {
+    fn passed(&self, wanted: Vec<Wanted>, folders: &[String]) -> passed::Said {
         let mut now = lock(&self.passed);
         if wanted.is_empty() {
             *now = Passed { busy: now.busy, ..Passed::default() };
             return passed::Said::default();
         }
-        let same = now.of == wanted;
-        let known = if same && now.at.is_some_and(|at| at.elapsed() < PASSED_OLD) { now.said.clone() } else { passed::Said::default() };
+        let of = (wanted, folders.to_vec());
+        let same = now.of == of;
+        let known = if now.of.1 == of.1 && now.at.is_some_and(|at| at.elapsed() < PASSED_OLD) { now.said.of(|item| now.of.0.iter().find(|one| one.item == item) == of.0.iter().find(|one| one.item == item)) } else { passed::Said::default() };
         if now.busy || same && now.at.is_some_and(|at| at.elapsed() < PASSED_EVERY) {
             return known;
         }
@@ -881,9 +886,9 @@ impl World {
         let work = move || {
             // The age counts from the question.
             let at = Instant::now();
-            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| passed::look(&folder, &wanted, |pr| outside.pull_request(pr))));
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| passed::look(&folder, &of.1, &of.0, |pr| outside.pull_request(pr))));
             let said = done.unwrap_or_else(|_| passed::Said { unknown: vec!["The checks are not known: an error in Atelier.".into()], ..passed::Said::default() });
-            *lock(&values) = Passed { busy: false, at: Some(at), of: wanted, said };
+            *lock(&values) = Passed { busy: false, at: Some(at), of, said };
         };
         if std::thread::Builder::new().name("works-passed".into()).spawn(work).is_err() {
             lock(&self.passed).busy = false;
@@ -1645,6 +1650,23 @@ pub(super) fn drop_looks(factory: &Path, active: &BTreeSet<String>) {
     }
 }
 
+/// Takes the names of all files out of the looks at runs that are over: in a
+/// large folder without git they are megabytes for each run. A run that worked at
+/// the same time can still need the rest until the next cleaning.
+pub(super) fn thin_looks(factory: &Path, active: &BTreeSet<String>) {
+    for look in spawn::entries(&factory.join(LOOKS)).unwrap_or_default() {
+        let old = std::fs::metadata(&look).is_ok_and(|meta| meta.len() > THIN_LOOK && meta.modified().is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LOOK_STAYS)));
+        if old
+            && look.file_name().is_some_and(|name| !active.contains(name.to_string_lossy().split('.').next().unwrap_or_default()))
+            && let Some(shot) = shot(&look)
+            && let Ok(text) = serde_json::to_vec(&Ok::<_, String>(shot.thin()))
+            && (text.len() as u64) < THIN_LOOK
+        {
+            let _ = canvas_sys::fs::write_private(&look, &text);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use canvas_model::works::AskKind;
@@ -1692,6 +1714,37 @@ mod tests {
         drop_looks(&temp, &BTreeSet::from(["active".to_owned()]));
         assert!(!look("over").exists() && look("active").exists());
         assert!(look("new").exists(), "it can be of a run that began after the state was read");
+    }
+
+    #[test]
+    fn a_large_look_at_a_run_that_is_over_keeps_only_the_rules() {
+        let temp = Temp::new("thin-looks");
+        let folder = temp.join("Paint app");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("GOALS.md"), "one\n").unwrap();
+        for n in 0..700 {
+            std::fs::write(folder.join(format!("{n}-{}", "x".repeat(100))), "").unwrap();
+        }
+        let whole = changes::look(&folder, &["GOALS.md".into()], None).unwrap();
+        let text = serde_json::to_vec(&Ok::<_, String>(&whole)).unwrap();
+        assert!(text.len() as u64 > THIN_LOOK, "{}", text.len());
+        let file = |id: &str| look_file(&temp.join("runs").join(id));
+        std::fs::create_dir_all(file("r1").parent().unwrap()).unwrap();
+        let old = [file("r1"), after_file(&temp.join("runs").join("r1")), file("r2")];
+        for path in old.iter().chain([&file("r3")]) {
+            std::fs::write(path, &text).unwrap();
+        }
+        for path in &old {
+            std::fs::File::options().write(true).open(path).unwrap().set_modified(SystemTime::now() - Duration::from_secs(7_200)).unwrap();
+        }
+        thin_looks(&temp, &BTreeSet::from(["r2".to_owned()]));
+        for path in &old[..2] {
+            let left = shot(path).unwrap();
+            assert!(left.rule("GOALS.md").is_some() && left.rule("GOALS.md") == whole.rule("GOALS.md") && left != whole);
+            assert!(std::fs::metadata(path).unwrap().len() < 1_000);
+        }
+        assert!(shot(&file("r2")).unwrap() == whole, "it works");
+        assert!(shot(&file("r3")).unwrap() == whole, "it can be of a run that began after the state was read");
     }
 
     /// GOALS.md changes in a shared folder while the runs r1 and r2 work.
@@ -1788,6 +1841,12 @@ mod tests {
         std::fs::write(look_file(&dir("r2")), serde_json::to_vec(&now).unwrap()).unwrap();
         assert_eq!(after().unsure_rules.len(), 1, "it was so before that run began");
         std::fs::write(look_file(&dir("r2")), first).unwrap();
+        // What is left of its looks when it is over for some time is enough.
+        for path in [look_file(&dir("r2")), after_file(&dir("r2"))] {
+            let left = shot(&path).unwrap().thin();
+            std::fs::write(&path, serde_json::to_vec(&Ok::<_, String>(left)).unwrap()).unwrap();
+        }
+        assert!(after().unsure_rules.is_empty(), "it is still known that r2 did it");
         // Or the owner saved exactly this in a window.
         report("r2", "");
         crate::works::wrote::owner_saved(&folder.join("GOALS.md"), &canvas_model::notebook::rev_of(b"two\n"));

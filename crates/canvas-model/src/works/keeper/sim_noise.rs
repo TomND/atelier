@@ -8,7 +8,7 @@ use crate::works::{AskKind, BudgetMode, ControlAct, Lane, NewAsk, QueueAct};
 
 use super::{Clock, DAY, HOUR, MIN, SECOND};
 use super::budget::Sample;
-use super::lanes::{LaneHint, Seen, Thing};
+use super::lanes::{CheckIs, LaneHint, Seen, Thing};
 use super::planner::PlanWhy;
 use super::queue::{ItemClass, ItemRec, NeedState, WorkItem};
 use super::sim::{Sim, good, push, sim};
@@ -632,6 +632,42 @@ fn a_plan_that_the_book_did_not_take_goes_out_again() {
     assert_eq!((s.state.items["R"].steps, s.state.items["R"].had_steps, s.state.steps.len()), (0, false, 0));
     assert_eq!(s.alerts(), ["1 new steps are not in the todo book (Draw): the board is locked"]);
     assert!(s.waits("R").contains("does not take its new steps"), "{}", s.waits("R"));
+}
+
+#[test]
+fn steps_for_a_closed_request_do_not_go_out_a_second_time() {
+    for (closed, wanted) in [(true, 0), (false, 1)] {
+        let mut s = sim().stage("build", 1);
+        s.unit("R", Level::Request);
+        s.tick();
+        s.auto = false;
+        s.plan(&[("Draw", "R")]);
+        if closed {
+            s.facts.items.clear();
+        }
+        let first = refuse(&mut s);
+        assert_eq!((s.effects_with(&format!("{first}:again")).len(), s.state.steps.len(), s.alerts().len()), (wanted, wanted, 0));
+    }
+}
+
+#[test]
+fn a_lost_state_does_not_make_the_second_try_of_a_plan_twice() {
+    let mut s = sim().stage("build", 1);
+    s.unit("R", Level::Request);
+    s.tick();
+    s.auto = false;
+    s.plan(&[("Draw", "R")]);
+    let older = s.state.clone();
+    let first = refuse(&mut s);
+    s.auto = true;
+    s.tick();
+    s.tick();
+    let steps = |s: &Sim| s.facts.items.iter().filter(|i| i.title == "Draw").count();
+    assert_eq!((older.waits_for(&first), steps(&s)), (true, 1));
+    // The older state sends the first key again, and the book refuses it again.
+    s.state = older;
+    s.wait(MIN);
+    assert_eq!((steps(&s), s.alerts().len()), (1, 0), "{:?}", s.facts.items);
 }
 
 #[test]
@@ -2426,4 +2462,149 @@ fn a_new_commit_takes_back_only_a_question_about_work_that_acts() {
         let open = s.facts.asks.list.iter().filter(|ask| super::asks::is_open(ask)).count();
         assert_eq!((questions(&s), open), (count, 1), "{acts}: {:?}", s.asks());
     }
+}
+
+// ----- a pull request that nobody can read, and a check that comes late
+
+#[test]
+fn a_yes_waits_while_nobody_can_read_its_pull_request() {
+    for lost in [false, true] {
+        let mut s = asked_merge();
+        s.item("A").thing = Thing::default();
+        let older = s.state.clone();
+        s.answer(Some(0), "");
+        s.wait(MIN);
+        assert_eq!((s.active().len(), questions(&s)), (0, 1), "nobody knows what would be merged");
+        assert!(s.waits("A").contains("cannot be read now"), "{}", s.waits("A"));
+        if lost {
+            // An older state hears the same answer, and still nobody can read it.
+            s.lose(older);
+            s.wait(2 * MIN);
+            assert_eq!(s.active().len(), 0, "{}", s.waits("A"));
+        }
+        // The same version: the yes counts. Another one: a new question.
+        let same = !lost;
+        s.item("A").thing = thing(if same { "c1" } else { "c2" });
+        s.wait(MIN);
+        assert_eq!(s.active().len(), usize::from(same), "{} {:?}", s.waits("A"), s.asks());
+        if !same {
+            assert_eq!(s.asks(), ["Start this? A"]);
+        }
+    }
+}
+
+/// A merge with a standing approval for exactly that, and its check is not there.
+fn covered_merge() -> Sim {
+    let mut s = sim().no_planner().stage("build", 1).step("A").approve(merge());
+    s.auto = true;
+    s.state.items.entry("A".into()).or_default().hint.action = Some(merge());
+    s.item("A").thing = thing("c1");
+    s
+}
+
+fn check_passes(s: &mut Sim) {
+    s.facts.checks.remove("A");
+    s.facts.passed.push(("A".into(), "tests".into()));
+}
+
+#[test]
+fn a_standing_approval_waits_for_a_late_check() {
+    for is in [None, Some(CheckIs::Unknown), Some(CheckIs::Pending)] {
+        for late in [0, 5 * SECOND, 59 * MIN] {
+            let mut s = covered_merge();
+            s.facts.checks.extend(is.clone().map(|is| ("A".to_owned(), is)));
+            s.wait(late);
+            assert_eq!((questions(&s), s.active().len()), (0, 0), "{is:?} {late}");
+            assert!(late == 0 || s.waits("A") == "it waits for the check \"tests\"", "{}", s.waits("A"));
+            check_passes(&mut s);
+            s.wait(MIN);
+            assert_eq!((questions(&s), s.active().len(), s.facts.standing[0].used.len()), (0, 1, 1), "{is:?} {late}: {}", s.waits("A"));
+        }
+    }
+}
+
+#[test]
+fn a_check_that_does_not_come_is_one_question_after_an_hour() {
+    for (is, says) in [(CheckIs::Unknown, "nobody could read"), (CheckIs::Pending, "did not end within 60 minutes")] {
+        let mut s = covered_merge();
+        s.facts.checks.insert("A".into(), is);
+        // A restart does not begin the hour again.
+        s.wait(30 * MIN);
+        s.restart();
+        s.wait(29 * MIN);
+        assert_eq!(questions(&s), 0);
+        s.wait(5 * MIN);
+        assert_eq!((questions(&s), s.active().len()), (1, 0));
+        assert!(last_reason(&s).contains(says) && last_reason(&s).contains("\"tests\""), "{}", last_reason(&s));
+        s.wait(3 * HOUR);
+        assert_eq!(questions(&s), 1, "one question");
+        // The check passes: the approval decides, and the question goes.
+        check_passes(&mut s);
+        s.wait(MIN);
+        assert_eq!((s.asks().len(), s.active().len(), s.facts.standing[0].used.len()), (0, 1, 1), "{:?} {}", s.asks(), s.waits("A"));
+    }
+}
+
+#[test]
+fn a_check_that_failed_asks_at_once_and_names_it() {
+    let mut s = covered_merge();
+    s.facts.checks.insert("A".into(), CheckIs::Failed("failed".into()));
+    s.wait(MIN);
+    assert_eq!((questions(&s), s.active().len()), (1, 0));
+    assert!(last_reason(&s).contains("the check \"tests\" of its standing approval failed"), "{}", last_reason(&s));
+    // It runs again: the question stays, and is no second one.
+    s.facts.checks.insert("A".into(), CheckIs::Pending);
+    s.wait(5 * MIN);
+    assert_eq!((s.asks().len(), questions(&s)), (1, 1));
+    // The question that the check takes away started nothing twice.
+    check_passes(&mut s);
+    s.wait(MIN);
+    assert_eq!((s.asks().len(), s.active().len()), (0, 1));
+}
+
+#[test]
+fn an_answer_and_a_check_in_one_moment_are_one_start() {
+    // ("Start it" is not the first choice of a first question.)
+    for (choice, starts) in [("Start it", 1), ("Not now", 0)] {
+        let mut s = covered_merge();
+        s.facts.checks.insert("A".into(), CheckIs::Failed("failed".into()));
+        s.wait(MIN);
+        let ask = s.facts.asks.list.last().unwrap().clone();
+        let at = ask.new.choices.iter().position(|c| c == choice).unwrap() as u8;
+        s.facts.asks.answer(&ask.id, ask.rev, Some(at), "", &Actor::human(), s.clock.wall_ms).unwrap();
+        check_passes(&mut s);
+        s.wait(5 * MIN);
+        assert_eq!((s.active().len(), s.state.runs.len()), (starts, starts), "{choice}: {}", s.waits("A"));
+        // The answer came first: the approval has no use of it.
+        assert_eq!((s.facts.standing[0].used.len(), questions(&s)), (0, 1), "{choice}");
+    }
+}
+
+#[test]
+fn without_an_approval_that_counts_a_late_check_asks_as_before() {
+    for how in 0..3 {
+        let mut s = covered_merge();
+        match how {
+            0 => s.facts.standing.clear(),
+            1 => s.facts.standing[0].ended_ms = Some(s.clock.wall_ms),
+            _ => s.facts.standing[0].per_day = 0,
+        }
+        s.wait(MIN);
+        assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0), "{how}");
+    }
+}
+
+#[test]
+fn after_a_lost_state_a_run_that_can_have_merged_asks_also_with_an_approval() {
+    let mut s = covered_merge();
+    s.wait(5 * SECOND);
+    let older = s.state.clone();
+    check_passes(&mut s);
+    s.wait(MIN);
+    assert_eq!(s.active().len(), 1);
+    // It ended without a word, and the state from before it comes back.
+    s.play(Outcome::Failed("the network".into()));
+    s.lose(older);
+    s.wait(5 * MIN);
+    assert_eq!((s.asks(), s.active().len()), (vec!["Run this again? A".to_owned()], 0), "{}", s.waits("A"));
 }

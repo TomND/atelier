@@ -37,6 +37,8 @@ const CPU_MS: u64 = 500;
 const STORM_MS: u64 = 15 * MIN;
 const REPEAT_MS: u64 = 4 * HOUR;
 const MAX_ENDED: usize = 50;
+/// In the second key of new steps that the book did not take.
+const AGAIN: &str = ":again:";
 const MAX_ACTS: usize = 200;
 /// Planned steps that the book did not show yet.
 const MAX_PLANNED: usize = 500;
@@ -154,6 +156,7 @@ impl<'a> Core<'a> {
         self.unsaid_places();
         self.lost_runs();
         self.things();
+        self.checks_passed();
         self.storm();
         for (id, why) in &self.f.helpers {
             self.alert(&format!("helper:{id}"), AlertKind::Wrong, why.clone());
@@ -222,13 +225,27 @@ impl<'a> Core<'a> {
         }
     }
 
+    /// The second key of steps that the book did not take the first time: they
+    /// are there, or on their way. A state that was lost, or a line that comes
+    /// back, does not make them once more.
+    fn second_key(&self, key: &str) -> Option<String> {
+        let start = format!("{key}{AGAIN}");
+        let made = self.f.items.iter().filter_map(|i| i.made_by.rsplit_once('#').map(|(key, _)| key));
+        self.s.outbox.iter().map(|e| e.key.as_str()).chain(made).find(|key| key.starts_with(&start)).map(str::to_owned)
+    }
+
     /// New steps that the todo book did not take: a plan or a finding is not
     /// forgotten. They go out one time more with a key that is new for sure;
     /// after that their parent waits for the person, who hears what is missing.
     fn refused_steps(&mut self, key: &str, what: What, why: &str) {
-        const AGAIN: &str = ":again:";
         let What::Steps { steps, .. } = &what else { return };
-        let next = (!key.contains(AGAIN)).then(|| format!("{key}{AGAIN}{}", self.s.seq));
+        // Nobody wants work for what was closed since then, but its clean-up.
+        if !key.starts_with(super::live::CLEAN_UP) && steps.iter().all(|step| !step.parent.is_empty() && self.item(&step.parent).is_none()) {
+            let start = format!("{key}#");
+            self.s.steps.retain(|made, _| !made.starts_with(&start));
+            return;
+        }
+        let next = (!key.contains(AGAIN)).then(|| self.second_key(key).unwrap_or_else(|| format!("{key}{AGAIN}{}", self.s.seq)));
         for (n, step) in steps.iter().enumerate() {
             let made = format!("{key}#{}", n + 1);
             let settings = self.s.steps.remove(&made);
@@ -822,6 +839,13 @@ impl<'a> Core<'a> {
 
     /// New todos. The settings of each stay here until the book has it.
     pub fn new_steps(&mut self, key: &str, steps: Vec<super::talk::PlannedStep>, propose: bool, by: &str) {
+        let second = self.second_key(key);
+        if let Some(second) = &second {
+            // Who waits for them waits for those.
+            let start = format!("{key}#");
+            self.s.items.values_mut().flat_map(|r| &mut r.after).filter(|a| a.starts_with(&start)).for_each(|a| *a = a.replacen(key, second, 1));
+        }
+        let key = second.as_deref().unwrap_or(key);
         if steps.is_empty() || self.f.done.contains(key) {
             return;
         }
@@ -1284,7 +1308,7 @@ pub(super) fn next_stage(facts: &Facts, item: &WorkItem, stage: &str) -> Option<
 pub(super) fn new_stage(rec: &mut ItemRec) {
     (rec.tries, rec.partial, rec.partial_all, rec.interrupted, rec.limits) = (0, 0, 0, 0, 0);
     (rec.replanned, rec.crashed_resume) = (false, false);
-    (rec.session, rec.last, rec.logged, rec.deferred, rec.unclear) = (None, None, None, None, None);
+    (rec.session, rec.last, rec.logged, rec.deferred, rec.unclear, rec.check_since) = (None, None, None, None, None, None);
 }
 
 /// Finished work begins again.

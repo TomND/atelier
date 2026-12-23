@@ -656,25 +656,44 @@ pub fn standing(dir: &Path) -> io::Result<Standing> {
 
 /// The runs in the folder of a factory, also those of which only the record is left.
 pub fn all(factory: &Path) -> io::Result<Vec<PathBuf>> {
+    match listed(factory) {
+        (runs, None) => Ok(runs),
+        (_, Some(e)) => Err(e),
+    }
+}
+
+/// [`all`] as far as it can be read, and what cannot be read of it: a stop ends
+/// what it finds.
+pub(super) fn listed(factory: &Path) -> (Vec<PathBuf>, Option<io::Error>) {
     let runs = factory.join("runs");
-    let mut found = Vec::new();
+    let (mut found, mut fault) = (Vec::new(), None);
     match std::fs::read_dir(&runs) {
         Ok(all) => {
             for entry in all {
-                let entry = entry?;
-                // The list says what it is: there can be 10,000 of them.
-                if entry.file_type().map_or(true, |kind| kind.is_dir() || !kind.is_file() && entry.path().is_dir()) {
-                    found.push(entry.path());
+                match entry {
+                    // The list says what it is: there can be 10,000 of them.
+                    Ok(entry) if entry.file_type().map_or(true, |kind| kind.is_dir() || !kind.is_file() && entry.path().is_dir()) => found.push(entry.path()),
+                    Ok(_) => {}
+                    Err(e) => fault = Some(e),
                 }
             }
         }
         Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {}
-        Err(e) => return Err(e),
+        Err(e) => fault = Some(e),
     }
-    found.extend(entries(&factory.join(LIVE))?.iter().filter(|path| path.extension().is_some_and(|e| e == "json")).filter_map(|path| Some(runs.join(path.file_stem()?))));
+    found.extend(recorded(factory).unwrap_or_else(|e| {
+        fault = Some(e);
+        Vec::new()
+    }));
     found.sort();
     found.dedup();
-    Ok(found)
+    (found, fault)
+}
+
+/// The runs that have a record: each one that works, and some that ended just now.
+pub(super) fn recorded(factory: &Path) -> io::Result<Vec<PathBuf>> {
+    let runs = factory.join("runs");
+    Ok(entries(&factory.join(LIVE))?.iter().filter(|path| path.extension().is_some_and(|e| e == "json")).filter_map(|path| Some(runs.join(path.file_stem()?))).collect())
 }
 
 /// The processes of a run that are known to run, from each file that can be

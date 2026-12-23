@@ -279,6 +279,7 @@ fn agent_run(ctx: &RunCtx, name: &str, agent: &AgentSpec, spec: &mut RunSpec) ->
         return Err(format!("The working folder {} is not there.", cwd.display()));
     }
     let dirs = more.add_folders.iter().map(|dir| approved_folder(ctx, dir).and_then(|dir| text(&dir))).collect::<Result<Vec<_>, _>>()?;
+    spec.cwd = text(&cwd)?;
     let kind = kind_of(&agent.program);
     if let Some(kind) = kind {
         known(ctx, kind, agent, more, model, effort, dirs, spec)?;
@@ -294,7 +295,6 @@ fn agent_run(ctx: &RunCtx, name: &str, agent: &AgentSpec, spec: &mut RunSpec) ->
         let words: Vec<String> = [&agent.program].into_iter().chain(&agent.args).cloned().collect();
         (spec.program, spec.args) = program_run(ctx, &words)?;
     }
-    spec.cwd = text(&cwd)?;
     if more.prompt_by == PromptBy::Stdin {
         spec.stdin = Some(spawn::PROMPT.to_owned());
     }
@@ -330,7 +330,9 @@ fn known(ctx: &RunCtx, kind: AgentKind, agent: &AgentSpec, more: &AgentMore, mod
         allow_all: !ctx.read_only,
         // The run folder: `prompt.md` and `report.json` are there.
         group_folder: Some(run.clone()),
-        headless_prompt: Some(format!("Read the file {} in the folder {run} and do what it says.", spawn::PROMPT)),
+        // Claude Code goes with a `cd` to the folder of the run, and then takes
+        // that one for its working folder, which is deleted later.
+        headless_prompt: Some(format!("Read the file {} in the folder {run} and do what it says. Your working folder is {}: only the report belongs in the other one.", spawn::PROMPT, spec.cwd)),
         env,
         ..AgentLaunch::default()
     };
@@ -390,16 +392,23 @@ fn first_folder(ctx: &RunCtx, resume: &Resume) -> Result<PathBuf, String> {
 /// Whether `folder` is, as the system sees it, in the group's folder or an
 /// entry of `folders`: a link can lead out of an allowed folder.
 fn inside(ctx: &RunCtx, folder: &Path) -> Result<(), String> {
-    let real = |path: &Path| std::fs::canonicalize(path).map_err(|e| format!("The folder {} cannot be opened: {e}", path.display()));
-    let (group, found) = (real(ctx.folder)?, real(folder)?);
-    // An entry in the group's folder can be changed for a link by a worker;
-    // the person approved only its name.
-    let listed = |name: &String| {
-        let path = ctx.folder.join(name);
-        let in_group = file::inside(name).is_ok();
-        real(&path).is_ok_and(|entry| entry == found && (!in_group || entry.starts_with(&group)))
-    };
-    if found.starts_with(&group) || ctx.file.more.folders.iter().any(listed) { Ok(()) } else { Err(format!("{} leads out of the folders that you approved, to {}.", folder.display(), found.display())) }
+    let found = real(folder)?;
+    if found.starts_with(real(ctx.folder)?) || ctx.file.more.folders.iter().any(|name| listed(ctx.folder, name).is_ok_and(|entry| entry == found)) { Ok(()) } else { Err(format!("{} leads out of the folders that you approved, to {}.", folder.display(), found.display())) }
+}
+
+fn real(path: &Path) -> Result<PathBuf, String> {
+    std::fs::canonicalize(path).map_err(|e| format!("The folder {} cannot be opened: {e}", path.display()))
+}
+
+/// The entry `name` of the approved `folders`, as the system sees it. One in the
+/// group's folder can be changed for a link by a worker; the person approved
+/// only its name.
+pub(super) fn listed(group: &Path, name: &str) -> Result<PathBuf, String> {
+    let entry = real(&group.join(name))?;
+    if file::inside(name).is_ok() && !entry.starts_with(real(group)?) {
+        return Err(format!("{name} leads out of the group's folder."));
+    }
+    Ok(entry)
 }
 
 /// A folder of the file: an entry of `folders`, or one in the group's folder.
@@ -703,6 +712,19 @@ mod tests {
             let by_stdin = t.build().unwrap();
             assert_eq!((asks(&by_stdin), by_stdin.stdin.as_deref()), (false, Some("prompt.md")), "{program}");
             assert_eq!(by_stdin.args.iter().any(|a| a == "-p"), program == "claude", "{program}");
+        }
+    }
+
+    #[test]
+    fn the_first_words_name_the_working_folder() {
+        for program in PROGRAMS.into_iter().filter(|program| *program != "program") {
+            let mut t = paint(program);
+            for asked in [None, Some("../assets".to_owned())] {
+                t.settings.folder = asked;
+                let spec = t.build().unwrap();
+                let words = spec.args.iter().find(|arg| arg.contains("prompt.md")).unwrap();
+                assert!(words.contains(&format!("Your working folder is {}:", spec.cwd)), "{program}: {words}");
+            }
         }
     }
 

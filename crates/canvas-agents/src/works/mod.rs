@@ -40,6 +40,7 @@ pub mod store;
 mod tree;
 pub mod watch;
 pub mod world;
+mod written;
 pub(crate) mod wrote;
 
 use std::collections::BTreeMap;

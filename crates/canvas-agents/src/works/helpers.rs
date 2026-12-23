@@ -148,9 +148,15 @@ pub fn run_of(home: &Path, pid: u32) -> Option<String> {
     for factory in spawn::entries(&super::root(home)).ok()?.into_iter().filter(|path| path.is_dir()) {
         let mut all = spawn::all(&factory).unwrap_or_default();
         let live: BTreeSet<PathBuf> = spawn::entries(&factory.join(spawn::LIVE)).unwrap_or_default().into_iter().collect();
-        let mut over = OVER.lock().unwrap_or_else(PoisonError::into_inner).get(&factory).cloned().unwrap_or_default();
-        over.retain(|dir| all.binary_search(dir).is_ok() && !live.contains(&spawn::record_path(dir)));
-        all.retain(|dir| !over.contains(dir));
+        if let Some(over) = OVER.lock().unwrap_or_else(PoisonError::into_inner).get_mut(&factory) {
+            let mut still = BTreeSet::new();
+            all.retain(|dir| match id_of(dir).and_then(|name| over.take(name)) {
+                Some(name) if !live.contains(&spawn::record_path(dir)) => !still.insert(name),
+                _ => true,
+            });
+            *over = still;
+        }
+        let mut over = Vec::new();
         let mut found = None;
         for dir in all {
             match spawn::live_runner(&dir) {
@@ -158,11 +164,11 @@ pub fn run_of(home: &Path, pid: u32) -> Option<String> {
                     found = Some(dir.file_name()?.to_string_lossy().into_owned());
                     break;
                 }
-                Ok(None) if dir.join(spawn::RESULT).is_file() => drop(over.insert(dir)),
+                Ok(None) if dir.join(spawn::RESULT).is_file() => over.extend(id_of(&dir).map(Box::from)),
                 _ => {}
             }
         }
-        OVER.lock().unwrap_or_else(PoisonError::into_inner).insert(factory, over);
+        OVER.lock().unwrap_or_else(PoisonError::into_inner).entry(factory).or_default().extend(over);
         if found.is_some() {
             return found;
         }
@@ -170,9 +176,13 @@ pub fn run_of(home: &Path, pid: u32) -> Option<String> {
     None
 }
 
-/// By factory, the runs that have a result and no runner any more. Each
+/// By factory, the names of the runs that have a result and no runner any more. Each
 /// connection of a window or a program asks, and there can be 10,000 of them.
-static OVER: Mutex<BTreeMap<PathBuf, BTreeSet<PathBuf>>> = Mutex::new(BTreeMap::new());
+static OVER: Mutex<BTreeMap<PathBuf, BTreeSet<Box<str>>>> = Mutex::new(BTreeMap::new());
+
+fn id_of(dir: &Path) -> Option<&str> {
+    dir.file_name()?.to_str()
+}
 
 /// Whether `pid` is a process of the run: the runner is above it, or the
 /// runner has seen it or one above it.

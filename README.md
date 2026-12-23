@@ -1532,7 +1532,7 @@ stop` it does not.
   "Run this again?" and names the run and what is known of it; you can say
   *It is done*. The first answer of a question never starts anything. With a standing
   approval it does not ask: the next run is another use, and it is told to look
-  first if the work is done. Steps that do not act outside simply run again.
+  first if the work is done; but when the files of that run are lost, you are asked. Steps that do not act outside simply run again.
   Known limits: after a damaged state, loops and the Planner run again without a
   question; a run whose claim cannot be read counts as alive until you look; of
   two lost runs of one step only the newest is named; Atelier
@@ -1558,7 +1558,13 @@ stop` it does not.
   when one of them changes, or is known only later, there is a new question.
   Right before the program starts, its runner looks again if the yes, the
   approval and the text still stand and no stop is there; a look that is older
-  than a minute is repeated.
+  than a minute is repeated. While nobody can read the pull request that a yes or an
+  approval is for, the step waits and says so.
+- **A late check**: a merge with a standing approval waits for the check that the
+  approval names, at most 60 minutes from the moment that the step is ready. Then, or at
+  once when the check failed, there is one question that names the check. When the check
+  passes while the question is open, the question goes and the approval counts; an answer
+  that you gave before that counts first.
 - **New features**: with `features: round` a finished new feature that you asked
   for yourself is no question at its end, also when it is large. It stands with
   the work to look at as "New, please look", where you can say *Not right*.
@@ -1584,6 +1590,12 @@ stop` it does not.
   (`restart: 3`) it stays off and is under "Went wrong": pause and resume the
   factory to start it again. *Stop now*, the emergency stop, a disconnect, a
   handover and the loss of the approval end it. A restart of Atelier does not.
+- **Work that is silent**: a run that shows no sign of life for `quiet` (at a stage;
+  30 minutes is the standard) ends as "no progress". Signs are its output, what its
+  agent adds to the history of its conversation, and the processor time of all
+  programs that it started. A program outside the run is not seen, such as an editor
+  that was open before or a build on a server: where an agent waits for one, set
+  `quiet` longer than the longest wait (`quiet: 2h`).
 - **Work that repeats**: a run that makes the same call with the same result 12
   times in a row (also a cycle of 2 to 4 calls), and goes on with it for a minute,
   ends as "no progress" with that line, and its step is tried again.
@@ -1675,7 +1687,8 @@ emergency stop need no service.
   factory's file believes the account that a program names.
 - `repeat_limit` sees the calls of Claude Code only. For other agent programs it sees
   what they print.
-- "Merge when the checks pass" knows only pull requests on GitHub.
+- "Merge when the checks pass" knows only pull requests on GitHub. When the agents work in
+  a repository outside the group's folder, name its folder in `folders`, or each merge asks you.
 - On Windows and macOS, a run whose helper program was named before the computer's clock
   was set back can lose that helper: it is refused, not counted as a sign of life.
 - The engine was tested with a stand-in agent, over simulated weeks. It has not done real

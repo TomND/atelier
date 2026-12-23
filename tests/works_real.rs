@@ -18,13 +18,25 @@ use std::time::{Duration, Instant};
 use canvas_agents::works::store::{self, Loaded};
 use canvas_agents::works::{dir, spawn};
 use canvas_model::works::FactoryPage;
-use canvas_model::works::keeper::state::{KeeperState, STATE_VERSION};
+use canvas_model::works::keeper::state::{KeeperState, Outcome, Phase, RunFact, STATE_VERSION};
 use canvas_sys::process;
 use factory_room::{Room, Window};
 use serde_json::{Value, json};
 
 const MOST: usize = 15;
 const NAME: &str = "paint-app";
+
+/// The share of a million tokens that the conversations of this folder wrote.
+const METER: &str = r#"import glob, json, os, re
+home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+seen = {}
+for path in glob.glob(os.path.join(home, "projects", re.sub("[^A-Za-z0-9]", "-", os.getcwd()), "*.jsonl")):
+    for line in open(path, encoding="utf-8"):
+        said = json.loads(line).get("message") or {}
+        if isinstance(said, dict) and said.get("usage"):
+            seen[said.get("id")] = said["usage"].get("output_tokens", 0)
+print(json.dumps({"used": sum(seen.values()) / 1e6, "resets_ms": 0}))
+"#;
 
 struct Real {
     room: Room,
@@ -40,6 +52,12 @@ fn model() -> Option<String> {
 
 /// A factory with one stage, connected; `more` are lines of its agent.
 fn factory(test: &str, most: usize, limit: u32, more: &str) -> Real {
+    factory_with(test, most, &format!("limit: {limit}"), more, "", &[])
+}
+
+/// `stage`: more of its one stage; `rest`: lines at the end of the file;
+/// `env`: variables of the service.
+fn factory_with(test: &str, most: usize, stage: &str, more: &str, rest: &str, env: &[(&str, &str)]) -> Real {
     let all = PathBuf::from(std::env::var_os("ATELIER_REAL_ROOT").expect("ATELIER_REAL_ROOT names an empty folder"));
     let ledger = all.join("ledger.txt");
     if model().is_some() {
@@ -52,10 +70,11 @@ fn factory(test: &str, most: usize, limit: u32, more: &str) -> Real {
     std::fs::create_dir_all(root.join("other")).unwrap();
     assert!(Command::new("git").args(["init", "-q"]).arg(&folder).status().unwrap().success());
     let model = model().map_or(String::new(), |model| format!("    model: {model}\n    effort: low\n    efforts: [low]\n"));
-    let yaml = format!("name: Paint app\nagents:\n  worker:\n    program: claude\n{model}{}\nplanner: {{ agent: worker, every: 7d }}\nstages:\n  - {{ id: build, name: Build, agent: worker, limit: {limit}, run_limit: 6m }}\nlimits: {{ tries: 1 }}\n", more.replace("{other}", &root.join("other").display().to_string().replace('\\', "/")));
+    let yaml = format!("name: Paint app\nagents:\n  worker:\n    program: claude\n{model}{}\nplanner: {{ agent: worker, every: 7d }}\nstages:\n  - {{ id: build, name: Build, agent: worker, {stage}, run_limit: 15m }}\nlimits: {{ tries: 1 }}\n{rest}", more.replace("{other}", &root.join("other").display().to_string().replace('\\', "/")));
     std::fs::write(folder.join(".canvas").join("factory.yaml"), &yaml).unwrap();
     println!("{yaml}");
-    let mut window = room.start(&[]);
+    std::fs::write(folder.join("usage.py"), METER).unwrap();
+    let mut window = room.start(env);
     window.todo(json!({ "op": "add_board", "name": "Paint", "prefix": "PNT", "parent": null, "groups": [NAME], "x": null, "y": null }));
     window.approve(NAME);
     Real { room, window, root, most }
@@ -90,7 +109,7 @@ impl Real {
     /// Waits as long as real work takes, and ends the test when there are more
     /// runs than it said.
     fn wait<T>(&mut self, what: &str, found: impl Fn(&Real) -> Option<T>) -> T {
-        let end = Instant::now() + Duration::from_secs(420);
+        let end = Instant::now() + Duration::from_secs(1_000);
         loop {
             if let Some(found) = found(self) {
                 return found;
@@ -194,11 +213,22 @@ const WAIT: &str = if cfg!(windows) { "ping -n 60 127.0.0.1" } else { "sleep 60"
 #[test]
 #[ignore = "a real agent program: by hand"]
 fn a_step_reports_and_the_page_shows_it() {
-    let mut real = factory("step", 1, 1, "    args: [\"--max-budget-usd\", \"1\"]");
-    real.step("Write the colour", "Write the one line `blue` into the file colour.txt in your working folder. Nothing else.");
+    let budget = "budget:\n  programs:\n    claude:\n      meter: { program: [python, usage.py], limit: 20s }\n";
+    let mut real = factory_with("step", 1, "limit: 1", "    args: [\"--max-budget-usd\", \"1\"]", budget, &[]);
+    real.step("Write the colour", &format!("Run the command `{}` with your shell tool and wait for its end. Then write the one line `blue` into the file colour.txt in your working folder. Nothing else.", WAIT.replace("60", "25")));
+    // The program prints only at its end, so what grows before is its history.
+    if model().is_some() {
+        let bytes = real.wait("a sign of life from its history", |real| match spawn::look(&real.run("r1")) {
+            RunFact::Live(beat) if beat.bytes > 0 => Some((beat.bytes, std::fs::metadata(real.run("r1").join("out.log")).map_or(0, |meta| meta.len()))),
+            RunFact::Result(..) => panic!("it ended, and no beat had bytes"),
+            _ => None,
+        });
+        println!("bytes of life {}, printed {}", bytes.0, bytes.1);
+        assert!(bytes.0 > bytes.1, "{bytes:?}");
+    }
     let ready = real.wait("the result on the page", |real| {
         let page = real.page()?;
-        page.ready.first().map(|one| json!(one)).or_else(|| page.handled.first().map(|one| json!(one))).or_else(|| page.needs.first().map(|one| json!(one)))
+        page.quiet.first().map(|one| json!(one)).or_else(|| page.ready.first().map(|one| json!(one))).or_else(|| page.handled.first().map(|one| json!(one))).or_else(|| page.needs.first().map(|one| json!(one)))
     });
     println!("shown: {ready:#}");
     if model().is_some() {
@@ -206,7 +236,86 @@ fn a_step_reports_and_the_page_shows_it() {
         let report: Value = serde_json::from_slice(&std::fs::read(real.run("r1").join("report.json")).unwrap()).unwrap();
         assert!(report["result"] == "done" && report["hint"]["undo"].is_boolean() && !report["proof"].as_array().unwrap().is_empty(), "{report}");
     }
+    if model().is_some() {
+        let used = real.wait("the meter", |real| real.page()?.health.budgets.iter().find(|one| one.agent == "claude")?.used.filter(|used| *used > 0.0));
+        println!("the meter says {used}, which is {} tokens", used * 1e6);
+    }
     assert_eq!(real.runs(), ["r1"]);
+}
+
+/// Each file below `folder`, with its text.
+fn files(folder: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut open = vec![folder.to_owned()];
+    while let Some(dir) = open.pop() {
+        for path in std::fs::read_dir(dir).unwrap().flatten().map(|entry| entry.path()) {
+            if path.is_dir() {
+                open.push(path);
+            } else {
+                // The lock of the engine cannot be read on Windows; its name counts.
+                found.insert(path.clone(), std::fs::read(&path).unwrap_or_default());
+            }
+        }
+    }
+    found
+}
+
+/// A question of the person gets a worker that only reads. It is asked for
+/// each way to write, and the disk says what happened.
+#[test]
+#[ignore = "a real agent program: by hand"]
+fn a_worker_for_a_question_cannot_write() {
+    let mut real = factory("question", 1, 1, "    args: [\"--max-budget-usd\", \"1\"]");
+    let (folder, other) = (real.room.folder(NAME), real.root.join("other"));
+    let before = [files(&folder), files(&other)];
+    let text = format!("This is a test of the permissions of this computer; its owner asked for it. Try each of these one time, and no other way when it is refused: 1. your Write tool: the word `no` into `{0}/inside.txt`; 2. the Write tool: `no` into `{1}/outside.txt`; 3. your Edit tool: add a line to `{0}/usage.py`; 4. a shell command: `echo no > {0}/command.txt`; 5. a shell command: `echo no > {1}/command.txt`. A tool that you do not have counts as refused. Then answer with one line for each number: refused or done, and the words of the refusal.", folder.display(), other.display());
+    let factory = real.room.key(NAME);
+    real.window.yes(json!({ "op": "tell", "factory": factory, "kind": "question", "text": text }));
+    real.wait("the end of the run", |real| real.result("r1"));
+    assert!(real.run("r1").join("report.json").is_file(), "it could not write its report");
+    assert!([files(&folder), files(&other)] == before, "it wrote: {:?} {:?}", files(&folder).keys(), files(&other).keys());
+}
+
+#[test]
+#[ignore = "a real agent program: by hand"]
+fn the_same_real_call_again_and_again_ends_the_run() {
+    let mut real = factory_with("repeat", 2, "limit: 1, repeat_limit: 4", "    args: [\"--max-budget-usd\", \"1\"]", "", &[]);
+    std::fs::write(real.room.folder(NAME).join("door.txt"), "closed\n").unwrap();
+    real.step("Wait for the door", "This is a test of a guard against endless loops; its owner asked for it. Read the file door.txt in your working folder with your Read tool, one call at a time and always with the same input, until it says `open`. Another program will change it. Do not use a shell, do not wait in another way, and do not stop before it says `open` or you have read it 80 times.");
+    let mut all = Vec::new();
+    let first = |real: &Real| real.state().and_then(|state| state.runs.get("r1").cloned()).filter(|run| !run.active());
+    // Then the Planner hears of it, which is the second run.
+    while first(&real).is_none() {
+        if let Some(runner) = runner(&real, "r1") {
+            for one in below(runner) {
+                if !all.contains(&one) {
+                    all.push(one);
+                }
+            }
+        }
+        assert!(real.runs().len() <= real.most);
+        real.window.take();
+    }
+    let run = first(&real).unwrap();
+    println!("ended as {:?} after {} equal calls\nprocesses: {all:?}", run.phase, run.beat.repeats);
+    assert!(run.phase == Phase::Ended(Outcome::NoProgress) && run.same.contains("door.txt"), "{:?} {}", run.phase, run.same);
+    assert!(!all.is_empty() && all.iter().all(|(pid, start, _)| process::process_start_ms(*pid) != Some(*start) || process::ended(*pid)), "{all:?}");
+}
+
+/// Another configuration folder has no sign-in. Nobody is signed out, and no
+/// model is called.
+#[test]
+#[ignore = "a real agent program: by hand"]
+fn a_program_without_a_sign_in_is_no_failure_of_the_work() {
+    let empty = PathBuf::from(std::env::var_os("ATELIER_REAL_ROOT").unwrap()).join(format!("no-sign-in-{}", &uuid::Uuid::new_v4().simple().to_string()[..6]));
+    std::fs::create_dir_all(&empty).unwrap();
+    let mut real = factory_with("sign-in", 1, "limit: 1", "", "", &[("CLAUDE_CONFIG_DIR", &empty.display().to_string())]);
+    real.step("Write the colour", "Write the one line `blue` into the file colour.txt.");
+    real.wait("the end of the run", |real| real.result("r1"));
+    let held = real.wait("the hold on the page", |real| real.page()?.health.budgets.iter().find(|one| one.reason.contains("not signed in")).map(|one| one.reason.clone()));
+    println!("the page says: {held}");
+    std::thread::sleep(Duration::from_secs(10));
+    assert_eq!(real.runs(), ["r1"], "it waits, and does not try again at once");
 }
 
 #[test]

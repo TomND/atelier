@@ -47,7 +47,8 @@ pub enum Phase {
 data! {
     /// Signs of life of a run; each number only grows.
     pub struct Beat {
-        /// Bytes of output.
+        /// Bytes of output, and of what its agent program adds to the history
+        /// of its conversation.
         pub bytes: u64,
         /// Processor time of its process tree.
         pub cpu_ms: u64,
@@ -371,6 +372,9 @@ data! {
         pub standing: Vec<Standing>,
         /// (item, check) that passed outside the stages.
         pub passed: Vec<(String, String)>,
+        /// By todo: how the check of its `merge_after` is that did not pass.
+        /// Nothing here: nobody knows it.
+        pub checks: BTreeMap<String, super::lanes::CheckIs>,
         /// Keys of effects that are done.
         pub done: BTreeSet<String>,
         /// Effects that can never be done, and why.

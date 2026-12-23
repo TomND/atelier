@@ -140,6 +140,18 @@ pub fn root_session_count(path: &Path) -> Option<u64> {
     open(path).ok()?.query_row("SELECT count(*) FROM session WHERE parent_id IS NULL", [], |r| r.get::<_, i64>(0)).ok().map(|n| n.max(0) as u64)
 }
 
+/// A number that changes with each event of a session or of the agents that it
+/// started; without an index for that, when the session changed.
+pub fn last_event(path: &Path, id: &str) -> Option<i64> {
+    let connection = open(path).ok()?;
+    let sql = if Schema::read(&connection).seq && has_index(&connection, "session", &["parent_id"]) {
+        "SELECT sum(seq) FROM event_sequence WHERE aggregate_id IN (SELECT ?1 UNION ALL SELECT id FROM session WHERE parent_id = ?1)"
+    } else {
+        "SELECT time_updated FROM session WHERE id = ?1"
+    };
+    connection.query_row(sql, [id], |r| r.get(0)).ok().flatten()
+}
+
 /// The session exists in the database.
 pub fn session_exists(path: &Path, id: &str) -> bool {
     open(path).is_ok_and(|c| c.query_row("SELECT 1 FROM session WHERE id = ?1", [id], |_| Ok(())).is_ok())
@@ -1133,6 +1145,26 @@ mod tests {
         assert!(history.warnings.is_empty(), "{:?}", history.warnings);
         drop((history, connection));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_last_event_is_of_the_session_and_its_agents() {
+        let mut db = Db::new();
+        db.session("ses_a", None, "A", 1);
+        db.session("ses_b", None, "B", 1);
+        db.session("ses_c", Some("ses_a"), "C", 1);
+        let last = |db: &Db| last_event(&db.path, "ses_a");
+        let mut before = last(&db);
+        for (session, new) in [("ses_a", true), ("ses_b", false), ("ses_c", true), ("ses_a", true)] {
+            db.bump(session);
+            let now = last(&db);
+            assert_eq!(now != before, new, "{session}: {before:?} {now:?}");
+            before = now;
+        }
+        assert_eq!(last_event(&db.path, "ses_x"), None);
+        db.connection.execute("DROP TABLE event_sequence", []).unwrap();
+        assert_eq!(last(&db), Some(1), "when it changed");
+        assert_eq!(last_event(Path::new("gone.db"), "ses_a"), None);
     }
 
     #[test]

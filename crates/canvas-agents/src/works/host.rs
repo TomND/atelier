@@ -114,6 +114,8 @@ struct Open {
     /// Why the facts of the last tick could not be read.
     unread: String,
     cleanup: super::retention::Schedule,
+    /// For the large looks at finished runs.
+    looks: super::retention::Schedule,
     /// What is wrong with its helper programs, for the next decision.
     helpers: BTreeMap<String, String>,
     /// A person resumed it: helpers that reached their limit start again.
@@ -232,7 +234,7 @@ impl Host {
         })?;
         let (world, state) = World::open(&self.home, reg, &self.exe, self.service.outside(reg));
         let dir = dir(&self.home, &reg.key);
-        Ok(Box::new(Open { factory: Factory::open(&dir, state, &lock.owner.id, world), status: StatusFile::new(&dir), tick: Tick::default(), unread: String::new(), cleanup: Default::default(), helpers: BTreeMap::new(), resumed: false, _lock: lock }))
+        Ok(Box::new(Open { factory: Factory::open(&dir, state, &lock.owner.id, world), status: StatusFile::new(&dir), tick: Tick::default(), unread: String::new(), cleanup: Default::default(), looks: Default::default(), helpers: BTreeMap::new(), resumed: false, _lock: lock }))
     }
 
     pub fn tick(&mut self) {
@@ -844,7 +846,7 @@ fn same_map<T>(a: &BTreeMap<String, T>, b: &BTreeMap<String, T>, same: impl Fn(&
 /// The number of a guard and the beat of a run change at each look: what the
 /// Keeper makes of them is in its state.
 fn same_facts(a: &Facts, b: &Facts) -> bool {
-    equal!(Facts, a, b, [file waits approved items judged sessions seen resources meters live_request stop acts asks standing passed done refused events last_run checklist lost_runs spent spent_seq spent_unsure], not [runs guards helpers])
+    equal!(Facts, a, b, [file waits approved items judged sessions seen resources meters live_request stop acts asks standing passed checks done refused events last_run checklist lost_runs spent spent_seq spent_unsure], not [runs guards helpers])
         && a.helpers == b.helpers
         && same_map(&a.runs, &b.runs, |x, y| matches!((x, y), (RunFact::Live(_), RunFact::Live(_))) || x == y)
         && same_map(&a.guards, &b.guards, |x, y| x.is_some() == y.is_some())
@@ -960,6 +962,10 @@ fn run_ids(text: &str) -> BTreeSet<String> {
     text.split(|c: char| !c.is_ascii_alphanumeric()).filter(run).map(str::to_owned).collect()
 }
 
+fn active_runs(state: &KeeperState) -> BTreeSet<String> {
+    state.runs.iter().filter(|(_, run)| run.active()).map(|(id, _)| id.clone()).collect()
+}
+
 fn step(home: &Path, exe: &Path, reg: &Registration, open: &mut Open, clock: &Clock) {
     let mut facts = open.factory.hands().facts(open.factory.state(), clock);
     if let Ok(facts) = &mut facts {
@@ -981,6 +987,14 @@ fn step(home: &Path, exe: &Path, reg: &Registration, open: &mut Open, clock: &Cl
         open.tick.health.push(format!("The status file cannot be written: {e}"));
     }
     help(home, exe, reg, open);
+    if open.looks.soon(clock) && open.factory.knows_its_runs() && open.unread.is_empty() {
+        let (dir, active, pass) = (open.factory.hands().dir().to_owned(), active_runs(open.factory.state()), open.looks.begin());
+        // One that does not start is tried again in 5 minutes.
+        let _ = std::thread::Builder::new().name("works-looks".into()).spawn(move || {
+            let _pass = pass;
+            let _ = catch_unwind(|| super::world::thin_looks(&dir, &active));
+        });
+    }
     if open.cleanup.due(clock) && open.factory.knows_its_runs() && open.unread.is_empty() {
         let (dir, now_ms) = (open.factory.hands().dir().to_owned(), clock.wall_ms);
         let state = open.factory.state();
@@ -993,7 +1007,7 @@ fn step(home: &Path, exe: &Path, reg: &Registration, open: &mut Open, clock: &Cl
         let ever = [ever, serde_json::to_string(&asks).unwrap_or_default()].join("\n");
         let Some(named) = named_runs(state, &asks, &facts.items, &[open.factory.stray_ids(), open.tick.health.join("\n"), proofs]) else { return };
         // The state is on the disk: what these changed is counted.
-        let active: BTreeSet<String> = state.runs.iter().filter(|(_, run)| run.active()).map(|(id, _)| id.clone()).collect();
+        let active = active_runs(state);
         let key = reg.key.clone();
         let pass = open.cleanup.begin();
         let work = move || {

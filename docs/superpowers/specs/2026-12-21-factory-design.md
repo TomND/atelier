@@ -323,6 +323,10 @@ delay the switch.
   proof, and the page says which run said it. Else the owner gets one question
   about this run. Until then the approval starts nothing more, and it stays. It ends when the report names another action or place, when the owner
   answers "It was something else", or when the owner ends it, and it says which.
+  While only the named check is missing, the step waits for it, at most 60 minutes
+  from the moment that it was ready; then, or at once when the check failed, the
+  owner gets one question that names the check. The question goes when the check
+  passes; an answer that came first counts.
 - **The owner is away:** an ask can have a time limit and a safe default that its
   author wrote. The Keeper takes it only if it is easy to undo or covered by a
   standing approval, and logs "taken by the factory", never "answered". Before a
@@ -437,7 +441,11 @@ it?" once.
   outside. A proof is the word of its runner that it did not begin, or the memory
   of the service that it did not start it. A claim that the service itself makes void
   during a recovery, because it finds nobody who has the run, proves nothing.
-  When files are lost, a person is asked:
+  A step does not act while nobody can read the pull request that its yes or its
+  approval is for. With a standing approval, a run that ended without a clear result is
+  no question when the factory knows that run and its end: the next run is another use,
+  and it is told to look first if the work is done. When files are lost, a person is
+  asked, also with a standing approval:
   one question too many is better than a second start. Known limits:
   - The state, the list of the starts and the folder of the run are lost, and
     right after that the state once more; or the whole folder of the factory goes

@@ -46,6 +46,9 @@ pub struct Fixture {
     pub title: String,
     pub author: String,
     pub head: String,
+    /// The branch it goes to; empty: `main`.
+    #[serde(default)]
+    pub base: String,
     #[serde(default)]
     pub comments: Vec<FakeComment>,
     /// (reviewer, `APPROVED` | `CHANGES_REQUESTED`).
@@ -165,7 +168,7 @@ fn gh(dir: &Path, args: &[String]) -> Result<String> {
                 })
                 .collect();
             Ok(json!({
-                "number": pr.number, "url": pr.url(), "title": f.title, "state": f.state, "isDraft": false, "headRefOid": f.head,
+                "number": pr.number, "url": pr.url(), "title": f.title, "state": f.state, "isDraft": false, "headRefOid": f.head, "baseRefName": if f.base.is_empty() { "main" } else { &f.base },
                 "reviewDecision": "", "author": { "login": f.author }, "comments": comments, "reviews": reviews, "statusCheckRollup": checks,
             })
             .to_string())

@@ -45,6 +45,11 @@ struct Worker {
     press: Option<Press>,
     spin_ms: u64,
     sleep_ms: u64,
+    /// Then works a twentieth of each second: a test beside it keeps its processor.
+    pulse_s: u64,
+    /// Then writes a line in the history of its conversation each second, as
+    /// claude does, and nothing else.
+    history_s: u64,
     /// Written to `report.json` of the run folder: an object, or a text as it is.
     report: Option<serde_json::Value>,
     /// The report of the first, second, … start as `append` counts them; the
@@ -166,6 +171,22 @@ pub fn run(text: &str, args: &[String]) -> Result<()> {
         std::hint::black_box((0..10_000u64).fold(0, u64::wrapping_add));
     }
     std::thread::sleep(Duration::from_millis(worker.sleep_ms));
+    for _ in 0..worker.pulse_s {
+        let end = Instant::now() + Duration::from_millis(50);
+        while Instant::now() < end {
+            std::hint::black_box((0..10_000u64).fold(0, u64::wrapping_add));
+        }
+        std::thread::sleep(Duration::from_millis(950));
+    }
+    if worker.history_s > 0 {
+        let id = args.windows(2).find(|two| two[0] == "--session-id").context("a conversation")?[1].as_str();
+        let dir = std::path::PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").context("CLAUDE_CONFIG_DIR is not set")?).join("projects").join("work");
+        std::fs::create_dir_all(&dir)?;
+        for _ in 0..worker.history_s {
+            writeln!(std::fs::File::options().create(true).append(true).open(dir.join(format!("{id}.jsonl")))?, "{{\"type\":\"assistant\"}}")?;
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
     if let Some(log) = &worker.play {
         crate::fake_part::play(log)?;
     }
