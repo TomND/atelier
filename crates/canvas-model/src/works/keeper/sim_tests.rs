@@ -898,6 +898,28 @@ fn only_what_no_user_sees_closes_without_a_look() {
     assert_eq!(end_of(learned, None, None), "closed");
 }
 
+/// What the page reads: the word of the last work, and a "yes" of the checker.
+#[test]
+fn an_older_no_is_not_the_word_of_the_new_work() {
+    let run = |s: &mut Sim, visible| {
+        let run = s.start();
+        s.end(&run.id, Outcome::Good, Some(Report { hint: super::lanes::LaneHint { visible, ..good().hint }, ..good() }));
+        s.tick();
+    };
+    let mut s = sim().no_planner().stage("build", 1).check("check", "build").step("A");
+    run(&mut s, Some(false));
+    run(&mut s, None);
+    assert_eq!(s.state.items["A"].hint.visible, Some(false), "only the worker says it");
+    let mut s = sim().no_planner().stage("build", 1).check("check", "build").step("A");
+    run(&mut s, Some(false));
+    run(&mut s, Some(true));
+    assert_eq!(s.state.items["A"].hint.visible, Some(true));
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.visible = Some(false);
+    run(&mut s, None);
+    assert_eq!(s.state.items["A"].hint.visible, None, "the Planner's word before the work");
+}
+
 #[test]
 fn a_push_without_an_approval_asks() {
     let mut s = sim().stage("release", 1).step("A").approve(push("origin", "main"));
