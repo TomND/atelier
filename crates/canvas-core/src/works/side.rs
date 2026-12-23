@@ -53,7 +53,8 @@ fn count(app: &App, page: &FactoryPage, screen: Screen) -> String {
         Screen::Round => mark("▷", page.rounds.iter().flat_map(|r| &r.notes).filter(|n| n.state == NoteState::Ready).count()),
         Screen::Needs => mark("◆", (page.needs_total as usize).max(page.needs.len())),
         Screen::Loops => mark("✗", page.loops.iter().filter(|l| matches!(l.state, LoopState::Missed | LoopState::Failed)).count()),
-        Screen::Queue => mark("Ⅱ", page.held_total as usize),
+        // In words: with a number behind it the sign looks like one more digit.
+        Screen::Queue if page.held_total > 0 => format!("{} on hold", page.held_total),
         _ => String::new(),
     }
 }
@@ -166,7 +167,7 @@ pub(crate) fn draw(app: &mut App, buf: &mut Buffer, area: Rect) {
             let color = match right.chars().next() {
                 Some('✗') => NEGATIVE,
                 // What is on hold asks for nothing.
-                Some('Ⅱ') => GRAY,
+                Some('0'..='9') => GRAY,
                 _ => ATTENTION,
             };
             put(buf, area.right() as i32 - 1 - text_width(right) as i32, y, right, bold(color).bg(bg), area);
