@@ -570,7 +570,7 @@ const FOLDER: u64 = 48;
 /// What `keep` of each factory says, in days (good and failed runs).
 type Keeps = &'static [(&'static str, u64, u64)];
 /// The todo bot shows the cleaning; the others keep what is usual.
-const KEEPS: Keeps = &[("software", 30, 90), ("todo-bot", 7, 14), ("notes-digest", 30, 90)];
+const KEEPS: Keeps = &[("software", 7, 14), ("todo-bot", 7, 14), ("notes-digest", 7, 14)];
 /// So many finished runs of a factory always stay, whatever their age.
 const NEWEST: usize = 20;
 
@@ -882,9 +882,11 @@ fn life(days: usize, hard: bool) {
     let days: usize = std::env::var("LONG_DAYS").ok().and_then(|days| days.parse().ok()).unwrap_or(days);
     let room = Room::new(&ALL);
     // One factory shows the cleaning; the others keep what is usual.
-    let file = room.folder("todo-bot").join(".canvas").join("factory.yaml");
+    for name in ALL {
+    let file = room.folder(name).join(".canvas").join("factory.yaml");
     let text = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, format!("{text}\nkeep: {{ runs: {}d, failed: {}d }}\n", KEEPS[1].1, KEEPS[1].2)).unwrap();
+    }
     let mut time = room.time();
     let mut window = room.start(&[]);
     let (mut folders, mut up) = (Folders::new(KEEPS), Instant::now());
