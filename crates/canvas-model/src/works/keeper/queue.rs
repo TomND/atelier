@@ -232,6 +232,9 @@ data! {
         /// The use of a standing approval that is in the log for the next run:
         /// (approval, run, effect key).
         pub logged: Option<(String, String, String)>,
+        /// Active time when it was ready for its standing approval, but the
+        /// check of that had not passed ([`super::starts::LATE_CHECK_MS`]).
+        pub check_since: Option<u64>,
         /// Every proof that it gave.
         pub proofs: Vec<Proof>,
         /// Active time when its worker was asked for what the report did not

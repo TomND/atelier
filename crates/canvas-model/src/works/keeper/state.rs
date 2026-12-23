@@ -371,6 +371,9 @@ data! {
         pub standing: Vec<Standing>,
         /// (item, check) that passed outside the stages.
         pub passed: Vec<(String, String)>,
+        /// By todo: how the check of its `merge_after` is that did not pass.
+        /// Nothing here: nobody knows it.
+        pub checks: BTreeMap<String, super::lanes::CheckIs>,
         /// Keys of effects that are done.
         pub done: BTreeSet<String>,
         /// Effects that can never be done, and why.
