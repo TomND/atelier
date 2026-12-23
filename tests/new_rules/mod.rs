@@ -1,0 +1,286 @@
+//! One event for each rule that only the example `project-care` has: with the
+//! rule taken away, the event ends in another way. It has a service of its own,
+//! after the month.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use canvas_model::works::{NeedKind, RunState};
+use serde_json::{Value, json};
+
+use crate::factory_room::{CANVAS, EXE, HOUR, MIN, Room, Time, Window};
+
+const NAME: &str = "project-care";
+/// The name that the stand-in has as a program outside the factory.
+const SERVER: &str = "paintd";
+
+struct Rules {
+    room: Room,
+    window: Window,
+    time: Time,
+    /// The titles of the questions so far, and the results with a verdict.
+    asked: BTreeSet<String>,
+    judged: BTreeSet<String>,
+}
+
+/// A program outside the factory, which ends with the test.
+struct Outside(Child);
+
+impl Drop for Outside {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+pub fn all() {
+    let room = Room::new(&[NAME]);
+    let folder = room.folder(NAME);
+    git(&folder, &["init", "-q"]);
+    git(&folder, &["add", "README.md"]);
+    git(&folder, &["-c", "user.name=A person", "-c", "user.email=person@example.com", "commit", "-q", "-m", "First"]);
+    let file = folder.join(".canvas").join("factory.yaml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("outside: [dev-server]"));
+    std::fs::write(&file, text.replace("outside: [dev-server]", &format!("outside: [{SERVER}]"))).unwrap();
+    let time = room.time();
+    let mut window = room.start(&[]);
+    window.approve(NAME);
+    let mut rules = Rules { room, window, time, asked: BTreeSet::new(), judged: BTreeSet::new() };
+    let events: [(&str, fn(&mut Rules)); 8] = [
+        ("checklist", Rules::a_line_is_done_one_time),
+        ("fast", Rules::a_small_request_needs_no_plan),
+        ("commands", Rules::a_program_sends_work_back),
+        ("limits.put_back", Rules::not_now_has_an_end),
+        ("features: round", Rules::only_a_strange_feature_asks),
+        ("mix", Rules::features_go_before_older_repairs),
+        ("limits.waiting_checks", Rules::nothing_new_while_the_tests_wait),
+        ("during_pause", Rules::one_loop_looks_in_a_pause),
+    ];
+    for (rule, event) in events {
+        let begin = Instant::now();
+        // Another hour of the limit of starts.
+        rules.time.sleep(2 * HOUR);
+        event(&mut rules);
+        rules.rest();
+        println!("    the rule {rule}: right, {} s", begin.elapsed().as_secs());
+    }
+}
+
+fn git(folder: &Path, args: &[&str]) {
+    let out = Command::new("git").arg("-C").arg(folder).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+impl Rules {
+    /// Reads what came, and answers as a person who is there.
+    fn work(&mut self) {
+        while self.window.take() {}
+        let Some(page) = self.window.page.factories.iter().find(|one| one.group == NAME).cloned() else { return };
+        for ready in page.ready {
+            if self.judged.insert(ready.title) {
+                self.window.todo(json!({ "op": "verdict", "id": ready.id, "verdict": "good" }));
+            }
+        }
+        for need in page.needs {
+            // One answer is enough: the page can still show it for a moment.
+            if !self.asked.insert(need.title.clone()) {
+                continue;
+            }
+            println!("    asked: {:?}", need.title);
+            match need.kind {
+                NeedKind::Proposal => self.window.todo(json!({ "op": "accept", "id": need.todo })),
+                NeedKind::Review => self.window.todo(json!({ "op": "verdict", "id": need.todo, "verdict": "good" })),
+                _ => {
+                    let word = ["Accept", "Start it", "Try again"].into_iter().find(|word| need.choices.iter().any(|one| one == word)).unwrap_or_else(|| panic!("no answer to {need:?}"));
+                    self.window.answer(NAME, &need, word);
+                }
+            }
+        }
+    }
+
+    #[track_caller]
+    fn until<T>(&mut self, what: &str, found: impl Fn(&Rules) -> Option<T>) -> T {
+        let end = Instant::now() + Duration::from_secs(150);
+        loop {
+            self.work();
+            if let Some(found) = found(self) {
+                return found;
+            }
+            assert!(Instant::now() < end, "timed out: {what}\nstarts: {:?}\npage: {}", self.makers(), serde_json::to_string_pretty(&self.window.page).unwrap());
+        }
+    }
+
+    /// So many real seconds go by, each one half a minute of the factory.
+    fn pass(&mut self, seconds: u64) {
+        let end = Instant::now() + Duration::from_secs(seconds);
+        while Instant::now() < end {
+            self.work();
+        }
+    }
+
+    /// Nothing runs, waits or is open.
+    fn rest(&mut self) {
+        self.until("the factory is at rest", |rules| {
+            let page = rules.window.page.factories.iter().find(|one| one.group == NAME)?;
+            (page.runs.is_empty() && page.requests.is_empty() && page.ready.is_empty() && page.needs.is_empty() && page.waits.is_empty()).then_some(())
+        });
+    }
+
+    /// The titles of the steps in the order of their starts.
+    fn makers(&self) -> Vec<String> {
+        self.room.starts().into_iter().filter(|start| start.role == "maker" && !start.words).map(|start| start.title).collect()
+    }
+
+    fn times(&self, title: &str) -> usize {
+        self.makers().iter().filter(|one| *one == title).count()
+    }
+
+    fn tell(&mut self, text: &str) {
+        self.window.tell(NAME, text);
+    }
+
+    fn lines(&self, lines: &[&str]) {
+        let file = self.room.folder(NAME).join("TODO.md");
+        let old = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(file, format!("{old}{}\n", lines.join("\n"))).unwrap();
+    }
+
+    fn todos(&self) -> Vec<Value> {
+        let book = self.room.instance.home.join("canvas-agents").join(CANVAS).join("todos").join("book.json");
+        let book: Value = std::fs::read(book).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+        book["todos"].as_array().cloned().unwrap_or_default()
+    }
+
+    /// Without `checklist` no line starts; without its memory one starts two times.
+    fn a_line_is_done_one_time(&mut self) {
+        self.lines(&["- [ ] Sharpen the icon", "- [x] An old line"]);
+        self.until("the line", |rules| (rules.times("Sharpen the icon") == 1).then_some(()));
+        self.rest();
+        let file = self.room.folder(NAME).join("TODO.md");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("- [x] Sharpen the icon"), "{text}");
+        // The line moves, and somebody takes its tick away.
+        let rest = text.replace("- [x] Sharpen the icon\n", "");
+        std::fs::write(&file, format!("- [ ] Sharpen the icon\n{rest}")).unwrap();
+        self.time.sleep(HOUR);
+        self.pass(10);
+        std::fs::write(&file, text).unwrap();
+        assert_eq!((self.times("Sharpen the icon"), self.times("An old line")), (1, 0));
+    }
+
+    /// Without `fast` the step has the key of a run of the Planner.
+    fn a_small_request_needs_no_plan(&mut self) {
+        let title = "Say hello on the first page";
+        let factory = self.room.key(NAME);
+        self.window.yes(json!({ "op": "tell", "factory": factory, "kind": "live", "text": title }));
+        self.until("the worker", |rules| (rules.times(title) == 1).then_some(()));
+        let keys: Vec<String> = self.todos().iter().filter(|todo| todo["title"] == title).filter_map(|todo| todo["made"]["key"].as_str().map(str::to_owned)).collect();
+        assert!(keys.iter().any(|key| key.starts_with("fast:")), "{keys:?}");
+        self.rest();
+        self.window.yes(json!({ "op": "control", "factory": self.room.key(NAME), "act": { "do": "end_live" } }));
+    }
+
+    /// Without `commands` nobody sees the spaces that the first try leaves.
+    fn a_program_sends_work_back(&mut self) {
+        let title = "Untidy: a line about colours";
+        self.tell(title);
+        self.until("its result", |rules| rules.judged.contains(title).then_some(()));
+        assert_eq!(self.times(title), 2);
+        assert!(self.prompt(title).contains("git diff --check"), "the worker does not know why: {}", self.prompt(title));
+    }
+
+    /// The prompt of the last run of a step.
+    fn prompt(&self, title: &str) -> String {
+        let run = self.room.starts().into_iter().rfind(|start| start.role == "maker" && !start.words && start.title == title).unwrap().run;
+        std::fs::read_to_string(canvas_agents::works::dir(&self.room.instance.home, &self.room.key(NAME)).join("runs").join(run).join("prompt.md")).unwrap()
+    }
+
+    /// The stand-in says "not now" four times. Without `put_back` that is never a failed try.
+    fn not_now_has_an_end(&mut self) {
+        let title = "Not now: wait for the paint";
+        self.tell(title);
+        let end = Instant::now() + Duration::from_secs(150);
+        while !self.judged.contains(title) {
+            assert!(Instant::now() < end, "no end after {} starts", self.times(title));
+            self.work();
+            self.time.sleep(10 * MIN);
+        }
+        assert_eq!(self.times(title), 5);
+        assert!(self.prompt(title).contains("it put the step off more than 3 times in a row"), "{}", self.prompt(title));
+    }
+
+    /// Without `features: round` the owner's own feature asks at its end too.
+    fn only_a_strange_feature_asks(&mut self) {
+        let (own, strange) = ("Feature: a page of help", "Feature: a second colour");
+        self.tell(own);
+        self.lines(&[&format!("- [ ] {strange}")]);
+        self.until("both features", |rules| (rules.judged.contains(own) && rules.asked.contains(&format!("{strange}: is this right?"))).then_some(()));
+        self.rest();
+        assert!(!self.asked.iter().any(|title| title.contains(own)), "{:?}", self.asked);
+    }
+
+    /// Without `mix` the repairs start first: they came first.
+    fn features_go_before_older_repairs(&mut self) {
+        let hold = self.room.root.join("log").join("hold");
+        std::fs::write(&hold, "").unwrap();
+        self.tell("A step that holds the only place");
+        self.until("the first step", |rules| (rules.times("A step that holds the only place") == 1).then_some(()));
+        let titles: Vec<String> = ["Repair", "Feature"].iter().flat_map(|kind| (0..4).map(move |n| format!("{kind}: the part {n}"))).collect();
+        for title in &titles {
+            self.tell(title);
+        }
+        // Each one is in the book as a step of the Planner.
+        self.until("the plans", |rules| {
+            let todos = rules.todos();
+            titles.iter().all(|title| todos.iter().any(|todo| todo["title"] == title.as_str() && todo["made"]["key"].is_string())).then_some(())
+        });
+        let before = self.makers().len();
+        std::fs::remove_file(&hold).unwrap();
+        self.until("all steps", |rules| titles.iter().all(|title| rules.times(title) >= 1).then_some(()));
+        let order = self.makers()[before..].to_vec();
+        assert!(order[..4].iter().filter(|title| title.starts_with("Feature: ")).count() >= 2, "{order:?}");
+    }
+
+    /// Without `waiting_checks` all lines of the list are built while no test can run.
+    fn nothing_new_while_the_tests_wait(&mut self) {
+        let server = self.room.root.join("bin").join(format!("{SERVER}{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(EXE, &server).unwrap();
+        let mine = json!({ "sleep_ms": 600_000 }).to_string();
+        let server = Outside(Command::new(server).args(["-p", "below"]).env("ATELIER_FAKE_COPILOT", "1").env("ATELIER_FAKE_WORKER", mine).stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap());
+        // The service looks for it from time to time.
+        self.time.sleep(5 * MIN);
+        self.pass(5);
+        let titles: Vec<String> = (0..6).map(|n| format!("The small part {n}")).collect();
+        self.lines(&titles.iter().map(|title| format!("- [ ] {title}")).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>());
+        let why = self.until("the words of the wait", |rules| rules.window.page.factories.iter().flat_map(|one| &one.waits).find(|wait| wait.why.contains("no new work")).map(|wait| wait.why.clone()));
+        println!("    {why:?}");
+        // The person's own work goes on.
+        let own = "A thing that the person needs";
+        self.tell(own);
+        self.until("the person's work", |rules| (rules.times(own) == 1).then_some(()));
+        let built = titles.iter().filter(|title| self.times(title) > 0).count();
+        assert_eq!(built, 3, "{:?}", self.makers());
+        drop(server);
+        self.until("the other lines", |rules| titles.iter().all(|title| rules.times(title) == 1).then_some(()));
+    }
+
+    /// Without `during_pause` the loop does not look, as all other work.
+    fn one_loop_looks_in_a_pause(&mut self) {
+        let factory = self.room.key(NAME);
+        self.window.yes(json!({ "op": "control", "factory": factory, "act": { "do": "pause" } }));
+        self.window.factory(NAME, "the pause", |page| (page.state == RunState::Paused).then_some(()));
+        let looked = |rules: &Rules| rules.window.page.factories.iter().flat_map(|one| &one.loops).find(|one| one.id == "look").map_or(0, |one| one.last_ms);
+        let (mut before, title) = (looked(self), "Work that waits for the end of the pause");
+        self.tell(title);
+        for _ in 0..2 {
+            self.time.sleep(HOUR + 20 * MIN);
+            before = self.until("one more look", |rules| Some(looked(rules)).filter(|at| *at > before));
+        }
+        assert_eq!(self.times(title), 0);
+        self.window.yes(json!({ "op": "control", "factory": self.room.key(NAME), "act": { "do": "resume" } }));
+        self.until("the work after the pause", |rules| rules.judged.contains(title).then_some(()));
+    }
+}

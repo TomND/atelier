@@ -9,6 +9,7 @@
 //! the output says which of the two it is.
 
 mod factory_room;
+mod new_rules;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -608,6 +609,14 @@ fn damage(room: &Room, seen: &mut Seen, day: usize) -> Option<(PathBuf, Vec<u8>)
 #[ignore = "runs for a long time: it has a job of its own"]
 fn thirty_days() {
     life(30, true);
+    new_rules::all();
+}
+
+/// Only the events of the rules, for who changes one of them.
+#[test]
+#[ignore = "runs for a long time: it has a job of its own"]
+fn each_new_rule() {
+    new_rules::all();
 }
 
 /// A real service runs for weeks. Nothing is killed or damaged, so its memory

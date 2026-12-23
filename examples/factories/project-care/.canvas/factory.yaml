@@ -1,0 +1,55 @@
+name: Project care                  # The name on the Factory page.
+
+agents:                             # How to start a worker. You approve this part.
+  worker:
+    program: claude                 # An agent program: claude, copilot or opencode.
+    model: sonnet                   # One of its models.
+
+planner:                            # A short run that makes steps of your requests.
+  agent: worker
+  prompt: .canvas/prompts/plan.md
+
+stages:                             # The way of a step, from top to bottom.
+  - id: build
+    name: Build
+    agent: worker
+    limit: 1                        # One after the other: all work in the same folder.
+    prompt: .canvas/prompts/build.md
+  - id: tests
+    name: Tests
+    checks: build                   # It checks the work of "build". A failure sends the step back.
+    commands:                       # Programs in place of an agent. They cost nothing.
+      - [git, diff, --check]        # Put the test command of your project here, as a second line.
+    uses: [dev-server]              # The tests wait while the thing below is in use.
+
+resources:                          # Things that only one can use at a time.
+  - id: dev-server
+    name: The dev server
+    outside: [dev-server]           # The name of a program. While you run it, no tests start.
+
+fast:                               # "Do it now" with a few words starts a worker at once, without a plan.
+  stage: build
+  limit: 30m                        # So long may this worker run.
+  target: 20m                       # The page tells you when it takes longer than this.
+
+checklist: TODO.md                  # Each open line "- [ ] ..." becomes a step, one time.
+
+mix: { repair: 0.3, feature: 0.7 }  # Of ten starts, three are repairs and seven are features.
+
+features: round                     # A new feature that you asked for asks nothing at its end:
+                                    # it stands with the work to look at. Features of others still ask.
+
+limits:
+  findings_share: 1                 # Lines of the list may use each place that is free.
+  tries: 3                          # After three failed tries, you are asked.
+  put_back: 3                       # A worker may say "not now" three times in a row. Once more is a failed try.
+  waiting_checks: 2                 # More finished steps than this wait for the tests: nothing new starts from the list.
+
+loops:                              # Work that comes back.
+  - id: look
+    name: Look at the repository
+    kind: watcher                   # A watcher looks and tells. It changes nothing.
+    why: A broken repository stops all work.   # Each loop needs a reason.
+    every: 1h
+    run: { program: [git, status, --short] }
+    during_pause: true              # It also looks while the factory is in a pause.

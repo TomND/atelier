@@ -1,14 +1,15 @@
 # Example factories
 
 A factory is a group on the canvas whose agents work without you. The file
-`.canvas/factory.yaml` in the folder of the group describes it. These three
-examples are small on purpose. Copy one and change it.
+`.canvas/factory.yaml` in the folder of the group describes it. These examples
+are small on purpose. Copy one and change it.
 
 | Example | What it does | What you get |
 |---|---|---|
 | [`software`](software) | Builds and reviews what you ask for, and merges after your yes | Changes in a git repository |
 | [`todo-bot`](todo-bot) | Does one request after the other, also from a text file | One result for each request |
 | [`notes-digest`](notes-digest) | Reads your notes each morning. It needs no git | One short report |
+| [`project-care`](project-care) | Looks after a small repository, also from the list `TODO.md` | Small changes that programs have checked. It shows the special settings |
 
 ## Start one
 

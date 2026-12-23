@@ -15,7 +15,8 @@ const ALL: [&str; 3] = ["software", "todo-bot", "notes-digest"];
 fn each_example_has_no_finding() {
     let room = Room::new(&[]);
     let mut wrong = Vec::new();
-    for name in ALL {
+    // The page does not offer the last one: it shows the special settings.
+    for name in ALL.into_iter().chain(["project-care"]) {
         let out = Command::new(EXE).args(["factory", "check"]).arg(example(name)).args(["--format", "json", "--home"]).arg(&room.instance.home).output().unwrap();
         let found: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{name}: {e}: {}", String::from_utf8_lossy(&out.stderr)));
         if !out.status.success() || found != json!([]) {
