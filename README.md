@@ -1306,6 +1306,16 @@ stands to the approval: `approval` (`approved`, `changed`, `error`, `never` or
 `unknown`), `changed_ms` (the last change after the approval) and `approved_ms`
 (when the version that still counts was approved; `null`: none counts).
 
+**Connect a chat**: *Tasks › 4 Sources › Connect a chat…*, then its name and the
+board for its requests. Atelier signs in to no chat: a program of yours reads it
+and hands each message over with `atelier intake add`. The chat's window shows that
+command, when the last message came and how many wait for you, makes a *Test message*
+(it always waits in the intake; decline it) and disconnects the chat. There you also
+name *your accounts* in the chat, when the board belongs to a factory. *Save accounts*
+writes them into that factory's file, and nothing else in it changes. A new account or
+mark counts after you approve the file on the Factory page (`◆ after your approval`,
+then `✓ counts`); what you take away counts no more at once.
+
 A program that reads a chat gives the exact id of the sender's account with
 `--account`. In a factory's file, `owners: { NAME: ["ID"] }` names the accounts
 of the chat NAME that are you (default: nobody; you approve a change of it). A
@@ -1318,7 +1328,8 @@ the board of the chat when it is connected, else to the board of the one factory
 whose approved file names the account. When there is none, or more than one, the
 command says so and nothing is made.
 
-To accept the messages of an account without a click, write
+To accept the messages of an account without a click, choose *accept at once* for it
+in the chat's window, or write
 `owners: { NAME: [{ id: "ID", accept: at-once }] }` and approve the file. Money,
 publishing, deletion, rights, rules, changed decisions and large work still ask
 you. The limit: a program on this computer with your rights can pretend to be
@@ -1330,9 +1341,11 @@ without tools suggests a goal or a duplicate; its runs use your agent program).
 Connecting, using and the switches are yours, in a window; no command does them.
 
 Limits: GitHub issues are the only ticket list. The list shows the newest 100 open
-tickets (it says when there are more) and every ticket that a request uses. The
-labels of a ticket are not shown. A window cannot connect a chat: name the board
-with `--board`, or the account in a factory's file.
+tickets (it says when there are more) and every ticket that a request uses, each with
+its first labels. A ticket that was deleted there leaves the list at *Check now*, else
+within a day; one that a request uses stays, as missing. A new name of the repository
+is taken over. The state of a chat says when the last message came, not whether the
+program that reads it runs.
 
 ## Factories
 

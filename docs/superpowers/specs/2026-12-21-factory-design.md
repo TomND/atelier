@@ -24,17 +24,19 @@ limits below. This is the only current version. The plans are in
   list of commands, a checklist as a source, retention by kind, metrics. Folders of runs
   go after 30 days.
 - No window can: disconnect a factory, choose a budget mode, claim a resource, end live
-  mode, change the queue (also release a hold), or connect a chat. The service knows the
-  first five.
+  mode, or change the queue (also release a hold). The service knows them.
 - *Question* and *Rule* of "Tell the factory" become a request like a task.
 - `brief.send` and `limits.archive_days` are read and do nothing (14 days are fixed).
-- The Sources screen shows the newest 100 open tickets and no labels.
+- The Sources screen shows the newest 100 open tickets.
+- Atelier reads no chat itself: a program of the owner hands the messages over. The
+  window of a chat cannot see whether that program runs.
 
 **Known faults**
 - The simulated month on Linux once asked "is this right?" for five merges that had their
   yes (`thirty_days`, run 51228012540). The cause is not known yet.
 - On Windows and macOS, a helper of a run can be refused after the clock was set back.
-- A deleted ticket that no request uses can stay "open" for up to a day.
+- A deleted ticket that no request uses can stay "open" for up to a day, or until
+  *Check now*.
 - Speed: the differences that were accepted are in plan 6, task 4.
 
 ## 1. Intent
