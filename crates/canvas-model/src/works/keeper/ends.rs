@@ -612,6 +612,9 @@ impl<'a> Core<'a> {
         let next = next_stage(facts, todo, stage);
         let (in_request, open_request, was_shown) = (self.in_request(todo), self.request_of(todo).is_some(), self.was_shown(todo));
         let Some(rec) = self.s.items.get_mut(item) else { return };
+        if checker.is_some_and(|c| c.visible == Some(true)) {
+            rec.hint.visible = Some(true);
+        }
         if let Some(next) = next {
             rec.stage = next;
             new_stage(rec);
