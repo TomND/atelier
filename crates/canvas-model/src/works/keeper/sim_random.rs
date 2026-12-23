@@ -1715,6 +1715,8 @@ impl World {
                 let too_many = super::talk::too_many(&report.steps, file.more.planner.steps as usize);
                 let planned: BTreeSet<&str> = run.whys.iter().filter(|w| matches!(w, super::planner::PlanWhy::Request(_))).filter_map(|w| w.item()).collect();
                 let others: BTreeSet<&str> = run.whys.iter().filter_map(|w| w.item()).filter(|id| !planned.contains(id) && too_many.contains(*id)).collect();
+                // (The step that cleans up after live work is no part of a plan.)
+                let coming = |request: &str| state.outbox.iter().any(|e| !e.key.starts_with(super::live::CLEAN_UP) && matches!(&e.what, What::Steps { steps, .. } if steps.iter().any(|s| s.parent == request)));
                 for request in planned.into_iter().chain(others) {
                     let none = !coming(request) && item_of(request).is_some_and(|i| i.open_steps == 0);
                     let asks = state.items.get(request).and_then(|r| r.asked.as_ref()).is_some_and(|key| key.starts_with("ask:empty:"));
