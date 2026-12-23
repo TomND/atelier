@@ -1604,9 +1604,10 @@ fn a_yes_that_a_person_takes_back_is_no_yes() {
     s.control(ControlAct::Pause);
     s.answer(Some(0), "");
     s.tick();
-    let (id, rev) = s.facts.asks.list.last().map(|a| (a.id.clone(), a.rev)).unwrap();
+    let id = s.facts.asks.list.last().unwrap().id.clone();
     s.facts.asks.reopen(&id, &crate::todos::Actor::human()).unwrap();
-    s.facts.asks.answer(&id, rev + 1, Some(1), "", &crate::todos::Actor::human(), s.clock.wall_ms).unwrap();
+    let rev = s.facts.asks.get(&id).unwrap().rev;
+    s.facts.asks.answer(&id, rev, super::sim::place(&s.facts.asks.get(&id).unwrap().new.clone(), Some(1)), "", &crate::todos::Actor::human(), s.clock.wall_ms).unwrap();
     s.control(ControlAct::Resume);
     s.wait(MIN);
     assert_eq!((s.asks().len(), s.active().len()), (0, 0));
@@ -1714,10 +1715,12 @@ fn yes_and_running() -> (Sim, String) {
 /// The person takes the last yes back, and perhaps says something else at once.
 fn take_back(s: &mut Sim, then: Option<u8>) {
     let ask = s.facts.asks.list.iter().rfind(|a| a.answer.is_some()).unwrap();
-    let (id, rev) = (ask.id.clone(), ask.rev);
+    let id = ask.id.clone();
     s.facts.asks.reopen(&id, &crate::todos::Actor::human()).unwrap();
     if then.is_some() {
-        s.facts.asks.answer(&id, rev + 1, then, "", &crate::todos::Actor::human(), s.clock.wall_ms).unwrap();
+        let rev = s.facts.asks.get(&id).unwrap().rev;
+        let then = super::sim::place(&s.facts.asks.get(&id).unwrap().new, then);
+        s.facts.asks.answer(&id, rev, then, "", &crate::todos::Actor::human(), s.clock.wall_ms).unwrap();
     }
 }
 
@@ -1726,7 +1729,7 @@ fn the_last_word_before_the_start_stops_the_start() {
     for (then, crash) in [(None, false), (Some(1), false), (Some(2), false), (None, true), (Some(1), true), (Some(2), true)] {
         let mut s = about_money();
         let ask = s.facts.asks.list[0].clone();
-        s.facts.asks.answer(&ask.id, ask.rev, Some(0), "", &crate::todos::Actor::human(), s.clock.wall_ms).unwrap();
+        s.facts.asks.answer(&ask.id, ask.rev, super::sim::place(&ask.new, Some(0)), "", &crate::todos::Actor::human(), s.clock.wall_ms).unwrap();
         if crash {
             // The start is in the state, and the service falls before it acts.
             let (state, actions) = super::decide::decide(&s.state, &s.facts, &s.clock);
@@ -1919,5 +1922,46 @@ fn words_of_a_person_end_an_earlier_yes() {
     assert_eq!(s.asks(), ["A is blocked"]);
     s.answer(None, "stop, do not pay");
     s.wait(MIN);
-    assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
+    assert_eq!((s.asks(), s.active().len()), (vec!["Run this again? A".to_owned()], 0));
+}
+
+#[test]
+fn a_program_stage_uses_no_agent_and_no_budget() {
+    let mut s = sim().stage("build", 1).check("tests", "build").step("A");
+    s.facts.file.base.stages[1].agent.clear();
+    s.stage_more("tests").commands = vec![super::spec::Program { program: vec!["cargo".into(), "test".into()], limit_ms: 0 }];
+    s.play(Outcome::Good);
+    // The agent program rests: its limit is no matter for the commands.
+    s.state.budgets.entry("claude".into()).or_default().hit(&Fault::Limit { resets_ms: Some(s.clock.wall_ms + 5 * HOUR) }, &s.clock);
+    let run = s.start();
+    assert_eq!((run.role, run.stage.as_str(), run.program.as_str(), run.agent.as_str()), (Role::Checker, "tests", "", ""));
+    // The commands fail: the work goes back to its maker, with their words.
+    s.end(&run.id, Outcome::Good, Some(Report { result: Word::Done, verdict: Some(false), line: "the command 1 of 1 ended with 1".into(), ..Report::default() }));
+    s.tick();
+    assert_eq!((s.state.items["A"].stage.as_str(), s.state.items["A"].tries), ("build", 1));
+    // Without approved commands nothing runs there, and it says so.
+    s.at_stage("A", "tests");
+    s.stage_more("tests").commands.clear();
+    s.state.budgets.clear();
+    s.tick();
+    assert_eq!(s.waits("A"), "what its stage runs is not approved");
+}
+
+#[test]
+fn only_a_marked_watcher_runs_in_a_pause() {
+    let begin = |pause: fn(&mut Sim)| {
+        let mut s = sim().stage("build", 1).no_planner().step("A");
+        pause(&mut s);
+        for id in ["alive", "other"] {
+            s.add_loop(id, Some(HOUR));
+        }
+        s.loop_more("alive").during_pause = true;
+        s.wait(MIN);
+        s.active().iter().map(|id| s.state.runs[id].loop_id.clone().unwrap_or_default()).collect::<Vec<_>>()
+    };
+    assert_eq!(begin(|s| s.control(ControlAct::Pause)), ["alive"]);
+    assert_eq!(begin(|s| s.facts.stop = Stop::Pause), ["alive"]);
+    assert!(begin(|s| s.control(ControlAct::StopNow)).is_empty());
+    assert!(begin(|s| s.facts.stop = Stop::Now).is_empty());
+    assert!(begin(|s| s.state.emergency = true).is_empty());
 }

@@ -12,6 +12,7 @@ use canvas_model::works::keeper::asks::{AskList, Asks};
 use canvas_model::works::keeper::budget::{Fault, Places, ProgramBudget, SAMPLE_OLD_MS, Who};
 use canvas_model::works::keeper::decide;
 use canvas_model::works::keeper::guards::{GuardLevel, GuardRec};
+use canvas_model::works::keeper::planner::PlanWhy;
 use canvas_model::works::keeper::queue::{Until, Waits, order};
 use canvas_model::works::keeper::resources::{Free, free};
 use canvas_model::works::keeper::rounds::shown;
@@ -21,13 +22,16 @@ use canvas_model::works::keeper::trust::{parts, readable};
 use canvas_model::works::keeper::when::{local_minute, slot};
 use canvas_model::works::keeper::{Clock, DAY, MIN, brief, file};
 use canvas_model::works::{
-    Ask, BudgetView, ControlDoes, ControlView, Finding, FindingLevel, Fresh, GuardView, HandledView, HealthView, HeldView, LinkState, LinkView, LoopAct, LoopRecord, LoopRun, LoopState, LoopView, LoopWord, NeedView, NoteView, PageSource, PageTarget, RepairView, ResourceView,
+    Ask, BudgetView, ControlDoes, ControlView, Finding, FindingLevel, Fresh, GuardView, HandledView, HealthView, HeldView, LinkState, LinkView, LoopAct, LoopRecord, LoopRun, LoopState, LoopView, LoopWord, NeedView, NoteAnswer, NoteState, NoteView, PageSource, PageTarget, RepairView, RequestView, ResourceView,
     RoundView, RunState, RunView, StageView, StandingView, TileSpec, Unconnected, WaitView, WrongView, calm,
 };
 
 use super::host::View;
 use super::person::{self, Person};
 use super::{sources, world};
+
+/// How long the page shows an answered question.
+const ANSWERS_STAY_MS: u64 = 3 * DAY;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PageInput {
@@ -43,6 +47,8 @@ pub struct PageInput {
     pub fresh: Fresh,
     pub rounds: Vec<RoundView>,
     pub asks: Vec<Ask>,
+    /// What the person asked the factory, as rows of the requests.
+    pub questions: Vec<RequestView>,
     /// Questions about tickets, which their source keeps (the service adds
     /// them; one that is in `asks` too, by its key, is not shown twice).
     pub source_asks: Vec<NeedView>,
@@ -187,6 +193,7 @@ impl PageInput {
             },
             rounds: rounds(&person),
             asks,
+            questions: view.facts.as_deref().map(|facts| questions(facts, view.keeper.as_deref(), &view.clock)).unwrap_or_default(),
             // The service adds them: a source keeps its own.
             source_asks: Vec::new(),
             wrong: wrong(view, &loops),
@@ -320,6 +327,27 @@ fn check(handled: &[HandledView], key: &str, clock: &Clock) -> Vec<String> {
 }
 
 /// The proposals, and the approvals that count now.
+/// Open questions, and those that got their answer in the last days.
+fn questions(facts: &Facts, state: Option<&KeeperState>, clock: &Clock) -> Vec<RequestView> {
+    let runs = |id: &str| state.is_some_and(|state| state.runs.values().any(|run| run.active() && run.whys.iter().any(|why| matches!(why, PlanWhy::Question(of) if of == id))));
+    let shown = facts.asks.told.iter().filter(|told| told.answered_ms == 0 || told.answered_ms.saturating_add(ANSWERS_STAY_MS) > clock.wall_ms);
+    shown.map(|told| RequestView {
+        id: told.id.clone(),
+        title: told.text.chars().take(120).collect(),
+        words: told.text.clone(),
+        state: match told.answered_ms {
+            0 if runs(&told.id) => NoteState::InWork,
+            0 if told.due() => NoteState::Received,
+            0 => NoteState::Question,
+            _ => NoteState::Accepted,
+        },
+        at_ms: told.at_ms.max(told.answered_ms),
+        question: true,
+        answer: (told.answered_ms > 0).then(|| NoteAnswer { text: told.answer.clone(), at_ms: told.answered_ms }),
+        ..RequestView::default()
+    }).collect()
+}
+
 fn standing(facts: &Facts, clock: &Clock) -> Vec<StandingView> {
     let open = facts.standing.iter().filter(|one| one.ended_ms.is_none() && (one.granted_ms.is_none() || one.active(clock.wall_ms)));
     open.map(|one| StandingView {
@@ -907,6 +935,7 @@ mod tests {
             fresh,
             rounds,
             asks,
+            questions,
             source_asks,
             wrong,
             gaps,
@@ -952,6 +981,7 @@ mod tests {
             ("fresh", !matches!(fresh, Fresh::Unknown)),
             ("rounds", !rounds.is_empty()),
             ("asks", !asks.is_empty()),
+            ("questions", !questions.is_empty()),
             ("source_asks", !source_asks.is_empty()),
             ("wrong", !wrong.is_empty()),
             ("gaps", !gaps.is_empty()),
@@ -1004,9 +1034,11 @@ mod tests {
         state.closed.insert("PNT-3".into(), (1, HandItem { id: "PNT-3".into(), hint: Some(LaneHint { undo: Some(true), ..LaneHint::default() }), ..HandItem::default() }));
         state.loops.insert("fix-screen".into(), LoopRecord { results: vec![LoopResult { at_ms: NOW - HOUR, line: "It is on again.".into(), ..LoopResult::default() }], last_ms: Some(NOW - HOUR), ..LoopRecord::default() });
         state.alerts.insert("item:PNT-2".into(), AlertRec { text: "PNT-2 failed".into(), since_ms: NOW, on: true, ..AlertRec::default() });
+        let mut told = Asks::default();
+        told.tell("How many brushes?", &Actor::human(), NOW).unwrap();
         let granted = Standing { id: "s1".into(), rev: 1, action: StandingAction::Push { remote: "origin".into(), branch: "main".into() }, granted_ms: Some(NOW - HOUR), until_ms: NOW + HOUR, ..Standing::default() };
         let old = Standing { id: "s0".into(), until_ms: NOW - 1, ..granted.clone() };
-        let facts = Facts { file: spec(), approved: true, items: vec![item("PNT-1"), item("PNT-2"), item("PNT-5")], standing: vec![old, granted], ..Facts::default() };
+        let facts = Facts { file: spec(), approved: true, items: vec![item("PNT-1"), item("PNT-2"), item("PNT-5")], standing: vec![old, granted], asks: told, ..Facts::default() };
         let finished = |n: usize| Ask { id: format!("q{n}"), by: KEEPER.into(), new: NewAsk { key: format!("ask:finished:T-{n}"), title: "Is this right?".into(), ..NewAsk::default() }, ..Ask::default() };
         let mut asks = vec![Ask { id: "a1".into(), new: NewAsk { title: "Which blue?".into(), ..NewAsk::default() }, ..Ask::default() }];
         asks.extend((0..5).map(finished));

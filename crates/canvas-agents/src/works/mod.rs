@@ -9,6 +9,7 @@ pub mod args;
 pub mod book;
 pub mod changes;
 pub mod cli;
+pub mod commands;
 pub mod engine;
 pub mod fault;
 pub mod helpers;
@@ -16,6 +17,8 @@ pub mod host;
 pub mod input;
 pub mod lock;
 pub mod making;
+mod last;
+mod messages;
 pub mod outward;
 pub(crate) mod owners;
 pub mod passed;
@@ -31,6 +34,7 @@ pub mod store;
 mod tree;
 pub mod watch;
 pub mod world;
+pub(crate) mod wrote;
 
 use std::collections::BTreeMap;
 use std::io;
@@ -38,6 +42,7 @@ use std::path::{Path, PathBuf};
 
 use canvas_model::todos::FactoryStages;
 use canvas_model::works::keeper::file;
+use canvas_model::works::keeper::spec::May;
 use serde::{Deserialize, Serialize};
 
 /// Everything about factories in a data home.
@@ -112,6 +117,8 @@ pub(crate) struct Chats {
     pub owners: BTreeMap<String, Vec<String>>,
     /// Those of them whose messages are accepted at once.
     pub at_once: BTreeMap<String, Vec<String>>,
+    /// Those that may say that the owner is here.
+    pub live: BTreeMap<String, Vec<String>>,
     /// Nobody can say what the person approved.
     pub unread: bool,
 }
@@ -130,12 +137,30 @@ pub(crate) fn chats(home: &Path, canvas: &str) -> Vec<Chats> {
         let read = |path: PathBuf| file::parse(&world::read_text(&path).ok()?).file;
         let live = read(Path::new(&reg.folder).join(".canvas").join(world::FILE)).or_else(|| read(own.join("good.yaml"))).unwrap_or_else(|| approval.file.clone());
         let file = canvas_model::works::keeper::trust::effective(&live, Some(&approval), &BTreeMap::new()).file;
-        Some(Chats { board: file.base.board.unwrap_or_default(), owners: file.more.owners, at_once: file.more.at_once, ..known })
+        let live = file.more.may.iter().map(|(chat, ids)| (chat.clone(), ids.iter().filter(|(_, may)| may.contains(&May::Live)).map(|(id, _)| id.clone()).collect())).collect();
+        Some(Chats { live, board: file.base.board.unwrap_or_default(), owners: file.more.owners, at_once: file.more.at_once, ..known })
     };
     match connected(home) {
         Ok(all) => all.iter().filter(|reg| reg.canvas == canvas).filter_map(of).collect(),
         Err(_) => vec![Chats { name: "the list of the factories".into(), unread: true, ..Chats::default() }],
     }
+}
+
+/// After how many days a quiet step of a board goes to the archive, as the
+/// files of the factories of a canvas say it (`limits.archive_days`). One that
+/// cannot be read keeps its steps (0).
+pub(crate) fn archive_days(home: &Path, book: &canvas_model::todos::TodoBook, canvas: &str) -> Result<BTreeMap<String, u32>, String> {
+    let mut days: BTreeMap<String, u32> = BTreeMap::new();
+    for reg in connected(home).map_err(|e| e.to_string())?.iter().filter(|reg| reg.canvas == canvas) {
+        let read = |path: PathBuf| file::parse(&world::read_text(&path).ok()?).file;
+        let file = read(Path::new(&reg.folder).join(".canvas").join(world::FILE)).or_else(|| read(dir(home, &reg.key).join("good.yaml")));
+        let own = file.map_or(0, |file| file.base.limits.archive_days);
+        for board in book.group_board_ids(&reg.group) {
+            // Of two factories on one board, the more careful one counts.
+            days.entry(board).and_modify(|known| *known = if *known == 0 || own == 0 { 0 } else { own.max(*known) }).or_insert(own);
+        }
+    }
+    Ok(days)
 }
 
 pub fn set_connected(home: &Path, factories: &[Registration]) -> io::Result<()> {

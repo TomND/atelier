@@ -112,24 +112,27 @@ fn candidates(command: &[String], cwd: &str) -> BTreeSet<String> {
 }
 
 /// Every command of the file: (what, field, command, folder).
-fn commands(file: &EngineFile) -> Vec<(String, &'static str, Vec<String>, String)> {
+fn commands(file: &EngineFile) -> Vec<(String, String, Vec<String>, String)> {
     let here = || ".".to_owned();
     let mut found = Vec::new();
     for (id, agent) in &file.base.agents {
-        found.push((format!("agent {id}"), "program", [std::slice::from_ref(&agent.program), &agent.args].concat(), agent.cwd.clone()));
+        found.push((format!("agent {id}"), "program".to_owned(), [std::slice::from_ref(&agent.program), &agent.args].concat(), agent.cwd.clone()));
     }
     for l in &file.base.loops {
         if let LoopRun::Program(program) = &l.run {
-            found.push((format!("loop {}", l.id), "program", program.clone(), here()));
+            found.push((format!("loop {}", l.id), "program".to_owned(), program.clone(), here()));
         }
     }
-    let mut small = |what: String, field: &'static str, program: Option<&Program>| {
+    let mut small = |what: String, field: &str, program: Option<&Program>| {
         if let Some(program) = program {
-            found.push((what, field, program.program.clone(), here()));
+            found.push((what, field.to_owned(), program.program.clone(), here()));
         }
     };
     for (id, stage) in &file.more.stages {
         small(format!("stage {id}"), "check", stage.check.as_ref());
+        for (n, command) in stage.commands.iter().enumerate() {
+            small(format!("stage {id}"), &format!("command_{}", n + 1), Some(command));
+        }
     }
     for (id, resource) in &file.more.resources {
         small(format!("resource {id}"), "ready", resource.ready.as_ref());
@@ -144,6 +147,9 @@ fn commands(file: &EngineFile) -> Vec<(String, &'static str, Vec<String>, String
     }
     for (n, alert) in file.more.alerts.iter().enumerate() {
         small(format!("alert {}", n + 1), "program", Some(&alert.run));
+    }
+    for message in &file.more.messages {
+        small(format!("message {}", message.id), "program", Some(&message.run));
     }
     small("emergency stop".into(), "program", file.more.emergency.as_ref());
     found
@@ -180,6 +186,11 @@ pub fn parts(file: &EngineFile, hashes: &BTreeMap<String, String>) -> Vec<TrustP
         let files: Vec<String> = candidates(&command, &cwd).into_iter().filter_map(|path| hashes.get(&path).map(|hash| format!("file {} {}", word(&path), word(hash)))).collect();
         add(&what, files);
     }
+    // What goes out is a part of it, and to whom.
+    for message in &file.more.messages {
+        let about: Vec<String> = message.about.iter().map(|about| format!("{about:?}").to_lowercase()).collect();
+        add(&format!("message {}", message.id), vec![format!("about {}", list(&about))]);
+    }
     let starts = file.more.starts;
     let whole = [("starts_per_hour", starts.per_hour.to_string()), ("starts_per_day", starts.per_day.to_string()), ("folders", list(&file.more.folders)), ("never_stop", list(&file.more.never_stop)), ("status", word(file.base.status.as_deref().unwrap_or_default())), ("send", list(&file.base.brief.send))];
     let mut whole = whole.map(|(key, value)| format!("{key} {value}")).to_vec();
@@ -191,6 +202,10 @@ pub fn parts(file: &EngineFile, hashes: &BTreeMap<String, String>) -> Vec<TrustP
     if !free.is_empty() {
         whole.push(format!("stages_without_places {}", list(&free)));
     }
+    let always: Vec<String> = file.more.loops.iter().filter(|(_, l)| l.during_pause).map(|(id, _)| id.clone()).collect();
+    if !always.is_empty() {
+        whole.push(format!("loops_in_a_pause {}", list(&always)));
+    }
     // Whoever is an owner decides the order of the work: agents that can write
     // the file must not make themselves one.
     let owners: Vec<String> = file.more.owners.iter().flat_map(|(chat, ids)| ids.iter().map(move |id| format!("{chat}: {id}"))).collect();
@@ -200,6 +215,17 @@ pub fn parts(file: &EngineFile, hashes: &BTreeMap<String, String>) -> Vec<TrustP
     let at_once: Vec<String> = file.more.at_once.iter().flat_map(|(chat, ids)| ids.iter().map(move |id| format!("{chat}: {id}"))).collect();
     if !at_once.is_empty() {
         whole.push(format!("{AT_ONCE} {}", list(&at_once)));
+    }
+    let may: Vec<String> = file.more.may.iter().flat_map(|(chat, ids)| ids.iter().map(move |(id, may)| format!("{chat}: {id}: {}", may.iter().map(|one| format!("{one:?}").to_lowercase()).collect::<Vec<_>>().join(" ")))).collect();
+    if !may.is_empty() {
+        whole.push(format!("chat_may {}", list(&may)));
+    }
+    // Work there is judged less: only what a run did for certain.
+    if !file.more.shared.is_empty() {
+        whole.push(format!("shared_folders {}", list(&file.more.shared)));
+    }
+    if file.more.features_round {
+        whole.push("new_features that the owner wanted stand in the round and ask nothing at their end, also when they are large".to_owned());
     }
     add("factory", whole);
     for control in &file.base.controls {
@@ -246,18 +272,27 @@ fn fields(part: &TrustPart) -> BTreeMap<&str, &str> {
 /// The field of the accounts whose messages are accepted at once.
 const AT_ONCE: &str = "accept_at_once";
 
+/// What a message that is accepted at once still asks. The page of the chats
+/// shows the same words.
+pub const STILL_ASKS: &str = "Money, publishing, deletion, rights, rules and changed decisions still ask you. Large work asks too, but not a new feature with `features: round`, which stands in the round.";
+
+/// What the service cannot know about such an account.
+pub const SAME_RIGHTS: &str = "The limit: a program on this computer with your rights can pretend to be this account.";
+
 /// What the option permits, and what it cannot know.
-const AT_ONCE_WORDS: &str = "become accepted requests of yours at once. Money, publishing, deletion, rights, rules, changed decisions and large work still ask you. The limit: a program on this computer with your rights can pretend to be this account.";
+fn at_once_permits() -> String {
+    format!("become accepted requests of yours at once. {STILL_ASKS} {SAME_RIGHTS}")
+}
 
 /// A sentence for each account whose messages are accepted at once.
 pub fn at_once_words(file: &EngineFile) -> Vec<String> {
-    file.more.at_once.iter().flat_map(|(chat, ids)| ids.iter().map(move |id| show_exact(&format!("Messages of the account {id} in the chat {chat} {AT_ONCE_WORDS}")))).collect()
+    file.more.at_once.iter().flat_map(|(chat, ids)| ids.iter().map(move |id| show_exact(&format!("Messages of the account {id} in the chat {chat} {}", at_once_permits())))).collect()
 }
 
 /// A part as a person reads it. Only here hidden characters are marked: the
 /// part itself, and its fingerprint, stay as they are.
 pub fn readable(part: &TrustPart) -> String {
-    let more = if fields(part).contains_key(AT_ONCE) { format!(" — {AT_ONCE}: messages of these accounts {AT_ONCE_WORDS}") } else { String::new() };
+    let more = if fields(part).contains_key(AT_ONCE) { format!(" — {AT_ONCE}: messages of these accounts {}", at_once_permits()) } else { String::new() };
     show_exact(&format!("{}: {}{more}", part.what, part.fields.join(" · ")))
 }
 
@@ -296,7 +331,7 @@ fn changes(old: &[TrustPart], new: &[TrustPart]) -> Vec<String> {
                 lines.push(format!("{what}: {key} {a} → {b}"));
             }
             if a != b && *key == AT_ONCE && b != "\"\"" {
-                lines.push(format!("{AT_ONCE}: messages of these accounts {AT_ONCE_WORDS}"));
+                lines.push(format!("{AT_ONCE}: messages of these accounts {}", at_once_permits()));
             }
         }
         lines.extend(changed_files(Some(&before), Some(part)).into_iter().map(|line| format!("{what}: {line}")));
@@ -375,13 +410,21 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, hashes: &BTreeM
             (_, run) => run,
         };
     }
+    for (id, more) in &mut file.more.loops {
+        more.during_pause &= old.more.loops.get(id).is_some_and(|l| l.during_pause);
+    }
     for (id, stage) in &mut file.more.stages {
-        let before = old.more.stages.get(id).and_then(|s| s.check.clone());
-        let known = stage.check.is_none() || before.is_some();
-        stage.check = before.filter(|_| keep(format!("stage {id}"), true));
+        let before = old.more.stages.get(id).cloned().unwrap_or_default();
+        let (known, runs) = (stage.check.is_none() || before.check.is_some(), !stage.commands.is_empty());
+        let good = (before.check.is_some() || runs && !before.commands.is_empty()) && keep(format!("stage {id}"), true);
+        stage.check = before.check.filter(|_| good);
         if !known {
             keep(format!("the check program of stage {id}"), false);
         }
+        if runs && before.commands.is_empty() {
+            keep(format!("the commands of stage {id}"), false);
+        }
+        stage.commands = if runs && good { before.commands } else { Vec::new() };
     }
     for spec in &file.base.stages {
         // With more runs at a time it is not what was approved.
@@ -422,6 +465,13 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, hashes: &BTreeM
         file.more.alerts = old.more.alerts.clone();
     }
     file.more.alerts.retain(|alert| place(alert).is_some_and(|n| keep(format!("alert {}", n + 1), true)));
+    file.more.messages.retain_mut(|message| {
+        let Some(before) = old.more.messages.iter().find(|m| m.id == message.id) else { return keep(format!("message {}", message.id), false) };
+        message.run = before.run.clone();
+        // Less counts at once, more only after the approval.
+        message.about.retain(|about| before.about.contains(about));
+        keep(format!("message {}", message.id), true)
+    });
     if old.more.emergency.is_some() {
         // It runs from its copy (see below): this only says that they differ.
         keep("emergency stop".into(), true);
@@ -429,6 +479,8 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, hashes: &BTreeM
     // The emergency program runs from its own copy with its own hash check.
     file.more.emergency = old.more.emergency.clone();
     file.more.folders = old.more.folders.clone();
+    file.more.shared.retain(|folder| old.more.shared.contains(folder));
+    file.more.features_round &= old.more.features_round;
     // Fewer starts count at once, more of them only after the approval.
     let starts = &mut file.more.starts;
     (starts.per_hour, starts.per_day) = (starts.per_hour.min(old.more.starts.per_hour), starts.per_day.min(old.more.starts.per_day));
@@ -440,6 +492,14 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, hashes: &BTreeM
         !ids.is_empty()
     });
     let owners = &file.more.owners;
+    file.more.may.retain(|chat, ids| {
+        ids.retain(|id, may| {
+            let before = old.more.may.get(chat).and_then(|known| known.get(id));
+            may.retain(|one| before.is_some_and(|before| before.contains(one)));
+            !may.is_empty() && owners.get(chat).is_some_and(|known| known.contains(id))
+        });
+        !ids.is_empty()
+    });
     file.more.at_once.retain(|chat, ids| {
         ids.retain(|id| [owners, &old.more.at_once].iter().all(|known| known.get(chat).is_some_and(|known| known.contains(id))));
         !ids.is_empty()
@@ -569,6 +629,38 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_in_a_pause_needs_the_approval() {
+        let text = |more: &str| file(&format!("name: A\nagents: {{ w: {{ program: claude }} }}\nloops:\n  - {{ id: look, kind: watcher, why: W, every: 1h, run: {{ program: [x] }}{more} }}\n"));
+        let (old, new) = (text(""), text(", during_pause: true"));
+        let during = |file: &EngineFile| file.more.loops["look"].during_pause;
+        let now = effective(&new, Some(&approve(&old)), &BTreeMap::new());
+        assert!(!during(&now.file) && now.difference.unwrap().1.iter().any(|l| l.contains("loops_in_a_pause") && l.contains("look")));
+        assert!(during(&effective(&new, Some(&approve(&new)), &BTreeMap::new()).file));
+        assert!(!during(&effective(&old, Some(&approve(&new)), &BTreeMap::new()).file));
+        assert_eq!(print(&old), print(&text(", during_pause: false")), "an approval from before stays");
+    }
+
+    #[test]
+    fn each_command_is_a_part_of_the_approval() {
+        let text = |stage: &str| file(&format!("name: A\nagents: {{ w: {{ program: claude }} }}\nstages:\n  - {{ id: write, agent: w }}\n  - {{ id: look, checks: write, {stage} }}\n"));
+        let (agent, old) = (text("agent: w"), text("commands: [[cargo, test], [python, tools/look.py]]"));
+        assert!(named_files(&old).contains(&"tools/look.py".to_owned()));
+        let programs = |now: &Effective| now.file.more.stages["look"].commands.iter().map(|c| c.program.join(" ")).collect::<Vec<_>>();
+        for (new, line) in [("commands: [[cargo, test], [python, tools/other.py]]", "command_2"), ("commands: [[cargo, test]]", "command_2"), ("commands: [[python, tools/look.py], [cargo, test]]", "command_1")] {
+            let now = effective(&text(new), Some(&approve(&old)), &BTreeMap::new());
+            assert_eq!(programs(&now), ["cargo test", "python tools/look.py"], "the approved ones run");
+            assert!(now.difference.clone().unwrap().1.iter().any(|l| l.contains(line)), "{now:?}");
+        }
+        // Commands in place of an agent: they wait, and nothing runs there.
+        let now = effective(&old, Some(&approve(&agent)), &BTreeMap::new());
+        assert!(programs(&now).is_empty() && now.waits.iter().any(|w| w.contains("the commands of stage look")), "{:?}", now.waits);
+        // Another script under an approved command.
+        let now = effective(&old, Some(&approve_with(&old, &hashes("tools/look.py", "aa"))), &hashes("tools/look.py", "bb"));
+        assert!(programs(&now).is_empty() && now.waits == ["stage look: tools/look.py changed"], "{:?}", now.waits);
+        assert!(!effective(&old, None, &BTreeMap::new()).file.runs_commands("look"));
+    }
+
+    #[test]
     fn a_larger_plan_needs_the_approval_and_a_smaller_one_counts_at_once() {
         let old = file(FULL);
         let approval = approve(&old);
@@ -666,6 +758,46 @@ mod tests {
         assert!(owners(&one, Some(&none)).is_empty() && owners(&one, None).is_empty());
         assert!(effective(&one, Some(&approve(&none)), &BTreeMap::new()).difference.is_some_and(|(_, lines)| lines.iter().any(|l| l.contains("owners") && l.contains("chat: 1"))));
         assert!(!parts(&none, &BTreeMap::new()).iter().any(|p| p.fields.iter().any(|f| f.starts_with("owners"))), "an approval from before stays");
+    }
+
+    #[test]
+    fn what_a_chat_may_counts_only_after_the_approval() {
+        let with = |may: &str| file(&format!("name: Todo bot\nowners: {{ chat: [{{ id: \"1\", may: [{may}] }}] }}\n"));
+        let (pause, both) = (with("pause"), with("pause, resume"));
+        let now = |live: &EngineFile, approved: &EngineFile| effective(live, Some(&approve(approved)), &BTreeMap::new()).file.more.may;
+        assert_eq!((now(&both, &pause), now(&both, &both), now(&pause, &both)), (pause.more.may.clone(), both.more.may.clone(), pause.more.may.clone()));
+        assert!(now(&file("name: Todo bot\nowners: { chat: [\"1\"] }\n"), &both).is_empty());
+        assert!(effective(&both, Some(&approve(&pause)), &BTreeMap::new()).difference.is_some_and(|(_, lines)| lines.iter().any(|l| l.contains("chat_may"))));
+    }
+
+    #[test]
+    fn a_message_goes_out_only_as_it_was_approved() {
+        let with = |about: &str, script: &str| file(&format!("name: Todo bot\nmessages:\n  - {{ id: phone, about: [{about}], program: [python, {script}] }}\nbrief: {{ send: [phone] }}\n"));
+        let old = with("question", "tools/a.py");
+        let now = |live: &EngineFile| effective(live, Some(&approve(&old)), &BTreeMap::new());
+        let more = now(&with("question, done", "tools/b.py"));
+        assert_eq!(more.file.more.messages, old.more.messages);
+        assert!(more.difference.is_some_and(|(_, lines)| lines.iter().any(|l| l.contains("message phone"))));
+        assert!(now(&with("done", "tools/a.py")).file.more.messages[0].about.is_empty());
+        assert!(effective(&old, Some(&approve(&file("name: Todo bot\n"))), &BTreeMap::new()).file.more.messages.is_empty());
+    }
+
+    #[test]
+    fn features_without_a_question_count_only_after_the_approval() {
+        let (ask, round) = (file("name: Todo bot\n"), file("name: Todo bot\nfeatures: round\n"));
+        let is = |live: &EngineFile, approved: &EngineFile| effective(live, Some(&approve(approved)), &BTreeMap::new()).file.more.features_round;
+        assert_eq!([is(&round, &round), is(&round, &ask), is(&ask, &round)], [true, false, false]);
+        assert!(effective(&round, Some(&approve(&ask)), &BTreeMap::new()).difference.is_some_and(|(_, lines)| lines.iter().any(|l| l.contains("new_features"))));
+    }
+
+    #[test]
+    fn a_shared_folder_counts_only_after_the_approval() {
+        let with = |folders: &str| file(&format!("name: Todo bot\n{folders}"));
+        let (none, one) = (with(""), with("folders: [{ path: ., shared: true }]\n"));
+        let shared = |live: &EngineFile, approved: &EngineFile| effective(live, Some(&approve(approved)), &BTreeMap::new()).file.more.shared;
+        assert_eq!(shared(&one, &one), ["."]);
+        assert!(shared(&one, &none).is_empty() && shared(&none, &one).is_empty());
+        assert!(effective(&one, Some(&approve(&none)), &BTreeMap::new()).difference.is_some_and(|(_, lines)| lines.iter().any(|l| l.contains("shared_folders"))));
     }
 
     #[test]

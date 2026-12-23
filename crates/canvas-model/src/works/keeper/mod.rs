@@ -9,16 +9,20 @@
 use serde::{Deserialize, Serialize};
 
 mod acts;
+pub mod always;
 pub mod asks;
 pub mod brief;
 pub mod budget;
+pub mod checklist;
 pub mod decide;
 mod ends;
+pub mod fast;
 pub mod file;
 pub mod guards;
 pub mod lanes;
 pub mod live;
 pub mod loops;
+pub mod mix;
 pub mod owners;
 pub mod planner;
 pub mod queue;
@@ -32,6 +36,7 @@ pub mod standing;
 mod starts;
 pub mod state;
 pub mod talk;
+pub mod told;
 pub mod trust;
 pub mod watched;
 pub mod when;
@@ -62,6 +67,11 @@ pub const PLANNER_LIMIT_MS: u64 = 10 * MIN;
 pub const KEEPER: &str = "factory";
 /// How the keys of its asks begin. Nobody else uses them.
 pub const KEEPER_KEYS: &str = "ask:";
+
+fn sha(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
 
 /// This moment, given by the caller.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

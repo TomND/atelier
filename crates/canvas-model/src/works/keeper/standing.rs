@@ -180,6 +180,17 @@ pub fn grant(list: &mut [Standing], id: &str, rev: u64, until_ms: u64, by: &Acto
     Ok(())
 }
 
+/// The person's "always" to a question: a proposal and its grant in one.
+pub fn always(list: &mut Vec<Standing>, action: StandingAction, by: &Actor, now_ms: u64) -> Result<String, String> {
+    if !super::is_person(by) {
+        return Err("only a person can grant a standing approval".into());
+    }
+    let id = propose(list, action, vec![], "you said \"always\" to a question", by)?;
+    let rev = list.iter().find(|s| s.id == id).map_or(0, |s| s.rev);
+    grant(list, &id, rev, now_ms + super::always::ALWAYS_MS, by, now_ms)?;
+    Ok(id)
+}
+
 pub fn end(list: &mut [Standing], id: &str, why: &str, now_ms: u64) -> Result<(), String> {
     let it = list.iter_mut().find(|s| s.id == id).ok_or_else(|| format!("there is no standing approval {id}"))?;
     if it.ended_ms.is_none() {

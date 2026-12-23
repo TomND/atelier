@@ -1367,12 +1367,14 @@ agents:                             # default: none
     secrets: { TRACKER_KEY: tracker }   # P  new  variable: name in the store
     prompt_by: file                 # new  file (default) or stdin
     priority: low                   # new  low (default) or normal
-folders: ["../paint-assets"]        # P  new  more folders, relative or absolute; default: none
+folders: ["../paint-assets"]        # P  new  more folders, relative or absolute; default: none; { path: ../notes, shared: true }
+                                    # when others write there, too (`.` is the group's own): only what a run did for certain counts for it
 never_stop: [adb]                   # P  new  names of programs that a clean-up leaves alone; default: none
 owners: { team-chat: ["81726354"] } # P  new  chat (the --source of `intake add`): account ids that are you, never names;
                                     # their requests get your order and place, and are no answer or yes; default: nobody
                                     # { id: "81726354", accept: at-once } instead of the id: P  new  also accepts their
                                     # messages without a click; default: a person accepts each one
+                                    # { id: "81726354", accept: at-once, may: [pause, resume, live] }: what you may do from there; default: nothing
 
 planner:                            # new; a text is short for { agent: <text> }
   agent: builder                    # default: the first agent
@@ -1398,6 +1400,8 @@ stages:                             # default: one stage "work" with the first a
     model: sonnet                   # new  one of the agent's `models`
     effort: high                    # new  one of the agent's `efforts`
   - { id: check, name: Check, agent: builder, checks: build }   # checks: the stage whose work it checks
+  - id: tests                       # programs in place of `agent`, one after the other: the first that fails ends the run,
+    commands: [[cargo, test], [python, tools/look.py, "{run}"]]   # P  and the report names it; 1 to 20
 roles: { merge: build }             # new  kind of action: the only stage that does it; default: none
 pools:                              # new  one limit for several stages, whatever the mix; default: none
   - id: workers                     # a stage can be in more than one; each keeps its own `limit` too
@@ -1441,11 +1445,26 @@ budget:
         slow: { places: 1, planner_every: 4h, model: sonnet }
 
 live: { for: 45m, extra: 1 }        # new  default 45m and 1
+features: ask                       # P  new  ask (default): a finished new feature is a question; round: one that you wanted yourself is none,
+                                    # and stands with the work to look at (money, rights, merges and so on still ask)
+checklist: ai-docs/TODO.md          # each open line (`- [ ] …`) becomes a step like a finding, one time; default: none
+mix: { repair: 0.3, feature: 0.7 }  # shares of the last 20 starts by kind of work, inside each class of the order; together at
+                                    # most 1, other kinds have the rest; a kind without work gives its share away; default: none
+fast: { stage: build, limit: 30m, target: 20m }   # a small "Do it now" of yours starts a worker at once, without a plan;
+                                    # `target`: from your words to "ready for you"; default: no fast lane
 
 limits: { goals: 7, archive_days: 14, findings_share: 0.25, tries: 3, long_wait: 24h, storm: 4,   # the last two are new
+  put_back: 3,                     # a worker can put its step off so many times in a row, and once more is a failed try; default: a person is asked after 8 times or 3 days
+  waiting_checks: 8,               # while more finished steps than this wait for their check, no new work of the factory; default: none
   starts_per_hour: 60, starts_per_day: 600 }   # P  new  runs with an agent program that start at most; at most 150 and 1500
 
-brief: { at: "08:00", words: 150, send: [] }   # P for send
+brief: { at: "08:00", words: 150, send: [phone] }   # P for send: ids of `messages`; default: none
+
+messages:                           # P  new  what goes out to you; default: none. JSON on its standard input: { id, factory, text, events }
+  - id: phone
+    about: [question, done, alert]  # a question waits, a request of yours is finished, an alert; what comes in 2 minutes is one message
+    program: [python, tools/send.py]
+    limit: 30s                      # new  default 30s
 
 alerts:                             # new; default: none
   - kinds: [paused, login]          # all, wrong, paused, login, guard, long_wait, slow, emergency
@@ -1467,6 +1486,7 @@ loops:                              # default: none
     long: false                     # new
     care: true                      # new  may use a care place; default false
     run_limit: 1h                   # new  default 1h
+    during_pause: false             # true: it also runs in a pause; only `kind: watcher` with a program. P
   - { id: fix-screen, kind: maker, why: The screen locks itself., event: works.resource.not_ready, care: true, run: { program: [python, tools/screen_on.py] } }
 
 tiles:                              # plan 3

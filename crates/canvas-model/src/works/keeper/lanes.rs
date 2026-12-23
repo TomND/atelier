@@ -53,8 +53,16 @@ data! {
         pub changed_rules: bool,
         pub deleted_files: usize,
         pub changed_lines: usize,
+        /// Nobody can say what it changed: always a question.
+        pub unknown: bool,
         /// It wrote outside the group's folder.
         pub outside_folder: bool,
+        /// Files that changed in a shared folder while it worked, when nobody
+        /// can say that it did it: how many, and the first names.
+        pub unsure: usize,
+        pub unsure_files: Vec<String>,
+        /// The same for files that must stay as they are: name and content.
+        pub unsure_rules: BTreeMap<String, String>,
     }
 
     /// What the owner's answers taught, by kind of work.
@@ -155,7 +163,7 @@ pub fn stakes(hints: &[&LaneHint], seen: &Seen, approval: Option<&Standing>) -> 
         (Stake::Publish, open(any(|h| h.publishes), &publishes)),
         (Stake::Delete, open(any(|h| h.deletes) || (seen.deleted_files > 0 && !undo), &deletes)),
         (Stake::Outside, seen.outside_folder),
-        (Stake::Unknown, actions.iter().any(|a| **a == StandingAction::Unknown)),
+        (Stake::Unknown, seen.unknown || actions.iter().any(|a| **a == StandingAction::Unknown)),
     ];
     all.into_iter().filter(|(_, is)| *is).map(|(stake, _)| stake).collect()
 }
@@ -169,7 +177,7 @@ pub fn stake_words(stake: Stake) -> &'static str {
         Stake::Publish => "it publishes something",
         Stake::Delete => "it deletes something",
         Stake::Outside => "it changed something outside the factory's folder",
-        Stake::Unknown => "nobody can say what it does",
+        Stake::Unknown => "nobody can say what it does or changed",
     }
 }
 
@@ -234,6 +242,9 @@ pub fn since_yes(yes: &str, hint: &LaneHint, seen: &Seen, text_hash: &str, ended
             _ => "it is large",
         }.to_owned());
     }
+    if seen.unknown {
+        new.push(stake_words(Stake::Unknown).to_owned());
+    }
     if seen.outside_folder {
         new.push(stake_words(Stake::Outside).to_owned());
     }
@@ -276,7 +287,7 @@ impl Thing {
 impl Seen {
     /// What two runs of one work did.
     pub fn and(&self, other: &Seen) -> Seen {
-        Seen { changed_rules: self.changed_rules || other.changed_rules, deleted_files: self.deleted_files.max(other.deleted_files), changed_lines: self.changed_lines.max(other.changed_lines), outside_folder: self.outside_folder || other.outside_folder }
+        Seen { changed_rules: self.changed_rules || other.changed_rules, deleted_files: self.deleted_files.max(other.deleted_files), changed_lines: self.changed_lines.max(other.changed_lines), outside_folder: self.outside_folder || other.outside_folder, unknown: self.unknown || other.unknown, ..self.clone() }
     }
 }
 

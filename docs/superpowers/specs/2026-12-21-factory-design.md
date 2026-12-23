@@ -284,7 +284,10 @@ delay the switch.
 - **Standing approval:** the owner approves one kind of action (publish to a
   named place, delete with a copy, merge after a named check, push) with scope,
   end date and a log of each use. It is part of the trusted settings; an agent
-  can only propose one. Money cannot have one.
+  can only propose one. Money cannot have one. After two equal yeses to one
+  exact merge or push, the next question about it also offers "always, for this
+  kind" (30 days, one time for each); publishing and deletion never get this
+  offer, and only an answer in a window of the owner grants it.
 - **The owner is away:** an ask can have a time limit and a safe default that its
   author wrote. The Keeper takes it only if it is easy to undo or covered by a
   standing approval, and logs "taken by the factory", never "answered". Before a
@@ -296,7 +299,10 @@ delay the switch.
   second user of a one-user resource, never stops an urgent guard's repair, and
   makes one clean-up step at the end. Items from agents do not start it.
 - **Fast lane (s):** a small request starts a worker at once, one time only. The
-  time from request to "ready for you" is measured against a target.
+  time from request to "ready for you" is measured against a target. Small: at
+  most 400 characters, no picture, and no word that sounds like a hard limit;
+  only a "Do it now" of the owner in a window. After one failure the Planner
+  takes it.
 
 **Planning and the queue**
 - **Planner starts** on a result, a free place, an empty queue, a request,
@@ -307,9 +313,16 @@ delay the switch.
   shown with that reason and goes to the Planner, never waits in silence.
 - **Queue control:** hold with a reason and a condition, cancel, new order, put a
   broken item aside; an alert for a long wait that a retry does not reset.
-- A worker can put itself back (s) without a try, at most a set number of times.
+- A worker can put itself back (s) without a try, at most a set number of times
+  in a row; once more is a failed try. Without a number, a person is asked.
 - Work mix (s): shares of kinds; no new work while more than N items wait for a
-  check.
+  check. Shares change only the order inside one class of the order of work, so
+  no place stays empty; the owner's work never waits for a check of others.
+- Program stage (s): a stage runs approved programs in place of an agent; the
+  first that fails ends the run, and Atelier writes the report.
+- Checklist (s): each open line of a file of the project becomes one step like a
+  finding, at most 20 at a time. Its text is data; words that sound like a hard
+  limit ask first.
 - **Settings of a step:** program, model, effort, time limit, folder, priority,
   over the values of its stage.
 
@@ -381,6 +394,9 @@ it?" once.
   for it goes on at once. When nothing else can go on before these answers, the
   list is first in "Needs you". A hard limit, and "Start this?", are never in a
   list: a yes is for exactly one thing.
+- One yes, one start; again without a question only when the start is proven not
+  to have happened, or the worker says that it failed and changed nothing
+  outside.
 - **Round:** start, add notes (words, picture, build), end. A note is a request
   with states received, question, in work, ready, accepted, not right. An open
   round is first on the page until every note has a verdict or the owner closes
@@ -405,7 +421,11 @@ Outbox, Health.
   wrong; handled without you; one line of goals. At most 3 lines in a list.
 - **Working view:** stages with runs and limits, waits with reasons, loops, tiles.
 - **Health:** Keeper, last start and repair, budget, guards, runs that failed.
-- **Tell the factory:** one line to send a task, a question or a rule.
+- **Tell the factory:** one line to send a task, a question or a rule. A
+  question gets one run that can only read; it never becomes work, and its
+  answer comes to the line and into the Outbox. A rule goes, word for word and
+  with the date, to the first file of `rules`; only a window of the owner can
+  send one.
 - **Tiles:** number, graph, table, list, progress, text, gallery, compare,
   answer buttons; plus an HTML tile without scripts in the locked-down view
   (GUI; the TUI shows its text). A tile cannot hide or imitate Needs you, the

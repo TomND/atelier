@@ -810,7 +810,7 @@ fn real_main() -> Result<()> {
             let options = canvas_agents::todos_cli::options_with_canvas(words, &args.rest, args.canvas.as_deref());
             canvas_agents::todos_cli::run(&instance.home, words, &options, &args.flags)
         }
-        ["factory", words @ ..] => canvas_agents::works::cli::run(&instance.home, words, &args.flags, option("factory"), option("format").is_some_and(|f| f.eq_ignore_ascii_case("json"))),
+        ["factory", words @ ..] => canvas_agents::works::cli::run(&instance.home, words, &args.flags, option("factory"), (option("source"), option("account")), option("format").is_some_and(|f| f.eq_ignore_ascii_case("json"))),
         ["note", words @ ..] => canvas_agents::notes_cli::run(&instance.home, words, &args.rest, &args.flags),
         ["pr", "track", url] => prs_cli::track(&instance.home, url, option("session"), option("title")),
         ["pr", "untrack", url] => prs_cli::untrack(&instance.home, url),
@@ -832,11 +832,11 @@ fn real_main() -> Result<()> {
             } else {
                 option("text").unwrap_or_default()
             };
-            let message = sources_cli::Message { source: option("source").unwrap_or_default(), id: option("id").unwrap_or_default(), person: option("person").unwrap_or_default(), link: option("link").unwrap_or_default(), text, account: option("account").unwrap_or_default(), board: option("board").unwrap_or_default() };
+            let message = sources_cli::Message { source: option("source").unwrap_or_default(), id: option("id").unwrap_or_default(), person: option("person").unwrap_or_default(), link: option("link").unwrap_or_default(), text, account: option("account").unwrap_or_default(), board: option("board").unwrap_or_default(), live: flag("live") };
             println!("{}", sources_cli::add(&instance.home, &message)?);
             Ok(())
         }
-        ["intake", ..] => bail!("usage: atelier intake add --source NAME --id MESSAGE-ID --person NAME [--account ID] [--board KEY] --link URL (--text TEXT | --stdin)"),
+        ["intake", ..] => bail!("usage: atelier intake add --source NAME --id MESSAGE-ID --person NAME [--account ID [--live]] [--board KEY] --link URL (--text TEXT | --stdin)"),
         ["source"] | ["source", "list"] => {
             println!("{}", sources_cli::list(&instance.home, option("format").is_some_and(|f| f.eq_ignore_ascii_case("json")))?);
             Ok(())

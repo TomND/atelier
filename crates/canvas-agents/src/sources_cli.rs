@@ -38,12 +38,15 @@ pub struct Message {
     /// the connected chat, or of the one factory that names the account).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub board: String,
+    /// The owner is here and waits for it (only for an account with `may: [live]`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub live: bool,
 }
 
 impl Message {
     /// Its texts made safe; `Err`: what is missing.
     pub fn checked(&self) -> Result<Message, String> {
-        let message = Message { source: clean_line(&self.source, MAX_CHAT), id: clean_line(&self.id, 200), person: clean_line(&self.person, 100), link: clean_link(&self.link), text: clean(&self.text, MAX_WORDS).trim().to_owned(), account: canvas_model::todos::account_id(&self.account).unwrap_or_default(), board: clean_line(&self.board, 80) };
+        let message = Message { source: clean_line(&self.source, MAX_CHAT), id: clean_line(&self.id, 200), person: clean_line(&self.person, 100), link: clean_link(&self.link), text: clean(&self.text, MAX_WORDS).trim().to_owned(), account: canvas_model::todos::account_id(&self.account).unwrap_or_default(), board: clean_line(&self.board, 80), live: self.live };
         for (name, value) in [("--source NAME", &message.source), ("--id MESSAGE-ID", &message.id), ("--person NAME", &message.person)] {
             if value.is_empty() {
                 return Err(format!("a message needs {name}"));

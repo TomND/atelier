@@ -1058,7 +1058,7 @@ fn ruled() -> (Stage, Vec<Chats>) {
 /// The file of a factory that names the account 42 as its owner's.
 fn rule(group: &str, board: &str, at_once: bool) -> Chats {
     let chats = std::collections::BTreeMap::from([("team chat".to_owned(), vec!["42".to_owned()])]);
-    Chats { group: group.into(), name: format!("Factory {group}"), board: board.into(), at_once: if at_once { chats.clone() } else { Default::default() }, owners: chats, unread: false }
+    Chats { group: group.into(), name: format!("Factory {group}"), board: board.into(), at_once: if at_once { chats.clone() } else { Default::default() }, owners: chats, live: Default::default(), unread: false }
 }
 
 #[test]
@@ -1079,6 +1079,12 @@ fn a_message_of_a_permitted_account_is_accepted_by_the_rule_and_not_by_a_person(
         assert_eq!(take(message, by, &rules), "WRK-001: already in the intake.");
     }
     assert_eq!(stage.book().todos.len(), 1);
+    // That the owner is here says only an account that may.
+    let here = Message { id: "m-0".into(), text: "Now, please".into(), live: true, ..mine.clone() };
+    let live = [Chats { live: rules[0].owners.clone(), ..rule("g1", "", true) }];
+    let send = |by: &Deliverer, rules: &[Chats]| stage.world(|w| intake::take(&stage.hub, &stage.home.0, w, &here, by, rules));
+    assert!(send(&program, &rules).unwrap_err().contains("may: [live]") && send(&session, &live).is_err());
+    assert_eq!(stage.book().todos.len(), 1);
     // Everything else waits for a person.
     let all = [
         (Message { text: "Delete the old door".into(), ..mine.clone() }, &program, &rules[..]),
@@ -1096,6 +1102,8 @@ fn a_message_of_a_permitted_account_is_accepted_by_the_rule_and_not_by_a_person(
         assert_eq!((stage.todo(&id).status, stage.todo(&id).requested_by.unwrap().by_rule), (Status::Proposed, false), "{message:?}");
     }
     assert_eq!(stage.todo("WRK-001").status, Status::Backlog);
+    let answer = send(&program, &live).unwrap();
+    assert!(answer.contains("accepted by the rule") && stage.todo(&answer[..7]).live, "{answer}");
 }
 
 #[test]

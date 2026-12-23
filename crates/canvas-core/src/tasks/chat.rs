@@ -4,6 +4,7 @@
 //! they count after the approval of the file on the Factory page.
 
 use canvas_model::todos::{Status, account_id};
+use canvas_model::works::keeper::trust::{SAME_RIGHTS, STILL_ASKS};
 use canvas_model::works::sources::{ChatOwner, ChatView, SourceOp, SourceSummary, chat_origin};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -290,22 +291,23 @@ pub(super) fn draw(app: &App, buf: &mut Buffer, screen: Rect, form: &ChatForm, c
     let mut say = |text: &str, style| lines.extend(views::whole(text, w).into_iter().map(|line| (line, style)));
     say("The program that reads the chat hands each message over with this command:", fg(MUTED));
     say(&format!("atelier intake add --source \"{name}\" --id MESSAGE-ID --person NAME --account ID --link URL --stdin"), fg(GRAY));
-    let (mut about, mut problem) = ("", String::new());
+    let (mut about, mut problem) = (String::new(), String::new());
     match &form.seen {
-        Seen::Asked => about = "Reading the factory's file…",
+        Seen::Asked => about = "Reading the factory's file…".into(),
         Seen::Failed(why) => problem = format!("The accounts could not be read: {why}"),
         Seen::Got(v) => {
             problem.clone_from(&v.problem);
             if v.factory.is_empty() && v.problem.is_empty() {
-                about = "This board belongs to no factory. So each message waits in the intake until you accept it, whoever wrote it.";
+                about = "This board belongs to no factory. So each message waits in the intake until you accept it, whoever wrote it.".into();
             } else if !form.rows.is_empty() {
-                about = "Without the mark, a message of yours waits in the intake. With it, the message is an accepted request at once, and agents can start. Money, publishing, deletion, rights, rules, changed decisions and large work still ask you. A program with your rights on this computer can pretend to be this account.";
+                // The same promise stands in the approval of the file.
+                about = format!("Without the mark, a message of yours waits in the intake. With it, the message is an accepted request at once, and agents can start. {STILL_ASKS} {SAME_RIGHTS}");
             }
         }
     }
     let error = form.error.as_deref().unwrap_or(&problem);
     let shown = form.rows.len().min(SHOWN);
-    let about = views::whole(about, w);
+    let about = views::whole(&about, w);
     let error = views::whole(error, w);
     let list = if shown == 0 { 0 } else { shown + 2 };
     let height = 5 + lines.len() + list + about.len() + error.len() + usize::from(!error.is_empty());
