@@ -21,7 +21,7 @@ pub fn play(log: &Path) -> Result<()> {
     let (factory, role) = (env(ENV_WORKS), run["role"].as_str().unwrap_or_default().to_owned());
     // Asked once more for what its report did not say: the work is done already.
     let words = role == "maker" && prompt.contains("Do not work on it again");
-    let line = json!({ "words": words, "factory": factory, "run": run["id"], "dir": dir, "role": role, "stage": run["stage"], "item": env(ENV_STEP), "loop": env(ENV_LOOP), "pid": std::process::id() });
+    let line = json!({ "words": words, "factory": factory, "run": run["id"], "dir": dir, "role": role, "stage": run["stage"], "item": env(ENV_STEP), "title": task["title"].as_str().unwrap_or_default(), "loop": env(ENV_LOOP), "pid": std::process::id() });
     append(&log.join("starts.jsonl"), &line.to_string())?;
     let known = log.join(format!("known-{factory}"));
     if let ("maker", Some(parent)) = (role.as_str(), task["parent"].as_str()) {

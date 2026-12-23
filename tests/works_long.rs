@@ -88,6 +88,8 @@ struct Seen {
     today: BTreeMap<(String, &'static str), BTreeSet<String>>,
     /// The questions before each merge, by its step.
     merges: BTreeMap<(String, String), BTreeSet<String>>,
+    /// Each yes to the start of a step, by its title: the ids of the questions.
+    yeses: BTreeMap<String, BTreeSet<String>>,
     /// The titles of steps that waited for a review.
     reviewed: BTreeSet<String>,
     no_step: BTreeMap<String, usize>,
@@ -186,6 +188,8 @@ fn work(window: &mut Window, seen: &mut Seen) {
                     let (ok, message) = window.op(json!({ "op": "answer", "factory": factory.id, "need": need.id, "rev": need.rev, "choice": choice }));
                     if !ok {
                         eprintln!("    {}: {:?} was not answered: {message}", factory.group, need.title);
+                    } else if let Some(title) = need.title.strip_prefix("Start this? ") {
+                        seen.yeses.entry(title.to_owned()).or_default().insert(need.id.clone());
                     }
                 }
                 _ => {}
@@ -374,6 +378,23 @@ fn kill(room: &Room) {
 
 fn size(path: &Path) -> u64 {
     std::fs::read_dir(path).into_iter().flatten().flatten().map(|entry| if entry.path().is_dir() { size(&entry.path()) } else { entry.metadata().map_or(0, |meta| meta.len()) }).sum()
+}
+
+/// Prints how often each merge ran, and allows one run for each yes. It goes by
+/// the title, so a merge that a lost plan made two times counts as one.
+fn one_run_for_a_yes(room: &Room, seen: &Seen) -> BTreeMap<String, usize> {
+    let mut runs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for start in room.starts().into_iter().filter(|start| start.stage == "merge" && !start.words) {
+        runs.entry(start.title).or_default().push(format!("{} of {}", start.run, start.item));
+    }
+    let yeses = |title: &String| seen.yeses.get(title).map_or(0, BTreeSet::len);
+    println!("    merges until now: {} runs of {} merges, {} yeses", runs.values().map(Vec::len).sum::<usize>(), runs.len(), runs.keys().map(yeses).sum::<usize>());
+    for (title, runs) in runs.iter().filter(|(title, runs)| runs.len() != 1 || yeses(title) != 1) {
+        println!("    {title:?}: {} yeses, runs {runs:?}", yeses(title));
+    }
+    let more: Vec<_> = runs.iter().filter(|(title, runs)| runs.len() > yeses(title)).collect();
+    assert!(more.is_empty(), "a merge ran more often than a person said yes: {more:?}");
+    runs.into_iter().map(|(title, runs)| (title, runs.len())).collect()
 }
 
 /// Damages one file while no service runs, and says how to mend it.
@@ -591,6 +612,7 @@ fn life(days: usize, hard: bool) {
         }
         let twice: Vec<_> = seen.merges.iter().filter(|(_, ids)| ids.len() > 1).collect();
         assert!(twice.is_empty(), "more than one question before one merge, on day {day}: {twice:?}");
+        one_run_for_a_yes(&room, &seen);
         each.push(memory);
         assert!(memory < early + 50 * MB || day <= 5, "the service grew from {} to {} MB", early / MB, memory / MB);
         assert!(stores.iter().all(|kb| *kb < 64 * 1024), "{stores:?}");
@@ -638,6 +660,10 @@ fn life(days: usize, hard: bool) {
     assert_eq!(words.iter().collect::<BTreeSet<_>>().len(), words.len(), "a report went back two times: {words:?}");
     for start in starts.iter().filter(|start| !start.item.is_empty() && !start.words) {
         *once.entry((start.factory.clone(), start.item.clone(), start.stage.clone())).or_default() += 1;
+    }
+    let merges = one_run_for_a_yes(&room, &seen);
+    for (_, title) in seen.told.iter().filter(|(name, _)| *name == "software") {
+        assert_eq!(merges.get(&format!("Merge: {title}")), Some(&1), "the runs of the merge of {title}");
     }
     let twice: Vec<_> = once.iter().filter(|(_, n)| **n > 1).collect();
     assert!(twice.is_empty(), "started twice: {twice:?}");
