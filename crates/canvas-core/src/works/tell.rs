@@ -29,6 +29,16 @@ pub fn kind_name(kind: TellKind) -> &'static str {
     }
 }
 
+/// What the factory does with it.
+fn meaning(kind: TellKind) -> &'static str {
+    match kind {
+        TellKind::Live => "Work that starts first, while you wait",
+        TellKind::Task => "Work that goes into the queue",
+        TellKind::Question => "An agent answers it. Nothing is changed",
+        TellKind::Rule => "It goes into the rules that all agents follow",
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Tell {
     pub input: TextInput,
@@ -90,6 +100,9 @@ pub fn draw(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
         return None;
     }
     fill(buf, from, y, width, 1, Style::default().bg(PANEL_HI), area);
+    if tell.input.text.is_empty() {
+        put(buf, from + 2, y, &truncate(meaning(tell.kind), (width - 2).max(0) as usize), fg(MUTED).bg(PANEL_HI), area);
+    }
     let (visible, cursor) = tell.input.view(width as usize);
     put(buf, from, y, &visible, fg(if sending { MUTED } else { TEXT }).bg(PANEL_HI), area);
     (active && !sending).then_some(((from + cursor as i32) as u16, y as u16))
@@ -151,8 +164,11 @@ pub fn submit(app: &mut App) {
         return;
     }
     let Some(factory) = data::current(app).map(|f| f.id.clone()) else { return };
-    let kind = app.works.tell.kind;
-    data::send(app, Op::Tell { factory, kind, text });
+    let op = Op::Tell { factory, kind: app.works.tell.kind, text };
+    if super::looks_only(app) && op.decides() {
+        return app.notify(super::NOT_HERE, true);
+    }
+    data::send(app, op);
 }
 
 /// The rule button of other screens.

@@ -38,7 +38,10 @@ ACCEPTED = [
     ("Windows", "old", "synthetic|folders", r"at_rest\.service_mb", 1.17, 0, "a known difference (seen 1.13, 0.7 MB)"),
     ("Windows", "new", "examples", r"at_rest\.service_mb", 0, 2.0, "three working factories (seen 1.8 MB)"),
     ("Linux", "new", "examples", r"at_rest\.service_mb", 0, 1.5, "three working factories (seen 1.1 MB)"),
-    ("Windows|Linux", "new", "examples", r"panning\.zoom_50\.frame_ms\.p50", 1.10, 0.3, "the words of three factories in their frames"),
+    ("Linux", "new", "examples", r"panning\.zoom_50\.frame_ms\.p50", 1.10, 0.3, "the words of three factories in their frames"),
+    # A real cost: p95 at 50 % is 3.61 ms of the 16.7 ms of a frame at 60 Hz.
+    ("Windows", "new", "examples", r"panning\.zoom_50\.frame_ms\.p50", 1.20, 0.35, "three factories draw more than the plain boxes (seen 2.31 -> 2.63 ms)"),
+    ("Windows", "new", "examples", r"panning\.zoom_25\.frame_ms\.p50", 1.10, 0.2, "three factories draw more than the plain boxes (seen 2.04 -> 2.17 ms)"),
 ]
 
 
@@ -47,7 +50,7 @@ def accepted(system, a, b, name):
 
 
 def ceiling(one):
-    return " or ".join(([f"{one[4]:.2f} times"] if one[4] else []) + ([f"{one[5]:.1f} more"] if one[5] else []))
+    return " or ".join(([f"{one[4]:.2f} times"] if one[4] else []) + ([f"{one[5]:.2f} more"] if one[5] else []))
 
 
 def run(exes, out, build, probe, number):

@@ -155,6 +155,7 @@ fn ops_round_trip() {
         round_trip(Op::Standing { factory: f(), id: t("p1"), act });
     }
     for act in [QueueAct::Hold { why: t("later"), until_ms: Some(9) }, QueueAct::Release, QueueAct::Aside { why: t("later") }, QueueAct::First, QueueAct::Last, QueueAct::Exempt { on: true }] {
+        round_trip(Op::QueueMany { factory: f(), todos: vec![t("DIG-001"), t("DIG-002")], act: act.clone() });
         round_trip(Op::Queue { factory: f(), todo: t("DIG-001"), act });
     }
     round_trip(Op::Example { group: "g1".into(), id: "todo-bot".into() });

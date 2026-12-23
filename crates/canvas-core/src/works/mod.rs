@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
 
 use canvas_model::todos::{TodoOp, VerdictKind};
-use canvas_model::works::{ControlAct, FactoryPage, LoopAct, NoteState, Op, PageTarget, RunState, StandingAct, TellKind, WorksPage, calm};
+use canvas_model::works::{ControlAct, FactoryPage, LoopAct, NoteState, Op, PageTarget, QueueAct, RunState, StandingAct, TellKind, WorksPage, calm};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
@@ -40,6 +40,7 @@ mod needs;
 mod outbox;
 mod overview;
 mod pages;
+mod queue;
 #[cfg(test)]
 mod review;
 mod round;
@@ -53,6 +54,7 @@ mod tiles;
 pub(crate) mod tests;
 
 pub use forms::{drop_picture, wants_picture};
+pub use queue::Bulk;
 pub(crate) use send::todo_refused;
 
 /// The screens of a factory.
@@ -63,6 +65,7 @@ pub enum Screen {
     Round,
     Needs,
     Goals,
+    Queue,
     Loops,
     Rules,
     Outbox,
@@ -71,7 +74,7 @@ pub enum Screen {
 
 impl Screen {
     /// In the sidebar's order.
-    pub const ALL: [Screen; 8] = [Screen::Overview, Screen::Round, Screen::Needs, Screen::Goals, Screen::Loops, Screen::Rules, Screen::Outbox, Screen::Health];
+    pub const ALL: [Screen; 9] = [Screen::Overview, Screen::Round, Screen::Needs, Screen::Goals, Screen::Queue, Screen::Loops, Screen::Rules, Screen::Outbox, Screen::Health];
 
     /// Its name in the sidebar (a factory has its own word for a round).
     pub fn name(self, page: &FactoryPage) -> String {
@@ -80,6 +83,7 @@ impl Screen {
             Screen::Round => calm::round_label(page),
             Screen::Needs => "Needs you".into(),
             Screen::Goals => "Goals".into(),
+            Screen::Queue => "Queue".into(),
             Screen::Loops => "Loops".into(),
             Screen::Rules => "Rules & skills".into(),
             Screen::Outbox => "Outbox".into(),
@@ -93,6 +97,7 @@ impl Screen {
             Screen::Round => "round",
             Screen::Needs => "needs",
             Screen::Goals => "goals",
+            Screen::Queue => "queue",
             Screen::Loops => "loops",
             Screen::Rules => "rules",
             Screen::Outbox => "outbox",
@@ -115,6 +120,8 @@ pub struct State {
     /// The factory shown (its key; empty or gone: the first).
     pub factory: String,
     pub screen: Screen,
+    /// What the queue shows.
+    pub(crate) queue: queue::Filter,
     /// The working view instead of the calm one (this window's, off when it opens).
     pub working: bool,
     /// The selected line of each screen (its id).
@@ -275,6 +282,21 @@ pub enum Action {
     TakeOver,
     /// Ends a standing approval, or declines one (its id).
     EndStanding(String),
+    /// The question before many todos of the queue change: those that show,
+    /// or those on hold for one reason.
+    QueueAsk { bulk: queue::Bulk, group: Option<String> },
+    /// One act for these todos.
+    QueueMany { ids: Vec<String>, act: QueueAct },
+    /// What the queue shows: the form, or all again.
+    QueueFilter { clear: bool },
+    /// Another mode for the budget of an agent program.
+    BudgetAsk(String),
+    /// A resource for the person, for a time.
+    ClaimAsk(String),
+    /// Asks before it takes the factory off; first a stop when agents work.
+    DisconnectAsk,
+    /// What an agent said to a question.
+    ReadAnswer(String),
     /// Copies an example factory into the folder of a group, after a question.
     Example { group: String, id: String },
 }
@@ -286,7 +308,7 @@ impl Action {
         use Action::*;
         matches!(
             self,
-            Answer { .. } | AnswerLines { .. } | AskBack(_) | NeedNote(_) | Reopen(_) | Propose { .. } | Good(_) | NotRight(_) | EndRound(_) | Undo(_) | Loop { .. } | LoopFeedback(_) | PinTile { .. } | Control(_) | StopNow(_) | Send(_) | Grant { .. } | TakeOver | EndStanding(_)
+            Answer { .. } | AnswerLines { .. } | AskBack(_) | NeedNote(_) | Reopen(_) | Propose { .. } | Good(_) | NotRight(_) | EndRound(_) | Undo(_) | Loop { .. } | LoopFeedback(_) | PinTile { .. } | Control(_) | StopNow(_) | Send(_) | Grant { .. } | TakeOver | EndStanding(_) | QueueAsk { .. } | QueueMany { .. } | BudgetAsk(_) | ClaimAsk(_) | DisconnectAsk
         )
     }
 }
@@ -502,6 +524,33 @@ pub fn run(app: &mut App, action: Action) {
                 data::send(app, Op::Standing { factory, id, act: StandingAct::End });
             }
         }
+        Action::QueueAsk { bulk, group } => {
+            if ready(app) {
+                queue::ask(app, bulk, group.as_deref());
+            }
+        }
+        Action::QueueMany { ids, act } => {
+            queue::send(app, &factory, &ids, &act);
+        }
+        Action::QueueFilter { clear: true } => {
+            app.works.queue = queue::Filter::default();
+            app.works.scroll.remove(&Screen::Queue);
+        }
+        Action::QueueFilter { clear: false } => {
+            if let Some(filter) = queue::filter_form(app) {
+                form(app, filter);
+            }
+        }
+        Action::BudgetAsk(agent) => {
+            let mode = data::current(app).and_then(|p| p.health.budgets.iter().find(|b| b.agent == agent)).map(|b| b.mode).unwrap_or_default();
+            form(app, forms::Form::budget(&agent, mode));
+        }
+        Action::ClaimAsk(id) => {
+            let name = data::current(app).and_then(|p| p.resources.iter().find(|r| r.id == id)).map_or_else(|| id.clone(), |r| r.name.clone());
+            form(app, forms::Form::claim(&id, &name));
+        }
+        Action::DisconnectAsk => health::disconnect(app),
+        Action::ReadAnswer(id) => read_answer(app, &id),
         Action::Example { group, id } => examples::ask(app, group, id),
     }
 }
@@ -589,6 +638,17 @@ fn note_facts(app: &mut App, id: &str) {
     info(app, "Your note", lines);
 }
 
+/// A question in the person's words, and all of its answer.
+fn read_answer(app: &mut App, id: &str) {
+    let Some(page) = data::current(app) else { return };
+    let found = page.requests.iter().find(|r| r.id == id).and_then(|r| Some((if r.words.is_empty() { &r.title } else { &r.words }, r.answer.as_ref()?)));
+    let Some((words, answer)) = found else { return app.notify("The page changed. Look again.", false) };
+    let mut lines = vec![format!("You asked: {words}"), String::new()];
+    lines.extend(answer.text.lines().map(str::to_owned));
+    lines.extend([String::new(), format!("An agent said it {} ago.", crate::paths::format_age(answer.at_ms, data::now(app)))]);
+    info(app, "The answer", lines);
+}
+
 /// The file of the shown group waits for its approval, or how to make one.
 fn add(app: &mut App) {
     let group = data::current(app).filter(|p| p.source == canvas_model::works::PageSource::Group).map(|p| p.group.clone());
@@ -651,6 +711,7 @@ pub fn open(app: &mut App, target: NavTarget) {
                 app.works.sel_at.clear();
                 app.works.chosen.clear();
                 app.works.scroll.clear();
+                app.works.queue = queue::Filter::default();
                 let before = data::current(app).map(|f| f.id.clone()).unwrap_or_default();
                 if before != factory {
                     let draft = app.works.drafts.remove(&factory).unwrap_or_default();
@@ -723,6 +784,7 @@ fn page_rows(app: &App, width: u16) -> rows::Rows {
         Screen::Round => (round::head(app, page, width), round::rows(app, page, width)),
         Screen::Needs => (needs::head(app, page, width), needs::rows(app, page, width)),
         Screen::Goals => (goals::head(app, page, width), goals::rows(app, page, width)),
+        Screen::Queue => (queue::head(app, page, width), queue::rows(app, page, width)),
         Screen::Loops => (loops::head(app, page, width), loops::rows(app, page, width)),
         Screen::Rules => (rules::head(app, page, width), rules::rows(app, page, width)),
         Screen::Outbox => (outbox::head(app, page, width), outbox::rows(app, page, width)),
@@ -863,6 +925,7 @@ fn page_key(app: &mut App, key: &KeyEvent) -> bool {
         KeyCode::Char('/') => run(app, Action::TellStart(None)),
         KeyCode::Char('n' | 'N') => run(app, Action::NextNeed),
         KeyCode::Char('v' | 'V') => run(app, Action::View { working: !app.works.working }),
+        KeyCode::Char('f' | 'F') if screen == Screen::Queue => run(app, Action::QueueFilter { clear: false }),
         KeyCode::Char(c @ '1'..='4') if screen == Screen::Needs => needs::digit(app, c as u8 - b'1'),
         KeyCode::Char(c @ ('g' | 'G' | 'b' | 'B')) if judges => match round::ready_todo(app) {
             Some(todo) => {

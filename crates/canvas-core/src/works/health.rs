@@ -1,7 +1,7 @@
 //! Health: whether the factory is alive, what repaired it, its budget, and
 //! the two switches that stop it.
 
-use canvas_model::works::{BudgetMode, ControlAct, FactoryPage, LinkState, LinkView, Op, PageSource, PageTarget, RunView, UNSEEN_CHANGES, calm};
+use canvas_model::works::{BudgetMode, ControlAct, FactoryPage, LinkState, LinkView, Op, PageSource, PageTarget, ResourceView, RunView, UNSEEN_CHANGES, calm};
 
 use super::overview::{NORMAL, WIDE, controls, run_line};
 use super::rows::{Button, Item, Rows, Tone, clean, columns};
@@ -173,6 +173,10 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
             let until = if b.until_ms > now { format!("for {} more", format_age(now, b.until_ms)) } else { String::new() };
             right.text(&[clean(&b.reason), until].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", "), fg(GRAY));
         }
+        if page.source == PageSource::Engine {
+            let sending = app.works.pending.values().any(|p| p.done.is_none() && p.factory == page.id && matches!(&p.what, super::send::What::Works(Op::Control { act: ControlAct::Budget { agent, .. }, .. }) if *agent == b.agent));
+            right.buttons(vec![Button::new(&format!("Change the budget of {}", clean(&b.agent)), Action::BudgetAsk(b.agent.clone())).off_when(sending, "It is on its way.")]);
+        }
     }
     right.gap();
     right.heading("GUARDS", None, None);
@@ -187,6 +191,17 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         right.heading("KEPT PLACES", None, None);
         right.text(&page.health.kept_places, fg(TEXT));
     }
+    if page.source == PageSource::Engine && !page.resources.is_empty() {
+        right.gap();
+        right.heading("ONE AT A TIME", None, None);
+        for r in &page.resources {
+            let act = if r.yours_until_ms > now { ControlAct::Release { resource: r.id.clone() } } else { ControlAct::Claim { resource: r.id.clone(), until_ms: 0 } };
+            let sent = |act: &ControlAct| matches!(act, ControlAct::Claim { resource, .. } | ControlAct::Release { resource } if *resource == r.id);
+            let busy = app.works.pending.values().any(|p| p.done.is_none() && p.factory == page.id && matches!(&p.what, super::send::What::Works(Op::Control { act, .. }) if sent(act)));
+            let button = if r.yours_until_ms > now { Button::new("Give it back", Action::Control(act)) } else { Button::new("Take it for yourself", Action::ClaimAsk(r.id.clone())) };
+            right.item(Item { buttons: vec![button], busy: if busy { "sending…".into() } else { String::new() }, ..resource(r, now) });
+        }
+    }
     if page.source == PageSource::Engine {
         right.gap();
         right.heading("FROM ANOTHER ENGINE", None, None);
@@ -197,6 +212,10 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         right.gap();
         right.heading("YOU WORK ALONG", None, None);
         right.text(&format!("for {} more: long work waits", format_age(now, page.live_until_ms)), fg(TEXT));
+        if page.source == PageSource::Engine {
+            let sending = !data::busy(app, &data::subject(&Op::Control { factory: String::new(), act: ControlAct::EndLive })).is_empty();
+            right.buttons(vec![Button::new("I am away: end this now", Action::Control(ControlAct::EndLive)).off_when(sending, "It is on its way.")]);
+        }
     }
     let granted: Vec<_> = page.standing.iter().filter(|s| s.granted && s.until_ms > now).collect();
     if !granted.is_empty() {
@@ -207,6 +226,12 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
             right.item(Item { id: format!("standing:{}", s.id), glyph: "✓", text: canvas_model::reports::show_hidden(&s.text), buttons: vec![Button::new("End it", Action::EndStanding(s.id.clone()))], busy: data::busy(app, &format!("standing:{}", s.id)), detail: format!("{used} · for {} more", format_age(now, s.until_ms)), ..Item::default() });
         }
     }
+    if matches!(page.source, PageSource::Engine | PageSource::Watched) {
+        right.gap();
+        right.heading("CONNECTION", None, None);
+        right.text("This page follows the file .canvas/factory.yaml of the group.", fg(MUTED));
+        right.buttons(vec![Button::new("Disconnect this factory", Action::DisconnectAsk)]);
+    }
     if two {
         rows.append(columns(left, right, 2));
     } else {
@@ -215,6 +240,42 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         rows.append(left);
     }
     rows
+}
+
+/// Who has a resource, since when, and until when.
+pub(crate) fn resource(r: &ResourceView, now: u64) -> Item {
+    let since = if r.since_ms > 0 { format!(" for {}", format_age(r.since_ms, now)) } else { String::new() };
+    let until = if r.until_ms > now { format!(", {} more", format_age(now, r.until_ms)) } else { String::new() };
+    let who = match r.by.as_str() {
+        "" if r.ready => "free".into(),
+        "" => "not ready".into(),
+        "you" => format!("you have it{since}{until}"),
+        by => format!("{} has it{since}{until}", clean(by)),
+    };
+    // A run has it, and the person is next.
+    let detail = if r.yours_until_ms > now && r.by != "you" { "You get it when that run ends.".to_owned() } else { String::new() };
+    Item { id: format!("resource:{}", r.id), glyph: if r.by.is_empty() && r.ready { "○" } else { "■" }, text: r.name.clone(), right: who, detail, ..Item::default() }
+}
+
+/// Asks before the factory is taken off. The service does not do it while
+/// agents work, so then the stop comes first.
+pub(crate) fn disconnect(app: &mut App) {
+    let Some(page) = data::current(app) else { return };
+    let runs = page.runs_total.max(page.runs.len() as u32);
+    if page.source == PageSource::Engine && runs > 0 {
+        let work = if runs == 1 { "1 agent works now.".to_owned() } else { format!("{runs} agents work now.") };
+        let lines = vec![work, "Stop them first: their work goes back to the queue. Then disconnect the factory here.".into()];
+        return super::confirm(app, forms::Confirm::new("Stop the factory first?", lines, "Stop now", Action::StopNow(true)));
+    }
+    let ends = if page.source == PageSource::Watched { "What ends: this page. The other program goes on with its work." } else { "What ends: nothing starts here by itself any more, and its loops do not run." };
+    let lines = vec![
+        ends.into(),
+        "What stays: the todos, the notes, the history, and the file factory.yaml.".into(),
+        "To connect it again: open this group here and approve its file (◇ in the list on the left).".into(),
+    ];
+    let title = format!("Disconnect {}?", clean(&page.name));
+    let op = Op::Disconnect { factory: page.id.clone() };
+    super::confirm(app, forms::Confirm::new(&title, lines, "Disconnect", Action::Send(op)));
 }
 
 /// Stop now asks first and says what it ends.

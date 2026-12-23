@@ -491,6 +491,22 @@ impl World {
             }
             6 => self.s.queue_act(&some, QueueAct::First),
             7 => self.s.queue_act(&some, QueueAct::Exempt { on: true }),
+            75 | 76 => {
+                // A person does one thing with half of the queue, also with
+                // steps that the Keeper does not know.
+                let mut items: Vec<String> = ids.iter().filter(|_| self.dice.chance(50)).cloned().collect();
+                items.push("gone".into());
+                let act = match self.dice.below(4) {
+                    0 => QueueAct::Hold { why: "all of these".into(), until_ms: Some(until) },
+                    1 => QueueAct::First,
+                    2 => QueueAct::Last,
+                    _ => {
+                        self.later.retain(|item, _| !items.contains(item));
+                        QueueAct::Release
+                    }
+                };
+                self.s.act(Act::QueueMany { items, act });
+            }
             8 => self.s.control(ControlAct::Pause),
             9..15 => self.s.control(ControlAct::Resume),
             15 => self.s.control(ControlAct::StopNow),

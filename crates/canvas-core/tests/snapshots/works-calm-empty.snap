@@ -10,14 +10,14 @@
     Feedback round               │ WENT WRONG
  ✦  Needs you                    │ nothing
     Goals                        │
- ◈  Loops                        │ HANDLED WITHOUT YOU
-    Rules & skills               │ nothing
- ⇄  Outbox                       │
-    Health                       │ Goals: No goal is written yet.                                        Goals · Health
- ≡                               │
-    MADE FROM                    │
- ✉   factory.yaml                │
+ ◈  Queue                        │ HANDLED WITHOUT YOU
+    Loops                        │ nothing
+ ⇄  Rules & skills               │
+    Outbox                       │ Goals: No goal is written yet.                                        Goals · Health
+ ≡  Health                       │
                                  │
+ ✉  MADE FROM                    │
+     factory.yaml                │
                                  │
                                  │
                                  │

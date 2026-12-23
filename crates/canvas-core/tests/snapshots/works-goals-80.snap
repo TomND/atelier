@@ -10,14 +10,14 @@
     Feedback round  ▷3 │   rests
  ✦  Needs you       ◆1 │ At most 7 at one time.
    ▎Goals              │ ──────────────────────────────────────────────────────
- ◈  Loops           ✗1 │ Paint app 2.0
-    Rules & skills     │ │ A person can draw, save and share without help.
- ⇄  Outbox             │
-    Health             │ DONE WHEN, WITH PROOF
- ≡                     │ ✓ A drawing survives a restart          a test, 1d ago
-    MADE FROM          │ ✓ Undo works everywhere                 a test, 2d ago
- ✉   factory.yaml      │ ◐ Export opens in two other programs        one of two
-                       │ ○ A new user finds the brush size         no proof yet
+ ◈  Queue           Ⅱ4 │ Paint app 2.0
+    Loops           ✗1 │ │ A person can draw, save and share without help.
+ ⇄  Rules & skills     │
+    Outbox             │ DONE WHEN, WITH PROOF
+ ≡  Health             │ ✓ A drawing survives a restart          a test, 1d ago
+                       │ ✓ Undo works everywhere                 a test, 2d ago
+ ✉  MADE FROM          │ ◐ Export opens in two other programs        one of two
+     factory.yaml      │ ○ A new user finds the brush size         no proof yet
                        │ ○ The help page is written                no proof yet
                        │
                        │─ ▼ below: REQUESTS 5 · STEPS OF THE AGENTS 41 · LIVE …─

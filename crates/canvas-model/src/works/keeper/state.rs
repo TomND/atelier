@@ -400,6 +400,8 @@ pub enum Act {
     Offer { kind: String, accept: bool },
     /// An agent program was signed in, or a person says "try again".
     TryNow { program: String },
+    /// The same for many items.
+    QueueMany { items: Vec<String>, act: QueueAct },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

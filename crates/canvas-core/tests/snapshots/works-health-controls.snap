@@ -1,0 +1,60 @@
+ ◆ Atelier   ◫  ✎  ☑  ◈    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   ?   ⏻ Quit                0 sessions
+    FACTORIES                    │▌Health                                                   [Pause new work] [Stop now]
+▌▤ ▎▶ Paint app               ◆1 │ The factory is alive, and it can repair itself.
+    ○ Todo bot                   │
+ ◷  ▶ Weekly digest              │ ✓ System watch                                                      ok · every 5 min
+    + Add a factory              │ ✓ Service                                                                 ok · up 3d
+ ⧉                               │ ✓ Keeper                                                                  ok · no AI
+    THIS FACTORY                 │ ✓ Planner                                                             ok · AI, short
+ ⌁  Overview                     │ ✓ Workers                                                      ok · 3, one task each
+    Feedback round            ▷3 │
+ ✦  Needs you                 ◆1 │ WENT WRONG 1
+    Goals                        │▎✗ The nightly check did not run                                          again in 2h
+ ◈  Queue                  Ⅱ1000 │
+    Loops                     ✗1 │ LAST START AND REPAIRS                    │ BUDGET
+ ⇄  Rules & skills               │ ✓ A worker stopped: continued     2h ago  │ claude · normal
+    Outbox                       │ ✓ Usage limit: waited 22m         6h ago  │ ▇▇▇▇▇▇░░░░ 55 % used, 5 % kept for you
+ ≡ ▎Health                       │                                           │ [Change the budget of claude]
+                                 │ RUNS THAT FAILED 2                        │
+ ✉  MADE FROM                    │ 2 of 410 runs                             │ GUARDS
+     factory.yaml                │ ✗ Dark theme          Build · try 2 of 3  │ ✓ disk                       120 GB free
+                                 │   The test "dark grid" fails.             │ ! memory
+                                 │                                           │   3 of 4 GB free · holds new work
+                                 │ RUNNING NOW 3                             │
+                                 │ ▶ The dark theme hides the grid           │ ONE AT A TIME
+                                 │   Build · 9m                              │ ■ The test tablet
+                                 │ ▶ The color picker closes too early       │   you have it for 12m, 48m more
+                                 │   Check · 12m                             │   [Give it back]
+                                 │ ▶ Broken links                Check · 2m  │ ○ The printer                       free
+                                 │                                           │   [Take it for yourself]
+                                 │                                           │
+                                 │                                           │ FROM ANOTHER ENGINE
+                                 │                                           │ Did another engine run this factory? Its
+                                 │                                           │ handover file says what it did.
+                                 │                                           │ [Take over]
+                                 │                                           │
+                                 │                                           │ YOU WORK ALONG
+                                 │                                           │ for 25m more: long work waits
+                                 │                                           │ [I am away: end this now]
+                                 │                                           │
+                                 │                                           │ CONNECTION
+                                 │                                           │ This page follows the file
+                                 │                                           │ .canvas/factory.yaml of the group.
+                                 │                                           │ [Disconnect this factory]
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │──────────────────────────────────────────────────────────────────────────────────────
+                                 │ / Tell the factory: a task, a question or a rule                 Do it now ▾  [Send]
+ N next that needs you · 1-4 answer · / tell the factory · V view · Alt+, back · Alt+. forward · ? help

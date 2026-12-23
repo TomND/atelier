@@ -116,6 +116,25 @@ data! {
         /// Something that can need the person could not be read (the todo book
         /// too): `needs` is not all.
         pub needs_unknown: bool,
+        /// The todos that wait and are not on hold, in the order in which
+        /// they start (200).
+        pub queue: Vec<String>,
+        pub queue_total: u32,
+        /// The todos on hold or put aside, those with one reason together,
+        /// most first (50; the last one has all other reasons).
+        pub held: Vec<HeldView>,
+        pub held_total: u32,
+    }
+
+    pub struct HeldView {
+        pub ids: Vec<String>,
+        pub why: String,
+        /// Who holds them (empty: a person).
+        pub by: String,
+        /// When it ends by itself (0: not known, or only a person ends it).
+        pub until_ms: u64,
+        /// Put aside, not on hold.
+        pub aside: bool,
     }
 
     /// A standing approval: an action allowed until a time.
@@ -142,6 +161,11 @@ data! {
         pub by: String,
         pub until_ms: u64,
         pub ready: bool,
+        /// Since when that one has it (0: not known, or free).
+        pub since_ms: u64,
+        /// The person has it until then, or gets it after the run that has it
+        /// now (0: the person did not claim it).
+        pub yours_until_ms: u64,
     }
 
     /// The status file of a factory that another program runs, as it is
@@ -281,6 +305,15 @@ data! {
         /// Steps done, of all.
         pub done: u8,
         pub of: u8,
+        pub at_ms: u64,
+        /// It asks something. It is no todo, and `id` is of the question.
+        pub question: bool,
+        /// What an agent said to a question.
+        pub answer: Option<NoteAnswer>,
+    }
+
+    pub struct NoteAnswer {
+        pub text: String,
         pub at_ms: u64,
     }
 

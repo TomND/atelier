@@ -23,17 +23,8 @@ impl Core<'_> {
             let person = is_person(&one.by);
             match &one.act {
                 Act::Control(act) => self.control(act, &one.by, person),
-                Act::Queue { item, act } => {
-                    let now = self.c.wall_ms;
-                    if let Some(rec) = self.s.items.get_mut(item) {
-                        // What is not allowed changes nothing: the service told it.
-                        let _ = queue::act(rec, act, &one.by, now);
-                        if person && matches!(act, QueueAct::Aside { .. }) {
-                            // "Not now" is no yes.
-                            rec.yes = None;
-                        }
-                    }
-                }
+                Act::Queue { item, act } => self.queue_act(item, act, &one.by, person),
+                Act::QueueMany { items, act } => items.iter().for_each(|item| self.queue_act(item, act, &one.by, person)),
                 _ if !person => {}
                 Act::Loop { id, act } => self.loop_act(id, *act),
                 Act::Verdict { item, good, comment } => self.verdict(item, *good, comment),
@@ -44,6 +35,18 @@ impl Core<'_> {
                     }
                 }
                 Act::Nothing => {}
+            }
+        }
+    }
+
+    fn queue_act(&mut self, item: &str, act: &QueueAct, by: &Actor, person: bool) {
+        let now = self.c.wall_ms;
+        if let Some(rec) = self.s.items.get_mut(item) {
+            // What is not allowed changes nothing: the service told it.
+            let _ = queue::act(rec, act, by, now);
+            if person && matches!(act, QueueAct::Aside { .. }) {
+                // "Not now" is no yes.
+                rec.yes = None;
             }
         }
     }
@@ -74,11 +77,15 @@ impl Core<'_> {
                 self.set_mode(agent, Override { mode: *mode, until_ms: *until_ms, until_reset: *until_reset, reset_ms: None, cap: *cap, by: by.label() });
             }
             ControlAct::Claim { resource, until_ms } if self.file().more.resources.contains_key(resource) => {
-                self.s.resources.entry(resource.clone()).or_default().owner_until_ms = Some(*until_ms);
+                let rec = self.s.resources.entry(resource.clone()).or_default();
+                // Another end is no other claim.
+                let had = rec.owner_until_ms.is_some_and(|until| until > since_ms);
+                rec.owner_since_ms = rec.owner_since_ms.filter(|_| had).or(Some(since_ms));
+                rec.owner_until_ms = Some(*until_ms);
             }
             ControlAct::Release { resource } => {
                 if let Some(rec) = self.s.resources.get_mut(resource) {
-                    rec.owner_until_ms = None;
+                    (rec.owner_until_ms, rec.owner_since_ms) = (None, None);
                 }
             }
             _ => {}

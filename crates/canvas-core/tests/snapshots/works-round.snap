@@ -10,14 +10,14 @@
    ▎Feedback round            ▷3 │ ▷ The brush size keeps its value                  │   merged and clean · 5h ago
  ✦  Needs you                 ◆1 │   Try: Change the size, then start the app        │   [Log]
     Goals                        │   again.                                          │ ✓ A warning in the build is gone
- ◈  Loops                     ✗1 │   [G Good] [B Not right]                          │   the build log · 6h ago
-    Rules & skills               │ ▷ Undo works after a save                         │   [Undo]
- ⇄  Outbox                       │   Try: Draw, save, then press Ctrl+Z.             │
-    Health                       │   [G Good] [B Not right]                          │ WHO DECIDES?
- ≡                               │ ▷ The canvas opens at 100 %                       │ A repair with a test, easy to
-    MADE FROM                    │   Try: Open a large picture.                      │ undo
- ✉   factory.yaml                │   [G Good] [B Not right]                          │ → it does it
-                                 │                                                   │ You must judge the result,
+ ◈  Queue                     Ⅱ4 │   [G Good] [B Not right]                          │   the build log · 6h ago
+    Loops                     ✗1 │ ▷ Undo works after a save                         │   [Undo]
+ ⇄  Rules & skills               │   Try: Draw, save, then press Ctrl+Z.             │
+    Outbox                       │   [G Good] [B Not right]                          │ WHO DECIDES?
+ ≡  Health                       │ ▷ The canvas opens at 100 %                       │ A repair with a test, easy to
+                                 │   Try: Open a large picture.                      │ undo
+ ✉  MADE FROM                    │   [G Good] [B Not right]                          │ → it does it
+     factory.yaml                │                                                   │ You must judge the result,
                                  │ IN WORK 3                                         │ inside your goal
                                  │ ◐ The dark theme hides the grid         in Build  │ → it does it, then you try it
                                  │ ◐ The color picker closes too early     in Check  │ New, money, delete, publish

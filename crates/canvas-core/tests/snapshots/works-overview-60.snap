@@ -10,14 +10,14 @@
     Feedback round  ▷3 │ ▷ Undo works after a save
  ✦  Needs you       ◆1 │ ▷ The canvas opens at 100 %
     Goals              │ ▷ 3 ready · ◐ 3 in work · ◆ 1
- ◈  Loops           ✗1 │ question · ✓ 1 accepted
-    Rules & skills     │
- ⇄  Outbox             │ READY FOR YOU 1               open
-    Health             │ ▷ Layers can have names
- ≡                     │
-    MADE FROM          │ NEEDS YOU 1
- ✉   factory.yaml      │ ◆ Export format: PNG only, or also
-                       │   SVG?
+ ◈  Queue           Ⅱ4 │ question · ✓ 1 accepted
+    Loops           ✗1 │
+ ⇄  Rules & skills     │ READY FOR YOU 1               open
+    Outbox             │ ▷ Layers can have names
+ ≡  Health             │
+                       │ NEEDS YOU 1
+ ✉  MADE FROM          │ ◆ Export format: PNG only, or also
+     factory.yaml      │   SVG?
                        │   [PNG only] [Both]
                        │
                        │ WENT WRONG 1

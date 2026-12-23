@@ -24,6 +24,8 @@ data! {
         pub repairs: u32,
         /// Active time since which somebody has it (for "held for 2 h").
         pub held_since: Option<u64>,
+        /// Since when a person has it (wall clock).
+        pub owner_since_ms: Option<u64>,
     }
 
     /// What is true now.
