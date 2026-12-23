@@ -1501,11 +1501,16 @@ stop` it does not.
   your *Resume*. Exactly: one yes, one start; again without a question only when the start is
   proven not to have happened, or the worker says that it failed and changed
   nothing outside (`"result": "failed", "nothing_outside": true`; at most the
-  usual tries). After every other end the yes is used up. A yes is for the text
+  usual tries). After every other end the yes is used up. A yes is for one start
+  of the step, also when several stages make something: the first one uses it, and
+  the next one asks. Give a kind of work its one stage with `roles`
+  (`roles: { merge: release }`), and there is one question. A crash in the moment
+  before a start can ask once too often. A yes is for the text
   of the step and the pull request with its commit that the question was about:
   when one of them changes, or is known only later, there is a new question.
   Right before the program starts, its runner looks again if the yes, the
-  approval and the text still stand and no stop is there.
+  approval and the text still stand and no stop is there; a look that is older
+  than a minute is repeated.
 - **New features**: with `features: round` a finished new feature that you asked
   for yourself is no question at its end, also when it is large. It stands with
   the work to look at as "New, please look", where you can say *Not right*.
@@ -1519,8 +1524,11 @@ stop` it does not.
   Each event goes out at most once: when nobody can know if a message arrived, it
   is shown in Health and not sent again. Only a program that ends with the exit
   code 75 says that it certainly sent nothing: it gets three tries. Every other
-  error counts as "perhaps sent". Full paths become `[path]`, and `@everyone`,
-  `@here` and other mentions call nobody.
+  error counts as "perhaps sent". Full paths become `[path]` (without quotes with
+  the rest of the line, because a name can have spaces), and `@everyone`,
+  `@here` and other mentions call nobody; the programs under `alerts` get the same
+  text. A new commit changes an open question to start a merge, and sends no
+  second message: the window shows the new state.
 - **Archive**: a step that nobody touched for `limits: { archive_days: 14 }` days
   (default 14) goes to the archive. It stays in search.
 - **Shared folders**: `folders: [{ path: ../notes, shared: true }]` (or `path: .`)

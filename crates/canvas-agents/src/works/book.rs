@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use canvas_model::todos::{Actor, ActorKind, Lane, Level, Made, NewTodo, RelKind, Resolution, Status, Todo, TodoBook, TodoEvent, TodoOp, TodoUpdate, VerdictKind, Via};
 use canvas_model::works::keeper::KEEPER;
+use canvas_model::works::keeper::live::CLEAN_UP;
 use canvas_model::works::keeper::queue::{ItemClass, Judged, NeedState, WorkItem};
 use canvas_model::works::keeper::talk::PlannedStep;
 use sha2::{Digest, Sha256};
@@ -290,6 +291,10 @@ pub fn add_steps(book: &mut TodoBook, group: &str, key: &str, steps: &[PlannedSt
         let id = applied.created.ok_or("the todo book gave the new step no id")?;
         if let Some(todo) = next.todos.iter_mut().find(|todo| todo.id == id) {
             todo.made = Some(Made { key: format!("{key}#{}", n + 1), kind: step.kind.clone(), by: by.to_owned() });
+            if by == "keeper" && key.starts_with(CLEAN_UP) {
+                // Its request can be closed already, and it has no parent then.
+                (todo.status, todo.proposal) = (Status::Todo, None);
+            }
         }
         ids.push(id);
     }
@@ -699,5 +704,16 @@ mod tests {
         // Read back as it was.
         let read: TodoBook = serde_json::from_str(&serde_json::to_string(&book).unwrap()).unwrap();
         assert_eq!(read, book);
+    }
+
+    #[test]
+    fn the_clean_up_after_live_work_needs_no_yes() {
+        let mut book = book();
+        let step = |title: &str| PlannedStep { title: title.into(), ..PlannedStep::default() };
+        for (key, by, status) in [("live:PNT-1:5", "keeper", Status::Todo), ("live:PNT-1:6", "planner", Status::Proposed), ("r1:steps", "keeper", Status::Proposed)] {
+            add_steps(&mut book, "g1", key, &[step(key)], false, by, NOW).unwrap();
+            let made = book.todos.iter().find(|todo| todo.title == key).unwrap();
+            assert_eq!((made.status, made.proposal.is_some()), (status, status == Status::Proposed), "{key} by {by}");
+        }
     }
 }

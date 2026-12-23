@@ -9,6 +9,8 @@ use canvas_model::works::WatchedStatus;
 use canvas_model::works::keeper::spec::{AlertKind, AlertSpec};
 use canvas_model::works::keeper::watched;
 
+use super::messages::safe;
+
 const EVERY_MS: u64 = 60_000;
 
 /// `<home>/works/<key>/status.json`: written each minute and after a change.
@@ -37,10 +39,11 @@ impl StatusFile {
     }
 }
 
-/// Runs the program of an alert; the text is JSON on its standard input. The
+/// Runs the program of an alert; the text is JSON on its standard input,
+/// without paths of this computer, as in each message. The
 /// error is one line for Health. When it repeats is for the core to say.
 pub fn alert(spec: &AlertSpec, cwd: &Path, factory: &str, kind: AlertKind, text: &str) -> Result<(), String> {
-    let input = serde_json::json!({ "factory": factory, "kind": kind, "text": text }).to_string();
+    let input = serde_json::json!({ "factory": safe(factory), "kind": kind, "text": safe(text) }).to_string();
     super::small::run(&spec.run.program, cwd, &input, Duration::from_millis(spec.run.limit_ms.max(1_000))).map(drop)
 }
 
