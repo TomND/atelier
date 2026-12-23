@@ -657,7 +657,20 @@ pub fn standing(dir: &Path) -> io::Result<Standing> {
 /// The runs in the folder of a factory, also those of which only the record is left.
 pub fn all(factory: &Path) -> io::Result<Vec<PathBuf>> {
     let runs = factory.join("runs");
-    let mut found: Vec<PathBuf> = entries(&runs)?.into_iter().filter(|path| path.is_dir()).collect();
+    let mut found = Vec::new();
+    match std::fs::read_dir(&runs) {
+        Ok(all) => {
+            for entry in all {
+                let entry = entry?;
+                // The list says what it is: there can be 10,000 of them.
+                if entry.file_type().map_or(true, |kind| kind.is_dir() || !kind.is_file() && entry.path().is_dir()) {
+                    found.push(entry.path());
+                }
+            }
+        }
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {}
+        Err(e) => return Err(e),
+    }
     found.extend(entries(&factory.join(LIVE))?.iter().filter(|path| path.extension().is_some_and(|e| e == "json")).filter_map(|path| Some(runs.join(path.file_stem()?))));
     found.sort();
     found.dedup();
