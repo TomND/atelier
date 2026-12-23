@@ -87,7 +87,7 @@
 
 ### Task 8: Clean up before `main`
 
-- [ ] Remove `.github/workflows/part.yml` and the `branches-ignore: ['factory-*']` lines of `ci.yml`.
+- [x] Remove `.github/workflows/part.yml` and the `branches-ignore: ['factory-*']` lines of `ci.yml`; its long checks are in `long.yml`.
 - [ ] `check-names.py` with a private word list from outside the repository, over the complete difference to `main` and its commit messages → 0 found.
 - [ ] Documents: `README.md`, `docs/BACKEND.md`, `docs/PARITY.md`, the skill `canvas-factory`.
 - [ ] One pull request to `main` with what was run, what was not run, and the known limits.
