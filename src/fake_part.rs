@@ -120,6 +120,12 @@ fn make(step: &str, task: &Value, words: bool, lane: &str, times: usize) -> Resu
     if title.starts_with("Not now: ") && !words && times <= 4 {
         return Ok(json!({ "result": "deferred", "line": "The paint is not dry." }));
     }
+    if title.starts_with("Again and again: ") && !words && times == 1 {
+        for _ in 0..800 {
+            println!("I look at the same file once more");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
     if title.starts_with("Untidy: ") && !words {
         // Spaces at the end of a line, which the second try takes away.
         let text = std::fs::read_to_string("README.md")?;

@@ -7,6 +7,7 @@
 
 pub mod args;
 pub mod book;
+mod calls;
 pub mod changes;
 pub mod cli;
 pub mod commands;
@@ -15,15 +16,20 @@ pub mod fault;
 pub mod helpers;
 pub mod host;
 pub mod input;
+#[allow(dead_code)] // The factory thread does not call it yet.
+mod keepalive;
 pub mod lock;
 pub mod making;
 mod last;
 mod messages;
+pub mod metrics;
 pub mod outward;
 pub(crate) mod owners;
 pub mod passed;
 pub mod person;
 pub mod record;
+mod repeat;
+pub mod retention;
 pub mod runner;
 pub mod secrets;
 pub mod small;

@@ -272,7 +272,8 @@ impl<'a> Core<'a> {
         let said = |how: &str| report.map_or_else(|| how.to_owned(), |r| format!("{how} (\"{}\")", super::cut(&r.line, 150)));
         let used_up = (acts && began && !nothing && report.is_none_or(|r| r.result != Word::Done)).then(|| match (&outcome, report.map(|r| r.result)) {
             (Outcome::Stopped, _) => "was stopped".to_owned(),
-            (Outcome::NoProgress, _) => "gave no sign of life and was ended".into(),
+            (Outcome::NoProgress, _) if run.same.is_empty() => "gave no sign of life and was ended".into(),
+            (Outcome::NoProgress, _) => "did the same again and again and was ended".into(),
             (Outcome::OverTime, _) => "took too long and was ended".into(),
             (Outcome::Fault(_), _) => "could not go on".into(),
             (Outcome::Good, None) => "left no report".into(),
@@ -319,7 +320,7 @@ impl<'a> Core<'a> {
             }
             Outcome::Crashed(why) => self.crashed(item, run, why, ran),
             Outcome::Failed(why) => self.try_failed(item, Again::Failed(why)),
-            Outcome::NoProgress => self.try_failed(item, Again::Failed("it gave no sign of life for a long time".into())),
+            Outcome::NoProgress => self.try_failed(item, Again::Failed(run.no_progress())),
             Outcome::OverTime => self.try_failed(item, Again::Failed("it took longer than its time limit".into())),
             Outcome::Good => match report {
                 None => self.crashed(item, run, "it left no report".into(), ran),

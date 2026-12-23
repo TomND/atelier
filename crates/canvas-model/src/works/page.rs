@@ -469,6 +469,18 @@ data! {
         pub budgets: Vec<BudgetView>,
         pub guards: Vec<GuardView>,
         pub kept_places: String,
+        pub machine: MachineView,
+    }
+
+    pub struct MachineView {
+        pub load_percent: Option<Reading>,
+        pub disk_free_bytes: Option<Reading>,
+        pub memory_free_bytes: Option<Reading>,
+    }
+
+    pub struct Reading {
+        pub value: u64,
+        pub at_ms: u64,
     }
 
     pub struct LinkView {

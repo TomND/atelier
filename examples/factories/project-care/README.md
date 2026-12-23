@@ -13,6 +13,9 @@ that the other examples do not have. The page does not offer it: copy the folder
 | `commands` | Programs check the work. No agent is needed for this |
 | `limits.put_back` | How often a worker may say "not now" |
 | `limits.waiting_checks` | Nothing new from the list while too much waits for the tests |
+| `repeat_limit` | A worker that does the same again and again is stopped |
+| `keep` | How long the folders of old runs stay |
+| `helpers` | A program that runs as long as the factory (switched off here) |
 | `during_pause` | A loop that also looks while the factory is in a pause |
 
 Put the test command of your project below `git diff --check` in

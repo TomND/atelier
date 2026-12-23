@@ -3,14 +3,15 @@
 //! after the month.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use canvas_model::works::{NeedKind, RunState};
+use canvas_sys::process;
 use serde_json::{Value, json};
 
-use crate::factory_room::{CANVAS, EXE, HOUR, MIN, Room, Time, Window};
+use crate::factory_room::{CANVAS, DAY, EXE, HOUR, MIN, Room, Time, Window};
 
 const NAME: &str = "project-care";
 /// The name that the stand-in has as a program outside the factory.
@@ -68,10 +69,19 @@ pub fn all() {
     }
     std::fs::write(&file, text.replace("outside: [dev-server]", &format!("outside: [{SERVER}]"))).unwrap();
     let time = room.time();
-    let mut window = room.start(&[]);
+    // The example has its helper in a comment: each project has another one.
+    let text = std::fs::read_to_string(&file).unwrap();
+    let helper = room.root.join("bin").join(format!("claude{}", std::env::consts::EXE_SUFFIX)).display().to_string().replace('\\', "/");
+    let open: String = text.lines().map(|line| format!("{}\n", if line.starts_with("# helpers:") || line.starts_with("#   ") { &line[2..] } else { line })).collect();
+    let mine = open.replace("[python, -m, http.server, \"8000\"]", &format!("[\"{helper}\", \"-p\", serve]"));
+    assert_ne!(open, mine);
+    std::fs::write(&file, mine).unwrap();
+    let log = room.root.join("log");
+    let worker = json!({ "play": log, "of": { "serve": { "append": log.join("helper"), "sleep_ms": 1_800_000 } } }).to_string();
+    let mut window = room.start(&[("ATELIER_FAKE_WORKER", &worker)]);
     window.approve(NAME);
     let mut rules = Rules { room, window, time, asked: BTreeSet::new(), judged: BTreeSet::new() };
-    let events: [(&str, Event); 8] = [
+    let events: [(&str, Event); 11] = [
         ("checklist", Rules::a_line_is_done_one_time),
         ("fast", Rules::a_small_request_needs_no_plan),
         ("commands", Rules::a_program_sends_work_back),
@@ -80,6 +90,10 @@ pub fn all() {
         ("mix", Rules::features_go_before_older_repairs),
         ("limits.waiting_checks", Rules::nothing_new_while_the_tests_wait),
         ("during_pause", Rules::one_loop_looks_in_a_pause),
+        ("repeat_limit", Rules::the_same_again_and_again_ends),
+        ("keep", Rules::old_folders_go_and_failed_ones_stay),
+        // The last one: it ends the factory.
+        ("helpers", Rules::a_program_runs_as_long_as_the_factory),
     ];
     for (rule, event) in events {
         if !off.is_empty() && off.trim_start_matches("only ") != rule {
@@ -129,7 +143,12 @@ impl Rules {
 
     #[track_caller]
     fn until<T>(&mut self, what: &str, found: impl Fn(&Rules) -> Option<T>) -> T {
-        let end = Instant::now() + Duration::from_secs(150);
+        self.within(150, what, found)
+    }
+
+    #[track_caller]
+    fn within<T>(&mut self, seconds: u64, what: &str, found: impl Fn(&Rules) -> Option<T>) -> T {
+        let end = Instant::now() + Duration::from_secs(seconds);
         loop {
             self.work();
             if let Some(found) = found(self) {
@@ -325,5 +344,68 @@ impl Rules {
         assert_eq!(self.times(title), 0);
         self.window.yes(json!({ "op": "control", "factory": self.room.key(NAME), "act": { "do": "resume" } }));
         self.until("the work after the pause", |rules| rules.judged.contains(title).then_some(()));
+    }
+
+    /// The folders of the runs of a step, in the order of their starts.
+    fn folders(&self, title: &str) -> Vec<PathBuf> {
+        let runs = canvas_agents::works::dir(&self.room.instance.home, &self.room.key(NAME)).join("runs");
+        self.room.starts().into_iter().filter(|start| start.role == "maker" && start.title == title).map(|start| runs.join(start.run)).collect()
+    }
+
+    /// With `repeat_limit: 0` the first run goes on to its end, and is the only one.
+    fn the_same_again_and_again_ends(&mut self) {
+        let title = "Again and again: a look at one file";
+        self.tell(title);
+        self.until("its result", |rules| rules.judged.contains(title).then_some(()));
+        assert_eq!(self.times(title), 2);
+        assert!(self.prompt(title).contains("I look at the same file once more"), "the worker does not know why: {}", self.prompt(title));
+    }
+
+    /// With the usual 30 days the folder of the good run stays.
+    fn old_folders_go_and_failed_ones_stay(&mut self) {
+        let (good, bad) = ("A step that goes well", "Again and again: a step that ends badly");
+        for title in [good, bad] {
+            self.tell(title);
+        }
+        self.until("both results", |rules| (rules.judged.contains(good) && rules.judged.contains(bad)).then_some(()));
+        self.rest();
+        let (well, badly) = (self.folders(good), self.folders(bad));
+        assert!(well.len() == 1 && badly.len() == 2 && well.iter().chain(&badly).all(|dir| dir.is_dir()), "{well:?} {badly:?}");
+        self.time.sleep(8 * DAY);
+        // It cleans up when the clock was steady for an hour: two minutes here.
+        self.within(300, "the folder of the good run goes", |_| (!well[0].exists()).then_some(()));
+        assert!(badly[0].is_dir(), "the folder of the failed run is gone");
+    }
+
+    /// Without `helpers` nobody starts it.
+    fn a_program_runs_as_long_as_the_factory(&mut self) {
+        let log = self.room.root.join("log").join("helper");
+        let pids = || std::fs::read_to_string(&log).unwrap_or_default().lines().map(|line| line.parse().unwrap()).collect::<Vec<u32>>();
+        let lives = |pid: u32| process::process_start_ms(pid).is_some();
+        let one = self.until("the helper", |_| (pids().len() == 1).then(|| pids()[0]));
+        self.window.yes(json!({ "op": "control", "factory": self.room.key(NAME), "act": { "do": "pause" } }));
+        self.pass(4);
+        assert!(lives(one) && pids().len() == 1, "it runs since the approval, and also in the pause: {:?}", pids());
+        self.window.yes(json!({ "op": "control", "factory": self.room.key(NAME), "act": { "do": "resume" } }));
+        // It ends each time: after three starts in an hour the person hears it.
+        let wrong = |rules: &Rules| rules.window.page.factories.iter().flat_map(|one| &one.wrong).find(|one| one.id.contains("helper:preview")).map(|one| one.text.clone());
+        let kill = || pids().into_iter().for_each(|pid| drop(process::process_start_ms(pid).map(|started| process::kill_started(pid, started))));
+        let why = self.until("the alert", |rules| {
+            kill();
+            wrong(rules)
+        });
+        // The first one was no longer in this hour.
+        let starts = pids().len();
+        println!("    after {starts} starts: {why:?}");
+        assert!((3..=4).contains(&starts), "{starts}");
+        self.pass(25);
+        assert_eq!(pids().len(), starts, "it starts again after its alert");
+        for act in ["pause", "resume"] {
+            self.window.yes(json!({ "op": "control", "factory": self.room.key(NAME), "act": { "do": act } }));
+            self.pass(2);
+        }
+        let last = self.until("a start by the person", |_| (pids().len() == starts + 1).then(|| pids()[starts]));
+        self.window.yes(json!({ "op": "control", "factory": self.room.key(NAME), "act": { "do": "stop_now" } }));
+        self.until("its end with the factory", |_| (!lives(last)).then_some(()));
     }
 }

@@ -25,6 +25,8 @@ pub struct LastLook {
     pub text: String,
     /// The standing approval that it uses.
     pub standing: Option<String>,
+    /// When that approval ends.
+    pub until_ms: Option<u64>,
     /// The question that the person said yes to, and its revision (`<key>@<rev>`).
     pub yes: Option<String>,
 }
@@ -47,6 +49,10 @@ impl Looked {
     /// Directly before the program starts: a disk that hung, or a computer that
     /// slept, can have made the look an old one.
     pub fn again(&self, factory: &Path, last: &LastLook, now_ms: u64) -> Result<(), String> {
+        // Its end is known, so a fresh look does not make it longer.
+        if last.until_ms.is_some_and(|until| now_ms >= until) {
+            return Err("the standing approval has ended".into());
+        }
         if self.at.elapsed().as_millis() <= u128::from(FRESH_MS) && now_ms.abs_diff(self.wall_ms) <= FRESH_MS { Ok(()) } else { stands(factory, last, now_ms) }
     }
 }
@@ -111,13 +117,16 @@ mod tests {
             (id, rev)
         }).unwrap().unwrap();
         let todo = &book.todos[0];
-        let last = LastLook { book: path.display().to_string(), todo: todo.id.clone(), text: super::super::book::text_hash(todo), standing: Some("s1".into()), yes: Some(format!("ask:start:PNT-001:1-a@{}", ask.1)) };
+        let last = LastLook { until_ms: None, book: path.display().to_string(), todo: todo.id.clone(), text: super::super::book::text_hash(todo), standing: Some("s1".into()), yes: Some(format!("ask:start:PNT-001:1-a@{}", ask.1)) };
         stands(&temp, &last, 50).unwrap();
         assert!(stands(&temp, &last, 100).unwrap_err().contains("has ended"), "its time is over");
         // The runner looked at 99, and the program is about to start.
         let looked = Looked::now(99);
         looked.again(&temp, &last, 101).unwrap();
         assert!(looked.again(&temp, &last, 99 + FRESH_MS + 1).unwrap_err().contains("has ended"), "the look is an old one");
+        let known = LastLook { until_ms: Some(100), ..last.clone() };
+        looked.again(&temp, &known, 99).unwrap();
+        assert!(looked.again(&temp, &known, 100).unwrap_err().contains("has ended"), "also after a look of this second");
         // The words change.
         let id = todo.id.clone();
         book.apply(TodoOp::Update(Box::new(TodoUpdate { id, title: Some("Merge another one".into()), ..TodoUpdate::default() })), &you, &Ctx::at(3)).unwrap();
