@@ -285,6 +285,8 @@ pub(super) fn draw(app: &App, buf: &mut Buffer, screen: Rect, form: &ChatForm, c
         }
         None => lines.push(("✗ This chat is not connected any more.".into(), bold(NEGATIVE))),
     }
+    // What it is, and below it what a person does with it.
+    let head = lines.len();
     let mut say = |text: &str, style| lines.extend(views::whole(text, w).into_iter().map(|line| (line, style)));
     say("The program that reads the chat hands each message over with this command:", fg(MUTED));
     say(&format!("atelier intake add --source \"{name}\" --id MESSAGE-ID --person NAME --account ID --link URL --stdin"), fg(GRAY));
@@ -307,7 +309,9 @@ pub(super) fn draw(app: &App, buf: &mut Buffer, screen: Rect, form: &ChatForm, c
     let error = views::whole(error, w);
     let list = if shown == 0 { 0 } else { shown + 2 };
     let height = 5 + lines.len() + list + about.len() + error.len() + usize::from(!error.is_empty());
-    let rect = centered(screen, width as u16, height as u16);
+    // Empty lines between the parts, where the screen has room for them.
+    let air = usize::from(height + 2 <= screen.height as usize);
+    let rect = centered(screen, width as u16, (height + 2 * air) as u16);
     panel(buf, rect, &format!("Chat: {}", truncate(name, 60)));
     let (x, last) = (rect.x as i32 + 3, rect.bottom() as i32 - 3);
     let mut y = rect.y as i32 + 2;
@@ -322,7 +326,8 @@ pub(super) fn draw(app: &App, buf: &mut Buffer, screen: Rect, form: &ChatForm, c
         y += 1;
     }
     y += i32::from(!error.is_empty());
-    for (line, style) in &lines {
+    for (n, (line, style)) in lines.iter().enumerate() {
+        y += if n == head { air as i32 } else { 0 };
         text(buf, x, y, &truncate(line, w), *style);
         y += 1;
     }
@@ -352,6 +357,7 @@ pub(super) fn draw(app: &App, buf: &mut Buffer, screen: Rect, form: &ChatForm, c
             y += 1;
         }
     }
+    y += air as i32;
     for line in &about {
         text(buf, x, y, line, fg(MUTED));
         y += 1;

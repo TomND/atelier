@@ -10,7 +10,7 @@
     Feedback round  ▷3 │
  ✦  Needs you       ◆1 │ WENT WRONG 1
     Goals              │▎✗ The nightly check did not run            again in 2h
- ◈  Queue           Ⅱ4 │
+ ◈  Queue    4 on hold │
     Loops           ✗1 │ LAST START AND REPAIRS
  ⇄  Rules & skills     │ ✓ A worker stopped: continued                   2h ago
     Outbox             │ ✓ Usage limit: waited 22m                       6h ago
@@ -20,6 +20,6 @@
      factory.yaml      │ ✗ Dark theme                        Build · try 2 of 3
                        │   The test "dark grid" fails.
                        │
-                       │─ ▼ below: RUNNING NOW 3 · BUDGET · GUARDS · FROM ANOT…─
+                       │─ ▼ below: RUNNING NOW 3 · BUDGET · GUARDS · CONNECTIO…─
                        │ / Tell the factory…                Do it now ▾  [Send]
  N next that needs you · 1-4 answer · / tell the factory · V view · Alt+, back…

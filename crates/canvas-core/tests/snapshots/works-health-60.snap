@@ -10,7 +10,7 @@
     Feedback round  ▷3 │ ✓ Planner           ok · AI, short
  ✦  Needs you       ◆1 │ ✓ Workers    ok · 3, one task each
     Goals              │
- ◈  Queue           Ⅱ4 │ WENT WRONG 1
+ ◈  Queue    4 on hold │ WENT WRONG 1
     Loops           ✗1 │▎✗ The nightly check did not run
  ⇄  Rules & skills     │▎  again in 2h
     Outbox             │
@@ -35,6 +35,6 @@
                        │ BUDGET
                        │ claude · normal
                        │ ▇▇▇▇▇▇░░░░ 55 % used, 5 % kept for
-                       │─ ▼ below: GUARDS · FROM ANOTHER E…─
+                       │─ ▼ below: GUARDS · CONNECTION ─────
                        │ / Tell the f…  Do it now ▾  [Send]
  N next that needs you · 1-4 answer · / tell the factory ·…

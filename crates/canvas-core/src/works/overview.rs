@@ -333,7 +333,7 @@ fn question(request: &canvas_model::works::RequestView, now: u64) -> Item {
     };
     // It is no todo: there is nothing to open in Tasks.
     let open = if request.answer.is_some() { Some(Action::ReadAnswer(request.id.clone())) } else { (request.state == NoteState::Question).then(|| show(Screen::Needs, "")) };
-    Item { id: format!("request:{}", request.id), glyph: request.state.glyph(), text: request.title.clone(), right, detail, open, ..Item::default() }
+    Item { id: format!("request:{}", request.id), glyph: request.state.glyph(), text: request.title.clone(), right, detail, said: true, open, ..Item::default() }
 }
 
 pub(crate) fn run_line(app: &App, run: &canvas_model::works::RunView, narrow: bool) -> Item {
@@ -460,7 +460,7 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
     }
     if !page.resources.is_empty() {
         rows.gap();
-        rows.heading("ONE AT A TIME", None, None);
+        rows.heading("SHARED: ONE AT A TIME", None, None);
         for r in &page.resources {
             rows.item(super::health::resource(r, now));
         }

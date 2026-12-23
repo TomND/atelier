@@ -180,13 +180,13 @@ impl Form {
         let ends: Vec<&str> = TIMES.iter().map(|(words, _)| *words).chain([RESET, NO_END]).collect();
         let at = MODES.iter().position(|(m, _)| *m == mode).unwrap_or(0);
         let picks = vec![Pick::new("Use", &words, at), Pick::new("How long", &ends, ends.len() - 1)];
-        Form { picks, ..Form::new(What::Budget(agent.into()), &format!("Budget of {}", clean(agent)), "After that time it is normal again. Work that runs goes on.", Vec::new(), "Set it") }
+        Form { picks, ..Form::new(What::Budget(agent.into()), &format!("Budget of {}", clean(agent)), "Work that runs goes on. When the time is over, it is normal again.", Vec::new(), "Set it") }
     }
 
     pub fn claim(resource: &str, name: &str) -> Form {
         let words = TIMES.map(|(words, _)| words);
         let text = "Agents wait for it until you give it back, or until the time is over. An agent that has it now keeps it to the end of its run.";
-        Form { picks: vec![Pick::new("How long", &words, 1)], ..Form::new(What::Claim(resource.into()), &format!("Take {} for yourself", clean(name)), text, Vec::new(), "Take it") }
+        Form { picks: vec![Pick::new("How long", &words, 1)], ..Form::new(What::Claim(resource.into()), &format!("Take “{}” for yourself", clean(name)), text, Vec::new(), "Take it") }
     }
 
     pub fn hold(ids: Vec<String>, text: &str) -> Form {

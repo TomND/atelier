@@ -10,7 +10,7 @@
     Feedback round            ▷3 │
  ✦  Needs you                 ◆1 │ WENT WRONG 1
     Goals                        │▎✗ The nightly check did not run                                          again in 2h
- ◈  Queue                  Ⅱ1000 │
+ ◈  Queue           1000 on hold │
     Loops                     ✗1 │ LAST START AND REPAIRS                    │ BUDGET
  ⇄  Rules & skills               │ ✓ A worker stopped: continued     2h ago  │ claude · normal
     Outbox                       │ ✓ Usage limit: waited 22m         6h ago  │ ▇▇▇▇▇▇░░░░ 55 % used, 5 % kept for you
@@ -21,26 +21,26 @@
                                  │   The test "dark grid" fails.             │ ! memory
                                  │                                           │   3 of 4 GB free · holds new work
                                  │ RUNNING NOW 3                             │
-                                 │ ▶ The dark theme hides the grid           │ ONE AT A TIME
+                                 │ ▶ The dark theme hides the grid           │ SHARED: ONE AT A TIME
                                  │   Build · 9m                              │ ■ The test tablet
-                                 │ ▶ The color picker closes too early       │   you have it for 12m, 48m more
+                                 │ ▶ The color picker closes too early       │   you have it for 12m, 48m left
                                  │   Check · 12m                             │   [Give it back]
                                  │ ▶ Broken links                Check · 2m  │ ○ The printer                       free
                                  │                                           │   [Take it for yourself]
+                                 │ CONNECTION                                │
+                                 │ Did another engine run this factory       │ YOU WORK ALONG
+                                 │ before?                                   │ Long work waits for 25m more.
+                                 │ [Take over]                               │ [I am away: end this now]
                                  │                                           │
-                                 │                                           │ FROM ANOTHER ENGINE
-                                 │                                           │ Did another engine run this factory? Its
-                                 │                                           │ handover file says what it did.
-                                 │                                           │ [Take over]
-                                 │                                           │
-                                 │                                           │ YOU WORK ALONG
-                                 │                                           │ for 25m more: long work waits
-                                 │                                           │ [I am away: end this now]
-                                 │                                           │
-                                 │                                           │ CONNECTION
-                                 │                                           │ This page follows the file
-                                 │                                           │ .canvas/factory.yaml of the group.
-                                 │                                           │ [Disconnect this factory]
+                                 │ This page follows the file                │
+                                 │ .canvas/factory.yaml of the group.        │
+                                 │ [Disconnect this factory]                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │
                                  │
                                  │
                                  │

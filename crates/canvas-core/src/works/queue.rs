@@ -35,8 +35,8 @@ pub enum Bulk {
 
 /// So many todos of each list show: with a filter, and without one.
 const FOUND: usize = 50;
-const LINES: usize = 5;
-/// The mark of a todo on hold.
+const LINES: usize = 3;
+/// The mark of a reason to hold. Its todos stand below it with a dot.
 const HELD: &str = "Ⅱ";
 
 /// What the todo book knows of the todos of the queue.
@@ -164,8 +164,8 @@ fn line(app: &App, page: &FactoryPage, book: &Book, id: &str, held: bool, place:
         buttons.push(Button::new("Open the todo", Action::GoTasks(id.to_owned())));
     }
     let title = book.title(id);
-    let text = place.map_or_else(|| title.clone(), |n| format!("{n}. {title}"));
-    Item { open: Some(show(Screen::Queue, &item)), id: item, glyph: if held { HELD } else { "⋯" }, text, right, buttons, busy: data::busy(app, &subject(id)), ..Item::default() }
+    let text = place.map_or_else(|| format!("· {title}"), |n| format!("{n}. {title}"));
+    Item { open: Some(show(Screen::Queue, &item)), id: item, glyph: if held { " " } else { "⋯" }, text, right, buttons, busy: data::busy(app, &subject(id)), ..Item::default() }
 }
 
 pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
@@ -188,22 +188,25 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     }
     if groups.len() > 1 {
         rows.buttons(vec![ask(format!("Release all {all}"), Bulk::Release, None)]);
+        rows.gap();
     }
     for (one, ids) in &groups {
         let who = if one.by.is_empty() { "by you".to_owned() } else { format!("by {}", clean(&one.by)) };
         let until = if one.until_ms > now { format!("for {} more", format_age(now, one.until_ms)) } else { String::new() };
-        let state = if one.aside { "put aside" } else { "on hold" };
-        let right = [todos(ids.len()), state.to_owned(), who, until].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
+        let state = if one.aside { "put aside " } else { "" };
+        let right = [todos(ids.len()), format!("{state}{who}"), until].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
         let why = if one.why.trim().is_empty() { "No reason given".to_owned() } else { one.why.clone() };
         let label = if ids.len() == 1 { "Release it".to_owned() } else { format!("Release these {}", ids.len()) };
         rows.item(Item { id: name(one), glyph: HELD, text: why, right, buttons: vec![ask(label, Bulk::Release, Some(name(one)))], ..Item::default() });
+        // The last one has its own line, not "and 1 more".
+        let most = if ids.len() == most + 1 { most + 1 } else { most };
         for id in ids.iter().take(most) {
             let number = (book.title(id) != *id).then(|| (*id).to_owned());
             let right = [number, book.goal(id).map(|goal| clean(&goal.title))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
             rows.item(line(app, page, &book, id, true, None, right));
         }
         if ids.len() > most {
-            rows.text(&format!("and {} more{}", ids.len() - most, if filtered { "" } else { ": a filter finds them" }), fg(MUTED));
+            rows.line(vec![(format!("  and {} more{}", ids.len() - most, if filtered { "" } else { ": a filter finds them" }), fg(MUTED))]);
         }
         rows.gap();
     }

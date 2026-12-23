@@ -193,7 +193,7 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     }
     if page.source == PageSource::Engine && !page.resources.is_empty() {
         right.gap();
-        right.heading("ONE AT A TIME", None, None);
+        right.heading("SHARED: ONE AT A TIME", None, None);
         for r in &page.resources {
             let act = if r.yours_until_ms > now { ControlAct::Release { resource: r.id.clone() } } else { ControlAct::Claim { resource: r.id.clone(), until_ms: 0 } };
             let sent = |act: &ControlAct| matches!(act, ControlAct::Claim { resource, .. } | ControlAct::Release { resource } if *resource == r.id);
@@ -202,16 +202,10 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
             right.item(Item { buttons: vec![button], busy: if busy { "sending…".into() } else { String::new() }, ..resource(r, now) });
         }
     }
-    if page.source == PageSource::Engine {
-        right.gap();
-        right.heading("FROM ANOTHER ENGINE", None, None);
-        right.text("Did another engine run this factory? Its handover file says what it did.", fg(MUTED));
-        right.buttons(vec![Button::new("Take over", Action::TakeOver)]);
-    }
     if page.live_until_ms > now {
         right.gap();
         right.heading("YOU WORK ALONG", None, None);
-        right.text(&format!("for {} more: long work waits", format_age(now, page.live_until_ms)), fg(TEXT));
+        right.text(&format!("Long work waits for {} more.", format_age(now, page.live_until_ms)), fg(TEXT));
         if page.source == PageSource::Engine {
             let sending = !data::busy(app, &data::subject(&Op::Control { factory: String::new(), act: ControlAct::EndLive })).is_empty();
             right.buttons(vec![Button::new("I am away: end this now", Action::Control(ControlAct::EndLive)).off_when(sending, "It is on its way.")]);
@@ -226,17 +220,27 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
             right.item(Item { id: format!("standing:{}", s.id), glyph: "✓", text: canvas_model::reports::show_hidden(&s.text), buttons: vec![Button::new("End it", Action::EndStanding(s.id.clone()))], busy: data::busy(app, &format!("standing:{}", s.id)), detail: format!("{used} · for {} more", format_age(now, s.until_ms)), ..Item::default() });
         }
     }
+    // Seldom used, so it stands last: under the shorter column.
+    let mut last = Rows::new(left_w);
     if matches!(page.source, PageSource::Engine | PageSource::Watched) {
-        right.gap();
-        right.heading("CONNECTION", None, None);
-        right.text("This page follows the file .canvas/factory.yaml of the group.", fg(MUTED));
-        right.buttons(vec![Button::new("Disconnect this factory", Action::DisconnectAsk)]);
+        last.heading("CONNECTION", None, None);
+        if page.source == PageSource::Engine {
+            last.text("Did another engine run this factory before?", fg(MUTED));
+            last.buttons(vec![Button::new("Take over", Action::TakeOver)]);
+            last.gap();
+        }
+        last.text("This page follows the file .canvas/factory.yaml of the group.", fg(MUTED));
+        last.buttons(vec![Button::new("Disconnect this factory", Action::DisconnectAsk)]);
     }
     if two {
+        left.gap();
+        left.append(last);
         rows.append(columns(left, right, 2));
     } else {
         left.gap();
         left.append(right);
+        left.gap();
+        left.append(last);
         rows.append(left);
     }
     rows
@@ -245,7 +249,7 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
 /// Who has a resource, since when, and until when.
 pub(crate) fn resource(r: &ResourceView, now: u64) -> Item {
     let since = if r.since_ms > 0 { format!(" for {}", format_age(r.since_ms, now)) } else { String::new() };
-    let until = if r.until_ms > now { format!(", {} more", format_age(now, r.until_ms)) } else { String::new() };
+    let until = if r.until_ms > now { format!(", {} left", format_age(now, r.until_ms)) } else { String::new() };
     let who = match r.by.as_str() {
         "" if r.ready => "free".into(),
         "" => "not ready".into(),
@@ -270,7 +274,9 @@ pub(crate) fn disconnect(app: &mut App) {
     let ends = if page.source == PageSource::Watched { "What ends: this page. The other program goes on with its work." } else { "What ends: nothing starts here by itself any more, and its loops do not run." };
     let lines = vec![
         ends.into(),
+        String::new(),
         "What stays: the todos, the notes, the history, and the file factory.yaml.".into(),
+        String::new(),
         "To connect it again: open this group here and approve its file (◇ in the list on the left).".into(),
     ];
     let title = format!("Disconnect {}?", clean(&page.name));

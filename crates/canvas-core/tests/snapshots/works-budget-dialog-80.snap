@@ -6,7 +6,7 @@
     + Add a factory    │ ✓ Service                                   ok · up 3d
  ⧉╭─ Budget of claude ───────────────────────────────────────────────────────╮I
   │                                                                          │t
- ⌁│  After that time it is normal again. Work that runs goes on.             │h
+ ⌁│  Work that runs goes on. When the time is over, it is normal again.      │h
   │                                                                          │
  ✦│  Use            ◂ Normal: an even use of the week ▸ 1 of 4               │
   │                                                                          │h
@@ -20,6 +20,6 @@
      factory.yaml      │ ✗ Dark theme                        Build · try 2 of 3
                        │   The test "dark grid" fails.
                        │
-                       │─ ▼ below: RUNNING NOW 3 · BUDGET · GUARDS · ONE AT A …─
+                       │─ ▼ below: RUNNING NOW 3 · BUDGET · GUARDS · SHARED: O…─
                        │ / Tell the factory…                Do it now ▾  [Send]
  N next that needs you · 1-4 answer · / tell the factory · V view · Alt+, back…
