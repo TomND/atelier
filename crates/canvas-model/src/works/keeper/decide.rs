@@ -16,10 +16,10 @@ use super::queue::{ItemClass, ItemRec, NeedState, Waits, WorkItem};
 use super::record::HandItem;
 use super::spec::{AlertKind, EngineFile};
 use super::standing::{Standing, StandingAction, reserve};
-use super::state::{Action, AlertRec, AskWhy, AskedRec, Beat, Effect, Engine, Facts, KeeperState, LoopDue, Outcome, Phase, Role, RunFact, STATE_VERSION, Stop, What, Why};
+use super::state::{Action, AlertRec, AskWhy, AskedRec, Beat, Effect, Engine, Facts, KeeperState, LoopDue, Outcome, Phase, RefusedRec, Role, RunFact, STATE_VERSION, Stop, What, Why};
 use super::when::{Cron, every_due, local_minute, slot};
 use super::{Clock, HOUR, MIN, brief, live, resources, slow};
-use crate::todos::Level;
+use crate::todos::{Level, TodoOp};
 
 /// One tick counts at most this much: the rest was sleep.
 const MAX_TICK_MS: u64 = 5_000;
@@ -43,10 +43,30 @@ const AGAIN: &str = ":again:";
 const MAX_ACTS: usize = 200;
 /// Planned steps that the book did not show yet.
 const MAX_PLANNED: usize = 500;
+/// The wait after a change that the todo book refused, four times longer each
+/// time, and the longest one.
+const REFUSED_MS: u64 = super::MIN;
+const REFUSED_MAX_MS: u64 = 6 * super::HOUR;
 
 /// One decision.
 pub fn decide(state: &KeeperState, facts: &Facts, clock: &Clock) -> (KeeperState, Vec<Action>) {
     Core::new(state, facts, clock).run(true)
+}
+
+/// What the end or the question of a todo is for: its key without the number of
+/// the decision that sent it, and its item. `None`: something else, or a
+/// person's own act, which never waits.
+pub fn subject(effect: &Effect) -> Option<(String, &str)> {
+    let item = match &effect.what {
+        What::Todo(ops) => match ops.last()? {
+            TodoOp::Done { id, .. } | TodoOp::Submit { id, .. } => id,
+            _ => return None,
+        },
+        What::Ask(new) if !new.todo.is_empty() => &new.todo,
+        _ => return None,
+    };
+    let at = effect.key.find(&format!(":{item}:")).filter(|_| !effect.key.starts_with("accepted:"))?;
+    Some((effect.key[..at + 1 + item.len()].to_owned(), item))
 }
 
 /// Why each open item does not run now, in the order of work.
@@ -215,6 +235,7 @@ impl<'a> Core<'a> {
                 self.refused_steps(key, what, why);
                 continue;
             }
+            let about = refused.as_ref().and_then(subject).map(|(about, item)| (about, item.to_owned(), self.as_it_is(item)));
             for rec in self.s.items.values_mut() {
                 if rec.finished.as_ref() == Some(key) {
                     (rec.finished, rec.finished_lane) = (None, None);
@@ -225,8 +246,36 @@ impl<'a> Core<'a> {
                     rec.aside = Some("the use of its standing approval could not be logged".into());
                 }
             }
-            self.alert(&format!("effect:{key}"), AlertKind::Wrong, format!("something could not be done: {why}"));
+            let Some((about, item, of)) = about else {
+                self.alert(&format!("effect:{key}"), AlertKind::Wrong, format!("something could not be done: {why}"));
+                continue;
+            };
+            let old = self.s.refused.get(&about).filter(|old| old.of == of && old.why == *why).map_or(0, |old| old.times);
+            let wait = REFUSED_MS.saturating_mul(4u64.saturating_pow(old)).min(REFUSED_MAX_MS);
+            self.s.refused.insert(about, RefusedRec { item, why: why.clone(), of, times: old + 1, until: self.now + wait });
         }
+        // One alert for each, as long as it is so.
+        for (about, rec) in self.s.refused.clone() {
+            let done = facts.done.iter().any(|key| key.strip_prefix(&about).is_some_and(|rest| rest.starts_with(':')));
+            let item = self.item(&rec.item);
+            if done || item.is_none() || self.as_it_is(&rec.item) != rec.of || self.now > rec.until + REFUSED_MAX_MS {
+                self.s.refused.remove(&about);
+                continue;
+            }
+            let title = item.map(|i| super::cut(&i.title, 80)).unwrap_or_default();
+            self.alert(&format!("effect:{about}"), AlertKind::Wrong, format!("something could not be done: {} (\"{title}\")", super::cut(&rec.why, 280)));
+        }
+    }
+
+    /// What of an item a refusal can depend on.
+    fn as_it_is(&self, id: &str) -> String {
+        let rec = self.s.items.get(id);
+        self.item(id).map(|i| format!("{:?}", (&i.text_hash, i.in_review, &i.needs, &i.thing, &i.forge, &i.links, i.verdict.as_ref().map(|v| v.ms), rec.and_then(|r| r.maker_run.as_ref())))).unwrap_or_default()
+    }
+
+    /// The book refused the same a moment ago: it waits in the outbox.
+    fn held(&self, effect: &Effect) -> bool {
+        !self.s.refused.is_empty() && subject(effect).is_some_and(|(about, item)| self.s.refused.get(&about).is_some_and(|rec| self.now < rec.until && self.as_it_is(item) == rec.of))
     }
 
     /// The second key of steps that the book did not take the first time: they
@@ -412,6 +461,10 @@ impl<'a> Core<'a> {
             let used = self.yes_used(id);
             let Some(rec) = self.s.items.get_mut(id) else { continue };
             if item.thing.known() {
+                // Other commits have a check of their own, and it has its hour.
+                if rec.thing.pulls != item.thing.pulls {
+                    rec.check_since = None;
+                }
                 rec.thing = item.thing.clone();
             }
             let Some(yes) = &rec.yes else { continue };
@@ -1253,8 +1306,9 @@ impl<'a> Core<'a> {
     }
 
     fn finish(self) -> (KeeperState, Vec<Action>) {
+        let out: Vec<Action> = self.s.outbox.iter().filter(|effect| !self.held(effect)).cloned().map(Action::Apply).collect();
         let mut actions: Vec<Action> = self.kills.into_iter().map(|(id, why)| Action::Kill(id, why)).collect();
-        actions.extend(self.s.outbox.iter().cloned().map(Action::Apply));
+        actions.extend(out);
         actions.extend(self.starts.into_iter().map(Action::Start));
         (self.s, actions)
     }

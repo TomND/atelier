@@ -568,8 +568,100 @@ planner: {{ {more} }}
     s.facts.file.more.planner.steps = 2;
     s.unit("R", Level::Request);
     s.tick();
+    // One step too many: nothing of it is taken, and the Planner hears it.
+    let steps = |s: &Sim| s.facts.items.iter().filter(|i| i.level == Level::Step).count();
+    for _ in 0..3 {
+        s.plan(&[("A", "R"), ("B", "R"), ("C", "R")]);
+        assert_eq!(steps(&s), 0);
+        assert!(s.state.planner.said.iter().all(|line| line.contains("at most 2 steps, and this one has 3")), "{:?}", s.state.planner.said);
+        plans_again(&mut s);
+    }
+    // Then the person hears it, and the Planner does not try without an end.
     s.plan(&[("A", "R"), ("B", "R"), ("C", "R")]);
-    assert_eq!(s.facts.items.iter().filter(|i| i.level == Level::Step).count(), 2);
+    s.wait(DAY);
+    assert_eq!(s.asks(), ["R: its plan has too many steps"]);
+    s.answer(Some(0), "");
+    plans_again(&mut s);
+    s.plan(&[("A", "R"), ("B", "R")]);
+    assert_eq!(steps(&s), 2);
+}
+
+/// Waits for the next run of the Planner, and gives its name.
+fn plans_again(s: &mut Sim) -> String {
+    for _ in 0..60 {
+        if let Some(id) = s.active().into_iter().find(|id| s.state.runs[id].role == Role::Planner) {
+            return id;
+        }
+        s.busy(MIN);
+    }
+    panic!("the Planner does not run: {:?}", s.state.planner);
+}
+
+#[test]
+fn a_plan_that_is_too_long_takes_no_part_of_a_request() {
+    let mut s = sim().stage("build", 1);
+    s.facts.file.more.planner.steps = 3;
+    s.unit("R", Level::Request);
+    s.unit("Q", Level::Request);
+    s.tick();
+    // The last step of Q has no room: Q waits for the next plan, also after a restart.
+    s.plan(&[("A", "R"), ("B", "Q"), ("C", "R"), ("Merge B", "Q")]);
+    let titles = |s: &Sim| s.facts.items.iter().filter(|i| i.level == Level::Step).map(|i| i.title.clone()).collect::<Vec<_>>();
+    assert_eq!(titles(&s), ["A", "C"]);
+    assert!(s.state.planner.said.iter().any(|line| line.contains("of `Q` all steps are left out")), "{:?}", s.state.planner.said);
+    s.state = serde_json::from_str(&serde_json::to_string(&s.state).unwrap()).unwrap();
+    let planner = plans_again(&mut s);
+    assert!(s.state.runs[&planner].whys.contains(&PlanWhy::Request("Q".into())));
+    s.plan(&[("B", "Q"), ("Merge B", "Q")]);
+    assert_eq!(titles(&s), ["A", "C", "B", "Merge B"]);
+    // One that needs a step without room falls with all of its request.
+    let step = |parent: &str, needs: &[&str]| PlannedStep { parent: parent.into(), needs: needs.iter().map(|n| (*n).to_owned()).collect(), ..PlannedStep::default() };
+    let plan = [step("R", &[]), step("Q", &["#4"]), step("S", &[]), step("T", &[])];
+    assert_eq!(super::talk::too_many(&plan, 3).into_iter().collect::<Vec<_>>(), ["Q", "T"]);
+    assert!(super::talk::too_many(&plan, 4).is_empty());
+}
+
+#[test]
+fn what_the_book_refuses_is_not_sent_again_and_again() {
+    let mut s = covered_merge();
+    let item = "A".to_owned();
+    s.wait(MIN);
+    s.auto = false;
+    // Merged by hand, but the address is none: the book refuses the proof.
+    at_the_forge(&mut s, "A", PullIs::Merged("main".into()));
+    s.item(&item).links = vec!["octo paint 5".into()];
+    let mut sent = Vec::new();
+    for at in 0..3 * HOUR / (5 * SECOND) {
+        s.move_clock(5 * SECOND);
+        for action in s.decide() {
+            if let super::state::Action::Apply(e) = action && e.key.starts_with("done:") {
+                sent.push(at * 5 / 60);
+                s.facts.refused.insert(e.key, "it is locked".into());
+            }
+        }
+    }
+    // At once, and then after 1, 4, 16 and 64 minutes.
+    assert_eq!(sent.len(), 5, "{sent:?}");
+    assert!(sent[3] >= 21 && sent[4] >= 85, "{sent:?}");
+    assert_eq!(s.alerts().iter().filter(|a| a.contains("it is locked")).count(), 1, "{:?}", s.alerts());
+    // Something of it changes: at once.
+    s.item(&item).text_hash = "other words".into();
+    s.facts.refused.clear();
+    s.auto = true;
+    s.wait(MIN);
+    assert!(!s.has(&item) && s.state.refused.is_empty(), "{:?}", s.state.refused);
+}
+
+#[test]
+fn a_merge_by_hand_ends_its_step_with_the_address_of_the_pull_request() {
+    for links in [vec!["https://github.com/octo/paint/pull/5".to_owned()], vec![]] {
+        let mut s = covered_merge();
+        s.wait(MIN);
+        at_the_forge(&mut s, "A", PullIs::Merged("main".into()));
+        s.item("A").links = links;
+        s.wait(MIN);
+        assert!(!s.has("A") && s.facts.refused.is_empty() && s.alerts().is_empty(), "{:?}", s.facts.refused);
+    }
 }
 
 // ----- one result, one judgement
@@ -2596,6 +2688,74 @@ fn a_check_that_does_not_come_is_one_question_after_an_hour() {
     }
 }
 
+/// A merge with a standing approval did not say where, and its check is about
+/// money: both questions are open.
+#[test]
+fn what_you_say_of_a_run_after_your_yes_ends_that_yes() {
+    let answer = |s: &mut Sim, title: &str, choice: &str| {
+        let ask = s.facts.asks.list.iter().find(|a| super::asks::is_open(a) && a.new.title.starts_with(title)).unwrap_or_else(|| panic!("{title}: {:?}", s.asks())).clone();
+        let at = ask.new.choices.iter().position(|c| c == choice).map(|at| at as u8);
+        s.clock.wall_ms += 1;
+        s.facts.asks.answer(&ask.id, ask.rev, at, if at.is_none() { choice } else { "" }, &Actor::human(), s.clock.wall_ms).unwrap();
+    };
+    let both = || {
+        let mut s = covered_merge().check("check", "build");
+        check_passes(&mut s);
+        s.wait(MIN);
+        let run = s.start();
+        assert!(run.standing.is_some());
+        s.facts.passed.clear();
+        s.end(&run.id, Outcome::Good, Some(Report { hint: LaneHint { money: true, ..good().hint }, ..good() }));
+        s.wait(10 * MIN);
+        assert_eq!((s.asks().len(), s.active().len()), (2, 0), "{:?}", s.asks());
+        s
+    };
+    for no in ["It was something else", "stop, do not do that"] {
+        let mut s = both();
+        answer(&mut s, "Start this?", "Start it");
+        answer(&mut s, "Did it", no);
+        s.wait(MIN);
+        assert_eq!(s.active().len(), 0, "{no}: the last word was no yes");
+        let ask = s.facts.asks.list.iter().rfind(|a| super::asks::is_open(a) && a.new.title.starts_with("Start this?")).unwrap();
+        assert!(ask.new.reason.starts_with("You said yes before. Since then: your answer about the run"), "{}", ask.new.reason);
+        // Also while the next run works already.
+        let mut s = both();
+        answer(&mut s, "Start this?", "Start it");
+        s.wait(MIN);
+        assert_eq!(s.active().len(), 1, "{no}");
+        answer(&mut s, "Did it", no);
+        s.tick();
+        assert_eq!(s.kills().len(), 1, "{no}");
+    }
+    // The yes comes last, or the run did what is approved: it counts.
+    for no_first in [true, false] {
+        let mut s = both();
+        if no_first {
+            answer(&mut s, "Did it", "It was something else");
+        }
+        answer(&mut s, "Start this?", "Start it");
+        if !no_first {
+            answer(&mut s, "Did it", "It was there");
+        }
+        s.wait(MIN);
+        assert_eq!(s.active().len(), 1, "{no_first}");
+    }
+}
+
+#[test]
+fn the_check_of_new_commits_has_an_hour_of_its_own() {
+    let mut s = covered_merge();
+    s.facts.checks.insert("A".into(), CheckIs::Failed("failed".into()));
+    s.wait(2 * HOUR);
+    assert_eq!(questions(&s), 1);
+    s.item("A").thing = thing("c2");
+    s.facts.checks.insert("A".into(), CheckIs::Pending);
+    s.wait(50 * MIN);
+    assert_eq!((questions(&s), s.asks().len()), (1, 0), "{}", last_reason(&s));
+    s.wait(15 * MIN);
+    assert_eq!((questions(&s), s.asks().len()), (2, 1));
+}
+
 #[test]
 fn a_check_that_failed_asks_at_once_and_names_it() {
     let mut s = covered_merge();
@@ -2855,7 +3015,7 @@ fn a_yes_to_the_finished_work_is_no_merge() {
         s.wait(MIN);
         let target = if pull { "https://github.com/octo/paint/pull/7" } else { "all tests" };
         let mut report = good();
-        (report.hint.new_feature, report.proof[0].kind, report.proof[0].target) = (true, "link".into(), target.into());
+        (report.hint.new_feature, report.proof[0].kind, report.proof[0].target) = (true, if pull { "link" } else { "test" }.into(), target.into());
         ends_well(&mut s, "A", report);
         s.wait(MIN);
         assert_eq!(questions(&s), 1, "{:?}", s.asks());
