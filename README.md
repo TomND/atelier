@@ -1308,6 +1308,13 @@ publishing, deletion, rights, rules, changed decisions and large work still ask
 you. The limit: a program on this computer with your rights can pretend to be
 this account.
 
+What else you may do from a chat is `may` at the same entry (default: nothing):
+`{ id: "ID", may: [pause, resume, live] }`. The program of the chat then runs
+`atelier factory pause` or `resume` with `--source NAME --account ID`, or adds
+`--live` to `atelier intake add` when you wait for the result. The history names
+the account. `resume` never lifts a pause that Atelier made itself, a stop or an
+emergency stop: that is only in a window.
+
 Two switches for each source are off until you turn them on: *Send back*
 (your closed request closes the issue, with one fixed comment) and *Sort* (an agent
 without tools suggests a goal or a duplicate). Connecting, using and the
@@ -1351,6 +1358,15 @@ you can decide.
   for yourself is no question at its end. It stands with the work to look at as
   "New, please look", where you can say *Not right*. Features that agents, loops
   or strangers want still ask, and so do merges, money, rights and rules.
+- **Messages to you**: `messages: [{ id: phone, about: [question, done, alert],
+  program: [python, tools/send.py] }]` runs a program that you approve when a
+  question waits, a request of yours is finished or an alert comes. It reads JSON
+  (`id`, `factory`, `text`, `events`) on its standard input. What comes in two
+  minutes is one message. `brief: { send: [phone] }` sends the brief there, too.
+  Each event goes out at most once: when nobody can know if a message arrived, it
+  is shown in Health and not sent again. A program that fails gets three tries.
+- **Archive**: a step that nobody touched for `limits: { archive_days: 14 }` days
+  (default 14) goes to the archive. It stays in search.
 - **Shared folders**: `folders: [{ path: ../notes, shared: true }]` (or `path: .`)
   marks a folder where others write, too. There a change counts for a run only
   when its report names the file, or the transcript of its Claude session shows

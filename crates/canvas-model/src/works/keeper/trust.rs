@@ -145,6 +145,9 @@ fn commands(file: &EngineFile) -> Vec<(String, &'static str, Vec<String>, String
     for (n, alert) in file.more.alerts.iter().enumerate() {
         small(format!("alert {}", n + 1), "program", Some(&alert.run));
     }
+    for message in &file.more.messages {
+        small(format!("message {}", message.id), "program", Some(&message.run));
+    }
     small("emergency stop".into(), "program", file.more.emergency.as_ref());
     found
 }
@@ -180,6 +183,11 @@ pub fn parts(file: &EngineFile, hashes: &BTreeMap<String, String>) -> Vec<TrustP
         let files: Vec<String> = candidates(&command, &cwd).into_iter().filter_map(|path| hashes.get(&path).map(|hash| format!("file {} {}", word(&path), word(hash)))).collect();
         add(&what, files);
     }
+    // What goes out is a part of it, and to whom.
+    for message in &file.more.messages {
+        let about: Vec<String> = message.about.iter().map(|about| format!("{about:?}").to_lowercase()).collect();
+        add(&format!("message {}", message.id), vec![format!("about {}", list(&about))]);
+    }
     let starts = file.more.starts;
     let whole = [("starts_per_hour", starts.per_hour.to_string()), ("starts_per_day", starts.per_day.to_string()), ("folders", list(&file.more.folders)), ("never_stop", list(&file.more.never_stop)), ("status", word(file.base.status.as_deref().unwrap_or_default())), ("send", list(&file.base.brief.send))];
     let mut whole = whole.map(|(key, value)| format!("{key} {value}")).to_vec();
@@ -200,6 +208,10 @@ pub fn parts(file: &EngineFile, hashes: &BTreeMap<String, String>) -> Vec<TrustP
     let at_once: Vec<String> = file.more.at_once.iter().flat_map(|(chat, ids)| ids.iter().map(move |id| format!("{chat}: {id}"))).collect();
     if !at_once.is_empty() {
         whole.push(format!("{AT_ONCE} {}", list(&at_once)));
+    }
+    let may: Vec<String> = file.more.may.iter().flat_map(|(chat, ids)| ids.iter().map(move |(id, may)| format!("{chat}: {id}: {}", may.iter().map(|one| format!("{one:?}").to_lowercase()).collect::<Vec<_>>().join(" ")))).collect();
+    if !may.is_empty() {
+        whole.push(format!("chat_may {}", list(&may)));
     }
     // Work there is judged less: only what a run did for certain.
     if !file.more.shared.is_empty() {
@@ -429,6 +441,13 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, hashes: &BTreeM
         file.more.alerts = old.more.alerts.clone();
     }
     file.more.alerts.retain(|alert| place(alert).is_some_and(|n| keep(format!("alert {}", n + 1), true)));
+    file.more.messages.retain_mut(|message| {
+        let Some(before) = old.more.messages.iter().find(|m| m.id == message.id) else { return keep(format!("message {}", message.id), false) };
+        message.run = before.run.clone();
+        // Less counts at once, more only after the approval.
+        message.about.retain(|about| before.about.contains(about));
+        keep(format!("message {}", message.id), true)
+    });
     if old.more.emergency.is_some() {
         // It runs from its copy (see below): this only says that they differ.
         keep("emergency stop".into(), true);
@@ -449,6 +468,14 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, hashes: &BTreeM
         !ids.is_empty()
     });
     let owners = &file.more.owners;
+    file.more.may.retain(|chat, ids| {
+        ids.retain(|id, may| {
+            let before = old.more.may.get(chat).and_then(|known| known.get(id));
+            may.retain(|one| before.is_some_and(|before| before.contains(one)));
+            !may.is_empty() && owners.get(chat).is_some_and(|known| known.contains(id))
+        });
+        !ids.is_empty()
+    });
     file.more.at_once.retain(|chat, ids| {
         ids.retain(|id| [owners, &old.more.at_once].iter().all(|known| known.get(chat).is_some_and(|known| known.contains(id))));
         !ids.is_empty()
@@ -675,6 +702,28 @@ mod tests {
         assert!(owners(&one, Some(&none)).is_empty() && owners(&one, None).is_empty());
         assert!(effective(&one, Some(&approve(&none)), &BTreeMap::new()).difference.is_some_and(|(_, lines)| lines.iter().any(|l| l.contains("owners") && l.contains("chat: 1"))));
         assert!(!parts(&none, &BTreeMap::new()).iter().any(|p| p.fields.iter().any(|f| f.starts_with("owners"))), "an approval from before stays");
+    }
+
+    #[test]
+    fn what_a_chat_may_counts_only_after_the_approval() {
+        let with = |may: &str| file(&format!("name: Todo bot\nowners: {{ chat: [{{ id: \"1\", may: [{may}] }}] }}\n"));
+        let (pause, both) = (with("pause"), with("pause, resume"));
+        let now = |live: &EngineFile, approved: &EngineFile| effective(live, Some(&approve(approved)), &BTreeMap::new()).file.more.may;
+        assert_eq!((now(&both, &pause), now(&both, &both), now(&pause, &both)), (pause.more.may.clone(), both.more.may.clone(), pause.more.may.clone()));
+        assert!(now(&file("name: Todo bot\nowners: { chat: [\"1\"] }\n"), &both).is_empty());
+        assert!(effective(&both, Some(&approve(&pause)), &BTreeMap::new()).difference.is_some_and(|(_, lines)| lines.iter().any(|l| l.contains("chat_may"))));
+    }
+
+    #[test]
+    fn a_message_goes_out_only_as_it_was_approved() {
+        let with = |about: &str, script: &str| file(&format!("name: Todo bot\nmessages:\n  - {{ id: phone, about: [{about}], program: [python, {script}] }}\nbrief: {{ send: [phone] }}\n"));
+        let old = with("question", "tools/a.py");
+        let now = |live: &EngineFile| effective(live, Some(&approve(&old)), &BTreeMap::new());
+        let more = now(&with("question, done", "tools/b.py"));
+        assert_eq!(more.file.more.messages, old.more.messages);
+        assert!(more.difference.is_some_and(|(_, lines)| lines.iter().any(|l| l.contains("message phone"))));
+        assert!(now(&with("done", "tools/a.py")).file.more.messages[0].about.is_empty());
+        assert!(effective(&old, Some(&approve(&file("name: Todo bot\n"))), &BTreeMap::new()).file.more.messages.is_empty());
     }
 
     #[test]

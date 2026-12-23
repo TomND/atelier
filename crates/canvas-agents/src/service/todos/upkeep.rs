@@ -234,7 +234,11 @@ pub(in crate::service) fn tick(shared: &Arc<Shared>, routing: &Routing, now: u64
             upkeep.merged = merged;
         }
         if upkeep.archive_due(now) {
-            archived = archive_pass(&mut hub, home, now, &|_| ARCHIVE_DAYS);
+            archived = match crate::works::archive_days(home, &hub.book, &routing.canvas) {
+                Ok(days) => archive_pass(&mut hub, home, now, &|board| days.get(board).copied().unwrap_or(ARCHIVE_DAYS)),
+                // Which boards a factory has is not known.
+                Err(why) => Some(format!("nothing went to the archive today: {why}")),
+            };
             let boards = factory_boards(home, &hub.book, &routing.canvas);
             left = leave_pass(&mut hub, home, now, &boards);
         }

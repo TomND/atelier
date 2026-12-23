@@ -54,6 +54,11 @@ data! {
         /// `features: round`: a finished new feature that the owner asked for
         /// is no question at its end; it stands with the work to look at.
         pub features_round: bool,
+        /// Chat → account → what the owner may do from there (`may`), beside
+        /// asking for work. Default: nothing.
+        pub may: BTreeMap<String, BTreeMap<String, Vec<May>>>,
+        /// Programs that tell the owner something outside Atelier.
+        pub messages: Vec<MessageSpec>,
     }
 
     /// So many runs at a time in all its stages together, whatever the mix.
@@ -155,6 +160,33 @@ data! {
         pub kinds: Vec<AlertKind>,
         pub run: Program,
         pub repeat_ms: u64,
+    }
+
+    /// A program that sends a message: JSON on its standard input.
+    pub struct MessageSpec {
+        pub id: String,
+        /// Without [`About::Brief`]: `brief.send` names who gets that.
+        pub about: Vec<About>,
+        pub run: Program,
+    }
+}
+
+words! {
+    /// What an account of the owner may do from a chat.
+    pub enum May {
+        Pause,
+        /// Never over a pause that Atelier made, or a stop.
+        Resume,
+        /// Its request says that the owner is here.
+        Live,
+    }
+
+    /// What a message is about.
+    pub enum About {
+        Question,
+        Done,
+        Alert,
+        Brief,
     }
 }
 

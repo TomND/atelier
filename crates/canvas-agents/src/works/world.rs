@@ -15,15 +15,15 @@ use canvas_model::works::keeper::asks::{Asks, LIST_LINES};
 use canvas_model::works::keeper::budget::Sample;
 use canvas_model::works::keeper::lanes::Seen;
 use canvas_model::works::keeper::resources::ResourceFact;
-use canvas_model::works::keeper::spec::{AlertKind, EngineFile, MAX_STARTS, Program, Watch};
+use canvas_model::works::keeper::spec::{About, AlertKind, EngineFile, MAX_STARTS, May, Program, Watch};
 use canvas_model::works::keeper::standing::{self, LogLine, Standing, StandingAction};
-use canvas_model::works::keeper::queue::NeedState;
+use canvas_model::works::keeper::queue::{NeedState, WorkItem};
 use canvas_model::works::keeper::state::{Act, Effect, Facts, KeeperState, Role, RunFact, RunRec, Stop, What};
 use canvas_model::works::keeper::trust::{Approval, effective, files_to_hash, fingerprint, parts};
 use canvas_model::works::keeper::watched::{self, FileAct};
 use canvas_model::works::keeper::{Clock, KEEPER, file};
 use canvas_model::works::ops::{LineAnswer, StandingAct};
-use canvas_model::works::{Ask, ControlAct, Finding, NewAsk, Op};
+use canvas_model::works::{Ask, BriefSpec, ControlAct, Finding, NewAsk, Op};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -31,6 +31,7 @@ use sha2::{Digest, Sha256};
 use super::changes::{self, Shared, Shot};
 use super::engine::{Applied, Hands, NotMade, Runs, Starts, Whose};
 use super::making::{self, Place};
+use super::messages::{Around, Event, Messages};
 use super::passed::{self, Wanted};
 use super::person::Doing;
 use super::record::{Decided, Recorder};
@@ -105,6 +106,10 @@ pub trait Outside: Send + Sync {
     /// `false`: the page that it is made from is not there yet.
     fn brief(&self, _day: &str, _words: u32) -> Result<bool, String> {
         Ok(false)
+    }
+    /// The words of the brief, for those that get it outside Atelier.
+    fn brief_words(&self, _words: u32) -> Option<String> {
+        None
     }
 }
 
@@ -281,6 +286,7 @@ pub struct World {
     trust: Store<Option<Approval>>,
     asks: Store<Asks>,
     starts: Store<Starts>,
+    messages: Messages,
     recorder: Mutex<Recorder>,
     live: Mutex<Live>,
     /// The approved version of this tick.
@@ -321,6 +327,7 @@ impl World {
             trust,
             asks,
             starts,
+            messages: Messages::open(&dir),
             recorder: Mutex::new(Recorder::new(&dir)),
             live: Mutex::default(),
             file: Mutex::default(),
@@ -392,6 +399,7 @@ impl World {
             looks.told = looks.seen.keys().cloned().collect();
             looks.seen.clone()
         };
+        self.tell_owner(&now.file, &todos, &items, clock.wall_ms);
         let mut forge = self.passed(passed::wanted(state, &todos));
         for item in &mut items {
             item.thing = forge.things.remove(&item.id).unwrap_or_default();
@@ -637,6 +645,7 @@ impl World {
         lines.extend(lock(&self.different).iter().flat_map(|(_, lines)| lines).map(|line| format!("Not approved yet, so the approved version runs: {line}")));
         lines.extend(lock(&self.looks).failed.values().cloned());
         lines.extend(lock(&self.passed).said.unknown.iter().cloned());
+        lines.extend(self.messages.trouble().into_iter().map(|why| format!("Messages: {why}")));
         lines.extend(lock(&self.slow).failed.iter().map(|(what, why)| format!("{what}: {why}")));
         lines
     }
@@ -652,7 +661,7 @@ impl World {
         lock(&self.live).findings.clone()
     }
 
-    fn stop(&self) -> Stop {
+    pub(super) fn stop(&self) -> Stop {
         if [super::root(&self.home), self.dir.clone()].iter().any(|dir| is_there(&dir.join(super::STOP))) { Stop::Emergency } else { Stop::No }
     }
 
@@ -825,6 +834,44 @@ impl World {
         if std::thread::Builder::new().name("works-measure".into()).spawn(work).is_err() {
             lock(&self.slow).busy = false;
         }
+    }
+
+    fn around<'a>(&'a self, file: &'a EngineFile, now_ms: u64) -> Around<'a> {
+        Around { specs: &file.more.messages, factory: &self.reg.name, folder: &self.folder, dir: &self.dir, now_ms }
+    }
+
+    /// Questions that wait and requests that are done, for those that get
+    /// messages, and what is due goes out.
+    fn tell_owner(&self, file: &EngineFile, todos: &TodoBook, items: &[WorkItem], now_ms: u64) {
+        let Ok(asks) = self.asks.get() else { return };
+        let mut now: Vec<Event> = asks.list.iter().filter(|ask| canvas_model::works::keeper::asks::is_open(ask)).map(|ask| Event { id: format!("ask:{}:{}", ask.id, ask.at_ms), about: About::Question, text: format!("A question waits for you: {}", ask.new.title), ..Event::default() }).collect();
+        now.extend(book::finished(todos, &self.reg.group, items, &file.more.owners, now_ms).into_iter().map(|(id, title)| Event { id, about: About::Done, text: format!("Done: {title}"), ..Event::default() }));
+        let around = self.around(file, now_ms);
+        let said = self.cleaner().and_then(|clean| self.messages.look(&around, &now, &|text| clean.text(text))).and_then(|()| self.messages.send(&around));
+        let mut slow = lock(&self.slow);
+        match said {
+            Err(why) if !around.specs.is_empty() => drop(slow.failed.insert("Messages".into(), why)),
+            _ => drop(slow.failed.remove("Messages")),
+        }
+    }
+
+    /// What the owner may do from this account, as it was approved.
+    pub fn may(&self, chat: &str, account: &str) -> Vec<May> {
+        lock(&self.file).more.may.get(chat).and_then(|ids| ids.get(account)).cloned().unwrap_or_default()
+    }
+
+    fn cleaner(&self) -> Result<super::secrets::Redactor, String> {
+        super::secrets::redactor(&self.home)
+    }
+
+    /// One more event for the messages. With nobody who gets any, nothing.
+    fn message(&self, event: Event) -> Result<(), String> {
+        let file = lock(&self.file).clone();
+        if file.more.messages.is_empty() {
+            return Ok(());
+        }
+        let clean = self.cleaner()?;
+        self.messages.add(&self.around(&file, super::now_ms()), event, &|text| clean.text(text))
     }
 
     fn alert(&self, kind: AlertKind, text: &str) {
@@ -1126,6 +1173,9 @@ impl Hands for World {
             What::StandingLog(line) => stored(self.log_use(once, line)),
             What::StandingEnd { id, why } => stored(self.standing(once, |list| standing::end(list, id, why, now))),
             What::Alert { kind, text, .. } => {
+                if let Err(why) = self.message(Event { id: key.clone(), about: About::Alert, text: format!("Alert: {text}"), ..Event::default() }) {
+                    return Applied::Later(format!("the message: {why}"));
+                }
                 self.alert(*kind, text);
                 Applied::Done
             }
@@ -1134,9 +1184,15 @@ impl Hands for World {
                 Applied::Done
             }
             What::Brief(day) => {
-                let words = lock(&self.file).base.brief.words;
+                let BriefSpec { words, send, .. } = lock(&self.file).base.brief.clone();
+                let text = if send.is_empty() { Some(String::new()) } else { self.outside.brief_words(words) };
+                let Some(text) = text else { return Applied::Waits };
                 match self.outside.brief(day, words) {
-                    Ok(true) => Applied::Done,
+                    Ok(true) if send.is_empty() => Applied::Done,
+                    Ok(true) => match self.message(Event { id: format!("brief:{day}"), about: About::Brief, text, to: send, ..Event::default() }) {
+                        Ok(()) => Applied::Done,
+                        Err(why) => Applied::Later(format!("the brief for the messages: {why}")),
+                    },
                     Ok(false) => Applied::Waits,
                     Err(why) => Applied::Later(format!("the brief: {why}")),
                 }
@@ -1601,6 +1657,27 @@ mod tests {
         assert_eq!((last().title.as_str(), last().live), ("Make it red", false));
         tell(&Actor::human());
         assert!(last().live && t.world.tell("  ", false, &Actor::human(), Via::Window, 1).is_err());
+    }
+
+    #[test]
+    fn a_question_and_an_alert_wait_as_one_message_for_the_approved_program() {
+        let t = test("world-messages");
+        let folder = t.temp.join("Paint app");
+        std::fs::write(folder.join(".canvas").join(FILE), "name: Paint app\nmessages:\n  - { id: phone, about: [question, alert], program: [tools/none.exe] }\n").unwrap();
+        facts(&t).unwrap();
+        let kept = || std::fs::read_to_string(t.world.dir().join("messages.json")).unwrap_or_default();
+        assert_eq!(kept(), "", "nobody approved it");
+        let seen = to_approve(&folder).unwrap().2;
+        t.world.op(&Op::Approve { factory: String::new(), fingerprint: seen }, &Actor::human(), 1).unwrap();
+        facts(&t).unwrap();
+        assert_eq!(t.world.apply(&effect("ask:start:1:1", What::Ask(NewAsk { key: "ask:start:1:1".into(), title: "Start this? Blue".into(), ..NewAsk::default() }))), Applied::Done);
+        let alert = effect("alert:x:1", What::Alert { fold: "x".into(), kind: AlertKind::Wrong, text: "it burns".into() });
+        for _ in 0..2 {
+            assert_eq!(t.world.apply(&alert), Applied::Done);
+            facts(&t).unwrap();
+        }
+        assert_eq!(["Start this? Blue", "it burns"].map(|text| kept().matches(text).count()), [1, 1], "{}", kept());
+        assert_eq!(t.world.messages.trouble(), Vec::<String>::new());
     }
 
     #[test]

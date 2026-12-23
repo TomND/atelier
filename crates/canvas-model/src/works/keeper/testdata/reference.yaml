@@ -23,6 +23,7 @@ folders: ["../paint-assets"]        # P  new  more folders, relative or absolute
 never_stop: [adb]                   # P  new  names of programs that a clean-up leaves alone; default: none
 owners: { team-chat: ["81726354"] } # P  new  chat (the --source of `intake add`): account ids that are you, never names;
                                     # their requests get your order and place, and are no answer or yes; default: nobody
+                                    # { id: "81726354", accept: at-once, may: [pause, resume, live] }: what you may do from there; default: nothing
 
 planner:                            # new; a text is short for { agent: <text> }
   agent: builder                    # default: the first agent
@@ -97,7 +98,13 @@ features: ask                       # P  new  ask (default): a finished new feat
 limits: { goals: 7, archive_days: 14, findings_share: 0.25, tries: 3, long_wait: 24h, storm: 4,   # the last two are new
   starts_per_hour: 60, starts_per_day: 600 }   # P  new  runs with an agent program that start at most; at most 150 and 1500
 
-brief: { at: "08:00", words: 150, send: [] }   # P for send
+brief: { at: "08:00", words: 150, send: [phone] }   # P for send: ids of `messages`; default: none
+
+messages:                           # P  new  what goes out to you; default: none. JSON on its standard input: { id, factory, text, events }
+  - id: phone
+    about: [question, done, alert]  # a question waits, a request of yours is finished, an alert; what comes in 2 minutes is one message
+    program: [python, tools/send.py]
+    limit: 30s                      # new  default 30s
 
 alerts:                             # new; default: none
   - kinds: [paused, login]          # all, wrong, paused, login, guard, long_wait, slow, emergency

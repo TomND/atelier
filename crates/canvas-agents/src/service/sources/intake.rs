@@ -164,6 +164,9 @@ pub(super) fn take(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, mess
         }
         let board = board_of(book, &message, &board, rules)?;
         let owner = by.session.is_empty() && rules.iter().any(|one| has(&one.at_once, &message) && book.group_board_ids(&one.group).contains(&board));
+        if message.live && !(by.session.is_empty() && rules.iter().any(|one| one.live.get(&message.source.to_lowercase()).is_some_and(|ids| !message.account.is_empty() && ids.contains(&message.account)) && book.group_board_ids(&one.group).contains(&board))) {
+            return Err("the approved factory file does not let this account say that you are here (`may: [live]` at its entry in `owners`): send it without --live".into());
+        }
         // What a person decided about these words stays decided.
         if let Some((id, _)) = equal.iter().find(|(_, (status, _))| owner && *status != Status::Proposed) {
             done = (id.clone(), format!("{id}: already in the intake."), Vec::new());
@@ -203,6 +206,9 @@ pub(super) fn take(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, mess
         let actor = by.actor(&message.source);
         let applied = book.apply(TodoOp::Add(Box::new(new)), &actor, &service(world.now))?;
         let id = applied.created.clone().ok_or("the proposal was not made")?;
+        if message.live && let Some(todo) = book.todos.iter_mut().find(|todo| todo.id == id) {
+            todo.live = true;
+        }
         let mut sent = events(world, book, &applied, &actor);
         if at_once {
             let accepted = book.accept_by_rule(&id, &equal.keys().cloned().collect::<Vec<_>>(), &actor, world.now)?;

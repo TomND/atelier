@@ -1454,7 +1454,8 @@ fn two_losses_in_a_row_still_know_the_first_lost_run() {
     let older = s.state.clone();
     s.tick();
     let id = s.active()[0].clone();
-    s.end(&id, Outcome::Good, Some(good()));
+    // It ended, and the state that knew it was lost before the todo book heard it.
+    s.facts.runs.insert(id, RunFact::Result(Outcome::Good, Some(good()), vec![]));
     // The first decision after the loss gets lost, too.
     for _ in 0..2 {
         s.move_clock(SECOND);

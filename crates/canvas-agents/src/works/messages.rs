@@ -1,0 +1,394 @@
+//! What a factory tells its owner outside Atelier: a question waits, a request
+//! is done, an alert, the brief. One approved program sends it; the file says
+//! what goes where, and without that nothing goes out.
+//!
+//! Each event goes out at most once. What was begun when the service fell may
+//! have arrived: it is shown, and never sent again.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use canvas_model::works::keeper::spec::{About, MessageSpec};
+use serde::{Deserialize, Serialize};
+
+use super::{small, world::Store};
+
+/// So long the events for one message are gathered.
+const GATHER_MS: u64 = 2 * 60_000;
+/// The waits after a try that certainly sent nothing. Then it is given up.
+const AGAIN_MS: [u64; 2] = [60_000, 10 * 60_000];
+/// An event that is not there any more is known so long.
+const KNOWN_MS: u64 = 30 * 86_400_000;
+/// Lines of one message; the others are a number.
+const LINES: usize = 20;
+/// Characters of a line, and of a brief.
+const LINE: usize = 300;
+const BRIEF: usize = 16_000;
+
+/// Something to tell, with the same `id` each time that it is seen.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Event {
+    pub id: String,
+    pub about: About,
+    pub text: String,
+    /// When it was seen first.
+    pub at_ms: u64,
+    /// For this one alone, in place of all that want `about`.
+    pub to: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Queue {
+    waiting: Vec<Event>,
+    out: Option<Out>,
+    /// What did not arrive, or may not have.
+    failed: Option<String>,
+}
+
+/// The message that is on its way.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Out {
+    id: String,
+    events: Vec<Event>,
+    tries: usize,
+    /// `None`: its program works.
+    next_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Kept {
+    /// What was there at the first look is not news.
+    begun: bool,
+    /// Event → when it was seen last.
+    known: BTreeMap<String, u64>,
+    queues: BTreeMap<String, Queue>,
+    next: u64,
+}
+
+/// What the program of a message said.
+#[derive(Clone, Debug)]
+enum Said {
+    Sent,
+    /// It certainly did not send it.
+    Not(String),
+    /// It was stopped: nobody knows.
+    Perhaps(String),
+}
+
+pub struct Messages {
+    store: Store<Kept>,
+    /// Programs of this process: `None` while they work.
+    working: Arc<Mutex<BTreeMap<String, Option<Said>>>>,
+    /// What does not work, for Health.
+    trouble: Mutex<Vec<String>>,
+}
+
+/// What a tick needs from the outside.
+pub struct Around<'a> {
+    pub specs: &'a [MessageSpec],
+    pub factory: &'a str,
+    pub folder: &'a Path,
+    /// The files of the factory.
+    pub dir: &'a Path,
+    pub now_ms: u64,
+}
+
+impl Messages {
+    pub fn open(dir: &Path) -> Messages {
+        let (store, older) = Store::open(dir.join("messages.json"));
+        let messages = Messages { store, working: Arc::default(), trouble: Mutex::default() };
+        if let Some(why) = older {
+            // It does not know what went out last: what is there now counts as told.
+            let said = messages.store.change(None, |kept: &mut Kept| {
+                *kept = Kept { next: kept.next + 1_000, ..Kept::default() };
+            });
+            lock(&messages.trouble).push(format!("messages of the last minutes may be lost: {why}"));
+            lock(&messages.trouble).extend(said.err());
+        }
+        messages
+    }
+
+    pub fn trouble(&self) -> Vec<String> {
+        let lost = self.store.get().map_or_else(|why| vec![why], |kept| kept.queues.iter().filter_map(|(to, queue)| Some(format!("{to}: {}", queue.failed.as_ref()?))).collect());
+        lock(&self.trouble).iter().cloned().chain(lost).collect()
+    }
+
+    /// `now`: all questions and all finished requests of this moment. What is
+    /// known already is not told again.
+    pub fn look(&self, around: &Around, now: &[Event], clean: &dyn Fn(&str) -> String) -> Result<(), String> {
+        self.take(around, now, true, clean)
+    }
+
+    /// One more event. `Err`: it is not kept, so the caller tries again.
+    pub fn add(&self, around: &Around, event: Event, clean: &dyn Fn(&str) -> String) -> Result<(), String> {
+        self.take(around, &[event], false, clean)
+    }
+
+    fn take(&self, around: &Around, now: &[Event], all: bool, clean: &dyn Fn(&str) -> String) -> Result<(), String> {
+        let kept = self.store.get()?;
+        let first = !kept.begun;
+        if around.specs.is_empty() && first {
+            return Ok(());
+        }
+        let old = |seen: &u64| around.now_ms.abs_diff(*seen) > KNOWN_MS / 30;
+        let news = now.iter().any(|event| kept.known.get(&event.id).is_none_or(old));
+        let gone = kept.queues.keys().any(|to| !around.specs.iter().any(|spec| spec.id == *to));
+        if !(first && all) && !news && !gone {
+            return Ok(());
+        }
+        self.store.change(None, |kept| {
+            kept.begun |= all;
+            kept.queues.retain(|to, _| around.specs.iter().any(|spec| spec.id == *to));
+            for event in now {
+                let told = kept.known.insert(event.id.clone(), around.now_ms).is_some() || first && all;
+                if told {
+                    continue;
+                }
+                let max = if event.about == About::Brief { BRIEF } else { LINE };
+                let text: String = clean(&event.text).trim().chars().take(max).collect();
+                for spec in around.specs.iter().filter(|spec| if event.to.is_empty() { spec.about.contains(&event.about) } else { event.to.contains(&spec.id) }) {
+                    kept.queues.entry(spec.id.clone()).or_default().waiting.push(Event { text: text.clone(), at_ms: around.now_ms, to: Vec::new(), ..event.clone() });
+                }
+            }
+            kept.known.retain(|_, seen| around.now_ms.abs_diff(*seen) <= KNOWN_MS);
+        })?;
+        Ok(())
+    }
+
+    /// Takes in what the programs said, and starts those that are due. A
+    /// message is on the disk as begun before its program starts.
+    pub fn send(&self, around: &Around) -> Result<(), String> {
+        let kept = self.store.get()?;
+        for spec in around.specs {
+            let Some(queue) = kept.queues.get(&spec.id) else { continue };
+            if let Some(Out { next_ms: None, .. }) = &queue.out {
+                let said = match lock(&self.working).get(&spec.id) {
+                    Some(None) => continue,
+                    Some(Some(said)) => said.clone(),
+                    None => Said::Perhaps("the service ended while it was sent".into()),
+                };
+                self.store.change(None, |kept| ended(kept.queues.entry(spec.id.clone()).or_default(), said, around.now_ms))?;
+                lock(&self.working).remove(&spec.id);
+                continue;
+            }
+            let due = match &queue.out {
+                Some(out) => out.next_ms.is_some_and(|at| at <= around.now_ms || at - around.now_ms > AGAIN_MS[1]),
+                None => queue.waiting.first().is_some_and(|event| around.now_ms.abs_diff(event.at_ms) >= GATHER_MS),
+            };
+            if !due {
+                continue;
+            }
+            let program = super::args::small_program(around.folder, around.dir, &spec.run.program);
+            let begun = self.store.change(None, |kept| {
+                kept.next += 1;
+                let id = format!("m{}", kept.next);
+                let queue = kept.queues.entry(spec.id.clone()).or_default();
+                let mut out = queue.out.take().unwrap_or_else(|| Out { id, events: std::mem::take(&mut queue.waiting), ..Out::default() });
+                (out.tries, out.next_ms) = (out.tries + 1, None);
+                queue.out = Some(out.clone());
+                out
+            })?;
+            let Some(out) = begun else { continue };
+            lock(&self.working).insert(spec.id.clone(), None);
+            let (working, to, folder) = (self.working.clone(), spec.id.clone(), around.folder.to_owned());
+            let (input, limit) = (input(around.factory, &out), Duration::from_millis(spec.run.limit_ms.max(1_000)));
+            let work = move || {
+                let said = match program.and_then(|program| small::run(&program, &folder, &input, limit)) {
+                    Ok(_) => Said::Sent,
+                    Err(why) if why.ends_with(small::STOPPED) => Said::Perhaps(why),
+                    Err(why) => Said::Not(why),
+                };
+                lock(&working).insert(to, Some(said));
+            };
+            if std::thread::Builder::new().name("works-message".into()).spawn(work).is_err() {
+                lock(&self.working).insert(spec.id.clone(), Some(Said::Not("no thread can start".into())));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn lock<T>(of: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    of.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn ended(queue: &mut Queue, said: Said, now_ms: u64) {
+    let Some(out) = &mut queue.out else { return };
+    let what = format!("{} (\"{}\")", out.id, out.events.first().map(|event| event.text.lines().next().unwrap_or_default().chars().take(80).collect::<String>()).unwrap_or_default());
+    let failed = match said {
+        Said::Sent => None,
+        Said::Not(why) => match AGAIN_MS.get(out.tries.saturating_sub(1)) {
+            Some(wait) => {
+                out.next_ms = Some(now_ms + wait);
+                queue.failed = Some(format!("the message {what} was not sent, and is tried again: {why}"));
+                return;
+            }
+            None => Some(format!("the message {what} was not sent after {} tries: {why}", out.tries)),
+        },
+        Said::Perhaps(why) => Some(format!("nobody knows if the message {what} arrived, and it is not sent again: {why}")),
+    };
+    queue.failed = failed;
+    queue.out = None;
+}
+
+/// What the program reads: JSON on its standard input, never arguments.
+fn input(factory: &str, out: &Out) -> String {
+    let mut lines: Vec<String> = out.events.iter().take(LINES).map(|event| event.text.clone()).collect();
+    if out.events.len() > LINES {
+        lines.push(format!("and {} more", out.events.len() - LINES));
+    }
+    let events: Vec<_> = out.events.iter().take(LINES).map(|event| serde_json::json!({ "about": event.about, "text": event.text })).collect();
+    serde_json::json!({ "id": out.id, "factory": factory, "text": lines.join("\n"), "events": events }).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::works::testing::Temp;
+    use canvas_model::works::keeper::spec::Program;
+
+    /// This test program as the one that sends: it writes what it reads.
+    fn spec(id: &str, about: &[About], test: &str) -> MessageSpec {
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        let program = [exe.as_str(), &format!("works::messages::tests::{test}"), "--exact", "--ignored", "--nocapture"].map(str::to_owned).to_vec();
+        MessageSpec { id: id.into(), about: about.to_vec(), run: Program { program, limit_ms: 20_000 } }
+    }
+
+    #[test]
+    #[ignore = "a program for the tests below"]
+    fn the_sender() {
+        use std::io::{Read, Write};
+        let mut text = String::new();
+        std::io::stdin().read_to_string(&mut text).unwrap();
+        writeln!(std::fs::OpenOptions::new().create(true).append(true).open("sent.txt").unwrap(), "{text}").unwrap();
+    }
+
+    #[test]
+    #[ignore = "a program for the tests below"]
+    fn the_sender_without_a_network() {
+        the_sender();
+        eprintln!("no network");
+        std::process::exit(3);
+    }
+
+    fn event(id: &str, about: About) -> Event {
+        Event { id: id.into(), about, text: format!("{id} hunter2"), ..Event::default() }
+    }
+
+    struct Bench {
+        temp: Temp,
+        specs: Vec<MessageSpec>,
+        now_ms: u64,
+    }
+
+    impl Bench {
+        fn around(&self) -> Around<'_> {
+            Around { specs: &self.specs, factory: "Paint app", folder: &self.temp, dir: &self.temp, now_ms: self.now_ms }
+        }
+
+        fn add(&self, messages: &Messages, events: &[Event]) {
+            messages.look(&self.around(), events, &|text| text.replace("hunter2", "***")).unwrap();
+        }
+
+        /// Sends what is due, and waits for the programs.
+        fn send(&mut self, messages: &Messages, after_ms: u64) {
+            self.now_ms += after_ms;
+            messages.send(&self.around()).unwrap();
+            for _ in 0..1_000 {
+                if lock(&messages.working).values().all(Option::is_some) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            messages.send(&self.around()).unwrap();
+        }
+
+        fn sent(&self) -> Vec<serde_json::Value> {
+            let text = std::fs::read_to_string(self.temp.join("sent.txt")).unwrap_or_default();
+            text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+        }
+    }
+
+    #[test]
+    fn many_events_are_one_message_and_each_goes_once() {
+        let mut b = Bench { temp: Temp::new("messages"), specs: vec![spec("phone", &[About::Question, About::Alert], "the_sender")], now_ms: 1_000_000_000 };
+        let messages = Messages::open(&b.temp);
+        let old = event("ask:old", About::Question);
+        b.add(&messages, &[old.clone()]);
+        let all = [old, event("ask:1", About::Question), event("done:1", About::Done), event("alert:1", About::Alert)];
+        b.add(&messages, &all);
+        b.add(&messages, &all);
+        b.send(&messages, GATHER_MS - 1);
+        assert!(b.sent().is_empty(), "it gathers");
+        b.send(&messages, 1);
+        let sent = b.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!((sent[0]["text"].as_str(), sent[0]["factory"].as_str()), (Some("ask:1 ***\nalert:1 ***"), Some("Paint app")), "without the old one, the one that nobody wants, and the secret");
+        // After a restart the same events are known.
+        let messages = Messages::open(&b.temp);
+        b.add(&messages, &all);
+        b.send(&messages, GATHER_MS);
+        assert_eq!((b.sent().len(), messages.trouble()), (1, vec![]));
+    }
+
+    #[test]
+    fn a_message_that_was_begun_before_a_crash_is_not_sent_again() {
+        let mut b = Bench { temp: Temp::new("messages-crash"), specs: vec![spec("phone", &[About::Alert], "the_sender")], now_ms: 1_000_000_000 };
+        let messages = Messages::open(&b.temp);
+        b.add(&messages, &[]);
+        b.add(&messages, &[event("alert:1", About::Alert)]);
+        b.now_ms += GATHER_MS;
+        messages.send(&b.around()).unwrap();
+        // The service falls here; its program goes on.
+        for _ in 0..1_000 {
+            if !b.sent().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let messages = Messages::open(&b.temp);
+        b.add(&messages, &[event("alert:1", About::Alert)]);
+        b.send(&messages, GATHER_MS);
+        assert_eq!(b.sent().len(), 1);
+        assert!(messages.trouble()[0].contains("nobody knows if the message"), "{:?}", messages.trouble());
+        // The next one goes, and ends the line.
+        b.add(&messages, &[event("alert:2", About::Alert)]);
+        b.send(&messages, GATHER_MS);
+        assert_eq!((b.sent().len(), messages.trouble()), (2, vec![]));
+    }
+
+    #[test]
+    fn a_failed_message_is_tried_three_times_and_shown() {
+        let mut b = Bench { temp: Temp::new("messages-fail"), specs: vec![spec("phone", &[About::Alert], "the_sender_without_a_network")], now_ms: 1_000_000_000 };
+        let messages = Messages::open(&b.temp);
+        b.add(&messages, &[]);
+        b.add(&messages, &[event("alert:1", About::Alert)]);
+        b.send(&messages, GATHER_MS);
+        assert!(messages.trouble()[0].contains("tried again"), "{:?}", messages.trouble());
+        for _ in 0..5 {
+            b.send(&messages, AGAIN_MS[1]);
+        }
+        let sent = b.sent();
+        assert!(sent.len() == 3 && sent.iter().all(|one| one["id"] == sent[0]["id"]), "{sent:?}");
+        assert!(messages.trouble()[0].contains("after 3 tries"), "{:?}", messages.trouble());
+    }
+
+    #[test]
+    fn without_a_place_nothing_is_kept_and_a_file_that_cannot_be_read_sends_nothing() {
+        let mut b = Bench { temp: Temp::new("messages-none"), specs: vec![], now_ms: 1_000_000_000 };
+        let messages = Messages::open(&b.temp);
+        b.add(&messages, &[event("ask:1", About::Question)]);
+        assert!(!b.temp.join("messages.json").exists());
+        std::fs::create_dir(b.temp.join("messages.json")).unwrap();
+        b.specs = vec![spec("phone", &[About::Alert], "the_sender")];
+        let messages = Messages::open(&b.temp);
+        assert!(messages.add(&b.around(), event("alert:1", About::Alert), &str::to_owned).is_err());
+        assert_eq!(messages.trouble().len(), 1);
+    }
+}

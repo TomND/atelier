@@ -425,6 +425,11 @@ impl Outside for Desk {
         }
         reports::spool(home, &report).map(|_| true).map_err(|e| format!("{e:#}"))
     }
+
+    fn brief_words(&self, words: u32) -> Option<String> {
+        let now = now_ms();
+        self.page(now).map(|page| calm::brief_markdown(&page, now, words))
+    }
 }
 
 impl Desk {

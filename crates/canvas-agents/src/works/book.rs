@@ -56,6 +56,20 @@ pub fn judged(book: &TodoBook, group: &str, now_ms: u64) -> Vec<WorkItem> {
     book.todos.iter().filter(new).map(|todo| item(todo, &BTreeMap::new(), &BTreeMap::new(), 0, 0, Chats { owners: &Owners::new(), at_once: &Owners::new() })).collect()
 }
 
+/// The person's requests that wait for their look, and those that ended
+/// without one, not long ago: a key for each end, and the title.
+pub fn finished(book: &TodoBook, group: &str, open: &[WorkItem], owners: &Owners, now_ms: u64) -> Vec<(String, String)> {
+    let boards = book.group_board_ids(group);
+    let owner: BTreeSet<&str> = open.iter().filter(|item| item.owner).map(|item| item.id.as_str()).collect();
+    let done = |todo: &&Todo| {
+        // What a person said was good they know already.
+        let new = todo.status == Status::Done && todo.done_ms.is_some_and(|at| at.saturating_add(JUDGED_MS) > now_ms) && (todo.created_by.kind == ActorKind::Human || wrote(todo, owners)) && todo.verdict.as_ref().is_none_or(|v| v.kind != VerdictKind::Good);
+        todo.level == Level::Request && boards.contains(&todo.board) && (todo.status == Status::InReview && owner.contains(todo.id.as_str()) || new)
+    };
+    // The same end has the same key, in review and closed; after "not right" it is another one.
+    book.todos.iter().filter(done).map(|todo| (format!("done:{}:{}", todo.id, todo.verdict.as_ref().map_or(0, |v| v.ms)), todo.title.clone())).collect()
+}
+
 fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, open_steps: u32, place: usize, chats: Chats) -> WorkItem {
     let chain: Vec<&Todo> = std::iter::successors(Some(todo), |todo| all.get(todo.parent.as_deref()?).copied()).take(MAX_CHAIN).collect();
     let goal = chain[1..].iter().find(|above| above.level == Level::Goal).map(|goal| goal.id.clone());
@@ -410,7 +424,7 @@ mod tests {
         let all = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
         assert_eq!(of(&all, &a).needs, [("the new brushes".to_owned(), NeedState::Open)]);
         assert_eq!(of(&all, &b).needs, [("One, who has it".to_owned(), NeedState::Open)]);
-        assert_eq!(of(&all, &c).needs, [(a, NeedState::Open)]);
+        assert_eq!(of(&all, &c).needs, [(a.clone(), NeedState::Open)]);
         todo(&mut book, &c).verdict = Some(Verdict { kind: VerdictKind::NotRight, comment: "Too dark".into(), by: you, ms: NOW });
         let all = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
         assert_eq!((of(&all, &c).not_right, of(&all, &c).not_right_words()), (true, Some("Too dark")));
@@ -419,6 +433,33 @@ mod tests {
         (done.status, done.verdict) = (Status::Done, Some(Verdict { kind: VerdictKind::Good, comment: String::new(), by: Actor::human(), ms: NOW }));
         assert!(judged(&book, "g1", NOW).iter().all(|i| i.id == c && i.verdict.as_ref().is_some_and(|v| v.good)) && judged(&book, "g1", NOW).len() == 1);
         assert!(judged(&book, "g1", NOW + JUDGED_MS).is_empty() && judged(&book, "g2", NOW).is_empty());
+        // From a file with a list: its words come from outside.
+        todo(&mut book, &a).made = Some(Made { key: "list:ai-docs/TODO.md#1".into(), ..Made::default() });
+        assert!(items(&book, "g1", NOW, &Owners::new(), &Owners::new()).iter().all(|i| i.outside == (i.id == a)));
+    }
+
+    #[test]
+    fn a_finished_request_of_the_person_has_one_key_for_each_end() {
+        let mut book = book();
+        let you = Actor::human();
+        let id = add(&mut book, &you, new("A"));
+        todo(&mut book, &id).level = Level::Request;
+        let told = |book: &TodoBook| {
+            let open = items(book, "g1", NOW, &Owners::new(), &Owners::new());
+            finished(book, "g1", &open, &Owners::new(), NOW).into_iter().map(|(key, _)| key).collect::<Vec<_>>()
+        };
+        assert!(told(&book).is_empty());
+        todo(&mut book, &id).status = Status::InReview;
+        let first = told(&book);
+        assert_eq!(first.len(), 1);
+        let one = todo(&mut book, &id);
+        (one.status, one.done_ms) = (Status::Done, Some(NOW));
+        assert_eq!(told(&book), first, "closed without a look: the same end");
+        todo(&mut book, &id).verdict = Some(Verdict { kind: VerdictKind::Good, by: you.clone(), ms: NOW, comment: String::new() });
+        assert!(told(&book).is_empty(), "they know it");
+        let one = todo(&mut book, &id);
+        (one.status, one.verdict) = (Status::InReview, Some(Verdict { kind: VerdictKind::NotRight, by: you, ms: NOW, comment: String::new() }));
+        assert!(told(&book) != first && told(&book).len() == 1, "finished again");
     }
 
     #[test]
