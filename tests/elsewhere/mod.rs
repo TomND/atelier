@@ -16,8 +16,17 @@ use serde_json::{Value, json};
 use crate::factory_room::{DAY, EXE, Room, Time, Window};
 
 pub const NAME: &str = "Grüne Werkstatt";
-/// Requests of a day: each one is a pull request and a merge.
-const EACH_DAY: usize = 5;
+/// What happens to the requests of a day. The stand-in worker reads the ends.
+/// Two pull requests change one file, so the second one has a conflict; a review
+/// sends one back; a person merges one by hand, before its check has ended; the
+/// check of one is red, and good when the forge tries again; and one has two
+/// steps, where the second one goes on from the branch of the first.
+const REQUESTS: [&str; 6] = ["gemeinsame Datei 0", "gemeinsame Datei 1", "mit Rückfrage", "von Hand", "rote Prüfung", "in two parts"];
+/// The pull requests of a day, and the steps that merge them on the approval.
+const PULLS: usize = REQUESTS.len() + 1;
+const ON_APPROVAL: usize = REQUESTS.len() - 1;
+/// The forge cannot be asked for so long, on each fifth day.
+const DOWN: Duration = Duration::from_secs(100);
 
 pub struct Yard {
     /// The folder tree of the repository.
@@ -56,13 +65,14 @@ impl Yard {
         git(&repository, &["remote", "add", "store", &store.to_string_lossy()]);
         git(&repository, &["push", "-q", "store", "trunk"]);
         let yaml = format!(
-            "name: Werkstatt\nagents:\n  builder: {{ program: claude, model: sonnet }}\nplanner: {{ agent: builder, prompt: .canvas/prompts/plan.md }}\nstages:\n  - {{ id: build, name: Build, agent: builder, limit: 2, prompt: .canvas/prompts/build.md }}\n  - {{ id: land, name: Land, agent: builder, limit: 1, prompt: .canvas/prompts/land.md }}\nroles: {{ merge: land }}\nfolders:\n  - '{}'\n  - '../Bäume der Schritte'\n",
+            "name: Werkstatt\nagents:\n  builder: {{ program: claude, model: sonnet }}\nplanner: {{ agent: builder, prompt: .canvas/prompts/plan.md }}\nstages:\n  - {{ id: build, name: Build, agent: builder, limit: 2, prompt: .canvas/prompts/build.md }}\n  - {{ id: review, name: Review, agent: builder, limit: 2, checks: build, prompt: .canvas/prompts/review.md }}\n  - {{ id: land, name: Land, agent: builder, limit: 1, prompt: .canvas/prompts/land.md }}\nroles: {{ merge: land }}\nfolders:\n  - '{}'\n  - '../Bäume der Schritte'\n",
             repository.display()
         );
         for (name, text) in [
             (".canvas/factory.yaml", yaml.as_str()),
             (".canvas/prompts/plan.md", "Each request is one step, and one of the kind `merge` that merges it into `trunk`.\n"),
             (".canvas/prompts/build.md", "Work in a worktree of your own, and open a pull request.\n\n{again}\n"),
+            (".canvas/prompts/review.md", "Look at the pull request.\n"),
             (".canvas/prompts/land.md", "Merge the pull request.\n\n{again}\n"),
             ("place.json", &json!({ "repository": repository, "trees": trees, "pulls": pulls, "branch": "trunk", "check": "build" }).to_string()),
         ] {
@@ -87,10 +97,18 @@ impl Yard {
         window.yes(json!({ "op": "standing", "factory": room.key(NAME), "id": id, "act": { "do": "grant", "rev": 1, "until_ms": time.now() + 89 * DAY } }));
     }
 
-    pub fn tell(&self, window: &mut Window, day: usize) {
-        for n in 0..EACH_DAY {
-            window.tell(NAME, &format!("Wände streichen, Tag {day}, Teil {n}"));
+    /// True: the forge cannot be asked now.
+    pub fn tell(&self, window: &mut Window, day: usize) -> bool {
+        for what in REQUESTS {
+            // On each third day a worker ends without a report at its first try.
+            let breaks = if day.is_multiple_of(3) && what == "rote Prüfung" { ", bricht ab" } else { "" };
+            window.tell(NAME, &format!("Wände streichen, Tag {day}, {what}{breaks}"));
         }
+        let down = day % 5 == 3;
+        if down {
+            std::fs::write(self.pulls.join("down"), "").unwrap();
+        }
+        down
     }
 
     /// The pull requests, as the forge has them.
@@ -99,13 +117,40 @@ impl Yard {
         files.filter_map(|path| Some((path.clone(), serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?))).collect()
     }
 
-    /// The forge ends the checks that ran for some seconds.
+    /// The person merges a pull request at the forge, not in Atelier.
+    fn by_hand(&self, pull: &Value) {
+        let (head, title) = (pull["head"].as_str().unwrap(), pull["title"].as_str().unwrap());
+        let tree = self.far.join("Person");
+        if !tree.exists() {
+            git(&self.far, &["clone", "-q", &self.store.to_string_lossy(), "Person"]);
+        }
+        // A worker can merge in the same moment.
+        for _ in 0..5 {
+            git(&tree, &["fetch", "-q", "origin"]);
+            git(&tree, &["reset", "-q", "--hard", "origin/trunk"]);
+            git(&tree, &["merge", "-q", "--no-ff", "-m", &format!("Merge by hand: {title}"), head]);
+            if Command::new("git").arg("-C").arg(&tree).args(["push", "-q", "origin", "HEAD:trunk"]).status().unwrap().success() {
+                return;
+            }
+        }
+        panic!("the person cannot merge {title}");
+    }
+
+    /// The forge ends the checks that ran for some seconds, and tries a red one again.
     pub fn tick(&self) {
+        let down = self.pulls.join("down");
+        if std::fs::metadata(&down).ok().and_then(|meta| meta.modified().ok()?.elapsed().ok()).is_some_and(|age| age > DOWN) {
+            std::fs::remove_file(&down).unwrap();
+        }
         for (path, mut pull) in self.fixtures() {
             let old = std::fs::metadata(&path).ok().and_then(|meta| meta.modified().ok()?.elapsed().ok()).is_some_and(|age| age > Duration::from_secs(8));
-            if old && pull["checks"][0]["conclusion"] == "PENDING" {
-                assert_eq!(pull["state"], "OPEN", "merged before its check: {pull}");
-                pull["checks"][0]["conclusion"] = "SUCCESS".into();
+            if old && pull["checks"][0]["conclusion"] != "SUCCESS" && pull["state"] == "OPEN" {
+                if pull["title"].as_str().unwrap().ends_with("von Hand") {
+                    self.by_hand(&pull);
+                    pull["state"] = "MERGED".into();
+                } else {
+                    pull["checks"][0]["conclusion"] = "SUCCESS".into();
+                }
                 let temp = path.with_extension("new");
                 std::fs::write(&temp, pull.to_string()).unwrap();
                 std::fs::rename(&temp, &path).unwrap();
@@ -137,8 +182,8 @@ impl Yard {
     pub fn right(&self, room: &Room, days: usize, waited: &BTreeSet<String>) {
         self.print(room, waited);
         let (merged, used) = self.merges(room);
-        assert_eq!((merged.len(), merged.iter().collect::<BTreeSet<_>>().len()), (days * EACH_DAY, days * EACH_DAY), "{merged:?}");
-        assert_eq!(used.len(), days * EACH_DAY, "not each merge ran on the approval");
+        assert_eq!((merged.len(), merged.iter().collect::<BTreeSet<_>>().len()), (days * PULLS, days * PULLS), "{merged:?}");
+        assert_eq!(used.len(), days * ON_APPROVAL, "not each merge ran on the approval");
         assert!(self.fixtures().iter().all(|(_, pull)| pull["state"] == "MERGED"));
         // No kind of work was put into the folder of the group.
         assert!(!room.folder(NAME).join("results").exists());

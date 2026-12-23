@@ -35,14 +35,15 @@ pub fn play(log: &Path) -> Result<()> {
     let report = match role.as_str() {
         "planner" if prompt.contains("## The questions") => answer(&prompt)?,
         "planner" => plan(&known, task["text"].as_str().unwrap_or_default(), prompt.contains("`merge`"), prompt.contains("`trunk`"))?,
+        "checker" if !crate::fake_yard::check(task["title"].as_str().unwrap_or_default(), times(log, "checker", &env(ENV_STEP))?) => json!({ "result": "done", "verdict": false, "line": "The second wall is not painted." }),
         "checker" => json!({ "result": "done", "verdict": true, "line": "It does what the step asks.", "proof": [{ "kind": "test", "target": "the stand-in looked at it" }], "hint": { "undo": true } }),
         "loop" if prompt.contains("requests.md") => next_request()?,
         "loop" if prompt.contains("report publish") => digest()?,
         "loop" => json!({ "result": "nothing", "line": "Nothing new." }),
         "maker" => {
-            let elsewhere = crate::fake_yard::make(&env(ENV_STEP), &task)?;
+            let elsewhere = crate::fake_yard::make(&env(ENV_STEP), &task, times(log, "maker", &env(ENV_STEP))?, words)?;
             let here = elsewhere.is_none();
-            let mut report = if let Some(report) = elsewhere { report } else { make(&env(ENV_STEP), &task, words, if prompt.contains("the lane `do`") { "do" } else { "show" }, times(log, &env(ENV_STEP))?)? };
+            let mut report = if let Some(report) = elsewhere { report } else { make(&env(ENV_STEP), &task, words, if prompt.contains("the lane `do`") { "do" } else { "show" }, times(log, "maker", &env(ENV_STEP))?)? };
             if here && log.join("forget").exists() {
                 forget(&mut report, &env(ENV_STEP), words);
             }
@@ -82,9 +83,9 @@ pub fn look(log: &Path) -> Result<()> {
 }
 
 /// The starts of a step so far, with this one.
-fn times(log: &Path, step: &str) -> Result<usize> {
+fn times(log: &Path, role: &str, step: &str) -> Result<usize> {
     let starts = std::fs::read_to_string(log.join("starts.jsonl"))?;
-    Ok(starts.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).filter(|start| start["item"] == step && start["role"] == "maker" && start["words"] == false).count())
+    Ok(starts.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).filter(|start| start["item"] == step && start["role"] == role && start["words"] == false).count())
 }
 
 /// Some workers forget to say what shows their work, or if it is easy to undo:
@@ -131,16 +132,19 @@ fn plan(known: &Path, text: &str, merge: bool, trunk: bool) -> Result<Value> {
         let title = open["title"].as_str().unwrap_or_default();
         // The only step of a request is judged with it, one of two steps is not.
         let parts = if title.ends_with("in two parts") { vec![format!("{title}: one"), format!("{title}: two")] } else { vec![title.to_owned()] };
+        let first = steps.len() + 1;
         for part in parts {
-            steps.push(json!({ "title": part, "text": format!("Do it: {title}"), "parent": id, "kind": kind_of(title) }));
+            // With pull requests the second part goes on from the first one.
+            let needs = if trunk && steps.len() >= first { vec![format!("#{first}")] } else { Vec::new() };
+            steps.push(json!({ "title": part, "text": format!("Do it: {title}"), "parent": id, "kind": kind_of(title), "needs": needs }));
         }
         if merge {
-            let last = format!("#{}", steps.len());
+            let needs: Vec<String> = (if trunk { first } else { steps.len() }..=steps.len()).map(|n| format!("#{n}")).collect();
             let mut hint = json!({ "publishes": true });
             if trunk {
                 hint["action"] = json!({ "kind": "merge_after", "target": "trunk", "check": "build" });
             }
-            steps.push(json!({ "title": format!("Merge: {title}"), "text": "Merge it.", "parent": id, "kind": "merge", "needs": [last], "hint": hint }));
+            steps.push(json!({ "title": format!("Merge: {title}"), "text": "Merge it.", "parent": id, "kind": "merge", "needs": needs, "hint": hint }));
         }
     }
     Ok(json!({ "result": "done", "line": format!("{} steps", steps.len()), "steps": steps }))

@@ -1,7 +1,8 @@
 //! The stand-in worker of a factory whose folder has no git: `place.json` there
 //! says where the repository is, and where each step gets a worktree of its own.
 //! A build is a branch with a pull request (a fixture of `fake_gh.rs`). A merge
-//! is a real one, on the branch that the forge would merge into.
+//! is a real one, on the branch that the forge would merge into. The title of
+//! a step says what happens to it (see `tests/elsewhere/mod.rs`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -55,34 +56,89 @@ fn tree(place: &Place, name: &str, start: &str) -> Result<PathBuf> {
 }
 
 /// `None`: this factory works in its own folder.
-pub fn make(step: &str, task: &Value) -> Result<Option<Value>> {
+/// `times`: the runs of this step so far, with this one. `words`: the run only
+/// says what the report before did not say.
+pub fn make(step: &str, task: &Value, times: usize, words: bool) -> Result<Option<Value>> {
     let Ok(text) = std::fs::read_to_string("place.json") else { return Ok(None) };
     ensure!(!Path::new(".git").exists(), "the group's folder has git");
     let place: Place = serde_json::from_str(&text)?;
     git(&place.repository, &["fetch", "-q", "store"])?;
-    if task["kind"] == "merge" { merge(&place, task) } else { build(&place, step, task) }.map(Some)
+    if task["kind"] == "merge" { merge(&place, task) } else { build(&place, step, task, times, words) }.map(Some)
 }
 
-fn build(place: &Place, step: &str, task: &Value) -> Result<Value> {
+/// A checker sends the work back one time when the title asks for it.
+pub fn check(title: &str, times: usize) -> bool {
+    !title.ends_with(BACK) || times > 1
+}
+
+const BACK: &str = "mit Rückfrage";
+/// More than one step changes this file.
+const COMMON: &str = "Farben.md";
+
+fn build(place: &Place, step: &str, task: &Value, times: usize, words: bool) -> Result<Value> {
     let (title, pr) = (task["title"].as_str().unwrap_or_default(), pull(step)?);
-    let tree = tree(place, &format!("Schritt {step}"), &format!("store/{}", place.branch))?;
-    // A second run after a loss goes on with what is there.
-    if !fixture_path(&place.pulls, &pr).exists() {
-        std::fs::write(tree.join(format!("{step}.md")), format!("# {title}\n"))?;
+    ensure!(times > 1 || !title.ends_with("bricht ab"), "the first try breaks");
+    // A step that needs another one goes on from its branch, which may be not merged yet.
+    let start = needs(task).last().map_or(place.branch.clone(), |need| format!("step/{need}"));
+    let tree = tree(place, &format!("Schritt {step}"), &format!("store/{start}"))?;
+    let known = std::fs::read(fixture_path(&place.pulls, &pr)).ok().and_then(|text| serde_json::from_slice::<Fixture>(&text).ok());
+    // A second run after a "no" or a loss goes on with what is there.
+    if !words && known.is_none_or(|known| known.state == "OPEN") {
+        std::fs::write(tree.join(format!("{step}.md")), format!("# {title}\n\nTry {times}.\n"))?;
+        if title.contains("gemeinsame Datei") {
+            add_line(&tree, title)?;
+        }
         git(&tree, &["add", "-A"])?;
         if !git(&tree, &["status", "--porcelain"])?.is_empty() {
             git(&tree, &["commit", "-q", "-m", title])?;
         }
         git(&tree, &["push", "-q", "--force", "store", &format!("HEAD:refs/heads/step/{step}")])?;
-        let end = if pr.number.is_multiple_of(4) { "PENDING" } else { "SUCCESS" };
+        let end = match title {
+            _ if title.ends_with("von Hand") => "PENDING",
+            _ if title.contains("rote Prüfung") => "FAILURE",
+            _ if pr.number.is_multiple_of(4) => "PENDING",
+            _ => "SUCCESS",
+        };
         let checks = vec![FakeCheck { name: place.check.clone(), conclusion: end.into() }];
         write(place, &pr, &Fixture { head: git(&tree, &["rev-parse", "HEAD"])?, checks, ..Fixture::open(title, "stand-in") })?;
     }
     Ok(json!({ "result": "done", "line": format!("{title}: its pull request is open."), "proof": [{ "kind": "link", "target": pr.url() }], "hint": { "undo": true, "visible": false }, "lane": "do" }))
 }
 
+fn needs(task: &Value) -> Vec<&str> {
+    task["needs"].as_array().into_iter().flatten().filter_map(|need| need[0].as_str()).collect()
+}
+
+fn add_line(tree: &Path, title: &str) -> Result<()> {
+    let text = std::fs::read_to_string(tree.join(COMMON)).unwrap_or_default();
+    if !text.contains(title) {
+        std::fs::write(tree.join(COMMON), format!("{text}- {title}\n"))?;
+    }
+    Ok(())
+}
+
+/// The branch of a pull request gets what is on the main branch now, and its
+/// check runs again.
+fn renew(place: &Place, need: &str, pr: &PrRef, fixture: &mut Fixture) -> Result<()> {
+    let main = format!("store/{}", place.branch);
+    let tree = tree(place, &format!("Schritt {need}"), &fixture.head)?;
+    git(&tree, &["reset", "-q", "--hard", &fixture.head])?;
+    // It says the conflict with an error.
+    let _ = git(&tree, &["merge", "-q", "--no-commit", "--no-ff", &main]);
+    git(&tree, &["checkout", &main, "--", COMMON])?;
+    add_line(&tree, &fixture.title)?;
+    git(&tree, &["add", "-A"])?;
+    git(&tree, &["commit", "-q", "-m", &format!("Take {} in", place.branch)])?;
+    git(&tree, &["push", "-q", "--force", "store", &format!("HEAD:refs/heads/step/{need}")])?;
+    fixture.head = git(&tree, &["rev-parse", "HEAD"])?;
+    fixture.checks.iter_mut().for_each(|check| check.conclusion = "PENDING".into());
+    write(place, pr, fixture)
+}
+
 fn merge(place: &Place, task: &Value) -> Result<Value> {
-    let needs: Vec<&str> = task["needs"].as_array().into_iter().flatten().filter_map(|need| need[0].as_str()).collect();
+    let needs = needs(task);
+    let action = json!({ "kind": "merge_after", "target": place.branch, "check": place.check });
+    let mut merged = 0;
     ensure!(!needs.is_empty(), "the merge needs no step: {task}");
     let approved = std::env::var(ENV_TARGET_HEAD).unwrap_or_default();
     for need in &needs {
@@ -98,13 +154,20 @@ fn merge(place: &Place, task: &Value) -> Result<Value> {
         git(&tree, &["reset", "-q", "--hard", &store])?;
         // Cut off between the push and the fixture: it is there already.
         if git(&tree, &["merge-base", "--is-ancestor", &fixture.head, "HEAD"]).is_err() {
-            git(&tree, &["merge", "-q", "--no-ff", "-m", &format!("Merge {}: {}", pr.short(), fixture.title), &fixture.head])?;
+            if git(&tree, &["merge", "-q", "--no-ff", "-m", &format!("Merge {}: {}", pr.short(), fixture.title), &fixture.head]).is_err() {
+                git(&tree, &["merge", "--abort"])?;
+                ensure!(merged == 0, "a conflict after another merge");
+                renew(place, need, &pr, &mut fixture)?;
+                let line = format!("{} has a conflict with {}: its branch is new, and its check runs again.", pr.short(), place.branch);
+                return Ok(json!({ "result": "failed", "nothing_outside": true, "line": line, "hint": { "publishes": true, "action": action } }));
+            }
             git(&tree, &["push", "-q", "store", &format!("HEAD:refs/heads/{}", place.branch)])?;
         }
+        merged += 1;
         fixture.state = "MERGED".into();
         write(place, &pr, &fixture)?;
-        git(&place.repository, &["worktree", "remove", "--force", &place.trees.join(format!("Schritt {need}")).to_string_lossy()])?;
+        // It is not there when the run before was cut off here.
+        let _ = git(&place.repository, &["worktree", "remove", "--force", &place.trees.join(format!("Schritt {need}")).to_string_lossy()]);
     }
-    let action = json!({ "kind": "merge_after", "target": place.branch, "check": place.check });
     Ok(json!({ "result": "done", "line": format!("{} is merged.", needs.join(", ")), "proof": [{ "kind": "link", "target": pull(needs[0])?.url() }], "hint": { "undo": false, "visible": false, "publishes": true, "action": action } }))
 }

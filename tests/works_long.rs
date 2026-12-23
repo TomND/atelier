@@ -64,7 +64,8 @@ const CORRECTED: [(&str, Again); 4] = [("the steps of a plan are lost when anoth
 
 /// Lines of "went wrong" that are true: what the month itself does causes
 /// them. (part of the text, the event that must be there, why)
-const CAUSED: [(&str, &str, &str); 10] = [
+const CAUSED: [(&str, &str, &str); 11] = [
+    ("is not known, so it did not pass", "forge down", "the forge could not be asked"),
     ("no scheduler that Atelier can use", "always", "the test forbids the scheduler of the computer"),
     ("did not run when it should", "always", "the clock jumps some hours for each part of a day, as in a sleep"),
     ("is not whole", "damage", "a file was damaged"),
@@ -891,6 +892,27 @@ fn holds(room: &Room, window: &Window) -> String {
     lines.iter().map(|line| format!("    {line}")).collect::<Vec<_>>().join("\n")
 }
 
+/// Work that waits while nothing runs and nobody is asked: a person would never
+/// learn of it. The forge is asked once a minute, so a short time says nothing.
+fn no_standstill(window: &mut Window, seen: &mut Seen, yard: Option<&elsewhere::Yard>, day: usize) {
+    let mut still = Instant::now();
+    loop {
+        let stands: Vec<_> = window.page.factories.iter().filter(|one| !one.waits.is_empty() && one.runs.is_empty() && one.needs.is_empty() && one.ready.is_empty()).map(|one| (&one.group, &one.summary, &one.waits, &one.wrong)).collect();
+        if stands.is_empty() {
+            // Another part of the work goes on: is it over, too?
+            if window.page.factories.iter().all(|one| one.waits.is_empty()) || still.elapsed() > Duration::from_secs(1) {
+                return;
+            }
+        }
+        assert!(still.elapsed() < Duration::from_secs(200), "day {day}: work waits, nothing runs, and nobody is asked: {stands:#?}");
+        work(window, seen);
+        yard.iter().for_each(|yard| yard.tick());
+        if window.page.factories.iter().any(|one| !one.runs.is_empty()) {
+            still = Instant::now();
+        }
+    }
+}
+
 /// `hard`: with a kill and a damaged file each day, a long sleep and a full disk.
 fn life(days: usize, hard: bool) {
     let days: usize = std::env::var("LONG_DAYS").ok().and_then(|days| days.parse().ok()).unwrap_or(days);
@@ -928,8 +950,8 @@ fn life(days: usize, hard: bool) {
         let file = room.folder("todo-bot").join("requests.md");
         std::fs::write(&file, format!("{}- [ ] {line}\n", std::fs::read_to_string(&file).unwrap_or_default())).unwrap();
         let (mut rounds, mut killed) = (0, !hard);
-        if let Some(yard) = &yard {
-            yard.tell(&mut window, day);
+        if yard.as_ref().is_some_and(|yard| yard.tell(&mut window, day)) {
+            seen.events.insert("forge down", day);
         }
         let end = Instant::now() + Duration::from_secs(600);
         loop {
@@ -1021,6 +1043,7 @@ fn life(days: usize, hard: bool) {
         if let Some(yard) = &yard {
             yard.print(&room, &seen.waited);
         }
+        no_standstill(&mut window, &mut seen, yard.as_ref(), day);
         // The night.
         let next = morning + DAY * (1 + time.now().saturating_sub(morning) / DAY);
         time.sleep_until(next);
