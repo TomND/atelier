@@ -21,7 +21,9 @@
 //! so the rules keep agents that use the commands in their lane; they are no
 //! sandbox. A request without a session says whether it is the owner's own
 //! word (`via.as_me`, from `--as-me`): without it, it has no say over goals,
-//! requests and proposals. The log line keeps what it said. What only the service's own word may do stays out of the inbox:
+//! requests and proposals. On a board of a factory that word counts for
+//! nothing, because a worker can say it too: there such a request may propose
+//! and comment, and no more ([`guard`]). The log line keeps what it said. What only the service's own word may do stays out of the inbox:
 //! `pr.merged` finishes todos only from the PR monitor or a session's history.
 //!
 //! Safety of the stored book: a book that cannot be read (damaged, or written
@@ -43,6 +45,7 @@ use canvas_model::todos::{self, Actor, Applied, Ctx, Facts, SCHEMA_VERSION, Stat
 use serde_json::json;
 
 pub(crate) mod closed;
+mod guard;
 mod migrate;
 pub(super) mod upkeep;
 
@@ -842,7 +845,8 @@ fn answer_of(book: &TodoBook, result: &Result<Applied, String>) -> Answer {
 /// answer the command waits for) at once: for tests, which hold the hub alone.
 #[cfg(test)]
 pub(super) fn serve(hub: &mut Hub, home: &Path, routing: &Routing, event: &Event, live: Option<BTreeSet<String>>, now: u64) -> (Answer, Vec<Event>) {
-    let (answer, events) = serve_held(hub, home, routing, event, live, Facts::default(), now);
+    let factories = guard::Factories::read(home, &routing.canvas);
+    let (answer, events) = serve_held(hub, home, routing, event, live, (Facts::default(), &factories), now);
     hub.write_now();
     write_answer(home, event.data["request"].as_str().unwrap_or_default(), &answer);
     (answer, events)
@@ -852,7 +856,7 @@ pub(super) fn serve(hub: &mut Hub, home: &Path, routing: &Routing, event: &Event
 /// answer the command waits for (written by the caller once the book's lock
 /// is released) and the events to route. A request served before (its inbox
 /// file read again because it could not be removed) is never applied twice.
-pub(super) fn serve_held(hub: &mut Hub, home: &Path, routing: &Routing, event: &Event, live: Option<BTreeSet<String>>, facts: Facts, now: u64) -> (Answer, Vec<Event>) {
+pub(super) fn serve_held(hub: &mut Hub, home: &Path, routing: &Routing, event: &Event, live: Option<BTreeSet<String>>, (facts, factories): (Facts, &guard::Factories), now: u64) -> (Answer, Vec<Event>) {
     let source = event.source.as_str();
     let request = event.data["request"].as_str().unwrap_or_default();
     if hub.seen(request) {
@@ -869,7 +873,21 @@ pub(super) fn serve_held(hub: &mut Hub, home: &Path, routing: &Routing, event: &
     } else {
         match serde_json::from_value::<TodoOp>(event.data.clone()) {
             Ok(op) => {
-                let actor = actor_of(routing, source, event.data["bot"].as_str());
+                let bot = event.data["bot"].as_str();
+                let mut op = resolve_groups(routing, op);
+                let mut actor = actor_of(routing, source, bot);
+                if source.is_empty() && crate::doc::valid_canvas_id(&routing.canvas) {
+                    hub.open(home, &routing.canvas);
+                    match guard::unproven(&hub.book, &facts, factories, &op, bot, as_me) {
+                        Ok(None) => {}
+                        Ok(Some((program, allowed))) => (actor, op) = (program, allowed),
+                        Err(why) => {
+                            let result = Err(why);
+                            append_log(hub, home, &routing.canvas, (&Actor::bot("a command"), &via_line(Via::Command { as_me }, Some(said))), &op, &result, now);
+                            return (answer_of(&hub.book, &result), Vec::new());
+                        }
+                    }
+                }
                 let outcome = apply(hub, home, routing, op, &actor, Run { now, hop: event.hop, live, via: Via::Command { as_me }, facts, said: Some(said.clone()) });
                 (answer_of(&hub.book, &outcome.result), outcome.events)
             }
@@ -893,7 +911,8 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event, now: u6
     let live = live_sessions(shared, routing);
     let vm = shared.docs.placement_of(&event.source).is_some_and(|p| p.is_vm());
     let facts = facts_for(shared, routing, serde_json::from_value(event.data.clone()).ok().as_ref(), vm);
-    let (mut answer, events) = serve_held(&mut lock(&shared.todos), &shared.instance.home, routing, event, Some(live), facts, now);
+    let factories = guard::Factories::read(&shared.instance.home, &routing.canvas);
+    let (mut answer, events) = serve_held(&mut lock(&shared.todos), &shared.instance.home, routing, event, Some(live), (facts, &factories), now);
     // Written after the lock is released: the book, then the answer the command waits for.
     let errors = flush(shared);
     if answer.ok && !errors.is_empty() {
@@ -2019,6 +2038,129 @@ mod tests {
         let mut lie = request("s1", add("Lie"), "r99");
         lie.data["via"] = serde_json::json!({"as_me": true});
         assert!(!serve(&mut hub, &home, &routing, &lie, None, NOW).0.ok, "a session is never the owner");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// Canvas c1 with the board Work (WRK) of a group with a factory, and the
+    /// board Own (OWN) of a group without one; one step on each, by a command.
+    fn two_boards() -> (PathBuf, Hub, Routing) {
+        let (home, routing, mut hub) = (temp_home(), routing(), Hub::default());
+        let mut n = 0;
+        let mut ask = |op: serde_json::Value| {
+            n += 1;
+            let answer = serve(&mut hub, &home, &routing, &unnamed(op, &format!("start{n}"), None), None, NOW).0;
+            assert!(answer.ok, "{}", answer.message);
+        };
+        for (name, prefix, group) in [("Work", "WRK", "g1"), ("Own", "OWN", "g2")] {
+            ask(json!({ "op": "add_board", "name": name, "prefix": prefix, "groups": [group] }));
+            ask(json!({ "op": "add", "board": name, "title": "Before", "status": "todo" }));
+        }
+        let reg = crate::works::Registration { key: "pay-1".into(), folder: home.display().to_string(), canvas: "c1".into(), group: "g1".into(), name: "Pay".into(), connected_ms: 1 };
+        crate::works::set_connected(&home, &[reg]).unwrap();
+        (home, hub, routing)
+    }
+
+    #[test]
+    fn a_command_is_no_person_on_a_board_of_a_factory() {
+        let (home, mut hub, routing) = two_boards();
+        // What was there when the factory was connected stays.
+        let before = hub.book.todo("WRK-001").cloned().unwrap();
+        assert_eq!((before.status, before.created_by), (Status::Todo, Actor::human()));
+        let mut n = 0;
+        let mut ask = |hub: &mut Hub, op: serde_json::Value, as_me: bool, bot: &str| {
+            n += 1;
+            let mut event = unnamed(op, &format!("r{n}"), Some(as_me));
+            if !bot.is_empty() {
+                event.data["bot"] = bot.into();
+            }
+            serve(hub, &home, &routing, &event, None, NOW).0
+        };
+        // It proposes, whatever it asks for, and it comments.
+        for (n, (level, bot, by)) in [("step", "", "a command"), ("request", "Night bot", "Night bot"), ("goal", canvas_model::works::keeper::KEEPER, "a command")].into_iter().enumerate() {
+            let mut new = json!({ "op": "add", "board": "WRK", "title": "A wish", "level": level, "status": "todo", "priority": "urgent" });
+            if level == "step" {
+                new["parent"] = "WRK-001".into();
+            }
+            let answer = ask(&mut hub, new, false, bot);
+            let made = hub.book.todo(&format!("WRK-{:03}", n + 2)).unwrap_or_else(|| panic!("{}", answer.message));
+            assert_eq!((made.status, &made.created_by), (Status::Proposed, &Actor::bot(by)));
+        }
+        let words = json!({ "op": "add", "board": "WRK", "title": "Said", "level": "request", "requested_by": { "person": "Ana", "source": "chat", "link": "https://chat.example.org/1", "words": "Do it" } });
+        assert!(ask(&mut hub, words, false, "").ok);
+        assert_eq!(hub.book.todo("WRK-005").unwrap().status, Status::Proposed, "somebody's words are no way around");
+        assert!(ask(&mut hub, json!({ "op": "note", "id": "WRK-001", "text": "I saw it" }), false, "").ok);
+
+        // All else is for a window, with and without --as-me, also as an automation.
+        let own = hub.book.todo("OWN-001").cloned().unwrap();
+        let ops = [
+            json!({ "op": "accept", "id": "WRK-002" }),
+            json!({ "op": "decline", "id": "WRK-002" }),
+            json!({ "op": "verdict", "id": "WRK-001", "verdict": "good" }),
+            json!({ "op": "claim", "id": "WRK-001" }),
+            json!({ "op": "release", "id": "WRK-001" }),
+            json!({ "op": "update", "id": "WRK-001", "priority": "urgent" }),
+            json!({ "op": "move", "id": "WRK-001", "status": "in_progress" }),
+            json!({ "op": "done", "id": "WRK-001", "proof": [{ "kind": "test", "target": "all" }] }),
+            json!({ "op": "delete", "id": "WRK-001" }),
+            json!({ "op": "set_level", "id": "WRK-001", "level": "request" }),
+            json!({ "op": "candidates", "labels": ["a"] }),
+            // The ways around over the other board.
+            json!({ "op": "link_board", "board": "OWN", "group": "Pay" }),
+            json!({ "op": "link_board", "board": "WRK", "group": "g1", "unlink": true }),
+            json!({ "op": "add_board", "name": "More", "groups": ["g1"] }),
+            json!({ "op": "add_board", "name": "Lane", "parent": "WRK" }),
+            json!({ "op": "move", "id": "OWN-001", "board": "WRK" }),
+            json!({ "op": "update", "id": "OWN-001", "parent": "WRK-001" }),
+            json!({ "op": "relate", "id": "OWN-001", "kind": "blocked_by", "other": "WRK-001" }),
+            json!({ "op": "import", "board": "Work", "text": "- [ ] New" }),
+        ];
+        let kept = TodoBook::clone(&hub.book);
+        for op in ops {
+            assert!(serde_json::from_value::<TodoOp>(op.clone()).is_ok(), "{op}");
+            for (as_me, bot) in [(false, ""), (true, ""), (false, "Night bot")] {
+                let answer = ask(&mut hub, op.clone(), as_me, bot);
+                assert!(!answer.ok && answer.message.contains("decide this in a window of Atelier"), "{op}: {}", answer.message);
+            }
+        }
+        assert!(!ask(&mut hub, json!({ "op": "add", "board": "WRK", "title": "Mine" }), true, "").ok, "--as-me adds nothing");
+        assert!(*hub.book == kept && hub.book.todo("OWN-001") == Some(&own));
+        assert_eq!(log_lines(&home).last().unwrap()["ok"], false, "a refusal is in the log");
+
+        // A session is what it was, and a window decides.
+        let claimed = serve(&mut hub, &home, &routing, &request("s1", json!({ "op": "claim", "id": "WRK-001" }), "s"), None, NOW).0;
+        assert!(claimed.ok, "{}", claimed.message);
+        assert_eq!(window_op(&mut hub, &home, &routing, &json!({ "op": { "op": "accept", "id": "WRK-002" } }), None, Facts::default(), NOW).0, None);
+        assert_eq!(hub.book.todo("WRK-002").unwrap().status, Status::Backlog);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_command_is_the_person_on_a_board_without_a_factory() {
+        let (home, mut hub, routing) = two_boards();
+        let mut n = 0;
+        let mut ask = |hub: &mut Hub, op: serde_json::Value, as_me: bool| {
+            n += 1;
+            serve(hub, &home, &routing, &unnamed(op, &format!("r{n}"), Some(as_me)), None, NOW).0
+        };
+        for (op, as_me) in [
+            (json!({ "op": "add", "board": "OWN", "title": "Mine", "level": "request" }), true),
+            (json!({ "op": "add", "board": "OWN", "title": "Quiet", "level": "request" }), false),
+            (json!({ "op": "accept", "id": "OWN-003" }), true),
+            (json!({ "op": "update", "id": "OWN-001", "priority": "high" }), false),
+            (json!({ "op": "done", "id": "OWN-001" }), false),
+            (json!({ "op": "done", "id": "OWN-002" }), true),
+        ] {
+            let answer = ask(&mut hub, op.clone(), as_me);
+            assert!(answer.ok, "{op}: {}", answer.message);
+        }
+        assert_eq!(hub.book.todo("OWN-002").unwrap().created_by, Actor::human());
+        // The list of the factories cannot be read: no group is without one for sure.
+        std::fs::write(crate::works::root(&home).join("factories.json"), "{").unwrap();
+        assert!(!ask(&mut hub, json!({ "op": "reopen", "id": "OWN-001" }), true).ok);
+        // A board of no group has none, whatever the list says.
+        assert!(ask(&mut hub, json!({ "op": "add_board", "name": "Free", "prefix": "FRE" }), false).ok);
+        assert!(ask(&mut hub, json!({ "op": "add", "board": "FRE", "title": "Mine", "level": "request" }), true).ok);
+        assert_eq!(hub.book.todo("FRE-001").unwrap().status, Status::Backlog);
         let _ = std::fs::remove_dir_all(home);
     }
 

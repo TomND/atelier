@@ -284,6 +284,7 @@ TODOS (the canvas's todo boards, the Tasks space; see the canvas-todos skill)
                  · later ID [--days N] · accept ID [--status backlog|todo|in_progress|in_review]
                  · decline ID [--reason TEXT] · reopen ID · delete ID
                                         yours: outside the window say so with --as-me
+                                        (not on a board of a factory: there only a window decides)
   atelier todo board add NAME [--prefix P] [--parent B] · todo board link B [--group NAME|ID]
   atelier todo board unlink B --group NAME|ID · todo board delete B [--with-todos]
                                         (you; a board goes with its swimlanes; one holding todos only with
