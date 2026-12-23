@@ -568,8 +568,90 @@ planner: {{ {more} }}
     s.facts.file.more.planner.steps = 2;
     s.unit("R", Level::Request);
     s.tick();
+    // One step too many: nothing of it is taken, and the Planner hears it.
+    let steps = |s: &Sim| s.facts.items.iter().filter(|i| i.level == Level::Step).count();
+    for _ in 0..3 {
+        s.plan(&[("A", "R"), ("B", "R"), ("C", "R")]);
+        assert_eq!(steps(&s), 0);
+        assert!(s.state.planner.said.iter().all(|line| line.contains("at most 2 steps, and this one has 3")), "{:?}", s.state.planner.said);
+        s.wait(HOUR);
+    }
+    // Then the person hears it, and the Planner does not try without an end.
     s.plan(&[("A", "R"), ("B", "R"), ("C", "R")]);
-    assert_eq!(s.facts.items.iter().filter(|i| i.level == Level::Step).count(), 2);
+    s.wait(DAY);
+    assert_eq!(s.asks(), ["R: its plan has too many steps"]);
+    s.answer(Some(0), "");
+    s.wait(HOUR);
+    s.plan(&[("A", "R"), ("B", "R")]);
+    assert_eq!(steps(&s), 2);
+}
+
+#[test]
+fn a_plan_that_is_too_long_takes_no_part_of_a_request() {
+    let mut s = sim().stage("build", 1);
+    s.facts.file.more.planner.steps = 3;
+    s.unit("R", Level::Request);
+    s.unit("Q", Level::Request);
+    s.tick();
+    // The last step of Q has no room: Q waits for the next plan, also after a restart.
+    s.plan(&[("A", "R"), ("B", "Q"), ("C", "R"), ("Merge B", "Q")]);
+    let titles = |s: &Sim| s.facts.items.iter().filter(|i| i.level == Level::Step).map(|i| i.title.clone()).collect::<Vec<_>>();
+    assert_eq!(titles(&s), ["A", "C"]);
+    assert!(s.state.planner.said.iter().any(|line| line.contains("of `Q` all steps are left out")), "{:?}", s.state.planner.said);
+    s.state = serde_json::from_str(&serde_json::to_string(&s.state).unwrap()).unwrap();
+    s.wait(HOUR);
+    let planner = s.active().into_iter().find(|id| s.state.runs[id].role == Role::Planner).expect("it plans Q");
+    assert!(s.state.runs[&planner].whys.contains(&PlanWhy::Request("Q".into())));
+    s.plan(&[("B", "Q"), ("Merge B", "Q")]);
+    assert_eq!(titles(&s), ["A", "C", "B", "Merge B"]);
+    // One that needs a step without room falls with all of its request.
+    let step = |parent: &str, needs: &[&str]| PlannedStep { parent: parent.into(), needs: needs.iter().map(|n| (*n).to_owned()).collect(), ..PlannedStep::default() };
+    let plan = [step("R", &[]), step("Q", &["#4"]), step("S", &[]), step("T", &[])];
+    assert_eq!(super::talk::too_many(&plan, 3).into_iter().collect::<Vec<_>>(), ["Q", "T"]);
+    assert!(super::talk::too_many(&plan, 4).is_empty());
+}
+
+#[test]
+fn what_the_book_refuses_is_not_sent_again_and_again() {
+    let mut s = covered_merge();
+    let item = "A".to_owned();
+    s.wait(MIN);
+    s.auto = false;
+    // Merged by hand, but the address is none: the book refuses the proof.
+    at_the_forge(&mut s, "A", PullIs::Merged("main".into()));
+    s.item(&item).links = vec!["octo paint 5".into()];
+    let mut sent = Vec::new();
+    for at in 0..3 * HOUR / (5 * SECOND) {
+        s.move_clock(5 * SECOND);
+        for action in s.decide() {
+            if let super::state::Action::Apply(e) = action && e.key.starts_with("done:") {
+                sent.push(at * 5 / 60);
+                s.facts.refused.insert(e.key, "it is locked".into());
+            }
+        }
+    }
+    // At once, and then after 1, 4, 16 and 64 minutes.
+    assert_eq!(sent.len(), 5, "{sent:?}");
+    assert!(sent[3] >= 21 && sent[4] >= 85, "{sent:?}");
+    assert_eq!(s.alerts().iter().filter(|a| a.contains("it is locked")).count(), 1, "{:?}", s.alerts());
+    // Something of it changes: at once.
+    s.item(&item).text_hash = "other words".into();
+    s.facts.refused.clear();
+    s.auto = true;
+    s.wait(MIN);
+    assert!(!s.has(&item) && s.state.refused.is_empty(), "{:?}", s.state.refused);
+}
+
+#[test]
+fn a_merge_by_hand_ends_its_step_with_the_address_of_the_pull_request() {
+    for links in [vec!["https://github.com/octo/paint/pull/5".to_owned()], vec![]] {
+        let mut s = covered_merge();
+        s.wait(MIN);
+        at_the_forge(&mut s, "A", PullIs::Merged("main".into()));
+        s.item("A").links = links;
+        s.wait(MIN);
+        assert!(!s.has("A") && s.facts.refused.is_empty() && s.alerts().is_empty(), "{:?}", s.facts.refused);
+    }
 }
 
 // ----- one result, one judgement
