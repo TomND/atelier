@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
 
 use canvas_model::todos::{Seen, TodoOp, VerdictKind};
-use canvas_model::works::{ControlAct, FactoryPage, LoopAct, NoteState, Op, PageTarget, QueueAct, RunState, StandingAct, TellKind, WorksPage, calm};
+use canvas_model::works::{ControlAct, FactoryPage, LoopAct, NoteState, Op, PageSource, PageTarget, QueueAct, RunState, StandingAct, TellKind, WorksPage, calm};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
@@ -328,7 +328,7 @@ impl Action {
 }
 
 /// On the page of a window that the service does not know.
-const LOOK_ONLY: &str = "◌ You cannot approve, answer or release work in this window. Do it on the computer where Atelier runs, or pair this device: `atelier remote pair` there.";
+const LOOK_ONLY: &str = "◌ You cannot approve, answer or release here. Do it on the computer where Atelier runs, or pair this device: `atelier remote pair` there.";
 /// A press on such a button.
 const NOT_HERE: &str = "Not in this window: use the computer where Atelier runs, or pair this device there (atelier remote pair).";
 

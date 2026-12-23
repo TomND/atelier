@@ -1130,7 +1130,7 @@ fn a_window_that_cannot_decide_says_so_before_a_press() {
 
     receive(&mut app, WorksPage { look_only: true, ..demo::of(vec![demo::paint_app()]) });
     let text = screen(&mut app, 170, 46);
-    assert!(text.contains("You cannot approve, answer or release work in this window.") && text.contains("atelier remote pair"), "{text}");
+    assert!(text.contains("You cannot approve, answer or release here.") && text.contains("atelier remote pair"), "{text}");
     assert_eq!(answers(&app), 0, "{text}");
     assert!(app.works.drawn.buttons.iter().any(|(a, _)| *a == Action::Say(NOT_HERE.into())));
     while sent.try_recv().is_ok() {}
@@ -1140,7 +1140,7 @@ fn a_window_that_cannot_decide_says_so_before_a_press() {
     assert!(app.modals.is_empty() && sent.try_recv().is_err(), "nothing goes out");
 
     // A verdict and an answer to a proposal are of the person too.
-    run(&mut app, Action::Show { factory: String::new(), screen: Screen::Round, item: String::new() });
+    run(&mut app, Action::Show { factory: String::new(), screen: Screen::Round, item: "031".into() });
     screen(&mut app, 170, 46);
     assert!(!app.works.drawn.buttons.iter().any(|(a, _)| matches!(a, Action::Good(_) | Action::NotRight(_) | Action::GoodAsk(_))));
     app.notice = None;
