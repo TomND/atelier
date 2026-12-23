@@ -645,6 +645,7 @@ fn place_unsaid() -> Sim {
     for id in ["A", "B"] {
         s.state.items.entry(id.into()).or_default().hint.action = Some(push("origin", "main"));
     }
+    s.wait(MIN);
     let run = s.start();
     assert!(run.standing.is_some());
     s.end(&run.id, Outcome::Good, Some(good()));
@@ -833,7 +834,11 @@ fn only_what_no_user_sees_closes_without_a_look() {
     assert_eq!(end_of(|s| s.state.items.entry("A".into()).or_default().suggested = Some(Lane::Show), Some(false), Some(false)), "look");
     assert_eq!(end_of(|s| s.item("A").owner = true, Some(false), Some(false)), "look");
     // The Planner made it for the owner's own work: nobody asked for it by name.
-    assert_eq!(end_of(|s| (s.item("A").owner, s.item("A").made_by) = (true, "r1:steps#1".into()), Some(false), Some(false)), "closed");
+    let planned = |s: &mut Sim| {
+        s.state.items.entry("A".into()).or_default();
+        (s.item("A").owner, s.item("A").made_by) = (true, "r1:steps#1".into());
+    };
+    assert_eq!(end_of(planned, Some(false), Some(false)), "closed");
     // The owner said that this kind of work needs no look.
     let learned = |s: &mut Sim| {
         s.state.items.entry("A".into()).or_default().hint.kind = "paint".into();

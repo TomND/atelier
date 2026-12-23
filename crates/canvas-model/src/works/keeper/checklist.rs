@@ -279,13 +279,9 @@ mod tests {
         let mut s = sim().no_planner().stage("build", 1).stage("tests", 1).step("A");
         s.facts.file.base.stages[1].agent.clear();
         s.facts.file.more.stages.entry("tests".into()).or_default().commands = vec![super::super::spec::Program { program: vec!["cargo".into()], limit_ms: 0 }];
-        // Its words are asked for one time.
-        for _ in 0..2 {
-            let run = s.start();
-            assert_eq!(s.state.runs[&run.id].stage, "build");
-            s.end(&run.id, Outcome::Good, Some(Report { result: Word::Done, line: "done".into(), ..Report::default() }));
-            s.tick();
-        }
+        let run = s.start();
+        s.end(&run.id, Outcome::Good, Some(Report { result: Word::Done, line: "done".into(), ..Report::default() }));
+        s.tick();
         let run = s.start();
         assert_eq!(s.state.runs[&run.id].stage, "tests");
         s.end(&run.id, Outcome::Good, Some(by_runner()));

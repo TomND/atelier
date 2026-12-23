@@ -46,7 +46,7 @@ fn last_reason(s: &Sim) -> String {
 
 /// What the worker of a merge says.
 fn merged() -> Report {
-    Report { hint: LaneHint { publishes: true, action: Some(merge()), undo: Some(false), ..LaneHint::default() }, ..good() }
+    Report { hint: LaneHint { publishes: true, action: Some(merge()), undo: Some(false), visible: Some(false), ..LaneHint::default() }, ..good() }
 }
 
 // ----- one unchanged action, one question
@@ -344,7 +344,7 @@ fn a_standing_approval_asks_nothing() {
         let mut s = s.step("A").approve(push("origin", "main"));
         s.auto = true;
         s.state.items.entry("A".into()).or_default().hint.action = Some(push("origin", "main"));
-        let report = || Report { hint: LaneHint { publishes: true, action: Some(push("origin", "main")), ..LaneHint::default() }, ..good() };
+        let report = || Report { hint: LaneHint { publishes: true, action: Some(push("origin", "main")), visible: Some(false), ..LaneHint::default() }, ..good() };
         for _ in 0..if check { 2 } else { 1 } {
             s.wait(MIN);
             s.play_report(report());

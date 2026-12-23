@@ -79,6 +79,10 @@ pub enum ControlAct {
     Release { resource: String },
 }
 
+fn not_said(number: &u32) -> bool {
+    *number == 0
+}
+
 /// What the person does with a standing approval.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
@@ -88,7 +92,7 @@ pub enum StandingAct {
     Grant {
         rev: u64,
         until_ms: u64,
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "not_said")]
         per_day: u32,
     },
     End,

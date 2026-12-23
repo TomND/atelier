@@ -644,7 +644,7 @@ mod tests {
     fn a_maker_is_told_what_its_report_needs() {
         let item = WorkItem { id: "A".into(), title: "Paint".into(), text: "Paint it blue".into(), ..WorkItem::default() };
         let text = prompt(&ctx(&item, Role::Maker)).unwrap();
-        assert!(text.contains("two parts are required") && text.contains("`hint.undo`: `true`") && text.contains("`proof`: at least one"), "{text}");
+        assert!(text.contains("three parts are required") && text.contains("`hint.visible`: `true` when") && text.contains("`hint.undo`: `true`") && text.contains("`proof`: at least one"), "{text}");
         assert!(!text.contains("\"lane\": \"show\""), "an example is copied");
         // The short request has only itself and how to report.
         let words = prompt(&PromptCtx { again: Some(Again::Unclear("what shows the result".into())), ..ctx(&item, Role::Maker) }).unwrap();

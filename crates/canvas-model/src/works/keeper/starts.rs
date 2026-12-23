@@ -471,6 +471,9 @@ impl Core<'_> {
                 wait = Waits::NeedsAnswer;
             } else if start && halted.is_none() {
                 wait = self.gate(item, &rec, wait, &view, &standing);
+            } else if !start && wait.for_a_place() {
+                // The page says the same reason, and asks nothing.
+                wait = self.place_open(item, &rec, &standing).unwrap_or(wait);
             }
             list.push((item.id.clone(), wait));
         }
@@ -652,6 +655,23 @@ impl Core<'_> {
         has.or_else(|| covers(standing, action, &self.acts_at(item), self.c))
     }
 
+    /// The approval whose use for this step is in the log already.
+    fn counted<'b>(&self, rec: &ItemRec, standing: &'b [Standing]) -> Option<&'b Standing> {
+        let (by, ..) = rec.logged.as_ref()?;
+        standing.iter().find(|s| s.id == *by && s.active(self.c.wall_ms) && s.unsaid().is_none() && Some(&s.action) == rec.hint.action.as_ref())
+    }
+
+    /// Its approval would cover it, but waits for the place of an earlier run.
+    fn place_open(&self, item: &WorkItem, rec: &ItemRec, standing: &[Standing]) -> Option<Waits> {
+        if said_yes(item, rec) || standing.iter().all(|s| s.unsaid().is_none()) {
+            return None;
+        }
+        let said: Vec<Standing> = standing.iter().map(|s| Standing { used: s.used.iter().map(|u| super::standing::Use { unsaid: false, ..u.clone() }).collect(), ..s.clone() }).collect();
+        let by = self.approval(item, rec, &said, self.counted(rec, &said))?;
+        let run = &standing.iter().find(|s| s.id == by.id)?.unsaid()?.run;
+        Some(Waits::Paused(format!("its standing approval starts nothing more until you say where the run {run} did its work")))
+    }
+
     /// Before the first run: what the Planner or a person must say first.
     fn gate(&mut self, item: &WorkItem, rec: &ItemRec, wait: Waits, view: &QueueView, standing: &[Standing]) -> Waits {
         if let Waits::BadNeed { id, state } = &wait {
@@ -688,15 +708,10 @@ impl Core<'_> {
             return Waits::Paused("a run of it that the state had lost still works".into());
         }
         // Its use can be in the log already, and be the last one of the day.
-        let logged = rec.logged.as_ref().and_then(|(by, ..)| standing.iter().find(|s| s.id == *by && s.active(self.c.wall_ms) && s.unsaid().is_none() && Some(&s.action) == rec.hint.action.as_ref()));
+        let logged = self.counted(rec, standing);
         let approval = self.approval(item, rec, standing, logged);
-        if approval.is_none() && standing.iter().any(|s| s.unsaid().is_some()) {
-            let said: Vec<Standing> = standing.iter().map(|s| Standing { used: s.used.iter().map(|u| super::standing::Use { unsaid: false, ..u.clone() }).collect(), ..s.clone() }).collect();
-            if let Some(by) = self.approval(item, rec, &said, None)
-                && let Some(run) = standing.iter().find(|s| s.id == by.id).and_then(Standing::unsaid)
-            {
-                return Waits::Paused(format!("its standing approval starts nothing more until you say where the run {} did its work", run.run));
-            }
+        if approval.is_none() && let Some(wait) = self.place_open(item, rec, standing) {
+            return wait;
         }
         let limits: Vec<&str> = stakes(&[&rec.hint], &Default::default(), approval).into_iter().map(stake_words).collect();
         let words = limits.join(", and ");
