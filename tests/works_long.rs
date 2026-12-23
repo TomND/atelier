@@ -714,6 +714,8 @@ fn holds(room: &Room, window: &Window) -> String {
         let mut files: Vec<(u64, String)> = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|entry| Some((entry.metadata().ok().filter(|meta| meta.is_file())?.len() / 1024, entry.file_name().to_string_lossy().into_owned()))).collect();
         files.sort_by(|a, b| b.cmp(a));
         lines.push(format!("{name}, its files in KB: {:?}", &files[..files.len().min(5)]));
+        let runs = dir.join("runs");
+        lines.push(format!("{name}: {} run folders with {} KB", std::fs::read_dir(&runs).into_iter().flatten().count(), size(&runs) / 1024));
     }
     lines.iter().map(|line| format!("    {line}")).collect::<Vec<_>>().join("\n")
 }
