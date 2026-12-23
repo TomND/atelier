@@ -4,6 +4,7 @@
 mod factory_room;
 
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use canvas_model::works::{LoopWord, NeedKind};
 use factory_room::{EXE, HOUR, Room, example};
@@ -69,6 +70,15 @@ fn each_stage_of_a_merge_needs_its_own_yes() {
     let question = |need: &canvas_model::works::NeedView| need.title.contains(merge) && need.choices.iter().any(|one| one == "Start it");
     // The work itself went through all stages too, and the person looks at it first.
     let work = window.need("software", "the work", |need| need.kind == NeedKind::Review);
+    // The factory waits for the person: ten minutes later nobody planned again.
+    let plans = || room.starts().iter().filter(|start| start.role == "planner").count();
+    let before = plans();
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end {
+        window.take();
+    }
+    assert_eq!(plans(), before, "the Planner runs while the person has to look");
+    window.factory("software", "no alert", |page| (!page.wrong.iter().any(|one| one.id == "alert:slow")).then_some(()));
     window.todo(json!({ "op": "verdict", "id": work.todo, "verdict": "good" }));
     let first = window.need("software", "the question before the first stage", question);
     assert!(stages().is_empty(), "{:?}", stages());
