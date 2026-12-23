@@ -1062,6 +1062,8 @@ impl Files {
             }
             page.tiles.push(tile);
         }
+        // First: what the person permitted, and its limit.
+        page.rules.extend(input.permits.iter().map(|text| RuleView { text: text.clone(), heading: "Without a click".into(), ..RuleView::default() }));
         for file in &input.rules {
             let Ok(path) = inside(folder, file) else { continue };
             page.rules.extend(self.rule_lines(&path));
@@ -1249,6 +1251,13 @@ mod tests {
         assert_eq!((page.goals[0].steps, page.goals[0].steps_in_work, page.goals[0].rests), (2_000, 2_000, false));
         assert!(json(&whole(input)).len() < MAX_JSON);
         assert!(took < Duration::from_millis(50), "{took:?}");
+    }
+
+    #[test]
+    fn the_rules_begin_with_what_is_accepted_without_a_click() {
+        let page = page("c1", &[PageInput { permits: vec!["Messages of the account 42".into()], ..input() }], &mut Files::default(), 1_000);
+        let rules = &page.factories[0].rules;
+        assert_eq!((rules.len(), rules[0].text.as_str(), rules[0].path.as_str()), (1, "Messages of the account 42", ""));
     }
 
     #[test]

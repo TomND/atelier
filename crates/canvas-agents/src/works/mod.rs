@@ -31,6 +31,7 @@ mod tree;
 pub mod watch;
 pub mod world;
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -99,6 +100,43 @@ pub fn stages(home: &Path, canvas: &str) -> Vec<FactoryStages> {
     all.iter().filter(|reg| reg.canvas == canvas).map(of).collect()
 }
 
+/// What the approved file of a factory says about chats.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Chats {
+    pub group: String,
+    pub name: String,
+    /// The board that the file names (empty: the first one of the group).
+    pub board: String,
+    /// Chat → the accounts there that are the person.
+    pub owners: BTreeMap<String, Vec<String>>,
+    /// Those of them whose messages are accepted at once.
+    pub at_once: BTreeMap<String, Vec<String>>,
+    /// Nobody can say what the person approved.
+    pub unread: bool,
+}
+
+/// The chats of the factories of a canvas, as their approved files say now. A
+/// file that nobody approved says nothing, and what cannot be read accepts
+/// nothing: such a message waits for a person.
+pub(crate) fn chats(home: &Path, canvas: &str) -> Vec<Chats> {
+    let of = |reg: &Registration| {
+        let own = dir(home, &reg.key);
+        let known = Chats { group: reg.group.clone(), name: reg.name.clone(), ..Chats::default() };
+        let approval = match world::trust(&own).0.get() {
+            Ok(approval) => approval?,
+            Err(_) => return Some(Chats { unread: true, ..known }),
+        };
+        let read = |path: PathBuf| file::parse(&world::read_text(&path).ok()?).file;
+        let live = read(Path::new(&reg.folder).join(".canvas").join(world::FILE)).or_else(|| read(own.join("good.yaml"))).unwrap_or_else(|| approval.file.clone());
+        let file = canvas_model::works::keeper::trust::effective(&live, Some(&approval), &BTreeMap::new()).file;
+        Some(Chats { board: file.base.board.unwrap_or_default(), owners: file.more.owners, at_once: file.more.at_once, ..known })
+    };
+    match connected(home) {
+        Ok(all) => all.iter().filter(|reg| reg.canvas == canvas).filter_map(of).collect(),
+        Err(_) => vec![Chats { name: "the list of the factories".into(), unread: true, ..Chats::default() }],
+    }
+}
+
 pub fn set_connected(home: &Path, factories: &[Registration]) -> io::Result<()> {
     make_dir(&root(home))?;
     store::save(&root(home).join("factories.json"), &Factories { version: FACTORIES_VERSION, factories: factories.to_vec() })
@@ -149,6 +187,44 @@ mod tests {
         let there = is_there(&dir.join(STOP));
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(there || open);
+    }
+}
+
+#[cfg(test)]
+mod at_once_tests {
+    use canvas_model::works::keeper::trust::Approval;
+
+    use super::*;
+
+    #[test]
+    fn only_the_approved_file_accepts_at_once_and_what_cannot_be_read_accepts_nothing() {
+        let temp = testing::Temp::new("at-once");
+        let (home, folder) = (temp.join("home"), temp.join("paint-app"));
+        std::fs::create_dir_all(folder.join(".canvas")).unwrap();
+        let reg = Registration { key: "paint-app-1".into(), folder: folder.display().to_string(), canvas: "c1".into(), group: "g1".into(), name: "Paint app".into(), connected_ms: 1 };
+        set_connected(&home, std::slice::from_ref(&reg)).unwrap();
+        make_dir(&dir(&home, &reg.key)).unwrap();
+        let path = folder.join(".canvas").join(world::FILE);
+        let write = |owners: &str| std::fs::write(&path, format!("name: Paint app\n{owners}")).unwrap();
+        let approve = || {
+            let (file, hashes, _) = world::to_approve(&folder).unwrap();
+            world::trust(&dir(&home, &reg.key)).0.change(None, |approval| *approval = Some(Approval::default().renew(&file, &hashes, "you", 1))).unwrap();
+        };
+        let ids = || chats(&home, "c1").into_iter().flat_map(|one| one.at_once.into_iter().map(move |(chat, ids)| format!("{} {chat} {}", one.group, ids.join(" ")))).collect::<Vec<_>>();
+        write("owners: { chat: [{ id: \"1\", accept: at-once }] }\n");
+        assert!(ids().is_empty(), "nobody approved it");
+        approve();
+        assert_eq!(ids(), ["g1 chat 1"]);
+        assert!(chats(&home, "c2").is_empty(), "another canvas");
+        write("owners: { chat: [{ id: \"1\", accept: at-once }, { id: \"2\", accept: at-once }] }\n");
+        assert_eq!(ids(), ["g1 chat 1"], "the last approved version counts");
+        // Also when the file of now cannot be used at all.
+        std::fs::write(&path, "name: [").unwrap();
+        assert_eq!(ids(), ["g1 chat 1"]);
+        std::fs::write(dir(&home, &reg.key).join("trust.json"), "{").unwrap();
+        assert!(ids().is_empty(), "an approval that cannot be read");
+        std::fs::write(root(&home).join("factories.json"), "{").unwrap();
+        assert!(ids().is_empty() && chats(&home, "c1").iter().all(|one| one.unread), "a list that cannot be read is not an empty one");
     }
 }
 

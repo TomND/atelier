@@ -61,6 +61,11 @@
 - [ ] **Step 1:** Full `ci.yml` on `factory`: each job green except the golden pictures.
 - [ ] **Step 2:** `selftest --client gui --golden --update` on each system. A person or a second reader looks at every changed picture before it is committed, also in grey.
 - [ ] **Step 3:** Canvas speed: `bench --client gui` and `--perf-canvas factory`, compared with `main`: not slower by more than 5 %.
+  Measured on 2026-12-22 by the speed job (medians, software renderers; a real graphics card was not measured):
+  - Cold start until the service answers: Windows 167 -> 134 ms, Linux 512 -> 490 ms. The program grew by 17 to 18 MB and was hashed two times; the service now takes its build from the name of its copy.
+  - **Known differences over the limit, accepted with a ceiling in `tools/compare-bench.py`:** warm start on Windows 250 -> 273 ms; first start after an update on Windows 338 -> 436 ms; service at rest on Windows 5.6 -> 6.2 MB; three working factories +1.7 MB on Windows and +1.0 MB on Linux.
+  - **Not in the limits:** three working factories on Windows, a frame at 50 % 2.31 -> 2.63 ms (+0.32 ms; the limit is 10 % or 0.3 ms) and at 25 % 2.04 -> 2.17 ms (+7 %). Linux at 50 %: 7.42 -> 7.56 ms, in the limit.
+  - The cost of ten factories is not measured yet (`--perf-canvas factories:10`).
 - [ ] **Step 4:** Full `ci.yml` → green, no exception. Commit `New reference pictures`.
 
 ### Task 5: Update, restart and the old version

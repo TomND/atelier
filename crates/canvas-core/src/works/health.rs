@@ -21,7 +21,7 @@ fn state(link: &LinkView, now: u64) -> LinkState {
 fn mark(state: LinkState) -> (&'static str, &'static str) {
     match state {
         LinkState::Ok => ("✓", "ok"),
-        LinkState::Late => ("◔", "late"),
+        LinkState::Late => ("△", "late"),
         LinkState::Bad => ("!", "not working"),
         LinkState::Off => ("■", "off"),
         LinkState::Unknown => ("?", "not known"),

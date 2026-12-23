@@ -51,6 +51,10 @@ pub struct RequestedBy {
     /// Only the service writes it: a name proves nothing.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub account: String,
+    /// The approved file of a factory accepted it at once
+    /// ([`TodoBook::accept_by_rule`]); nobody else can write it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub by_rule: bool,
 }
 
 /// The exact id of an account at a source; `None`: it cannot be one. Names have

@@ -1281,9 +1281,14 @@ nothing becomes a todo until you use it.
 
 ```text
 atelier source list [--format json]     the connected sources, their state and switches
-atelier intake add --source NAME --id MESSAGE-ID --person NAME [--account ID] --link URL (--text TEXT | --stdin)
+atelier intake add --source NAME --id MESSAGE-ID --person NAME [--account ID] [--board KEY] --link URL (--text TEXT | --stdin)
                                         a chat message becomes one proposal in the intake
 ```
+
+`atelier factory status --format json` also says for each factory how its file
+stands to the approval: `approval` (`approved`, `changed`, `error`, `never` or
+`unknown`), `changed_ms` (the last change after the approval) and `approved_ms`
+(when the version that still counts was approved; `null`: none counts).
 
 A program that reads a chat gives the exact id of the sender's account with
 `--account`. In a factory's file, `owners: { NAME: ["ID"] }` names the accounts
@@ -1291,6 +1296,17 @@ of the chat NAME that are you (default: nobody; you approve a change of it). A
 request from one of them, when you accepted it, has the order and the place of
 your own requests. It never answers a question or a "Start this?", and its words
 stay marked as text from outside. A display name never counts.
+
+`--board KEY` names the board for the request. Without it, the message goes to
+the board of the chat when it is connected, else to the board of the one factory
+whose approved file names the account. When there is none, or more than one, the
+command says so and nothing is made.
+
+To accept the messages of an account without a click, write
+`owners: { NAME: [{ id: "ID", accept: at-once }] }` and approve the file. Money,
+publishing, deletion, rights, rules, changed decisions and large work still ask
+you. The limit: a program on this computer with your rights can pretend to be
+this account.
 
 Two switches for each source are off until you turn them on: *Send back*
 (your closed request closes the issue, with one fixed comment) and *Sort* (an agent

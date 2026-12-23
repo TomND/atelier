@@ -120,6 +120,10 @@ const WORKS_HELP: &[(&str, &str)] = &[
     ("V", "calm view or working view"),
     ("/", "tell the factory (Tab: what it is)"),
     ("Esc", "leave the input · back to Overview"),
+    ("Factory: the signs", ""),
+    ("▶ works · ○ rests · ⋯ waits", "Ⅱ paused · ■ stopped · ! failed"),
+    ("◐ in work · ▷ ready to try", "✓ good · ✗ not right, or missed"),
+    ("◆ needs you · △ late", "◌ no connection · ? not known"),
     ("Factory: the sidebar", ""),
     ("↑ ↓ · Enter", "move · open a factory or a screen"),
 ];

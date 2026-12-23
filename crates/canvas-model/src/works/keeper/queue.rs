@@ -69,7 +69,9 @@ data! {
         /// It is a person's own, or a step of a person's request.
         pub owner: bool,
         /// The person wrote it in a chat (or it is a step of such a request).
-        /// It has their order and place, and is no yes to anything.
+        /// It has their order and place, and is no yes to anything. Not for a
+        /// message that the approved file accepts at once: that is the
+        /// person's own request, and only this one question goes.
         pub by_message: bool,
         /// Its words come from outside.
         pub outside: bool,

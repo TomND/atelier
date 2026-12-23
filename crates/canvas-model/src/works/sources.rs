@@ -138,10 +138,11 @@ impl SourceState {
     /// Its mark: one cell; states with an equal mark differ in their word.
     pub fn glyph(self) -> &'static str {
         match self {
-            SourceState::Off | SourceState::Waiting => "Ⅱ",
+            SourceState::Off => "Ⅱ",
+            SourceState::Waiting => "⋯",
             SourceState::New => "○",
             SourceState::Ok => "✓",
-            SourceState::Checking => "◔",
+            SourceState::Checking => "◐",
             SourceState::SignIn | SourceState::ReadOnly => "◆",
             SourceState::NoAccess => "✗",
             SourceState::Failed | SourceState::Newer => "!",

@@ -92,13 +92,19 @@ pub fn paint(p: &mut Painter, grid: &Grid, model: &CanvasModel, clock_ms: u64, c
         let radius = (0.6 * uy).clamp(3.0 * cx.dpi, 14.0 * cx.dpi);
         // A selected group is unmistakable: a heavier outline and a stronger tint.
         let (fill, border, width) = if group.selected { (0.12, 1.0, 3.0) } else if group.drop_target { (0.09, 1.0, 2.0) } else { (0.045, 0.55, 1.0) };
-        p.under(layer, Quad::rounded(r[0], r[1], r[2], r[3], radius, theme::rgba(color, fill), theme::rgba(color, border), width * cx.dpi, clip));
+        let card = model.cards.iter().find(|c| c.group == group.id);
+        let area = crate::group_cards::group_fill(card, (color, fill), cards);
+        p.under(layer, Quad::rounded(r[0], r[1], r[2], r[3], radius, area, theme::rgba(color, border), width * cx.dpi, clip));
+        if area[3] > fill {
+            // Its title row keeps the group's tint.
+            let line = (width * cx.dpi).ceil();
+            p.under(layer, Quad::rounded(r[0] + line, r[1] + line, (r[2] - 2.0 * line).max(0.0), (grid.cell_h - line).max(0.0), 3.0 * cx.dpi, theme::rgba(color, fill), [0.0; 4], 0.0, clip));
+        }
         // Title in the top row (the row that drags the group), up to its chips.
         let size = label_px.max(9.0 * cx.dpi).min(uy.max(9.0 * cx.dpi) * 0.9);
         let title = format!("{} {} · {}", group.icon, group.name, group.members);
         let mut left = r[0] + (0.9 * ux).max(6.0 * cx.dpi);
         let top = r[1] + ((uy.max(size * 1.3) - size * 1.3) / 2.0).max(2.0 * cx.dpi);
-        let card = model.cards.iter().find(|c| c.group == group.id);
         if let Some(card) = card.filter(|c| !c.badge.is_empty()) {
             // Never cut: on the smallest groups it reaches past the edge.
             let start = left.min(r[0] + 0.2 * r[2]);

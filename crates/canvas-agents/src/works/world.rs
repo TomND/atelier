@@ -378,7 +378,7 @@ impl World {
         *lock(&self.file) = now.file.clone();
         *lock(&self.different) = self.to_offer(approval.as_ref(), now.difference);
         let todos = self.outside.book()?;
-        let mut items = book::items(&todos, &self.reg.group, clock.wall_ms, &now.file.more.owners);
+        let mut items = book::items(&todos, &self.reg.group, clock.wall_ms, &now.file.more.owners, &now.file.more.at_once);
         for item in &mut items {
             // Not in another place: whoever named the stage said that it needs it.
             if let Some(stage) = item.stage.as_ref().filter(|stage| now.file.work_stage(stage).is_none()) {
@@ -875,6 +875,62 @@ impl World {
             Err(BookError::Refused(why)) => Applied::Refused(why),
         }
     }
+}
+
+/// How the file of a factory stands to its approval, now.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct FileApproval {
+    /// `approved`, `changed` (after the approval), `error` (it cannot be used
+    /// now), `never` (approved) or `unknown` (the approval cannot be read).
+    pub state: &'static str,
+    /// The last change of the file, or of a program that it names, for the
+    /// states `changed`, `error` and `never`; `None`: nobody can say when.
+    pub changed_ms: Option<u64>,
+    /// When the version that counts was approved; `None`: none counts.
+    pub approved_ms: Option<u64>,
+    why: String,
+}
+
+impl FileApproval {
+    /// A line for people; `None`: all is well.
+    pub fn words(&self, clock: &Clock) -> Option<String> {
+        let at = |ms: Option<u64>| ms.map(|ms| format!(" (since {})", super::input::time(ms, clock))).unwrap_or_default();
+        let counts = match self.approved_ms {
+            Some(ms) => format!("The version approved on {} still counts", super::input::time(ms, clock)),
+            None => "No version counts, so nothing of it runs".into(),
+        };
+        match self.state {
+            "approved" => None,
+            "changed" => Some(format!("{FILE} changed after its approval{}. {counts}: a person approves the change on the Factory page.", at(self.changed_ms))),
+            "error" => Some(format!("{FILE} cannot be used now{}: {}. {counts}.", at(self.changed_ms), self.why.trim_end_matches('.'))),
+            "never" => Some(format!("Nobody approved {FILE}{}. {counts}: a person approves it on the Factory page.", at(self.changed_ms))),
+            _ => Some(format!("Nobody can say whether {FILE} is approved: {}.", self.why.trim_end_matches('.'))),
+        }
+    }
+}
+
+/// Looks at the files themselves, so it does not wait for the next look of the engine.
+pub(super) fn approval_of(home: &Path, reg: &super::Registration) -> FileApproval {
+    let approval = match trust(&super::dir(home, &reg.key)).0.get() {
+        Ok(approval) => approval,
+        Err(why) => return FileApproval { state: "unknown", changed_ms: None, approved_ms: None, why },
+    };
+    let folder = Path::new(&reg.folder);
+    let (now, named, why) = match to_approve(folder) {
+        Ok((file, _, fingerprint)) => (Some(fingerprint), files_to_hash(&file, None), String::new()),
+        Err(why) => (None, Vec::new(), why),
+    };
+    let state = match (&approval, &now) {
+        (Some(approval), Some(now)) if approval.fingerprint == *now => "approved",
+        (Some(_), Some(_)) => "changed",
+        (_, None) => "error",
+        (None, Some(_)) => "never",
+    };
+    let since = approval.as_ref().map_or(0, |approval| approval.at_ms);
+    let modified = |path: PathBuf| std::fs::metadata(path).and_then(|meta| meta.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|at| at.as_millis() as u64);
+    // A file that was put back with an old time does not say when it changed.
+    let changed_ms = if state == "approved" { None } else { std::iter::once(folder.join(".canvas").join(FILE)).chain(named.iter().map(|name| folder.join(name))).filter_map(modified).filter(|at| *at > since).max() };
+    FileApproval { state, changed_ms, approved_ms: approval.map(|approval| approval.at_ms), why }
 }
 
 /// The approval. An older one can give a power that a person took back, so

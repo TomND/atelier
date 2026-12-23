@@ -255,13 +255,32 @@ pub fn build_known() -> bool {
 /// cold or busy disk): make it before a connection whose other end waits.
 pub fn build_id() -> &'static str {
     BUILD.get_or_init(|| {
-        let digest = build_exe()
-            .ok()
+        let exe = build_exe().ok();
+        // The client hashed the service's copy a moment ago, and named it so.
+        if let Some(id) = exe.as_deref().and_then(copied_build) {
+            return id;
+        }
+        let digest = exe
             .and_then(|exe| std::fs::read(exe).ok())
             .map(|bytes| Sha256::digest(&bytes).to_vec())
             .unwrap_or_default();
         format!("{}-{}", env!("CARGO_PKG_VERSION"), hex(&digest[..digest.len().min(8)]))
     })
+}
+
+/// The name of the copy of `build` that its service runs from. It gets this
+/// name only when the whole program is in it.
+pub fn service_copy(build: &str) -> String {
+    format!("{SERVICE_COPY}{build}{}", std::env::consts::EXE_SUFFIX)
+}
+
+const SERVICE_COPY: &str = "atelier-service-";
+
+/// The build that a [`service_copy`] of this version names.
+fn copied_build(exe: &Path) -> Option<String> {
+    let id = exe.file_name()?.to_str()?.strip_prefix(SERVICE_COPY)?.strip_suffix(std::env::consts::EXE_SUFFIX)?;
+    let hash = id.strip_prefix(env!("CARGO_PKG_VERSION"))?.strip_prefix('-')?;
+    (hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then(|| id.to_owned())
 }
 
 /// Reads and hashes the program on a thread of its own, beside the rest of a start.
@@ -357,6 +376,19 @@ pub fn format_age(ms: u64, now: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_copy_of_a_service_says_its_build() {
+        let of = |build: &str| copied_build(&Path::new("bin").join(service_copy(build)));
+        let build = concat!(env!("CARGO_PKG_VERSION"), "-0123456789abcdef");
+        assert_eq!(of(build).as_deref(), Some(build));
+        // Any other program is read: another version, no hash, the program itself.
+        for other in ["0.0.0-0123456789abcdef", concat!(env!("CARGO_PKG_VERSION"), "-"), concat!(env!("CARGO_PKG_VERSION"), "-0123456789abcdeg")] {
+            assert_eq!(of(other), None, "{other}");
+        }
+        assert_eq!(copied_build(Path::new("atelier.exe")), None);
+        assert_eq!(copied_build(&Path::new("bin").join(service_copy(build)).with_extension("tmp")), None);
+    }
 
     #[test]
     fn parses_copilot_timestamps() {

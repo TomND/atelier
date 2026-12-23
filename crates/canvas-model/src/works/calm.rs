@@ -73,7 +73,7 @@ impl RunState {
             RunState::Running => "▶",
             RunState::Idle => "○",
             RunState::Paused => "Ⅱ",
-            RunState::Held => "◷",
+            RunState::Held => "⋯",
             RunState::Stopped => "■",
             RunState::Failed => "!",
             RunState::Unknown => "?",
@@ -98,7 +98,7 @@ impl NoteState {
         match self {
             NoteState::Received => "·",
             NoteState::Question => "◆",
-            NoteState::InWork => "◔",
+            NoteState::InWork => "◐",
             NoteState::Ready => "▷",
             NoteState::Accepted => "✓",
             NoteState::NotRight => "✗",
@@ -198,7 +198,7 @@ impl NeedView {
 pub fn done_glyph(state: DoneState) -> &'static str {
     match state {
         DoneState::Proven => "✓",
-        DoneState::Partly => "◔",
+        DoneState::Partly => "◐",
         DoneState::Open => "○",
         _ => "?",
     }
@@ -250,7 +250,7 @@ pub fn untold(page: &FactoryPage, headline: &str, sub: &str) -> Option<String> {
 
 /// The mark and the word of the factory's state.
 pub fn state(page: &FactoryPage) -> (&'static str, &'static str) {
-    if !works(page) && pause(page).is_some() { ("◌", "Waits") } else { (page.state.glyph(), page.state.word()) }
+    if !works(page) && pause(page).is_some() { ("⋯", "Waits") } else { (page.state.glyph(), page.state.word()) }
 }
 
 /// How late a loop is at `now`: counted here, so the page does not change
@@ -296,7 +296,7 @@ pub struct CalmRound {
     pub title: String,
     pub ready: Vec<NoteView>,
     pub ready_more: u32,
-    /// The other notes: "◔ 3 in work · ◆ 1 question".
+    /// The other notes: "◐ 3 in work · ◆ 1 question".
     pub counts: String,
     pub total: u32,
 }
@@ -687,7 +687,7 @@ mod tests {
             (c.headline, c.sub)
         };
         let line = "Waits for the even use of the week, and goes on at about 04:15.";
-        assert_eq!((head(&quiet), state(&quiet)), ((line.into(), STILL_STARTS.into()), ("◌", "Waits")));
+        assert_eq!((head(&quiet), state(&quiet)), ((line.into(), STILL_STARTS.into()), ("⋯", "Waits")));
         let text = brief_markdown(&quiet, 0, 150);
         assert!(text.contains(line) && text.contains(STILL_STARTS) && !text.contains("Nothing runs"), "{text}");
         // What needs the person comes first, and the pause is still said.

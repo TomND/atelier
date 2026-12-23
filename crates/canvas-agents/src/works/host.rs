@@ -25,7 +25,7 @@ use super::engine::{Factory, Tick};
 use super::lock::{Engine, Held, Owner};
 use super::outward::StatusFile;
 use super::person::without_factory;
-use super::world::{Others, Outside, Stamp, Store, World, to_approve};
+use super::world::{FileApproval, approval_of, Others, Outside, Stamp, Store, World, to_approve};
 use super::{Registration, connected, dir, now_ms, root, set_connected, spawn};
 
 /// Requests whose answers are kept.
@@ -663,8 +663,9 @@ impl Host {
         }
         let wanted = data["factory"].as_str().unwrap_or_default().trim();
         let views: Vec<View> = self.views().into_iter().filter(|view| wanted.is_empty() || view.reg.key == wanted || view.reg.name.eq_ignore_ascii_case(wanted)).collect();
-        let lines: Vec<String> = views.iter().map(|view| [vec![format!("{} ({}): {}", view.reg.name, view.reg.key, super::input::summary(view))], view.health.iter().map(|line| format!("  {line}")).collect()].concat().join("\n")).collect();
-        let data = views.iter().map(|view| json!({ "key": view.reg.key, "name": view.reg.name, "state": view.state, "summary": view.summary, "health": view.health })).collect();
+        let approvals: Vec<FileApproval> = views.iter().map(|view| approval_of(&self.home, &view.reg)).collect();
+        let lines: Vec<String> = views.iter().zip(&approvals).map(|(view, file)| [vec![format!("{} ({}): {}", view.reg.name, view.reg.key, super::input::summary(view))], file.words(&view.clock).map(|line| format!("  {line}")).into_iter().collect(), view.health.iter().map(|line| format!("  {line}")).collect()].concat().join("\n")).collect();
+        let data = views.iter().zip(&approvals).map(|(view, file)| json!({ "key": view.reg.key, "name": view.reg.name, "state": view.state, "summary": view.summary, "health": view.health, "approval": file.state, "changed_ms": file.changed_ms, "approved_ms": file.approved_ms })).collect();
         Reply { ok: true, message: if lines.is_empty() { "No factory is connected.".into() } else { lines.join("\n") }, data: Some(Value::Array(data)) }
     }
 
@@ -1216,6 +1217,43 @@ mod tests {
         assert!(host.op("a", &Op::Approve { factory: key, fingerprint }, &Via::Window, &Actor::human(), "c1").ok);
         host.tick();
         assert!(host.views()[0].facts.as_ref().unwrap().approved);
+    }
+
+    #[test]
+    fn the_status_says_that_the_file_changed_after_its_approval() {
+        let desks = desks("host-status");
+        let mut host = host(&desks);
+        let key = connect(&mut host, &desks, "g1");
+        let path = desks.temp.join("g1").join(".canvas").join(FILE);
+        let trust = dir(&desks.temp.join("home"), &key).join("trust.json");
+        let status = |host: &Host| {
+            let reply = host.status(&json!({}));
+            let one = reply.data.unwrap()[0].clone();
+            (one["approval"].as_str().unwrap().to_owned(), one["changed_ms"].as_u64(), one["approved_ms"].as_u64(), reply.message)
+        };
+        let (state, changed, approved, words) = status(&host);
+        assert_eq!((state.as_str(), changed, approved.is_some(), words.contains("changed after")), ("approved", None, true, false), "{words}");
+        // Another program: no look of the engine is needed.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::fs::write(&path, "name: Paint app\nagents:\n  w: { program: claude }\n").unwrap();
+        let (state, changed, still, words) = status(&host);
+        assert!(state == "changed" && changed > approved && still == approved, "{state} {changed:?} {approved:?}");
+        assert!(words.contains("changed after its approval (since ") && words.contains("still counts"), "{words}");
+        std::fs::write(&path, "name: [").unwrap();
+        let (state, changed, still, words) = status(&host);
+        assert!(state == "error" && changed > approved && still == approved && words.contains("still counts"), "{state} {words}");
+        // Only words that need no approval.
+        std::fs::write(&path, "name: Paint app\nrules: [RULES.md]\n").unwrap();
+        assert_eq!(status(&host).0, "approved");
+        // Nobody approved it, and nobody can say.
+        let text = std::fs::read_to_string(&trust).unwrap();
+        std::fs::remove_file(&trust).unwrap();
+        let _ = std::fs::remove_file(trust.with_file_name("trust.json.prev"));
+        let (state, changed, approved, words) = status(&host);
+        assert!(state == "never" && changed.is_some() && approved.is_none() && words.contains("Nobody approved") && words.contains("No version counts"), "{state} {words}");
+        std::fs::write(&trust, text.replacen("\"version\":1", "\"version\":999", 1)).unwrap();
+        let (state, _, approved, words) = status(&host);
+        assert!(state == "unknown" && approved.is_none() && words.contains("Nobody can say"), "{state} {words}");
     }
 
     #[test]

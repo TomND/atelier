@@ -69,6 +69,8 @@ pub struct PageInput {
     pub resources: Vec<ResourceView>,
     pub goals_limit: u32,
     /// Files with the rules.
+    /// What the approved file permits without a click, a sentence each.
+    pub permits: Vec<String>,
     pub rules: Vec<String>,
     pub tiles: Vec<TileSpec>,
     /// Tiles on the calm view (ids).
@@ -223,6 +225,7 @@ impl PageInput {
             standing: view.facts.as_deref().map(|facts| standing(facts, &view.clock)).unwrap_or_default(),
             resources: engine.map(Seen::resources).unwrap_or_default(),
             goals_limit: base.limits.goals,
+            permits: canvas_model::works::keeper::trust::at_once_words(file),
             rules: base.rules.clone(),
             tiles: base.tiles.clone(),
             pinned: person.pinned,
@@ -266,7 +269,7 @@ pub fn rounds(person: &Person) -> Vec<RoundView> {
 }
 
 /// `14:30`, or with the day when that is another one.
-fn time(ms: u64, clock: &Clock) -> String {
+pub(super) fn time(ms: u64, clock: &Clock) -> String {
     let at = slot(local_minute(&Clock { wall_ms: ms, ..*clock }));
     if at[..10] == slot(local_minute(clock))[..10] { at[11..].to_owned() } else { at.replace('T', " ") }
 }
@@ -808,7 +811,9 @@ mod tests {
 
     fn spec() -> EngineFile {
         let parsed = file::parse(YAML);
-        parsed.file.unwrap_or_else(|| panic!("{:?}", parsed.findings))
+        let mut file = parsed.file.unwrap_or_else(|| panic!("{:?}", parsed.findings));
+        file.more.at_once.insert("chat".into(), vec!["42".into()]);
+        file
     }
 
     fn reg() -> Registration {
@@ -883,6 +888,7 @@ mod tests {
             standing,
             resources,
             goals_limit,
+            permits,
             rules,
             tiles,
             pinned,
@@ -929,6 +935,7 @@ mod tests {
             ("standing", !standing.is_empty()),
             ("resources", !resources.is_empty()),
             ("goals_limit", *goals_limit > 0),
+            ("permits", !permits.is_empty()),
             ("rules", !rules.is_empty()),
             ("tiles", !tiles.is_empty()),
             ("pinned", !pinned.is_empty()),

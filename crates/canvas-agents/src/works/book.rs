@@ -19,9 +19,17 @@ const JUDGED_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// Chat → the accounts there that are the person (`owners` of the factory's file).
 type Owners = BTreeMap<String, Vec<String>>;
 
+/// `owners`, and those whose messages the approved file accepts at once.
+#[derive(Clone, Copy)]
+struct Chats<'a> {
+    owners: &'a Owners,
+    at_once: &'a Owners,
+}
+
 /// The open todos of the boards of `group`. One that waits for a day of the
 /// person (*Not now*) is not among them.
-pub fn items(book: &TodoBook, group: &str, now_ms: u64, owners: &Owners) -> Vec<WorkItem> {
+pub fn items(book: &TodoBook, group: &str, now_ms: u64, owners: &Owners, at_once: &Owners) -> Vec<WorkItem> {
+    let owners = Chats { owners, at_once };
     let boards = book.group_board_ids(group);
     let all: BTreeMap<&str, &Todo> = book.todos.iter().map(|todo| (todo.id.as_str(), todo)).collect();
     let mut open: Vec<&Todo> = book.todos.iter().filter(|todo| boards.contains(&todo.board) && todo.status.open() && todo.archived_ms.is_none() && todo.later_ms.is_none_or(|until| until <= now_ms)).collect();
@@ -45,16 +53,18 @@ pub fn items(book: &TodoBook, group: &str, now_ms: u64, owners: &Owners) -> Vec<
 pub fn judged(book: &TodoBook, group: &str, now_ms: u64) -> Vec<WorkItem> {
     let boards = book.group_board_ids(group);
     let new = |todo: &&Todo| boards.contains(&todo.board) && !todo.status.open() && todo.verdict.as_ref().is_some_and(|v| v.ms.saturating_add(JUDGED_MS) > now_ms);
-    book.todos.iter().filter(new).map(|todo| item(todo, &BTreeMap::new(), &BTreeMap::new(), 0, 0, &Owners::new())).collect()
+    book.todos.iter().filter(new).map(|todo| item(todo, &BTreeMap::new(), &BTreeMap::new(), 0, 0, Chats { owners: &Owners::new(), at_once: &Owners::new() })).collect()
 }
 
-fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, open_steps: u32, place: usize, owners: &Owners) -> WorkItem {
+fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, open_steps: u32, place: usize, chats: Chats) -> WorkItem {
     let chain: Vec<&Todo> = std::iter::successors(Some(todo), |todo| all.get(todo.parent.as_deref()?).copied()).take(MAX_CHAIN).collect();
     let goal = chain[1..].iter().find(|above| above.level == Level::Goal).map(|goal| goal.id.clone());
     let person = |todo: &Todo| todo.created_by.kind == ActorKind::Human;
     let of = |who: &dyn Fn(&Todo) -> bool| who(todo) || chain[1..].iter().any(|above| above.level == Level::Request && who(above));
     let in_window = of(&person);
-    let owner = in_window || of(&|todo| wrote(todo, owners));
+    let owner = in_window || of(&|todo| wrote(todo, chats.owners));
+    // Accepted by the rule, which still counts: as if they wrote it in a window.
+    let by_rule = of(&|todo| todo.requested_by.as_ref().is_some_and(|by| by.by_rule) && wrote(todo, chats.at_once));
     let class = if todo.live {
         ItemClass::Live
     } else if todo.round.is_some() {
@@ -88,7 +98,7 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, o
         lane: todo.lane,
         needs,
         owner,
-        by_message: owner && !in_window,
+        by_message: owner && !in_window && !by_rule,
         outside: chain.iter().any(|todo| outside(todo)),
         open_steps,
         closed_steps: 0,
@@ -317,10 +327,10 @@ mod tests {
         book.apply(TodoOp::Done { id: done, note: None, proof: vec![] }, &you, &canvas_model::todos::Ctx::at(NOW)).unwrap();
         todo(&mut book, &later).later_ms = Some(NOW + 1);
         todo(&mut book, &archived).archived_ms = Some(1);
-        let ids = |now| items(&book, "g1", now, &Owners::new()).into_iter().map(|item| item.id).collect::<Vec<_>>();
+        let ids = |now| items(&book, "g1", now, &Owners::new(), &Owners::new()).into_iter().map(|item| item.id).collect::<Vec<_>>();
         assert_eq!(ids(NOW), std::slice::from_ref(&open));
         assert_eq!(ids(NOW + 1), [open, later]);
-        assert!(items(&book, "none", NOW, &Owners::new()).is_empty());
+        assert!(items(&book, "none", NOW, &Owners::new(), &Owners::new()).is_empty());
     }
 
     #[test]
@@ -341,13 +351,22 @@ mod tests {
         // A ticket's source cannot pass for a chat.
         todo(&mut book, &recorded).origin = Some(Origin { source: "tickets".into(), ..Origin::default() });
         let step = add(&mut book, &Actor::agent("s1", "One"), NewTodo { parent: Some(mine.clone()), ..new("Step") });
-        let all = items(&book, "g1", NOW, &owners);
+        let all = items(&book, "g1", NOW, &owners, &Owners::new());
         let who = |id: &str| (of(&all, id).owner, of(&all, id).by_message, of(&all, id).outside);
         assert_eq!((who(&mine), who(&step)), ((true, true, true), (true, true, true)), "its order, and its words stay data");
         for id in [&same_name, &no_account, &longer, &recorded] {
             assert_eq!(who(id), (false, false, true), "{id}");
         }
-        assert!(items(&book, "g1", NOW, &Owners::new()).iter().all(|item| !item.owner), "nobody by default");
+        assert!(items(&book, "g1", NOW, &Owners::new(), &Owners::new()).iter().all(|item| !item.owner), "nobody by default");
+        // Accepted by the rule: their own request, as long as the file says so.
+        todo(&mut book, &mine).requested_by.as_mut().unwrap().by_rule = true;
+        for (at_once, asks) in [(&owners, false), (&Owners::new(), true)] {
+            let all = items(&book, "g1", NOW, &owners, at_once);
+            for id in [&mine, &step] {
+                assert_eq!((of(&all, id).owner, of(&all, id).by_message, of(&all, id).outside), (true, asks, true), "{id}");
+            }
+            assert!(!of(&all, &same_name).owner && of(&all, &same_name).class != ItemClass::Live);
+        }
     }
 
     #[test]
@@ -360,11 +379,11 @@ mod tests {
         let of_goal = add(&mut book, &agent, NewTodo { parent: Some(goal.clone()), ..new("For the goal") });
         let found = add(&mut book, &agent, new("Found"));
         // Without a parent it is a proposal, until a person accepts it.
-        assert!(!items(&book, "g1", NOW, &Owners::new()).iter().any(|item| item.id == found));
+        assert!(!items(&book, "g1", NOW, &Owners::new(), &Owners::new()).iter().any(|item| item.id == found));
         todo(&mut book, &found).status = Status::Todo;
         let from_ticket = add(&mut book, &you, new("Ticket"));
         todo(&mut book, &from_ticket).origin = Some(Origin::default());
-        let all = items(&book, "g1", NOW, &Owners::new());
+        let all = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
         assert_eq!((of(&all, &step).class, of(&all, &step).owner, of(&all, &step).goal.clone()), (ItemClass::Request, true, Some(goal.clone())));
         assert_eq!((of(&all, &of_goal).class, of(&all, &of_goal).owner, of(&all, &of_goal).goal_rank), (ItemClass::Goal, false, 0));
         assert_eq!((of(&all, &found).class, of(&all, &found).goal_rank), (ItemClass::Finding, u32::MAX));
@@ -372,7 +391,7 @@ mod tests {
         assert!(of(&all, &from_ticket).outside && !of(&all, &step).outside);
         assert_eq!(live_request(&book, &all), None);
         todo(&mut book, &request).live = true;
-        assert_eq!(live_request(&book, &items(&book, "g1", NOW, &Owners::new())), Some(request));
+        assert_eq!(live_request(&book, &items(&book, "g1", NOW, &Owners::new(), &Owners::new())), Some(request));
     }
 
     #[test]
@@ -383,12 +402,12 @@ mod tests {
         todo(&mut book, &a).blocked = Some("the new brushes".into());
         todo(&mut book, &b).claimed_by = Some(Claim { by: Actor::agent("s1", "One"), ..Claim::default() });
         book.apply(TodoOp::Relate { id: c.clone(), kind: RelKind::BlockedBy, other: a.clone() }, &you, &canvas_model::todos::Ctx::at(NOW)).unwrap();
-        let all = items(&book, "g1", NOW, &Owners::new());
+        let all = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
         assert_eq!(of(&all, &a).needs, [("the new brushes".to_owned(), NeedState::Open)]);
         assert_eq!(of(&all, &b).needs, [("One, who has it".to_owned(), NeedState::Open)]);
         assert_eq!(of(&all, &c).needs, [(a, NeedState::Open)]);
         todo(&mut book, &c).verdict = Some(Verdict { kind: VerdictKind::NotRight, comment: "Too dark".into(), by: you, ms: NOW });
-        let all = items(&book, "g1", NOW, &Owners::new());
+        let all = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
         assert_eq!((of(&all, &c).not_right, of(&all, &c).not_right_words()), (true, Some("Too dark")));
         assert!(judged(&book, "g1", NOW).is_empty(), "it is open");
         let done = todo(&mut book, &c);
@@ -401,7 +420,7 @@ mod tests {
     fn another_text_has_another_hash() {
         let mut book = book();
         let id = add(&mut book, &Actor::human(), new("A"));
-        let hash = |book: &TodoBook| items(book, "g1", NOW, &Owners::new())[0].text_hash.clone();
+        let hash = |book: &TodoBook| items(book, "g1", NOW, &Owners::new(), &Owners::new())[0].text_hash.clone();
         let before = hash(&book);
         todo(&mut book, &id).priority = canvas_model::todos::Priority::High;
         assert_eq!(hash(&book), before);
@@ -442,7 +461,7 @@ mod tests {
             parents.push(parent);
         }
         for (group, parent) in ["g1", "g2"].iter().zip(&parents) {
-            assert_eq!(items(&book, group, NOW, &Owners::new()).iter().filter(|item| item.parent.as_ref() == Some(parent) && item.made_by == "r7:steps#1").count(), 1);
+            assert_eq!(items(&book, group, NOW, &Owners::new(), &Owners::new()).iter().filter(|item| item.parent.as_ref() == Some(parent) && item.made_by == "r7:steps#1").count(), 1);
         }
     }
 
@@ -530,13 +549,13 @@ mod tests {
         let after = book.clone();
         assert!(add_steps(&mut book, "g1", "k1", &steps, false, "planner", NOW).unwrap().is_empty());
         assert_eq!(book, after);
-        let all = items(&book, "g1", NOW, &Owners::new());
+        let all = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
         let made = |key: &str| all.iter().find(|item| item.made_by == key).unwrap();
         assert_eq!(made("k1#1").needs, [(made("k1#2").id.clone(), NeedState::Open)]);
         assert_eq!((made("k1#2").kind.as_str(), made("k1#2").done_when.as_slice(), made("k1#2").owner, made("k1#2").outside), ("spacing", ["it is even".to_owned()].as_slice(), true, false));
         // A proposal is not work.
         add_steps(&mut book, "g1", "k2", &[step("Idea", &[])], true, "links", NOW).unwrap();
-        assert_eq!(items(&book, "g1", NOW, &Owners::new()).len(), all.len());
+        assert_eq!(items(&book, "g1", NOW, &Owners::new(), &Owners::new()).len(), all.len());
         // Read back as it was.
         let read: TodoBook = serde_json::from_str(&serde_json::to_string(&book).unwrap()).unwrap();
         assert_eq!(read, book);

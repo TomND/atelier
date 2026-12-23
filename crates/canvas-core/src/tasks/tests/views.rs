@@ -357,6 +357,46 @@ fn a_first_read_is_no_empty_source_and_its_tickets_come_by_themselves() {
 }
 
 #[test]
+fn a_result_that_left_shows_in_the_tickets_and_a_cut_list_says_so() {
+    use canvas_model::works::{Ticket, TicketState};
+    let mut rig = with_book(people_book());
+    let ticket = |key: &str, state| Ticket { key: key.into(), title: format!("Ticket {key}"), todo: (key == "41").then(|| "BRD-002".into()), state, ..Default::default() };
+    let came = |rig: &mut Rig, items: usize, state: TicketState| {
+        rig.app.backend = std::sync::Arc::new(TheseTickets(vec![ticket("41", state), ticket("42", TicketState::Open)]));
+        let source = SourceSummary { items, last_ms: Some(5), ..demo_source() };
+        let snapshot = canvas_model::bus::Snapshot { todos: rig.app.bus.todos.clone(), sources: Some(vec![source]), ..Default::default() };
+        rig.app.on_bus(&serde_json::to_string(&snapshot).unwrap());
+    };
+    came(&mut rig, 2, TicketState::Open);
+    run(&mut rig.app, Action::Show(View::Sources));
+    run(&mut rig.app, Action::Tickets("s".into()));
+    receive_one(&mut rig);
+    let shown = text(&render(&mut rig.app, W, 40));
+    assert!(shown.contains("Ticket 41") && !shown.contains("The newest"), "{shown}");
+    // The service closed one there; the source was not read again since.
+    came(&mut rig, 1, TicketState::Done);
+    receive_one(&mut rig);
+    let shown = text(&render(&mut rig.app, W, 40));
+    assert!(shown.lines().any(|l| l.contains("Ticket 41") && l.contains("done")), "{shown}");
+    // More open ones than the list has.
+    came(&mut rig, 150, TicketState::Done);
+    receive_one(&mut rig);
+    let shown = text(&render(&mut rig.app, W, 40));
+    assert!(shown.contains("The newest 1 of 150 open tickets are here."), "{shown}");
+}
+
+#[test]
+fn a_ticket_that_ended_at_its_source_says_so_on_people() {
+    use canvas_model::works::TicketState;
+    let (mut rig, id) = with_a_linked_request();
+    for (state, words) in [(TicketState::Done, "✓ done there"), (TicketState::Declined, "– declined there"), (TicketState::Open, "○ open there")] {
+        change_todo(&mut rig, &id, |t| t.origin.as_mut().unwrap().offered = Some(state));
+        let shown = text(&render(&mut rig.app, W, 50));
+        assert!(shown.contains(words), "{words} in\n{shown}");
+    }
+}
+
+#[test]
 fn a_ticket_is_used_from_its_row() {
     use canvas_model::works::Ticket;
     let mut rig = with_book(people_book());

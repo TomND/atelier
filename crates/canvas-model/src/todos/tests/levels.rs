@@ -101,6 +101,28 @@ fn only_a_source_says_which_account_wrote_it() {
 }
 
 #[test]
+fn a_rule_accepts_only_a_message_of_a_known_account_and_no_person_did_it() {
+    let mut book = book();
+    let service = Ctx { via: Via::Service, ..ctx() };
+    let message = |account: &str| NewTodo { propose: true, requested_by: Some(RequestedBy { account: account.into(), by_rule: true, ..asked() }), ..at(Level::Request, "Blue", None) };
+    let mut take = |account: &str| book.apply(TodoOp::Add(Box::new(message(account))), &bot(), &service).unwrap().created.unwrap();
+    let (mine, twice, nobody) = (take("42"), take("42"), take(""));
+    assert!(!book.todo(&mine).unwrap().requested_by.as_ref().unwrap().by_rule, "whoever adds it cannot say so");
+    assert!(book.accept_by_rule(&nobody, &[], &bot(), 9).unwrap_err().contains("which account"));
+    let before = book.rev;
+    assert!(book.accept_by_rule(&mine, &["DEC-999".into()], &bot(), 9).is_err());
+    assert_eq!((book.rev, status(&book, &mine)), (before, Status::Proposed), "all or nothing");
+    let done = book.accept_by_rule(&mine, std::slice::from_ref(&twice), &bot(), 9).unwrap();
+    let todo = book.todo(&mine).unwrap();
+    assert_eq!((todo.status, todo.rev, todo.updated_ms), (Status::Backlog, book.rev, 9));
+    assert!(todo.requested_by.as_ref().unwrap().by_rule && !todo.live);
+    assert!(todo.log.iter().any(|l| l.text.starts_with("accepted by the rule of the factory file")) && todo.log.iter().all(|l| !l.by.is_person()), "{:?}", todo.log);
+    assert_eq!((status(&book, &twice), book.todo(&twice).unwrap().resolution), (Status::Canceled, Some(Resolution::Duplicate)));
+    assert_eq!(done.events.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>().first(), Some(&"todo.accepted"));
+    assert!(book.accept_by_rule(&mine, &[], &bot(), 9).is_err(), "once");
+}
+
+#[test]
 fn nobody_but_a_person_adds_goals_and_requests() {
     for actor in [agent("s1"), bot()] {
         let mut book = book();

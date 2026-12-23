@@ -178,7 +178,15 @@ pub(super) fn asks_of<'a>(app: &'a App, todo: &str) -> impl Iterator<Item = &'a 
 pub(super) fn notes(app: &App, todo: &Todo) -> Vec<&'static str> {
     let Some(origin) = &todo.origin else { return Vec::new() };
     let asked = asks_of(app, &todo.id).next().is_some();
-    [(asked, "◆ a question for you"), (origin.new_text, "≠ new text"), (origin.same_id, "≠ two messages have this id"), (origin.missing, "? missing there")].into_iter().filter(|(on, _)| *on).map(|(_, words)| words).collect()
+    let there = match origin.offered {
+        // The question says both states.
+        _ if asked => None,
+        Some(TicketState::Open) => Some("○ open there"),
+        Some(TicketState::Done) => Some("✓ done there"),
+        Some(TicketState::Declined) => Some("– declined there"),
+        Some(TicketState::Unknown) | None => None,
+    };
+    [(asked, "◆ a question for you"), (there.is_some(), there.unwrap_or_default()), (origin.new_text, "≠ new text"), (origin.same_id, "≠ two messages have this id"), (origin.missing, "? missing there")].into_iter().filter(|(on, _)| *on).map(|(_, words)| words).collect()
 }
 
 /// The source of a todo's ticket, as windows know it.
@@ -219,22 +227,28 @@ fn ticket_lines(app: &App, source: &SourceSummary, tickets: &Tickets, wide: usiz
     if source.first_read {
         views::words(out, 3, wide, first_read(source), fg(ATTENTION));
     }
+    // The service gives the newest open ones only.
+    let shown = list.iter().filter(|t| t.state == TicketState::Open && !t.missing).count();
+    if source.items > shown {
+        views::words(out, 3, wide, &format!("The newest {shown} of {} open tickets are here. An older one comes here when it changes at the source, for example by a comment.", source.items), fg(ATTENTION));
+    }
 }
 
 /// Why the list of tickets is not whole yet.
 fn first_read(source: &SourceSummary) -> &'static str {
     match source.state {
         SourceState::Failed | SourceState::NoAccess | SourceState::SignIn => "The first read did not end: there can be more tickets than the list shows.",
-        SourceState::Waiting => "◔ The first read waits for the limit of the source. More tickets come here by themselves.",
-        _ => "◔ The first read is still in progress. The tickets come here by themselves.",
+        SourceState::Waiting => "⋯ The first read waits for the limit of the source. More tickets come here by themselves.",
+        _ => "◐ The first read is still in progress. The tickets come here by themselves.",
     }
 }
 
 /// The service sent its sources: the tickets that show are asked for again
-/// when their source was read since (`before`: what was known of it).
+/// when their source was read, or got a result, since (`before`: what was
+/// known of it).
 pub(crate) fn came(app: &mut App, before: &[SourceSummary]) {
     let Some(id) = app.tasks.tickets.as_ref().map(|(id, _)| id.clone()) else { return };
-    let read = |all: &[SourceSummary]| all.iter().find(|s| s.id == id).map(|s| (s.last_ms, s.first_read));
+    let read = |all: &[SourceSummary]| all.iter().find(|s| s.id == id).map(|s| (s.last_ms, s.first_read, s.items, s.linked, s.missing));
     if read(all(app)).is_some_and(|now| Some(now) != read(before)) {
         ask_tickets(app, &id);
     }

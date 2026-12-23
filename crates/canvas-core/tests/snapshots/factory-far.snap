@@ -6,7 +6,7 @@
                                  │ ╎ ◆ 3 need you                ╎  ╎○1           ╎
  ◷  ▾ ▣ Paint app              4 │ ╎ Write 2/2 · Check 1/1       ╎  ╎             ╎·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
       ◧ Set folder…              │ ╎ 2 goals · 3 runs            ╎  ╎             ╎
- ⧉    ⟲ Passive: none · + add…   │ ╎ ✓ 1 on time · ◔ 1 late      ╎  ╎             ╎·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
+ ⧉    ⟲ Passive: none · + add…   │ ╎ ✓ 1 on time · △ 1 late      ╎  ╎             ╎·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
       ■ Lead                     │ ╎ ○ 4 quiet                   ╎  ╎             ╎
  ⌁    ■ Writer                   │ ╎ ▶ running · 2m              ╎  ╎             ╎·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·
       ■ Tester                   │ └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┘  └╌╌╌╌╌╌╌╌╌╌╌╌╌┘
@@ -53,7 +53,7 @@ card g-paint Tile rect=0,0 124x34
   row "◆ 3 need you" action=Some(OpenWorks { factory: "paint", target: None })
   row "Write 2/2 · Check 1/1" action=Some(OpenWorks { factory: "paint", target: None })
   row "2 goals · 3 runs" action=Some(OpenWorks { factory: "paint", target: None })
-  row "✓ 1 on time · ◔ 1 late" action=Some(OpenWorks { factory: "paint", target: Loop { id: "ideas" } })
+  row "✓ 1 on time · △ 1 late" action=Some(OpenWorks { factory: "paint", target: Loop { id: "ideas" } })
   row "○ 4 quiet" action=None
   row "▶ running · 2m" action=Some(OpenWorks { factory: "paint", target: None })
 card g-ops Tile rect=132,0 60x34
