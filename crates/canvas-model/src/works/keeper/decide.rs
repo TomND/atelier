@@ -269,7 +269,7 @@ impl<'a> Core<'a> {
         for id in gone {
             if let Some(mut rec) = self.s.items.remove(&id) {
                 // Another one closed it before a person judged what it did.
-                if rec.seen.changed_rules && rec.finished_lane != Some(super::lanes::Lane::Do) && !facts.judged.iter().any(|i| i.id == id) {
+                if rec.seen.changed_rules && rec.finished_lane != Some(crate::works::Lane::Do) && !facts.judged.iter().any(|i| i.id == id) {
                     let files = if rec.seen.rule_files.is_empty() { "a file".into() } else { rec.seen.rule_files.join(", ") };
                     self.alert(&format!("rules:{id}"), AlertKind::Wrong, format!("the todo {id} was closed, and its work had changed {files}, which must stay as it is; nobody was asked about that"));
                 }

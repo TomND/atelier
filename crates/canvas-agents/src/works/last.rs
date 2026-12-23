@@ -117,7 +117,7 @@ mod tests {
             (id, rev)
         }).unwrap().unwrap();
         let todo = &book.todos[0];
-        let last = LastLook { book: path.display().to_string(), todo: todo.id.clone(), text: super::super::book::text_hash(todo), standing: Some("s1".into()), yes: Some(format!("ask:start:PNT-001:1-a@{}", ask.1)) };
+        let last = LastLook { until_ms: None, book: path.display().to_string(), todo: todo.id.clone(), text: super::super::book::text_hash(todo), standing: Some("s1".into()), yes: Some(format!("ask:start:PNT-001:1-a@{}", ask.1)) };
         stands(&temp, &last, 50).unwrap();
         assert!(stands(&temp, &last, 100).unwrap_err().contains("has ended"), "its time is over");
         // The runner looked at 99, and the program is about to start.

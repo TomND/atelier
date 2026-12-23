@@ -268,7 +268,7 @@ impl Factory<'_> {
         let mut spec = args::build(&args::RunCtx {
             home: self.home, key: &self.reg.key, dir: path, folder, file, role: Default::default(),
             agent: None, program: Some(&program), settings: &Default::default(), stage: None,
-            loop_id: None, item: None, round: None, resume: None,
+            loop_id: None, item: None, round: None, resume: None, read_only: false,
         })?;
         spec.limit_ms = 0;
         spawn::prepare(path, &spec, "").map_err(|e| e.to_string())

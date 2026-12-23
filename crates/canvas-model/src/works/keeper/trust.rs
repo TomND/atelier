@@ -153,7 +153,7 @@ fn commands(file: &EngineFile) -> Vec<(String, String, Vec<String>, String)> {
     }
     small("emergency stop".into(), "program", file.more.emergency.as_ref());
     for helper in &file.more.helpers {
-        found.push((format!("helper {}", helper.id), "program", helper.program.clone(), here()));
+        found.push((format!("helper {}", helper.id), "program".to_owned(), helper.program.clone(), here()));
     }
     found
 }

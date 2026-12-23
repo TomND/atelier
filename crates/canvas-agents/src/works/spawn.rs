@@ -526,7 +526,7 @@ pub fn kill(dir: &Path) -> io::Result<()> {
             RunFact::Void | RunFact::Result(..) | RunFact::Dead => return Ok(()),
             RunFact::Unknown(why) => return Err(io::Error::other(why)),
             // A runner was faster.
-            RunFact::Live(_) | RunFact::Unclaimed => match who(dir)? {
+            RunFact::Live(_) | RunFact::Unclaimed | RunFact::Waits(_) => match who(dir)? {
                 Who::Runner(runner) => runner,
                 Who::Nobody | Who::Void => return Err(io::Error::other("nobody can say who has this run")),
             },
@@ -666,7 +666,7 @@ mod tests {
 
     fn mine(void: bool) -> Claim {
         let pid = std::process::id();
-        Claim { v: VERSION, void, pid, identity: canvas_sys::process::identity(pid).unwrap(), contained: false, at_ms: crate::works::now_ms() }
+        Claim { v: VERSION, void, late: false, pid, identity: canvas_sys::process::identity(pid).unwrap(), contained: false, at_ms: crate::works::now_ms() }
     }
 
     #[test]
