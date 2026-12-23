@@ -39,7 +39,7 @@ mod work;
 pub use export::{canvas_summary, client_action, demo_book, group_summary, json_canvas};
 pub use levels::{Via, default_level, parent_allowed};
 pub use markdown::{Imported, import_markdown, mirror_markdown};
-pub use ops::{Applied, Ctx, NewTodo, TodoEvent, TodoOp, TodoUpdate, date};
+pub use ops::{Applied, Ctx, DECIDE_MANY, NewTodo, TodoEvent, TodoOp, TodoUpdate, date};
 pub use rules::{Ask, Checked, Entry, FactoryStages, Facts, check_proof, entry, may};
 pub use upkeep::{ARCHIVE_DAYS, CLOSED_PR, ClosedPage, ClosedTodo, LEAVE_DAYS, Left, OPENED_AGAIN};
 pub use work::{DoneLine, DoneState, Lane, Level, MAX_APPLIED, Migration, Origin, Proof, RequestedBy, Suggestion, TicketState, Verdict, VerdictKind, WorkRefs, account_id};
@@ -678,8 +678,9 @@ pub struct Todo {
     pub proposal: Option<Proposal>,
     pub created_by: Actor,
     /// A command without a session wrote or accepted it, so any program can
-    /// have: a factory does not take it as the person's until a person accepts
-    /// it in a window. No operation sets this.
+    /// have; or an agent brought it from other work to a board of its group. A
+    /// factory does not take it as the person's until a person accepts it in a
+    /// window. No operation sets this.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub by_command: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

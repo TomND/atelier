@@ -46,21 +46,23 @@ pub fn items(book: &TodoBook, group: &str, now_ms: u64, owners: &Owners, at_once
         *closed.entry(parent).or_default() += 1;
     }
     let of = |counts: &BTreeMap<&str, u32>, todo: &Todo| counts.get(todo.id.as_str()).copied().unwrap_or(0);
-    open.iter().enumerate().map(|(n, todo)| WorkItem { closed_steps: of(&closed, todo), ..item(todo, &all, &goals, of(&steps, todo), n, owners) }).collect()
+    open.iter().enumerate().map(|(n, todo)| WorkItem { closed_steps: of(&closed, todo), ..item(todo, &all, (&boards, &goals), of(&steps, todo), n, owners) }).collect()
 }
 
 /// The todos that a person closed with a verdict, not long ago.
 pub fn judged(book: &TodoBook, group: &str, now_ms: u64) -> Vec<WorkItem> {
     let boards = book.group_board_ids(group);
     let new = |todo: &&Todo| boards.contains(&todo.board) && !todo.status.open() && todo.verdict.as_ref().is_some_and(|v| v.ms.saturating_add(JUDGED_MS) > now_ms);
-    book.todos.iter().filter(new).map(|todo| item(todo, &BTreeMap::new(), &BTreeMap::new(), 0, 0, Chats { owners: &Owners::new(), at_once: &Owners::new() })).collect()
+    book.todos.iter().filter(new).map(|todo| item(todo, &BTreeMap::new(), (&boards, &BTreeMap::new()), 0, 0, Chats { owners: &Owners::new(), at_once: &Owners::new() })).collect()
 }
 
-fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, open_steps: u32, place: usize, chats: Chats) -> WorkItem {
+fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, (boards, goals): (&BTreeSet<String>, &BTreeMap<&str, u32>), open_steps: u32, place: usize, chats: Chats) -> WorkItem {
     let chain: Vec<&Todo> = std::iter::successors(Some(todo), |todo| all.get(todo.parent.as_deref()?).copied()).take(MAX_CHAIN).collect();
     let goal = chain[1..].iter().find(|above| above.level == Level::Goal).map(|goal| goal.id.clone());
     let person = |todo: &Todo| todo.persons_own();
-    let of = |who: &dyn Fn(&Todo) -> bool| who(todo) || chain[1..].iter().any(|above| above.level == Level::Request && who(above));
+    // What a program wrote or brought here is nobody's until a person accepts
+    // it, also below their request. A request on another board is for other work.
+    let of = |who: &dyn Fn(&Todo) -> bool| !todo.by_command && (who(todo) || chain[1..].iter().any(|above| above.level == Level::Request && boards.contains(&above.board) && who(above)));
     let in_window = of(&person);
     let owner = in_window || of(&|todo| wrote(todo, chats.owners));
     // Accepted by the rule, which still counts: as if they wrote it in a window.
@@ -129,7 +131,7 @@ fn outside(todo: &Todo) -> bool {
 /// The person wrote it in a chat: the account is one of theirs, whatever name
 /// it shows. The service alone writes the account and the origin.
 fn wrote(todo: &Todo, owners: &Owners) -> bool {
-    let (Some(origin), Some(by)) = (&todo.origin, &todo.requested_by) else { return false };
+    let (Some(origin), Some(by), false) = (&todo.origin, &todo.requested_by, todo.by_command) else { return false };
     let chat = by.source.to_lowercase();
     !by.account.is_empty() && origin.source == format!("chat:{chat}") && owners.get(&chat).is_some_and(|ids| ids.contains(&by.account))
 }
@@ -355,6 +357,28 @@ mod tests {
         for id in [&request, &step, &below] {
             assert_eq!(who(&book, id), (true, false), "{id}");
         }
+    }
+
+    #[test]
+    fn what_a_session_brings_from_another_board_is_not_the_persons() {
+        let mut start = book();
+        let (you, session) = (Actor::human(), Actor::agent("s1", "One"));
+        let ctx = canvas_model::todos::Ctx::at(NOW);
+        let request = add(&mut start, &you, NewTodo { board: "OTH".into(), level: Some(Level::Request), ..new("For the other board") });
+        let step = add(&mut start, &you, NewTodo { board: "OTH".into(), level: Some(Level::Step), parent: Some(request.clone()), ..new("Send it") });
+        let owner = |book: &TodoBook, id: &str| of(&items(book, "g1", NOW, &Owners::new(), &Owners::new()), id).owner;
+        let to_paint = || TodoOp::Move { id: step.clone(), status: None, board: Some("PNT".into()), after: None, before: None, rank: None };
+        let mut book = start.clone();
+        book.apply(to_paint(), &you, &ctx).unwrap();
+        assert!(owner(&book, &step), "the person moved it");
+        let mut book = start.clone();
+        book.apply(to_paint(), &session, &canvas_model::todos::Ctx { via: Via::Command { as_me: false }, ..ctx.clone() }).unwrap();
+        assert!(!owner(&book, &step));
+        book.apply(TodoOp::Accept { id: step.clone(), status: None }, &you, &ctx).unwrap();
+        assert!(owner(&book, &step));
+        // The same with a new step below the request of the other board.
+        let below = add(&mut start, &session, NewTodo { parent: Some(request), ..new("Below") });
+        assert!(!owner(&start, &below));
     }
 
     #[test]

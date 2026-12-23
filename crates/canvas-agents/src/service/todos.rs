@@ -2239,6 +2239,61 @@ mod tests {
     }
 
     #[test]
+    fn a_step_that_a_session_brings_to_a_factory_waits_for_the_person() {
+        let mut n = 0;
+        for by_session in [true, false] {
+            let (home, mut hub, routing) = two_boards();
+            let press = |hub: &mut Hub, op: serde_json::Value| window_op(hub, &home, &routing, &json!({ "op": op }), None, Facts::default(), NOW).0;
+            let owner = |hub: &Hub, id: &str| crate::works::book::items(&hub.book, "g1", NOW, &BTreeMap::new(), &BTreeMap::new()).into_iter().any(|item| item.id == id && item.owner);
+            for op in [json!({ "op": "add_board", "name": "Free", "prefix": "FRE" }), json!({ "op": "add", "board": "FRE", "title": "Send all", "level": "step", "status": "todo" })] {
+                assert_eq!(press(&mut hub, op), None);
+            }
+            let mv = json!({ "op": "move", "id": "FRE-001", "board": "WRK" });
+            if by_session {
+                n += 1;
+                let answer = serve(&mut hub, &home, &routing, &request("s1", mv, &format!("m{n}")), None, NOW).0;
+                assert!(answer.ok, "{}", answer.message);
+            } else {
+                assert_eq!(press(&mut hub, mv), None);
+            }
+            assert_eq!(owner(&hub, "FRE-001"), !by_session);
+            if by_session {
+                assert_eq!(press(&mut hub, json!({ "op": "accept", "id": "FRE-001" })), None);
+                assert!(owner(&hub, "FRE-001"));
+            }
+            let _ = std::fs::remove_dir_all(home);
+        }
+    }
+
+    #[test]
+    fn many_proposals_are_answered_only_in_a_window_that_has_a_name() {
+        let (home, mut hub, routing) = two_boards();
+        for (board, n) in [("WRK", 2), ("OWN", 2)] {
+            for i in 0..n {
+                assert!(serve(&mut hub, &home, &routing, &request("s1", json!({ "op": "add", "board": board, "title": format!("Idea {i}"), "propose": true, "why": "It helps" }), &format!("{board}{i}")), None, NOW).0.ok);
+            }
+        }
+        let ids: Vec<String> = hub.book.todos.iter().filter(|t| t.status == Status::Proposed).map(|t| t.id.clone()).collect();
+        assert_eq!(ids.len(), 4);
+        let factories = guard::Factories::read(&home, &routing.canvas);
+        let kept = TodoBook::clone(&hub.book);
+        // On the boards of a factory, and on those of nobody.
+        for (n, some) in [ids.clone(), ids.iter().filter(|id| id.starts_with("OWN")).cloned().collect()].into_iter().enumerate() {
+            let op = json!({ "op": "decide_many", "ids": some, "accept": true });
+            assert!(window_op_of(&mut hub, &home, &routing, &json!({ "op": op }), None, (Facts::default(), Some(&factories)), NOW).0.is_some_and(|why| why.contains("in a window of Atelier")));
+            for as_me in [true, false] {
+                assert!(!serve(&mut hub, &home, &routing, &unnamed(op.clone(), &format!("u{n}{as_me}"), Some(as_me)), None, NOW).0.ok);
+            }
+            assert!(!serve(&mut hub, &home, &routing, &request("s1", op, &format!("s{n}")), None, NOW).0.ok);
+        }
+        assert!(*hub.book == kept);
+        let (refused, events) = window_op(&mut hub, &home, &routing, &json!({ "op": { "op": "decide_many", "ids": ids, "accept": true } }), None, Facts::default(), NOW);
+        assert_eq!((refused, events.iter().filter(|e| e.kind == "todo.accepted").count()), (None, 4));
+        assert!(ids.iter().all(|id| hub.book.todo(id).unwrap().status == Status::Backlog));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
     fn a_command_is_the_person_on_a_board_without_a_factory() {
         let (home, mut hub, routing) = two_boards();
         let mut n = 0;

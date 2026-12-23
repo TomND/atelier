@@ -67,6 +67,7 @@ impl Look<'_> {
             TodoOp::AddBoard { parent, groups, .. } => parent.as_deref().is_some_and(|b| self.board(b)) || groups.iter().any(|g| self.factories.has(g)),
             TodoOp::LinkBoard { board, group, .. } => self.board(board) || self.factories.has(group),
             TodoOp::UpdateBoard { board, .. } | TodoOp::MoveBoard { board, .. } | TodoOp::DeleteBoard { board, .. } | TodoOp::Import { board, .. } => self.board(board),
+            TodoOp::DecideMany { ids, .. } => ids.iter().any(|id| self.todo(id)),
             // These change the levels of todos on all boards.
             TodoOp::KeepSteps { .. } | TodoOp::Candidates { .. } => self.book.boards.iter().any(|b| self.works(&b.id)),
             // A file with the same text as `todo list`.

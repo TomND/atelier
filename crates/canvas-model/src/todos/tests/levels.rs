@@ -419,6 +419,8 @@ fn no_operation_lets_others_touch_the_peoples_list() {
         TodoOp::Merge { id: id(4), into: id(2) },
         TodoOp::Candidates { labels: vec![] },
         TodoOp::KeepSteps { ids: vec![id(3)] },
+        TodoOp::DecideMany { ids: vec![id(4)], accept: true },
+        TodoOp::DecideMany { ids: vec![id(4)], accept: false },
         TodoOp::Move { id: id(2), status: Some(Status::Todo), board: Some("Parser".into()), after: None, before: None, rank: None },
         TodoOp::Move { id: id(1), status: None, board: None, after: None, before: None, rank: Some("z".into()) },
         TodoOp::EditCheck { id: id(2), index: 0, text: "other".into() },

@@ -262,6 +262,13 @@ pub enum TodoOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// Accepts (as they are, into backlog) or declines many proposals with one
+    /// yes, only in a window: [`DECIDE_MANY`] at most. Each todo has its own
+    /// entry in its history. One that was answered meanwhile is left alone.
+    DecideMany {
+        ids: Vec<String>,
+        accept: bool,
+    },
     /// The actor works on it (backlog and todo move to in progress); people
     /// and bots may claim it for a session of the canvas (`session`: its id),
     /// agents only for themselves.
@@ -427,6 +434,9 @@ pub enum TodoOp {
         suggestion: Option<Suggestion>,
     },
 }
+
+/// So many proposals in one [`TodoOp::DecideMany`].
+pub const DECIDE_MANY: usize = 500;
 
 fn yes() -> bool {
     true
@@ -687,21 +697,59 @@ impl TodoBook {
         // Any program can write a command, and say --as-me.
         let program = actor.is_person() && (ctx.nameless || matches!(ctx.via, Via::Command { .. }));
         let before: BTreeMap<String, (Todo, bool)> = if program { self.todos.iter().map(|t| (t.id.clone(), (words_of(t), t.status.open()))).collect() } else { BTreeMap::new() };
-        let accepted = match &op {
-            TodoOp::Accept { id, .. } if !program && actor.is_person() && ctx.via == Via::Window => Some(self.todo_id(id)?),
-            _ => None,
-        };
+        let yes = !program && actor.is_person() && ctx.via == Via::Window;
+        let accepts = matches!(&op, TodoOp::Accept { .. } | TodoOp::DecideMany { accept: true, .. });
+        // An agent can bring the person's words to work they were not said for.
+        let brings = ctx.via != Via::Service && (program || !actor.is_person()) && matches!(&op, TodoOp::Move { board: Some(_), .. } | TodoOp::LinkBoard { unlink: false, .. });
+        let groups: BTreeMap<String, BTreeSet<String>> = if brings { self.todos.iter().map(|t| (t.id.clone(), self.groups_of(&t.board))).collect() } else { BTreeMap::new() };
         let mut applied = self.run(op, actor, ctx)?;
+        if brings {
+            let brought: BTreeSet<String> = self.todos.iter().filter(|t| (t.created_by.is_person() || t.origin.is_some()) && groups.get(&t.id).is_some_and(|before| !self.groups_of(&t.board).is_subset(before))).map(|t| t.id.clone()).collect();
+            for todo in self.todos.iter_mut().filter(|t| brought.contains(&t.id)) {
+                todo.by_command = true;
+            }
+        }
         for todo in self.todos.iter_mut().filter(|t| applied.changed.contains(&t.id)) {
             if program {
                 // How the work goes is no word of the person: its words, and a start, are.
                 todo.by_command |= before.get(&todo.id).is_none_or(|(words, open)| *words != words_of(todo) || (!open && todo.status.open()));
-            } else if accepted.as_ref() == Some(&todo.id) {
+            } else if yes && accepts {
+                // Only what it accepted is among the changed ones.
                 todo.by_command = false;
             }
         }
         self.touched(&mut applied, ctx.now);
         Ok(applied)
+    }
+
+    /// The canvas groups whose work is on a board: its own, and those of the board that it is a swimlane of.
+    fn groups_of(&self, board: &str) -> BTreeSet<String> {
+        self.board(board).into_iter().chain(self.root(board)).flat_map(|b| b.canvas_groups.iter().cloned()).collect()
+    }
+
+    /// See [`TodoOp::DecideMany`].
+    fn decide_many(&mut self, ids: &[String], accept: bool, actor: &Actor, ctx: &Ctx, out: &mut Applied) -> Result<(), String> {
+        if !actor.is_person() || ctx.via != Via::Window || ctx.nameless {
+            return Err("one answer for many proposals is the person's: decide this in a window of Atelier".into());
+        }
+        if ids.len() > DECIDE_MANY {
+            return Err(format!("{} proposals are too many for one answer (at most {DECIDE_MANY})", ids.len()));
+        }
+        let (mut done, mut left) = (0, 0);
+        for id in ids {
+            if self.todo(id).is_none_or(|t| t.status != Status::Proposed) {
+                left += 1;
+                continue;
+            }
+            let op = if accept { TodoOp::Accept { id: id.clone(), status: None } } else { TodoOp::Decline { id: id.clone(), reason: None } };
+            self.run_todo(op, actor, ctx, out)?;
+            done += 1;
+        }
+        if done == 0 {
+            return Err("none of these waits for an answer any more".into());
+        }
+        out.message = format!("{} {done} proposal{}.{}", if accept { "Accepted" } else { "Declined" }, if done == 1 { "" } else { "s" }, if left > 0 { format!(" {left} had an answer already.") } else { String::new() });
+        Ok(())
     }
 
     /// What each change of the book ends with: the new `rev` of what it changed.
@@ -1124,6 +1172,7 @@ impl TodoBook {
             TodoOp::Add(new) => self.add(*new, actor, ctx, &mut out)?,
             TodoOp::Update(update) => self.update(*update, actor, ctx, &mut out)?,
             TodoOp::Move { id, status, board, after, before, rank } => self.move_todo(MoveTo { id, status, board, after, before, rank }, actor, ctx, &mut out)?,
+            TodoOp::DecideMany { ids, accept } => self.decide_many(&ids, accept, actor, ctx, &mut out)?,
             op @ (TodoOp::Verdict { .. }
             | TodoOp::SetLevel { .. }
             | TodoOp::KeepSteps { .. }
