@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::works::{Lane, Proof};
+use crate::works::{ENV_TARGET, ENV_TARGET_HEAD, Lane, Proof};
 
 use super::lanes::LaneHint;
 use super::queue::WorkItem;
@@ -136,6 +136,9 @@ pub struct PromptCtx<'a> {
     pub plan_steps: u32,
     /// Folders where others write, too.
     pub shared: &'a [String],
+    /// What the approval of work that acts outside is for: pull requests, and
+    /// the commit at the head of each.
+    pub target: &'a [(String, String)],
 }
 
 impl Report {
@@ -279,7 +282,13 @@ fn contract(ctx: &PromptCtx) -> String {
     } else {
         ""
     };
-    format!("At the end write the file `{run}/report.json`. Without it the run counts as a crash.\n\n{what}{outside}{shared}")
+    let target = if role == Role::Maker && !ctx.target.is_empty() {
+        let list = ctx.target.iter().map(|(name, head)| format!("`{name}` with the commit `{head}` at its head")).collect::<Vec<_>>().join(", ");
+        format!("\n\nThis run is approved for exactly this: {list}. Let the forge itself refuse another commit, for example `gh pr merge <number> --match-head-commit <commit>`; the variables `{ENV_TARGET}` and `{ENV_TARGET_HEAD}` have the names and the commits. When the forge refuses, change nothing more: the result is `failed`, with `\"nothing_outside\": true`.")
+    } else {
+        String::new()
+    };
+    format!("At the end write the file `{run}/report.json`. Without it the run counts as a crash.\n\n{what}{outside}{target}{shared}")
 }
 
 /// Reads `report.json`. No file, or a broken one, is a crash, whatever the
@@ -463,7 +472,16 @@ mod tests {
     }
 
     fn ctx(item: &WorkItem, role: Role) -> PromptCtx<'_> {
-        PromptCtx { template: None, rules: &[], item, stage: "build", role, run: "runs/r1", again: None, proof: &[], outside: false, mark: "a1b2c3d4e5", questions: &[], plan_steps: 12, shared: &[] }
+        PromptCtx { template: None, rules: &[], item, stage: "build", role, run: "runs/r1", again: None, proof: &[], outside: false, mark: "a1b2c3d4e5", questions: &[], plan_steps: 12, shared: &[], target: &[] }
+    }
+
+    #[test]
+    fn a_maker_that_acts_outside_hears_the_approved_commit() {
+        let (item, target) = (WorkItem::default(), [("octo/paint#5".to_owned(), "c5".to_owned())]);
+        let said = |role| prompt(&PromptCtx { target: &target, ..ctx(&item, role) }).unwrap();
+        assert!(said(Role::Maker).contains("`octo/paint#5` with the commit `c5`") && said(Role::Maker).contains("--match-head-commit"));
+        assert!(!said(Role::Checker).contains("octo/paint#5"));
+        assert!(!prompt(&ctx(&item, Role::Maker)).unwrap().contains("--match-head-commit"));
     }
 
     #[test]

@@ -236,6 +236,8 @@ impl Looked {
 /// What takes too long for a tick, measured on a thread of its own.
 #[derive(Default)]
 struct Slow {
+    ticks: Option<(u64, u64)>,
+    machine: canvas_model::works::MachineView,
     busy: bool,
     at: Option<Looked>,
     meters_at: Option<Looked>,
@@ -297,6 +299,11 @@ struct Live {
     /// Why the file of now is not used.
     broken: Option<String>,
 }
+
+/// What an alert says when its own text cannot be checked for secrets.
+const NO_TEXT: &str = "Something needs you: see Atelier. The text is not here, because the store of secrets cannot be read.";
+/// So long after its time limit nobody waits for the end of a run any more.
+const LIMIT_LATE_MS: u64 = 2 * 60_000;
 
 /// When, of which names, and what.
 type Hashed = (Instant, Vec<String>, BTreeMap<String, String>);
@@ -454,6 +461,13 @@ impl World {
             file: now.file,
             ..Facts::default()
         })
+    }
+
+    // The work queue omits deferred items and proof targets.
+    pub(super) fn open_proofs(&self) -> Result<String, String> {
+        let book = self.outside.book()?;
+        let open: Vec<_> = book.todos.iter().filter(|todo| todo.status.open()).collect();
+        serde_json::to_string(&open).map_err(|e| e.to_string())
     }
 
     /// The answers to the lines that the person saw, in one change of the
@@ -886,11 +900,14 @@ impl World {
         let path = look_file(&dir);
         let (began, active, others) = {
             let looks = lock(&self.looks);
-            let works = |run: &String| looks.active.contains(run) && !is_there(&after_file(&self.dir.join("runs").join(run)));
+            let works = |run: &String| {
+                let dir = self.dir.join("runs").join(run);
+                looks.active.contains(run) && !is_there(&after_file(&dir)) && in_time(&dir, looks.runs.get(run).copied())
+            };
             if looks.waits.get(id).is_some_and(|on| on.iter().all(works)) {
                 return;
             }
-            (looks.runs.get(id).copied(), looks.active.clone(), looks.runs.keys().filter(|other| *other != id).map(|other| self.dir.join("runs").join(other)).collect::<Vec<_>>())
+            (looks.runs.get(id).copied(), looks.active.iter().filter(|run| in_time(&self.dir.join("runs").join(run), looks.runs.get(*run).copied())).cloned().collect::<BTreeSet<_>>(), looks.runs.keys().filter(|other| *other != id).map(|other| self.dir.join("runs").join(other)).collect::<Vec<_>>())
         };
         let look = move || {
             let text = std::fs::read(&path).map_err(|e| format!("the look before it cannot be read: {e}"))?;
@@ -967,6 +984,10 @@ impl World {
         }
     }
 
+    pub(super) fn machine(&self) -> canvas_model::works::MachineView {
+        lock(&self.slow).machine.clone()
+    }
+
     /// Measures what is slow, on a thread, when the last values are old.
     fn measure(&self, state: &KeeperState, file: &EngineFile) {
         let mut slow = lock(&self.slow);
@@ -975,11 +996,12 @@ impl World {
         }
         slow.busy = true;
         let meters = slow.meters_at.is_none_or(|at| at.due(METER_EVERY, now_ms()));
+        let ticks = slow.ticks;
         drop(slow);
         let active: Vec<PathBuf> = state.runs.iter().filter(|(_, rec)| rec.active()).map(|(run, _)| self.dir.join("runs").join(run)).collect();
         let (values, file, folder, dir) = (self.slow.clone(), file.clone(), self.folder.clone(), self.dir.clone());
         let work = move || {
-            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| measured(&file, &folder, &dir, &active, meters)));
+            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| measured(&file, &folder, &dir, &active, meters, ticks)));
             let mut slow = lock(&values);
             (slow.busy, slow.at) = (false, Some(Looked::now()));
             let Ok(new) = run else {
@@ -988,6 +1010,18 @@ impl World {
                 return;
             };
             (slow.guards, slow.resources) = (new.guards, new.resources);
+            slow.ticks = new.ticks;
+            // Keep the actual age of a reading when the next attempt fails.
+            let machine = &mut slow.machine;
+            if new.machine.load_percent.is_some() {
+                machine.load_percent = new.machine.load_percent;
+            }
+            if new.machine.disk_free_bytes.is_some() {
+                machine.disk_free_bytes = new.machine.disk_free_bytes;
+            }
+            if new.machine.memory_free_bytes.is_some() {
+                machine.memory_free_bytes = new.machine.memory_free_bytes;
+            }
             if meters {
                 slow.meters_at = Some(Looked::now());
                 slow.failed.retain(|what, _| !what.starts_with("Meter "));
@@ -1042,11 +1076,15 @@ impl World {
         let specs: Vec<_> = lock(&self.file).more.alerts.iter().filter(|spec| spec.kinds.iter().any(|k| *k == kind || *k == AlertKind::All)).cloned().collect();
         for (n, mut spec) in specs.into_iter().enumerate() {
             let (slow, folder, dir, text, name) = (self.slow.clone(), self.folder.clone(), self.dir.clone(), text.to_owned(), self.reg.name.clone());
-            let what = format!("Alert {}", n + 1);
+            let (what, home) = (format!("Alert {}", n + 1), self.home.clone());
             let work = move || {
+                // Without the list of secrets nobody can say that the text has none.
+                let clean = super::secrets::redactor(&home);
                 let done = args::small_program(&folder, &dir, &spec.run.program).and_then(|program| {
                     spec.run.program = program;
-                    outward::alert(&spec, &folder, &name, kind, &text)
+                    let text = clean.as_ref().map_or_else(|_| NO_TEXT.to_owned(), |clean| clean.text(&text));
+                    outward::alert(&spec, &folder, &name, kind, &text)?;
+                    clean.map(drop)
                 });
                 let mut slow = lock(&slow);
                 match done {
@@ -1194,7 +1232,8 @@ impl Hands for World {
         if let Some(run) = state.runs.get(id).filter(|run| !run.spends.is_empty()) {
             let yes = run.yes.as_ref().filter(|_| run.standing.is_none()).and_then(|_| Some(state.items.get(&made.item.id)?.yes_id.clone()));
             let book = self.outside.book_file().map(|path| path.display().to_string()).unwrap_or_default();
-            made.spec.last = Some(LastLook { book, todo: made.item.id.clone(), text: made.item.text_hash.clone(), standing: run.standing.clone(), yes });
+            let until_ms = run.standing.as_ref().and_then(|id| approval.as_ref()?.standing.iter().find(|one| one.id == *id)).map(|one| one.until_ms);
+            made.spec.last = Some(LastLook { until_ms, book, todo: made.item.id.clone(), text: made.item.text_hash.clone(), standing: run.standing.clone(), yes });
         }
         if state.runs.get(id).is_none_or(|run| run.role != Role::Maker) {
             return making::write(dir, &made);
@@ -1236,8 +1275,8 @@ impl Hands for World {
             let id = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
             if !lock(&self.looks).told.contains(&id) {
                 self.look_after(&id, dir);
-                let on = lock(&self.looks).waits.get(&id).map(|on| on.iter().cloned().collect::<Vec<_>>().join(", "));
-                return RunFact::Unknown(on.map_or_else(|| "it has ended, and its changes are looked at".into(), |on| format!("it has ended, and waits for the end of {on}, which can have changed the same file that must stay as it is")));
+                let on = lock(&self.looks).waits.get(&id).map(|on| on.iter().cloned().collect());
+                return on.map_or_else(|| RunFact::Unknown("it has ended, and its changes are looked at".into()), RunFact::Waits);
             }
         }
         fact
@@ -1245,6 +1284,10 @@ impl Hands for World {
 
     fn void(&self, dir: &Path) -> RunFact {
         self.runs.void(dir)
+    }
+
+    fn never_began(&self, dir: &Path) -> bool {
+        self.runs.never_began(dir)
     }
 
     fn kill(&self, dir: &Path) {
@@ -1477,8 +1520,19 @@ pub struct Others {
     pub unknown: Option<String>,
 }
 
-fn measured(file: &EngineFile, folder: &Path, dir: &Path, active: &[PathBuf], meters: bool) -> Slow {
-    let mut new = Slow::default();
+fn measured(file: &EngineFile, folder: &Path, dir: &Path, active: &[PathBuf], meters: bool, previous: Option<(u64, u64)>) -> Slow {
+    let ticks = canvas_sys::memory::cpu_ticks();
+    let mut new = Slow { ticks, ..Slow::default() };
+    let reading = |value| canvas_model::works::Reading { value, at_ms: now_ms() };
+    if let (Some((total, idle)), Some((before, rest))) = (ticks, previous)
+        && total > before && idle >= rest && idle - rest <= total - before {
+        let busy = total - before - (idle - rest);
+        new.machine.load_percent = Some(reading(busy.saturating_mul(100) / (total - before)));
+    }
+    let memory = canvas_sys::memory::free();
+    new.machine.memory_free_bytes = memory.map(reading);
+    let disk = canvas_sys::fs::space(folder).ok().map(|(free, _)| free);
+    new.machine.disk_free_bytes = disk.map(reading);
     let run = |program: &Program| {
         let limit = if program.limit_ms == 0 { SMALL_LIMIT_MS } else { program.limit_ms };
         args::small_program(folder, dir, &program.program).and_then(|words| small::run(&words, folder, "", Duration::from_millis(limit)))
@@ -1486,8 +1540,9 @@ fn measured(file: &EngineFile, folder: &Path, dir: &Path, active: &[PathBuf], me
     for guard in &file.more.guards {
         let bytes = |bytes: Option<u64>| bytes.map(|bytes| bytes as f64 / GB);
         let value = match &guard.watch {
-            Watch::Disk(drive) => bytes(canvas_sys::fs::space(if drive.is_empty() { folder } else { Path::new(drive) }).ok().map(|(free, _)| free)),
-            Watch::Memory => bytes(canvas_sys::memory::free()),
+            Watch::Disk(drive) if drive.is_empty() => bytes(disk),
+            Watch::Disk(drive) => bytes(canvas_sys::fs::space(Path::new(drive)).ok().map(|(free, _)| free)),
+            Watch::Memory => bytes(memory),
             Watch::Commit => bytes(canvas_sys::memory::commit_free()),
             Watch::Check(program) => run(program).ok().and_then(|text| number(&text)),
         };
@@ -1540,6 +1595,13 @@ fn same_program(of: &str, name: &str) -> bool {
 
 fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether a run that began at `began` can still end by itself. Its runner
+/// ends it at its limit; when that does not come, nobody waits for it.
+fn in_time(dir: &Path, began: Option<u64>) -> bool {
+    let limit = spawn::spec_of(dir).map_or(0, |spec| spec.limit_ms);
+    began.is_none_or(|at| super::now_ms() < at.saturating_add(limit).saturating_add(LIMIT_LATE_MS))
 }
 
 /// Where the look before a run is: beside the folders of the runs, because a
@@ -1652,7 +1714,7 @@ mod tests {
         let look = || serde_json::to_vec(&changes::look(&folder, &changes::rules(&file), None)).unwrap();
         std::fs::write(after_file(&dir("r2")), look()).unwrap();
         for (role, is_known) in [(Role::Checker, false), (Role::Planner, false), (Role::Maker, true)] {
-            spawn::prepare(&dir("r2"), &spawn::RunSpec { id: "r2".into(), role, ..spawn::RunSpec::default() }, "").unwrap();
+            spawn::prepare(&dir("r2"), &spawn::RunSpec { id: "r2".into(), role, limit_ms: u64::MAX, ..spawn::RunSpec::default() }, "").unwrap();
             assert_eq!(after().unsure_rules.is_empty(), is_known, "{role:?}");
         }
         // It ended, and nobody knows what it left.
@@ -1685,6 +1747,12 @@ mod tests {
             std::fs::write(folder.join("GOALS.md"), "two\n").unwrap();
             std::fs::remove_file(after_file(&dir("r2"))).unwrap();
         }
+        // Nobody waits longer than the other one may work.
+        let limit = |limit_ms: u64| spawn::prepare(&dir("r2"), &spawn::RunSpec { id: "r2".into(), role: Role::Maker, limit_ms, ..spawn::RunSpec::default() }, "").unwrap();
+        lock(&t.world.looks).active = ["r2".to_owned()].into();
+        limit(1);
+        assert_eq!(after().unsure_rules.len(), 1, "its time is over");
+        limit(u64::MAX);
         lock(&t.world.looks).active.clear();
         std::fs::write(after_file(&dir("r2")), look()).unwrap();
         let first = std::fs::read(look_file(&dir("r2"))).unwrap();
@@ -2069,6 +2137,33 @@ mod tests {
         }
         assert_eq!(["Start this? Blue", "it burns"].map(|text| kept().matches(text).count()), [1, 1], "{}", kept());
         assert_eq!(t.world.messages.trouble(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_alert_program_gets_no_secret() {
+        let t = test("world-alert-secret");
+        let me = std::env::current_exe().unwrap().display().to_string();
+        let run = Program { program: [me.as_str(), "works::messages::tests::the_sender", "--exact", "--ignored", "--nocapture"].map(String::from).to_vec(), limit_ms: 60_000 };
+        lock(&t.world.file).more.alerts = vec![canvas_model::works::keeper::spec::AlertSpec { kinds: vec![AlertKind::All], run, repeat_ms: 0 }];
+        super::super::secrets::set(&t.temp.join("home"), "token", "blue-horse-77").unwrap();
+        let sent = |lines: usize| {
+            t.world.alert(AlertKind::Wrong, "the program said blue-horse-77 to me");
+            let end = Instant::now() + Duration::from_secs(60);
+            loop {
+                let text = std::fs::read_to_string(t.temp.join("Paint app").join("sent.txt")).unwrap_or_default();
+                if text.ends_with('\n') && text.lines().count() == lines {
+                    return text.lines().last().unwrap().to_owned();
+                }
+                assert!(Instant::now() < end, "nothing came: {:?}", lock(&t.world.slow).failed);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let text = sent(1);
+        assert!(text.contains("the program said") && !text.contains("blue-horse"), "{text}");
+        // Nobody can say what is a secret: then none of the words go out.
+        std::fs::write(t.temp.join("home").join("works").join("secrets.json"), "{").unwrap();
+        let text = sent(2);
+        assert!(text.contains("see Atelier") && !text.contains("the program said"), "{text}");
     }
 
     #[test]

@@ -77,6 +77,11 @@ pub const ENV_WORKS: &str = "ATELIER_WORKS";
 pub const ENV_STEP: &str = "ATELIER_STEP";
 pub const ENV_LOOP: &str = "ATELIER_LOOP";
 pub const ENV_ROUND: &str = "ATELIER_ROUND";
+/// What a run that acts outside is approved for: the names of its pull
+/// requests, and the commit at the head of each, in the same order with a
+/// space between them.
+pub const ENV_TARGET: &str = "ATELIER_TARGET";
+pub const ENV_TARGET_HEAD: &str = "ATELIER_TARGET_HEAD";
 
 /// Stands wherever a person reads what a run changed: "no changes" is no proof.
 pub const UNSEEN_CHANGES: &str = "Not seen: files that git ignores, and changes outside the repository of the group's folder.";

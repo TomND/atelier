@@ -12,7 +12,7 @@ use canvas_model::works::keeper::asks::{AskList, Asks};
 use canvas_model::works::keeper::budget::{Fault, Places, ProgramBudget, SAMPLE_OLD_MS, Who};
 use canvas_model::works::keeper::decide;
 use canvas_model::works::keeper::guards::{GuardLevel, GuardRec};
-use canvas_model::works::keeper::planner::PlanWhy;
+use canvas_model::works::keeper::planner::{PlanWhy, looks_again_ms};
 use canvas_model::works::keeper::queue::{Until, Waits, order};
 use canvas_model::works::keeper::resources::{Free, free};
 use canvas_model::works::keeper::rounds::shown;
@@ -410,14 +410,14 @@ fn health(view: &View, engine: Option<&Seen>, watch: &LinkView) -> HealthView {
             links.push(match seen.facts.file.planner_agent() {
                 None => link("planner", LinkState::Off, "The file has no agent that plans.".into()),
                 Some(_) if planner.failed > 0 => link("planner", LinkState::Bad, if planner.failed == 1 { "It failed the last time.".into() } else { format!("It failed {} times in a row.", planner.failed) }),
-                Some(_) => link("planner", LinkState::Ok, String::new()),
+                Some(_) => link("planner", LinkState::Ok, seen.resting()),
             });
             let lost = seen.active().filter(|(_, run)| run.unknown_since.is_some()).count();
             links.push(if lost > 0 { link("workers", LinkState::Late, format!("Nobody can say how {lost} of them are.")) } else { link("workers", LinkState::Ok, String::new()) });
         }
         None => links.extend([link("planner", LinkState::Unknown, String::new()), link("workers", LinkState::Unknown, String::new())]),
     }
-    HealthView { links, repairs: engine.map(Seen::repairs).unwrap_or_default(), budgets: engine.map(Seen::budgets).unwrap_or_default(), guards: engine.map(Seen::guards).unwrap_or_default(), kept_places: engine.map(Seen::kept).unwrap_or_default() }
+    HealthView { links, repairs: engine.map(Seen::repairs).unwrap_or_default(), budgets: engine.map(Seen::budgets).unwrap_or_default(), guards: engine.map(Seen::guards).unwrap_or_default(), kept_places: engine.map(Seen::kept).unwrap_or_default(), machine: view.machine.clone() }
 }
 
 /// The factory in one line, as its page says it.
@@ -437,6 +437,17 @@ struct Seen<'a> {
 }
 
 impl Seen<'_> {
+    /// Goals for which nothing new was found, and that wait for the person too:
+    /// when the Planner looks at them again. That is no fault.
+    fn resting(&self) -> String {
+        let Some(again) = looks_again_ms(self.state, self.facts, &self.clock) else { return String::new() };
+        let goals: Vec<&str> = self.state.planner.resting.iter().filter_map(|id| self.facts.items.iter().find(|item| item.id == *id)).map(|item| item.title.as_str()).collect();
+        let Some(first) = goals.first() else { return String::new() };
+        let more = if goals.len() > 1 { format!(" and {} more", goals.len() - 1) } else { String::new() };
+        let at = slot(local_minute(&Clock { wall_ms: again, ..self.clock }));
+        format!("Goal \"{}\"{more}: no new step found; looks again at {}.", first.chars().take(60).collect::<String>(), &at[11..])
+    }
+
     fn active(&self) -> impl Iterator<Item = (&String, &RunRec)> {
         self.state.runs.iter().filter(|(_, run)| run.active())
     }
@@ -562,7 +573,7 @@ impl Seen<'_> {
     }
 
     fn runs(&self) -> Vec<RunView> {
-        let why = |run: &RunRec| if run.unknown_since.is_some() { format!("Nobody can say how it is: {}", run.unknown) } else { String::new() };
+        let why = |run: &RunRec| if !run.waits_for.is_empty() { format!("It has ended, and waits for the end of {}: both can have changed the same file that must stay as it is.", run.waits_for.join(", ")) } else if run.unknown_since.is_some() { format!("Nobody can say how it is: {}", run.unknown) } else { String::new() };
         let mut runs: Vec<RunView> = self.active().map(|(id, run)| self.run(id, run, why(run))).collect();
         runs.sort_by(|a, b| (a.since_ms, &a.id).cmp(&(b.since_ms, &b.id)));
         runs
@@ -572,6 +583,7 @@ impl Seen<'_> {
     fn failed(&self) -> Vec<RunView> {
         let recent = self.clock.wall_ms.saturating_sub(DAY);
         let mut runs: Vec<RunView> = self.state.runs.iter().filter(|(_, run)| run.started_ms >= recent).filter_map(|(id, run)| match &run.phase {
+            Phase::Ended(Outcome::NoProgress) => Some(self.run(id, run, format!("{}.", canvas_model::works::calm::capital(&run.no_progress())))),
             Phase::Ended(outcome) => failure(outcome).map(|error| self.run(id, run, error)),
             _ => None,
         }).collect();
@@ -914,6 +926,7 @@ mod tests {
             state: RunState::Idle,
             summary: "Nothing to do.".into(),
             health: Vec::new(),
+            machine: Default::default(),
             keeper: Some(Arc::new(state)),
             facts: Some(Arc::new(facts)),
             unread: String::new(),
@@ -990,7 +1003,7 @@ mod tests {
             held,
             unseen,
         } = input;
-        let HealthView { links, repairs, budgets, guards, kept_places } = health;
+        let HealthView { links, repairs, budgets, guards, kept_places, machine } = health;
         [
             ("key", !key.is_empty()),
             ("group", !group.is_empty()),
@@ -1021,6 +1034,7 @@ mod tests {
             ("budgets", !budgets.is_empty()),
             ("guards", !guards.is_empty()),
             ("kept_places", !kept_places.is_empty()),
+            ("machine", machine.load_percent.is_some() && machine.disk_free_bytes.is_some() && machine.memory_free_bytes.is_some()),
             ("findings", !findings.is_empty()),
             ("unconnected", unconnected.is_some()),
             ("live_until_ms", *live_until_ms > 0),
@@ -1067,6 +1081,11 @@ mod tests {
         asks.extend((0..5).map(finished));
         let view = View {
             state: RunState::Stopped,
+            machine: canvas_model::works::MachineView {
+                load_percent: Some(canvas_model::works::Reading { value: 40, at_ms: NOW - 1_000 }),
+                disk_free_bytes: Some(canvas_model::works::Reading { value: 8 << 30, at_ms: NOW - 2_000 }),
+                memory_free_bytes: Some(canvas_model::works::Reading { value: 2 << 30, at_ms: NOW - 3_000 }),
+            },
             summary: "The emergency stop is on.".into(),
             health: vec!["The log cannot be written.".into(), format!("{NOT_APPROVED}: a new agent")],
             findings: vec![Finding { level: FindingLevel::Warning, line: 3, text: "Careful.".into() }],
@@ -1106,6 +1125,21 @@ mod tests {
     }
 
     #[test]
+    fn a_goal_that_rests_says_when_it_is_looked_at_again() {
+        let mut state = KeeperState { active_ms: HOUR, ..KeeperState::default() };
+        (state.planner.owners_turn, state.planner.resting, state.planner.empty) = (true, vec!["G".into(), "H".into()], 1);
+        state.planner.last_active = HOUR;
+        let goal = |id: &str| WorkItem { level: Level::Goal, ..item(id) };
+        let facts = Facts { file: spec(), items: vec![goal("G"), goal("H")], ..Facts::default() };
+        let said = |state: KeeperState| page(&view(state, facts.clone()), None, Person::default(), &Offer::default(), NOW).health.links.into_iter().find(|link| link.name == "planner").unwrap();
+        let link = said(state.clone());
+        let every = facts.file.more.planner.every_ms;
+        assert_eq!((link.state, link.note), (LinkState::Ok, format!("Goal \"Todo G\" and 1 more: no new step found; looks again at {:02}:{:02}.", (12 + every / HOUR) % 24, every % HOUR / MIN)));
+        state.planner.owners_turn = false;
+        assert_eq!(said(state).note, "");
+    }
+
+    #[test]
     fn a_factory_with_each_field_in_use_has_each_field_on_its_page() {
         let (view, book, person, offer) = busy();
         let engine = page(&view, Some(&book), person, &offer, NOW);
@@ -1135,6 +1169,10 @@ mod tests {
         assert!(engine.gaps.iter().any(|gap| gap.contains("the last look failed")));
         assert_eq!(engine.health.links.iter().map(|link| link.name.as_str()).collect::<Vec<_>>(), ["watch entry", "service", "keeper", "planner", "workers"]);
         assert!(engine.health.repairs[0].text.contains("The test screen: It is on again."));
+        assert_eq!(engine.health.machine, view.machine);
+        let old: HealthView = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.machine, canvas_model::works::MachineView::default());
+        assert!(serde_json::to_value(old).unwrap().get("machine").is_none());
         assert!(watched.controls[0].on && watched.health == HealthView::default());
     }
 

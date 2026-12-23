@@ -75,6 +75,8 @@ pub trait Hands {
     /// the state has as ended or does not know.
     fn lives(&self, dir: &Path) -> RunFact;
     fn void(&self, dir: &Path) -> RunFact;
+    /// The runner of a void run said itself that it did not start.
+    fn never_began(&self, dir: &Path) -> bool;
     /// Returns at once; [`Hands::look`] says when the run has ended.
     fn kill(&self, dir: &Path);
     fn save(&self, state: &KeeperState) -> Result<(), WriteError>;
@@ -687,11 +689,12 @@ impl<H: Hands> Factory<H> {
         let mut lost = BTreeMap::new();
         for id in ids {
             let (dir, fact) = (self.run_dir(id), self.others.get(id));
-            // Nobody had it, so it never started.
-            if fact == Some(&RunFact::Void) {
+            let whose = self.hands.whose(&dir);
+            // It never started; or it does nothing that may not come twice.
+            let spends = whose.as_ref().map_or_else(|| starts.spent.values().any(|spent| spent.run == *id), |whose| !whose.spends.is_empty());
+            if fact == Some(&RunFact::Void) && (!spends || self.hands.never_began(&dir)) {
                 continue;
             }
-            let whose = self.hands.whose(&dir);
             // One that works, or that left its report.
             let back = whose.as_ref().filter(|_| matches!(fact, Some(RunFact::Live(_) | RunFact::Result(_, Some(_), _)))).and_then(|whose| starts.back(id, whose));
             let item = match (whose, starts.of(id)) {
@@ -734,10 +737,10 @@ impl<H: Hands> Factory<H> {
                 RunFact::Void if rec.seen && rec.kill.is_none() => RunFact::Unknown("its folder and its record are gone; if its worker does not run any more, stop the factory and resume it".into()),
                 // It can have come, worked and gone while nobody looked. The
                 // state named it before its start, so a list of the starts
-                // without it can be an older one: only a folder that says that
-                // nobody took it is a proof, or that this process did not start
-                // it.
-                RunFact::Void if !rec.spends.is_empty() && self.hands.whose(&dir).is_none() && !self.unlaunched.contains(id) => RunFact::Dead,
+                // without it can be an older one, and a claim that the service
+                // made now says nothing: only the word of its runner is a proof,
+                // or that this process did not start it.
+                RunFact::Void if !rec.spends.is_empty() && !self.unlaunched.contains(id) && !self.hands.never_began(&dir) => RunFact::Dead,
                 fact => fact,
             };
             runs.insert(id.clone(), fact);
@@ -1024,7 +1027,7 @@ pub(super) fn run_number(id: &str) -> u64 {
 }
 
 fn open(fact: &RunFact) -> bool {
-    matches!(fact, RunFact::Unclaimed | RunFact::Live(_) | RunFact::Unknown(_))
+    matches!(fact, RunFact::Unclaimed | RunFact::Live(_) | RunFact::Unknown(_) | RunFact::Waits(_))
 }
 
 /// `state` without what changes in each tick.
@@ -1071,6 +1074,10 @@ impl Runs {
 
     pub fn void(&self, dir: &Path) -> RunFact {
         spawn::void(dir)
+    }
+
+    pub fn never_began(&self, dir: &Path) -> bool {
+        spawn::never_began(dir)
     }
 
     pub fn kill(&self, dir: &Path) {
@@ -1143,6 +1150,8 @@ mod tests {
         busy: Cell<bool>,
         tried: RefCell<BTreeMap<String, u32>>,
         starts: RefCell<Starts>,
+        /// Runs whose runner said that it did not start.
+        never: RefCell<BTreeSet<String>>,
         /// The todo that the folder of a run names.
         items: RefCell<BTreeMap<String, String>>,
         alerts: RefCell<Vec<String>>,
@@ -1188,6 +1197,9 @@ mod tests {
             self.log.borrow_mut().push(format!("void {}", id(dir)));
             self.runs.borrow_mut().insert(id(dir), RunFact::Void);
             RunFact::Void
+        }
+        fn never_began(&self, dir: &Path) -> bool {
+            self.never.borrow().contains(&id(dir))
         }
         fn kill(&self, dir: &Path) {
             self.log.borrow_mut().push(format!("kill {}", id(dir)));
@@ -1717,6 +1729,37 @@ mod tests {
         t.factory.act(PersonAct { id: "go".into(), by: Actor::human(), act: Act::Control(ControlAct::Resume) });
         t.started();
         assert_eq!(t.facts.asks.list.len(), 1);
+    }
+
+    #[test]
+    fn a_run_without_its_result_and_its_claim_is_asked_about_and_not_started_again() {
+        for (never, starts) in [(false, 0), (true, 1)] {
+            let world = World::default();
+            let mut t = engine(&world);
+            t.factory.state.engine = Course::Paused { by: "you".into(), why: String::new(), since_ms: 1 };
+            said_yes(&mut t);
+            let run = t.started();
+            let mut state = world.disk.borrow().clone().unwrap();
+            // The state from before its start: the program was fast.
+            let rec = state.runs.get_mut(&run).unwrap();
+            assert!(!rec.spends.is_empty());
+            (rec.phase, rec.seen) = (Phase::Intended, false);
+            world.runs.borrow_mut().insert(run.clone(), if never { RunFact::Void } else { RunFact::Unclaimed });
+            world.items.borrow_mut().insert(run.clone(), "A".into());
+            if never {
+                world.never.borrow_mut().insert(run.clone());
+            }
+            world.log();
+            // The second service finds the claim that the first one made.
+            for owner in ["two", "three"] {
+                t.factory = Factory::open(Path::new("works/paint-app-1"), Loaded::Good(state.clone()), owner, &world);
+                for _ in 0..5 {
+                    t.tick();
+                }
+            }
+            let asked = t.factory.state().asked.values().filter(|ask| ask.new.title.starts_with("Run this again?")).count();
+            assert_eq!((world.count("start") > 0, asked), (starts > 0, usize::from(!never)), "{never}: {:?}", world.log());
+        }
     }
 
     #[test]

@@ -155,7 +155,7 @@ pub fn service_stopped(instance: &canvas_common::paths::Instance) -> io::Result<
     for dir in folders(&instance.home, None)? {
         let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
         match spawn::all(&dir) {
-            Ok(runs) => lines.extend(runs.iter().filter_map(|run| {
+            Ok(runs) => lines.extend(runs.iter().chain(&super::keepalive::folders(&dir).unwrap_or_default()).filter_map(|run| {
                 let living = spawn::living(run);
                 let standing = spawn::standing(run);
                 let text = match standing {
@@ -178,8 +178,10 @@ pub fn emergency(home: &Path, factory: Option<&str>) -> StopReport {
     let mut report = StopReport { no_file: set(home, factory).err().map(|e| e.to_string()), ..StopReport::default() };
     let mut runs: BTreeMap<PathBuf, Result<Standing, String>> = BTreeMap::new();
     let mut unread = pass(home, factory, &mut runs);
+    let helped = folders(home, factory).unwrap_or_default();
+    helped.iter().for_each(|dir| drop(super::keepalive::stop_all(dir)));
     std::thread::scope(|scope| {
-        let folders = folders(home, factory).unwrap_or_default();
+        let folders = helped.clone();
         let programs: Vec<_> = folders.into_iter().map(|dir| scope.spawn(move || run_program(&dir))).collect();
         let end = Instant::now() + LIMIT;
         // A runner that got its claim before the stop file was there can
@@ -195,6 +197,7 @@ pub fn emergency(home: &Path, factory: Option<&str>) -> StopReport {
         report.programs = programs.into_iter().filter_map(|program| program.join().unwrap_or_else(|_| Some(Err("it could not be run".into())))?.err()).collect();
     });
     report.failed = unread;
+    report.failed.extend(helped.iter().filter_map(|dir| super::keepalive::end_all(dir, LIMIT / 2).err()));
     report.count(runs);
     report
 }

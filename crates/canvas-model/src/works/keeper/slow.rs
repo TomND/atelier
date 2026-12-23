@@ -77,7 +77,7 @@ pub fn causes(state: &KeeperState, facts: &Facts, clock: &Clock) -> Vec<Cause> {
             found.push(Cause::HeldResource { id: id.clone(), by, ms });
         }
     }
-    if state.planner.empty >= EMPTY_PLANS && state.planner.empty_queue {
+    if state.planner.empty >= EMPTY_PLANS && state.planner.empty_queue && !state.planner.owners_turn {
         found.push(Cause::EmptyPlans(state.planner.empty));
     }
     let mut same: BTreeMap<String, usize> = BTreeMap::new();

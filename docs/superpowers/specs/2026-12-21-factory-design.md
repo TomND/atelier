@@ -341,7 +341,9 @@ delay the switch.
 
 **Planning and the queue**
 - **Planner starts** on a result, a free place, an empty queue, a request,
-  slowness, or an interval; with a minimum gap, a back-off, a time limit.
+  slowness, or an interval; with a minimum gap, a back-off, a time limit. Work
+  that waits for the owner is no reason: a request then calls no Planner, and a
+  goal is looked at after 2, 4 and then each 8 hours until the book changes.
 - **Exclusive role:** one kind of action (for example merge) belongs to one role.
 - **Dependencies:** a step waits for steps or for a time; a loop for a loop. If
   the needed step failed, is cancelled or does not exist, the waiting step is
@@ -431,7 +433,15 @@ it?" once.
   list: a yes is for exactly one thing.
 - One yes, one start; again without a question only when the start is proven not
   to have happened, or the worker says that it failed and changed nothing
-  outside.
+  outside. A proof is the word of its runner that it did not begin, or the memory
+  of the service that it did not start it. When files are lost, a person is asked:
+  one question too many is better than a second start. Known limits:
+  - The state, the list of the starts and the folder of the run are lost, and
+    right after that the state once more; or the whole folder of the factory goes
+    back to an earlier time: a second start is possible.
+  - The claim and the result of a run are both lost in its first seconds, while
+    the service works and before it saw the run: a second start is possible.
+  - Of two lost runs of one step only the newer one is named.
 - **Round:** start, add notes (words, picture, build), end. A note is a request
   with states received, question, in work, ready, accepted, not right. An open
   round is first on the page until every note has a verdict or the owner closes

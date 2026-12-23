@@ -320,7 +320,7 @@ fn things(n: u32) -> String {
     if n == 1 { "One thing".into() } else { format!("{n} things") }
 }
 
-fn capital(text: &str) -> String {
+pub fn capital(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map(|c| c.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default()
 }

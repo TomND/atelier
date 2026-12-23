@@ -144,6 +144,53 @@ fn a_silent_worker_that_computes_is_not_stopped() {
 }
 
 #[test]
+fn a_run_that_repeats_ends_as_no_progress_with_the_line() {
+    // (the limit of the stage, how often in the first minute and each minute after it, ended)
+    for (limit, first, more, ends) in [(None, 12, 1, true), (None, 11, 0, false), (None, 500, 0, false), (Some(0), 50, 5, false), (Some(20), 12, 1, false), (Some(20), 12, 9, true)] {
+        let mut s = sim().stage("build", 1).step("A");
+        s.stage_more("build").repeat_limit = limit;
+        s.start();
+        s.repeat(first, "Read a.txt");
+        s.busy(MIN);
+        assert!(s.kills().is_empty(), "one minute is not enough");
+        for _ in 0..4 {
+            s.repeat(more, "Read a.txt");
+            s.busy(MIN);
+        }
+        assert_eq!(s.kills().first().map(|kill| kill.1), ends.then_some(Why::NoProgress), "{limit:?} {first} {more}");
+        if ends {
+            let id = s.kills()[0].0.clone();
+            s.end(&id, Outcome::Stopped, None);
+            assert_eq!(s.state.runs[&id].phase, Phase::Ended(Outcome::NoProgress));
+            assert!(matches!(&s.state.items["A"].last, Some(Again::Failed(why)) if why.contains("Read a.txt")), "{:?}", s.state.items["A"].last);
+        }
+    }
+    // It goes on with its work.
+    let mut s = sim().stage("build", 1).step("A");
+    s.start();
+    s.repeat(30, "wait");
+    s.busy(MIN);
+    s.repeat(0, "");
+    s.busy(MIN);
+    s.repeat(13, "wait");
+    s.busy(MIN);
+    assert!(s.kills().is_empty());
+}
+
+#[test]
+fn a_helper_program_that_does_not_run_is_an_alert_until_it_does() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.facts.helpers.insert("relay".into(), "Helper relay reached its start limit in one hour.".into());
+    s.tick();
+    s.tick();
+    assert!(s.state.alerts["helper:relay"].on);
+    assert_eq!(s.active().len(), 1, "the work goes on");
+    s.facts.helpers.clear();
+    s.tick();
+    assert!(!s.state.alerts["helper:relay"].on);
+}
+
+#[test]
 fn a_working_helper_is_progress() {
     let mut s = sim().stage("build", 1).step("A");
     s.start();
@@ -1266,8 +1313,11 @@ fn the_minimum_gap_and_the_back_off() {
     let mut s = sim().stage("build", 1);
     s.unit("G", Level::Goal);
     s.item("G").open_steps = 1;
+    // It waits for work that is not of this goal: nothing of the goal itself
+    // waits for the owner.
+    s.add("Z", ItemClass::Finding).in_review = true;
     s.add("X", ItemClass::Goal).parent = Some("G".into());
-    s.item("X").lane = Some(Lane::Ask);
+    s.item("X").needs = vec![("Z".into(), NeedState::Open)];
     s.tick();
     s.tick();
     let mut gaps = Vec::new();
@@ -2240,4 +2290,93 @@ fn the_clean_up_of_a_closed_request_asks_nothing() {
         s.wait(MIN);
         assert_eq!(s.asks().len(), asks, "{made_by}: {:?}", s.asks());
     }
+}
+
+/// While all waits for the person, no agent works for nothing. A goal goes on
+/// at long distances: the project can change, and one weak plan is no end.
+#[test]
+fn what_waits_for_the_person_calls_no_agent() {
+    let begin = |level: Level| {
+        let mut s = sim().stage("build", 1);
+        s.unit("R", level);
+        s.tick();
+        s.plan(&[("Draw", "R"), ("Paint", "R")]);
+        s.tick();
+        s.item("P2").needs = vec![("P1".into(), NeedState::Open)];
+        s
+    };
+    let looks = |s: &mut Sim| {
+        let run = s.active().into_iter().find(|id| s.state.runs[id].item.as_deref() == Some("P1")).unwrap();
+        s.end(&run, Outcome::Good, Some(good()));
+        s.item("P1").in_review = true;
+        s.tick();
+    };
+    // All starts of agents in so many hours; a Planner finds nothing.
+    let calls = |s: &mut Sim, hours: u64| {
+        let mut times = 0;
+        for _ in 0..hours * 60 {
+            s.wait(MIN);
+            for id in s.active() {
+                times += 1;
+                assert_eq!(s.state.runs[&id].role, Role::Planner, "{:?}", s.state.runs[&id]);
+                s.plan(&[]);
+            }
+        }
+        times
+    };
+    // (what waits, its unit, the calls that are right in the first hour)
+    type Wait = fn(&mut Sim);
+    let cases: [(&str, Level, Wait, usize); 7] = [
+        ("a look", Level::Request, |_| (), 1),
+        ("a look of a goal", Level::Goal, |_| (), 1),
+        ("a hold", Level::Request, |s| s.queue_act("P1", QueueAct::Hold { why: String::new(), until_ms: None }), 1),
+        ("a hold of a goal", Level::Goal, |s| s.queue_act("P1", QueueAct::Hold { why: String::new(), until_ms: None }), 1),
+        ("a question", Level::Goal, |s| {
+            s.item("P2").needs.clear();
+            s.state.items.get_mut("P2").unwrap().hint.publishes = true;
+        }, 1),
+        ("a pause", Level::Goal, |s| s.facts.stop = Stop::Pause, 0),
+        ("a budget on hold", Level::Goal, |s| {
+            let until_ms = Some(s.clock.wall_ms + 100 * HOUR);
+            s.state.budgets.entry("claude".into()).or_default().hold = Some(super::budget::HoldRec { why: super::budget::HoldWhy::Limit, until_ms });
+        }, 0),
+    ];
+    for (what, level, wait, right) in cases {
+        let mut s = begin(level);
+        looks(&mut s);
+        if what.starts_with("a hold") {
+            (s.item("P1").in_review, s.item("P1").not_right) = (false, true);
+        }
+        wait(&mut s);
+        let first = calls(&mut s, 1);
+        assert!(first <= right, "{what}: {first} calls in the first hour, {}", s.waits("P1"));
+        let night = first + calls(&mut s, 9);
+        // At once, after 2 h and after 4 h more: no hour without a reason.
+        let expected = if level == Level::Goal && right > 0 { 3 } else { first };
+        assert_eq!(night, expected, "{what}: a night of 10 h, {}", s.waits("P1"));
+        if expected == 3 {
+            let again = super::planner::looks_again_ms(&s.state, &s.facts, &s.clock).unwrap();
+            assert!(again > s.clock.wall_ms && again <= s.clock.wall_ms + 8 * HOUR, "{what}");
+            assert!((2..=4).contains(&calls(&mut s, 24)), "{what}: each 8 h after it");
+        }
+        assert!(!s.alerts().iter().any(|text| text.contains("slow")), "{what}: {:?}", s.alerts());
+    }
+    // The book changed: the Planner comes again.
+    for level in [Level::Request, Level::Goal] {
+        let mut s = begin(level);
+        looks(&mut s);
+        calls(&mut s, 2);
+        s.item("R").text_hash = "new words".into();
+        assert!(calls(&mut s, 1) >= 1, "{level:?}");
+    }
+    // Nothing of this goal waits for a person: its plans go on as always.
+    let mut s = sim().stage("build", 1);
+    s.unit("G", Level::Goal);
+    s.add("Z", ItemClass::Finding).in_review = true;
+    s.add("X", ItemClass::Goal).parent = Some("G".into());
+    s.item("X").needs = vec![("Z".into(), NeedState::Open)];
+    s.tick();
+    s.tick();
+    s.plan(&[]);
+    assert!(calls(&mut s, 12) >= 3);
 }
