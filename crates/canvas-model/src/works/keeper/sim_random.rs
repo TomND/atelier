@@ -14,7 +14,7 @@ use crate::works::{Ask, AskKind, BudgetMode, ControlAct, Lane, LoopAct, LoopRun,
 
 use super::budget::{Fault, Places, Sample, Who};
 use super::decide::{decide, waits};
-use super::lanes::{CheckIs, LaneHint, Thing};
+use super::lanes::{CheckIs, PullIs, LaneHint, Thing};
 use super::queue::{ItemClass, NeedState, Waits, WorkItem};
 use super::record::Handover;
 use super::repair::repair;
@@ -149,6 +149,8 @@ struct World {
     told: BTreeSet<String>,
     /// Active time when a step was first seen that waits for a late check.
     late: BTreeMap<String, u64>,
+    /// Steps whose pull request somebody closed by hand, and that were asked about.
+    closed: BTreeSet<String>,
     /// The list of the starts is not there, for so many decisions more: then
     /// both saved states know it, and a new list begins.
     list_gone: u8,
@@ -265,7 +267,7 @@ fn world(seed: u64) -> World {
     let hostile = dice.chance(40);
     let away = if hostile { 400 } else { 0 };
     let full = s.facts.file.clone();
-    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), start_asked: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), sees: BTreeSet::new(), chats: false, more: false, lines: BTreeSet::new(), lossy: false, own: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), used_up: BTreeSet::new(), told: BTreeSet::new(), late: BTreeMap::new(), list_gone: 0, used: BTreeMap::new(), unsure: BTreeSet::new() }
+    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), start_asked: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), sees: BTreeSet::new(), chats: false, more: false, lines: BTreeSet::new(), lossy: false, own: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), used_up: BTreeSet::new(), told: BTreeSet::new(), late: BTreeMap::new(), closed: BTreeSet::new(), list_gone: 0, used: BTreeMap::new(), unsure: BTreeSet::new() }
 }
 
 impl World {
@@ -312,6 +314,21 @@ impl World {
     fn late_checks(&mut self) {
         let mut own = self.own(7);
         let merges: Vec<String> = self.s.facts.items.iter().map(|i| i.id.clone()).filter(|id| self.s.state.items.get(id).is_some_and(|r| r.hint.action == Some(merge()))).collect();
+        for item in &mut self.s.facts.items {
+            item.forge = if item.thing.known() { PullIs::Open } else if item.forge == PullIs::Open { PullIs::Unknown } else { item.forge.clone() };
+        }
+        // Somebody closes or merges a pull request by hand, before its step acts.
+        let (state, real) = (&self.s.state, &self.s.facts.runs);
+        let free: Vec<String> = self.things.keys().filter(|id| self.s.has(id) && state.items.get(*id).is_some_and(|rec| rec.ran.is_none() && rec.used.is_none() && rec.finished.is_none()) && !state.runs.iter().any(|(run, r)| r.item.as_ref() == Some(*id) && (r.active() || real.contains_key(run))) && !self.used.keys().any(|(of, _)| of == *id)).cloned().collect();
+        for id in free {
+            if own.chance(1) {
+                self.things.remove(&id);
+                self.yes.retain(|(of, _)| *of != id);
+                let is = match own.below(3) { 0 => PullIs::Merged("main".into()), 1 => PullIs::Merged("next".into()), _ => PullIs::Closed };
+                let item = self.s.item(&id);
+                (item.thing, item.forge) = (Thing::default(), is);
+            }
+        }
         for id in merges {
             if !own.chance(8) {
                 continue;
@@ -357,6 +374,14 @@ impl World {
             }
         }
         for action in actions {
+            // The approval came in between: when it does not count again before
+            // the start, the step asks again.
+            if let Action::Apply(super::state::Effect { what: What::Withdraw(key), .. }) = action
+                && let Some(asked) = before.asked.get(key).filter(|asked| asked.why == super::state::AskWhy::Start && passed(&asked.of))
+            {
+                self.start_asked.remove(&asked.of);
+                self.asked_about.retain(|(of, _)| *of != asked.of);
+            }
             let Action::Apply(super::state::Effect { key, what: What::Ask(new) }) = action else { continue };
             if before.outbox.iter().any(|e| e.key == *key) || !key.starts_with("ask:start:") || !covered.contains(new.todo.as_str()) {
                 continue;
@@ -370,6 +395,24 @@ impl World {
             assert!(answered || !passed(&asked.of), "{key} is open, and its check passed");
         }
         self.late.retain(|id, _| facts.items.iter().any(|item| item.id == *id));
+        // Merged by hand where it had to go: done, and nobody is asked. (After a
+        // run of its own the end of that run counts.)
+        for item in facts.items.iter().filter(|i| i.level == Level::Step && !i.in_review && i.forge == PullIs::Merged("main".into())) {
+            let rec = &state.items[&item.id];
+            let own = rec.ran.is_some() || rec.used.is_some() || rec.yes.is_some() || state.runs.values().any(|r| r.item.as_ref() == Some(&item.id) && (r.active() || !r.spends.is_empty()));
+            assert!(own || rec.hint.action != Some(merge()) || rec.finished.is_some(), "{} was merged by hand, and it goes on", item.id);
+        }
+        for action in actions {
+            if let Action::Apply(super::state::Effect { key, what: What::Ask(new) }) = action
+                && !before.outbox.iter().any(|e| e.key == *key)
+                && (new.title.ends_with("its pull request was closed") || new.title.ends_with("its pull request is merged"))
+            {
+                // What the person says now is about another thing than before.
+                self.start_asked.remove(&new.todo);
+                self.asked_about.retain(|(of, _)| *of != new.todo);
+                assert!(self.closed.insert(new.todo.clone()) || self.lossy, "{key}: a second question about one pull request");
+            }
+        }
     }
 
     fn check_more(&self, before: &KeeperState, actions: &[Action]) {
@@ -1323,7 +1366,7 @@ impl World {
             let yes = (item.id.clone(), what_it_is(hint, &item.text_hash, self.read.get(&item.id)));
             // "Cannot read" is not "as it was": it does not act on what it knew.
             let known = &state.items[&item.id];
-            assert!(item.thing.known() || run.spends.is_empty() || !(known.thing.known() || known.yes_thing.known()), "{id} acts for {}, and nobody can read its pull request", item.id);
+            assert!(item.thing.known() || matches!(item.forge, PullIs::Closed | PullIs::Merged(_)) || run.spends.is_empty() || !(known.thing.known() || known.yes_thing.known()), "{id} acts for {}, and nobody can read its pull request", item.id);
             if self.yes.contains(&yes) {
                 if run.role == Role::Maker && run.standing.is_none() {
                     let old = self.used.insert((yes.0.clone(), yes.1.clone()), (*id).clone());
