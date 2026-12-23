@@ -780,13 +780,21 @@ impl Core<'_> {
         }
         let limit_ms = if words_only { if with.limit_ms == 0 { WORDS_LIMIT_MS } else { with.limit_ms.min(WORDS_LIMIT_MS) } } else { with.limit_ms };
         let role = if checker { Role::Checker } else { Role::Maker };
+        let mut again = rec.last.clone();
+        if !checker
+            && (!rec.ran_said.is_empty() || is_act(&yes_for(&rec.hint, &item.text_hash)))
+            && let Some(rec) = self.s.items.get_mut(&item.id)
+        {
+            super::ends::tell_of_it(rec);
+            again = rec.last.clone();
+        }
         let yes = rec.yes.clone().filter(|_| said_yes(item, rec));
         let spends = match (&id, &yes) {
             (Some(run), _) => use_key(run),
             (_, Some(yes)) if !checker && is_act(yes) => yes_key(&item.id, rec),
             _ => String::new(),
         };
-        self.start(id, RunRec { item: Some(item.id.clone()), role, stage: rec.stage.clone(), agent: with.agent, program: with.program, model: with.model, effort: with.effort, folder: with.folder, limit_ms, uses, care, goal: item.class == ItemClass::Goal, finding: item.class == ItemClass::Finding, standing: approval, yes, spends, resume, again: rec.last.clone(), ..RunRec::default() });
+        self.start(id, RunRec { item: Some(item.id.clone()), role, stage: rec.stage.clone(), agent: with.agent, program: with.program, model: with.model, effort: with.effort, folder: with.folder, limit_ms, uses, care, goal: item.class == ItemClass::Goal, finding: item.class == ItemClass::Finding, standing: approval, yes, spends, resume, again, ..RunRec::default() });
         if let Some(rec) = self.s.items.get_mut(&item.id) {
             rec.logged = None;
             if !checker {

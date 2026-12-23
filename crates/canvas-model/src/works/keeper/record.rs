@@ -161,7 +161,7 @@ impl HandItem {
             question: question.map(|a| HandAsk { why: a.why, title: a.new.title.clone(), reason: a.new.reason.clone(), choices: a.new.choices.clone() }),
             no_step: rec.no_step.clone(),
             verdict_ms: rec.verdict_ms,
-            ran: rec.ran.is_some(),
+            ran: rec.ran.is_some() || super::ends::told_of_it(rec),
         }
     }
 
@@ -194,7 +194,10 @@ impl Handover {
             factory: facts.file.base.name.clone(),
             at_ms: 0,
             from: state.owner.clone(),
-            items: state.items.iter().map(|(id, r)| HandItem { ran: r.ran.is_some() || r.used.is_some(), ..HandItem::of(id, r, &state.asked) }).collect(),
+            items: state.items.iter().map(|(id, r)| {
+                let item = HandItem::of(id, r, &state.asked);
+                HandItem { ran: item.ran || r.used.is_some(), ..item }
+            }).collect(),
             loops: state.loops.iter().map(|(id, r)| HandLoop { id: id.clone(), last_ms: r.last_ms, last_slot: r.last_slot.clone(), paused: r.paused, freedom: loops::freedom(r) }).collect(),
             alerts: state.alerts.iter().map(|(fold, a)| (fold.clone(), a.told_ms)).collect(),
             budgets: state.budgets.iter().filter_map(|(p, b)| Some((p.clone(), b.hold.as_ref()?.until_ms))).collect(),

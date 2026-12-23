@@ -2021,6 +2021,29 @@ fn a_kept_number_that_a_lost_state_used_for_nothing_is_not_used_again() {
 }
 
 #[test]
+fn a_run_of_an_approval_hears_of_the_one_before_it_whatever_a_person_said() {
+    let mut s = sim().no_planner().stage("build", 1).step("A").approve(push("origin", "main"));
+    s.auto = true;
+    s.state.items.entry("A".into()).or_default().hint.action = Some(push("origin", "main"));
+    s.wait(MIN);
+    let id = s.active()[0].clone();
+    s.end(&id, Outcome::Interrupted, None);
+    s.control(ControlAct::Pause);
+    s.wait(MIN);
+    assert_eq!(s.state.items["A"].ran.as_ref(), Some(&id));
+    // The words of the person are the reason now.
+    s.state.items.get_mut("A").unwrap().last = Some(Again::CheckFailed("a person says: hm".into()));
+    s.control(ControlAct::Resume);
+    s.wait(HOUR);
+    let next = s.state.runs.iter().find(|(run, _)| **run != id).expect("the approval is enough").1.clone();
+    let words = next.again.as_ref().unwrap().words();
+    assert!(words.contains("hm") && words.contains("look first"), "{words}");
+    // It never came: the next one, here or in another engine, hears it too.
+    let rec = &s.state.items["A"];
+    assert!(rec.ran.is_none() && super::record::HandItem::of("A", rec, &s.state.asked).ran);
+}
+
+#[test]
 fn a_check_does_not_hide_that_a_run_can_be_lost() {
     let mut s = sim().no_planner().stage("build", 1).check("check", "build").stage("ship", 1).step("A");
     s.wait(MIN);
