@@ -319,6 +319,8 @@ pub struct Agents {
     input_at: Mutex<HashMap<String, u64>>,
     /// Sessions each client wants indexed (its canvas members).
     tracked: Mutex<HashMap<u64, HashSet<String>>>,
+    /// Since when (ms) the sessions in `tracked` are wanted; locked before it.
+    tracked_since: Mutex<HashMap<String, u64>>,
     /// What clients that went away tracked, until then (ms): a reconnect
     /// (a tunnel blip) finds their tails still read (S4-15, S5-12).
     lingering: Mutex<Vec<(u64, HashSet<String>)>>,
@@ -470,6 +472,7 @@ impl Agents {
             bus_tx,
             input_at: Mutex::new(HashMap::new()),
             tracked: Mutex::new(HashMap::new()),
+            tracked_since: Mutex::new(HashMap::new()),
             lingering: Mutex::new(Vec::new()),
             agent_terms: Mutex::new(HashMap::new()),
             pending_sessions: Mutex::new(HashMap::new()),
@@ -1003,7 +1006,14 @@ impl HostApp for Agents {
         match message {
             ClientMsg::PushRegister { token, environment, bundle, label } => push::register(self, client, &token, &environment, &bundle, &label)?,
             ClientMsg::Track { ids } => {
-                lock(&self.tracked).insert(client.id, ids.into_iter().filter(|id| crate::agents::ALL.iter().any(|k| k.provider().is_session_id(id))).collect());
+                let ids: HashSet<String> = ids.into_iter().filter(|id| crate::agents::ALL.iter().any(|k| k.provider().is_session_id(id))).collect();
+                let now = now_ms();
+                let mut since = lock(&self.tracked_since);
+                for id in &ids {
+                    since.entry(id.clone()).or_insert(now);
+                }
+                lock(&self.tracked).insert(client.id, ids);
+                drop(since);
                 let _ = self.index_wake.try_send(());
             }
             // A full refresh (the host sent the terminals): what changed since comes as usual.
@@ -1927,15 +1937,31 @@ fn event_source(agent_sessions: &HashMap<String, String>, session: &str) -> Stri
     terminals.first().map(|id| (*id).clone()).unwrap_or_else(|| session.to_owned())
 }
 
+/// Every session to follow, and since when (ms): the ones that windows show
+/// since they first asked (`asked`, which forgets what nobody shows any more),
+/// the ones that `terminals` run since the terminal started, whichever is earlier.
+fn wanted_since(asked: &mut HashMap<String, u64>, shown: HashSet<String>, terminals: impl Iterator<Item = (String, u64)>, now: u64) -> HashMap<String, u64> {
+    asked.retain(|id, _| shown.contains(id));
+    let mut since: HashMap<String, u64> = shown.into_iter().map(|id| (id.clone(), asked.get(&id).copied().unwrap_or(now))).collect();
+    for (id, started) in terminals {
+        since.entry(id).and_modify(|at| *at = started.min(*at)).or_insert(started);
+    }
+    since
+}
+
 fn index_loop(shared: Arc<Agents>, wake: Receiver<()>) {
     let mut histories: Vec<(AgentKind, Box<dyn crate::agents::History>)> = crate::agents::ALL.iter().map(|kind| (*kind, kind.provider().history())).collect();
     let mut mirrors: HashMap<PathBuf, crate::index::Index> = HashMap::new();
     let mut claude_mirrors: HashMap<PathBuf, crate::agents::claude_history::ClaudeHistory> = HashMap::new();
+    // Where a history that had to start over continues.
+    let mut restarted: HashMap<AgentKind, u64> = HashMap::new();
+    let mut polled_ms = now_ms();
     loop {
-        let natives: Vec<String> = {
+        let natives: Vec<(String, u64)> = {
             let terms = lock(&shared.terms);
             let sessions = lock(&shared.agent_sessions);
-            sessions.iter().filter(|(id, _)| terms.get(*id).is_some_and(|t| t.alive.load(Ordering::Acquire))).map(|(_, native)| native.clone()).collect()
+            // Also of terminals that ended: their last actions may not be read yet.
+            sessions.iter().filter_map(|(id, native)| Some((native.clone(), terms.get(id)?.started_ms))).collect()
         };
         let lingering: Vec<String> = {
             let mut lingering = lock(&shared.lingering);
@@ -1943,13 +1969,13 @@ fn index_loop(shared: Arc<Agents>, wake: Receiver<()>) {
             lingering.retain(|(until, _)| *until > now);
             lingering.iter().flat_map(|(_, ids)| ids.iter().cloned()).collect()
         };
-        let tracked: HashSet<String> = lock(&shared.tracked)
-            .values()
-            .flat_map(|ids| ids.iter().cloned())
-            .chain(lingering)
-            .chain(lock(&shared.terms).values().filter(|t| t.copilot).map(|t| t.id.clone()))
-            .chain(natives)
-            .collect();
+        let boxes: Vec<(String, u64)> = lock(&shared.terms).values().filter(|t| t.copilot).map(|t| (t.id.clone(), t.started_ms)).collect();
+        let since = {
+            let mut asked = lock(&shared.tracked_since);
+            let shown: HashSet<String> = lock(&shared.tracked).values().flat_map(|ids| ids.iter().cloned()).chain(lingering).collect();
+            wanted_since(&mut asked, shown, boxes.into_iter().chain(natives), now_ms())
+        };
+        let tracked: HashSet<String> = since.keys().cloned().collect();
         let (mut changed, mut removed) = (Vec::new(), Vec::new());
         // VM sessions' history, mirrored from their guests (the thin lane):
         // one more Copilot index per mirror (none without VM sessions).
@@ -1978,7 +2004,10 @@ fn index_loop(shared: Arc<Agents>, wake: Receiver<()>) {
             let (c, _) = history.poll(&tracked, Duration::from_secs(15));
             changed.extend(c);
         }
+        let polling_ms = now_ms();
         for (kind, history) in histories.iter_mut() {
+            let from = restarted.get(kind).copied().unwrap_or(0);
+            history.wanted(since.iter().map(|(id, at)| (id.clone(), (*at).max(from))).collect());
             // One agent's broken store must not stop status updates for the others.
             let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let result = history.poll(&tracked, Duration::from_secs(15));
@@ -1990,6 +2019,7 @@ fn index_loop(shared: Arc<Agents>, wake: Receiver<()>) {
                     let message = panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_default();
                     log(&shared.instance, &format!("{} history panicked ({message}); starting it over", kind.label()));
                     *history = kind.provider().history();
+                    restarted.insert(*kind, polled_ms);
                     continue;
                 }
             };
@@ -2006,6 +2036,7 @@ fn index_loop(shared: Arc<Agents>, wake: Receiver<()>) {
                 log(&shared.instance, &warning);
             }
         }
+        polled_ms = polling_ms;
         if !changed.is_empty() || !removed.is_empty() {
             // Broadcast under the lock a full list is sent under (`send_sessions`): never a stale list after an update.
             let mut sessions = lock(&shared.sessions);
@@ -2043,6 +2074,16 @@ mod tests {
         assert_eq!(vm_idle_verdict(VmState::Suspended, "", min30, false, true, false, 0), Some(VmOp::Resume));
         assert_eq!(vm_idle_verdict(VmState::Suspended, "", min30, true, false, false, 0), None, "seeing it does not resume it (viewing never starts anything)");
         assert_eq!(vm_idle_verdict(VmState::Suspended, "resume", min30, false, true, false, 0), None);
+    }
+
+    #[test]
+    fn a_session_is_wanted_since_its_terminal_started_or_a_window_asked() {
+        let mut asked: HashMap<String, u64> = [("shown".to_owned(), 500), ("late".to_owned(), 900), ("closed".to_owned(), 100)].into_iter().collect();
+        let shown: HashSet<String> = ["shown", "late"].map(str::to_owned).into_iter().collect();
+        // "late" got its id 700 ms after the start of its terminal at 200.
+        let since = wanted_since(&mut asked, shown, [("late".to_owned(), 200), ("unseen".to_owned(), 300)].into_iter(), 1_000);
+        assert_eq!(since, [("shown".to_owned(), 500), ("late".to_owned(), 200), ("unseen".to_owned(), 300)].into_iter().collect());
+        assert!(!asked.contains_key("closed"), "asked again later, it counts from then");
     }
 
     #[test]
