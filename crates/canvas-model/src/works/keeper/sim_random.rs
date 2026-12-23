@@ -933,7 +933,8 @@ impl World {
         // One from the same time as the older state shows nothing by itself:
         // the folders do.
         let same = !gone && (self.s.state.spent_seq == 0 || self.own.chance(50));
-        self.s.facts.spent_seq = if same { self.s.state.spent_seq } else { 0 };
+        // (A list that was lost before does not become a newer one by that.)
+        self.s.facts.spent_seq = if same { self.s.state.spent_seq.min(self.s.facts.spent_seq) } else { 0 };
         if same || self.own.chance(50) {
             return;
         }
@@ -1215,6 +1216,10 @@ impl World {
             if !is_hard(hint) {
                 continue;
             }
+            // An approval came in between: when it ends, the step asks again.
+            if run.standing.is_some() {
+                self.start_asked.remove(&item.id);
+            }
             let yes = (item.id.clone(), what_it_is(hint, &item.text_hash, self.read.get(&item.id)));
             if self.yes.contains(&yes) {
                 if run.role == Role::Maker && run.standing.is_none() {
@@ -1328,7 +1333,13 @@ impl World {
         for action in actions {
             if let Action::Apply(effect) = action {
                 let first = self.sent.entry(effect.key.clone()).or_insert_with(|| effect.what.clone());
-                assert_eq!(*first, effect.what, "{} says two things", effect.key);
+                let mut what = effect.what.clone();
+                // A run whose state was lost ends a second time, and that is
+                // later: all else of the use of its approval is the same.
+                if let (true, What::StandingLog(old), What::StandingLog(line)) = (self.lossy, &*first, &mut what) {
+                    line.at_ms = old.at_ms;
+                }
+                assert_eq!(*first, what, "{} says two things", effect.key);
             }
         }
         assert!(state.outbox.len() < 200 && state.runs.len() <= 100 && state.asked.len() < 100);
@@ -1456,11 +1467,14 @@ impl World {
                         // Asked and answered before the state was lost.
                         continue;
                     }
+                    let mut because = false;
                     if effect.key.starts_with("ask:start:") && is_hard(&state.items[&new.todo].hint) {
                         // One question for a step, and another one only for a
                         // cause that it names: another commit or text, the next
                         // stage, a run or a file that is lost.
-                        let named = CAUSES.iter().any(|cause| new.reason.contains(cause));
+                        let named = names_a_cause(&new.reason);
+                        // An older state does not know what the action works on.
+                        because = self.lossy && new.reason.starts_with("Since the last question: it is known now what it is about: ");
                         assert!(self.start_asked.insert(new.todo.clone()) || named, "a second question about a start, and it names no cause: {:?}, {what:?}: {}", new.title, new.reason);
                     }
                     let again = (new.title.starts_with("Run this again?") || new.reason.contains("needs its own")) && self.used.keys().any(|(item, was)| (item, was) == (&what.0, &what.1));
@@ -1469,7 +1483,7 @@ impl World {
                         self.asked_about.remove(&what);
                     }
                     let known = !self.asked_about.insert(what.clone());
-                    assert!(!known || !is_hard(&state.items[&new.todo].hint), "a second question about one unchanged action: {:?}, {what:?}: {}", new.title, new.reason);
+                    assert!(!known || because || !is_hard(&state.items[&new.todo].hint), "a second question about one unchanged action: {:?}, {what:?}: {}", new.title, new.reason);
                 }
                 What::Ask(new) if effect.key.starts_with("ask:empty:") => {
                     let Some(item) = item_of(&new.todo) else { continue };
@@ -1522,12 +1536,22 @@ impl World {
 }
 
 /// So many questions in one day are too many in any of these worlds, without
-/// those whether a step that acts outside may start.
-const MOST_QUESTIONS: usize = 45;
+/// those whether a step that acts outside may start. (In 21,600 worlds the
+/// worst day had 33.)
+const MOST_QUESTIONS: usize = 38;
 /// The kind of a question whether a step that acts outside may start.
 const MAY_ACT: &str = "act";
-/// What such a question says when it is not the first one of its step.
-const CAUSES: [&str; 6] = ["Since the last question: ", "You said yes before. Since then", "needs its own", "already ran", "can have run already", "ran already"];
+/// The rule for those is [`names_a_cause`]. This is only the limit for an
+/// engine that asks for ever. (In 21,600 worlds the worst day had 41.)
+const MOST_ACTS: usize = 60;
+
+/// Whether a question that is not the first one of its step says why it comes:
+/// the exact words of the engine, because the text of the last run stands in
+/// the reason too.
+fn names_a_cause(reason: &str) -> bool {
+    ["Since the last question: ", "You said yes before. Since then: "].iter().any(|cause| reason.starts_with(cause))
+        || ["because this step already ran", "because this step can have run already", "so nobody can say if this step ran already. Look before you say yes", "\" needs its own)"].iter().any(|cause| reason.contains(cause))
+}
 
 /// The most questions in one day, and how many in all: with the lists, and
 /// one by one. Then the most in one day whether a step may act, and the most of
@@ -1584,6 +1608,7 @@ fn play(seed: u64, ticks: u32, chats: bool, lossy: bool, more: bool) -> (u32, u3
     // These worlds are full of failures, limits and merges, and still:
     let asked = noise(&w.questions);
     // Each line of the list that sounds like a hard limit is one question more.
+    assert!(asked[4] <= MOST_ACTS, "{} questions in one day whether a step may start: {:?}", asked[4], w.questions.iter().filter(|q| q.1 == MAY_ACT).collect::<Vec<_>>());
     assert!(asked[5] <= MOST_QUESTIONS + w.lines.len(), "{} questions in one day: {:?}", asked[5], w.questions.iter().filter(|q| q.1 != MAY_ACT).collect::<Vec<_>>());
     (w.starts, last, asked, w.s.clock.wall_ms.saturating_sub(super::sim::NOW) / HOUR)
 }
