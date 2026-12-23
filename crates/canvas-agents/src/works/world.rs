@@ -378,7 +378,7 @@ impl World {
         *lock(&self.file) = now.file.clone();
         *lock(&self.different) = self.to_offer(approval.as_ref(), now.difference);
         let todos = self.outside.book()?;
-        let mut items = book::items(&todos, &self.reg.group, clock.wall_ms, &now.file.more.owners);
+        let mut items = book::items(&todos, &self.reg.group, clock.wall_ms, &now.file.more.owners, &now.file.more.at_once);
         for item in &mut items {
             // Not in another place: whoever named the stage said that it needs it.
             if let Some(stage) = item.stage.as_ref().filter(|stage| now.file.work_stage(stage).is_none()) {

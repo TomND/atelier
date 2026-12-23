@@ -1292,6 +1292,12 @@ request from one of them, when you accepted it, has the order and the place of
 your own requests. It never answers a question or a "Start this?", and its words
 stay marked as text from outside. A display name never counts.
 
+To accept the messages of an account without a click, write
+`owners: { NAME: [{ id: "ID", accept: at-once }] }` and approve the file. Money,
+publishing, deletion, rights, rules, changed decisions and large work still ask
+you. The limit: a program on this computer with your rights can pretend to be
+this account.
+
 Two switches for each source are off until you turn them on: *Send back*
 (your closed request closes the issue, with one fixed comment) and *Sort* (an agent
 without tools suggests a goal or a duplicate). Connecting, using and the

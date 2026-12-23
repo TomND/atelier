@@ -113,7 +113,11 @@ fn decide(instance: &Instance, service: &dyn Service) -> Done {
 /// The process of a service that did not end and does not answer.
 fn silent(instance: &Instance) -> Option<u32> {
     let health = canvas_host::server::read_health(instance)?;
-    // Later owners of the number started after the file.
+    if health.pid != 0 && crate::reports::announced(&instance.home, health.pid) {
+        return Some(health.pid);
+    }
+    // The file of a service that did not announce itself has no identity: a
+    // later owner of the number started after the file, by the wall clock.
     let started = canvas_sys::process::process_start_ms(health.pid)?;
     (health.pid != 0 && started <= health.updated_ms + 2_000).then_some(health.pid)
 }

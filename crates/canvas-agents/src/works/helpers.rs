@@ -90,11 +90,11 @@ fn allowed(dir: &Path, runner: &spawn::Runner, helper: &Proc) -> Result<(), Stri
         (Ok(theirs), Ok(mine)) if theirs == mine => {}
         _ => return Err(format!("Process {pid} belongs to another user.")),
     }
-    match process::process_start_ms(pid) {
-        // The start of a process is only exact to a second on Linux after the clock was set.
-        Some(started) if started + 1_000 >= runner.at_ms => {}
+    // Two starts, never a start and the time of a file: those are two clocks.
+    match process::start_gap_ms(&runner.proc.identity, &helper.identity) {
+        Some(gap) if gap >= 0 => {}
         Some(_) => return Err(format!("Process {pid} started before this run.")),
-        None => return Err(format!("There is no process {pid}.")),
+        None => return Err(format!("Nobody can say if process {pid} started before this run.")),
     }
     match whose_now(dir, pid, runner.proc.pid) {
         Ok(Whose::Kept) => Err(format!("Process {pid} belongs to the service or to another run.")),
@@ -243,11 +243,32 @@ mod tests {
     }
 
     #[test]
+    fn a_process_from_before_the_run_is_refused_and_a_set_clock_changes_nothing() {
+        let (temp, before) = (Temp::new("helper-before"), Sleeper::new());
+        // More than a tick of any system.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let runner = Sleeper::new();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let after = Sleeper::new();
+        let (now, hour) = (crate::works::now_ms(), 3_600_000);
+        // The clock was set after the claim, back or forward.
+        for (name, at_ms) in [("now", now), ("back", now + hour), ("forward", now - hour)] {
+            let dir = run_of(&temp, name, runner.0.id(), at_ms);
+            let of = spawn::live_runner(&dir).unwrap().unwrap();
+            let ask = |child: &Sleeper| allowed(&dir, &of, &Proc::now(child.0.id(), "").unwrap());
+            assert!(ask(&before).unwrap_err().contains("started before"), "{name}");
+            assert_eq!(ask(&after), Ok(()), "{name}");
+            // The same for a file that names both.
+            let line = |child: &Sleeper| format!("{{\"pid\":{},\"identity\":\"{}\",\"proof\":\"parent\"}}\n", child.0.id(), process::identity(child.0.id()).unwrap());
+            std::fs::write(dir.join(FILE), line(&before) + &line(&after)).unwrap();
+            assert_eq!(live(&dir).into_iter().map(|(pid, _)| pid).collect::<Vec<_>>(), [after.0.id()], "{name}");
+        }
+    }
+
+    #[test]
     fn a_helper_with_another_start_time_is_refused() {
         let (temp, helper) = (Temp::new("helper-time"), Sleeper::new());
         let (pid, now) = (helper.0.id(), crate::works::now_ms());
-        let later = run_of(&temp, "later", std::process::id(), now + 60_000);
-        assert!(add(&later, pid).unwrap_err().contains("started before"));
         let own = run_of(&temp, "own", std::process::id(), now);
         // The number is right, and the process is another one; and a line that proves nothing.
         std::fs::write(own.join(FILE), format!("{{\"pid\":{pid},\"identity\":\"1\",\"proof\":\"parent\"}}\n{{\"pid\":{pid},\"identity\":\"{}\"}}\n", process::identity(pid).unwrap())).unwrap();

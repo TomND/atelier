@@ -374,15 +374,15 @@ impl Signs {
         }
         self.grow = Some(now + TREE);
         let processes = tree.look();
-        let at_ms = super::now_ms();
+        let (at_ms, clock) = (super::now_ms(), process::clock().unwrap_or_default());
         // A new process is on the disk soon, so that a dead runner leaves nothing unknown.
-        if (due || processes != self.known) && spawn::swap(&dir.join(spawn::TREE), &TreeFile { at_ms, processes: processes.clone() }).is_ok() {
+        if (due || processes != self.known) && spawn::swap(&dir.join(spawn::TREE), &TreeFile { at_ms, clock: clock.clone(), processes: processes.clone() }).is_ok() {
             self.known = processes;
         }
         if due {
             self.beat = Some(now);
             let beat = Beat { bytes: output.bytes.load(SeqCst), cpu_ms: tree.cpu_ms(), helpers: self.helpers.cpu_ms(dir) };
-            let _ = spawn::swap(&dir.join(spawn::BEAT), &BeatFile { at_ms, beat });
+            let _ = spawn::swap(&dir.join(spawn::BEAT), &BeatFile { at_ms, clock, beat });
         }
     }
 }

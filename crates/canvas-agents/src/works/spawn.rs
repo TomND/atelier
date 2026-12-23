@@ -106,6 +106,9 @@ pub struct Claim {
 #[serde(default)]
 pub(super) struct BeatFile {
     pub at_ms: u64,
+    /// The same moment on the clock of process starts (`process::clock`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub clock: String,
     pub beat: Beat,
 }
 
@@ -114,6 +117,9 @@ pub(super) struct BeatFile {
 #[serde(default)]
 pub(super) struct TreeFile {
     pub at_ms: u64,
+    /// As [`BeatFile::clock`].
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub clock: String,
     pub processes: Vec<Proc>,
 }
 
@@ -536,22 +542,31 @@ fn end(dir: &Path, runner: Runner) -> io::Result<Vec<Proc>> {
     let mut others = tree.processes;
     others.extend(super::helpers::procs(dir).map_err(|e| refused("helpers.json", e))?);
     let outside = super::tree::outside(dir).map_err(|e| io::Error::new(e.kind(), format!("nothing was ended, because the list of the service and the other runs cannot be read: {e}")))?;
-    let last = runner.at_ms.max(tree.at_ms).max(beat.at_ms);
-    // Linux tells a start only to about a second.
-    let window = (runner.at_ms.saturating_sub(3_000), last + AFTER_BEAT_MS);
+    let worked_ms = worked_ms(&runner, [(tree.at_ms, &tree.clock), (beat.at_ms, &beat.clock)]);
     // Each process is on the disk before the one above it ends: the next look
     // would not find it any more. A full disk does not stop the end.
     let save = |processes: Vec<Proc>| {
         if dir.exists() {
-            let _ = swap(&dir.join(TREE), &TreeFile { at_ms: tree.at_ms, processes });
+            let _ = swap(&dir.join(TREE), &TreeFile { at_ms: tree.at_ms, clock: tree.clock.clone(), processes });
         }
     };
-    let left = end_run(&Known { runner: runner.proc, agent, others, window, never_stop: &never_stop, outside, only_look: damaged }, END, save);
+    let left = end_run(&Known { runner: runner.proc, agent, others, worked_ms, never_stop: &never_stop, outside, only_look: damaged }, END, save);
     if damaged && !left.is_empty() {
         let list = named(&left).iter().map(|p| format!("{} ({})", p.pid, p.name)).collect::<Vec<_>>().join(", ");
         return Err(io::Error::new(io::ErrorKind::InvalidData, format!("run.json is damaged, so nobody knows which programs must live on, and none was ended. End these yourself, then the run ends: {list}")));
     }
     Ok(left)
+}
+
+/// So long after its own start the runner can have started something, by its
+/// last signs of life: (wall time, clock of process starts).
+fn worked_ms(runner: &Runner, signs: [(u64, &String); 2]) -> u64 {
+    let last = signs.into_iter().map(|(at_ms, clock)| match process::start_gap_ms(&runner.proc.identity, clock) {
+        Some(gap) => gap.max(0) as u64,
+        // A runner of an older version wrote only the wall time: here two wall times are compared.
+        None => at_ms.saturating_sub(runner.at_ms),
+    });
+    last.max().unwrap_or(0) + AFTER_BEAT_MS
 }
 
 /// Lets a runner end its own run, because only it knows how.
@@ -674,6 +689,22 @@ mod tests {
         Claim { v: VERSION, void, pid, identity: canvas_sys::process::identity(pid).unwrap(), contained: false, at_ms: crate::works::now_ms() }
     }
 
+    #[test]
+    fn how_long_a_runner_worked_does_not_depend_on_the_wall_clock() {
+        let (claim, hour) = (mine(false), 3_600_000);
+        let clock = process::clock().unwrap();
+        let ran = process::start_gap_ms(&claim.identity, &clock).unwrap() as u64;
+        let runner = Runner { proc: Proc { pid: claim.pid, identity: claim.identity, ..Proc::default() }, at_ms: claim.at_ms };
+        // The clock was set by an hour between the claim and the last beat.
+        for at_ms in [claim.at_ms, claim.at_ms + hour, claim.at_ms - hour] {
+            assert_eq!(worked_ms(&runner, [(at_ms, &clock), (at_ms, &clock)]), ran + AFTER_BEAT_MS);
+        }
+        // Files of an older version, and a run without a beat.
+        let none = String::new();
+        assert_eq!(worked_ms(&runner, [(claim.at_ms + 10_000, &none), (claim.at_ms + 5_000, &none)]), 10_000 + AFTER_BEAT_MS);
+        assert_eq!(worked_ms(&runner, [(0, &none), (0, &none)]), AFTER_BEAT_MS);
+    }
+
     fn race<T: Send>(a: impl FnOnce() -> T + Send, b: impl FnOnce() -> T + Send) -> (T, T) {
         let gate = std::sync::Barrier::new(2);
         std::thread::scope(|s| {
@@ -748,7 +779,7 @@ mod tests {
         claim(&dir, &Claim { identity: "1".into(), ..mine(false) }).unwrap();
         let foreign = Proc { pid: std::process::id(), identity: "1".into(), ..Proc::default() };
         swap(&dir.join(CHILD), &foreign).unwrap();
-        swap(&dir.join(TREE), &TreeFile { at_ms: 0, processes: vec![foreign] }).unwrap();
+        swap(&dir.join(TREE), &TreeFile { processes: vec![foreign], ..TreeFile::default() }).unwrap();
         assert_eq!(look(&dir), RunFact::Dead);
         kill(&dir).unwrap();
         // Each file that says what belongs to the run is needed for that.

@@ -195,6 +195,9 @@ status: out/status.json       # only for a factory that another program runs
 - Money, publishing, deletion, rights and rules are always `ask`. No file,
   agent or learning can change that. Only the owner can, with a **standing
   approval** (section 7.1).
+- An account of the owner in a chat can have `accept: at-once` in the approved
+  file: its messages are then accepted requests of the owner without a click,
+  and every other row of `ask` above still asks.
 - After 10 equal answers of one kind, Atelier offers to move that kind one lane
   down; only the owner accepts. One *Not right* or *Undo* moves it back.
 - Audit findings are steps under the standing goal "Keep it healthy". They get

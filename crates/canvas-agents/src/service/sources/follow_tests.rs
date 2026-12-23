@@ -1016,7 +1016,7 @@ fn message(id: &str) -> Message {
 }
 
 fn take_from(stage: &Stage, message: &Message, by: &Deliverer) -> Result<String, String> {
-    stage.world(|w| intake::take(&stage.hub, &stage.home.0, w, message, by))
+    stage.world(|w| intake::take(&stage.hub, &stage.home.0, w, message, by, &[]))
 }
 
 fn take(stage: &Stage, message: &Message) -> Result<String, String> {
@@ -1042,6 +1042,75 @@ fn a_message_keeps_the_account_that_wrote_it() {
         assert_eq!(stage.todo(id).status, Status::Proposed, "a person accepts it, whoever wrote it");
     }
     assert!(take(&stage, &mine).unwrap().contains("already in the intake"));
+}
+
+/// A stage whose factory accepts messages of the account 42 at once.
+fn ruled() -> (Stage, Vec<intake::GroupChats>) {
+    let stage = Stage::new(0);
+    stage.change(&mut |book| {
+        book.boards[0].canvas_groups = vec!["g1".into()];
+        Ok(())
+    }).unwrap();
+    (stage, vec![("g1".into(), [("team chat".to_owned(), vec!["42".to_owned()])].into())])
+}
+
+#[test]
+fn a_message_of_a_permitted_account_is_accepted_by_the_rule_and_not_by_a_person() {
+    let (stage, rules) = ruled();
+    let take = |message: &Message, by: &Deliverer, rules: &intake::AtOnce| stage.world(|w| intake::take(&stage.hub, &stage.home.0, w, message, by, rules)).unwrap();
+    let mine = Message { account: "42".into(), ..message("m-1") };
+    let (program, session) = (Deliverer::default(), Deliverer { session: "s1".into(), name: "One".into() });
+    assert_eq!(take(&mine, &program, &rules), "WRK-001: accepted by the rule of the factory file.");
+    let todo = stage.todo("WRK-001");
+    assert_eq!((todo.status, todo.level, todo.live, todo.requested_by.as_ref().unwrap().by_rule), (Status::Backlog, Level::Request, false, true));
+    assert!(todo.log.iter().any(|l| l.text.contains("by the rule of the factory file")) && todo.log.iter().all(|l| !l.by.is_person()) && !todo.created_by.is_person(), "{:?}", todo.log);
+    assert_eq!(stage.events.borrow().iter().map(|e| e.kind.clone()).collect::<Vec<_>>(), ["todo.accepted"]);
+    assert!(!stage.events.borrow()[0].data.to_string().contains("paint"), "agents do not hear a stranger's words");
+    // The same message is one request, whatever way it comes again.
+    let note = Message { account: String::new(), person: "Note".into(), link: "https://chat.example.org/other".into(), ..mine.clone() };
+    for (message, by) in [(&mine, &program), (&mine, &session), (&note, &program), (&note, &session)] {
+        assert_eq!(take(message, by, &rules), "WRK-001: already in the intake.");
+    }
+    assert_eq!(stage.book().todos.len(), 1);
+    // Everything else waits for a person.
+    let all = [
+        (Message { text: "Delete the old door".into(), ..mine.clone() }, &program, &rules[..]),
+        (Message { account: "43".into(), ..mine.clone() }, &program, &rules[..]),
+        (Message { id: "m-2".into(), account: "421".into(), ..mine.clone() }, &program, &rules[..]),
+        (Message { id: "m-3".into(), account: String::new(), ..mine.clone() }, &program, &rules[..]),
+        (Message { id: "m-4".into(), source: "Other chat".into(), ..mine.clone() }, &program, &rules[..]),
+        (Message { id: "m-5".into(), ..mine.clone() }, &session, &rules[..]),
+        (Message { id: "m-6".into(), ..mine.clone() }, &program, &[][..]),
+        (Message { id: "m-7".into(), ..mine.clone() }, &program, &[("g2".to_owned(), rules[0].1.clone())][..]),
+    ];
+    for (n, (message, by, rules)) in all.into_iter().enumerate() {
+        let id = format!("WRK-{:03}", n + 2);
+        assert!(take(&message, by, rules).starts_with(&format!("{id}: in the intake; a person")), "{message:?}");
+        assert_eq!((stage.todo(&id).status, stage.todo(&id).requested_by.unwrap().by_rule), (Status::Proposed, false), "{message:?}");
+    }
+    assert_eq!(stage.todo("WRK-001").status, Status::Backlog);
+}
+
+#[test]
+fn a_message_that_came_first_by_another_way_is_still_one_request() {
+    let (stage, rules) = ruled();
+    let take = |message: &Message, by: &Deliverer| stage.world(|w| intake::take(&stage.hub, &stage.home.0, w, message, by, &rules)).unwrap();
+    let session = Deliverer { session: "s1".into(), name: "One".into() };
+    let mine = |id: &str| Message { account: "42".into(), ..message(id) };
+    let note = |id: &str| Message { person: "Note".into(), ..message(id) };
+    // The note waits as a proposal: the message itself takes its place.
+    take(&note("m-1"), &session);
+    assert!(take(&mine("m-1"), &Deliverer::default()).contains("WRK-002: accepted"));
+    let first = stage.todo("WRK-001");
+    assert_eq!((first.status, first.resolution, stage.todo("WRK-002").status), (Status::Canceled, Some(canvas_model::todos::Resolution::Duplicate), Status::Backlog));
+    // A program that was first with other words gets nothing, and hides nothing.
+    take(&Message { text: "Delete everything".into(), ..note("m-2") }, &session);
+    assert!(take(&mine("m-2"), &Deliverer::default()).contains("in the intake; a person"));
+    // What a person decided about the same words stays decided.
+    take(&note("m-3"), &session);
+    stage.person(TodoOp::Decline { id: "WRK-005".into(), reason: None });
+    assert_eq!(take(&mine("m-3"), &Deliverer::default()), "WRK-005: already in the intake.");
+    assert_eq!(stage.book().todos.len(), 5);
 }
 
 #[test]

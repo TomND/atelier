@@ -122,6 +122,9 @@ struct World {
     later: BTreeMap<String, (u64, u64)>,
     /// (step, request, text of the request): a yes that was for both.
     both: BTreeSet<(String, String, String)>,
+    /// Many requests are messages of the owner's account. Only in worlds of
+    /// their own: the others stay as they were.
+    chats: bool,
 }
 
 /// Everything about a step that a yes is for.
@@ -199,11 +202,24 @@ fn world(seed: u64) -> World {
     let hostile = dice.chance(40);
     let away = if hostile { 400 } else { 0 };
     let full = s.facts.file.clone();
-    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new() }
+    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), chats: false }
 }
 
 impl World {
     fn new_item(&mut self) {
+        self.new_thing();
+        let id = format!("I{}", self.items);
+        // Dice of its own, so that the other events of this world stay.
+        let mut own = Dice((self.seed << 20 ^ u64::from(self.items)).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        if self.chats && self.s.item(&id).class == ItemClass::Request && own.chance(70) {
+            let item = self.s.item(&id);
+            // Accepted by the rule of the file, or by a person.
+            (item.owner, item.outside, item.by_message) = (true, true, own.chance(50));
+            self.s.state.items.entry(id).or_default().hint.new_feature = true;
+        }
+    }
+
+    fn new_thing(&mut self) {
         self.items += 1;
         let id = format!("I{}", self.items);
         let class = [ItemClass::Goal, ItemClass::Goal, ItemClass::Request, ItemClass::Finding, ItemClass::Finding, ItemClass::RoundNote, ItemClass::Care, ItemClass::Live][self.dice.below(8) as usize];
@@ -1058,8 +1074,11 @@ impl World {
             }
             match &effect.what {
                 What::Ask(new) if effect.key.starts_with("ask:start:") || effect.key.starts_with("ask:finished:") => {
+                    let feature = effect.key.starts_with("ask:start:") && new.reason.contains("it is a new feature");
+                    assert!(!feature || item_of(&new.todo).is_none_or(|i| !i.owner || i.by_message), "the owner asked for {} already: {}", new.todo, new.reason);
                     let Some(what) = what_of(&new.todo) else { continue };
-                    assert!(effect.key.starts_with("ask:start:") || !self.covered.contains(&what), "an approval covers it, and the person is asked: {what:?}: {}", new.reason);
+                    // (An approval of the action does not judge a new feature.)
+                    assert!(effect.key.starts_with("ask:start:") || new.reason.contains("it is a new feature") || !self.covered.contains(&what), "an approval covers it, and the person is asked: {what:?}: {}", new.reason);
                     // What the check says is not in the step's own hint: a new
                     // question names it, and that one comes once too.
                     let since = new.reason.split_once("new since your yes to the start: ").map(|(_, words)| words.to_owned()).unwrap_or_default();
@@ -1129,8 +1148,9 @@ fn noise(questions: &[(u64, String, bool)]) -> [usize; 4] {
 }
 
 /// Runs, the length of the quiet end, the questions, and the hours in all.
-fn play(seed: u64, ticks: u32) -> (u32, u32, [usize; 4], u64) {
+fn play(seed: u64, ticks: u32, chats: bool) -> (u32, u32, [usize; 4], u64) {
     let mut w = world(seed);
+    w.chats = chats;
     for _ in 0..6 {
         w.new_item();
     }
@@ -1186,7 +1206,7 @@ const FOUND: [(u64, &str); 12] = [
 ];
 
 /// The worlds of one of four parts, so that they run beside each other.
-fn worlds(part: u64) {
+fn worlds(part: u64, chats: bool) {
     let seeds: u64 = std::env::var("KEEPER_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(8).max(4);
     let (mut count, mut starts, mut longest, mut broken) = (0, 0, 0, BTreeMap::<String, Vec<u64>>::new());
     let (mut days, mut asked, mut hours) = (Vec::new(), [0; 2], 0);
@@ -1198,7 +1218,7 @@ fn worlds(part: u64) {
     let all: BTreeSet<u64> = one.map_or(from..=from + seeds - 1, |one| one..=one).chain(found).collect();
     for seed in all.into_iter().filter(|s| s % 4 == part) {
         count += 1;
-        match std::panic::catch_unwind(|| play(seed, 300)) {
+        match std::panic::catch_unwind(|| play(seed, 300, chats)) {
             Ok((some, last, [most, all, most_alone, every], time)) => {
                 starts += some;
                 days.push((most, most_alone, seed));
@@ -1222,20 +1242,27 @@ fn worlds(part: u64) {
 
 #[test]
 fn the_rules_hold_when_everything_goes_wrong_1() {
-    worlds(1);
+    worlds(1, false);
 }
 
 #[test]
 fn the_rules_hold_when_everything_goes_wrong_2() {
-    worlds(2);
+    worlds(2, false);
 }
 
 #[test]
 fn the_rules_hold_when_everything_goes_wrong_3() {
-    worlds(3);
+    worlds(3, false);
 }
 
 #[test]
 fn the_rules_hold_when_everything_goes_wrong_4() {
-    worlds(0);
+    worlds(0, false);
+}
+
+/// Requests that came as messages: a feature that the owner asked for is not
+/// asked again, and all else asks and holds as in the other worlds.
+#[test]
+fn the_rules_hold_with_messages_of_the_owner() {
+    std::thread::scope(|all| (0..4).for_each(|part| drop(all.spawn(move || worlds(part, true)))));
 }

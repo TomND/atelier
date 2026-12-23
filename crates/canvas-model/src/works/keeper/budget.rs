@@ -996,7 +996,7 @@ mod tests {
         assert_eq!(limit("opencode", include_str!("testdata/limits/opencode-none.txt")), None);
         assert_eq!(limit("copilot", include_str!("testdata/limits/copilot-reset.txt")), Some(NOW + 15 * HOUR));
         assert_eq!(limit("copilot", include_str!("testdata/limits/copilot-none.txt")), None);
-        for (program, tail) in [("claude", include_str!("testdata/limits/claude-login.txt")), ("opencode", include_str!("testdata/limits/opencode-login.txt")), ("copilot", include_str!("testdata/limits/copilot-login.txt"))] {
+        for (program, tail) in [("claude", include_str!("testdata/limits/claude-login.txt")), ("claude", include_str!("testdata/limits/claude-login-ended.txt")), ("opencode", include_str!("testdata/limits/opencode-login.txt")), ("copilot", include_str!("testdata/limits/copilot-login.txt"))] {
             assert_eq!(fault(program, tail, &at(NOW)), Some(Fault::Login), "{program}");
         }
         assert_eq!(fault("my-tool", "usage limit reached", &at(NOW)), None, "a program whose words nobody knows");

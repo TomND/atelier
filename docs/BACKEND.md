@@ -564,7 +564,7 @@ an argument or an instruction.
 | `ServiceMsg::Works` | `Msg::Answer {request, ok, message}` to that window (only with `CAP_WORKS`) | is not sent |
 | `ServiceMsg::Bus` (`bus::Snapshot`) | `sources`: one `SourceSummary` for each source of the routed canvas, with its open questions (`asks`); an empty list: this service can connect one; absent: an older service, or a canvas without an id | ignores it |
 | `Request` / `Response` | `SourceTickets` (the newest 100 open and every linked ticket, without text and comments), `SourceTicket` (one whole; `words` is the digest that `take_text` and `keep_text` send back). Both read the store: looking causes no call to the source | answers "does not support this request (update it)" |
-| `Todo` | `origin` (source, ticket, its lasting id `uid`, the state both sides had, `offered`, `missing`, `not_sent`, `new_text`, `same_id`), `requested_by` (`via`: who handed the words over; `account`: the exact id of the sender's account, only from the intake and not from an agent), `suggestion` | leaves them out |
+| `Todo` | `origin` (source, ticket, its lasting id `uid`, the state both sides had, `offered`, `missing`, `not_sent`, `new_text`, `same_id`), `requested_by` (`via`: who handed the words over; `account`: the exact id of the sender's account, only from the intake and not from an agent; `by_rule`: a factory file accepted it), `suggestion` | leaves them out |
 | bus inbox | `{"type": "canvas.intake", "data": {"source", "id", "person", "account", "link", "text", "request"}}` (`atelier intake add`), answered in `<home>/bus/answers/`. Only these fields are read | an ordinary event nobody subscribes to |
 
 **The store** is `<home>/canvas-agents/<canvas id>/sources/`: `config.json`
@@ -644,6 +644,21 @@ it over (the session, or "a program on this computer"), and a session's message
 is that agent's proposal, not the chat's. The bus event says who asked and who
 handed it over, not the words. At most 200 of one chat
 wait.
+
+**Accepted at once.** An account in `owners` of a factory's file can have
+`accept: at-once` (`{ id: "81726354", accept: at-once }`). The service reads the
+approved version of the file of each factory of the canvas for each such message
+(`works::at_once`; what it cannot read accepts nothing). When the board is one of
+that factory's group, the chat and the account are exactly those, and no session
+handed the message over, the message is added and accepted in one change
+(`TodoBook::accept_by_rule`, which no operation reaches). The history says
+"accepted by the rule of the factory file", the actor is the chat's bot, and
+`requested_by.by_rule` is set. For the Keeper it is then the person's own request
+as long as the file says so: "it is a new feature" is not asked, all other
+questions are. The same id with the same words is that one request, whatever way
+it comes again; a proposal of the same words that came first by another way is
+closed as its duplicate. Other words under a known id, another account, another
+chat or a session stay proposals. At most 200 of one chat are open.
 
 **The sorting agent** is off by default (*Sort*, for each source). It
 suggests a goal and a possible duplicate for a waiting request, and only ids
