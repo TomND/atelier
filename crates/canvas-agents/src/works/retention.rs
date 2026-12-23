@@ -629,6 +629,51 @@ mod tests {
         assert!(!first.exists());
     }
 
+    /// Nothing can delete the folder until the end of what this returns.
+    /// `None`: this user can always do it (root).
+    #[cfg(windows)]
+    fn hold(dir: &Path) -> Option<fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Others may read it, and not delete it.
+        Some(fs::OpenOptions::new().read(true).share_mode(1).open(dir.join(spawn::RESULT)).unwrap())
+    }
+
+    #[cfg(unix)]
+    fn hold(dir: &Path) -> Option<impl Drop> {
+        use std::os::unix::fs::PermissionsExt;
+        struct Held(PathBuf);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+            }
+        }
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let held = Held(dir.to_owned());
+        fs::write(dir.join("root"), "").is_err().then_some(held)
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_deleted_does_not_hold_up_the_others() {
+        let (named, due) = (BTreeSet::new(), real_ms() + 31 * DAY);
+        // All in one call, and one by one as the cleaning does it.
+        for cleaning in [false, true] {
+            let (temp, first) = many(3);
+            let Some(held) = hold(&first) else {
+                println!("skipped: this user can delete everything");
+                return;
+            };
+            if cleaning {
+                clean_all(&temp, &KeepSpec::default(), &named, due, &Pass::default()).unwrap();
+            } else {
+                let paths = [1, 2, 3].map(|n| temp.join("runs").join(format!("r{n}")));
+                assert_eq!(delete(&temp, &paths, &named).unwrap(), 2);
+            }
+            let left: Vec<_> = fs::read_dir(temp.join("runs")).unwrap().map(|one| one.unwrap().file_name()).collect();
+            assert_eq!(left, ["r1"], "cleaning: {cleaning}");
+            drop(held);
+        }
+    }
+
     #[test]
     fn the_later_of_the_file_time_and_the_end_counts() {
         let keep = KeepSpec::default();
