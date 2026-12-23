@@ -156,22 +156,27 @@ pub(crate) fn selected(app: &App, page: &FactoryPage) -> String {
         let first = || reviews.first().map(|n| n.id.clone()).or_else(|| ready.first().map(|r| format!("ready:{}", r.id)));
         return super::chosen(app, page, Screen::Needs).or_else(first).unwrap_or_default();
     }
-    super::chosen(app, page, Screen::Needs).or_else(|| page.needs.first().map(|n| n.id.clone())).or_else(|| page.ready.first().map(|r| format!("ready:{}", r.id))).unwrap_or_default()
+    super::chosen(app, page, Screen::Needs).or_else(|| page.needs.first().map(|n| n.id.clone())).or_else(|| page.ready.first().map(|r| format!("ready:{}", r.id))).or_else(|| (!page.quiet.is_empty()).then(|| super::finished::QUIET.into())).unwrap_or_default()
 }
 
 pub fn head(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let total = page.needs_total.max(page.needs.len() as u32);
     let mut rows = Rows::new(width);
     rows.title(&if total > 0 { format!("Needs you {total}") } else { "Needs you".to_owned() }, vec![Button::new("N next", Action::NextNeed)]);
-    let many = super::finished::buttons(app, page, "");
+    let many = super::finished::buttons(app, page, super::finished::Group::Outside);
     if !many.is_empty() {
         let (reviews, ready) = super::finished::shown(app, page);
+        let filtered = super::finished::filtered(app);
         let words = match reviews.len() + ready.len() {
+            0 if !filtered => String::new(),
+            0 if !super::finished::quiet(app, page).is_empty() => "Finished work that you can see: none fits the filter.".to_owned(),
             0 => "No finished work fits the filter.".to_owned(),
             1 => "1 finished result waits for your verdict.".into(),
             n => format!("{n} finished results wait for your verdict."),
         };
-        rows.text(&words, fg(TEXT));
+        if !words.is_empty() {
+            rows.text(&words, fg(TEXT));
+        }
         super::finished::words(app, page).iter().for_each(|line| rows.text(line, fg(GRAY)));
         rows.buttons(many);
     }
@@ -180,8 +185,7 @@ pub fn head(app: &App, page: &FactoryPage, width: u16) -> Rows {
 
 pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let total = page.needs_total.max(page.needs.len() as u32);
-    if total == 0 && page.ready.is_empty() {
-        let mut rows = Rows::new(width);
+    let nothing = |rows: &mut Rows| {
         if page.todos_unknown {
             rows.text("? What needs you is not fully known: the todo book cannot be read.", bold(ATTENTION));
         } else if page.needs_unknown {
@@ -193,6 +197,10 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
             rows.text("Nothing needs you.", fg(TEXT));
         }
         rows.gap();
+    };
+    if total == 0 && page.ready.is_empty() && page.quiet.is_empty() {
+        let mut rows = Rows::new(width);
+        nothing(&mut rows);
         answered(app, page, &mut rows);
         return rows;
     }
@@ -200,6 +208,9 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let two = width >= NORMAL;
     let left_w = if two { (width * 2 / 5).min(60) } else { width };
     let mut left = Rows::new(left_w);
+    if total == 0 && page.ready.is_empty() {
+        nothing(&mut left);
+    }
     // With a filter only finished work shows, not the questions.
     let filtered = super::finished::filtered(app);
     let (reviews, ready) = super::finished::shown(app, page);
@@ -227,6 +238,7 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
             left.item(Item { detail: String::new(), buttons: Vec::new(), busy: String::new(), right: data::busy(app, &ready.id), ..ready_line(app, ready, true) });
         }
     }
+    quiet(app, page, &mut left);
     let mut right = Rows::new(if two { width - left_w - 2 } else { width });
     if let Some(need) = page.need(&chosen) {
         if let Some(list) = page.list_of(&chosen) {
@@ -234,7 +246,7 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
             right.item(Item { id: need.id.clone(), text: format!("One of {} equal questions", list.lines.len() as u32 + list.more), buttons: vec![Button::new("Back to the list", show(Screen::Needs, &list.id))], ..Item::default() });
         }
         if need.lines.is_empty() { detail(app, page, need, &mut right) } else { list(app, page, need, &mut right) }
-    } else if let Some(ready) = page.ready.iter().find(|r| format!("ready:{}", r.id) == chosen) {
+    } else if let Some(ready) = page.ready.iter().chain(&page.quiet).find(|r| format!("ready:{}", r.id) == chosen) {
         right.text("REVIEW", bold(ATTENTION));
         right.whole(&ready.title, bold(TEXT));
         if !ready.try_it.is_empty() {
@@ -244,12 +256,18 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
             right.quote(&ready.said, fg(GRAY));
         }
         proof(&ready.proof, &mut right);
+        if ready.holds_up > 0 {
+            right.text(&format!("Holds up {} step{}", ready.holds_up, if ready.holds_up == 1 { "" } else { "s" }), fg(GRAY));
+        }
         right.gap();
         press(app, &ready.id, verdict(&ready.id, true), &mut right);
         right.text(if ready.undo { "You can undo this." } else { "This cannot be undone." }, fg(MUTED));
         if let Some(goal) = page.goals.iter().find(|g| g.id == ready.goal) {
             right.links(&format!("Goal: {}", clean(&goal.title)), vec![("open", show(Screen::Goals, &goal.id))]);
         }
+    } else if chosen == super::finished::QUIET {
+        right.whole("The worker says that a user sees nothing of these changes. Nobody else said it.", fg(TEXT));
+        right.whole("They wait for your verdict too. Enter opens and closes the list.", fg(MUTED));
     }
     right.gap();
     answered(app, page, &mut right);
@@ -259,6 +277,43 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     left.rule();
     left.append(right);
     left
+}
+
+/// Finished work that no user sees, says the worker: one line until a person
+/// opens it, and one *Good* for all of it.
+fn quiet(app: &App, page: &FactoryPage, rows: &mut Rows) {
+    use super::finished::{self, Group, QUIET};
+    let shown = finished::quiet(app, page);
+    if shown.is_empty() {
+        return;
+    }
+    let all = if finished::filtered(app) { shown.len() as u32 } else { page.quiet_total.max(page.quiet.len() as u32) };
+    let waits = shown.iter().filter(|r| r.holds_up > 0).count();
+    let good = finished::buttons(app, page, Group::Quiet).into_iter().filter(|b| matches!(b.action, Action::GoodAsk(_))).collect();
+    let open = app.works.quiet_open;
+    rows.gap();
+    rows.item(Item {
+        id: QUIET.into(),
+        glyph: if open { "▾" } else { "▸" },
+        tone: Tone::Dim,
+        text: format!("Nothing visible, says the worker {all}"),
+        detail: match waits {
+            0 => String::new(),
+            1 => "1 of them holds up other steps".into(),
+            n => format!("{n} of them hold up other steps"),
+        },
+        buttons: good,
+        open: Some(Action::QuietOpen),
+        ..Item::default()
+    });
+    if open {
+        for ready in &shown {
+            rows.item(Item { detail: String::new(), buttons: Vec::new(), busy: String::new(), tone: Tone::Plain, right: data::busy(app, &ready.id), ..ready_line(app, ready, true) });
+        }
+        if all as usize > shown.len() {
+            rows.text(&format!("and {} more, after these", all as usize - shown.len()), fg(MUTED));
+        }
+    }
 }
 
 /// The buttons, or what became of them.

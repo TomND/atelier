@@ -125,6 +125,8 @@ pub struct State {
     pub(crate) queue: queue::Filter,
     /// Which finished work shows.
     pub(crate) finished: queue::Filter,
+    /// The group of what no user sees is open.
+    pub(crate) quiet_open: bool,
     /// The working view instead of the calm one (this window's, off when it opens).
     pub working: bool,
     /// The selected line of each screen (its id).
@@ -267,8 +269,10 @@ pub enum Action {
     Good(String),
     NotRight(String),
     /// The question before one *Good* for all finished work that shows: the
-    /// notes of a round, or (empty) what is outside the rounds.
-    GoodAsk { round: String },
+    /// ones of one group.
+    GoodAsk(finished::Group),
+    /// Opens or closes the group of what no user sees, says the worker.
+    QuietOpen,
     /// *Good* for these todos of a factory, as they were at that question.
     GoodMany { factory: String, todos: Vec<Seen> },
     /// Which finished work shows: the form, or all again.
@@ -318,7 +322,7 @@ impl Action {
         use Action::*;
         matches!(
             self,
-            Answer { .. } | AnswerLines { .. } | AskBack(_) | NeedNote(_) | Reopen(_) | Propose { .. } | Good(_) | NotRight(_) | GoodAsk { .. } | GoodMany { .. } | EndRound(_) | Undo(_) | Loop { .. } | LoopFeedback(_) | PinTile { .. } | Control(_) | StopNow(_) | Send(_) | Grant { .. } | TakeOver | EndStanding(_) | QueueAsk { .. } | QueueMany { .. } | BudgetAsk(_) | ClaimAsk(_) | DisconnectAsk
+            Answer { .. } | AnswerLines { .. } | AskBack(_) | NeedNote(_) | Reopen(_) | Propose { .. } | Good(_) | NotRight(_) | GoodAsk(_) | GoodMany { .. } | EndRound(_) | Undo(_) | Loop { .. } | LoopFeedback(_) | PinTile { .. } | Control(_) | StopNow(_) | Send(_) | Grant { .. } | TakeOver | EndStanding(_) | QueueAsk { .. } | QueueMany { .. } | BudgetAsk(_) | ClaimAsk(_) | DisconnectAsk
         )
     }
 }
@@ -339,7 +343,7 @@ fn refused(app: &App, action: &Action) -> bool {
         return false;
     }
     match action {
-        Action::Answer { .. } | Action::AnswerLines { .. } | Action::GoodAsk { .. } | Action::GoodMany { .. } | Action::Grant { .. } | Action::TakeOver | Action::Connect(_) | Action::Example { .. } | Action::Loop { act: LoopAct::Up, .. } | Action::Control(ControlAct::EndEmergency) => true,
+        Action::Answer { .. } | Action::AnswerLines { .. } | Action::GoodAsk(_) | Action::GoodMany { .. } | Action::Grant { .. } | Action::TakeOver | Action::Connect(_) | Action::Example { .. } | Action::Loop { act: LoopAct::Up, .. } | Action::Control(ControlAct::EndEmergency) => true,
         // A pause can end from here, a stop cannot.
         Action::Control(ControlAct::Resume) => data::current(app).is_some_and(|page| page.emergency || page.state == RunState::Stopped),
         Action::Send(op) => op.decides(),
@@ -484,10 +488,16 @@ pub fn run(app: &mut App, action: Action) {
                 form(app, forms::Form { rev, ..forms::Form::not_right(&todo, &title) });
             }
         }
-        Action::GoodAsk { round } => {
+        Action::GoodAsk(group) => {
             if ready(app) {
-                finished::ask(app, &round);
+                finished::ask(app, &group);
             }
+        }
+        Action::QuietOpen => {
+            app.works.quiet_open = !app.works.quiet_open;
+            app.works.target = None;
+            app.works.selected.insert(Screen::Needs, finished::QUIET.into());
+            app.works.chosen.insert(Screen::Needs, finished::QUIET.into());
         }
         Action::GoodMany { factory, todos } => finished::send(app, &factory, todos),
         Action::FinishedFilter { clear: true } => filter_finished(app, queue::Filter::default()),
@@ -580,7 +590,7 @@ pub fn run(app: &mut App, action: Action) {
 /// A line of a screen's list, whose detail stands beside it.
 fn is_listed(page: &FactoryPage, screen: Screen, id: &str) -> bool {
     match screen {
-        Screen::Needs => page.need(id).is_some() || page.answered.iter().any(|a| id.strip_prefix("answered:") == Some(&a.id)) || page.ready.iter().any(|r| id.strip_prefix("ready:") == Some(&r.id)),
+        Screen::Needs => page.need(id).is_some() || page.answered.iter().any(|a| id.strip_prefix("answered:") == Some(&a.id)) || id == finished::QUIET && !page.quiet.is_empty() || page.ready.iter().chain(&page.quiet).any(|r| id.strip_prefix("ready:") == Some(&r.id)),
         Screen::Goals => page.goals.iter().any(|g| g.id == id),
         Screen::Loops => page.loops.iter().any(|l| l.id == id),
         _ => false,
@@ -648,13 +658,13 @@ fn filter_finished(app: &mut App, filter: queue::Filter) {
 /// The title of finished work (a todo).
 fn title_of(page: &FactoryPage, todo: &str) -> String {
     let note = page.rounds.iter().flat_map(|r| &r.notes).find(|n| n.todo == todo).map(|n| &n.words);
-    note.or_else(|| page.ready.iter().find(|r| r.id == todo).map(|r| &r.title)).or_else(|| page.needs.iter().find(|n| n.todo == todo).map(|n| &n.title)).cloned().unwrap_or_default()
+    note.or_else(|| page.ready.iter().chain(&page.quiet).find(|r| r.id == todo).map(|r| &r.title)).or_else(|| page.needs.iter().find(|n| n.todo == todo).map(|n| &n.title)).cloned().unwrap_or_default()
 }
 
 /// The todo as this page shows it: a verdict is for that, not for a later one.
 pub(crate) fn rev_of(page: &FactoryPage, todo: &str) -> Option<u64> {
     let note = page.rounds.iter().flat_map(|r| &r.notes).find(|n| n.todo == todo).map(|n| n.rev);
-    let ready = || page.ready.iter().find(|r| r.id == todo).map(|r| r.rev);
+    let ready = || page.ready.iter().chain(&page.quiet).find(|r| r.id == todo).map(|r| r.rev);
     let need = || page.needs.iter().find(|n| n.todo == todo && n.kind == canvas_model::works::NeedKind::Review).map(|n| n.rev);
     note.or_else(ready).or_else(need).filter(|rev| *rev > 0)
 }
@@ -746,6 +756,7 @@ pub fn open(app: &mut App, target: NavTarget) {
                 app.works.scroll.clear();
                 app.works.queue = queue::Filter::default();
                 app.works.finished = queue::Filter::default();
+                app.works.quiet_open = false;
                 let before = data::current(app).map(|f| f.id.clone()).unwrap_or_default();
                 if before != factory {
                     let draft = app.works.drafts.remove(&factory).unwrap_or_default();

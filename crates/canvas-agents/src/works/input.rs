@@ -95,6 +95,9 @@ pub struct PageInput {
     pub queue: Vec<String>,
     /// `FactoryPage::held`, whole.
     pub held: Vec<HeldView>,
+    /// Steps whose worker says that a user sees nothing of the change, and
+    /// whose checker, if there is one, does not say another thing.
+    pub unseen: BTreeSet<String>,
 }
 
 /// A look of the Keeper older than this is not "now".
@@ -248,6 +251,7 @@ impl PageInput {
             lists,
             queue: engine.map(Seen::queue).unwrap_or_default(),
             held: engine.map(Seen::held).unwrap_or_default(),
+            unseen: BTreeSet::new(),
         }
     }
 }
@@ -967,6 +971,7 @@ mod tests {
             lists,
             queue,
             held,
+            unseen,
         } = input;
         let HealthView { links, repairs, budgets, guards, kept_places } = health;
         [
@@ -1006,6 +1011,7 @@ mod tests {
             ("standing", !standing.is_empty()),
             ("queue", !queue.is_empty()),
             ("held", !held.is_empty()),
+            ("unseen", !unseen.is_empty()),
             ("resources", !resources.is_empty()),
             ("goals_limit", *goals_limit > 0),
             ("permits", !permits.is_empty()),

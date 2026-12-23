@@ -101,7 +101,7 @@ fn notes(app: &App, page: &FactoryPage, round: &RoundView, rows: &mut Rows) {
             if of.is_empty() {
                 rows.text("none that fits the filter", fg(MUTED));
             }
-            let many = finished::buttons(app, page, &round.id);
+            let many = finished::buttons(app, page, finished::Group::Round(round.id.clone()));
             if !many.is_empty() {
                 rows.buttons(many);
             }
@@ -191,7 +191,7 @@ pub(crate) fn ready_todo(app: &App) -> Option<String> {
         Screen::Needs => {
             let id = needs::selected(app, page);
             let review = page.needs.iter().find(|n| n.id == id && n.kind == canvas_model::works::NeedKind::Review).map(|n| n.todo.clone());
-            review.or_else(|| page.ready.iter().find(|r| format!("ready:{}", r.id) == id).map(|r| r.id.clone()))
+            review.or_else(|| page.ready.iter().chain(&page.quiet).find(|r| format!("ready:{}", r.id) == id).map(|r| r.id.clone()))
         }
         _ => None,
     }

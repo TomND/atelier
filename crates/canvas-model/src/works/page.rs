@@ -60,7 +60,7 @@ data! {
         pub todos_unknown: bool,
         /// The open rounds, newest first (2).
         pub rounds: Vec<RoundView>,
-        /// Finished work outside a round (20).
+        /// Finished work outside a round (50).
         pub ready: Vec<ReadyView>,
         pub ready_total: u32,
         /// What waits for the person (50).
@@ -124,6 +124,10 @@ data! {
         /// most first (50; the last one has all other reasons).
         pub held: Vec<HeldView>,
         pub held_total: u32,
+        /// Finished work where the worker says that a user sees nothing of it
+        /// (50). It is not in `ready` and not in `needs`, nor in their totals.
+        pub quiet: Vec<ReadyView>,
+        pub quiet_total: u32,
     }
 
     pub struct HeldView {
@@ -218,6 +222,8 @@ data! {
         /// What the agents said about it, a line each.
         pub said: String,
         pub proof: Vec<ProofView>,
+        /// So many steps wait for it.
+        pub holds_up: u32,
     }
 
     /// What shows a result.
