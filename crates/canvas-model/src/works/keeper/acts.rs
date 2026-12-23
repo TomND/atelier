@@ -14,6 +14,8 @@ use super::{KEEPER_KEYS, is_person, live, queue};
 
 /// So long the owner is not asked for a place that a run can find.
 const PLACE_WAIT_MS: u64 = 15 * super::MIN;
+/// Why a yes does not count any more ([`queue::ItemRec::changed`]).
+pub(super) const OLDER_ANSWER: &str = "an older question about it was answered too";
 
 impl Core<'_> {
     pub fn acts(&mut self) {
@@ -297,8 +299,14 @@ impl Core<'_> {
                 }
                 continue;
             }
-            if let Some(rec) = self.s.items.get_mut(&ask.new.todo) {
-                rec.yes = None;
+            let used = self.yes_used(&ask.new.todo);
+            if let Some(rec) = self.s.items.get_mut(&ask.new.todo)
+                && rec.yes.take().is_some()
+                && !known
+                && !used
+            {
+                // The next question says why the yes to this one is not enough.
+                rec.changed = OLDER_ANSWER.into();
             }
             // "Not now" is too late for work that is finished: its own
             // question ("is this right?") waits for the person.

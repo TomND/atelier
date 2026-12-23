@@ -1668,6 +1668,27 @@ fn a_yes_that_was_taken_back_stays_so_when_the_state_that_knew_it_is_lost() {
 }
 
 #[test]
+fn a_question_after_an_answer_to_an_older_one_says_why_it_comes() {
+    let thing = |head: &str| Thing { pulls: [("octo/paint#2".to_owned(), head.to_owned())].into(), target: "main".into(), ..Thing::default() };
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.publishes = true;
+    s.item("A").thing = thing("c1");
+    s.wait(MIN);
+    s.item("A").thing = thing("c2");
+    s.wait(MIN);
+    assert_eq!((s.facts.asks.list.len(), s.asks()), (2, vec!["Start this? A".to_owned()]));
+    // The person answers both before the older one is withdrawn.
+    s.facts.asks.list[0].withdrawn = false;
+    let old = s.facts.asks.list[0].clone();
+    s.facts.asks.answer(&old.id, old.rev, super::sim::place(&old.new, Some(0)), "", &Actor::human(), s.clock.wall_ms).unwrap();
+    s.answer(Some(0), "");
+    s.wait(MIN);
+    assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
+    let reason = &s.facts.asks.list.last().unwrap().new.reason;
+    assert!(reason.starts_with(&format!("You said yes before. Since then: {}. ", super::acts::OLDER_ANSWER)), "{reason}");
+}
+
+#[test]
 fn an_answer_is_only_for_what_its_question_was_about() {
     let thing = |head: &str| Thing { pulls: [("octo/paint#2".to_owned(), head.to_owned())].into(), target: "main".into(), ..Thing::default() };
     // (what was known when it was asked, and what is there when the answer is

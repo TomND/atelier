@@ -399,7 +399,7 @@ impl<'a> Core<'a> {
     }
 
     /// A run began with the yes that the step has: what it opens now is its own.
-    fn yes_used(&self, item: &str) -> bool {
+    pub(super) fn yes_used(&self, item: &str) -> bool {
         let Some(rec) = self.s.items.get(item).filter(|rec| rec.yes.is_some()) else { return false };
         // One that is proven not to have run gave the yes back, and with it
         // another key.
