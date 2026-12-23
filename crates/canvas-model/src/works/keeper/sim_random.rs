@@ -1356,7 +1356,7 @@ impl World {
                 assert_eq!(*first, what, "{} says two things", effect.key);
             }
         }
-        assert!(state.outbox.len() < 200 && state.runs.len() <= 100 && state.asked.len() < 100);
+        assert!(state.outbox.len() < 200 && state.runs.len() <= 150 && state.asked.len() < 100);
     }
 
     /// How often the person is asked, and what "later" means.

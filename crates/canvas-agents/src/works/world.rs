@@ -469,6 +469,11 @@ impl World {
         serde_json::to_string(&shown_todos(&book.todos)).map_err(|e| e.to_string())
     }
 
+    /// With those that are done, or were taken back.
+    pub(super) fn all_todos(&self) -> Result<String, String> {
+        serde_json::to_string(&self.outside.book()?.todos).map_err(|e| e.to_string())
+    }
+
     /// The answers to the lines that the person saw, in one change of the
     /// file. What is refused stays open, and is said with its title.
     fn answer_lines(&self, lines: &[LineAnswer], by: &Actor, now_ms: u64) -> Result<String, String> {

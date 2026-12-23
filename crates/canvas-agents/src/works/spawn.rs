@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use canvas_model::works::keeper::budget;
 use canvas_model::works::keeper::spec::{Priority, Program};
 use canvas_model::works::keeper::state::{Beat, Outcome, Role, RunFact};
-use canvas_model::works::keeper::talk::Report;
+use canvas_model::works::keeper::talk::{Report, Word};
 use canvas_model::works::keeper::Clock;
 use canvas_sys::process;
 use canvas_sys::spawn::{BREAKAWAY, CommandExt, DETACHED, NO_WINDOW};
@@ -43,6 +43,9 @@ pub const RESULT: &str = "result.json";
 /// before the worker starts and goes after the result, so a run whose claim or
 /// folder somebody deletes is still known, and no second worker starts.
 pub const LIVE: &str = "live";
+
+/// The run made something through Atelier: a todo, a question, a note, a message.
+const MADE: &str = "made";
 
 /// The flag of a run whose check did not say anything.
 pub const NO_CHECK: &str = "the check did not run";
@@ -94,6 +97,9 @@ pub struct RunSpec {
     /// What the runner looks at before it takes a run that acts outside.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last: Option<super::last::LastLook>,
+    /// The program of a loop: no agent runs in it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub plain_loop: bool,
 }
 
 /// `claim`: who has the run.
@@ -162,6 +168,9 @@ pub struct RunResult {
     pub role: Role,
     #[serde(default)]
     pub program: String,
+    /// [`RunSpec::plain_loop`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plain_loop: bool,
 }
 
 /// The runner that has a run.
@@ -495,6 +504,26 @@ fn report(dir: &Path, role: Role) -> io::Result<Option<Report>> {
     Ok(canvas_model::works::keeper::talk::report(role, Some(&String::from_utf8_lossy(&text))).ok())
 }
 
+/// Before a command of Atelier: notes in the folder of the run that it comes
+/// from (`dir`) that it can make something. Only commands that are known to read
+/// do not count.
+pub fn note_made(dir: Option<&Path>, words: &[&str]) {
+    let reads = matches!(words, [] | ["events"] | ["effect", "list"] | ["service", "status"] | ["report" | "pr", "list"] | ["source"] | ["source", "list"] | ["ask", "list" | "show", ..] | ["note", "list" | "path"] | ["todo", "prime" | "boards" | "list" | "show" | "ready" | "export", ..] | ["factory", "check" | "preview" | "list" | "status" | "metrics" | "replay" | "helper" | "commands", ..]);
+    if let Some(dir) = dir.filter(|dir| !reads && dir.join(RUN).is_file()) {
+        let _ = canvas_sys::fs::create_private(&dir.join(MADE));
+    }
+}
+
+/// Whether this ended run is one of the many of a loop with a program that
+/// ended well and led to nothing. What the files do not say for sure is `false`.
+pub(super) fn led_to_nothing(dir: &Path) -> bool {
+    let gone = |name: &str| std::fs::symlink_metadata(dir.join(name)).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+    let good = result_of(dir).is_some_and(|r| r.v == VERSION && r.plain_loop && r.role == Role::Loop && r.outcome == Outcome::Good && r.exit == Some(0) && r.flags.is_some_and(|flags| flags.is_empty()));
+    good && gone(MADE) && (gone(REPORT) || report(dir, Role::Loop).ok().flatten().is_some_and(|r| {
+        matches!(r.result, Word::Nothing | Word::Found | Word::Done | Word::Deferred) && r.steps.is_empty() && r.proof.is_empty() && r.links.is_empty() && r.propose.is_none() && r.files().is_empty() && r.answers().is_empty()
+    }))
+}
+
 /// Makes a run that nobody has claimed impossible. When a runner was faster,
 /// this is [`look`].
 pub fn void(dir: &Path) -> RunFact {
@@ -628,7 +657,20 @@ pub fn standing(dir: &Path) -> io::Result<Standing> {
 /// The runs in the folder of a factory, also those of which only the record is left.
 pub fn all(factory: &Path) -> io::Result<Vec<PathBuf>> {
     let runs = factory.join("runs");
-    let mut found: Vec<PathBuf> = entries(&runs)?.into_iter().filter(|path| path.is_dir()).collect();
+    let mut found = Vec::new();
+    match std::fs::read_dir(&runs) {
+        Ok(all) => {
+            for entry in all {
+                let entry = entry?;
+                // The list says what it is: there can be 10,000 of them.
+                if entry.file_type().map_or(true, |kind| kind.is_dir() || !kind.is_file() && entry.path().is_dir()) {
+                    found.push(entry.path());
+                }
+            }
+        }
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {}
+        Err(e) => return Err(e),
+    }
     found.extend(entries(&factory.join(LIVE))?.iter().filter(|path| path.extension().is_some_and(|e| e == "json")).filter_map(|path| Some(runs.join(path.file_stem()?))));
     found.sort();
     found.dedup();
@@ -815,7 +857,7 @@ mod tests {
         let dir = run_in(&temp);
         prepare(&dir, &RunSpec::default(), "").unwrap();
         claim(&dir, &mine(false)).unwrap();
-        let whole = serde_json::to_vec(&RunResult { v: 1, outcome: Outcome::Good, exit: Some(0), at_ms: 1, tail: "x".into(), flags: Some(vec![]), clean: true, role: Role::default(), program: "claude".into() }).unwrap();
+        let whole = serde_json::to_vec(&RunResult { v: 1, outcome: Outcome::Good, exit: Some(0), at_ms: 1, tail: "x".into(), flags: Some(vec![]), clean: true, role: Role::default(), program: "claude".into(), plain_loop: false }).unwrap();
         for cut in [0, 1, whole.len() / 2, whole.len() - 1] {
             std::fs::write(dir.join(RESULT), &whole[..cut]).unwrap();
             assert_eq!(look(&dir), RunFact::Live(Beat::default()), "cut at {cut}");

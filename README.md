@@ -1596,9 +1596,11 @@ stop` it does not.
   the oldest good runs go first, then the failed ones. The last 20 finished runs always
   stay, and so does a run that works, or that a question, an open todo or a merge without
   a known result still needs. Against a runaway, a factory never keeps more than 10,000
-  folders of finished runs that nothing needs. It cleans up after each hour that the
-  computer was awake (a sleep in between is fine): 50 folders at a time, and the next 50
-  after 5 minutes. *Health* also shows the load, the free disk and
+  folders of finished runs that nothing needs. A good run of a loop with a program that led
+  to nothing (no todo, question, note or proof) stays only 24 hours, and is none of these 20
+  or 10,000. It cleans up after each hour that the computer was awake (a sleep in between is
+  fine): 50 folders at a time (500 of those quiet runs), and the next ones after 5 minutes.
+  *Health* also shows the load, the free disk and
   the free memory of the computer; `atelier factory metrics` prints numbers for a
   monitoring program, without titles and paths.
 - **Archive**: a step that nobody touched for `limits: { archive_days: 14 }` days

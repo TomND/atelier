@@ -6,8 +6,10 @@
 //! `helpers.json` in the run folder has one JSON object on each line, so two
 //! commands at the same time lose nothing, and half a line is no helper.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use canvas_sys::process;
 use serde::{Deserialize, Serialize};
@@ -144,16 +146,33 @@ pub fn above(pid: u32) -> Vec<(u32, String)> {
 /// program that hides from its runner is not found.
 pub fn run_of(home: &Path, pid: u32) -> Option<String> {
     for factory in spawn::entries(&super::root(home)).ok()?.into_iter().filter(|path| path.is_dir()) {
-        for dir in spawn::all(&factory).unwrap_or_default() {
-            if let Ok(Some(runner)) = spawn::live_runner(&dir)
-                && of_run(&dir, &runner, pid).unwrap_or(false)
-            {
-                return Some(dir.file_name()?.to_string_lossy().into_owned());
+        let mut all = spawn::all(&factory).unwrap_or_default();
+        let live: BTreeSet<PathBuf> = spawn::entries(&factory.join(spawn::LIVE)).unwrap_or_default().into_iter().collect();
+        let mut over = OVER.lock().unwrap_or_else(PoisonError::into_inner).get(&factory).cloned().unwrap_or_default();
+        over.retain(|dir| all.binary_search(dir).is_ok() && !live.contains(&spawn::record_path(dir)));
+        all.retain(|dir| !over.contains(dir));
+        let mut found = None;
+        for dir in all {
+            match spawn::live_runner(&dir) {
+                Ok(Some(runner)) if of_run(&dir, &runner, pid).unwrap_or(false) => {
+                    found = Some(dir.file_name()?.to_string_lossy().into_owned());
+                    break;
+                }
+                Ok(None) if dir.join(spawn::RESULT).is_file() => drop(over.insert(dir)),
+                _ => {}
             }
+        }
+        OVER.lock().unwrap_or_else(PoisonError::into_inner).insert(factory, over);
+        if found.is_some() {
+            return found;
         }
     }
     None
 }
+
+/// By factory, the runs that have a result and no runner any more. Each
+/// connection of a window or a program asks, and there can be 10,000 of them.
+static OVER: Mutex<BTreeMap<PathBuf, BTreeSet<PathBuf>>> = Mutex::new(BTreeMap::new());
 
 /// Whether `pid` is a process of the run: the runner is above it, or the
 /// runner has seen it or one above it.
@@ -216,6 +235,37 @@ mod tests {
         let chain: Vec<u32> = above(child.0.id()).into_iter().map(|(pid, _)| pid).collect();
         assert_eq!(chain[..2], [child.0.id(), std::process::id()]);
         assert!(above(u32::MAX - 1).is_empty());
+    }
+
+    #[test]
+    fn a_run_that_is_over_is_looked_at_one_time() {
+        let (temp, runner) = (Temp::new("over"), Sleeper::new());
+        let dir = run_of(&temp, "r1", runner.0.id(), 1);
+        let me = std::process::id();
+        let claim = |pid: u32| std::fs::write(dir.join(spawn::CLAIM), serde_json::to_vec(&Claim { v: 1, pid, identity: process::identity(pid).unwrap(), ..Claim::default() }).unwrap()).unwrap();
+        claim(runner.0.id());
+        // Its runner lives: it is looked at again, also with a result.
+        std::fs::write(dir.join(spawn::RESULT), r#"{"v":1,"outcome":"good"}"#).unwrap();
+        assert_eq!(super::run_of(&temp, me), None);
+        claim(me);
+        assert_eq!(super::run_of(&temp, me), Some("r1".into()));
+        claim(runner.0.id());
+        drop(runner);
+        // Without a result nobody can say that it is over.
+        std::fs::remove_file(dir.join(spawn::RESULT)).unwrap();
+        assert_eq!(super::run_of(&temp, me), None);
+        claim(me);
+        assert_eq!(super::run_of(&temp, me), Some("r1".into()));
+        std::fs::write(dir.join(spawn::CLAIM), r#"{"v":1,"pid":4000000,"identity":"gone"}"#).unwrap();
+        std::fs::write(dir.join(spawn::RESULT), r#"{"v":1,"outcome":"good"}"#).unwrap();
+        assert_eq!(super::run_of(&temp, me), None);
+        claim(me);
+        assert_eq!(super::run_of(&temp, me), None, "it was over");
+        // A record beside the runs says that it has a runner.
+        let record = spawn::record_path(&dir);
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        std::fs::copy(dir.join(spawn::CLAIM), record).unwrap();
+        assert_eq!(super::run_of(&temp, me), Some("r1".into()));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 // engine.rs: on the second thread (`works-clean` in host::step), after Schedule::due:
-// super::retention::clean(&dir, &keep, &named, now_ms, &pass)
+// super::retention::clean(&dir, &keep, &named, &ever, now_ms, &pass)
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -21,6 +21,11 @@ use super::{helpers, record, spawn, store, tree::Proc};
 const OVER: &str = "over";
 /// So many folders go in one cleaning.
 const LIMIT: usize = 50;
+/// And so many quiet ones beside them: 100 loops of a minute make 500 in five
+/// minutes, and their folders are small.
+const QUIET_LIMIT: usize = 500;
+/// A quiet run is over its time after this, or sooner when the file says so.
+const QUIET: u64 = DAY;
 /// The next cleaning, when more folders are over their time.
 const SOON: u64 = 5 * MIN;
 /// A longer jump forward is a wrong clock, and no sleep.
@@ -52,6 +57,7 @@ struct Known {
     end_ms: u64,
     bytes: u64,
     failed: bool,
+    quiet: bool,
 }
 
 /// The pass works; the next one waits for its end, also after a panic.
@@ -117,6 +123,9 @@ pub struct RunFolder {
     pub alive: bool,
     pub open_proof: bool,
     pub ended_in_both: bool,
+    /// A loop with a program ended well and led to nothing
+    /// ([`spawn::led_to_nothing`]).
+    pub quiet: bool,
 }
 
 impl RunFolder {
@@ -130,31 +139,36 @@ pub fn plan(folders: &[RunFolder], keep: &KeepSpec, now_ms: u64) -> Vec<PathBuf>
     over(folders, keep, now_ms, LIMITS).into_iter().take(LIMIT).map(|f| f.path.clone()).collect()
 }
 
-/// Everything that may go, in its order.
+/// Everything that may go, in its order. A quiet run is not one of those that
+/// are counted: a thousand in a day would push out the others.
 fn over<'a>(folders: &'a [RunFolder], keep: &KeepSpec, now_ms: u64, limits: Limits) -> Vec<&'a RunFolder> {
     if folders.iter().any(|f| f.at_ms > now_ms) {
         return Vec::new();
     }
     let mut bytes: u128 = folders.iter().map(|f| u128::from(f.bytes)).sum();
     // Those that something still names count, and stay.
-    let mut numbers: Vec<u64> = folders.iter().filter(|f| f.ended_in_both && (!f.alive || f.open_proof)).filter_map(|f| Some(run_id(&f.path)?.1)).collect();
+    let mut numbers: Vec<u64> = folders.iter().filter(|f| f.ended_in_both && !f.quiet && (!f.alive || f.open_proof)).filter_map(|f| Some(run_id(&f.path)?.1)).collect();
     numbers.sort_unstable();
     let mut left = numbers.len();
     // By number: a wrong clock does not change which ones are the last.
     let last = numbers.split_off(left.saturating_sub(limits.last));
     // An end that is not yet by this clock: that folder stays, and only that one.
     let mut candidates: Vec<_> = folders.iter().filter(|f| f.ended_in_both && !f.alive && !f.open_proof && f.at_ms != 0 && f.end_ms <= now_ms && run_id(&f.path).is_some_and(|(_, number)| last.binary_search(&number).is_err())).collect();
-    let expired = |f: &RunFolder| now_ms - f.last_ms() >= if f.failed { keep.failed_ms } else { keep.runs_ms };
+    let expired = |f: &RunFolder| now_ms - f.last_ms() >= match f {
+        f if f.failed => keep.failed_ms,
+        f if f.quiet => keep.runs_ms.min(QUIET),
+        _ => keep.runs_ms,
+    };
     // Count expired folders first so they do not cost a newer run too.
-    candidates.sort_by(|a, b| (!expired(a), a.failed, a.last_ms(), &a.path).cmp(&(!expired(b), b.failed, b.last_ms(), &b.path)));
+    candidates.sort_by(|a, b| (!expired(a), !a.quiet, a.failed, a.last_ms(), &a.path).cmp(&(!expired(b), !b.quiet, b.failed, b.last_ms(), &b.path)));
     let mut go = Vec::new();
     for f in candidates {
-        if !expired(f) && bytes <= (u128::from(keep.size_gb) << 30) && left <= limits.most {
-            break;
+        if !expired(f) && bytes <= (u128::from(keep.size_gb) << 30) && (f.quiet || left <= limits.most) {
+            continue;
         }
         go.push(f);
         bytes -= u128::from(f.bytes);
-        left -= 1;
+        left -= usize::from(!f.quiet);
     }
     go
 }
@@ -312,12 +326,12 @@ fn known_folders(factory: &Path, named: &BTreeSet<String>, known: &mut BTreeMap<
         if let Some(old) = known.get(id).filter(|_| ended(&states, id, number)) {
             let open_proof = named.contains(id);
             still.insert(id.to_owned(), *old);
-            found.push(RunFolder { at_ms: old.at_ms, end_ms: old.end_ms, bytes: old.bytes, failed: open_proof || old.failed, alive: open_proof, open_proof, ended_in_both: true, path });
+            found.push(RunFolder { at_ms: old.at_ms, end_ms: old.end_ms, bytes: old.bytes, failed: open_proof || old.failed, alive: open_proof, open_proof, ended_in_both: true, quiet: old.quiet && !open_proof, path });
             continue;
         }
         let Some(one) = look(factory, &states, named, &path) else { continue };
         if one.ended_in_both && !one.alive {
-            still.insert(id.to_owned(), Known { at_ms: one.at_ms, end_ms: one.end_ms, bytes: one.bytes, failed: one.failed });
+            still.insert(id.to_owned(), Known { at_ms: one.at_ms, end_ms: one.end_ms, bytes: one.bytes, failed: one.failed, quiet: one.quiet });
         }
         found.push(one);
     }
@@ -333,7 +347,8 @@ fn look(factory: &Path, states: &[KeeperState; 2], named: &BTreeSet<String>, pat
     let open_proof = named.contains(id);
     let alive = !ended_in_both || open_proof || !quiet(path, factory).unwrap_or(false);
     let failed = alive || failed(states, id, path);
-    Some(RunFolder { path: path.to_owned(), at_ms, end_ms, bytes, failed, alive, open_proof, ended_in_both })
+    let quiet = !failed && spawn::led_to_nothing(path);
+    Some(RunFolder { path: path.to_owned(), at_ms, end_ms, bytes, failed, alive, open_proof, ended_in_both, quiet })
 }
 
 /// How many went. One that cannot go does not hold up the others.
@@ -401,42 +416,46 @@ fn set_aside(factory: &Path, planned: &[PathBuf], named: &BTreeSet<String>) -> i
     fault.filter(|_| gone == 0).map_or(Ok(gone), Err)
 }
 
-pub(super) fn clean(dir: &Path, keep: &KeepSpec, named: &BTreeSet<String>, now_ms: u64, pass: &Pass) -> io::Result<()> {
-    clean_to(dir, keep, named, now_ms, pass, LIMITS)
+/// `named`: runs that something still needs. `ever`: runs that a todo or a
+/// question names, whatever became of it.
+pub(super) fn clean(dir: &Path, keep: &KeepSpec, named: &BTreeSet<String>, ever: &BTreeSet<String>, now_ms: u64, pass: &Pass) -> io::Result<()> {
+    clean_to(dir, keep, [named, ever], now_ms, pass, LIMITS)
 }
 
-fn clean_to(dir: &Path, keep: &KeepSpec, named: &BTreeSet<String>, now_ms: u64, pass: &Pass, limits: Limits) -> io::Result<()> {
+fn clean_to(dir: &Path, keep: &KeepSpec, [named, ever]: [&BTreeSet<String>; 2], now_ms: u64, pass: &Pass, limits: Limits) -> io::Result<()> {
     pass.more.store(false, Ordering::Release);
     let Some(_factory) = pin(dir) else { return Ok(()) };
     let Some(_runs) = pin(&dir.join("runs")) else { return Ok(()) };
     // The rest of a cleaning that was stopped.
     sweep(dir);
     let mut known = pass.known.lock().unwrap_or_else(PoisonError::into_inner);
-    let folders = known_folders(dir, named, &mut known)?;
+    let led = |f: RunFolder| RunFolder { quiet: f.quiet && run_id(&f.path).is_some_and(|(id, _)| !ever.contains(id)), ..f };
+    let folders: Vec<RunFolder> = known_folders(dir, named, &mut known)?.into_iter().map(led).collect();
     let Some(states) = copies(dir) else { return Ok(()) };
     if folders.iter().any(|f| f.at_ms > now_ms) {
         return Ok(());
     }
     record::clean(dir, now_ms, keep.records_ms)?;
     let go = over(&folders, keep, now_ms, limits);
-    let (mut gone, mut tried) = (0, 0);
+    let (mut room, mut more) = ([LIMIT, QUIET_LIMIT], false);
     for f in &go {
-        if gone == LIMIT {
-            break;
+        let room = &mut room[usize::from(f.quiet)];
+        if *room == 0 {
+            more = true;
+            continue;
         }
-        tried += 1;
         // What is remembered of it can be old.
         let id = f.path.file_name().unwrap_or_default().to_string_lossy();
-        if look(dir, &states, named, &f.path).as_ref() != Some(*f) {
+        if look(dir, &states, named, &f.path).map(led).as_ref() != Some(*f) {
             known.remove(&*id);
             continue;
         }
         if delete(dir, std::slice::from_ref(&f.path), named).is_ok_and(|n| n == 1) {
             known.remove(&*id);
-            gone += 1;
+            *room -= 1;
         }
     }
-    pass.more.store(gone == LIMIT && tried < go.len(), Ordering::Release);
+    pass.more.store(more, Ordering::Release);
     Ok(())
 }
 
@@ -454,7 +473,7 @@ mod tests {
     }
 
     fn clean_all(dir: &Path, keep: &KeepSpec, named: &BTreeSet<String>, now_ms: u64, pass: &Pass) -> io::Result<()> {
-        clean_to(dir, keep, named, now_ms, pass, ALL)
+        clean_to(dir, keep, [named, &BTreeSet::new()], now_ms, pass, ALL)
     }
 
     fn run(n: u64) -> RunFolder {
@@ -608,7 +627,7 @@ mod tests {
         assert_eq!(plan(&list, &KeepSpec::default(), 500 * DAY).len(), 2);
         assert!(plan(&list[2..], &KeepSpec::default(), 500 * DAY).is_empty());
         let (temp, first) = many(21);
-        clean(&temp, &KeepSpec::default(), &BTreeSet::new(), real_ms() + 500 * DAY, &Pass::default()).unwrap();
+        clean(&temp, &KeepSpec::default(), &BTreeSet::new(), &BTreeSet::new(), real_ms() + 500 * DAY, &Pass::default()).unwrap();
         assert!(!first.exists());
         assert_eq!(fs::read_dir(temp.join("runs")).unwrap().count(), 20);
     }
@@ -631,7 +650,7 @@ mod tests {
         let named = BTreeSet::from(["r1".to_owned(), "r5".to_owned()]);
         let pass = Pass::default();
         for _ in 0..2 {
-            clean_to(&temp, &KeepSpec::default(), &named, real_ms() + DAY, &pass, Limits { most: 0, last: 0 }).unwrap();
+            clean_to(&temp, &KeepSpec::default(), [&named, &BTreeSet::new()], real_ms() + DAY, &pass, Limits { most: 0, last: 0 }).unwrap();
             let mut left: Vec<_> = fs::read_dir(&runs).unwrap().map(|one| one.unwrap().file_name().into_string().unwrap()).collect();
             left.sort();
             assert_eq!(left, ["r1", "r2", "r5"]);
@@ -641,9 +660,9 @@ mod tests {
         let pass = Pass::default();
         clean_all(&temp, &KeepSpec::default(), &BTreeSet::new(), real_ms() + DAY, &pass).unwrap();
         assert_eq!(pass.known.lock().unwrap().len(), 1);
-        clean_to(&temp, &KeepSpec::default(), &named, real_ms() + 100 * DAY, &pass, Limits { most: 0, last: 0 }).unwrap();
+        clean_to(&temp, &KeepSpec::default(), [&named, &BTreeSet::new()], real_ms() + 100 * DAY, &pass, Limits { most: 0, last: 0 }).unwrap();
         assert!(first.exists());
-        clean_to(&temp, &KeepSpec::default(), &BTreeSet::new(), real_ms() + DAY, &pass, Limits { most: 0, last: 0 }).unwrap();
+        clean_to(&temp, &KeepSpec::default(), [&BTreeSet::new(), &BTreeSet::new()], real_ms() + DAY, &pass, Limits { most: 0, last: 0 }).unwrap();
         assert!(!first.exists());
     }
 
@@ -732,7 +751,7 @@ mod tests {
         // The next cleaning takes the rest, also when no run is over its time;
         // what is not a run stays.
         fs::create_dir(temp.join(OVER).join("mine")).unwrap();
-        clean(&temp, &KeepSpec::default(), &BTreeSet::new(), real_ms() + 1_000, &Pass::default()).unwrap();
+        clean(&temp, &KeepSpec::default(), &BTreeSet::new(), &BTreeSet::new(), real_ms() + 1_000, &Pass::default()).unwrap();
         assert!(!rest.exists() && both[1].exists() && temp.join(OVER).join("mine").exists());
     }
 
@@ -748,6 +767,110 @@ mod tests {
         let (temp, first) = many(1);
         fs::write(first.join(spawn::RESULT), r#"{"v":1,"outcome":"good","exit":0,"flags":[],"clean":true,"at_ms":77}"#).unwrap();
         assert_eq!(folders(&temp, &BTreeSet::new()).unwrap()[0].end_ms, 77);
+    }
+
+    #[test]
+    fn a_quiet_run_goes_after_a_day_and_counts_for_nobody() {
+        let ids = |go: Vec<&RunFolder>| go.into_iter().map(|f| f.path.display().to_string()).collect::<Vec<_>>();
+        let quiet = |n| RunFolder { quiet: true, ..run(n) };
+        let keep = KeepSpec::default();
+        let hour = KeepSpec { runs_ms: HOUR, ..keep };
+        assert!(ids(over(&[quiet(1), run(2)], &keep, 2 * DAY - 1, ALL)).is_empty());
+        // The twenty that stay are others.
+        assert_eq!(ids(over(&[quiet(1), run(2)], &keep, 2 * DAY, LIMITS)), ["r1"]);
+        assert_eq!(ids(over(&[quiet(1)], &hour, DAY + HOUR, ALL)), ["r1"]);
+        assert!(ids(over(&[quiet(1)], &hour, DAY + HOUR - 1, ALL)).is_empty());
+        // One that is named or works stays.
+        assert!(ids(over(&[RunFolder { alive: true, open_proof: true, ..quiet(1) }], &keep, 99 * DAY, ALL)).is_empty());
+        // Many of them push out no other, and are no help against the ceiling.
+        let list = [run(1), run(2), RunFolder { at_ms: 2 * DAY, ..quiet(3) }, RunFolder { at_ms: 2 * DAY, ..quiet(4) }];
+        assert!(ids(over(&list, &keep, 2 * DAY + 1, Limits { most: 2, last: 0 })).is_empty());
+        assert_eq!(ids(over(&list, &keep, 2 * DAY + 1, Limits { most: 1, last: 0 })), ["r1"]);
+        let last: Vec<_> = (1..=20).map(run).chain((21..=60).map(|n| RunFolder { at_ms: 499 * DAY + n, ..quiet(n) })).collect();
+        assert!(ids(over(&last, &keep, 499 * DAY + 100, LIMITS)).is_empty());
+        // Over the size: quiet, good, failed.
+        let list = [RunFolder { failed: true, ..run(1) }, run(2), RunFolder { at_ms: 3 * DAY, ..quiet(3) }].map(|f| RunFolder { bytes: 6 << 30, ..f });
+        assert_eq!(ids(over(&list, &KeepSpec { size_gb: 1, ..keep }, 3 * DAY, ALL)), ["r3", "r2", "r1"]);
+        assert_eq!(ids(over(&list, &KeepSpec { size_gb: 12, ..keep }, 3 * DAY, ALL)), ["r3"]);
+    }
+
+    /// `result.json` of a loop with a program that ended well.
+    const PLAIN: &str = r#"{"v":1,"outcome":"good","exit":0,"flags":[],"clean":true,"role":"loop","plain_loop":true,"at_ms":1}"#;
+
+    #[test]
+    fn only_a_run_that_surely_led_to_nothing_is_quiet() {
+        let (temp, first) = many(1);
+        let quiet = |result: &str, report: Option<&str>| {
+            fs::write(first.join(spawn::RESULT), result).unwrap();
+            let _ = fs::remove_file(first.join(spawn::REPORT));
+            if let Some(text) = report {
+                fs::write(first.join(spawn::REPORT), text).unwrap();
+            }
+            folders(&temp, &BTreeSet::new()).unwrap()[0].quiet
+        };
+        for report in [None, Some(r#"{"result":"nothing","line":"All is dry"}"#), Some(r#"{"result":"found","number":3}"#), Some(r#"{"result":"done","checked":40,"steps":[]}"#), Some(r#"{"result":"deferred","until_ms":5}"#)] {
+            assert!(quiet(PLAIN, report), "{report:?}");
+        }
+        for report in ["", "{", r#"{"result":"failed"}"#, r#"{"result":"blocked"}"#, r#"{"result":"partial"}"#, r#"{"result":"none"}"#, r#"{"result":"found","steps":[{"title":"Paint"}]}"#, r#"{"result":"nothing","proof":[{"kind":"test","target":"a"}]}"#, r#"{"result":"nothing","links":[["a","b"]]}"#, r#"{"result":"done","files":["a.md"]}"#, r#"{"result":"done","answers":[{"question":"q1","text":"Yes"}]}"#] {
+            assert!(!quiet(PLAIN, Some(report)), "{report}");
+        }
+        assert!(!quiet(PLAIN, Some(&format!(r#"{{"result":"nothing","line":"{}"}}"#, "x".repeat(spawn::REPORT_MAX as usize)))));
+        // An older version did not say what ran, an agent ran, or it ended badly.
+        for (from, to) in [(r#","plain_loop":true"#, ""), ("true,\"at_ms\"", "false,\"at_ms\""), ("\"loop\"", "\"maker\""), ("\"exit\":0", "\"exit\":3"), ("\"flags\":[]", "\"flags\":[\"x\"]"), ("\"flags\":[],", ""), ("\"good\"", "{\"failed\":\"x\"}"), ("\"v\":1", "\"v\":2")] {
+            let result = PLAIN.replace(from, to);
+            assert!(result != PLAIN && !quiet(&result, None), "{result}");
+        }
+        assert!(quiet(PLAIN, None));
+        assert!(!folders(&temp, &BTreeSet::from(["r1".to_owned()])).unwrap()[0].quiet);
+        // It made something with a command; one that only reads is nothing.
+        fs::write(first.join(spawn::RUN), "{}").unwrap();
+        for words in [&["todo", "list"][..], &["ask", "show", "q1"], &["note", "path"], &["factory", "status"], &[]] {
+            spawn::note_made(Some(&first), words);
+            assert!(quiet(PLAIN, None), "{words:?}");
+        }
+        spawn::note_made(None, &["todo", "add", "Paint"]);
+        spawn::note_made(Some(&temp), &["todo", "add", "Paint"]);
+        assert_eq!(fs::read_dir(&*temp).unwrap().count(), 3, "no run, no mark");
+        for words in [&["todo", "add", "Paint"][..], &["ask", "Blue?"], &["note", "new"], &["report", "publish"], &["send", "a"], &["factory", "request", "a"], &["later-command"]] {
+            spawn::note_made(Some(&first), words);
+            assert!(!quiet(PLAIN, None), "{words:?}");
+            fs::remove_file(first.join("made")).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_run_that_a_todo_or_a_question_ever_named_is_not_quiet() {
+        let (temp, first) = many(2);
+        let runs = temp.join("runs");
+        for n in [1, 2] {
+            fs::write(runs.join(format!("r{n}")).join(spawn::RESULT), PLAIN).unwrap();
+        }
+        let (keep, none, pass) = (KeepSpec::default(), BTreeSet::new(), Pass::default());
+        let ever = BTreeSet::from(["r1".to_owned()]);
+        // In the first look, and as a run that is remembered.
+        for day in [0, 2, 29] {
+            clean_to(&temp, &keep, [&none, &ever], real_ms() + day * DAY + 1_000, &pass, ALL).unwrap();
+            assert_eq!((first.exists(), runs.join("r2").exists()), (true, day == 0), "day {day}");
+        }
+        clean_to(&temp, &keep, [&none, &ever], real_ms() + 31 * DAY, &pass, ALL).unwrap();
+        assert!(!first.exists());
+    }
+
+    #[test]
+    fn quiet_runs_go_in_larger_portions_and_take_no_place_of_the_others() {
+        let (temp, _) = many(QUIET_LIMIT as u64 + 70);
+        let runs = temp.join("runs");
+        for n in 61..=QUIET_LIMIT + 70 {
+            fs::write(runs.join(format!("r{n}")).join(spawn::RESULT), PLAIN).unwrap();
+        }
+        let pass = Pass::default();
+        let mut left = Vec::new();
+        for more in [true, false, false] {
+            clean_all(&temp, &KeepSpec::default(), &BTreeSet::new(), real_ms() + 31 * DAY, &pass).unwrap();
+            left.push(fs::read_dir(&runs).unwrap().count());
+            assert_eq!(pass.more.load(Ordering::Acquire), more, "{left:?}");
+        }
+        assert_eq!(left, [20, 0, 0]);
     }
 
     /// `cargo test --release -p canvas-agents --lib -- --ignored --nocapture ten_thousand`
@@ -767,6 +890,18 @@ mod tests {
             clean_all(&temp, &KeepSpec::default(), &named, real_ms() + DAY, &pass).unwrap();
             println!("the {name} pass over 10,000 folders: {} ms", begin.elapsed().as_millis());
             assert_eq!(pass.known.lock().unwrap().len(), 10_000);
+        }
+        for n in 1..=1_000 {
+            let dir = temp.join("runs").join(format!("r{n}"));
+            fs::write(dir.join(spawn::RESULT), PLAIN).unwrap();
+            fs::write(dir.join(spawn::REPORT), r#"{"result":"nothing"}"#).unwrap();
+        }
+        let pass = Pass::default();
+        clean_all(&temp, &KeepSpec::default(), &named, real_ms() + 1_000, &pass).unwrap();
+        for name in ["first", "second"] {
+            let begin = std::time::Instant::now();
+            clean_all(&temp, &KeepSpec::default(), &named, real_ms() + 2 * DAY, &pass).unwrap();
+            println!("the {name} pass that deletes {QUIET_LIMIT} quiet runs: {} ms, {} are left", begin.elapsed().as_millis(), fs::read_dir(temp.join("runs")).unwrap().count());
         }
     }
 

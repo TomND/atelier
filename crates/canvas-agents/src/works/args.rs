@@ -215,6 +215,7 @@ pub fn build(ctx: &RunCtx) -> Result<RunSpec, String> {
         };
     } else if let Some(program) = ctx.program {
         (spec.program, spec.args) = program_run(ctx, &program.program)?;
+        spec.plain_loop = ctx.role == Role::Loop;
         spec.cwd = text(ctx.folder)?;
         spec.env.extend(quiet(&[]));
         spec.limit_ms = match program.limit_ms {
@@ -733,7 +734,11 @@ mod tests {
         let run = |words: &[&str]| build(&RunCtx { agent: None, program: Some(&Program { program: words.iter().map(|w| (*w).to_owned()).collect(), limit_ms: 7 }), ..t.ctx() });
         let spec = run(&[&exe, "--in={folder}", "{run}/x", "{title}"]).unwrap();
         assert_eq!(spec.args, [format!("--in={}", t.folder.display()), format!("{}/x", t.dir.display()), "{title}".into()]);
-        assert_eq!((spec.program, spec.limit_ms, spec.cwd), (exe, 7, t.folder.display().to_string()));
+        assert_eq!((spec.program, spec.limit_ms, spec.cwd), (exe.clone(), 7, t.folder.display().to_string()));
+        assert!(!run(&[&exe]).unwrap().plain_loop, "this one is of a step");
+        let exe_loop = Program { program: vec![exe.clone()], limit_ms: 7 };
+        let of_loop = |agent, program| build(&RunCtx { role: Role::Loop, loop_id: Some("look"), item: None, stage: None, agent, program, ..t.ctx() }).unwrap().plain_loop;
+        assert!(of_loop(None, Some(&exe_loop)) && !of_loop(t.ctx().agent, None), "an agent is no program of a loop");
         assert!(run(&["tools/look.cmd"]).unwrap_err().contains("batch"));
         assert!(run(&["../look"]).is_err() && run(&["no-such-program-here"]).is_err() && run(&[]).is_err());
         assert!(Path::new(&run(&["tools/look"]).unwrap().program).starts_with(&t.folder));

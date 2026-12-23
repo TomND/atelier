@@ -8,7 +8,7 @@ use super::planner::PlanWhy;
 use super::queue::{ItemClass, NeedState};
 use super::sim::{Sim, good, push, sim};
 use super::spec::{AlertKind, GuardSpec};
-use super::state::{Act, Action, Engine, KeeperState, Outcome, Phase, Role, RunFact, Stop, What, Why};
+use super::state::{Act, Action, Engine, KeeperState, Outcome, Phase, Role, RunFact, RunRec, Stop, What, Why};
 use super::talk::{Again, PlannedStep, Report, Word};
 use super::{DAY, HOUR, MIN, SECOND};
 
@@ -384,6 +384,23 @@ fn an_interrupted_program_loop_runs_once_more_and_not_three_times() {
     s.play(Outcome::Interrupted);
     assert_eq!(s.active().len(), 0);
     assert_eq!(s.state.loops["look"].results[0].word, LoopWord::Failed);
+}
+
+#[test]
+fn many_runs_of_a_program_loop_push_no_other_run_out_of_the_list() {
+    let mut s = sim();
+    let ended = |role, agent: &str| RunRec { phase: Phase::Ended(Outcome::Good), role, agent: agent.into(), ..RunRec::default() };
+    for n in 1..=3 {
+        s.state.runs.insert(format!("r{n}"), ended(Role::Maker, "w"));
+        s.state.runs.insert(format!("r{}", n + 3), ended(Role::Loop, "w"));
+    }
+    for n in 7..=206 {
+        s.state.runs.insert(format!("r{n}"), ended(Role::Loop, ""));
+    }
+    s.state.next_run = 207;
+    s.tick();
+    let left: Vec<u64> = s.state.runs.keys().filter_map(|id| id[1..].parse().ok()).collect::<std::collections::BTreeSet<u64>>().into_iter().collect();
+    assert_eq!(left, (1..=6).chain(157..=206).collect::<Vec<_>>());
 }
 
 #[test]

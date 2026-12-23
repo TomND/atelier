@@ -236,6 +236,25 @@ fn a_void_run_never_starts() {
     assert_eq!((spawn::look(&dir), t.lines("starts.txt").len()), (RunFact::Void, 0));
 }
 
+#[test]
+fn the_result_of_a_program_loop_says_so_and_a_command_that_makes_something_leaves_its_mark() {
+    let t = Sandbox::new();
+    let dir = t.prepare(json!({}));
+    let mut spec: Value = serde_json::from_slice(&std::fs::read(dir.join("run.json")).unwrap()).unwrap();
+    spec["plain_loop"] = true.into();
+    std::fs::write(dir.join("run.json"), spec.to_string()).unwrap();
+    assert!(std::process::Command::new(EXE).arg("works-run").arg(&dir).status().unwrap().success());
+    assert!(spawn::result_of(&dir).unwrap().plain_loop);
+    let home = t.file("home");
+    let made = |words: &[&str]| {
+        // Whether it can do it here does not matter: it could have.
+        let _ = std::process::Command::new(EXE).args(words).args(["--home", &home]).env("ATELIER_RUN_DIR", &dir).output().unwrap();
+        dir.join("made").is_file()
+    };
+    assert!(!made(&["todo", "list"]));
+    assert!(made(&["ask", "Which blue?"]));
+}
+
 fn family(t: &Sandbox) -> Value {
     json!({"append": t.file("agent.txt"), "child": {"append": t.file("child.txt"), "sleep_ms": 40_000}, "sleep_ms": 40_000})
 }

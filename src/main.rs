@@ -707,7 +707,9 @@ fn real_main() -> Result<()> {
             canvas_agents::vm::lite::Here::Normal => {}
         }
     }
-    match args.command.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+    let words = args.command.iter().map(String::as_str).collect::<Vec<_>>();
+    canvas_agents::works::spawn::note_made(std::env::var_os(canvas_agents::works::args::ENV_RUN_DIR).as_deref().map(Path::new), &words);
+    match words.as_slice() {
         [] => {
             let cwd = args.cwd.clone().map(Ok).unwrap_or_else(std::env::current_dir)?;
             let local_backend = std::sync::Arc::new(canvas_agents::backend::LocalBackend::new(canvas_agents::backend::Ctx::new(&instance)));
