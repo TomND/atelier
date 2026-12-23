@@ -664,6 +664,20 @@ impl Drop for Peak {
     }
 }
 
+/// Where two pages are not the same: how often, and the last new value.
+fn differences(old: &serde_json::Value, new: &serde_json::Value, at: &str, found: &mut BTreeMap<String, (usize, String)>) {
+    use serde_json::Value;
+    match (old, new) {
+        (Value::Object(a), Value::Object(b)) if a.keys().eq(b.keys()) => a.iter().for_each(|(key, one)| differences(one, &b[key], &format!("{at}.{key}"), found)),
+        (Value::Array(a), Value::Array(b)) if a.len() == b.len() => a.iter().zip(b).enumerate().for_each(|(n, (one, two))| differences(one, two, &format!("{at}.{n}"), found)),
+        _ if old != new => {
+            let one = found.entry(at.to_owned()).or_default();
+            *one = (one.0 + 1, new.to_string().chars().take(200).collect());
+        }
+        _ => {}
+    }
+}
+
 /// What can hold the memory of the service: its own files say how large it is.
 fn holds(room: &Room, window: &Window) -> String {
     let read = |path: PathBuf| std::fs::read(path).ok().and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok()).unwrap_or_default();
@@ -831,12 +845,16 @@ fn life(days: usize, hard: bool) {
     }
     let pages = window.pages;
     let quiet = Instant::now() + Duration::from_secs(20);
+    let (mut last, mut changed) = (serde_json::to_value(&window.page).unwrap(), BTreeMap::new());
     while Instant::now() < quiet {
         window.take();
+        let now = serde_json::to_value(&window.page).unwrap();
+        differences(&last, &now, "", &mut changed);
+        last = now;
     }
     // Times alone (when the Keeper looked last) go out once a minute.
     println!("pages in 10 quiet minutes: {}", window.pages - pages);
-    assert!(window.pages - pages <= 11, "{} pages while nothing happened", window.pages - pages);
+    assert!(window.pages - pages <= 11, "{} pages while nothing happened, and in them changed: {changed:#?}", window.pages - pages);
     assert!(window.largest.max(largest) < 256 * 1024, "the largest page has {} bytes", window.largest.max(largest));
 
     // Each step once at each stage; the merges have their own rule.
