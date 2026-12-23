@@ -1309,7 +1309,7 @@ impl World {
         // A line in the log before each use of a standing approval.
         for (id, run) in &new {
             if run.standing.is_some() {
-                assert!(facts.standing.iter().all(|s| Some(&s.id) != run.standing.as_ref() || s.unsaid().is_none()), "{id} starts with an approval that waits for the person");
+                assert!(facts.standing.iter().all(|s| Some(&s.id) != run.standing.as_ref() || s.unsaid().is_none()), "{id} starts with an approval that waits for the person: {:?} {:?}", run.item, facts.standing);
                 assert!(facts.standing.iter().any(|s| s.used.iter().any(|u| u.run == **id)), "{id} uses an approval without a line in the log");
             }
         }
