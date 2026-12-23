@@ -1549,6 +1549,8 @@ const MOST_ACTS: usize = 60;
 /// the exact words of the engine, because the text of the last run stands in
 /// the reason too.
 fn names_a_cause(reason: &str) -> bool {
+    // The offer of "Always" is one paragraph before it.
+    let reason = if reason.starts_with("You said yes to exactly this ") { reason.split_once("\n\n").map_or(reason, |(_, rest)| rest) } else { reason };
     ["Since the last question: ", "You said yes before. Since then: "].iter().any(|cause| reason.starts_with(cause))
         || ["because this step already ran", "because this step can have run already", "so nobody can say if this step ran already. Look before you say yes", "\" needs its own)"].iter().any(|cause| reason.contains(cause))
 }
