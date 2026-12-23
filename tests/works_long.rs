@@ -320,11 +320,13 @@ fn same_proposal(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut T
 }
 
 /// The power fails between the start of a merge and the next save, and the last
-/// state is damaged: the state that is left has the yes and not the run. What
-/// the first run did nobody knows, so a second run needs a second yes.
-fn merge_cut_off(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut Time) {
+/// state is damaged: the state that is left does not know the run, and the yes
+/// is in `asks.json`. With `dies` the worker and its runner end too, as when
+/// the power fails: what it did nobody knows, so a second run needs a second
+/// yes. If not, the worker comes to its end, and there is no second run.
+fn merge_cut_off(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut Time, dies: bool) {
     time.sleep(2 * HOUR);
-    let title = "a request whose merge is cut off";
+    let title = if dies { "a request whose merge is cut off" } else { "a request whose merge is forgotten" };
     let merge = format!("Merge: {title}");
     window.tell("software", title);
     let need = window.need("software", "the question of the merge", |need| start_of(&need.title) == Some(merge.as_str()));
@@ -349,23 +351,29 @@ fn merge_cut_off(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut T
     let (bytes, yes) = before.expect("a state from before the run");
     let first = window.until("the worker of the merge", |_| room.starts().into_iter().find(|start| start.title == merge));
     kill(room);
+    let run = path.with_file_name("runs").join(&first.run);
+    let end = Instant::now() + Duration::from_secs(20);
+    while dies && !spawn::living(&run).is_empty() {
+        assert!(Instant::now() < end, "the worker does not end: {:?}", spawn::living(&run));
+        for one in spawn::living(&run) {
+            process::process_start_ms(one.pid).map(|started| process::kill_started(one.pid, started));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     std::fs::write(store::previous(&path), bytes).unwrap();
     let last = std::fs::read(&path).unwrap();
     std::fs::write(&path, [&last[..last.len() / 2], b"\xff\xfe\x00"].concat()).unwrap();
-    println!("    cut off after the start of {merge:?} as {}; the state that is left has its yes: {yes}, its run: false", first.run);
+    println!("    cut off after the start of {merge:?} as {}; the state that is left has its yes: {yes}, its run: false; the worker lives: {}", first.run, !dies);
     seen.events.insert("damage", usize::MAX - 1);
     *window = room.start(&[]);
+    // The service has seen a worker that lives before it ends its work.
+    window.until("the factories after a restart", |window| (window.page.factories.len() == ALL.len()).then_some(()));
+    std::fs::remove_file(&hold).unwrap();
     let end = Instant::now() + Duration::from_secs(300);
     while !(seen.judged.contains_key(title) && is_idle(window)) {
         assert!(Instant::now() < end, "no end: {}", serde_json::to_string_pretty(&window.page).unwrap());
         work(window, seen);
-        // The first worker never ends its work; the next one does.
-        if hold.exists() && process::process_start_ms(first.pid).is_none() {
-            println!("    the first worker is gone");
-            std::fs::remove_file(&hold).unwrap();
-        }
     }
-    let _ = std::fs::remove_file(&hold);
     one_run_for_a_yes(room, seen);
 }
 
@@ -760,7 +768,9 @@ fn life(days: usize, hard: bool) {
     assert!(twice.is_empty(), "a line was done two times: {twice:?}");
 
     if hard {
-        merge_cut_off(&room, &mut window, &mut seen, &mut time);
+        for dies in [true, false] {
+            merge_cut_off(&room, &mut window, &mut seen, &mut time, dies);
+        }
         rules_while_it_runs(&room, &mut window, &mut seen, &mut time);
     }
     for (name, again) in CORRECTED.iter().filter(|_| hard) {
