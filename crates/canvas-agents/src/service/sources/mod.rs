@@ -886,6 +886,8 @@ pub(super) fn lines(hub: &Hub, now: u64) -> Vec<SourceSummary> {
             None if s.limited_ms > now => (SourceState::Waiting, s.error.clone()),
             None => (s.state, s.error.clone()),
         };
+        // A source that is read well can still refuse a result.
+        let error = if error.is_empty() && state == SourceState::Ok { hub.unsent(id) } else { error };
         SourceSummary {
             id: id.clone(),
             name: s.config.name.clone(),
@@ -1065,10 +1067,11 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     true
 }
 
-/// The routed canvas's sources for the bus snapshot (`None`: it has none).
+/// The routed canvas's sources for the bus snapshot. An empty list says that
+/// this service can connect one; `None` is what an older service says.
 pub(super) fn view(shared: &Shared, routing: &Routing) -> Option<Vec<SourceSummary>> {
     let hub = lock(&shared.sources);
-    (hub.canvas == routing.canvas && !hub.sources.is_empty()).then(|| lines(&hub, now_ms()))
+    (hub.canvas == routing.canvas && crate::doc::valid_canvas_id(&hub.canvas)).then(|| lines(&hub, now_ms()))
 }
 
 pub(crate) fn stored_lines(home: &Path, canvas: &str, now: u64) -> Vec<SourceSummary> {

@@ -999,9 +999,14 @@ fn a_limit_or_a_failure_waits_and_then_goes_on() {
     stage.send();
     stage.send();
     assert_eq!(stage.writes(), (1, 2), "one state; the comment waits after its failure");
+    // The source is read well: that a result did not arrive is said all the same.
+    stage.pass();
+    let line = |stage: &Stage| lines(&lock(&stage.hub), stage.now.get()).remove(0);
+    assert_eq!((line(&stage).state, line(&stage).error.as_str()), (SourceState::Ok, "Ticket 1 did not get its result yet: 502. It is tried again."));
     stage.now.set(until + 300_000);
     stage.send();
     assert_eq!((stage.writes(), stage.board.ticket("1").comments.len()), ((1, 3), 1));
+    assert_eq!(line(&stage).error, "");
 }
 
 // ---------- messages of a chat ----------
