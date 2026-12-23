@@ -339,9 +339,21 @@ impl Sim {
     }
 
     pub fn apply(&mut self, key: &str, what: &What) {
-        if !self.facts.done.insert(key.to_owned()) {
+        if self.facts.done.contains(key) {
             return;
         }
+        // The book refuses the whole change for one proof that it cannot take.
+        if let What::Todo(ops) = what {
+            let proofs = ops.iter().flat_map(|op| match op {
+                TodoOp::Done { proof, .. } | TodoOp::Submit { proof, .. } => proof.as_slice(),
+                _ => &[],
+            });
+            if let Some(why) = proofs.filter_map(|proof| crate::todos::check_proof(proof.clone(), &Default::default(), 0).err()).next() {
+                self.facts.refused.insert(key.to_owned(), why);
+                return;
+            }
+        }
+        self.facts.done.insert(key.to_owned());
         let now = self.clock.wall_ms;
         match what {
             What::Todo(ops) => {
