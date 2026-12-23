@@ -15,6 +15,10 @@ use canvas_model::works::keeper::{Clock, DAY, HOUR, MIN};
 
 use super::{helpers, record, spawn, store, tree::Proc};
 
+/// Beside `runs`: a folder moves here in one step before its files go. So
+/// `runs` never has a half-deleted one, whatever stops the service, and nothing
+/// that starts, claims or shows a run finds it.
+const OVER: &str = "over";
 /// So many folders go in one cleaning.
 const LIMIT: usize = 50;
 /// The next cleaning, when more folders are over their time.
@@ -334,18 +338,48 @@ fn look(factory: &Path, states: &[KeeperState; 2], named: &BTreeSet<String>, pat
 
 /// How many went. One that cannot go does not hold up the others.
 fn delete(factory: &Path, planned: &[PathBuf], named: &BTreeSet<String>) -> io::Result<usize> {
-    let runs = factory.join("runs");
+    let gone = set_aside(factory, planned, named);
+    sweep(factory);
+    gone
+}
+
+/// A pinned folder as a parent: a rename of it must not redirect what is done
+/// in it to its replacement.
+#[cfg(target_os = "linux")]
+fn through(pinned: &fs::File, _path: &Path) -> PathBuf {
+    use std::os::fd::AsRawFd;
+    PathBuf::from(format!("/proc/self/fd/{}", pinned.as_raw_fd()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn through(_pinned: &fs::File, path: &Path) -> PathBuf {
+    path.to_owned()
+}
+
+/// Deletes what was moved to [`OVER`]. What cannot go now is tried again by the
+/// next cleaning.
+fn sweep(factory: &Path) {
+    let over = factory.join(OVER);
+    let Some(_factory) = pin(factory) else { return };
+    let Some(pinned) = pin(&over) else { return };
+    let parent = through(&pinned, &over);
+    for entry in fs::read_dir(&parent).into_iter().flatten().flatten() {
+        if run_id(Path::new(&entry.file_name())).is_some() && entry.metadata().is_ok_and(|meta| plain(&meta) && meta.is_dir()) {
+            let _ = fs::remove_dir_all(parent.join(entry.file_name()));
+        }
+    }
+}
+
+/// Moves runs to [`OVER`], and says how many. On Windows a folder with an open
+/// file does not move: it stays whole, and a later cleaning takes it.
+fn set_aside(factory: &Path, planned: &[PathBuf], named: &BTreeSet<String>) -> io::Result<usize> {
+    let (runs, over) = (factory.join("runs"), factory.join(OVER));
     let Some(_factory) = pin(factory) else { return Ok(0) };
-    let Some(_runs) = pin(&runs) else { return Ok(0) };
+    let Some(pinned) = pin(&runs) else { return Ok(0) };
+    canvas_sys::fs::private_dir(&over)?;
+    let Some(aside) = pin(&over) else { return Ok(0) };
+    let (parent, aside) = (through(&pinned, &runs), through(&aside, &over));
     let (mut gone, mut fault) = (0, None);
-    #[cfg(target_os = "linux")]
-    let parent = {
-        use std::os::fd::AsRawFd;
-        // A rename of `runs` must not redirect a deletion to its replacement.
-        PathBuf::from(format!("/proc/self/fd/{}", _runs.as_raw_fd()))
-    };
-    #[cfg(not(target_os = "linux"))]
-    let parent = &runs;
     for path in planned.iter().take(LIMIT) {
         let Some((id, number)) = run_id(path) else { continue };
         // Use only a direct child built from the factory and a numeric run id.
@@ -358,7 +392,7 @@ fn delete(factory: &Path, planned: &[PathBuf], named: &BTreeSet<String>) -> io::
         }
         let Some(states) = copies(factory) else { break };
         if ended(&states, id, number) && directory(&dir) && quiet(&dir, factory).unwrap_or(false) {
-            match fs::remove_dir_all(dir) {
+            match fs::rename(&dir, aside.join(id)) {
                 Ok(()) => gone += 1,
                 Err(e) => fault = Some(e),
             }
@@ -375,6 +409,8 @@ fn clean_to(dir: &Path, keep: &KeepSpec, named: &BTreeSet<String>, now_ms: u64, 
     pass.more.store(false, Ordering::Release);
     let Some(_factory) = pin(dir) else { return Ok(()) };
     let Some(_runs) = pin(&dir.join("runs")) else { return Ok(()) };
+    // The rest of a cleaning that was stopped.
+    sweep(dir);
     let mut known = pass.known.lock().unwrap_or_else(PoisonError::into_inner);
     let folders = known_folders(dir, named, &mut known)?;
     let Some(states) = copies(dir) else { return Ok(()) };
@@ -627,6 +663,77 @@ mod tests {
         assert!(first.exists() && pass.known.lock().unwrap().is_empty());
         clean_all(&temp, &keep, &named, due, &pass).unwrap();
         assert!(!first.exists());
+    }
+
+    /// Nothing can delete the folder until the end of what this returns.
+    /// `None`: this user can always do it (root).
+    #[cfg(windows)]
+    fn hold(dir: &Path) -> Option<fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Others may read it, and not delete it.
+        Some(fs::OpenOptions::new().read(true).share_mode(1).open(dir.join(spawn::RESULT)).unwrap())
+    }
+
+    #[cfg(unix)]
+    fn hold(dir: &Path) -> Option<impl Drop> {
+        use std::os::unix::fs::PermissionsExt;
+        struct Held(PathBuf);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+            }
+        }
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let held = Held(dir.to_owned());
+        fs::write(dir.join("root"), "").is_err().then_some(held)
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_deleted_does_not_hold_up_the_others() {
+        let (named, due) = (BTreeSet::new(), real_ms() + 31 * DAY);
+        // All in one call, and one by one as the cleaning does it.
+        for cleaning in [false, true] {
+            let (temp, first) = many(3);
+            let Some(held) = hold(&first) else {
+                println!("skipped: this user can delete everything");
+                return;
+            };
+            if cleaning {
+                clean_all(&temp, &KeepSpec::default(), &named, due, &Pass::default()).unwrap();
+            } else {
+                let paths = [1, 2, 3].map(|n| temp.join("runs").join(format!("r{n}")));
+                assert_eq!(delete(&temp, &paths, &named).unwrap(), 2);
+            }
+            let left: Vec<_> = fs::read_dir(temp.join("runs")).unwrap().map(|one| one.unwrap().file_name()).collect();
+            assert_eq!(left, ["r1"], "cleaning: {cleaning}");
+            drop(held);
+            // It is still whole, so it goes when nothing holds it any more.
+            assert!(first.join(spawn::CLAIM).is_file() && first.join(spawn::RESULT).is_file(), "cleaning: {cleaning}");
+            clean_all(&temp, &KeepSpec::default(), &named, due, &Pass::default()).unwrap();
+            assert!(!first.exists() && fs::read_dir(temp.join(OVER)).unwrap().count() == 0, "cleaning: {cleaning}");
+        }
+    }
+
+    #[test]
+    fn a_cleaning_that_is_stopped_in_the_middle_leaves_nothing_in_the_runs() {
+        let (temp, first) = many(2);
+        let runs = temp.join("runs");
+        let both = [first.clone(), runs.join("r2")];
+        // The service stops after the move, and then with some files gone.
+        assert_eq!(set_aside(&temp, &both, &BTreeSet::from(["r2".to_owned()])).unwrap(), 1, "a proof names r2: it does not move");
+        assert!(both[1].join(spawn::RESULT).is_file());
+        let rest = temp.join(OVER).join("r1");
+        assert!(!first.exists() && rest.join(spawn::RESULT).is_file());
+        fs::remove_file(rest.join(spawn::CLAIM)).unwrap();
+        // Nobody finds it, and nobody can take it.
+        assert!(folders(&temp, &BTreeSet::new()).unwrap().iter().all(|f| f.path == both[1]));
+        assert!(spawn::entries(&runs).unwrap().iter().all(|path| *path == both[1]));
+        assert!(spawn::claim(&first, &spawn::Claim { v: spawn::VERSION, ..Default::default() }).is_err() && !first.exists());
+        // The next cleaning takes the rest, also when no run is over its time;
+        // what is not a run stays.
+        fs::create_dir(temp.join(OVER).join("mine")).unwrap();
+        clean(&temp, &KeepSpec::default(), &BTreeSet::new(), real_ms() + 1_000, &Pass::default()).unwrap();
+        assert!(!rest.exists() && both[1].exists() && temp.join(OVER).join("mine").exists());
     }
 
     #[test]
