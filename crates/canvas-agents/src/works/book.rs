@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use canvas_model::todos::{Actor, ActorKind, Lane, Level, Made, NewTodo, RelKind, Resolution, Status, Todo, TodoBook, TodoEvent, TodoOp, TodoUpdate, VerdictKind, Via};
 use canvas_model::works::keeper::KEEPER;
 use canvas_model::works::keeper::live::CLEAN_UP;
-use canvas_model::works::keeper::queue::{ItemClass, Judged, NeedState, WorkItem};
+use canvas_model::works::keeper::queue::{ItemClass, Judged, NeedState, ReviewBy, WorkItem};
 use canvas_model::works::keeper::talk::PlannedStep;
 use sha2::{Digest, Sha256};
 
@@ -135,6 +135,14 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, (boards, goals): (&BTreeSet<St
         // The forge says it, not the book.
         thing: Default::default(),
         forge: Default::default(),
+        pulls: if todo.status == Status::InReview { todo.pending_prs() } else { todo.pull_requests().into_iter().map(|(pr, _)| pr).collect() }.iter().map(|pr| pr.short()).collect(),
+        review: if todo.persons_verdict() || todo.status != Status::InReview {
+            ReviewBy::Person
+        } else if todo.pending_prs().is_empty() || todo.closed_pr() {
+            ReviewBy::Nobody
+        } else {
+            ReviewBy::Merge
+        },
         by_agent,
     }
 }

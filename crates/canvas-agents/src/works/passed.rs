@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use canvas_model::prs::{Host, PrRef};
-use canvas_model::todos::TodoBook;
+use canvas_model::todos::{Status, Todo, TodoBook};
 use canvas_model::works::keeper::lanes::{CheckIs, Thing};
 use canvas_model::works::keeper::standing::StandingAction;
 use canvas_model::works::keeper::state::KeeperState;
@@ -32,7 +32,8 @@ pub struct Wanted {
     pub check: String,
     /// The branch.
     pub target: String,
-    /// The step's own, or, when it has none, those of the steps before it.
+    /// The step's own, or, when it has none, those of the steps before it
+    /// ([`before`]).
     pub prs: Vec<PrRef>,
 }
 
@@ -72,10 +73,27 @@ pub fn wanted(state: &KeeperState, book: &TodoBook) -> Vec<Wanted> {
         let step = todo(id).filter(|todo| todo.status.open())?;
         let prs = |todo: &canvas_model::todos::Todo| todo.pull_requests().into_iter().map(|(pr, _)| pr).collect::<Vec<_>>();
         let own = prs(step);
-        let prs = if own.is_empty() { step.blocked_by().filter_map(todo).flat_map(prs).collect() } else { own };
+        let prs = if own.is_empty() { before(book, step).into_iter().flat_map(prs).collect() } else { own };
         (!check.is_empty() || !prs.is_empty()).then(|| Wanted { item: id.clone(), check, target, prs })
     };
     state.items.iter().filter_map(of).collect()
+}
+
+/// The steps before a merge: those that it needs, and, while the pull request of
+/// one of them is open, the steps before that one with an open pull request too.
+fn before<'a>(book: &'a TodoBook, step: &'a Todo) -> Vec<&'a Todo> {
+    let todo = |id: &str| book.todos.iter().find(|todo| todo.id == id);
+    let open = |todo: &Todo| todo.status == Status::InReview && !todo.pending_prs().is_empty();
+    let mut all: Vec<&Todo> = step.blocked_by().filter_map(todo).collect();
+    let mut at = 0;
+    while let Some(one) = all.get(at).copied() {
+        at += 1;
+        if open(one) {
+            let more: Vec<&Todo> = one.blocked_by().filter_map(todo).filter(|todo| open(todo) && !all.iter().any(|known| known.id == todo.id)).collect();
+            all.extend(more);
+        }
+    }
+    all
 }
 
 /// The repositories of the group's folder and of the approved folders. The makers can work in a repository beside the group's
