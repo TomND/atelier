@@ -1216,10 +1216,6 @@ impl World {
             if !is_hard(hint) {
                 continue;
             }
-            // An approval came in between: when it ends, the step asks again.
-            if run.standing.is_some() {
-                self.start_asked.remove(&item.id);
-            }
             let yes = (item.id.clone(), what_it_is(hint, &item.text_hash, self.read.get(&item.id)));
             if self.yes.contains(&yes) {
                 if run.role == Role::Maker && run.standing.is_none() {
@@ -1338,6 +1334,13 @@ impl World {
                 // later: all else of the use of its approval is the same.
                 if let (true, What::StandingLog(old), What::StandingLog(line)) = (self.lossy, &*first, &mut what) {
                     line.at_ms = old.at_ms;
+                }
+                // So does a Planner, and what was closed since then gets no
+                // step any more. The book took the first ones.
+                if let (true, What::Steps { steps: old, .. }, What::Steps { steps, .. }) = (self.lossy, &*first, &mut what)
+                    && steps.iter().all(|step| old.contains(step))
+                {
+                    steps.clone_from(old);
                 }
                 assert_eq!(*first, what, "{} says two things", effect.key);
             }
@@ -1484,6 +1487,12 @@ impl World {
                     }
                     let known = !self.asked_about.insert(what.clone());
                     assert!(!known || because || !is_hard(&state.items[&new.todo].hint), "a second question about one unchanged action: {:?}, {what:?}: {}", new.title, new.reason);
+                }
+                // An approval came in between: when it ends, also before the
+                // start, the step asks again.
+                What::StandingLog(line) if line.outcome.is_none() => {
+                    self.start_asked.remove(&line.item);
+                    self.asked_about.retain(|(item, _)| *item != line.item);
                 }
                 What::Ask(new) if effect.key.starts_with("ask:empty:") => {
                     let Some(item) = item_of(&new.todo) else { continue };
