@@ -1563,6 +1563,15 @@ stop` it does not.
   all these steps, "GitHub cannot be read since …". When somebody merged it by hand into
   the branch that the step names, the step is done, without a question. When somebody
   closed it, there is one question: end the step, or build it again? An earlier yes is over.
+- **A pull request as the result**: such a step is closed only when its pull request is
+  merged. The step that merges it does not wait for that: it starts when the work and its
+  review are over. A step in between, which that merge comes after, starts too, and its
+  worker is told to begin from the branch of the pull request. All other steps wait for
+  the merged code. The merge itself needs the same yes or approval as always.
+- **Work that stands still**: when open work waits only for other waiting work, and no
+  run, answer, time or thing from outside can end that, "What went wrong" says so
+  one time after 10 minutes, with the names: "Work stands still, and nothing here ends
+  that: …". A pause, a hold and the limit of an account are no such case.
 - **A late check**: a merge with a standing approval waits for the check that the
   approval names, at most 60 minutes from the moment that the step is ready. Then, or at
   once when the check failed, there is one question that names the check. When the check

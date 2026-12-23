@@ -66,7 +66,7 @@ pub fn ask_lists(state: &KeeperState, facts: &Facts, clock: &Clock) -> Vec<AskLi
     let works = state.runs.values().any(|r| r.active() && r.item.is_some());
     // Steps that wait for something else than a person.
     let step = |id: &str| facts.items.iter().any(|i| i.id == id && i.level == Level::Step);
-    let other = waits(state, facts, clock).iter().any(|(id, w)| step(id) && !matches!(w, Waits::Step(_) | Waits::BadNeed { .. } | Waits::NeedsAnswer | Waits::Verdict | Waits::Book | Waits::Aside(_) | Waits::Hold(_) | Waits::Steps(_)));
+    let other = waits(state, facts, clock).iter().any(|(id, w)| step(id) && !matches!(w, Waits::Step(_) | Waits::BadNeed { .. } | Waits::NeedsAnswer | Waits::Verdict | Waits::Book | Waits::Merge | Waits::Nobody | Waits::Aside(_) | Waits::Hold(_) | Waits::Steps(_)));
     for list in &mut lists {
         for line in &mut list.lines {
             line.holds = held_by(&facts.items, &line.todo);
@@ -157,6 +157,7 @@ impl<'a> Core<'a> {
         self.unsaid_places();
         self.lost_runs();
         self.things();
+        self.looks();
         self.checks_passed();
         self.by_hand();
         self.storm();
@@ -179,6 +180,7 @@ impl<'a> Core<'a> {
             self.start_planner();
             let waits = self.queue(true);
             self.look(&waits);
+            self.standstill(&waits);
         }
         self.alerts();
         self.brief();
@@ -318,6 +320,8 @@ impl<'a> Core<'a> {
             rec.verdict_ms = said.map_or(rec.verdict_ms, |v| v.ms);
             let not_right = !new && said.is_some_and(|v| !v.good);
             let judged = (not_right && rec.finished.is_some()).then(|| rec.clone());
+            // Good, and still open: its pull request waits for the merge.
+            let good = (!new && item.in_review && said.is_some_and(|v| v.good) && rec.finished.is_some()).then(|| rec.clone());
             if not_right {
                 // It never keeps a yes to a start.
                 rec.yes = None;
@@ -357,6 +361,9 @@ impl<'a> Core<'a> {
                 // An end that is on its way to the todo book does not go there.
                 self.s.outbox.retain(|e| Some(&e.key) != before.finished.as_ref());
                 self.learn_from(&before, item, false);
+            }
+            if let Some(before) = good {
+                self.learn_from(&before, item, true);
             }
             if item.level != Level::Step {
                 continue;
@@ -1020,7 +1027,7 @@ impl<'a> Core<'a> {
         // It waits for a step that waits for the person, also through others.
         let behind = |wait: &Waits| {
             let next = |wait: &&Waits| if let Waits::Step(id) = wait { wait_of.get(id.as_str()).copied() } else { None };
-            std::iter::successors(next(&wait), next).take(20).any(|w| matches!(w, Waits::Verdict | Waits::NeedsAnswer | Waits::Hold(_) | Waits::Aside(_)))
+            std::iter::successors(next(&wait), next).take(20).any(|w| matches!(w, Waits::Verdict | Waits::Merge | Waits::Nobody | Waits::NeedsAnswer | Waits::Hold(_) | Waits::Aside(_)))
         };
         for (id, wait) in waits {
             let limit = facts.file.more.limits.long_wait_ms;
@@ -1033,7 +1040,7 @@ impl<'a> Core<'a> {
             } else if wait.for_a_place() {
                 rec.queued_ms.get_or_insert(self.c.wall_ms);
             }
-            let theirs = matches!(wait, Waits::Running | Waits::Hold(_) | Waits::Aside(_) | Waits::NeedsAnswer | Waits::Verdict | Waits::Book | Waits::Time(_));
+            let theirs = matches!(wait, Waits::Running | Waits::Hold(_) | Waits::Aside(_) | Waits::NeedsAnswer | Waits::Verdict | Waits::Book | Waits::Merge | Waits::Nobody | Waits::Time(_));
             let long = !theirs && !halted && rec.queued_ms.is_some_and(|q| self.c.wall_ms.saturating_sub(q) >= limit);
             super::queue::tell_long_wait(rec, self.c.wall_ms, limit);
             if long {
@@ -1050,7 +1057,7 @@ impl<'a> Core<'a> {
         // What waits for the person. A request with such a step has its plan:
         // the answer is the next thing, and not the Planner. A goal goes on, but
         // one more plan of the same book mostly costs money and finds the same.
-        let theirs: Vec<&WorkItem> = facts.items.iter().filter(|i| matches!(wait_of.get(i.id.as_str()), Some(Waits::Verdict | Waits::NeedsAnswer | Waits::Hold(_) | Waits::Aside(_)))).collect();
+        let theirs: Vec<&WorkItem> = facts.items.iter().filter(|i| matches!(wait_of.get(i.id.as_str()), Some(Waits::Verdict | Waits::Merge | Waits::Nobody | Waits::NeedsAnswer | Waits::Hold(_) | Waits::Aside(_)))).collect();
         let above = |step: &WorkItem, id: &str| std::iter::successors(step.parent.as_deref(), |at| self.item(at)?.parent.as_deref()).take(10).any(|at| at == id);
         let planned = |unit: &WorkItem| unit.level == Level::Request && theirs.iter().any(|step| above(step, &unit.id));
         let units: Vec<&WorkItem> = facts.items.iter().filter(|i| planner::is_unit(i) && self.plannable(i) && !planned(i)).collect();
@@ -1111,7 +1118,7 @@ impl<'a> Core<'a> {
     }
 
     /// The trouble of an alert is still there, and nothing more is to say.
-    fn told(&mut self, fold: &str) {
+    pub fn told(&mut self, fold: &str) {
         self.raised.insert(fold.to_owned());
         let now = self.c.wall_ms;
         if let Some(rec) = self.s.alerts.get_mut(fold) {

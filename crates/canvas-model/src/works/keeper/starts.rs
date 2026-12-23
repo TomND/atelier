@@ -12,7 +12,7 @@ use super::ends::{CHANGED, NO_YES, ONLY_START, WORDS_LIMIT_MS};
 use super::guards::holds;
 use super::lanes::{CheckIs, PullIs, hard_limit, is_act, since_yes, stake_words, stakes, yes_for};
 use super::planner::{self, PlanWhy};
-use super::queue::{Chosen, ItemClass, ItemRec, NeedState, QueueView, Waits, WorkItem, bad_need, chosen, circles, helpers, order, resource_wait};
+use super::queue::{Chosen, ItemClass, ItemRec, NeedState, QueueView, Waits, ReviewBy, WorkItem, bad_need, before_merge, chosen, circles, helpers, order, resource_wait, stands_still};
 use super::resources::{self, Free};
 use super::standing::{Standing, StandingAction, covers, reserve};
 use super::state::{Engine, AskWhy, LoopDue, Phase, Role, RunRec, Stop, What};
@@ -48,6 +48,9 @@ pub const SOME_RUN: &str = "?";
 /// So long (active time) a step waits for the check of its standing approval,
 /// from the moment that it was ready. Then a person is asked.
 pub const LATE_CHECK_MS: u64 = 60 * super::MIN;
+/// So long work waits only for other waiting work before it is told: the book
+/// and the forge need a moment.
+pub const STILL_MS: u64 = 10 * super::MIN;
 
 /// What a person's yes to work that acts outside permits, word for word as in
 /// the documents.
@@ -418,6 +421,7 @@ impl Core<'_> {
             open: facts.items.iter().map(|i| i.id.clone()).collect(),
             made: facts.items.iter().map(|i| i.made_by.clone()).filter(|m| !m.is_empty()).chain(coming).collect(),
             circles: circles(&facts.items, &self.s.items),
+            passes: before_merge(&facts.items, &self.s.items, &self.active().filter_map(|r| r.item.clone()).collect()),
             resources: self.free(self.c.wall_ms),
             guards: file.base.stages.iter().filter_map(|s| Some((s.id.clone(), self.guard_of(&s.id)?))).collect(),
             budgets: BTreeMap::new(),
@@ -857,6 +861,7 @@ impl Core<'_> {
         let (facts, standing) = (self.f, self.standing());
         let works: BTreeSet<String> = self.active().filter_map(|run| run.item.clone()).collect();
         let mut unread = 0;
+        let passes = before_merge(&facts.items, &self.s.items, &works);
         for item in facts.items.iter().filter(|item| item.level == Level::Step && !item.in_review && !works.contains(&item.id)) {
             let Some(rec) = self.s.items.get(&item.id).cloned() else { continue };
             // (After a run of its own it is that run's end.)
@@ -876,6 +881,8 @@ impl Core<'_> {
                     unread += u32::from(self.not_read(item, &rec, &standing).is_some() || check());
                     continue;
                 }
+                // The other steps before it are not ready: their pull requests come later.
+                PullIs::Merged(_) if item.needs.iter().any(|(id, is)| *is != NeedState::Done && !rec.waived.contains(id) && !passes.contains(&(item.id.clone(), id.clone()))) => continue,
                 PullIs::Merged(to) => {
                     let to = if to.is_empty() { &rec.thing.target } else { to };
                     if matches!(&rec.hint.action, Some(StandingAction::MergeAfter { target, .. }) if target == to) {
@@ -908,6 +915,39 @@ impl Core<'_> {
         if self.now.saturating_sub(since) >= LATE_CHECK_MS {
             let at = super::when::slot(i64::from(self.c.offset_min) + (wall / super::MIN) as i64).replace('T', " ");
             self.alert("forge", super::spec::AlertKind::Wrong, format!("GitHub cannot be read since {at}: {unread} steps that merge or publish wait for it"));
+        }
+    }
+
+    /// Work that waits only for other waiting work: nobody would hear of it,
+    /// and nothing ends it. It is told one time, with the names.
+    pub fn standstill(&mut self, waits: &[(String, Waits)]) {
+        if self.halted().is_some() {
+            return;
+        }
+        let still = stands_still(&self.f.items, &self.s.items, waits);
+        self.s.still.retain(|id, _| still.contains_key(id));
+        for id in still.keys() {
+            self.s.still.entry(id.clone()).or_insert((self.now, String::new()));
+        }
+        let told: BTreeSet<String> = self.s.still.values().map(|(_, fold)| fold.clone()).filter(|fold| !fold.is_empty()).collect();
+        for fold in told {
+            self.told(&fold);
+        }
+        let new: Vec<String> = self.s.still.iter().filter(|(_, (since, fold))| fold.is_empty() && self.now.saturating_sub(*since) >= STILL_MS).map(|(id, _)| id.clone()).collect();
+        let Some(first) = new.first() else { return };
+        let fold = format!("still:{first}:{}", self.s.seq);
+        // The steps first: a request only waits for them.
+        let mut lines: Vec<&WorkItem> = new.iter().filter_map(|id| self.item(id)).collect();
+        lines.sort_by_key(|item| item.level != Level::Step);
+        let names = lines.iter().take(4).map(|item| format!("{} \"{}\" waits for {}", item.id, super::cut(&item.title, 40), super::cut(&still[&item.id], 60))).collect::<Vec<_>>().join("; ");
+        let more = if lines.len() > 4 { format!("; and {} more", lines.len() - 4) } else { String::new() };
+        // What they wait for in the end, when that is a pull request.
+        let ends: BTreeSet<&str> = new.iter().flat_map(|id| still[id].split(", ")).collect();
+        let pull = ends.iter().filter_map(|id| self.item(id)).find(|item| item.in_review && item.review == ReviewBy::Merge);
+        let pull = pull.map(|item| format!(". No step can merge the pull request of {}{}", item.id, item.pulls.first().map(|p| format!(" ({})", super::cut(p, 60))).unwrap_or_default())).unwrap_or_default();
+        self.alert(&fold, super::spec::AlertKind::Wrong, format!("Work stands still, and nothing here ends that: {names}{more}{pull}"));
+        for id in new {
+            self.s.still.insert(id, (self.now, fold.clone()));
         }
     }
 
@@ -1015,7 +1055,7 @@ impl Core<'_> {
             _ => String::new(),
         };
         let used = yes.is_some().then(|| spends.clone()).filter(|key| !key.is_empty());
-        let run = self.start(id, RunRec { item: Some(item.id.clone()), role, stage: rec.stage.clone(), agent: with.agent, program: with.program, model: with.model, effort: with.effort, folder: with.folder, limit_ms, uses, care, goal: item.class == ItemClass::Goal, finding: item.class == ItemClass::Finding, standing: approval, yes, spends, resume, again, ..RunRec::default() });
+        let run = self.start(id, RunRec { item: Some(item.id.clone()), role, stage: rec.stage.clone(), agent: with.agent, program: with.program, model: with.model, effort: with.effort, folder: with.folder, limit_ms, uses, care, goal: item.class == ItemClass::Goal, finding: item.class == ItemClass::Finding, on: if spends.is_empty() { Default::default() } else { rec.thing.clone() }, standing: approval, yes, spends, resume, again, ..RunRec::default() });
         if let Some(rec) = self.s.items.get_mut(&item.id) {
             (rec.logged, rec.check_since) = (None, None);
             if let Some(key) = used {

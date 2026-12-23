@@ -531,6 +531,41 @@ fn no_operation_lets_others_touch_the_peoples_list() {
     }
 }
 
+/// "Good" says that the work is right. That is no merge.
+#[test]
+fn good_for_a_step_with_an_open_pull_request_waits_for_the_merge() {
+    let mut start = chain();
+    let step = start.todos.iter().position(|t| t.level == Level::Step && t.status.open()).unwrap();
+    let n = start.todos[step].id.clone();
+    start.todos[step].lane = Some(Lane::Show);
+    start.todos[step].links.push(Link { kind: LinkKind::Pr, target: "https://github.com/octo/paint/pull/5".into(), title: String::new() });
+    start.apply(TodoOp::Submit { id: n.clone(), pr: None, summary: None, proof: Vec::new() }, &bot(), &ctx()).unwrap();
+    let rev = start.todo(&n).unwrap().rev;
+    let one = || TodoOp::Verdict { id: n.clone(), verdict: VerdictKind::Good, comment: None, rev: None };
+    let window = Ctx { via: Via::Window, ..ctx() };
+    // The page and the phone, the terminal and a command, and one for many.
+    let ways = [(one(), window.clone()), (one(), Ctx { via: Via::Command { as_me: true }, ..ctx() }), (TodoOp::GoodMany { todos: vec![Seen { id: n.clone(), rev }] }, window.clone())];
+    for (op, way) in ways {
+        let mut book = start.clone();
+        let applied = book.apply(op.clone(), &you(), &way).unwrap();
+        let todo = book.todo(&n).unwrap();
+        assert_eq!((todo.status, todo.verdict.as_ref().map(|v| v.kind), book.waits_for_verdict(todo)), (Status::InReview, Some(VerdictKind::Good), false), "{op:?}");
+        assert!(applied.events.iter().all(|e| e.kind != "todo.done") && !book.stuck().iter().any(|t| t.id == n));
+        // The merge closes it, as the service says it.
+        let merged = Ctx { via: Via::Service, facts: Facts { merged: ["github.com/octo/paint#5".to_owned()].into(), ..Facts::default() }, ..ctx() };
+        let mut later = book.clone();
+        later.apply(TodoOp::Done { id: n.clone(), note: None, proof: vec![proof("https://github.com/octo/paint/pull/5")] }, &bot(), &merged).unwrap();
+        assert_eq!(later.todo(&n).unwrap().status, Status::Done);
+        // One that was merged before is done at once.
+        let mut known = start.clone();
+        known.apply(op, &you(), &Ctx { facts: merged.facts.clone(), ..way }).unwrap();
+        assert_eq!((known.todo(&n).unwrap().status, known.todo(&n).unwrap().pending_prs().len()), (Status::Done, 0));
+        // And a person can still close it.
+        book.apply(TodoOp::Cancel { id: n.clone(), reason: None, resolution: None }, &you(), &window).unwrap();
+        assert!(book.todo(&n).unwrap().status.closed());
+    }
+}
+
 #[test]
 fn others_still_do_the_work_on_a_request() {
     let mut book = chain();

@@ -10,7 +10,7 @@ use super::budget::{Fault, HoldWhy};
 use super::decide::{decide, waits};
 use super::lanes::LaneHint;
 use super::planner::is_unit;
-use super::queue::{ItemClass, NeedState, WorkItem, order};
+use super::queue::{ItemClass, NeedState, ReviewBy, WorkItem, order};
 use super::spec::{EngineFile, GuardSpec, LoopMore, PoolSpec, ResourceSpec, StageMore, Watch};
 use super::standing::{Standing, StandingAction, grant, propose};
 use super::state::{Act, Action, Beat, Facts, KeeperState, LostRun, Outcome, PersonAct, Role, RunFact, RunRec, Stop, What, Why};
@@ -37,6 +37,9 @@ pub struct Sim {
     made: u32,
     /// The parent of each step that the book ever had.
     pub parents: BTreeMap<String, String>,
+    /// Steps whose proof is a pull request: the book closes them only when it
+    /// is merged ([`Sim::merged`]).
+    pub by_pull: BTreeSet<String>,
 }
 
 /// A run with its id.
@@ -65,7 +68,7 @@ pub fn sim() -> Sim {
     file.more.care_places = 1;
     let facts = Facts { file, approved: true, ..Facts::default() };
     let state = KeeperState { brief_day: "2027-01-15".into(), ..KeeperState::default() };
-    Sim { state, facts, clock: Clock { wall_ms: NOW, mono_ms: 1_000, offset_min: 0 }, effects: Vec::new(), auto: true, killed: Vec::new(), new: Vec::new(), started: BTreeMap::new(), acts: 0, made: 0, parents: BTreeMap::new() }
+    Sim { state, facts, clock: Clock { wall_ms: NOW, mono_ms: 1_000, offset_min: 0 }, effects: Vec::new(), auto: true, killed: Vec::new(), new: Vec::new(), started: BTreeMap::new(), acts: 0, made: 0, parents: BTreeMap::new(), by_pull: BTreeSet::new() }
 }
 
 pub fn good() -> Report {
@@ -209,6 +212,11 @@ impl Sim {
         self.facts.items.iter().any(|i| i.id == id)
     }
 
+    /// The forge merged the pull requests of these finished steps.
+    pub fn merged(&mut self, ids: &[&str]) {
+        self.facts.items.retain(|i| !(i.in_review && ids.contains(&i.id.as_str())));
+    }
+
     /// The states of needs, and how many steps are open.
     fn book(&mut self) {
         let open: BTreeSet<String> = self.facts.items.iter().map(|i| i.id.clone()).collect();
@@ -337,6 +345,10 @@ impl Sim {
             What::Todo(ops) => {
                 for op in ops {
                     match op {
+                        TodoOp::Done { id, .. } if self.by_pull.contains(id) && self.has(id) && !key.starts_with("accepted:") => {
+                            let item = self.item(id);
+                            (item.in_review, item.not_right, item.review, item.pulls) = (true, false, ReviewBy::Merge, vec![format!("octo/paint#{id}")]);
+                        }
                         TodoOp::Done { id, .. } | TodoOp::Cancel { id, .. } => self.facts.items.retain(|i| i.id != *id),
                         TodoOp::Submit { id, .. } if self.has(id) => (self.item(id).in_review, self.item(id).not_right) = (true, false),
                         _ => {}

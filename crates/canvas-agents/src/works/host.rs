@@ -855,7 +855,7 @@ fn same_facts(a: &Facts, b: &Facts) -> bool {
 fn same_state(a: &KeeperState, b: &KeeperState) -> bool {
     equal!(
         KeeperState, a, b,
-        [version owner engine emergency emergency_ended approved items loops due retired budgets resources guards planner live live_last learned failures alerts told_files outbox steps asked heard ask_seen acts goal_turn line loop_had closed brief_day next_run slow spent_seq fast_times mix_starts listed agreed places shown forge_since],
+        [version owner engine emergency emergency_ended approved items loops due retired budgets resources guards planner live live_last learned failures alerts told_files outbox steps asked heard ask_seen acts goal_turn line loop_had closed brief_day next_run slow spent_seq fast_times mix_starts listed agreed places shown forge_since still],
         not [seq active_ms last_mono_ms runs]
     ) && same_map(&a.runs, &b.runs, same_run)
 }
@@ -863,7 +863,7 @@ fn same_state(a: &KeeperState, b: &KeeperState) -> bool {
 fn same_run(a: &RunRec, b: &RunRec) -> bool {
     equal!(
         RunRec, a, b,
-        [phase item loop_id role stage agent program model effort folder limit_ms uses care goal finding started_ms started_active asked_active asked_again standing yes spends kill kill_active resume again whys due seen unknown_since unknown waits_for same],
+        [phase item loop_id role stage agent program model effort folder limit_ms uses care goal finding started_ms started_active asked_active asked_again standing yes spends on kill kill_active resume again whys due seen unknown_since unknown waits_for same],
         not [beat beat_active_ms cpu_from same_since]
     )
 }
