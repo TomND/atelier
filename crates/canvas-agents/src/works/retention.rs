@@ -120,19 +120,50 @@ fn copies(factory: &Path) -> Option<[KeeperState; 2]> {
     Some([read("state.json")?, read("state.json.prev")?])
 }
 
-fn ended(states: &[KeeperState; 2], id: &str) -> Option<bool> {
-    let a = states[0].runs.get(id)?;
-    let b = states[1].runs.get(id)?;
-    if a.active() || a.phase != b.phase || a.started_ms != b.started_ms || a.item != b.item || a.loop_id != b.loop_id {
-        return None;
+// Only ended runs leave the list. A standing approval can reserve a number
+// before its run enters the list, so that number still needs its folder.
+fn ended(states: &[KeeperState; 2], id: &str, number: u64) -> bool {
+    if states.iter().any(|state| number >= state.next_run) {
+        return false;
     }
-    Some(!matches!(a.phase, Phase::Ended(Outcome::Good)))
+    for state in states {
+        if let Some(run) = state.runs.get(id) {
+            if run.active() {
+                return false;
+            }
+        } else if state.items.values().any(|item| item.logged.as_ref().is_some_and(|(_, run, _)| run == id)) {
+            return false;
+        }
+    }
+    match (states[0].runs.get(id), states[1].runs.get(id)) {
+        (Some(a), Some(b)) => a.phase == b.phase && a.started_ms == b.started_ms && a.item == b.item && a.loop_id == b.loop_id,
+        _ => true,
+    }
 }
 
-fn run_id(path: &Path) -> Option<&str> {
+fn failed(states: &[KeeperState; 2], id: &str, path: &Path) -> bool {
+    let mut forgotten = false;
+    for state in states {
+        match state.runs.get(id) {
+            Some(run) if !matches!(run.phase, Phase::Ended(Outcome::Good)) => return true,
+            Some(_) => {}
+            None => forgotten = true,
+        }
+    }
+    // A missing or incomplete result cannot justify the shorter lifetime.
+    forgotten && !spawn::result_of(path).is_some_and(|result| {
+        result.v == spawn::VERSION && result.outcome == Outcome::Good && result.exit == Some(0)
+            && result.flags.is_some_and(|flags| flags.is_empty())
+    })
+}
+
+fn run_id(path: &Path) -> Option<(&str, u64)> {
     let id = path.file_name()?.to_str()?;
     let number = id.strip_prefix('r')?;
-    (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(id)
+    if number.starts_with('0') || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((id, number.parse().ok()?))
 }
 
 // An unreadable entry or a link anywhere protects the whole folder.
@@ -158,7 +189,7 @@ fn measure(dir: &Path) -> Option<(u64, u64)> {
 
 // `spawn::look` can stop processes. Cleanup may only observe them.
 fn quiet(dir: &Path, factory: &Path) -> io::Result<bool> {
-    let Some(id) = run_id(dir) else { return Ok(false) };
+    let Some((id, _)) = run_id(dir) else { return Ok(false) };
     let live = factory.join(spawn::LIVE);
     let missing = |path: &Path| fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
     if !missing(&live) && (!directory(&live) || !missing(&live.join(format!("{id}.json")))) {
@@ -178,15 +209,16 @@ pub fn folders(factory: &Path, named: &BTreeSet<String>) -> io::Result<Vec<RunFo
     let mut found = Vec::new();
     for entry in fs::read_dir(factory.join("runs"))? {
         let path = entry?.path();
-        let Some(id) = run_id(&path) else { continue };
+        let Some((id, number)) = run_id(&path) else { continue };
         if !directory(&path) {
             continue;
         }
         let Some((bytes, at_ms)) = measure(&path) else { continue };
-        let end = ended(&states, id);
+        let ended_in_both = ended(&states, id, number);
         let open_proof = named.contains(id);
-        let alive = end.is_none() || open_proof || !quiet(&path, factory).unwrap_or(false);
-        found.push(RunFolder { path, at_ms, bytes, failed: end.unwrap_or(true), alive, open_proof, ended_in_both: end.is_some() });
+        let alive = !ended_in_both || open_proof || !quiet(&path, factory).unwrap_or(false);
+        let failed = alive || failed(&states, id, &path);
+        found.push(RunFolder { path, at_ms, bytes, failed, alive, open_proof, ended_in_both });
     }
     Ok(found)
 }
@@ -204,7 +236,7 @@ fn delete(factory: &Path, planned: &[PathBuf], named: &BTreeSet<String>) -> io::
     #[cfg(not(target_os = "linux"))]
     let parent = &runs;
     for path in planned.iter().take(LIMIT) {
-        let Some(id) = run_id(path) else { continue };
+        let Some((id, number)) = run_id(path) else { continue };
         // Use only a direct child built from the factory and a numeric run id.
         if runs.join(id) != *path || named.contains(id) {
             continue;
@@ -214,7 +246,7 @@ fn delete(factory: &Path, planned: &[PathBuf], named: &BTreeSet<String>) -> io::
             continue;
         }
         let Some(states) = copies(factory) else { break };
-        if ended(&states, id).is_some() && directory(&dir) && quiet(&dir, factory).unwrap_or(false) {
+        if ended(&states, id, number) && directory(&dir) && quiet(&dir, factory).unwrap_or(false) {
             fs::remove_dir_all(dir)?;
         }
     }
@@ -288,18 +320,109 @@ mod tests {
         assert!(plan(&[run(1), run(100)], &KeepSpec::default(), 99 * DAY).is_empty());
     }
 
-    fn saved() -> (Temp, PathBuf) {
+    fn folder() -> (Temp, PathBuf) {
         let temp = Temp::new("retention");
         let path = temp.join("runs").join("r1");
         fs::create_dir_all(&path).unwrap();
         assert!(spawn::claim(&path, &spawn::Claim { v: spawn::VERSION, void: true, ..Default::default() }).unwrap());
-        let mut state = KeeperState { version: STATE_VERSION, ..KeeperState::default() };
+        (temp, path)
+    }
+
+    fn saved() -> (Temp, PathBuf) {
+        let (temp, path) = folder();
+        let mut state = KeeperState { version: STATE_VERSION, next_run: 2, ..KeeperState::default() };
         state.runs.insert("r1".into(), RunRec { phase: Phase::Ended(Outcome::Stopped), ..RunRec::default() });
         for seq in 1..=2 {
             state.seq = seq;
             store::save(&temp.join("state.json"), &state).unwrap();
         }
         (temp, path)
+    }
+
+    #[test]
+    fn a_run_cleaned_out_of_both_copies_goes_after_runs() {
+        let (temp, path) = forgotten(2);
+        let named = BTreeSet::new();
+        let keep = KeepSpec::default();
+        let list = folders(&temp, &named).unwrap();
+        let due = list[0].at_ms + keep.runs_ms;
+        assert!(list[0].ended_in_both && !list[0].failed);
+        assert!(plan(&list, &keep, due - 1).is_empty());
+        clean(&temp, &keep, &named, due).unwrap();
+        assert!(!path.exists());
+    }
+
+    fn forgotten(previous_next: u64) -> (Temp, PathBuf) {
+        let (temp, path) = folder();
+        let mut state = KeeperState { version: STATE_VERSION, seq: 3, next_run: previous_next, ..KeeperState::default() };
+        store::save(&temp.join("state.json"), &state).unwrap();
+        state.seq += 1;
+        state.next_run = 3;
+        store::save(&temp.join("state.json"), &state).unwrap();
+        fs::write(path.join(spawn::RESULT), r#"{"v":1,"outcome":"good","exit":0,"flags":[],"clean":true,"at_ms":1}"#).unwrap();
+        (temp, path)
+    }
+
+    #[test]
+    fn the_number_must_be_below_next_run_in_the_older_copy() {
+        for next in [0, 1] {
+            let (temp, path) = forgotten(next);
+            let named = BTreeSet::new();
+            let list = folders(&temp, &named).unwrap();
+            assert!(!list[0].ended_in_both);
+            delete(&temp, std::slice::from_ref(&path), &named).unwrap();
+            assert!(path.exists());
+        }
+    }
+
+    #[test]
+    fn the_size_limit_removes_an_old_cleaned_out_run_first() {
+        let (temp, path) = forgotten(2);
+        let named = BTreeSet::new();
+        let mut old = folders(&temp, &named).unwrap().remove(0);
+        old.bytes = 1 << 30;
+        let now = old.at_ms + DAY;
+        let recent = RunFolder { at_ms: now, bytes: 1 << 30, ..run(2) };
+        let keep = KeepSpec { size_gb: 1, ..KeepSpec::default() };
+        let planned = plan(&[recent, old], &keep, now);
+        assert_eq!(planned, std::slice::from_ref(&path));
+        delete(&temp, &planned, &named).unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn an_unlisted_run_with_an_unreadable_result_counts_as_failed() {
+        let (temp, path) = forgotten(2);
+        let keep = KeepSpec::default();
+        for result in ["cut", r#"{"v":1,"outcome":"good","exit":0}"#, r#"{"v":1,"outcome":"stopped"}"#] {
+            fs::write(path.join(spawn::RESULT), result).unwrap();
+            let list = folders(&temp, &BTreeSet::new()).unwrap();
+            assert!(list[0].ended_in_both && list[0].failed);
+            assert!(plan(&list, &keep, list[0].at_ms + keep.runs_ms).is_empty());
+            assert_eq!(plan(&list, &keep, list[0].at_ms + keep.failed_ms), std::slice::from_ref(&path));
+        }
+    }
+
+    #[test]
+    fn a_listed_end_and_a_cleaned_out_end_can_agree() {
+        let (temp, path) = forgotten(2);
+        let mut states = copies(&temp).unwrap();
+        states[1].runs.insert("r1".into(), RunRec { phase: Phase::Ended(Outcome::Good), ..Default::default() });
+        assert!(ended(&states, "r1", 1) && !failed(&states, "r1", &path));
+        states.swap(0, 1);
+        assert!(ended(&states, "r1", 1));
+        states[0].next_run = 1;
+        assert!(!ended(&states, "r1", 1));
+        states[0].next_run = 2;
+        states[1].items.entry("step".into()).or_default().logged = Some(("grant".into(), "r1".into(), "log".into()));
+        assert!(!ended(&states, "r1", 1));
+        states[1].items.clear();
+        states[1].runs.insert("r1".into(), RunRec::default());
+        assert!(!ended(&states, "r1", 1));
+        states[1].runs.get_mut("r1").unwrap().phase = Phase::Ended(Outcome::Stopped);
+        assert!(!ended(&states, "r1", 1));
+        states[0].runs.clear();
+        assert!(ended(&states, "r1", 1) && failed(&states, "r1", &path));
     }
 
     #[test]
