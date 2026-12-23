@@ -423,6 +423,22 @@ pub enum TodoOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         suggestion: Option<Suggestion>,
     },
+    /// *Good* for many finished todos ([`GOOD_MANY`] at most), as one act of a
+    /// person in a window. Each one is judged alone and only as the person saw
+    /// it; the message names those that stay.
+    GoodMany {
+        todos: Vec<Seen>,
+    },
+}
+
+/// So many todos in one [`TodoOp::GoodMany`].
+pub const GOOD_MANY: usize = 500;
+
+/// A todo as somebody saw it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Seen {
+    pub id: String,
+    pub rev: u64,
 }
 
 fn yes() -> bool {
@@ -1114,7 +1130,8 @@ impl TodoBook {
             | TodoOp::NotNow { .. }
             | TodoOp::AddProof { .. }
             | TodoOp::SetDone { .. }
-            | TodoOp::SourceChanged { .. }) => return people::run(self, op, actor, ctx),
+            | TodoOp::SourceChanged { .. }
+            | TodoOp::GoodMany { .. }) => return people::run(self, op, actor, ctx),
             other => self.run_todo(other, actor, ctx, &mut out)?,
         }
         Ok(out)

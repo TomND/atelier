@@ -151,13 +151,30 @@ pub(crate) fn selected(app: &App, page: &FactoryPage) -> String {
     if super::missing(app, page, Screen::Needs) {
         return String::new();
     }
+    if super::finished::filtered(app) {
+        let (reviews, ready) = super::finished::shown(app, page);
+        let first = || reviews.first().map(|n| n.id.clone()).or_else(|| ready.first().map(|r| format!("ready:{}", r.id)));
+        return super::chosen(app, page, Screen::Needs).or_else(first).unwrap_or_default();
+    }
     super::chosen(app, page, Screen::Needs).or_else(|| page.needs.first().map(|n| n.id.clone())).or_else(|| page.ready.first().map(|r| format!("ready:{}", r.id))).unwrap_or_default()
 }
 
-pub fn head(_app: &App, page: &FactoryPage, width: u16) -> Rows {
+pub fn head(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let total = page.needs_total.max(page.needs.len() as u32);
     let mut rows = Rows::new(width);
     rows.title(&if total > 0 { format!("Needs you {total}") } else { "Needs you".to_owned() }, vec![Button::new("N next", Action::NextNeed)]);
+    let many = super::finished::buttons(app, page, "");
+    if !many.is_empty() {
+        let (reviews, ready) = super::finished::shown(app, page);
+        let words = match reviews.len() + ready.len() {
+            0 => "No finished work fits the filter.".to_owned(),
+            1 => "1 finished result waits for your verdict.".into(),
+            n => format!("{n} finished results wait for your verdict."),
+        };
+        rows.text(&words, fg(TEXT));
+        super::finished::words(app, page).iter().for_each(|line| rows.text(line, fg(GRAY)));
+        rows.buttons(many);
+    }
     rows
 }
 
@@ -183,10 +200,14 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let two = width >= NORMAL;
     let left_w = if two { (width * 2 / 5).min(60) } else { width };
     let mut left = Rows::new(left_w);
-    if total > 0 {
-        left.heading_in(Tone::Needs, "QUEUE", Some(total), None);
+    // With a filter only finished work shows, not the questions.
+    let filtered = super::finished::filtered(app);
+    let (reviews, ready) = super::finished::shown(app, page);
+    let needs: Vec<&NeedView> = if filtered { reviews } else { page.needs.iter().collect() };
+    if total > 0 && !(filtered && needs.is_empty()) {
+        left.heading_in(Tone::Needs, "QUEUE", Some(if filtered { needs.len() as u32 } else { total }), None);
     }
-    for need in &page.needs {
+    for need in needs {
         // One line each: the word says what to do, the rest stands beside it.
         let mut own = line(app, need, left_w);
         if let Some(first) = need.lines.first().filter(|_| app.works.selected.get(&Screen::Needs).is_none_or(|on| *on == need.id) && chosen == need.id) {
@@ -196,13 +217,13 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         left.item(Item { id: need.id.clone(), text: format!("{:<8}{}", need.kind.word(), clean(&need.title)), buttons: Vec::new(), busy: String::new(), right: data::busy(app, subject(need)), ..own });
     }
     let unsent = total - page.needs.len() as u32;
-    if unsent > 0 {
+    if unsent > 0 && !filtered {
         left.text(&format!("and {unsent} more, after these"), fg(MUTED));
     }
-    if !page.ready.is_empty() {
+    if !ready.is_empty() {
         left.gap();
-        left.heading("READY FOR YOU", Some(page.ready_total.max(page.ready.len() as u32)), None);
-        for ready in &page.ready {
+        left.heading("READY FOR YOU", Some(if filtered { ready.len() as u32 } else { page.ready_total.max(page.ready.len() as u32) }), None);
+        for ready in ready {
             left.item(Item { detail: String::new(), buttons: Vec::new(), busy: String::new(), right: data::busy(app, &ready.id), ..ready_line(app, ready, true) });
         }
     }
@@ -474,7 +495,11 @@ pub(crate) fn next(app: &mut App) {
         all.iter().position(|n| *n == here)
     });
     match all.get(at.map_or(0, |i| i + 1)) {
-        Some((factory, item)) => app.navigate(Space::Works, NavTarget::Works { factory: factory.clone(), screen: Screen::Needs, item: item.clone() }),
+        Some((factory, item)) => {
+            // The next one can be a question: no filter hides it.
+            app.works.finished = Default::default();
+            app.navigate(Space::Works, NavTarget::Works { factory: factory.clone(), screen: Screen::Needs, item: item.clone() });
+        }
         None if unknown => app.notify("Nothing else that is known needs you. The state of some groups is not known.", false),
         None => app.notify("Nothing else needs you.", false),
     }

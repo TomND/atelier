@@ -912,39 +912,55 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event, now: u6
     log(&shared.instance, &format!("todo {op} from {who}: {}{}", if answer.ok { "" } else { "refused: " }, answer.message.lines().next().unwrap_or_default()));
     events
 }
+/// As [`window_answer`], with only the notice of a refusal.
+#[cfg(test)]
+fn window_op(hub: &mut Hub, home: &Path, routing: &Routing, value: &serde_json::Value, live: Option<BTreeSet<String>>, facts: Facts, now: u64) -> (Option<String>, Vec<Event>) {
+    let (said, events) = window_answer(hub, home, routing, value, live, facts, now);
+    (said.err(), events)
+}
+
+/// What the person must read of a change that was made: which todos a verdict
+/// for many left open. A page shows the rest itself.
+fn to_read(many: bool, message: String) -> String {
+    if many { message } else { String::new() }
+}
+
 /// A window's operation (`{"action": "todos", "op": …}`), applied as you:
-/// the notice for that window when it is refused, and the events to route.
-pub(super) fn window_op(hub: &mut Hub, home: &Path, routing: &Routing, value: &serde_json::Value, live: Option<BTreeSet<String>>, facts: Facts, now: u64) -> (Option<String>, Vec<Event>) {
+/// the answer for that window, and the events to route.
+fn window_answer(hub: &mut Hub, home: &Path, routing: &Routing, value: &serde_json::Value, live: Option<BTreeSet<String>>, facts: Facts, now: u64) -> (Result<String, String>, Vec<Event>) {
     // The Factory space names the canvas of its page; the Tasks space and
     // phones show the book held here, whichever canvas it is of.
     if value["canvas"].as_str().is_some_and(|c| c != routing.canvas) {
-        return (Some("Todo change refused: another window opened another canvas, and the service works with that one now. Nothing was changed.".into()), Vec::new());
+        return (Err("Todo change refused: another window opened another canvas, and the service works with that one now. Nothing was changed.".into()), Vec::new());
     }
     let op = match serde_json::from_value::<TodoOp>(value["op"].clone()) {
         Ok(op) => op,
-        Err(error) => return (Some(format!("Todo change not understood by the service ({error}): restart the service after updating Atelier")), Vec::new()),
+        Err(error) => return (Err(format!("Todo change not understood by the service ({error}): restart the service after updating Atelier")), Vec::new()),
     };
+    let many = matches!(op, TodoOp::GoodMany { .. });
     let outcome = apply(hub, home, routing, op, &Actor::human(), Run { now, live, facts, ..Default::default() });
-    (outcome.result.err().map(|why| format!("Todo change refused: {why}")), outcome.events)
+    (outcome.result.map(|applied| to_read(many, applied.message)).map_err(|why| format!("Todo change refused: {why}")), outcome.events)
 }
 
-/// As [`window_op`], for a window that shows another canvas than the one that
+/// As [`window_answer`], for a window that shows another canvas than the one that
 /// was opened last: its own book gets the change.
-fn window_op_elsewhere(shared: &Shared, routing: &Routing, value: &serde_json::Value, now: u64) -> (Option<String>, Vec<Event>) {
+fn window_op_elsewhere(shared: &Shared, routing: &Routing, value: &serde_json::Value, now: u64) -> (Result<String, String>, Vec<Event>) {
     let op = match serde_json::from_value::<TodoOp>(value["op"].clone()) {
         Ok(op) => op,
-        Err(error) => return (Some(format!("Todo change not understood by the service ({error}): restart the service after updating Atelier")), Vec::new()),
+        Err(error) => return (Err(format!("Todo change not understood by the service ({error}): restart the service after updating Atelier")), Vec::new()),
     };
     let me = Actor::human();
+    let many = matches!(op, TodoOp::GoodMany { .. });
     let op = resolve_groups(routing, op);
     let ctx = Ctx { now, groups: group_names(routing), live: Some(live_sessions(shared, routing)), sessions: session_names(routing), facts: facts_for(shared, routing, Some(&op), false), ..Default::default() };
     let made = with_book(shared, &routing.canvas, |book| {
         let applied = book.apply(op, &me, &ctx)?;
-        Ok(applied.events.iter().map(|event| Event { canvas: routing.canvas.clone(), ..bus_event(book, routing, &me, event, 0) }).collect::<Vec<_>>())
+        let events = applied.events.iter().map(|event| Event { canvas: routing.canvas.clone(), ..bus_event(book, routing, &me, event, 0) }).collect::<Vec<_>>();
+        Ok((to_read(many, applied.message), events))
     });
     match made {
-        Ok(events) => (None, events),
-        Err(why) => (Some(format!("Todo change refused: {why}")), Vec::new()),
+        Ok((said, events)) => (Ok(said), events),
+        Err(why) => (Err(format!("Todo change refused: {why}")), Vec::new()),
     }
 }
 
@@ -964,19 +980,27 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     // Any program of this user can open this connection; an agent is no
     // person: its "Good" would be a verdict on its own work.
     let who = super::who::of(shared, client);
-    let (refused, events) = if who.is_agent() {
+    let many = value["op"]["op"].as_str() == Some("good_many");
+    let (said, events) = if who.is_agent() {
         log(&shared.instance, &format!("todos: refused a change from a window through {}", who.words()));
-        (Some("Todo change refused: only a person does this in a window; an agent uses `atelier todo`. (If you are the person: an agent started this window, so open Atelier yourself.)".to_owned()), Vec::new())
+        (Err("Todo change refused: only a person does this in a window; an agent uses `atelier todo`. (If you are the person: an agent started this window, so open Atelier yourself.)".to_owned()), Vec::new())
+    } else if many && who.sender().0 != crate::works::host::Via::Window {
+        // One press judges many: only a window that is surely the person's.
+        (Err(format!("Todo change refused. {}", crate::works::host::WHERE)), Vec::new())
     } else if asked.is_some() && own.canvas != routing.canvas && value["canvas"].as_str() == Some(own.canvas.as_str()) && crate::doc::valid_canvas_id(&own.canvas) {
         window_op_elsewhere(shared, &own, value, now_ms())
     } else {
         let live = live_sessions(shared, &routing);
         let facts = facts_for(shared, &routing, serde_json::from_value(value["op"].clone()).ok().as_ref(), false);
-        window_op(&mut lock(&shared.todos), &shared.instance.home, &routing, value, Some(live), facts, now_ms())
+        window_answer(&mut lock(&shared.todos), &shared.instance.home, &routing, value, Some(live), facts, now_ms())
+    };
+    let (refused, said) = match said {
+        Ok(said) => (None, said),
+        Err(why) => (Some(why.clone()), why),
     };
     // The Factory page waits for the answer to exactly this change.
     if let Some(request) = asked {
-        let said = canvas_model::works::Msg::Answer { request: request.to_owned(), ok: refused.is_none(), message: refused.clone().unwrap_or_default() };
+        let said = canvas_model::works::Msg::Answer { request: request.to_owned(), ok: refused.is_none(), message: said };
         client.send(ServiceMsg::Works { json: serde_json::to_string(&said).unwrap_or_default() });
         super::works_page::wake(shared);
     }

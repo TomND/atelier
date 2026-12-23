@@ -1331,8 +1331,9 @@ command says so and nothing is made.
 To accept the messages of an account without a click, choose *accept at once* for it
 in the chat's window, or write
 `owners: { NAME: [{ id: "ID", accept: at-once }] }` and approve the file. Money,
-publishing, deletion, rights, rules, changed decisions and large work still ask
-you. The limit: a program on this computer with your rights can pretend to be
+publishing, deletion, rights, rules and changed decisions still ask you. Large
+work asks too, but not a new feature with `features: round`, which stands in the
+round. The limit: a program on this computer with your rights can pretend to be
 this account.
 
 What else you may do from a chat is `may` at the same entry (default: nothing):
@@ -1447,9 +1448,15 @@ stop` it does not.
 - **Answers** go out once. The line shows *sending…*, then *sent ✓*, or says why
   not; the page never sends one again by itself. An answer that cannot be taken
   back asks first.
-- **Tell the factory** (`/`, the last line): a task, a question or a rule. A question is answered by one run that can only read; the answer comes to its line and into the Outbox. A rule is written, word for word and with the date, at the end of the first file in `rules:`.
-- **Tell the factory: what each kind does**: *Do it now* goes before all other work;
-  Tab changes that to *Task*, which waits its turn, *Question* or *Rule*.
+- **Many finished results**: *All of these N are good* accepts what shows in *Needs
+  you* or in a round, after one question with the number and the first titles. A
+  filter (`F`) says which ones show. A result that changed after you saw it stays
+  open, and *Not right* is for one at a time.
+- **Tell the factory** (`/`, the last line): *Do it now* goes before all other work;
+  Tab changes that to *Task*, which waits its turn, *Question* or *Rule*. One run
+  that can only read answers a question; the answer comes to its line and into the
+  Outbox. A rule is written, word for word and with the date, at the end of the
+  first file in `rules:`.
 - **An example**: the page of a group with a folder and no factory
   offers three (*Software*, *Todo bot*, *Notes digest*;
   [examples/factories](examples/factories)). A press and a yes copy its files

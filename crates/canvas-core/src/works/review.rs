@@ -312,6 +312,95 @@ fn a_question_that_takes_choices_only_offers_nothing_else() {
     assert_eq!((sent.len(), sent[0].0["need"].as_str(), sent[0].0["choice"].as_u64()), (1, Some("source:s1:7:open:done"), Some(1)));
 }
 
+/// Two questions, a review and three results; a round with three notes, two ready.
+fn a_full_day() -> FactoryPage {
+    use canvas_model::works::{NoteView, RoundView};
+    let note = |id: &str, state: NoteState| NoteView { id: id.into(), todo: format!("PA-{id}"), rev: 7, words: format!("Words {id}"), state, ..Default::default() };
+    let start = NeedView { title: "Start this?".into(), todo: "PA-90".into(), ..need("ask-start", NeedKind::Decide) };
+    let idea = NeedView { todo: "PA-91".into(), ..need("PA-91", NeedKind::Proposal) };
+    FactoryPage {
+        ready: vec![ready("PA-7"), ready("PA-8"), ReadyView { rev: 0, ..ready("PA-9") }],
+        ready_total: 3,
+        rounds: vec![RoundView { id: "r1".into(), title: "Try it".into(), notes: vec![note("20", NoteState::Ready), note("21", NoteState::InWork), note("22", NoteState::Ready)], total: 3, ..Default::default() }],
+        ..with_needs(vec![start, idea, need("PA-1", NeedKind::Review)])
+    }
+}
+
+#[test]
+fn one_question_accepts_all_finished_work_that_shows() {
+    let (mut app, sent) = shown(vec![a_full_day()]);
+    go(&mut app, Screen::Needs, "");
+    let text = screen(&mut app, 120, 40);
+    // PA-9 has no revision: nobody could tell whether it changed.
+    assert!(text.contains("4 finished results wait for your verdict.") && text.contains("[All of these 3 are good]") && text.contains("[Filter]"), "{text}");
+    run(&mut app, Action::GoodAsk { round: String::new() });
+    let text = screen(&mut app, 120, 40);
+    for part in ["Are these 3 results good?", "PA-1: Title of PA-1", "PA-7: Result PA-7", "PA-8: Result PA-8", "stays open"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains("PA-90:") && !text.contains("PA-91:"), "no question is in it: {text}");
+    key(&mut app, KeyCode::Enter);
+    assert!(ops(&sent).is_empty() && app.modals.is_empty(), "Cancel is selected");
+    run(&mut app, Action::GoodAsk { round: String::new() });
+    screen(&mut app, 120, 40);
+    // One changes and one comes while the person reads: the answer is for what stood there.
+    let mut later = a_full_day();
+    later.ready[0].rev = 2;
+    later.ready.push(ready("PA-10"));
+    receive(&mut app, demo::of(vec![later]));
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    let out = ops(&sent);
+    assert_eq!(out.len(), 1, "one act");
+    assert_eq!(out[0].0, serde_json::json!({ "op": "good_many", "todos": [{ "id": "PA-1", "rev": 1 }, { "id": "PA-7", "rev": 1 }, { "id": "PA-8", "rev": 1 }] }));
+    assert!(screen(&mut app, 120, 40).contains("is on its way"));
+    answer(&mut app, &out[0].1, true, "2 todos are accepted as done.\nNot done, because it changed after you saw it: PA-7.");
+    tick(&mut app);
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("2 todos are accepted as done.") && text.contains("changed after you saw it: PA-7."), "{text}");
+}
+
+#[test]
+fn the_filter_says_which_finished_work_is_good() {
+    let (mut app, sent) = shown(vec![a_full_day()]);
+    go(&mut app, Screen::Needs, "");
+    screen(&mut app, 120, 40);
+    key(&mut app, KeyCode::Char('f'));
+    assert!(screen(&mut app, 120, 40).contains("Filter the finished work"));
+    type_(&mut app, "result");
+    key(&mut app, KeyCode::Enter);
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("words: result") && text.contains("[All of these 2 are good]") && text.contains("[Show all]"), "{text}");
+    assert!(!text.contains("Start this?") && !text.contains("Title of PA-1"), "only finished work that fits: {text}");
+    run(&mut app, Action::GoodAsk { round: String::new() });
+    screen(&mut app, 120, 40);
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(ops(&sent)[0].0["todos"], serde_json::json!([{ "id": "PA-7", "rev": 1 }, { "id": "PA-8", "rev": 1 }]));
+    // The next question shows, whatever the filter was.
+    run(&mut app, Action::NextNeed);
+    assert!(screen(&mut app, 120, 40).contains("Start this?") && app.works.finished == Default::default());
+}
+
+#[test]
+fn the_ready_notes_of_a_round_are_good_with_one_question() {
+    let (mut app, sent) = shown(vec![a_full_day()]);
+    go(&mut app, Screen::Round, "");
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("[All of these 2 are good]") && text.contains("Not right"), "{text}");
+    run(&mut app, Action::GoodAsk { round: "r1".into() });
+    screen(&mut app, 120, 40);
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(ops(&sent)[0].0["todos"], serde_json::json!([{ "id": "PA-20", "rev": 7 }, { "id": "PA-22", "rev": 7 }]));
+    // A window that cannot decide is told so, and asks nothing.
+    let mut page = demo::of(vec![a_full_day()]);
+    page.look_only = true;
+    receive(&mut app, page);
+    run(&mut app, Action::GoodAsk { round: "r1".into() });
+    assert!(app.modals.is_empty() && ops(&sent).is_empty());
+}
+
 #[test]
 fn a_form_stays_with_its_factory() {
     let (mut app, sent) = shown(vec![demo::paint_app(), demo::todo_bot()]);

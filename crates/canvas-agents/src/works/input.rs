@@ -722,7 +722,7 @@ impl Seen<'_> {
         let number = |value: f64| if value < 10.0 { format!("{value:.1}").replace(".0", "") } else { format!("{value:.0}") };
         let (unit, free) = if matches!(guard.watch, Watch::Check(_)) { ("", "") } else { (" GB", " free") };
         match self.facts.guards.get(&guard.id).copied().flatten() {
-            Some(value) => format!("{}{unit}{free}, needs {}{unit}", number(value), number(guard.floor)),
+            Some(value) => format!("{}{unit}{free}, needs {}", number(value), number(guard.floor)),
             None => format!("not known now, needs {}{unit}", number(guard.floor)),
         }
     }
@@ -1078,7 +1078,7 @@ mod tests {
             let facts = Facts { file, guards: [("g".to_owned(), value)].into(), ..Facts::default() };
             plain(&view(KeeperState::default(), facts)).health.guards[0].text.clone()
         };
-        assert_eq!(text(Watch::Memory, Some(3.2)), "3.2 GB free, needs 4 GB");
+        assert_eq!(text(Watch::Memory, Some(3.2)), "3.2 GB free, needs 4");
         assert_eq!(text(Watch::Disk(String::new()), None), "not known now, needs 4 GB");
     }
 

@@ -17,9 +17,9 @@
  ≡ ▎Health                       │                                           │ [Change the budget of claude]
                                  │ RUNS THAT FAILED 2                        │
  ✉  MADE FROM                    │ 2 of 410 runs                             │ GUARDS
-     factory.yaml                │ ✗ Dark theme          Build · try 2 of 3  │ ✓ disk                       120 GB free
+     factory.yaml                │ ✗ Dark theme          Build · try 2 of 3  │ ✓ disk             120 GB free, needs 25
                                  │   The test "dark grid" fails.             │ ! memory
-                                 │                                           │   3 of 4 GB free · holds new work
+                                 │                                           │   3 GB free, needs 4 · new work waits
                                  │ RUNNING NOW 3                             │
                                  │ ▶ The dark theme hides the grid           │ SHARED: ONE AT A TIME
                                  │   Build · 9m                              │ ■ The test tablet

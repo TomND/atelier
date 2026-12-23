@@ -65,7 +65,8 @@ pub enum What {
     Hold(Vec<String>),
     /// Which todos of the queue show: the ids of the goals and the boards
     /// that can be chosen.
-    Filter { goals: Vec<String>, boards: Vec<String> },
+    /// `finished`: of the finished work instead.
+    Filter { finished: bool, goals: Vec<String>, boards: Vec<String> },
 }
 
 /// One of some words: Left and Right (or a click) take another one.
@@ -196,7 +197,7 @@ impl Form {
     }
 
     /// `goals`, `boards`: (id, name).
-    pub fn filter(now: &super::queue::Filter, goals: Vec<(String, String)>, boards: Vec<(String, String)>) -> Form {
+    pub fn filter(now: &super::queue::Filter, finished: bool, goals: Vec<(String, String)>, boards: Vec<(String, String)>) -> Form {
         let pick = |label: &'static str, all: &str, list: &[(String, String)], chosen: &str| Pick {
             label,
             options: std::iter::once(all.to_owned()).chain(list.iter().map(|(_, name)| name.clone())).collect(),
@@ -204,8 +205,11 @@ impl Form {
         };
         let picks = vec![pick("Goal", "all goals", &goals, &now.goal), pick("Board", "all boards", &boards, &now.board)];
         let ids = |list: Vec<(String, String)>| list.into_iter().map(|(id, _)| id).collect();
-        let what = What::Filter { goals: ids(goals), boards: ids(boards) };
-        Form { picks, ..Form::new(what, "Filter the queue", "It only changes what you see. The buttons for many todos then act on what you see.", vec![entry("Words", "In the title, the number or the reason", &now.words)], "Show them") }
+        let what = What::Filter { finished, goals: ids(goals), boards: ids(boards) };
+        let title = if finished { "Filter the finished work" } else { "Filter the queue" };
+        let text = if finished { "It only changes what you see. The button for many results then acts on what you see." } else { "It only changes what you see. The buttons for many todos then act on what you see." };
+        let hint = if finished { "In the title or the number" } else { "In the title, the number or the reason" };
+        Form { picks, ..Form::new(what, title, text, vec![entry("Words", hint, &now.words)], "Show them") }
     }
 
     fn picked(&self, i: usize) -> usize {
@@ -339,10 +343,15 @@ fn submit(app: &mut App, form: &mut Form) -> Outcome {
             data::send(app, Op::Control { factory, act: ControlAct::Claim { resource: resource.clone(), until_ms } })
         }
         What::Hold(ids) => super::queue::send(app, &factory, ids, &QueueAct::Hold { why: first.trim().to_owned(), until_ms: until(now, form.picked(0)) }),
-        What::Filter { goals, boards } => {
+        What::Filter { finished, goals, boards } => {
             let id = |list: &[String], at: usize| at.checked_sub(1).and_then(|at| list.get(at)).cloned().unwrap_or_default();
-            app.works.queue = super::queue::Filter { goal: id(goals, form.picked(0)), board: id(boards, form.picked(1)), words: first.trim().to_owned() };
-            app.works.scroll.remove(&super::Screen::Queue);
+            let filter = super::queue::Filter { goal: id(goals, form.picked(0)), board: id(boards, form.picked(1)), words: first.trim().to_owned() };
+            if *finished {
+                super::filter_finished(app, filter);
+            } else {
+                app.works.queue = filter;
+                app.works.scroll.remove(&super::Screen::Queue);
+            }
             true
         }
         What::NeedNote(need) => {

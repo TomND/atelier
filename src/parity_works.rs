@@ -1,9 +1,9 @@
 //! The parity suite's checks of the Factory space on the sandbox canvas
-//! (rows 66, 66b to 66i): the sandbox's group has a `factory.yaml` that nobody
+//! (rows 66, 66b to 66j): the sandbox's group has a `factory.yaml` that nobody
 //! approved, so the page shows the group's own work and offers the file. No
 //! factory runs in the sandbox; a page with one is in the self-test (the
 //! demo's) and in the snapshots `works-*`. Row 66b gives the window an invented
-//! page with an HTML tile, as the service would send it, and rows 66d to 66i
+//! page with an HTML tile, as the service would send it, and rows 66d to 66j
 //! one with a queue and all that a person can change.
 
 use std::io::ErrorKind;
@@ -87,13 +87,14 @@ type Control = fn(&mut Gui) -> Result<String>;
 /// What a person can do with a factory, on an invented page. The sandbox has
 /// no factory, so the service refuses each one: that its words come back shows
 /// that the order went the whole way, and nothing is changed.
-const CONTROLS: [(&str, &str, &str, Control); 6] = [
+const CONTROLS: [(&str, &str, &str, Control); 7] = [
     ("66d", "New: the queue of a factory: a thousand todos on hold are released with one question, in parts; a filter; one todo is moved", "factory_queue", queue),
     ("66e", "New: disconnect a factory: a stop comes first when agents work; the question says what ends and what stays", "factory_disconnect", disconnect),
     ("66f", "New: the budget mode of an agent program, with its end", "factory_budget_mode", budget),
     ("66g", "New: a shared resource for yourself, and back; who has it and since when", "factory_claim", claim),
     ("66h", "New: live mode ends before its time", "factory_end_live", end_live),
     ("66i", "New: a question and a rule for the factory: each kind says what it does, the answer stands at its question, a new rule says so", "factory_question_and_rule", question_and_rule),
+    ("66j", "New: many finished results are accepted with one question, each one as it was seen; a filter says which ones show", "factory_good_for_many", good_for_many),
 ];
 
 /// The invented page (`works::demo`) in the place of the one that shows.
@@ -232,6 +233,31 @@ fn question_and_rule(gui: &mut Gui) -> Result<String> {
     }
     gui.key("Esc", &[])?;
     Ok("the answer at its question, the new rule marked, both kinds with their meaning".into())
+}
+
+fn good_for_many(gui: &mut Gui) -> Result<String> {
+    let mut page = invented(gui)?;
+    let ready: Vec<Value> = (1..=12).map(|n| json!({ "id": format!("PARITY-{n}"), "rev": 1, "title": format!("Finished step {n}") })).collect();
+    page["factories"][0]["ready"] = json!(ready);
+    page["factories"][0]["ready_total"] = json!(ready.len());
+    page["factories"][0]["needs"] = json!([]);
+    page["factories"][0]["needs_total"] = json!(0);
+    until(gui, &page, "Needs you")?;
+    click_side(gui, "Needs you")?;
+    until(gui, &page, "[All of these 12 are good]")?;
+    gui.chord('f', &[])?;
+    until(gui, &page, "Filter the finished work")?;
+    gui.key("Esc", &[])?;
+    until(gui, &page, "[All of these 12 are good]")?;
+    click_text(gui, "[All of these 12 are good]")?;
+    until(gui, &page, "Are these 12 results good?")?;
+    until(gui, &page, "and 7 more")?;
+    gui.key("Tab", &[])?;
+    gui.key("Enter", &[])?;
+    // The sandbox's book has none of them: the service says so, and changes nothing.
+    until(gui, &page, "Nothing was changed.")?;
+    gui.key("Esc", &[])?;
+    Ok("12 results after one question; the filter opens with F; the service looked at each one and said why not".into())
 }
 
 /// The web view's state once `ok`. The service sends its own page when

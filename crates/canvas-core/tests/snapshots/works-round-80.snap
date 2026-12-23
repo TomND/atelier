@@ -9,17 +9,17 @@
  ⌁  Overview           │▎  Export format: PNG only, or also SVG?
    ▎Feedback round  ▷3 │
  ✦  Needs you       ◆1 │ READY TO TRY 3
-    Goals              │ ▷ The brush size keeps its value
- ◈  Queue    4 on hold │   Try: Change the size, then start the app again.
-    Loops           ✗1 │   [G Good] [B Not right]
- ⇄  Rules & skills     │ ▷ Undo works after a save       [G Good] [B Not right]
-    Outbox             │   Try: Draw, save, then press Ctrl+Z.
- ≡  Health             │ ▷ The canvas opens at 100 %     [G Good] [B Not right]
-                       │   Try: Open a large picture.
- ✉  MADE FROM          │
-     factory.yaml      │ IN WORK 3
+    Goals              │ [All of these 3 are good] [Filter]
+ ◈  Queue    4 on hold │ ▷ The brush size keeps its value
+    Loops           ✗1 │   Try: Change the size, then start the app again.
+ ⇄  Rules & skills     │   [G Good] [B Not right]
+    Outbox             │ ▷ Undo works after a save       [G Good] [B Not right]
+ ≡  Health             │   Try: Draw, save, then press Ctrl+Z.
+                       │ ▷ The canvas opens at 100 %     [G Good] [B Not right]
+ ✉  MADE FROM          │   Try: Open a large picture.
+     factory.yaml      │
+                       │ IN WORK 3
                        │ ◐ The dark theme hides the grid               in Build
-                       │ ◐ The color picker closes too early           in Check
                        │─ ▼ below: ACCEPTED 1 · HANDLED WITHOUT YOU 3 · WHO DE…─
                        │ / Tell the factory…                Do it now ▾  [Send]
  N next that needs you · 1-4 answer · / tell the factory · V view · Alt+, back…

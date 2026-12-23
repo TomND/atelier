@@ -40,13 +40,13 @@ const LINES: usize = 3;
 const HELD: &str = "Ⅱ";
 
 /// What the todo book knows of the todos of the queue.
-struct Book<'a> {
+pub(super) struct Book<'a> {
     page: &'a FactoryPage,
     todos: HashMap<&'a str, &'a Todo>,
 }
 
 impl<'a> Book<'a> {
-    fn new(app: &'a App, page: &'a FactoryPage) -> Book<'a> {
+    pub(super) fn new(app: &'a App, page: &'a FactoryPage) -> Book<'a> {
         Book { page, todos: crate::tasks::book(app).into_iter().flat_map(|book| &book.todos).map(|todo| (todo.id.as_str(), todo)).collect() }
     }
 
@@ -68,7 +68,7 @@ impl<'a> Book<'a> {
         None
     }
 
-    fn fits(&self, id: &str, why: &str, filter: &Filter) -> bool {
+    pub(super) fn fits(&self, id: &str, why: &str, filter: &Filter) -> bool {
         (filter.goal.is_empty() || self.goal(id).is_some_and(|goal| goal.id == filter.goal))
             && (filter.board.is_empty() || self.todos.get(id).is_some_and(|todo| todo.board == filter.board))
             && (filter.words.trim().is_empty() || {
@@ -100,8 +100,7 @@ fn todos(n: usize) -> String {
 }
 
 /// The filter in words (empty: there is none).
-fn filter_words(app: &App, book: &Book) -> String {
-    let filter = &app.works.queue;
+pub(super) fn filter_words(app: &App, book: &Book, filter: &Filter) -> String {
     let title = |id: &str| book.todos.get(id).map_or_else(|| id.to_owned(), |todo| todo.title.clone());
     let board = |id: &str| crate::tasks::book(app).and_then(|b| b.boards.iter().find(|b| b.id == id)).map_or_else(|| id.to_owned(), |b| b.name.clone());
     let mut parts = Vec::new();
@@ -131,7 +130,7 @@ pub fn head(app: &App, page: &FactoryPage, width: u16) -> Rows {
     rows.title("Queue", buttons);
     rows.text(&format!("{} on hold · {} waiting to start", todos(page.held_total as usize), page.queue_total), fg(TEXT));
     if filtered {
-        let words = filter_words(app, &Book::new(app, page));
+        let words = filter_words(app, &Book::new(app, page), &app.works.queue);
         rows.text(&format!("Only these are shown: {words}"), fg(GRAY));
     }
     let parts = app.works.pending.values().filter(|p| p.done.is_none() && p.factory == page.id && p.subject.starts_with(MANY)).count();
@@ -263,7 +262,7 @@ pub(super) fn ask(app: &mut App, bulk: Bulk, group: Option<&str>) {
     if bulk == Bulk::Release {
         lines.push("They do not start all at once. Each one waits for a free place and for the budget, and it asks you first where it must.".into());
     }
-    let words = filter_words(app, &book);
+    let words = filter_words(app, &book, &app.works.queue);
     if !words.is_empty() {
         lines.push(format!("Your filter: {words}"));
     }
@@ -298,15 +297,23 @@ pub(super) fn send(app: &mut App, factory: &str, ids: &[String], act: &QueueAct)
 /// The form of the filter: the goals and boards of what is in the queue.
 pub(super) fn filter_form(app: &App) -> Option<forms::Form> {
     let page = data::current(app)?;
-    let book = Book::new(app, page);
-    let ids = || page.held.iter().flat_map(|one| &one.ids).chain(&page.queue);
+    let ids: Vec<&str> = page.held.iter().flat_map(|one| &one.ids).chain(&page.queue).map(String::as_str).collect();
+    let (goals, boards) = choices(app, &Book::new(app, page), &ids);
+    Some(forms::Form::filter(&app.works.queue, false, goals, boards))
+}
+
+/// A list to choose from: (id, name), by name.
+type Names = Vec<(String, String)>;
+
+/// The goals and the boards of these todos.
+pub(super) fn choices(app: &App, book: &Book, ids: &[&str]) -> (Names, Names) {
     let by_name = |list: BTreeMap<String, String>| {
         let mut list: Vec<(String, String)> = list.into_iter().collect();
         list.sort_by_key(|(_, name)| name.to_lowercase());
         list
     };
-    let goals = by_name(ids().filter_map(|id| book.goal(id)).map(|goal| (goal.id.clone(), clean(&goal.title))).collect());
+    let goals = by_name(ids.iter().filter_map(|id| book.goal(id)).map(|goal| (goal.id.clone(), clean(&goal.title))).collect());
     let boards: BTreeMap<&str, &str> = crate::tasks::book(app).into_iter().flat_map(|b| &b.boards).map(|b| (b.id.as_str(), b.name.as_str())).collect();
-    let boards = by_name(ids().filter_map(|id| book.todos.get(id.as_str())).map(|todo| (todo.board.clone(), clean(boards.get(todo.board.as_str()).unwrap_or(&todo.board.as_str())))).collect());
-    Some(forms::Form::filter(&app.works.queue, goals, boards))
+    let boards = by_name(ids.iter().filter_map(|id| book.todos.get(id)).map(|todo| (todo.board.clone(), clean(boards.get(todo.board.as_str()).unwrap_or(&todo.board.as_str())))).collect());
+    (goals, boards)
 }

@@ -13,6 +13,7 @@ pub(super) fn run(book: &mut TodoBook, op: TodoOp, actor: &Actor, ctx: &Ctx) -> 
     let mut out = Applied::default();
     match op {
         TodoOp::Verdict { id, verdict, comment, rev } => book.verdict(&id, (verdict, rev), comment.as_deref(), actor, ctx, &mut out)?,
+        TodoOp::GoodMany { todos } => book.good_many(&todos, actor, ctx, &mut out)?,
         TodoOp::SetLevel { id, level } => book.set_level(&id, level, actor, ctx, &mut out)?,
         TodoOp::Merge { id, into } => book.merge(&id, &into, actor, ctx, &mut out)?,
         TodoOp::NotNow { id, until_ms } => {
@@ -196,6 +197,45 @@ impl TodoBook {
         self.keep_verdict(i, kind, comment, actor, ctx.now, out);
         out.changed.push(id);
         Ok(())
+    }
+
+    /// *Good* for each of `todos` that is still as the person saw it. What is
+    /// refused stays as it is, and the message says why.
+    fn good_many(&mut self, todos: &[Seen], actor: &Actor, ctx: &Ctx, out: &mut Applied) -> Result<(), String> {
+        rules::only_owner(actor, ctx, "judge todos")?;
+        if ctx.via != Via::Window {
+            return Err("one verdict for many todos comes only from a window, where a person sees them".into());
+        }
+        if todos.len() > GOOD_MANY {
+            return Err(format!("these are {} todos, and one verdict takes at most {GOOD_MANY}. Nothing was changed", todos.len()));
+        }
+        // All are compared first: what one verdict changes is no change of another one.
+        let (mut good, mut stay): (Vec<&str>, [Vec<&str>; 3]) = Default::default();
+        let mut named = BTreeSet::new();
+        for seen in todos.iter().filter(|seen| named.insert(seen.id.as_str())) {
+            let why = match self.todo(&seen.id) {
+                None => 2,
+                Some(todo) if todo.rev != seen.rev => 0,
+                Some(todo) if todo.status != Status::InReview || !todo.persons_verdict() => 1,
+                Some(_) => {
+                    good.push(&seen.id);
+                    continue;
+                }
+            };
+            stay[why].push(&seen.id);
+        }
+        for id in &good {
+            self.verdict(id, (VerdictKind::Good, None), None, actor, ctx, out)?;
+        }
+        let mut lines = vec![match good.len() {
+            0 => "Nothing was changed.".to_owned(),
+            1 => "1 todo is accepted as done.".into(),
+            n => format!("{n} todos are accepted as done."),
+        }];
+        let why = ["Not done, because it changed after you saw it", "Not done, because it does not wait for a verdict", "Not done, because it is not in the book"];
+        lines.extend(why.iter().zip(&stay).filter(|(_, ids)| !ids.is_empty()).map(|(why, ids)| format!("{why}: {}.", ids.join(", "))));
+        out.message = lines.join("\n");
+        if good.is_empty() { Err(out.message.clone()) } else { Ok(()) }
     }
 
     /// Stores a verdict; its words are a note too, where agents read them.

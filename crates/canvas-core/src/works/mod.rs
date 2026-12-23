@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
 
-use canvas_model::todos::{TodoOp, VerdictKind};
+use canvas_model::todos::{Seen, TodoOp, VerdictKind};
 use canvas_model::works::{ControlAct, FactoryPage, LoopAct, NoteState, Op, PageTarget, QueueAct, RunState, StandingAct, TellKind, WorksPage, calm};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -32,6 +32,7 @@ use crate::ui_modals::Ctx;
 pub mod data;
 pub mod demo;
 mod examples;
+mod finished;
 mod forms;
 mod goals;
 mod health;
@@ -122,6 +123,8 @@ pub struct State {
     pub screen: Screen,
     /// What the queue shows.
     pub(crate) queue: queue::Filter,
+    /// Which finished work shows.
+    pub(crate) finished: queue::Filter,
     /// The working view instead of the calm one (this window's, off when it opens).
     pub working: bool,
     /// The selected line of each screen (its id).
@@ -263,6 +266,13 @@ pub enum Action {
     /// Verdicts on finished work (a todo).
     Good(String),
     NotRight(String),
+    /// The question before one *Good* for all finished work that shows: the
+    /// notes of a round, or (empty) what is outside the rounds.
+    GoodAsk { round: String },
+    /// *Good* for these todos of a factory, as they were at that question.
+    GoodMany { factory: String, todos: Vec<Seen> },
+    /// Which finished work shows: the form, or all again.
+    FinishedFilter { clear: bool },
     StartRound,
     AddNote(String),
     EndRound(String),
@@ -308,7 +318,7 @@ impl Action {
         use Action::*;
         matches!(
             self,
-            Answer { .. } | AnswerLines { .. } | AskBack(_) | NeedNote(_) | Reopen(_) | Propose { .. } | Good(_) | NotRight(_) | EndRound(_) | Undo(_) | Loop { .. } | LoopFeedback(_) | PinTile { .. } | Control(_) | StopNow(_) | Send(_) | Grant { .. } | TakeOver | EndStanding(_) | QueueAsk { .. } | QueueMany { .. } | BudgetAsk(_) | ClaimAsk(_) | DisconnectAsk
+            Answer { .. } | AnswerLines { .. } | AskBack(_) | NeedNote(_) | Reopen(_) | Propose { .. } | Good(_) | NotRight(_) | GoodAsk { .. } | GoodMany { .. } | EndRound(_) | Undo(_) | Loop { .. } | LoopFeedback(_) | PinTile { .. } | Control(_) | StopNow(_) | Send(_) | Grant { .. } | TakeOver | EndStanding(_) | QueueAsk { .. } | QueueMany { .. } | BudgetAsk(_) | ClaimAsk(_) | DisconnectAsk
         )
     }
 }
@@ -329,7 +339,7 @@ fn refused(app: &App, action: &Action) -> bool {
         return false;
     }
     match action {
-        Action::Answer { .. } | Action::AnswerLines { .. } | Action::Grant { .. } | Action::TakeOver | Action::Connect(_) | Action::Example { .. } | Action::Loop { act: LoopAct::Up, .. } | Action::Control(ControlAct::EndEmergency) => true,
+        Action::Answer { .. } | Action::AnswerLines { .. } | Action::GoodAsk { .. } | Action::GoodMany { .. } | Action::Grant { .. } | Action::TakeOver | Action::Connect(_) | Action::Example { .. } | Action::Loop { act: LoopAct::Up, .. } | Action::Control(ControlAct::EndEmergency) => true,
         // A pause can end from here, a stop cannot.
         Action::Control(ControlAct::Resume) => data::current(app).is_some_and(|page| page.emergency || page.state == RunState::Stopped),
         Action::Send(op) => op.decides(),
@@ -474,6 +484,18 @@ pub fn run(app: &mut App, action: Action) {
                 form(app, forms::Form { rev, ..forms::Form::not_right(&todo, &title) });
             }
         }
+        Action::GoodAsk { round } => {
+            if ready(app) {
+                finished::ask(app, &round);
+            }
+        }
+        Action::GoodMany { factory, todos } => finished::send(app, &factory, todos),
+        Action::FinishedFilter { clear: true } => filter_finished(app, queue::Filter::default()),
+        Action::FinishedFilter { clear: false } => {
+            if let Some(filter) = finished::filter_form(app) {
+                form(app, filter);
+            }
+        }
         Action::StartRound => {
             let label = data::current(app).map(calm::round_label).unwrap_or_default();
             form(app, forms::Form::round(&label));
@@ -612,6 +634,17 @@ fn ready(app: &mut App) -> bool {
     true
 }
 
+/// Other finished work shows: the lists begin at their first line again.
+fn filter_finished(app: &mut App, filter: queue::Filter) {
+    app.works.finished = filter;
+    app.works.target = None;
+    for screen in [Screen::Needs, Screen::Round] {
+        app.works.selected.remove(&screen);
+        app.works.chosen.remove(&screen);
+        app.works.scroll.remove(&screen);
+    }
+}
+
 /// The title of finished work (a todo).
 fn title_of(page: &FactoryPage, todo: &str) -> String {
     let note = page.rounds.iter().flat_map(|r| &r.notes).find(|n| n.todo == todo).map(|n| &n.words);
@@ -712,6 +745,7 @@ pub fn open(app: &mut App, target: NavTarget) {
                 app.works.chosen.clear();
                 app.works.scroll.clear();
                 app.works.queue = queue::Filter::default();
+                app.works.finished = queue::Filter::default();
                 let before = data::current(app).map(|f| f.id.clone()).unwrap_or_default();
                 if before != factory {
                     let draft = app.works.drafts.remove(&factory).unwrap_or_default();
@@ -927,6 +961,7 @@ fn page_key(app: &mut App, key: &KeyEvent) -> bool {
         KeyCode::Char('n' | 'N') => run(app, Action::NextNeed),
         KeyCode::Char('v' | 'V') => run(app, Action::View { working: !app.works.working }),
         KeyCode::Char('f' | 'F') if screen == Screen::Queue => run(app, Action::QueueFilter { clear: false }),
+        KeyCode::Char('f' | 'F') if app.works.drawn.buttons.iter().any(|(a, _)| *a == Action::FinishedFilter { clear: false }) => run(app, Action::FinishedFilter { clear: false }),
         KeyCode::Char(c @ '1'..='4') if screen == Screen::Needs => needs::digit(app, c as u8 - b'1'),
         KeyCode::Char(c @ ('g' | 'G' | 'b' | 'B')) if judges => match round::ready_todo(app) {
             Some(todo) => {

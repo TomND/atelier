@@ -39,7 +39,7 @@ mod work;
 pub use export::{canvas_summary, client_action, demo_book, group_summary, json_canvas};
 pub use levels::{Via, default_level, parent_allowed};
 pub use markdown::{Imported, import_markdown, mirror_markdown};
-pub use ops::{Applied, Ctx, NewTodo, TodoEvent, TodoOp, TodoUpdate, date};
+pub use ops::{Applied, Ctx, GOOD_MANY, NewTodo, Seen, TodoEvent, TodoOp, TodoUpdate, date};
 pub use rules::{Ask, Checked, Entry, FactoryStages, Facts, check_proof, entry, may};
 pub use upkeep::{ARCHIVE_DAYS, CLOSED_PR, ClosedPage, ClosedTodo, LEAVE_DAYS, Left, OPENED_AGAIN};
 pub use work::{DoneLine, DoneState, Lane, Level, MAX_APPLIED, Migration, Origin, Proof, RequestedBy, Suggestion, TicketState, Verdict, VerdictKind, WorkRefs, account_id};
