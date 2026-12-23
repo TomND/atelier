@@ -1,0 +1,112 @@
+//! The last look before the program of a run starts that acts outside: the yes
+//! or the approval still stands, and the todo still says the same. Between the
+//! decision and this moment a person can have taken it back.
+//!
+//! The runner looks itself, before it claims the run. When something is not
+//! the same, or cannot be read, the run becomes void: that proves that it did
+//! not start, and the Keeper decides again.
+
+use std::path::Path;
+
+use canvas_model::todos::TodoBook;
+use canvas_model::works::keeper::asks::{Asks, is_open};
+use serde::{Deserialize, Serialize};
+
+use super::world::{Store, trust};
+
+/// What the decision to start stood on.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LastLook {
+    /// The file of the todo book.
+    pub book: String,
+    pub todo: String,
+    /// `WorkItem::text_hash`.
+    pub text: String,
+    /// The standing approval that it uses.
+    pub standing: Option<String>,
+    /// The question that the person said yes to, and its revision (`<key>@<rev>`).
+    pub yes: Option<String>,
+}
+
+/// Whether all of it is as it was. `factory`: `<home>/works/<key>`.
+pub fn stands(factory: &Path, last: &LastLook, now_ms: u64) -> Result<(), String> {
+    let approval = trust(factory).0.get()?.ok_or("the factory is not approved any more")?;
+    if let Some(id) = &last.standing
+        && !approval.standing.iter().any(|one| one.id == *id && one.active(now_ms))
+    {
+        return Err(format!("the standing approval {id} has ended"));
+    }
+    if let Some((key, rev)) = last.yes.as_deref().and_then(|yes| yes.rsplit_once('@')) {
+        let (asks, older) = Store::<Asks>::open(factory.join("asks.json"));
+        if let Some(why) = older {
+            return Err(why);
+        }
+        // An old answer leaves the list one day; then nobody took it back.
+        if asks.get()?.keepers(key).is_some_and(|ask| is_open(ask) || ask.withdrawn || ask.rev.to_string() != rev) {
+            return Err("the yes was taken back".into());
+        }
+    }
+    if !last.book.is_empty() {
+        let text = std::fs::read(&last.book).map_err(|e| format!("the todo book cannot be read: {e}"))?;
+        let book: TodoBook = serde_json::from_slice(&text).map_err(|e| format!("the todo book cannot be read: {e}"))?;
+        let todo = book.todo(&last.todo).filter(|todo| todo.status.open()).ok_or("its todo is closed")?;
+        if super::book::text_hash(todo) != last.text {
+            return Err("the text of its todo is another one now".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use canvas_model::todos::{Actor, Ctx, NewTodo, Status, TodoOp, TodoUpdate};
+    use canvas_model::works::{AskKind, NewAsk};
+    use canvas_model::works::keeper::standing::Standing;
+    use canvas_model::works::keeper::trust::Approval;
+    use canvas_model::works::keeper::{Clock, KEEPER};
+
+    use super::*;
+    use crate::works::testing::Temp;
+
+    #[test]
+    fn what_ended_or_changed_before_the_start_stops_it() {
+        let temp = Temp::new("last-look");
+        let you = Actor::human();
+        let path = temp.join("book.json");
+        let mut book = TodoBook::default();
+        book.apply(TodoOp::AddBoard { name: "Paint".into(), prefix: Some("PNT".into()), parent: None, groups: vec![], x: None, y: None }, &you, &Ctx::at(1)).unwrap();
+        book.apply(TodoOp::Add(Box::new(NewTodo { board: "PNT".into(), title: "Merge it".into(), status: Some(Status::Todo), ..NewTodo::default() })), &you, &Ctx::at(1)).unwrap();
+        let save = |book: &TodoBook| std::fs::write(&path, serde_json::to_vec(book).unwrap()).unwrap();
+        save(&book);
+        let trusted = trust(&temp).0;
+        trusted.change(None, |kept| *kept = Some(Approval { standing: vec![Standing { id: "s1".into(), granted_ms: Some(1), until_ms: 100, ..Standing::default() }], ..Approval::default() })).unwrap();
+        let asks = Store::<Asks>::open(temp.join("asks.json")).0;
+        let ask = asks.change(None, |asks| {
+            let id = asks.add(NewAsk { kind: AskKind::Approve, title: "Start this?".into(), key: "ask:start:PNT-001:1-a".into(), choices: vec!["Not now".into(), "Start it".into()], ..NewAsk::default() }, &Actor::bot(KEEPER), &Clock { wall_ms: 1, ..Clock::default() }).unwrap();
+            let rev = asks.get(&id).unwrap().rev;
+            asks.answer(&id, rev, Some(1), "", &you, 2).unwrap();
+            (id, rev)
+        }).unwrap().unwrap();
+        let todo = &book.todos[0];
+        let last = LastLook { book: path.display().to_string(), todo: todo.id.clone(), text: super::super::book::text_hash(todo), standing: Some("s1".into()), yes: Some(format!("ask:start:PNT-001:1-a@{}", ask.1)) };
+        stands(&temp, &last, 50).unwrap();
+        assert!(stands(&temp, &last, 100).unwrap_err().contains("has ended"), "its time is over");
+        // The words change.
+        let id = todo.id.clone();
+        book.apply(TodoOp::Update(Box::new(TodoUpdate { id, title: Some("Merge another one".into()), ..TodoUpdate::default() })), &you, &Ctx::at(3)).unwrap();
+        save(&book);
+        assert!(stands(&temp, &last, 50).unwrap_err().contains("another one now"));
+        std::fs::write(&path, "{").unwrap();
+        assert!(stands(&temp, &last, 50).is_err(), "nobody can say it");
+        // The yes and the approval are taken back.
+        let last = LastLook { book: String::new(), ..last };
+        stands(&temp, &last, 50).unwrap();
+        asks.change(None, |asks| asks.reopen(&ask.0, &you).unwrap()).unwrap();
+        assert!(stands(&temp, &last, 50).unwrap_err().contains("taken back"));
+        let last = LastLook { yes: None, ..last };
+        stands(&temp, &last, 50).unwrap();
+        trusted.change(None, |kept| *kept = None).unwrap();
+        assert!(stands(&temp, &last, 50).is_err());
+    }
+}

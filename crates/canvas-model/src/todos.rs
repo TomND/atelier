@@ -729,6 +729,10 @@ pub struct Todo {
     /// The factory made it (no operation sets this).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub made: Option<Made>,
+    /// Somebody who is no person changed its words, its stage or its parent
+    /// (no operation sets this): it is not all the person's any more.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reworded: bool,
     /// What was directly under it and left the book.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub left: Option<Left>,

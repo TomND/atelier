@@ -346,6 +346,9 @@ it?" once.
   for it goes on at once. When nothing else can go on before these answers, the
   list is first in "Needs you". A hard limit, and "Start this?", are never in a
   list: a yes is for exactly one thing.
+- One yes, one start; again without a question only when the start is proven not
+  to have happened, or the worker says that it failed and changed nothing
+  outside.
 - **Round:** start, add notes (words, picture, build), end. A note is a request
   with states received, question, in work, ready, accepted, not right. An open
   round is first on the page until every note has a verdict or the owner closes

@@ -16,6 +16,7 @@ pub mod host;
 pub mod input;
 pub mod lock;
 pub mod making;
+mod last;
 mod messages;
 pub mod outward;
 pub mod passed;
