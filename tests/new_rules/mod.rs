@@ -51,6 +51,7 @@ pub fn all() {
     let block = |from: &str, to: &str| { let a = text.find(from).unwrap(); let b = a + text[a..].find(to).unwrap(); text[a..b].to_owned() };
     let gone = match off.as_str() {
         "" => String::new(),
+        only if only.starts_with("only ") => String::new(),
         "checklist" => block("checklist: ", "\n"),
         "fast" => block("fast: ", "\nchecklist"),
         "commands" => block("commands: ", "    uses:"),
@@ -61,7 +62,7 @@ pub fn all() {
         "during_pause" => block("during_pause: ", "\n"),
         _ => panic!("{off}"),
     };
-    if !off.is_empty() {
+    if !off.is_empty() && !off.starts_with("only ") {
         println!("    WITHOUT {gone:?}");
         text = text.replace(&gone, if off == "commands" { "agent: worker\n    prompt: .canvas/prompts/build.md\n" } else { "" });
     }
@@ -81,7 +82,7 @@ pub fn all() {
         ("during_pause", Rules::one_loop_looks_in_a_pause),
     ];
     for (rule, event) in events {
-        if !off.is_empty() && off != rule {
+        if !off.is_empty() && off.trim_start_matches("only ") != rule {
             continue;
         }
         let begin = Instant::now();
