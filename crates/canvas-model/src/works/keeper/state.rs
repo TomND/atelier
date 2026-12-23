@@ -199,6 +199,8 @@ data! {
         pub mix_starts: Vec<(u64, String)>,
         /// Lines of the checklist that have their step ([`CheckLine::id`]).
         pub listed: BTreeSet<String>,
+        /// Equal yeses to one action ([`super::always`]).
+        pub agreed: Vec<super::always::Agreed>,
     }
 
     pub struct RunRec {
@@ -442,6 +444,8 @@ pub enum What {
     /// `<key>#<n>` as its [`WorkItem::made_by`]; `#n` in its needs is such a
     /// step. `propose`: only proposals. `by`: "planner" or the loop.
     Steps { steps: Vec<PlannedStep>, propose: bool, by: String },
+    /// A worker proposes a standing approval: it opens nothing.
+    Propose { action: super::standing::StandingAction, why: String, by: String },
     /// The approval ends.
     StandingEnd { id: String, why: String },
     /// The ask with this key is taken back: nothing waits for it any more.

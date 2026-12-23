@@ -58,7 +58,7 @@ impl Core<'_> {
         if spec.is_empty() {
             return;
         }
-        let mut parts: BTreeMap<(ItemClass, bool, i64), Vec<(usize, &WorkItem)>> = BTreeMap::new();
+        let mut parts: BTreeMap<_, Vec<(usize, &WorkItem)>> = BTreeMap::new();
         for (at, (id, wait)) in list.iter().enumerate() {
             if *wait == Waits::Ready
                 && let (Some(item), Some(rec)) = (self.item(id), self.s.items.get(id))

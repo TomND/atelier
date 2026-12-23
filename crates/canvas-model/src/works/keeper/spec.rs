@@ -124,6 +124,9 @@ data! {
         pub long: bool,
         pub care: bool,
         pub limit_ms: u64,
+        /// It also runs in a pause: a watcher that runs a program, so no agent
+        /// starts. A stop and an emergency hold it like all others.
+        pub during_pause: bool,
     }
 
     pub struct ResourceSpec {

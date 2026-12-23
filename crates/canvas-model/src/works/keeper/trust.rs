@@ -194,6 +194,10 @@ pub fn parts(file: &EngineFile, hashes: &BTreeMap<String, String>) -> Vec<TrustP
     if !free.is_empty() {
         whole.push(format!("stages_without_places {}", list(&free)));
     }
+    let always: Vec<String> = file.more.loops.iter().filter(|(_, l)| l.during_pause).map(|(id, _)| id.clone()).collect();
+    if !always.is_empty() {
+        whole.push(format!("loops_in_a_pause {}", list(&always)));
+    }
     // Whoever is an owner decides the order of the work: agents that can write
     // the file must not make themselves one.
     let owners: Vec<String> = file.more.owners.iter().flat_map(|(chat, ids)| ids.iter().map(move |id| format!("{chat}: {id}"))).collect();
@@ -377,6 +381,9 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, hashes: &BTreeM
             (LoopRun::Agent { prompt, .. }, LoopRun::Agent { agent, .. }) => LoopRun::Agent { agent, prompt: prompt.clone() },
             (_, run) => run,
         };
+    }
+    for (id, more) in &mut file.more.loops {
+        more.during_pause &= old.more.loops.get(id).is_some_and(|l| l.during_pause);
     }
     for (id, stage) in &mut file.more.stages {
         let before = old.more.stages.get(id).cloned().unwrap_or_default();
@@ -574,6 +581,18 @@ mod tests {
         assert!(!without(&more.file) && more.difference.is_some());
         assert!(!without(&effective(&old, Some(&approve(&new)), &BTreeMap::new()).file));
         assert_eq!(print(&old), print(&text(", places: true", 1)), "an approval from before stays");
+    }
+
+    #[test]
+    fn a_loop_in_a_pause_needs_the_approval() {
+        let text = |more: &str| file(&format!("name: A\nagents: {{ w: {{ program: claude }} }}\nloops:\n  - {{ id: look, kind: watcher, why: W, every: 1h, run: {{ program: [x] }}{more} }}\n"));
+        let (old, new) = (text(""), text(", during_pause: true"));
+        let during = |file: &EngineFile| file.more.loops["look"].during_pause;
+        let now = effective(&new, Some(&approve(&old)), &BTreeMap::new());
+        assert!(!during(&now.file) && now.difference.unwrap().1.iter().any(|l| l.contains("loops_in_a_pause") && l.contains("look")));
+        assert!(during(&effective(&new, Some(&approve(&new)), &BTreeMap::new()).file));
+        assert!(!during(&effective(&old, Some(&approve(&new)), &BTreeMap::new()).file));
+        assert_eq!(print(&old), print(&text(", during_pause: false")), "an approval from before stays");
     }
 
     #[test]

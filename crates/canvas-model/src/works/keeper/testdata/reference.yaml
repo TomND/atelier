@@ -124,6 +124,7 @@ loops:                              # default: none
     long: false                     # new
     care: true                      # new  may use a care place; default false
     run_limit: 1h                   # new  default 1h
+    during_pause: false             # true: it also runs in a pause; only `kind: watcher` with a program. P
   - { id: fix-screen, kind: maker, why: The screen locks itself., event: works.resource.not_ready, care: true, run: { program: [python, tools/screen_on.py] } }
 
 tiles:                              # plan 3

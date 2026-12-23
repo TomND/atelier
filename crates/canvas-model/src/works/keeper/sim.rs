@@ -361,6 +361,7 @@ impl Sim {
                     let _ = super::standing::reserve(&mut self.facts.standing, &line.approval, &line.item, &line.run, now);
                 }
             }
+            What::Propose { action, why, by } => drop(propose(&mut self.facts.standing, action.clone(), vec![], why, &Actor::agent(by, ""))),
             What::StandingEnd { id, why } => super::standing::end(&mut self.facts.standing, id, why, now).unwrap(),
             _ => {}
         }

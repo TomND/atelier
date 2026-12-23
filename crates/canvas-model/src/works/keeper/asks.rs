@@ -177,6 +177,9 @@ impl Asks {
         new.validate()?;
         let keeper = *by == Actor::bot(KEEPER);
         let by = by.label();
+        if !keeper {
+            new.always = None;
+        }
         if !keeper && (by == KEEPER || new.key.starts_with(KEEPER_KEYS)) {
             return Err(format!("the name `{KEEPER}` and the keys that begin with `{KEEPER_KEYS}` are the Keeper's own"));
         }

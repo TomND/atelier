@@ -182,15 +182,17 @@ impl Core<'_> {
     }
 
     pub fn start_loops(&mut self) {
-        if self.halted().is_some() {
-            return;
-        }
+        let halted = self.halted().is_some();
+        let pause = self.only_paused();
         let file = self.file();
         let mut due: Vec<(bool, u64, String, LoopDue)> = self.s.due.iter().map(|(id, d)| (!self.care_loop(id), d.since_ms, id.clone(), d.clone())).collect();
         due.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
         for (_, _, id, one) in due {
             let Some(spec) = file.loop_spec(&id) else { continue };
             let more = file.more.loops.get(&id).cloned().unwrap_or_default();
+            if halted && !(pause && more.during_pause && matches!(spec.run, LoopRun::Program(_))) {
+                continue;
+            }
             let care = self.care_loop(&id);
             // After a clock that went back, a short wait is over.
             let later = one.later.is_some_and(|(from, until)| self.c.wall_ms + 5 * super::MIN >= from && self.c.wall_ms < until);
@@ -643,10 +645,13 @@ impl Core<'_> {
         let changed = if changed.is_empty() { changed } else { format!("You said yes before. Since then: {}. ", super::cut(&changed, 200)) };
         // When it has happened, nothing is left to judge for its request.
         let only = if self.only_step(item).is_some() && is_act(&yes_for(&rec.hint, &item.text_hash)) { ONLY_START } else { "" };
-        let new = NewAsk { kind: AskKind::Approve, title: format!("Start this? {}", super::cut(&item.title, 90)), reason: format!("{changed}You decide, because {why}.{only}{}{}\n\n{}", match &rec.last {
+        let mut new = NewAsk { kind: AskKind::Approve, title: format!("Start this? {}", super::cut(&item.title, 90)), reason: format!("{changed}You decide, because {why}.{only}{}{}\n\n{}", match &rec.last {
             Some(Again::Interrupted(text)) if text.starts_with(NO_YES) || text.starts_with(CHANGED) => format!(" {text}."),
             _ => String::new(),
         }, rec.hint.action.as_ref().map(|a| format!(" It wants to {}.", super::cut(&a.words(), 150))).unwrap_or_default(), super::cut(&item.text, 300)), choices: vec!["Start it".into(), "Not now".into(), "Cancel it".into()], no_answer: "It does not start.".into(), todo: item.id.clone(), ..NewAsk::default() };
+        if item.lane != Some(Lane::Ask) && item.lane != Some(Lane::Unknown) {
+            self.offer_always(&item.id, &rec.hint, &mut new);
+        }
         self.ask_item(AskWhy::Start, &item.id, new);
         Waits::NeedsAnswer
     }

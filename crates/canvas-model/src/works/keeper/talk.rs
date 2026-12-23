@@ -241,6 +241,9 @@ pub fn prompt(ctx: &PromptCtx) -> Result<String, String> {
     Ok(out)
 }
 
+/// How a report names an outward action, and proposes to stop asking for it.
+const ACTIONS: &str = "When the step merges, pushes, publishes or deletes, name the action and its exact place in `hint.action`, and use the same words each time: {\"kind\": \"merge_after\", \"target\": \"main\", \"check\": \"the stage or check that passed\"}, {\"kind\": \"push\", \"remote\": \"origin\", \"branch\": \"main\"}, {\"kind\": \"publish\", \"place\": \"…\"} or {\"kind\": \"delete_with_copy\", \"folder\": \"…\", \"copy_to\": \"…\"}. When the owner is asked for the same action again and again, you may propose a standing approval: put that object in `propose`, and in `line` say why. It is only a proposal: nothing changes until the owner accepts it, so never act as if it was accepted. There is none for money, rights or rules.";
+
 /// How a worker reports.
 fn contract(role: Role, run: &str, plan_steps: u32) -> String {
     let what = match role {
@@ -250,6 +253,7 @@ fn contract(role: Role, run: &str, plan_steps: u32) -> String {
         Role::Maker | Role::Probe => "{\"result\": \"done\", \"line\": \"one line: what is different now\", \"proof\": [{\"kind\": \"file\", \"target\": \"path\"}], \"hint\": {\"undo\": true}}\n\nWhen the result is `done`, two parts are required. `hint.undo`: `true` when a person can easily take your change back, `false` when not. `proof`: at least one thing that shows the result, with its kind (`file`, `picture`, `test`, `link`) and where it is. Without them a person must look at work that needs no look. Never invent one. `lane` is optional: `do` (nobody must look), `show` (the owner judges the result) or `ask` (the owner decides).\n\n`result` is `done`, `partial` (more is left), `blocked` (`line` says by what), `deferred` (not now: `until_ms`, in Unix milliseconds and at most a day away, says when) or `failed`. In `hint` say `money`, `publishes`, `deletes`, `rights`, `rules`, `new_feature`, `changes_decision`, `restores` or `large` when it is true.",
     }
     .replace("{plan_steps}", &plan_steps.to_string());
+    let what = if role == Role::Probe { what } else { format!("{what}\n\n{ACTIONS}") };
     format!("At the end write the file `{run}/report.json`. Without it the run counts as a crash.\n\n{what}")
 }
 

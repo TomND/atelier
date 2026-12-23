@@ -65,6 +65,9 @@ data! {
         pub stakes: Vec<Stake>,
         /// What shows the result that it is about.
         pub proof: Vec<Proof>,
+        /// The last choice also grants a standing approval for exactly this
+        /// action. Only the Keeper can offer it.
+        pub always: Option<super::keeper::standing::StandingAction>,
     }
 
     pub struct AskAnswer {
