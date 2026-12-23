@@ -47,6 +47,8 @@ struct Worker {
     sleep_ms: u64,
     /// Then works a twentieth of each second: a test beside it keeps its processor.
     pulse_s: u64,
+    /// Then uses 20 ms of processor time each 5 seconds, as a program that hangs.
+    trickle_s: u64,
     /// Then writes a line in the history of its conversation each second, as
     /// claude does, and nothing else.
     history_s: u64,
@@ -171,13 +173,15 @@ pub fn run(text: &str, args: &[String]) -> Result<()> {
         std::hint::black_box((0..10_000u64).fold(0, u64::wrapping_add));
     }
     std::thread::sleep(Duration::from_millis(worker.sleep_ms));
-    for _ in 0..worker.pulse_s {
-        let end = Instant::now() + Duration::from_millis(50);
+    let pulse = |ms: u64, every_ms: u64| {
+        let end = Instant::now() + Duration::from_millis(ms);
         while Instant::now() < end {
             std::hint::black_box((0..10_000u64).fold(0, u64::wrapping_add));
         }
-        std::thread::sleep(Duration::from_millis(950));
-    }
+        std::thread::sleep(Duration::from_millis(every_ms - ms));
+    };
+    (0..worker.pulse_s).for_each(|_| pulse(50, 1_000));
+    (0..worker.trickle_s / 5).for_each(|_| pulse(20, 5_000));
     if worker.history_s > 0 {
         let id = args.windows(2).find(|two| two[0] == "--session-id").context("a conversation")?[1].as_str();
         let dir = std::path::PathBuf::from(std::env::var_os("CLAUDE_CONFIG_DIR").context("CLAUDE_CONFIG_DIR is not set")?).join("projects").join("work");

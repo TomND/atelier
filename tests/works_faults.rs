@@ -472,6 +472,11 @@ fn a_silent_worker_that_waits_for_its_busy_program_works() {
 }
 
 #[test]
+fn a_silent_worker_that_burns_a_little_processor_time_is_ended() {
+    assert_eq!(silent(json!({ "trickle_s": 80 })), Outcome::NoProgress);
+}
+
+#[test]
 fn a_silent_worker_that_does_nothing_is_ended() {
     assert_eq!(silent(json!({ "sleep_ms": 80_000 })), Outcome::NoProgress);
 }
