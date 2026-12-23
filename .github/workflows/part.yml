@@ -252,8 +252,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, life: forty_five_days_in_one_process, fill: 0 }
-          - { os: windows-latest, life: forty_five_days_in_one_process, fill: 3100 }
+          - { os: windows-latest, life: forty_five_days_in_one_process, fill: 3100, mode: optimize }
+          - { os: windows-latest, life: forty_five_days_in_one_process, fill: 3100, mode: both }
+          - { os: windows-latest, life: forty_five_days_in_one_process, fill: 3100, mode: segment }
     runs-on: ${{ matrix.os }}
     # 45 days took 137 minutes on Windows: with room for a slow machine.
     timeout-minutes: 210
@@ -269,6 +270,13 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends pkg-config libssl-dev \
             libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libfontconfig1-dev
       # Without libghostty: no terminal is drawn here.
+      - name: segment heap
+        if: matrix.mode == 'segment'
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\atelier.exe'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name FrontEndHeapDebugOptions -Value 8 -PropertyType DWord -Force | Out-Null
       # Optimised a little: the work of a month, not of the debug build.
       - name: a month
         env:
@@ -277,6 +285,7 @@ jobs:
           # Empty: all days.
           LONG_DAYS: "10"
           FILL: ${{ matrix.fill }}
+          HEAP_MODE: ${{ matrix.mode }}
           CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
           RUST_BACKTRACE: "1"
         shell: bash

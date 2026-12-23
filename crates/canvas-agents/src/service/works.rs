@@ -110,7 +110,7 @@ pub(super) fn run(shared: Arc<Shared>) {
                     }
                 }
                 if told.elapsed() >= Duration::from_secs(5) {
-                    canvas_common::clock::note("alloc", canvas_sys::count::report);
+                    canvas_common::clock::note("alloc", || canvas_sys::count::give() + &canvas_sys::count::report());
                     told = Instant::now();
                 }
                 canvas_common::clock::note("heap", || canvas_sys::memory::heap().map_or_else(String::new, |(held, kept)| format!("{held} {kept}\n")));

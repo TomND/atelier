@@ -34,6 +34,8 @@ unsafe extern "system" {
     fn GetCurrentProcess() -> isize;
     fn GetProcessHeap() -> isize;
     fn HeapSummary(heap: isize, flags: u32, out: *mut [usize; 5]) -> i32;
+    fn HeapCompact(heap: isize, flags: u32) -> usize;
+    fn HeapSetInformation(heap: isize, class: i32, what: *const [u32; 2], len: usize) -> i32;
 }
 #[cfg(windows)]
 #[link(name = "dbghelp")]
@@ -160,6 +162,23 @@ fn name(at: usize) -> String {
 #[cfg(not(windows))]
 fn name(_: usize) -> String {
     String::new()
+}
+
+/// Gives memory back in the way that `HEAP_MODE` names.
+pub fn give() -> String {
+    let mode = std::env::var("HEAP_MODE").unwrap_or_default();
+    let begin = std::time::Instant::now();
+    let mut ok = -1;
+    #[cfg(windows)]
+    unsafe {
+        if mode == "optimize" || mode == "both" {
+            ok = HeapSetInformation(0, 3, &[1, 0], 8);
+        }
+        if mode == "both" {
+            HeapCompact(GetProcessHeap(), 0);
+        }
+    }
+    format!("ALLOC mode {mode:?}, answer {ok}, {} us\n", begin.elapsed().as_micros())
 }
 
 /// All of it as text. The caller writes it.
