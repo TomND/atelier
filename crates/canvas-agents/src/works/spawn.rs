@@ -84,6 +84,16 @@ pub struct RunSpec {
     pub item: Option<String>,
     pub stage: String,
     pub role: Role,
+    /// What `atelier factory commands` runs, each with an absolute path
+    /// ([`super::commands`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<Vec<String>>,
+    /// Which yes it uses up ([`canvas_model::works::keeper::state::RunRec::spends`]).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub spends: String,
+    /// What the runner looks at before it takes a run that acts outside.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<super::last::LastLook>,
 }
 
 /// `claim`: who has the run.
@@ -669,7 +679,7 @@ pub fn clean_up(factory: &Path, before_ms: u64, keep: Keep, needed: &dyn Fn(&str
 }
 
 /// When something was last known of a run.
-fn at_ms(dir: &Path) -> Option<u64> {
+pub fn at_ms(dir: &Path) -> Option<u64> {
     let of = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64);
     [dir.join(RESULT), dir.join(BEAT), dir.join(CLAIM), dir.join(RUN), record_path(dir), dir.to_owned()].iter().filter_map(|path| of(path)).max()
 }

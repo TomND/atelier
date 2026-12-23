@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use canvas_model::todos::{Level, NewTodo, TodoOp, VerdictKind};
-use canvas_model::works::{BudgetMode, ControlAct, Op, QueueAct, Unconnected};
+use canvas_model::works::{BudgetMode, ControlAct, Op, QueueAct, StandingAct, Unconnected};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -25,17 +25,47 @@ pub struct Confirm {
     pub lines: Vec<String>,
     pub yes: String,
     pub action: Action,
-    /// 0: yes, 1: Cancel.
+    /// 0: yes, 1: Cancel, then the choices.
     pub sel: usize,
     /// The first line shown.
     pub top: usize,
     /// The factory it is for: it closes when that one goes away.
     pub factory: String,
+    /// Choices above the buttons (`sel` from 2 on).
+    pub picks: Vec<Pick>,
+    /// What they mean for a standing approval: its ends, and how often.
+    pub grant: (Vec<u64>, Vec<u32>),
 }
 
 impl Confirm {
     pub fn new(title: &str, lines: Vec<String>, yes: &str, action: Action) -> Confirm {
-        Confirm { title: title.into(), lines, yes: yes.into(), action, sel: 1, top: 0, factory: String::new() }
+        Confirm { title: title.into(), lines, yes: yes.into(), action, sel: 1, top: 0, factory: String::new(), picks: Vec::new(), grant: (Vec::new(), Vec::new()) }
+    }
+
+    /// A question with how long and how often: `ends` and `times` are what the
+    /// words mean, `at` is what is chosen first.
+    pub fn granting(self, ends: Vec<(String, u64)>, times: Vec<u32>, at: (usize, usize)) -> Confirm {
+        let (words, ends) = ends.into_iter().unzip();
+        let often = times.iter().map(|n| if *n == 1 { "1 time in 24 hours".to_owned() } else { format!("{n} times in 24 hours") }).collect();
+        let picks = vec![Pick { label: "How long", options: words, at: at.0 }, Pick { label: "At most", options: often, at: at.1 }];
+        // The first choice has the keyboard: Enter alone never says yes.
+        Confirm { picks, grant: (ends, times), sel: 2, ..self }
+    }
+
+    /// The next part that Tab reaches: the choices, then the two buttons.
+    fn step(&mut self, back: bool) {
+        let order: Vec<usize> = (2..2 + self.picks.len()).chain([0, 1]).collect();
+        let at = order.iter().position(|part| *part == self.sel).unwrap_or(0);
+        self.sel = order[(at + if back { order.len() - 1 } else { 1 }) % order.len()];
+    }
+
+    /// What it does, with the choices of now.
+    fn chosen(&self) -> Action {
+        let mut action = self.action.clone();
+        if let ([long, often], Action::Send(Op::Standing { act: StandingAct::Grant { until_ms, per_day, .. }, .. })) = (self.picks.as_slice(), &mut action) {
+            (*until_ms, *per_day) = (self.grant.0.get(long.at).copied().unwrap_or_default(), self.grant.1.get(often.at).copied().unwrap_or_default());
+        }
+        action
     }
 }
 
@@ -65,7 +95,8 @@ pub enum What {
     Hold(Vec<String>),
     /// Which todos of the queue show: the ids of the goals and the boards
     /// that can be chosen.
-    Filter { goals: Vec<String>, boards: Vec<String> },
+    /// `finished`: of the finished work instead.
+    Filter { finished: bool, goals: Vec<String>, boards: Vec<String> },
 }
 
 /// One of some words: Left and Right (or a click) take another one.
@@ -196,7 +227,7 @@ impl Form {
     }
 
     /// `goals`, `boards`: (id, name).
-    pub fn filter(now: &super::queue::Filter, goals: Vec<(String, String)>, boards: Vec<(String, String)>) -> Form {
+    pub fn filter(now: &super::queue::Filter, finished: bool, goals: Vec<(String, String)>, boards: Vec<(String, String)>) -> Form {
         let pick = |label: &'static str, all: &str, list: &[(String, String)], chosen: &str| Pick {
             label,
             options: std::iter::once(all.to_owned()).chain(list.iter().map(|(_, name)| name.clone())).collect(),
@@ -204,8 +235,11 @@ impl Form {
         };
         let picks = vec![pick("Goal", "all goals", &goals, &now.goal), pick("Board", "all boards", &boards, &now.board)];
         let ids = |list: Vec<(String, String)>| list.into_iter().map(|(id, _)| id).collect();
-        let what = What::Filter { goals: ids(goals), boards: ids(boards) };
-        Form { picks, ..Form::new(what, "Filter the queue", "It only changes what you see. The buttons for many todos then act on what you see.", vec![entry("Words", "In the title, the number or the reason", &now.words)], "Show them") }
+        let what = What::Filter { finished, goals: ids(goals), boards: ids(boards) };
+        let title = if finished { "Filter the finished work" } else { "Filter the queue" };
+        let text = if finished { "It only changes what you see. The button for many results then acts on what you see." } else { "It only changes what you see. The buttons for many todos then act on what you see." };
+        let hint = if finished { "In the title or the number" } else { "In the title, the number or the reason" };
+        Form { picks, ..Form::new(what, title, text, vec![entry("Words", hint, &now.words)], "Show them") }
     }
 
     fn picked(&self, i: usize) -> usize {
@@ -339,10 +373,15 @@ fn submit(app: &mut App, form: &mut Form) -> Outcome {
             data::send(app, Op::Control { factory, act: ControlAct::Claim { resource: resource.clone(), until_ms } })
         }
         What::Hold(ids) => super::queue::send(app, &factory, ids, &QueueAct::Hold { why: first.trim().to_owned(), until_ms: until(now, form.picked(0)) }),
-        What::Filter { goals, boards } => {
+        What::Filter { finished, goals, boards } => {
             let id = |list: &[String], at: usize| at.checked_sub(1).and_then(|at| list.get(at)).cloned().unwrap_or_default();
-            app.works.queue = super::queue::Filter { goal: id(goals, form.picked(0)), board: id(boards, form.picked(1)), words: first.trim().to_owned() };
-            app.works.scroll.remove(&super::Screen::Queue);
+            let filter = super::queue::Filter { goal: id(goals, form.picked(0)), board: id(boards, form.picked(1)), words: first.trim().to_owned() };
+            if *finished {
+                super::filter_finished(app, filter);
+            } else {
+                app.works.queue = filter;
+                app.works.scroll.remove(&super::Screen::Queue);
+            }
             true
         }
         What::NeedNote(need) => {
@@ -511,14 +550,18 @@ pub(super) fn draw(app: &mut App, buf: &mut Buffer, screen: Rect, dialog: &Dialo
         }
         Dialog::Confirm(confirm) => {
             let text: Vec<String> = confirm.lines.iter().flat_map(|l| wrap(&clean_all(l), room)).collect();
-            let rect = centered(screen, width, text.len().min(500) as u16 + 6);
+            let picks = confirm.picks.len() as u16 * 2;
+            let rect = centered(screen, width, text.len().min(500) as u16 + 6 + picks);
             panel(buf, rect, &clean(&confirm.title));
-            let shown = rect.height.saturating_sub(5) as usize;
+            let shown = rect.height.saturating_sub(5 + picks) as usize;
             let top = confirm.top.min(text.len().saturating_sub(shown));
             let end = top + shown >= text.len();
             app.works.confirm_seen |= end;
             for (i, line) in text.iter().skip(top).take(shown).enumerate() {
                 put(buf, rect.x as i32 + 3, rect.y as i32 + 2 + i as i32, line, base(fg(TEXT)), rect);
+            }
+            for (i, pick) in confirm.picks.iter().enumerate() {
+                draw_pick(buf, ctx, rect, rect.bottom() as i32 - 2 - picks as i32 + 2 * i as i32, pick, i, confirm.sel == 2 + i);
             }
             let y = rect.bottom() as i32 - 2;
             let x = button(buf, ctx, rect.x as i32 + 3, y, &confirm.yes, confirm.sel == 0, false, 0, rect);
@@ -547,17 +590,7 @@ pub(super) fn draw(app: &mut App, buf: &mut Buffer, screen: Rect, dialog: &Dialo
             }
             for (i, pick) in form.picks.iter().enumerate() {
                 let i = form.fields.len() + i;
-                put(buf, rect.x as i32 + 3, y, pick.label, base(fg(GRAY)), rect);
-                let words = pick.options.get(pick.at).map(String::as_str).unwrap_or_default();
-                let text = format!("◂ {} ▸", truncate(words, (rect.width as usize).saturating_sub(25)));
-                let style = if form.focus == i { bold(TEXT).bg(PANEL_HI).add_modifier(Modifier::UNDERLINED) } else { fg(TEXT).bg(PANEL_HI) };
-                let end = put(buf, rect.x as i32 + 18, y, &text, style, rect);
-                if pick.options.len() > 2 {
-                    put(buf, end + 1, y, &format!("{} of {}", pick.at + 1, pick.options.len()), base(fg(MUTED)), rect);
-                }
-                // The left arrow goes back, all the rest goes on.
-                ctx.hit(Rect::new(rect.x + 3, y as u16, rect.width - 6, 1), AppHit::ListRow(i));
-                ctx.hit(Rect::new(rect.x + 18, y as u16, 2, 1), AppHit::ListRow(BACK + i));
+                draw_pick(buf, ctx, rect, y, pick, i, form.focus == i);
                 y += 2;
             }
             if let Some(error) = &form.error {
@@ -601,6 +634,21 @@ pub(super) fn draw(app: &mut App, buf: &mut Buffer, screen: Rect, dialog: &Dialo
     }
 }
 
+/// A choice on one line; `row`: its number for a click.
+fn draw_pick(buf: &mut Buffer, ctx: &mut Ctx, rect: Rect, y: i32, pick: &Pick, row: usize, on: bool) {
+    put(buf, rect.x as i32 + 3, y, pick.label, fg(GRAY).bg(MODAL), rect);
+    let words = pick.options.get(pick.at).map(String::as_str).unwrap_or_default();
+    let text = format!("◂ {} ▸", truncate(words, (rect.width as usize).saturating_sub(25)));
+    let style = if on { bold(TEXT).bg(PANEL_HI).add_modifier(Modifier::UNDERLINED) } else { fg(TEXT).bg(PANEL_HI) };
+    let end = put(buf, rect.x as i32 + 18, y, &text, style, rect);
+    if pick.options.len() > 2 {
+        put(buf, end + 1, y, &format!("{} of {}", pick.at + 1, pick.options.len()), fg(MUTED).bg(MODAL), rect);
+    }
+    // The left arrow goes back, all the rest goes on.
+    ctx.hit(Rect::new(rect.x + 3, y as u16, rect.width - 6, 1), AppHit::ListRow(row));
+    ctx.hit(Rect::new(rect.x + 18, y as u16, 2, 1), AppHit::ListRow(BACK + row));
+}
+
 /// Takes over what the last drawing of the approval showed.
 fn seen(app: &App, connect: &mut Connect) {
     if let Some((fingerprint, end, last)) = &app.works.connect_seen {
@@ -622,7 +670,7 @@ fn yes(app: &mut App, confirm: &Confirm) -> Outcome {
         app.notify("The page shows another factory now. Nothing was sent.", true);
         return Outcome::Close;
     }
-    let action = confirm.action.clone();
+    let action = confirm.chosen();
     app.needs_draw = true;
     Outcome::CloseAndRun(crate::dialogs::Action::Works(action))
 }
@@ -641,9 +689,16 @@ pub(super) fn key(app: &mut App, dialog: &mut Dialog, key: KeyEvent) -> Outcome 
             _ => {}
         },
         Dialog::Confirm(confirm) => match key.code {
-            KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => confirm.sel = 1 - confirm.sel,
+            KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if confirm.sel > 1 => {
+                if let Some(pick) = confirm.picks.get_mut(confirm.sel - 2) {
+                    pick.turn(if key.code == KeyCode::Left { -1 } else { 1 });
+                }
+            }
+            KeyCode::Tab | KeyCode::BackTab => confirm.step(key.code == KeyCode::BackTab),
+            KeyCode::Left | KeyCode::Right => confirm.sel = 1 - confirm.sel,
             KeyCode::Up => confirm.top = confirm.top.saturating_sub(1),
             KeyCode::Down => confirm.top += 1,
+            KeyCode::Enter if confirm.sel > 1 => confirm.step(false),
             KeyCode::Enter if confirm.sel == 0 => return yes(app, confirm),
             KeyCode::Enter => return Outcome::Close,
             _ => {}
@@ -707,6 +762,13 @@ pub(super) fn mouse(app: &mut App, dialog: &mut Dialog, mouse: MouseEvent, hit: 
             match pressed {
                 Some(AppHit::Button(0)) => return yes(app, confirm),
                 Some(AppHit::Button(_)) => return Outcome::Close,
+                Some(AppHit::ListRow(i)) => {
+                    let (at, by) = if i >= BACK { (i - BACK, -1) } else { (i, 1) };
+                    if let Some(pick) = confirm.picks.get_mut(at) {
+                        pick.turn(by);
+                        confirm.sel = 2 + at;
+                    }
+                }
                 _ => {}
             }
         }

@@ -8,25 +8,26 @@
      ◇ WI-006 Show tod… proposed │     Accounts and test…   Sort: off   ││ Agents   add todos directly                 │
  ⧉   ◇ DEC-007 Cache d… proposed │                                      ││ Proposed 1                                  │
      ◎ WI-003 Todo bo… in review │   Connect…   Connect a chat…         ││ Backlog  1                                  │
- ⌁                               │                                      ││ Todo     2                                  │
-    READY 3    ╭─ Chat: Team chat ──────────────────────────────────────────────────────────────────────╮              │
- ✦   ✱ DEC-003 │                                                                                        │              │
-     ✚ DEC-005 │  ✓ connected · no message came yet                                                     │              │
- ◈   ¶ WI-004 D│  Its requests go to the board Canvas App · factory Paint                               │              │
-               │                                                                                        │              │
- ⇄  CLAIMED BY │  The program that reads the chat hands each message over with this command:            │              │
-     ◫ Build se│  atelier intake add --source "Team chat" --id MESSAGE-ID --person NAME --account ID    │gents · Inta… │
- ≡     ✚ WI-002│  --link URL --stdin                                                                    │ts tickets, … │
-     ◫ Review i│                                                                                        │a chat · che… │
- ✉     ✚ WI-003│  Your accounts in this chat (the id that the chat gives, not the name)                 │· sort        │
-               │  4200                              [x] accept at once   ✓ counts                       │et · its new… │
-    BOARDS 2   │  7700                              [ ] accept at once   ◆ after your approval          │              │
-     ▦ Canvas A│  account id                                                                            │              │
-     ▦ Decomps │                                                                                        │              │
-       └ Parser│  Without the mark, a message of yours waits in the intake. With it, the message is an  │              │
-     + New boar│  accepted request at once, and agents can start. Money, publishing, deletion, rights,  │              │
-               │  rules, changed decisions and large work still ask you. A program with your rights on  │              │
-               │  this computer can pretend to be this account.                                         │              │
+ ⌁             ╭─ Chat: Team chat ──────────────────────────────────────────────────────────────────────╮              │
+    READY 3    │                                                                                        │              │
+ ✦   ✱ DEC-003 │  ✓ connected · no message came yet                                                     │              │
+     ✚ DEC-005 │  Its requests go to the board Canvas App · factory Paint                               │              │
+ ◈   ¶ WI-004 D│                                                                                        │              │
+               │  The program that reads the chat hands each message over with this command:            │              │
+ ⇄  CLAIMED BY │  atelier intake add --source "Team chat" --id MESSAGE-ID --person NAME --account ID    │              │
+     ◫ Build se│  --link URL --stdin                                                                    │gents · Inta… │
+ ≡     ✚ WI-002│                                                                                        │ts tickets, … │
+     ◫ Review i│  Your accounts in this chat (the id that the chat gives, not the name)                 │a chat · che… │
+ ✉     ✚ WI-003│  4200                              [x] accept at once   ✓ counts                       │· sort        │
+               │  7700                              [ ] accept at once   ◆ after your approval          │et · its new… │
+    BOARDS 2   │  account id                                                                            │              │
+     ▦ Canvas A│                                                                                        │              │
+     ▦ Decomps │  Without the mark, a message of yours waits in the intake. With it, the message is an  │              │
+       └ Parser│  accepted request at once, and agents can start. Money, publishing, deletion, rights,  │              │
+     + New boar│  rules and changed decisions still ask you. Large work asks too. A finished new        │              │
+               │  feature asks you at its end, or stands in the feedback round if the factory file      │              │
+               │  says so. The limit: a program on this computer with your rights can pretend to be     │              │
+               │  this account.                                                                         │              │
                │                                                                                        │              │
                │   Save accounts    Approve…    Test message    Disconnect…    Close                    │              │
                ╰────────────────────────────────────────────────────────────────────────────────────────╯              │
@@ -37,13 +38,12 @@
                                  │                                      ││                                             │
                                  │                                      ││                                             │
                                  │                                      ││                                             │
-                                 │                                      ││                                             │
                                  │                                      │└─────────────────────────────────────────────┘
  Ctrl+1 Canvas · Ctrl+2 Notebook · Ctrl+3 Tasks · Ctrl+4 Factory · Alt+, back · Alt+. forward · Ctrl+P go to · F6 focu…
 ## gpu view model
-view cursor=22,19 modal=15,9 90x21 banner=None
+view cursor=22,18 modal=15,8 90x23 banner=None
 canvas none
-## gpu overlay at 15,9
+## gpu overlay at 15,8
 ╭─ Chat: Team chat ──────────────────────────────────────────────────────────────────────╮
 │                                                                                        │
 │  ✓ connected · no message came yet                                                     │
@@ -60,8 +60,10 @@ canvas none
 │                                                                                        │
 │  Without the mark, a message of yours waits in the intake. With it, the message is an  │
 │  accepted request at once, and agents can start. Money, publishing, deletion, rights,  │
-│  rules, changed decisions and large work still ask you. A program with your rights on  │
-│  this computer can pretend to be this account.                                         │
+│  rules and changed decisions still ask you. Large work asks too. A finished new        │
+│  feature asks you at its end, or stands in the feedback round if the factory file      │
+│  says so. The limit: a program on this computer with your rights can pretend to be     │
+│  this account.                                                                         │
 │                                                                                        │
 │   Save accounts    Approve…    Test message    Disconnect…    Close                    │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯

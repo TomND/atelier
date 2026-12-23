@@ -16,8 +16,8 @@ use canvas_core::doc::Doc;
 use canvas_core::protocol::ServiceMsg;
 use canvas_core::spaces::Space;
 use canvas_core::view::RenderMode;
-use canvas_core::works::{Action, Bulk, Screen, demo};
-use canvas_model::works::{FactoryPage, Finding, Msg, PageSource, Unconnected, WorksPage};
+use canvas_core::works::{self, Action, Bulk, Screen, demo};
+use canvas_model::works::{FactoryPage, Finding, Msg, PageSource, ReadyView, Unconnected, WorksPage};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 
@@ -160,6 +160,13 @@ fn needs_you() {
     let mut app = on(demo::nothing_to_do());
     show(&mut app, Screen::Needs, "");
     check_at("needs-empty", &mut app, BIG);
+    // What no user sees, says the worker: closed, then open.
+    let quiet = |n: usize| ReadyView { id: format!("PA-{}", 60 + n), rev: 1, title: format!("Tidy part {n} of the file reader"), holds_up: u32::from(n == 2), ..ReadyView::default() };
+    let mut app = on(FactoryPage { quiet: (1..=4).map(quiet).collect(), quiet_total: 4, ..demo::paint_app() });
+    show(&mut app, Screen::Needs, "");
+    check_at("needs-quiet", &mut app, BIG);
+    works::run(&mut app, Action::QuietOpen);
+    check_at("needs-quiet-open", &mut app, BIG);
 }
 
 #[test]

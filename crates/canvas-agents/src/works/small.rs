@@ -16,24 +16,45 @@ const KEPT: usize = 64 << 10;
 /// How long the output may take after the end: a program that lives on can
 /// keep the pipe open.
 const DRAIN: Duration = Duration::from_millis(500);
+/// What is known of a program that did not work.
+#[derive(Clone, Debug)]
+pub(super) struct Failed {
+    /// One line.
+    pub why: String,
+    /// `None`: it did not end by itself.
+    pub code: Option<i32>,
+    /// It ran. `false`: it did certainly nothing.
+    pub began: bool,
+}
+
+impl Failed {
+    fn before(why: impl Into<String>) -> Failed {
+        Failed { why: why.into(), code: None, began: false }
+    }
+}
 
 /// Runs `program` (a full path and its arguments) in `cwd` for at most
 /// `limit`; gives its output. An error is one line.
 pub fn run(program: &[String], cwd: &Path, input: &str, limit: Duration) -> Result<String, String> {
+    run_max(program, cwd, input, limit, KEPT).map_err(|failed| failed.why)
+}
+
+/// [`run`] for a caller that must know what an error says.
+pub(super) fn run_known(program: &[String], cwd: &Path, input: &str, limit: Duration) -> Result<String, Failed> {
     run_max(program, cwd, input, limit, KEPT)
 }
 
 /// [`run`] for a list that must not be cut: more output than `max` is an error.
 pub fn whole(program: &[String], cwd: &Path, limit: Duration, max: usize) -> Result<String, String> {
-    let text = run_max(program, cwd, "", limit, max + 1)?;
+    let text = run_max(program, cwd, "", limit, max + 1).map_err(|failed| failed.why)?;
     if text.len() > max { Err(format!("{} gave more than {} KB.", program[0], max >> 10)) } else { Ok(text) }
 }
 
-fn run_max(program: &[String], cwd: &Path, input: &str, limit: Duration, max: usize) -> Result<String, String> {
-    let (name, args) = program.split_first().ok_or("There is no program.")?;
+fn run_max(program: &[String], cwd: &Path, input: &str, limit: Duration, max: usize) -> Result<String, Failed> {
+    let (name, args) = program.split_first().ok_or_else(|| Failed::before("There is no program."))?;
     let path = Path::new(name);
     if !path.is_absolute() || crate::agents::is_batch(path) {
-        return Err(format!("{name} is not the full path of a program."));
+        return Err(Failed::before(format!("{name} is not the full path of a program.")));
     }
     let mut child = Command::new(path)
         .args(args)
@@ -43,7 +64,7 @@ fn run_max(program: &[String], cwd: &Path, input: &str, limit: Duration, max: us
         .stderr(Stdio::piped())
         .no_window()
         .spawn()
-        .map_err(|e| format!("{name} cannot be started: {e}"))?;
+        .map_err(|e| Failed::before(format!("{name} cannot be started: {e}")))?;
     let (mut stdin, input) = (child.stdin.take(), input.to_owned());
     // A program that does not read it must not hold this thread.
     std::thread::spawn(move || stdin.as_mut().map(|stdin| stdin.write_all(input.as_bytes())));
@@ -67,9 +88,10 @@ fn run_max(program: &[String], cwd: &Path, input: &str, limit: Duration, max: us
         Some(status) => {
             let said = text(err);
             let last = said.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or_default();
-            Err(format!("{name} failed ({status}) {}", last.trim().chars().filter(|c| !c.is_control()).take(200).collect::<String>()).trim().to_owned())
+            let why = format!("{name} failed ({status}) {}", last.trim().chars().filter(|c| !c.is_control()).take(200).collect::<String>()).trim().to_owned();
+            Err(Failed { why, code: status.code(), began: true })
         }
-        None => Err(format!("{name} did not end in {} s and was stopped.", limit.as_secs())),
+        None => Err(Failed { why: format!("{name} did not end in {} s and was stopped.", limit.as_secs()), code: None, began: true }),
     }
 }
 

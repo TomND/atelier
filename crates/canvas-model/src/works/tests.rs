@@ -151,7 +151,7 @@ fn ops_round_trip() {
     for act in [ControlAct::Pause, ControlAct::Resume, ControlAct::StopNow, ControlAct::Budget { agent: t("claude"), mode: BudgetMode::Turbo, until_ms: Some(9), until_reset: true, cap: Some(0.5) }, ControlAct::Named { id: t("night") }, ControlAct::EndLive, ControlAct::EndEmergency, ControlAct::Claim { resource: t("gpu"), until_ms: 9 }, ControlAct::Release { resource: t("gpu") }] {
         round_trip(Op::Control { factory: f(), act });
     }
-    for act in [StandingAct::Grant { rev: 1, until_ms: 9 }, StandingAct::End] {
+    for act in [StandingAct::Grant { rev: 1, until_ms: 9, per_day: 20 }, StandingAct::End] {
         round_trip(Op::Standing { factory: f(), id: t("p1"), act });
     }
     for act in [QueueAct::Hold { why: t("later"), until_ms: Some(9) }, QueueAct::Release, QueueAct::Aside { why: t("later") }, QueueAct::First, QueueAct::Last, QueueAct::Exempt { on: true }] {

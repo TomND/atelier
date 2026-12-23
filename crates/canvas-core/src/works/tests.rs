@@ -892,12 +892,12 @@ fn a_budget_a_claim_and_live_mode_are_set_in_health() {
 fn each_of_four_choices_has_its_own_key() {
     for at in 0..4u8 {
         let mut page = demo::paint_app();
-        page.needs[0].choices = ["Start it", "Not now", "Never", "Start it, and always for this kind"].map(str::to_owned).to_vec();
+        page.needs[0].choices = ["Not now", "Start it", "Never", "Start it, and always for this kind"].map(str::to_owned).to_vec();
         page.needs[0].undo = true;
         let (mut app, sent) = shown(vec![page]);
         go(&mut app, Screen::Needs, "ask-7");
         let text = screen(&mut app, 120, 40);
-        assert!(text.contains("1 Start it") && text.contains("4 Start it, and always for this kind"), "{text}");
+        assert!(text.contains("1 Not now") && text.contains("4 Start it, and always for this kind"), "{text}");
         key(&mut app, KeyCode::Char((b'1' + at) as char));
         assert_eq!(ops(&sent)[0].0["choice"].as_u64(), Some(at.into()));
     }

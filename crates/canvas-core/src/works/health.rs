@@ -184,7 +184,7 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         right.text("none", fg(MUTED));
     }
     for g in &page.health.guards {
-        right.item(Item { id: format!("guard:{}", g.name), glyph: if g.ok { "✓" } else { "!" }, tone: if g.ok { Tone::Plain } else { Tone::Wrong }, text: g.name.clone(), right: format!("{}{}", clean(&g.text), if g.ok { "" } else { " · holds new work" }), ..Item::default() });
+        right.item(Item { id: format!("guard:{}", g.name), glyph: if g.ok { "✓" } else { "!" }, tone: if g.ok { Tone::Plain } else { Tone::Wrong }, text: g.name.clone(), right: format!("{}{}", clean(&g.text), if g.ok { "" } else { " · new work waits" }), ..Item::default() });
     }
     if !page.health.kept_places.is_empty() {
         right.gap();
@@ -217,7 +217,13 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         right.heading("MAY DO WITHOUT ASKING", Some(granted.len() as u32), None);
         for s in granted {
             let used = if s.last_ms > 0 { format!("used {}×, last {} ago", s.uses, format_age(s.last_ms, now)) } else { "not used yet".into() };
-            right.item(Item { id: format!("standing:{}", s.id), glyph: "✓", text: canvas_model::reports::show_hidden(&s.text), buttons: vec![Button::new("End it", Action::EndStanding(s.id.clone()))], busy: data::busy(app, &format!("standing:{}", s.id)), detail: format!("{used} · for {} more", format_age(now, s.until_ms)), ..Item::default() });
+            let often = if s.per_day > 0 { format!(" · at most {} in 24 hours", s.per_day) } else { String::new() };
+            let buttons = vec![Button::new("Change it", Action::Grant { need: s.id.clone(), rev: s.rev }), Button::new("End it", Action::EndStanding(s.id.clone()))];
+            right.item(Item { id: format!("standing:{}", s.id), glyph: "✓", text: canvas_model::reports::show_hidden(&s.text), buttons, busy: data::busy(app, &format!("standing:{}", s.id)), detail: format!("{used}{often} · for {} more", format_age(now, s.until_ms)), ..Item::default() });
+            // Also what stops it: the place of a run that nobody said.
+            for line in s.why.lines().filter(|line| !line.trim().is_empty()) {
+                right.whole(&format!("  {line}"), fg(GRAY));
+            }
         }
     }
     // Seldom used, so it stands last: under the shorter column.

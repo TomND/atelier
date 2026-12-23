@@ -256,7 +256,7 @@ pub fn paint_app() -> FactoryPage {
             ],
             repairs: vec![RepairView { at_ms: ago(2 * HOUR), text: "A worker stopped: continued".into(), ok: true }, RepairView { at_ms: ago(6 * HOUR), text: "Usage limit: waited 22m".into(), ok: true }],
             budgets: vec![BudgetView { agent: "claude".into(), mode: BudgetMode::Normal, used: Some(0.55), reserve: 0.05, ..Default::default() }],
-            guards: vec![GuardView { name: "disk".into(), ok: true, text: "120 GB free".into() }, GuardView { name: "memory".into(), ok: false, text: "3 of 4 GB free".into() }],
+            guards: vec![GuardView { name: "disk".into(), ok: true, text: "120 GB free, needs 25".into() }, GuardView { name: "memory".into(), ok: false, text: "3 GB free, needs 4".into() }],
             kept_places: String::new(),
         },
         last_activity_ms: ago(2 * MIN),
@@ -460,7 +460,7 @@ pub fn everything_wrong() -> FactoryPage {
             (link.state, link.seen_ms) = (LinkState::Bad, ago(6 * MIN));
         }
     }
-    page.health.guards[0] = GuardView { name: "disk".into(), ok: false, text: "0 GB free".into() };
+    page.health.guards[0] = GuardView { name: "disk".into(), ok: false, text: "0 GB free, needs 25".into() };
     page.health.budgets[0] = BudgetView { agent: "claude".into(), mode: BudgetMode::Hold, used: Some(1.0), reserve: 0.05, until_ms: NOW + 3 * HOUR, reason: "the limit is reached".into(), ..Default::default() };
     page.tiles[0].title = "NEEDS YOU 3".into();
     page.tiles[1].body = TileBody::None;

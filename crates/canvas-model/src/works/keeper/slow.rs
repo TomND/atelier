@@ -32,6 +32,8 @@ pub enum Cause {
     HeldResource { id: String, by: String, ms: u64 },
     EmptyPlans(u32),
     SameFailure { text: String, times: u32 },
+    /// Small requests of the owner take longer than the file wants.
+    FastLate { ms: u64, target_ms: u64 },
 }
 
 impl Cause {
@@ -42,6 +44,7 @@ impl Cause {
             Cause::HeldResource { id, by, ms } => format!("{by} uses {id} for {} h", ms / HOUR),
             Cause::EmptyPlans(n) => format!("the Planner found no step {n} times"),
             Cause::SameFailure { text, times } => format!("the same failure {times} times: {text}"),
+            Cause::FastLate { ms, target_ms } => format!("small requests take {} min, and the target is {} min", ms / MIN, target_ms / MIN),
         }
     }
 }
@@ -83,6 +86,11 @@ pub fn causes(state: &KeeperState, facts: &Facts, clock: &Clock) -> Vec<Cause> {
     }
     if let Some((text, times)) = same.into_iter().filter(|(text, times)| !text.is_empty() && *times >= SAME_FAILURE).max_by_key(|(_, times)| *times) {
         found.push(Cause::SameFailure { text, times: times as u32 });
+    }
+    if let Some(spec) = &facts.file.more.fast
+        && let Some(ms) = super::fast::median(state, clock.wall_ms).filter(|ms| *ms > spec.target_ms)
+    {
+        found.push(Cause::FastLate { ms, target_ms: spec.target_ms });
     }
     found
 }

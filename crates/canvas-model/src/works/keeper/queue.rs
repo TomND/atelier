@@ -73,6 +73,10 @@ data! {
         /// message that the approved file accepts at once: that is the
         /// person's own request, and only this one question goes.
         pub by_message: bool,
+        /// The owner's own request in a window (or of an account that is
+        /// accepted at once), or a step that the Planner made for one: not what
+        /// an agent put below it, and not a ticket of somebody else.
+        pub wanted: bool,
         /// Its words come from outside.
         pub outside: bool,
         /// Its steps that are not closed.
@@ -91,6 +95,9 @@ data! {
         pub verdict: Option<Judged>,
         /// What its action works on, when somebody can say it.
         pub thing: Thing,
+        /// A run or a session of an agent added it, or a step above it: nobody
+        /// said what it does, so its words can ask before it starts.
+        pub by_agent: bool,
     }
 
     /// *Good* or *Not right*, with the person's own words. They tell a worker
@@ -191,6 +198,16 @@ data! {
         /// The clear yes of a person to its start, and to exactly what
         /// ([`super::lanes::yes_for`]): it counts while that stays the same.
         pub yes: Option<String>,
+        /// Which yes it is: the question and its revision ([`super::starts::yes_key`]).
+        pub yes_id: String,
+        /// So often a run with this yes certainly did nothing outside.
+        pub yes_free: u32,
+        /// A run of it that the state had lost. Nobody knows what it did, so its
+        /// yes is used up ([`super::starts`] asks), until the next run starts.
+        pub ran: Option<String>,
+        /// The state has that run and its end, but no word of it: what became
+        /// of it and when. Empty: the state had lost it.
+        pub ran_said: String,
         /// What its action works on, as it was last known; the same when the
         /// person was asked; and what became another thing after the yes.
         pub thing: Thing,
@@ -224,11 +241,19 @@ data! {
         /// without a word on whether they are easy to undo.
         pub unproven: u32,
         pub unsaid: u32,
+        /// Requests: a step of it made something new, for the next round.
+        pub new_part: bool,
         /// Paused at a limit: the hold (program, number) that the sender knows.
         pub sender_told: Option<(String, u32)>,
         /// The time of the last verdict of a person that was seen: each one
         /// counts one time.
         pub verdict_ms: u64,
+        /// Only approved programs of the file (`commands`) worked on it.
+        pub programs: bool,
+        /// Requests: active time when the fast lane took it, one time only, and
+        /// whether its time to "ready for you" is measured.
+        pub fast: Option<u64>,
+        pub fast_ready: bool,
     }
 }
 
@@ -274,6 +299,8 @@ pub enum Waits {
     Steps(u32),
     /// Several stages share this many places, and all are in use.
     PoolFull(String),
+    /// So many finished steps wait for their check: no new work before that.
+    ChecksFull(u32),
 }
 
 impl Waits {
@@ -283,6 +310,7 @@ impl Waits {
             Waits::Ready => "it is next".into(),
             Waits::Running => "it is in work".into(),
             Waits::PoolFull(name) => format!("every place of {name}, which several stages share, is in use"),
+            Waits::ChecksFull(n) => format!("no new work: {n} finished steps wait for their check"),
             Waits::StageFull => "every place of its stage is in use".into(),
             Waits::Hold(why) if why.is_empty() => "it is on hold".into(),
             Waits::Hold(why) => format!("it is on hold: {why}"),
@@ -324,7 +352,7 @@ impl Waits {
 
     /// Only a place or a moment is missing: the work itself could run.
     pub fn for_a_place(&self) -> bool {
-        matches!(self, Waits::Ready | Waits::StageFull | Waits::PoolFull(_) | Waits::PlaceForGoals | Waits::Share | Waits::Resource(..) | Waits::Budget(..))
+        matches!(self, Waits::Ready | Waits::StageFull | Waits::PoolFull(_) | Waits::PlaceForGoals | Waits::Share | Waits::Resource(..) | Waits::Budget(..) | Waits::ChecksFull(_))
     }
 }
 
@@ -366,6 +394,10 @@ pub struct Chosen {
 /// `None`: the agent is not in the approved file.
 pub fn chosen(settings: &StepSettings, stage: &str, file: &EngineFile, modes: &BTreeMap<String, ModeSpec>) -> Option<Chosen> {
     let spec = file.stage(stage)?;
+    if file.runs_commands(stage) {
+        // Whatever agent the step names: the file's own programs run.
+        return Some(Chosen { limit_ms: settings.limit_ms.unwrap_or_else(|| file.stage_limit_ms(stage)), ..Chosen::default() });
+    }
     // An agent that is not in the file any more does not hold the step.
     let agent = settings.agent.clone().filter(|a| file.base.agents.contains_key(a)).unwrap_or_else(|| spec.agent.clone());
     let base = file.base.agents.get(&agent)?;
@@ -488,7 +520,7 @@ pub fn waits(item: &WorkItem, rec: &ItemRec, file: &EngineFile, view: &QueueView
         return Waits::Role(role.clone());
     }
     let Some(chosen) = chosen(&rec.settings, &rec.stage, file, &view.modes) else {
-        return Waits::NotApproved(file.stage(&rec.stage).map_or_else(|| "its stage".into(), |s| format!("the agent {}", s.agent)));
+        return Waits::NotApproved(file.stage(&rec.stage).map_or_else(|| "its stage".into(), |s| if s.agent.is_empty() { "what its stage runs".into() } else { format!("the agent {}", s.agent) }));
     };
     if let Some(why) = &view.paused {
         return Waits::Paused(why.clone());

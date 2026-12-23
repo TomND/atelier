@@ -314,7 +314,7 @@ pub fn off(app: &App, page: &FactoryPage) -> Option<&'static str> {
 /// the person's hand, the press was for something else.
 fn targets(page: &FactoryPage) -> Vec<(&str, u64)> {
     let needs = page.needs.iter().flat_map(|n| std::iter::once(n).chain(&n.lines)).map(|n| (n.id.as_str(), n.rev));
-    let ready = page.ready.iter().map(|r| (r.id.as_str(), r.rev));
+    let ready = page.ready.iter().chain(&page.quiet).map(|r| (r.id.as_str(), r.rev));
     let notes = page.rounds.iter().flat_map(|r| &r.notes).map(|n| (n.id.as_str(), n.rev << 4 | n.state as u64));
     needs.chain(ready).chain(notes).chain(page.handled.iter().map(|h| (h.id.as_str(), 0))).collect()
 }

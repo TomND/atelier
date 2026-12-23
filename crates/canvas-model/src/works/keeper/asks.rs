@@ -28,6 +28,9 @@ data! {
         pub next: u64,
         /// Ask → active time when it was first seen.
         pub seen: BTreeMap<String, u64>,
+        /// What the person asked the factory, oldest first ([`super::told`]).
+        pub told: Vec<super::told::Told>,
+        pub next_told: u64,
     }
 
     /// What the rules of the absence look at.
@@ -94,6 +97,15 @@ data! {
 fn list_kind(ask: &Ask) -> Option<&str> {
     let kind = ask.new.key.strip_prefix(KEEPER_KEYS)?.split(':').next()?;
     (ask.by == KEEPER && is_open(ask) && ask.new.stakes.is_empty() && !matches!(kind, "" | "start" | "offer")).then_some(kind)
+}
+
+/// A revision that never comes again: an answer names it, so it is for this
+/// question and this text only, also when a lost file gave the same number to
+/// another question, and whatever the clock says. It fits in a JSON number.
+fn fresh_rev() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let random = || std::collections::hash_map::RandomState::new().build_hasher().finish();
+    ((random() ^ random().rotate_left(32)) >> 12) | 2
 }
 
 impl Asks {
@@ -177,6 +189,9 @@ impl Asks {
         new.validate()?;
         let keeper = *by == Actor::bot(KEEPER);
         let by = by.label();
+        if !keeper {
+            new.always = None;
+        }
         if !keeper && (by == KEEPER || new.key.starts_with(KEEPER_KEYS)) {
             return Err(format!("the name `{KEEPER}` and the keys that begin with `{KEEPER_KEYS}` are the Keeper's own"));
         }
@@ -200,13 +215,13 @@ impl Asks {
             if same != old.new {
                 // Another text: the default was for the old one.
                 old.new = NewAsk { default_choice: None, default_after_ms: 0, ..same };
-                old.rev += 1;
+                old.rev = fresh_rev();
             }
             return Ok(old.id.clone());
         }
         self.next += 1;
         let id = format!("q{}", self.next);
-        self.list.push(Ask { id: id.clone(), rev: 1, new, by, at_ms: clock.wall_ms, times: 1, answer: None, withdrawn: false, back: Vec::new() });
+        self.list.push(Ask { id: id.clone(), rev: fresh_rev(), new, by, at_ms: clock.wall_ms, times: 1, answer: None, withdrawn: false, back: Vec::new() });
         self.prune();
         Ok(id)
     }
@@ -239,6 +254,8 @@ impl Asks {
         }
         let answer = AskAnswer { choice, text: super::cut(note, 2_000), by: by.label(), at_ms: now_ms, taken: false };
         ask.answer = Some(answer.clone());
+        let key = if ask.by == KEEPER { ask.new.key.clone() } else { String::new() };
+        self.cleared(&key, choice, note, now_ms);
         self.prune();
         Ok(answer)
     }
@@ -265,6 +282,9 @@ impl Asks {
 
     /// Writes what an agent said to one question; `false`: nobody waits for it.
     pub fn answer_back(&mut self, question: &str, text: &str, now_ms: u64) -> bool {
+        if !question.contains('#') {
+            return self.answer_told(question, text, now_ms);
+        }
         let Some((id, n)) = question.split_once('#').and_then(|(id, n)| Some((id, n.parse::<usize>().ok()?.checked_sub(1)?))) else { return false };
         let Some(one) = self.list.iter_mut().find(|a| a.id == id).and_then(|a| a.back.get_mut(n)).filter(|b| b.answered_ms == 0) else { return false };
         (one.answer, one.answered_ms) = (super::cut(text, 1_000), now_ms.max(1));
@@ -289,7 +309,7 @@ impl Asks {
         }
         let ask = self.list.iter_mut().find(|a| a.id == id && a.answer.is_some()).ok_or("there is no answer to take back")?;
         ask.answer = None;
-        ask.rev += 1;
+        ask.rev = fresh_rev();
         (ask.new.default_choice, ask.new.default_after_ms) = (None, 0);
         Ok(())
     }
@@ -351,6 +371,31 @@ fn about_stake(about: &str) -> Option<Stake> {
     }
 }
 
+/// What an answer to a question of the Keeper means, by its words and not by
+/// its place: 0 goes on, 1 does not, 2 cancels, 3 is done already, 4
+/// goes on now and always for this kind. An answer
+/// that can start something that acts outside never stands first.
+pub fn meant(ask: &NewAsk, choice: Option<u8>) -> Option<u8> {
+    let word = ask.choices.get(usize::from(choice?))?;
+    Some(match word.as_str() {
+        "Start it" | "Run it again" | "Start it anyway" | "Try again" => 0,
+        AS_APPROVED => 0,
+        "Not now" | "Put aside" | LOOK_FIRST | NOT_AS_APPROVED => 1,
+        "Cancel it" => 2,
+        IS_DONE => 3,
+        super::always::ALWAYS_WORD => super::always::ALWAYS,
+        _ => return choice,
+    })
+}
+
+/// A lost or interrupted run did it already.
+pub const IS_DONE: &str = "It is done";
+/// A run with a standing approval did not say where it acted.
+pub const AS_APPROVED: &str = "It was there";
+pub const NOT_AS_APPROVED: &str = "It was something else";
+/// The step waits until the person knows what that run did.
+pub const LOOK_FIRST: &str = "Look first";
+
 pub fn is_open(ask: &Ask) -> bool {
     ask.answer.is_none() && !ask.withdrawn
 }
@@ -389,6 +434,12 @@ mod tests {
         answered: bool,
     }
 
+    /// For the text that is there now.
+    fn answer(asks: &mut Asks, id: &str, choice: Option<u8>, note: &str, by: &Actor, now_ms: u64) -> Result<AskAnswer, String> {
+        let rev = asks.get(id).unwrap().rev;
+        asks.answer(id, rev, choice, note, by, now_ms)
+    }
+
     impl Case {
         fn run(&self) -> (Vec<Taken>, Asks) {
             let mut asks = Asks::default();
@@ -403,7 +454,7 @@ mod tests {
             let away = AwayFacts { hints: [(id.clone(), self.hint.clone())].into(), approvals };
             assert_eq!(asks.take_defaults(&away, &at(NOW), 1_000), []);
             if self.answered {
-                asks.answer(&id, 1, Some(1), "", &Actor::human(), NOW).unwrap();
+                answer(&mut asks, &id, Some(1), "", &Actor::human(), NOW).unwrap();
             }
             let wall = if self.wall == 0 { NOW - DAY } else { NOW + self.wall };
             (asks.take_defaults(&away, &at(wall), 1_000 + self.active), asks)
@@ -416,6 +467,15 @@ mod tests {
 
     fn ok() -> Case {
         Case { default: Some(0), after: 30 * MIN, undo: true, hint: LaneHint::default(), approval: None, wall: 30 * MIN, active: 30 * MIN, about: "", answered: false }
+    }
+
+    #[test]
+    fn only_the_keeper_offers_always() {
+        let mut asks = Asks::default();
+        for (by, offered) in [(Actor::bot(super::super::KEEPER), true), (Actor::agent("s1", ""), false), (Actor::human(), false), (Actor::bot("links"), false)] {
+            let id = asks.add(NewAsk { always: Some(publish("site")), ..new("", &format!("For {}?", by.label())) }, &by, &at(NOW)).unwrap();
+            assert_eq!(asks.get(&id).unwrap().new.always.is_some(), offered, "{by:?}");
+        }
     }
 
     #[test]
@@ -457,7 +517,7 @@ mod tests {
     fn the_owner_wins_in_the_same_tick() {
         let (taken, mut asks) = ok().run();
         asks.list[0].answer = None;
-        asks.answer("q1", 1, Some(1), "", &Actor::human(), NOW).unwrap();
+        answer(&mut asks, "q1", Some(1), "", &Actor::human(), NOW).unwrap();
         assert!(!asks.apply(&taken[0], NOW));
         assert_eq!(asks.list[0].answer.as_ref().unwrap().choice, Some(1));
     }
@@ -467,13 +527,15 @@ mod tests {
         let mut asks = Asks::default();
         let agent = Actor::agent("s1", "");
         asks.add(new("k", "Which?"), &agent, &at(NOW)).unwrap();
+        let first = asks.list[0].rev;
         let with = |title: &str| NewAsk { default_choice: Some(0), default_after_ms: HOUR, ..new("k", title) };
         asks.add(with("Which?"), &agent, &at(NOW)).unwrap();
-        assert_eq!((asks.list[0].new.default_choice, asks.list[0].rev, asks.list[0].times), (None, 1, 2));
+        assert_eq!((asks.list[0].new.default_choice, asks.list[0].rev, asks.list[0].times), (None, first, 2));
         asks.add(with("Which?"), &Actor::agent("s2", ""), &at(NOW)).unwrap();
         assert_eq!((asks.list.len(), asks.list[0].new.default_choice), (2, None), "another asker has its own ask");
+        let first = asks.list[1].rev;
         asks.add(NewAsk { title: "Other?".into(), ..with("") }, &Actor::agent("s2", ""), &at(NOW)).unwrap();
-        assert_eq!((asks.list[1].rev, asks.list[1].new.default_choice), (2, None), "a new text loses the default of the old one");
+        assert_eq!((asks.list[1].rev != first, asks.list[1].new.default_choice), (true, None), "a new text loses the default of the old one");
     }
 
     #[test]
@@ -490,29 +552,29 @@ mod tests {
         let mut asks = Asks::default();
         asks.add(new("", "Which?"), &Actor::agent("s1", ""), &at(NOW)).unwrap();
         for by in [Actor::agent("s1", ""), Actor::bot("factory"), Actor { session: Some("s1".into()), ..Actor::human() }] {
-            assert!(asks.answer("q1", 1, Some(0), "", &by, NOW).unwrap_err().contains("person"));
+            assert!(answer(&mut asks, "q1", Some(0), "", &by, NOW).unwrap_err().contains("person"));
         }
-        assert!(asks.answer("q1", 1, Some(2), "", &Actor::human(), NOW).is_err(), "not a choice");
-        assert!(asks.answer("q1", 1, None, " ", &Actor::human(), NOW).is_err(), "nothing");
-        assert!(asks.answer("q1", 1, None, "Neither: wait.", &Actor::human(), NOW).is_ok());
+        assert!(answer(&mut asks, "q1", Some(2), "", &Actor::human(), NOW).is_err(), "not a choice");
+        assert!(answer(&mut asks, "q1", None, " ", &Actor::human(), NOW).is_err(), "nothing");
+        assert!(answer(&mut asks, "q1", None, "Neither: wait.", &Actor::human(), NOW).is_ok());
     }
 
     #[test]
     fn an_answer_to_an_old_revision_is_refused() {
         let mut asks = Asks::default();
-        for title in ["Which?", "Which one?"] {
-            asks.add(new("k", title), &Actor::agent("s1", ""), &at(NOW)).unwrap();
-        }
-        assert!(asks.answer("q1", 1, Some(0), "", &Actor::human(), NOW).is_err());
-        assert!(asks.answer("q1", 2, Some(0), "", &Actor::human(), NOW).is_ok());
+        asks.add(new("k", "Which?"), &Actor::agent("s1", ""), &at(NOW)).unwrap();
+        let old = asks.list[0].rev;
+        asks.add(new("k", "Which one?"), &Actor::agent("s1", ""), &at(NOW)).unwrap();
+        assert!(asks.answer("q1", old, Some(0), "", &Actor::human(), NOW).is_err());
+        assert!(answer(&mut asks, "q1", Some(0), "", &Actor::human(), NOW).is_ok());
     }
 
     #[test]
     fn the_second_answer_is_refused_and_the_first_stays() {
         let mut asks = Asks::default();
         asks.add(new("", "Which?"), &Actor::agent("s1", ""), &at(NOW)).unwrap();
-        asks.answer("q1", 1, Some(0), "", &Actor::human(), NOW).unwrap();
-        assert!(asks.answer("q1", 1, Some(1), "", &Actor::human(), NOW).is_err());
+        answer(&mut asks, "q1", Some(0), "", &Actor::human(), NOW).unwrap();
+        assert!(answer(&mut asks, "q1", Some(1), "", &Actor::human(), NOW).is_err());
         assert_eq!(asks.list[0].answer.as_ref().unwrap().choice, Some(0));
     }
 
@@ -522,11 +584,12 @@ mod tests {
         let agent = Actor::agent("s1", "");
         let add = |asks: &mut Asks, key: &str, title: &str| asks.add(new(key, title), &agent, &at(NOW)).unwrap();
         assert_eq!((add(&mut asks, "k", "A?"), add(&mut asks, "k", "A?")), ("q1".into(), "q1".into()));
-        assert_eq!((asks.list[0].times, asks.list[0].rev), (2, 1));
+        let first = asks.list[0].rev;
+        assert_eq!(asks.list[0].times, 2);
         add(&mut asks, "k", "B?");
-        assert_eq!((asks.list[0].times, asks.list[0].rev), (3, 2), "another text");
+        assert_eq!((asks.list[0].times, asks.list[0].rev != first), (3, true), "another text");
         assert_ne!(add(&mut asks, "", "A?"), add(&mut asks, "", "A?"), "an empty key never folds");
-        asks.answer("q1", 2, Some(0), "", &Actor::human(), NOW).unwrap();
+        answer(&mut asks, "q1", Some(0), "", &Actor::human(), NOW).unwrap();
         assert_eq!(add(&mut asks, "k", "B?"), "q4", "an answered ask is another one");
         assert_eq!(asks.list.last().unwrap().id, "q4");
     }
@@ -537,7 +600,7 @@ mod tests {
         for n in 1..=250 {
             let id = asks.add(new("", "Which?"), &Actor::agent("s1", ""), &at(NOW)).unwrap();
             if n > 1 {
-                asks.answer(&id, 1, Some(0), "", &Actor::human(), NOW).unwrap();
+                answer(&mut asks, &id, Some(0), "", &Actor::human(), NOW).unwrap();
             }
         }
         assert_eq!((asks.list.len(), asks.list[0].id.as_str()), (201, "q1"), "the ask of an ended run stays");
@@ -550,7 +613,7 @@ mod tests {
         for title in ["Which one?", "Delete all of them?"] {
             asks.add(NewAsk { todo: "A".into(), ..new("k", title) }, &Actor::agent("s1", ""), &at(NOW)).unwrap();
         }
-        assert_eq!((taken[0].ask.as_str(), taken[0].rev, asks.list[0].rev), ("q1", 1, 2));
+        assert_eq!((taken[0].ask.as_str(), asks.list[0].id.as_str(), taken[0].rev == asks.list[0].rev), ("q1", "q1", false));
         // The service fell over before it wrote the default.
         assert!(!asks.apply(&taken[0], NOW));
         assert!(is_open(&asks.list[0]));

@@ -941,26 +941,40 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event, now: u6
     log(&shared.instance, &format!("todo {op} from {who}: {}{}", if answer.ok { "" } else { "refused: " }, answer.message.lines().next().unwrap_or_default()));
     events
 }
-/// [`window_op_of`] with a person in the window: for tests.
+/// [`window_answer`] with only the notice of a refusal.
 #[cfg(test)]
-pub(super) fn window_op(hub: &mut Hub, home: &Path, routing: &Routing, value: &serde_json::Value, live: Option<BTreeSet<String>>, facts: Facts, now: u64) -> (Option<String>, Vec<Event>) {
+fn window_op_of(hub: &mut Hub, home: &Path, routing: &Routing, value: &serde_json::Value, live: Option<BTreeSet<String>>, by: (Facts, Option<&guard::Factories>), now: u64) -> (Option<String>, Vec<Event>) {
+    let (said, events) = window_answer(hub, home, routing, value, live, by, now);
+    (said.err(), events)
+}
+
+/// [`window_op_of`] with a person in the window.
+#[cfg(test)]
+fn window_op(hub: &mut Hub, home: &Path, routing: &Routing, value: &serde_json::Value, live: Option<BTreeSet<String>>, facts: Facts, now: u64) -> (Option<String>, Vec<Event>) {
     window_op_of(hub, home, routing, value, live, (facts, None), now)
 }
 
+/// What the person must read of a change that was made: which todos a verdict
+/// for many left open. A page shows the rest itself.
+fn to_read(many: bool, message: String) -> String {
+    if many { message } else { String::new() }
+}
+
 /// A window's operation (`{"action": "todos", "op": …}`), applied as you:
-/// the notice for that window when it is refused, and the events to route.
+/// the answer for that window, and the events to route.
 /// With `unproven` (the factories), nobody can say who is at the other end:
 /// on a board of a factory it is a program, as a command without a session.
-pub(super) fn window_op_of(hub: &mut Hub, home: &Path, routing: &Routing, value: &serde_json::Value, live: Option<BTreeSet<String>>, (facts, unproven): (Facts, Option<&guard::Factories>), now: u64) -> (Option<String>, Vec<Event>) {
+fn window_answer(hub: &mut Hub, home: &Path, routing: &Routing, value: &serde_json::Value, live: Option<BTreeSet<String>>, (facts, unproven): (Facts, Option<&guard::Factories>), now: u64) -> (Result<String, String>, Vec<Event>) {
     // The Factory space names the canvas of its page; the Tasks space and
     // phones show the book held here, whichever canvas it is of.
     if value["canvas"].as_str().is_some_and(|c| c != routing.canvas) {
-        return (Some("Todo change refused: another window opened another canvas, and the service works with that one now. Nothing was changed.".into()), Vec::new());
+        return (Err("Todo change refused: another window opened another canvas, and the service works with that one now. Nothing was changed.".into()), Vec::new());
     }
     let op = match serde_json::from_value::<TodoOp>(value["op"].clone()) {
         Ok(op) => op,
-        Err(error) => return (Some(format!("Todo change not understood by the service ({error}): restart the service after updating Atelier")), Vec::new()),
+        Err(error) => return (Err(format!("Todo change not understood by the service ({error}): restart the service after updating Atelier")), Vec::new()),
     };
+    let many = matches!(op, TodoOp::GoodMany { .. });
     let mut op = resolve_groups(routing, op);
     let (mut actor, mut via) = (Actor::human(), Via::Window);
     if let Some(factories) = unproven
@@ -971,23 +985,24 @@ pub(super) fn window_op_of(hub: &mut Hub, home: &Path, routing: &Routing, value:
             Ok(None) => {}
             Ok(Some((program, allowed))) => (actor, op, via) = (program, allowed, Via::Command { as_me: false }),
             Err(why) => {
-                let result = Err(why);
+                let result: Result<Applied, String> = Err(why);
                 append_log(hub, home, &routing.canvas, (&Actor::bot(NAMELESS), &via_line(Via::Command { as_me: false }, None)), &op, &result, now);
-                return (result.err().map(|why| format!("Todo change refused: {why}")), Vec::new());
+                return (result.map(|applied| applied.message).map_err(|why| format!("Todo change refused: {why}")), Vec::new());
             }
         }
     }
     let outcome = apply(hub, home, routing, op, &actor, Run { now, live, facts, via, nameless: unproven.is_some(), ..Default::default() });
-    (outcome.result.err().map(|why| format!("Todo change refused: {why}")), outcome.events)
+    (outcome.result.map(|applied| to_read(many, applied.message)).map_err(|why| format!("Todo change refused: {why}")), outcome.events)
 }
 
-/// As [`window_op`], for a window that shows another canvas than the one that
+/// As [`window_answer`], for a window that shows another canvas than the one that
 /// was opened last: its own book gets the change.
-fn window_op_elsewhere(shared: &Shared, routing: &Routing, value: &serde_json::Value, unproven: Option<&guard::Factories>, now: u64) -> (Option<String>, Vec<Event>) {
+fn window_op_elsewhere(shared: &Shared, routing: &Routing, value: &serde_json::Value, unproven: Option<&guard::Factories>, now: u64) -> (Result<String, String>, Vec<Event>) {
     let op = match serde_json::from_value::<TodoOp>(value["op"].clone()) {
         Ok(op) => op,
-        Err(error) => return (Some(format!("Todo change not understood by the service ({error}): restart the service after updating Atelier")), Vec::new()),
+        Err(error) => return (Err(format!("Todo change not understood by the service ({error}): restart the service after updating Atelier")), Vec::new()),
     };
+    let many = matches!(op, TodoOp::GoodMany { .. });
     let op = resolve_groups(routing, op);
     let ctx = Ctx { now, groups: group_names(routing), live: Some(live_sessions(shared, routing)), sessions: session_names(routing), facts: facts_for(shared, routing, Some(&op), false), nameless: unproven.is_some(), ..Default::default() };
     let made = with_book(shared, &routing.canvas, |book| {
@@ -998,11 +1013,12 @@ fn window_op_elsewhere(shared: &Shared, routing: &Routing, value: &serde_json::V
         let ctx = if allowed.is_some() { Ctx { via: Via::Command { as_me: false }, ..ctx } } else { ctx };
         let (me, op) = allowed.unwrap_or_else(|| (Actor::human(), op));
         let applied = book.apply(op, &me, &ctx)?;
-        Ok(applied.events.iter().map(|event| Event { canvas: routing.canvas.clone(), ..bus_event(book, routing, &me, event, 0) }).collect::<Vec<_>>())
+        let events = applied.events.iter().map(|event| Event { canvas: routing.canvas.clone(), ..bus_event(book, routing, &me, event, 0) }).collect::<Vec<_>>();
+        Ok((to_read(many, applied.message), events))
     });
     match made {
-        Ok(events) => (None, events),
-        Err(why) => (Some(format!("Todo change refused: {why}")), Vec::new()),
+        Ok((said, events)) => (Ok(said), events),
+        Err(why) => (Err(format!("Todo change refused: {why}")), Vec::new()),
     }
 }
 
@@ -1027,19 +1043,27 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     let who = super::who::of(shared, client);
     let here = asked.is_none() || own.canvas == routing.canvas || value["canvas"].as_str() != Some(own.canvas.as_str()) || !crate::doc::valid_canvas_id(&own.canvas);
     let unproven = (who == super::who::Who::Unknown).then(|| guard::Factories::read(&shared.instance.home, if here { &routing.canvas } else { &own.canvas }));
-    let (refused, events) = if who.is_agent() {
+    let many = value["op"]["op"].as_str() == Some("good_many");
+    let (said, events) = if who.is_agent() {
         log(&shared.instance, &format!("todos: refused a change from a window through {}", who.words()));
-        (Some("Todo change refused: only a person does this in a window; an agent uses `atelier todo`. (If you are the person: an agent started this window, so open Atelier yourself.)".to_owned()), Vec::new())
+        (Err("Todo change refused: only a person does this in a window; an agent uses `atelier todo`. (If you are the person: an agent started this window, so open Atelier yourself.)".to_owned()), Vec::new())
+    } else if many && who.sender().0 != crate::works::host::Via::Window {
+        // One press judges many: only a window that is surely the person's.
+        (Err(format!("Todo change refused. {}", crate::works::host::WHERE)), Vec::new())
     } else if !here {
         window_op_elsewhere(shared, &own, value, unproven.as_ref(), now_ms())
     } else {
         let live = live_sessions(shared, &routing);
         let facts = facts_for(shared, &routing, serde_json::from_value(value["op"].clone()).ok().as_ref(), false);
-        window_op_of(&mut lock(&shared.todos), &shared.instance.home, &routing, value, Some(live), (facts, unproven.as_ref()), now_ms())
+        window_answer(&mut lock(&shared.todos), &shared.instance.home, &routing, value, Some(live), (facts, unproven.as_ref()), now_ms())
+    };
+    let (refused, said) = match said {
+        Ok(said) => (None, said),
+        Err(why) => (Some(why.clone()), why),
     };
     // The Factory page waits for the answer to exactly this change.
     if let Some(request) = asked {
-        let said = canvas_model::works::Msg::Answer { request: request.to_owned(), ok: refused.is_none(), message: refused.clone().unwrap_or_default() };
+        let said = canvas_model::works::Msg::Answer { request: request.to_owned(), ok: refused.is_none(), message: said };
         client.send(ServiceMsg::Works { json: serde_json::to_string(&said).unwrap_or_default() });
         super::works_page::wake(shared);
     }
@@ -2290,6 +2314,30 @@ mod tests {
         let (refused, events) = window_op(&mut hub, &home, &routing, &json!({ "op": { "op": "decide_many", "ids": ids, "accept": true } }), None, Facts::default(), NOW);
         assert_eq!((refused, events.iter().filter(|e| e.kind == "todo.accepted").count()), (None, 4));
         assert!(ids.iter().all(|id| hub.book.todo(id).unwrap().status == Status::Backlog));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn many_verdicts_come_only_from_a_window_that_has_a_name() {
+        let (home, mut hub, routing) = two_boards();
+        for board in ["WRK", "OWN"] {
+            let add = json!({ "op": "add", "board": board, "title": "Done", "level": "request", "status": "in_review" });
+            assert_eq!(window_op(&mut hub, &home, &routing, &json!({ "op": add }), None, Facts::default(), NOW).0, None);
+        }
+        let factories = guard::Factories::read(&home, &routing.canvas);
+        let good = |book: &TodoBook, board: &str| json!({ "op": "good_many", "todos": book.todos.iter().filter(|t| t.title == "Done" && t.id.starts_with(board)).map(|t| json!({ "id": t.id, "rev": t.rev })).collect::<Vec<_>>() });
+        let kept = TodoBook::clone(&hub.book);
+        for (n, board) in ["WRK", "OWN"].into_iter().enumerate() {
+            let op = good(&kept, board);
+            assert!(window_op_of(&mut hub, &home, &routing, &json!({ "op": op }), None, (Facts::default(), Some(&factories)), NOW).0.is_some());
+            for as_me in [true, false] {
+                assert!(!serve(&mut hub, &home, &routing, &unnamed(op.clone(), &format!("g{n}{as_me}"), Some(as_me)), None, NOW).0.ok);
+            }
+            assert!(!serve(&mut hub, &home, &routing, &request("s1", op, &format!("h{n}")), None, NOW).0.ok);
+        }
+        assert!(*hub.book == kept);
+        assert_eq!(window_op(&mut hub, &home, &routing, &json!({ "op": good(&kept, "") }), None, Facts::default(), NOW).0, None);
+        assert_eq!(hub.book.todos.iter().filter(|t| t.status == Status::Done).count(), 2);
         let _ = std::fs::remove_dir_all(home);
     }
 

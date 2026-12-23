@@ -6,7 +6,7 @@ use canvas_model::works::{FactoryPage, NoteState, NoteView, RoundView, calm};
 
 use super::overview::{NORMAL, show};
 use super::rows::{Button, Item, Rows, Tone, clean, columns};
-use super::{Action, Screen, data, needs};
+use super::{Action, Screen, data, finished, needs};
 use crate::app::App;
 use crate::paint::{GRAY, MUTED, TEXT, fg};
 use crate::paths::format_age;
@@ -86,13 +86,26 @@ fn notes(app: &App, page: &FactoryPage, round: &RoundView, rows: &mut Rows) {
         rows.text("No notes yet. Write what you see, one note for each thing.", fg(GRAY));
     }
     for (state, heading) in ORDER {
-        let of: Vec<&NoteView> = round.notes.iter().filter(|n| n.state == state).collect();
+        let mut of: Vec<&NoteView> = round.notes.iter().filter(|n| n.state == state).collect();
         if of.is_empty() {
             continue;
+        }
+        if state == NoteState::Ready {
+            of = finished::ready_notes(app, page, round);
         }
         rows.gap();
         let heading = if state == NoteState::Question && of.len() == 1 { "ONE QUESTION" } else { heading };
         rows.heading_in(if state == NoteState::Question { Tone::Needs } else { Tone::Plain }, heading, Some(of.len() as u32), None);
+        if state == NoteState::Ready {
+            finished::words(app, page).iter().for_each(|line| rows.text(line, fg(GRAY)));
+            if of.is_empty() {
+                rows.text("none that fits the filter", fg(MUTED));
+            }
+            let many = finished::buttons(app, page, finished::Group::Round(round.id.clone()));
+            if !many.is_empty() {
+                rows.buttons(many);
+            }
+        }
         for note in of {
             let item = line(app, page, note, rows.width);
             rows.item(item);
@@ -178,7 +191,7 @@ pub(crate) fn ready_todo(app: &App) -> Option<String> {
         Screen::Needs => {
             let id = needs::selected(app, page);
             let review = page.needs.iter().find(|n| n.id == id && n.kind == canvas_model::works::NeedKind::Review).map(|n| n.todo.clone());
-            review.or_else(|| page.ready.iter().find(|r| format!("ready:{}", r.id) == id).map(|r| r.id.clone()))
+            review.or_else(|| page.ready.iter().chain(&page.quiet).find(|r| format!("ready:{}", r.id) == id).map(|r| r.id.clone()))
         }
         _ => None,
     }

@@ -262,13 +262,6 @@ pub enum TodoOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
-    /// Accepts (as they are, into backlog) or declines many proposals with one
-    /// yes, only in a window: [`DECIDE_MANY`] at most. Each todo has its own
-    /// entry in its history. One that was answered meanwhile is left alone.
-    DecideMany {
-        ids: Vec<String>,
-        accept: bool,
-    },
     /// The actor works on it (backlog and todo move to in progress); people
     /// and bots may claim it for a session of the canvas (`session`: its id),
     /// agents only for themselves.
@@ -433,6 +426,30 @@ pub enum TodoOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         suggestion: Option<Suggestion>,
     },
+    /// *Good* for many finished todos ([`GOOD_MANY`] at most), as one act of a
+    /// person in a window. Each one is judged alone and only as the person saw
+    /// it; the message names those that stay. All its verdicts have the same
+    /// time (`Verdict::ms`): so they are known as one answer.
+    GoodMany {
+        todos: Vec<Seen>,
+    },
+    /// Accepts (as they are, into backlog) or declines many proposals with one
+    /// yes, only in a window: [`DECIDE_MANY`] at most. Each todo has its own
+    /// entry in its history. One that was answered meanwhile is left alone.
+    DecideMany {
+        ids: Vec<String>,
+        accept: bool,
+    },
+}
+
+/// So many todos in one [`TodoOp::GoodMany`].
+pub const GOOD_MANY: usize = 500;
+
+/// A todo as somebody saw it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Seen {
+    pub id: String,
+    pub rev: u64,
 }
 
 /// So many proposals in one [`TodoOp::DecideMany`].
@@ -1181,7 +1198,8 @@ impl TodoBook {
             | TodoOp::NotNow { .. }
             | TodoOp::AddProof { .. }
             | TodoOp::SetDone { .. }
-            | TodoOp::SourceChanged { .. }) => return people::run(self, op, actor, ctx),
+            | TodoOp::SourceChanged { .. }
+            | TodoOp::GoodMany { .. }) => return people::run(self, op, actor, ctx),
             other => self.run_todo(other, actor, ctx, &mut out)?,
         }
         Ok(out)
@@ -1349,6 +1367,12 @@ fn words_of(todo: &Todo) -> Todo {
     }
 }
 
+/// Words that `actor` writes are not the person's. The factory itself only
+/// moves its own steps.
+fn rewords(actor: &Actor) -> bool {
+    !actor.is_person() && *actor != Actor::bot(crate::works::keeper::KEEPER)
+}
+
 /// Where `TodoOp::Move` takes a todo.
 struct MoveTo {
     id: String,
@@ -1477,6 +1501,7 @@ impl TodoBook {
             out.message = format!("Nothing changed on {id}.");
             return Ok(());
         }
+        todo.reworded |= rewords(actor) && ["title", "body", "parent", "done when", "stage"].iter().any(|word| what.contains(word));
         record(todo, actor, now, LogKind::History, format!("changed {}", what.join(", ")));
         out.message = format!("Updated {id}: {}.", what.join(", "));
         out.changed.push(id);
@@ -1709,6 +1734,7 @@ impl TodoBook {
                     return Err(format!("a checklist has at most {MAX_CHECKLIST} items"));
                 }
                 self.todos[i].checklist.push(CheckItem { text: text.clone(), done: false });
+                self.todos[i].reworded |= rewords(actor);
                 record(&mut self.todos[i], actor, now, LogKind::History, format!("added checklist item “{text}”"));
                 out.message = format!("Added checklist item {} to {id}.", self.todos[i].checklist.len());
             }
@@ -1722,6 +1748,7 @@ impl TodoBook {
                     return Ok(());
                 }
                 let old = std::mem::replace(&mut item.text, text.clone());
+                self.todos[i].reworded |= rewords(actor);
                 record(&mut self.todos[i], actor, now, LogKind::History, format!("reworded checklist item “{old}” as “{text}”"));
                 out.message = format!("Changed checklist item {} of {id}.", index + 1);
             }

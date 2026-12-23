@@ -26,10 +26,10 @@
                                  │ RUNS THAT FAILED 2                        │ [Change the budget of claude]
                                  │ 2 of 410 runs                             │
                                  │▎✗ Dark theme          Build · try 2 of 3  │ GUARDS
-                                 │▎  The test "dark grid" fails.             │ ! disk        0 GB free · holds new work
-                                 │                                           │ ! memory
-                                 │ RUNNING NOW 3                             │   3 of 4 GB free · holds new work
-                                 │ ▶ The dark theme hides the grid           │
+                                 │▎  The test "dark grid" fails.             │ ! disk
+                                 │                                           │   0 GB free, needs 25 · new work waits
+                                 │ RUNNING NOW 3                             │ ! memory
+                                 │ ▶ The dark theme hides the grid           │   3 GB free, needs 4 · new work waits
                                  │   Build · 9m                              │
                                  │ ▶ The color picker closes too early       │
                                  │   Check · 12m                             │
