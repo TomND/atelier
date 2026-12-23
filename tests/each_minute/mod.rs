@@ -38,7 +38,7 @@ fn work(window: &mut Window, done: &mut BTreeSet<String>) {
                 NeedKind::Review => window.todo(json!({ "op": "verdict", "id": need.todo, "verdict": "good" })),
                 _ => {
                     println!("    asked in {}: {:?}: {:?}", page.group, need.title, need.reason);
-                    let word = ["Accept", "Start it", "Try again"].into_iter().find(|word| need.choices.iter().any(|one| one == word)).unwrap_or_else(|| panic!("no answer to {need:?}"));
+                    let word = ["Accept", "Start it", "Try again", "Yes"].into_iter().find(|word| need.choices.iter().any(|one| one == word)).unwrap_or_else(|| panic!("no answer to {need:?}"));
                     window.answer(&page.group, &need, word);
                 }
             }
