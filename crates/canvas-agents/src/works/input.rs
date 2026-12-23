@@ -1140,7 +1140,7 @@ mod tests {
         let paused = || Engine::Paused { by: "you".into(), why: String::new(), since_ms: NOW };
         assert_eq!(look(paused(), Stop::No, true), look(Engine::Running, Stop::No, true));
         assert_eq!(look(Engine::Running, Stop::Pause, true), (LoopState::OnTime, true));
-        for halted in [look(paused(), Stop::No, false), look(paused(), Stop::Now, true), look(Engine::Stopped { by: "you".into(), why: String::new(), since_ms: NOW }, Stop::No, true)] {
+        for halted in [look(paused(), Stop::No, false), look(paused(), Stop::Now, true), look(Engine::Stopped { by: "you".into(), since_ms: NOW }, Stop::No, true)] {
             assert_eq!(halted, (LoopState::Paused, false));
         }
     }
