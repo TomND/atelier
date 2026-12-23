@@ -127,6 +127,9 @@ struct World {
     chats: bool,
     /// The last state gets lost. Only in worlds of their own, too.
     lossy: bool,
+    /// Its own dice: the other worlds stay as they are, and the time can stand
+    /// still while a person's act waits for a state on the disk.
+    own: Dice,
     /// Steps with a run that was lost: only a new yes starts them again, and
     /// no approval, when they act outside.
     used_up: BTreeSet<String>,
@@ -207,7 +210,7 @@ fn world(seed: u64) -> World {
     let hostile = dice.chance(40);
     let away = if hostile { 400 } else { 0 };
     let full = s.facts.file.clone();
-    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), chats: false, lossy: false, used_up: BTreeSet::new() }
+    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), chats: false, lossy: false, own: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), used_up: BTreeSet::new() }
 }
 
 impl World {
@@ -712,14 +715,13 @@ impl World {
         for action in actions.into_iter().take(done) {
             self.act(action);
         }
-        let mut own = Dice((self.seed << 20 ^ self.s.clock.wall_ms).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-        if self.lossy && !self.quiet && own.chance(4) {
-            self.lose(before, &mut own);
+        if self.lossy && !self.quiet && self.own.chance(4) {
+            self.lose(before);
         }
     }
 
     /// The service falls, and the last state is lost.
-    fn lose(&mut self, older: KeeperState, own: &mut Dice) {
+    fn lose(&mut self, older: KeeperState) {
         // A runner that did not come finds a void run. One that works ends by
         // itself, before the person resumes.
         for id in self.s.active().into_iter().filter(|id| !older.runs.contains_key(id)) {
@@ -727,7 +729,7 @@ impl World {
             if was == Some(Real::Over) {
                 continue;
             }
-            self.s.facts.runs.insert(id, if was.is_none() { RunFact::Void } else if own.chance(50) { RunFact::Dead } else { RunFact::Result(Outcome::Good, Some(good()), vec![]) });
+            self.s.facts.runs.insert(id, if was.is_none() { RunFact::Void } else if self.own.chance(50) { RunFact::Dead } else { RunFact::Result(Outcome::Good, Some(good()), vec![]) });
         }
         let first = older.next_run;
         self.s.lose(older);
@@ -909,6 +911,15 @@ impl World {
         for (id, run) in &new {
             let held = state.budgets.get(&run.program).is_some_and(|b| b.hold.is_some());
             assert!(!held || run.role == Role::Probe, "{id} starts while {} does not work", run.program);
+        }
+        // A run that may have acted, and did not say what it did, used up its yes.
+        let over: Vec<String> = state.runs.iter().filter(|(id, r)| {
+            let silent = matches!(facts.runs.get(*id), Some(RunFact::Dead)) || matches!(facts.runs.get(*id), Some(RunFact::Result(outcome, report, _)) if !matches!(outcome, Outcome::Failed(_)) && (*outcome != Outcome::Good || report.is_none()));
+            r.role == Role::Maker && !r.active() && before.runs.get(*id).is_some_and(|r| r.active()) && r.kill != Some(super::state::Why::NoYes) && (r.standing.is_some() || self.by_yes.contains_key(*id)) && silent
+        }).filter_map(|(_, r)| r.item.clone()).collect();
+        for item in &over {
+            self.yes.retain(|(id, _)| id != item);
+            self.asked_about.retain(|(id, _)| id != item);
         }
         // Only a clear yes to exactly this, or an approval for exactly this
         // action, starts work with a hard limit.

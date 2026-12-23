@@ -194,6 +194,9 @@ data! {
         /// A run of it that the state had lost. Nobody knows what it did, so its
         /// yes is used up ([`super::starts`] asks), until the next run starts.
         pub ran: Option<String>,
+        /// The state has that run and its end, but no word of it: what became
+        /// of it and when. Empty: the state had lost it.
+        pub ran_said: String,
         /// What its action works on, as it was last known; the same when the
         /// person was asked; and what became another thing after the yes.
         pub thing: Thing,

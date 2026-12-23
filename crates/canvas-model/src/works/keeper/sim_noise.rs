@@ -1389,3 +1389,93 @@ fn an_approval_does_not_run_lost_work_again() {
     assert_eq!((s.asks(), s.active().len()), (vec!["Run this again? A".to_owned()], 0));
     assert!(last_reason(&s).contains(&id), "{}", last_reason(&s));
 }
+
+#[test]
+fn an_interrupted_run_that_may_have_acted_uses_up_its_yes() {
+    let began = |publishes: bool| {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        s.state.items.entry("A".into()).or_default().hint = LaneHint { publishes, ..LaneHint::default() };
+        s.wait(MIN);
+        if publishes {
+            s.answer(Some(0), "");
+            s.wait(MIN);
+        }
+        s
+    };
+    for (outcome, how) in [(Outcome::Interrupted, "was interrupted at "), (Outcome::Crashed("code 1".into()), "crashed at "), (Outcome::Stopped, "was stopped at "), (Outcome::OverTime, "took too long and was ended at "), (Outcome::Good, "left no report at ")] {
+        let mut s = began(true);
+        let id = s.active()[0].clone();
+        s.end(&id, outcome.clone(), None);
+        s.wait(MIN);
+        assert_eq!((s.asks(), s.active().len()), (vec!["Run this again? A".to_owned()], 0), "{outcome:?}");
+        assert!(last_reason(&s).contains(&format!("the run {id} {how}")) && last_reason(&s).contains("may already have acted"), "{}", last_reason(&s));
+        // The new yes starts one, which is told to look first.
+        s.answer(Some(0), "");
+        s.wait(MIN);
+        let run = &s.state.runs[&s.active()[0]];
+        assert!(run.again.as_ref().is_some_and(|again| again.words().contains("look first")), "{:?}", run.again);
+        // Without an effect outside it starts again by itself.
+        let mut s = began(false);
+        let id = s.active()[0].clone();
+        s.end(&id, outcome.clone(), None);
+        s.wait(MIN);
+        assert_eq!((questions(&s), s.active().len()), (0, 1), "{outcome:?}");
+    }
+    // Certainly nothing was done: the yes still counts.
+    for fact in [RunFact::Void, RunFact::Result(Outcome::Failed("no program".into()), None, vec![])] {
+        let mut s = began(true);
+        let id = s.active()[0].clone();
+        s.facts.runs.insert(id.clone(), fact.clone());
+        s.wait(11 * MIN);
+        assert!(s.active().len() == 1 && s.active()[0] != id, "{fact:?}: {:?}", s.asks());
+    }
+}
+
+#[test]
+fn an_interrupted_use_of_an_approval_is_a_use_and_the_next_one_looks_first() {
+    let mut s = sim().no_planner().stage("build", 1).step("A").approve(push("origin", "main"));
+    s.auto = true;
+    s.state.items.entry("A".into()).or_default().hint.action = Some(push("origin", "main"));
+    s.wait(MIN);
+    let id = s.active()[0].clone();
+    s.end(&id, Outcome::Interrupted, None);
+    s.wait(MIN);
+    let next = s.active();
+    assert!(next.len() == 1 && next[0] != id && s.asks().is_empty(), "{next:?} {:?}", s.asks());
+    assert!(s.state.runs[&next[0]].again.as_ref().is_some_and(|again| again.words().contains("look first")));
+    assert_eq!(s.facts.standing[0].used.len(), 2, "each start is a use of the day");
+}
+
+#[test]
+fn two_losses_in_a_row_still_know_the_first_lost_run() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.publishes = true;
+    s.wait(MIN);
+    s.answer(Some(0), "");
+    let older = s.state.clone();
+    s.tick();
+    let id = s.active()[0].clone();
+    s.end(&id, Outcome::Good, Some(good()));
+    // The first decision after the loss gets lost, too.
+    for _ in 0..2 {
+        s.lose(older.clone());
+        s.restart();
+    }
+    s.wait(MIN);
+    assert_eq!((s.asks(), s.active().len()), (vec!["Run this again? A".to_owned()], 0));
+}
+
+#[test]
+fn a_new_feature_of_the_owner_asks_one_time_and_only_at_its_end() {
+    // `by_message` is not set for an account with `accept: at-once`.
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    (s.item("A").owner, s.item("A").outside) = (true, true);
+    s.state.items.entry("A".into()).or_default().hint.new_feature = true;
+    s.wait(MIN);
+    assert_eq!((questions(&s), s.active().len()), (0, 1), "no question at its start");
+    let id = s.active()[0].clone();
+    s.end(&id, Outcome::Good, Some(good()));
+    s.wait(MIN);
+    assert_eq!(questions(&s), 1, "{:?}", s.asks());
+    assert!(s.asks()[0].contains("is this right?"), "{:?}", s.asks());
+}

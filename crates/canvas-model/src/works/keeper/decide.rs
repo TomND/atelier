@@ -348,7 +348,7 @@ impl<'a> Core<'a> {
             for (_, rec) in self.s.items.iter_mut().filter(|(item, _)| lost.item.as_ref().is_none_or(|of| of == *item)) {
                 (rec.yes, rec.logged) = (None, None);
                 if rec.ran.as_ref().is_none_or(|old| KeeperState::run_number(old) < KeeperState::run_number(id)) {
-                    rec.ran = Some(id.clone());
+                    (rec.ran, rec.ran_said) = (Some(id.clone()), String::new());
                 }
             }
         }

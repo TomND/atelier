@@ -11,7 +11,7 @@ use super::planner::{self, PlanWhy};
 use super::queue::{ItemRec, WorkItem};
 use super::spec::AlertKind;
 use super::standing::{LogLine, Standing, StandingAction, place_mismatch};
-use super::state::{AskWhy, Failure, LoopDue, Outcome, Phase, Role, RunRec, What, Why};
+use super::state::{AskWhy, Failure, LoopDue, Outcome, Phase, Role, RunFact, RunRec, What, Why};
 use super::talk::{Again, Report, Word, accept_plan, accept_steps};
 use super::{HOUR, MIN, SECOND, loops, resources};
 
@@ -19,6 +19,8 @@ use super::{HOUR, MIN, SECOND, loops, resources};
 pub(super) const NO_YES: &str = "you took your yes back while it worked";
 /// The same when what the yes was for became another thing.
 pub(super) const CHANGED: &str = "it was stopped while it worked";
+/// What the next run is told when the last one may have acted outside.
+const LOOK_FIRST: &str = "It may already have done what it was started for: look first whether that is so, and do not do it a second time";
 /// How a question says that its answer is also for the request of the step.
 pub(super) const ONLY_START: &str = " It is the only step of your request, so your yes ends the request too when this has happened.";
 pub(super) const ONLY_END: &str = " It is the only step of your request, so \"Accept\" is for the request too.";
@@ -209,6 +211,19 @@ impl<'a> Core<'a> {
         if outcome != Outcome::Interrupted {
             rec.interrupted = 0;
         }
+        // One yes, or one use of an approval, starts work that acts outside one
+        // time. Only a program that never began did certainly nothing.
+        let began = !matches!(outcome, Outcome::Failed(_)) && run.seen && self.f.runs.get(id) != Some(&RunFact::Void);
+        let acts = run.role == Role::Maker && run.kill != Some(Why::NoYes) && (run.standing.is_some() || run.yes.as_deref().is_some_and(is_act));
+        let used_up = (acts && began && (outcome != Outcome::Good || report.is_none())).then(|| match &outcome {
+            Outcome::Stopped => "was stopped",
+            Outcome::NoProgress => "gave no sign of life and was ended",
+            Outcome::OverTime => "took too long and was ended",
+            Outcome::Fault(_) => "could not go on",
+            Outcome::Good => "left no report",
+            Outcome::Crashed(_) => "crashed",
+            _ => "was interrupted",
+        });
         match outcome {
             Outcome::Fault(Fault::Login) => rec.last = Some(Again::Interrupted(format!("{limit_name} is not signed in"))),
             Outcome::Fault(Fault::Limit { .. }) => {
@@ -251,6 +266,15 @@ impl<'a> Core<'a> {
                     self.reported(item, id, run, report, flags);
                 }
             },
+        }
+        if let Some(how) = used_up
+            && let Some(rec) = self.s.items.get_mut(item)
+        {
+            let at = super::when::slot(i64::from(self.c.offset_min) + (wall / MIN) as i64).replace('T', " ");
+            (rec.yes, rec.logged, rec.ran, rec.ran_said) = (None, None, Some(id.to_owned()), format!("{how} at {at}"));
+            if let Some(Again::Interrupted(why) | Again::Failed(why)) = &mut rec.last {
+                *why = format!("{why}. {LOOK_FIRST}");
+            }
         }
         if often > 0 {
             let name = self.item(item).map_or_else(|| item.to_owned(), |i| super::cut(&i.title, 80));
