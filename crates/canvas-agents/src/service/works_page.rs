@@ -21,7 +21,7 @@ use canvas_model::todos::{Level, LogKind, Proof, RelKind, Status, Todo, TodoBook
 use canvas_model::works::keeper::asks::{AskList, LIST_LINES};
 use canvas_model::works::keeper::{KEEPER, KEEPER_KEYS};
 use canvas_model::works::{
-    AnsweredView, Ask, AskAnswer, AskKind, FactoryPage, Fresh, GoalLine, GoalView, HandledView, Lane, LinkView, LoopKind, LoopSource, LoopState, LoopView, Msg, NeedKind, NeedView, NoteState, PageSource, PageTarget, ProofView, ReadyView, RequestView,
+    AnsweredView, Ask, AskAnswer, AskKind, FactoryPage, Fresh, GoalLine, GoalView, HandledView, HeldView, Lane, LinkView, LoopKind, LoopSource, LoopState, LoopView, Msg, NeedKind, NeedView, NoteState, PageSource, PageTarget, ProofView, ReadyView, RequestView,
     RuleView, StandingView, RunState, RunView, TileBody, TileKind, TileView, Unconnected, VerdictKind, WorksPage, WrongView, tiles,
 };
 
@@ -47,6 +47,7 @@ const DAY: u64 = 24 * 3_600_000;
 
 const MAX_FACTORIES: usize = 50;
 const MAX_LONG: usize = 50;
+const MAX_QUEUE: usize = 200;
 const MAX_SHORT: usize = 20;
 const MAX_ROUNDS: usize = 2;
 /// All of it can be read: it is cut only when the whole page is too large.
@@ -532,7 +533,7 @@ fn page(canvas: &str, inputs: &[PageInput], files: &mut Files, now: u64) -> Work
 /// Cuts a page that is too large: first what tiles show, then what was
 /// handled, then the runs. The totals still count everything.
 fn fit(page: &mut WorksPage) {
-    let steps: [fn(&mut FactoryPage); 4] = [
+    let steps: [fn(&mut FactoryPage); 5] = [
         |f| {
             for tile in f.tiles.iter_mut().filter(|t| t.body != TileBody::Page) {
                 tile.body = TileBody::None;
@@ -545,6 +546,10 @@ fn fit(page: &mut WorksPage) {
             f.failed.truncate(3);
         },
         |f| f.wrong.truncate(MAX_SHORT),
+        |f| {
+            f.queue.truncate(MAX_LONG);
+            f.held.iter_mut().for_each(|one| one.ids.truncate(MAX_LONG));
+        },
     ];
     for step in steps {
         if json(page).len() <= MAX_JSON {
@@ -714,6 +719,7 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
                 done: done.min(255) as u8,
                 of: of.min(255) as u8,
                 at_ms: t.updated_ms,
+                ..RequestView::default()
             }
         })
         .collect();
@@ -831,7 +837,21 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         emergency: input.emergency,
         standing: input.standing.clone(),
         resources: input.resources.clone(),
+        queue: cut(&input.queue, MAX_QUEUE).0,
+        queue_total: input.queue.len() as u32,
+        held: held(&input.held),
+        held_total: input.held.iter().map(|one| one.ids.len() as u32).sum(),
     }
+}
+
+/// With more reasons than fit, the last entry has the todos of all others.
+fn held(all: &[HeldView]) -> Vec<HeldView> {
+    if all.len() <= MAX_LONG {
+        return all.to_vec();
+    }
+    let (first, rest) = all.split_at(MAX_LONG - 1);
+    let others = HeldView { ids: rest.iter().flat_map(|one| one.ids.iter().cloned()).collect(), why: "other reasons".into(), by: "different".into(), ..HeldView::default() };
+    first.iter().cloned().chain([others]).collect()
 }
 
 /// The open steps that wait for `todo`: it, what is below it, and what is
@@ -1429,6 +1449,19 @@ mod tests {
         let input = PageInput { wrong: (0..250).map(|i| WrongView { id: format!("w{i}"), text: "It failed.".into(), at_ms: i, ..WrongView::default() }).collect(), ..input() };
         let page = project(&input, 1_000);
         assert_eq!((page.wrong.len(), page.wrong_total, page.wrong[0].id.as_str()), (200, 250, "w249"));
+    }
+
+    #[test]
+    fn a_thousand_todos_on_hold_are_a_small_page() {
+        let many = |n: usize, why: &str| HeldView { ids: (0..n).map(|i| format!("PA-{why}-{i}")).collect(), why: why.into(), ..HeldView::default() };
+        let empty = json(&whole(input())).len();
+        let one = whole(PageInput { held: vec![many(1_000, "old")], queue: (0..900).map(|i| format!("PA-{i}")).collect(), ..input() });
+        let page = &one.factories[0];
+        assert_eq!((page.held[0].ids.len(), page.held_total, page.queue.len(), page.queue_total), (1_000, 1_000, 200, 900));
+        assert!(json(&one).len() - empty < 20 * 1024, "{}", json(&one).len() - empty);
+        // Each reason that does not fit is in the last entry: no todo is lost.
+        let page = project(&PageInput { held: (0..80).map(|i| many(2, &i.to_string())).collect(), ..input() }, 1_000);
+        assert_eq!((page.held.len(), page.held[49].ids.len(), page.held_total), (50, 62, 160));
     }
 
     #[test]

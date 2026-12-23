@@ -154,8 +154,8 @@ pub fn paint_app() -> FactoryPage {
         ],
         handled_total: 3,
         requests: vec![
-            RequestView { id: "PA-032".into(), title: "Undo works after a save".into(), words: "Undo works after a save".into(), state: NoteState::Ready, stage: "Done".into(), done: 4, of: 4, at_ms: ago(16 * HOUR) },
-            RequestView { id: "PA-035".into(), title: "The dark theme hides the grid".into(), words: "The dark theme hides the grid".into(), state: NoteState::InWork, stage: "Build".into(), done: 1, of: 4, at_ms: ago(15 * HOUR) },
+            RequestView { id: "PA-032".into(), title: "Undo works after a save".into(), words: "Undo works after a save".into(), state: NoteState::Ready, stage: "Done".into(), done: 4, of: 4, at_ms: ago(16 * HOUR), ..Default::default() },
+            RequestView { id: "PA-035".into(), title: "The dark theme hides the grid".into(), words: "The dark theme hides the grid".into(), state: NoteState::InWork, stage: "Build".into(), done: 1, of: 4, at_ms: ago(15 * HOUR), ..Default::default() },
         ],
         requests_total: 2,
         goals: vec![

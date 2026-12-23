@@ -158,7 +158,13 @@ pub enum Op {
     /// Answers the lines of a list that the person saw, each one checked and
     /// kept alone. `list` only says where on the page they stood.
     AnswerLines { factory: String, #[serde(default)] list: String, lines: Vec<LineAnswer> },
+    /// The same for many todos ([`QUEUE_MANY`] at most), as one act. The
+    /// answer names those that it is refused for, with the reason.
+    QueueMany { factory: String, todos: Vec<String>, act: QueueAct },
 }
+
+/// So many todos in one [`Op::QueueMany`].
+pub const QUEUE_MANY: usize = 500;
 
 impl Op {
     /// What decides for the person or lets the factory do more: only a window

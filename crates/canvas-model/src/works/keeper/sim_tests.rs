@@ -496,6 +496,57 @@ fn finished_work_that_a_person_must_accept() {
 }
 
 #[test]
+fn a_thousand_released_steps_do_not_start_at_once() {
+    let ids: Vec<String> = (0..1_000).map(|n| format!("S{n:04}")).collect();
+    let mut s = ids.iter().fold(sim().stage("build", 3), |s, id| s.step(id));
+    for id in &ids {
+        s.item(id).lane = (id == "S0000").then_some(Lane::Ask);
+    }
+    s.act(Act::QueueMany { items: ids.clone(), act: QueueAct::Hold { why: "old".into(), until_ms: None } });
+    s.tick();
+    // The act comes with the first look, before anything starts.
+    assert_eq!((s.active().len(), s.asks().len()), (0, 0));
+    s.act(Act::QueueMany { items: ids.clone(), act: QueueAct::Release });
+    for _ in 0..5 {
+        s.tick();
+        assert!(s.active().len() <= 3, "the places of the stage stay");
+    }
+    assert_eq!(s.active().len(), 3);
+    assert!(s.state.items.values().all(|rec| rec.hold.is_none()));
+    // A release is no yes.
+    assert_eq!(s.asks(), ["Start this? S0000"]);
+    assert!(!s.active().iter().any(|id| s.state.runs[id].item.as_deref() == Some("S0000")));
+}
+
+#[test]
+fn many_steps_keep_their_order_at_the_front() {
+    let mut s = sim().stage("build", 1).steps(["A", "B", "C", "D"]);
+    s.act(Act::QueueMany { items: vec!["D".into(), "C".into(), "gone".into()], act: QueueAct::First });
+    s.tick();
+    assert!(!s.state.items.contains_key("gone"));
+    assert_eq!(s.order(), ["C", "D", "A", "B"]);
+}
+
+#[test]
+fn a_claim_that_gets_longer_began_at_its_begin() {
+    let mut s = sim().stage("build", 1).resource("phone");
+    let claim = |s: &mut Sim, ms: u64| {
+        let until_ms = s.clock.wall_ms + ms;
+        s.control(ControlAct::Claim { resource: "phone".into(), until_ms });
+        s.tick();
+        s.state.resources["phone"].owner_since_ms.unwrap()
+    };
+    let first = claim(&mut s, HOUR);
+    s.move_clock(MIN);
+    assert_eq!(claim(&mut s, 2 * HOUR), first);
+    s.move_clock(3 * HOUR);
+    assert!(claim(&mut s, HOUR) > first, "the first one was over");
+    s.control(ControlAct::Release { resource: "phone".into() });
+    s.tick();
+    assert_eq!(s.state.resources["phone"].owner_since_ms, None);
+}
+
+#[test]
 fn an_ask_that_got_lost_is_asked_again() {
     let mut s = sim().stage("build", 1).step("A");
     s.item("A").lane = Some(Lane::Ask);
