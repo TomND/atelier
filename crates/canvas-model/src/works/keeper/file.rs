@@ -393,7 +393,7 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
     r.not_empty(top, "checklist");
     more.checklist = r.path(top, "checklist");
 
-    if let Some((line, word)) = r.text_at(&mut top, "features") {
+    if let Some((line, word)) = r.text_at(top, "features") {
         more.features_round = word == "round";
         if !matches!(word.as_str(), "ask" | "round") {
             r.error(line, format!("`features` must be ask or round, not `{}`", cut(&word, 40)));
