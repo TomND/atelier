@@ -16,7 +16,7 @@
 - Viewing never starts or changes anything. A click, arrows, Tab and links only view. Only a named button, its key, or Enter in an input acts.
 - Only a person answers an ask, gives a verdict or puts a tile on the calm view. The service enforces it; the page only offers it.
 - Every state has a glyph and a word. Colour is never the only sign, and red is never set against green. Use `ACCENT`, `ATTENTION`, `NEGATIVE`, `POSITIVE` (blue) of `crates/canvas-core/src/paint.rs`.
-- Loop glyphs: New `○`, On time `✓`, Late `◔`, Missed `✗`, Failed `!`, Paused `Ⅱ`.
+- Loop glyphs: New `○`, On time `✓`, Late `△`, Missed `✗`, Failed `!`, Paused `Ⅱ`.
 - Calm view: at most 3 lines in a list. "Went wrong" always shows, with "nothing" when it is empty.
 - Old status is never shown as new. Older than 15 minutes: "Status is old", state unknown.
 - The code name is `works`. `Automation.factory`, `canvas-agents/src/factory.rs`, `factory_cli.rs` and `canvas-core/src/factory_client.rs` belong to scheduled tasks and do not change.
@@ -83,7 +83,7 @@ The frame at 120 x 40, once, with the calm Overview. The other sketches show onl
 ⇄ │THIS FACTORY                 │ ▷ The brush size keeps its value                                 ready to try
 ≡ │▎Overview                    │ ▷ Undo works after a save                                        ready to try
 ✉ │ Feedback round            3 │ ▷ The canvas opens at 100 %                                      ready to try
-  │ Needs you                ◆1 │ ◔ 3 in work · ◆ 1 question · ✓ 1 accepted
+  │ Needs you                ◆1 │ ◐ 3 in work · ◆ 1 question · ✓ 1 accepted
   │ Goals                       │
   │ Loops                    ✗1 │ NEEDS YOU 1
   │ Rules & skills              │ ◆ Export format: PNG only, or also SVG?                  [1 PNG only] [2 Both]
@@ -109,12 +109,12 @@ Working view:
  │ 4 wait      │→│ 2 of 2 run  │→┃ 2 of 2 run      ┃→│ 10 today    │
  │             │ │ 1 waits     │ ┃ 6 wait, 1 failed┃ │             │
  └─────────────┘ └─────────────┘ ┗━━━━━━━━━━━━━━━━┛ └─────────────┘
- LOOPS  ✓ 4 on time · ◔ 1 late · ✗ 1 missed                                       open
+ LOOPS  ✓ 4 on time · △ 1 late · ✗ 1 missed                                       open
  RUNNING NOW 3                              WAITING, AND WHY 7
- ▶ Undo after a save     Build   9m   view  ◷ Export to SVG          Check is full
- ▶ Brush size            Check  12m   view  ◷ Dark theme             needs an answer
+ ▶ Undo after a save     Build   9m   view  ⋯ Export to SVG          Check is full
+ ▶ Brush size            Check  12m   view  ⋯ Dark theme             needs an answer
  NEEDS YOU 1                        open   YOUR REQUESTS 2                        open
- ◆ Export format: PNG only, or also SVG?    ◔ Undo works after a save         in Build
+ ◆ Export format: PNG only, or also SVG?    ◐ Undo works after a save         in Build
  TILES
  ┌ Frame time · from bench.csv, 2h ago ───┐ ┌ Release notes · HTML from this factory ┐
  │ 25.4 ms   limit 28                     │ │ Version 2 is in test.                  │
@@ -135,7 +135,7 @@ Round:
    Try: change the size, then restart        │
                      [G Good] [B Not right]  │ WHO DECIDES?
  IN WORK 3                                   │ Repair with a test, easy to undo  it
- ◔ Undo works after a save       in Build    │   does it
+ ◐ Undo works after a save       in Build    │   does it
  NOT RIGHT 0 · ✓ ACCEPTED 1                  │ Changes look, inside your goal  you try
                                              │   it
                                              │ New, money, delete, publish  it asks
@@ -170,11 +170,11 @@ Goals:
 ▎1. Paint app 2.0             │ A person can draw, save and share without help.
    2 of 5 proven · 5 requests │ DONE WHEN, WITH PROOF
  2. Faster start              │ ✓ A drawing survives a restart        test, 21 Dec
-   not started                │ ◔ Export opens in two other programs   one of two
+   not started                │ ◐ Export opens in two other programs   one of two
  3. Help pages                │ ○ A new user finds the brush size      no proof yet
-   rests                      │ REQUESTS 5  ◔ 3 in work · ▷ 1 ready · ○ 1 not started
+   rests                      │ REQUESTS 5  ◐ 3 in work · ▷ 1 ready · ○ 1 not started
                               │   open in Tasks
-                              │ STEPS OF THE AGENTS  41: ◔ 2 in work · ⚑ 1 blocked
+                              │ STEPS OF THE AGENTS  41: ◐ 2 in work · ⚑ 1 blocked
                               │   open in Tasks
                               │ LIVE NOW 2 · REPORTS 3 · LOOPS ✗ 1 missed
 ```
@@ -182,12 +182,12 @@ Goals:
 Loops:
 
 ```text
- Loops     ✓ 4 on time · ◔ 1 late · ✗ 1 missed · ○ 1 new
+ Loops     ✓ 4 on time · △ 1 late · ✗ 1 missed · ○ 1 new
  WATCHERS: speak only when they find something │ Nightly check                ✗ Missed
 ▎✗ Nightly check   every 24h  ■□□✗✗   Missed 2 │ Why: a broken main branch stopped a
  ✓ Broken links    every 24h  □□■□□   On time  │   release.
  MAKERS: change things                         │ Every 24h, grace 6h · last 2d ago ·
- ◔ Dead code       every 7d   ■■!■    Late 1d  │   next in 2h
+ △ Dead code       every 7d   ■■!■    Late 1d  │   next in 2h
  REPORTERS: write for people                   │ Freedom 1 of 3: proposes only  [Up
  Ⅱ Weekly summary  every 7d   ■■■■    Paused   │   one level]
                                                │ LAST RESULT  nothing: all 412 tests
@@ -467,7 +467,7 @@ What each kind offers:
 - Produces: `round::rows(app, page, width) -> Rows`; `forms::NoteForm { round: String, words: TextInput, picture: TextInput, build: TextInput, focus: usize, error: Option<String> }`; `Action::{StartRound, AddNote(String), EndRound(String), Good(String), NotRight(String), Undo(String)}`.
 
 - [ ] **Step 1: Write the failing tests**
-  - `every_state_of_a_note_has_a_glyph_and_a_word`: received `·`, question `◆`, in work `◔`, ready `▷`, accepted `✓`, not right `✗`; each is one cell wide.
+  - `every_state_of_a_note_has_a_glyph_and_a_word`: received `·`, question `◆`, in work `◐`, ready `▷`, accepted `✓`, not right `✗`; each is one cell wide.
   - `not_right_needs_words`: `B` opens the comment dialog; Enter with no text keeps it open with "Say what is not right."
   - `a_note_keeps_the_words_as_typed`: quotes, `--flags` and other scripts arrive unchanged in `Op::RoundNote`.
   - `the_build_is_remembered_in_a_round`: the second note starts with the build of the first.

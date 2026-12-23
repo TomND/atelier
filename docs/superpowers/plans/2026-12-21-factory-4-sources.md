@@ -412,7 +412,7 @@ pub enum SourceOp { Connect { kind: String, name: String, target: String, board:
 - **`SourceSummary` and `SourceState`** of plan 1 (`bus::Snapshot.sources: Option<Vec<SourceSummary>>`) are the view of this plan. They need more:
   `SourceSummary` also has `config: SourceConfig`, `next_ms: Option<u64>`, `linked: usize`, `missing: usize`; `items` is the number of open tickets.
   `SourceState { #[default] Off, New, Ok, Checking, Waiting, SignIn, NoAccess, ReadOnly, Failed, Newer, #[serde(other)] Unknown }` with `glyph()` and `word()`:
-  Off `Ⅱ` off · New `○` new · Ok `✓` up to date · Checking `◔` checking · Waiting `Ⅱ` waits for the limit · SignIn `◆` sign in · NoAccess `✗` no access · ReadOnly `◆` read only · Failed `!` failed · Newer `!` update Atelier · Unknown `?`.
+  Off `Ⅱ` off · New `○` new · Ok `✓` up to date · Checking `◐` checking · Waiting `⋯` waits for the limit · SignIn `◆` sign in · NoAccess `✗` no access · ReadOnly `◆` read only · Failed `!` failed · Newer `!` update Atelier · Unknown `?`.
 - **`Todo`**: `requested_by` and `level` as in plan 1, and two fields that only this plan needs (`Option`, skipped when empty):
   `origin: Option<Origin>`, `Origin { source: String, key: String, base: TicketState, offered: Option<TicketState>, missing: bool, not_sent: bool }`;
   `suggestion: Option<Suggestion>`, `Suggestion { goal: Option<String>, duplicate_of: Option<String> }`.

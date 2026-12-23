@@ -19,7 +19,7 @@
  ✉   factory.yaml      │   a test, 1d ago
                        │ ✓ Undo works everywhere
                        │   a test, 2d ago
-                       │ ◔ Export opens in two other
+                       │ ◐ Export opens in two other
                        │   programs
                        │   one of two
                        │ ○ A new user finds the brush size
@@ -28,10 +28,10 @@
                        │   no proof yet
                        │
                        │ REQUESTS 5
-                       │ ◔ 3 in work · ▷ 1 ready · ○ 1 not
+                       │ ◐ 3 in work · ▷ 1 ready · ○ 1 not
                        │ started              open in Tasks
                        │ STEPS OF THE AGENTS 41
-                       │ ◔ 2 in work · ⚑ 1 blocked
+                       │ ◐ 2 in work · ⚑ 1 blocked
                        │
                        │ LIVE NOW 2
                        │ ▶ The dark theme hides the grid

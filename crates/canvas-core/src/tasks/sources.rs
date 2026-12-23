@@ -225,8 +225,8 @@ fn ticket_lines(app: &App, source: &SourceSummary, tickets: &Tickets, wide: usiz
 fn first_read(source: &SourceSummary) -> &'static str {
     match source.state {
         SourceState::Failed | SourceState::NoAccess | SourceState::SignIn => "The first read did not end: there can be more tickets than the list shows.",
-        SourceState::Waiting => "◔ The first read waits for the limit of the source. More tickets come here by themselves.",
-        _ => "◔ The first read is still in progress. The tickets come here by themselves.",
+        SourceState::Waiting => "⋯ The first read waits for the limit of the source. More tickets come here by themselves.",
+        _ => "◐ The first read is still in progress. The tickets come here by themselves.",
     }
 }
 

@@ -16,7 +16,7 @@
     Health             │ DONE WHEN, WITH PROOF
  ≡                     │ ✓ A drawing survives a restart          a test, 1d ago
     MADE FROM          │ ✓ Undo works everywhere                 a test, 2d ago
- ✉   factory.yaml      │ ◔ Export opens in two other programs        one of two
+ ✉   factory.yaml      │ ◐ Export opens in two other programs        one of two
                        │ ○ A new user finds the brush size         no proof yet
                        │ ○ The help page is written                no proof yet
                        │
