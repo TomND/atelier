@@ -13,8 +13,8 @@
  ◈  Queue                  Ⅱ1000 │
     Loops                     ✗1 │ LAST START AND REPAIRS                    │ BUDGET
  ⇄  Rules & skills               │ ✓ A worker stopped: continued     2h ago  │ claude · normal
-    Outbox                       │ ✓ Usage limit: waited 22m         6h ago  │ [Change the budget of claude]
- ≡ ▎Health                       │                                           │ ▇▇▇▇▇▇░░░░ 55 % used, 5 % kept for you
+    Outbox                       │ ✓ Usage limit: waited 22m         6h ago  │ ▇▇▇▇▇▇░░░░ 55 % used, 5 % kept for you
+ ≡ ▎Health                       │                                           │ [Change the budget of claude]
                                  │ RUNS THAT FAILED 2                        │
  ✉  MADE FROM                    │ 2 of 410 runs                             │ GUARDS
      factory.yaml                │ ✗ Dark theme          Build · try 2 of 3  │ ✓ disk                       120 GB free

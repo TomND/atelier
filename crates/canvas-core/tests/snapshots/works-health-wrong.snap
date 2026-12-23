@@ -21,9 +21,9 @@
                                  │
                                  │ LAST START AND REPAIRS                    │ BUDGET
                                  │ ✓ A worker stopped: continued     2h ago  │ claude · on hold
-                                 │ ✓ Usage limit: waited 22m         6h ago  │ [Change the budget of claude]
-                                 │                                           │ ▇▇▇▇▇▇▇▇▇▇ 100 % used, 5 % kept for you
-                                 │ RUNS THAT FAILED 2                        │ the limit is reached, for 3h more
+                                 │ ✓ Usage limit: waited 22m         6h ago  │ ▇▇▇▇▇▇▇▇▇▇ 100 % used, 5 % kept for you
+                                 │                                           │ the limit is reached, for 3h more
+                                 │ RUNS THAT FAILED 2                        │ [Change the budget of claude]
                                  │ 2 of 410 runs                             │
                                  │▎✗ Dark theme          Build · try 2 of 3  │ GUARDS
                                  │▎  The test "dark grid" fails.             │ ! disk        0 GB free · holds new work

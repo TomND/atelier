@@ -13,8 +13,8 @@
  ◈  Queue                  Ⅱ1000 │
     Loops                     ✗1 │ LAST START AND REPAIRS                    │ BUDGET
  ⇄  Rules & skills               │ ✓ A worker stopped: continued     2h ago  │ claude · normal
-    Outbox           ╭─ Stop the factory first? ──────────────────────────────────────────────────╮f claude]
- ≡ ▎Health           │                                                                            │, 5 % kept for you
+    Outbox           ╭─ Stop the factory first? ──────────────────────────────────────────────────╮, 5 % kept for you
+ ≡ ▎Health           │                                                                            │f claude]
                      │  3 agents work now.                                                        │
  ✉  MADE FROM        │  Stop them first: their work goes back to the queue. Then disconnect the   │
      factory.yaml    │  factory here.                                                             │         120 GB free
