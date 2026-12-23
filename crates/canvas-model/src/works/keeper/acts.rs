@@ -333,6 +333,7 @@ impl Core<'_> {
                 // person's own act; every other key is the Keeper's.
                 let key = format!("accepted:{id}:{seq}");
                 (rec.finished, rec.finished_lane) = (Some(key.clone()), Some(Lane::Do));
+                rec.seen = Default::default();
                 let (said, proof) = (note(&format!("Accepted: {}", super::cut(&rec.said, 300))), rec.proofs.iter().rev().take(20).cloned().collect());
                 self.effect(&key, What::Todo(vec![TodoOp::Done { id: id.clone(), note: Some(said), proof }]));
                 if let Some(request) = request {

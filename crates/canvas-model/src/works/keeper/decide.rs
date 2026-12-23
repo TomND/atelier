@@ -10,7 +10,7 @@ use super::asks::{AskList, AwayFacts};
 use super::budget::HoldWhy;
 use super::ends::{MAX_ASKED_AGAIN, WORDS_KEY};
 use super::guards::{self, GuardLevel};
-use super::lanes::{LaneHint, stakes, yes_for};
+use super::lanes::{LaneHint, stake_words, stakes, yes_for};
 use super::planner::{self, PlanWhy};
 use super::queue::{ItemClass, ItemRec, NeedState, Waits, WorkItem};
 use super::record::HandItem;
@@ -297,6 +297,7 @@ impl<'a> Core<'a> {
                 // yes that it had.
                 (rec.settings, rec.aside, rec.hold, rec.not_before_ms) = (known.settings, known.aside, known.hold, known.not_before_ms);
                 (rec.hint, rec.seen, rec.thing, rec.no_step) = (known.hint.unwrap_or_else(unknown_hint), known.seen, known.thing, known.no_step);
+                rec.ran = known.ran.then(|| super::starts::SOME_RUN.to_owned());
             } else if new && !item.made_by.is_empty() {
                 // The Planner or a loop made it, and what it said of it is lost.
                 rec.hint = unknown_hint();
@@ -347,8 +348,9 @@ impl<'a> Core<'a> {
                 }
                 // What a yes would be for is a part of its question. Another
                 // thing, or one that nobody could name then, is another
-                // question: an answer to the old one starts nothing.
-                let old: Vec<(String, String)> = self.s.asked.iter().filter(|(_, a)| a.of == *id && a.why == AskWhy::Start).filter_map(|(key, a)| Some((key.clone(), first_known(&a.thing, &item.thing)?))).collect();
+                // question: an answer to the old one starts nothing. (Other
+                // work acts on nothing: its question stays.)
+                let old: Vec<(String, String)> = self.s.asked.iter().filter(|(_, a)| a.of == *id && a.why == AskWhy::Start && super::lanes::is_act(&a.yes_for)).filter_map(|(key, a)| Some((key.clone(), first_known(&a.thing, &item.thing)?))).collect();
                 for (key, change) in old {
                     if let Some(ask) = facts.asks.keepers(&key).filter(|ask| !super::asks::is_open(ask)) {
                         self.s.heard.insert(key.clone(), ask.rev);
@@ -377,9 +379,10 @@ impl<'a> Core<'a> {
     /// A run began with the yes that the step has: what it opens now is its own.
     fn yes_used(&self, item: &str) -> bool {
         let Some(rec) = self.s.items.get(item).filter(|rec| rec.yes.is_some()) else { return false };
-        let of = format!("{item}|{}|", rec.yes_id);
-        let waits = |run: &str| self.s.runs.get(run).is_some_and(|run| run.phase == Phase::Intended && !run.seen);
-        self.f.spent.iter().any(|(what, run)| what.starts_with(&of) && !waits(run)) || self.s.runs.iter().any(|(id, run)| run.spends.starts_with(&of) && !waits(id))
+        // One that is proven not to have run gave the yes back, and with it
+        // another key.
+        let waits = |run: &str| self.f.runs.get(run) == Some(&RunFact::Void) || self.s.runs.get(run).is_some_and(|run| run.phase == Phase::Intended && !run.seen);
+        self.spent_by(&super::starts::yes_key(item, rec)).is_some_and(|run| !waits(&run))
     }
 
     /// A lost run that is certainly of its step is a run like each other: its
@@ -455,6 +458,11 @@ impl<'a> Core<'a> {
             self.s.spent_seq = self.f.spent_seq;
         }
         self.s.spent_seq = self.s.spent_seq.max(self.f.spent_seq);
+        // A lost state gave this number away, and no run comes a second time:
+        // the approval gives another one.
+        for rec in self.s.items.values_mut().filter(|rec| rec.logged.as_ref().is_some_and(|(_, run, _)| self.f.runs.contains_key(run) && !before.runs.contains_key(run))) {
+            rec.logged = None;
+        }
         for (id, lost) in self.f.lost_runs.iter().filter(|(id, _)| before.may_have_lost(id, self.lost_from)) {
             // Known from the list of the starts only, its number is taken too.
             self.s.next_run = self.s.next_run.max(KeeperState::run_number(id) + 1);
@@ -1051,6 +1059,17 @@ impl<'a> Core<'a> {
             yes = yes_for(&rec.hint, item.map(|i| i.text_hash.as_str()).unwrap_or_default());
             thing = item.map(|i| &i.thing).filter(|t| t.known()).unwrap_or(&rec.thing).clone();
         }
+        // Work that did not end changed something too, and the person decides
+        // now what becomes of it.
+        if matches!(why, AskWhy::Failed | AskWhy::Blocked)
+            && let Some(rec) = self.s.items.get(of)
+        {
+            let did = stakes(&[], &rec.seen, None);
+            if !did.is_empty() {
+                new.reason = super::cut(&format!("Look at what it did until now, because {}.\n\n{}", did.iter().map(|stake| stake_words(*stake)).collect::<Vec<_>>().join(", and "), new.reason), crate::works::ask::MAX_ASK_REASON);
+            }
+            new.stakes.extend(did);
+        }
         if why == AskWhy::Offer {
             new.stakes = vec![Stake::Rules];
         }
@@ -1205,6 +1224,8 @@ pub(super) fn again(rec: &mut ItemRec, item: &WorkItem, facts: &Facts, why: &str
     (rec.steps, rec.steps_before, rec.unproven, rec.unsaid, rec.new_part) = (0, item.closed_steps, 0, 0, false);
     rec.changed.clear();
     rec.passed.clear();
+    // The person judged what it changed until now.
+    rec.seen = Default::default();
     rec.planned = None;
     rec.last = Some(super::talk::Again::CheckFailed(super::cut(why, 1_000)));
     if item.level == Level::Step {

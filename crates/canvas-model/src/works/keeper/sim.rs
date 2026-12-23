@@ -32,7 +32,7 @@ pub struct Sim {
     /// Runs that started and that no test asked for yet.
     pub new: Vec<String>,
     /// What the list of the starts keeps of those that act outside.
-    started: BTreeMap<String, super::state::Back>,
+    pub started: BTreeMap<String, super::state::Back>,
     acts: u32,
     made: u32,
     /// The parent of each step that the book ever had.
@@ -429,8 +429,9 @@ impl Sim {
     /// tells of the runs that it does not know ([`Facts::lost_runs`]).
     /// `certain`: the files of the lost runs are whole.
     pub fn lose_all_but_files(&mut self, older: KeeperState) {
+        let known: BTreeSet<String> = self.facts.lost_runs.keys().cloned().collect();
         self.lose(older);
-        for (id, lost) in &mut self.facts.lost_runs {
+        for (id, lost) in self.facts.lost_runs.iter_mut().filter(|(id, _)| !known.contains(*id)) {
             if matches!(self.facts.runs.get(id), Some(RunFact::Live(_) | RunFact::Result(_, Some(_), _))) {
                 lost.back = self.started.get(id).cloned();
             }
