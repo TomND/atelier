@@ -378,16 +378,18 @@ fn about_stake(about: &str) -> Option<Stake> {
 pub fn meant(ask: &NewAsk, choice: Option<u8>) -> Option<u8> {
     let word = ask.choices.get(usize::from(choice?))?;
     Some(match word.as_str() {
-        "Start it" | "Run it again" | "Start it anyway" | "Try again" => 0,
+        "Start it" | "Run it again" | "Start it anyway" | "Try again" | BUILD_AGAIN | "Go on with it" => 0,
         AS_APPROVED => 0,
         "Not now" | "Put aside" | LOOK_FIRST | NOT_AS_APPROVED => 1,
-        "Cancel it" => 2,
+        "Cancel it" | "End it" => 2,
         IS_DONE => 3,
         super::always::ALWAYS_WORD => super::always::ALWAYS,
         _ => return choice,
     })
 }
 
+/// Its pull request was closed by hand.
+pub const BUILD_AGAIN: &str = "Build it again";
 /// A lost or interrupted run did it already.
 pub const IS_DONE: &str = "It is done";
 /// A run with a standing approval did not say where it acted.

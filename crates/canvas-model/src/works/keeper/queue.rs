@@ -95,6 +95,8 @@ data! {
         pub verdict: Option<Judged>,
         /// What its action works on, when somebody can say it.
         pub thing: Thing,
+        /// How its pull requests are at the forge.
+        pub forge: super::lanes::PullIs,
         /// A run or a session of an agent added it, or a step above it: nobody
         /// said what it does, so its words can ask before it starts.
         pub by_agent: bool,
@@ -202,6 +204,9 @@ data! {
         pub yes_id: String,
         /// So often a run with this yes certainly did nothing outside.
         pub yes_free: u32,
+        /// What used it up: ([`super::starts::yes_key`], the run, its stage). The
+        /// run itself can be forgotten before the next stage starts.
+        pub yes_by: Option<(String, String, String)>,
         /// A run of it that the state had lost. Nobody knows what it did, so its
         /// yes is used up ([`super::starts`] asks), until the next run starts.
         pub ran: Option<String>,
@@ -235,6 +240,8 @@ data! {
         /// Active time when it was ready for its standing approval, but the
         /// check of that had not passed ([`super::starts::LATE_CHECK_MS`]).
         pub check_since: Option<u64>,
+        /// Which end of its pull request by hand a person was asked about.
+        pub hand_told: String,
         /// Every proof that it gave.
         pub proofs: Vec<Proof>,
         /// Active time when its worker was asked for what the report did not
