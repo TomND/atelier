@@ -720,6 +720,8 @@ impl World {
             self.crashed = true;
             return;
         }
+        // The state that knows it is on the disk.
+        self.s.facts.spent_unsure = false;
         self.decided(state, &actions, repaired);
         let done = if !self.quiet && self.dice.chance(4) {
             // It fell over after the save: only some acts were done.
@@ -731,9 +733,45 @@ impl World {
         for action in actions.into_iter().take(done) {
             self.act(action);
         }
+        if self.lossy && self.quiet {
+            self.s.repeat(0, "");
+            self.s.facts.helpers.clear();
+        } else if self.lossy {
+            // Workers that do the same again, or not any more, and a helper
+            // program that does not run.
+            match self.own.below(40) {
+                0..4 => self.s.repeat(7, "Read a.txt"),
+                4 => self.s.repeat(0, ""),
+                5 => drop(self.s.facts.helpers.insert("relay".into(), "Helper relay reached its start limit.".into())),
+                6 => self.s.facts.helpers.clear(),
+                _ => {}
+            }
+        }
         if self.lossy && !self.quiet && self.own.chance(4) {
             self.lose(before);
         }
+    }
+
+    /// The list of the starts is older too, or gone, and the folders of some
+    /// runs with it: nobody can say what ran, so each step that acts outside
+    /// needs a new yes.
+    fn lose_list(&mut self, first: u64) {
+        let new = |id: &String| KeeperState::run_number(id) >= first;
+        let gone = self.own.chance(50);
+        self.s.facts.spent.retain(|_, run| !gone && !new(run));
+        self.s.facts.spent_unsure = true;
+        for id in self.s.facts.lost_runs.keys().filter(|id| new(id)).cloned().collect::<Vec<_>>() {
+            // No number comes twice, so that this judge can tell them apart.
+            self.s.state.next_run = self.s.state.next_run.max(KeeperState::run_number(&id) + 1);
+            if self.own.chance(50) {
+                self.s.facts.lost_runs.remove(&id);
+                self.s.facts.runs.remove(&id);
+            }
+        }
+        let works: BTreeSet<&String> = self.s.state.runs.values().filter(|run| run.active()).filter_map(|run| run.item.as_ref()).collect();
+        let unsure: BTreeSet<String> = self.s.facts.items.iter().map(|item| item.id.clone()).filter(|id| self.s.state.items.contains_key(id) && !works.contains(id)).collect();
+        self.yes.retain(|(of, _)| !unsure.contains(of));
+        self.used_up.extend(unsure);
     }
 
     /// The service falls, and the last state is lost.
@@ -760,6 +798,9 @@ impl World {
             }
             self.yes.retain(|(of, _)| *of != item);
             self.used_up.insert(item);
+        }
+        if self.own.chance(33) {
+            self.lose_list(first);
         }
         // What the state does not know was not asked, planned or put off.
         self.asked_about.clear();
