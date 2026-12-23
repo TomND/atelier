@@ -12,20 +12,20 @@ use std::time::{Duration, Instant, SystemTime};
 
 use canvas_model::todos::{Actor, ActorKind, Ctx, Level, NewTodo, TodoBook, TodoEvent, TodoOp, Via};
 use canvas_model::works::keeper::always::ALWAYS;
-use canvas_model::works::keeper::asks::{Asks, LIST_LINES};
+use canvas_model::works::keeper::asks::{Asks, LIST_LINES, meant};
 use canvas_model::works::keeper::budget::Sample;
 use canvas_model::works::keeper::checklist::{self, CheckLine};
 use canvas_model::works::keeper::lanes::Seen;
 use canvas_model::works::keeper::resources::ResourceFact;
-use canvas_model::works::keeper::spec::{AlertKind, EngineFile, MAX_STARTS, Program, Watch};
+use canvas_model::works::keeper::spec::{About, AlertKind, EngineFile, MAX_STARTS, May, Program, Watch};
 use canvas_model::works::keeper::standing::{self, LogLine, Standing, StandingAction};
-use canvas_model::works::keeper::queue::NeedState;
-use canvas_model::works::keeper::state::{Act, Effect, Facts, KeeperState, Role, RunFact, RunRec, Stop, What};
+use canvas_model::works::keeper::queue::{NeedState, WorkItem};
+use canvas_model::works::keeper::state::{Act, Effect, Facts, KeeperState, Outcome, Phase, Role, RunFact, RunRec, Stop, What};
 use canvas_model::works::keeper::trust::{Approval, effective, files_to_hash, fingerprint, parts};
 use canvas_model::works::keeper::watched::{self, FileAct};
 use canvas_model::works::keeper::{Clock, KEEPER, file};
 use canvas_model::works::ops::{LineAnswer, StandingAct};
-use canvas_model::works::{Ask, ControlAct, Finding, NewAsk, Op, TellKind};
+use canvas_model::works::{Ask, BriefSpec, ControlAct, Finding, NewAsk, Op, TellKind};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -33,6 +33,7 @@ use sha2::{Digest, Sha256};
 use super::changes::{self, Shared, Shot};
 use super::engine::{Applied, Hands, NotMade, Runs, Starts, Whose};
 use super::making::{self, Place};
+use super::messages::{Around, Event, Messages};
 use super::passed::{self, Wanted};
 use super::person::Doing;
 use super::record::{Decided, Recorder};
@@ -44,7 +45,7 @@ use super::{Registration, args, book, is_there, outward, small, spawn};
 pub const FILE: &str = "factory.yaml";
 const VERSION: u32 = 1;
 /// In the folder of a run: its group's folder before it.
-const BEFORE: &str = "before.json";
+const LOOKS: &str = "looks";
 
 /// A look that is younger can be of a run that `active` does not have yet.
 const LOOK_STAYS: Duration = Duration::from_secs(10 * 60);
@@ -116,6 +117,11 @@ pub trait Outside: Send + Sync {
     /// the same one.
     fn report(&self, _key: &str, _title: &str, _text: &str, _now_ms: u64) -> Result<(), String> {
         Ok(())
+    }
+
+    /// The words of the brief, for those that get it outside Atelier.
+    fn brief_words(&self, _words: u32) -> Option<String> {
+        None
     }
 }
 
@@ -252,6 +258,8 @@ struct Looks {
     /// The folder before a run that has not started.
     before: BTreeMap<String, Result<Shot, String>>,
     seen: BTreeMap<String, Seen>,
+    /// The runs that work, and those that ended well: when each began.
+    runs: BTreeMap<String, u64>,
     /// Those of `seen` that the last facts had.
     told: BTreeSet<String>,
     /// Runs of which nobody can say what they changed, and why.
@@ -263,6 +271,7 @@ impl Looks {
         let active = |run: &String| state.runs.get(run).is_some_and(RunRec::active);
         self.before.retain(|run, _| active(run));
         self.seen.retain(|run, _| active(run));
+        self.runs = state.runs.iter().filter(|(_, run)| run.active() || run.phase == Phase::Ended(Outcome::Good)).map(|(id, run)| (id.clone(), run.started_ms)).collect();
         // A line for a person stays while the state knows the run.
         self.failed.retain(|run, _| state.runs.contains_key(run));
     }
@@ -292,6 +301,7 @@ pub struct World {
     trust: Store<Option<Approval>>,
     asks: Store<Asks>,
     starts: Store<Starts>,
+    messages: Messages,
     recorder: Mutex<Recorder>,
     live: Mutex<Live>,
     /// The approved version of this tick.
@@ -332,6 +342,7 @@ impl World {
             trust,
             asks,
             starts,
+            messages: Messages::open(&dir),
             recorder: Mutex::new(Recorder::new(&dir)),
             live: Mutex::default(),
             file: Mutex::default(),
@@ -403,6 +414,7 @@ impl World {
             looks.told = looks.seen.keys().cloned().collect();
             looks.seen.clone()
         };
+        self.tell_owner(&now.file, &todos, &items, clock.wall_ms);
         let mut forge = self.passed(passed::wanted(state, &todos));
         for item in &mut items {
             item.thing = forge.things.remove(&item.id).unwrap_or_default();
@@ -490,7 +502,7 @@ impl World {
                 let (answer, always) = self
                     .asks
                     .change(None, |asks| {
-                        let always = asks.get(need).and_then(|ask| ask.new.always.clone()).filter(|_| *choice == ALWAYS);
+                        let always = asks.get(need).and_then(|ask| ask.new.always.clone()).filter(|_| asks.get(need).is_some_and(|ask| meant(&ask.new, Some(*choice)) == Some(ALWAYS)));
                         asks.answer(need, *rev, Some(*choice), note, by, now_ms).map(|answer| (answer, always))
                     })?
                     .ok_or("nothing was changed")??;
@@ -722,6 +734,7 @@ impl World {
         lines.extend(lock(&self.different).iter().flat_map(|(_, lines)| lines).map(|line| format!("Not approved yet, so the approved version runs: {line}")));
         lines.extend(lock(&self.looks).failed.values().cloned());
         lines.extend(lock(&self.passed).said.unknown.iter().cloned());
+        lines.extend(self.messages.trouble().into_iter().map(|why| format!("Messages: {why}")));
         lines.extend(lock(&self.slow).failed.iter().map(|(what, why)| format!("{what}: {why}")));
         lines
     }
@@ -737,7 +750,7 @@ impl World {
         lock(&self.live).findings.clone()
     }
 
-    fn stop(&self) -> Stop {
+    pub(super) fn stop(&self) -> Stop {
         if [super::root(&self.home), self.dir.clone()].iter().any(|dir| is_there(&dir.join(super::STOP))) { Stop::Emergency } else { Stop::No }
     }
 
@@ -850,18 +863,31 @@ impl World {
             return;
         }
         let (folder, file, dir) = (self.folder.clone(), lock(&self.file).clone(), dir.to_owned());
-        let path = dir.join(BEFORE);
-        let all_shared = file.more.shared.iter().any(|shared| shared == ".");
+        let path = look_file(&dir);
+        let (began, others) = {
+            let looks = lock(&self.looks);
+            (looks.runs.get(id).copied(), looks.runs.keys().filter(|other| *other != id).map(|other| self.dir.join("runs").join(other)).collect::<Vec<_>>())
+        };
         let look = move || {
             let text = std::fs::read(&path).map_err(|e| format!("the look before it cannot be read: {e}"))?;
             let before = serde_json::from_slice::<Result<Shot, String>>(&text).map_err(|e| format!("the look before it is damaged: {e}"))??;
             let after = changes::look(&folder, &changes::rules(&file), Some(&before))?;
             let shared = file.more.shared.clone();
             let wrote = if shared.is_empty() { Default::default() } else { super::wrote::of_run(&dir, &folder) };
-            Ok(changes::compare(&folder, &before, &after, &file.more.folders, &Shared { folders: shared, wrote }))
+            let mut seen = changes::compare(&folder, &before, &after, &file.more.folders, &Shared { folders: shared, wrote });
+            // Its writer is known: the owner in the Notebook, or another run,
+            // which answers for it.
+            seen.unsure_rules.retain(|name, content| !super::wrote::by_owner(&folder.join(name), content));
+            if !seen.unsure_rules.is_empty() {
+                let since = began.unwrap_or(0);
+                for other in others.iter().filter(|other| spawn::at_ms(other).is_none_or(|at| at >= since)) {
+                    let wrote = super::wrote::of_run(other, &folder);
+                    seen.unsure_rules.retain(|name, _| !wrote.has(&folder.join(name)));
+                }
+            }
+            Ok(seen)
         };
         self.looking(id, look, move |looks, id, seen| {
-            let seen = seen.or_else(|why| if all_shared { Ok(changes::unsure(&why)) } else { Err(why) });
             if let Err(why) = &seen {
                 looks.failed.insert(id.clone(), format!("Nobody can say what the run {id} changed, so a person looks at it: {why}"));
             }
@@ -918,6 +944,44 @@ impl World {
         if std::thread::Builder::new().name("works-measure".into()).spawn(work).is_err() {
             lock(&self.slow).busy = false;
         }
+    }
+
+    fn around<'a>(&'a self, file: &'a EngineFile, now_ms: u64) -> Around<'a> {
+        Around { specs: &file.more.messages, factory: &self.reg.name, folder: &self.folder, dir: &self.dir, now_ms }
+    }
+
+    /// Questions that wait and requests that are done, for those that get
+    /// messages, and what is due goes out.
+    fn tell_owner(&self, file: &EngineFile, todos: &TodoBook, items: &[WorkItem], now_ms: u64) {
+        let Ok(asks) = self.asks.get() else { return };
+        let mut now: Vec<Event> = asks.list.iter().filter(|ask| canvas_model::works::keeper::asks::is_open(ask)).map(|ask| Event { id: format!("ask:{}:{}", ask.id, ask.at_ms), about: About::Question, text: format!("A question waits for you: {}", ask.new.title), ..Event::default() }).collect();
+        now.extend(book::finished(todos, &self.reg.group, items, &file.more.owners, now_ms).into_iter().map(|(id, title)| Event { id, about: About::Done, text: format!("Done: {title}"), ..Event::default() }));
+        let around = self.around(file, now_ms);
+        let said = self.cleaner().and_then(|clean| self.messages.look(&around, &now, &|text| clean.text(text))).and_then(|()| self.messages.send(&around));
+        let mut slow = lock(&self.slow);
+        match said {
+            Err(why) if !around.specs.is_empty() => drop(slow.failed.insert("Messages".into(), why)),
+            _ => drop(slow.failed.remove("Messages")),
+        }
+    }
+
+    /// What the owner may do from this account, as it was approved.
+    pub fn may(&self, chat: &str, account: &str) -> Vec<May> {
+        lock(&self.file).more.may.get(chat).and_then(|ids| ids.get(account)).cloned().unwrap_or_default()
+    }
+
+    fn cleaner(&self) -> Result<super::secrets::Redactor, String> {
+        super::secrets::redactor(&self.home)
+    }
+
+    /// One more event for the messages. With nobody who gets any, nothing.
+    fn message(&self, event: Event) -> Result<(), String> {
+        let file = lock(&self.file).clone();
+        if file.more.messages.is_empty() {
+            return Ok(());
+        }
+        let clean = self.cleaner()?;
+        self.messages.add(&self.around(&file, super::now_ms()), event, &|text| clean.text(text))
     }
 
     fn alert(&self, kind: AlertKind, text: &str) {
@@ -1080,10 +1144,11 @@ impl Hands for World {
         };
         making::write(dir, &made)?;
         // Not for a run that was claimed before: its own look is there.
-        let path = dir.join(BEFORE);
+        let path = look_file(dir);
         if is_there(&path) {
             return Ok(());
         }
+        path.parent().map_or(Ok(()), super::make_dir).map_err(|e| NotMade::Later(format!("{} cannot be made: {e}", path.display())))?;
         let text = serde_json::to_vec(&before).map_err(|e| NotMade::Later(e.to_string()))?;
         canvas_sys::fs::write_private(&path, &text).map_err(|e| NotMade::Later(format!("{} cannot be written: {e}", path.display())))
     }
@@ -1126,7 +1191,7 @@ impl Hands for World {
     }
 
     fn whose(&self, dir: &Path) -> Option<Whose> {
-        spawn::spec_of(dir).ok().map(|spec| Whose { role: spec.role, item: spec.item, stage: spec.stage })
+        spawn::spec_of(dir).ok().map(|spec| Whose { role: spec.role, item: spec.item, stage: spec.stage, spends: spec.spends })
     }
 
     fn last_ms(&self, dir: &Path) -> Option<u64> {
@@ -1221,6 +1286,9 @@ impl Hands for World {
             What::Propose { action, why, by } => stored(self.standing(once, |list| standing::propose(list, action.clone(), vec![], why, &Actor::bot(by)))),
             What::StandingEnd { id, why } => stored(self.standing(once, |list| standing::end(list, id, why, now))),
             What::Alert { kind, text, .. } => {
+                if let Err(why) = self.message(Event { id: key.clone(), about: About::Alert, text: format!("Alert: {text}"), ..Event::default() }) {
+                    return Applied::Later(format!("the message: {why}"));
+                }
                 self.alert(*kind, text);
                 Applied::Done
             }
@@ -1229,9 +1297,15 @@ impl Hands for World {
                 Applied::Done
             }
             What::Brief(day) => {
-                let words = lock(&self.file).base.brief.words;
+                let BriefSpec { words, send, .. } = lock(&self.file).base.brief.clone();
+                let text = if send.is_empty() { Some(String::new()) } else { self.outside.brief_words(words) };
+                let Some(text) = text else { return Applied::Waits };
                 match self.outside.brief(day, words) {
-                    Ok(true) => Applied::Done,
+                    Ok(true) if send.is_empty() => Applied::Done,
+                    Ok(true) => match self.message(Event { id: format!("brief:{day}"), about: About::Brief, text, to: send, ..Event::default() }) {
+                        Ok(()) => Applied::Done,
+                        Err(why) => Applied::Later(format!("the brief for the messages: {why}")),
+                    },
                     Ok(false) => Applied::Waits,
                     Err(why) => Applied::Later(format!("the brief: {why}")),
                 }
@@ -1390,13 +1464,19 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Where the look before a run is: beside the folders of the runs, because a
+/// worker can write in its own.
+fn look_file(dir: &Path) -> PathBuf {
+    let factory = dir.parent().and_then(Path::parent).unwrap_or(dir);
+    factory.join(LOOKS).join(format!("{}.json", dir.file_name().unwrap_or_default().to_string_lossy()))
+}
+
 /// Deletes the look before each run that is not active any more: it has a line
 /// for each file of the folder. `active`: from the state on the disk.
 pub(super) fn drop_looks(factory: &Path, active: &BTreeSet<String>) {
-    for dir in spawn::all(factory).unwrap_or_default() {
-        let look = dir.join(BEFORE);
+    for look in spawn::entries(&factory.join(LOOKS)).unwrap_or_default() {
         let old = std::fs::metadata(&look).and_then(|meta| meta.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LOOK_STAYS));
-        if old && dir.file_name().is_some_and(|id| !active.contains(&*id.to_string_lossy())) {
+        if old && look.file_stem().is_some_and(|id| !active.contains(&*id.to_string_lossy())) {
             // One that stays is tried again in an hour.
             let _ = std::fs::remove_file(look);
         }
@@ -1407,7 +1487,6 @@ pub(super) fn drop_looks(factory: &Path, active: &BTreeSet<String>) {
 mod tests {
     use canvas_model::todos::Status;
     use canvas_model::works::AskKind;
-    use canvas_model::works::keeper::state::Outcome;
 
     use super::super::engine::Factory;
     use super::*;
@@ -1425,7 +1504,7 @@ mod tests {
     #[test]
     fn the_look_before_a_run_goes_when_the_run_is_over() {
         let temp = Temp::new("drop-looks");
-        let look = |id: &str| temp.join("runs").join(id).join(BEFORE);
+        let look = |id: &str| look_file(&temp.join("runs").join(id));
         for id in ["over", "active", "new"] {
             std::fs::create_dir_all(look(id).parent().unwrap()).unwrap();
             std::fs::write(look(id), "{}").unwrap();
@@ -1436,6 +1515,65 @@ mod tests {
         drop_looks(&temp, &BTreeSet::from(["active".to_owned()]));
         assert!(!look("over").exists() && look("active").exists());
         assert!(look("new").exists(), "it can be of a run that began after the state was read");
+    }
+
+    /// GOALS.md changes in a shared folder while the runs r1 and r2 work.
+    #[test]
+    fn a_protected_file_is_asked_about_only_when_nobody_is_known() {
+        let t = test("world-shared");
+        let folder = t.temp.join("Paint app");
+        std::fs::write(folder.join("GOALS.md"), "one\n").unwrap();
+        {
+            let mut file = lock(&t.world.file);
+            (file.base.rules, file.more.shared) = (vec!["GOALS.md".into()], vec![".".into()]);
+        }
+        let file = lock(&t.world.file).clone();
+        let dir = |id: &str| t.world.dir.join("runs").join(id);
+        let report = |id: &str, files: &str| {
+            std::fs::create_dir_all(dir(id)).unwrap();
+            std::fs::write(dir(id).join(spawn::REPORT), format!(r#"{{"result":"done","line":"ok","files":[{files}]}}"#)).unwrap();
+        };
+        let before = |folder: &Path| {
+            let look: Result<Shot, String> = changes::look(folder, &changes::rules(&file), None);
+            for id in ["r1", "r2"] {
+                std::fs::create_dir_all(look_file(&dir(id)).parent().unwrap()).unwrap();
+                std::fs::write(look_file(&dir(id)), serde_json::to_vec(&look).unwrap()).unwrap();
+            }
+        };
+        let after = || {
+            lock(&t.world.looks).seen.clear();
+            t.world.look_after("r1", &dir("r1"));
+            let end = Instant::now() + Duration::from_secs(20);
+            loop {
+                if let Some(seen) = lock(&t.world.looks).seen.get("r1") {
+                    return seen.clone();
+                }
+                assert!(Instant::now() < end, "no look");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        report("r1", "");
+        report("r2", "");
+        lock(&t.world.looks).runs = [("r1".to_owned(), 0), ("r2".to_owned(), 0)].into();
+        before(&folder);
+        std::fs::write(folder.join("GOALS.md"), "two\n").unwrap();
+        let seen = after();
+        assert_eq!((seen.changed_rules, seen.unsure_rules.keys().cloned().collect::<Vec<_>>()), (false, vec!["GOALS.md".to_owned()]), "{seen:?}");
+        // Another run names it, or the owner saved exactly this in a window.
+        report("r2", "\"GOALS.md\"");
+        assert!(after().unsure_rules.is_empty());
+        report("r2", "");
+        crate::works::wrote::owner_saved(&folder.join("GOALS.md"), &canvas_model::notebook::rev_of(b"two\n"));
+        assert!(after().unsure_rules.is_empty());
+        std::fs::write(folder.join("GOALS.md"), "three\n").unwrap();
+        assert_eq!(after().unsure_rules.len(), 1, "not what the owner saved");
+        // The run itself.
+        report("r1", "\"GOALS.md\"");
+        assert!(after().changed_rules);
+        // Without the look before it nobody can say anything, also when all is
+        // shared.
+        std::fs::write(look_file(&dir("r1")), "{").unwrap();
+        assert!(after().unknown);
     }
 
     /// The todo book of a test.
@@ -1643,23 +1781,24 @@ mod tests {
         let t = test("world-always");
         let action = StandingAction::Push { remote: "origin".into(), branch: "main".into() };
         let ask = |key: &str, always: Option<StandingAction>, by: &Actor| {
-            let choices = ["Start it", "Not now", "Cancel it", "Always"].map(str::to_owned).to_vec();
+            let choices = ["Not now", "Start it", "Cancel it", canvas_model::works::keeper::always::ALWAYS_WORD].map(str::to_owned).to_vec();
             let new = NewAsk { key: key.into(), kind: canvas_model::works::AskKind::Approve, title: "Start this?".into(), choices, always, ..NewAsk::default() };
             t.world.asks.change(None, |asks| asks.add(new, by, &t.clock)).unwrap().unwrap().unwrap()
         };
-        let answer = |need: String, choice| t.world.op(&Op::Answer { factory: "paint-app-1".into(), need, rev: 1, choice, note: String::new() }, &Actor::human(), t.clock.wall_ms);
+        let rev = |need: &str| t.world.asks.get().unwrap().get(need).unwrap().rev;
+        let answer = |need: String, choice| t.world.op(&Op::Answer { factory: "paint-app-1".into(), need: need.clone(), rev: rev(&need), choice, note: String::new() }, &Actor::human(), t.clock.wall_ms);
         let list = || t.world.trust.get().unwrap().unwrap().standing;
         let keeper = Actor::bot(KEEPER);
         // Nothing is approved: the yes counts one time, and it says so.
         let first = ask("ask:start:A:1", Some(action.clone()), &keeper);
-        assert!(answer(first.clone(), ALWAYS).unwrap_err().contains("one time"));
-        assert_eq!(t.world.asks.get().unwrap().get(&first).unwrap().answer.as_ref().unwrap().choice, Some(ALWAYS));
+        assert!(answer(first.clone(), 3).unwrap_err().contains("one time"));
+        assert_eq!(t.world.asks.get().unwrap().get(&first).unwrap().answer.as_ref().unwrap().choice, Some(3));
         t.world.trust.change(None, |approval| *approval = Some(Approval::default())).unwrap();
         // The others give none: a plain yes, and an ask of an agent.
-        answer(ask("ask:start:B:1", Some(action.clone()), &keeper), 0).unwrap();
-        answer(ask("mine", Some(action.clone()), &Actor::agent("s1", "")), ALWAYS).unwrap();
+        answer(ask("ask:start:B:1", Some(action.clone()), &keeper), 1).unwrap();
+        answer(ask("mine", Some(action.clone()), &Actor::agent("s1", "")), 3).unwrap();
         assert!(list().is_empty());
-        answer(ask("ask:start:C:1", Some(action.clone()), &keeper), ALWAYS).unwrap();
+        answer(ask("ask:start:C:1", Some(action.clone()), &keeper), 3).unwrap();
         assert_eq!((list().len(), &list()[0].action, list()[0].active(t.clock.wall_ms)), (1, &action, true));
     }
 
@@ -1772,6 +1911,27 @@ mod tests {
     }
 
     #[test]
+    fn a_question_and_an_alert_wait_as_one_message_for_the_approved_program() {
+        let t = test("world-messages");
+        let folder = t.temp.join("Paint app");
+        std::fs::write(folder.join(".canvas").join(FILE), "name: Paint app\nmessages:\n  - { id: phone, about: [question, alert], program: [tools/none.exe] }\n").unwrap();
+        facts(&t).unwrap();
+        let kept = || std::fs::read_to_string(t.world.dir().join("messages.json")).unwrap_or_default();
+        assert_eq!(kept(), "", "nobody approved it");
+        let seen = to_approve(&folder).unwrap().2;
+        t.world.op(&Op::Approve { factory: String::new(), fingerprint: seen }, &Actor::human(), 1).unwrap();
+        facts(&t).unwrap();
+        assert_eq!(t.world.apply(&effect("ask:start:1:1", What::Ask(NewAsk { key: "ask:start:1:1".into(), kind: AskKind::Decide, title: "Start this? Blue".into(), ..NewAsk::default() }))), Applied::Done);
+        let alert = effect("alert:x:1", What::Alert { fold: "x".into(), kind: AlertKind::Wrong, text: "it burns".into() });
+        for _ in 0..2 {
+            assert_eq!(t.world.apply(&alert), Applied::Done);
+            facts(&t).unwrap();
+        }
+        assert_eq!(["Start this? Blue", "it burns"].map(|text| kept().matches(text).count()), [1, 1], "{}", kept());
+        assert_eq!(t.world.messages.trouble(), Vec::<String>::new());
+    }
+
+    #[test]
     fn a_factory_that_nobody_approved_starts_nothing() {
         let mut t = test("world-engine");
         let (world, state) = open(&t.temp, &t.desk);
@@ -1808,10 +1968,10 @@ mod tests {
         let later = ids.pop().unwrap();
         let line = |id: &String, rev: u64, choice: u8, note: &str| LineAnswer { need: id.clone(), rev, choice, note: note.into() };
         let send = |lines: Vec<LineAnswer>| t.world.op(&Op::AnswerLines { factory: String::new(), list: "list:gone".into(), lines }, &Actor::human(), t.clock.wall_ms).map(|(text, _)| text);
-        let rev = t.world.asks().unwrap()[0].rev;
-        assert!(send(Vec::new()).is_err() && send(vec![line(&ids[0], rev, 0, ""); 21]).is_err());
-        let mut lines: Vec<LineAnswer> = ids.iter().map(|id| line(id, rev, 0, "")).collect();
-        lines[1] = line(&ids[1], rev, 1, "It is not blue.");
+        let revs: BTreeMap<String, u64> = t.world.asks().unwrap().into_iter().map(|ask| (ask.id, ask.rev)).collect();
+        assert!(send(Vec::new()).is_err() && send(vec![line(&ids[0], revs[&ids[0]], 0, ""); 21]).is_err());
+        let mut lines: Vec<LineAnswer> = ids.iter().map(|id| line(id, revs[id], 0, "")).collect();
+        lines[1] = line(&ids[1], revs[&ids[1]], 1, "It is not blue.");
         lines[2].rev += 1;
         let text = send(lines.clone()).unwrap();
         assert!(text.starts_with("5 answered. 1 not answered:\n- Step 2: is this right?: the ask changed") && text.ends_with("1 more of this kind is open: you did not see it yet."), "{text}");

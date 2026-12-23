@@ -1553,9 +1553,10 @@ fn a_yes_that_a_person_takes_back_is_no_yes() {
     s.control(ControlAct::Pause);
     s.answer(Some(0), "");
     s.tick();
-    let (id, rev) = s.facts.asks.list.last().map(|a| (a.id.clone(), a.rev)).unwrap();
+    let id = s.facts.asks.list.last().unwrap().id.clone();
     s.facts.asks.reopen(&id, &crate::todos::Actor::human()).unwrap();
-    s.facts.asks.answer(&id, rev + 1, Some(1), "", &crate::todos::Actor::human(), s.clock.wall_ms).unwrap();
+    let rev = s.facts.asks.get(&id).unwrap().rev;
+    s.facts.asks.answer(&id, rev, super::sim::place(&s.facts.asks.get(&id).unwrap().new.clone(), Some(1)), "", &crate::todos::Actor::human(), s.clock.wall_ms).unwrap();
     s.control(ControlAct::Resume);
     s.wait(MIN);
     assert_eq!((s.asks().len(), s.active().len()), (0, 0));
@@ -1663,10 +1664,12 @@ fn yes_and_running() -> (Sim, String) {
 /// The person takes the last yes back, and perhaps says something else at once.
 fn take_back(s: &mut Sim, then: Option<u8>) {
     let ask = s.facts.asks.list.iter().rfind(|a| a.answer.is_some()).unwrap();
-    let (id, rev) = (ask.id.clone(), ask.rev);
+    let id = ask.id.clone();
     s.facts.asks.reopen(&id, &crate::todos::Actor::human()).unwrap();
     if then.is_some() {
-        s.facts.asks.answer(&id, rev + 1, then, "", &crate::todos::Actor::human(), s.clock.wall_ms).unwrap();
+        let rev = s.facts.asks.get(&id).unwrap().rev;
+        let then = super::sim::place(&s.facts.asks.get(&id).unwrap().new, then);
+        s.facts.asks.answer(&id, rev, then, "", &crate::todos::Actor::human(), s.clock.wall_ms).unwrap();
     }
 }
 
@@ -1675,7 +1678,7 @@ fn the_last_word_before_the_start_stops_the_start() {
     for (then, crash) in [(None, false), (Some(1), false), (Some(2), false), (None, true), (Some(1), true), (Some(2), true)] {
         let mut s = about_money();
         let ask = s.facts.asks.list[0].clone();
-        s.facts.asks.answer(&ask.id, ask.rev, Some(0), "", &crate::todos::Actor::human(), s.clock.wall_ms).unwrap();
+        s.facts.asks.answer(&ask.id, ask.rev, super::sim::place(&ask.new, Some(0)), "", &crate::todos::Actor::human(), s.clock.wall_ms).unwrap();
         if crash {
             // The start is in the state, and the service falls before it acts.
             let (state, actions) = super::decide::decide(&s.state, &s.facts, &s.clock);
@@ -1868,7 +1871,7 @@ fn words_of_a_person_end_an_earlier_yes() {
     assert_eq!(s.asks(), ["A is blocked"]);
     s.answer(None, "stop, do not pay");
     s.wait(MIN);
-    assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
+    assert_eq!((s.asks(), s.active().len()), (vec!["Run this again? A".to_owned()], 0));
 }
 
 #[test]

@@ -53,6 +53,26 @@ const FAILS: u32 = 3;
 /// A runner that did not come after so many starts gives its place back.
 pub(super) const MAX_ASKED_AGAIN: u32 = 4;
 
+/// The next run of work that acts outside hears it.
+fn look_first(rec: &mut ItemRec) {
+    if let Some(Again::Interrupted(why) | Again::Failed(why) | Again::Partial(why) | Again::CheckFailed(why)) = &mut rec.last
+        && !why.contains(LOOK_FIRST)
+    {
+        *why = format!("{why}. {LOOK_FIRST}");
+    }
+}
+
+/// How the last run of a step ended, for the question whether it runs again.
+pub(super) fn how_it_ended(last: Option<&Again>) -> String {
+    let said = |why: &str| super::cut(why.split(LOOK_FIRST).next().unwrap_or_default().trim_end_matches([' ', '.']), 150);
+    match last {
+        Some(Again::CheckFailed(why)) => format!("was finished, and its check says \"{}\"", said(why)),
+        Some(Again::Flagged(flags)) => format!("was finished, and its report has an error ({})", super::cut(&flags.join(", "), 150)),
+        Some(Again::Failed(why) | Again::Interrupted(why) | Again::Partial(why)) => format!("ended (\"{}\")", said(why)),
+        _ => "was finished".into(),
+    }
+}
+
 impl<'a> Core<'a> {
     /// A run is over, whoever says it.
     pub fn end_run(&mut self, id: &str, outcome: Outcome, report: Option<&Report>, flags: &[String]) {
@@ -73,6 +93,7 @@ impl<'a> Core<'a> {
         let run = run.clone();
         resources::give_back(&mut self.s.resources, id);
         self.program(id, &run, &outcome);
+        self.changed_files(id, &run);
         self.used(id, &run, &outcome, report);
         if (run.yes.is_some() || run.standing.is_some()) && matches!(run.kill, Some(Why::NoYes | Why::Closed)) {
             self.tell_what_it_did(id, &run, &outcome, report);
@@ -141,7 +162,7 @@ impl<'a> Core<'a> {
         if let Some(rec) = self.s.items.get_mut(&item).filter(|_| *outcome != Outcome::Good) {
             rec.last = Some(Again::Interrupted(format!("{}: {did}", if changed.is_empty() { NO_YES } else { CHANGED })));
         }
-        let why = if changed.is_empty() { "you said no".to_owned() } else { format!("your yes was for another thing ({changed})") };
+        let why = if run.standing.is_some() && changed.is_empty() { "its standing approval ended".to_owned() } else if changed.is_empty() { "you said no".to_owned() } else { format!("your yes was for another thing ({changed})") };
         self.alert(&format!("no:{id}"), AlertKind::Wrong, format!("\"{name}\" was stopped, because {why}: {did}"));
     }
 
@@ -212,17 +233,28 @@ impl<'a> Core<'a> {
         }
         // One yes, or one use of an approval, starts work that acts outside one
         // time. Only a program that never began did certainly nothing.
-        let began = !matches!(outcome, Outcome::Failed(_)) && run.seen && self.f.runs.get(id) != Some(&RunFact::Void);
-        let acts = run.role == Role::Maker && run.kill != Some(Why::NoYes) && (run.standing.is_some() || run.yes.as_deref().is_some_and(is_act));
-        let used_up = (acts && began && (outcome != Outcome::Good || report.is_none())).then_some(match &outcome {
-            Outcome::Stopped => "was stopped",
-            Outcome::NoProgress => "gave no sign of life and was ended",
-            Outcome::OverTime => "took too long and was ended",
-            Outcome::Fault(_) => "could not go on",
-            Outcome::Good => "left no report",
-            Outcome::Crashed(_) => "crashed",
-            _ => "was interrupted",
+        let began = !matches!(outcome, Outcome::Failed(_)) && (run.seen || self.f.spent.contains_key(&run.spends)) && self.f.runs.get(id) != Some(&RunFact::Void);
+        // Or one that says itself that nothing is changed outside. Half of the
+        // work is always something.
+        let nothing = report.is_some_and(|r| r.nothing_outside && !matches!(r.result, Word::Partial));
+        let acts = run.role == Role::Maker && run.kill != Some(Why::NoYes) && !run.spends.is_empty();
+        let said = |how: &str| report.map_or_else(|| how.to_owned(), |r| format!("{how} (\"{}\")", super::cut(&r.line, 150)));
+        let used_up = (acts && began && !nothing && report.is_none_or(|r| r.result != Word::Done)).then(|| match (&outcome, report.map(|r| r.result)) {
+            (Outcome::Stopped, _) => "was stopped".to_owned(),
+            (Outcome::NoProgress, _) => "gave no sign of life and was ended".into(),
+            (Outcome::OverTime, _) => "took too long and was ended".into(),
+            (Outcome::Fault(_), _) => "could not go on".into(),
+            (Outcome::Good, None) => "left no report".into(),
+            (Outcome::Good, Some(Word::Partial)) => said("did only a part"),
+            (Outcome::Good, Some(Word::Blocked)) => said("was blocked"),
+            (Outcome::Good, Some(Word::Deferred)) => said("put the step off"),
+            (Outcome::Good, _) => said("failed"),
+            (Outcome::Crashed(_), _) => "crashed".into(),
+            _ => "was interrupted".into(),
         });
+        if acts && (!began || nothing) {
+            rec.yes_free += 1;
+        }
         match outcome {
             Outcome::Fault(Fault::Login) => rec.last = Some(Again::Interrupted(format!("{limit_name} is not signed in"))),
             Outcome::Fault(Fault::Limit { .. }) => {
@@ -271,9 +303,7 @@ impl<'a> Core<'a> {
         {
             let at = super::when::slot(i64::from(self.c.offset_min) + (wall / MIN) as i64).replace('T', " ");
             (rec.yes, rec.logged, rec.ran, rec.ran_said) = (None, None, Some(id.to_owned()), format!("{how} at {at}"));
-            if let Some(Again::Interrupted(why) | Again::Failed(why)) = &mut rec.last {
-                *why = format!("{why}. {LOOK_FIRST}");
-            }
+            look_first(rec);
         }
         if often > 0 {
             let name = self.item(item).map_or_else(|| item.to_owned(), |i| super::cut(&i.title, 80));
@@ -314,7 +344,7 @@ impl<'a> Core<'a> {
         }
         let (tries, replanned, last) = (rec.tries, rec.replanned, rec.last.as_ref().map(Again::words).unwrap_or_default());
         let title = self.item(item).map(|i| super::cut(&i.title, 80)).unwrap_or_default();
-        let new = NewAsk { kind: AskKind::Decide, title: format!("{title} failed {tries} times{}", if replanned { ", also after a new plan" } else { "" }), reason: last, choices: vec!["Try again".into(), "Put aside".into(), "Cancel it".into()], recommended: Some(1), no_answer: "It waits.".into(), undo: true, todo: item.to_owned(), ..NewAsk::default() };
+        let new = NewAsk { kind: AskKind::Decide, title: format!("{title} failed {tries} times{}", if replanned { ", also after a new plan" } else { "" }), reason: last, choices: vec!["Put aside".into(), "Try again".into(), "Cancel it".into()], recommended: Some(1), no_answer: "It waits.".into(), undo: true, todo: item.to_owned(), ..NewAsk::default() };
         self.ask_item(AskWhy::Failed, item, new);
     }
 
@@ -361,8 +391,9 @@ impl<'a> Core<'a> {
                 // The same reason again, after the Planner looked at it.
                 if rec.blocked.as_ref() == Some(&line) || !planner {
                     rec.blocked = Some(line.clone());
+                    rec.last = Some(Again::Failed(format!("it was blocked: {line}")));
                     let title = self.item(item).map(|i| super::cut(&i.title, 80)).unwrap_or_default();
-                    let new = NewAsk { kind: AskKind::Decide, title: format!("{title} is blocked"), reason: line, choices: vec!["Try again".into(), "Put aside".into(), "Cancel it".into()], no_answer: "It waits.".into(), undo: true, todo: item.to_owned(), ..NewAsk::default() };
+                    let new = NewAsk { kind: AskKind::Decide, title: format!("{title} is blocked"), reason: line, choices: vec!["Put aside".into(), "Try again".into(), "Cancel it".into()], no_answer: "It waits.".into(), undo: true, todo: item.to_owned(), ..NewAsk::default() };
                     self.ask_item(AskWhy::Blocked, item, new);
                     return;
                 }
@@ -392,7 +423,7 @@ impl<'a> Core<'a> {
                     return self.try_failed(item, Again::Failed(format!("it put the step off more than {limit} times in a row: {line}")));
                 }
                 let title = self.item(item).map(|i| super::cut(&i.title, 80)).unwrap_or_default();
-                let new = NewAsk { kind: AskKind::Decide, title: format!("{title} puts itself off again and again"), reason: line, choices: vec!["Try again".into(), "Put aside".into(), "Cancel it".into()], no_answer: "It waits.".into(), undo: true, todo: item.to_owned(), ..NewAsk::default() };
+                let new = NewAsk { kind: AskKind::Decide, title: format!("{title} puts itself off again and again"), reason: line, choices: vec!["Put aside".into(), "Try again".into(), "Cancel it".into()], no_answer: "It waits.".into(), undo: true, todo: item.to_owned(), ..NewAsk::default() };
                 self.ask_item(AskWhy::Blocked, item, new);
             }
             Word::Failed => self.try_failed(item, Again::Failed(line)),
@@ -436,8 +467,7 @@ impl<'a> Core<'a> {
     }
 
     /// What code saw of its work. What nobody can say of a shared folder is a
-    /// line in the history, and one notice for each new content of a file that
-    /// must stay as it is: no question.
+    /// line in the history.
     fn saw(&mut self, item: &str, id: &str) {
         let Some(seen) = self.f.seen.get(id) else { return };
         if let Some(rec) = self.s.items.get_mut(item) {
@@ -448,10 +478,26 @@ impl<'a> Core<'a> {
             let text = format!("{} files changed in a shared folder while the run {id} worked, and nobody can say that it did it. They do not count for it: {}{more}", seen.unsure, seen.unsure_files.join(", "));
             self.effect(&format!("{id}:others"), What::Todo(vec![TodoOp::Note { id: item.to_owned(), text }]));
         }
+    }
+
+    /// Files that must stay as they are, in a shared folder, that somebody
+    /// changed: one question for each new content, and never two for one file.
+    fn changed_files(&mut self, id: &str, run: &RunRec) {
+        let Some(seen) = self.f.seen.get(id) else { return };
         for (name, content) in &seen.unsure_rules {
-            if self.s.told_files.insert(name.clone(), content.clone()).as_ref() != Some(content) {
-                self.alert(&format!("file:{name}"), AlertKind::Wrong, format!("the file {name} must stay as it is, and it changed in a shared folder while the run {id} worked. Nobody can say who did it: look at it"));
+            // Others that worked at that time saw the same change. A run that
+            // began later saw the file change to it again.
+            if self.s.told_files.get(name).is_some_and(|told| told.content == *content && run.started_active <= told.active_ms) {
+                continue;
             }
+            self.s.told_files.insert(name.clone(), super::state::ToldFile { content: content.clone(), active_ms: self.now });
+            let old: Vec<String> = self.s.asked.iter().filter(|(_, a)| a.why == AskWhy::File && a.of == *name).map(|(key, _)| key.clone()).collect();
+            for key in old {
+                self.take_question_back(key);
+            }
+            let what = if content.is_empty() { "it was deleted" } else { "it changed" };
+            let new = NewAsk { kind: AskKind::Decide, title: format!("{}: is this change right?", super::cut(name, 90)), reason: format!("This file must stay as it is, and {what} in a shared folder while the run {id} worked. Nobody can say who did it. Look at the file; the version {} is meant.", if content.is_empty() { "without it" } else { content.get(..8).unwrap_or(content) }), choices: vec!["It is right".into(), "Not right, I correct it".into()], no_answer: "Work goes on, and the file stays as it is now.".into(), stakes: vec![crate::works::Stake::Rules], ..NewAsk::default() };
+            self.ask(AskWhy::File, name, new);
         }
     }
 
@@ -526,10 +572,15 @@ impl<'a> Core<'a> {
             None
         };
         if let Some(why) = bad {
+            let mut acted = false;
             if let Some(rec) = self.s.items.get_mut(item) {
                 rec.stage = maker;
+                acted = rec.used.is_some() || rec.yes.as_deref().is_some_and(is_act);
             }
             self.try_failed(item, why);
+            if let Some(rec) = self.s.items.get_mut(item).filter(|_| acted) {
+                look_first(rec);
+            }
             return;
         }
         if report.proof.is_empty() {
@@ -569,7 +620,7 @@ impl<'a> Core<'a> {
             looked.suggested.get_or_insert(Lane::Do);
             checked.get_or_insert_default();
         }
-        let for_round = facts.file.more.features_round && todo.owner && !todo.by_message && (rec.hint.new_feature || checker.is_some_and(|c| c.new_feature));
+        let for_round = facts.file.more.features_round && todo.wanted && !rec.seen.unknown && (rec.hint.new_feature || checker.is_some_and(|c| c.new_feature));
         if for_round {
             for hint in std::iter::once(&mut looked.hint).chain(checked.as_mut()) {
                 (hint.new_feature, hint.large) = (false, false);
@@ -606,8 +657,8 @@ impl<'a> Core<'a> {
         if happened {
             lane = Lane::Do;
         }
-        let new = if for_round && !matches!(lane, Lane::Ask | Lane::Unknown) { "New, please look: " } else { "" };
-        let (said, proofs, yes_ends) = (format!("{new}{}", super::cut(&rec.said, 300)), rec.proofs.clone(), rec.yes.is_some() && rec.yes_ends);
+        let in_round = |lane: Lane, said: &str| if for_round && lane == Lane::Show { format!("New, please look: {said}") } else { said.to_owned() };
+        let (said, proofs, yes_ends) = (super::cut(&rec.said, 300), rec.proofs.clone(), rec.yes.is_some() && rec.yes_ends);
         let (kind, limits) = (rec.hint.kind.clone(), !stakes(&[&all], &rec.seen, approval).is_empty());
         // The person judges the request: its only step is not judged before.
         let request = self.only_step(todo);
@@ -621,7 +672,7 @@ impl<'a> Core<'a> {
                 only = ONLY_END;
             }
             if only.is_empty() && let Some(rec) = self.s.items.get_mut(&request.id) {
-                (rec.said, rec.proofs) = (said.clone(), proofs.clone());
+                (rec.said, rec.proofs) = (in_round(lane, &said), proofs.clone());
                 rec.judge_why = if happened || lane == Lane::Show { String::new() } else { why.clone() };
                 if lane == Lane::Show {
                     // Its verdict teaches about this kind of work.
@@ -646,6 +697,7 @@ impl<'a> Core<'a> {
             }
         }
         let title = super::cut(&todo.title, 90);
+        let said = in_round(lane, &said);
         let key = match lane {
             Lane::Do => self.close(todo, said),
             Lane::Ask | Lane::Unknown => {

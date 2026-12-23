@@ -73,6 +73,10 @@ data! {
         /// message that the approved file accepts at once: that is the
         /// person's own request, and only this one question goes.
         pub by_message: bool,
+        /// The owner's own request in a window (or of an account that is
+        /// accepted at once), or a step that the Planner made for one: not what
+        /// an agent put below it, and not a ticket of somebody else.
+        pub wanted: bool,
         /// Its words come from outside.
         pub outside: bool,
         /// Its steps that are not closed.
@@ -91,8 +95,8 @@ data! {
         pub verdict: Option<Judged>,
         /// What its action works on, when somebody can say it.
         pub thing: Thing,
-        /// A run or a session of an agent added it, or a step above it, to the
-        /// work: it is not the wish of a person, whatever it is part of.
+        /// A run or a session of an agent added it, or a step above it: nobody
+        /// said what it does, so its words can ask before it starts.
         pub by_agent: bool,
     }
 
@@ -194,6 +198,10 @@ data! {
         /// The clear yes of a person to its start, and to exactly what
         /// ([`super::lanes::yes_for`]): it counts while that stays the same.
         pub yes: Option<String>,
+        /// Which yes it is: the question and its revision ([`super::starts::yes_key`]).
+        pub yes_id: String,
+        /// So often a run with this yes certainly did nothing outside.
+        pub yes_free: u32,
         /// A run of it that the state had lost. Nobody knows what it did, so its
         /// yes is used up ([`super::starts`] asks), until the next run starts.
         pub ran: Option<String>,

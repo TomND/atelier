@@ -137,6 +137,18 @@ struct World {
     /// Steps with a run that was lost: only a new yes starts them again, and
     /// no approval, when they act outside.
     used_up: BTreeSet<String>,
+    /// (step, what it was, stage): the run that the yes to it started. One yes
+    /// starts it one time.
+    used: BTreeMap<(String, String, String), String>,
+}
+
+/// A run that certainly did nothing outside, or says so.
+fn did_nothing(fact: Option<&RunFact>) -> bool {
+    match fact {
+        Some(RunFact::Void | RunFact::Result(Outcome::Failed(_), ..)) => true,
+        Some(RunFact::Result(_, Some(report), _)) => report.nothing_outside && report.result != Word::Partial,
+        _ => false,
+    }
 }
 
 /// The keys that came later, all at one time: the fast lane, the mix, the
@@ -235,7 +247,7 @@ fn world(seed: u64) -> World {
     let hostile = dice.chance(40);
     let away = if hostile { 400 } else { 0 };
     let full = s.facts.file.clone();
-    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), chats: false, more: false, lines: BTreeSet::new(), lossy: false, own: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), used_up: BTreeSet::new() }
+    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), chats: false, more: false, lines: BTreeSet::new(), lossy: false, own: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), used_up: BTreeSet::new(), used: BTreeMap::new() }
 }
 
 impl World {
@@ -315,6 +327,7 @@ impl World {
             let item = self.s.item(&id);
             // Accepted by the rule of the file, or by a person.
             (item.owner, item.outside, item.by_message) = (true, true, own.chance(50));
+            item.wanted = !item.by_message;
             self.s.state.items.entry(id).or_default().hint.new_feature = true;
         }
     }
@@ -436,6 +449,7 @@ impl World {
                 if report.result == Word::Deferred && dice.chance(70) {
                     report.until_ms = Some(self.s.clock.wall_ms + dice.below(30 * HOUR));
                 }
+                report.nothing_outside = matches!(report.result, Word::Blocked | Word::Deferred | Word::Failed) && self.own.chance(50);
                 report.line = line;
                 report
             }
@@ -663,6 +677,7 @@ impl World {
             // An answer to an agent says nothing about what the Keeper asked.
             return;
         }
+        let choice = super::asks::meant(&ask, choice);
         self.later.remove(&ask.todo);
         let choice = if let Some(action) = ask.always.filter(|_| choice == Some(super::always::ALWAYS)) {
             super::standing::always(&mut self.s.facts.standing, action, &crate::todos::Actor::human(), self.s.clock.wall_ms).unwrap();
@@ -682,6 +697,7 @@ impl World {
             && let Some(shown) = self.shown.get(&ask.key)
         {
             self.yes.insert(shown.clone());
+            self.used.retain(|(item, what, _), _| (item, what) != (&shown.0, &shown.1));
         }
     }
 
@@ -777,6 +793,7 @@ impl World {
                     1 => None,
                     _ => Some(0),
                 };
+                let choice = super::sim::place(&self.s.facts.asks.get(&id).unwrap().new, choice);
                 self.answer(&id, rev, choice);
             }
         }
@@ -850,9 +867,14 @@ impl World {
         let first = older.next_run;
         // The active time since then is lost, too: a live time ends later.
         (self.live.active_ms, self.live.until, self.live.last) = (older.active_ms, older.live.as_ref().map(|live| live.until_active), Some(older.live_last.clone()).filter(|id| !id.is_empty()));
-        self.s.lose(older);
+        // The folder of a run and the list of the starts are whole, or not.
+        if self.own.chance(50) { self.s.lose_all_but_files(older) } else { self.s.lose(older) }
         // Also those of a loss before, when this older state does not know them.
-        for item in self.s.facts.lost_runs.iter().filter(|(id, _)| KeeperState::run_number(id) >= first).filter_map(|(_, lost)| lost.item.clone()) {
+        for (item, back) in self.s.facts.lost_runs.iter().filter(|(id, _)| KeeperState::run_number(id) >= first).filter_map(|(_, lost)| Some((lost.item.clone()?, lost.back.is_some()))) {
+            if back {
+                // Its report counts, and its yes is used.
+                continue;
+            }
             self.yes.retain(|(of, _)| *of != item);
             self.used_up.insert(item);
         }
@@ -949,7 +971,10 @@ impl World {
         // A run that may have acted, and did not say what it did, used up its yes.
         let facts = &self.s.facts;
         let over: Vec<String> = self.s.state.runs.iter().filter(|(id, r)| {
-            let silent = matches!(facts.runs.get(*id), Some(RunFact::Dead)) || matches!(facts.runs.get(*id), Some(RunFact::Result(outcome, report, _)) if !matches!(outcome, Outcome::Failed(_)) && (*outcome != Outcome::Good || report.is_none()));
+            // It used up its yes, unless it did what the yes was for.
+            let fact = facts.runs.get(*id);
+            let done = matches!(fact, Some(RunFact::Result(Outcome::Good, Some(report), _)) if report.result == Word::Done);
+            let silent = matches!(fact, Some(RunFact::Dead | RunFact::Result(..))) && !done && !did_nothing(fact);
             r.role == Role::Maker && !r.active() && before.runs.get(*id).is_some_and(|r| r.active()) && r.kill != Some(super::state::Why::NoYes) && (r.standing.is_some() || self.by_yes.contains_key(*id)) && silent
         }).filter_map(|(_, r)| r.item.clone()).collect();
         for item in &over {
@@ -1057,6 +1082,11 @@ impl World {
             }
             let yes = (item.id.clone(), what_it_is(hint, &item.text_hash, self.read.get(&item.id)));
             if self.yes.contains(&yes) {
+                if run.role == Role::Maker {
+                    let old = self.used.insert((yes.0.clone(), yes.1.clone(), run.stage.clone()), (*id).clone());
+                    let free = |old: &String| did_nothing(facts.runs.get(old)) || state.runs.get(old).is_some_and(|r| r.kill == Some(super::state::Why::NoYes));
+                    assert!(old.as_ref().is_none_or(free), "{old:?} and {id} start {} with one yes", item.id);
+                }
                 self.by_yes.insert((*id).clone(), yes);
                 self.used_up.remove(&item.id);
                 continue;
@@ -1161,6 +1191,7 @@ impl World {
                 for all in [&mut self.yes, &mut self.asked_about, &mut self.covered] {
                     *all = std::mem::take(all).into_iter().map(now).collect();
                 }
+                self.used = std::mem::take(&mut self.used).into_iter().map(|((id, what, stage), run)| (now((id, what)), stage, run)).map(|((id, what), stage, run)| ((id, what, stage), run)).collect();
                 self.by_yes.values_mut().chain(self.shown.values_mut()).for_each(|one| *one = now(std::mem::take(one)));
             }
         }
@@ -1260,7 +1291,11 @@ impl World {
                     // What the check says is not in the step's own hint: a new
                     // question names it, and that one comes once too.
                     let since = new.reason.split_once("new since your yes to the start: ").map(|(_, words)| words.to_owned()).unwrap_or_default();
+                    let again = new.title.starts_with("Run this again?") && self.used.keys().any(|(item, was, _)| (item, was) == (&what.0, &what.1));
                     let what = (what.0, format!("{since} {}", what.1));
+                    if again {
+                        self.asked_about.remove(&what);
+                    }
                     let known = !self.asked_about.insert(what.clone());
                     assert!(!known || !is_hard(&state.items[&new.todo].hint), "a second question about one unchanged action: {:?}, {what:?}: {}", new.title, new.reason);
                 }

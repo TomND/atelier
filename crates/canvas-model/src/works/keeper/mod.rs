@@ -67,6 +67,11 @@ pub const KEEPER: &str = "factory";
 /// How the keys of its asks begin. Nobody else uses them.
 pub const KEEPER_KEYS: &str = "ask:";
 
+fn sha(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// This moment, given by the caller.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

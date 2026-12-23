@@ -165,7 +165,7 @@ data! {
         /// By fold key.
         pub alerts: BTreeMap<String, AlertRec>,
         /// Files of a shared folder that a person heard of, with their content.
-        pub told_files: BTreeMap<String, String>,
+        pub told_files: BTreeMap<String, ToldFile>,
         /// Effects that are not done yet, oldest first.
         pub outbox: Vec<Effect>,
         /// Planned steps that no item has yet, by `<effect key>#<n>`.
@@ -238,6 +238,9 @@ data! {
         pub standing: Option<String>,
         /// The person's yes that it works with ([`ItemRec::yes`]).
         pub yes: Option<String>,
+        /// What it uses up when it starts work that acts outside: that yes for
+        /// this stage, or its place in the log of the approval. Empty: nothing.
+        pub spends: String,
         pub kill: Option<Why>,
         pub kill_active: u64,
         /// The conversation to continue.
@@ -289,6 +292,13 @@ data! {
         pub told_ms: u64,
         /// What it says is still true.
         pub on: bool,
+    }
+
+    /// A new content of a file that must stay as it is ("": it is gone).
+    pub struct ToldFile {
+        pub content: String,
+        /// When it was seen first.
+        pub active_ms: u64,
     }
 
     pub struct AskedRec {
@@ -353,6 +363,9 @@ data! {
         /// Runs of steps that the state does not know, because the last state
         /// was lost, and those that an [`ItemRec::ran`] names.
         pub lost_runs: BTreeMap<String, LostRun>,
+        /// What the starts of open steps used up ([`RunRec::spends`]), and which
+        /// run it was, from the list that is on the disk before each start.
+        pub spent: BTreeMap<String, String>,
     }
 
     /// What is known of a run that the state lost.
@@ -367,6 +380,15 @@ data! {
         pub result: Option<String>,
         /// What its report says that it did.
         pub hint: LaneHint,
+        /// It is certainly a run of its step, and works or left a report: the
+        /// records of both when it started. It is taken back.
+        pub back: Option<Back>,
+    }
+
+    /// What the list of the starts keeps of a run that acts outside.
+    pub struct Back {
+        pub run: RunRec,
+        pub item: ItemRec,
     }
 
     /// Something that somebody did in a window, with a command or a message.
@@ -405,6 +427,8 @@ pub enum AskWhy {
     Keep,
     /// "This kind of work one lane down?"
     Offer,
+    /// A file that must stay as it is changed, and nobody knows who did it.
+    File,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -489,6 +513,12 @@ impl RunRec {
 }
 
 impl KeeperState {
+    /// A lost state knew more than this one of the run: its number comes after
+    /// `next`, or it is only kept for the use of an approval.
+    pub fn may_have_lost(&self, id: &str, next: u64) -> bool {
+        !self.runs.contains_key(id) && (Self::run_number(id) >= next || self.items.values().any(|rec| rec.logged.as_ref().is_some_and(|(_, run, _)| run == id)))
+    }
+
     /// The number of a run id (`r12`).
     pub(crate) fn run_number(id: &str) -> u64 {
         id.strip_prefix('r').and_then(|n| n.parse().ok()).unwrap_or(0)

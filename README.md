@@ -1308,6 +1308,13 @@ publishing, deletion, rights, rules, changed decisions and large work still ask
 you. The limit: a program on this computer with your rights can pretend to be
 this account.
 
+What else you may do from a chat is `may` at the same entry (default: nothing):
+`{ id: "ID", may: [pause, resume, live] }`. The program of the chat then runs
+`atelier factory pause` or `resume` with `--source NAME --account ID`, or adds
+`--live` to `atelier intake add` when you wait for the result. The history names
+the account. `resume` never lifts a pause that Atelier made itself, a stop or an
+emergency stop: that is only in a window.
+
 Two switches for each source are off until you turn them on: *Send back*
 (your closed request closes the issue, with one fixed comment) and *Sort* (an agent
 without tools suggests a goal or a duplicate). Connecting, using and the
@@ -1347,15 +1354,42 @@ you can decide.
 - **`.canvas/factory.yaml`** in the group's folder describes a factory. It can
   start programs, so nothing in it runs until you approve its programs, folders
   and controls on the page.
+- **One yes, at most one start**: a yes to a step that acts outside (merge,
+  publish, money, deletion, rights) starts it once. When the saved state was
+  damaged and the files of the run are whole, the run counts as always, with its
+  report. When it was interrupted, or nobody can say what it did, Atelier asks
+  "Run this again?" and names the run and what is known of it; you can say
+  *It is done*. The first answer of a question never starts anything. With a standing
+  approval it does not ask: the next run is another use, and it is told to look
+  first if the work is done. Steps that do not act outside simply run again.
+  Known limits: after a damaged state, loops and the Planner run again without a
+  question; a run whose claim cannot be read counts as alive until you look; of
+  two lost runs of one step only the newest is named; what you decided after the
+  last good state (put aside, *Not right*) can be lost, so the factory waits for
+  your *Resume*. The yes also ends when the run did only a part, failed, was
+  blocked, or its check said no. It stays when the program never began, or when
+  the report of work that is not done says `"nothing_outside": true`.
 - **New features**: with `features: round` a finished new feature that you asked
-  for yourself is no question at its end. It stands with the work to look at as
-  "New, please look", where you can say *Not right*. Features that agents, loops
-  or strangers want still ask, and so do merges, money, rights and rules.
+  for yourself is no question at its end, also when it is large. It stands with
+  the work to look at as "New, please look", where you can say *Not right*.
+  Features that agents, loops or strangers want still ask, and so do merges,
+  money, rights and rules.
+- **Messages to you**: `messages: [{ id: phone, about: [question, done, alert],
+  program: [python, tools/send.py] }]` runs a program that you approve when a
+  question waits, a request of yours is finished or an alert comes. It reads JSON
+  (`id`, `factory`, `text`, `events`) on its standard input. What comes in two
+  minutes is one message. `brief: { send: [phone] }` sends the brief there, too.
+  Each event goes out at most once: when nobody can know if a message arrived, it
+  is shown in Health and not sent again. A program that fails gets three tries.
+- **Archive**: a step that nobody touched for `limits: { archive_days: 14 }` days
+  (default 14) goes to the archive. It stays in search.
 - **Shared folders**: `folders: [{ path: ../notes, shared: true }]` (or `path: .`)
   marks a folder where others write, too. There a change counts for a run only
   when its report names the file, or the transcript of its Claude session shows
   that it wrote it. Other changes are a line in the history. A file that must
-  stay as it is (`rules`) gives one alert, not one for each run.
+  stay as it is (`rules`) and that changed without a known writer is a question:
+  one for each new content, and at most one open for each file. No question comes
+  when you saved it in the Notebook of a window, or when another run names it.
 - **Tiles** show a small data file (at most 1 MiB) in a frame that names the
   factory, below the page's own parts. An agent adds tiles; only you put one on
   the calm view (two at most).

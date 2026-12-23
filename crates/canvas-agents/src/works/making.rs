@@ -77,7 +77,7 @@ pub fn make(place: Place, dir: &Path, id: &str, state: &KeeperState, facts: &Fac
     let round = None;
     let is_item = matches!(rec.role, Role::Maker | Role::Checker);
     let ctx = RunCtx { home: place.home, key: place.key, dir, folder: place.folder, file: approved, role: rec.role, agent: Some(rec.agent.as_str()).filter(|agent| !agent.is_empty()), program: program.as_ref(), settings: &settings, stage, loop_id: rec.loop_id.as_deref(), item: is_item.then_some(&item), round, resume, read_only: told::only_answers(rec) };
-    let spec = args::build(&ctx).map_err(NotMade::Never)?;
+    let spec = RunSpec { spends: rec.spends.clone(), ..args::build(&ctx).map_err(NotMade::Never)? };
     if program.is_some() || !spec.commands.is_empty() {
         return Ok(Made { spec, prompt: String::new(), item });
     }

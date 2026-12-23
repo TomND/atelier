@@ -16,6 +16,9 @@ const KEPT: usize = 64 << 10;
 /// How long the output may take after the end: a program that lives on can
 /// keep the pipe open.
 const DRAIN: Duration = Duration::from_millis(500);
+/// The end of the line about a program that took too long: nobody knows what
+/// it did.
+pub(super) const STOPPED: &str = "and was stopped.";
 
 /// Runs `program` (a full path and its arguments) in `cwd` for at most
 /// `limit`; gives its output. An error is one line.
@@ -69,7 +72,7 @@ fn run_max(program: &[String], cwd: &Path, input: &str, limit: Duration, max: us
             let last = said.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or_default();
             Err(format!("{name} failed ({status}) {}", last.trim().chars().filter(|c| !c.is_control()).take(200).collect::<String>()).trim().to_owned())
         }
-        None => Err(format!("{name} did not end in {} s and was stopped.", limit.as_secs())),
+        None => Err(format!("{name} did not end in {} s {STOPPED}", limit.as_secs())),
     }
 }
 

@@ -281,6 +281,7 @@ mod tests {
         s.facts.file.more.stages.entry("tests".into()).or_default().commands = vec![super::super::spec::Program { program: vec!["cargo".into()], limit_ms: 0 }];
         let run = s.start();
         s.end(&run.id, Outcome::Good, Some(Report { result: Word::Done, line: "done".into(), ..Report::default() }));
+        s.tick();
         let run = s.start();
         assert_eq!(s.state.runs[&run.id].stage, "tests");
         s.end(&run.id, Outcome::Good, Some(by_runner()));
@@ -295,6 +296,15 @@ mod tests {
             (s.item("A").title, s.item("A").by_agent) = (title.into(), by_agent);
             s.wait(MIN);
             assert_eq!((s.asks().len(), s.active().len()), (asks, 1 - asks), "{title} {by_agent}");
+        }
+        // It has the order of the owner's request, but the owner did not ask for a new feature.
+        for (by_agent, asks) in [(true, 1), (false, 0)] {
+            let mut s = sim().no_planner().stage("build", 1);
+            s.add("A", ItemClass::Request).by_agent = by_agent;
+            s.at_stage("A", "build");
+            s.state.items.get_mut("A").unwrap().hint.new_feature = true;
+            s.wait(MIN);
+            assert_eq!((s.asks().len(), s.active().len()), (asks, 1 - asks), "{by_agent}");
         }
         // Its words change before it starts.
         let mut s = sim().no_planner().stage("build", 1).step("B").step("A");
