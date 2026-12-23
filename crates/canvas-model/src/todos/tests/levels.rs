@@ -223,6 +223,13 @@ fn a_step_closes_with_proof_only() {
         let (_, todo) = close(merged.clone(), vec![proof(PR)], &actor);
         assert_eq!((todo.status, todo.proof[0].checked_ms), (Status::Done, Some(NOW)));
         assert!(close(open.clone(), vec![proof(PR)], &actor).0.unwrap_err().contains("not merged"));
+        // The short form is the same pull request, also when it is called a link.
+        for kind in ["pr", "link"] {
+            let short = Proof { kind: kind.into(), target: "o/r#4".into(), ..Proof::default() };
+            let (_, todo) = close(merged.clone(), vec![short.clone()], &actor);
+            assert_eq!((todo.status, todo.proof[0].kind.as_str(), todo.proof[0].target.as_str()), (Status::Done, "pr", PR));
+            assert!(close(open.clone(), vec![short], &actor).0.unwrap_err().contains("not merged"));
+        }
         let (_, todo) = close(Facts::default(), vec![proof(PR)], &actor);
         assert_eq!((todo.status, todo.proof[0].checked()), (Status::InReview, false), "unknown: it waits for the merge check");
         let forged = Proof { checked_ms: Some(1), checked_by: Some("me".into()), ..proof("test:cargo test") };
