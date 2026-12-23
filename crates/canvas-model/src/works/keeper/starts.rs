@@ -5,12 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::todos::Level;
 use crate::works::{AskKind, BudgetMode, Lane, LoopRun, LoopWord, NewAsk};
 
-use super::asks::{IS_DONE, LOOK_FIRST};
+use super::asks::{BUILD_AGAIN, IS_DONE, LOOK_FIRST};
 use super::budget::{Places, Who};
 use super::decide::{Core, next_stage, role_stage};
 use super::ends::{CHANGED, NO_YES, ONLY_START, WORDS_LIMIT_MS};
 use super::guards::holds;
-use super::lanes::{CheckIs, hard_limit, is_act, since_yes, stake_words, stakes, yes_for};
+use super::lanes::{CheckIs, PullIs, hard_limit, is_act, since_yes, stake_words, stakes, yes_for};
 use super::planner::{self, PlanWhy};
 use super::queue::{Chosen, ItemClass, ItemRec, NeedState, QueueView, Waits, WorkItem, bad_need, chosen, circles, helpers, order, resource_wait};
 use super::resources::{self, Free};
@@ -642,7 +642,7 @@ impl Core<'_> {
     }
 
     /// The stage where an approved action happens: the last one of the item.
-    fn acts_at(&self, item: &WorkItem) -> String {
+    pub(super) fn acts_at(&self, item: &WorkItem) -> String {
         let mut stage = role_stage(self.f, item).map_or_else(|| super::decide::first_stage(self.f, item), str::to_owned);
         while let Some(next) = next_stage(self.f, item, &stage) {
             stage = next;
@@ -810,11 +810,12 @@ impl Core<'_> {
     fn not_read(&self, item: &WorkItem, rec: &ItemRec, standing: &[Standing]) -> Option<Waits> {
         let checker = self.file().stage(&rec.stage).is_some_and(|s| s.checks.is_some());
         let (yes, known) = (said_yes(item, rec), rec.thing.known() || rec.yes_thing.known());
-        if checker || item.thing.known() || !known || !is_act(&yes_for(&rec.hint, &item.text_hash)) {
+        // (Merged or closed is an answer: `by_hand`.)
+        if checker || item.thing.known() || !matches!(item.forge, PullIs::Unknown | PullIs::Open) || !known || !is_act(&yes_for(&rec.hint, &item.text_hash)) {
             return None;
         }
         let acts = yes || rec.stage == self.acts_at(item) && self.approval(item, rec, standing, self.counted(rec, standing)).is_some();
-        acts.then(|| Waits::Paused("its pull request cannot be read now, or is not open any more: it waits until it can be read".into()))
+        acts.then(|| Waits::Paused("its pull request cannot be read now: it waits until GitHub answers".into()))
     }
 
     /// Only the check of its standing approval is missing. `Err`: it waits for
@@ -840,9 +841,73 @@ impl Core<'_> {
         Some(match self.f.checks.get(&item.id) {
             Some(CheckIs::Failed(how)) => Ok(format!("the check \"{check}\" of its standing approval {}", super::cut(how, 150))),
             _ if rec.check_since.is_none_or(|since| self.now.saturating_sub(since) < LATE_CHECK_MS) => Err(Waits::Paused(format!("it waits for the check \"{check}\""))),
+            // One alert for all of them, and no question for each ([`Core::by_hand`]).
+            None | Some(CheckIs::Unknown) if item.forge == PullIs::Unknown && rec.thing.known() => Err(Waits::Paused(format!("it waits for the check \"{check}\", which cannot be read now"))),
             Some(CheckIs::Pending) => Ok(format!("the check \"{check}\" of its standing approval did not end within 60 minutes")),
             _ => Ok(format!("the check \"{check}\" of its standing approval did not pass within 60 minutes, and nobody could read how it is")),
         })
+    }
+
+    /// What the forge says of the pull request of a step that did not act yet.
+    /// Merged by hand: its work is there. Closed by hand: a person is asked one
+    /// time, and an earlier yes is over. Not readable for long: one alert for
+    /// all steps together.
+    pub fn by_hand(&mut self) {
+        let (facts, standing) = (self.f, self.standing());
+        let works: BTreeSet<String> = self.active().filter_map(|run| run.item.clone()).collect();
+        let mut unread = 0;
+        for item in facts.items.iter().filter(|item| item.level == Level::Step && !item.in_review && !works.contains(&item.id)) {
+            let Some(rec) = self.s.items.get(&item.id).cloned() else { continue };
+            // (After a run of its own it is that run's end.)
+            if rec.finished.is_some() || rec.ran.is_some() || rec.used.is_some() || self.yes_used(&item.id) || !is_act(&yes_for(&rec.hint, &item.text_hash)) {
+                continue;
+            }
+            let what = rec.thing.names();
+            let (told, title, reason, choices) = match &item.forge {
+                PullIs::Open => {
+                    if !rec.hand_told.is_empty() && let Some(rec) = self.s.items.get_mut(&item.id) {
+                        rec.hand_told.clear();
+                    }
+                    continue;
+                }
+                PullIs::Unknown => {
+                    let check = || rec.thing.known() && matches!(self.check_open(item, &rec, &standing), Some(Err(_))) && !matches!(facts.checks.get(&item.id), Some(CheckIs::Pending));
+                    unread += u32::from(self.not_read(item, &rec, &standing).is_some() || check());
+                    continue;
+                }
+                PullIs::Merged(to) => {
+                    let to = if to.is_empty() { &rec.thing.target } else { to };
+                    if matches!(&rec.hint.action, Some(StandingAction::MergeAfter { target, .. }) if target == to) {
+                        self.merged_by_hand(item, &rec, format!("Merged by hand: {what} is in {to}."));
+                        continue;
+                    }
+                    let place = if to.is_empty() { String::new() } else { format!(" to {}", super::cut(to, 80)) };
+                    let wants = rec.hint.action.as_ref().map(|a| format!(" It wants to {}.", super::cut(&a.words(), 150))).unwrap_or_default();
+                    (format!("{what} merged{place}"), "is merged", format!("Somebody merged {what} by hand{place}.{wants} Is the step done?"), vec!["Put aside".into(), IS_DONE.into(), "Go on with it".into(), "Cancel it".into()])
+                }
+                PullIs::Closed => (format!("{what} closed"), "was closed", format!("{what}: was closed by hand, without a merge. End the step, or build it again? An earlier yes does not count any more."), vec!["Put aside".into(), BUILD_AGAIN.into(), "End it".into()]),
+            };
+            let start = rec.asked.as_ref().filter(|key| self.s.asked.get(*key).is_some_and(|asked| asked.why == AskWhy::Start));
+            if rec.hand_told == told || rec.aside.is_some() || rec.asked.is_some() && start.is_none() {
+                continue;
+            }
+            if let Some(key) = start {
+                self.take_question_back(key.clone());
+            }
+            if let Some(rec) = self.s.items.get_mut(&item.id) {
+                (rec.yes, rec.logged, rec.asked, rec.hand_told) = (None, None, None, told);
+            }
+            self.ask_item(AskWhy::Blocked, &item.id, NewAsk { kind: AskKind::Decide, title: format!("{}: its pull request {title}", super::cut(&item.title, 80)), reason, choices, no_answer: "It waits.".into(), undo: true, todo: item.id.clone(), ..NewAsk::default() });
+        }
+        if unread == 0 {
+            self.s.forge_since = None;
+            return;
+        }
+        let (since, wall) = *self.s.forge_since.get_or_insert((self.now, self.c.wall_ms));
+        if self.now.saturating_sub(since) >= LATE_CHECK_MS {
+            let at = super::when::slot(i64::from(self.c.offset_min) + (wall / super::MIN) as i64).replace('T', " ");
+            self.alert("forge", super::spec::AlertKind::Wrong, format!("GitHub cannot be read since {at}: {unread} steps that merge or publish wait for it"));
+        }
     }
 
     /// The check passed while its question is open: the standing approval

@@ -820,6 +820,22 @@ impl<'a> Core<'a> {
         key
     }
 
+    /// The merge that it was for has happened: nothing is left to do or to ask.
+    pub fn merged_by_hand(&mut self, item: &WorkItem, rec: &ItemRec, said: String) {
+        if let Some(key) = &rec.asked {
+            self.take_question_back(key.clone());
+        }
+        if let Some(rec) = self.s.items.get_mut(&item.id) {
+            rec.proofs.extend(rec.thing.pulls.keys().map(|pull| Proof { kind: "link".into(), target: pull.clone(), ..Proof::default() }));
+            (rec.yes, rec.logged, rec.asked, rec.planning) = (None, None, None, false);
+        }
+        let key = self.close(item, said);
+        if let Some(rec) = self.s.items.get_mut(&item.id) {
+            (rec.finished, rec.finished_lane) = (Some(key), Some(Lane::Do));
+        }
+        planner::add(&mut self.s.planner, PlanWhy::Result(item.id.clone()));
+    }
+
     pub fn submit(&mut self, item: &str, said: String) -> String {
         let key = format!("submit:{item}:{}", self.s.seq);
         let said = match self.s.items.get(item) {

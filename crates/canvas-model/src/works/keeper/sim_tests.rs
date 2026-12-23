@@ -191,6 +191,38 @@ fn a_helper_program_that_does_not_run_is_an_alert_until_it_does() {
 }
 
 #[test]
+fn an_idle_program_is_ended_and_a_slow_build_is_not() {
+    // (processor time, each so often, whether it ends)
+    for (cpu, each, ends) in [(50, 90 * SECOND, true), (500, MIN, false), (250, MIN, false), (100, MIN, true)] {
+        let mut s = sim().stage("build", 1).step("A");
+        s.start();
+        for _ in 0..2 * HOUR / each {
+            s.beat(0, cpu);
+            s.wait(each);
+        }
+        assert_eq!(s.kills().first().map(|(_, why)| why.clone()), ends.then_some(Why::NoProgress), "{cpu} ms in {each}");
+    }
+}
+
+#[test]
+fn a_sleep_of_the_computer_ends_nobody_and_is_no_progress() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.start();
+    for _ in 0..3 {
+        s.beat(0, 500);
+        s.wait(MIN);
+    }
+    s.sleep(HOUR);
+    s.wait(5 * MIN);
+    assert!(s.kills().is_empty(), "{:?}", s.kills());
+    // What an idle program used in all that time is no work of this moment.
+    let was = s.state.runs["r1"].beat_active_ms;
+    s.beat(0, 2_000);
+    s.sleep(HOUR);
+    assert_eq!(s.state.runs["r1"].beat_active_ms, was);
+}
+
+#[test]
 fn a_working_helper_is_progress() {
     let mut s = sim().stage("build", 1).step("A");
     s.start();
