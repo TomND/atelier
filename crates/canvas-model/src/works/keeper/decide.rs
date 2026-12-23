@@ -33,6 +33,7 @@ const KILL_LATE_MS: u64 = 10 * MIN;
 const UNKNOWN_MS: u64 = 5 * MIN;
 /// Less processor time than this is no progress.
 const CPU_MS: u64 = 500;
+const CPU_WINDOW_MS: u64 = 2 * MIN;
 /// The time in which failures of different items are a storm.
 const STORM_MS: u64 = 15 * MIN;
 const REPEAT_MS: u64 = 4 * HOUR;
@@ -65,7 +66,7 @@ pub fn ask_lists(state: &KeeperState, facts: &Facts, clock: &Clock) -> Vec<AskLi
     let works = state.runs.values().any(|r| r.active() && r.item.is_some());
     // Steps that wait for something else than a person.
     let step = |id: &str| facts.items.iter().any(|i| i.id == id && i.level == Level::Step);
-    let other = waits(state, facts, clock).iter().any(|(id, w)| step(id) && !matches!(w, Waits::Step(_) | Waits::BadNeed { .. } | Waits::NeedsAnswer | Waits::Verdict | Waits::Book | Waits::Aside(_) | Waits::Hold(_) | Waits::Steps(_)));
+    let other = waits(state, facts, clock).iter().any(|(id, w)| step(id) && !matches!(w, Waits::Step(_) | Waits::BadNeed { .. } | Waits::NeedsAnswer | Waits::Verdict | Waits::Book | Waits::Merge | Waits::Nobody | Waits::Aside(_) | Waits::Hold(_) | Waits::Steps(_)));
     for list in &mut lists {
         for line in &mut list.lines {
             line.holds = held_by(&facts.items, &line.todo);
@@ -156,7 +157,9 @@ impl<'a> Core<'a> {
         self.unsaid_places();
         self.lost_runs();
         self.things();
+        self.looks();
         self.checks_passed();
+        self.by_hand();
         self.storm();
         for (id, why) in &self.f.helpers {
             self.alert(&format!("helper:{id}"), AlertKind::Wrong, why.clone());
@@ -177,6 +180,7 @@ impl<'a> Core<'a> {
             self.start_planner();
             let waits = self.queue(true);
             self.look(&waits);
+            self.standstill(&waits);
         }
         self.alerts();
         self.brief();
@@ -316,6 +320,8 @@ impl<'a> Core<'a> {
             rec.verdict_ms = said.map_or(rec.verdict_ms, |v| v.ms);
             let not_right = !new && said.is_some_and(|v| !v.good);
             let judged = (not_right && rec.finished.is_some()).then(|| rec.clone());
+            // Good, and still open: its pull request waits for the merge.
+            let good = (!new && item.in_review && said.is_some_and(|v| v.good) && rec.finished.is_some()).then(|| rec.clone());
             if not_right {
                 // It never keeps a yes to a start.
                 rec.yes = None;
@@ -330,7 +336,7 @@ impl<'a> Core<'a> {
                 // It begins again, with what is known of it, and without the
                 // yes that it had.
                 (rec.settings, rec.aside, rec.hold, rec.not_before_ms) = (known.settings, known.aside, known.hold, known.not_before_ms);
-                (rec.hint, rec.seen, rec.thing, rec.no_step) = (known.hint.unwrap_or_else(unknown_hint), known.seen, known.thing, known.no_step);
+                (rec.hint, rec.seen, rec.thing, rec.no_step, rec.hand_told) = (known.hint.unwrap_or_else(unknown_hint), known.seen, known.thing, known.no_step, known.hand_told);
                 rec.ran = known.ran.then(|| super::starts::SOME_RUN.to_owned());
             } else if new && !item.made_by.is_empty() {
                 // The Planner or a loop made it, and what it said of it is lost.
@@ -355,6 +361,9 @@ impl<'a> Core<'a> {
                 // An end that is on its way to the todo book does not go there.
                 self.s.outbox.retain(|e| Some(&e.key) != before.finished.as_ref());
                 self.learn_from(&before, item, false);
+            }
+            if let Some(before) = good {
+                self.learn_from(&before, item, true);
             }
             if item.level != Level::Step {
                 continue;
@@ -695,7 +704,7 @@ impl<'a> Core<'a> {
 
     fn beat(&mut self, id: &str, beat: &Beat) {
         self.ran(id);
-        let (now, facts) = (self.now, self.f);
+        let (now, wall, facts) = (self.now, self.c.wall_ms, self.f);
         let Some(run) = self.s.runs.get_mut(id) else { return };
         let limit = if matches!(run.role, Role::Maker | Role::Checker) { facts.file.repeat_limit(&run.stage) } else { 0 };
         let first = run.same_since.take().filter(|(times, _)| *times <= beat.repeats);
@@ -707,13 +716,22 @@ impl<'a> Core<'a> {
                 run.same = super::cut(if beat.same.is_empty() { "…" } else { &beat.same }, 150);
             }
         }
-        // Small steps add up: the last counted beat stays until then.
-        if beat.bytes > run.beat.bytes || beat.cpu_ms >= run.beat.cpu_ms + CPU_MS || beat.helpers >= run.beat.helpers + CPU_MS {
-            (run.beat, run.beat_active_ms) = (beat.clone(), now);
-        } else if beat.cpu_ms < run.beat.cpu_ms || beat.helpers < run.beat.helpers {
-            // A helper ended: its time is no longer in the sum.
-            run.beat = beat.clone();
+        // An idle program uses a little processor time too, so only a rate says
+        // that it works. (A helper that ended is no longer in the sum, and a
+        // sleep of the computer or a stop of the service says nothing: then a
+        // new window begins.)
+        let cpu = beat.cpu_ms + beat.helpers;
+        let (from, since, clock) = *run.cpu_from.get_or_insert((cpu, now, wall));
+        let window = now.saturating_sub(since);
+        let gap = wall.abs_diff(clock) > window + MIN;
+        let works = !gap && cpu.saturating_sub(from) >= (CPU_MS * window / CPU_WINDOW_MS).max(CPU_MS);
+        if works || gap || cpu < from || window >= CPU_WINDOW_MS {
+            run.cpu_from = Some((cpu, now, wall));
         }
+        if works || beat.bytes > run.beat.bytes {
+            run.beat_active_ms = now;
+        }
+        run.beat = Beat { bytes: beat.bytes.max(run.beat.bytes), ..beat.clone() };
     }
 
     /// Many different failures in a short time are one trouble.
@@ -1009,7 +1027,7 @@ impl<'a> Core<'a> {
         // It waits for a step that waits for the person, also through others.
         let behind = |wait: &Waits| {
             let next = |wait: &&Waits| if let Waits::Step(id) = wait { wait_of.get(id.as_str()).copied() } else { None };
-            std::iter::successors(next(&wait), next).take(20).any(|w| matches!(w, Waits::Verdict | Waits::NeedsAnswer | Waits::Hold(_) | Waits::Aside(_)))
+            std::iter::successors(next(&wait), next).take(20).any(|w| matches!(w, Waits::Verdict | Waits::Merge | Waits::Nobody | Waits::NeedsAnswer | Waits::Hold(_) | Waits::Aside(_)))
         };
         for (id, wait) in waits {
             let limit = facts.file.more.limits.long_wait_ms;
@@ -1022,7 +1040,7 @@ impl<'a> Core<'a> {
             } else if wait.for_a_place() {
                 rec.queued_ms.get_or_insert(self.c.wall_ms);
             }
-            let theirs = matches!(wait, Waits::Running | Waits::Hold(_) | Waits::Aside(_) | Waits::NeedsAnswer | Waits::Verdict | Waits::Book | Waits::Time(_));
+            let theirs = matches!(wait, Waits::Running | Waits::Hold(_) | Waits::Aside(_) | Waits::NeedsAnswer | Waits::Verdict | Waits::Book | Waits::Merge | Waits::Nobody | Waits::Time(_));
             let long = !theirs && !halted && rec.queued_ms.is_some_and(|q| self.c.wall_ms.saturating_sub(q) >= limit);
             super::queue::tell_long_wait(rec, self.c.wall_ms, limit);
             if long {
@@ -1039,7 +1057,7 @@ impl<'a> Core<'a> {
         // What waits for the person. A request with such a step has its plan:
         // the answer is the next thing, and not the Planner. A goal goes on, but
         // one more plan of the same book mostly costs money and finds the same.
-        let theirs: Vec<&WorkItem> = facts.items.iter().filter(|i| matches!(wait_of.get(i.id.as_str()), Some(Waits::Verdict | Waits::NeedsAnswer | Waits::Hold(_) | Waits::Aside(_)))).collect();
+        let theirs: Vec<&WorkItem> = facts.items.iter().filter(|i| matches!(wait_of.get(i.id.as_str()), Some(Waits::Verdict | Waits::Merge | Waits::Nobody | Waits::NeedsAnswer | Waits::Hold(_) | Waits::Aside(_)))).collect();
         let above = |step: &WorkItem, id: &str| std::iter::successors(step.parent.as_deref(), |at| self.item(at)?.parent.as_deref()).take(10).any(|at| at == id);
         let planned = |unit: &WorkItem| unit.level == Level::Request && theirs.iter().any(|step| above(step, &unit.id));
         let units: Vec<&WorkItem> = facts.items.iter().filter(|i| planner::is_unit(i) && self.plannable(i) && !planned(i)).collect();
@@ -1100,7 +1118,7 @@ impl<'a> Core<'a> {
     }
 
     /// The trouble of an alert is still there, and nothing more is to say.
-    fn told(&mut self, fold: &str) {
+    pub fn told(&mut self, fold: &str) {
         self.raised.insert(fold.to_owned());
         let now = self.c.wall_ms;
         if let Some(rec) = self.s.alerts.get_mut(fold) {

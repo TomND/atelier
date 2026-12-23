@@ -139,6 +139,8 @@ pub struct PromptCtx<'a> {
     /// What the approval of work that acts outside is for: pull requests, and
     /// the commit at the head of each.
     pub target: &'a [(String, String)],
+    /// Steps that it needs, whose pull requests are not merged yet.
+    pub not_merged: &'a [(String, Vec<String>)],
 }
 
 impl Report {
@@ -282,13 +284,19 @@ fn contract(ctx: &PromptCtx) -> String {
     } else {
         ""
     };
+    let before = if role == Role::Maker && !ctx.not_merged.is_empty() {
+        let list = ctx.not_merged.iter().map(|(step, pulls)| if pulls.is_empty() { step.clone() } else { format!("{step} ({})", pulls.join(", ")) }).collect::<Vec<_>>().join(", ");
+        format!("\n\nThis step needs work that is finished and not merged yet: {list}. Begin from the branch of that pull request, not from the main branch, and do not merge it: a later step merges all of them.")
+    } else {
+        String::new()
+    };
     let target = if role == Role::Maker && !ctx.target.is_empty() {
         let list = ctx.target.iter().map(|(name, head)| format!("`{name}` with the commit `{head}` at its head")).collect::<Vec<_>>().join(", ");
         format!("\n\nThis run is approved for exactly this: {list}. Let the forge itself refuse another commit, for example `gh pr merge <number> --match-head-commit <commit>`; the variables `{ENV_TARGET}` and `{ENV_TARGET_HEAD}` have the names and the commits. When the forge refuses, change nothing more: the result is `failed`, with `\"nothing_outside\": true`.")
     } else {
         String::new()
     };
-    format!("At the end write the file `{run}/report.json`. Without it the run counts as a crash.\n\n{what}{outside}{target}{shared}")
+    format!("At the end write the file `{run}/report.json`. Without it the run counts as a crash.\n\n{what}{outside}{before}{target}{shared}")
 }
 
 /// Reads `report.json`. No file, or a broken one, is a crash, whatever the
@@ -472,12 +480,15 @@ mod tests {
     }
 
     fn ctx(item: &WorkItem, role: Role) -> PromptCtx<'_> {
-        PromptCtx { template: None, rules: &[], item, stage: "build", role, run: "runs/r1", again: None, proof: &[], outside: false, mark: "a1b2c3d4e5", questions: &[], plan_steps: 12, shared: &[], target: &[] }
+        PromptCtx { template: None, rules: &[], item, stage: "build", role, run: "runs/r1", again: None, proof: &[], outside: false, mark: "a1b2c3d4e5", questions: &[], plan_steps: 12, shared: &[], target: &[], not_merged: &[] }
     }
 
     #[test]
     fn a_maker_that_acts_outside_hears_the_approved_commit() {
         let (item, target) = (WorkItem::default(), [("octo/paint#5".to_owned(), "c5".to_owned())]);
+        let before = [("PNT-1".to_owned(), vec!["octo/paint#5".to_owned()])];
+        let told = |role| prompt(&PromptCtx { not_merged: &before, ..ctx(&item, role) }).unwrap().contains("not merged yet: PNT-1 (octo/paint#5). Begin from the branch");
+        assert!(told(Role::Maker) && !told(Role::Checker));
         let said = |role| prompt(&PromptCtx { target: &target, ..ctx(&item, role) }).unwrap();
         assert!(said(Role::Maker).contains("`octo/paint#5` with the commit `c5`") && said(Role::Maker).contains("--match-head-commit"));
         assert!(!said(Role::Checker).contains("octo/paint#5"));

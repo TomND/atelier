@@ -442,7 +442,14 @@ it?" once.
   of the service that it did not start it. A claim that the service itself makes void
   during a recovery, because it finds nobody who has the run, proves nothing.
   A step does not act while nobody can read the pull request that its yes or its
-  approval is for. With a standing approval, a run that ended without a clear result is
+  approval is for; after 60 minutes one alert names all these steps together. A pull
+  request that somebody merged by hand into the named branch ends the step without a
+  question. One that somebody closed is one question (end the step, or build it again),
+  and an earlier yes is over. A step whose proof is an open pull request is closed only by
+  the merge; nobody waits for a merge that can only come after itself: the step that merges
+  starts when the work and the review are over, and so does a step that each such merge
+  comes after. All others wait. A yes or "Good" to the work is no merge. Work that waits only for other waiting work is told one
+  time, after 10 minutes, with its names. With a standing approval, a run that ended without a clear result is
   no question when the factory knows that run and its end: the next run is another use,
   and it is told to look first if the work is done. When files are lost, a person is
   asked, also with a standing approval:

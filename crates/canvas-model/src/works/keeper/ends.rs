@@ -6,7 +6,7 @@ use crate::works::{AskKind, Lane, LoopResult, LoopRun, LoopWord, NewAsk, Proof};
 
 use super::budget::Fault;
 use super::decide::{Core, new_stage, next_stage};
-use super::lanes::{LaneHint, is_act, settle, since_yes, stakes};
+use super::lanes::{LaneHint, PullIs, is_act, settle, since_yes, stakes};
 use super::planner::{self, PlanWhy};
 use super::queue::{ItemRec, WorkItem};
 use super::spec::AlertKind;
@@ -14,6 +14,10 @@ use super::standing::{LogLine, Standing, StandingAction, Fits, fits};
 use super::state::{AskWhy, Failure, LoopDue, Outcome, Phase, Role, RunFact, RunRec, What, Why};
 use super::talk::{Again, Report, Word, accept_plan, accept_steps};
 use super::{HOUR, MIN, SECOND, loops, resources};
+
+/// So long after a merge that changed nothing its pull request is looked at
+/// again (the forge is asked each minute).
+const LOOK_MS: u64 = 3 * super::MIN;
 
 /// How the reason of a run begins that a person's no stopped.
 pub(super) const NO_YES: &str = "you took your yes back while it worked";
@@ -380,6 +384,25 @@ impl<'a> Core<'a> {
         self.ask_item(AskWhy::Failed, item, new);
     }
 
+    /// Merges that changed nothing, after a new look at their pull request. It
+    /// is another one now: that needs its own check, and its own yes. It is the
+    /// same after the time of a look: the run failed like each other.
+    pub fn looks(&mut self) {
+        let ids: Vec<String> = self.s.items.iter().filter(|(_, rec)| rec.look.is_some()).map(|(id, _)| id.clone()).collect();
+        for id in ids {
+            let (now, open) = (self.now, self.item(&id).is_some_and(|item| item.forge == PullIs::Unknown && !item.thing.known()));
+            let Some(rec) = self.s.items.get_mut(&id) else { continue };
+            let Some((on, why, since)) = rec.look.clone() else { continue };
+            let waited = now.saturating_sub(since);
+            if on.changed(&rec.thing).is_some() {
+                rec.look = None;
+            } else if waited >= if open { super::starts::LATE_CHECK_MS } else { LOOK_MS } {
+                rec.look = None;
+                self.try_failed(&id, Again::Failed(why));
+            }
+        }
+    }
+
     /// An ask that an item waits for.
     pub fn ask_item(&mut self, why: AskWhy, item: &str, mut new: NewAsk) -> String {
         new.goal = self.item(item).and_then(|i| i.goal.clone()).unwrap_or_default();
@@ -457,6 +480,12 @@ impl<'a> Core<'a> {
                 let title = self.item(item).map(|i| super::cut(&i.title, 80)).unwrap_or_default();
                 let new = NewAsk { kind: AskKind::Decide, title: format!("{title} puts itself off again and again"), reason: line, choices: vec!["Put aside".into(), "Try again".into(), "Cancel it".into()], no_answer: "It waits.".into(), undo: true, todo: item.to_owned(), ..NewAsk::default() };
                 self.ask_item(AskWhy::Blocked, item, new);
+            }
+            Word::Failed if report.nothing_outside && !run.spends.is_empty() && run.on.known() => {
+                // The forge can have refused it, because somebody pushed: that is
+                // no failure of the worker. The next look says so ([`Core::looks`]).
+                rec.last = Some(Again::Failed(line.clone()));
+                rec.look = Some((run.on.clone(), line, self.now));
             }
             Word::Failed => self.try_failed(item, Again::Failed(line)),
             Word::Found | Word::Nothing | Word::Unknown => self.try_failed(item, Again::Failed("its report has a result that is only for loops".into())),
@@ -818,6 +847,38 @@ impl<'a> Core<'a> {
         ops.push(TodoOp::Done { id: item.id.clone(), note: Some(said), proof });
         self.effect(&key, What::Todo(ops));
         key
+    }
+
+    /// The person said that the work is right, or done. That is no merge: a step
+    /// whose proof is a pull request is closed by the merge, as without a
+    /// question.
+    pub fn close_accepted(&mut self, id: &str, said: String) -> String {
+        let proof: Vec<Proof> = self.s.items.get(id).map(|rec| rec.proofs.iter().rev().take(20).cloned().collect()).unwrap_or_default();
+        let pull = |p: &Proof| matches!(p.kind.as_str(), "pr" | "link") && crate::prs::PrRef::parse(&p.target).is_ok();
+        if let Some(item) = self.item(id).filter(|item| item.level == Level::Step && proof.iter().any(pull)) {
+            return self.close(item, said);
+        }
+        // The todo book takes this key, and `cancel:`, as the person's own act;
+        // every other key is the Keeper's.
+        let key = format!("accepted:{id}:{}", self.s.seq);
+        self.effect(&key, What::Todo(vec![TodoOp::Done { id: id.to_owned(), note: Some(said), proof }]));
+        key
+    }
+
+    /// The merge that it was for has happened: nothing is left to do or to ask.
+    pub fn merged_by_hand(&mut self, item: &WorkItem, rec: &ItemRec, said: String) {
+        if let Some(key) = &rec.asked {
+            self.take_question_back(key.clone());
+        }
+        if let Some(rec) = self.s.items.get_mut(&item.id) {
+            rec.proofs.extend(rec.thing.pulls.keys().map(|pull| Proof { kind: "link".into(), target: pull.clone(), ..Proof::default() }));
+            (rec.yes, rec.logged, rec.asked, rec.planning) = (None, None, None, false);
+        }
+        let key = self.close(item, said);
+        if let Some(rec) = self.s.items.get_mut(&item.id) {
+            (rec.finished, rec.finished_lane) = (Some(key), Some(Lane::Do));
+        }
+        planner::add(&mut self.s.planner, PlanWhy::Result(item.id.clone()));
     }
 
     pub fn submit(&mut self, item: &str, said: String) -> String {

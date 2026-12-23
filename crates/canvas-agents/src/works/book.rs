@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use canvas_model::todos::{Actor, ActorKind, Lane, Level, Made, NewTodo, RelKind, Resolution, Status, Todo, TodoBook, TodoEvent, TodoOp, TodoUpdate, VerdictKind, Via};
 use canvas_model::works::keeper::KEEPER;
 use canvas_model::works::keeper::live::CLEAN_UP;
-use canvas_model::works::keeper::queue::{ItemClass, Judged, NeedState, WorkItem};
+use canvas_model::works::keeper::queue::{ItemClass, Judged, NeedState, ReviewBy, WorkItem};
 use canvas_model::works::keeper::talk::PlannedStep;
 use sha2::{Digest, Sha256};
 
@@ -101,7 +101,7 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, (boards, goals): (&BTreeSet<St
     } else {
         ItemClass::Finding
     };
-    let mut needs: Vec<(String, NeedState)> = todo.blocked_by().map(|id| (id.to_owned(), all.get(id).map_or(NeedState::Missing, |todo| state(todo.status)))).collect();
+    let mut needs: Vec<(String, NeedState)> = todo.blocked_by().map(|id| (id.to_owned(), all.get(id).map_or(NeedState::Missing, |todo| state(todo)))).collect();
     // Nothing that the Keeper can do ends these: they read as "it waits for …".
     needs.extend(todo.blocked.iter().map(|why| (why.clone(), NeedState::Open)));
     needs.extend(todo.claimed_by.iter().map(|claim| (format!("{}, who has it", claim.by.label()), NeedState::Open)));
@@ -134,12 +134,23 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, (boards, goals): (&BTreeSet<St
         verdict: todo.verdict.as_ref().filter(|v| v.kind != VerdictKind::Unknown).map(|v| Judged { ms: v.ms, good: v.kind == VerdictKind::Good, words: v.comment.trim().chars().take(MAX_SAID).collect() }),
         // The forge says it, not the book.
         thing: Default::default(),
+        forge: Default::default(),
+        pulls: if todo.status == Status::InReview { todo.pending_prs() } else { todo.pull_requests().into_iter().map(|(pr, _)| pr).collect() }.iter().map(|pr| pr.short()).collect(),
+        review: if todo.persons_verdict() || todo.status != Status::InReview {
+            ReviewBy::Person
+        } else if todo.pending_prs().is_empty() || todo.closed_pr() {
+            ReviewBy::Nobody
+        } else {
+            ReviewBy::Merge
+        },
         by_agent,
     }
 }
 
-fn state(status: Status) -> NeedState {
-    match status {
+fn state(todo: &Todo) -> NeedState {
+    match todo.status {
+        // A person closed it, and nobody saw the merge: its work is not there.
+        Status::Done if !todo.pending_prs().is_empty() => NeedState::NotMerged,
         Status::Done => NeedState::Done,
         Status::Canceled => NeedState::Cancelled,
         _ => NeedState::Open,
@@ -510,6 +521,44 @@ mod tests {
         let all = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
         assert_eq!(live_request(&book, &all), Some(request.clone()));
         assert_eq!([&request, &step, &of_goal].map(|id| of(&all, id).class), [ItemClass::Live, ItemClass::Live, ItemClass::Goal], "a step of a live request is live");
+    }
+
+    #[test]
+    fn a_finished_step_with_an_open_pull_request_waits_for_the_merge_alone() {
+        let mut book = book();
+        let (you, keeper) = (Actor::human(), Actor::bot(KEEPER));
+        let [a, b] = ["A", "B"].map(|title| add(&mut book, &you, NewTodo { level: Some(Level::Step), ..new(title) }));
+        let link = |todo: &mut Todo| todo.links.push(canvas_model::todos::Link { kind: canvas_model::todos::LinkKind::Pr, target: "https://github.com/octo/paint/pull/5".into(), title: String::new() });
+        link(todo(&mut book, &a));
+        book.apply(TodoOp::Submit { id: a.clone(), pr: None, summary: None, proof: vec![] }, &keeper, &canvas_model::todos::Ctx::at(NOW)).unwrap();
+        let review = |book: &TodoBook, id: &str| {
+            let all = items(book, "g1", NOW, &Owners::new(), &Owners::new());
+            (of(&all, id).in_review, of(&all, id).review, of(&all, id).pulls.clone())
+        };
+        assert_eq!(review(&book, &a), (true, ReviewBy::Merge, vec!["octo/paint#5".to_owned()]));
+        assert_eq!(review(&book, &b), (false, ReviewBy::Person, vec![]));
+        // Closed without a merge: nothing ends it by itself.
+        let mut closed = book.clone();
+        todo(&mut closed, &a).blocked = Some(format!("{}: octo/paint#5", canvas_model::todos::CLOSED_PR));
+        assert_eq!(review(&closed, &a).1, ReviewBy::Nobody);
+        todo(&mut book, &a).lane = Some(Lane::Show);
+        assert_eq!(review(&book, &a).1, ReviewBy::Person, "a person judges it");
+        // The person says that it is good: now only the merge is missing.
+        let ctx = canvas_model::todos::Ctx::at(NOW);
+        todo(&mut book, &b).relations.push(canvas_model::todos::Relation { kind: RelKind::BlockedBy, id: a.clone() });
+        let need = |book: &TodoBook| of(&items(book, "g1", NOW, &Owners::new(), &Owners::new()), &b).needs[0].1;
+        book.apply(TodoOp::Verdict { id: a.clone(), verdict: VerdictKind::Good, comment: None, rev: None }, &you, &ctx).unwrap();
+        assert_eq!((review(&book, &a).1, need(&book)), (ReviewBy::Merge, NeedState::Open));
+        // Closed or dropped without the merge: what needs it does not go on.
+        let mut dropped = book.clone();
+        dropped.apply(TodoOp::Cancel { id: a.clone(), reason: None, resolution: None }, &you, &ctx).unwrap();
+        assert_eq!(need(&dropped), NeedState::Cancelled);
+        let merged = canvas_model::todos::Ctx { facts: canvas_model::todos::Facts { merged: ["github.com/octo/paint#5".to_owned()].into(), ..Default::default() }, ..canvas_model::todos::Ctx::at(NOW) };
+        for (ctx, is) in [(&ctx, NeedState::NotMerged), (&merged, NeedState::Done)] {
+            let mut closed = book.clone();
+            closed.apply(TodoOp::Done { id: a.clone(), note: None, proof: vec![] }, &you, ctx).unwrap();
+            assert_eq!(need(&closed), is);
+        }
     }
 
     #[test]

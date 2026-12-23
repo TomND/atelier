@@ -5,14 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::todos::Level;
 use crate::works::{AskKind, BudgetMode, Lane, LoopRun, LoopWord, NewAsk};
 
-use super::asks::{IS_DONE, LOOK_FIRST};
+use super::asks::{BUILD_AGAIN, IS_DONE, LOOK_FIRST};
 use super::budget::{Places, Who};
 use super::decide::{Core, next_stage, role_stage};
 use super::ends::{CHANGED, NO_YES, ONLY_START, WORDS_LIMIT_MS};
 use super::guards::holds;
-use super::lanes::{CheckIs, hard_limit, is_act, since_yes, stake_words, stakes, yes_for};
+use super::lanes::{CheckIs, PullIs, hard_limit, is_act, since_yes, stake_words, stakes, yes_for};
 use super::planner::{self, PlanWhy};
-use super::queue::{Chosen, ItemClass, ItemRec, NeedState, QueueView, Waits, WorkItem, bad_need, chosen, circles, helpers, order, resource_wait};
+use super::queue::{Chosen, ItemClass, ItemRec, NeedState, QueueView, Waits, ReviewBy, WorkItem, bad_need, before_merge, chosen, circles, helpers, order, resource_wait, stands_still};
 use super::resources::{self, Free};
 use super::standing::{Standing, StandingAction, covers, reserve};
 use super::state::{Engine, AskWhy, LoopDue, Phase, Role, RunRec, Stop, What};
@@ -48,6 +48,9 @@ pub const SOME_RUN: &str = "?";
 /// So long (active time) a step waits for the check of its standing approval,
 /// from the moment that it was ready. Then a person is asked.
 pub const LATE_CHECK_MS: u64 = 60 * super::MIN;
+/// So long work waits only for other waiting work before it is told: the book
+/// and the forge need a moment.
+pub const STILL_MS: u64 = 10 * super::MIN;
 
 /// What a person's yes to work that acts outside permits, word for word as in
 /// the documents.
@@ -68,7 +71,7 @@ impl Core<'_> {
     /// The run that used it up already, as far as the list of the starts and
     /// the state know.
     pub fn spent_by(&self, key: &str) -> Option<String> {
-        self.f.spent.get(key).cloned().or_else(|| self.s.runs.iter().find(|(_, run)| run.spends == key).map(|(id, _)| id.clone()))
+        self.f.spent.get(key).cloned().or_else(|| self.s.runs.iter().find(|(_, run)| run.spends == key).map(|(id, _)| id.clone())).or_else(|| self.s.items.values().filter_map(|rec| rec.yes_by.as_ref()).find(|(by, ..)| by == key).map(|(_, run, _)| run.clone()))
     }
 
     /// One rule for each start that acts outside: what a run used up starts
@@ -80,7 +83,8 @@ impl Core<'_> {
         let run = [yes, logged].into_iter().flatten().find_map(|key| self.spent_by(&key))?;
         // The file does not say which of several stages acts outside, so the
         // first one had the yes, and the next one asks.
-        let how = self.s.runs.get(&run).map(|ran| if ran.stage == rec.stage { super::ends::how_it_ended(rec.last.as_ref()) } else { format!("did the stage \"{}\" with your yes (the stage \"{}\" needs its own)", ran.stage, rec.stage) });
+        let ran_at = self.s.runs.get(&run).map(|ran| &ran.stage).or_else(|| rec.yes_by.as_ref().filter(|(_, by, _)| *by == run).map(|(.., stage)| stage));
+        let how = ran_at.map(|stage| if *stage == rec.stage { super::ends::how_it_ended(rec.last.as_ref()) } else { format!("did the stage \"{stage}\" with your yes (the stage \"{}\" needs its own)", rec.stage) });
         let rec = self.s.items.get_mut(&item.id)?;
         (rec.yes, rec.logged) = (None, None);
         if rec.ran.as_ref() != Some(&run) {
@@ -417,6 +421,7 @@ impl Core<'_> {
             open: facts.items.iter().map(|i| i.id.clone()).collect(),
             made: facts.items.iter().map(|i| i.made_by.clone()).filter(|m| !m.is_empty()).chain(coming).collect(),
             circles: circles(&facts.items, &self.s.items),
+            passes: before_merge(&facts.items, &self.s.items, &self.active().filter_map(|r| r.item.clone()).collect()),
             resources: self.free(self.c.wall_ms),
             guards: file.base.stages.iter().filter_map(|s| Some((s.id.clone(), self.guard_of(&s.id)?))).collect(),
             budgets: BTreeMap::new(),
@@ -642,7 +647,7 @@ impl Core<'_> {
     }
 
     /// The stage where an approved action happens: the last one of the item.
-    fn acts_at(&self, item: &WorkItem) -> String {
+    pub(super) fn acts_at(&self, item: &WorkItem) -> String {
         let mut stage = role_stage(self.f, item).map_or_else(|| super::decide::first_stage(self.f, item), str::to_owned);
         while let Some(next) = next_stage(self.f, item, &stage) {
             stage = next;
@@ -744,7 +749,7 @@ impl Core<'_> {
         let Some(why) = late.clone().or_else(|| self.asks_why(item, rec, approval, ran.as_ref())) else { return wait };
         // A question names the run before it, whatever it asks for.
         let why = match (&ran, late) {
-            (Some((_, said, _)), Some(cause)) => format!("{cause}; and {said}"),
+            (Some((_, said, _)), Some(cause)) => format!("{said}. Also, {cause}"),
             (Some((_, said, _)), None) => said.clone(),
             (None, _) => why,
         };
@@ -810,11 +815,12 @@ impl Core<'_> {
     fn not_read(&self, item: &WorkItem, rec: &ItemRec, standing: &[Standing]) -> Option<Waits> {
         let checker = self.file().stage(&rec.stage).is_some_and(|s| s.checks.is_some());
         let (yes, known) = (said_yes(item, rec), rec.thing.known() || rec.yes_thing.known());
-        if checker || item.thing.known() || !known || !is_act(&yes_for(&rec.hint, &item.text_hash)) {
+        // (Merged or closed is an answer: `by_hand`.)
+        if checker || item.thing.known() || !matches!(item.forge, PullIs::Unknown | PullIs::Open) || !known || !is_act(&yes_for(&rec.hint, &item.text_hash)) {
             return None;
         }
         let acts = yes || rec.stage == self.acts_at(item) && self.approval(item, rec, standing, self.counted(rec, standing)).is_some();
-        acts.then(|| Waits::Paused("its pull request cannot be read now, or is not open any more: it waits until it can be read".into()))
+        acts.then(|| Waits::Paused("its pull request cannot be read now: it waits until GitHub answers".into()))
     }
 
     /// Only the check of its standing approval is missing. `Err`: it waits for
@@ -840,9 +846,109 @@ impl Core<'_> {
         Some(match self.f.checks.get(&item.id) {
             Some(CheckIs::Failed(how)) => Ok(format!("the check \"{check}\" of its standing approval {}", super::cut(how, 150))),
             _ if rec.check_since.is_none_or(|since| self.now.saturating_sub(since) < LATE_CHECK_MS) => Err(Waits::Paused(format!("it waits for the check \"{check}\""))),
+            // One alert for all of them, and no question for each ([`Core::by_hand`]).
+            None | Some(CheckIs::Unknown) if item.forge == PullIs::Unknown && !item.thing.known() && rec.thing.known() => Err(Waits::Paused(format!("it waits for the check \"{check}\", which cannot be read now"))),
             Some(CheckIs::Pending) => Ok(format!("the check \"{check}\" of its standing approval did not end within 60 minutes")),
             _ => Ok(format!("the check \"{check}\" of its standing approval did not pass within 60 minutes, and nobody could read how it is")),
         })
+    }
+
+    /// What the forge says of the pull request of a step that did not act yet.
+    /// Merged by hand: its work is there. Closed by hand: a person is asked one
+    /// time, and an earlier yes is over. Not readable for long: one alert for
+    /// all steps together.
+    pub fn by_hand(&mut self) {
+        let (facts, standing) = (self.f, self.standing());
+        let works: BTreeSet<String> = self.active().filter_map(|run| run.item.clone()).collect();
+        let mut unread = 0;
+        let passes = before_merge(&facts.items, &self.s.items, &works);
+        for item in facts.items.iter().filter(|item| item.level == Level::Step && !item.in_review && !works.contains(&item.id)) {
+            let Some(rec) = self.s.items.get(&item.id).cloned() else { continue };
+            // (After a run of its own it is that run's end.)
+            if rec.finished.is_some() || rec.ran.is_some() || rec.used.is_some() || self.yes_used(&item.id) || !is_act(&yes_for(&rec.hint, &item.text_hash)) {
+                continue;
+            }
+            let what = rec.thing.names();
+            let (told, title, reason, choices) = match &item.forge {
+                PullIs::Open => {
+                    if !rec.hand_told.is_empty() && let Some(rec) = self.s.items.get_mut(&item.id) {
+                        rec.hand_told.clear();
+                    }
+                    continue;
+                }
+                PullIs::Unknown => {
+                    let check = || !item.thing.known() && rec.thing.known() && matches!(self.check_open(item, &rec, &standing), Some(Err(_))) && !matches!(facts.checks.get(&item.id), Some(CheckIs::Pending));
+                    unread += u32::from(self.not_read(item, &rec, &standing).is_some() || check());
+                    continue;
+                }
+                // The other steps before it are not ready: their pull requests come later.
+                PullIs::Merged(_) if item.needs.iter().any(|(id, is)| *is != NeedState::Done && !rec.waived.contains(id) && !passes.contains(&(item.id.clone(), id.clone()))) => continue,
+                PullIs::Merged(to) => {
+                    let to = if to.is_empty() { &rec.thing.target } else { to };
+                    if matches!(&rec.hint.action, Some(StandingAction::MergeAfter { target, .. }) if target == to) {
+                        self.merged_by_hand(item, &rec, format!("Merged by hand: {what} is in {to}."));
+                        continue;
+                    }
+                    let place = if to.is_empty() { String::new() } else { format!(" to {}", super::cut(to, 80)) };
+                    let wants = rec.hint.action.as_ref().map(|a| format!(" It wants to {}.", super::cut(&a.words(), 150))).unwrap_or_default();
+                    (format!("merged{place}"), "is merged", format!("Somebody merged {what} by hand{place}.{wants} Is the step done?"), vec!["Put aside".into(), IS_DONE.into(), "Go on with it".into(), "Cancel it".into()])
+                }
+                PullIs::Closed => ("closed".to_owned(), "was closed", format!("{what}: was closed by hand, without a merge. End the step, or build it again? An earlier yes does not count any more."), vec!["Put aside".into(), BUILD_AGAIN.into(), "End it".into()]),
+            };
+            let start = rec.asked.as_ref().filter(|key| self.s.asked.get(*key).is_some_and(|asked| asked.why == AskWhy::Start));
+            if rec.hand_told == told || rec.aside.is_some() || rec.asked.is_some() && start.is_none() {
+                continue;
+            }
+            if let Some(key) = start {
+                self.take_question_back(key.clone());
+            }
+            if let Some(rec) = self.s.items.get_mut(&item.id) {
+                (rec.yes, rec.logged, rec.asked, rec.hand_told) = (None, None, None, told);
+            }
+            self.ask_item(AskWhy::Blocked, &item.id, NewAsk { kind: AskKind::Decide, title: format!("{}: its pull request {title}", super::cut(&item.title, 80)), reason, choices, no_answer: "It waits.".into(), undo: true, todo: item.id.clone(), ..NewAsk::default() });
+        }
+        if unread == 0 {
+            self.s.forge_since = None;
+            return;
+        }
+        let (since, wall) = *self.s.forge_since.get_or_insert((self.now, self.c.wall_ms));
+        if self.now.saturating_sub(since) >= LATE_CHECK_MS {
+            let at = super::when::slot(i64::from(self.c.offset_min) + (wall / super::MIN) as i64).replace('T', " ");
+            self.alert("forge", super::spec::AlertKind::Wrong, format!("GitHub cannot be read since {at}: {unread} steps that merge or publish wait for it"));
+        }
+    }
+
+    /// Work that waits only for other waiting work: nobody would hear of it,
+    /// and nothing ends it. It is told one time, with the names.
+    pub fn standstill(&mut self, waits: &[(String, Waits)]) {
+        if self.halted().is_some() {
+            return;
+        }
+        let still = stands_still(&self.f.items, &self.s.items, waits);
+        self.s.still.retain(|id, _| still.contains_key(id));
+        for id in still.keys() {
+            self.s.still.entry(id.clone()).or_insert((self.now, String::new()));
+        }
+        let told: BTreeSet<String> = self.s.still.values().map(|(_, fold)| fold.clone()).filter(|fold| !fold.is_empty()).collect();
+        for fold in told {
+            self.told(&fold);
+        }
+        let new: Vec<String> = self.s.still.iter().filter(|(_, (since, fold))| fold.is_empty() && self.now.saturating_sub(*since) >= STILL_MS).map(|(id, _)| id.clone()).collect();
+        let Some(first) = new.first() else { return };
+        let fold = format!("still:{first}:{}", self.s.seq);
+        // The steps first: a request only waits for them.
+        let mut lines: Vec<&WorkItem> = new.iter().filter_map(|id| self.item(id)).collect();
+        lines.sort_by_key(|item| item.level != Level::Step);
+        let names = lines.iter().take(4).map(|item| format!("{} \"{}\" waits for {}", item.id, super::cut(&item.title, 40), super::cut(&still[&item.id], 60))).collect::<Vec<_>>().join("; ");
+        let more = if lines.len() > 4 { format!("; and {} more", lines.len() - 4) } else { String::new() };
+        // What they wait for in the end, when that is a pull request.
+        let ends: BTreeSet<&str> = new.iter().flat_map(|id| still[id].split(", ")).collect();
+        let pull = ends.iter().filter_map(|id| self.item(id)).find(|item| item.in_review && item.review == ReviewBy::Merge);
+        let pull = pull.map(|item| format!(". No step can merge the pull request of {}{}", item.id, item.pulls.first().map(|p| format!(" ({})", super::cut(p, 60))).unwrap_or_default())).unwrap_or_default();
+        self.alert(&fold, super::spec::AlertKind::Wrong, format!("Work stands still, and nothing here ends that: {names}{more}{pull}"));
+        for id in new {
+            self.s.still.insert(id, (self.now, fold.clone()));
+        }
     }
 
     /// The check passed while its question is open: the standing approval
@@ -948,9 +1054,13 @@ impl Core<'_> {
             (_, Some(yes)) if !checker && is_act(yes) => yes_key(&item.id, rec),
             _ => String::new(),
         };
-        self.start(id, RunRec { item: Some(item.id.clone()), role, stage: rec.stage.clone(), agent: with.agent, program: with.program, model: with.model, effort: with.effort, folder: with.folder, limit_ms, uses, care, goal: item.class == ItemClass::Goal, finding: item.class == ItemClass::Finding, standing: approval, yes, spends, resume, again, ..RunRec::default() });
+        let used = yes.is_some().then(|| spends.clone()).filter(|key| !key.is_empty());
+        let run = self.start(id, RunRec { item: Some(item.id.clone()), role, stage: rec.stage.clone(), agent: with.agent, program: with.program, model: with.model, effort: with.effort, folder: with.folder, limit_ms, uses, care, goal: item.class == ItemClass::Goal, finding: item.class == ItemClass::Finding, on: if spends.is_empty() { Default::default() } else { rec.thing.clone() }, standing: approval, yes, spends, resume, again, ..RunRec::default() });
         if let Some(rec) = self.s.items.get_mut(&item.id) {
             (rec.logged, rec.check_since) = (None, None);
+            if let Some(key) = used {
+                rec.yes_by = Some((key, run, rec.stage.clone()));
+            }
             if !checker {
                 // A check acts on nothing: the next maker still hears of it.
                 (rec.ran, rec.ran_said) = (None, String::new());

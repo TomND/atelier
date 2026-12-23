@@ -6,6 +6,7 @@
 //! conversation id in the form of the agent program. Titles, texts and reasons
 //! go into `prompt.md` and `task.json`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use canvas_common::protocol::AgentLaunch;
@@ -113,7 +114,7 @@ fn more_args(kind: AgentKind, more: &AgentMore, effort: Option<&str>, dirs: &[St
     let mut env = Vec::new();
     match kind {
         // `--disallowedTools <tools...>`: "Comma or space-separated list of tool names to deny".
-        AgentKind::Claude if !more.denied.is_empty() => args.extend(["--disallowedTools".to_owned(), more.denied.join(",")]),
+        AgentKind::Claude if !more.denied.is_empty() => args.extend(["--disallowedTools".to_owned(), more.denied.iter().map(|rule| claude_rule(rule)).collect::<Vec<_>>().join(",")]),
         AgentKind::Claude => {}
         AgentKind::Copilot => {
             // `--deny-tool` knows kinds of permission (`shell(git push)`, `write`),
@@ -148,6 +149,20 @@ fn more_args(kind: AgentKind, more: &AgentMore, effort: Option<&str>, dirs: &[St
     (args, env)
 }
 
+/// `C:\x` or `C:/x` as Claude Code writes it in its rules: `/c/x`.
+fn claude_path(path: &str) -> Option<String> {
+    let (drive, rest) = path.split_once(':')?;
+    let absolute = drive.len() == 1 && drive.starts_with(|c: char| c.is_ascii_alphabetic()) && rest.starts_with(['/', '\\']);
+    absolute.then(|| format!("/{}{}", drive.to_lowercase(), rest.replace('\\', "/")))
+}
+
+/// A rule about files with a path of Windows would deny nothing, and nobody
+/// would hear of it.
+fn claude_rule(rule: &str) -> String {
+    let path = rule.split_once('(').filter(|(tool, _)| ["Read", "Edit"].contains(tool)).and_then(|(tool, path)| Some((tool, claude_path(path.trim_start_matches('/'))?)));
+    path.map_or_else(|| rule.to_owned(), |(tool, path)| format!("{tool}(/{path}"))
+}
+
 /// What gives an agent program all rights ([`crate::agents`]).
 const FREE: [&str; 3] = ["--dangerously-skip-permissions", "--allow-all", "--auto"];
 
@@ -162,12 +177,9 @@ fn only_reads(kind: AgentKind, report: &Path) -> Result<ArgsAndEnv, String> {
     let path = text(report)?.replace('\\', "/");
     Ok(match kind {
         AgentKind::Claude => {
-            // `C:\x` is `/c/x` there, and `//` begins an absolute path. The mode
-            // refuses what no rule allows. No other server gives it more tools.
-            let path = match path.split_once(":/") {
-                Some((drive, rest)) => format!("/{}/{rest}", drive.to_lowercase()),
-                None => path,
-            };
+            // `//` begins an absolute path. The mode refuses what no rule
+            // allows. No other server gives it more tools.
+            let path = claude_path(&path).unwrap_or(path);
             let args = ["--permission-mode", "dontAsk", "--strict-mcp-config", "--tools", "Read,Grep,Glob,Write", "--disallowedTools", "Bash,PowerShell,NotebookEdit,Task,WebFetch", "--allowedTools"];
             (args.into_iter().map(str::to_owned).chain([format!("Read,Grep,Glob,Edit(/{path})")]).collect(), Vec::new())
         }
@@ -202,7 +214,7 @@ pub fn build(ctx: &RunCtx) -> Result<RunSpec, String> {
         spec.program = text(&std::env::current_exe().map_err(|e| format!("Atelier does not find itself: {e}"))?)?;
         spec.args = vec!["factory".into(), "commands".into()];
         spec.cwd = text(ctx.folder)?;
-        spec.env.extend(quiet(&[]));
+        spec.env.extend(variables(ctx, &BTreeMap::new()));
         spec.limit_ms = ctx.stage.map_or(0, |stage| ctx.file.stage_limit_ms(stage));
     } else if ctx.program.is_none() || asked.is_some() {
         let name = asked.or(ctx.agent).ok_or("The run has no agent and no program.")?;
@@ -217,7 +229,7 @@ pub fn build(ctx: &RunCtx) -> Result<RunSpec, String> {
         (spec.program, spec.args) = program_run(ctx, &program.program)?;
         spec.plain_loop = ctx.role == Role::Loop;
         spec.cwd = text(ctx.folder)?;
-        spec.env.extend(quiet(&[]));
+        spec.env.extend(variables(ctx, &BTreeMap::new()));
         spec.limit_ms = match program.limit_ms {
             0 => ctx.loop_id.map_or(LOOP_LIMIT_MS, |id| ctx.file.loop_limit_ms(id)),
             limit => limit,
@@ -253,8 +265,11 @@ fn is_id(text: &str) -> bool {
     !text.is_empty() && text.len() <= 80 && text.starts_with(|c: char| c.is_ascii_alphanumeric()) && text.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c))
 }
 
-fn quiet(set: &[&str]) -> Vec<(String, String)> {
-    QUIET.iter().filter(|(name, _)| !set.iter().any(|set| set.eq_ignore_ascii_case(name))).map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect()
+/// Those of Atelier, then those of the file for each run, then the agent's:
+/// each name one time, with its last value (Windows does not know its case).
+fn variables(ctx: &RunCtx, own: &BTreeMap<String, String>) -> Vec<(String, String)> {
+    let all: Vec<(String, String)> = QUIET.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).chain(ctx.file.more.env.clone()).chain(own.clone()).collect();
+    all.iter().enumerate().filter(|(n, (name, _))| !all[n + 1..].iter().any(|(later, _)| later.eq_ignore_ascii_case(name))).map(|(_, one)| one.clone()).collect()
 }
 
 fn agent_run(ctx: &RunCtx, name: &str, agent: &AgentSpec, spec: &mut RunSpec) -> Result<(), String> {
@@ -299,9 +314,7 @@ fn agent_run(ctx: &RunCtx, name: &str, agent: &AgentSpec, spec: &mut RunSpec) ->
         spec.stdin = Some(spawn::PROMPT.to_owned());
     }
     spec.priority = more.priority;
-    let set: Vec<&str> = more.env.keys().map(String::as_str).collect();
-    spec.env.extend(quiet(&set));
-    spec.env.extend(more.env.iter().map(|(name, value)| (name.clone(), value.clone())));
+    spec.env.extend(variables(ctx, &more.env));
     spec.secrets = more.secrets.iter().map(|(variable, name)| (variable.clone(), name.clone())).collect();
     Ok(())
 }
@@ -665,6 +678,23 @@ mod tests {
     }
 
     #[test]
+    fn a_variable_of_the_file_reaches_each_run_and_the_agents_own_wins() {
+        let set = |all: &[(&str, &str)]| all.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).collect();
+        let mut t = paint("claude");
+        t.file.more.env = set(&[("GIT_CONFIG_COUNT", "1"), ("LANG", "C"), ("CI", "2")]);
+        t.more().env = set(&[("LANG", "de")]);
+        let spec = t.build().unwrap();
+        assert_eq!(["GIT_CONFIG_COUNT", "LANG", "CI", "NO_COLOR"].map(|name| env(&spec, name)), [Some("1"), Some("de"), Some("2"), Some("1")]);
+        assert_eq!(spec.env.iter().filter(|(name, _)| name == "LANG").count(), 1);
+        let exe = std::env::current_exe().unwrap().display().to_string();
+        let program = Program { program: vec![exe], limit_ms: 7 };
+        let spec = build(&RunCtx { agent: None, program: Some(&program), loop_id: Some("clean-up"), ..t.ctx() }).unwrap();
+        assert_eq!(["GIT_CONFIG_COUNT", "LANG", "CI"].map(|name| env(&spec, name)), [Some("1"), Some("C"), Some("2")]);
+        t.file.more.stages.entry("build".into()).or_default().commands = vec![program];
+        assert_eq!(env(&t.build().unwrap(), "GIT_CONFIG_COUNT"), Some("1"));
+    }
+
+    #[test]
     fn run_id_and_folder() {
         let t = paint("claude");
         let spec = t.build().unwrap();
@@ -692,6 +722,22 @@ mod tests {
         let rules: serde_json::Value = serde_json::from_str(env(&opencode, "OPENCODE_PERMISSION").unwrap()).unwrap();
         assert_eq!(rules["WebSearch"], "deny");
         assert!(rules["external_directory"].is_object(), "beside the folders that it may use");
+    }
+
+    #[test]
+    fn a_denied_folder_of_windows_is_written_as_claude_reads_it() {
+        for (rule, wanted) in [
+            ("Edit(C:\\Work\\old/**)", "Edit(//c/Work/old/**)"),
+            ("Read(/D:/x/**)", "Read(//d/x/**)"),
+            ("Edit(//c/Work/**)", "Edit(//c/Work/**)"),
+            ("Edit(docs/**)", "Edit(docs/**)"),
+            ("Bash(C:\\tools\\pay.exe *)", "Bash(C:\\tools\\pay.exe *)"),
+            ("WebSearch", "WebSearch"),
+        ] {
+            let mut t = paint("claude");
+            t.more().denied = vec![rule.into()];
+            assert_eq!(after(&t.build().unwrap(), "--disallowedTools"), [wanted]);
+        }
     }
 
     #[test]

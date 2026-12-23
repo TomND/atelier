@@ -307,7 +307,7 @@ pub fn parse(text: &str) -> Parsed {
     }
     let mut r = Reader::default();
     let mut top = r.block(Some(root), "the file");
-    for key in ["guards", "limits", "budget", "never_stop", "emergency", "live", "keep", "helpers", "fast", "mix"] {
+    for key in ["guards", "limits", "budget", "never_stop", "env", "emergency", "live", "keep", "helpers", "fast", "mix"] {
         r.not_empty(&top, key);
     }
     for (key, most) in [("loops", MAX_LOOPS), ("stages", MAX_STAGES), ("agents", 100), ("resources", 100), ("pools", 100), ("tiles", 100), ("controls", 100), ("alerts", 100), ("helpers", 100)] {
@@ -327,6 +327,26 @@ pub fn parse(text: &str) -> Parsed {
     r.findings.sort_by_key(|f| f.line);
     let good = !r.findings.iter().any(|f| f.level == FindingLevel::Error);
     Parsed { file: good.then_some(file), findings: r.findings }
+}
+
+/// The `env` of a block: no secret, and nothing that is Atelier's.
+fn env(r: &mut Reader, block: &mut Block) -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
+    let node = block.take("env");
+    for (name, line, node) in r.block(node, "`env`").entries {
+        let Some((_, value)) = r.scalar(node, "env") else { continue };
+        let upper = name.to_ascii_uppercase();
+        // `GIT_CONFIG_KEY_0` is the name of a setting of git.
+        let of_git = upper.strip_prefix("GIT_CONFIG_KEY_").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if !of_git && ["KEY", "TOKEN", "SECRET", "PASSWORD"].iter().any(|s| upper.contains(s)) {
+            r.error(line, format!("`{}` looks like a secret: use `secrets` with its name in the store", cut(&name, 60)));
+        } else if upper.starts_with("ATELIER_") {
+            r.error(line, format!("`{}` belongs to Atelier", cut(&name, 60)));
+        } else {
+            found.insert(name, value);
+        }
+    }
+    found
 }
 
 fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
@@ -354,6 +374,7 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
     }
     folders(r, top, &mut more);
     more.never_stop = r.texts(top, "never_stop");
+    more.env = env(r, top);
     owners(r, top, &mut more);
 
     let first_agent = agents(r, top, &mut base, &mut more);
@@ -537,18 +558,7 @@ fn agents(r: &mut Reader, top: &mut Block, base: &mut FactoryFile, more: &mut En
         for (line, add) in r.texts_at(&mut block, "add_folders") {
             extra.add_folders.extend(folder(r, line, &add, &more.folders));
         }
-        let node = block.take("env");
-        for (name, line, node) in r.block(node, "`env`").entries {
-            let Some((_, value)) = r.scalar(node, "env") else { continue };
-            let upper = name.to_ascii_uppercase();
-            if ["KEY", "TOKEN", "SECRET", "PASSWORD"].iter().any(|s| upper.contains(s)) {
-                r.error(line, format!("`{}` looks like a secret: use `secrets` with its name in the store", cut(&name, 60)));
-            } else if upper.starts_with("ATELIER_") {
-                r.error(line, format!("`{}` belongs to Atelier", cut(&name, 60)));
-            } else {
-                extra.env.insert(name, value);
-            }
-        }
+        extra.env = env(r, &mut block);
         let node = block.take("secrets");
         for (name, _, node) in r.block(node, "`secrets`").entries {
             if let Some((_, value)) = r.scalar(node, "secrets") {
@@ -1313,6 +1323,10 @@ pub(crate) mod tests {
         let line = |text: &str| parse(text).findings.iter().find(|f| f.level == FindingLevel::Error).map(|f| f.line);
         assert_eq!(line("name: A\nstanding: [{ push: { remote: origin, branch: main } }]\n"), Some(2), "only a window grants it");
         assert_eq!(line("name: A\nagents:\n  w: { program: claude, env: { API_TOKEN: abc } }\n"), Some(3), "a secret by name only");
+        assert_eq!(line("name: A\nenv: { GIT_CONFIG_COUNT: 1, GIT_CONFIG_KEY_0: push.default, GIT_CONFIG_VALUE_0: nothing }\n"), None, "a setting of git is no secret");
+        for name in ["GIT_CONFIG_KEY_", "GIT_CONFIG_KEY_0A", "MY_GIT_CONFIG_KEY_0", "API_TOKEN", "ATELIER_HOME"] {
+            assert_eq!(line(&format!("name: A\nenv:\n  {name}: x\n")), Some(3), "{name}");
+        }
         assert_eq!(line("name: A\nagents:\n  w: { program: claude, denied: ['--allow-all'] }\n"), Some(3), "a tool name is no option");
         assert_eq!(line("name: A\nloops:\n  - { id: x, kind: maker, why: W, every: 1h, freedom: 3, run: { program: [x] } }\n"), Some(3), "also in a loop");
     }

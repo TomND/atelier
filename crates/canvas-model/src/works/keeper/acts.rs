@@ -407,7 +407,7 @@ impl Core<'_> {
 
     /// The person knows that a lost run did the work of this stage.
     fn is_done(&mut self, id: &str, said: String) {
-        let (facts, key) = (self.f, format!("accepted:{id}:{}", self.s.seq));
+        let facts = self.f;
         let Some(item) = self.item(id) else { return };
         let Some(rec) = self.s.items.get_mut(id) else { return };
         (rec.last, rec.ran, rec.ran_said, rec.logged) = (None, None, String::new(), None);
@@ -416,9 +416,10 @@ impl Core<'_> {
             super::decide::new_stage(rec);
             return;
         }
-        (rec.finished, rec.finished_lane) = (Some(key.clone()), Some(Lane::Do));
-        let proof = rec.proofs.iter().rev().take(20).cloned().collect();
-        self.effect(&key, What::Todo(vec![TodoOp::Done { id: id.to_owned(), note: Some(said), proof }]));
+        let key = self.close_accepted(id, said);
+        if let Some(rec) = self.s.items.get_mut(id) {
+            (rec.finished, rec.finished_lane) = (Some(key), Some(Lane::Do));
+        }
     }
 
     /// `answer`: which answer it is, of all; `choice`: what it means.
@@ -444,6 +445,14 @@ impl Core<'_> {
         let finished = asked.why == AskWhy::Finished;
         let kind = kind_of(rec, self.f.items.iter().find(|i| i.id == id));
         let note = |start: &str| if text.is_empty() { start.to_owned() } else { format!("a person says: {text}") };
+        if asked.why == AskWhy::Blocked && choice == Some(3) && !withdrawn {
+            // It was merged by hand: that is the whole step.
+            if let Some(last) = self.item(&id).map(|item| self.acts_at(item)) && let Some(rec) = self.s.items.get_mut(&id) {
+                rec.stage = last;
+            }
+            self.is_done(&id, note("You said that it is done."));
+            return;
+        }
         if asked.why == AskWhy::Start && choice == Some(3) && !withdrawn {
             self.is_done(&id, note("You said that it is done."));
             return;
@@ -459,13 +468,12 @@ impl Core<'_> {
                 }
             }
             (AskWhy::Finished, Some(0)) => {
-                // The todo book takes this key, and `cancel:`, as the
-                // person's own act; every other key is the Keeper's.
-                let key = format!("accepted:{id}:{seq}");
-                (rec.finished, rec.finished_lane) = (Some(key.clone()), Some(Lane::Do));
                 rec.seen = Default::default();
-                let (said, proof) = (note(&format!("Accepted: {}", super::cut(&rec.said, 300))), rec.proofs.iter().rev().take(20).cloned().collect());
-                self.effect(&key, What::Todo(vec![TodoOp::Done { id: id.clone(), note: Some(said), proof }]));
+                let said = note(&format!("Accepted: {}", super::cut(&rec.said, 300)));
+                let key = self.close_accepted(&id, said);
+                if let Some(rec) = self.s.items.get_mut(&id) {
+                    (rec.finished, rec.finished_lane) = (Some(key), Some(Lane::Do));
+                }
                 if let Some(request) = request {
                     self.accepted(request);
                 }
@@ -491,6 +499,19 @@ impl Core<'_> {
                 rec.changed.clear();
             }
             (AskWhy::Need, Some(0)) => rec.waived.extend(self.f.items.iter().filter(|i| i.id == id).flat_map(|i| i.needs.iter().map(|(n, _)| n.clone()))),
+            // Its pull request was closed by hand: a new one, from the start.
+            (AskWhy::Blocked, Some(0)) if asked.new.choices.iter().any(|word| word == super::asks::BUILD_AGAIN) => {
+                let words = note("its pull request was closed by hand, and you want it built again: it needs a new one");
+                if planner {
+                    (rec.planning, rec.blocked) = (true, Some(words));
+                    planner::add(&mut self.s.planner, PlanWhy::Blocked(id));
+                } else if let Some(item) = self.f.items.iter().find(|i| i.id == id) {
+                    super::decide::again(rec, item, self.f, &words);
+                }
+                if let Some(rec) = self.s.items.get_mut(&asked.of) {
+                    (rec.thing, rec.yes_thing) = Default::default();
+                }
+            }
             // The person's own words, and no choice: they are not a yes.
             (AskWhy::Start | AskWhy::Need, _) => {
                 rec.last = Some(Again::Failed(note("")));

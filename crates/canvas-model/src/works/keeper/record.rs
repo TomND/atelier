@@ -118,6 +118,8 @@ data! {
         /// The text for which a person heard that it has no step
         /// ([`ItemRec::no_step`]).
         pub no_step: Option<String>,
+        /// The end of its pull request by hand that a person was asked about.
+        pub hand_told: String,
         /// The last verdict that counted ([`ItemRec::verdict_ms`]).
         pub verdict_ms: u64,
         /// A run of it that nobody knows here can have acted outside already
@@ -160,6 +162,7 @@ impl HandItem {
             aside: rec.aside.clone(),
             question: question.map(|a| HandAsk { why: a.why, title: a.new.title.clone(), reason: a.new.reason.clone(), choices: a.new.choices.clone() }),
             no_step: rec.no_step.clone(),
+            hand_told: rec.hand_told.clone(),
             verdict_ms: rec.verdict_ms,
             ran: rec.ran.is_some() || super::ends::told_of_it(rec),
         }
@@ -167,7 +170,7 @@ impl HandItem {
 
     /// Something that a new record of the item would not have.
     pub fn says_something(&self) -> bool {
-        self.hint != Some(LaneHint::default()) || self.seen != Seen::default() || self.settings != StepSettings::default() || self.no_step.is_some() || self.aside.is_some() || self.hold.is_some() || self.not_before_ms.is_some() || self.ran
+        self.hint != Some(LaneHint::default()) || self.seen != Seen::default() || self.settings != StepSettings::default() || self.no_step.is_some() || !self.hand_told.is_empty() || self.aside.is_some() || self.hold.is_some() || self.not_before_ms.is_some() || self.ran
     }
 }
 
@@ -231,7 +234,7 @@ impl Handover {
             } else if !item.stage.is_empty() {
                 said.push(format!("{}: the stage {} does not exist here", item.id, item.stage));
             }
-            rec.no_step = item.no_step;
+            (rec.no_step, rec.hand_told) = (item.no_step, item.hand_told);
             rec.ran = item.ran.then(|| super::starts::SOME_RUN.to_owned());
             (rec.tries, rec.hold, rec.not_before_ms) = (item.tries.min(tries - 1), item.hold, item.not_before_ms);
             rec.queued_ms = item.queued_ms.map(|q| q.min(now));

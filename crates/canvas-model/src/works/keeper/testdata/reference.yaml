@@ -25,6 +25,7 @@ helpers:                            # P  new  programs that run as long as the f
     program: [python, tools/relay.py]   # P  mandatory
     restart: 3                      # starts in one hour, 10 s, 1 m and 10 m after each end; then it is an alert; default 3
 never_stop: [adb]                   # P  new  names of programs that a clean-up leaves alone; default: none
+env: { TZ: UTC }                    # P  new  variables of each run, also of loops and `commands`; an agent's own value wins; no secrets
 owners: { team-chat: ["81726354"] } # P  new  chat (the --source of `intake add`): account ids that are you, never names;
                                     # their requests get your order and place, and are no answer or yes; default: nobody
                                     # { id: "81726354", accept: at-once } instead of the id: P  new  also accepts their

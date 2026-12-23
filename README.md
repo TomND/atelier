@@ -1429,7 +1429,10 @@ stop` it does not.
 - **An agent of a factory runs without permission questions**, because nobody
   is there to answer them: it can use every tool of its program and has the rights
   of your account. Your approval of the file says *which* programs may start. It is
-  no cage around them. Name tools that an agent must not have in `denied:`, give a
+  no cage around them. Name tools that an agent must not have in `denied:` (for
+  Claude Code also a folder that its Write and Edit tools must not change:
+  `Edit(//home/me/old/**)`, on Windows `Edit(C:/Work/old/**)`; one `/` alone means
+  the project, and a shell command still reaches the folder), give a
   factory a folder of its own, and use an account or a computer with fewer rights
   when the work is not harmless.
 - **You are asked first** when a step is about money, publishing, deletion, rights or
@@ -1559,7 +1562,24 @@ stop` it does not.
   Right before the program starts, its runner looks again if the yes, the
   approval and the text still stand and no stop is there; a look that is older
   than a minute is repeated. While nobody can read the pull request that a yes or an
-  approval is for, the step waits and says so.
+  approval is for, the step waits and says so; after 60 minutes there is one alert for
+  all these steps, "GitHub cannot be read since …". When somebody merged it by hand into
+  the branch that the step names, the step is done, without a question. When somebody
+  closed it, there is one question: end the step, or build it again? An earlier yes is over.
+- **A pull request as the result**: such a step is closed only when its pull request is
+  merged. The step that merges it does not wait for that: it starts when the work and its
+  review are over. A step in between, which that merge comes after, starts too, and its
+  worker is told to begin from the branch of the pull request. All other steps wait for
+  the merged code. The merge itself needs the same yes or approval as always. "Good", or
+  yes to the finished work, means that the work is right, and not that it is merged: the
+  step stays open until the merge. To end it without the merge, cancel or close it: then
+  nothing merges it, and a step that needs its work asks first. When the forge refuses a
+  merge because somebody pushed, that is no failure: the new commit needs its own check,
+  and without a standing approval your new yes.
+- **Work that stands still**: when open work waits only for other waiting work, and no
+  run, answer, time or thing from outside can end that, "What went wrong" says so
+  one time after 10 minutes, with the names: "Work stands still, and nothing here ends
+  that: …". A pause, a hold and the limit of an account are no such case.
 - **A late check**: a merge with a standing approval waits for the check that the
   approval names, at most 60 minutes from the moment that the step is ready. Then, or at
   once when the check failed, there is one question that names the check. When the check
@@ -1596,6 +1616,11 @@ stop` it does not.
   programs that it started. A program outside the run is not seen, such as an editor
   that was open before or a build on a server: where an agent waits for one, set
   `quiet` longer than the longest wait (`quiet: 2h`).
+- **Variables of each run**: `env:` at the top of the file is for all runs (agents,
+  the programs of loops, the `commands` of a stage); an agent's own `env:` wins for the
+  same name. It is part of your approval and is no place for a secret. With it a
+  factory can also give git a setting: `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0` and
+  `GIT_CONFIG_VALUE_0`. Guards, meters and `helpers` are no runs and do not get it.
 - **Work that repeats**: a run that makes the same call with the same result 12
   times in a row (also a cycle of 2 to 4 calls), and goes on with it for a minute,
   ends as "no progress" with that line, and its step is tried again.

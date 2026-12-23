@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use canvas_model::prs::{Host, PrRef};
-use canvas_model::todos::TodoBook;
-use canvas_model::works::keeper::lanes::{CheckIs, Thing};
+use canvas_model::todos::{Status, Todo, TodoBook};
+use canvas_model::works::keeper::lanes::{CheckIs, PullIs, Thing};
 use canvas_model::works::keeper::standing::StandingAction;
 use canvas_model::works::keeper::state::KeeperState;
 use serde_json::Value;
@@ -32,7 +32,8 @@ pub struct Wanted {
     pub check: String,
     /// The branch.
     pub target: String,
-    /// The step's own, or, when it has none, those of the steps before it.
+    /// The step's own, or, when it has none, those of the steps before it
+    /// ([`before`]).
     pub prs: Vec<PrRef>,
 }
 
@@ -42,6 +43,8 @@ pub struct Said {
     pub passed: Vec<(String, String)>,
     /// By step, what its action works on.
     pub things: BTreeMap<String, Thing>,
+    /// By step, how its pull requests are.
+    pub forge: BTreeMap<String, PullIs>,
     /// By step, how it is with a check that did not pass.
     pub checks: BTreeMap<String, CheckIs>,
     /// Why a check is not known, or can never pass here.
@@ -55,6 +58,7 @@ impl Said {
         let mut said = self.clone();
         said.passed.retain(|(item, _)| same(item));
         said.things.retain(|item, _| same(item));
+        said.forge.retain(|item, _| same(item));
         said.checks.retain(|item, _| same(item));
         said
     }
@@ -72,10 +76,28 @@ pub fn wanted(state: &KeeperState, book: &TodoBook) -> Vec<Wanted> {
         let step = todo(id).filter(|todo| todo.status.open())?;
         let prs = |todo: &canvas_model::todos::Todo| todo.pull_requests().into_iter().map(|(pr, _)| pr).collect::<Vec<_>>();
         let own = prs(step);
-        let prs = if own.is_empty() { step.blocked_by().filter_map(todo).flat_map(prs).collect() } else { own };
+        let prs = if own.is_empty() { before(book, step).into_iter().flat_map(prs).collect() } else { own };
         (!check.is_empty() || !prs.is_empty()).then(|| Wanted { item: id.clone(), check, target, prs })
     };
     state.items.iter().filter_map(of).collect()
+}
+
+/// The steps before a merge: those that it needs, and, while the pull request of
+/// one of them is open, the steps before that one with an open pull request too.
+fn before<'a>(book: &'a TodoBook, step: &'a Todo) -> Vec<&'a Todo> {
+    let todo = |id: &str| book.todos.iter().find(|todo| todo.id == id);
+    let open = |todo: &Todo| todo.status == Status::InReview && !todo.pending_prs().is_empty();
+    // One that is closed without its merge is not to be merged any more.
+    let mut all: Vec<&Todo> = step.blocked_by().filter_map(todo).filter(|todo| !todo.status.closed() || todo.pending_prs().is_empty()).collect();
+    let mut at = 0;
+    while let Some(one) = all.get(at).copied() {
+        at += 1;
+        if open(one) {
+            let more: Vec<&Todo> = one.blocked_by().filter_map(todo).filter(|todo| open(todo) && !all.iter().any(|known| known.id == todo.id)).collect();
+            all.extend(more);
+        }
+    }
+    all
 }
 
 /// The repositories of the group's folder and of the approved folders. The makers can work in a repository beside the group's
@@ -125,8 +147,15 @@ pub fn look(group: &Path, folders: &[String], wanted: &[Wanted], ask: impl Fn(&P
     let here = if wanted.iter().any(|one| !one.check.is_empty()) { remotes(group, folders) } else { Default::default() };
     for one in wanted {
         let views: Option<Vec<(String, String)>> = one.prs.iter().map(|pr| if pr.host == Host::GitHub { Some((pr.short(), ask(pr).ok()?)) } else { None }).collect();
-        if let Some(thing) = views.and_then(|views| thing(&views)) {
-            said.things.insert(one.item.clone(), thing);
+        if let Some(views) = views {
+            said.things.extend(thing(&views).map(|thing| (one.item.clone(), thing)));
+            // Another repository says nothing about the work of a merge that waits for a check.
+            if one.check.is_empty() || one.prs.iter().all(|pr| here.urls.iter().any(|url| same_repository(url, pr))) {
+                let is = forge(&views);
+                if is != PullIs::Unknown {
+                    said.forge.insert(one.item.clone(), is);
+                }
+            }
         }
         if one.check.is_empty() {
             continue;
@@ -191,6 +220,27 @@ fn thing(views: &[(String, String)]) -> Option<Thing> {
     }
     thing.target = targets.into_iter().collect::<Vec<_>>().join(", ");
     thing.known().then_some(thing)
+}
+
+/// How all pull requests of a step are together.
+fn forge(views: &[(String, String)]) -> PullIs {
+    let read = |view: &String| {
+        let view: Value = serde_json::from_str(view.trim()).ok()?;
+        Some((view["state"].as_str()?.to_owned(), view["baseRefName"].as_str().unwrap_or_default().to_owned()))
+    };
+    let Some(all) = views.iter().map(|(_, view)| read(view)).collect::<Option<Vec<_>>>() else { return PullIs::Unknown };
+    let some = |state: &str| all.iter().any(|(one, _)| one == state);
+    let merged = !all.is_empty() && all.iter().all(|(state, _)| state == "MERGED");
+    if some("CLOSED") {
+        PullIs::Closed
+    } else if some("OPEN") {
+        PullIs::Open
+    } else if merged {
+        let to = &all[0].1;
+        PullIs::Merged(if all.iter().all(|(_, one)| one == to) { to.clone() } else { String::new() })
+    } else {
+        PullIs::Unknown
+    }
 }
 
 /// How it is with the check `name` of an open pull request to `target`; `None`:
@@ -315,6 +365,43 @@ mod tests {
     }
 
     #[test]
+    fn a_hand_that_merged_or_closed_a_pull_request_is_seen() {
+        let temp = Temp::new("forge");
+        changes::git(&temp, &["init", "-q"]).unwrap();
+        changes::git(&temp, &["remote", "add", "origin", "https://github.com/octo/paint.git"]).unwrap();
+        let ask = |pr: &PrRef| match pr.number {
+            1 => Ok(view("OPEN", "main", "")),
+            2 => Ok(view("MERGED", "main", "")),
+            3 => Ok(view("MERGED", "next", "")),
+            4 => Ok(view("CLOSED", "main", "")),
+            5 => Ok("{}".to_owned()),
+            6 => Ok(view("DRAFT", "main", "")),
+            _ => Err("no answer".into()),
+        };
+        let is = |check: &str, prs: &[&str]| {
+            let one = Wanted { item: "A".into(), check: check.into(), target: "main".into(), prs: prs.iter().map(|pr| PrRef::parse(pr).unwrap()).collect() };
+            look(&temp, &[], &[one], ask).forge.remove("A").unwrap_or_default()
+        };
+        for check in ["", "build"] {
+            for (numbers, wanted) in [
+                (&[1][..], PullIs::Open),
+                (&[2], PullIs::Merged("main".into())),
+                (&[2, 3], PullIs::Merged(String::new())),
+                (&[2, 1], PullIs::Open),
+                (&[2, 1, 4], PullIs::Closed),
+                (&[4, 7], PullIs::Unknown),
+                (&[2, 5], PullIs::Unknown),
+                (&[2, 6], PullIs::Unknown),
+                (&[], PullIs::Unknown),
+            ] {
+                let prs: Vec<String> = numbers.iter().map(|n| format!("octo/paint#{n}")).collect();
+                assert_eq!(is(check, &prs.iter().map(String::as_str).collect::<Vec<_>>()), wanted, "{check} {numbers:?}");
+            }
+        }
+        assert_eq!((is("build", &["other/paint#2"]), is("", &["other/paint#2"])), (PullIs::Unknown, PullIs::Merged("main".into())));
+    }
+
+    #[test]
     fn a_step_that_only_says_it_publishes_is_looked_at_too() {
         let mut book = TodoBook::default();
         let mut apply = |op: TodoOp| book.apply(op, &Actor::human(), &Ctx::at(1)).unwrap().created;
@@ -329,6 +416,32 @@ mod tests {
         assert!(one.len() == 1 && one[0].check.is_empty() && one[0].prs[0].number == 5, "{one:?}");
         book.todos[0].links.clear();
         assert!(wanted(&state, &book).is_empty(), "no pull request, so no question to the forge");
+    }
+
+    #[test]
+    fn a_merge_has_the_open_pull_requests_of_all_steps_before_it() {
+        let mut book = TodoBook::default();
+        let mut apply = |op: TodoOp| book.apply(op, &Actor::human(), &Ctx::at(1)).unwrap().created;
+        apply(TodoOp::AddBoard { name: "Paint".into(), prefix: Some("PNT".into()), parent: None, groups: vec!["g1".into()], x: None, y: None });
+        // Each step needs the one before it; the merge names only the last one.
+        let ids = ["Old", "First", "Second", "Merge"].map(|title| apply(TodoOp::Add(Box::new(NewTodo { board: "PNT".into(), title: title.into(), ..NewTodo::default() }))).unwrap());
+        for n in 1..4 {
+            book.todos[n].relations.push(canvas_model::todos::Relation { kind: canvas_model::todos::RelKind::BlockedBy, id: ids[n - 1].clone() });
+        }
+        for (n, status) in [(0, Status::Done), (1, Status::InReview), (2, Status::InReview)] {
+            book.todos[n].status = status;
+            book.todos[n].links.push(Link { kind: LinkKind::Pr, target: format!("https://github.com/octo/paint/pull/{n}"), title: String::new() });
+        }
+        let mut state = KeeperState::default();
+        state.items.entry(ids[3].clone()).or_default().hint.publishes = true;
+        let numbers = |book: &TodoBook| wanted(&state, book)[0].prs.iter().map(|pr| pr.number).collect::<Vec<_>>();
+        assert_eq!(numbers(&book), [2, 1]);
+        // Merged work that a finished step needed is no part of it, and neither
+        // is work that somebody closed without its merge.
+        book.todos[1].status = Status::Done;
+        assert_eq!(numbers(&book), [2]);
+        book.todos[2].status = Status::Canceled;
+        assert!(wanted(&state, &book).is_empty());
     }
 
     #[test]
@@ -387,8 +500,8 @@ mod tests {
         changes::git(&temp, &["remote", "add", "origin", "https://github.com/octo/paint.git"]).unwrap();
         let said = look(&temp, &[], &one, ask);
         assert_eq!((said.passed, said.unknown), (vec![(id, "build".into())], Vec::new()));
-        let Said { passed, unknown, things, checks } = look(&temp, &[], &one, |_| Err("gh is not signed in".into()));
-        assert!(passed.is_empty() && things.is_empty() && unknown[0].contains("not signed in"), "{unknown:?}");
+        let Said { passed, unknown, things, checks, forge } = look(&temp, &[], &one, |_| Err("gh is not signed in".into()));
+        assert!(passed.is_empty() && things.is_empty() && forge.is_empty() && unknown[0].contains("not signed in"), "{unknown:?}");
         assert_eq!(checks.values().collect::<Vec<_>>(), [&CheckIs::Unknown]);
         // One that waiting does not help says more than one that runs.
         let both = [Wanted { prs: ["octo/paint#5", "octo/paint#6"].map(|pr| PrRef::parse(pr).unwrap()).into(), ..one[0].clone() }];
