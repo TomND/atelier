@@ -53,11 +53,15 @@ pub fn play(log: &Path) -> Result<()> {
 }
 
 /// A program that looks each minute, and mostly finds nothing: then it leaves
-/// no report. Of 100 runs one finds a step, and two fail. The log has a line for each.
+/// no report. Of 100 runs one finds a step, one reports only a number (that is
+/// quiet too), and two fail. The log has a line for each.
 pub fn look(log: &Path) -> Result<()> {
     let dir = crate::fake_worker::run_dir()?;
     let run = dir.file_name().context("no run")?.to_string_lossy().into_owned();
     let number: u64 = run[1..].parse()?;
+    if number % 100 == 10 {
+        std::fs::write(dir.join("report.json"), json!({ "result": "found", "line": "7 files.", "number": 7 }).to_string())?;
+    }
     let word = match number % 100 {
         50 => "found",
         25 | 75 => "failed",

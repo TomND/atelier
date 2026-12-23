@@ -14,8 +14,7 @@ use crate::{Folders, Keeps, MB, Peak, service_of};
 
 /// Short times, so that ten days show the end of both.
 const KEEPS: Keeps = &[("watch", 3, 6), ("todo-bot", 3, 6)];
-/// Loops of one minute. One cleaning takes 50 folders each 5 minutes: with 10
-/// or more loops in this short day it could not keep up.
+/// Loops of one minute: together about 1,000 runs in the hours of a day here.
 const LOOPS: usize = 7;
 /// The computer works so often a day, each time for 20 minutes.
 const ROUNDS: usize = 8;
