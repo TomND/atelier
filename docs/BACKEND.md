@@ -862,6 +862,10 @@ run. A changed file of `rules` without a known writer is a question
 (`AskWhy::File`), once for each content. Another run that names the file is its
 writer only when the look after that run (`looks/<run>.after.json`) has the content
 that is asked about; while that run works, the question waits for it.
+While that run still works, the first one is `RunFact::Waits`: it has ended, no
+time limit counts for it, and it waits until the other run has ended or is two
+minutes over its own limit. When a step is closed before a person judged such a
+change, one alert names the files (`Seen::rule_files`).
 
 **One yes, one start** (`works/engine.rs::Starts.spent`): each yes has an identity
 (key and revision of its question, and how often it certainly did not start, or
