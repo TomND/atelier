@@ -550,9 +550,10 @@ impl<'a> Before<'a> {
 }
 
 /// The needs that do not hold an item although they are open: the work is
-/// over, and only its pull request is open. The step that merges it can start,
-/// and so can a step that each such merge comes after: nobody waits for a
-/// merge that can only come after itself. All others wait for the merged code.
+/// over, and only its pull request is open. The step that merges it can start.
+/// When each such merge comes after other steps that need the same work, those
+/// steps can start too: nobody waits for a merge that can only come after
+/// such a wait. All others wait for the merged code.
 /// `works`: items with a run.
 pub fn before_merge(items: &[WorkItem], recs: &BTreeMap<String, ItemRec>, works: &BTreeSet<String>) -> BTreeSet<(String, String)> {
     let over = |item: &&WorkItem| {
@@ -568,9 +569,16 @@ pub fn before_merge(items: &[WorkItem], recs: &BTreeMap<String, ItemRec>, works:
     let mut passes = BTreeSet::new();
     for pull in done {
         let merges = before.merges(recs, pull);
-        let first = merges.iter().map(|m| before.all(m, &pull.id)).reduce(|a, b| a.intersection(&b).copied().collect()).unwrap_or_default();
-        let of = before.of.iter().filter(|(id, needs)| needs.contains(&pull.id.as_str()) && (merges.contains(id) || first.contains(*id)));
-        passes.extend(of.map(|(id, _)| ((*id).to_owned(), pull.id.clone())));
+        let need: Vec<&str> = before.of.iter().filter(|(_, needs)| needs.contains(&pull.id.as_str())).map(|(id, _)| *id).collect();
+        // What waits for this one, and must be done before the merge `m`.
+        let first: Vec<Vec<&str>> = merges.iter().map(|m| {
+            let all = before.all(m, &pull.id);
+            need.iter().copied().filter(|id| id != m && all.contains(id) && !before.items[id].in_review).collect()
+        }).collect();
+        // One merge that waits for none of them is enough: it comes first.
+        let stacked = first.iter().all(|before| !before.is_empty());
+        let of = need.iter().filter(|id| merges.contains(id) || stacked && first.iter().any(|before| before.contains(id)));
+        passes.extend(of.map(|id| ((*id).to_owned(), pull.id.clone())));
     }
     passes
 }
@@ -1107,6 +1115,12 @@ roles: { merge: release }
         // One merge can come first: B waits for it, and each merge can start.
         let two = [in_review("A"), step("B").needs("A", open), merge("M").needs("A", open), merge("N").needs("A", open).needs("B", open)];
         assert_eq!(passing(&two, &none, &[]), ["M<A", "N<A"]);
+        // Two plans that each begin from A, with a merge at their ends: neither
+        // merge can come first, so both plans go on.
+        let plans = |b: WorkItem| [in_review("A"), b.needs("A", open), step("C").needs("A", open), merge("M").needs("B", open), merge("N").needs("C", open), step("D").needs("A", open)];
+        assert_eq!(passing(&plans(step("B")), &none, &[]), ["B<A", "C<A"]);
+        // One of them is finished: its merge comes first.
+        assert_eq!(passing(&plans(in_review("B")), &none, &[]), ["M<B"]);
         // Work after that merge, with a merge of its own.
         let later = [in_review("A"), merge("M").needs("A", open), step("X").needs("M", open).needs("A", open), merge("N").needs("X", open)];
         assert_eq!(passing(&later, &none, &[]), ["M<A"]);
