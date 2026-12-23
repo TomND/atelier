@@ -245,7 +245,7 @@ impl Asks {
         }
         let answer = AskAnswer { choice, text: super::cut(note, 2_000), by: by.label(), at_ms: now_ms, taken: false };
         ask.answer = Some(answer.clone());
-        let key = (ask.by == KEEPER).then(|| ask.new.key.clone()).unwrap_or_default();
+        let key = if ask.by == KEEPER { ask.new.key.clone() } else { String::new() };
         self.cleared(&key, choice, note, now_ms);
         self.prune();
         Ok(answer)
