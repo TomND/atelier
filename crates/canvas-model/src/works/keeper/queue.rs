@@ -95,6 +95,8 @@ data! {
         pub verdict: Option<Judged>,
         /// What its action works on, when somebody can say it.
         pub thing: Thing,
+        /// How its pull requests are at the forge.
+        pub forge: super::lanes::PullIs,
         /// A run or a session of an agent added it, or a step above it: nobody
         /// said what it does, so its words can ask before it starts.
         pub by_agent: bool,
@@ -235,6 +237,8 @@ data! {
         /// Active time when it was ready for its standing approval, but the
         /// check of that had not passed ([`super::starts::LATE_CHECK_MS`]).
         pub check_since: Option<u64>,
+        /// Which end of its pull request by hand a person was asked about.
+        pub hand_told: String,
         /// Every proof that it gave.
         pub proofs: Vec<Proof>,
         /// Active time when its worker was asked for what the report did not

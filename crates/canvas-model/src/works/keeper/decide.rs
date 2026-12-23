@@ -33,6 +33,7 @@ const KILL_LATE_MS: u64 = 10 * MIN;
 const UNKNOWN_MS: u64 = 5 * MIN;
 /// Less processor time than this is no progress.
 const CPU_MS: u64 = 500;
+const CPU_WINDOW_MS: u64 = 2 * MIN;
 /// The time in which failures of different items are a storm.
 const STORM_MS: u64 = 15 * MIN;
 const REPEAT_MS: u64 = 4 * HOUR;
@@ -157,6 +158,7 @@ impl<'a> Core<'a> {
         self.lost_runs();
         self.things();
         self.checks_passed();
+        self.by_hand();
         self.storm();
         for (id, why) in &self.f.helpers {
             self.alert(&format!("helper:{id}"), AlertKind::Wrong, why.clone());
@@ -695,7 +697,7 @@ impl<'a> Core<'a> {
 
     fn beat(&mut self, id: &str, beat: &Beat) {
         self.ran(id);
-        let (now, facts) = (self.now, self.f);
+        let (now, wall, facts) = (self.now, self.c.wall_ms, self.f);
         let Some(run) = self.s.runs.get_mut(id) else { return };
         let limit = if matches!(run.role, Role::Maker | Role::Checker) { facts.file.repeat_limit(&run.stage) } else { 0 };
         let first = run.same_since.take().filter(|(times, _)| *times <= beat.repeats);
@@ -707,13 +709,22 @@ impl<'a> Core<'a> {
                 run.same = super::cut(if beat.same.is_empty() { "…" } else { &beat.same }, 150);
             }
         }
-        // Small steps add up: the last counted beat stays until then.
-        if beat.bytes > run.beat.bytes || beat.cpu_ms >= run.beat.cpu_ms + CPU_MS || beat.helpers >= run.beat.helpers + CPU_MS {
-            (run.beat, run.beat_active_ms) = (beat.clone(), now);
-        } else if beat.cpu_ms < run.beat.cpu_ms || beat.helpers < run.beat.helpers {
-            // A helper ended: its time is no longer in the sum.
-            run.beat = beat.clone();
+        // An idle program uses a little processor time too, so only a rate says
+        // that it works. (A helper that ended is no longer in the sum, and a
+        // sleep of the computer or a stop of the service says nothing: then a
+        // new window begins.)
+        let cpu = beat.cpu_ms + beat.helpers;
+        let (from, since, clock) = *run.cpu_from.get_or_insert((cpu, now, wall));
+        let window = now.saturating_sub(since);
+        let gap = wall.abs_diff(clock) > window + MIN;
+        let works = !gap && cpu.saturating_sub(from) >= (CPU_MS * window / CPU_WINDOW_MS).max(CPU_MS);
+        if works || gap || cpu < from || window >= CPU_WINDOW_MS {
+            run.cpu_from = Some((cpu, now, wall));
         }
+        if works || beat.bytes > run.beat.bytes {
+            run.beat_active_ms = now;
+        }
+        run.beat = Beat { bytes: beat.bytes.max(run.beat.bytes), ..beat.clone() };
     }
 
     /// Many different failures in a short time are one trouble.
