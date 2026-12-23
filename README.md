@@ -523,10 +523,12 @@ behaviour, shortcuts, and agent-specific details.
 | Tasks: People, Agents, Intake, Sources | the tab bar | `1` `2` `3` `4` |
 | People: accept as done · not right · new request · new goal · move a goal | the details' buttons | `A` · `X` · `N` · `G` · Shift+↑/↓ |
 | Intake: accept · not now · merge · decline | the details' buttons | `A` · `L` · `M` · `D` |
+| Intake: accept or decline all that show (asks first) | **Accept these N…** · **Decline these N…** | `T` · `X` |
 | New todo · accept / decline · edit body · rename · cancel | right-click a card; the details' buttons | `N` · `A` / `D` · `E` · `R` · Del (asks) |
 | Move a todo (status, swimlane, board, order) | drag the card | arrows select, Enter details, Space peeks |
 | Todo canvas: pan, zoom, every board | drag the background, wheel; Alt+wheel; corner **− + Fit** | Ctrl+arrows; `+` `-`; `F` |
 | Factory: next question · answer · Good / Not right · calm or working view · tell the factory | the buttons on the page | `N` · `1`-`4` · `G` / `B` · `V` · `/` |
+| Factory: filter the queue or the finished results | **Filter** | `F` |
 | Help | toolbar `?` | `?` |
 
 While a terminal has focus, every key goes to Copilot (including Ctrl+G,
@@ -883,7 +885,7 @@ and remote client shows the same list.
 ```text
 atelier pr track URL [--session NAME|ID] [--title TEXT]   hand a pull request off (this session's,
                                                                or --session: you and canvas-wide agents)
-atelier pr untrack URL                                  stop tracking (owner, agents, you)
+atelier pr untrack URL                                  stop tracking (the owner or an agent; you: in the panel)
 atelier pr check [URL]                                  check now
 atelier pr dispatch URL --key KEY [--event TYPE] TEXT   a follow-up for the owner (PR coordinators, you)
 atelier pr list [--format json]                          tracked pull requests and their follow-ups
@@ -892,7 +894,9 @@ atelier pr list [--format json]                          tracked pull requests a
 Each command checks its input, hands the request to the service through
 the bus inbox and waits for its answer while the service runs (with no
 service it says the request waits: a dispatch is then *intended*, not
-queued).
+queued). A command that names no session can be any program, so it is never
+you: its follow-up says "a program on this computer", and it cannot untrack,
+dismiss, retry or reassign. You do that in the panel.
 
 ## Review follow-ups
 
@@ -953,13 +957,15 @@ message, sent, needs you, a request queued and delivered or blocked, a
 request needing clarification, a failed check. The records live on the
 service's machine in `<home>/canvas-agents/<canvas id>/reviews/book.json`
 (the service is their only writer), so they survive restarts and every
-window and remote client shows the same panel.
+window and remote client shows the same panel. Only you, in a window, approve or
+dismiss a message to another person. `message`, `checked` and `request` work only in
+the agent's own session, `done` in any session, `handoff` and `list` everywhere.
 
 ```text
 atelier review handoff --pr URL --author NAME [--author-id ID] --results FILE|- [--notes FILE]
                [--outcome approved|changes-requested|commented] [--link TITLE=URL]… [--session NAME|ID]
 atelier review message REVIEW --draft FILE|- | --sent --conversation ID [--recipient NAME]
-               | --needs-you WHY | --failed WHY                              (the follow-up agent, you)
+               | --needs-you WHY | --failed WHY                              (the follow-up agent)
 atelier review checked [--conversation ID] [--mark TOKEN] [--failed WHY]
 atelier review request --conversation ID --message-id ID --kind re-review|another-review|follow-up --text TEXT [--pr URL]
 atelier review done REQUEST · review list [--format json]
@@ -1163,11 +1169,18 @@ get the book with the service's bus snapshot.
   This is also so for an automation (`AUTOMATION_NAME`), for a change that links
   another board to that group, and for a todo above or below one of those boards.
   What was open before the factory was connected stays as it is.
+  A todo that a command made on another board, or that an agent moves or links to a
+  board of a factory, is there also only a proposal. *Accept as mine* in its details
+  makes it yours. An agent cannot link a board to a group with a factory.
 
   On other boards `--as-me` is a declaration, not a lock: it says in the log that a person is
   at the keyboard. A command from a session or an automation is refused with
   it. A proof is any `KIND:TARGET` (`pr`, `test`, `report`, `file`, `link`);
   Atelier checks files and pull requests itself and says so.
+- **Many proposals at once**: in *Intake*, *Accept these N…* (`T`) and *Decline these
+  N…* (`X`) answer all proposals that the filter shows, at most 500. One question comes
+  first, with the number, the first three titles and *Cancel* selected. Each todo has
+  its own line in its history. Work that needs a *Start this?* still asks for it.
 - **Steps in review** wait for a pull request. A step without one is not
   submitted: `todo done ID --proof …` closes it. Steps that wait for nobody
   (no pull request, or one closed without a merge) are in one list: *Show* in
@@ -1207,7 +1220,9 @@ get the book with the service's bus snapshot.
   progress or in review to done, as the bot "pull request merged"; a request
   goes to In review with it, for you. With another pull request that is not
   merged the todo waits for that one too. A merge you judged already ("not
-  right", reopened) never closes the todo again. For steps in review the service also
+  right", reopened) never closes the todo again. On a board of a factory only a
+  merge that Atelier read at GitHub or Azure DevOps itself counts, not the word of a
+  session or of a window. For steps in review the service also
   asks about their pull requests by itself, a few at a time.
 - **Events**: applied changes send `todo.created`, `todo.proposed`,
   `todo.accepted`, `todo.status` (`from`, `to`; also releases, cancels,
@@ -1448,7 +1463,7 @@ stop` it does not.
 ### The page and the file
 
 - **The page** has a calm view (a few lines) and a working view (`V`). The
-  sidebar has its other screens: the open round, *Needs you*, *Goals*, *Loops*,
+  sidebar has its other screens: the open round, *Needs you*, *Queue*, *Goals*, *Loops*,
   *Rules & skills*, *Outbox* and *Health*. Each state has a sign or a word, never
   only a colour. A group with no factory has the page too, made from its
   sessions, passive agents and automations.
@@ -1466,6 +1481,26 @@ stop` it does not.
   that can only read answers a question; the answer comes to its line and into the
   Outbox. A rule is written, word for word and with the date, at the end of the
   first file in `rules:`.
+- **You work along** (live mode): *Do it now* starts it. For 45 minutes long work
+  waits, and your steps get one place more. *Health › I am away: end this now* ends it
+  before its time.
+- **The queue** (*Queue*) shows what is on hold, by reason, and what waits, in its
+  order. Send todos to the front or to the back, hold them for a time or until you
+  release them, and release them. This works for one todo, or for all that the filter
+  (`F`) shows, after one question. They do not start all at once.
+- **Budget** (*Health*): each agent program is *normal*, *slow*, *turbo* (all that is
+  left) or *on hold*, for a time, until its limit starts again, or until you change it.
+  Work that runs goes on.
+- **One at a time** (*Health*): a program, a device or a folder that only one can use
+  at once. *Take it for yourself* makes the agents wait until you give it back or the
+  time is over. An agent that has it now keeps it to the end of its run.
+- **Standing approval**: *Allow this without asking?* shows exactly what is allowed.
+  You choose how long and how often in 24 hours (1 to 50; 10 is chosen first). *Health ›
+  May do without asking* shows how often it was used, with *Change it* and *End it*.
+  After two equal yeses to one merge or push, the next question offers it.
+- **Disconnect** (*Health › Disconnect this factory*) takes a group off again. Agents
+  must stop first. Nothing starts there any more; the todos, the notes, the history and
+  the file stay. To connect it again, approve its file.
 - **An example**: the page of a group with a folder and no factory
   offers three (*Software*, *Todo bot*, *Notes digest*;
   [examples/factories](examples/factories)). A press and a yes copy its files
@@ -1474,13 +1509,18 @@ stop` it does not.
   its factory: requests and steps are kept there.
 - **Only you decide.** Atelier refuses an answer, an approval or a todo's
   verdict that comes from a program an agent started, also when an agent opened
-  a whole Atelier window: open Atelier yourself. Over `--remote loopback`
-  Atelier cannot see which program asks, so there you can look, tell, pause and
-  stop, but approve and answer in a window on the computer itself or on a device
-  that you paired. This guards against mistakes; it is not a wall against a
-  hostile program. A program that detaches itself from the agent that started it
-  looks like you, and so does one that uses the secret of a paired device.
-  Atelier's log says which program or device did each thing.
+  a whole Atelier window: open Atelier yourself. This guards against mistakes; it is
+  not a wall against a hostile program. A program that detaches itself from the agent
+  that started it looks like you, and so does one that uses the secret of a paired
+  device. Atelier's log says which program or device did each thing.
+- **Decide from another device**:
+
+  | From | What you can do | Set up once |
+  |---|---|---|
+  | A window or the TUI on a paired computer | everything | `atelier remote pair`, then `atelier remote add` ([Remote mode](#remote-mode)) |
+  | `atelier --tui` over SSH on the computer of the service | everything | SSH |
+  | The iPhone app | accept and decline proposals and accept finished todos; it has no Factory page | `atelier remote pair --qr` |
+  | `--remote loopback` with the common token | look, tell, hold, pause and stop | nothing: Atelier cannot see which program asks, so the page says where to decide |
 - **`.canvas/factory.yaml`** in the group's folder describes a factory. It can
   start programs, so nothing in it runs until you approve its programs, folders
   and controls on the page.
@@ -1531,6 +1571,14 @@ stop` it does not.
   second message: the window shows the new state.
 - **Archive**: a step that nobody touched for `limits: { archive_days: 14 }` days
   (default 14) goes to the archive. It stays in search.
+- **The order of the work** (all of it optional): `fast: { stage: build, limit: 30m }`
+  starts a small *Do it now* at once, without a plan. `mix: { repair: 0.3, feature: 0.7 }`
+  shares the starts between kinds of work. `limits: { waiting_checks: 8 }` starts no new
+  work while more finished steps than that wait for their check. `limits: { put_back: 3 }`
+  says how often in a row a worker may put its step off.
+- **Work without an agent**: a stage with `commands: [[cargo, test]]` in place of an agent
+  runs programs that you approve, in order, up to the first that fails.
+  `checklist: ai-docs/TODO.md` makes each open line of that file a step, one time.
 - **Shared folders**: `folders: [{ path: ../notes, shared: true }]` (or `path: .`)
   marks a folder where others write, too. There a change counts for a run only
   when its report names the file, or the transcript of its Claude session shows
@@ -1572,6 +1620,7 @@ atelier factory preview [DIR] [--screen S] [--working] [--size 120x40]     the p
 atelier factory status [--format json]                  every connected factory and what is wrong
 atelier factory request TEXT                            a new request; you accept it in Tasks › Intake
 atelier factory pause | stop                            pause: runs finish; stop: runs end too
+atelier factory hold TODO WHY                           this todo does not start; you release it on the page
 atelier factory stop --emergency [FACTORY]              ends every worker now, also with no service
 atelier factory export FILE                             gives the factory to another engine (this one starts nothing more)
 atelier factory replay FILE [SECONDS]                   decides again on a record (docs/FACTORY-RECORD.md)
@@ -1583,13 +1632,11 @@ emergency stop need no service.
 
 ### What it does not do yet
 
-- The *Question* and the *Rule* of the last line become a request like a *Task*. The
-  agents do not see which word you chose, so say it in the text.
-- No window has a button to disconnect a factory, to change its budget mode, to take a
-  shared resource for yourself, or to release a step that `atelier factory hold` holds.
-- `brief: send:` and `limits: archive_days:` are read and do nothing. The brief comes to
-  the Reports inbox, and a step goes to the archive after 14 days.
-- The iPhone app has no Factory page.
+- The iPhone app has no Factory page. There you cannot answer *Start this?*, say *Not
+  right* or release what is on hold.
+- Atelier believes the session id that a command names, and `accept: at-once` in a
+  factory's file believes the account that a program names.
+<!-- Open: `helpers` and `repeat_limit` come here when they are built. -->
 - "Merge when the checks pass" knows only pull requests on GitHub.
 - On Windows and macOS, a run whose helper program was named before the computer's clock
   was set back can lose that helper: it is refused, not counted as a sign of life.
