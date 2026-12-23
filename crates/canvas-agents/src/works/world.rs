@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 use canvas_model::todos::{Actor, ActorKind, Ctx, Level, NewTodo, TodoBook, TodoEvent, TodoOp, Via};
 use canvas_model::works::keeper::asks::{Asks, LIST_LINES};
 use canvas_model::works::keeper::budget::Sample;
+use canvas_model::works::keeper::checklist::{self, CheckLine};
 use canvas_model::works::keeper::lanes::Seen;
 use canvas_model::works::keeper::resources::ResourceFact;
 use canvas_model::works::keeper::spec::{AlertKind, EngineFile, MAX_STARTS, Program, Watch};
@@ -50,6 +51,8 @@ const LOOK_STAYS: Duration = Duration::from_secs(10 * 60);
 const MAX_APPLIED: usize = 500;
 /// The largest named file that is hashed.
 const MAX_HASHED: u64 = 64 << 20;
+/// Of a checklist; a larger one is not read.
+const MAX_LIST: u64 = 1 << 20;
 const SLOW_EVERY: Duration = Duration::from_secs(10);
 const METER_EVERY: Duration = Duration::from_secs(60);
 /// How often the forge is asked, and how old its answer may be.
@@ -406,6 +409,7 @@ impl World {
             waits: now.waits,
             approved: approval.is_some(),
             sessions: self.conversations(state),
+            checklist: now.file.more.checklist.as_ref().and_then(|path| self.checklist(path)),
             seen,
             guards: slow.guards.clone(),
             resources: self.resources(&now.file, &slow.resources),
@@ -702,6 +706,14 @@ impl World {
         let hashes = hashes(&self.folder, &names)?;
         *known = Some((Instant::now(), names, hashes.clone()));
         Ok(hashes)
+    }
+
+    /// The lines of the checklist. One that nobody can read is no empty one.
+    fn checklist(&self, path: &str) -> Option<Vec<CheckLine>> {
+        let path = self.folder.join(file::inside(path).ok()?);
+        let (group, real) = (std::fs::canonicalize(&self.folder).ok()?, std::fs::canonicalize(path).ok()?);
+        let small = real.starts_with(&group) && std::fs::metadata(&real).is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_LIST);
+        small.then(|| std::fs::read(&real).ok()).flatten().map(|text| checklist::read(&String::from_utf8_lossy(&text)))
     }
 
     fn conversations(&self, state: &KeeperState) -> BTreeMap<String, String> {

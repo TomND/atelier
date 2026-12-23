@@ -50,6 +50,11 @@ data! {
         pub at_once: BTreeMap<String, Vec<String>>,
         /// `None`: small requests go the way of the others.
         pub fast: Option<FastSpec>,
+        /// Kind of work → its share of the starts ([`super::mix`]).
+        pub mix: BTreeMap<String, f32>,
+        /// A list of the project whose open lines become steps
+        /// ([`super::checklist`]).
+        pub checklist: Option<String>,
     }
 
     /// Small requests of the owner start a worker at once ([`super::fast`]).
@@ -107,6 +112,9 @@ data! {
         pub limit_ms: u64,
         pub model: Option<String>,
         pub effort: Option<String>,
+        /// Programs that run one after the other, in place of an agent. The
+        /// limit of the run is for all of them.
+        pub commands: Vec<Program>,
     }
 
     pub struct LoopMore {
@@ -248,11 +256,13 @@ pub struct MoreLimits {
     pub long_wait_ms: u64,
     /// Different items that fail in a short time pause the factory.
     pub storm: u32,
+    /// More steps than this that wait for their check hold new work.
+    pub waiting_checks: Option<u32>,
 }
 
 impl Default for MoreLimits {
     fn default() -> Self {
-        MoreLimits { long_wait_ms: 24 * HOUR, storm: 4 }
+        MoreLimits { long_wait_ms: 24 * HOUR, storm: 4, waiting_checks: None }
     }
 }
 
@@ -282,6 +292,11 @@ fn or(value: u64, other: u64) -> u64 {
 impl EngineFile {
     pub fn stage(&self, id: &str) -> Option<&crate::works::StageSpec> {
         self.base.stages.iter().find(|s| s.id == id)
+    }
+
+    /// Programs do the work of this stage, and no agent.
+    pub fn runs_commands(&self, stage: &str) -> bool {
+        self.more.stages.get(stage).is_some_and(|s| !s.commands.is_empty())
     }
 
     /// The stage of this id, when it makes something (and checks nothing).

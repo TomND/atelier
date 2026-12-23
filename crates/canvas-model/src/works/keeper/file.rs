@@ -16,6 +16,7 @@ use super::{HOUR, LOOP_LIMIT_MS, MIN, PLANNER_LIMIT_MS, QUIET_MS, RUN_LIMIT_MS, 
 pub const MAX_BYTES: usize = 256 * 1024;
 pub const MAX_LOOPS: usize = 199;
 pub const MAX_STAGES: usize = 29;
+pub const MAX_COMMANDS: usize = 20;
 /// How long a small program (a check, a meter, an alert) may take when the file does not say it.
 const SMALL_LIMIT_MS: u64 = 30 * SECOND;
 
@@ -306,7 +307,7 @@ pub fn parse(text: &str) -> Parsed {
     }
     let mut r = Reader::default();
     let mut top = r.block(Some(root), "the file");
-    for key in ["guards", "limits", "budget", "never_stop", "emergency", "live", "fast"] {
+    for key in ["guards", "limits", "budget", "never_stop", "emergency", "live", "fast", "mix"] {
         r.not_empty(&top, key);
     }
     for (key, most) in [("loops", MAX_LOOPS), ("stages", MAX_STAGES), ("agents", 100), ("resources", 100), ("pools", 100), ("tiles", 100), ("controls", 100), ("alerts", 100)] {
@@ -388,6 +389,9 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
     more.live = LiveSpec { for_ms: r.time(&mut live, "for").unwrap_or(45 * MIN), extra: r.count(&mut live, "extra", 0, 8).unwrap_or(1) };
     r.end(live, "`live`");
     fast(r, top, &base, &mut more);
+    mix(r, top, &mut more);
+    r.not_empty(top, "checklist");
+    more.checklist = r.path(top, "checklist");
 
     let node = top.take("limits");
     let mut limits = r.block(node, "`limits`");
@@ -399,7 +403,7 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
         tries: r.count(&mut limits, "tries", 1, 20).unwrap_or(d.tries),
     };
     let d = MoreLimits::default();
-    more.limits = MoreLimits { long_wait_ms: r.time(&mut limits, "long_wait").unwrap_or(d.long_wait_ms), storm: r.count(&mut limits, "storm", 2, 100).unwrap_or(d.storm) };
+    more.limits = MoreLimits { long_wait_ms: r.time(&mut limits, "long_wait").unwrap_or(d.long_wait_ms), storm: r.count(&mut limits, "storm", 2, 100).unwrap_or(d.storm), waiting_checks: r.count(&mut limits, "waiting_checks", 1, 1_000) };
     let d = StartLimits::default();
     more.starts = StartLimits {
         per_hour: r.count(&mut limits, "starts_per_hour", 1, MAX_STARTS.per_hour).unwrap_or(d.per_hour),
@@ -559,10 +563,10 @@ fn fast(r: &mut Reader, top: &mut Block, base: &FactoryFile, more: &mut EngineSp
     let Some(node) = top.take("fast") else { return };
     let line = node.line;
     let mut block = r.block(Some(node), "`fast`");
-    let makes: Vec<&StageSpec> = base.stages.iter().filter(|s| s.checks.is_none()).collect();
+    let makes: Vec<&StageSpec> = base.stages.iter().filter(|s| s.checks.is_none() && !s.agent.is_empty()).collect();
     let stage = match r.value_at(&mut block, "stage") {
         Some((line, stage)) if !makes.iter().any(|s| s.id == stage) => {
-            r.error(line, format!("`stage` of `fast` must be a stage that makes something, not `{}`", cut(&stage, 40)));
+            r.error(line, format!("`stage` of `fast` must be a stage where an agent makes something, not `{}`", cut(&stage, 40)));
             stage
         }
         Some((_, stage)) => stage,
@@ -573,6 +577,38 @@ fn fast(r: &mut Reader, top: &mut Block, base: &FactoryFile, more: &mut EngineSp
     }
     more.fast = Some(FastSpec { stage, limit_ms: r.time(&mut block, "limit").unwrap_or(30 * MIN), target_ms: r.time(&mut block, "target").unwrap_or(20 * MIN) });
     r.end(block, "`fast`");
+}
+
+/// `commands: [[exe, arg], …]` of a stage. `None`: there is no such key.
+fn commands(r: &mut Reader, block: &mut Block) -> Option<Vec<Program>> {
+    r.not_empty(block, "commands");
+    let node = block.take("commands")?;
+    let line = node.line;
+    let Value::List(items) = node.value else {
+        r.error(line, "`commands` must be a list of commands, each a list: the program and its arguments");
+        return Some(Vec::new());
+    };
+    if items.is_empty() || items.len() > MAX_COMMANDS {
+        r.error(line, format!("`commands` must have 1 to {MAX_COMMANDS} commands"));
+    }
+    Some(items.into_iter().filter_map(|node| r.command(node, "commands")).map(|program| Program { program, limit_ms: 0 }).collect())
+}
+
+/// `mix: { repair: 0.3, feature: 0.7 }`: shares of the starts by kind.
+fn mix(r: &mut Reader, top: &mut Block, more: &mut EngineSpec) {
+    let Some(node) = top.take("mix") else { return };
+    let line = node.line;
+    let mut block = r.block(Some(node), "`mix`");
+    let kinds: Vec<String> = block.entries.iter().map(|(kind, ..)| kind.clone()).collect();
+    for kind in kinds {
+        if let Some(share) = r.number(&mut block, &kind, 0.0, 1.0) {
+            more.mix.insert(kind, share as f32);
+        }
+    }
+    let all: f32 = more.mix.values().sum();
+    if all > 1.001 {
+        r.error(line, format!("the shares of `mix` are {all:.2} together: at most 1"));
+    }
 }
 
 fn planner(r: &mut Reader, top: &mut Block, base: &FactoryFile, more: &mut EngineSpec, first: Option<&str>) {
@@ -692,18 +728,29 @@ fn stages(r: &mut Reader, top: &mut Block, base: &mut FactoryFile, more: &mut En
         let mut block = r.block(Some(node), "a stage");
         let Some(id) = r.id(&mut block, &mut seen) else { continue };
         let name = r.text(&mut block, "name").unwrap_or_else(|| id.clone());
-        let Some((line, agent)) = r.text_at(&mut block, "agent") else {
-            r.error(block.line, format!("the stage `{id}` has no `agent`"));
-            continue;
+        let commands = commands(r, &mut block);
+        let agent = match r.text_at(&mut block, "agent") {
+            Some((line, _)) if commands.is_some() => {
+                r.error(line, format!("the stage `{id}` has `agent` and `commands`: only one of them can do its work"));
+                continue;
+            }
+            Some((line, agent)) => {
+                r.exists(line, "agent", &agent, base.agents.keys());
+                agent
+            }
+            None if commands.is_some() => String::new(),
+            None => {
+                r.error(block.line, format!("the stage `{id}` has no `agent`"));
+                continue;
+            }
         };
-        r.exists(line, "agent", &agent, base.agents.keys());
         let checked = r.text_at(&mut block, "checks");
         if let Some((line, stage)) = &checked {
             checks.push((*line, id.clone(), stage.clone()));
         }
         let without_place = block.entries.iter().any(|(key, ..)| key == "places") && !r.flag(&mut block, "places");
         let node = block.take("check");
-        let mut extra = StageMore { prompt: r.path(&mut block, "prompt"), check: r.program(node, "`check`"), uses: uses(r, &mut block, more), long: r.flag(&mut block, "long"), without_place, limit_ms: r.time(&mut block, "run_limit").unwrap_or(RUN_LIMIT_MS), model: None, effort: None };
+        let mut extra = StageMore { prompt: r.path(&mut block, "prompt"), check: r.program(node, "`check`"), uses: uses(r, &mut block, more), long: r.flag(&mut block, "long"), without_place, limit_ms: r.time(&mut block, "run_limit").unwrap_or(RUN_LIMIT_MS), model: None, effort: None, commands: commands.unwrap_or_default() };
         let lists = more.agents.get(&agent).cloned().unwrap_or_default();
         if let Some((line, model)) = r.text_at(&mut block, "model") {
             r.one_of(line, "model", &model, &lists.models, &agent);
@@ -979,6 +1026,31 @@ pub(crate) mod tests {
             assert_eq!(wrong(&format!("{stages}fast: {bad}\n")), [6], "{bad}");
         }
         assert_eq!(parse(&format!("{AGENT}{stages}")).file.unwrap().more.fast, None);
+    }
+
+    #[test]
+    fn shares_over_1_are_an_error_with_a_line() {
+        let more = |text: &str| parse(&format!("{AGENT}{text}\n")).file.map(|f| f.more);
+        let good = more("mix: { repair: 0.3, feature: 0.7 }").unwrap();
+        assert_eq!(good.mix.into_iter().collect::<Vec<_>>(), [("feature".to_owned(), 0.7), ("repair".to_owned(), 0.3)]);
+        assert_eq!(wrong("mix: { repair: 0.5, feature: 0.6 }\n"), [3]);
+        assert_eq!(wrong("mix:\n  repair: 0.5\n  feature: much\n"), [5]);
+        assert_eq!(wrong("mix:\n"), [3]);
+        assert_eq!(more("limits: { waiting_checks: 8 }").unwrap().limits.waiting_checks, Some(8));
+        assert_eq!(more("limits: { tries: 3 }").unwrap().limits.waiting_checks, None);
+    }
+
+    #[test]
+    fn a_stage_has_an_agent_or_commands() {
+        let stage = |more: &str| format!("stages:\n  - {{ id: a, agent: w }}\n  - {{ id: b, checks: a, {more} }}\n");
+        let file = parse(&format!("{AGENT}{}checklist: ai-docs/TODO.md\n", stage("commands: [[cargo, test], [python, tools/look.py, \"{run}\"]]"))).file.unwrap();
+        assert_eq!(file.more.stages["b"].commands.iter().map(|c| c.program.len()).collect::<Vec<_>>(), [2, 3]);
+        assert!(file.runs_commands("b") && !file.runs_commands("a") && file.stage("b").unwrap().agent.is_empty());
+        assert_eq!(file.more.checklist.as_deref(), Some("ai-docs/TODO.md"));
+        for bad in ["agent: w, commands: [[x]]", "commands: []", "commands: x", "commands: [[]]", "commands: ", "name: b"] {
+            assert!(wrong(&stage(bad)).contains(&5), "{bad}: {:?}", wrong(&stage(bad)));
+        }
+        assert_eq!(wrong("checklist: ../x.md\n"), [3]);
     }
 
     #[test]

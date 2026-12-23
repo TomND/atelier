@@ -34,7 +34,7 @@ pub fn is_step(item: &WorkItem) -> bool {
 
 /// The words speak of something that can need a yes, or of a picture. Whoever
 /// plans it says what it does; that costs only time.
-fn careful(text: &str) -> bool {
+pub(super) fn careful(text: &str) -> bool {
     const BEGIN: [&str; 21] = ["publish", "releas", "deploy", "upload", "merg", "delet", "remov", "eras", "wip", "purchas", "pay", "invoic", "licen", "permission", "password", "credential", "secret", "token", "revert", "rollback", "uninstall"];
     const WHOLE: [&str; 25] = ["push", "send", "post", "tweet", "mail", "email", "drop", "reset", "clean", "buy", "order", "money", "price", "cost", "rights", "access", "admin", "rule", "rules", "policy", "invite", "share", "account", "sign", "format"];
     const PICTURE: [&str; 9] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "screenshot", "attached"];
@@ -177,7 +177,8 @@ mod tests {
         let run = s.start();
         assert_eq!((run.role, run.stage.as_str(), run.limit_ms), (Role::Maker, "build", 30 * MIN), "no Planner before it");
         let step = run.item.clone().unwrap();
-        assert_eq!((s.item(&step).title.as_str(), s.item(&step).parent.as_deref()), ("Make the brush round", Some("R")));
+        let made = s.item(&step).clone();
+        assert_eq!((made.title.as_str(), made.parent.as_deref()), ("Make the brush round", Some("R")));
         // It fails: the usual way, and never the fast way again.
         s.end(&run.id, Outcome::Failed("tests".into()), None);
         s.tick();

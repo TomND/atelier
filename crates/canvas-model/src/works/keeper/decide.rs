@@ -146,6 +146,7 @@ impl<'a> Core<'a> {
         self.late_words();
         self.due_loops();
         self.fast_lane();
+        self.checklist();
         self.plan_reasons();
         if start {
             self.start_loops();

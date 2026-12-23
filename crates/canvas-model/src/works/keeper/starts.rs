@@ -77,7 +77,8 @@ impl Core<'_> {
     /// counts them as others.
     fn without_place(&self, program: &str, stage: &str) -> bool {
         let slow = || self.s.budgets.get(program).is_some_and(|b| b.mode(&self.file().base.budget, self.c) == BudgetMode::Slow);
-        self.file().more.stages.get(stage).is_some_and(|s| s.without_place) && !slow()
+        // (Programs of the project use no budget at all.)
+        program.is_empty() || self.file().more.stages.get(stage).is_some_and(|s| s.without_place) && !slow()
     }
 
     /// The places of a program, for one kind of work.
@@ -129,7 +130,7 @@ impl Core<'_> {
     pub fn plans_rest(&self) -> bool {
         let file = self.file();
         let planner = file.planner_agent().and_then(|a| file.program_of(a)).is_some_and(|p| self.rests(p));
-        planner || (!file.base.stages.is_empty() && file.base.stages.iter().all(|s| file.program_of(&s.agent).is_some_and(|p| self.rests(p))))
+        planner || (!file.base.stages.is_empty() && file.base.stages.iter().any(|s| !s.agent.is_empty()) && file.base.stages.iter().filter(|s| !s.agent.is_empty()).all(|s| file.program_of(&s.agent).is_some_and(|p| self.rests(p))))
     }
 
     /// Whether one more run of a program may start; `Err`: why not. `care`:
@@ -407,6 +408,8 @@ impl Core<'_> {
             }
             list.push((item.id.clone(), wait));
         }
+        self.checks_full(&mut list);
+        self.mix(&mut list);
         // A goal's step that waits only for a place.
         let mut goal_ready: BTreeMap<String, bool> = BTreeMap::new();
         // The same for a pool, when nothing but the pool can stop that step.
@@ -478,6 +481,7 @@ impl Core<'_> {
                         *wait = why;
                     } else if start && self.start_item(item, &rec, with, uses.clone(), care, &standing) {
                         *wait = Waits::Running;
+                        self.mixed(item, &rec.stage);
                         findings += u32::from(class == ItemClass::Finding);
                         if !care {
                             let one = used.entry(rec.stage.clone()).or_default();
