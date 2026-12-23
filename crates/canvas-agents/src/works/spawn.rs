@@ -99,6 +99,9 @@ pub struct Claim {
     pub v: u32,
     /// Nobody starts this run any more.
     pub void: bool,
+    /// The service wrote that, because it found nobody who has the run. Files
+    /// can be lost, so this is no proof that nobody had it before.
+    pub late: bool,
     pub pid: u32,
     /// `canvas_sys::process::identity`.
     pub identity: String,
@@ -496,12 +499,17 @@ pub fn void(dir: &Path) -> RunFact {
         Ok(Who::Nobody) => {}
         _ => return look(dir),
     }
-    match claim(dir, &Claim { v: VERSION, void: true, at_ms: super::now_ms(), ..Claim::default() }) {
+    match claim(dir, &Claim { v: VERSION, void: true, late: true, at_ms: super::now_ms(), ..Claim::default() }) {
         Ok(_) => look(dir),
         // Its folder went in this moment.
         Err(e) if e.kind() == io::ErrorKind::NotFound => look(dir),
         Err(e) => RunFact::Unknown(format!("it cannot be made void: {e}")),
     }
+}
+
+/// Whether the runner of a void run said before its start that it must not start.
+pub fn never_began(dir: &Path) -> bool {
+    matches!(read::<Claim>(&dir.join(CLAIM)), Ok(Some(claim)) if claim.void && !claim.late)
 }
 
 /// Ends the runner and everything that it started, and nothing else. A run
@@ -709,6 +717,7 @@ mod tests {
         assert_eq!(look(&dir), RunFact::Unclaimed);
         kill(&dir).unwrap();
         assert_eq!((void(&dir), void(&dir), look(&dir)), (RunFact::Void, RunFact::Void, RunFact::Void));
+        assert!(!never_began(&dir), "the service wrote it, and files can be lost");
         assert!(!claim(&dir, &mine(false)).unwrap());
         assert!(prepare(&dir, &RunSpec::default(), "again").is_err());
         assert_eq!(void(&dir.with_file_name("gone")), RunFact::Void);

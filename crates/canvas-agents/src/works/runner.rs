@@ -80,7 +80,7 @@ pub fn run(dir: &Path, contained: bool) -> i32 {
     let mut tree = Tree::of_this_process(&dir, &spec.never_stop);
     let pid = std::process::id();
     let Some(identity) = process::identity(pid) else { return 4 };
-    let own = Claim { v: spawn::VERSION, void: false, pid, identity, contained, at_ms: super::now_ms() };
+    let own = Claim { v: spawn::VERSION, void: false, late: false, pid, identity, contained, at_ms: super::now_ms() };
     match spawn::claim(&dir, &own) {
         Ok(true) => {}
         Ok(false) => return 0,

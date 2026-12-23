@@ -846,8 +846,9 @@ A run that the state lost comes back when both say the same and it works or left
 report; else a person is asked ("Run this again?"). An entry goes only when
 neither `state.json` nor `state.json.prev`, both read from the disk at that moment,
 has its run or its yes. The state names each run before its start; when its folder
-is gone later, no list proves that it did not start, only a void claim or the memory
-of the service that did not start it. The list has a
+is gone later, no list proves that it did not start, only the void claim that its
+runner made or the memory of the service that did not start it. (`Claim::late`: the
+service made it void when it found nobody who has the run, which proves nothing.) The list has a
 number that grows with each entry, and the state keeps the newest one that it
 knows: a list that is behind it, damaged or gone proves nothing, so each step
 that acts outside asks once. The same after a handover, and for a step that was
