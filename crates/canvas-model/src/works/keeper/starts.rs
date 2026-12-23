@@ -14,7 +14,7 @@ use super::planner::{self, PlanWhy};
 use super::queue::{Chosen, ItemClass, ItemRec, NeedState, QueueView, Waits, WorkItem, bad_need, chosen, circles, helpers, order, resource_wait};
 use super::resources::{self, Free};
 use super::standing::{Standing, StandingAction, covers, reserve};
-use super::state::{AskWhy, LoopDue, Phase, Role, RunRec, Stop, What};
+use super::state::{Engine, AskWhy, LoopDue, Phase, Role, RunRec, Stop, What};
 use super::talk::Again;
 use super::PLANNER_LIMIT_MS;
 
