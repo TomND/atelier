@@ -1580,11 +1580,21 @@ stop` it does not.
   run, answer, time or thing from outside can end that, "What went wrong" says so
   one time after 10 minutes, with the names: "Work stands still, and nothing here ends
   that: …". A pause, a hold and the limit of an account are no such case.
+- **A change that the todo book refuses** (the todo is locked, or the proof is no
+  address): the factory waits 1 minute, then 4, 16 and so on up to 6 hours, and tries
+  at once when the todo changed. "What went wrong" has one line with the reason.
+- **A plan with too many steps** (`planner: { steps: 12 }`): a request that loses a step
+  over the limit, or needs one of those, gets none of its steps, so no work goes on
+  without the step that finishes it. The Planner hears the number and the request at its
+  next call; after three such plans you are asked.
+- **"It was something else"**, or words without a choice, about where a run acted ends an
+  earlier yes to the next start of that step, too: there is a new question.
 - **A late check**: a merge with a standing approval waits for the check that the
   approval names, at most 60 minutes from the moment that the step is ready. Then, or at
   once when the check failed, there is one question that names the check. When the check
   passes while the question is open, the question goes and the approval counts; an answer
-  that you gave before that counts first.
+  that you gave before that counts first. New commits have a new check, and their own 60
+  minutes.
 - **New features**: with `features: round` a finished new feature that you asked
   for yourself is no question at its end, also when it is large. It stands with
   the work to look at as "New, please look", where you can say *Not right*.

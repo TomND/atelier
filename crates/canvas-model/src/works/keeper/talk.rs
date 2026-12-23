@@ -367,6 +367,18 @@ pub fn accept_plan(report: &Report, open: &[WorkItem], file: &EngineFile) -> (Ve
     accept_steps(&report.steps, open, file, true)
 }
 
+/// The parents of which a plan with more than `most` steps loses one, or a step
+/// that needs one of those: it takes none of their steps, because the last
+/// ones are those that finish the work.
+pub fn too_many(steps: &[PlannedStep], most: usize) -> BTreeSet<String> {
+    let mut out: BTreeSet<String> = steps.iter().skip(most).map(|step| step.parent.clone()).collect();
+    let falls = |step: &PlannedStep, out: &BTreeSet<String>| step.needs.iter().filter_map(|need| steps.get(need.strip_prefix('#')?.parse::<usize>().ok()?.checked_sub(1)?)).any(|need| out.contains(&need.parent));
+    while let Some(step) = steps.iter().find(|step| !out.contains(&step.parent) && falls(step, &out)) {
+        out.insert(step.parent.clone());
+    }
+    out
+}
+
 /// Titles that mean the same.
 fn same(title: &str) -> String {
     title.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
@@ -376,6 +388,7 @@ fn same(title: &str) -> String {
 pub(crate) fn accept_steps(steps: &[PlannedStep], open: &[WorkItem], file: &EngineFile, planned: bool) -> (Vec<PlannedStep>, Vec<String>) {
     let most = if planned { file.more.planner.steps as usize } else { MAX_STEPS };
     let mut said = Vec::new();
+    let too_many = if planned { too_many(steps, most) } else { BTreeSet::new() };
     let mut good: Vec<Option<PlannedStep>> = Vec::new();
     let mut titles: BTreeSet<(String, String)> = open.iter().map(|i| (i.parent.clone().unwrap_or_default(), same(&i.title))).collect();
     for (n, step) in steps.iter().enumerate() {
@@ -383,7 +396,9 @@ pub(crate) fn accept_steps(steps: &[PlannedStep], open: &[WorkItem], file: &Engi
         let refuse = if title.is_empty() {
             Some("it has no title".to_owned())
         } else if n >= most {
-            Some(format!("a plan has at most {most} steps"))
+            Some(format!("a plan has at most {most} steps, and this one has {}", steps.len()))
+        } else if too_many.contains(&step.parent) {
+            Some(format!("a plan has at most {most} steps, and this one has {}: of `{}` all steps are left out, because some of them have no room. Plan it first, or with fewer steps", steps.len(), cut(&step.parent, 40)))
         } else if matches!(step.kind.as_str(), "goal" | "request") {
             Some("only a person makes goals and requests".to_owned())
         } else if planned && !open.iter().any(|i| i.id == step.parent) {
@@ -618,8 +633,11 @@ mod tests {
         for bad in [PlannedStep { kind: "goal".into(), ..step("a", &[]) }, PlannedStep { parent: "OTHER-1".into(), ..step("a", &[]) }, step("old step", &[]), step(" ", &[])] {
             assert_eq!(plan(vec![bad.clone()]), (vec![], 1), "{bad:?}");
         }
+        let (good, said) = plan((0..12).map(|n| step(&format!("s{n}"), &[])).collect());
+        assert_eq!((good.len(), said), (12, 0));
+        // With two more, one parent gets none: the last ones finish the work.
         let (good, said) = plan((0..14).map(|n| step(&format!("s{n}"), &[])).collect());
-        assert_eq!((good.len(), said), (12, 2));
+        assert_eq!((good.len(), said), (0, 14));
     }
 
     #[test]
