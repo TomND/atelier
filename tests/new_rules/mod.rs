@@ -61,11 +61,14 @@ pub fn all() {
         "mix" => block("mix: {", "\n"),
         "limits.waiting_checks" => block("waiting_checks: ", "\n"),
         "during_pause" => block("during_pause: ", "\n"),
+        "repeat_limit" => block("repeat_limit: 12", " "),
+        "keep" => block("keep: {", "\n"),
+        "helpers" => block("# helpers:", "loops:"),
         _ => panic!("{off}"),
     };
     if !off.is_empty() && !off.starts_with("only ") {
         println!("    WITHOUT {gone:?}");
-        text = text.replace(&gone, if off == "commands" { "agent: worker\n    prompt: .canvas/prompts/build.md\n" } else { "" });
+        text = text.replace(&gone, if off == "commands" { "agent: worker\n    prompt: .canvas/prompts/build.md\n" } else if off == "repeat_limit" { "repeat_limit: 0" } else { "" });
     }
     std::fs::write(&file, text.replace("outside: [dev-server]", &format!("outside: [{SERVER}]"))).unwrap();
     let time = room.time();
@@ -74,7 +77,7 @@ pub fn all() {
     let helper = room.root.join("bin").join(format!("claude{}", std::env::consts::EXE_SUFFIX)).display().to_string().replace('\\', "/");
     let open: String = text.lines().map(|line| format!("{}\n", if line.starts_with("# helpers:") || line.starts_with("#   ") { &line[2..] } else { line })).collect();
     let mine = open.replace("[python, -m, http.server, \"8000\"]", &format!("[\"{helper}\", \"-p\", serve]"));
-    assert_ne!(open, mine);
+    assert!(open != mine || off == "helpers");
     std::fs::write(&file, mine).unwrap();
     let log = room.root.join("log");
     let worker = json!({ "play": log, "of": { "serve": { "append": log.join("helper"), "sleep_ms": 1_800_000 } } }).to_string();
