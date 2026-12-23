@@ -80,6 +80,9 @@ data! {
         pub at: Option<Lane>,
         pub good: u32,
         pub offered: Option<Lane>,
+        /// The time of the last good verdict that counted. One press can judge
+        /// many todos: they have the same time, and are one answer.
+        pub last_ms: u64,
     }
 }
 
@@ -125,6 +128,19 @@ impl Learned {
         }
         rec.offered = Some(to);
         Some(Offer { kind: kind.to_owned(), from: lane, to })
+    }
+
+    /// `false`: this good verdict belongs to a press that counted already.
+    pub fn counts(&self, kind: &str, at_ms: u64) -> bool {
+        self.kinds.get(kind).is_none_or(|rec| rec.last_ms != at_ms)
+    }
+
+    /// Another offer waits for the owner: this one comes with the next good
+    /// answer after it.
+    pub fn later(&mut self, kind: &str) {
+        if let Some(rec) = self.kinds.get_mut(kind) {
+            rec.offered = None;
+        }
     }
 
     /// The owner accepts the offer (only then something changes).
