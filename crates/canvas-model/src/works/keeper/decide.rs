@@ -379,9 +379,10 @@ impl<'a> Core<'a> {
     /// A run began with the yes that the step has: what it opens now is its own.
     fn yes_used(&self, item: &str) -> bool {
         let Some(rec) = self.s.items.get(item).filter(|rec| rec.yes.is_some()) else { return false };
-        let of = format!("{item}|{}|", rec.yes_id);
-        let waits = |run: &str| self.s.runs.get(run).is_some_and(|run| run.phase == Phase::Intended && !run.seen);
-        self.f.spent.iter().any(|(what, run)| what.starts_with(&of) && !waits(run)) || self.s.runs.iter().any(|(id, run)| run.spends.starts_with(&of) && !waits(id))
+        // One that is proven not to have run gave the yes back, and with it
+        // another key.
+        let waits = |run: &str| self.f.runs.get(run) == Some(&RunFact::Void) || self.s.runs.get(run).is_some_and(|run| run.phase == Phase::Intended && !run.seen);
+        self.spent_by(&super::starts::yes_key(item, rec)).is_some_and(|run| !waits(&run))
     }
 
     /// A lost run that is certainly of its step is a run like each other: its
@@ -457,6 +458,11 @@ impl<'a> Core<'a> {
             self.s.spent_seq = self.f.spent_seq;
         }
         self.s.spent_seq = self.s.spent_seq.max(self.f.spent_seq);
+        // A lost state gave this number away, and no run comes a second time:
+        // the approval gives another one.
+        for rec in self.s.items.values_mut().filter(|rec| rec.logged.as_ref().is_some_and(|(_, run, _)| self.f.runs.contains_key(run) && !before.runs.contains_key(run))) {
+            rec.logged = None;
+        }
         for (id, lost) in self.f.lost_runs.iter().filter(|(id, _)| before.may_have_lost(id, self.lost_from)) {
             // Known from the list of the starts only, its number is taken too.
             self.s.next_run = self.s.next_run.max(KeeperState::run_number(id) + 1);
