@@ -1578,7 +1578,9 @@ stop` it does not.
   says how often in a row a worker may put its step off.
 - **Work without an agent**: a stage with `commands: [[cargo, test]]` in place of an agent
   runs programs that you approve, in order, up to the first that fails.
-  `checklist: ai-docs/TODO.md` makes each open line of that file a step, one time.
+  `checklist: ai-docs/TODO.md` makes each open line of that file a proposal, one time.
+  You accept it before it starts: your approval of the factory file covers the
+  path of the list, not its lines.
 - **Shared folders**: `folders: [{ path: ../notes, shared: true }]` (or `path: .`)
   marks a folder where others write, too. There a change counts for a run only
   when its report names the file, or the transcript of its Claude session shows
