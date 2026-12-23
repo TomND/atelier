@@ -10,14 +10,14 @@
     Feedback round            ▷3 │ └──────────────────┘ └──────────────────┘ ┗━━━━━━━━━━━━━━━━━━┛ └──────────────────┘
  ✦  Needs you                 ◆1 │ LOOPS ✓ 1 on time · △ 1 late · ✗ 1 missed · Ⅱ 1 paused · ○ 1 new                open
     Goals                        │
- ◈  Loops                     ✗1 │ RUNNING NOW 3                             │ WAITING, AND WHY 7
-    Rules & skills               │ ▶ The dark theme hides the grid           │ ⋯ Export to SVG          needs an answer
- ⇄  Outbox                       │   Build · 9m                              │ ⋯ Zoom with the wheel      Check is full
-    Health                       │ ▶ The color picker closes too early       │ ⋯ Faster start: measure    Check is full
- ≡                               │   Check · 12m                             │ and 4 more
-    MADE FROM                    │ ▶ Broken links                Check · 2m  │
- ✉   factory.yaml                │                                           │ YOUR REQUESTS 2
-                                 │ NEEDS YOU 1                         open  │ ▷ Undo works after a save
+ ◈  Queue                     Ⅱ4 │ RUNNING NOW 3                             │ WAITING, AND WHY 7                  open
+    Loops                     ✗1 │ ▶ The dark theme hides the grid           │ ⋯ Export to SVG          needs an answer
+ ⇄  Rules & skills               │   Build · 9m                              │ ⋯ Zoom with the wheel      Check is full
+    Outbox                       │ ▶ The color picker closes too early       │ ⋯ Faster start: measure    Check is full
+ ≡  Health                       │   Check · 12m                             │ and 4 more
+                                 │ ▶ Broken links                Check · 2m  │
+ ✉  MADE FROM                    │                                           │ YOUR REQUESTS 2
+     factory.yaml                │ NEEDS YOU 1                         open  │ ▷ Undo works after a save
                                  │ ◆ Export format: PNG only, or also SVG?   │   ready to try · 4 of 4
                                  │                                           │ ◐ The dark theme hides the grid
                                  │                                           │   in Build · 1 of 4

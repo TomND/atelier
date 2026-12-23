@@ -10,14 +10,14 @@
     Feedback round            ▷3 │ └────────────────────────────┘ └────────────────────────────┘ ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛ └────────────────────────────┘
  ✦  Needs you                 ◆1 │ LOOPS ✓ 1 on time · △ 1 late · ✗ 1 missed · Ⅱ 1 paused · ○ 1 new                                                                                      open
     Goals                        │
- ◈  Loops                     ✗1 │ NEEDS YOU 1                                 open  │ RUNNING NOW 3                                     │ WAITING, AND WHY 7
-    Rules & skills               │ ◆ Export format: PNG only, or also SVG?           │ ▶ The dark theme hides the grid       Build · 9m  │ ⋯ Export to SVG                    needs an answer
- ⇄  Outbox                       │                                                   │ ▶ The color picker closes too early  Check · 12m  │ ⋯ Zoom with the wheel                Check is full
-    Health                       │ YOUR REQUESTS 2                                   │ ▶ Broken links                        Check · 2m  │ ⋯ Faster start: measure              Check is full
- ≡                               │ ▷ Undo works after a save  ready to try · 4 of 4  │                                                   │ and 4 more
-    MADE FROM                    │ ◐ The dark theme hides the grid                   │                                                   │
- ✉   factory.yaml                │   in Build · 1 of 4                               │                                                   │
-                                 │
+ ◈  Queue                     Ⅱ4 │ NEEDS YOU 1                                 open  │ RUNNING NOW 3                                     │ WAITING, AND WHY 7                            open
+    Loops                     ✗1 │ ◆ Export format: PNG only, or also SVG?           │ ▶ The dark theme hides the grid       Build · 9m  │ ⋯ Export to SVG                    needs an answer
+ ⇄  Rules & skills               │                                                   │ ▶ The color picker closes too early  Check · 12m  │ ⋯ Zoom with the wheel                Check is full
+    Outbox                       │ YOUR REQUESTS 2                                   │ ▶ Broken links                        Check · 2m  │ ⋯ Faster start: measure              Check is full
+ ≡  Health                       │ ▷ Undo works after a save  ready to try · 4 of 4  │                                                   │ and 4 more
+                                 │ ◐ The dark theme hides the grid                   │                                                   │
+ ✉  MADE FROM                    │   in Build · 1 of 4                               │                                                   │
+     factory.yaml                │
                                  │ TILES OF THIS FACTORY
                                  │ ┌ "Frame time" from this factory ─────────────────────────────────────────┐  ┌ "Release 2.0" from this factory ────────────────────────────────────────┐
                                  │ │ 25.4 ms   limit 28                                                      │  │ ▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇░░░░░░░░░░░░  3 of 5                                  │

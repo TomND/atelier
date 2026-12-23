@@ -10,14 +10,14 @@
     Feedback round  ▷3 │
  ✦  Needs you       ◆1 │ MAKERS: change things
     Goals              │ △ Dead code                      every 7d ■■!■ Late 1d
- ◈ ▎Loops           ✗1 │
-    Rules & skills     │ REPORTERS: write for people
- ⇄  Outbox             │ Ⅱ Weekly summary                  every 7d ■■■■ Paused
-    Health             │
- ≡                     │ ■ found · □ nothing · ! failed · ✗ did not run
-    MADE FROM          │ ──────────────────────────────────────────────────────
- ✉   factory.yaml      │ Nightly check ✗ Missed 2
-                       │ Why: A broken main branch stopped a release.
+ ◈  Queue           Ⅱ4 │
+   ▎Loops           ✗1 │ REPORTERS: write for people
+ ⇄  Rules & skills     │ Ⅱ Weekly summary                  every 7d ■■■■ Paused
+    Outbox             │
+ ≡  Health             │ ■ found · □ nothing · ! failed · ✗ did not run
+                       │ ──────────────────────────────────────────────────────
+ ✉  MADE FROM          │ Nightly check ✗ Missed 2
+     factory.yaml      │ Why: A broken main branch stopped a release.
                        │ every 24h · grace 6h · last 2d ago · next in 2h
                        │
                        │─ ▼ below: LAST RESULT · MEASURES ──────────────────────

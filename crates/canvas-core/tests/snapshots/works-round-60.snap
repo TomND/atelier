@@ -10,14 +10,14 @@
    ▎Feedback round  ▷3 │▎◆ The export needs SVG
  ✦  Needs you       ◆1 │▎  Export format: PNG only, or also
     Goals              │▎  SVG?
- ◈  Loops           ✗1 │▎  [PNG only] [Both]
-    Rules & skills     │
- ⇄  Outbox             │ READY TO TRY 3
-    Health             │ ▷ The brush size keeps its value
- ≡                     │   Try: Change the size, then start
-    MADE FROM          │   the app again.
- ✉   factory.yaml      │   [G Good] [B Not right]
-                       │ ▷ Undo works after a save
+ ◈  Queue           Ⅱ4 │▎  [PNG only] [Both]
+    Loops           ✗1 │
+ ⇄  Rules & skills     │ READY TO TRY 3
+    Outbox             │ ▷ The brush size keeps its value
+ ≡  Health             │   Try: Change the size, then start
+                       │   the app again.
+ ✉  MADE FROM          │   [G Good] [B Not right]
+     factory.yaml      │ ▷ Undo works after a save
                        │   Try: Draw, save, then press
                        │   Ctrl+Z.
                        │   [G Good] [B Not right]

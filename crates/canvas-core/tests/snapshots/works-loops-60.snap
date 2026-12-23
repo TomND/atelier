@@ -10,14 +10,14 @@
     Feedback round  ▷3 │   every 24h □□■□□ On time
  ✦  Needs you       ◆1 │ ○ Unused icons       every 30d New
     Goals              │
- ◈ ▎Loops           ✗1 │ MAKERS: change things
-    Rules & skills     │ △ Dead code  every 7d ■■!■ Late 1d
- ⇄  Outbox             │
-    Health             │ REPORTERS: write for people
- ≡                     │ Ⅱ Weekly summary
-    MADE FROM          │   every 7d ■■■■ Paused
- ✉   factory.yaml      │
-                       │ ■ found · □ nothing · ! failed · ✗
+ ◈  Queue           Ⅱ4 │ MAKERS: change things
+   ▎Loops           ✗1 │ △ Dead code  every 7d ■■!■ Late 1d
+ ⇄  Rules & skills     │
+    Outbox             │ REPORTERS: write for people
+ ≡  Health             │ Ⅱ Weekly summary
+                       │   every 7d ■■■■ Paused
+ ✉  MADE FROM          │
+     factory.yaml      │ ■ found · □ nothing · ! failed · ✗
                        │ did not run
                        │ ──────────────────────────────────
                        │ Nightly check ✗ Missed 2

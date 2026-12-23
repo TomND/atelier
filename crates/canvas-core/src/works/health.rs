@@ -162,10 +162,6 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
             None => "? use not known".into(),
         };
         right.text(&format!("{} · {mode}", clean(&b.agent)), fg(TEXT));
-        if page.source == PageSource::Engine {
-            let sending = app.works.pending.values().any(|p| p.done.is_none() && p.factory == page.id && matches!(&p.what, super::send::What::Works(Op::Control { act: ControlAct::Budget { agent, .. }, .. }) if *agent == b.agent));
-            right.buttons(vec![Button::new(&format!("Change the budget of {}", clean(&b.agent)), Action::BudgetAsk(b.agent.clone())).off_when(sending, "It is on its way.")]);
-        }
         let mut line = used;
         if b.reserve.is_finite() && b.reserve > 0.0 {
             line.push_str(&format!(", {:.0} % kept for you", b.reserve * 100.0));
@@ -176,6 +172,10 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         } else if !b.reason.is_empty() || b.until_ms > now {
             let until = if b.until_ms > now { format!("for {} more", format_age(now, b.until_ms)) } else { String::new() };
             right.text(&[clean(&b.reason), until].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(", "), fg(GRAY));
+        }
+        if page.source == PageSource::Engine {
+            let sending = app.works.pending.values().any(|p| p.done.is_none() && p.factory == page.id && matches!(&p.what, super::send::What::Works(Op::Control { act: ControlAct::Budget { agent, .. }, .. }) if *agent == b.agent));
+            right.buttons(vec![Button::new(&format!("Change the budget of {}", clean(&b.agent)), Action::BudgetAsk(b.agent.clone())).off_when(sending, "It is on its way.")]);
         }
     }
     right.gap();

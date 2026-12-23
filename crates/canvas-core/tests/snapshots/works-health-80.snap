@@ -10,14 +10,14 @@
     Feedback round  ▷3 │
  ✦  Needs you       ◆1 │ WENT WRONG 1
     Goals              │▎✗ The nightly check did not run            again in 2h
- ◈  Loops           ✗1 │
-    Rules & skills     │ LAST START AND REPAIRS
- ⇄  Outbox             │ ✓ A worker stopped: continued                   2h ago
-   ▎Health             │ ✓ Usage limit: waited 22m                       6h ago
- ≡                     │
-    MADE FROM          │ RUNS THAT FAILED 2
- ✉   factory.yaml      │ 2 of 410 runs
-                       │ ✗ Dark theme                        Build · try 2 of 3
+ ◈  Queue           Ⅱ4 │
+    Loops           ✗1 │ LAST START AND REPAIRS
+ ⇄  Rules & skills     │ ✓ A worker stopped: continued                   2h ago
+    Outbox             │ ✓ Usage limit: waited 22m                       6h ago
+ ≡ ▎Health             │
+                       │ RUNS THAT FAILED 2
+ ✉  MADE FROM          │ 2 of 410 runs
+     factory.yaml      │ ✗ Dark theme                        Build · try 2 of 3
                        │   The test "dark grid" fails.
                        │
                        │─ ▼ below: RUNNING NOW 3 · BUDGET · GUARDS · FROM ANOT…─

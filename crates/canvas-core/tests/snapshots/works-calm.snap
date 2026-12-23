@@ -10,14 +10,14 @@
     Feedback round            ▷3 │ ▷ The canvas opens at 100 %                                             ready to try
  ✦  Needs you                 ◆1 │ ◐ 3 in work · ◆ 1 question · ✓ 1 accepted
     Goals                        │
- ◈  Loops                     ✗1 │ READY FOR YOU 1                                                                 open
-    Rules & skills               │ ▷ Layers can have names
- ⇄  Outbox                       │
-    Health                       │ NEEDS YOU 1
- ≡                               │ ◆ Export format: PNG only, or also SVG?                            [PNG only] [Both]
-    MADE FROM                    │
- ✉   factory.yaml                │ WENT WRONG 1
-                                 │ ✗ The nightly check did not run                                          again in 2h
+ ◈  Queue                     Ⅱ4 │ READY FOR YOU 1                                                                 open
+    Loops                     ✗1 │ ▷ Layers can have names
+ ⇄  Rules & skills               │
+    Outbox                       │ NEEDS YOU 1
+ ≡  Health                       │ ◆ Export format: PNG only, or also SVG?                            [PNG only] [Both]
+                                 │
+ ✉  MADE FROM                    │ WENT WRONG 1
+     factory.yaml                │ ✗ The nightly check did not run                                          again in 2h
                                  │
                                  │ HANDLED WITHOUT YOU                                                     see the list
                                  │ ✓ 3 things, each with a proof

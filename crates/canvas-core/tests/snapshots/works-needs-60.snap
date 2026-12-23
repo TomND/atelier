@@ -10,14 +10,14 @@
     Feedback round  ▷3 │ ──────────────────────────────────
  ✦ ▎Needs you       ◆1 │ DECIDE
     Goals              │ Export format: PNG only, or also
- ◈  Loops           ✗1 │ SVG?
-    Rules & skills     │ │ The library for SVG adds 2 MB to
- ⇄  Outbox             │ │ the app.
-    Health             │
- ≡                     │ [1 PNG only]
-    MADE FROM          │ [2 Both ★ recommended] [Ask back]
- ✉   factory.yaml      │ With no answer: "PNG only stays."
-                       │ You can undo this.
+ ◈  Queue           Ⅱ4 │ SVG?
+    Loops           ✗1 │ │ The library for SVG adds 2 MB to
+ ⇄  Rules & skills     │ │ the app.
+    Outbox             │
+ ≡  Health             │ [1 PNG only]
+                       │ [2 Both ★ recommended] [Ask back]
+ ✉  MADE FROM          │ With no answer: "PNG only stays."
+     factory.yaml      │ You can undo this.
                        │
                        │ [Add a note to your answer]
                        │

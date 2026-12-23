@@ -501,7 +501,7 @@ impl World {
                     1 => QueueAct::First,
                     2 => QueueAct::Last,
                     _ => {
-                        items.iter().for_each(|item| drop(self.later.remove(item)));
+                        self.later.retain(|item, _| !items.contains(item));
                         QueueAct::Release
                     }
                 };

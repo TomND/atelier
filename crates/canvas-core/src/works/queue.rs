@@ -198,7 +198,9 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         let label = if ids.len() == 1 { "Release it".to_owned() } else { format!("Release these {}", ids.len()) };
         rows.item(Item { id: name(one), glyph: HELD, text: why, right, buttons: vec![ask(label, Bulk::Release, Some(name(one)))], ..Item::default() });
         for id in ids.iter().take(most) {
-            rows.item(line(app, page, &book, id, true, None, book.goal(id).map(|goal| clean(&goal.title)).unwrap_or_default()));
+            let number = (book.title(id) != *id).then(|| (*id).to_owned());
+            let right = [number, book.goal(id).map(|goal| clean(&goal.title))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            rows.item(line(app, page, &book, id, true, None, right));
         }
         if ids.len() > most {
             rows.text(&format!("and {} more{}", ids.len() - most, if filtered { "" } else { ": a filter finds them" }), fg(MUTED));
@@ -263,7 +265,7 @@ pub(super) fn ask(app: &mut App, bulk: Bulk, group: Option<&str>) {
         lines.push(format!("Your filter: {words}"));
     }
     lines.push(String::new());
-    lines.extend(ids.iter().take(3).map(|id| format!("{id}  {}", clean(&book.title(id)))));
+    lines.extend(ids.iter().take(3).map(|id| Some(clean(&book.title(id))).filter(|title| title != id).map_or_else(|| id.clone(), |title| format!("{id}: {title}"))));
     if ids.len() > 3 {
         lines.push(format!("and {} more", ids.len() - 3));
     }
