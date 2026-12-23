@@ -624,6 +624,21 @@ impl App {
         double
     }
 
+    /// The window did not take input for `busy` (a slow frame). A press that
+    /// came in that time is read only now: the wait does not count between
+    /// the two presses of a double-click.
+    pub fn input_waited(&mut self, busy: Duration) {
+        if busy < Duration::from_millis(100) {
+            return;
+        }
+        for (at, _, _) in [&mut self.last_click, &mut self.notebook.last_click].into_iter().flatten() {
+            *at += busy;
+        }
+        if let Some((at, _)) = &mut self.last_side_click {
+            *at += busy;
+        }
+    }
+
     pub fn on_mouse(&mut self, mouse: MouseEvent) {
         self.pointer = (mouse.x, mouse.y);
         if !self.modals.is_empty() {

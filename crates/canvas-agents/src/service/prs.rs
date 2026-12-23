@@ -70,7 +70,13 @@ fn interval_ms(routing: &Routing) -> u64 {
     coordinators(routing).iter().filter_map(|p| p.prs.as_ref().map(|s| s.poll_minutes.max(1))).min().unwrap_or(prs::DEFAULT_POLL_MINUTES) as u64 * 60_000
 }
 
-/// What a follow-up may ask for: its coordinator's permissions (yours: the first coordinator's).
+/// What a follow-up may permit: what its coordinator may, and nothing when a
+/// program without a session sent it.
+fn allowed(routing: &Routing, d: &Dispatch) -> Vec<String> {
+    if d.from_key.is_empty() && d.from == PROGRAM { Vec::new() } else { allow_of(routing, &d.from_key) }
+}
+
+/// The permissions of a coordinator (none named: the first one's).
 fn allow_of(routing: &Routing, from_key: &str) -> Vec<String> {
     let spec = routing.passive.iter().find(|p| p.key == from_key && p.prs.is_some()).or_else(|| coordinators(routing).into_iter().next());
     spec.and_then(|p| p.prs.as_ref()).map(|s| s.allow.clone()).unwrap_or_default()
@@ -102,17 +108,40 @@ pub(super) fn elsewhere(shared: &Shared, id: &str) -> bool {
     lock(&shared.sessions).get(&native).is_some_and(|s| s.live)
 }
 
-/// The name a request comes from: a session's or agent's, else `you`.
-pub(super) fn who(routing: &Routing, source: &str) -> String {
+/// Where a person decides what a command cannot.
+pub(super) const WINDOW: &str = "decide this in a window of Atelier";
+/// The name of a request without a session: it can be any program.
+const PROGRAM: &str = "a program on this computer";
+
+/// Whether nobody can say who sent it: no session, and not a person in a window.
+pub(super) fn nobody(event: &Event) -> bool {
+    event.source.is_empty() && !event.by_person
+}
+
+/// The name a request comes from: a session's or agent's, `you` for a person
+/// in a window, else a program.
+pub(super) fn who(routing: &Routing, event: &Event) -> String {
+    let source = event.source.as_str();
     if source.is_empty() {
-        return "you".into();
+        return if event.by_person { "you" } else { PROGRAM }.into();
     }
     routing.passive_by_session(source).map(|p| p.name.clone()).or_else(|| routing.names.get(source).cloned()).unwrap_or_else(|| source.chars().take(8).collect())
 }
 
-/// A canvas-wide agent (or you, no source).
-pub(super) fn wide(routing: &Routing, source: &str) -> bool {
-    source.is_empty() || routing.passive_by_session(source).is_some_and(|p| p.canvas_wide)
+/// A canvas-wide agent, or you in a window.
+pub(super) fn wide(routing: &Routing, event: &Event) -> bool {
+    event.by_person || (!event.source.is_empty() && routing.passive_by_session(&event.source).is_some_and(|p| p.canvas_wide))
+}
+
+/// What a program that names no session cannot do: change or end the work
+/// that others handed off. It can hand off, ask for a look and send a
+/// follow-up under its own name.
+pub(super) fn gate(event: &Event) -> Result<(), String> {
+    let op = event.data["op"].as_str().unwrap_or_default();
+    if nobody(event) && matches!(op, "untrack" | "dismiss" | "retry" | "reassign") {
+        return Err(format!("a command without a session can be any program: {WINDOW}"));
+    }
+    Ok(())
 }
 
 /// Tracks a pull request a review session reviewed (review follow-ups):
@@ -192,7 +221,7 @@ pub(super) fn request(shared: &Shared, routing: &Routing, state: &mut BusState, 
     let mut out = Vec::new();
     let op = event.data["op"].as_str().unwrap_or_default().to_owned();
     let answer = handle(shared, routing, state, event, now, &mut out).unwrap_or_else(|why| Answer { ok: false, message: why, state: String::new(), data: None });
-    log(&shared.instance, &format!("pr {op} from {}: {}{}", who(routing, &event.source), if answer.ok { "" } else { "refused: " }, answer.message));
+    log(&shared.instance, &format!("pr {op} from {}: {}{}", who(routing, event), if answer.ok { "" } else { "refused: " }, answer.message));
     write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &answer);
     out
 }
@@ -205,6 +234,7 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
     if !source.is_empty() && !routing.names.contains_key(source) && routing.passive_by_session(source).is_none() {
         return Err("this session is not on the canvas Atelier has open (open its canvas first)".into());
     }
+    gate(event)?;
     let home = &shared.instance.home;
     let data = &event.data;
     let text = |key: &str| data[key].as_str().unwrap_or_default().trim().to_owned();
@@ -233,10 +263,10 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
                 return Err("name the session that owns the pull request with --session \"<name or id>\"".into());
             };
             let owner_name = routing.names.get(&owner).cloned().unwrap_or_default();
-            let by = if source.is_empty() { "you".to_owned() } else if source == owner { "handed off by the session".to_owned() } else { format!("handed off by {}", who(routing, source)) };
+            let by = if event.by_person { "you".to_owned() } else if source == owner { "handed off by the session".to_owned() } else { format!("handed off by {}", who(routing, event)) };
             let mut tracked = TrackedPr::new(pr.clone(), Role::Owned, &owner, &owner_name, &routing.members.get(&owner).cloned().unwrap_or_default(), &by, now);
             tracked.title = prs::excerpt(&text("title"), 200);
-            let outcome = hub.registry.track(tracked, wide(routing, source))?;
+            let outcome = hub.registry.track(tracked, wide(routing, event))?;
             if outcome != Tracked::Same {
                 if let Some(t) = hub.registry.get_mut(&pr.key()) {
                     t.monitor.next_ms = 0;
@@ -255,7 +285,7 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
             let pr = pr_of(true)?.expect("required");
             let key = pr.key();
             let owner = hub.registry.get(&key).map(|p| p.owner.clone()).ok_or_else(|| format!("{} is not tracked on this canvas", pr.short()))?;
-            if !wide(routing, source) && owner != source {
+            if !wide(routing, event) && owner != source {
                 return Err(format!("{} belongs to another session: only its owner, a canvas-wide agent or you untrack it", pr.short()));
             }
             let removed = hub.registry.untrack(&key).expect("present");
@@ -285,7 +315,7 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
                 return Err("only a canvas-wide agent with PR coordination (or you) dispatches follow-ups; a session hands its pull request off with atelier pr track".into());
             }
             let pr = pr_of(true)?.expect("required");
-            let request = DispatchRequest { key: text("key"), event: text("event"), text: data["text"].as_str().unwrap_or_default().to_owned(), from: who(routing, source), from_key: agent.map(|a| a.key.clone()).unwrap_or_default() };
+            let request = DispatchRequest { key: text("key"), event: text("event"), text: data["text"].as_str().unwrap_or_default().to_owned(), from: who(routing, event), from_key: agent.map(|a| a.key.clone()).unwrap_or_default() };
             match hub.registry.dispatch(&pr.key(), request, now)? {
                 Dispatched::Duplicate(id, st) => Answer { ok: true, message: format!("Already dispatched for this key ({id}, {}); nothing new was sent.", st.word()), state: st.word().into(), data: None },
                 Dispatched::New(id) => {
@@ -303,7 +333,7 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
             }
         }
         op @ ("dismiss" | "retry" | "reassign") => {
-            if !wide(routing, source) {
+            if !wide(routing, event) {
                 return Err("only you (the canvas) and canvas-wide agents change follow-ups".into());
             }
             let id = text("dispatch");
@@ -367,7 +397,7 @@ pub(super) fn observe(shared: &Shared, routing: &Routing, event: &Event, now: u6
     }
     let url = event.data["url"].as_str().unwrap_or_default();
     let Ok(pr) = PrRef::parse(url) else {
-        log(&shared.instance, &format!("pr.created from {} has no pull request link ({url:?}): the session hands it off with atelier pr track", who(routing, &event.source)));
+        log(&shared.instance, &format!("pr.created from {} has no pull request link ({url:?}): the session hands it off with atelier pr track", who(routing, event)));
         return None;
     };
     let mut hub = lock(&shared.prs);
@@ -400,7 +430,7 @@ fn route(shared: &Shared, routing: &Routing, state: &mut BusState, hub: &mut Hub
                 (DispatchState::Queued, Ok(())) if queued => continue,
                 (DispatchState::Queued, Ok(())) => (DispatchState::Failed, if now.saturating_sub(d.created_ms) >= 86_000_000 { "not delivered within a day".to_owned() } else { "its queued message was discarded".to_owned() }),
                 (DispatchState::Intended | DispatchState::Blocked, Ok(())) => {
-                    let allow = allow_of(routing, &d.from_key);
+                    let allow = allowed(routing, d);
                     state.mailbox.retain(|m| m.id != d.id);
                     state.mailbox.push(Mail { id: d.id.clone(), to: d.to.clone(), from: if d.from.is_empty() { "PR coordinator".into() } else { d.from.clone() }, text: prs::dispatch_text(&snapshot, d, &allow), ms: now });
                     (DispatchState::Queued, String::new())
@@ -711,7 +741,7 @@ pub(super) fn run(shared: Arc<Shared>) {
             }
             let result = poll(&pr.pr);
             for event in apply(&shared, &routing, &pr.key, result, interval, now_ms()) {
-                let _ = shared.bus_tx.send(event);
+                let _ = shared.bus_tx.send(Event { from_forge: true, ..event });
             }
         }
     }
@@ -737,6 +767,29 @@ mod tests {
             passive: vec![PassiveSpec { key: "kw".into(), session_id: "w".into(), name: "PR coordinator".into(), canvas_wide: true, prs: Some(Default::default()), ..Default::default() }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_program_without_a_session_is_never_you() {
+        let r = routing();
+        let event = |source: &str, op: &str, by_person: bool| Event { kind: REQUEST.into(), source: source.into(), data: serde_json::json!({ "op": op }), by_person, ..Default::default() };
+        assert_eq!([event("", "dispatch", false), event("", "dispatch", true), event("s1", "dispatch", false), event("w", "dispatch", false)].map(|e| who(&r, &e)), ["a program on this computer", "you", "Fix flaky test", "PR coordinator"]);
+        assert_eq!([event("", "track", false), event("", "track", true), event("s1", "track", false), event("w", "track", false)].map(|e| wide(&r, &e)), [false, true, false, true]);
+        for op in ["untrack", "dismiss", "retry", "reassign"] {
+            assert!(gate(&event("", op, false)).unwrap_err().contains("decide this in a window of Atelier"), "{op}");
+            assert!(gate(&event("", op, true)).is_ok() && gate(&event("s1", op, false)).is_ok(), "{op}: the rules for sessions follow");
+        }
+        for op in ["track", "check", "dispatch"] {
+            assert!(gate(&event("", op, false)).is_ok(), "{op}");
+        }
+        // No file says that a person did it.
+        let file = serde_json::json!({ "type": REQUEST, "source_name": "you", "by_person": true, "data": { "op": "untrack" } });
+        assert!(nobody(&serde_json::from_value(file).unwrap()));
+        // The permissions of the coordinator are not for a program.
+        let mut r = r;
+        r.passive[0].prs.as_mut().unwrap().allow = vec!["push".into()];
+        let sent = |from: &str, from_key: &str| allowed(&r, &Dispatch { from: from.into(), from_key: from_key.into(), ..Default::default() });
+        assert_eq!([sent(PROGRAM, ""), sent("PR coordinator", "kw"), sent("you", "")], [vec![], vec!["push".to_owned()], vec!["push".to_owned()]]);
     }
 
     #[test]

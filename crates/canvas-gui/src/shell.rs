@@ -914,6 +914,7 @@ impl Win {
             self.recenter = None;
         }
         self.app.on_input(events);
+        self.app.input_waited(now.elapsed());
         self.input_waiting = true;
         self.after_events(proxy);
     }
@@ -1091,6 +1092,7 @@ impl Win {
         let result = (!minimized).then(|| gpu.present(surface, &self.window, &scene, &dirty, &self.cache, fonts));
         self.cache.end_frame();
         let now = Instant::now();
+        self.app.input_waited(now - started);
         self.last_draw = now;
         self.input_waiting = false;
         match result {

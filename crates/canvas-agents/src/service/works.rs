@@ -21,7 +21,6 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
 use sha2::{Digest, Sha256};
 
 use super::{Shared, lock, log, todos, works_page};
-use crate::reports;
 use crate::bus::{Event, Routing};
 use crate::paths::now_ms;
 use crate::protocol::ServiceMsg;
@@ -420,14 +419,23 @@ impl Outside for Desk {
     }
 
     fn brief(&self, day: &str, words: u32) -> Result<bool, String> {
-        let (now, home) = (now_ms(), &self.shared.instance.home);
+        let now = now_ms();
         let Some(page) = self.page(now) else { return Ok(false) };
-        let report = brief(&canvas_model::works::key(&self.canvas, &self.group), &page.name, day, calm::brief_markdown(&page, now, words), now)?;
-        // A crash after the last try can leave it there already.
-        if reports::items_dir(home).join(&report.id).exists() || reports::spool_dir(home).join(format!("{}.json", report.id)).exists() {
-            return Ok(true);
-        }
-        reports::spool(home, &report).map(|_| true).map_err(|e| format!("{e:#}"))
+        let key = canvas_model::works::key(&self.canvas, &self.group);
+        let report = brief(&key, &page.name, day, calm::brief_markdown(&page, now, words), now)?;
+        // Not through the spool: every program can write there.
+        let done = lock(&self.shared.reports).publish_own(&report, &key, now).map_err(|e| format!("{e:#}"))?;
+        super::inbox::tell(&self.shared, &done);
+        Ok(true)
+    }
+
+    fn report(&self, id: &str, title: &str, text: &str, now_ms: u64) -> Result<(), String> {
+        let key = canvas_model::works::key(&self.canvas, &self.group);
+        let report = answer_report(&key, id, title, text, now_ms)?;
+        // As the brief: not through the spool.
+        let done = lock(&self.shared.reports).publish_own(&report, &key, now_ms).map_err(|e| format!("{e:#}"))?;
+        super::inbox::tell(&self.shared, &done);
+        Ok(())
     }
 
     fn brief_words(&self, words: u32) -> Option<String> {
@@ -445,6 +453,28 @@ impl Desk {
     }
 }
 
+/// The answer to a question of the person, as a report. `id`: the question and
+/// its time, so a second try is the same report.
+fn answer_report(key: &str, id: &str, title: &str, text: &str, now: u64) -> Result<Submission, String> {
+    let at: u64 = id.rsplit(':').next().and_then(|at| at.parse().ok()).ok_or("the question has no time")?;
+    let mark: String = Sha256::digest(format!("answer\0{key}\0{id}")).iter().take(4).map(|byte| format!("{byte:02x}")).collect();
+    let report = Submission {
+        version: SUBMISSION_VERSION,
+        id: format!("{at:013}-{mark}"),
+        title: canvas_model::reports::clean_title(&format!("Answer: {}", title.chars().take(80).collect::<String>())),
+        format: Format::Markdown,
+        kind: "info".into(),
+        body: text.to_owned(),
+        created_ms: now,
+        source_name: KEEPER.into(),
+        thread: format!("answer:{key}:{id}"),
+        factory: key.into(),
+        ..Submission::default()
+    };
+    report.validate().map_err(|e| format!("{e:#}"))?;
+    Ok(report)
+}
+
 /// The brief of one day as a report. Its id is made from the day and the
 /// factory, so a second try is the same report.
 fn brief(key: &str, name: &str, day: &str, text: String, now: u64) -> Result<Submission, String> {
@@ -459,8 +489,7 @@ fn brief(key: &str, name: &str, day: &str, text: String, now: u64) -> Result<Sub
         body: text,
         created_ms: now,
         source_name: KEEPER.into(),
-        thread: format!("brief:{key}"),
-        factory: key.into(),
+        thread: canvas_model::reports_route::brief_thread(key),
         ..Submission::default()
     };
     report.validate().map_err(|e| format!("{e:#}"))?;

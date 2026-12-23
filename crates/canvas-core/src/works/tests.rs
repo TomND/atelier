@@ -760,6 +760,191 @@ fn stop_now_says_what_it_does() {
     assert_eq!(ops(&sent)[0].0["act"]["do"].as_str(), Some("stop_now"));
 }
 
+/// A window on the queue of a thousand todos on hold, with the todo book: a
+/// goal over the first ten of them.
+fn after_a_switch() -> (App, Sent) {
+    use canvas_model::todos::{Board, Level, Todo, TodoBook};
+    let (mut app, sent) = shown(vec![demo::after_a_switch()]);
+    let todo = |id: String, title: String| Todo { id, title, board: "b1".into(), level: Level::Step, ..Todo::default() };
+    let mut todos = vec![Todo { level: Level::Goal, ..todo("PA-001".into(), "Faster start".into()) }];
+    todos.extend((100..1_080).map(|n| Todo { parent: (n < 110).then(|| "PA-001".into()), ..todo(format!("PA-{n}"), format!("Old step {n}")) }));
+    app.bus.todos = Some(TodoBook { boards: vec![Board { id: "b1".into(), name: "Paint".into(), ..Board::default() }], todos, ..TodoBook::default() });
+    go(&mut app, Screen::Queue, "");
+    (app, sent)
+}
+
+#[test]
+fn a_thousand_todos_are_released_with_one_question() {
+    let (mut app, sent) = after_a_switch();
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("1000 todos on hold") && text.contains("Release all 1000") && text.contains("Release these 980"), "{text}");
+    run(&mut app, Action::QueueAsk { bulk: Bulk::Release, group: None });
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("Release 1000 todos?") && text.contains("They do not start all at once.") && text.contains("2 parts"), "{text}");
+    key(&mut app, KeyCode::Enter);
+    assert!(ops(&sent).is_empty() && app.modals.is_empty(), "Cancel is selected");
+    run(&mut app, Action::QueueAsk { bulk: Bulk::Release, group: None });
+    screen(&mut app, 120, 40);
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    let out = ops(&sent);
+    assert_eq!(out.iter().map(|(op, _)| (op["op"].as_str().unwrap(), op["todos"].as_array().unwrap().len(), op["act"]["do"].as_str().unwrap())).collect::<Vec<_>>(), [("queue_many", 500, "release"), ("queue_many", 500, "release")]);
+    assert!(screen(&mut app, 120, 40).contains("2 parts are on the way"));
+    answer(&mut app, &out[0].1, true, "Done for 500 todos.");
+    assert!(screen(&mut app, 120, 40).contains("1 part is on the way"));
+}
+
+#[test]
+fn the_filter_of_the_queue_says_what_many_means() {
+    let (mut app, sent) = after_a_switch();
+    key(&mut app, KeyCode::Char('f'));
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("Filter the queue") && text.contains("all goals") && text.contains("all boards"), "{text}");
+    // Words, then the goal: the arrows choose it.
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Right);
+    assert!(screen(&mut app, 120, 40).contains("◂ Faster start ▸"));
+    key(&mut app, KeyCode::Enter);
+    let text = screen(&mut app, 120, 40);
+    assert!(app.modals.is_empty() && text.contains("goal: Faster start") && text.contains("Release these 10"), "{text}");
+    app.works.queue.words = "step 105".into();
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("Old step 105") && text.contains("Release it") && !text.contains("Old step 104"), "{text}");
+    run(&mut app, Action::QueueAsk { bulk: Bulk::Release, group: None });
+    screen(&mut app, 120, 40);
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(ops(&sent)[0].0["todos"], serde_json::json!(["PA-105"]));
+    // A filter is not for the next factory, and one press ends it.
+    run(&mut app, Action::QueueFilter { clear: true });
+    assert!(screen(&mut app, 120, 40).contains("Release all 1000"));
+}
+
+#[test]
+fn one_todo_moves_and_many_wait_with_a_reason() {
+    let (mut app, sent) = after_a_switch();
+    go(&mut app, Screen::Queue, "step:w-2");
+    let text = screen(&mut app, 120, 60);
+    assert!(text.contains("2. Zoom with the wheel") && text.contains("[To the front]") && text.contains("[Hold]"), "{text}");
+    let (first, _) = app.works.drawn.buttons.iter().find(|(a, _)| matches!(a, Action::Send(Op::Queue { act: QueueAct::First, .. }))).cloned().unwrap();
+    run(&mut app, first.clone());
+    run(&mut app, first);
+    let out = ops(&sent);
+    assert_eq!((out.len(), out[0].0["todo"].as_str()), (1, Some("w-2")), "one time only");
+    app.works.queue.words = "e".into();
+    run(&mut app, Action::QueueAsk { bulk: Bulk::Hold, group: None });
+    for c in "later".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Right);
+    assert!(screen(&mut app, 120, 40).contains("◂ for 30 minutes ▸"));
+    key(&mut app, KeyCode::Enter);
+    let out = ops(&sent);
+    assert_eq!((out[0].0["op"].as_str(), out[0].0["act"]["why"].as_str(), out[0].0["act"]["until_ms"].as_u64()), (Some("queue_many"), Some("later"), Some(demo::NOW + 1_800_000)));
+}
+
+#[test]
+fn a_group_has_no_queue() {
+    let (mut app, _sent) = shown(vec![demo::todo_bot(), demo::digest()]);
+    for page in ["todo", "digest"] {
+        let id = app.works.page.as_ref().unwrap().factories.iter().find(|f| f.group.contains(page)).unwrap().id.clone();
+        app.works.factory = id;
+        if data::current(&app).unwrap().source != canvas_model::works::PageSource::Engine {
+            go(&mut app, Screen::Queue, "");
+            assert!(!app.works.drawn.buttons.iter().any(|(a, _)| matches!(a, Action::QueueFilter { .. } | Action::QueueAsk { .. })));
+        }
+    }
+}
+
+#[test]
+fn a_budget_a_claim_and_live_mode_are_set_in_health() {
+    let (mut app, sent) = shown(vec![demo::after_a_switch()]);
+    go(&mut app, Screen::Health, "");
+    let text = screen(&mut app, 120, 60);
+    assert!(text.contains("you have it for 12m, 48m left") && text.contains("[Give it back]") && text.contains("[Take it for yourself]"), "{text}");
+    run(&mut app, Action::BudgetAsk("claude".into()));
+    // Slow, for 1 week, counted from the clock of the service.
+    key(&mut app, KeyCode::Right);
+    key(&mut app, KeyCode::Tab);
+    for _ in 0..2 {
+        key(&mut app, KeyCode::Left);
+    }
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("Slow: less than normal") && text.contains("for 1 week"), "{text}");
+    key(&mut app, KeyCode::Enter);
+    run(&mut app, Action::ClaimAsk("printer".into()));
+    screen(&mut app, 120, 40);
+    key(&mut app, KeyCode::Enter);
+    run(&mut app, Action::Control(ControlAct::Release { resource: "tablet".into() }));
+    run(&mut app, Action::Control(ControlAct::EndLive));
+    let acts: Vec<ControlAct> = ops(&sent).into_iter().map(|(op, _)| serde_json::from_value(op["act"].clone()).unwrap()).collect();
+    let week = 7 * 24 * 3_600_000;
+    assert_eq!(acts, [
+        ControlAct::Budget { agent: "claude".into(), mode: canvas_model::works::BudgetMode::Slow, until_ms: Some(demo::NOW + week), until_reset: false, cap: None },
+        ControlAct::Claim { resource: "printer".into(), until_ms: demo::NOW + 3_600_000 },
+        ControlAct::Release { resource: "tablet".into() },
+        ControlAct::EndLive,
+    ]);
+}
+
+#[test]
+fn each_of_four_choices_has_its_own_key() {
+    for at in 0..4u8 {
+        let mut page = demo::paint_app();
+        page.needs[0].choices = ["Not now", "Start it", "Never", "Start it, and always for this kind"].map(str::to_owned).to_vec();
+        page.needs[0].undo = true;
+        let (mut app, sent) = shown(vec![page]);
+        go(&mut app, Screen::Needs, "ask-7");
+        let text = screen(&mut app, 120, 40);
+        assert!(text.contains("1 Not now") && text.contains("4 Start it, and always for this kind"), "{text}");
+        key(&mut app, KeyCode::Char((b'1' + at) as char));
+        assert_eq!(ops(&sent)[0].0["choice"].as_u64(), Some(at.into()));
+    }
+}
+
+#[test]
+fn a_factory_is_disconnected_after_its_stop() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    run(&mut app, Action::DisconnectAsk);
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("Stop the factory first?") && text.contains("agents work now"), "{text}");
+    app.modals.clear();
+    let page = &mut app.works.page.as_mut().unwrap().factories[0];
+    (page.runs, page.runs_total) = (Vec::new(), 0);
+    run(&mut app, Action::DisconnectAsk);
+    let text = screen(&mut app, 120, 40);
+    assert!(["What ends:", "What stays:", "To connect it again:"].iter().all(|t| text.contains(t)), "{text}");
+    key(&mut app, KeyCode::Enter);
+    assert!(ops(&sent).is_empty(), "Cancel is selected");
+    run(&mut app, Action::DisconnectAsk);
+    screen(&mut app, 120, 40);
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(ops(&sent)[0].0["op"].as_str(), Some("disconnect"));
+}
+
+#[test]
+fn an_answer_stands_at_its_question_and_a_new_rule_says_so() {
+    let (mut app, _sent) = shown(vec![demo::after_a_switch()]);
+    let text = screen(&mut app, 120, 50);
+    assert!(text.contains("ANSWERS TO YOUR QUESTIONS 1") && text.contains("Answer: It writes the whole file."), "{text}");
+    run(&mut app, Action::ReadAnswer("t1".into()));
+    let text = screen(&mut app, 120, 50);
+    assert!(text.contains("You asked: Why does a save take two seconds?") && text.contains("An agent said it 20m ago."), "{text}");
+    app.modals.clear();
+    app.works.working = true;
+    assert!(screen(&mut app, 170, 60).contains("question · no answer yet"));
+    go(&mut app, Screen::Rules, "");
+    let text = screen(&mut app, 120, 50);
+    assert_eq!(text.matches("new, ").count(), 1, "{text}");
+    // Each kind says what the factory does with it.
+    for (kind, words) in [(TellKind::Question, "An agent answers it. Nothing is changed"), (TellKind::Rule, "It goes into the rules that all agents follow")] {
+        run(&mut app, Action::TellStart(Some(kind)));
+        assert!(screen(&mut app, 120, 50).contains(words));
+    }
+}
+
 #[test]
 fn a_watched_factory_has_only_its_own_controls() {
     let (mut app, _sent) = shown(vec![demo::digest()]);
@@ -945,7 +1130,7 @@ fn a_window_that_cannot_decide_says_so_before_a_press() {
 
     receive(&mut app, WorksPage { look_only: true, ..demo::of(vec![demo::paint_app()]) });
     let text = screen(&mut app, 170, 46);
-    assert!(text.contains("You cannot approve or answer in this window.") && text.contains("atelier remote pair"), "{text}");
+    assert!(text.contains("You cannot approve, answer or release here.") && text.contains("atelier remote pair"), "{text}");
     assert_eq!(answers(&app), 0, "{text}");
     assert!(app.works.drawn.buttons.iter().any(|(a, _)| *a == Action::Say(NOT_HERE.into())));
     while sent.try_recv().is_ok() {}
@@ -953,6 +1138,30 @@ fn a_window_that_cannot_decide_says_so_before_a_press() {
     assert!(app.notice.as_ref().is_some_and(|n| n.text == NOT_HERE));
     run(&mut app, Action::Example { group: "g-todo".into(), id: "todo-bot".into() });
     assert!(app.modals.is_empty() && sent.try_recv().is_err(), "nothing goes out");
+
+    // A verdict and an answer to a proposal are of the person too.
+    run(&mut app, Action::Show { factory: String::new(), screen: Screen::Round, item: "031".into() });
+    screen(&mut app, 170, 46);
+    assert!(!app.works.drawn.buttons.iter().any(|(a, _)| matches!(a, Action::Good(_) | Action::NotRight(_) | Action::GoodAsk(_))));
+    app.notice = None;
+    key(&mut app, KeyCode::Char('g'));
+    assert!(app.notice.as_ref().is_some_and(|n| n.text == NOT_HERE) && sent.try_recv().is_err());
+    assert!(refused(&app, &Action::Propose { todo: "PA-1".into(), accept: true }));
+
+    // Work can be put on hold here, but not released or moved.
+    run(&mut app, Action::Show { factory: String::new(), screen: Screen::Queue, item: String::new() });
+    screen(&mut app, 170, 46);
+    assert!(app.works.drawn.buttons.iter().any(|(a, _)| *a == Action::Say(NOT_HERE.into())) && !app.works.drawn.buttons.iter().any(|(a, _)| matches!(a, Action::QueueAsk { .. })));
+    let one = |act: QueueAct| Action::Send(Op::Queue { factory: "f".into(), todo: "PA-1".into(), act });
+    let many = |act: QueueAct| Action::QueueMany { ids: vec!["PA-1".into()], act };
+    for act in [QueueAct::Release, QueueAct::First, QueueAct::Last] {
+        assert!(refused(&app, &one(act.clone())) && refused(&app, &many(act.clone())), "{act:?}");
+    }
+    let hold = QueueAct::Hold { why: String::new(), until_ms: None };
+    assert!(!refused(&app, &one(hold.clone())) && !refused(&app, &many(hold)));
+    assert!(!refused(&app, &Action::QueueAsk { bulk: Bulk::Hold, group: None }));
+    run(&mut app, Action::QueueAsk { bulk: Bulk::Release, group: None });
+    assert!(app.modals.is_empty() && app.notice.as_ref().is_some_and(|n| n.text == NOT_HERE), "no question for what is refused");
 
     // A pause and its end are allowed, the end of a stop is not.
     let resume = Action::Control(ControlAct::Resume);

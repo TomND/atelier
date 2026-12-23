@@ -859,6 +859,7 @@ impl<H: Hands> Factory<H> {
             match &act.act {
                 Act::Control(ControlAct::Resume) => free.push(None),
                 Act::Queue { item, act: QueueAct::Release | QueueAct::First } => free.push(Some(format!("step {item}"))),
+                Act::QueueMany { items, act: QueueAct::Release | QueueAct::First } => free.extend(items.iter().map(|item| Some(format!("step {item}")))),
                 _ => {}
             }
         }

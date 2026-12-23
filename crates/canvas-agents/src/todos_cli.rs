@@ -102,7 +102,8 @@ const USAGE: &str = "usage: atelier todo prime
        atelier todo board add NAME [--prefix P] [--parent B] · todo board link B [--group NAME|ID]
        atelier todo board unlink B --group NAME|ID · todo board delete B [--with-todos]
        atelier todo import FILE [--board B] [--prefix P] · todo mirror [--out FILE | --set FILE|off] · todo export --canvas FILE [--board B]
-       (goals, requests and proposals are the user's: outside a session their commands need --as-me)";
+       (goals, requests and proposals are the user's: outside a session their commands need --as-me;
+       on a board of a factory only a window decides, and a command may only propose and add notes)";
 
 /// The usage line of one verb (`board add`, `check`, …).
 fn usage(verb: &str) -> String {

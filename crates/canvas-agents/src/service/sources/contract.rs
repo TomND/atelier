@@ -41,11 +41,19 @@ pub enum SourceError {
     Failed(String),
 }
 
+/// A place that is read, for example a repository.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Place {
+    /// Its lasting id: another place under the same name has another one.
+    pub id: String,
+    /// The target that names it now (empty: the source does not say it).
+    pub target: String,
+}
+
 /// One connected board. Every text it answers went through [`clean`].
 pub trait Connection: Send {
-    /// The lasting id of the place itself: another one under the same name
-    /// has another id.
-    fn identity(&self) -> Result<String, SourceError>;
+    /// The place itself, whatever name leads there.
+    fn identity(&self) -> Result<Place, SourceError>;
     /// Open tickets, page by page (from 1).
     fn list(&self, page: u32) -> Result<Page, SourceError>;
     /// One ticket with its comments.
@@ -136,6 +144,8 @@ mod testing {
         during: Option<During>,
         /// Another place has the name now.
         replaced: bool,
+        /// The name that the place has now, when it was renamed.
+        renamed: String,
     }
 
     /// A board in memory. Clones are the same board.
@@ -183,6 +193,11 @@ mod testing {
             self.state().replaced = true;
         }
 
+        /// The place itself gets another name.
+        pub fn rename(&self, target: &str) {
+            self.state().renamed = target.into();
+        }
+
         pub fn add(&self, ticket: Ticket) {
             self.state().tickets.push(ticket);
         }
@@ -218,9 +233,10 @@ mod testing {
     }
 
     impl Connection for MemoryBoard {
-        fn identity(&self) -> Result<String, SourceError> {
+        fn identity(&self) -> Result<Place, SourceError> {
             self.call("identity", "")?;
-            Ok(if self.state().replaced { "another".into() } else { format!("memory/{:p}", Arc::as_ptr(&self.0)) })
+            let state = self.state();
+            Ok(Place { id: if state.replaced { "another".into() } else { format!("memory/{:p}", Arc::as_ptr(&self.0)) }, target: state.renamed.clone() })
         }
 
         fn list(&self, page: u32) -> Result<Page, SourceError> {
@@ -275,7 +291,7 @@ mod testing {
         let board = make(vec![with("1", 3_000, TicketState::Open), with("2", 1_000, TicketState::Done), with("3", 2_000, TicketState::Declined), with("4", 4_000, TicketState::Open)]);
         let keys = |page: &Page| page.tickets.iter().map(|t| t.key.clone()).collect::<Vec<_>>();
 
-        assert!(!board.identity().unwrap().is_empty() && board.identity() == board.identity());
+        assert!(!board.identity().unwrap().id.is_empty() && board.identity() == board.identity());
         let open = board.list(1).unwrap();
         assert!(open.tickets.iter().all(|t| !t.uid.is_empty() && board.get(&t.key).unwrap().uid == t.uid) && open.tickets[0].uid != open.tickets[1].uid, "a lasting id, everywhere the same");
         let mut listed = keys(&open);

@@ -8,6 +8,7 @@ use crate::todos::{Actor, TodoOp};
 use crate::works::{ControlAct, LoopAct, LoopRecord, LoopResult, NewAsk, QueueAct};
 
 use super::asks::{Asks, Taken};
+use super::checklist::CheckLine;
 use super::budget::{Fault, ProgramBudget, Sample};
 use super::guards::GuardRec;
 use super::lanes::{LaneHint, Learned, Seen, Thing};
@@ -185,6 +186,13 @@ data! {
         /// The newest entry of the list of the starts that it knows
         /// ([`Facts::spent_seq`]).
         pub spent_seq: u64,
+        /// Uses of standing approvals of which nobody knows the place yet
+        /// (`unsaid_places`): the active time of the first look, and what the
+        /// run that looked for it said.
+        pub places: BTreeMap<String, (u64, String)>,
+        /// Changes that the owner saw, or sees with the request: steps, and
+        /// pull requests (`pull:…`). The last ones.
+        pub shown: Vec<String>,
         /// Ids of acts that were done (the last ones).
         pub acts: Vec<String>,
         /// Time that the engine really ran.
@@ -204,6 +212,14 @@ data! {
         pub brief_day: String,
         pub next_run: u64,
         pub slow: SlowRec,
+        /// The last times of the fast lane: (when it was ready, how long).
+        pub fast_times: Vec<(u64, u64)>,
+        /// The last starts that count for the work mix: (when, kind).
+        pub mix_starts: Vec<(u64, String)>,
+        /// Lines of the checklist that have their step ([`CheckLine::id`]).
+        pub listed: BTreeSet<String>,
+        /// Equal yeses to one action ([`super::always`]).
+        pub agreed: Vec<super::always::Agreed>,
     }
 
     pub struct RunRec {
@@ -367,6 +383,9 @@ data! {
         /// (0: none). New runs come after it, also when their folders and the
         /// state are lost.
         pub last_run: u64,
+        /// The lines of the checklist; `None`: there is none, or nobody can
+        /// read it now.
+        pub checklist: Option<Vec<CheckLine>>,
         /// Runs of steps that the state does not know, because the last state
         /// was lost, and those that an [`ItemRec::ran`] names.
         pub lost_runs: BTreeMap<String, LostRun>,
@@ -439,6 +458,8 @@ pub enum AskWhy {
     Keep,
     /// "This kind of work one lane down?"
     Offer,
+    /// "Did this happen as approved?" `of`: the approval and the run.
+    Place,
     /// A file that must stay as it is changed, and nobody knows who did it.
     File,
 }
@@ -467,6 +488,8 @@ pub enum Act {
     Offer { kind: String, accept: bool },
     /// An agent program was signed in, or a person says "try again".
     TryNow { program: String },
+    /// The same for many items.
+    QueueMany { items: Vec<String>, act: QueueAct },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -499,12 +522,16 @@ pub enum What {
     /// `<key>#<n>` as its [`WorkItem::made_by`]; `#n` in its needs is such a
     /// step. `propose`: only proposals. `by`: "planner" or the loop.
     Steps { steps: Vec<PlannedStep>, propose: bool, by: String },
+    /// A worker proposes a standing approval: it opens nothing.
+    Propose { action: super::standing::StandingAction, why: String, by: String },
     /// The approval ends.
     StandingEnd { id: String, why: String },
     /// The ask with this key is taken back: nothing waits for it any more.
     Withdraw(String),
     /// An agent answers what the person asked back ([`super::asks::Asks::questions`]).
     AnswerBack { question: String, text: String },
+    /// The words of a question of the person are not clear ([`super::told`]).
+    Unclear { question: String, text: String },
 }
 
 impl Default for What {

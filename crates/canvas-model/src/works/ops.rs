@@ -79,12 +79,22 @@ pub enum ControlAct {
     Release { resource: String },
 }
 
+fn not_said(number: &u32) -> bool {
+    *number == 0
+}
+
 /// What the person does with a standing approval.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum StandingAct {
-    /// Grants it as it was at `rev`.
-    Grant { rev: u64, until_ms: u64 },
+    /// Grants it as it was at `rev`. `per_day`: how often it counts in 24
+    /// hours, 1 to 50; 0 leaves the number that the question names.
+    Grant {
+        rev: u64,
+        until_ms: u64,
+        #[serde(default, skip_serializing_if = "not_said")]
+        per_day: u32,
+    },
     End,
 }
 
@@ -158,7 +168,13 @@ pub enum Op {
     /// Answers the lines of a list that the person saw, each one checked and
     /// kept alone. `list` only says where on the page they stood.
     AnswerLines { factory: String, #[serde(default)] list: String, lines: Vec<LineAnswer> },
+    /// The same for many todos ([`QUEUE_MANY`] at most), as one act. The
+    /// answer names those that it is refused for, with the reason.
+    QueueMany { factory: String, todos: Vec<String>, act: QueueAct },
 }
+
+/// So many todos in one [`Op::QueueMany`].
+pub const QUEUE_MANY: usize = 500;
 
 impl Op {
     /// What decides for the person or lets the factory do more: only a window
@@ -167,10 +183,14 @@ impl Op {
     pub fn decides(&self) -> bool {
         match self {
             Op::Answer { .. } | Op::AnswerLines { .. } | Op::Approve { .. } | Op::Connect { .. } | Op::ConnectTask { .. } | Op::TakeOver { .. } | Op::Example { .. } => true,
+            // A rule is read by each run; the rest of what the person tells is not.
+            Op::Tell { kind, .. } => *kind == TellKind::Rule,
             Op::Offer { accept, .. } => *accept,
             Op::Standing { act, .. } => matches!(act, StandingAct::Grant { .. }),
             Op::Loop { act, .. } => *act == LoopAct::Up,
             Op::Control { act, .. } => *act == ControlAct::EndEmergency,
+            // A hold is the safe direction; the core keeps the person's own hold.
+            Op::Queue { act, .. } | Op::QueueMany { act, .. } => !matches!(act, QueueAct::Hold { .. }),
             _ => false,
         }
     }

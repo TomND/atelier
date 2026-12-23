@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use canvas_agents::works::store::{self, Loaded};
 use canvas_agents::works::{dir, spawn};
 use canvas_model::works::keeper::state::{KeeperState, STATE_VERSION};
-use canvas_model::works::{NeedKind, RunState};
+use canvas_model::works::{NeedKind, NeedView, RunState};
 use canvas_sys::process;
 use factory_room::{CANVAS, DAY, HOUR, MIN, RATE, Room, Time, Window};
 use serde_json::json;
@@ -61,12 +61,15 @@ const CORRECTED: [(&str, Again); 4] = [("the steps of a plan are lost when anoth
 
 /// Lines of "went wrong" that are true: what the month itself does causes
 /// them. (part of the text, the event that must be there, why)
-const CAUSED: [(&str, &str, &str); 7] = [
+const CAUSED: [(&str, &str, &str); 10] = [
     ("no scheduler that Atelier can use", "always", "the test forbids the scheduler of the computer"),
     ("did not run when it should", "always", "the clock jumps some hours for each part of a day, as in a sleep"),
     ("is not whole", "damage", "a file was damaged"),
     ("factory.yaml has an error, so its last good version is used", "damage", "a file was damaged"),
     ("The last state was damaged", "damage", "a file was damaged"),
+    ("the state of the factory does not know it", "damage", "a run began after the state that is left"),
+    ("the state of the factory did not know it", "damage", "a run began after the state that is left"),
+    ("when the runs that its state does not know have ended", "damage", "a run began after the state that is left"),
     ("no storage space", "full disk", "the disk was full"),
     ("Disk is below its floor", "full disk", "the disk was full"),
 ];
@@ -88,6 +91,10 @@ struct Seen {
     today: BTreeMap<(String, &'static str), BTreeSet<String>>,
     /// The questions before each merge, by its step.
     merges: BTreeMap<(String, String), BTreeSet<String>>,
+    /// Each yes to the start of a step, by its title: the ids of the questions.
+    yeses: BTreeMap<String, BTreeSet<String>>,
+    /// The questions to run a step again, by its title.
+    again: BTreeMap<String, BTreeSet<String>>,
     /// The titles of steps that waited for a review.
     reviewed: BTreeSet<String>,
     no_step: BTreeMap<String, usize>,
@@ -106,6 +113,25 @@ impl Seen {
         self.events.retain(|event, at| *event == "always" || *at + 1 >= day);
         self.events.insert("always", day);
     }
+}
+
+const AGAIN: &str = "Run this again? ";
+
+/// The step that a question wants to start, the first time or once more.
+fn start_of(question: &str) -> Option<&str> {
+    ["Start this? ", AGAIN].iter().find_map(|words| question.strip_prefix(words))
+}
+
+/// What the person says, by the word: the place of an answer means nothing.
+fn answer_to(need: &NeedView) -> &'static str {
+    let has = |word: &str| need.choices.iter().any(|one| one == word);
+    if need.title.starts_with(AGAIN) {
+        // A run that left a result is done; "Look first" is there when it left none.
+        let word = if has("Look first") { "Run it again" } else { "It is done" };
+        assert!(has(word), "no {word:?} in {need:?}");
+        return word;
+    }
+    ["Start it", "Accept", "Try again", "Plan it again", "Keep it", "Start it anyway", "Yes"].into_iter().find(|word| has(word)).unwrap_or_else(|| panic!("no answer to {need:?}"))
 }
 
 /// Reads what came, and answers as a person who is there.
@@ -143,7 +169,7 @@ fn work(window: &mut Window, seen: &mut Seen) {
             // answer can be lost with a damaged file).
             let sort = match need.kind {
                 NeedKind::Proposal => "proposals",
-                _ if need.title.starts_with("Start this?") => "to start",
+                _ if start_of(&need.title).is_some() => "to start",
                 _ if need.title.ends_with(": is this right?") => "is this right",
                 _ => "others",
             };
@@ -182,10 +208,17 @@ fn work(window: &mut Window, seen: &mut Seen) {
                 NeedKind::Proposal => window.todo(json!({ "op": "accept", "id": need.todo })),
                 NeedKind::Review => window.todo(json!({ "op": "verdict", "id": need.todo, "verdict": "good" })),
                 _ if !need.choices.is_empty() => {
-                    let choice = need.choices.iter().position(|one| one == "Start it").unwrap_or(0);
+                    let word = answer_to(need);
+                    if let Some(title) = need.title.strip_prefix(AGAIN) {
+                        seen.again.entry(title.to_owned()).or_default().insert(need.id.clone());
+                        println!("    {:?}: {word:?}, because {:?}", need.title, need.reason);
+                    }
+                    let choice = need.choices.iter().position(|one| one == word).unwrap();
                     let (ok, message) = window.op(json!({ "op": "answer", "factory": factory.id, "need": need.id, "rev": need.rev, "choice": choice }));
                     if !ok {
                         eprintln!("    {}: {:?} was not answered: {message}", factory.group, need.title);
+                    } else if let Some(title) = start_of(&need.title).filter(|_| word != "It is done") {
+                        seen.yeses.entry(title.to_owned()).or_default().insert(need.id.clone());
                     }
                 }
                 _ => {}
@@ -310,6 +343,91 @@ fn same_proposal(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut T
     count > 1
 }
 
+/// What is left of a run that the state does not know.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Left {
+    /// The worker and its runner end too, as when the power fails: what it did
+    /// nobody knows, so a second run needs a second yes.
+    Nothing,
+    /// The worker comes to its end: its report counts, and nobody is asked.
+    Worker,
+    /// The worker comes to its end, but its `run.json` is damaged: one
+    /// question, and the person says that it is done.
+    Damaged,
+}
+
+/// The power fails between the start of a merge and the next save, and the last
+/// state is damaged: the state that is left does not know the run, and the yes
+/// is in `asks.json`. What becomes of the merge depends on its worker ([`Left`]).
+fn merge_cut_off(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut Time, left: Left) {
+    time.sleep(2 * HOUR);
+    let title = match left {
+        Left::Nothing => "a request whose merge is cut off",
+        Left::Worker => "a request whose merge is forgotten",
+        Left::Damaged => "a request whose merge is damaged",
+    };
+    let merge = format!("Merge: {title}");
+    window.tell("software", title);
+    let need = window.need("software", "the question of the merge", |need| start_of(&need.title) == Some(merge.as_str()));
+    let (log, path) = (room.root.join("log"), dir(&room.instance.home, &room.key("software")).join("state.json"));
+    let (hold, copy) = (log.join("hold"), log.join("state-copy.json"));
+    std::fs::write(&hold, "").unwrap();
+    window.answer("software", &need, "Start it");
+    seen.yeses.entry(merge.clone()).or_default().insert(need.id.clone());
+    // The last state on the disk that does not know the run.
+    let (mut before, end) = (None, Instant::now() + Duration::from_secs(60));
+    loop {
+        assert!(Instant::now() < end, "the merge does not start");
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        std::fs::write(&copy, &bytes).unwrap();
+        let Loaded::Good(state) = store::load::<KeeperState>(&copy, STATE_VERSION) else { continue };
+        if state.runs.values().any(|run| run.stage == "merge" && run.item.as_ref() == Some(&need.todo)) {
+            break;
+        }
+        before = Some((bytes, state.items.get(&need.todo).is_some_and(|item| item.yes.is_some())));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (bytes, yes) = before.expect("a state from before the run");
+    let first = window.until("the worker of the merge", |_| room.starts().into_iter().find(|start| start.title == merge));
+    kill(room);
+    let run = path.with_file_name("runs").join(&first.run);
+    let end = Instant::now() + Duration::from_secs(20);
+    while left == Left::Nothing && !spawn::living(&run).is_empty() {
+        assert!(Instant::now() < end, "the worker does not end: {:?}", spawn::living(&run));
+        for one in spawn::living(&run) {
+            process::process_start_ms(one.pid).map(|started| process::kill_started(one.pid, started));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if left == Left::Damaged {
+        let file = run.join(spawn::RUN);
+        let old = std::fs::read(&file).unwrap();
+        std::fs::write(&file, &old[..old.len() / 2]).unwrap();
+    }
+    std::fs::write(store::previous(&path), bytes).unwrap();
+    let last = std::fs::read(&path).unwrap();
+    std::fs::write(&path, [&last[..last.len() / 2], b"\xff\xfe\x00"].concat()).unwrap();
+    println!("    cut off after the start of {merge:?} as {}; the state that is left has its yes: {yes}, its run: false; what is left of the run: {left:?}", first.run);
+    seen.events.insert("damage", usize::MAX - 1);
+    *window = room.start(&[]);
+    // The service has seen a worker that lives before it ends its work.
+    window.until("the factories after a restart", |window| (window.page.factories.len() == ALL.len()).then_some(()));
+    std::fs::remove_file(&hold).unwrap();
+    let end = Instant::now() + Duration::from_secs(300);
+    while !(seen.judged.contains_key(title) && is_idle(window)) {
+        assert!(Instant::now() < end, "no end: {}", serde_json::to_string_pretty(&window.page).unwrap());
+        work(window, seen);
+    }
+    let runs = one_run_for_a_yes(room, seen)[&merge].len();
+    let asked = seen.again.get(&merge).map_or(0, BTreeSet::len);
+    let right = match left {
+        Left::Nothing => (2, 1),
+        Left::Worker => (1, 0),
+        Left::Damaged => (1, 1),
+    };
+    assert_eq!((runs, asked), right, "runs and questions to run it again, with {left:?}");
+}
+
 /// A person writes in factory.yaml while the only step of a request runs: one
 /// question says so, and its answer is the verdict of the request.
 fn rules_while_it_runs(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut Time) {
@@ -374,6 +492,32 @@ fn kill(room: &Room) {
 
 fn size(path: &Path) -> u64 {
     std::fs::read_dir(path).into_iter().flatten().flatten().map(|entry| if entry.path().is_dir() { size(&entry.path()) } else { entry.metadata().map_or(0, |meta| meta.len()) }).sum()
+}
+
+/// Prints how often each merge ran, and gives its steps, one for each run. One
+/// yes is for one run: a second run needs a second yes, and is right only when
+/// the worker of the run before never came to its end. It goes by the title, so
+/// a merge that a lost plan made two times counts as one.
+fn one_run_for_a_yes(room: &Room, seen: &Seen) -> BTreeMap<String, Vec<String>> {
+    let finished = std::fs::read_to_string(room.root.join("log").join("finished")).unwrap_or_default();
+    let finished: BTreeSet<&str> = finished.lines().collect();
+    let mut merges: BTreeMap<String, Vec<_>> = BTreeMap::new();
+    for start in room.starts().into_iter().filter(|start| start.stage == "merge" && !start.words) {
+        let end = finished.contains(format!("{} {}", start.factory, start.run).as_str());
+        merges.entry(start.title).or_default().push((start.run, start.item, if end { "finished" } else { "interrupted" }));
+    }
+    let yeses = |title: &String| seen.yeses.get(title).map_or(0, BTreeSet::len);
+    println!("    merges until now: {} runs of {} merges, {} yeses", merges.values().map(Vec::len).sum::<usize>(), merges.len(), merges.keys().map(yeses).sum::<usize>());
+    let mut wrong = Vec::new();
+    for (title, runs) in merges.iter().filter(|(title, runs)| runs.len() != 1 || yeses(title) != 1) {
+        println!("    {title:?}: {} yeses, runs {runs:?}", yeses(title));
+        let (_, before) = runs.split_last().unwrap();
+        if runs.len() != yeses(title) || before.iter().any(|(.., end)| *end == "finished") {
+            wrong.push(title);
+        }
+    }
+    assert!(wrong.is_empty(), "not one run for each yes, or again after a whole run: {wrong:?}");
+    merges.into_iter().map(|(title, runs)| (title, runs.into_iter().map(|(_, item, _)| item).collect())).collect()
 }
 
 /// Damages one file while no service runs, and says how to mend it.
@@ -589,7 +733,9 @@ fn life(days: usize, hard: bool) {
             let count: usize = seen.today.iter().filter(|((factory, sort), _)| factory == name && *sort != "to start").map(|(_, ids)| ids.len()).sum();
             assert!(count <= QUESTIONS, "{name} asked {count} questions on day {day}: {:?}", seen.today);
         }
-        let twice: Vec<_> = seen.merges.iter().filter(|(_, ids)| ids.len() > 1).collect();
+        // More only for a merge that was interrupted.
+        let steps: Vec<String> = one_run_for_a_yes(&room, &seen).into_values().flatten().collect();
+        let twice: Vec<_> = seen.merges.iter().filter(|((_, step), ids)| ids.len() > steps.iter().filter(|one| *one == step).count().max(1)).collect();
         assert!(twice.is_empty(), "more than one question before one merge, on day {day}: {twice:?}");
         each.push(memory);
         assert!(memory < early + 50 * MB || day <= 5, "the service grew from {} to {} MB", early / MB, memory / MB);
@@ -629,15 +775,19 @@ fn life(days: usize, hard: bool) {
     assert!(window.pages - pages <= 11, "{} pages while nothing happened", window.pages - pages);
     assert!(window.largest.max(largest) < 256 * 1024, "the largest page has {} bytes", window.largest.max(largest));
 
-    // Each step once at each stage.
+    // Each step once at each stage; the merges have their own rule.
     let starts = room.starts();
     let mut once: BTreeMap<(String, String, String), usize> = BTreeMap::new();
     let words: Vec<_> = starts.iter().filter(|start| start.words).map(|start| (&start.factory, &start.item)).collect();
     println!("{} reports went back once for what they did not say", words.len());
     assert!(!words.is_empty(), "no report went back, but some said not everything");
     assert_eq!(words.iter().collect::<BTreeSet<_>>().len(), words.len(), "a report went back two times: {words:?}");
-    for start in starts.iter().filter(|start| !start.item.is_empty() && !start.words) {
+    for start in starts.iter().filter(|start| !start.item.is_empty() && !start.words && start.stage != "merge") {
         *once.entry((start.factory.clone(), start.item.clone(), start.stage.clone())).or_default() += 1;
+    }
+    let merges = one_run_for_a_yes(&room, &seen);
+    for (_, title) in seen.told.iter().filter(|(name, _)| *name == "software") {
+        assert!(merges.contains_key(&format!("Merge: {title}")), "no merge of {title}");
     }
     let twice: Vec<_> = once.iter().filter(|(_, n)| **n > 1).collect();
     assert!(twice.is_empty(), "started twice: {twice:?}");
@@ -669,6 +819,9 @@ fn life(days: usize, hard: bool) {
     assert!(twice.is_empty(), "a line was done two times: {twice:?}");
 
     if hard {
+        for left in [Left::Nothing, Left::Worker, Left::Damaged] {
+            merge_cut_off(&room, &mut window, &mut seen, &mut time, left);
+        }
         rules_while_it_runs(&room, &mut window, &mut seen, &mut time);
     }
     for (name, again) in CORRECTED.iter().filter(|_| hard) {

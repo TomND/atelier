@@ -45,6 +45,7 @@ use crate::ui_modals::Ctx;
 mod archive;
 mod book;
 mod canvas;
+mod chat;
 mod detail;
 mod flows;
 mod forms;
@@ -59,6 +60,7 @@ pub(crate) mod tests;
 
 pub use book::{apply, book, receive, refused, session_gone, type_color, type_glyph};
 pub use canvas_model::todos::TodoCounts;
+pub use chat::{ChatForm, Seen};
 pub use forms::{Ask, Checks, ChecksFor, ConnectForm, NewText, NewTodoForm, Picker, Prompt};
 pub use intake::NOT_NOW_DAYS;
 pub use sources::{TicketText, Tickets};
@@ -113,6 +115,8 @@ pub struct State {
     tickets_turn: u64,
     /// Requests of the Sources view the service has not answered yet.
     pub(crate) source_requests: Vec<String>,
+    /// The chat that this window connects: its dialog opens when it is there.
+    pub(crate) new_chat: Option<String>,
     /// How far the text of the open dialog scrolls, as last drawn.
     pub(crate) text_end: usize,
     /// The main area without the tab bar, as last drawn.
@@ -174,6 +178,7 @@ impl Default for State {
             tickets: None,
             source_requests: Vec::new(),
             tickets_turn: 0,
+            new_chat: None,
             text_end: 0,
             body_rect: Rect::default(),
             press: None,
@@ -280,6 +285,10 @@ pub enum Action {
     AcceptUnder { id: String, level: Option<Level>, parent: Option<String> },
     /// Picks the request or goal that a proposal joins.
     MergeInto(String),
+    /// Asks once before it accepts, or declines, all proposals that the intake shows.
+    AskMany { accept: bool },
+    /// The yes to that: exactly these todos (ids).
+    DecideMany { ids: Vec<String>, accept: bool },
     /// Hides a proposal for [`NOT_NOW_DAYS`].
     NotNow(String),
     /// Of a book from before levels: the labels of your asks.
@@ -294,6 +303,11 @@ pub enum Action {
     /// A question about a ticket (the key of the ask), to answer.
     Question(String),
     ConnectSource,
+    /// The form for a new chat, and the dialog of a connected one.
+    ConnectChat,
+    Chat(String),
+    /// The Factory page of a group (its id), where the person approves its file.
+    OpenFactory(String),
     /// Sends results back to a source, or stops it (on: asks first).
     SendBack { source: String, on: bool },
     RemoveSource(String),
@@ -341,6 +355,8 @@ pub enum Dialog {
     Pick(Picker),
     /// A new source.
     Connect(ConnectForm),
+    /// A connected chat.
+    Chat(ChatForm),
     /// A ticket's new text: take it, or keep the accepted one.
     NewText(NewText),
 }

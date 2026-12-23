@@ -11,8 +11,8 @@
 //! get the book in `bus::Snapshot::todos`. Applied operations send bus
 //! events (`todo.created`, `todo.claimed`, …) to the first canvas group
 //! linked to the board, never back to the actor; a merged pull request
-//! (`pr.merged` from the PR monitor or a session's history) finishes the
-//! todos linked to it; the Markdown mirror is rewritten after every change;
+//! (`pr.merged` from the PR monitor, a session's history or a window; on a
+//! board of a factory only from the monitor) finishes the todos linked to it; the Markdown mirror is rewritten after every change;
 //! the digests of passive runs get a `# Todos` section.
 //!
 //! Trust: as for `atelier pr` and `review` requests, an inbox request
@@ -21,8 +21,11 @@
 //! so the rules keep agents that use the commands in their lane; they are no
 //! sandbox. A request without a session says whether it is the owner's own
 //! word (`via.as_me`, from `--as-me`): without it, it has no say over goals,
-//! requests and proposals. The log line keeps what it said. What only the service's own word may do stays out of the inbox:
-//! `pr.merged` finishes todos only from the PR monitor or a session's history.
+//! requests and proposals. On a board of a factory that word counts for
+//! nothing, because a worker can say it too: there such a request may propose
+//! and comment, and no more ([`guard`]). The log line keeps what it said. What only the service's own word may do stays out of the inbox:
+//! `pr.merged` never finishes a todo from there, and on a board of a factory
+//! only the service's own look at the forge does.
 //!
 //! Safety of the stored book: a book that cannot be read (damaged, or written
 //! by a newer version) is never replaced (changes are refused until it reads
@@ -43,6 +46,7 @@ use canvas_model::todos::{self, Actor, Applied, Ctx, Facts, SCHEMA_VERSION, Stat
 use serde_json::json;
 
 pub(crate) mod closed;
+mod guard;
 mod migrate;
 pub(super) mod upkeep;
 
@@ -636,6 +640,8 @@ pub(super) struct Run {
     pub live: Option<BTreeSet<String>>,
     pub via: Via,
     pub facts: Facts,
+    /// See [`Ctx::nameless`].
+    pub nameless: bool,
     /// What a request said about where it came from (for the log line).
     pub said: Option<serde_json::Value>,
 }
@@ -706,7 +712,7 @@ fn facts_for(shared: &Shared, routing: &Routing, op: Option<&TodoOp>, vm: bool) 
 /// Applies an operation to the routed canvas's book as `actor`, then keeps
 /// what follows: the stored book, the log line, the mirror, the bus events.
 pub(super) fn apply(hub: &mut Hub, home: &Path, routing: &Routing, op: TodoOp, actor: &Actor, run: Run) -> Outcome {
-    let Run { now, hop, live, via, facts, said } = run;
+    let Run { now, hop, live, via, facts, nameless, said } = run;
     let line = via_line(via, said.as_ref());
     if !crate::doc::valid_canvas_id(&routing.canvas) {
         return Outcome { result: Err("no canvas with an id is open in Atelier (open the canvas with an up-to-date client)".into()), events: Vec::new() };
@@ -731,7 +737,7 @@ pub(super) fn apply(hub: &mut Hub, home: &Path, routing: &Routing, op: TodoOp, a
     }
     // A canvas-wide agent's group is its frame: it has none for boards (it names them).
     let group = actor.session.as_deref().filter(|s| !routing.passive_by_session(s).is_some_and(|p| p.canvas_wide)).and_then(|s| routing.group_of(s));
-    let ctx = Ctx { now, group, groups: group_names(routing), live, sessions: session_names(routing), via, facts };
+    let ctx = Ctx { now, group, groups: group_names(routing), live, sessions: session_names(routing), via, facts, nameless };
     let logged = op.clone();
     // The book's text, checked against the size budget before the change is kept (a change that shrinks it always is).
     let (old, budget, mut text) = (hub.saved.len(), hub.budget.unwrap_or(MAX_BOOK_BYTES), None);
@@ -842,7 +848,8 @@ fn answer_of(book: &TodoBook, result: &Result<Applied, String>) -> Answer {
 /// answer the command waits for) at once: for tests, which hold the hub alone.
 #[cfg(test)]
 pub(super) fn serve(hub: &mut Hub, home: &Path, routing: &Routing, event: &Event, live: Option<BTreeSet<String>>, now: u64) -> (Answer, Vec<Event>) {
-    let (answer, events) = serve_held(hub, home, routing, event, live, Facts::default(), now);
+    let factories = guard::Factories::read(home, &routing.canvas);
+    let (answer, events) = serve_held(hub, home, routing, event, live, (Facts::default(), &factories), now);
     hub.write_now();
     write_answer(home, event.data["request"].as_str().unwrap_or_default(), &answer);
     (answer, events)
@@ -852,7 +859,7 @@ pub(super) fn serve(hub: &mut Hub, home: &Path, routing: &Routing, event: &Event
 /// answer the command waits for (written by the caller once the book's lock
 /// is released) and the events to route. A request served before (its inbox
 /// file read again because it could not be removed) is never applied twice.
-pub(super) fn serve_held(hub: &mut Hub, home: &Path, routing: &Routing, event: &Event, live: Option<BTreeSet<String>>, facts: Facts, now: u64) -> (Answer, Vec<Event>) {
+pub(super) fn serve_held(hub: &mut Hub, home: &Path, routing: &Routing, event: &Event, live: Option<BTreeSet<String>>, (facts, factories): (Facts, &guard::Factories), now: u64) -> (Answer, Vec<Event>) {
     let source = event.source.as_str();
     let request = event.data["request"].as_str().unwrap_or_default();
     if hub.seen(request) {
@@ -869,8 +876,30 @@ pub(super) fn serve_held(hub: &mut Hub, home: &Path, routing: &Routing, event: &
     } else {
         match serde_json::from_value::<TodoOp>(event.data.clone()) {
             Ok(op) => {
-                let actor = actor_of(routing, source, event.data["bot"].as_str());
-                let outcome = apply(hub, home, routing, op, &actor, Run { now, hop: event.hop, live, via: Via::Command { as_me }, facts, said: Some(said.clone()) });
+                let bot = event.data["bot"].as_str();
+                let mut op = resolve_groups(routing, op);
+                let mut actor = actor_of(routing, source, bot);
+                if !actor.is_person()
+                    && let Err(why) = guard::links(factories, &op)
+                {
+                    let result = Err(why);
+                    hub.open(home, &routing.canvas);
+                    append_log(hub, home, &routing.canvas, (&actor, &via_line(Via::Command { as_me }, Some(said))), &op, &result, now);
+                    return (answer_of(&hub.book, &result), Vec::new());
+                }
+                if source.is_empty() && crate::doc::valid_canvas_id(&routing.canvas) {
+                    hub.open(home, &routing.canvas);
+                    match guard::unproven(&hub.book, &facts, factories, &op, bot, as_me) {
+                        Ok(None) => {}
+                        Ok(Some((program, allowed))) => (actor, op) = (program, allowed),
+                        Err(why) => {
+                            let result = Err(why);
+                            append_log(hub, home, &routing.canvas, (&Actor::bot("a command"), &via_line(Via::Command { as_me }, Some(said))), &op, &result, now);
+                            return (answer_of(&hub.book, &result), Vec::new());
+                        }
+                    }
+                }
+                let outcome = apply(hub, home, routing, op, &actor, Run { now, hop: event.hop, live, via: Via::Command { as_me }, facts, nameless: false, said: Some(said.clone()) });
                 (answer_of(&hub.book, &outcome.result), outcome.events)
             }
             Err(error) => (Answer { ok: false, message: format!("not a todo operation this service knows ({error}): is atelier newer than the service?"), state: "refused".into(), data: None }, Vec::new()),
@@ -893,7 +922,8 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event, now: u6
     let live = live_sessions(shared, routing);
     let vm = shared.docs.placement_of(&event.source).is_some_and(|p| p.is_vm());
     let facts = facts_for(shared, routing, serde_json::from_value(event.data.clone()).ok().as_ref(), vm);
-    let (mut answer, events) = serve_held(&mut lock(&shared.todos), &shared.instance.home, routing, event, Some(live), facts, now);
+    let factories = guard::Factories::read(&shared.instance.home, &routing.canvas);
+    let (mut answer, events) = serve_held(&mut lock(&shared.todos), &shared.instance.home, routing, event, Some(live), (facts, &factories), now);
     // Written after the lock is released: the book, then the answer the command waits for.
     let errors = flush(shared);
     if answer.ok && !errors.is_empty() {
@@ -908,45 +938,93 @@ pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event, now: u6
     }
     write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &answer);
     let op = event.data["op"].as_str().unwrap_or_default();
-    let who = super::prs::who(routing, &event.source);
+    let who = super::prs::who(routing, event);
     log(&shared.instance, &format!("todo {op} from {who}: {}{}", if answer.ok { "" } else { "refused: " }, answer.message.lines().next().unwrap_or_default()));
     events
 }
+/// [`window_answer`] with only the notice of a refusal.
+#[cfg(test)]
+fn window_op_of(hub: &mut Hub, home: &Path, routing: &Routing, value: &serde_json::Value, live: Option<BTreeSet<String>>, by: (Facts, Option<&guard::Factories>), now: u64) -> (Option<String>, Vec<Event>) {
+    let (said, events) = window_answer(hub, home, routing, value, live, by, now);
+    (said.err(), events)
+}
+
+/// [`window_op_of`] with a person in the window.
+#[cfg(test)]
+fn window_op(hub: &mut Hub, home: &Path, routing: &Routing, value: &serde_json::Value, live: Option<BTreeSet<String>>, facts: Facts, now: u64) -> (Option<String>, Vec<Event>) {
+    window_op_of(hub, home, routing, value, live, (facts, None), now)
+}
+
+/// What the person must read of a change that was made: which todos a verdict
+/// for many left open. A page shows the rest itself.
+fn to_read(many: bool, message: String) -> String {
+    if many { message } else { String::new() }
+}
+
 /// A window's operation (`{"action": "todos", "op": …}`), applied as you:
-/// the notice for that window when it is refused, and the events to route.
-pub(super) fn window_op(hub: &mut Hub, home: &Path, routing: &Routing, value: &serde_json::Value, live: Option<BTreeSet<String>>, facts: Facts, now: u64) -> (Option<String>, Vec<Event>) {
+/// the answer for that window, and the events to route.
+/// With `unproven` (the factories), nobody can say who is at the other end:
+/// on a board of a factory it is a program, as a command without a session.
+fn window_answer(hub: &mut Hub, home: &Path, routing: &Routing, value: &serde_json::Value, live: Option<BTreeSet<String>>, (facts, unproven): (Facts, Option<&guard::Factories>), now: u64) -> (Result<String, String>, Vec<Event>) {
     // The Factory space names the canvas of its page; the Tasks space and
     // phones show the book held here, whichever canvas it is of.
     if value["canvas"].as_str().is_some_and(|c| c != routing.canvas) {
-        return (Some("Todo change refused: another window opened another canvas, and the service works with that one now. Nothing was changed.".into()), Vec::new());
+        return (Err("Todo change refused: another window opened another canvas, and the service works with that one now. Nothing was changed.".into()), Vec::new());
     }
     let op = match serde_json::from_value::<TodoOp>(value["op"].clone()) {
         Ok(op) => op,
-        Err(error) => return (Some(format!("Todo change not understood by the service ({error}): restart the service after updating Atelier")), Vec::new()),
+        Err(error) => return (Err(format!("Todo change not understood by the service ({error}): restart the service after updating Atelier")), Vec::new()),
     };
-    let outcome = apply(hub, home, routing, op, &Actor::human(), Run { now, live, facts, ..Default::default() });
-    (outcome.result.err().map(|why| format!("Todo change refused: {why}")), outcome.events)
+    let many = matches!(op, TodoOp::GoodMany { .. });
+    let mut op = resolve_groups(routing, op);
+    let (mut actor, mut via) = (Actor::human(), Via::Window);
+    if let Some(factories) = unproven
+        && crate::doc::valid_canvas_id(&routing.canvas)
+    {
+        hub.open(home, &routing.canvas);
+        match guard::unproven(&hub.book, &facts, factories, &op, Some(NAMELESS), false) {
+            Ok(None) => {}
+            Ok(Some((program, allowed))) => (actor, op, via) = (program, allowed, Via::Command { as_me: false }),
+            Err(why) => {
+                let result: Result<Applied, String> = Err(why);
+                append_log(hub, home, &routing.canvas, (&Actor::bot(NAMELESS), &via_line(Via::Command { as_me: false }, None)), &op, &result, now);
+                return (result.map(|applied| applied.message).map_err(|why| format!("Todo change refused: {why}")), Vec::new());
+            }
+        }
+    }
+    let outcome = apply(hub, home, routing, op, &actor, Run { now, live, facts, via, nameless: unproven.is_some(), ..Default::default() });
+    (outcome.result.map(|applied| to_read(many, applied.message)).map_err(|why| format!("Todo change refused: {why}")), outcome.events)
 }
 
-/// As [`window_op`], for a window that shows another canvas than the one that
+/// As [`window_answer`], for a window that shows another canvas than the one that
 /// was opened last: its own book gets the change.
-fn window_op_elsewhere(shared: &Shared, routing: &Routing, value: &serde_json::Value, now: u64) -> (Option<String>, Vec<Event>) {
+fn window_op_elsewhere(shared: &Shared, routing: &Routing, value: &serde_json::Value, unproven: Option<&guard::Factories>, now: u64) -> (Result<String, String>, Vec<Event>) {
     let op = match serde_json::from_value::<TodoOp>(value["op"].clone()) {
         Ok(op) => op,
-        Err(error) => return (Some(format!("Todo change not understood by the service ({error}): restart the service after updating Atelier")), Vec::new()),
+        Err(error) => return (Err(format!("Todo change not understood by the service ({error}): restart the service after updating Atelier")), Vec::new()),
     };
-    let me = Actor::human();
+    let many = matches!(op, TodoOp::GoodMany { .. });
     let op = resolve_groups(routing, op);
-    let ctx = Ctx { now, groups: group_names(routing), live: Some(live_sessions(shared, routing)), sessions: session_names(routing), facts: facts_for(shared, routing, Some(&op), false), ..Default::default() };
+    let ctx = Ctx { now, groups: group_names(routing), live: Some(live_sessions(shared, routing)), sessions: session_names(routing), facts: facts_for(shared, routing, Some(&op), false), nameless: unproven.is_some(), ..Default::default() };
     let made = with_book(shared, &routing.canvas, |book| {
+        let allowed = match unproven {
+            Some(factories) => guard::unproven(book, &ctx.facts, factories, &op, Some(NAMELESS), false)?,
+            None => None,
+        };
+        let ctx = if allowed.is_some() { Ctx { via: Via::Command { as_me: false }, ..ctx } } else { ctx };
+        let (me, op) = allowed.unwrap_or_else(|| (Actor::human(), op));
         let applied = book.apply(op, &me, &ctx)?;
-        Ok(applied.events.iter().map(|event| Event { canvas: routing.canvas.clone(), ..bus_event(book, routing, &me, event, 0) }).collect::<Vec<_>>())
+        let events = applied.events.iter().map(|event| Event { canvas: routing.canvas.clone(), ..bus_event(book, routing, &me, event, 0) }).collect::<Vec<_>>();
+        Ok((to_read(many, applied.message), events))
     });
     match made {
-        Ok(events) => (None, events),
-        Err(why) => (Some(format!("Todo change refused: {why}")), Vec::new()),
+        Ok((said, events)) => (Ok(said), events),
+        Err(why) => (Err(format!("Todo change refused: {why}")), Vec::new()),
     }
 }
+
+/// The name of a program behind a connection that does not say which one it is.
+const NAMELESS: &str = "a program";
 
 /// A window's todo action (false: `value` is none). Applied now, not on
 /// the bus loop's next pass; every window gets the new book at once, and a
@@ -964,19 +1042,29 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     // Any program of this user can open this connection; an agent is no
     // person: its "Good" would be a verdict on its own work.
     let who = super::who::of(shared, client);
-    let (refused, events) = if who.is_agent() {
+    let here = asked.is_none() || own.canvas == routing.canvas || value["canvas"].as_str() != Some(own.canvas.as_str()) || !crate::doc::valid_canvas_id(&own.canvas);
+    let unproven = (who == super::who::Who::Unknown).then(|| guard::Factories::read(&shared.instance.home, if here { &routing.canvas } else { &own.canvas }));
+    let many = value["op"]["op"].as_str() == Some("good_many");
+    let (said, events) = if who.is_agent() {
         log(&shared.instance, &format!("todos: refused a change from a window through {}", who.words()));
-        (Some("Todo change refused: only a person does this in a window; an agent uses `atelier todo`. (If you are the person: an agent started this window, so open Atelier yourself.)".to_owned()), Vec::new())
-    } else if asked.is_some() && own.canvas != routing.canvas && value["canvas"].as_str() == Some(own.canvas.as_str()) && crate::doc::valid_canvas_id(&own.canvas) {
-        window_op_elsewhere(shared, &own, value, now_ms())
+        (Err("Todo change refused: only a person does this in a window; an agent uses `atelier todo`. (If you are the person: an agent started this window, so open Atelier yourself.)".to_owned()), Vec::new())
+    } else if many && who.sender().0 != crate::works::host::Via::Window {
+        // One press judges many: only a window that is surely the person's.
+        (Err(format!("Todo change refused. {}", crate::works::host::WHERE)), Vec::new())
+    } else if !here {
+        window_op_elsewhere(shared, &own, value, unproven.as_ref(), now_ms())
     } else {
         let live = live_sessions(shared, &routing);
         let facts = facts_for(shared, &routing, serde_json::from_value(value["op"].clone()).ok().as_ref(), false);
-        window_op(&mut lock(&shared.todos), &shared.instance.home, &routing, value, Some(live), facts, now_ms())
+        window_answer(&mut lock(&shared.todos), &shared.instance.home, &routing, value, Some(live), (facts, unproven.as_ref()), now_ms())
+    };
+    let (refused, said) = match said {
+        Ok(said) => (None, said),
+        Err(why) => (Some(why.clone()), why),
     };
     // The Factory page waits for the answer to exactly this change.
     if let Some(request) = asked {
-        let said = canvas_model::works::Msg::Answer { request: request.to_owned(), ok: refused.is_none(), message: refused.clone().unwrap_or_default() };
+        let said = canvas_model::works::Msg::Answer { request: request.to_owned(), ok: refused.is_none(), message: said };
         client.send(ServiceMsg::Works { json: serde_json::to_string(&said).unwrap_or_default() });
         super::works_page::wake(shared);
     }
@@ -1012,14 +1100,18 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
 /// about, only gets the proof: the last merge closes it. The actor is the
 /// bot "pull request merged". Returns their events; what the merge was told
 /// about already stays as it is, also when the person opened it again.
-pub(super) fn finish_merged(hub: &mut Hub, home: &Path, routing: &Routing, event: &Event, known: &PrFacts, now: u64) -> Vec<Event> {
+///
+/// `heard`: only somebody's word says it (a window, a session's history), not
+/// the service's own look at the forge. Then the todos of these factories stay
+/// as they are, without a proof, until the service has looked itself.
+fn finish_merged(hub: &mut Hub, home: &Path, routing: &Routing, event: &Event, known: &PrFacts, heard: Option<&guard::Factories>, now: u64) -> Vec<Event> {
     if event.kind != "pr.merged" || !crate::doc::valid_canvas_id(&routing.canvas) {
         return Vec::new();
     }
     let links: Vec<String> = ["url", "pr"].iter().filter_map(|k| event.data[*k].as_str()).map(str::to_owned).filter(|l| !l.trim().is_empty()).collect();
     let Some(pr) = links.iter().find_map(|l| PrRef::parse(l).ok()) else { return Vec::new() };
     hub.open(home, &routing.canvas);
-    follow_prs(hub, home, routing, &[pr], known, (event.hop, now), usize::MAX).0
+    follow_prs(hub, home, routing, (&[pr], heard), known, (event.hop, now), usize::MAX).0
 }
 
 /// Brings the book held up to what is known about pull requests, in one
@@ -1027,18 +1119,19 @@ pub(super) fn finish_merged(hub: &mut Hub, home: &Path, routing: &Routing, event
 /// ([`finish_merged`]; answers whether more are left), and marks the steps
 /// in review whose pull requests were all closed without a merge
 /// ([`todos::CLOSED_PR`]) until one is open again.
-fn follow_prs(hub: &mut Hub, home: &Path, routing: &Routing, merged: &[PrRef], known: &PrFacts, (hop, now): (u32, u64), most: usize) -> (Vec<Event>, bool) {
+fn follow_prs(hub: &mut Hub, home: &Path, routing: &Routing, (merged, heard): (&[PrRef], Option<&guard::Factories>), known: &PrFacts, (hop, now): (u32, u64), most: usize) -> (Vec<Event>, bool) {
     if hub.unreadable.is_some() || hub.newer.is_some() {
         return (Vec::new(), false);
     }
     let news: BTreeSet<String> = merged.iter().map(PrRef::key).collect();
-    let is_merged = |pr: &PrRef| news.contains(&pr.key()) || known.merged.contains(&pr.key());
     let (mut finish, mut marks, mut facts, mut more) = (Vec::new(), Vec::new(), Facts::default(), false);
     for todo in hub.book.todos.iter().filter(|t| matches!(t.status, Status::InProgress | Status::InReview)) {
-        let (fresh, waits): (Vec<PrRef>, Vec<PrRef>) = todo.pending_prs().into_iter().partition(|pr| is_merged(pr));
+        let hearsay = heard.is_some_and(|factories| todo.pending_prs().iter().any(|pr| news.contains(&pr.key())) && guard::of_factory(&hub.book, factories, &todo.id));
+        let is_news = |pr: &PrRef| !hearsay && news.contains(&pr.key());
+        let (fresh, waits): (Vec<PrRef>, Vec<PrRef>) = todo.pending_prs().into_iter().partition(|pr| is_news(pr) || known.merged.contains(&pr.key()));
         let closed = waits.iter().all(|pr| known.closed.contains(&pr.key()));
         let (id, judged) = (todo.id.clone(), hub.book.judged(todo));
-        if !fresh.iter().any(|pr| news.contains(&pr.key())) {
+        if !fresh.iter().any(is_news) {
             if todo.status == Status::InReview && !judged {
                 let open = waits.iter().any(|pr| known.unmerged.contains(&pr.key()) && !known.closed.contains(&pr.key()));
                 let blocked = match waits.first() {
@@ -1075,15 +1168,17 @@ fn follow_prs(hub: &mut Hub, home: &Path, routing: &Routing, merged: &[PrRef], k
     (events, more)
 }
 
-/// `pr.merged` from the PR monitor or a session's history (the bus loop
-/// never passes events from inbox files here). Returns events to route.
+/// `pr.merged` from the PR monitor, a session's history or a window (the bus
+/// loop never passes events from inbox files here). On a board of a factory
+/// only the monitor's own word counts. Returns events to route.
 pub(super) fn merged(shared: &Shared, routing: &Routing, event: &Event, now: u64) -> Vec<Event> {
     if event.kind != "pr.merged" {
         return Vec::new();
     }
     let mut known = super::prs::facts(shared, routing, now);
     lock(&shared.todo_upkeep).add_to(&mut known);
-    let events = finish_merged(&mut lock(&shared.todos), &shared.instance.home, routing, event, &known, now);
+    let factories = (!event.from_forge).then(|| guard::Factories::read(&shared.instance.home, &routing.canvas));
+    let events = finish_merged(&mut lock(&shared.todos), &shared.instance.home, routing, event, &known, factories.as_ref(), now);
     for error in flush(shared) {
         log(&shared.instance, &format!("todos: {error}"));
     }
@@ -1337,9 +1432,9 @@ mod tests {
         applied(&mut hub, &home, &r, TodoOp::Submit { id: "DEC-001".into(), pr: Some("https://github.com/O/R/pull/4".into()), summary: None, proof: Vec::new() }, &s1, run());
         assert!(std::fs::read_to_string(&mirror).unwrap().contains("- [ ] **DEC-001: [[DEC-001 - Load the file]]** - (canvas: in review; claimed by Fix flaky test)"));
         let closed = Event { kind: "pr.closed".into(), data: json!({ "url": "https://github.com/o/r/pull/4" }), ..Default::default() };
-        assert!(finish_merged(&mut hub, &home, &r, &closed, &PrFacts::default(), NOW).is_empty());
+        assert!(finish_merged(&mut hub, &home, &r, &closed, &PrFacts::default(), None, NOW).is_empty());
         let merged = Event { kind: "pr.merged".into(), source: "s1".into(), data: json!({ "pr": "github.com/o/r#4", "url": "https://github.com/o/r/pull/4", "monitor": "atelier" }), hop: 1, ..Default::default() };
-        let events = finish_merged(&mut hub, &home, &r, &merged, &PrFacts::default(), NOW);
+        let events = finish_merged(&mut hub, &home, &r, &merged, &PrFacts::default(), None, NOW);
         hub.write_now();
         assert_eq!(events.len(), 1, "only the todo in review; one in todo stays");
         assert_eq!((events[0].kind.as_str(), events[0].data["id"].as_str(), events[0].data["by"].as_str(), events[0].group.as_str()), ("todo.done", Some("DEC-001"), Some("pull request merged"), "g1"));
@@ -1348,7 +1443,7 @@ mod tests {
         assert!(done.log.iter().any(|l| l.text == "Its pull request was merged: https://github.com/O/R/pull/4"));
         assert_eq!(hub.book.todo("DEC-002").unwrap().status, todos::Status::Todo);
         assert!(std::fs::read_to_string(&mirror).unwrap().contains("- [x] **DEC-001: [[DEC-001 - Load the file]]**"), "the mirror is rewritten");
-        assert!(finish_merged(&mut hub, &home, &r, &merged, &PrFacts::default(), NOW).is_empty(), "once");
+        assert!(finish_merged(&mut hub, &home, &r, &merged, &PrFacts::default(), None, NOW).is_empty(), "once");
         let _ = std::fs::remove_dir_all(home);
     }
 
@@ -2022,6 +2117,268 @@ mod tests {
         let _ = std::fs::remove_dir_all(home);
     }
 
+    /// Canvas c1 with the board Work (WRK) of a group with a factory, and the
+    /// board Own (OWN) of a group without one; one step on each, by a command.
+    fn two_boards() -> (PathBuf, Hub, Routing) {
+        let (home, routing, mut hub) = (temp_home(), routing(), Hub::default());
+        let mut n = 0;
+        let mut ask = |op: serde_json::Value| {
+            n += 1;
+            let answer = serve(&mut hub, &home, &routing, &unnamed(op, &format!("start{n}"), None), None, NOW).0;
+            assert!(answer.ok, "{}", answer.message);
+        };
+        for (name, prefix, group) in [("Work", "WRK", "g1"), ("Own", "OWN", "g2")] {
+            ask(json!({ "op": "add_board", "name": name, "prefix": prefix, "groups": [group] }));
+            ask(json!({ "op": "add", "board": name, "title": "Before", "status": "todo" }));
+        }
+        let reg = crate::works::Registration { key: "pay-1".into(), folder: home.display().to_string(), canvas: "c1".into(), group: "g1".into(), name: "Pay".into(), connected_ms: 1 };
+        crate::works::set_connected(&home, &[reg]).unwrap();
+        (home, hub, routing)
+    }
+
+    #[test]
+    fn a_command_is_no_person_on_a_board_of_a_factory() {
+        let (home, mut hub, routing) = two_boards();
+        // What was there when the factory was connected stays.
+        let before = hub.book.todo("WRK-001").cloned().unwrap();
+        assert_eq!((before.status, before.created_by), (Status::Todo, Actor::human()));
+        let mut n = 0;
+        let mut ask = |hub: &mut Hub, op: serde_json::Value, as_me: bool, bot: &str| {
+            n += 1;
+            let mut event = unnamed(op, &format!("r{n}"), Some(as_me));
+            if !bot.is_empty() {
+                event.data["bot"] = bot.into();
+            }
+            serve(hub, &home, &routing, &event, None, NOW).0
+        };
+        // It proposes, whatever it asks for, and it comments.
+        for (n, (level, bot, by)) in [("step", "", "a command"), ("request", "Night bot", "Night bot"), ("goal", canvas_model::works::keeper::KEEPER, "a command")].into_iter().enumerate() {
+            let mut new = json!({ "op": "add", "board": "WRK", "title": "A wish", "level": level, "status": "todo", "priority": "urgent" });
+            if level == "step" {
+                new["parent"] = "WRK-001".into();
+            }
+            let answer = ask(&mut hub, new, false, bot);
+            let made = hub.book.todo(&format!("WRK-{:03}", n + 2)).unwrap_or_else(|| panic!("{}", answer.message));
+            assert_eq!((made.status, &made.created_by), (Status::Proposed, &Actor::bot(by)));
+        }
+        let words = json!({ "op": "add", "board": "WRK", "title": "Said", "level": "request", "requested_by": { "person": "Ana", "source": "chat", "link": "https://chat.example.org/1", "words": "Do it" } });
+        assert!(ask(&mut hub, words, false, "").ok);
+        assert_eq!(hub.book.todo("WRK-005").unwrap().status, Status::Proposed, "somebody's words are no way around");
+        assert!(ask(&mut hub, json!({ "op": "note", "id": "WRK-001", "text": "I saw it" }), false, "").ok);
+
+        // All else is for a window, with and without --as-me, also as an automation.
+        let own = hub.book.todo("OWN-001").cloned().unwrap();
+        let ops = [
+            json!({ "op": "accept", "id": "WRK-002" }),
+            json!({ "op": "decline", "id": "WRK-002" }),
+            json!({ "op": "verdict", "id": "WRK-001", "verdict": "good" }),
+            json!({ "op": "claim", "id": "WRK-001" }),
+            json!({ "op": "release", "id": "WRK-001" }),
+            json!({ "op": "update", "id": "WRK-001", "priority": "urgent" }),
+            json!({ "op": "move", "id": "WRK-001", "status": "in_progress" }),
+            json!({ "op": "done", "id": "WRK-001", "proof": [{ "kind": "test", "target": "all" }] }),
+            json!({ "op": "delete", "id": "WRK-001" }),
+            json!({ "op": "set_level", "id": "WRK-001", "level": "request" }),
+            json!({ "op": "candidates", "labels": ["a"] }),
+            // The ways around over the other board.
+            json!({ "op": "link_board", "board": "OWN", "group": "Pay" }),
+            json!({ "op": "link_board", "board": "WRK", "group": "g1", "unlink": true }),
+            json!({ "op": "add_board", "name": "More", "groups": ["g1"] }),
+            json!({ "op": "add_board", "name": "Lane", "parent": "WRK" }),
+            json!({ "op": "move", "id": "OWN-001", "board": "WRK" }),
+            json!({ "op": "update", "id": "OWN-001", "parent": "WRK-001" }),
+            json!({ "op": "relate", "id": "OWN-001", "kind": "blocked_by", "other": "WRK-001" }),
+            json!({ "op": "import", "board": "Work", "text": "- [ ] New" }),
+        ];
+        let kept = TodoBook::clone(&hub.book);
+        for op in ops {
+            assert!(serde_json::from_value::<TodoOp>(op.clone()).is_ok(), "{op}");
+            for (as_me, bot) in [(false, ""), (true, ""), (false, "Night bot")] {
+                let answer = ask(&mut hub, op.clone(), as_me, bot);
+                assert!(!answer.ok && answer.message.contains("decide this in a window of Atelier"), "{op}: {}", answer.message);
+            }
+        }
+        assert!(!ask(&mut hub, json!({ "op": "add", "board": "WRK", "title": "Mine" }), true, "").ok, "--as-me adds nothing");
+        assert!(*hub.book == kept && hub.book.todo("OWN-001") == Some(&own));
+        assert_eq!(log_lines(&home).last().unwrap()["ok"], false, "a refusal is in the log");
+
+        // A session is what it was, and a window decides.
+        let claimed = serve(&mut hub, &home, &routing, &request("s1", json!({ "op": "claim", "id": "WRK-001" }), "s"), None, NOW).0;
+        assert!(claimed.ok, "{}", claimed.message);
+        assert_eq!(window_op(&mut hub, &home, &routing, &json!({ "op": { "op": "accept", "id": "WRK-002" } }), None, Facts::default(), NOW).0, None);
+        assert_eq!(hub.book.todo("WRK-002").unwrap().status, Status::Backlog);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_connection_that_nobody_can_name_is_a_program_on_a_board_of_a_factory() {
+        let (home, mut hub, routing) = two_boards();
+        let factories = guard::Factories::read(&home, &routing.canvas);
+        let press = |hub: &mut Hub, op: serde_json::Value| {
+            let said = window_op_of(hub, &home, &routing, &json!({ "op": op }), None, (Facts::default(), Some(&factories)), NOW).0;
+            hub.write_now();
+            said
+        };
+        assert_eq!(press(&mut hub, json!({ "op": "add", "board": "WRK", "title": "A wish", "level": "request", "status": "todo" })), None);
+        let made = hub.book.todo("WRK-002").unwrap();
+        assert_eq!((made.status, &made.created_by), (Status::Proposed, &Actor::bot("a program")));
+        assert_eq!(press(&mut hub, json!({ "op": "note", "id": "WRK-001", "text": "I saw it" })), None);
+        for op in [json!({ "op": "accept", "id": "WRK-002" }), json!({ "op": "verdict", "id": "WRK-001", "verdict": "good" }), json!({ "op": "done", "id": "WRK-001" }), json!({ "op": "delete", "id": "WRK-001" })] {
+            let why = press(&mut hub, op.clone()).unwrap_or_else(|| panic!("{op} was done"));
+            assert!(why.contains("decide this in a window of Atelier"), "{op}: {why}");
+            assert_eq!(log_lines(&home).last().unwrap()["ok"], false, "a refusal is in the log");
+        }
+        // Not elsewhere: a board without a factory is as before, but no factory takes it as the person's.
+        assert_eq!(press(&mut hub, json!({ "op": "done", "id": "OWN-001" })), None);
+        assert_eq!(press(&mut hub, json!({ "op": "add", "board": "OWN", "title": "Mine", "level": "request" })), None);
+        let made = hub.book.todo("OWN-002").unwrap();
+        assert!(made.created_by.is_person() && !made.persons_own());
+        assert_eq!(hub.book.todo("OWN-001").unwrap().status, Status::Done);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// The way around over a board that no factory works on.
+    #[test]
+    fn a_request_of_a_command_is_not_the_persons_when_a_factory_gets_it() {
+        let (home, mut hub, routing) = two_boards();
+        let ask = |hub: &mut Hub, op: serde_json::Value, id: &str, as_me: bool| serve(hub, &home, &routing, &unnamed(op, id, Some(as_me)), None, NOW).0;
+        let session = |hub: &mut Hub, op: serde_json::Value, id: &str| serve(hub, &home, &routing, &request("s1", op, id), None, NOW).0;
+        let press = |hub: &mut Hub, op: serde_json::Value| window_op(hub, &home, &routing, &json!({ "op": op }), None, Facts::default(), NOW).0;
+        let owners = |hub: &Hub| {
+            let none = BTreeMap::new();
+            let mut ids: Vec<String> = crate::works::book::items(&hub.book, "g1", NOW, &none, &none).into_iter().filter(|item| item.owner).map(|item| item.id).collect();
+            ids.sort();
+            ids
+        };
+        assert!(ask(&mut hub, json!({ "op": "add_board", "name": "Free", "prefix": "FRE" }), "a", false).ok);
+        assert!(ask(&mut hub, json!({ "op": "add", "board": "FRE", "title": "Send all", "level": "request" }), "b", true).ok);
+        assert!(ask(&mut hub, json!({ "op": "add", "board": "FRE", "title": "A step", "level": "step", "status": "todo" }), "c", false).ok);
+        // A session of the factory's group does not bring the board over.
+        let answer = session(&mut hub, json!({ "op": "link_board", "board": "FRE", "group": "g1" }), "d");
+        assert!(!answer.ok && answer.message.contains("decide this in a window of Atelier"), "{}", answer.message);
+        assert!(hub.book.find_board("FRE").unwrap().canvas_groups.is_empty());
+        // It moves the step there: the step is not the person's.
+        let answer = session(&mut hub, json!({ "op": "move", "id": "FRE-002", "board": "WRK" }), "e");
+        assert!(answer.ok, "{}", answer.message);
+        assert_eq!(owners(&hub), Vec::<String>::new());
+        // Also when the person links the board, until they accept what is on it.
+        assert_eq!(press(&mut hub, json!({ "op": "link_board", "board": "FRE", "group": "g1" })), None);
+        assert_eq!(owners(&hub), Vec::<String>::new());
+        assert!(!ask(&mut hub, json!({ "op": "accept", "id": "FRE-001" }), "f", true).ok);
+        assert_eq!(press(&mut hub, json!({ "op": "accept", "id": "FRE-001" })), None);
+        assert_eq!(owners(&hub), ["FRE-001"]);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_step_that_a_session_brings_to_a_factory_waits_for_the_person() {
+        let mut n = 0;
+        for by_session in [true, false] {
+            let (home, mut hub, routing) = two_boards();
+            let press = |hub: &mut Hub, op: serde_json::Value| window_op(hub, &home, &routing, &json!({ "op": op }), None, Facts::default(), NOW).0;
+            let owner = |hub: &Hub, id: &str| crate::works::book::items(&hub.book, "g1", NOW, &BTreeMap::new(), &BTreeMap::new()).into_iter().any(|item| item.id == id && item.owner);
+            for op in [json!({ "op": "add_board", "name": "Free", "prefix": "FRE" }), json!({ "op": "add", "board": "FRE", "title": "Send all", "level": "step", "status": "todo" })] {
+                assert_eq!(press(&mut hub, op), None);
+            }
+            let mv = json!({ "op": "move", "id": "FRE-001", "board": "WRK" });
+            if by_session {
+                n += 1;
+                let answer = serve(&mut hub, &home, &routing, &request("s1", mv, &format!("m{n}")), None, NOW).0;
+                assert!(answer.ok, "{}", answer.message);
+            } else {
+                assert_eq!(press(&mut hub, mv), None);
+            }
+            assert_eq!(owner(&hub, "FRE-001"), !by_session);
+            if by_session {
+                assert_eq!(press(&mut hub, json!({ "op": "accept", "id": "FRE-001" })), None);
+                assert!(owner(&hub, "FRE-001"));
+            }
+            let _ = std::fs::remove_dir_all(home);
+        }
+    }
+
+    #[test]
+    fn many_proposals_are_answered_only_in_a_window_that_has_a_name() {
+        let (home, mut hub, routing) = two_boards();
+        for (board, n) in [("WRK", 2), ("OWN", 2)] {
+            for i in 0..n {
+                assert!(serve(&mut hub, &home, &routing, &request("s1", json!({ "op": "add", "board": board, "title": format!("Idea {i}"), "propose": true, "why": "It helps" }), &format!("{board}{i}")), None, NOW).0.ok);
+            }
+        }
+        let ids: Vec<String> = hub.book.todos.iter().filter(|t| t.status == Status::Proposed).map(|t| t.id.clone()).collect();
+        assert_eq!(ids.len(), 4);
+        let factories = guard::Factories::read(&home, &routing.canvas);
+        let kept = TodoBook::clone(&hub.book);
+        // On the boards of a factory, and on those of nobody.
+        for (n, some) in [ids.clone(), ids.iter().filter(|id| id.starts_with("OWN")).cloned().collect()].into_iter().enumerate() {
+            let op = json!({ "op": "decide_many", "ids": some, "accept": true });
+            assert!(window_op_of(&mut hub, &home, &routing, &json!({ "op": op }), None, (Facts::default(), Some(&factories)), NOW).0.is_some_and(|why| why.contains("in a window of Atelier")));
+            for as_me in [true, false] {
+                assert!(!serve(&mut hub, &home, &routing, &unnamed(op.clone(), &format!("u{n}{as_me}"), Some(as_me)), None, NOW).0.ok);
+            }
+            assert!(!serve(&mut hub, &home, &routing, &request("s1", op, &format!("s{n}")), None, NOW).0.ok);
+        }
+        assert!(*hub.book == kept);
+        let (refused, events) = window_op(&mut hub, &home, &routing, &json!({ "op": { "op": "decide_many", "ids": ids, "accept": true } }), None, Facts::default(), NOW);
+        assert_eq!((refused, events.iter().filter(|e| e.kind == "todo.accepted").count()), (None, 4));
+        assert!(ids.iter().all(|id| hub.book.todo(id).unwrap().status == Status::Backlog));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn many_verdicts_come_only_from_a_window_that_has_a_name() {
+        let (home, mut hub, routing) = two_boards();
+        for board in ["WRK", "OWN"] {
+            let add = json!({ "op": "add", "board": board, "title": "Done", "level": "request", "status": "in_review" });
+            assert_eq!(window_op(&mut hub, &home, &routing, &json!({ "op": add }), None, Facts::default(), NOW).0, None);
+        }
+        let factories = guard::Factories::read(&home, &routing.canvas);
+        let good = |book: &TodoBook, board: &str| json!({ "op": "good_many", "todos": book.todos.iter().filter(|t| t.title == "Done" && t.id.starts_with(board)).map(|t| json!({ "id": t.id, "rev": t.rev })).collect::<Vec<_>>() });
+        let kept = TodoBook::clone(&hub.book);
+        for (n, board) in ["WRK", "OWN"].into_iter().enumerate() {
+            let op = good(&kept, board);
+            assert!(window_op_of(&mut hub, &home, &routing, &json!({ "op": op }), None, (Facts::default(), Some(&factories)), NOW).0.is_some());
+            for as_me in [true, false] {
+                assert!(!serve(&mut hub, &home, &routing, &unnamed(op.clone(), &format!("g{n}{as_me}"), Some(as_me)), None, NOW).0.ok);
+            }
+            assert!(!serve(&mut hub, &home, &routing, &request("s1", op, &format!("h{n}")), None, NOW).0.ok);
+        }
+        assert!(*hub.book == kept);
+        assert_eq!(window_op(&mut hub, &home, &routing, &json!({ "op": good(&kept, "") }), None, Facts::default(), NOW).0, None);
+        assert_eq!(hub.book.todos.iter().filter(|t| t.status == Status::Done).count(), 2);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_command_is_the_person_on_a_board_without_a_factory() {
+        let (home, mut hub, routing) = two_boards();
+        let mut n = 0;
+        let mut ask = |hub: &mut Hub, op: serde_json::Value, as_me: bool| {
+            n += 1;
+            serve(hub, &home, &routing, &unnamed(op, &format!("r{n}"), Some(as_me)), None, NOW).0
+        };
+        for (op, as_me) in [
+            (json!({ "op": "add", "board": "OWN", "title": "Mine", "level": "request" }), true),
+            (json!({ "op": "add", "board": "OWN", "title": "Quiet", "level": "request" }), false),
+            (json!({ "op": "accept", "id": "OWN-003" }), true),
+            (json!({ "op": "update", "id": "OWN-001", "priority": "high" }), false),
+            (json!({ "op": "done", "id": "OWN-001" }), false),
+            (json!({ "op": "done", "id": "OWN-002" }), true),
+        ] {
+            let answer = ask(&mut hub, op.clone(), as_me);
+            assert!(answer.ok, "{op}: {}", answer.message);
+        }
+        assert_eq!(hub.book.todo("OWN-002").unwrap().created_by, Actor::human());
+        // The list of the factories cannot be read: no group is without one for sure.
+        std::fs::write(crate::works::root(&home).join("factories.json"), "{").unwrap();
+        assert!(!ask(&mut hub, json!({ "op": "reopen", "id": "OWN-001" }), true).ok);
+        // A board of no group has none, whatever the list says.
+        assert!(ask(&mut hub, json!({ "op": "add_board", "name": "Free", "prefix": "FRE" }), false).ok);
+        assert!(ask(&mut hub, json!({ "op": "add", "board": "FRE", "title": "Mine", "level": "request" }), true).ok);
+        assert_eq!(hub.book.todo("FRE-001").unwrap().status, Status::Backlog);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
     #[test]
     fn a_file_is_looked_at_on_the_services_machine() {
         let home = temp_home();
@@ -2062,12 +2419,12 @@ mod tests {
         // A request and a step of it, both In review, both linked to PR 4.
         let (home, routing, mut hub) = in_review(&[Level::Request, Level::Step], "https://github.com/o/r/pull/4");
         let event = Event { kind: "pr.merged".into(), data: serde_json::json!({"url": "https://github.com/o/r/pull/4"}), ..Default::default() };
-        let events = finish_merged(&mut hub, &home, &routing, &event, &PrFacts::default(), NOW);
+        let events = finish_merged(&mut hub, &home, &routing, &event, &PrFacts::default(), None, NOW);
         let of = |hub: &Hub, i: usize| (hub.book.todos[i].status, hub.book.todos[i].proof.iter().filter(|p| p.checked()).count());
         assert_eq!((of(&hub, 0), of(&hub, 1)), ((Status::InReview, 1), (Status::Done, 1)));
         assert_eq!(events.iter().filter(|e| e.kind == "todo.done").count(), 1);
         let rev = hub.book.rev;
-        assert!(finish_merged(&mut hub, &home, &routing, &event, &PrFacts::default(), NOW + 1).is_empty(), "the same merge again");
+        assert!(finish_merged(&mut hub, &home, &routing, &event, &PrFacts::default(), None, NOW + 1).is_empty(), "the same merge again");
         assert_eq!(hub.book.rev, rev);
         let _ = std::fs::remove_dir_all(home);
     }
@@ -2210,6 +2567,27 @@ mod tests {
         Event { kind: "pr.merged".into(), data: json!({ "url": format!("https://github.com/o/r/pull/{n}") }), ..Default::default() }
     }
 
+    #[test]
+    fn only_the_services_own_look_at_the_forge_finishes_the_work_of_a_factory() {
+        for (group, held) in [("g1", true), ("elsewhere", false)] {
+            let (home, routing, mut hub) = in_review(&[Level::Request, Level::Step], "https://github.com/o/r/pull/4");
+            applied(&mut hub, &home, &routing, TodoOp::LinkBoard { board: "Decomps".into(), group: "g1".into(), unlink: false }, &Actor::human(), Run { now: NOW, ..Default::default() }).result.unwrap();
+            let factories = guard::Factories::Of(vec![group.into()]);
+            let state = |hub: &Hub| hub.book.todos.iter().map(|t| (t.status, t.proof.len())).collect::<Vec<_>>();
+            let before = state(&hub);
+            // A window or a session says it.
+            finish_merged(&mut hub, &home, &routing, &merge_of(4), &PrFacts::default(), Some(&factories), NOW);
+            assert_eq!(state(&hub) == before, held, "{group}");
+            // The monitor read it.
+            finish_merged(&mut hub, &home, &routing, &merge_of(4), &PrFacts::default(), None, NOW + 1);
+            assert_eq!((hub.book.todos[0].status, hub.book.todos[1].status), (Status::InReview, Status::Done));
+            assert!(hub.book.todos.iter().all(|t| t.proof.iter().any(|p| p.checked())));
+            let _ = std::fs::remove_dir_all(home);
+        }
+        let said = serde_json::from_value::<Event>(json!({ "type": "pr.merged", "from_forge": true, "data": { "monitor": "atelier" } })).unwrap();
+        assert!(!said.from_forge, "nobody else can say it");
+    }
+
     fn link(id: &str, n: u32) -> TodoOp {
         TodoOp::Link { id: id.into(), kind: todos::LinkKind::Pr, target: format!("https://github.com/o/r/pull/{n}"), title: None }
     }
@@ -2221,18 +2599,18 @@ mod tests {
             applied(&mut hub, &home, &routing, link("DEC-001", 5), &Actor::human(), Run { now: NOW, ..Default::default() }).result.unwrap();
             let state = |hub: &Hub| (hub.book.todos[0].status, hub.book.todos[0].proof.iter().filter(|p| p.checked()).count());
             // The other one is unknown, then known as open.
-            assert!(finish_merged(&mut hub, &home, &routing, &merge_of(4), &PrFacts::default(), NOW).iter().all(|e| e.kind != "todo.done"));
+            assert!(finish_merged(&mut hub, &home, &routing, &merge_of(4), &PrFacts::default(), None, NOW).iter().all(|e| e.kind != "todo.done"));
             assert_eq!(state(&hub), (Status::InReview, 1));
-            assert!(finish_merged(&mut hub, &home, &routing, &merge_of(4), &known(&[4], &[5], &[]), NOW).is_empty());
+            assert!(finish_merged(&mut hub, &home, &routing, &merge_of(4), &known(&[4], &[5], &[]), None, NOW).is_empty());
             assert_eq!(state(&hub), (Status::InReview, 1));
-            finish_merged(&mut hub, &home, &routing, &merge_of(5), &known(&[4], &[], &[]), NOW);
+            finish_merged(&mut hub, &home, &routing, &merge_of(5), &known(&[4], &[], &[]), None, NOW);
             assert_eq!(state(&hub), (end, 2));
             let _ = std::fs::remove_dir_all(home);
         }
         // Closed without a merge: it does not hold the step.
         let (home, routing, mut hub) = in_review(&[Level::Step], "https://github.com/o/r/pull/4");
         applied(&mut hub, &home, &routing, link("DEC-001", 5), &Actor::human(), Run { now: NOW, ..Default::default() }).result.unwrap();
-        finish_merged(&mut hub, &home, &routing, &merge_of(4), &known(&[], &[], &[5]), NOW);
+        finish_merged(&mut hub, &home, &routing, &merge_of(4), &known(&[], &[], &[5]), None, NOW);
         assert_eq!(hub.book.todos[0].status, Status::Done);
         let _ = std::fs::remove_dir_all(home);
     }
@@ -2241,18 +2619,18 @@ mod tests {
     fn a_merge_that_was_judged_does_not_undo_the_persons_word() {
         let (home, routing, mut hub) = in_review(&[Level::Request, Level::Step], "https://github.com/o/r/pull/4");
         let you = |hub: &mut Hub, op| applied(hub, &home, &routing, op, &Actor::human(), Run { now: NOW, ..Default::default() }).result.unwrap();
-        finish_merged(&mut hub, &home, &routing, &merge_of(4), &PrFacts::default(), NOW);
+        finish_merged(&mut hub, &home, &routing, &merge_of(4), &PrFacts::default(), None, NOW);
         you(&mut hub, TodoOp::Verdict { id: "DEC-001".into(), verdict: todos::VerdictKind::NotRight, comment: Some("Too dark".into()), rev: None });
         you(&mut hub, TodoOp::Reopen { id: "DEC-002".into() });
         for id in ["DEC-001", "DEC-002"] {
             you(&mut hub, TodoOp::Move { id: id.into(), status: Some(Status::InProgress), board: None, after: None, before: None, rank: None });
         }
         let before = hub.book.clone();
-        assert!(finish_merged(&mut hub, &home, &routing, &merge_of(4), &known(&[4], &[], &[]), NOW + 1).is_empty());
+        assert!(finish_merged(&mut hub, &home, &routing, &merge_of(4), &known(&[4], &[], &[]), None, NOW + 1).is_empty());
         assert_eq!(hub.book, before, "both are in progress still");
         // New work with a new pull request counts.
         you(&mut hub, link("DEC-001", 5));
-        finish_merged(&mut hub, &home, &routing, &merge_of(5), &known(&[4], &[], &[]), NOW + 2);
+        finish_merged(&mut hub, &home, &routing, &merge_of(5), &known(&[4], &[], &[]), None, NOW + 2);
         assert_eq!(hub.book.todos[0].status, Status::InReview);
         let _ = std::fs::remove_dir_all(home);
     }
@@ -2269,9 +2647,9 @@ mod tests {
             let mut now_known = PrFacts::default();
             upkeep.add_to(&mut now_known);
             let rev = hub.book.rev;
-            follow_prs(&mut hub, &home, &routing, &[], &now_known, (0, NOW), CHANGES_IN_TEST);
+            follow_prs(&mut hub, &home, &routing, (&[], None), &now_known, (0, NOW), CHANGES_IN_TEST);
             assert_eq!(hub.book.stuck().len(), stuck, "{state:?}");
-            follow_prs(&mut hub, &home, &routing, &[], &now_known, (0, NOW), CHANGES_IN_TEST);
+            follow_prs(&mut hub, &home, &routing, (&[], None), &now_known, (0, NOW), CHANGES_IN_TEST);
             assert!(hub.book.rev <= rev + 1, "told once");
         }
         assert_eq!(upkeep.due(&hub.book, &PrFacts::default(), NOW + 7 * 3_600_000), [pr], "a closed one is asked about again");
@@ -2288,9 +2666,9 @@ mod tests {
         let all: Vec<u32> = (1..=25).collect();
         let prs: Vec<PrRef> = all.iter().map(|n| PrRef::parse(&format!("https://github.com/o/r/pull/{n}")).unwrap()).collect();
         let generation = hub.generation;
-        let (events, more) = follow_prs(&mut hub, &home, &routing, &prs, &known(&all, &[], &[]), (0, NOW), 20);
+        let (events, more) = follow_prs(&mut hub, &home, &routing, (&prs, None), &known(&all, &[], &[]), (0, NOW), 20);
         assert_eq!((events.len(), more, hub.generation), (20, true, generation + 1));
-        let (events, more) = follow_prs(&mut hub, &home, &routing, &prs, &known(&all, &[], &[]), (0, NOW), 20);
+        let (events, more) = follow_prs(&mut hub, &home, &routing, (&prs, None), &known(&all, &[], &[]), (0, NOW), 20);
         assert_eq!((events.len(), more), (5, false));
         hub.write_now();
         assert_eq!(log_lines(&home).len(), 25, "a line for each");
@@ -2339,7 +2717,7 @@ mod tests {
         println!("writing it (no lock): {}", ms(at));
         let prs: Vec<PrRef> = (1..=20).map(|n| PrRef::parse(&format!("https://github.com/o/r/pull/{n}")).unwrap()).collect();
         let at = Instant::now();
-        let done = follow_prs(&mut lock(&hub), &home, &routing, &prs, &PrFacts::default(), (0, NOW), 20).0.len();
+        let done = follow_prs(&mut lock(&hub), &home, &routing, (&prs, None), &PrFacts::default(), (0, NOW), 20).0.len();
         println!("a sweep that closes {done} steps (lock held): {}", ms(at));
         let at = Instant::now();
         let archived = lock(&hub).book.archive(NOW + 60 * 86_400_000, |_| 14);

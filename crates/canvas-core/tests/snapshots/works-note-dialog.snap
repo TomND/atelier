@@ -7,17 +7,17 @@
  ⧉                               │▎  Export format: PNG only, or also SVG?           │   a repair, with a test · 4h ago
     THIS FACTORY                 │                                                   │   [Undo]
  ⌁  Overview                     │ READY TO TRY 3                                    │ ✓ 12 old work folders deleted
-   ▎Feedback round            ▷3 │ ▷ The brush size keeps its value                  │   merged and clean · 5h ago
- ✦  Needs you                 ◆1 │   Try: Change the size, then start the app        │   [Log]
-    Goals                        │   again.                                          │ ✓ A warning in the build is gone
- ◈  Loops                     ✗1 │   [G Good] [B Not right]                          │   the build log · 6h ago
-    Rules & skills   ╭─ Add a note ───────────────────────────────────────────────────────────────╮
- ⇄  Outbox           │                                                                            │
-    Health           │  It becomes a request that goes first.                                     │
- ≡                   │                                                                            │h a test, easy to
-    MADE FROM        │  What you see                                                              │
- ✉   factory.yaml    │                                                                            │
-                     │  Picture        A path; or drop a file here                                │ge the result,
+   ▎Feedback round            ▷3 │ [All of these 3 are good] [Filter]                │   merged and clean · 5h ago
+ ✦  Needs you                 ◆1 │ ▷ The brush size keeps its value                  │   [Log]
+    Goals                        │   Try: Change the size, then start the app        │ ✓ A warning in the build is gone
+ ◈  Queue              4 on hold │   again.                                          │   the build log · 6h ago
+    Loops            ╭─ Add a note ───────────────────────────────────────────────────────────────╮
+ ⇄  Rules & skills   │                                                                            │
+    Outbox           │  It becomes a request that goes first.                                     │
+ ≡  Health           │                                                                            │h a test, easy to
+                     │  What you see                                                              │
+ ✉  MADE FROM        │                                                                            │
+     factory.yaml    │  Picture        A path; or drop a file here                                │ge the result,
                      │                                                                            │goal
                      │  Build          1.9.4                                                      │, then you try it
                      │                                                                            │delete, publish
@@ -25,9 +25,9 @@
                      │                                                                            │ are fixed for
                      │   Add    Cancel                                                            │ion and publishing.
                      ╰────────────────────────────────────────────────────────────────────────────╯
+                                 │ ✓ The save button is too small                    │
                                  │                                                   │
                                  │ 1 more result is ready, outside a round.    open  │
-                                 │
                                  │
                                  │
                                  │

@@ -20,6 +20,9 @@ data! {
         pub large: bool,
         /// Whether it is easy to undo (`None`: not said).
         pub undo: Option<bool>,
+        /// Whether a user of the product sees or notices the change (`None`:
+        /// not said, which counts as yes).
+        pub visible: Option<bool>,
         /// It restores decided behaviour.
         pub restores: bool,
         pub proof: bool,
@@ -81,6 +84,9 @@ data! {
         pub at: Option<Lane>,
         pub good: u32,
         pub offered: Option<Lane>,
+        /// The time of the last good verdict that counted. One press can judge
+        /// many todos: they have the same time, and are one answer.
+        pub last_ms: u64,
     }
 }
 
@@ -126,6 +132,19 @@ impl Learned {
         }
         rec.offered = Some(to);
         Some(Offer { kind: kind.to_owned(), from: lane, to })
+    }
+
+    /// `false`: this good verdict belongs to a press that counted already.
+    pub fn counts(&self, kind: &str, at_ms: u64) -> bool {
+        self.kinds.get(kind).is_none_or(|rec| rec.last_ms != at_ms)
+    }
+
+    /// Another offer waits for the owner: this one comes with the next good
+    /// answer after it.
+    pub fn later(&mut self, kind: &str) {
+        if let Some(rec) = self.kinds.get_mut(kind) {
+            rec.offered = None;
+        }
     }
 
     /// The owner accepts the offer (only then something changes).
@@ -298,6 +317,11 @@ impl Seen {
     }
 }
 
+/// The worker says that no user sees the change, and the checker says it too.
+pub fn unseen(maker: &LaneHint, checker: Option<&LaneHint>) -> bool {
+    maker.visible == Some(false) && checker.is_some_and(|c| c.visible == Some(false))
+}
+
 /// The lane of finished work, and why.
 pub fn settle(suggested: Option<Lane>, maker: &LaneHint, checker: Option<&LaneHint>, seen: &Seen, inside_goal: bool, learned: &Learned, approval: Option<&Standing>) -> (Lane, &'static str) {
     let hints: Vec<&LaneHint> = std::iter::once(maker).chain(checker).collect();
@@ -322,6 +346,7 @@ pub fn settle(suggested: Option<Lane>, maker: &LaneHint, checker: Option<&LaneHi
         return (Lane::Ask, "it is not easy to undo");
     }
     match learned.lane(&maker.kind).or(suggested) {
+        None if undo == Some(true) && maker.proof && unseen(maker, checker) => (Lane::Do, "it is proven, checked and easy to undo, and no user sees it"),
         Some(Lane::Do) if undo == Some(true) && maker.proof && checker.is_some() => (Lane::Do, "it is proven, checked and easy to undo"),
         Some(Lane::Do) if undo == Some(true) => (Lane::Show, "it has no proof or no check"),
         Some(Lane::Show) => (Lane::Show, "you judge the result"),
@@ -376,6 +401,12 @@ mod tests {
 
     #[test]
     fn do_needs_proof_and_a_check() {
+        // Nobody suggested a lane: only what no user sees closes by itself.
+        let hidden = |visible| LaneHint { visible, ..safe("export") };
+        for (maker, checker, lane) in [(Some(false), Some(false), Lane::Do), (Some(false), None, Lane::Show), (None, Some(false), Lane::Show), (Some(true), Some(false), Lane::Show), (Some(false), Some(true), Lane::Show), (None, None, Lane::Show)] {
+            assert_eq!(settle(None, &hidden(maker), Some(&hidden(checker)), &Seen::default(), true, &Learned::default(), None).0, lane, "{maker:?} {checker:?}");
+        }
+        assert_eq!(settle(None, &hidden(Some(false)), None, &Seen::default(), true, &Learned::default(), None).0, Lane::Show, "nobody checked it");
         let go = |maker: &LaneHint, checker: Option<&LaneHint>| settle(Some(Lane::Do), maker, checker, &Seen::default(), true, &Learned::default(), None).0;
         assert_eq!(go(&safe("x"), Some(&safe("x"))), Lane::Do);
         assert_eq!(go(&safe("x"), None), Lane::Show);

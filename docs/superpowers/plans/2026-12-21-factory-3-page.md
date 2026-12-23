@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Status (2026-12-22):** built, except buttons to disconnect a factory, for the budget mode, for a resource and for the queue; a question and a rule for the factory become a request. The boxes below were not ticked during the work. Known limits: section "Known limits" of the spec.
+
 **Goal:** A fourth space (`Ctrl+4`) shows each factory on one calm page and lets a person answer, judge and steer it, in the TUI and in the GUI.
 
 **Architecture:** The service projects its stores into a small `works::page::WorksPage` and sends it when it changes (`ServiceMsg::Works`). `canvas-core/src/works/` draws that page from cells for both front ends, the way `tasks/` does, and sends `works::Op` back. What the calm view says is a pure function in `canvas-model`, shared by the page, the daily brief and `atelier factory preview`.

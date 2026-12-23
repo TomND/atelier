@@ -399,6 +399,13 @@ parent, a request may have a goal, a step a goal, a request or a step.
   Backlog and Todo to In progress; releasing In progress moves it back to
   Todo. WIP limits are soft (a warning). `agents_may_close` is read and kept,
   and has no effect any more.
+- **Boards of factories** (`service/todos/guard.rs`): there a `canvas.todo` request
+  without a session is `Actor::bot`, whatever `via.as_me` or `bot` says. `add` becomes
+  a proposal, `note` works, all else is refused and logged. A board counts when it, or
+  the board above it, is linked to a group in `works/factories.json`; when that file
+  cannot be read, each linked board counts. Operations that reach such a board from
+  another one (a link, a move, a parent, a relation) count too. Windows, the phone and
+  sessions are not changed by this.
 - **Archive**: `TodoBook::archive` marks steps in Backlog or Todo that nobody
   changed for 14 days (`ARCHIVE_DAYS`); not claimed, blocked, with an open
   child, or waited for by an open todo. Any change brings them back.

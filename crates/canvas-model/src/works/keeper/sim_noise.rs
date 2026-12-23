@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::todos::{Actor, Level, TodoOp};
 use crate::works::{AskKind, BudgetMode, ControlAct, Lane, NewAsk, QueueAct};
 
-use super::{Clock, HOUR, MIN, SECOND};
+use super::{Clock, DAY, HOUR, MIN, SECOND};
 use super::budget::Sample;
 use super::lanes::{LaneHint, Seen, Thing};
 use super::planner::PlanWhy;
@@ -46,7 +46,7 @@ fn last_reason(s: &Sim) -> String {
 
 /// What the worker of a merge says.
 fn merged() -> Report {
-    Report { hint: LaneHint { publishes: true, action: Some(merge()), undo: Some(false), ..LaneHint::default() }, ..good() }
+    Report { hint: LaneHint { publishes: true, action: Some(merge()), undo: Some(false), visible: Some(false), ..LaneHint::default() }, ..good() }
 }
 
 // ----- one unchanged action, one question
@@ -344,7 +344,7 @@ fn a_standing_approval_asks_nothing() {
         let mut s = s.step("A").approve(push("origin", "main"));
         s.auto = true;
         s.state.items.entry("A".into()).or_default().hint.action = Some(push("origin", "main"));
-        let report = || Report { hint: LaneHint { publishes: true, action: Some(push("origin", "main")), ..LaneHint::default() }, ..good() };
+        let report = || Report { hint: LaneHint { publishes: true, action: Some(push("origin", "main")), visible: Some(false), ..LaneHint::default() }, ..good() };
         for _ in 0..if check { 2 } else { 1 } {
             s.wait(MIN);
             s.play_report(report());
@@ -2122,6 +2122,114 @@ fn a_yes_that_was_taken_back_during_the_loss_ends_the_run_that_came_back() {
     s.restart();
     s.wait(MIN);
     assert!(s.killed.iter().any(|(run, _)| *run == id), "{:?}", s.killed);
+}
+
+// ----- a limit for "not now" (`limits.put_back`)
+
+fn puts_off(s: &mut Sim, until_ms: Option<u64>) {
+    let run = s.start();
+    s.end(&run.id, Outcome::Good, Some(Report { result: Word::Deferred, line: "the tool is busy".into(), until_ms, ..Report::default() }));
+    s.tick();
+}
+
+fn three() -> Sim {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.facts.file.more.limits.put_back = Some(3);
+    s
+}
+
+/// Puts it off three times, each time until the next minute.
+fn three_times(s: &mut Sim) {
+    for _ in 0..3 {
+        let until = s.clock.wall_ms + MIN;
+        puts_off(s, Some(until));
+        assert!(matches!(s.state.items["A"].last, Some(Again::Interrupted(_))));
+        // The earliest time that counts is some minutes from now.
+        for _ in 0..30 {
+            if s.active().is_empty() {
+                s.wait(MIN);
+            }
+        }
+    }
+}
+
+#[test]
+fn deferred_is_no_try_up_to_the_limit() {
+    let mut s = three();
+    three_times(&mut s);
+    assert_eq!((s.state.items["A"].tries, s.asks().len()), (0, 0));
+    assert_eq!(s.active().len(), 1, "it comes again");
+}
+
+#[test]
+fn the_fourth_time_is_a_try() {
+    let mut s = three();
+    three_times(&mut s);
+    puts_off(&mut s, None);
+    let rec = &s.state.items["A"];
+    assert_eq!((rec.tries, rec.put_off, s.asks().len()), (1, 0, 0), "a failed try, and no question of its own");
+    assert!(matches!(&rec.last, Some(Again::Failed(why)) if why.contains("more than 3 times")), "{:?}", rec.last);
+}
+
+#[test]
+fn a_finished_run_resets_the_number_and_a_restart_does_not() {
+    let mut s = three();
+    three_times(&mut s);
+    s.state = serde_json::from_str(&serde_json::to_string(&s.state).unwrap()).unwrap();
+    assert_eq!(s.state.items["A"].put_off, 3);
+    let run = s.start();
+    s.end(&run.id, Outcome::Good, Some(Report { result: Word::Partial, line: "a part".into(), ..Report::default() }));
+    s.tick();
+    assert_eq!(s.state.items["A"].put_off, 0);
+}
+
+#[test]
+fn the_named_time_is_at_most_24_hours() {
+    let mut s = three();
+    let later = s.clock.wall_ms + 9 * DAY;
+    puts_off(&mut s, Some(later));
+    let until = s.state.items["A"].deferred.unwrap().1;
+    assert!(until <= s.clock.wall_ms + DAY && until > s.clock.wall_ms + DAY - MIN);
+}
+
+/// Finished work of one kind, looked at by the person: `presses` times, and so
+/// many todos with each press.
+fn judged_good(s: &mut Sim, kind: &str, presses: u64, each: usize) {
+    for press in 0..presses {
+        let mut done = Vec::new();
+        for n in 0..each {
+            let id = format!("{kind}{press}x{n}");
+            s.add(&id, ItemClass::Goal).kind = kind.into();
+            let rec = s.state.items.entry(id.clone()).or_default();
+            (rec.finished, rec.finished_lane) = (Some("end".into()), Some(Lane::Show));
+            s.item(&id).in_review = true;
+            done.push(id);
+        }
+        s.wait(MIN);
+        let at = s.clock.wall_ms;
+        for id in done {
+            let place = s.facts.items.iter().position(|i| i.id == id).unwrap();
+            let mut item = s.facts.items.remove(place);
+            item.verdict = Some(super::queue::Judged { ms: at, good: true, ..Default::default() });
+            s.facts.judged.push(item);
+        }
+        s.wait(MIN);
+    }
+}
+
+#[test]
+fn one_press_for_many_is_one_answer() {
+    let mut s = sim().no_planner().stage("build", 1);
+    judged_good(&mut s, "paint", 1, 30);
+    assert_eq!((s.asks().len(), s.state.learned.kinds["paint"].good), (0, 1));
+    judged_good(&mut s, "draw", 10, 1);
+    assert_eq!(s.asks().len(), 1, "ten looks are ten answers: {:?}", s.asks());
+    // One offer at a time: the next one comes after it.
+    judged_good(&mut s, "sing", 11, 2);
+    assert_eq!(s.asks().len(), 1, "{:?}", s.asks());
+    s.answer(Some(1), "");
+    judged_good(&mut s, "sing", 1, 1);
+    assert!(s.asks().len() == 1 && s.asks()[0].contains("sing"), "{:?}", s.asks());
 }
 
 #[test]

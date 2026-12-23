@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Status (2026-12-22):** **not built.** Nothing of it is in the program; the keys that it names are unknown keys (a warning). The boxes below were not ticked during the work. Known limits: section "Known limits" of the spec.
+
 **Goal:** The points of section 7.1 that are marked (s), on top of a finished Keeper.
 
 **Architecture:** Each point is a rule in the pure core `canvas-model/src/works/keeper/` or one more program in the thin layer `canvas-agents/src/works/`. No new process model, no new store, no new wire message.
@@ -30,6 +32,8 @@
 
 ### Task 1: Fast lane
 
+**Built.** The Keeper makes the one step of the request itself (key `fast:<request>`), so the book, and not only the state, keeps it from a second one.
+
 **Files:** Create `keeper/fast.rs`; modify `decide.rs`, `spec.rs`, `file.rs`. New keys `fast: { stage: build, limit: 30m, target: 20m }`.
 
 **Interfaces:** `fast::wants(item: &WorkItem, rec: &ItemRec, spec: &FastSpec) -> bool`; `ItemRec.fast: Option<u64>`; `KeeperState.fast_times: Vec<(u64, u64)>` (last 50: time, duration).
@@ -39,12 +43,16 @@
 
 ### Task 2: A worker puts itself back
 
+**Built.** `ItemRec.put_off` was there already and is used in place of `put_back`. The default stays "none": then the older rule counts (a person is asked after 8 times or 3 days), so that a file without the key behaves as before.
+
 **Files:** Modify `decide.rs`, `queue.rs`, `spec.rs`. New key `limits.put_back: 3`.
 
 - [ ] Write the failing tests: `deferred_is_no_try_up_to_the_limit`, `the_fourth_time_is_a_try`, `a_finished_run_resets_the_number_and_a_restart_does_not`, `the_named_time_is_at_most_24_hours`.
 - [ ] Run → FAIL. Implement with `ItemRec.put_back: u32`. → PASS. Commit `A worker can put its step back`.
 
 ### Task 3: Work mix
+
+**Built.** The mix is only an order, so there is no wait for it; `Waits::ChecksFull` is the wait for the checks.
 
 **Files:** Create `keeper/mix.rs`; modify `queue.rs`, `spec.rs`, `file.rs`. New keys `mix: { repair: 0.3, feature: 0.7 }`, `limits.waiting_checks: 8`; new `Waits::Mix(String)` and `Waits::ChecksFull(u32)` at the end.
 
@@ -70,6 +78,8 @@
 - [ ] Run → FAIL. Implement with `spawn::start` and a run folder of its own. → PASS. Commit `Helper programs of a factory`.
 
 ### Task 6: Program stage and checklist
+
+**Built.** The programs run in the runner (`atelier factory commands`, `canvas-agents/src/works/commands.rs`). A list gives at most 20 open steps at a time.
 
 **Files:** Modify `spec.rs`, `file.rs`, `trust.rs`, `decide.rs`, `args.rs`; create `keeper/checklist.rs`. New keys `stages[].commands: [[exe, arg], …]` in place of `agent`, and `checklist: ai-docs/TODO.md`.
 

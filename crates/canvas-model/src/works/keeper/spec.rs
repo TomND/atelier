@@ -76,6 +76,13 @@ data! {
         /// Programs that tell the owner something outside Atelier.
         pub messages: Vec<MessageSpec>,
         pub keep: KeepSpec,
+        /// `None`: small requests go the way of the others.
+        pub fast: Option<FastSpec>,
+        /// Kind of work → its share of the starts ([`super::mix`]).
+        pub mix: BTreeMap<String, f32>,
+        /// A list of the project whose open lines become steps
+        /// ([`super::checklist`]).
+        pub checklist: Option<String>,
     }
 
     pub struct HelperSpec {
@@ -83,6 +90,15 @@ data! {
         pub program: Vec<String>,
         /// Starts in one hour, including the first.
         pub restart: u32,
+    }
+
+    /// Small requests of the owner start a worker at once ([`super::fast`]).
+    pub struct FastSpec {
+        pub stage: String,
+        /// Of its run.
+        pub limit_ms: u64,
+        /// From the words of the owner to "ready for you".
+        pub target_ms: u64,
     }
 
     /// So many runs at a time in all its stages together, whatever the mix.
@@ -133,6 +149,9 @@ data! {
         pub repeat_limit: Option<u32>,
         pub model: Option<String>,
         pub effort: Option<String>,
+        /// Programs that run one after the other, in place of an agent. The
+        /// limit of the run is for all of them.
+        pub commands: Vec<Program>,
     }
 
     pub struct LoopMore {
@@ -142,6 +161,9 @@ data! {
         pub long: bool,
         pub care: bool,
         pub limit_ms: u64,
+        /// It also runs in a pause: a watcher that runs a program, so no agent
+        /// starts. A stop and an emergency hold it like all others.
+        pub during_pause: bool,
     }
 
     pub struct ResourceSpec {
@@ -301,11 +323,16 @@ pub struct MoreLimits {
     pub long_wait_ms: u64,
     /// Different items that fail in a short time pause the factory.
     pub storm: u32,
+    /// More steps than this that wait for their check hold new work.
+    pub waiting_checks: Option<u32>,
+    /// So many times in a row a worker puts its step off; once more is a
+    /// failed try. `None`: after 8 times or 3 days a person is asked.
+    pub put_back: Option<u32>,
 }
 
 impl Default for MoreLimits {
     fn default() -> Self {
-        MoreLimits { long_wait_ms: 24 * HOUR, storm: 4 }
+        MoreLimits { long_wait_ms: 24 * HOUR, storm: 4, waiting_checks: None, put_back: None }
     }
 }
 
@@ -335,6 +362,11 @@ fn or(value: u64, other: u64) -> u64 {
 impl EngineFile {
     pub fn stage(&self, id: &str) -> Option<&crate::works::StageSpec> {
         self.base.stages.iter().find(|s| s.id == id)
+    }
+
+    /// Programs do the work of this stage, and no agent.
+    pub fn runs_commands(&self, stage: &str) -> bool {
+        self.more.stages.get(stage).is_some_and(|s| !s.commands.is_empty())
     }
 
     /// The stage of this id, when it makes something (and checks nothing).

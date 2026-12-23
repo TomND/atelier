@@ -10,14 +10,14 @@
     Feedback round            ▷3 │   rests                           │ ✓ Undo works everywhere           a test, 2d ago
  ✦  Needs you                 ◆1 │ At most 7 at one time.            │ ◐ Export opens in two other programs  one of two
    ▎Goals                        │                                   │ ○ A new user finds the brush size   no proof yet
- ◈  Loops                     ✗1 │                                   │ ○ The help page is written          no proof yet
-    Rules & skills               │                                   │
- ⇄  Outbox                       │                                   │ REQUESTS 5
-    Health                       │                                   │ ◐ 3 in work · ▷ 1 ready · ○ 1 not started
- ≡                               │                                   │ open in Tasks
-    MADE FROM                    │                                   │ STEPS OF THE AGENTS 41
- ✉   factory.yaml                │                                   │ ◐ 2 in work · ⚑ 1 blocked
-                                 │                                   │
+ ◈  Queue              4 on hold │                                   │ ○ The help page is written          no proof yet
+    Loops                     ✗1 │                                   │
+ ⇄  Rules & skills               │                                   │ REQUESTS 5
+    Outbox                       │                                   │ ◐ 3 in work · ▷ 1 ready · ○ 1 not started
+ ≡  Health                       │                                   │ open in Tasks
+                                 │                                   │ STEPS OF THE AGENTS 41
+ ✉  MADE FROM                    │                                   │ ◐ 2 in work · ⚑ 1 blocked
+     factory.yaml                │                                   │
                                  │                                   │ LIVE NOW 2
                                  │                                   │ ▶ The dark theme hides the grid       Build · 9m
                                  │                                   │ ▶ The color picker closes too early  Check · 12m

@@ -21,7 +21,7 @@ use canvas_model::todos::{Level, LogKind, Proof, RelKind, Status, Todo, TodoBook
 use canvas_model::works::keeper::asks::{AskList, LIST_LINES};
 use canvas_model::works::keeper::{KEEPER, KEEPER_KEYS};
 use canvas_model::works::{
-    AnsweredView, Ask, AskAnswer, AskKind, FactoryPage, Fresh, GoalLine, GoalView, HandledView, Lane, LinkView, LoopKind, LoopSource, LoopState, LoopView, Msg, NeedKind, NeedView, NoteState, PageSource, PageTarget, ProofView, ReadyView, RequestView,
+    AnsweredView, Ask, AskAnswer, AskKind, FactoryPage, Fresh, GoalLine, GoalView, HandledView, HeldView, Lane, LinkView, LoopKind, LoopSource, LoopState, LoopView, Msg, NeedKind, NeedView, NoteState, PageSource, PageTarget, ProofView, ReadyView, RequestView,
     RuleView, StandingView, RunState, RunView, TileBody, TileKind, TileView, Unconnected, VerdictKind, WorksPage, WrongView, tiles,
 };
 
@@ -47,6 +47,7 @@ const DAY: u64 = 24 * 3_600_000;
 
 const MAX_FACTORIES: usize = 50;
 const MAX_LONG: usize = 50;
+const MAX_QUEUE: usize = 200;
 const MAX_SHORT: usize = 20;
 const MAX_ROUNDS: usize = 2;
 /// All of it can be read: it is cut only when the whole page is too large.
@@ -532,7 +533,7 @@ fn page(canvas: &str, inputs: &[PageInput], files: &mut Files, now: u64) -> Work
 /// Cuts a page that is too large: first what tiles show, then what was
 /// handled, then the runs. The totals still count everything.
 fn fit(page: &mut WorksPage) {
-    let steps: [fn(&mut FactoryPage); 4] = [
+    let steps: [fn(&mut FactoryPage); 5] = [
         |f| {
             for tile in f.tiles.iter_mut().filter(|t| t.body != TileBody::Page) {
                 tile.body = TileBody::None;
@@ -545,6 +546,10 @@ fn fit(page: &mut WorksPage) {
             f.failed.truncate(3);
         },
         |f| f.wrong.truncate(MAX_SHORT),
+        |f| {
+            f.queue.truncate(MAX_LONG);
+            f.held.iter_mut().for_each(|one| one.ids.truncate(MAX_LONG));
+        },
     ];
     for step in steps {
         if json(page).len() <= MAX_JSON {
@@ -614,6 +619,18 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         .collect();
     fold(&mut needs, &open_asks, &input.lists);
     let mut ready = Vec::new();
+    let mut quiet = Vec::new();
+    // Nobody but the worker says it: such work has a list of its own. A request
+    // is there when each of its finished steps is; a word that is missing
+    // counts as visible.
+    let unseen = |todo: &Todo| {
+        let mut steps = input.todos.iter().filter(|one| one.parent.as_ref() == Some(&todo.id) && one.status == Status::Done).peekable();
+        if todo.level == Level::Request { steps.peek().is_some() && steps.all(|one| input.unseen.contains(&one.id)) } else { input.unseen.contains(&todo.id) }
+    };
+    let result = |todo: &Todo, goal: &str| {
+        let (said, proof) = result_of(todo, &input.todos);
+        ReadyView { id: todo.id.clone(), rev: todo.rev, title: todo.title.clone(), try_it: todo.try_it.clone().unwrap_or_default(), goal: goal.to_owned(), undo: false, said, proof, holds_up: holds_up(&input.todos, &todo.id) }
+    };
     for (todo, _, goal) in &places {
         if asked(&todo.id) || todo.later_ms.is_some_and(|l| l > now) {
             continue;
@@ -625,12 +642,13 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
             Status::InReview if judged => {}
             Status::InReview if todo.level == Level::Request => {
                 if !in_round(&todo.id) {
-                    let (said, proof) = result_of(todo, &input.todos);
-                    ready.push(ReadyView { id: todo.id.clone(), rev: todo.rev, title: todo.title.clone(), try_it: todo.try_it.clone().unwrap_or_default(), goal: goal.clone(), undo: false, said, proof });
+                    if unseen(todo) { &mut quiet } else { &mut ready }.push(result(todo, goal));
                 }
             }
             // The book's own rule: no button for a verdict that it refuses.
-            Status::InReview if todo.persons_verdict() && todo.lane != Some(Lane::Do) => {
+            Status::InReview if !todo.persons_verdict() || todo.lane == Some(Lane::Do) => {}
+            Status::InReview if unseen(todo) && !in_round(&todo.id) => quiet.push(result(todo, goal)),
+            Status::InReview => {
                 let (said, proof) = result_of(todo, &input.todos);
                 let mut need = todo_need(todo, NeedKind::Review, goal);
                 need.reason = [said, need.reason].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n");
@@ -662,7 +680,7 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
     for (_, need) in &mut needs {
         see_through(need);
     }
-    for one in &mut ready {
+    for one in ready.iter_mut().chain(&mut quiet) {
         (one.title, one.try_it, one.said) = (show_hidden(&one.title), show_hidden(&one.try_it), show_hidden(&one.said));
     }
     needs.sort_by(|(a, x), (b, y)| y.first.cmp(&x.first).then(a.cmp(b)).then(x.at_ms.cmp(&y.at_ms)).then_with(|| x.id.cmp(&y.id)));
@@ -714,8 +732,10 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
                 done: done.min(255) as u8,
                 of: of.min(255) as u8,
                 at_ms: t.updated_ms,
+                ..RequestView::default()
             }
         })
+        .chain(input.questions.iter().cloned())
         .collect();
     requests.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
 
@@ -770,7 +790,8 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         .unwrap_or(0);
 
     let (needs, needs_total) = cut(&needs, MAX_LONG);
-    let (ready, ready_total) = cut(&ready, MAX_SHORT);
+    let (ready, ready_total) = cut(&ready, MAX_LONG);
+    let (quiet, quiet_total) = cut(&quiet, MAX_LONG);
     let (wrong, wrong_total) = cut(&wrong, MAX_WRONG);
     let (handled, handled_total) = cut(&handled, MAX_LONG);
     let (requests, requests_total) = cut(&requests, MAX_LONG);
@@ -799,6 +820,8 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         rounds,
         ready,
         ready_total,
+        quiet,
+        quiet_total,
         needs,
         needs_total,
         answered: cut(&answered, MAX_SHORT).0,
@@ -831,7 +854,21 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         emergency: input.emergency,
         standing: input.standing.clone(),
         resources: input.resources.clone(),
+        queue: cut(&input.queue, MAX_QUEUE).0,
+        queue_total: input.queue.len() as u32,
+        held: held(&input.held),
+        held_total: input.held.iter().map(|one| one.ids.len() as u32).sum(),
     }
+}
+
+/// With more reasons than fit, the last entry has the todos of all others.
+fn held(all: &[HeldView]) -> Vec<HeldView> {
+    if all.len() <= MAX_LONG {
+        return all.to_vec();
+    }
+    let (first, rest) = all.split_at(MAX_LONG - 1);
+    let others = HeldView { ids: rest.iter().flat_map(|one| one.ids.iter().cloned()).collect(), why: "other reasons".into(), by: "different".into(), ..HeldView::default() };
+    first.iter().cloned().chain([others]).collect()
 }
 
 /// The open steps that wait for `todo`: it, what is below it, and what is
@@ -1014,7 +1051,7 @@ fn todo_need(todo: &Todo, kind: NeedKind, goal: &str) -> NeedView {
             _ => String::new(),
         },
         undo: true,
-        by: todo.created_by.label(),
+        by: if todo.by_command && todo.created_by.is_person() { "a command".into() } else { todo.created_by.label() },
         at_ms: todo.updated_ms,
         goal: goal.to_owned(),
         todo: todo.id.clone(),
@@ -1176,6 +1213,7 @@ mod tests {
     use super::*;
     use canvas_model::todos::{Actor, Board, Proposal};
     use canvas_model::works::{NewAsk, Stake, TileSpec};
+    use canvas_model::works::page::{NoteView, RoundView};
 
     fn input() -> PageInput {
         PageInput { key: "paint".into(), group: "g1".into(), name: "Paint app".into(), source: PageSource::Engine, state: RunState::Running, ..PageInput::default() }
@@ -1187,6 +1225,29 @@ mod tests {
 
     fn whole(input: PageInput) -> WorksPage {
         page("c1", &[input], &mut Files::default(), 1_000)
+    }
+
+    #[test]
+    fn what_no_user_sees_has_its_own_list_and_a_missing_word_is_visible() {
+        let step = |id: &str, parent: &str, status| Todo { parent: Some(parent.into()), ..todo(id, Level::Step, status) };
+        let request = |id: &str| todo(id, Level::Request, Status::InReview);
+        let mut todos = vec![request("R-1"), request("R-2"), request("R-3"), request("R-4")];
+        // R-1: all its finished steps are quiet, one was cancelled. R-2: one of two. R-3 has no step.
+        todos.extend([step("S-1", "R-1", Status::Done), step("S-2", "R-1", Status::Canceled), step("S-3", "R-2", Status::Done), step("S-4", "R-2", Status::Done), step("S-5", "R-4", Status::Done)]);
+        todos.extend([step("V-1", "R-9", Status::InReview), step("V-2", "R-9", Status::InReview)]);
+        for todo in &mut todos {
+            todo.lane = Some(Lane::Show);
+        }
+        let unseen = ["S-1", "S-3", "S-5", "V-1", "R-3"].map(String::from).into();
+        let round = RoundView { id: "r1".into(), notes: vec![NoteView { id: "n1".into(), todo: "R-4".into(), ..NoteView::default() }], ..RoundView::default() };
+        let page = project(&PageInput { todos: todos.clone(), unseen, rounds: vec![round], ..input() }, 1_000);
+        let ids = |list: &[ReadyView]| list.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+        assert_eq!((ids(&page.quiet), page.quiet_total), (vec!["R-1".to_owned(), "V-1".into()], 2));
+        assert_eq!((ids(&page.ready), page.ready_total), (vec!["R-2".to_owned(), "R-3".into()], 2));
+        assert_eq!(page.needs.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["V-2"]);
+        assert_eq!(page.rounds[0].notes[0].state, NoteState::Ready, "a note of a round stays in its round");
+        let none = project(&PageInput { todos, ..input() }, 1_000);
+        assert!(none.quiet.is_empty() && none.ready.len() == 4 && none.needs.len() == 2);
     }
 
     #[test]
@@ -1429,6 +1490,19 @@ mod tests {
         let input = PageInput { wrong: (0..250).map(|i| WrongView { id: format!("w{i}"), text: "It failed.".into(), at_ms: i, ..WrongView::default() }).collect(), ..input() };
         let page = project(&input, 1_000);
         assert_eq!((page.wrong.len(), page.wrong_total, page.wrong[0].id.as_str()), (200, 250, "w249"));
+    }
+
+    #[test]
+    fn a_thousand_todos_on_hold_are_a_small_page() {
+        let many = |n: usize, why: &str| HeldView { ids: (0..n).map(|i| format!("PA-{why}-{i}")).collect(), why: why.into(), ..HeldView::default() };
+        let empty = json(&whole(input())).len();
+        let one = whole(PageInput { held: vec![many(1_000, "old")], queue: (0..900).map(|i| format!("PA-{i}")).collect(), ..input() });
+        let page = &one.factories[0];
+        assert_eq!((page.held[0].ids.len(), page.held_total, page.queue.len(), page.queue_total), (1_000, 1_000, 200, 900));
+        assert!(json(&one).len() - empty < 20 * 1024, "{}", json(&one).len() - empty);
+        // Each reason that does not fit is in the last entry: no todo is lost.
+        let page = project(&PageInput { held: (0..80).map(|i| many(2, &i.to_string())).collect(), ..input() }, 1_000);
+        assert_eq!((page.held.len(), page.held[49].ids.len(), page.held_total), (50, 62, 160));
     }
 
     #[test]

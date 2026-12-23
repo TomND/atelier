@@ -118,6 +118,7 @@ const WORKS_HELP: &[(&str, &str)] = &[
     ("1 to 4", "answer with that choice (on Needs you)"),
     ("G / B", "good / not right, on work that is ready"),
     ("V", "calm view or working view"),
+    ("F", "filter (on Queue)"),
     ("/", "tell the factory (Tab: what it is)"),
     ("Esc", "leave the input · back to Overview"),
     ("Factory: the signs", ""),

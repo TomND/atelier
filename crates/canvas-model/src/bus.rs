@@ -168,6 +168,14 @@ pub struct Event {
     /// and by the service for events of the routed canvas).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub canvas: String,
+    /// A person did this in a window. Only the service sets it, after a look
+    /// at who is at the other end; no file and no message can say it.
+    #[serde(skip)]
+    pub by_person: bool,
+    /// The service read this itself at the forge. Only its own pull request
+    /// monitor sets it; no window, session, file or message can say it.
+    #[serde(skip)]
+    pub from_forge: bool,
 }
 
 impl Event {

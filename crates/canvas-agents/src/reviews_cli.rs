@@ -144,7 +144,7 @@ pub fn request(home: &Path, conversation: Option<String>, message_id: Option<Str
 
 /// `review done REQUEST`: the review session finished it without a new hand-off.
 pub fn done(home: &Path, request: &str) -> Result<()> {
-    answered(ask(home, REQUEST, serde_json::json!({ "op": "done", "request": request }))?, "Handed to Atelier (the service is not running or busy).")
+    answered(ask(home, REQUEST, serde_json::json!({ "op": "done", "id": request }))?, "Handed to Atelier (the service is not running or busy).")
 }
 
 pub fn book_path(home: &Path, canvas: &str) -> PathBuf {

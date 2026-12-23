@@ -151,10 +151,11 @@ fn ops_round_trip() {
     for act in [ControlAct::Pause, ControlAct::Resume, ControlAct::StopNow, ControlAct::Budget { agent: t("claude"), mode: BudgetMode::Turbo, until_ms: Some(9), until_reset: true, cap: Some(0.5) }, ControlAct::Named { id: t("night") }, ControlAct::EndLive, ControlAct::EndEmergency, ControlAct::Claim { resource: t("gpu"), until_ms: 9 }, ControlAct::Release { resource: t("gpu") }] {
         round_trip(Op::Control { factory: f(), act });
     }
-    for act in [StandingAct::Grant { rev: 1, until_ms: 9 }, StandingAct::End] {
+    for act in [StandingAct::Grant { rev: 1, until_ms: 9, per_day: 20 }, StandingAct::End] {
         round_trip(Op::Standing { factory: f(), id: t("p1"), act });
     }
     for act in [QueueAct::Hold { why: t("later"), until_ms: Some(9) }, QueueAct::Release, QueueAct::Aside { why: t("later") }, QueueAct::First, QueueAct::Last, QueueAct::Exempt { on: true }] {
+        round_trip(Op::QueueMany { factory: f(), todos: vec![t("DIG-001"), t("DIG-002")], act: act.clone() });
         round_trip(Op::Queue { factory: f(), todo: t("DIG-001"), act });
     }
     round_trip(Op::Example { group: "g1".into(), id: "todo-bot".into() });
@@ -188,6 +189,8 @@ fn ops_round_trip() {
         SourceOp::TakeText { source: t("s1"), key: t("42"), words: t("ab12") },
         SourceOp::KeepText { source: t("s1"), key: t("42"), words: t("ab12") },
         SourceOp::ProposeComment { source: t("s1"), key: t("42") },
+        SourceOp::SetOwners { source: t("s1"), seen: t("ab12"), owners: vec![crate::works::ChatOwner { account: t("42"), at_once: true, ..Default::default() }] },
+        SourceOp::TestMessage { source: t("s1") },
     ] {
         round_trip(op);
     }

@@ -187,6 +187,7 @@ pub fn prompt(ctx: &PromptCtx) -> Result<String, String> {
         return Ok(format!("{}\n\n## Your report\n\n{}\n", again.words(), contract(ctx)));
     }
     let item = ctx.item;
+    let ctx = &PromptCtx { outside: ctx.outside || super::checklist::is_step(item), again: ctx.again.clone(), ..*ctx };
     // The mark is random, and still: nothing in the text can close the block.
     let block = |about: &str, text: String| {
         let text = if ctx.mark.is_empty() { text } else { text.replace(ctx.mark, "(mark)") };
@@ -257,16 +258,20 @@ pub fn prompt(ctx: &PromptCtx) -> Result<String, String> {
     Ok(out)
 }
 
+/// How a report names an outward action, and proposes to stop asking for it.
+const ACTIONS: &str = "When the step merges, pushes, publishes or deletes, name the action and its exact place in `hint.action`, and use the same words each time: {\"kind\": \"merge_after\", \"target\": \"main\", \"check\": \"the stage or check that passed\"}, {\"kind\": \"push\", \"remote\": \"origin\", \"branch\": \"main\"}, {\"kind\": \"publish\", \"place\": \"…\"} or {\"kind\": \"delete_with_copy\", \"folder\": \"…\", \"copy_to\": \"…\"}. When the owner is asked for the same action again and again, you may propose a standing approval: put that object in `propose`, and in `line` say why. It is only a proposal: nothing changes until the owner accepts it, so never act as if it was accepted. There is none for money, rights or rules.";
+
 /// How a worker reports.
 fn contract(ctx: &PromptCtx) -> String {
     let (role, run, plan_steps) = (ctx.role, ctx.run, ctx.plan_steps);
     let what = match role {
-        Role::Checker => "{\"result\": \"done\", \"verdict\": true, \"line\": \"one line: what you checked\", \"proof\": [{\"kind\": \"test\", \"target\": \"what shows it\"}], \"hint\": {\"undo\": true}}\n\n`verdict` is false when the work is not right; `line` then says what is wrong. A `true` needs a proof.",
+        Role::Checker => "{\"result\": \"done\", \"verdict\": true, \"line\": \"one line: what you checked\", \"proof\": [{\"kind\": \"test\", \"target\": \"what shows it\"}], \"hint\": {\"undo\": true, \"visible\": true}}\n\n`verdict` is false when the work is not right; `line` then says what is wrong. A `true` needs a proof. `hint.visible`: look yourself. `false` only when no user of the product can see or notice the change; then nobody else looks at it.",
         Role::Planner => "{\"result\": \"done\", \"line\": \"one line\", \"steps\": [{\"title\": \"…\", \"text\": \"what to do\", \"parent\": \"id of the goal, request or step\", \"kind\": \"one word\", \"done_when\": [\"…\"], \"needs\": [\"an id, or #2 for the second step here\"], \"hint\": {}}]}\n\nAt most {plan_steps} steps; what has no room comes in the next plan, so give each request its first step before one gets many. When you give fewer, a request without a step here needs none. In `hint` say `money`, `publishes`, `deletes`, `rights`, `rules`, `new_feature` or `changes_decision` when it is true for the step.",
         Role::Loop => "{\"result\": \"found\", \"line\": \"one line\", \"number\": 3, \"steps\": []}\n\n`result` is `found`, `nothing`, `deferred` (not now: `until_ms`, in Unix milliseconds and at most a day away, says when) or `failed`. `number` and `steps` (title, text, kind) are optional.",
-        Role::Maker | Role::Probe => "{\"result\": \"done\", \"line\": \"one line: what is different now\", \"proof\": [{\"kind\": \"file\", \"target\": \"path\"}], \"hint\": {\"undo\": true}}\n\nWhen the result is `done`, two parts are required. `hint.undo`: `true` when a person can easily take your change back, `false` when not. `proof`: at least one thing that shows the result, with its kind (`file`, `picture`, `test`, `link`) and where it is. Without them a person must look at work that needs no look. Never invent one. `lane` is optional: `do` (nobody must look), `show` (the owner judges the result) or `ask` (the owner decides).\n\n`result` is `done`, `partial` (more is left), `blocked` (`line` says by what), `deferred` (not now: `until_ms`, in Unix milliseconds and at most a day away, says when) or `failed`. In `hint` say `money`, `publishes`, `deletes`, `rights`, `rules`, `new_feature`, `changes_decision`, `restores` or `large` when it is true.",
+        Role::Maker | Role::Probe => "{\"result\": \"done\", \"line\": \"one line: what is different now\", \"proof\": [{\"kind\": \"file\", \"target\": \"path\"}], \"hint\": {\"undo\": true, \"visible\": true}}\n\nWhen the result is `done`, three parts are required. `hint.undo`: `true` when a person can easily take your change back, `false` when not. `hint.visible`: `true` when a user of the product can see or notice the change (its look, its words, how it works or how fast it is), `false` when no user can; a checker looks at it too. `proof`: at least one thing that shows the result, with its kind (`file`, `picture`, `test`, `link`) and where it is. Without them a person must look at work that needs no look. Never invent one. `lane` is optional: `do` (nobody must look), `show` (the owner judges the result) or `ask` (the owner decides).\n\n`result` is `done`, `partial` (more is left), `blocked` (`line` says by what), `deferred` (not now: `until_ms`, in Unix milliseconds and at most a day away, says when) or `failed`. In `hint` say `money`, `publishes`, `deletes`, `rights`, `rules`, `new_feature`, `changes_decision`, `restores` or `large` when it is true.",
     }
     .replace("{plan_steps}", &plan_steps.to_string());
+    let what = if role == Role::Probe { what } else { format!("{what}\n\n{ACTIONS}") };
     let shared = if role == Role::Maker && !ctx.shared.is_empty() {
         format!("\n\nOthers write in these folders, too: {}. Name there each file that you made, changed or deleted, with its path: `\"files\": [\"notes/plan.md\"]`. What you do not name counts as the work of another one.", ctx.shared.iter().map(|dir| if dir == "." { "the group's folder".to_owned() } else { format!("`{dir}`") }).collect::<Vec<_>>().join(", "))
     } else {
@@ -657,7 +662,7 @@ mod tests {
     fn a_maker_is_told_what_its_report_needs() {
         let item = WorkItem { id: "A".into(), title: "Paint".into(), text: "Paint it blue".into(), ..WorkItem::default() };
         let text = prompt(&ctx(&item, Role::Maker)).unwrap();
-        assert!(text.contains("two parts are required") && text.contains("`hint.undo`: `true`") && text.contains("`proof`: at least one"), "{text}");
+        assert!(text.contains("three parts are required") && text.contains("`hint.visible`: `true` when") && text.contains("`hint.undo`: `true`") && text.contains("`proof`: at least one"), "{text}");
         assert!(!text.contains("\"lane\": \"show\""), "an example is copied");
         // The short request has only itself and how to report.
         let words = prompt(&PromptCtx { again: Some(Again::Unclear("what shows the result".into())), ..ctx(&item, Role::Maker) }).unwrap();

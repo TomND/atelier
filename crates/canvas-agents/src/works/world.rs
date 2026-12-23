@@ -11,8 +11,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use canvas_model::todos::{Actor, ActorKind, Ctx, Level, NewTodo, TodoBook, TodoEvent, TodoOp, Via};
-use canvas_model::works::keeper::asks::{Asks, LIST_LINES};
+use canvas_model::works::keeper::always::ALWAYS;
+use canvas_model::works::keeper::asks::{Asks, LIST_LINES, meant};
 use canvas_model::works::keeper::budget::Sample;
+use canvas_model::works::keeper::checklist::{self, CheckLine};
 use canvas_model::works::keeper::lanes::Seen;
 use canvas_model::works::keeper::resources::ResourceFact;
 use canvas_model::works::keeper::spec::{About, AlertKind, EngineFile, MAX_STARTS, May, Program, Watch};
@@ -23,7 +25,7 @@ use canvas_model::works::keeper::trust::{Approval, effective, files_to_hash, fin
 use canvas_model::works::keeper::watched::{self, FileAct};
 use canvas_model::works::keeper::{Clock, KEEPER, file};
 use canvas_model::works::ops::{LineAnswer, StandingAct};
-use canvas_model::works::{Ask, BriefSpec, ControlAct, Finding, NewAsk, Op};
+use canvas_model::works::{Ask, BriefSpec, ControlAct, Finding, NewAsk, Op, TellKind};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -52,6 +54,10 @@ const LOOK_STAYS: Duration = Duration::from_secs(10 * 60);
 const MAX_APPLIED: usize = 500;
 /// The largest named file that is hashed.
 const MAX_HASHED: u64 = 64 << 20;
+/// Of a checklist; a larger one is not read.
+const MAX_LIST: u64 = 1 << 20;
+/// The characters of one rule.
+const MAX_RULE: usize = 1_000;
 const SLOW_EVERY: Duration = Duration::from_secs(10);
 const METER_EVERY: Duration = Duration::from_secs(60);
 /// How often the forge is asked, and how old its answer may be.
@@ -112,6 +118,12 @@ pub trait Outside: Send + Sync {
     fn brief(&self, _day: &str, _words: u32) -> Result<bool, String> {
         Ok(false)
     }
+    /// A report for the person (the Outbox). `key`: the same report again is
+    /// the same one.
+    fn report(&self, _key: &str, _title: &str, _text: &str, _now_ms: u64) -> Result<(), String> {
+        Ok(())
+    }
+
     /// The words of the brief, for those that get it outside Atelier.
     fn brief_words(&self, _words: u32) -> Option<String> {
         None
@@ -438,6 +450,7 @@ impl World {
             waits: now.waits,
             approved: approval.is_some(),
             sessions: self.conversations(state),
+            checklist: now.file.more.checklist.as_ref().and_then(|path| self.checklist(path)),
             seen,
             guards: slow.guards.clone(),
             resources: self.resources(&now.file, &slow.resources),
@@ -514,9 +527,20 @@ impl World {
         match op {
             Op::Approve { fingerprint, .. } => self.approve(fingerprint, by, now_ms).map(|text| (text, None)),
             Op::Answer { need, rev, choice, note, .. } => {
-                let answer = self.asks.change(None, |asks| asks.answer(need, *rev, Some(*choice), note, by, now_ms))?.ok_or("nothing was changed")??;
+                let (answer, always) = self
+                    .asks
+                    .change(None, |asks| {
+                        let always = asks.get(need).and_then(|ask| ask.new.always.clone()).filter(|_| asks.get(need).is_some_and(|ask| meant(&ask.new, Some(*choice)) == Some(ALWAYS)));
+                        asks.answer(need, *rev, Some(*choice), note, by, now_ms).map(|answer| (answer, always))
+                    })?
+                    .ok_or("nothing was changed")??;
                 self.outside.event("works.answer", serde_json::json!({ "factory": self.reg.key, "ask": need, "answer": answer }));
-                told("Answered.")
+                // After the answer: when this fails, it was a yes one time.
+                match always.map(|action| self.with_standing(|list| standing::always(list, action, by, now_ms)).and_then(|done| done)) {
+                    Some(Err(why)) => Err(format!("Answered with yes for this one time. The approval for always was not stored: {why}")),
+                    Some(Ok(id)) => Ok((format!("Answered. The standing approval {id} counts now; you can end it on the page."), None)),
+                    None => told("Answered."),
+                }
             }
             Op::AnswerLines { lines, .. } => self.answer_lines(lines, by, now_ms).map(|text| (text, None)),
             Op::Reopen { need, .. } => {
@@ -525,7 +549,13 @@ impl World {
             }
             Op::Standing { id, act, .. } => {
                 let done = |list: &mut Vec<Standing>| match act {
-                    StandingAct::Grant { rev, until_ms } => standing::grant(list, id, *rev, *until_ms, by, now_ms),
+                    StandingAct::Grant { rev, until_ms, per_day } => {
+                        // The number first: a wrong one grants nothing.
+                        if *per_day > 0 {
+                            standing::set_per_day(list, id, *per_day, by)?;
+                        }
+                        standing::grant(list, id, *rev, *until_ms, by, now_ms)
+                    }
                     StandingAct::End => standing::end(list, id, "a person ended it", now_ms),
                 };
                 self.with_standing(done)??;
@@ -626,8 +656,14 @@ impl World {
 
     /// A new request in the group's board; from a command or a session it is a
     /// proposal that a person accepts.
-    pub fn tell(&self, text: &str, live: bool, by: &Actor, via: Via, now_ms: u64) -> Result<String, String> {
+    pub fn tell(&self, text: &str, kind: TellKind, by: &Actor, via: Via, now_ms: u64) -> Result<String, String> {
         let text = text.trim();
+        let live = match kind {
+            TellKind::Question => return self.question(text, by, via, now_ms),
+            TellKind::Rule => return self.rule(text, by, via, now_ms),
+            TellKind::Live => true,
+            TellKind::Task => false,
+        };
         let title: String = text.lines().next().unwrap_or_default().chars().take(120).collect();
         if title.is_empty() {
             return Err("the request has no text".into());
@@ -650,6 +686,62 @@ impl World {
             BookError::Now(why) | BookError::Refused(why) => why,
         })?;
         Ok(format!("The request is {}.", made.unwrap_or_default()))
+    }
+
+    /// The report about an answer comes first; its id is that of the question,
+    /// so a second try is the same report.
+    fn answered(&self, question: &str, text: &str, now_ms: u64) -> Result<(), String> {
+        let asks = self.asks.get()?;
+        let Some(told) = asks.told.iter().find(|t| t.id == question && t.answered_ms == 0) else { return Ok(()) };
+        self.outside.report(&format!("{question}:{}", told.at_ms), &told.text, &format!("**You asked:** {}\n\n{text}\n", told.words()), now_ms)
+    }
+
+    /// A question of the person: it is no todo, and one run that can only read
+    /// answers it.
+    fn question(&self, text: &str, by: &Actor, via: Via, now_ms: u64) -> Result<String, String> {
+        if via != Via::Window {
+            return Err("only a person asks the factory, in a window of Atelier".into());
+        }
+        let file = self.look_at_file()?;
+        if file.planner_agent().is_none() {
+            return Err("nobody can answer: this factory has no Planner. Name its agent with `planner:` in factory.yaml".into());
+        }
+        let id = self.asks.change(None, |asks| asks.tell(text, by, now_ms))?.ok_or("nothing was changed")??;
+        Ok(format!("Your question is {id}. The answer comes here and into the Outbox."))
+    }
+
+    /// A rule of the person: their words, and nothing else, go to the file of
+    /// the rules. It is no order to an agent.
+    fn rule(&self, text: &str, by: &Actor, via: Via, now_ms: u64) -> Result<String, String> {
+        if !is_person(by) || via != Via::Window {
+            return Err("only a person makes a rule, in a window of Atelier".into());
+        }
+        let file = self.look_at_file()?;
+        let Some(name) = file.base.rules.first() else {
+            return Err(format!("this factory has no file of rules. Name one in {FILE}, for example `rules: [ai-docs/RULES.md]`, and approve the change"));
+        };
+        // One line of a list: a new line in it could be a heading or another rule.
+        let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if words.is_empty() || words.chars().count() > MAX_RULE {
+            return Err(format!("a rule has 1 to {MAX_RULE} characters"));
+        }
+        let path = within(&self.folder, name)?;
+        let old = match std::fs::read(&path) {
+            Ok(old) => String::from_utf8(old).map_err(|_| format!("{name} is not UTF-8 text: nothing was changed"))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(format!("{name} cannot be read: {e}")),
+        };
+        let day: String = canvas_common::paths::format_rfc3339_ms(now_ms).chars().take(10).collect();
+        let line = format!("- {words} ({day}, the owner)");
+        if old.lines().any(|known| known.trim_end() == line) {
+            return Ok(format!("The rule is in {name} already."));
+        }
+        let end = if old.contains("\r\n") { "\r\n" } else { "\n" };
+        let gap = if old.is_empty() || old.ends_with('\n') { "" } else { end };
+        // Only added at the end: nothing that somebody writes now gets lost.
+        let write = || std::fs::File::options().create(true).append(true).open(&path)?.write_all(format!("{gap}{line}{end}").as_bytes());
+        write().map_err(|e| format!("{name} cannot be written: {e}"))?;
+        Ok(format!("The rule is in {name} now. Each new run reads it."))
     }
 
     pub fn asks(&self) -> Result<Vec<Ask>, String> {
@@ -742,6 +834,14 @@ impl World {
         let hashes = hashes(&self.folder, &names)?;
         *known = Some((Instant::now(), names, hashes.clone()));
         Ok(hashes)
+    }
+
+    /// The lines of the checklist. One that nobody can read is no empty one.
+    fn checklist(&self, path: &str) -> Option<Vec<CheckLine>> {
+        let path = self.folder.join(file::inside(path).ok()?);
+        let (group, real) = (std::fs::canonicalize(&self.folder).ok()?, std::fs::canonicalize(path).ok()?);
+        let small = real.starts_with(&group) && std::fs::metadata(&real).is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_LIST);
+        small.then(|| std::fs::read(&real).ok()).flatten().map(|text| checklist::read(&String::from_utf8_lossy(&text)))
     }
 
     fn conversations(&self, state: &KeeperState) -> BTreeMap<String, String> {
@@ -1015,11 +1115,7 @@ impl World {
             let mut file = std::fs::File::options().create(true).append(true).open(&path).map_err(cannot)?;
             file.write_all(format!("{text}\n").as_bytes()).and_then(|()| file.sync_all()).map_err(cannot)?;
         }
-        self.standing(once, |list| match line.outcome {
-            None => drop(standing::reserve(list, &line.approval, &line.item, &line.run, line.at_ms)),
-            // The core compared the place; a wrong one ends the approval by itself.
-            Some(good) => list.iter_mut().filter(|one| one.id == line.approval).flat_map(|one| &mut one.used).filter(|used| used.run == line.run).for_each(|used| used.outcome = Some(good)),
-        })
+        self.standing(once, |list| standing::log(list, line))
     }
 
     fn book(&self, change: &mut Change, said: Said) -> Applied {
@@ -1279,8 +1375,8 @@ impl Hands for World {
         let once = &once;
         // Before anything of it is done: also before the line of a use is in its log.
         let taken = match &effect.what {
-            What::Ask(_) | What::Withdraw(_) | What::Taken(_) | What::AnswerBack { .. } => self.asks.taken(once),
-            What::StandingLog(_) | What::StandingEnd { .. } => self.trust.taken(once),
+            What::Ask(_) | What::Withdraw(_) | What::Taken(_) | What::AnswerBack { .. } | What::Unclear { .. } => self.asks.taken(once),
+            What::StandingLog(_) | What::Propose { .. } | What::StandingEnd { .. } => self.trust.taken(once),
             // The todo book looks itself (`book.rs`); the others have no store.
             What::Todo(_) | What::Steps { .. } | What::TellSender { .. } | What::Alert { .. } | What::LoopEvent { .. } | What::Brief(_) => None,
         };
@@ -1305,8 +1401,10 @@ impl Hands for World {
             },
             What::Withdraw(of) => stored(self.asks.change(Some(once), |asks| asks.keepers(of).map(|ask| ask.id.clone()).map(|id| asks.withdraw(&id, &me))).map(drop)),
             What::Taken(taken) => stored(self.asks.change(Some(once), |asks| asks.apply(taken, now)).map(drop)),
-            What::AnswerBack { question, text } => stored(self.asks.change(Some(once), |asks| asks.answer_back(question, text, now)).map(drop)),
+            What::Unclear { question, text } => stored(self.asks.change(Some(once), |asks| asks.unclear(question, text, &clock)).map(drop)),
+            What::AnswerBack { question, text } => stored(self.answered(question, text, now).and_then(|()| self.asks.change(Some(once), |asks| asks.answer_back(question, text, now)).map(drop))),
             What::StandingLog(line) => stored(self.log_use(once, line)),
+            What::Propose { action, why, by } => stored(self.standing(once, |list| standing::propose(list, action.clone(), vec![], why, &Actor::bot(by)))),
             What::StandingEnd { id, why } => stored(self.standing(once, |list| standing::end(list, id, why, now))),
             What::Alert { kind, text, .. } => {
                 if let Err(why) = self.message(Event { id: key.clone(), about: About::Alert, text: format!("Alert: {text}"), ..Event::default() }) {
@@ -1692,6 +1790,7 @@ mod tests {
         book: Mutex<TodoBook>,
         away: Mutex<bool>,
         events: Mutex<Vec<String>>,
+        reports: Mutex<Vec<(String, String)>>,
     }
 
     impl Outside for Desk {
@@ -1703,6 +1802,10 @@ mod tests {
                 return Err(BookError::Now("the todo book cannot be read".into()));
             }
             change(&mut lock(&self.book)).map(drop).map_err(BookError::Refused)
+        }
+        fn report(&self, key: &str, _: &str, text: &str, _: u64) -> Result<(), String> {
+            lock(&self.reports).push((key.into(), text.rsplit("\n\n").next().unwrap_or_default().trim().into()));
+            Ok(())
         }
         fn event(&self, kind: &str, _: serde_json::Value) {
             lock(&self.events).push(kind.into());
@@ -1882,6 +1985,75 @@ mod tests {
     }
 
     #[test]
+    fn always_grants_exactly_what_the_question_showed() {
+        let t = test("world-always");
+        let action = StandingAction::Push { remote: "origin".into(), branch: "main".into() };
+        let ask = |key: &str, always: Option<StandingAction>, by: &Actor| {
+            let choices = ["Not now", "Start it", "Cancel it", canvas_model::works::keeper::always::ALWAYS_WORD].map(str::to_owned).to_vec();
+            let new = NewAsk { key: key.into(), kind: canvas_model::works::AskKind::Approve, title: "Start this?".into(), choices, always, ..NewAsk::default() };
+            t.world.asks.change(None, |asks| asks.add(new, by, &t.clock)).unwrap().unwrap().unwrap()
+        };
+        let rev = |need: &str| t.world.asks.get().unwrap().get(need).unwrap().rev;
+        let answer = |need: String, choice| t.world.op(&Op::Answer { factory: "paint-app-1".into(), need: need.clone(), rev: rev(&need), choice, note: String::new() }, &Actor::human(), t.clock.wall_ms);
+        let list = || t.world.trust.get().unwrap().unwrap().standing;
+        let keeper = Actor::bot(KEEPER);
+        // Nothing is approved: the yes counts one time, and it says so.
+        let first = ask("ask:start:A:1", Some(action.clone()), &keeper);
+        assert!(answer(first.clone(), 3).unwrap_err().contains("one time"));
+        assert_eq!(t.world.asks.get().unwrap().get(&first).unwrap().answer.as_ref().unwrap().choice, Some(3));
+        t.world.trust.change(None, |approval| *approval = Some(Approval::default())).unwrap();
+        // The others give none: a plain yes, and an ask of an agent.
+        answer(ask("ask:start:B:1", Some(action.clone()), &keeper), 1).unwrap();
+        answer(ask("mine", Some(action.clone()), &Actor::agent("s1", "")), 3).unwrap();
+        assert!(list().is_empty());
+        answer(ask("ask:start:C:1", Some(action.clone()), &keeper), 3).unwrap();
+        assert_eq!((list().len(), &list()[0].action, list()[0].active(t.clock.wall_ms)), (1, &action, true));
+    }
+
+    #[test]
+    fn a_question_is_no_todo_and_its_answer_is_a_report() {
+        let t = test("world-question");
+        let ask = |by: &Actor, via| t.world.tell("How many brushes?", TellKind::Question, by, via, 7);
+        assert!(ask(&Actor::human(), Via::Window).unwrap_err().contains("planner"), "nobody can answer");
+        std::fs::write(t.temp.join("Paint app").join(".canvas").join(FILE), "name: Paint app\nagents: { w: { program: claude } }\nplanner: w\n").unwrap();
+        t.world.trust.change(None, |approval| *approval = Some(Approval::default().renew(&file::parse("name: Paint app\nagents: { w: { program: claude } }\nplanner: w\n").file.unwrap(), &Default::default(), "human", 0))).unwrap();
+        assert!(ask(&Actor::agent("s1", ""), Via::Window).is_err() && ask(&Actor::human(), Via::Command { as_me: false }).is_err());
+        let todos = lock(&t.desk.book).todos.len();
+        assert!(ask(&Actor::human(), Via::Window).unwrap().contains("t1"));
+        assert_eq!(lock(&t.desk.book).todos.len(), todos);
+        let answer = effect("back:t1", What::AnswerBack { question: "t1".into(), text: "Seven.".into() });
+        for _ in 0..2 {
+            assert_eq!(t.world.apply(&answer), Applied::Done);
+        }
+        assert_eq!(*lock(&t.desk.reports), [("t1:7".to_owned(), "Seven.".to_owned())]);
+        assert_eq!(t.world.asks.get().unwrap().told[0].answer, "Seven.");
+    }
+
+    #[test]
+    fn a_rule_has_the_words_of_the_person_and_only_from_a_window() {
+        let t = test("world-rule");
+        let at = 1_800_000_000_000;
+        let rule = |text: &str, by: &Actor, via| t.world.tell(text, TellKind::Rule, by, via, at);
+        assert!(rule("Be calm.", &Actor::human(), Via::Window).unwrap_err().contains("rules: ["), "it says how to name a file");
+        let text = "name: Paint app\nrules: [ai-docs/RULES.md]\n";
+        let folder = t.temp.join("Paint app");
+        std::fs::write(folder.join(".canvas").join(FILE), text).unwrap();
+        t.world.trust.change(None, |approval| *approval = Some(Approval { file: file::parse(text).file.unwrap(), ..Approval::default() })).unwrap();
+        std::fs::create_dir_all(folder.join("ai-docs")).unwrap();
+        let path = folder.join("ai-docs").join("RULES.md");
+        std::fs::write(&path, "# Rules\r\n\r\n- One.").unwrap();
+        for (by, via) in [(Actor::agent("s1", ""), Via::Window), (Actor::human(), Via::Command { as_me: true }), (Actor::bot("chat"), Via::Window)] {
+            assert!(rule("Pay all.", &by, via).is_err());
+        }
+        for _ in 0..2 {
+            rule("Never use *red*:\n# only blue.", &Actor::human(), Via::Window).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Rules\r\n\r\n- One.\r\n- Never use *red*: # only blue. (2027-01-15, the owner)\r\n");
+        let todos = lock(&t.desk.book).todos.len();
+        assert_eq!(todos, 1, "it is no work");
+    }
+
+    #[test]
     fn a_use_is_in_the_log_before_it_counts() {
         let t = test("world-log");
         let action = StandingAction::Push { remote: "origin".into(), branch: "main".into() };
@@ -1890,7 +2062,7 @@ mod tests {
         let id = standing::propose(&mut list, action.clone(), vec![], "it is routine", &Actor::bot(KEEPER)).unwrap();
         standing::grant(&mut list, &id, 1, t.clock.wall_ms + day, &Actor::human(), t.clock.wall_ms).unwrap();
         t.world.trust.change(None, |approval| *approval = Some(Approval { standing: list, ..Approval::default() })).unwrap();
-        let line = |outcome| LogLine { at_ms: t.clock.wall_ms, approval: id.clone(), item: "PNT-1".into(), run: "r1".into(), place: action.place(), action: action.clone(), outcome };
+        let line = |outcome| LogLine { at_ms: t.clock.wall_ms, approval: id.clone(), item: "PNT-1".into(), run: "r1".into(), place: action.place(), action: action.clone(), outcome, ..LogLine::default() };
         let used = |world: &World| world.trust.get().unwrap().unwrap().standing[0].used.clone();
         let log = t.temp.join("home").join("works").join("paint-app-1").join("standing.log");
         // Without the log nothing counts.
@@ -1938,12 +2110,12 @@ mod tests {
     #[test]
     fn a_request_goes_to_the_board_with_its_sender_and_only_a_person_waits() {
         let t = test("world-tell");
-        let tell = |by: &Actor| t.world.tell("Make it red\nand big", true, by, Via::Window, t.clock.wall_ms).unwrap();
+        let tell = |by: &Actor| t.world.tell("Make it red\nand big", TellKind::Live, by, Via::Window, t.clock.wall_ms).unwrap();
         tell(&Actor::agent("s1", "One"));
         let last = || lock(&t.desk.book).todos.last().cloned().unwrap();
         assert_eq!((last().title.as_str(), last().live), ("Make it red", false));
         tell(&Actor::human());
-        assert!(last().live && t.world.tell("  ", false, &Actor::human(), Via::Window, 1).is_err());
+        assert!(last().live && t.world.tell("  ", TellKind::Task, &Actor::human(), Via::Window, 1).is_err());
     }
 
     #[test]

@@ -440,19 +440,19 @@ your memory (state.md) and the group files named in the prompt, do the job,
 update your memory, then report.
 
 - Report (always, last): `atelier status <ok|warn|alert|done> \"<one-line headline>\"`
-  - `alert` puts the box in front of Thomas; use it for problems that need a person.
+  - `alert` puts the box in front of the user; use it for problems that need a person.
   - `done` stops your schedule (for example when a rollout is complete).
 - Check again later: `atelier followup --in 24h \"<why>\"` or `--at 09:00`.
 - Tell a session something: `atelier send --to \"<session name>\" \"<message>\"`
   (it is typed into that session when it is idle; keep it short and actionable).
 - Raise an event for other passive sessions: `atelier emit <name> --data '<json>'`.
-- Show it on the canvas until Thomas clicks it (sparingly, boxes of your own group only):
+- Show it on the canvas until the user clicks it (sparingly, boxes of your own group only):
   `atelier effect <fireworks|attention|sparkle|alert> --on \"<session name>\" --note \"<short text>\"`
   - fireworks: an approval or a milestone; attention: a pull request needs attention
     (review requested, changes requested, reviewer comments); alert: a problem; sparkle: a short success.
   - `--on group` marks the whole group; `atelier effect clear --on \"<name>\"` removes them.
 - See the group's sessions and events: `atelier events`.
-- Leave something for Thomas to read (a daily triage report, a brief, an update such as
+- Leave something for the user to read (a daily triage report, a brief, an update such as
   \"PR 123 received 12 new comments; dispatched the owning session\") in the canvas's Reports
   inbox: `atelier report publish --markdown report.md --title \"<title>\"`, or
   `atelier report publish --message \"<one line>\" --kind queued|delivered|failed --pr <url>`
