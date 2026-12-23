@@ -35,8 +35,8 @@ pub enum Bulk {
 
 /// So many todos of each list show: with a filter, and without one.
 const FOUND: usize = 50;
-const LINES: usize = 5;
-/// The mark of a todo on hold.
+const LINES: usize = 3;
+/// The mark of a reason to hold. Its todos stand below it with a dot.
 const HELD: &str = "Ⅱ";
 
 /// What the todo book knows of the todos of the queue.
@@ -165,7 +165,7 @@ fn line(app: &App, page: &FactoryPage, book: &Book, id: &str, held: bool, place:
     }
     let title = book.title(id);
     let text = place.map_or_else(|| title.clone(), |n| format!("{n}. {title}"));
-    Item { open: Some(show(Screen::Queue, &item)), id: item, glyph: if held { HELD } else { "⋯" }, text, right, buttons, busy: data::busy(app, &subject(id)), ..Item::default() }
+    Item { open: Some(show(Screen::Queue, &item)), id: item, glyph: if held { "·" } else { "⋯" }, text, right, buttons, busy: data::busy(app, &subject(id)), ..Item::default() }
 }
 
 pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {

@@ -202,12 +202,6 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
             right.item(Item { buttons: vec![button], busy: if busy { "sending…".into() } else { String::new() }, ..resource(r, now) });
         }
     }
-    if page.source == PageSource::Engine {
-        right.gap();
-        right.heading("FROM ANOTHER ENGINE", None, None);
-        right.text("Did another engine run this factory? Its handover file says what it did.", fg(MUTED));
-        right.buttons(vec![Button::new("Take over", Action::TakeOver)]);
-    }
     if page.live_until_ms > now {
         right.gap();
         right.heading("YOU WORK ALONG", None, None);
@@ -231,6 +225,10 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         right.heading("CONNECTION", None, None);
         right.text("This page follows the file .canvas/factory.yaml of the group.", fg(MUTED));
         right.buttons(vec![Button::new("Disconnect this factory", Action::DisconnectAsk)]);
+        if page.source == PageSource::Engine {
+            right.text("Did another engine run it before? Its handover file says what it did.", fg(MUTED));
+            right.buttons(vec![Button::new("Take over", Action::TakeOver)]);
+        }
     }
     if two {
         rows.append(columns(left, right, 2));
@@ -270,7 +268,9 @@ pub(crate) fn disconnect(app: &mut App) {
     let ends = if page.source == PageSource::Watched { "What ends: this page. The other program goes on with its work." } else { "What ends: nothing starts here by itself any more, and its loops do not run." };
     let lines = vec![
         ends.into(),
+        String::new(),
         "What stays: the todos, the notes, the history, and the file factory.yaml.".into(),
+        String::new(),
         "To connect it again: open this group here and approve its file (◇ in the list on the left).".into(),
     ];
     let title = format!("Disconnect {}?", clean(&page.name));

@@ -180,7 +180,7 @@ impl Form {
         let ends: Vec<&str> = TIMES.iter().map(|(words, _)| *words).chain([RESET, NO_END]).collect();
         let at = MODES.iter().position(|(m, _)| *m == mode).unwrap_or(0);
         let picks = vec![Pick::new("Use", &words, at), Pick::new("How long", &ends, ends.len() - 1)];
-        Form { picks, ..Form::new(What::Budget(agent.into()), &format!("Budget of {}", clean(agent)), "After that time it is normal again. Work that runs goes on.", Vec::new(), "Set it") }
+        Form { picks, ..Form::new(What::Budget(agent.into()), &format!("Budget of {}", clean(agent)), "Work that runs goes on. With a time, the budget is normal again after it.", Vec::new(), "Set it") }
     }
 
     pub fn claim(resource: &str, name: &str) -> Form {
