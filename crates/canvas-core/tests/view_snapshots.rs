@@ -708,6 +708,23 @@ fn tasks_new_text_of_a_ticket() {
 }
 
 #[test]
+fn tasks_chat_and_its_accounts() {
+    use canvas_core::tasks::{ChatForm, Dialog, Seen, View};
+    use canvas_model::works::sources::{ChatOwner, ChatView, SourceState};
+    let mut app = tasks_linked(View::Sources);
+    let source = &mut app.bus.sources.as_mut().unwrap()[0];
+    (source.id, source.name, source.chat, source.state) = ("chat-1".into(), "Team chat".into(), true, SourceState::Ok);
+    source.error.clear();
+    source.asks.clear();
+    app.tasks.tickets = None;
+    let mut form = ChatForm::new("chat-1");
+    let owners = vec![ChatOwner { account: "4200".into(), at_once: true, counts: true, counts_at_once: true }, ChatOwner { account: "7700".into(), ..Default::default() }];
+    form.take(Seen::Got(Box::new(ChatView { group: "g1".into(), factory: "Paint".into(), seen: "ab".into(), owners, waits: true, ..Default::default() })));
+    app.modals.push(canvas_core::dialogs::Modal::Tasks(Box::new(Dialog::Chat(form))));
+    check_sized("tasks-chat", &mut app, Sections { cells: true, painted: false }, (120, 40));
+}
+
+#[test]
 fn tasks_demo_boards_at_100_percent() {
     check("tasks-demo-100", &mut tasks_demo(0), BOTH);
 }

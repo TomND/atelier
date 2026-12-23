@@ -57,7 +57,7 @@ enum Press {
 }
 
 impl ChatForm {
-    fn new(source: &str) -> Self {
+    pub fn new(source: &str) -> Self {
         ChatForm { source: source.to_owned(), seen: Seen::Asked, rows: Vec::new(), focus: 0, error: None, changed: false, sent: false }
     }
 
@@ -66,7 +66,7 @@ impl ChatForm {
     }
 
     /// The service's answer.
-    fn take(&mut self, seen: Seen) {
+    pub fn take(&mut self, seen: Seen) {
         if self.changed && self.view().is_some() {
             return;
         }
