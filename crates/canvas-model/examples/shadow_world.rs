@@ -298,7 +298,7 @@ fn main() {
                                 if facts.items.iter().any(|i| i.id == *id) {
                                     facts.items.retain(|i| i.id != *id);
                                     closed.insert(id.clone());
-                                    println!("{}", json!({ "at": now, "closed": id, "how": how }));
+                                    println!("{}", json!({ "at": now, "closed": id, "how": how, "visible": next.items.get(id).and_then(|r| r.hint.visible) }));
                                 }
                             }
                         }
