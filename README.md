@@ -1429,7 +1429,10 @@ stop` it does not.
 - **An agent of a factory runs without permission questions**, because nobody
   is there to answer them: it can use every tool of its program and has the rights
   of your account. Your approval of the file says *which* programs may start. It is
-  no cage around them. Name tools that an agent must not have in `denied:`, give a
+  no cage around them. Name tools that an agent must not have in `denied:` (for
+  Claude Code also a folder that its Write and Edit tools must not change:
+  `Edit(//home/me/old/**)`, on Windows `Edit(C:/Work/old/**)`; one `/` alone means
+  the project, and a shell command still reaches the folder), give a
   factory a folder of its own, and use an account or a computer with fewer rights
   when the work is not harmless.
 - **You are asked first** when a step is about money, publishing, deletion, rights or

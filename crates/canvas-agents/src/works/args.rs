@@ -113,7 +113,7 @@ fn more_args(kind: AgentKind, more: &AgentMore, effort: Option<&str>, dirs: &[St
     let mut env = Vec::new();
     match kind {
         // `--disallowedTools <tools...>`: "Comma or space-separated list of tool names to deny".
-        AgentKind::Claude if !more.denied.is_empty() => args.extend(["--disallowedTools".to_owned(), more.denied.join(",")]),
+        AgentKind::Claude if !more.denied.is_empty() => args.extend(["--disallowedTools".to_owned(), more.denied.iter().map(|rule| claude_rule(rule)).collect::<Vec<_>>().join(",")]),
         AgentKind::Claude => {}
         AgentKind::Copilot => {
             // `--deny-tool` knows kinds of permission (`shell(git push)`, `write`),
@@ -148,6 +148,20 @@ fn more_args(kind: AgentKind, more: &AgentMore, effort: Option<&str>, dirs: &[St
     (args, env)
 }
 
+/// `C:\x` or `C:/x` as Claude Code writes it in its rules: `/c/x`.
+fn claude_path(path: &str) -> Option<String> {
+    let (drive, rest) = path.split_once(':')?;
+    let absolute = drive.len() == 1 && drive.starts_with(|c: char| c.is_ascii_alphabetic()) && rest.starts_with(['/', '\\']);
+    absolute.then(|| format!("/{}{}", drive.to_lowercase(), rest.replace('\\', "/")))
+}
+
+/// A rule about files with a path of Windows would deny nothing, and nobody
+/// would hear of it.
+fn claude_rule(rule: &str) -> String {
+    let path = rule.split_once('(').filter(|(tool, _)| ["Read", "Edit"].contains(tool)).and_then(|(tool, path)| Some((tool, claude_path(path.trim_start_matches('/'))?)));
+    path.map_or_else(|| rule.to_owned(), |(tool, path)| format!("{tool}(/{path}"))
+}
+
 /// What gives an agent program all rights ([`crate::agents`]).
 const FREE: [&str; 3] = ["--dangerously-skip-permissions", "--allow-all", "--auto"];
 
@@ -162,12 +176,9 @@ fn only_reads(kind: AgentKind, report: &Path) -> Result<ArgsAndEnv, String> {
     let path = text(report)?.replace('\\', "/");
     Ok(match kind {
         AgentKind::Claude => {
-            // `C:\x` is `/c/x` there, and `//` begins an absolute path. The mode
-            // refuses what no rule allows. No other server gives it more tools.
-            let path = match path.split_once(":/") {
-                Some((drive, rest)) => format!("/{}/{rest}", drive.to_lowercase()),
-                None => path,
-            };
+            // `//` begins an absolute path. The mode refuses what no rule
+            // allows. No other server gives it more tools.
+            let path = claude_path(&path).unwrap_or(path);
             let args = ["--permission-mode", "dontAsk", "--strict-mcp-config", "--tools", "Read,Grep,Glob,Write", "--disallowedTools", "Bash,PowerShell,NotebookEdit,Task,WebFetch", "--allowedTools"];
             (args.into_iter().map(str::to_owned).chain([format!("Read,Grep,Glob,Edit(/{path})")]).collect(), Vec::new())
         }
@@ -692,6 +703,22 @@ mod tests {
         let rules: serde_json::Value = serde_json::from_str(env(&opencode, "OPENCODE_PERMISSION").unwrap()).unwrap();
         assert_eq!(rules["WebSearch"], "deny");
         assert!(rules["external_directory"].is_object(), "beside the folders that it may use");
+    }
+
+    #[test]
+    fn a_denied_folder_of_windows_is_written_as_claude_reads_it() {
+        for (rule, wanted) in [
+            ("Edit(C:\\Work\\old/**)", "Edit(//c/Work/old/**)"),
+            ("Read(/D:/x/**)", "Read(//d/x/**)"),
+            ("Edit(//c/Work/**)", "Edit(//c/Work/**)"),
+            ("Edit(docs/**)", "Edit(docs/**)"),
+            ("Bash(C:\\tools\\pay.exe *)", "Bash(C:\\tools\\pay.exe *)"),
+            ("WebSearch", "WebSearch"),
+        ] {
+            let mut t = paint("claude");
+            t.more().denied = vec![rule.into()];
+            assert_eq!(after(&t.build().unwrap(), "--disallowedTools"), [wanted]);
+        }
     }
 
     #[test]
