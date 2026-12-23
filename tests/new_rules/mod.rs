@@ -280,7 +280,7 @@ impl Rules {
         let factory = self.room.key(NAME);
         self.window.yes(json!({ "op": "control", "factory": factory, "act": { "do": "pause" } }));
         self.window.factory(NAME, "the pause", |page| (page.state == RunState::Paused).then_some(()));
-        let looked = |rules: &Rules| rules.window.page.factories.iter().flat_map(|one| &one.loops).find(|one| one.id == "look").map_or(0, |one| one.last_ms);
+        let looked = |rules: &Rules| rules.window.page.factories.iter().flat_map(|one| &one.loops).find(|one| one.id.ends_with("/look")).expect("the loop is on the page").last_ms;
         let (mut before, title) = (looked(self), "Work that waits for the end of the pause");
         self.tell(title);
         for _ in 0..2 {

@@ -7,7 +7,7 @@ that the other examples do not have. The page does not offer it: copy the folder
 | Key | What it does |
 |---|---|
 | `fast` | "Do it now" with a few words starts a worker at once, without a plan |
-| `checklist` | Each open line of `TODO.md` becomes a step, one time |
+| `checklist` | Each open line of `TODO.md` is proposed to you as a step, one time |
 | `mix` | How many of the starts are repairs, and how many are features |
 | `features: round` | A feature that you asked for waits to be looked at, and asks nothing |
 | `commands` | Programs check the work. No agent is needed for this |
