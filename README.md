@@ -1156,7 +1156,15 @@ get the book with the service's bus snapshot.
   | Reopen, delete, cancel what is not theirs | yes | steps | never |
   | Boards | everything | everything but deleting one that holds goals or requests | add one, or a swimlane to a board of their group; link one to their own group |
 
-  `--as-me` is a declaration, not a lock: it says in the log that a person is
+  **On the boards of a group with a factory** a command that names no session is a
+  program and never you, because a worker can delete the variable that names its
+  session. It may add a todo, which is always a proposal, and a note. All else,
+  and everything with `--as-me`, is refused: *decide this in a window of Atelier*.
+  This is also so for an automation (`AUTOMATION_NAME`), for a change that links
+  another board to that group, and for a todo above or below one of those boards.
+  What was open before the factory was connected stays as it is.
+
+  On other boards `--as-me` is a declaration, not a lock: it says in the log that a person is
   at the keyboard. A command from a session or an automation is refused with
   it. A proof is any `KIND:TARGET` (`pr`, `test`, `report`, `file`, `link`);
   Atelier checks files and pull requests itself and says so.
@@ -1178,11 +1186,10 @@ get the book with the service's bus snapshot.
   the text of the filter, only when you ask, the newest first and a page at a
   time. A todo of it opens with every word, link and log line, marked
   *▣ Archived · only to read*.
-- **Open again** (that button, `O` on its row in the sidebar, or `todo reopen ID
-  --as-me`) brings it back with all that left with it: the same ids, relations
+- **Open again** (that button, or `O` on its row in the sidebar; no command, as it is
+  on a board of a factory) brings it back with all that left with it: the same ids, relations
   and counts, and a line in its log. Only you can do it. No work starts by
-  itself: it is blocked until you press *Let work start* (or `todo update ID
-  --blocked none --as-me`). The archive file keeps its lines.
+  itself: it is blocked until you press *Let work start*. The archive file keeps its lines.
 - **An older book** (from before goals and requests) is migrated when the
   service first reads it: first a copy, `book.v1.<date>.json` next to
   `book.json`, read back and compared, and only then the change. Without a
