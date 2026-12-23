@@ -176,7 +176,7 @@ pub struct State {
     refresh_at: Option<Instant>,
     pub detail: Option<Detail>,
     /// The last press in the reader's content (double-clicks).
-    last_click: Option<(Instant, u16, u16)>,
+    pub(crate) last_click: Option<(Instant, u16, u16)>,
     /// A press in the reader's content: its drag selects.
     dragging: bool,
     /// The reader's content area as last drawn (mouse mapping).

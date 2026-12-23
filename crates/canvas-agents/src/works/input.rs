@@ -13,7 +13,7 @@ use canvas_model::works::keeper::budget::{Fault, Places, ProgramBudget, SAMPLE_O
 use canvas_model::works::keeper::decide;
 use canvas_model::works::keeper::guards::{GuardLevel, GuardRec};
 use canvas_model::works::keeper::planner::PlanWhy;
-use canvas_model::works::keeper::queue::Waits;
+use canvas_model::works::keeper::queue::{Until, Waits, order};
 use canvas_model::works::keeper::resources::{Free, free};
 use canvas_model::works::keeper::rounds::shown;
 use canvas_model::works::keeper::spec::{EngineFile, GuardSpec, Watch};
@@ -22,7 +22,7 @@ use canvas_model::works::keeper::trust::{parts, readable};
 use canvas_model::works::keeper::when::{local_minute, slot};
 use canvas_model::works::keeper::{Clock, DAY, MIN, brief, file};
 use canvas_model::works::{
-    Ask, BudgetView, ControlDoes, ControlView, Finding, FindingLevel, Fresh, GuardView, HandledView, HealthView, LinkState, LinkView, LoopAct, LoopRecord, LoopRun, LoopState, LoopView, LoopWord, NeedView, NoteAnswer, NoteState, NoteView, PageSource, PageTarget, RepairView, RequestView, ResourceView,
+    Ask, BudgetView, ControlDoes, ControlView, Finding, FindingLevel, Fresh, GuardView, HandledView, HealthView, HeldView, LinkState, LinkView, LoopAct, LoopRecord, LoopRun, LoopState, LoopView, LoopWord, NeedView, NoteAnswer, NoteState, NoteView, PageSource, PageTarget, RepairView, RequestView, ResourceView,
     RoundView, RunState, RunView, StageView, StandingView, TileSpec, Unconnected, WaitView, WrongView, calm,
 };
 
@@ -91,6 +91,13 @@ pub struct PageInput {
     pub needs_unknown: bool,
     /// Which of `asks` a person sees as one.
     pub lists: Vec<AskList>,
+    /// `FactoryPage::queue`, whole.
+    pub queue: Vec<String>,
+    /// `FactoryPage::held`, whole.
+    pub held: Vec<HeldView>,
+    /// Steps whose worker says that a user sees nothing of the change, and
+    /// whose checker, if there is one, does not say another thing.
+    pub unseen: BTreeSet<String>,
 }
 
 /// A look of the Keeper older than this is not "now".
@@ -242,6 +249,9 @@ impl PageInput {
             messages: Vec::new(),
             needs_unknown: view.asks.is_err() || around.book.is_none(),
             lists,
+            queue: engine.map(Seen::queue).unwrap_or_default(),
+            held: engine.map(Seen::held).unwrap_or_default(),
+            unseen: engine.map(Seen::unseen).unwrap_or_default(),
         }
     }
 }
@@ -466,6 +476,13 @@ impl Seen<'_> {
         self.state.emergency || self.state.engine != Engine::Running || self.facts.stop != Stop::No
     }
 
+    /// A loop that also runs while the factory is only paused.
+    fn looks_on(&self, id: &str) -> bool {
+        let paused = !self.state.emergency && !matches!(self.state.engine, Engine::HandedOver { .. } | Engine::Stopped { .. }) && matches!(self.facts.stop, Stop::Pause | Stop::No);
+        let file = &self.facts.file;
+        paused && file.more.loops.get(id).is_some_and(|more| more.during_pause) && file.loop_spec(id).is_some_and(|spec| matches!(spec.run, LoopRun::Program(_)))
+    }
+
     /// The agent programs of the file.
     fn programs(&self) -> BTreeSet<String> {
         self.facts.file.base.agents.values().map(|agent| agent.program.clone()).collect()
@@ -601,6 +618,41 @@ impl Seen<'_> {
         }).collect()
     }
 
+    /// Steps, open and closed, of which the last worker said that a user sees
+    /// nothing. A checker that says another thing changes the record.
+    fn unseen(&self) -> BTreeSet<String> {
+        let open = self.state.items.iter().map(|(id, rec)| (id, rec.hint.visible));
+        // One that is open again has its own word.
+        let closed = self.state.closed.iter().filter(|(id, _)| !self.state.items.contains_key(*id));
+        let closed = closed.map(|(id, (_, item))| (id, item.hint.as_ref().and_then(|hint| hint.visible)));
+        open.chain(closed).filter(|(_, visible)| *visible == Some(false)).map(|(id, _)| id.clone()).collect()
+    }
+
+    /// What waits and is not on hold, in the order in which it starts.
+    fn queue(&self) -> Vec<String> {
+        let waits: BTreeMap<&str, &Waits> = self.waits.iter().map(|(id, wait)| (id.as_str(), wait)).collect();
+        let shows = |id: &str| waits.get(id).is_some_and(|wait| wait_shows(wait) && !matches!(wait, Waits::Hold(_) | Waits::Aside(_)));
+        let items = &self.facts.items;
+        order(items, &self.state.items, self.state.live.is_some()).into_iter().map(|n| &items[n].id).filter(|id| shows(id)).cloned().collect()
+    }
+
+    /// What is on hold or put aside, one entry for each reason, most first.
+    fn held(&self) -> Vec<HeldView> {
+        let mut groups: BTreeMap<(bool, String, String, u64), Vec<String>> = BTreeMap::new();
+        for (id, wait) in &self.waits {
+            let hold = self.state.items.get(id).and_then(|rec| rec.hold.as_ref());
+            let of = match (wait, hold) {
+                (Waits::Aside(why), _) => (true, why.clone(), String::new(), 0),
+                (Waits::Hold(why), Some(hold)) => (false, why.clone(), hold.by.clone(), if let Until::Time(at) = hold.until { at } else { 0 }),
+                _ => continue,
+            };
+            groups.entry(of).or_default().push(id.clone());
+        }
+        let mut list: Vec<HeldView> = groups.into_iter().map(|((aside, why, by, until_ms), ids)| HeldView { ids, why, by, until_ms, aside }).collect();
+        list.sort_by_key(|one| std::cmp::Reverse(one.ids.len()));
+        list
+    }
+
     fn loops(&self, view: &View, now: u64) -> Vec<LoopView> {
         let (none, records): (BTreeMap<_, _>, &BTreeMap<String, LoopRecord>) = (BTreeMap::new(), &self.state.loops);
         let mut file = self.facts.file.clone();
@@ -616,7 +668,7 @@ impl Seen<'_> {
             // The Keeper asks "Keep it?" as a question of its own.
             one.keep_it = false;
             one.can.retain(|act| *act != LoopAct::Keep);
-            if self.halted() {
+            if self.halted() && !self.looks_on(plain_loop(&one.id)) {
                 // It has no next run, and what does not run now is not late.
                 (one.next_ms, one.late_ms, one.missed) = (0, 0, 0);
                 // Resume is for a loop that is paused itself: here the factory is.
@@ -653,7 +705,15 @@ impl Seen<'_> {
                 Some(Free::NotReady) => (String::new(), 0, false),
                 None => ("somebody, perhaps: nobody looked yet".into(), 0, false),
             };
-            ResourceView { id: id.clone(), name: named(&spec.name, id), by, until_ms, ready }
+            let rec = self.state.resources.get(id);
+            let yours_until_ms = rec.and_then(|rec| rec.owner_until_ms).filter(|until| *until > self.clock.wall_ms).unwrap_or(0);
+            // A program outside does not say since when.
+            let since_ms = match rec.and_then(|rec| rec.run.as_ref()) {
+                Some(run) => self.state.runs.get(run).map_or(0, |run| run.started_ms),
+                None if yours_until_ms > 0 => rec.and_then(|rec| rec.owner_since_ms).unwrap_or(0),
+                None => 0,
+            };
+            ResourceView { id: id.clone(), name: named(&spec.name, id), by, until_ms, ready, since_ms, yours_until_ms }
         }).collect()
     }
 
@@ -680,11 +740,11 @@ impl Seen<'_> {
     }
 
     fn guard_text(&self, guard: &GuardSpec) -> String {
-        let number = |value: f64| if value < 10.0 { format!("{value:.1}") } else { format!("{value:.0}") };
-        let unit = if matches!(guard.watch, Watch::Check(_)) { "" } else { " GB" };
+        let number = |value: f64| if value < 10.0 { format!("{value:.1}").replace(".0", "") } else { format!("{value:.0}") };
+        let (unit, free) = if matches!(guard.watch, Watch::Check(_)) { ("", "") } else { (" GB", " free") };
         match self.facts.guards.get(&guard.id).copied().flatten() {
-            Some(value) => format!("{}{unit}, and the floor is {}{unit}", number(value), number(guard.floor)),
-            None => format!("not known now; the floor is {}{unit}", number(guard.floor)),
+            Some(value) => format!("{}{unit}{free}, needs {}", number(value), number(guard.floor)),
+            None => format!("not known now, needs {}{unit}", number(guard.floor)),
         }
     }
 
@@ -820,7 +880,7 @@ mod tests {
     use canvas_model::todos::{Actor, Board, Level, LogEntry, LogKind, Status};
     use canvas_model::works::keeper::KEEPER;
     use canvas_model::works::keeper::budget::{Guess, HoldRec, HoldWhy, Override, Sample};
-    use canvas_model::works::keeper::queue::{ItemRec, WorkItem};
+    use canvas_model::works::keeper::queue::{Hold, ItemRec, WorkItem};
     use canvas_model::works::keeper::lanes::LaneHint;
     use canvas_model::works::keeper::record::HandItem;
     use canvas_model::works::keeper::rounds::Rounds;
@@ -926,6 +986,9 @@ mod tests {
             messages,
             needs_unknown,
             lists,
+            queue,
+            held,
+            unseen,
         } = input;
         let HealthView { links, repairs, budgets, guards, kept_places } = health;
         [
@@ -963,6 +1026,9 @@ mod tests {
             ("live_until_ms", *live_until_ms > 0),
             ("emergency", *emergency),
             ("standing", !standing.is_empty()),
+            ("queue", !queue.is_empty()),
+            ("held", !held.is_empty()),
+            ("unseen", !unseen.is_empty()),
             ("resources", !resources.is_empty()),
             ("goals_limit", *goals_limit > 0),
             ("permits", !permits.is_empty()),
@@ -986,14 +1052,16 @@ mod tests {
         state.runs.insert("r2".into(), run(Phase::Ended(Outcome::Failed("The test is red.".into())), "PNT-2", NOW - 120_000));
         state.items.insert("PNT-1".into(), ItemRec { stage: "build".into(), queued_ms: Some(NOW - HOUR), ..ItemRec::default() });
         state.items.insert("PNT-2".into(), ItemRec { stage: "build".into(), queued_ms: Some(NOW - HOUR), tries: 1, not_before_ms: Some(NOW + HOUR), ..ItemRec::default() });
-        state.closed.insert("PNT-3".into(), (1, HandItem { id: "PNT-3".into(), hint: Some(LaneHint { undo: Some(true), ..LaneHint::default() }), ..HandItem::default() }));
+        let hold = Hold { why: "old".into(), ..Hold::default() };
+        state.items.insert("PNT-5".into(), ItemRec { stage: "build".into(), hold: Some(hold), ..ItemRec::default() });
+        state.closed.insert("PNT-3".into(), (1, HandItem { id: "PNT-3".into(), hint: Some(LaneHint { undo: Some(true), visible: Some(false), ..LaneHint::default() }), ..HandItem::default() }));
         state.loops.insert("fix-screen".into(), LoopRecord { results: vec![LoopResult { at_ms: NOW - HOUR, line: "It is on again.".into(), ..LoopResult::default() }], last_ms: Some(NOW - HOUR), ..LoopRecord::default() });
         state.alerts.insert("item:PNT-2".into(), AlertRec { text: "PNT-2 failed".into(), since_ms: NOW, on: true, ..AlertRec::default() });
         let mut told = Asks::default();
         told.tell("How many brushes?", &Actor::human(), NOW).unwrap();
         let granted = Standing { id: "s1".into(), rev: 1, action: StandingAction::Push { remote: "origin".into(), branch: "main".into() }, granted_ms: Some(NOW - HOUR), until_ms: NOW + HOUR, ..Standing::default() };
         let old = Standing { id: "s0".into(), until_ms: NOW - 1, ..granted.clone() };
-        let facts = Facts { file: spec(), approved: true, items: vec![item("PNT-1"), item("PNT-2")], standing: vec![old, granted], asks: told, ..Facts::default() };
+        let facts = Facts { file: spec(), approved: true, items: vec![item("PNT-1"), item("PNT-2"), item("PNT-5")], standing: vec![old, granted], asks: told, ..Facts::default() };
         let finished = |n: usize| Ask { id: format!("q{n}"), by: KEEPER.into(), new: NewAsk { key: format!("ask:finished:T-{n}"), title: "Is this right?".into(), ..NewAsk::default() }, ..Ask::default() };
         let mut asks = vec![Ask { id: "a1".into(), new: NewAsk { title: "Which blue?".into(), ..NewAsk::default() }, ..Ask::default() }];
         asks.extend((0..5).map(finished));
@@ -1026,6 +1094,18 @@ mod tests {
     }
 
     #[test]
+    fn a_guard_says_what_is_free_and_what_it_needs() {
+        let text = |watch: Watch, value: Option<f64>| {
+            let mut file = spec();
+            file.more.guards = vec![GuardSpec { id: "g".into(), watch, floor: 4.0, ..GuardSpec::default() }];
+            let facts = Facts { file, guards: [("g".to_owned(), value)].into(), ..Facts::default() };
+            plain(&view(KeeperState::default(), facts)).health.guards[0].text.clone()
+        };
+        assert_eq!(text(Watch::Memory, Some(3.2)), "3.2 GB free, needs 4");
+        assert_eq!(text(Watch::Disk(String::new()), None), "not known now, needs 4 GB");
+    }
+
+    #[test]
     fn a_factory_with_each_field_in_use_has_each_field_on_its_page() {
         let (view, book, person, offer) = busy();
         let engine = page(&view, Some(&book), person, &offer, NOW);
@@ -1041,7 +1121,10 @@ mod tests {
         assert_eq!((engine.name.as_str(), engine.round_label.as_str(), engine.goals_limit), ("Paint app", "Review", 7));
         assert_eq!((engine.runs[0].title.as_str(), engine.runs[0].stage.as_str(), engine.runs[0].tries), ("Todo PNT-1", "Build", 1));
         assert_eq!((engine.failed[0].id.as_str(), engine.failed[0].error.as_str(), engine.finished_total), ("r2", "The test is red.", 2));
-        assert_eq!((engine.waits.len(), engine.waits[0].id.as_str(), engine.waits[0].since_ms), (1, "PNT-2", NOW - HOUR));
+        assert_eq!((engine.waits.len(), engine.waits[0].id.as_str(), engine.waits[0].since_ms), (2, "PNT-2", NOW - HOUR));
+        assert_eq!(engine.unseen, ["PNT-3".to_owned()].into(), "a missing word is not a no");
+        assert_eq!(engine.queue, ["PNT-2"], "what is on hold has its own list");
+        assert_eq!(engine.held, [HeldView { ids: vec!["PNT-5".into()], why: "old".into(), ..HeldView::default() }]);
         assert_eq!(engine.standing.iter().map(|one| one.id.as_str()).collect::<Vec<_>>(), ["s1"], "one that has ended does not count");
         assert_eq!((engine.handled[0].id.as_str(), engine.handled[0].proof.as_str(), engine.handled[0].undo), ("todo:PNT-3", "commit 1a2b", true));
         assert_eq!(engine.check, ["todo:PNT-3"], "it is Monday");
@@ -1112,6 +1195,29 @@ mod tests {
         for input in [late(paused, Stop::No), late(Engine::Running, Stop::Now)] {
             assert!(input.loops.iter().all(|one| one.state == LoopState::Paused && (one.next_ms, one.late_ms, one.missed) == (0, 0, 0) && !one.can.contains(&LoopAct::Resume)), "{:?}", input.loops);
             assert!(!input.wrong.iter().any(|one| one.id.starts_with("loop:")), "{:?}", input.wrong);
+        }
+    }
+
+    #[test]
+    fn a_loop_that_looks_during_a_pause_is_not_shown_as_paused() {
+        let look = |engine: Engine, stop: Stop, during_pause: bool| {
+            let mut file = spec();
+            let one = &mut file.base.loops[0];
+            one.run = LoopRun::Program(vec!["look".into()]);
+            one.every_ms = Some(60 * MIN);
+            let id = one.id.clone();
+            file.more.loops.entry(id.clone()).or_default().during_pause = during_pause;
+            let record = LoopRecord { last_ms: Some(NOW - 10 * MIN), results: vec![LoopResult { at_ms: NOW - 10 * MIN, word: LoopWord::Nothing, ..LoopResult::default() }], ..LoopRecord::default() };
+            let state = KeeperState { engine, loops: [(id.clone(), record)].into(), ..KeeperState::default() };
+            let input = plain(&view(state, Facts { file, approved: true, stop, ..Facts::default() }));
+            let one = input.loops.iter().find(|one| plain_loop(&one.id) == id).unwrap();
+            (one.state, one.next_ms > NOW)
+        };
+        let paused = || Engine::Paused { by: "you".into(), why: String::new(), since_ms: NOW };
+        assert_eq!(look(paused(), Stop::No, true), look(Engine::Running, Stop::No, true));
+        assert_eq!(look(Engine::Running, Stop::Pause, true), (LoopState::OnTime, true));
+        for halted in [look(paused(), Stop::No, false), look(paused(), Stop::Now, true), look(Engine::Stopped { by: "you".into(), since_ms: NOW }, Stop::No, true)] {
+            assert_eq!(halted, (LoopState::Paused, false));
         }
     }
 

@@ -61,6 +61,30 @@ fn look_first(rec: &mut ItemRec) {
     {
         *why = format!("{why}. {LOOK_FIRST}");
     }
+    if let Some(Again::Flagged(flags)) = &mut rec.last
+        && !flags.iter().any(|flag| flag == LOOK_FIRST)
+    {
+        flags.push(LOOK_FIRST.into());
+    }
+}
+
+/// The next run hears of the one that perhaps acted already, also when a
+/// person said something else in the meantime.
+pub(super) fn tell_of_it(rec: &mut ItemRec) {
+    let Some(run) = rec.ran.as_ref().filter(|_| !told_of_it(rec)) else { return };
+    if rec.last.is_none() {
+        rec.last = Some(Again::Interrupted(if rec.ran_said.is_empty() { "an earlier run of it is not known here any more".into() } else { format!("the run {run} {}", rec.ran_said) }));
+    }
+    look_first(rec);
+}
+
+/// Its next run is told to look first what an earlier one did.
+pub(super) fn told_of_it(rec: &ItemRec) -> bool {
+    match &rec.last {
+        Some(Again::Interrupted(why) | Again::Failed(why) | Again::Partial(why) | Again::CheckFailed(why)) => why.contains(LOOK_FIRST),
+        Some(Again::Flagged(flags)) => flags.iter().any(|flag| flag == LOOK_FIRST),
+        _ => false,
+    }
 }
 
 /// How the last run of a step ended, for the question whether it runs again.
@@ -68,7 +92,7 @@ pub(super) fn how_it_ended(last: Option<&Again>) -> String {
     let said = |why: &str| super::cut(why.split(LOOK_FIRST).next().unwrap_or_default().trim_end_matches([' ', '.']), 150);
     match last {
         Some(Again::CheckFailed(why)) => format!("was finished, and its check says \"{}\"", said(why)),
-        Some(Again::Flagged(flags)) => format!("was finished, and its report has an error ({})", super::cut(&flags.join(", "), 150)),
+        Some(Again::Flagged(flags)) => format!("was finished, and its report has an error ({})", super::cut(&flags.iter().filter(|flag| *flag != LOOK_FIRST).cloned().collect::<Vec<_>>().join(", "), 150)),
         Some(Again::Failed(why) | Again::Interrupted(why) | Again::Partial(why)) => format!("ended (\"{}\")", said(why)),
         _ => "was finished".into(),
     }
@@ -612,6 +636,9 @@ impl<'a> Core<'a> {
         let next = next_stage(facts, todo, stage);
         let (in_request, open_request, was_shown) = (self.in_request(todo), self.request_of(todo).is_some(), self.was_shown(todo));
         let Some(rec) = self.s.items.get_mut(item) else { return };
+        if checker.is_some_and(|c| c.visible == Some(true)) {
+            rec.hint.visible = Some(true);
+        }
         if let Some(next) = next {
             rec.stage = next;
             new_stage(rec);
@@ -622,7 +649,8 @@ impl<'a> Core<'a> {
         // round. That it is new, and so large, is no question then; all else is.
         let mut looked = rec.clone();
         let mut checked = checker.cloned();
-        let inside = todo.goal.is_some() || todo.owner || rec.programs || in_request;
+        // A line of the list runs only after the owner accepted its proposal.
+        let inside = todo.made_by.starts_with(super::live::CLEAN_UP) || super::checklist::is_step(todo) || todo.goal.is_some() || todo.owner || rec.programs || in_request;
         if rec.programs {
             // The person approved exactly these programs, and their end is the
             // check: nobody has to say it. What was said, and each limit, counts.

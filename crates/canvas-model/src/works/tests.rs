@@ -155,6 +155,7 @@ fn ops_round_trip() {
         round_trip(Op::Standing { factory: f(), id: t("p1"), act });
     }
     for act in [QueueAct::Hold { why: t("later"), until_ms: Some(9) }, QueueAct::Release, QueueAct::Aside { why: t("later") }, QueueAct::First, QueueAct::Last, QueueAct::Exempt { on: true }] {
+        round_trip(Op::QueueMany { factory: f(), todos: vec![t("DIG-001"), t("DIG-002")], act: act.clone() });
         round_trip(Op::Queue { factory: f(), todo: t("DIG-001"), act });
     }
     round_trip(Op::Example { group: "g1".into(), id: "todo-bot".into() });
@@ -188,6 +189,8 @@ fn ops_round_trip() {
         SourceOp::TakeText { source: t("s1"), key: t("42"), words: t("ab12") },
         SourceOp::KeepText { source: t("s1"), key: t("42"), words: t("ab12") },
         SourceOp::ProposeComment { source: t("s1"), key: t("42") },
+        SourceOp::SetOwners { source: t("s1"), seen: t("ab12"), owners: vec![crate::works::ChatOwner { account: t("42"), at_once: true, ..Default::default() }] },
+        SourceOp::TestMessage { source: t("s1") },
     ] {
         round_trip(op);
     }

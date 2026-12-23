@@ -199,7 +199,51 @@ fn an_open_ticket_that_left_the_list_is_looked_at() {
     board.edit("2", |t| t.state = TicketState::Done);
     let changes = home.pass(&hub, &board, &source, NEXT_DAY);
     assert_eq!((missing(&changes), tickets(&changes)), (1, vec!["2"]));
-    assert!(lock(&hub).ticket(&source, "1").unwrap().missing, "shown as missing, not deleted");
+    assert!(lock(&hub).ticket(&source, "1").is_none(), "no request uses it: it leaves the store");
+}
+
+#[test]
+fn a_deleted_ticket_leaves_the_list_when_a_person_checks() {
+    let home = Home::new();
+    let hub = home.hub();
+    let source = connect(&hub, &home, "paint");
+    let board = MemoryBoard::new(vec![ticket("1", NOW - DAY_MS), ticket("2", NOW - DAY_MS), ticket("3", NOW - DAY_MS)]);
+    home.pass(&hub, &board, &source, NOW);
+    link(&hub, &source, "2");
+    board.delete("1");
+    board.delete("2");
+    home.pass(&hub, &board, &source, LATER);
+    assert_eq!(lines(&lock(&hub), LATER)[0].items, 2, "a short look sees only that the ticket of a request is gone");
+    change(&hub, &home.0, SourceOp::CheckNow { source: source.clone() }, LATER + 1, &|_| Ok(())).unwrap();
+    home.pass(&hub, &board, &source, LATER + 1);
+    let line = lines(&lock(&hub), LATER).pop().unwrap();
+    assert_eq!((line.items, line.linked, line.missing, line.first_read), (1, 1, 1, false));
+    let shown: Vec<(String, bool)> = stored_tickets(&home.0, CANVAS, &source).into_iter().map(|t| (t.key, t.missing)).collect();
+    assert_eq!(shown, [("2".to_owned(), true), ("3".to_owned(), false)], "the request keeps its ticket");
+}
+
+#[test]
+fn a_renamed_place_shows_its_new_name() {
+    let home = Home::new();
+    let hub = home.hub();
+    let (named, plain) = (connect(&hub, &home, "paint"), connect(&hub, &home, "wall"));
+    // Its name was never given: it is what it reads.
+    lock(&hub).source_mut(&plain).unwrap().config.name = "example/wall".into();
+    let boards = [(&named, MemoryBoard::default()), (&plain, MemoryBoard::default())];
+    for (n, (source, board)) in boards.iter().enumerate() {
+        home.pass(&hub, board, source, NOW);
+        board.rename(&format!("other/colour{n}"));
+        home.pass(&hub, board, source, LATER);
+    }
+    let shown = |hub: &Mutex<Hub>| lock(hub).sources.iter().map(|s| (s.config.name.clone(), s.config.target.clone())).collect::<Vec<_>>();
+    let new = [("paint".to_owned(), "other/colour0".to_owned()), ("other/colour1".to_owned(), "other/colour1".to_owned())];
+    assert_eq!(shown(&hub), new);
+    assert_eq!(shown(&home.hub()), new, "on the disk too");
+    // Another place under the old name renames nothing.
+    boards[0].1.replace();
+    boards[0].1.rename("evil/colour");
+    home.pass(&hub, &boards[0].1, &named, LATER + 300_000);
+    assert_eq!((shown(&hub), state(&hub, &named)), (new.to_vec(), SourceState::Failed));
 }
 
 #[test]

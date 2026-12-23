@@ -83,6 +83,9 @@ pub struct Start {
     pub role: String,
     pub stage: String,
     pub item: String,
+    /// Of its todo: the same when a step was made two times.
+    #[serde(default)]
+    pub title: String,
     #[serde(rename = "loop")]
     pub of_loop: String,
     pub pid: u32,

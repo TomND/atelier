@@ -10,14 +10,14 @@
     Feedback round  ▷3 │ DECIDE
  ✦ ▎Needs you       ◆1 │ Export format: PNG only, or also SVG?
     Goals              │ │ The library for SVG adds 2 MB to the app.
- ◈  Loops           ✗1 │
-    Rules & skills     │ [1 PNG only] [2 Both ★ recommended] [Ask back]
- ⇄  Outbox             │ With no answer: "PNG only stays." You can undo this.
-    Health             │
- ≡                     │ [Add a note to your answer]
-    MADE FROM          │
- ✉   factory.yaml      │ Asked by Build, 2h ago
-                       │ Holds up 2 steps
+ ◈  Queue    4 on hold │
+    Loops           ✗1 │ [1 PNG only] [2 Both ★ recommended] [Ask back]
+ ⇄  Rules & skills     │ With no answer: "PNG only stays." You can undo this.
+    Outbox             │
+ ≡  Health             │ [Add a note to your answer]
+                       │
+ ✉  MADE FROM          │ Asked by Build, 2h ago
+     factory.yaml      │ Holds up 2 steps
                        │ Goal: Paint app 2.0                               open
                        │
                        │─ ▼ below: ANSWERED TODAY 1 ────────────────────────────

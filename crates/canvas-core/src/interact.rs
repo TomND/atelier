@@ -153,6 +153,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use crossbeam_channel::{Receiver, bounded, unbounded};
 
@@ -433,6 +434,23 @@ mod tests {
         assert!(matches!(app.canvas_hit_f((70.3, 9.5)), CanvasHit::GroupBody(id) if id == "g-demo"));
         assert!(matches!(app.canvas_hit_f((5.5, 15.2)), CanvasHit::GroupBody(id) if id == "g-demo"));
         assert!(matches!(app.canvas_hit_f((71.0, 9.5)), CanvasHit::Empty));
+    }
+
+    /// A press waits while a slow frame is drawn: that is not the person's pause.
+    #[test]
+    fn a_slow_frame_does_not_part_a_double_click() {
+        let (mut app, _sent) = app(Vec::new());
+        assert!(!app.is_double_click(5, 5));
+        app.last_click = app.last_click.map(|(at, x, y)| (at - Duration::from_millis(900), x, y));
+        app.input_waited(Duration::from_millis(800));
+        assert!(app.is_double_click(5, 5));
+        // Time that the window did not take is the person's, and short frames do not add up.
+        assert!(!app.is_double_click(5, 5));
+        app.last_click = app.last_click.map(|(at, x, y)| (at - Duration::from_millis(900), x, y));
+        for _ in 0..50 {
+            app.input_waited(Duration::from_millis(16));
+        }
+        assert!(!app.is_double_click(5, 5));
     }
 
     #[test]

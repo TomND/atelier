@@ -10,14 +10,14 @@
     Feedback round     │ WENT WRONG
  ✦  Needs you          │ nothing
     Goals              │
- ◈  Loops              │ HANDLED WITHOUT YOU                       see the list
-    Rules & skills     │ ✓ 3 things, each with a proof
- ⇄  Outbox             │
-    Health             │ Goals: 2 move, 1 rests.                 Goals · Health
- ≡                     │
-    MADE FROM          │
- ✉   factory.yaml      │
+ ◈  Queue              │ HANDLED WITHOUT YOU                       see the list
+    Loops              │ ✓ 3 things, each with a proof
+ ⇄  Rules & skills     │
+    Outbox             │ Goals: 2 move, 1 rests.                 Goals · Health
+ ≡  Health             │
                        │
+ ✉  MADE FROM          │
+     factory.yaml      │
                        │
                        │
                        │────────────────────────────────────────────────────────

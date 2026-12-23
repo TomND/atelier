@@ -158,6 +158,8 @@ pub struct Item {
     pub text: String,
     /// Dimmed, under the text.
     pub detail: String,
+    /// `detail` is what the person waits for: it is not dimmed.
+    pub said: bool,
     /// At the right, else on a row of its own.
     pub right: String,
     /// After `right`, as a link: what `open` does.
@@ -533,7 +535,7 @@ impl Rows {
         }
         if !detail.is_empty() {
             for l in wrap_to(&detail, room, 3) {
-                self.lines.push(Line { spans: vec![Span { x: x as u16, text: l, style: fg(MUTED) }], ..Line::default() });
+                self.lines.push(Line { spans: vec![Span { x: x as u16, text: l, style: fg(if item.said { TEXT } else { MUTED }) }], ..Line::default() });
             }
         }
         if !alone {

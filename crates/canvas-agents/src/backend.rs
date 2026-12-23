@@ -256,6 +256,10 @@ fn run(ctx: &Ctx, request: Request) -> Result<Response> {
             canvas_folder(&ctx.home, &canvas)?;
             Response::SourceTicket(crate::service::sources::stored_ticket(&ctx.home, &canvas, &source, &key).map(Box::new))
         }
+        Request::SourceChat { canvas, source } => {
+            canvas_folder(&ctx.home, &canvas)?;
+            Response::SourceChat(crate::service::sources::stored_chat(&ctx.home, &canvas, &source).map(Box::new))
+        }
         // A large file, read here a part at a time: the todo book and its lock have no part in it.
         Request::ClosedTodos { canvas, find, before } => {
             canvas_folder(&ctx.home, &canvas)?;

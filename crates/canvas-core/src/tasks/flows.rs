@@ -7,7 +7,7 @@ use canvas_model::todos::{AddPolicy, AgentPolicy, Level, LinkKind, Priority, Sta
 use super::book::{self, book, type_glyph};
 use super::forms::{Ask, Checks, NewTodoForm};
 use super::layout::Chip;
-use super::{Action, Dialog, View, archive, canvas, intake, people, sources, views};
+use super::{Action, Dialog, View, archive, canvas, chat, intake, people, sources, views};
 use crate::app::{App, AppEvent};
 use crate::dialogs::{Action as AppAction, Confirm, MenuItem, Modal, TextInput};
 use crate::doc::{GRID_X, NodeKind};
@@ -144,6 +144,8 @@ pub fn run(app: &mut App, action: Action) {
             left_intake(app, &id);
         }
         Action::MergeInto(id) => intake::merge(app, &id),
+        Action::AskMany { accept } => intake::ask_many(app, accept),
+        Action::DecideMany { ids, accept } => intake::decide_many(app, &ids, accept),
         Action::NotNow(id) => {
             intake::not_now(app, &id);
             left_intake(app, &id);
@@ -158,7 +160,10 @@ pub fn run(app: &mut App, action: Action) {
         Action::Tickets(id) => sources::tickets(app, &id),
         Action::NewText { source, key } => sources::new_text(app, &source, &key),
         Action::Question(ask) => sources::question(app, &ask),
-        Action::ConnectSource => sources::connect(app),
+        Action::ConnectSource => sources::connect(app, false),
+        Action::ConnectChat => sources::connect(app, true),
+        Action::Chat(id) => chat::open(app, &id),
+        Action::OpenFactory(group) => app.navigate(Space::Works, NavTarget::Group(group)),
         Action::SendBack { source, on } => sources::send_back(app, &source, on),
         Action::RemoveSource(id) => sources::remove(app, &id),
         Action::Archive => archive::look(app),
@@ -278,6 +283,9 @@ pub fn todo_menu(app: &mut App, id: &str, at: (u16, u16)) {
         items.push(item("Accept", "A", op(TodoOp::Accept { id: id.clone(), status: None }), true));
         items.push(item("Decline", "D", op(TodoOp::Decline { id: id.clone(), reason: None }), true));
         items.push(item("Decline with a reason…", "", Action::Ask(Ask::Decline(id.clone())), true));
+    }
+    if levels && open && todo.by_command {
+        items.push(item("Accept as mine", "", op(TodoOp::Accept { id: id.clone(), status: None }), true));
     }
     if levels && open {
         if peoples || app_waits(app, &id) {

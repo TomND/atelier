@@ -496,6 +496,57 @@ fn finished_work_that_a_person_must_accept() {
 }
 
 #[test]
+fn a_thousand_released_steps_do_not_start_at_once() {
+    let ids: Vec<String> = (0..1_000).map(|n| format!("S{n:04}")).collect();
+    let mut s = ids.iter().fold(sim().stage("build", 3), |s, id| s.step(id));
+    for id in &ids {
+        s.item(id).lane = (id == "S0000").then_some(Lane::Ask);
+    }
+    s.act(Act::QueueMany { items: ids.clone(), act: QueueAct::Hold { why: "old".into(), until_ms: None } });
+    s.tick();
+    // The act comes with the first look, before anything starts.
+    assert_eq!((s.active().len(), s.asks().len()), (0, 0));
+    s.act(Act::QueueMany { items: ids.clone(), act: QueueAct::Release });
+    for _ in 0..5 {
+        s.tick();
+        assert!(s.active().len() <= 3, "the places of the stage stay");
+    }
+    assert_eq!(s.active().len(), 3);
+    assert!(s.state.items.values().all(|rec| rec.hold.is_none()));
+    // A release is no yes.
+    assert_eq!(s.asks(), ["Start this? S0000"]);
+    assert!(!s.active().iter().any(|id| s.state.runs[id].item.as_deref() == Some("S0000")));
+}
+
+#[test]
+fn many_steps_keep_their_order_at_the_front() {
+    let mut s = sim().stage("build", 1).steps(["A", "B", "C", "D"]);
+    s.act(Act::QueueMany { items: vec!["D".into(), "C".into(), "gone".into()], act: QueueAct::First });
+    s.tick();
+    assert!(!s.state.items.contains_key("gone"));
+    assert_eq!(s.order(), ["C", "D", "A", "B"]);
+}
+
+#[test]
+fn a_claim_that_gets_longer_began_at_its_begin() {
+    let mut s = sim().stage("build", 1).resource("phone");
+    let claim = |s: &mut Sim, ms: u64| {
+        let until_ms = s.clock.wall_ms + ms;
+        s.control(ControlAct::Claim { resource: "phone".into(), until_ms });
+        s.tick();
+        s.state.resources["phone"].owner_since_ms.unwrap()
+    };
+    let first = claim(&mut s, HOUR);
+    s.move_clock(MIN);
+    assert_eq!(claim(&mut s, 2 * HOUR), first);
+    s.move_clock(3 * HOUR);
+    assert!(claim(&mut s, HOUR) > first, "the first one was over");
+    s.control(ControlAct::Release { resource: "phone".into() });
+    s.tick();
+    assert_eq!(s.state.resources["phone"].owner_since_ms, None);
+}
+
+#[test]
 fn an_ask_that_got_lost_is_asked_again() {
     let mut s = sim().stage("build", 1).step("A");
     s.item("A").lane = Some(Lane::Ask);
@@ -645,6 +696,7 @@ fn place_unsaid() -> Sim {
     for id in ["A", "B"] {
         s.state.items.entry(id.into()).or_default().hint.action = Some(push("origin", "main"));
     }
+    s.wait(MIN);
     let run = s.start();
     assert!(run.standing.is_some());
     s.end(&run.id, Outcome::Good, Some(good()));
@@ -833,13 +885,39 @@ fn only_what_no_user_sees_closes_without_a_look() {
     assert_eq!(end_of(|s| s.state.items.entry("A".into()).or_default().suggested = Some(Lane::Show), Some(false), Some(false)), "look");
     assert_eq!(end_of(|s| s.item("A").owner = true, Some(false), Some(false)), "look");
     // The Planner made it for the owner's own work: nobody asked for it by name.
-    assert_eq!(end_of(|s| (s.item("A").owner, s.item("A").made_by) = (true, "r1:steps#1".into()), Some(false), Some(false)), "closed");
+    let planned = |s: &mut Sim| {
+        s.state.items.entry("A".into()).or_default();
+        (s.item("A").owner, s.item("A").made_by) = (true, "r1:steps#1".into());
+    };
+    assert_eq!(end_of(planned, Some(false), Some(false)), "closed");
     // The owner said that this kind of work needs no look.
     let learned = |s: &mut Sim| {
         s.state.items.entry("A".into()).or_default().hint.kind = "paint".into();
         s.state.learned.kinds.insert("paint".into(), super::lanes::KindRec { lanes: vec![Lane::Do], ..Default::default() });
     };
     assert_eq!(end_of(learned, None, None), "closed");
+}
+
+/// What the page reads: the word of the last work, and a "yes" of the checker.
+#[test]
+fn an_older_no_is_not_the_word_of_the_new_work() {
+    let run = |s: &mut Sim, visible| {
+        let run = s.start();
+        s.end(&run.id, Outcome::Good, Some(Report { hint: super::lanes::LaneHint { visible, ..good().hint }, ..good() }));
+        s.tick();
+    };
+    let mut s = sim().no_planner().stage("build", 1).check("check", "build").step("A");
+    run(&mut s, Some(false));
+    run(&mut s, None);
+    assert_eq!(s.state.items["A"].hint.visible, Some(false), "only the worker says it");
+    let mut s = sim().no_planner().stage("build", 1).check("check", "build").step("A");
+    run(&mut s, Some(false));
+    run(&mut s, Some(true));
+    assert_eq!(s.state.items["A"].hint.visible, Some(true));
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.visible = Some(false);
+    run(&mut s, None);
+    assert_eq!(s.state.items["A"].hint.visible, None, "the Planner's word before the work");
 }
 
 #[test]
@@ -2118,4 +2196,48 @@ fn only_a_marked_watcher_runs_in_a_pause() {
     assert!(begin(|s| s.control(ControlAct::StopNow)).is_empty());
     assert!(begin(|s| s.facts.stop = Stop::Now).is_empty());
     assert!(begin(|s| s.state.emergency = true).is_empty());
+}
+
+/// What the worker says of its own work is a question at the end, and not
+/// before the check: everything is built then.
+#[test]
+fn a_check_of_finished_work_asks_nothing_before_it() {
+    let hints: [fn(&mut super::lanes::LaneHint); 3] = [|h| h.new_feature = true, |h| h.changes_decision = true, |h| h.large = true];
+    for hint in hints {
+        for check in [true, false] {
+            let mut s = sim().no_planner().stage("build", 1);
+            s = if check { s.check("tests", "build") } else { s.stage("tests", 1) };
+            s.add("A", ItemClass::Goal);
+            let run = s.start();
+            let mut report = good();
+            hint(&mut report.hint);
+            s.end(&run.id, Outcome::Good, Some(report));
+            s.wait(MIN);
+            // A stage that works on it more still asks.
+            assert_eq!((s.active().len(), s.asks().len()), if check { (1, 0) } else { (0, 1) }, "{:?}", s.asks());
+            if check {
+                let id = s.active()[0].clone();
+                s.end(&id, Outcome::Good, Some(good()));
+                s.wait(MIN);
+                assert_eq!(s.asks().len(), 1, "one question about the result: {:?}", s.asks());
+            }
+        }
+    }
+}
+
+#[test]
+fn the_clean_up_of_a_closed_request_asks_nothing() {
+    for (made_by, asks) in [("live:L:1#1", 0), ("r1:steps#1", 1)] {
+        let mut s = sim().no_planner().stage("build", 1).check("tests", "build");
+        s.add("A", ItemClass::Finding);
+        s.state.items.entry("A".into()).or_default();
+        s.item("A").made_by = made_by.into();
+        for _ in 0..2 {
+            let run = s.start();
+            s.end(&run.id, Outcome::Good, Some(good()));
+            s.tick();
+        }
+        s.wait(MIN);
+        assert_eq!(s.asks().len(), asks, "{made_by}: {:?}", s.asks());
+    }
 }

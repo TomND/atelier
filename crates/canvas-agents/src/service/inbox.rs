@@ -16,7 +16,7 @@ use canvas_model::reports_route::Wish;
 use super::{Shared, lock, log};
 use crate::paths::now_ms;
 use crate::protocol::ServiceMsg;
-use crate::reports::Context;
+use crate::reports::{Context, Ingested};
 
 /// How often the spool is looked at.
 const POLL: Duration = Duration::from_millis(250);
@@ -59,26 +59,32 @@ pub(super) fn run(shared: Arc<Shared>) {
         // Only a factory's reports ask what the todo book says.
         let context = if factories.is_empty() { Context::default() } else { Context::of(factories, &super::todos::view(&shared, &routing).unwrap_or_default()) };
         let done = lock(&shared.reports).ingest(&routing, &context, now);
-        for report in &done.stored {
-            log(&shared.instance, &format!("report {} stored: {:?} from {} ({}, {}, {} bytes)", report.id, report.title, report.source_name, report.format.label(), report.kind, report.size));
-        }
-        for rejected in &done.rejected {
-            log(&shared.instance, &format!("report {} refused: {}", rejected.id, rejected.reason));
-        }
-        for (id, error) in &done.failed {
-            log(&shared.instance, &format!("report {id} not stored yet (tried again in 30 s): {error}"));
-        }
-        for (id, note) in &done.filed {
-            match note {
-                Ok(path) => log(&shared.instance, &format!("report {id} filed in {}", path.display())),
-                Err(error) => log(&shared.instance, &format!("report {id} stored but not filed in its group's folder: {error}")),
-            }
-        }
-        if done.changed() {
-            shared.broadcast(message(&shared));
-        }
-        super::push::reports(&shared, &done.calls);
+        tell(&shared, &done);
     }
+}
+
+/// Says what was stored: to the log, to every client that shows the inbox,
+/// and to phones that are away.
+pub(super) fn tell(shared: &Arc<Shared>, done: &Ingested) {
+    for report in &done.stored {
+        log(&shared.instance, &format!("report {} stored: {:?} from {} ({}, {}, {} bytes)", report.id, report.title, report.source_name, report.format.label(), report.kind, report.size));
+    }
+    for rejected in &done.rejected {
+        log(&shared.instance, &format!("report {} refused: {}", rejected.id, rejected.reason));
+    }
+    for (id, error) in &done.failed {
+        log(&shared.instance, &format!("report {id} not stored yet (tried again in 30 s): {error}"));
+    }
+    for (id, note) in &done.filed {
+        match note {
+            Ok(path) => log(&shared.instance, &format!("report {id} filed in {}", path.display())),
+            Err(error) => log(&shared.instance, &format!("report {id} stored but not filed in its group's folder: {error}")),
+        }
+    }
+    if done.changed() {
+        shared.broadcast(message(shared));
+    }
+    super::push::reports(shared, &done.calls);
 }
 
 /// A client's request about the inbox; false when `value` is none.

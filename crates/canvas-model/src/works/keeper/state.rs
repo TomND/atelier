@@ -248,8 +248,8 @@ data! {
         pub standing: Option<String>,
         /// The person's yes that it works with ([`ItemRec::yes`]).
         pub yes: Option<String>,
-        /// What it uses up when it starts work that acts outside: that yes for
-        /// this stage, or its place in the log of the approval. Empty: nothing.
+        /// What it uses up when it starts work that acts outside: that yes, or
+        /// its place in the log of the approval. Empty: nothing.
         pub spends: String,
         pub kill: Option<Why>,
         pub kill_active: u64,
@@ -472,6 +472,8 @@ pub enum Act {
     Offer { kind: String, accept: bool },
     /// An agent program was signed in, or a person says "try again".
     TryNow { program: String },
+    /// The same for many items.
+    QueueMany { items: Vec<String>, act: QueueAct },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

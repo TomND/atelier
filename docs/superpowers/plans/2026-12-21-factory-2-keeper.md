@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Status (2026-12-22):** built. The boxes below were not ticked during the work. Known limits: section "Known limits" of the spec.
+
 **Goal:** Fixed code, with no AI in it, runs each connected factory: it reads `factory.yaml`, starts and finds workers, keeps order, limits, resources and budget, and repairs itself after a crash at any point.
 
 **Architecture:** A pure core in `canvas-model` (`works/keeper/`) turns state + facts + clock into a new state and a list of actions. A thin layer in `canvas-agents` (`works/`) saves the new state first and then does the actions. Each worker runs under a small detached runner process (`atelier works-run <run folder>`) that writes the result to disk, so a service that died or was updated finds the result or the live worker again.

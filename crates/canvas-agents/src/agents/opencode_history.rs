@@ -21,6 +21,8 @@ use super::opencode_server::Live;
 const LIST_LIMIT: usize = 300;
 const MAX_AGENTS: usize = 12;
 const RECENT_MESSAGES: usize = 4;
+/// The most messages read at once when more than that came since the last read.
+const CATCH_UP_MESSAGES: usize = 1_024;
 
 /// OpenCode's database: `OPENCODE_DB` (absolute, or relative to the data
 /// folder), else `<data>/opencode.db` with data = `XDG_DATA_HOME/opencode`
@@ -329,14 +331,14 @@ struct Tracked {
 }
 
 impl Tracked {
-    fn new(now: u64) -> Self {
+    fn new(since_ms: u64) -> Self {
         Self {
             seq: None,
             refreshed: false,
             derived: Derived::default(),
             agents: Vec::new(),
             children: HashMap::new(),
-            since_ms: now.saturating_sub(5_000),
+            since_ms,
             last_refresh_ms: 0,
             reported: VecDeque::new(),
             detected: Vec::new(),
@@ -374,6 +376,8 @@ pub struct OpenCodeHistory {
     noted: HashSet<String>,
     /// Ask the canvas-started TUIs' servers for live state.
     pub use_servers: bool,
+    /// Since when each tracked session is wanted ([`super::History::wanted`]).
+    pub wanted: HashMap<String, u64>,
     pub warnings: Vec<String>,
 }
 
@@ -397,6 +401,7 @@ impl OpenCodeHistory {
             last_full_scan: None,
             noted: HashSet::new(),
             use_servers: true,
+            wanted: HashMap::new(),
             warnings: Vec::new(),
         }
     }
@@ -601,8 +606,9 @@ impl OpenCodeHistory {
             return Ok(());
         }
         let seq = self.seq(id)?;
+        let since = super::window_start(&self.wanted, id, now);
         let (refreshed, last_seq, children, since_ms, last_refresh_ms, reported) = {
-            let state = self.entries.get_mut(id).context("no entry")?.tracked.get_or_insert_with(|| Tracked::new(now));
+            let state = self.entries.get_mut(id).context("no entry")?.tracked.get_or_insert_with(|| Tracked::new(since));
             (state.refreshed, state.seq, state.children.clone(), state.since_ms, state.last_refresh_ms, state.reported.clone())
         };
         let parent_moved = !refreshed || seq.is_none() || seq != last_seq;
@@ -618,7 +624,14 @@ impl OpenCodeHistory {
         }
         let mut parent = None;
         if parent_moved {
-            let messages = self.messages(id, RECENT_MESSAGES)?;
+            // Usually the newest few; all since the last read when that was long ago.
+            let mut limit = RECENT_MESSAGES;
+            let mut messages = self.messages(id, limit)?;
+            let from = last_refresh_ms.max(since_ms);
+            while messages.len() == limit && limit < CATCH_UP_MESSAGES && messages.last().is_some_and(|m| m.updated_ms.saturating_add(5_000) >= from) {
+                limit *= 4;
+                messages = self.messages(id, limit)?;
+            }
             let mut latest_parts = Vec::new();
             let mut found = Vec::new();
             let mut checked = Vec::new();
@@ -991,13 +1004,15 @@ mod tests {
     #[test]
     fn git_push_from_bash_parts_becomes_an_event_once() {
         let mut db = Db::new();
-        let now = now_ms();
+        // The session was wanted ten minutes ago; how late the reads come does not matter.
+        let now = now_ms() - 600_000;
         db.session(SES, None, "Ship it", now - 60_000);
         db.message(SES, "msg_1", now - 50_000, user(now - 50_000));
         db.message(SES, "msg_2", now - 49_000, assistant(now - 49_000, Some(now - 48_000), Some("tool-calls")));
         // History from before tracking started is never re-sent.
         db.part(SES, "msg_2", "prt_old", tool("bash", "completed", serde_json::json!({ "command": "git push" }), "To x\n a..b  m -> m", now - 48_500));
         let mut history = db.history();
+        history.wanted = [(SES.to_owned(), now)].into_iter().collect();
         history.poll(&tracked(), Duration::ZERO);
         assert!(history.take_detected().is_empty());
         db.message(SES, "msg_3", now, assistant(now, None, None));
@@ -1008,12 +1023,32 @@ mod tests {
         db.part(SES, "msg_3", "prt_bad", failing);
         history.poll(&tracked(), Duration::from_secs(60));
         let detected = history.take_detected();
-        let since = history.entries[SES].tracked.as_ref().map(|t| t.since_ms as i64 - now as i64);
-        assert_eq!(detected.len(), 1, "looks at parts from {since:?} ms after the test's now, which was {} ms ago; {:?}", now_ms() - now, history.warnings);
+        assert_eq!(detected.len(), 1, "{:?}", history.warnings);
         assert_eq!((detected[0].0.as_str(), detected[0].1.as_str(), detected[0].2["commit"].as_str()), (SES, "pr.pushed", Some("5d6e7f8")));
         db.part(SES, "msg_3", "prt_other", tool("read", "completed", serde_json::json!({}), "", now + 2));
         history.poll(&tracked(), Duration::from_secs(60));
         assert!(history.take_detected().is_empty(), "reported once");
+    }
+
+    #[test]
+    fn a_push_before_a_late_first_read_is_not_missed() {
+        let mut db = Db::new();
+        let wanted = now_ms() - 600_000;
+        let push = |branch: &str, end: u64| tool("bash", "completed", serde_json::json!({ "command": "git push" }), &format!("To https://github.com/o/r.git\n   1a2b3c4..5d6e7f8  {branch} -> {branch}"), end);
+        db.session(SES, None, "Ship it", wanted - 60_000);
+        db.message(SES, "msg_00", wanted - 50_000, assistant(wanted - 50_000, Some(wanted - 49_000), Some("tool-calls")));
+        db.part(SES, "msg_00", "prt_before", push("before", wanted - 49_500));
+        // The push is in the first of many messages, all older than the first read.
+        for n in 1..=20 {
+            let at = wanted + n * 1_000;
+            db.message(SES, &format!("msg_{n:02}"), at, assistant(at, Some(at + 500), Some("tool-calls")));
+        }
+        db.part(SES, "msg_01", "prt_early", push("early", wanted + 1_200));
+        let mut history = db.history();
+        history.wanted = [(SES.to_owned(), wanted)].into_iter().collect();
+        history.poll(&tracked(), Duration::ZERO);
+        let branches: Vec<_> = history.take_detected().into_iter().map(|(_, _, data)| data["branch"].as_str().unwrap_or_default().to_owned()).collect();
+        assert_eq!(branches, ["early"], "{:?}", history.warnings);
     }
 
     #[test]

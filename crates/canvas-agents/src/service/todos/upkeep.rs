@@ -229,7 +229,7 @@ pub(in crate::service) fn tick(shared: &Arc<Shared>, routing: &Routing, now: u64
         let mut all = known.clone();
         upkeep.add_to(&mut all);
         let more;
-        (events, more) = super::follow_prs(&mut hub, home, routing, &merged, &all, (0, now), CHANGES);
+        (events, more) = super::follow_prs(&mut hub, home, routing, (&merged, None), &all, (0, now), CHANGES);
         if more {
             upkeep.merged = merged;
         }

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use canvas_model::todos::{Actor, ActorKind, Lane, Level, Made, NewTodo, RelKind, Resolution, Status, Todo, TodoBook, TodoEvent, TodoOp, TodoUpdate, VerdictKind, Via};
 use canvas_model::works::keeper::KEEPER;
+use canvas_model::works::keeper::live::CLEAN_UP;
 use canvas_model::works::keeper::queue::{ItemClass, Judged, NeedState, WorkItem};
 use canvas_model::works::keeper::talk::PlannedStep;
 use sha2::{Digest, Sha256};
@@ -46,14 +47,14 @@ pub fn items(book: &TodoBook, group: &str, now_ms: u64, owners: &Owners, at_once
         *closed.entry(parent).or_default() += 1;
     }
     let of = |counts: &BTreeMap<&str, u32>, todo: &Todo| counts.get(todo.id.as_str()).copied().unwrap_or(0);
-    open.iter().enumerate().map(|(n, todo)| WorkItem { closed_steps: of(&closed, todo), ..item(todo, &all, &goals, of(&steps, todo), n, owners) }).collect()
+    open.iter().enumerate().map(|(n, todo)| WorkItem { closed_steps: of(&closed, todo), ..item(todo, &all, (&boards, &goals), of(&steps, todo), n, owners) }).collect()
 }
 
 /// The todos that a person closed with a verdict, not long ago.
 pub fn judged(book: &TodoBook, group: &str, now_ms: u64) -> Vec<WorkItem> {
     let boards = book.group_board_ids(group);
     let new = |todo: &&Todo| boards.contains(&todo.board) && !todo.status.open() && todo.verdict.as_ref().is_some_and(|v| v.ms.saturating_add(JUDGED_MS) > now_ms);
-    book.todos.iter().filter(new).map(|todo| item(todo, &BTreeMap::new(), &BTreeMap::new(), 0, 0, Chats { owners: &Owners::new(), at_once: &Owners::new() })).collect()
+    book.todos.iter().filter(new).map(|todo| item(todo, &BTreeMap::new(), (&boards, &BTreeMap::new()), 0, 0, Chats { owners: &Owners::new(), at_once: &Owners::new() })).collect()
 }
 
 /// The person's requests that wait for their look, and those that ended
@@ -63,27 +64,29 @@ pub fn finished(book: &TodoBook, group: &str, open: &[WorkItem], owners: &Owners
     let owner: BTreeSet<&str> = open.iter().filter(|item| item.owner).map(|item| item.id.as_str()).collect();
     let done = |todo: &&Todo| {
         // What a person said was good they know already.
-        let new = todo.status == Status::Done && todo.done_ms.is_some_and(|at| at.saturating_add(JUDGED_MS) > now_ms) && (todo.created_by.kind == ActorKind::Human || wrote(todo, owners)) && todo.verdict.as_ref().is_none_or(|v| v.kind != VerdictKind::Good);
+        let new = todo.status == Status::Done && todo.done_ms.is_some_and(|at| at.saturating_add(JUDGED_MS) > now_ms) && (todo.persons_own() || wrote(todo, owners)) && todo.verdict.as_ref().is_none_or(|v| v.kind != VerdictKind::Good);
         todo.level == Level::Request && boards.contains(&todo.board) && (todo.status == Status::InReview && owner.contains(todo.id.as_str()) || new)
     };
     // The same end has the same key, in review and closed; after "not right" it is another one.
     book.todos.iter().filter(done).map(|todo| (format!("done:{}:{}", todo.id, todo.verdict.as_ref().map_or(0, |v| v.ms)), todo.title.clone())).collect()
 }
 
-fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, open_steps: u32, place: usize, chats: Chats) -> WorkItem {
+fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, (boards, goals): (&BTreeSet<String>, &BTreeMap<&str, u32>), open_steps: u32, place: usize, chats: Chats) -> WorkItem {
     let chain: Vec<&Todo> = std::iter::successors(Some(todo), |todo| all.get(todo.parent.as_deref()?).copied()).take(MAX_CHAIN).collect();
     let goal = chain[1..].iter().find(|above| above.level == Level::Goal).map(|goal| goal.id.clone());
-    let person = |todo: &Todo| todo.created_by.kind == ActorKind::Human;
-    let of = |who: &dyn Fn(&Todo) -> bool| who(todo) || chain[1..].iter().any(|above| above.level == Level::Request && who(above));
+    let person = |todo: &Todo| todo.persons_own();
+    // What a program wrote or brought here is nobody's until a person accepts
+    // it, also below their request. A request on another board is for other work.
+    let of = |who: &dyn Fn(&Todo) -> bool| !todo.by_command && (who(todo) || chain[1..].iter().any(|above| above.level == Level::Request && boards.contains(&above.board) && who(above)));
     let in_window = of(&person);
     // It has the order of its request, but nobody said what it does.
-    let by_agent = todo.reworded || !person(todo) && chain.iter().take_while(|todo| todo.level != Level::Request).any(|todo| todo.created_by.kind == ActorKind::Agent);
+    let by_agent = todo.reworded || !person(todo) && chain.iter().take_while(|todo| todo.level != Level::Request).any(|todo| todo.by_command || todo.created_by.kind == ActorKind::Agent);
     let owner = in_window || of(&|todo| wrote(todo, chats.owners));
     // Accepted by the rule, which still counts: as if they wrote it in a window.
     let by_rule = of(&|todo| todo.requested_by.as_ref().is_some_and(|by| by.by_rule) && wrote(todo, chats.at_once));
     let own = |todo: &Todo| !todo.reworded && (person(todo) && todo.origin.is_none() && todo.requested_by.as_ref().is_none_or(|by| by.source.is_empty()) || todo.requested_by.as_ref().is_some_and(|by| by.by_rule) && wrote(todo, chats.at_once));
     // Up to it, only what the owner or the Planner made, in their words.
-    let wanted = chain.iter().find(|todo| own(todo) || !(!todo.reworded && todo.level == Level::Step && todo.created_by == Actor::bot(KEEPER) && todo.made.as_ref().is_some_and(|made| matches!(made.by.as_str(), "planner" | "keeper")))).is_some_and(|todo| own(todo) && (todo.id == chain[0].id || todo.level == Level::Request));
+    let wanted = chain.iter().find(|todo| own(todo) || !(!todo.reworded && !todo.by_command && todo.level == Level::Step && todo.created_by == Actor::bot(KEEPER) && todo.made.as_ref().is_some_and(|made| matches!(made.by.as_str(), "planner" | "keeper")))).is_some_and(|todo| own(todo) && (todo.id == chain[0].id || todo.level == Level::Request && boards.contains(&todo.board)));
     // The steps of a live request are the live work.
     let class = if of(&|todo| todo.live) {
         ItemClass::Live
@@ -147,13 +150,13 @@ fn state(status: Status) -> NeedState {
 /// is not the Keeper.
 fn outside(todo: &Todo) -> bool {
     let of_list = todo.made.as_ref().is_some_and(|made| made.key.starts_with("list:"));
-    of_list || todo.origin.is_some() || todo.requested_by.as_ref().is_some_and(|by| !by.source.is_empty()) || todo.created_by.kind == ActorKind::Bot && todo.created_by != Actor::bot(KEEPER)
+    todo.by_command || of_list || todo.origin.is_some() || todo.requested_by.as_ref().is_some_and(|by| !by.source.is_empty()) || todo.created_by.kind == ActorKind::Bot && todo.created_by != Actor::bot(KEEPER)
 }
 
 /// The person wrote it in a chat: the account is one of theirs, whatever name
 /// it shows. The service alone writes the account and the origin.
 fn wrote(todo: &Todo, owners: &Owners) -> bool {
-    let (Some(origin), Some(by)) = (&todo.origin, &todo.requested_by) else { return false };
+    let (Some(origin), Some(by), false) = (&todo.origin, &todo.requested_by, todo.by_command) else { return false };
     let chat = by.source.to_lowercase();
     !by.account.is_empty() && origin.source == format!("chat:{chat}") && owners.get(&chat).is_some_and(|ids| ids.contains(&by.account))
 }
@@ -288,6 +291,10 @@ pub fn add_steps(book: &mut TodoBook, group: &str, key: &str, steps: &[PlannedSt
         let id = applied.created.ok_or("the todo book gave the new step no id")?;
         if let Some(todo) = next.todos.iter_mut().find(|todo| todo.id == id) {
             todo.made = Some(Made { key: format!("{key}#{}", n + 1), kind: step.kind.clone(), by: by.to_owned() });
+            if by == "keeper" && key.starts_with(CLEAN_UP) {
+                // Its request can be closed already, and it has no parent then.
+                (todo.status, todo.proposal) = (Status::Todo, None);
+            }
         }
         ids.push(id);
     }
@@ -355,6 +362,52 @@ mod tests {
         assert_eq!(ids(NOW), std::slice::from_ref(&open));
         assert_eq!(ids(NOW + 1), [open, later]);
         assert!(items(&book, "none", NOW, &Owners::new(), &Owners::new()).is_empty());
+    }
+
+    #[test]
+    fn what_a_command_wrote_is_not_the_persons_until_they_accept_it() {
+        let mut book = book();
+        let you = Actor::human();
+        let ctx = |via| canvas_model::todos::Ctx { via, ..canvas_model::todos::Ctx::at(NOW) };
+        let add = |level| TodoOp::Add(Box::new(NewTodo { board: "PNT".into(), level: Some(level), ..new("Paint") }));
+        let request = book.apply(add(Level::Request), &you, &ctx(Via::Command { as_me: true })).unwrap().created.unwrap();
+        let step = book.apply(add(Level::Step), &you, &ctx(Via::Command { as_me: false })).unwrap().created.unwrap();
+        let below = book.apply(TodoOp::Add(Box::new(NewTodo { board: "PNT".into(), level: Some(Level::Step), parent: Some(request.clone()), ..new("Blue") })), &Actor::agent("s1", "One"), &ctx(Via::Command { as_me: false })).unwrap().created.unwrap();
+        let who = |book: &TodoBook, id: &str| {
+            let all = items(book, "g1", NOW, &Owners::new(), &Owners::new());
+            (of(&all, id).owner, of(&all, id).outside)
+        };
+        for id in [&request, &step, &below] {
+            assert_eq!(who(&book, id), (false, true), "{id}");
+        }
+        for id in [&request, &step] {
+            book.apply(TodoOp::Accept { id: id.clone(), status: None }, &you, &ctx(Via::Window)).unwrap();
+        }
+        for id in [&request, &step, &below] {
+            assert_eq!(who(&book, id), (true, false), "{id}");
+        }
+    }
+
+    #[test]
+    fn what_a_session_brings_from_another_board_is_not_the_persons() {
+        let mut start = book();
+        let (you, session) = (Actor::human(), Actor::agent("s1", "One"));
+        let ctx = canvas_model::todos::Ctx::at(NOW);
+        let request = add(&mut start, &you, NewTodo { board: "OTH".into(), level: Some(Level::Request), ..new("For the other board") });
+        let step = add(&mut start, &you, NewTodo { board: "OTH".into(), level: Some(Level::Step), parent: Some(request.clone()), ..new("Send it") });
+        let owner = |book: &TodoBook, id: &str| of(&items(book, "g1", NOW, &Owners::new(), &Owners::new()), id).owner;
+        let to_paint = || TodoOp::Move { id: step.clone(), status: None, board: Some("PNT".into()), after: None, before: None, rank: None };
+        let mut book = start.clone();
+        book.apply(to_paint(), &you, &ctx).unwrap();
+        assert!(owner(&book, &step), "the person moved it");
+        let mut book = start.clone();
+        book.apply(to_paint(), &session, &canvas_model::todos::Ctx { via: Via::Command { as_me: false }, ..ctx.clone() }).unwrap();
+        assert!(!owner(&book, &step));
+        book.apply(TodoOp::Accept { id: step.clone(), status: None }, &you, &ctx).unwrap();
+        assert!(owner(&book, &step));
+        // The same with a new step below the request of the other board.
+        let below = add(&mut start, &session, NewTodo { parent: Some(request), ..new("Below") });
+        assert!(!owner(&start, &below));
     }
 
     #[test]
@@ -437,6 +490,19 @@ mod tests {
                 assert_eq!(is_wanted(&book, id), is, "{op:?} by {who:?}");
             }
         }
+        // Nor what a command wrote, of its own words or of the Planner's.
+        for id in [&mine, &planned] {
+            let mut book = book.clone();
+            todo(&mut book, id).by_command = true;
+            let all = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
+            assert!(!of(&all, id).wanted && of(&all, id).by_agent && !of(&all, id).owner, "{id}");
+        }
+        // A request on the board of another group is for other work.
+        let mut far = book.clone();
+        far.apply(TodoOp::AddBoard { name: "Far".into(), prefix: Some("FAR".into()), parent: None, groups: vec!["g2".into()], x: None, y: None }, &you, &canvas_model::todos::Ctx::at(NOW)).unwrap();
+        let board = far.find_board("FAR").unwrap().id.clone();
+        todo(&mut far, &request).board = board;
+        assert!(!is_wanted(&far, &planned) && is_wanted(&far, &mine));
         assert_eq!((of(&all, &goal).open_steps, of(&all, &request).open_steps), (2, 1));
         assert!(of(&all, &from_ticket).outside && !of(&all, &step).outside);
         assert_eq!(live_request(&book, &all), None);
@@ -638,5 +704,16 @@ mod tests {
         // Read back as it was.
         let read: TodoBook = serde_json::from_str(&serde_json::to_string(&book).unwrap()).unwrap();
         assert_eq!(read, book);
+    }
+
+    #[test]
+    fn the_clean_up_after_live_work_needs_no_yes() {
+        let mut book = book();
+        let step = |title: &str| PlannedStep { title: title.into(), ..PlannedStep::default() };
+        for (key, by, status) in [("live:PNT-1:5", "keeper", Status::Todo), ("live:PNT-1:6", "planner", Status::Proposed), ("r1:steps", "keeper", Status::Proposed)] {
+            add_steps(&mut book, "g1", key, &[step(key)], false, by, NOW).unwrap();
+            let made = book.todos.iter().find(|todo| todo.title == key).unwrap();
+            assert_eq!((made.status, made.proposal.is_some()), (status, status == Status::Proposed), "{key} by {by}");
+        }
     }
 }

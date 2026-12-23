@@ -121,8 +121,8 @@ pub struct Submission {
     /// The request of a person that it answers (`--asked`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub asked: String,
-    /// The factory's key, from the Keeper's own reports (they have no
-    /// session; of a session's report the group says it).
+    /// The factory's key, from a worker of it that is no box of the canvas (of
+    /// a session's report the group says it). Without a session it says nothing.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub factory: String,
 }
