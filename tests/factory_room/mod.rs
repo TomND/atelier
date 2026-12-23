@@ -231,7 +231,8 @@ impl Drop for Room {
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
-        if self.real {
+        // Somebody looks at the files after a failure.
+        if self.real || std::thread::panicking() && std::env::var_os("KEEP_ROOM").is_some() {
             return;
         }
         for _ in 0..100 {

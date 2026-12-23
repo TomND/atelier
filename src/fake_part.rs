@@ -11,8 +11,17 @@ use anyhow::{Context, Result, ensure};
 use canvas_model::works::{ENV_LOOP, ENV_STEP, ENV_WORKS};
 use serde_json::{Value, json};
 
-/// `log`: a folder outside the factory.
+/// `log`: a folder outside the factory. It also gets what went wrong here, so
+/// that a test can tell a fault of the stand-in from one of the service.
 pub fn play(log: &Path) -> Result<()> {
+    let end = part(log);
+    if let Err(error) = &end {
+        append(&log.join("errors.log"), &format!("{} {}: {error:#}", std::env::var(ENV_WORKS).unwrap_or_default(), std::env::var(ENV_STEP).unwrap_or_default()))?;
+    }
+    end
+}
+
+fn part(log: &Path) -> Result<()> {
     let dir = crate::fake_worker::run_dir()?;
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).with_context(|| format!("{name} of the run"));
     let (run, prompt): (Value, String) = (serde_json::from_str(&read("run.json")?)?, read("prompt.md")?);
