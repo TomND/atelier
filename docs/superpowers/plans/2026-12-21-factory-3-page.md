@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status (2026-12-22):** built, except buttons to disconnect a factory, for the budget mode, for a resource and for the queue; a question and a rule for the factory become a request. The boxes below were not ticked during the work. Known limits: section "Known limits" of the spec.
+**Status (2026-12-22):** built. The boxes below were not ticked during the work. Known limits: section "Known limits" of the spec.
 
 **Goal:** A fourth space (`Ctrl+4`) shows each factory on one calm page and lets a person answer, judge and steer it, in the TUI and in the GUI.
 

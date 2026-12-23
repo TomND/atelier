@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status (2026-12-22):** **not built.** Nothing of it is in the program; the keys that it names are unknown keys (a warning). The boxes below were not ticked during the work. Known limits: section "Known limits" of the spec.
+**Status (2026-12-22):** tasks 1, 2, 3 and 6 are built. **Tasks 4 (`repeat_limit`), 5 (`helpers`) and 7 (machine health, retention, metrics) are not built.** The boxes below were not ticked during the work. Known limits: section "Known limits" of the spec.
 
 **Goal:** The points of section 7.1 that are marked (s), on top of a finished Keeper.
 
