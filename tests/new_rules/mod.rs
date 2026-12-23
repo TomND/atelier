@@ -225,9 +225,9 @@ impl Rules {
         assert!(self.prompt(title).contains("it put the step off more than 3 times in a row"), "{}", self.prompt(title));
     }
 
-    /// Without `features: round` the owner's own feature asks at its end too.
+    /// Without `features: round` each part of the owner's own feature asks at its end too.
     fn only_a_strange_feature_asks(&mut self) {
-        let (own, strange) = ("Feature: a page of help", "Feature: a second colour");
+        let (own, strange) = ("Feature: a page of help in two parts", "Feature: a second colour");
         self.tell(own);
         self.lines(&[&format!("- [ ] {strange}")]);
         self.until("both features", |rules| (rules.judged.contains(own) && rules.asked_at_end(strange)).then_some(()));
