@@ -292,7 +292,8 @@ impl World {
                 "planner" => {
                     assert!(state.runs.get(key.trim_end_matches(":steps")).is_none_or(|r| !super::told::only_answers(r)), "a question became work: {steps:?}");
                     for step in steps {
-                        let same = item_of(&step.parent).zip(state.items.get(&step.parent)).is_some_and(|(i, r)| r.planned.as_ref() == Some(&i.text_hash));
+                        // As it was known when the report came: new words make a new plan.
+                        let same = item_of(&step.parent).zip(before.items.get(&step.parent)).is_some_and(|(i, r)| r.planned.as_ref() == Some(&i.text_hash));
                         assert!(!same || !facts.items.iter().any(|i| i.made_by.starts_with("fast:") && i.parent.as_ref() == Some(&step.parent)), "the Planner plans {} and a fast worker has it", step.parent);
                     }
                 }
