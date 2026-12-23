@@ -61,7 +61,7 @@ pub fn all() {
         "mix" => block("mix: {", "\n"),
         "limits.waiting_checks" => block("waiting_checks: ", "\n"),
         "during_pause" => block("during_pause: ", "\n"),
-        "repeat_limit" => block("repeat_limit: 12", " "),
+        "repeat_limit" => block("repeat_limit: 12", "   "),
         "keep" => block("keep: {", "\n"),
         "helpers" => block("# helpers:", "loops:"),
         _ => panic!("{off}"),
