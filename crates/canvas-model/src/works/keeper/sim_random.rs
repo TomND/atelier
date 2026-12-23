@@ -565,7 +565,7 @@ impl World {
         }
         if choice != Some(0) {
             self.no(&ask.todo);
-        } else if ask.title.starts_with("Start this?")
+        } else if ["Start this?", "Run this again?"].iter().any(|start| ask.title.starts_with(start))
             && let Some(shown) = self.shown.get(&ask.key)
         {
             self.yes.insert(shown.clone());
@@ -723,8 +723,11 @@ impl World {
         // A runner that did not come finds a void run. One that works ends by
         // itself, before the person resumes.
         for id in self.s.active().into_iter().filter(|id| !older.runs.contains_key(id)) {
-            let worked = self.real.insert(id.clone(), Real::Over) == Some(Real::Live);
-            self.s.facts.runs.insert(id, if !worked { RunFact::Void } else if own.chance(50) { RunFact::Dead } else { RunFact::Result(Outcome::Good, Some(good()), vec![]) });
+            let was = self.real.insert(id.clone(), Real::Over);
+            if was == Some(Real::Over) {
+                continue;
+            }
+            self.s.facts.runs.insert(id, if was.is_none() { RunFact::Void } else if own.chance(50) { RunFact::Dead } else { RunFact::Result(Outcome::Good, Some(good()), vec![]) });
         }
         self.s.facts.lost_runs.clear();
         self.s.lose(older);
@@ -736,9 +739,12 @@ impl World {
         self.asked_about.clear();
         self.covered.clear();
         self.no_step.clear();
-        self.left_out.clear();
         self.later.clear();
         self.both.clear();
+        // A loop that the older state sees at work ends for it a second time:
+        // the same event, which its key names, and only its time is another.
+        let state = &self.s.state;
+        self.sent.retain(|key, _| key.strip_suffix(":loop").and_then(|id| state.runs.get(id)).is_none_or(|run| !run.active()));
         self.crashed = true;
     }
 

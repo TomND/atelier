@@ -65,7 +65,8 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, o
     let owner = in_window || of(&|todo| wrote(todo, chats.owners));
     // Accepted by the rule, which still counts: as if they wrote it in a window.
     let by_rule = of(&|todo| todo.requested_by.as_ref().is_some_and(|by| by.by_rule) && wrote(todo, chats.at_once));
-    let class = if todo.live {
+    // The steps of a live request are the live work.
+    let class = if of(&|todo| todo.live) {
         ItemClass::Live
     } else if todo.round.is_some() {
         ItemClass::RoundNote
@@ -391,7 +392,9 @@ mod tests {
         assert!(of(&all, &from_ticket).outside && !of(&all, &step).outside);
         assert_eq!(live_request(&book, &all), None);
         todo(&mut book, &request).live = true;
-        assert_eq!(live_request(&book, &items(&book, "g1", NOW, &Owners::new(), &Owners::new())), Some(request));
+        let all = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
+        assert_eq!(live_request(&book, &all), Some(request.clone()));
+        assert_eq!([&request, &step, &of_goal].map(|id| of(&all, id).class), [ItemClass::Live, ItemClass::Live, ItemClass::Goal], "a step of a live request is live");
     }
 
     #[test]
