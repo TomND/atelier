@@ -201,7 +201,8 @@ damaged file each day, a sleep of three days and a full disk;
 (Linux) have none of these and look at the memory: each day prints what holds
 it, and the last ten of the 45 days may have at most 3 MB more than the ten
 before (this one runs two times, because what glibc keeps differs from run to
-run). The limits are for the end of a day; the peak beside it shows bursts. A fault
+run). The limits are for the end of a day; the peak beside it shows bursts. Each day also prints the runs of each merge
+beside the yeses of the person, and is red when one yes had two runs, or a whole run was repeated. A fault
 that is known and not corrected yet stands in `FAULTS` there, with its sequence
 and owner; the month is a proof only while that list is empty. `LONG_DAYS=2 cargo
 test --test works_long thirty_days -- --ignored --nocapture` is a short look.

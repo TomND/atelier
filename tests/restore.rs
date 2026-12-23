@@ -186,8 +186,9 @@ fn a_killed_service_resumes_its_sessions_with_a_note_and_leaves_stopped_ones_alo
     let before = sandbox.log().len();
     // Started again with no client: it resumes the working session by itself.
     sandbox.start();
-    let log = sandbox.wait_log("the resume", before, 30, |log| log.contains(&format!("terminal {working}: copilot resume")) && log.contains(&format!("launched {working}")));
-    assert!(log.contains(&format!("restore: {working} resumed copilot (it was working)")), "{log}");
+    // The service writes the last of these lines a moment after the launch.
+    let lines = [format!("terminal {working}: copilot resume"), format!("launched {working}"), format!("restore: {working} resumed copilot (it was working)")];
+    let log = sandbox.wait_log("the resume", before, 30, |log| lines.iter().all(|line| log.contains(line)));
     assert!(!log.contains(&stopped), "the session you stopped is not resumed:\n{log}");
     // Once it has settled, the note is typed into it (the stand-in records the turn).
     let typed_before = sandbox.events(&working).matches("user.message").count();
