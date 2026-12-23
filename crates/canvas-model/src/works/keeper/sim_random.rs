@@ -125,6 +125,11 @@ struct World {
     /// Many requests are messages of the owner's account. Only in worlds of
     /// their own: the others stay as they were.
     chats: bool,
+    /// The last state gets lost. Only in worlds of their own, too.
+    lossy: bool,
+    /// Steps with a run that was lost: only a new yes starts them again, and
+    /// no approval, when they act outside.
+    used_up: BTreeSet<String>,
 }
 
 /// Everything about a step that a yes is for.
@@ -202,7 +207,7 @@ fn world(seed: u64) -> World {
     let hostile = dice.chance(40);
     let away = if hostile { 400 } else { 0 };
     let full = s.facts.file.clone();
-    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), chats: false }
+    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), chats: false, lossy: false, used_up: BTreeSet::new() }
 }
 
 impl World {
@@ -707,6 +712,34 @@ impl World {
         for action in actions.into_iter().take(done) {
             self.act(action);
         }
+        let mut own = Dice((self.seed << 20 ^ self.s.clock.wall_ms).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        if self.lossy && !self.quiet && own.chance(4) {
+            self.lose(before, &mut own);
+        }
+    }
+
+    /// The service falls, and the last state is lost.
+    fn lose(&mut self, older: KeeperState, own: &mut Dice) {
+        // A runner that did not come finds a void run. One that works ends by
+        // itself, before the person resumes.
+        for id in self.s.active().into_iter().filter(|id| !older.runs.contains_key(id)) {
+            let worked = self.real.insert(id.clone(), Real::Over) == Some(Real::Live);
+            self.s.facts.runs.insert(id, if !worked { RunFact::Void } else if own.chance(50) { RunFact::Dead } else { RunFact::Result(Outcome::Good, Some(good()), vec![]) });
+        }
+        self.s.facts.lost_runs.clear();
+        self.s.lose(older);
+        for item in self.s.facts.lost_runs.values().filter_map(|lost| lost.item.clone()) {
+            self.yes.retain(|(of, _)| *of != item);
+            self.used_up.insert(item);
+        }
+        // What the state does not know was not asked, planned or put off.
+        self.asked_about.clear();
+        self.covered.clear();
+        self.no_step.clear();
+        self.left_out.clear();
+        self.later.clear();
+        self.both.clear();
+        self.crashed = true;
     }
 
     fn recount(&mut self) {
@@ -882,8 +915,10 @@ impl World {
             let yes = (item.id.clone(), what_it_is(hint, &item.text_hash, self.read.get(&item.id)));
             if self.yes.contains(&yes) {
                 self.by_yes.insert((*id).clone(), yes);
+                self.used_up.remove(&item.id);
                 continue;
             }
+            assert!(!self.used_up.contains(&item.id), "{id} starts {} again, and nobody said yes after its lost run", item.id);
             assert!(granted(hint), "{id} starts {} and nobody said yes: {hint:?}", item.id);
             let last = file.more.roles.get(&item.kind).cloned().or_else(|| file.base.stages.iter().rfind(|s| s.checks.is_none() && !file.more.roles.values().any(|r| *r == s.id)).map(|s| s.id.clone()));
             assert!(run.standing.is_some() || Some(&run.stage) != last.as_ref(), "{id} acts for {} and its approval counts no use", item.id);
@@ -1148,9 +1183,9 @@ fn noise(questions: &[(u64, String, bool)]) -> [usize; 4] {
 }
 
 /// Runs, the length of the quiet end, the questions, and the hours in all.
-fn play(seed: u64, ticks: u32, chats: bool) -> (u32, u32, [usize; 4], u64) {
+fn play(seed: u64, ticks: u32, chats: bool, lossy: bool) -> (u32, u32, [usize; 4], u64) {
     let mut w = world(seed);
-    w.chats = chats;
+    (w.chats, w.lossy) = (chats, lossy);
     for _ in 0..6 {
         w.new_item();
     }
@@ -1206,7 +1241,7 @@ const FOUND: [(u64, &str); 12] = [
 ];
 
 /// The worlds of one of four parts, so that they run beside each other.
-fn worlds(part: u64, chats: bool) {
+fn worlds(part: u64, chats: bool, lossy: bool) {
     let seeds: u64 = std::env::var("KEEPER_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(8).max(4);
     let (mut count, mut starts, mut longest, mut broken) = (0, 0, 0, BTreeMap::<String, Vec<u64>>::new());
     let (mut days, mut asked, mut hours) = (Vec::new(), [0; 2], 0);
@@ -1218,7 +1253,7 @@ fn worlds(part: u64, chats: bool) {
     let all: BTreeSet<u64> = one.map_or(from..=from + seeds - 1, |one| one..=one).chain(found).collect();
     for seed in all.into_iter().filter(|s| s % 4 == part) {
         count += 1;
-        match std::panic::catch_unwind(|| play(seed, 300, chats)) {
+        match std::panic::catch_unwind(|| play(seed, 300, chats, lossy)) {
             Ok((some, last, [most, all, most_alone, every], time)) => {
                 starts += some;
                 days.push((most, most_alone, seed));
@@ -1242,27 +1277,34 @@ fn worlds(part: u64, chats: bool) {
 
 #[test]
 fn the_rules_hold_when_everything_goes_wrong_1() {
-    worlds(1, false);
+    worlds(1, false, false);
 }
 
 #[test]
 fn the_rules_hold_when_everything_goes_wrong_2() {
-    worlds(2, false);
+    worlds(2, false, false);
 }
 
 #[test]
 fn the_rules_hold_when_everything_goes_wrong_3() {
-    worlds(3, false);
+    worlds(3, false, false);
 }
 
 #[test]
 fn the_rules_hold_when_everything_goes_wrong_4() {
-    worlds(0, false);
+    worlds(0, false, false);
 }
 
 /// Requests that came as messages: a feature that the owner asked for is not
 /// asked again, and all else asks and holds as in the other worlds.
 #[test]
 fn the_rules_hold_with_messages_of_the_owner() {
-    std::thread::scope(|all| (0..4).for_each(|part| drop(all.spawn(move || worlds(part, true)))));
+    std::thread::scope(|all| (0..4).for_each(|part| drop(all.spawn(move || worlds(part, true, false)))));
+}
+
+/// The last state is lost now and then: no step that acts outside runs again
+/// without a new yes, and all else holds as in the other worlds.
+#[test]
+fn the_rules_hold_when_the_last_state_is_lost() {
+    std::thread::scope(|all| (0..4).for_each(|part| drop(all.spawn(move || worlds(part, false, true)))));
 }

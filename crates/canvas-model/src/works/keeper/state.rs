@@ -10,7 +10,7 @@ use crate::works::{ControlAct, LoopAct, LoopRecord, LoopResult, NewAsk, QueueAct
 use super::asks::{Asks, Taken};
 use super::budget::{Fault, ProgramBudget, Sample};
 use super::guards::GuardRec;
-use super::lanes::{Learned, Seen, Thing};
+use super::lanes::{LaneHint, Learned, Seen, Thing};
 use super::planner::{PlanWhy, PlannerRec};
 use super::queue::{ItemRec, WorkItem};
 use super::record::HandItem;
@@ -336,6 +336,23 @@ data! {
         /// (0: none). New runs come after it, also when their folders and the
         /// state are lost.
         pub last_run: u64,
+        /// Runs of steps that the state does not know, because the last state
+        /// was lost, and those that an [`ItemRec::ran`] names.
+        pub lost_runs: BTreeMap<String, LostRun>,
+    }
+
+    /// What is known of a run that the state lost.
+    pub struct LostRun {
+        /// `None`: nobody can say whose it is, so it can be the run of any step.
+        pub item: Option<String>,
+        /// It can still work.
+        pub open: bool,
+        /// When something was last known of it.
+        pub last_ms: Option<u64>,
+        /// It left this result; without one, nobody knows how far it came.
+        pub result: Option<String>,
+        /// What its report says that it did.
+        pub hint: LaneHint,
     }
 
     /// Something that somebody did in a window, with a command or a message.

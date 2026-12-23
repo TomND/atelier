@@ -608,12 +608,18 @@ impl Core<'_> {
         if !wait.for_a_place() || said_yes(item, rec) {
             return wait;
         }
+        let ran = self.ran(item, rec);
+        if ran.as_ref().is_some_and(|(open, _)| *open) {
+            return Waits::Paused("a run of it that the state had lost still works".into());
+        }
         // Its use can be in the log already, and be the last one of the day.
         let logged = rec.logged.as_ref().and_then(|(by, ..)| standing.iter().find(|s| s.id == *by && s.active(self.c.wall_ms) && Some(&s.action) == rec.hint.action.as_ref()));
         let approval = self.approval(item, rec, standing, logged);
         let limits: Vec<&str> = stakes(&[&rec.hint], &Default::default(), approval).into_iter().map(stake_words).collect();
         let words = limits.join(", and ");
-        let why = if !limits.is_empty() {
+        let why = if let Some((_, said)) = &ran {
+            Some(said.as_str())
+        } else if !limits.is_empty() {
             Some(words.as_str())
         } else if logged.is_some() {
             None
@@ -639,12 +645,29 @@ impl Core<'_> {
         let changed = if changed.is_empty() { changed } else { format!("You said yes before. Since then: {}. ", super::cut(&changed, 200)) };
         // When it has happened, nothing is left to judge for its request.
         let only = if self.only_step(item).is_some() && is_act(&yes_for(&rec.hint, &item.text_hash)) { ONLY_START } else { "" };
-        let new = NewAsk { kind: AskKind::Approve, title: format!("Start this? {}", super::cut(&item.title, 90)), reason: format!("{changed}You decide, because {why}.{only}{}{}\n\n{}", match &rec.last {
+        let new = NewAsk { kind: AskKind::Approve, title: format!("{} {}", if ran.is_some() { "Run this again?" } else { "Start this?" }, super::cut(&item.title, 90)), reason: format!("{changed}You decide, because {why}.{only}{}{}\n\n{}", match &rec.last {
             Some(Again::Interrupted(text)) if text.starts_with(NO_YES) || text.starts_with(CHANGED) => format!(" {text}."),
             _ => String::new(),
         }, rec.hint.action.as_ref().map(|a| format!(" It wants to {}.", super::cut(&a.words(), 150))).unwrap_or_default(), super::cut(&item.text, 300)), choices: vec!["Start it".into(), "Not now".into(), "Cancel it".into()], no_answer: "It does not start.".into(), todo: item.id.clone(), ..NewAsk::default() };
         self.ask_item(AskWhy::Start, &item.id, new);
         Waits::NeedsAnswer
+    }
+
+    /// A step that acts outside, and that a lost run did already or can have
+    /// done: whether that run still works, and what is known of it.
+    fn ran(&self, item: &WorkItem, rec: &ItemRec) -> Option<(bool, String)> {
+        let id = rec.ran.as_ref()?;
+        let lost = self.f.lost_runs.get(id).cloned().unwrap_or_default();
+        if !is_act(&yes_for(&rec.hint, &item.text_hash)) && stakes(&[&rec.hint, &lost.hint], &Default::default(), None).is_empty() {
+            return None;
+        }
+        let at = lost.last_ms.map(|ms| format!(" at {}", super::when::slot(i64::from(self.c.offset_min) + (ms / super::MIN) as i64).replace('T', " "))).unwrap_or_default();
+        let whose = if lost.item.is_some() { "this step already ran" } else { "this step can have run already" };
+        let end = match &lost.result {
+            Some(said) => format!("the run {id} ended{at}: \"{}\"", super::cut(said, 150)),
+            None => format!("the run {id} left no result that can be read, and was last seen{at}"),
+        };
+        Some((lost.open, format!("{whose}, and the state of the factory was lost: {end}. Look at what it did before you say yes")))
     }
 
     /// Starts a step, or first writes the use of its standing approval.
@@ -692,7 +715,7 @@ impl Core<'_> {
         let role = if checker { Role::Checker } else { Role::Maker };
         self.start(id, RunRec { item: Some(item.id.clone()), role, stage: rec.stage.clone(), agent: with.agent, program: with.program, model: with.model, effort: with.effort, folder: with.folder, limit_ms, uses, care, goal: item.class == ItemClass::Goal, finding: item.class == ItemClass::Finding, standing: approval, yes: rec.yes.clone().filter(|_| said_yes(item, rec)), resume, again: rec.last.clone(), ..RunRec::default() });
         if let Some(rec) = self.s.items.get_mut(&item.id) {
-            rec.logged = None;
+            (rec.logged, rec.ran) = (None, None);
         }
         true
     }

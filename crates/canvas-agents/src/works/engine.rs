@@ -14,7 +14,7 @@ use canvas_model::works::keeper::decide::decide;
 use canvas_model::works::keeper::record::{self, Handover};
 use canvas_model::works::keeper::repair::repair;
 use canvas_model::works::keeper::spec::{AlertKind, StartLimits};
-use canvas_model::works::keeper::state::{Act, Action, Effect, Engine as Course, Facts, KeeperState, PersonAct, Phase, Role, RunFact, RunRec, STATE_VERSION, Stop, What, Why};
+use canvas_model::works::keeper::state::{Act, Action, Effect, Engine as Course, Facts, KeeperState, PersonAct, Phase, Role, LostRun, RunFact, RunRec, STATE_VERSION, Stop, What, Why};
 use canvas_model::todos::Actor;
 use canvas_model::works::{ControlAct, QueueAct};
 use serde::{Deserialize, Serialize};
@@ -83,6 +83,10 @@ pub trait Hands {
     fn all(&self) -> io::Result<Vec<PathBuf>>;
     /// What the run of a folder is for, as the folder says it.
     fn whose(&self, dir: &Path) -> Option<Whose>;
+    /// When something was last known of a run.
+    fn last_ms(&self, _dir: &Path) -> Option<u64> {
+        None
+    }
     /// The starts of the last hours, also of the time before a restart.
     fn starts(&self) -> Result<Starts, String>;
     fn keep_starts(&self, starts: &Starts) -> Result<(), String>;
@@ -152,6 +156,11 @@ pub struct Starts {
 }
 
 impl Starts {
+    /// What a run was for (`step <id>`, ...).
+    fn of(&self, run: &str) -> Option<&str> {
+        self.list.iter().find(|(_, runs)| runs.iter().any(|(id, _)| id == run)).map(|(of, _)| of.as_str())
+    }
+
     /// Counts the start of an agent, whatever it is for.
     pub fn add_agent(&mut self, who: &str, run: &str, now_ms: u64, caps: &StartLimits) -> Result<(), String> {
         if let Some(why) = self.held.get(ALL) {
@@ -256,6 +265,8 @@ pub struct Factory<H> {
     /// The state is the one before the last: said until a person can have seen it.
     older: Option<String>,
     lost: bool,
+    /// The first run number that the state on the disk did not give, at the start.
+    lost_from: u64,
     /// For the next decision; they stay until a state that knows them is on the disk.
     acts: Vec<PersonAct>,
     events: Vec<String>,
@@ -302,6 +313,7 @@ impl<H: Hands> Factory<H> {
         Factory {
             hands,
             dir: dir.to_owned(),
+            lost_from: state.next_run,
             state,
             saved: None,
             saved_mono_ms: 0,
@@ -399,6 +411,18 @@ impl<H: Hands> Factory<H> {
         };
         if facts.runs.iter().any(|(id, fact)| matches!(fact, RunFact::Result(..)) && self.state.runs.get(id).is_some_and(RunRec::active)) {
             fault::at("result-seen");
+        }
+        facts.lost_runs = match self.lost_runs() {
+            Ok(runs) => runs,
+            Err(why) => {
+                self.end_when_stopped();
+                return self.report(vec![format!("Nothing is decided, because nobody can say which work has run already: {why}")]);
+            }
+        };
+        if !self.repaired {
+            // One that ended while no service ran is named, too.
+            let of_open = |lost: &LostRun| lost.item.as_ref().is_none_or(|of| facts.items.iter().any(|item| item.id == *of));
+            self.strays.extend(facts.lost_runs.iter().filter(|(id, lost)| !lost.open && self.others.contains_key(*id) && of_open(lost)).map(|(id, _)| (id.clone(), String::new())));
         }
         let strays = self.find_strays(&facts, clock);
         // Runs without a state: it was lost, and with it a pause or a stop.
@@ -559,6 +583,46 @@ impl<H: Hands> Factory<H> {
         let mut runs = self.others.clone();
         runs.extend(self.look());
         Ok(runs)
+    }
+
+    /// The runs of steps that the state lost: at the start all that began after
+    /// it, by their folders and by the list of the starts; later those that a
+    /// step still names. A folder that says nothing is a run of any step.
+    fn lost_runs(&self) -> Result<BTreeMap<String, LostRun>, String> {
+        let named: BTreeSet<&String> = self.state.items.values().filter_map(|rec| rec.ran.as_ref()).collect();
+        if self.repaired && named.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let starts = self.hands.starts();
+        let starts = if self.repaired || (self.older.is_none() && !self.new) { starts.unwrap_or_default() } else { starts? };
+        let counted = starts.list.values().flatten().map(|(id, _)| id);
+        let ids: BTreeSet<&String> = self.others.keys().chain(counted).filter(|id| !self.repaired && run_number(id) >= self.lost_from && !self.state.runs.contains_key(*id)).chain(named).collect();
+        let mut lost = BTreeMap::new();
+        for id in ids {
+            let (dir, fact) = (self.run_dir(id), self.others.get(id));
+            // Nobody had it, so it never started.
+            if fact == Some(&RunFact::Void) {
+                continue;
+            }
+            let item = match (self.hands.whose(&dir), starts.of(id)) {
+                (Some(whose), _) => match whose.item {
+                    Some(item) if whose.role == Role::Maker => Some(item),
+                    _ => continue,
+                },
+                (None, Some(of)) => match of.strip_prefix("step ") {
+                    Some(item) => Some(item.to_owned()),
+                    None => continue,
+                },
+                (None, None) => None,
+            };
+            let (result, hint) = match fact {
+                Some(RunFact::Result(_, Some(report), _)) => (Some(report.line.clone()), report.hint.clone()),
+                Some(RunFact::Result(outcome, None, _)) => (Some(format!("no report ({outcome:?})")), Default::default()),
+                _ => (None, Default::default()),
+            };
+            lost.insert(id.clone(), LostRun { item, open: fact.is_some_and(open), last_ms: self.hands.last_ms(&dir), result, hint });
+        }
+        Ok(lost)
     }
 
     fn look(&self) -> BTreeMap<String, RunFact> {
@@ -827,7 +891,7 @@ impl<H: Hands> Factory<H> {
 }
 
 /// It lives, or nobody can say it.
-fn run_number(id: &str) -> u64 {
+pub(super) fn run_number(id: &str) -> u64 {
     id.strip_prefix('r').and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
@@ -914,6 +978,7 @@ fn lock<T>(of: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 mod tests {
     use std::cell::{Cell, RefCell};
 
+    use canvas_model::works::keeper::lanes::LaneHint;
     use canvas_model::works::keeper::queue::{ItemClass, WorkItem};
     use canvas_model::works::keeper::spec::EngineFile;
     use canvas_model::works::keeper::state::{Beat, Outcome};
@@ -1370,6 +1435,40 @@ mod tests {
         assert_eq!((world.count("start"), world.count("kill")), (1, 0));
         assert!(t.tick().health.iter().any(|line| line.contains("Its result is in")));
         assert_eq!(world.alerts.borrow().iter().filter(|fold| *fold == "stray:r7").count(), 2, "that it works, and that it ended");
+    }
+
+    #[test]
+    fn work_that_a_lost_state_began_is_named_and_asked_about() {
+        // Its folder is there; or only the list of the starts knows it.
+        for folder in [true, false] {
+            let world = World::default();
+            let mut t = engine(&world);
+            t.tick();
+            let older = world.disk.borrow().clone().unwrap();
+            let run = t.started();
+            assert!(!older.runs.contains_key(&run));
+            world.runs.borrow_mut().clear();
+            if folder {
+                let report = Report { result: Word::Done, line: "it is merged".into(), hint: LaneHint { publishes: true, ..LaneHint::default() }, ..Report::default() };
+                world.runs.borrow_mut().insert(run.clone(), RunFact::Result(Outcome::Good, Some(report), Vec::new()));
+                world.items.borrow_mut().insert(run.clone(), "A".into());
+            }
+            let mut older = older;
+            older.items.get_mut("A").unwrap().hint.publishes = true;
+            world.log();
+            t.factory = Factory::open(Path::new("works/paint-app-1"), Loaded::Previous(older, "it is not whole".into()), "two", &world);
+            let health = t.tick().health;
+            assert!(!folder || health.iter().any(|line| line.contains(&format!("The run {run} (the todo A, build) has ended"))), "{health:?}");
+            assert!(matches!(t.factory.state().engine, Course::Paused { .. }));
+            t.factory.act(PersonAct { id: "go".into(), by: Actor::human(), act: Act::Control(ControlAct::Resume) });
+            for _ in 0..70 {
+                t.tick();
+            }
+            assert_eq!(world.count("start"), 0, "{:?}", world.log());
+            let state = t.factory.state();
+            let ask = state.asked.values().next().unwrap_or_else(|| panic!("no question: {:?}", state.items));
+            assert!(ask.new.title == "Run this again? A" && ask.new.reason.contains(&run) && ask.new.reason.contains("it is merged") == folder, "{:?}", ask.new);
+        }
     }
 
     #[test]
