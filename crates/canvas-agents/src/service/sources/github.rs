@@ -64,7 +64,9 @@ fn refusal(reply: &Reply, one: bool, now: u64) -> SourceError {
         _ if limited => SourceError::Limited { until_ms: limit_until(now, seconds("x-ratelimit-reset").filter(|_| spent), seconds("retry-after")) },
         401 => SourceError::SignIn(format!("{said}: run gh auth login on the service's machine")),
         404 | 410 if one => SourceError::Missing,
-        403 | 404 | 410 | 451 => SourceError::NoAccess(said),
+        // GitHub says no more than "Not Found" to an account that may not see it.
+        404 | 410 => SourceError::NoAccess(format!("{said}: the account of gh on the service's machine cannot see it, or it is gone")),
+        403 | 451 => SourceError::NoAccess(said),
         _ => SourceError::Failed(said),
     }
 }
@@ -129,16 +131,31 @@ impl GitHub {
 
     /// One call; `rest` follows the repository's path (empty: the repository).
     fn call(&self, method: &str, rest: &str, body: Option<&Value>, one: bool) -> Result<Value, SourceError> {
-        let slash = if rest.is_empty() { "" } else { "/" };
-        let path = format!("repos/{}/{}{slash}{rest}", self.owner, self.repo);
-        let reply = self.api.call(&self.host, method, &path, body).map_err(|error| match classify("gh", &error) {
-            PollError::Unavailable(why) => SourceError::SignIn(why),
-            PollError::Failed(why) => SourceError::Failed(clean_line(&why, 300)),
-        })?;
+        let reply = self.send(method, &format!("{}/{}", self.owner, self.repo), rest, body)?;
+        // The repository was renamed: `gh` follows a look to the new name, but
+        // not a change. The new name comes with the id that was just compared.
+        let reply = if body.is_some() && matches!(reply.status, 301 | 302 | 307 | 308) {
+            let name = self.call("GET", "", None, false)?["full_name"].as_str().unwrap_or_default().to_owned();
+            if !name.split_once('/').is_some_and(|(owner, repo)| part(owner) && part(repo)) {
+                return Err(SourceError::Failed("the source gave the repository no name".into()));
+            }
+            self.send(method, &name, rest, body)?
+        } else {
+            reply
+        };
         if !(200..300).contains(&reply.status) {
             return Err(refusal(&reply, one, now_ms()));
         }
         serde_json::from_str(&reply.body).map_err(|_| SourceError::Failed("the source's answer is not complete".into()))
+    }
+
+    /// One call to the repository `name` (`owner/repository`), whatever it answers.
+    fn send(&self, method: &str, name: &str, rest: &str, body: Option<&Value>) -> Result<Reply, SourceError> {
+        let slash = if rest.is_empty() { "" } else { "/" };
+        self.api.call(&self.host, method, &format!("repos/{name}{slash}{rest}"), body).map_err(|error| match classify("gh", &error) {
+            PollError::Unavailable(why) => SourceError::SignIn(why),
+            PollError::Failed(why) => SourceError::Failed(clean_line(&format!("no answer came: {why}"), 300)),
+        })
     }
 
     fn page(&self, rest: &str) -> Result<Page, SourceError> {
@@ -310,8 +327,13 @@ mod tests {
                 reply(200, &[], Value::Array(items.into_iter().skip(size * (page - 1)).take(size).collect()))
             };
             let words: Vec<&str> = path.split('/').collect();
-            if host != "github.com" || words[..3] != ["repos", "example", "paint"] {
+            let name = words[1..3].join("/");
+            if host != "github.com" || words[0] != "repos" || (name != "example/paint" && data.renamed.as_ref() != Some(&name)) {
                 return Ok(not_found());
+            }
+            if method != "GET" && data.renamed.as_ref().is_some_and(|new| *new != name) {
+                // `gh` follows this for a look only.
+                return Ok(reply(307, &[("Location", "https://api.github.com/repositories/42")], json!({ "message": "Temporary Redirect" })));
             }
             Ok(match (method, &words[3..]) {
                 ("GET", []) => reply(200, &[], json!({ "id": 42, "full_name": data.renamed.as_deref().unwrap_or("example/paint") })),
@@ -413,7 +435,7 @@ mod tests {
         assert_eq!(refusal(&second, true, now), SourceError::Limited { until_ms: now + 60_000 });
         assert_eq!(said(403, &[], true), SourceError::NoAccess("Why not".into()));
         assert_eq!((said(404, &[], true), said(410, &[], true)), (SourceError::Missing, SourceError::Missing));
-        assert_eq!(said(404, &[], false), SourceError::NoAccess("Why not".into()));
+        assert!(matches!(said(404, &[], false), SourceError::NoAccess(why) if why.starts_with("Why not: the account of gh") && why.ends_with("or it is gone")));
         assert_eq!(said(502, &[], true), SourceError::Failed("Why not".into()));
         assert_eq!(refusal(&Reply { status: 502, body: "<html>".into(), ..Default::default() }, false, now), SourceError::Failed("the source answered 502".into()));
         // The same through a call; a write that finds nothing may not write.
@@ -439,6 +461,15 @@ mod tests {
         let fake = FakeGitHub::new(vec![renamed]);
         fake.0.lock().unwrap().renamed = Some("example/colour".into());
         assert_eq!(fake.client().get("7").unwrap().moved_to, None);
+        // A change goes to the new name, once: a look only is led there.
+        fake.client().set_state("7", TicketState::Done).unwrap();
+        let id = fake.client().comment("7", "Done.", "m-1").unwrap();
+        assert_eq!(fake.client().comment("7", "Done.", "m-1").unwrap(), id);
+        let wrote: Vec<String> = fake.calls().into_iter().filter(|c| c.starts_with("P") && c.contains("/colour/")).collect();
+        assert_eq!(wrote, ["PATCH repos/example/colour/issues/7", "POST repos/example/colour/issues/7/comments"]);
+        // A name that is none is not called.
+        fake.0.lock().unwrap().renamed = Some("example/../x".into());
+        assert!(matches!(fake.client().set_state("7", TicketState::Open), Err(SourceError::Failed(_))));
     }
 
     #[test]

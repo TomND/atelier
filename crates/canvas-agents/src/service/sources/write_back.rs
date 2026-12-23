@@ -51,6 +51,9 @@ pub(super) struct Outgoing {
     pub step: Step,
     pub failures: u32,
     pub next_ms: u64,
+    /// Why the last try failed, in words for the person.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub why: String,
 }
 
 /// A link that may be told outside: a web page that is not of this computer
@@ -127,6 +130,7 @@ impl Hub {
     pub(super) fn retry_refused(&mut self, source: &str) {
         for out in self.outbox.iter_mut().filter(|o| o.source == source) {
             (out.failures, out.next_ms) = (0, 0);
+            out.why.clear();
             if matches!(out.step, Step::Refused(_)) {
                 out.step = Step::Planned;
             }
@@ -153,7 +157,20 @@ impl Hub {
             }
         } else if let Some(out) = self.outbox.iter_mut().find(|o| o.id == id) {
             (out.step, out.failures, out.next_ms) = (step, 0, 0);
+            out.why.clear();
         }
+    }
+
+    /// What could not be sent to a source and is tried again, for the person;
+    /// empty: nothing.
+    pub(super) fn unsent(&self, source: &str) -> String {
+        let mut failed = self.outbox.iter().filter(|o| o.source == source && !o.why.is_empty());
+        let Some(first) = failed.next() else { return String::new() };
+        let more = match failed.count() {
+            0 => String::new(),
+            n => format!(" (and {n} more)"),
+        };
+        format!("Ticket {}{more} did not get its result yet: {}. It is tried again.", contract::clean_line(&first.key, 40), first.why.trim_end_matches('.'))
     }
 
     /// A call for `id` failed. `wrote`: it was a change, not a look.
@@ -188,8 +205,9 @@ impl Hub {
                     held.dirty = true;
                 }
             }
-            _ => {
+            SourceError::SignIn(why) | SourceError::NoAccess(why) | SourceError::Changed(why) | SourceError::Failed(why) => {
                 let out = &mut self.outbox[at];
+                out.why = contract::clean_line(&why, 200);
                 out.failures = out.failures.saturating_add(1);
                 out.next_ms = env.now + wait_ms(out.failures, interval);
             }

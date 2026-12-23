@@ -156,6 +156,8 @@ impl Window {
     }
 
     fn connect(&mut self) -> String {
+        // A real window offers it only then: without a list the service counts as an older one.
+        self.until("a service that can connect sources", |s| s.sources.as_ref().is_some_and(Vec::is_empty));
         self.op(SourceOp::Connect { kind: "github".into(), name: "Paint".into(), target: "example/paint".into(), board: "work".into() });
         // Its tickets are read, and are where a window reads them.
         self.until("the end of the first read", |s| line(s).is_some_and(|l| !l.first_read));
@@ -288,7 +290,7 @@ fn an_inbox_file_connects_nothing() {
     while Instant::now() < until {
         window.take(Duration::from_millis(200));
     }
-    assert_eq!(window.snapshot.sources, None);
+    assert_eq!(window.snapshot.sources, Some(vec![]));
     assert_eq!(window.snapshot.todos.as_ref().map(|b| b.todos.len()), Some(0));
     assert_eq!(sandbox.calls(), Vec::<String>::new());
 }

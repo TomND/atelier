@@ -275,7 +275,9 @@ pub(super) fn use_ticket(hub: &Mutex<Hub>, home: &std::path::Path, world: &World
         let actor = Actor::human();
         let applied = book.apply(TodoOp::Add(Box::new(new)), &actor, &service(world.now))?;
         let id = applied.created.clone().ok_or("the request was not made")?;
-        done = (id, applied.message.clone(), events(world, book, &applied, &actor));
+        // For the person who chose it: the applied message is for agents.
+        let message = format!("{id} is made from ticket {}.", contract::clean_line(key, 40));
+        done = (id, message, events(world, book, &applied, &actor));
         Ok(())
     })?;
     let (id, message, events) = done;
