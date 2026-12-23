@@ -1410,7 +1410,12 @@ fn three_times(s: &mut Sim) {
         let until = s.clock.wall_ms + MIN;
         puts_off(s, Some(until));
         assert!(matches!(s.state.items["A"].last, Some(Again::Interrupted(_))));
-        s.wait(MIN);
+        // The earliest time that counts is some minutes from now.
+        for _ in 0..30 {
+            if s.active().is_empty() {
+                s.wait(MIN);
+            }
+        }
     }
 }
 

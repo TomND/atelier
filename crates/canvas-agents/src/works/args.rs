@@ -146,6 +146,9 @@ fn more_args(kind: AgentKind, more: &AgentMore, effort: Option<&str>, dirs: &[St
     (args, env)
 }
 
+/// What gives an agent program all rights ([`crate::agents`]).
+const FREE: [&str; 3] = ["--dangerously-skip-permissions", "--allow-all", "--auto"];
+
 /// Arguments, and variables of the environment (name, value).
 type ArgsAndEnv = (Vec<String>, Vec<(String, String)>);
 
@@ -343,16 +346,25 @@ fn known(ctx: &RunCtx, kind: AgentKind, agent: &AgentSpec, more: &AgentMore, mod
     }
     words.extend(args);
     if ctx.read_only {
-        let (args, env) = only_reads(kind, &ctx.dir.join(spawn::REPORT))?;
-        words.extend(args);
-        spec.env.extend(env);
+        // A run without a window gets all rights, whatever `allow_all` says;
+        // the last arguments of the file could give them too.
+        words.retain(|word| !FREE.contains(&word.as_str()));
+        words.extend(only_reads(kind, &ctx.dir.join(spawn::REPORT))?.0);
+    } else {
+        words.extend(filled(ctx.folder, ctx.dir, &agent.args)?);
     }
-    words.extend(filled(ctx.folder, ctx.dir, &agent.args)?);
     spec.program = command.program;
     spec.args = words;
     spec.env.extend(command.env);
     spec.env.extend(agents::session_agent_env(kind));
     spec.env.push(("PATH".to_owned(), path_with(&ctx.home.join("cli"))));
+    if ctx.read_only {
+        // Its rules are the only ones, whoever set some before.
+        for (name, value) in only_reads(kind, &ctx.dir.join(spawn::REPORT))?.1 {
+            spec.env.retain(|(other, _)| *other != name);
+            spec.env.push((name, value));
+        }
+    }
     spec.conversation = conversation;
     Ok(())
 }
@@ -598,6 +610,13 @@ mod tests {
             assert!(!["dangerously", "allow-all", "--auto", "yolo"].iter().any(|free| all.contains(free)), "{all}");
             let rules = env(&spec, "OPENCODE_PERMISSION").unwrap_or(&all).to_owned();
             assert!(rules.contains("r7/report.json"), "{rules}");
+            assert!(spec.env.iter().filter(|(name, _)| name == "OPENCODE_PERMISSION").count() <= 1);
+            // Arguments of the file come last, so they could open it again.
+            let mut own = paint(program);
+            let name = own.ctx().agent.unwrap().to_owned();
+            own.file.base.agents.get_mut(&name).unwrap().args = vec!["--yolo".into()];
+            assert!(!build(&RunCtx { read_only: true, ..own.ctx() }).unwrap().args.contains(&"--yolo".to_owned()));
+            assert!(own.build().unwrap().args.contains(&"--yolo".to_owned()));
             let free = t.build().unwrap().args.join(" ");
             assert!(!free.contains("report.json"), "{free}");
         }

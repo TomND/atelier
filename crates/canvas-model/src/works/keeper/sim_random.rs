@@ -266,13 +266,17 @@ impl World {
     }
 
     /// The rules of the later keys.
-    fn check_more(&self, actions: &[Action]) {
+    fn check_more(&self, before: &KeeperState, actions: &[Action]) {
         let (state, facts) = (&self.s.state, &self.s.facts);
         for action in actions {
             let Action::Apply(super::state::Effect { key, what: What::Steps { steps, by, .. } }) = action else { continue };
+            // What it decided before comes again until it is done.
+            if before.outbox.iter().any(|e| e.key == *key) {
+                continue;
+            }
             let item_of = |id: &str| facts.items.iter().find(|i| i.id == id);
             match by.as_str() {
-                "keeper" => {
+                "keeper" if key.starts_with("fast:") => {
                     let request = key.strip_prefix("fast:").and_then(item_of).unwrap_or_else(|| panic!("the Keeper plans by itself: {key}"));
                     assert!(steps.len() == 1 && request.class == ItemClass::Live && request.owner && request.text.len() < 400 && !request.text.contains("Publish"), "{key} is no small request of the owner: {request:?}");
                     assert!(facts.items.iter().all(|i| i.parent.as_ref() != Some(&request.id) || i.made_by.starts_with(key.as_str())), "{key} has steps already");
@@ -807,7 +811,7 @@ impl World {
         }
         self.decided(state, &actions, repaired);
         if self.more {
-            self.check_more(&actions);
+            self.check_more(&before, &actions);
         }
         let done = if !self.quiet && self.dice.chance(4) {
             // It fell over after the save: only some acts were done.
