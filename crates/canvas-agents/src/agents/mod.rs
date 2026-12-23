@@ -4,7 +4,7 @@
 //! its session history lives and how to read status from it, and how to list
 //! and change its configuration. Everything agent-specific goes through here.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
