@@ -569,6 +569,7 @@ fn a_default_is_taken_once() {
     assert!(said.ok, "{}", said.message);
     t.until("the question in the state", || t.state().filter(|state| !state.ask_seen.is_empty()));
     assert!(t.asks()[0]["answer"].is_null(), "not before its time");
+    let rev = t.asks()[0]["rev"].clone();
     t.stop(conn);
     // Two hours go by, on both clocks.
     t.change_state(|state| state.active_ms += 2 * HOUR);
@@ -585,7 +586,7 @@ fn a_default_is_taken_once() {
     t.route(&conn);
     t.until("the end of the effect", || t.state().filter(|state| state.outbox.iter().all(|effect| matches!(effect.what, What::Brief(_)))));
     let asks = t.asks();
-    assert_eq!((asks.len(), &asks[0]["answer"]["choice"], &asks[0]["answer"]["taken"], &asks[0]["rev"]), (1, &json!(1), &json!(true), &json!(1)), "{asks:?}");
+    assert_eq!((asks.len(), &asks[0]["answer"]["choice"], &asks[0]["answer"]["taken"], &asks[0]["rev"]), (1, &json!(1), &json!(true), &rev), "{asks:?}");
     t.stop(conn);
 }
 

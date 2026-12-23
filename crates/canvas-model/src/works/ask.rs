@@ -83,7 +83,8 @@ data! {
 #[serde(default)]
 pub struct Ask {
     pub id: String,
-    /// Grows when its text changes: an answer names the text it is for.
+    /// Another one when its text changes, and never one of another question: an
+    /// answer names the question and the text that it is for.
     pub rev: u64,
     #[serde(flatten)]
     pub new: NewAsk,

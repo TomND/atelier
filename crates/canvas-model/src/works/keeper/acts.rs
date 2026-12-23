@@ -183,7 +183,10 @@ impl Core<'_> {
         self.s.heard.retain(|key, _| ours.iter().any(|a| a.new.key == *key));
         let mut last_words = Vec::new();
         for ask in ours {
-            if ask.withdrawn || self.s.asked.contains_key(&ask.new.key) || self.s.heard.get(&ask.new.key) == Some(&ask.rev) {
+            let heard = self.s.heard.get(&ask.new.key);
+            // One that is withdrawn says something only when its answer was
+            // taken back, and the state that knew it was lost.
+            if ask.withdrawn && heard.is_none() || self.s.asked.contains_key(&ask.new.key) || heard == Some(&ask.rev) {
                 continue;
             }
             let known = self.s.heard.insert(ask.new.key.clone(), ask.rev).is_some();
@@ -194,15 +197,17 @@ impl Core<'_> {
             // question ("is this right?") waits for the person.
             let finished = self.s.items.get(&ask.new.todo).is_some_and(|r| r.finished.is_some());
             // "Not now" and "Cancel it" need no new question; a yes does.
+            // "It is done" is no yes to the run that began in the meantime.
+            let said = super::asks::meant(&ask.new, ask.answer.as_ref().and_then(|a| a.choice)).map(|said| if said == 3 { 1 } else { said });
             if known
                 && ask.new.key.starts_with(&format!("{KEEPER_KEYS}start:"))
-                && let Some(answer) = ask.answer.as_ref().filter(|a| a.choice == Some(2) || (a.choice == Some(1) && !finished))
+                && let Some(answer) = ask.answer.as_ref().filter(|_| said == Some(2) || (said == Some(1) && !finished))
             {
-                last_words.push((AskedRec { new: ask.new.clone(), why: AskWhy::Start, of: ask.new.todo.clone(), ..AskedRec::default() }, answer.choice, answer.text.trim().to_owned()));
+                last_words.push((AskedRec { new: ask.new.clone(), why: AskWhy::Start, of: ask.new.todo.clone(), ..AskedRec::default() }, said, answer.text.trim().to_owned()));
             }
         }
         for (asked, choice, text) in last_words {
-            self.answer_item(&asked, choice, &text, false);
+            self.answer_item(&asked, choice, &text, "", false);
         }
     }
 
@@ -230,15 +235,16 @@ impl Core<'_> {
                 self.ask_once_more(&key, &rec);
                 continue;
             }
-            let (choice, text) = ask.answer.as_ref().map_or((Some(1), String::new()), |a| (a.choice, a.text.trim().to_owned()));
+            let (choice, text) = ask.answer.as_ref().map_or((Some(1), String::new()), |a| (super::asks::meant(&ask.new, a.choice), a.text.trim().to_owned()));
             match rec.why {
                 AskWhy::Keep => match choice {
                     Some(0) => self.loop_act(&rec.of, LoopAct::Keep),
                     Some(1) if ask.answer.is_some() => self.loop_act(&rec.of, LoopAct::Retire),
                     _ => {}
                 },
+                AskWhy::File => {}
                 AskWhy::Offer => self.offer_answer(&rec.of, choice == Some(0) && ask.answer.is_some()),
-                _ if self.s.items.get(&rec.of).is_some_and(|r| r.asked.as_ref() == Some(&key)) => self.answer_item(&rec, choice, &text, ask.answer.is_none()),
+                _ if self.s.items.get(&rec.of).is_some_and(|r| r.asked.as_ref() == Some(&key)) => self.answer_item(&rec, choice, &text, &format!("{key}@{}", ask.rev), ask.answer.is_none()),
                 _ => {
                     if let Some(item) = self.s.items.get_mut(&rec.of).filter(|_| choice != Some(0)) {
                         item.yes = None;
@@ -275,7 +281,24 @@ impl Core<'_> {
         }
     }
 
-    fn answer_item(&mut self, asked: &AskedRec, choice: Option<u8>, text: &str, withdrawn: bool) {
+    /// The person knows that a lost run did the work of this stage.
+    fn is_done(&mut self, id: &str, said: String) {
+        let (facts, key) = (self.f, format!("accepted:{id}:{}", self.s.seq));
+        let Some(item) = self.item(id) else { return };
+        let Some(rec) = self.s.items.get_mut(id) else { return };
+        (rec.last, rec.ran, rec.ran_said, rec.logged) = (None, None, String::new(), None);
+        if let Some(next) = super::decide::next_stage(facts, item, &rec.stage) {
+            rec.stage = next;
+            super::decide::new_stage(rec);
+            return;
+        }
+        (rec.finished, rec.finished_lane) = (Some(key.clone()), Some(Lane::Do));
+        let proof = rec.proofs.iter().rev().take(20).cloned().collect();
+        self.effect(&key, What::Todo(vec![TodoOp::Done { id: id.to_owned(), note: Some(said), proof }]));
+    }
+
+    /// `answer`: which answer it is, of all; `choice`: what it means.
+    fn answer_item(&mut self, asked: &AskedRec, choice: Option<u8>, text: &str, answer: &str, withdrawn: bool) {
         let id = asked.of.clone();
         let planner = self.file().planner_agent().is_some();
         // Its request, when the question said that the answer is for both.
@@ -291,6 +314,10 @@ impl Core<'_> {
         let finished = asked.why == AskWhy::Finished;
         let kind = kind_of(rec, self.f.items.iter().find(|i| i.id == id));
         let note = |start: &str| if text.is_empty() { start.to_owned() } else { format!("a person says: {text}") };
+        if asked.why == AskWhy::Start && choice == Some(3) && !withdrawn {
+            self.is_done(&id, note("You said that it is done."));
+            return;
+        }
         match (asked.why, choice) {
             _ if withdrawn && !finished => rec.aside = Some("its question was taken back".into()),
             // Without a question the work goes to the person's review.
@@ -322,9 +349,13 @@ impl Core<'_> {
                 (rec.finished, rec.finished_lane) = (Some(key.clone()), Some(Lane::Do));
                 self.effect(&key, What::Todo(vec![TodoOp::Cancel { id, reason: Some(note("You cancelled it.")), resolution: None::<Resolution> }]));
             }
-            (_, Some(1)) => rec.aside = Some(note("by you")),
+            (_, Some(1)) => {
+                let look = rec.ran.as_ref().filter(|_| asked.new.choices.iter().any(|word| word == super::asks::LOOK_FIRST)).map(|run| if run == super::starts::SOME_RUN { "you look first if it ran already".into() } else { format!("you look first what the run {run} did (the folder runs/{run} of this factory)") });
+                rec.aside = Some(look.unwrap_or_else(|| note("by you")));
+            }
             (AskWhy::Start, Some(0)) => {
                 (rec.yes, rec.yes_thing) = (Some(asked.yes_for.clone()), asked.thing.clone());
+                (rec.yes_id, rec.yes_free) = (answer.to_owned(), 0);
                 rec.yes_ends = asked.new.reason.contains(ONLY_START);
                 rec.changed.clear();
             }

@@ -45,6 +45,9 @@ data! {
         /// The lane that the worker suggests.
         pub lane: Option<Lane>,
         pub hint: LaneHint,
+        /// Of work that acts outside: it failed, and nothing outside is changed.
+        /// Not said: nobody knows.
+        pub nothing_outside: bool,
         /// Checkers: whether the work is right.
         pub verdict: Option<bool>,
         /// Steps of the Planner, or what a loop found.
@@ -103,6 +106,8 @@ pub enum Again {
 /// Other fields of a report that are kept.
 const MAX_FREE: usize = 16 * 1024;
 const MAX_REPORT: usize = 1024 * 1024;
+/// Files that one report names.
+const MAX_FILES: usize = 2_000;
 /// Steps that a loop gives at one time, and answers of one report.
 const MAX_STEPS: usize = 12;
 
@@ -129,9 +134,18 @@ pub struct PromptCtx<'a> {
     pub questions: &'a [(String, String, String)],
     /// The Planner: the most steps of one plan.
     pub plan_steps: u32,
+    /// Folders where others write, too.
+    pub shared: &'a [String],
 }
 
 impl Report {
+    /// The files that the worker says it wrote: `files`, and its proofs.
+    pub fn files(&self) -> Vec<String> {
+        let list = self.free.get("files").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let proofs = self.proof.iter().filter(|p| matches!(p.kind.as_str(), "file" | "picture")).map(|p| p.target.as_str());
+        list.iter().filter_map(Value::as_str).chain(proofs).map(str::trim).filter(|path| !path.is_empty()).take(MAX_FILES).map(str::to_owned).collect()
+    }
+
     /// `answers`: what it says to questions of the owner, as (id, text).
     /// One of another form is not an answer, and the report stays good.
     pub fn answers(&self) -> Vec<(String, String)> {
@@ -167,7 +181,7 @@ pub fn prompt(ctx: &PromptCtx) -> Result<String, String> {
     };
     if let (Role::Maker, Some(again @ Again::Unclear(_))) = (ctx.role, &ctx.again) {
         // Its conversation goes on, and has all the rest.
-        return Ok(format!("{}\n\n## Your report\n\n{}\n", again.words(), contract(ctx.role, ctx.run, ctx.plan_steps)));
+        return Ok(format!("{}\n\n## Your report\n\n{}\n", again.words(), contract(ctx)));
     }
     let item = ctx.item;
     // The mark is random, and still: nothing in the text can close the block.
@@ -235,13 +249,14 @@ pub fn prompt(ctx: &PromptCtx) -> Result<String, String> {
         let proof = ctx.proof.iter().map(|p| format!("- {}: {}", p.kind, p.target)).collect::<Vec<_>>().join("\n");
         add("proof", "Proof to look at".into(), &proof);
     }
-    add("report", "Your report".into(), &contract(ctx.role, ctx.run, ctx.plan_steps));
+    add("report", "Your report".into(), &contract(ctx));
     out.push('\n');
     Ok(out)
 }
 
 /// How a worker reports.
-fn contract(role: Role, run: &str, plan_steps: u32) -> String {
+fn contract(ctx: &PromptCtx) -> String {
+    let (role, run, plan_steps) = (ctx.role, ctx.run, ctx.plan_steps);
     let what = match role {
         Role::Checker => "{\"result\": \"done\", \"verdict\": true, \"line\": \"one line: what you checked\", \"proof\": [{\"kind\": \"test\", \"target\": \"what shows it\"}], \"hint\": {\"undo\": true}}\n\n`verdict` is false when the work is not right; `line` then says what is wrong. A `true` needs a proof.",
         Role::Planner => "{\"result\": \"done\", \"line\": \"one line\", \"steps\": [{\"title\": \"…\", \"text\": \"what to do\", \"parent\": \"id of the goal, request or step\", \"kind\": \"one word\", \"done_when\": [\"…\"], \"needs\": [\"an id, or #2 for the second step here\"], \"hint\": {}}]}\n\nAt most {plan_steps} steps; what has no room comes in the next plan, so give each request its first step before one gets many. When you give fewer, a request without a step here needs none. In `hint` say `money`, `publishes`, `deletes`, `rights`, `rules`, `new_feature` or `changes_decision` when it is true for the step.",
@@ -249,7 +264,17 @@ fn contract(role: Role, run: &str, plan_steps: u32) -> String {
         Role::Maker | Role::Probe => "{\"result\": \"done\", \"line\": \"one line: what is different now\", \"proof\": [{\"kind\": \"file\", \"target\": \"path\"}], \"hint\": {\"undo\": true}}\n\nWhen the result is `done`, two parts are required. `hint.undo`: `true` when a person can easily take your change back, `false` when not. `proof`: at least one thing that shows the result, with its kind (`file`, `picture`, `test`, `link`) and where it is. Without them a person must look at work that needs no look. Never invent one. `lane` is optional: `do` (nobody must look), `show` (the owner judges the result) or `ask` (the owner decides).\n\n`result` is `done`, `partial` (more is left), `blocked` (`line` says by what), `deferred` (not now: `until_ms`, in Unix milliseconds and at most a day away, says when) or `failed`. In `hint` say `money`, `publishes`, `deletes`, `rights`, `rules`, `new_feature`, `changes_decision`, `restores` or `large` when it is true.",
     }
     .replace("{plan_steps}", &plan_steps.to_string());
-    format!("At the end write the file `{run}/report.json`. Without it the run counts as a crash.\n\n{what}")
+    let shared = if role == Role::Maker && !ctx.shared.is_empty() {
+        format!("\n\nOthers write in these folders, too: {}. Name there each file that you made, changed or deleted, with its path: `\"files\": [\"notes/plan.md\"]`. What you do not name counts as the work of another one.", ctx.shared.iter().map(|dir| if dir == "." { "the group's folder".to_owned() } else { format!("`{dir}`") }).collect::<Vec<_>>().join(", "))
+    } else {
+        String::new()
+    };
+    let outside = if role == Role::Maker {
+        "\n\nWork that acts outside (it publishes, merges, sends, pays, deletes or changes rights) runs again only when the owner says so. Only when it is `failed`, and you are certain that it changed nothing outside, add `\"nothing_outside\": true`: then it is tried again without a question."
+    } else {
+        ""
+    };
+    format!("At the end write the file `{run}/report.json`. Without it the run counts as a crash.\n\n{what}{outside}{shared}")
 }
 
 /// Reads `report.json`. No file, or a broken one, is a crash, whatever the
@@ -262,7 +287,7 @@ pub fn report(role: Role, text: Option<&str>) -> Result<Report, String> {
     let mut map: serde_json::Map<String, Value> = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("its report is not readable: {e}"))?;
     let word = map.get("result").and_then(Value::as_str).unwrap_or_default().trim().to_lowercase();
     map.insert("result".into(), word.clone().into());
-    const KNOWN: [&str; 11] = ["result", "line", "number", "proof", "links", "lane", "hint", "verdict", "steps", "until_ms", "propose"];
+    const KNOWN: [&str; 12] = ["nothing_outside", "result", "line", "number", "proof", "links", "lane", "hint", "verdict", "steps", "until_ms", "propose"];
     let mut free: serde_json::Map<String, Value> = map.remove("free").and_then(|v| if let Value::Object(map) = v { Some(map) } else { None }).unwrap_or_default();
     for key in map.keys().filter(|k| !KNOWN.contains(&k.as_str())).cloned().collect::<Vec<_>>() {
         if let Some(value) = map.remove(&key) {
@@ -433,7 +458,17 @@ mod tests {
     }
 
     fn ctx(item: &WorkItem, role: Role) -> PromptCtx<'_> {
-        PromptCtx { template: None, rules: &[], item, stage: "build", role, run: "runs/r1", again: None, proof: &[], outside: false, mark: "a1b2c3d4e5", questions: &[], plan_steps: 12 }
+        PromptCtx { template: None, rules: &[], item, stage: "build", role, run: "runs/r1", again: None, proof: &[], outside: false, mark: "a1b2c3d4e5", questions: &[], plan_steps: 12, shared: &[] }
+    }
+
+    #[test]
+    fn a_shared_folder_is_named_to_the_maker_and_its_files_are_read() {
+        let (item, shared) = (WorkItem::default(), [".".to_owned(), "../notes".to_owned()]);
+        let said = |role| prompt(&PromptCtx { shared: &shared, ..ctx(&item, role) }).unwrap();
+        assert!(said(Role::Maker).contains("the group's folder, `../notes`") && !said(Role::Checker).contains("Others write"));
+        assert!(!prompt(&ctx(&item, Role::Maker)).unwrap().contains("Others write"));
+        let read = report(Role::Maker, Some(r#"{"result":"done","files":["a.md"," ",7],"proof":[{"kind":"file","target":"b.md"},{"kind":"test","target":"ok"}]}"#)).unwrap();
+        assert_eq!(read.files(), ["a.md", "b.md"]);
     }
 
     #[test]
