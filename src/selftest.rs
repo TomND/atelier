@@ -2309,8 +2309,9 @@ fn canvas_agent_steps<U: Ui>(instance: &Instance, work: &Path, args: &[String], 
     let (x, y) = ui.find("Stop run").context("Stop run")?;
     ui.click(x + 1, y)?;
     ui.wait("its chat ended", Duration::from_secs(15), |t| t.contains("◎ Selftest agent") && !t.contains("Stop run"))?;
-    pr_steps(&mut ui, instance)?;
-    review_steps(&mut ui, instance)?;
+    let remote = args.iter().any(|arg| arg == "--remote");
+    pr_steps(&mut ui, instance, remote)?;
+    review_steps(&mut ui, instance, remote)?;
     spaces::todo_cli_steps(&mut ui, instance)?;
     ui.send(b"q")?;
     std::thread::sleep(Duration::from_millis(300));
@@ -2422,6 +2423,30 @@ fn canvas_cli_as(home: &Path, session: &str, args: &[&str]) -> Result<String> {
     Ok(text)
 }
 
+/// Presses a button that only the person has. Over TCP with the common token
+/// (`remote`) nobody can say who presses it: the service refuses it, and a
+/// window of this computer asks for the same.
+fn press_own<U: Ui>(ui: &mut U, instance: &Instance, remote: bool, button: &str, asks: serde_json::Value) -> Result<()> {
+    let refusal = format!("{} {} from a window refused", asks["action"].as_str().unwrap_or_default(), asks["op"].as_str().unwrap_or_default());
+    let refused = || std::fs::read_to_string(instance.log_path()).unwrap_or_default().matches(&refusal).count();
+    let before = refused();
+    let (x, y) = ui.find(button).with_context(|| button.to_owned())?;
+    ui.click(x + 1, y)?;
+    if !remote {
+        return Ok(());
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while refused() == before {
+        anyhow::ensure!(Instant::now() < deadline, "{button}: the service took it from a connection that nobody can name");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let conn = crate::client::conn::try_connect(instance)?;
+    conn.tx.send(crate::protocol::ClientMsg::Bus { json: asks.to_string() })?;
+    // The connection stays until the service has read it.
+    std::thread::sleep(Duration::from_millis(500));
+    Ok(())
+}
+
 /// Pull request coordination without any agent run (WI-014): PR
 /// coordination turned on from an agent's panel; a hand-off (as you, for the
 /// "PR owner" box) is tracked and polled with the stand-in gh (the first poll
@@ -2429,7 +2454,7 @@ fn canvas_cli_as(home: &Path, session: &str, args: &[&str]) -> Result<String> {
 /// follow-up for the owner, which is not running, is blocked with what to do
 /// (Resume owner, Reassign, Dismiss) and reported; Dismiss works; a merged
 /// pull request is never polled again; nothing starts.
-fn pr_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
+fn pr_steps<U: Ui>(ui: &mut U, instance: &Instance, remote: bool) -> Result<()> {
     use canvas_agents::prs::{DispatchState, MonitorStatus, PrRef, PrState, Registry};
     step("pull requests: a hand-off is tracked and polled (stand-in gh); new comments become an event; a follow-up for a stopped owner is blocked (Resume owner, Reassign, Dismiss) and reported; merged stops polling; nothing starts");
     let home = &instance.home;
@@ -2491,8 +2516,8 @@ fn pr_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
     let (x, y) = ui.find("Tracked pull requests").context("its link")?;
     ui.click(x + 1, y)?;
     ui.wait("the pull requests panel", Duration::from_secs(10), |t| t.contains("selftest/app#7") && t.contains("blocked") && t.contains("Resume owner") && t.contains("Dismiss"))?;
-    let (x, y) = ui.find("Dismiss").context("Dismiss")?;
-    ui.click(x + 1, y)?;
+    let dispatch = wait_registry("its follow-up", &|r| r.get(&key).is_some_and(|p| !p.dispatches.is_empty()))?.get(&key).map(|p| p.dispatches[0].id.clone()).unwrap_or_default();
+    press_own(ui, instance, remote, "Dismiss", serde_json::json!({ "action": "prs", "op": "dismiss", "dispatch": dispatch }))?;
     wait_registry("the follow-up dismissed", &|r| r.get(&key).is_some_and(|p| p.dispatches.iter().all(|d| d.state == DispatchState::Dismissed)))?;
     let thread = canvas_agents::prs::thread_key(&key);
     let reported = std::fs::read_dir(home.join("reports").join("items")).into_iter().flatten().flatten().filter_map(|e| std::fs::read_to_string(e.path().join("meta.json")).ok()).any(|m| m.contains(&format!("\"thread\": \"{thread}\"")) && m.contains("\"kind\": \"warn\""));
@@ -2521,7 +2546,7 @@ fn pr_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
 /// asks for a re-review: *Check now* has the agent read it, the request is
 /// recorded once, tied to the pull request and routed to the review session
 /// (stopped: blocked); a second check adds nothing; *Pause checks*.
-fn review_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
+fn review_steps<U: Ui>(ui: &mut U, instance: &Instance, remote: bool) -> Result<()> {
     use canvas_agents::reviews::{Book, MessageState, RequestState};
     step("review follow-ups: a hand-off; a draft quoting private notes is refused, one waits for approval; Approve & send → the agent sends it through the outbox; a re-review request is read on Check now, recorded once and routed to the review session (stopped: blocked); Pause checks");
     let home = &instance.home;
@@ -2584,8 +2609,7 @@ fn review_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
     let (x, y) = ui.find("Review follow-ups:").context("its link")?;
     ui.click(x + 1, y)?;
     ui.wait("the draft awaiting approval", Duration::from_secs(10), |t| t.contains("awaiting your approval") && t.contains("Approve & send"))?;
-    let (x, y) = ui.find("Approve & send").context("Approve & send")?;
-    ui.click(x + 1, y)?;
+    press_own(ui, instance, remote, "Approve & send", serde_json::json!({ "action": "reviews", "op": "approve", "review": review }))?;
     // The agent (the stand-in) sends it through the outbox and records it.
     let book = wait_book("the message sent", 60, &|b| b.reviews[0].message.state == MessageState::Sent)?;
     let conversation = book.reviews[0].message.conversation.clone();
@@ -2595,16 +2619,14 @@ fn review_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
     // The author asks for a re-review; Check now has the agent read it.
     std::fs::write(outbox.join("outbox-ana.in.jsonl"), "{\"id\":\"m1\",\"text\":\"Thanks! I pushed fixes, could you re-review?\"}\n")?;
     ui.wait("watched, with a next check", Duration::from_secs(10), |t| t.contains("WATCHED CONVERSATIONS") && t.contains("Check now"))?;
-    let (x, y) = ui.find("Check now").context("Check now")?;
-    ui.click(x + 1, y)?;
+    press_own(ui, instance, remote, "Check now", serde_json::json!({ "action": "reviews", "op": "check-now" }))?;
     let book = wait_book("the request routed", 60, &|b| b.requests.len() == 1 && b.requests[0].state == RequestState::Blocked && b.checks.last_ms > 0)?;
     let request = &book.requests[0];
     anyhow::ensure!(request.review == review && request.to == PR_OWNER_ID && request.kind == "re-review" && request.reason.contains("not running"), "{request:?}");
     ui.wait("the blocked request with Resume reviewer", Duration::from_secs(10), |t| t.contains("blocked") && t.contains("Resume reviewer"))?;
     // A second check: the same message is never a second request.
     let checked = book.checks.last_ms;
-    let (x, y) = ui.find("Check now").context("Check now")?;
-    ui.click(x + 1, y)?;
+    press_own(ui, instance, remote, "Check now", serde_json::json!({ "action": "reviews", "op": "check-now" }))?;
     let book = wait_book("a second check", 60, &|b| b.checks.last_ms > checked)?;
     anyhow::ensure!(book.requests.len() == 1, "one request: {:?}", book.requests);
     // Pause checks: the agent's setting.
