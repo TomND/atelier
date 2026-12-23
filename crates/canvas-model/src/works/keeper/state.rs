@@ -435,6 +435,8 @@ pub enum AskWhy {
     Keep,
     /// "This kind of work one lane down?"
     Offer,
+    /// "Did this happen as approved?" `of`: the approval and the run.
+    Place,
     /// A file that must stay as it is changed, and nobody knows who did it.
     File,
 }

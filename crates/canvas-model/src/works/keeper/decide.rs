@@ -148,6 +148,7 @@ impl<'a> Core<'a> {
         self.things();
         self.runs();
         self.answers();
+        self.places();
         self.lost_runs();
         self.things();
         self.storm();
@@ -416,7 +417,7 @@ impl<'a> Core<'a> {
                     run.phase = Phase::Ended(outcome);
                 }
             }
-            let old: Vec<String> = self.s.asked.iter().filter(|(_, a)| a.of == *item && !matches!(a.why, AskWhy::Keep | AskWhy::Offer | AskWhy::File)).map(|(key, _)| key.clone()).collect();
+            let old: Vec<String> = self.s.asked.iter().filter(|(_, a)| a.of == *item && !matches!(a.why, AskWhy::Keep | AskWhy::Offer | AskWhy::File | AskWhy::Place)).map(|(key, _)| key.clone()).collect();
             // The lost state had heard the answers from before the start. The
             // yes itself: only when it is still the same one.
             let of_yes = back.item.yes_id.rsplit_once('@').map(|(key, _)| key).unwrap_or_default();
@@ -803,7 +804,7 @@ impl<'a> Core<'a> {
             away.hints.insert(ask.id.clone(), rec.hint.clone());
             // The use that it has already, also when that was the last one.
             let run = away_run(&ask.id);
-            let has = standing.iter().find(|s| s.active(self.c.wall_ms) && Some(&s.action) == rec.hint.action.as_ref() && s.used.iter().any(|u| u.run == run));
+            let has = standing.iter().find(|s| s.active(self.c.wall_ms) && s.unsaid().is_none() && Some(&s.action) == rec.hint.action.as_ref() && s.used.iter().any(|u| u.run == run));
             if let Some(item) = self.item(&ask.new.todo)
                 && let Some(by) = self.approval(item, rec, &standing, has)
             {
@@ -1120,7 +1121,7 @@ impl<'a> Core<'a> {
         let over = self.s.acts.len().saturating_sub(MAX_ACTS);
         self.s.acts.drain(..over);
         // Nobody waits for the ask of a closed item.
-        let lost: Vec<String> = self.s.asked.iter().filter(|(key, a)| !matches!(a.why, AskWhy::Keep | AskWhy::Offer | AskWhy::File) && self.s.items.get(&a.of).is_none_or(|r| r.asked.as_ref() != Some(*key) && r.finished.as_ref() != Some(*key))).map(|(k, _)| k.clone()).collect();
+        let lost: Vec<String> = self.s.asked.iter().filter(|(key, a)| !matches!(a.why, AskWhy::Keep | AskWhy::Offer | AskWhy::File | AskWhy::Place) && self.s.items.get(&a.of).is_none_or(|r| r.asked.as_ref() != Some(*key) && r.finished.as_ref() != Some(*key))).map(|(k, _)| k.clone()).collect();
         for key in lost {
             self.take_question_back(key);
         }
@@ -1146,10 +1147,10 @@ impl<'a> Core<'a> {
     pub fn standing(&self) -> Vec<Standing> {
         let mut list = self.f.standing.clone();
         for effect in &self.s.outbox {
-            if let What::StandingLog(line) = &effect.what
-                && line.outcome.is_none()
-            {
-                let _ = reserve(&mut list, &line.approval, &line.item, &line.run, line.at_ms);
+            match &effect.what {
+                What::StandingLog(line) => super::standing::log(&mut list, line),
+                What::StandingEnd { id, why } => drop(super::standing::end(&mut list, id, why, self.c.wall_ms)),
+                _ => {}
             }
         }
         list

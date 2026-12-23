@@ -1148,7 +1148,7 @@ mod tests {
             Op::Answer { factory: factory.clone(), need: "q1".into(), rev: 1, choice: 0, note: String::new() },
             Op::Loop { factory: factory.clone(), id: "links".into(), act: LoopAct::Up },
             Op::Offer { factory: factory.clone(), kind: "spacing".into(), accept: true },
-            Op::Standing { factory: factory.clone(), id: "s1".into(), act: StandingAct::Grant { rev: 1, until_ms: 9 } },
+            Op::Standing { factory: factory.clone(), id: "s1".into(), act: StandingAct::Grant { rev: 1, until_ms: 9, per_day: 0 } },
             Op::Queue { factory: factory.clone(), todo: "PNT-1".into(), act: QueueAct::Exempt { on: true } },
             Op::TakeOver { factory: factory.clone(), handover: json!({}) },
             control("f", ControlAct::Resume),

@@ -379,7 +379,8 @@ pub fn meant(ask: &NewAsk, choice: Option<u8>) -> Option<u8> {
     let word = ask.choices.get(usize::from(choice?))?;
     Some(match word.as_str() {
         "Start it" | "Run it again" | "Start it anyway" | "Try again" => 0,
-        "Not now" | "Put aside" | LOOK_FIRST => 1,
+        AS_APPROVED => 0,
+        "Not now" | "Put aside" | LOOK_FIRST | NOT_AS_APPROVED => 1,
         "Cancel it" => 2,
         IS_DONE => 3,
         super::always::ALWAYS_WORD => super::always::ALWAYS,
@@ -389,6 +390,9 @@ pub fn meant(ask: &NewAsk, choice: Option<u8>) -> Option<u8> {
 
 /// A lost or interrupted run did it already.
 pub const IS_DONE: &str = "It is done";
+/// A run with a standing approval did not say where it acted.
+pub const AS_APPROVED: &str = "It was there";
+pub const NOT_AS_APPROVED: &str = "It was something else";
 /// The step waits until the person knows what that run did.
 pub const LOOK_FIRST: &str = "Look first";
 

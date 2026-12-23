@@ -8,7 +8,7 @@ use super::planner::PlanWhy;
 use super::queue::{ItemClass, NeedState};
 use super::sim::{Sim, good, push, sim};
 use super::spec::{AlertKind, GuardSpec};
-use super::state::{Act, Action, Engine, Outcome, Phase, Role, RunFact, Stop, What, Why};
+use super::state::{Act, Action, Engine, KeeperState, Outcome, Phase, Role, RunFact, Stop, What, Why};
 use super::talk::{Again, PlannedStep, Report, Word};
 use super::{DAY, HOUR, MIN, SECOND};
 
@@ -635,6 +635,116 @@ fn a_standing_approval_is_logged_before_the_run() {
     s.tick();
     assert!(s.standing_ended() && s.alerts().len() == 1);
     assert_eq!(s.facts.standing[0].used[0].outcome, Some(false));
+}
+
+/// A push with a standing approval that is done, and does not say where; and
+/// another step that wants the same push.
+fn place_unsaid() -> Sim {
+    let mut s = sim().no_planner().stage("release", 1).step("A").step("B").approve(push("origin", "main"));
+    s.auto = true;
+    for id in ["A", "B"] {
+        s.state.items.entry(id.into()).or_default().hint.action = Some(push("origin", "main"));
+    }
+    let run = s.start();
+    assert!(run.standing.is_some());
+    s.end(&run.id, Outcome::Good, Some(good()));
+    s.wait(10 * MIN);
+    s
+}
+
+#[test]
+fn a_place_that_is_not_said_asks_one_time_and_the_approval_stays() {
+    let mut s = place_unsaid();
+    assert_eq!((s.asks(), s.active().len()), (vec!["Did it push main to origin?".to_owned()], 0));
+    assert!(s.facts.standing[0].active(s.clock.wall_ms) && !s.standing_ended() && s.alerts().is_empty());
+    assert!(s.waits("B").contains("until you say where the run"), "{}", s.waits("B"));
+    let ask = s.facts.asks.list.last().unwrap().clone();
+    assert!(ask.new.reason.contains("does not say where") && ask.new.reason.contains("push main to origin"), "{}", ask.new.reason);
+    // A state that is lost or older knows it from the approval.
+    s.state = serde_json::from_value(serde_json::to_value(&s.state).unwrap()).unwrap();
+    s.answer(Some(0), "");
+    s.wait(MIN);
+    assert_eq!((s.asks().len(), s.active().len(), s.facts.standing[0].used[0].outcome), (0, 1, Some(true)), "the next one starts by itself");
+    let run = s.start();
+    assert!(run.standing.is_some() && run.item.as_deref() == Some("B"));
+    s.end(&run.id, Outcome::Good, Some(Report { hint: super::lanes::LaneHint { action: Some(push("origin", "main")), ..good().hint }, ..good() }));
+    s.wait(10 * MIN);
+    assert_eq!((s.asks().len(), s.facts.standing[0].ended_ms), (0, None), "it said where");
+}
+
+#[test]
+fn only_the_person_or_another_place_ends_the_approval() {
+    let mut s = place_unsaid();
+    // Words without a choice say nothing about the place.
+    s.answer(None, "all is well");
+    s.wait(MIN);
+    assert_eq!((s.asks().len(), s.active().len(), s.standing_ended()), (1, 0, false));
+    s.answer(Some(1), "");
+    s.wait(MIN);
+    assert!(s.standing_ended() && s.facts.standing[0].ended_why.contains("you said that the run"), "{:?}", s.facts.standing[0]);
+    assert_eq!(s.asks(), ["Start this? B"], "without an approval it asks");
+}
+
+#[test]
+fn an_answer_about_the_place_can_be_taken_back() {
+    let mut s = place_unsaid();
+    s.answer(Some(0), "");
+    let id = s.facts.asks.list.iter().find(|a| a.new.title.starts_with("Did it")).unwrap().id.clone();
+    s.wait(MIN);
+    s.facts.asks.reopen(&id, &crate::todos::Actor::human()).unwrap();
+    s.wait(MIN);
+    assert_eq!((s.asks(), s.facts.standing[0].unsaid().is_some()), (vec!["Did it push main to origin?".to_owned()], true));
+}
+
+#[test]
+fn a_lost_state_asks_about_the_place_again() {
+    let mut s = place_unsaid();
+    s.lose_all_but_files(KeeperState::default());
+    s.restart();
+    s.wait(MIN);
+    assert_eq!(s.asks().iter().filter(|ask| ask.starts_with("Did it push")).count(), 1, "{:?}", s.asks());
+    assert!(!s.active().iter().any(|id| s.state.runs[id].standing.is_some()));
+}
+
+/// Finished and checked work: what becomes of it, "closed" or "look".
+fn end_of(change: impl Fn(&mut Sim), maker: Option<bool>, checker: Option<bool>) -> &'static str {
+    let mut s = sim().no_planner().stage("build", 1).stage("check", 1).step("A");
+    s.facts.file.base.stages[1].checks = Some("build".into());
+    change(&mut s);
+    for visible in [maker, checker] {
+        let run = s.start();
+        s.end(&run.id, Outcome::Good, Some(Report { hint: super::lanes::LaneHint { visible, ..good().hint }, ..good() }));
+        s.tick();
+    }
+    s.wait(MIN);
+    assert!(s.asks().is_empty(), "{:?}", s.asks());
+    let of = |op: &crate::todos::TodoOp| match op {
+        crate::todos::TodoOp::Submit { .. } => Some("look"),
+        crate::todos::TodoOp::Done { .. } => Some("closed"),
+        _ => None,
+    };
+    s.effects.iter().filter_map(|(_, what)| if let What::Todo(ops) = what { ops.iter().find_map(of) } else { None }).next_back().expect("it is finished")
+}
+
+#[test]
+fn only_what_no_user_sees_closes_without_a_look() {
+    assert_eq!(end_of(|_| {}, Some(false), Some(false)), "closed");
+    for (maker, checker) in [(None, Some(false)), (Some(false), None), (Some(true), Some(false)), (Some(false), Some(true)), (None, None)] {
+        assert_eq!(end_of(|_| {}, maker, checker), "look", "{maker:?} {checker:?}");
+        // Also when the worker suggests that nobody looks.
+        assert_eq!(end_of(|s| s.state.items.entry("A".into()).or_default().suggested = Some(Lane::Do), maker, checker), "look");
+    }
+    // The worker wants a look; and the owner asked for exactly this.
+    assert_eq!(end_of(|s| s.state.items.entry("A".into()).or_default().suggested = Some(Lane::Show), Some(false), Some(false)), "look");
+    assert_eq!(end_of(|s| s.item("A").owner = true, Some(false), Some(false)), "look");
+    // The Planner made it for the owner's own work: nobody asked for it by name.
+    assert_eq!(end_of(|s| (s.item("A").owner, s.item("A").made_by) = (true, "r1:steps#1".into()), Some(false), Some(false)), "closed");
+    // The owner said that this kind of work needs no look.
+    let learned = |s: &mut Sim| {
+        s.state.items.entry("A".into()).or_default().hint.kind = "paint".into();
+        s.state.learned.kinds.insert("paint".into(), super::lanes::KindRec { lanes: vec![Lane::Do], ..Default::default() });
+    };
+    assert_eq!(end_of(learned, None, None), "closed");
 }
 
 #[test]

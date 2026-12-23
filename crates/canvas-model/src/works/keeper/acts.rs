@@ -165,6 +165,57 @@ impl Core<'_> {
         }
     }
 
+    /// A run with a standing approval is done and did not say where: a person
+    /// says it, and until then the approval starts nothing more. The mark is in
+    /// the approval itself, so a lost state asks again.
+    pub fn places(&mut self) {
+        let list = self.standing();
+        let now = self.c.wall_ms;
+        let open: Vec<(String, &super::standing::Standing, &super::standing::Use)> = list.iter().filter(|s| s.active(now)).flat_map(|s| s.used.iter().filter(|u| u.unsaid).map(move |u| (format!("{}|{}", s.id, u.run), s, u))).collect();
+        let old: Vec<String> = self.s.asked.iter().filter(|(_, a)| a.why == AskWhy::Place && !open.iter().any(|(of, ..)| *of == a.of)).map(|(key, _)| key.clone()).collect();
+        for key in old {
+            self.take_question_back(key);
+        }
+        for (of, it, used) in open {
+            if self.s.asked.values().any(|a| a.why == AskWhy::Place && a.of == of) {
+                continue;
+            }
+            let (words, title) = (super::cut(&it.action.words(), 300), self.item(&used.item).map_or_else(|| used.item.clone(), |i| super::cut(&i.title, 90)));
+            let new = NewAsk {
+                kind: AskKind::Decide,
+                title: format!("Did it {}?", super::cut(&words, 90)),
+                reason: format!("The run {} ({title}) is done with your standing approval, and its report does not say where it did it. Approved is only: {words}. Your approval stays, and starts nothing more until you answer. Something else ends it. Choose one of the answers: words alone do not say it.", used.run),
+                choices: vec![super::asks::NOT_AS_APPROVED.into(), super::asks::AS_APPROVED.into()],
+                no_answer: "The standing approval starts nothing more.".into(),
+                todo: used.item.clone(),
+                ..NewAsk::default()
+            };
+            self.ask(AskWhy::Place, &of, new);
+        }
+    }
+
+    /// Words without a choice, and a question that went away, say nothing: it
+    /// is asked again.
+    fn place_answer(&mut self, of: &str, choice: Option<u8>) {
+        match choice {
+            Some(0) => self.place(of, true, false),
+            Some(1) => {
+                let Some((approval, run)) = of.split_once('|') else { return };
+                self.effect(&format!("place:{of}:{}:end", self.s.seq), What::StandingEnd { id: approval.to_owned(), why: format!("you said that the run {run} did something else") });
+            }
+            _ => {}
+        }
+    }
+
+    /// Writes what is known now of the place of a run.
+    fn place(&mut self, of: &str, good: bool, unsaid: bool) {
+        let Some((approval, run)) = of.split_once('|') else { return };
+        let Some(it) = self.f.standing.iter().find(|s| s.id == approval) else { return };
+        let Some(used) = it.used.iter().find(|u| u.run == run) else { return };
+        let line = super::standing::LogLine { at_ms: self.c.wall_ms, approval: approval.to_owned(), item: used.item.clone(), run: run.to_owned(), action: it.action.clone(), place: it.action.place(), outcome: Some(good), unsaid };
+        self.effect(&format!("place:{of}:{}", self.s.seq), What::StandingLog(line));
+    }
+
     /// The Keeper's open questions that nothing waits for: another engine had
     /// the factory, or a person took an answer back. They are withdrawn.
     fn old_questions(&mut self) {
@@ -190,6 +241,12 @@ impl Core<'_> {
                 continue;
             }
             let known = self.s.heard.insert(ask.new.key.clone(), ask.rev).is_some();
+            if let Some(of) = ask.new.key.strip_prefix("ask:place:").and_then(|key| key.rsplit_once(':')) {
+                if known && !ask.withdrawn {
+                    self.place(of.0, false, true);
+                }
+                continue;
+            }
             if let Some(rec) = self.s.items.get_mut(&ask.new.todo) {
                 rec.yes = None;
             }
@@ -243,6 +300,7 @@ impl Core<'_> {
                     _ => {}
                 },
                 AskWhy::File => {}
+                AskWhy::Place => self.place_answer(&rec.of, choice.filter(|_| ask.answer.is_some())),
                 AskWhy::Offer => self.offer_answer(&rec.of, choice == Some(0) && ask.answer.is_some()),
                 _ if self.s.items.get(&rec.of).is_some_and(|r| r.asked.as_ref() == Some(&key)) => self.answer_item(&rec, choice, &text, &format!("{key}@{}", ask.rev), ask.answer.is_none()),
                 _ => {

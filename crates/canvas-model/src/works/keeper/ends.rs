@@ -10,7 +10,7 @@ use super::lanes::{LaneHint, is_act, settle, since_yes, stakes};
 use super::planner::{self, PlanWhy};
 use super::queue::{ItemRec, WorkItem};
 use super::spec::AlertKind;
-use super::standing::{LogLine, Standing, StandingAction, place_mismatch};
+use super::standing::{LogLine, Standing, StandingAction, Fits, fits};
 use super::state::{AskWhy, Failure, LoopDue, Outcome, Phase, Role, RunFact, RunRec, What, Why};
 use super::talk::{Again, Report, Word, accept_plan, accept_steps};
 use super::{HOUR, MIN, SECOND, loops, resources};
@@ -213,10 +213,10 @@ impl<'a> Core<'a> {
         let Some(approval) = &run.standing else { return };
         let Some(it) = self.f.standing.iter().find(|s| s.id == *approval) else { return };
         let good = *outcome == Outcome::Good && report.is_some_and(|r| r.result == Word::Done);
-        let wrong = place_mismatch(&it.action, good, report.and_then(|r| r.hint.action.as_ref()));
-        let line = LogLine { at_ms: self.c.wall_ms, approval: it.id.clone(), item: run.item.clone().unwrap_or_default(), run: id.to_owned(), action: it.action.clone(), place: it.action.place(), outcome: Some(good && wrong.is_none()) };
+        let fit = fits(&it.action, good, report.and_then(|r| r.hint.action.as_ref()));
+        let line = LogLine { at_ms: self.c.wall_ms, approval: it.id.clone(), item: run.item.clone().unwrap_or_default(), run: id.to_owned(), action: it.action.clone(), place: it.action.place(), outcome: Some(good && fit == Fits::Yes), unsaid: fit == Fits::Unsaid };
         self.effect(&format!("{id}:used"), What::StandingLog(line));
-        if let Some(why) = wrong {
+        if let Fits::No(why) = fit {
             self.alert(&format!("standing:{approval}"), AlertKind::Wrong, format!("a standing approval ended: {why}"));
             self.effect(&format!("{id}:standing-end"), What::StandingEnd { id: approval.clone(), why });
         }
@@ -448,6 +448,10 @@ impl<'a> Core<'a> {
         // A person's yes was for what was known then: `yes` holds what that was.
         let before = rec.hint.proof;
         rec.hint = join(&rec.hint, &report.hint);
+        if report.hint.visible.is_none() && !words_only {
+            // An earlier "no user sees it" was not about this work.
+            rec.hint.visible = rec.hint.visible.filter(|sees| *sees);
+        }
         rec.hint.proof = !report.proof.is_empty() || words_only && before;
         rec.suggested = report.lane.or(rec.suggested);
         rec.blocked = None;
@@ -623,7 +627,8 @@ impl<'a> Core<'a> {
             // check: nobody has to say it. What was said, and each limit, counts.
             looked.hint.undo.get_or_insert(true);
             looked.suggested.get_or_insert(Lane::Do);
-            checked.get_or_insert_default();
+            looked.hint.visible.get_or_insert(false);
+            checked.get_or_insert_default().visible.get_or_insert(false);
         }
         let for_round = facts.file.more.features_round && todo.wanted && !rec.seen.unknown && (rec.hint.new_feature || checker.is_some_and(|c| c.new_feature));
         if for_round {
@@ -658,6 +663,13 @@ impl<'a> Core<'a> {
         } else if !rec.changed.is_empty() {
             clear = false;
             why = format!("{why}, and this changed since your yes: {}", rec.changed);
+        }
+        // What a user sees, and what the owner asked for by name, waits for
+        // their look: here, or with the open request that it belongs to. Not
+        // when they said themselves that this kind of work needs none.
+        let by_name = !rec.programs && todo.owner && !todo.by_agent && todo.made_by.is_empty() && !in_request;
+        if lane == Lane::Do && (by_name || !super::lanes::unseen(&looked.hint, checked.as_ref())) && self.s.learned.lane(&looked.hint.kind) != Some(Lane::Do) && self.request_of(todo).is_none() {
+            lane = Lane::Show;
         }
         if happened {
             lane = Lane::Do;
@@ -1013,6 +1025,7 @@ fn join(a: &LaneHint, b: &LaneHint) -> LaneHint {
         rules: a.rules || b.rules,
         large: a.large || b.large,
         undo,
+        visible: if a.visible == Some(true) { a.visible } else { b.visible.or(a.visible) },
         restores: b.restores,
         proof: b.proof,
         action: if unknown { Some(StandingAction::Unknown) } else { b.action.clone().or_else(|| a.action.clone()) },

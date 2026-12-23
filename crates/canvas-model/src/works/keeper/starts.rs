@@ -685,8 +685,16 @@ impl Core<'_> {
             return Waits::Paused("a run of it that the state had lost still works".into());
         }
         // Its use can be in the log already, and be the last one of the day.
-        let logged = rec.logged.as_ref().and_then(|(by, ..)| standing.iter().find(|s| s.id == *by && s.active(self.c.wall_ms) && Some(&s.action) == rec.hint.action.as_ref()));
+        let logged = rec.logged.as_ref().and_then(|(by, ..)| standing.iter().find(|s| s.id == *by && s.active(self.c.wall_ms) && s.unsaid().is_none() && Some(&s.action) == rec.hint.action.as_ref()));
         let approval = self.approval(item, rec, standing, logged);
+        if approval.is_none() && standing.iter().any(|s| s.unsaid().is_some()) {
+            let said: Vec<Standing> = standing.iter().map(|s| Standing { used: s.used.iter().map(|u| super::standing::Use { unsaid: false, ..u.clone() }).collect(), ..s.clone() }).collect();
+            if let Some(by) = self.approval(item, rec, &said, None)
+                && let Some(run) = standing.iter().find(|s| s.id == by.id).and_then(Standing::unsaid)
+            {
+                return Waits::Paused(format!("its standing approval starts nothing more until you say where the run {} did its work", run.run));
+            }
+        }
         let limits: Vec<&str> = stakes(&[&rec.hint], &Default::default(), approval).into_iter().map(stake_words).collect();
         let words = limits.join(", and ");
         // Its approval permits another use, and the next run is told to look first.
@@ -767,6 +775,7 @@ impl Core<'_> {
         if !checker && rec.stage == self.acts_at(item) && !said_yes(item, rec) && hard_limit(&[&rec.hint], &Default::default(), None).is_some() {
             match &rec.logged {
                 Some((_, _, key)) if self.s.waits_for(key) => return false,
+                Some((by, ..)) if standing.iter().any(|s| s.id == *by && s.unsaid().is_some()) => return false,
                 Some((by, run, _)) if self.f.standing.iter().any(|s| s.id == *by && s.active(self.c.wall_ms)) => (id, approval) = (Some(run.clone()), Some(by.clone())),
                 old => {
                     if old.is_some()
