@@ -1892,3 +1892,22 @@ fn a_program_stage_uses_no_agent_and_no_budget() {
     s.tick();
     assert_eq!(s.waits("A"), "what its stage runs is not approved");
 }
+
+#[test]
+fn only_a_marked_watcher_runs_in_a_pause() {
+    let begin = |pause: fn(&mut Sim)| {
+        let mut s = sim().stage("build", 1).no_planner().step("A");
+        pause(&mut s);
+        for id in ["alive", "other"] {
+            s.add_loop(id, Some(HOUR));
+        }
+        s.loop_more("alive").during_pause = true;
+        s.wait(MIN);
+        s.active().iter().map(|id| s.state.runs[id].loop_id.clone().unwrap_or_default()).collect::<Vec<_>>()
+    };
+    assert_eq!(begin(|s| s.control(ControlAct::Pause)), ["alive"]);
+    assert_eq!(begin(|s| s.facts.stop = Stop::Pause), ["alive"]);
+    assert!(begin(|s| s.control(ControlAct::StopNow)).is_empty());
+    assert!(begin(|s| s.facts.stop = Stop::Now).is_empty());
+    assert!(begin(|s| s.state.emergency = true).is_empty());
+}

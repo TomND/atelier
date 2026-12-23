@@ -79,6 +79,7 @@ impl<'a> Core<'a> {
             && let Some(report) = report
         {
             self.answers_back(&run, report);
+            self.proposed(id, &run, report);
         }
         match run.role {
             Role::Probe => {}

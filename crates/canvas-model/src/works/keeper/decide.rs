@@ -382,6 +382,11 @@ impl<'a> Core<'a> {
         }
     }
 
+    /// A pause, and nothing harder than that.
+    pub fn only_paused(&self) -> bool {
+        !self.s.emergency && !matches!(self.s.engine, Engine::HandedOver { .. } | Engine::Stopped { .. }) && matches!(self.f.stop, Stop::Pause | Stop::No) && self.halted().is_some()
+    }
+
     /// Runs end too.
     pub fn ends_all(&self) -> Option<Why> {
         if self.s.emergency {

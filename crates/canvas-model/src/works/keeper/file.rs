@@ -985,7 +985,12 @@ fn read_loop(r: &mut Reader, block: &mut Block, id: String, base: &FactoryFile, 
     }
     r.end(run, "`run`");
     let after: Vec<String> = r.texts_at(block, "after").into_iter().filter(|(line, name)| r.exists(*line, "loop", name, loop_ids.iter())).map(|(_, n)| n).collect();
-    let extra = LoopMore { after, uses: uses(r, block, more), long: r.flag(block, "long"), care: r.flag(block, "care"), limit_ms: r.time(block, "run_limit").unwrap_or(LOOP_LIMIT_MS) };
+    let during = block.entries.iter().find(|(k, ..)| k == "during_pause").map_or(line, |(_, line, _)| *line);
+    let during_pause = r.flag(block, "during_pause");
+    if during_pause && (spec.kind != LoopKind::Watcher || matches!(spec.run, LoopRun::Agent { .. })) {
+        r.error(during, "`during_pause` is only for a loop with `kind: watcher` that runs a `program`: no agent works in a pause");
+    }
+    let extra = LoopMore { during_pause, after, uses: uses(r, block, more), long: r.flag(block, "long"), care: r.flag(block, "care"), limit_ms: r.time(block, "run_limit").unwrap_or(LOOP_LIMIT_MS) };
     (spec, extra)
 }
 
@@ -1222,6 +1227,16 @@ pub(crate) mod tests {
         assert!(wrong(&format!("loops:\n{}{}{}", one("a", ""), one("b", "a"), one("c", "a, b"))).is_empty());
         assert_eq!(wrong(&format!("loops:\n{}{}{}", one("a", ""), one("b", "c"), one("c", "b"))), [5]);
         assert_eq!(wrong(&format!("loops:\n{}", one("a", "a"))), [4]);
+    }
+
+    #[test]
+    fn only_a_program_that_watches_runs_in_a_pause() {
+        let one = |more: &str| parse(&format!("{AGENT}loops:\n  - {{ id: x, why: W, every: 1h, during_pause: true, {more} }}\n")).file.unwrap();
+        assert!(one("kind: watcher, run: { program: [x] }").more.loops["x"].during_pause);
+        for bad in ["kind: maker, run: { program: [x] }", "kind: watcher, run: { agent: w, prompt: p.md }"] {
+            let file = one(bad);
+            assert!(file.base.loops.is_empty() && file.base.broken_loops[0].why.contains("during_pause"), "{bad}");
+        }
     }
 
     #[test]

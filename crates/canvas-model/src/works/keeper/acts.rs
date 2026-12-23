@@ -279,6 +279,12 @@ impl Core<'_> {
         let id = asked.of.clone();
         let planner = self.file().planner_agent().is_some();
         // Its request, when the question said that the answer is for both.
+        let always = asked.why == AskWhy::Start && choice == Some(super::always::ALWAYS);
+        let choice = if always { Some(0) } else { choice };
+        if asked.why == AskWhy::Start && !withdrawn && choice.is_some() {
+            let action = self.s.items.get(&id).and_then(|r| r.hint.action.clone());
+            self.agreed(action.as_ref(), choice == Some(0));
+        }
         let request = (asked.why == AskWhy::Finished && choice == Some(0) && !withdrawn && asked.new.reason.contains(ONLY_END)).then(|| self.item(&id).and_then(|i| self.only_step(i))).flatten();
         let seq = self.s.seq;
         let Some(rec) = self.s.items.get_mut(&id) else { return };

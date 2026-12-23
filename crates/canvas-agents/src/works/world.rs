@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use canvas_model::todos::{Actor, ActorKind, Ctx, Level, NewTodo, TodoBook, TodoEvent, TodoOp, Via};
+use canvas_model::works::keeper::always::ALWAYS;
 use canvas_model::works::keeper::asks::{Asks, LIST_LINES};
 use canvas_model::works::keeper::budget::Sample;
 use canvas_model::works::keeper::checklist::{self, CheckLine};
@@ -479,9 +480,20 @@ impl World {
         match op {
             Op::Approve { fingerprint, .. } => self.approve(fingerprint, by, now_ms).map(|text| (text, None)),
             Op::Answer { need, rev, choice, note, .. } => {
-                let answer = self.asks.change(None, |asks| asks.answer(need, *rev, Some(*choice), note, by, now_ms))?.ok_or("nothing was changed")??;
+                let (answer, always) = self
+                    .asks
+                    .change(None, |asks| {
+                        let always = asks.get(need).and_then(|ask| ask.new.always.clone()).filter(|_| *choice == ALWAYS);
+                        asks.answer(need, *rev, Some(*choice), note, by, now_ms).map(|answer| (answer, always))
+                    })?
+                    .ok_or("nothing was changed")??;
                 self.outside.event("works.answer", serde_json::json!({ "factory": self.reg.key, "ask": need, "answer": answer }));
-                told("Answered.")
+                // After the answer: when this fails, it was a yes one time.
+                match always.map(|action| self.with_standing(|list| standing::always(list, action, by, now_ms)).and_then(|done| done)) {
+                    Some(Err(why)) => Err(format!("Answered with yes for this one time. The approval for always was not stored: {why}")),
+                    Some(Ok(id)) => Ok((format!("Answered. The standing approval {id} counts now; you can end it on the page."), None)),
+                    None => told("Answered."),
+                }
             }
             Op::AnswerLines { lines, .. } => self.answer_lines(lines, by, now_ms).map(|text| (text, None)),
             Op::Reopen { need, .. } => {
@@ -1100,7 +1112,7 @@ impl Hands for World {
         // Before anything of it is done: also before the line of a use is in its log.
         let taken = match &effect.what {
             What::Ask(_) | What::Withdraw(_) | What::Taken(_) | What::AnswerBack { .. } => self.asks.taken(once),
-            What::StandingLog(_) | What::StandingEnd { .. } => self.trust.taken(once),
+            What::StandingLog(_) | What::Propose { .. } | What::StandingEnd { .. } => self.trust.taken(once),
             // The todo book looks itself (`book.rs`); the others have no store.
             What::Todo(_) | What::Steps { .. } | What::TellSender { .. } | What::Alert { .. } | What::LoopEvent { .. } | What::Brief(_) => None,
         };
@@ -1127,6 +1139,7 @@ impl Hands for World {
             What::Taken(taken) => stored(self.asks.change(Some(once), |asks| asks.apply(taken, now)).map(drop)),
             What::AnswerBack { question, text } => stored(self.asks.change(Some(once), |asks| asks.answer_back(question, text, now)).map(drop)),
             What::StandingLog(line) => stored(self.log_use(once, line)),
+            What::Propose { action, why, by } => stored(self.standing(once, |list| standing::propose(list, action.clone(), vec![], why, &Actor::bot(by)))),
             What::StandingEnd { id, why } => stored(self.standing(once, |list| standing::end(list, id, why, now))),
             What::Alert { kind, text, .. } => {
                 self.alert(*kind, text);
@@ -1539,6 +1552,31 @@ mod tests {
         lock(&world.asks.kept).as_mut().unwrap().applied = vec!["s1:ask".into()];
         assert_eq!(world.apply(&ask("s1:ask", "Which red?")), Applied::Done);
         assert_eq!(world.asks.get().unwrap().list.len(), 2);
+    }
+
+    #[test]
+    fn always_grants_exactly_what_the_question_showed() {
+        let t = test("world-always");
+        let action = StandingAction::Push { remote: "origin".into(), branch: "main".into() };
+        let ask = |key: &str, always: Option<StandingAction>, by: &Actor| {
+            let choices = ["Start it", "Not now", "Cancel it", "Always"].map(str::to_owned).to_vec();
+            let new = NewAsk { key: key.into(), kind: canvas_model::works::AskKind::Approve, title: "Start this?".into(), choices, always, ..NewAsk::default() };
+            t.world.asks.change(None, |asks| asks.add(new, by, &t.clock)).unwrap().unwrap().unwrap()
+        };
+        let answer = |need: String, choice| t.world.op(&Op::Answer { factory: "paint-app-1".into(), need, rev: 1, choice, note: String::new() }, &Actor::human(), t.clock.wall_ms);
+        let list = || t.world.trust.get().unwrap().unwrap().standing;
+        let keeper = Actor::bot(KEEPER);
+        // Nothing is approved: the yes counts one time, and it says so.
+        let first = ask("ask:start:A:1", Some(action.clone()), &keeper);
+        assert!(answer(first.clone(), ALWAYS).unwrap_err().contains("one time"));
+        assert_eq!(t.world.asks.get().unwrap().get(&first).unwrap().answer.as_ref().unwrap().choice, Some(ALWAYS));
+        t.world.trust.change(None, |approval| *approval = Some(Approval::default())).unwrap();
+        // The others give none: a plain yes, and an ask of an agent.
+        answer(ask("ask:start:B:1", Some(action.clone()), &keeper), 0).unwrap();
+        answer(ask("mine", Some(action.clone()), &Actor::agent("s1", "")), ALWAYS).unwrap();
+        assert!(list().is_empty());
+        answer(ask("ask:start:C:1", Some(action.clone()), &keeper), ALWAYS).unwrap();
+        assert_eq!((list().len(), &list()[0].action, list()[0].active(t.clock.wall_ms)), (1, &action, true));
     }
 
     #[test]
