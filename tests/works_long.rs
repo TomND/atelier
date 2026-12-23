@@ -9,6 +9,7 @@
 //! the output says which of the two it is.
 
 mod factory_room;
+mod each_minute;
 mod new_rules;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -562,8 +563,10 @@ fn size(path: &Path) -> u64 {
 const REST: u64 = 24 * 1024;
 /// So much may a run folder have on average, in KB.
 const FOLDER: u64 = 48;
-/// What `keep` of the todo bot says here: the others have the usual 30 and 90 days.
-const BOT_KEEPS: (u64, u64) = (7, 14);
+/// What `keep` of each factory says, in days (good and failed runs).
+type Keeps = &'static [(&'static str, u64, u64)];
+/// The todo bot shows the cleaning; the others keep what is usual.
+const KEEPS: Keeps = &[("software", 30, 90), ("todo-bot", 7, 14), ("notes-digest", 30, 90)];
 /// So many finished runs of a factory always stay, whatever their age.
 const NEWEST: usize = 20;
 
@@ -574,16 +577,38 @@ type End = (u64, bool);
 /// says, and not much longer.
 #[derive(Default)]
 struct Folders {
+    keeps: Keeps,
+    /// The runs of program loops, by factory: true when it found nothing.
+    looks: BTreeMap<(&'static str, String), bool>,
     seen: BTreeMap<(&'static str, String), Option<End>>,
     gone: BTreeSet<(&'static str, String)>,
     /// So many starts at the end of each day.
     starts: BTreeMap<&'static str, Vec<usize>>,
+    quiet: BTreeMap<&'static str, Vec<usize>>,
 }
 
 impl Folders {
+    fn new(keeps: Keeps) -> Self {
+        Folders { keeps, ..Folders::default() }
+    }
+
+    /// Reads what the program loops wrote about their runs.
+    fn read_looks(&mut self, room: &Room) {
+        for line in std::fs::read_to_string(room.root.join("log").join("looks")).unwrap_or_default().lines() {
+            let [factory, run, word] = line.split(' ').collect::<Vec<_>>()[..] else { panic!("{line:?}") };
+            let (name, ..) = self.keeps.iter().find(|(name, ..)| room.key(name) == factory).unwrap();
+            self.looks.insert((name, run.to_owned()), word == "quiet");
+        }
+    }
+
+    fn is_quiet(&self, name: &'static str, id: &str) -> bool {
+        self.looks.get(&(name, id.to_owned())).is_some_and(|quiet| *quiet)
+    }
+
     /// No folder went too early, and none that the page still names.
     fn look(&mut self, room: &Room, window: &Window, now: u64) {
-        for name in ALL {
+        self.read_looks(room);
+        for (name, good, bad) in self.keeps.iter().copied() {
             let runs = dir(&room.instance.home, &room.key(name)).join("runs");
             let there: BTreeSet<String> = std::fs::read_dir(&runs).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
             for id in &there {
@@ -592,13 +617,13 @@ impl Folders {
                     *end = spawn::result_of(&runs.join(id)).map(|end| (end.at_ms, end.outcome == Outcome::Good && end.exit == Some(0) && end.flags.is_some_and(|flags| flags.is_empty())));
                 }
             }
-            let (good, bad) = if name == "todo-bot" { BOT_KEEPS } else { (30, 90) };
             for ((_, id), end) in self.seen.iter().filter(|((of, id), _)| *of == name && !there.contains(id)) {
                 if self.gone.insert((name, id.clone())) {
                     // Without an end only the times of its files count, and those are of the real clock.
                     let Some((at, well)) = *end else { continue };
-                    let days = if well { good } else { bad };
-                    assert!(now.saturating_sub(at) >= days * DAY, "{name}: the folder of {id} is gone after {} hours, and it stays {days} days (it ended well: {well})", now.saturating_sub(at) / HOUR);
+                    let quiet = well && self.is_quiet(name, id);
+                    let days = if quiet { 1 } else if well { good } else { bad };
+                    assert!(now.saturating_sub(at) >= days * DAY, "{name}: the folder of {id} is gone after {} hours, and it stays {days} days (it ended well: {well}, and found nothing: {quiet})", now.saturating_sub(at) / HOUR);
                 }
             }
             // What is open on the page, with its proof.
@@ -610,18 +635,19 @@ impl Folders {
     }
 
     /// At the end of a day: old folders are gone, and what is left has its limit.
-    fn evening(&mut self, room: &Room, now: u64, hard: bool, day: usize) {
+    /// `late`: so many days after its time a folder can still be there.
+    fn evening(&mut self, room: &Room, window: &Window, now: u64, late: u64) {
         let all = room.starts();
-        for name in ALL {
+        self.read_looks(room);
+        let looks = self.looks.clone();
+        self.look(room, window, now);
+        for (name, good, bad) in self.keeps.iter().copied() {
             let factory = dir(&room.instance.home, &room.key(name));
-            let mine: Vec<_> = all.iter().filter(|start| start.factory == room.key(name)).collect();
-            let unseen: Vec<_> = mine.iter().filter(|start| !self.seen.contains_key(&(name, start.run.clone()))).map(|start| &start.run).collect();
+            let looked: Vec<_> = looks.iter().filter(|((of, _), _)| *of == name).collect();
+            let mine: Vec<&String> = all.iter().filter(|start| start.factory == room.key(name)).map(|start| &start.run).chain(looked.iter().map(|((_, id), _)| id)).collect();
+            let unseen: Vec<_> = mine.iter().filter(|run| !self.seen.contains_key(&(name, (**run).clone()))).collect();
             assert!(unseen.is_empty(), "{name}: runs without a folder: {unseen:?}");
             let left: Vec<_> = self.seen.iter().filter(|((of, id), _)| *of == name && !self.gone.contains(&(name, id.clone()))).map(|((_, id), end)| (id, *end)).collect();
-            // A clean-up comes after an hour of work, and the computer works less than
-            // an hour on most days here. After the three days of sleep there is more to do.
-            let late = if hard && (9..=13).contains(&day) { 6 } else { 3 };
-            let (good, bad) = if name == "todo-bot" { BOT_KEEPS } else { (30, 90) };
             // The factory itself can still need a run, or say that it ended badly.
             let mut named = BTreeSet::new();
             let mut badly = BTreeSet::new();
@@ -631,24 +657,37 @@ impl Folders {
                 state.runs.clear();
                 named.extend(run_ids(&serde_json::to_string(&state).unwrap()));
             }
-            let old: Vec<_> = left.iter().filter(|(id, end)| end.is_some_and(|(at, well)| now.saturating_sub(at) > (if well && !badly.contains(*id) { good } else { bad } + late) * DAY)).map(|(id, _)| (*id).clone()).collect();
-            let mut newest: Vec<u64> = left.iter().filter_map(|(id, _)| id[1..].parse().ok()).collect();
-            newest.sort_unstable_by(|a, b| b.cmp(a));
-            // Some of them can have no end that this test knows.
-            newest.truncate(NEWEST + 5);
+            let old: Vec<_> = left.iter().filter(|(id, end)| end.is_some_and(|(at, well)| now.saturating_sub(at) > (if !well || badly.contains(*id) { bad } else if self.is_quiet(name, id) { 1 } else { good } + late) * DAY)).map(|(id, _)| (*id).clone()).collect();
+            // The newest of all, and the newest without the quiet ones.
+            let newest: BTreeSet<u64> = [false, true]
+                .into_iter()
+                .flat_map(|all| {
+                    let mut some: Vec<u64> = left.iter().filter(|(id, _)| all || !self.is_quiet(name, id)).filter_map(|(id, _)| id[1..].parse().ok()).collect();
+                    some.sort_unstable_by(|a, b| b.cmp(a));
+                    // Some of them can have no end that this test knows.
+                    some.truncate(NEWEST + 5);
+                    some
+                })
+                .collect();
             let (needed, old): (Vec<_>, Vec<_>) = old.into_iter().partition(|id| named.contains(id) || id[1..].parse().is_ok_and(|n| newest.contains(&n)));
             let unknown = left.iter().filter(|(_, end)| end.is_none()).count();
             let failed = left.iter().filter(|(id, end)| badly.contains(*id) || end.is_some_and(|(_, well)| !well)).count();
             let starts = self.starts.entry(name).or_default();
             starts.push(mine.len());
+            let quiet = self.quiet.entry(name).or_default();
+            quiet.push(looked.iter().filter(|(_, quiet)| **quiet).count());
+            let quiet_left = left.iter().filter(|(id, _)| self.looks.get(&(name, (*id).clone())).is_some_and(|quiet| *quiet)).count();
+            let quiet_most = quiet[quiet.len() - 1] - quiet.len().checked_sub(late as usize + 2).map_or(0, |day| quiet[day]) + needed.len() + NEWEST;
             let kb = size(&factory.join("runs")) / 1024;
             let rest = (size(&factory) / 1024).saturating_sub(kb);
             // The good runs of the days that `keep` names, and all others.
             let before = starts.len().checked_sub((good + late) as usize + 1).map_or(0, |day| starts[day]);
             let most = mine.len() - before + failed + unknown + needed.len();
-            println!("    {name}: {} run folders with {kb} KB (at most {most}; {failed} of runs that ended badly, {unknown} without an end, {} gone), all other files {rest} KB; old and still needed: {needed:?}", left.len(), self.gone.iter().filter(|(of, _)| *of == name).count());
+            println!("    {name}: {} run folders with {kb} KB (at most {most}; {failed} of runs that ended badly, {unknown} without an end, {} gone), {quiet_left} of runs that found nothing (at most {quiet_most}), all other files {rest} KB; old and still needed: {needed:?}", left.len(), self.gone.iter().filter(|(of, _)| *of == name).count());
             assert!(old.is_empty(), "{name}: these folders stay too long: {old:?}");
             assert!(left.len() <= most, "{name}: {} run folders", left.len());
+            // Those that began in this moment are not in the list of the looks.
+            assert!(quiet_left <= quiet_most + 50, "{name}: {quiet_left} folders of runs that found nothing");
             assert!(kb <= left.len() as u64 * FOLDER + 1024, "{name}: {} run folders have {kb} KB", left.len());
             assert!(rest < REST, "{name}: the other files have {rest} KB");
         }
@@ -729,6 +768,13 @@ fn each_new_rule() {
 #[ignore = "runs for a long time: it has a job of its own"]
 fn forty_five_days_in_one_process() {
     life(45, false);
+}
+
+/// Ten days of a factory whose programs look each minute.
+#[test]
+#[ignore = "runs for a long time: it has a job of its own"]
+fn ten_days_of_looks() {
+    each_minute::ten_days();
 }
 
 /// Looks ten times a second how much memory the service has: a burst between
@@ -828,10 +874,10 @@ fn life(days: usize, hard: bool) {
     // One factory shows the cleaning; the others keep what is usual.
     let file = room.folder("todo-bot").join(".canvas").join("factory.yaml");
     let text = std::fs::read_to_string(&file).unwrap();
-    std::fs::write(&file, format!("{text}\nkeep: {{ runs: {}d, failed: {}d }}\n", BOT_KEEPS.0, BOT_KEEPS.1)).unwrap();
+    std::fs::write(&file, format!("{text}\nkeep: {{ runs: {}d, failed: {}d }}\n", KEEPS[1].1, KEEPS[1].2)).unwrap();
     let mut time = room.time();
     let mut window = room.start(&[]);
-    let (mut folders, mut up) = (Folders::default(), Instant::now());
+    let (mut folders, mut up) = (Folders::new(KEEPS), Instant::now());
     let mut seen = Seen { home: room.instance.home.clone(), ..Seen::default() };
     seen.morning(0);
     // Some reports do not say everything.
@@ -910,7 +956,6 @@ fn life(days: usize, hard: bool) {
         while hard && days >= 9 && up.elapsed() < evening {
             work(&mut window, &mut seen);
         }
-        folders.look(&room, &window, time.now());
         let pid = service_of(&room);
         assert!(hard || pid == first, "the service started again");
         let usage = process::process_usage(Some(pid));
@@ -926,7 +971,9 @@ fn life(days: usize, hard: bool) {
         println!("day {day}: {} s, {} runs, memory {} MB (peak of the day {} MB), CPU {} s since its start, stores {stores:?} KB, todos, bus and reports {rest:?} KB, page {} KB, book {} KB, wrong {}", begin.elapsed().as_secs(), room.starts().len(), memory / MB, most / MB, usage.cpu_ms / 1000, window.largest.max(largest) / 1024, std::fs::metadata(room.instance.home.join("canvas-agents").join(CANVAS).join("todos").join("book.json")).map_or(0, |meta| meta.len() / 1024), seen.wrong.len());
         println!("    questions of the day: {:?}", seen.today.iter().map(|((factory, sort), ids)| format!("{factory}, {sort}: {}", ids.len())).collect::<Vec<_>>());
         println!("{}", holds(&room, &window));
-        folders.evening(&room, time.now(), hard, day);
+        // A clean-up comes after an hour of work, and the computer works less than
+        // an hour on most days of the long life. After three days of sleep there is more to do.
+        folders.evening(&room, &window, time.now(), if hard && (9..=13).contains(&day) { 6 } else { 3 });
         for name in ALL {
             let count: usize = seen.today.iter().filter(|((factory, sort), _)| factory == name && *sort != "to start").map(|(_, ids)| ids.len()).sum();
             assert!(count <= QUESTIONS, "{name} asked {count} questions on day {day}: {:?}", seen.today);

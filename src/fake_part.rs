@@ -52,6 +52,29 @@ pub fn play(log: &Path) -> Result<()> {
     append(&log.join("finished"), &format!("{factory} {}", run["id"].as_str().unwrap_or_default()))
 }
 
+/// A program that looks each minute, and mostly finds nothing: then it leaves
+/// no report. Of 100 runs one finds a step, and two fail. The log has a line for each.
+pub fn look(log: &Path) -> Result<()> {
+    let dir = crate::fake_worker::run_dir()?;
+    let run = dir.file_name().context("no run")?.to_string_lossy().into_owned();
+    let number: u64 = run[1..].parse()?;
+    let word = match number % 100 {
+        50 => "found",
+        25 | 75 => "failed",
+        _ => "quiet",
+    };
+    append(&log.join("looks"), &format!("{} {run} {word}", std::env::var(ENV_WORKS).unwrap_or_default()))?;
+    match word {
+        "found" => {
+            let title = format!("A small thing, number {number}");
+            std::fs::write(dir.join("report.json"), json!({ "result": "found", "line": title, "steps": [{ "title": title, "text": title, "kind": "work" }] }).to_string())?;
+        }
+        "failed" => anyhow::bail!("nobody can look now"),
+        _ => println!("nothing"),
+    }
+    Ok(())
+}
+
 /// The starts of a step so far, with this one.
 fn times(log: &Path, step: &str) -> Result<usize> {
     let starts = std::fs::read_to_string(log.join("starts.jsonl"))?;
@@ -128,6 +151,7 @@ fn make(step: &str, task: &Value, words: bool, lane: &str, times: usize) -> Resu
     if title.starts_with("Not now: ") && !words && times <= 4 {
         return Ok(json!({ "result": "deferred", "line": "The paint is not dry." }));
     }
+    ensure!(words || times > 1 || !title.starts_with("Breaks: "), "it does not work the first time");
     if title.starts_with("Again and again: ") && !words && times == 1 {
         for _ in 0..800 {
             println!("I look at the same file once more");

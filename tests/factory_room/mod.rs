@@ -135,6 +135,12 @@ impl Room {
         Room { root, instance, names: names.iter().map(|name| (*name).to_owned()).collect(), real: false }
     }
 
+    /// One more folder, before the service starts, with a copy of an example.
+    pub fn add(&mut self, name: &str, like: &str) {
+        copy(&example(like), &self.root.join(name));
+        self.names.push(name.to_owned());
+    }
+
     pub fn key(&self, name: &str) -> String {
         key(CANVAS, name)
     }
