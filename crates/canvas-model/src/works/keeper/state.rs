@@ -45,6 +45,19 @@ pub enum Phase {
 }
 
 data! {
+    /// A change of a todo that its book refused.
+    pub struct RefusedRec {
+        pub item: String,
+        pub why: String,
+        /// The item as it was then: when it changes, nothing waits.
+        pub of: String,
+        /// So often in a row, and when it may go out again (active time).
+        pub times: u32,
+        pub until: u64,
+    }
+}
+
+data! {
     /// Signs of life of a run; each number only grows.
     pub struct Beat {
         /// Bytes of output, and of what its agent program adds to the history
@@ -180,6 +193,9 @@ data! {
         /// Work that waits only for other waiting work: since when (active
         /// time), and the alert that told it.
         pub still: BTreeMap<String, (u64, String)>,
+        /// What the todo book did not take, by what it was for
+        /// ([`super::decide::subject`]): it is not sent again and again.
+        pub refused: BTreeMap<String, RefusedRec>,
         /// Effects that are not done yet, oldest first.
         pub outbox: Vec<Effect>,
         /// Planned steps that no item has yet, by `<effect key>#<n>`.
