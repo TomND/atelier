@@ -288,6 +288,11 @@ struct Live {
     broken: Option<String>,
 }
 
+/// What an alert says when its own text cannot be checked for secrets.
+const NO_TEXT: &str = "Something needs you: see Atelier. The text is not here, because the store of secrets cannot be read.";
+/// So long after its time limit nobody waits for the end of a run any more.
+const LIMIT_LATE_MS: u64 = 2 * 60_000;
+
 /// When, of which names, and what.
 type Hashed = (Instant, Vec<String>, BTreeMap<String, String>);
 
@@ -968,11 +973,15 @@ impl World {
         let specs: Vec<_> = lock(&self.file).more.alerts.iter().filter(|spec| spec.kinds.iter().any(|k| *k == kind || *k == AlertKind::All)).cloned().collect();
         for (n, mut spec) in specs.into_iter().enumerate() {
             let (slow, folder, dir, text, name) = (self.slow.clone(), self.folder.clone(), self.dir.clone(), text.to_owned(), self.reg.name.clone());
-            let what = format!("Alert {}", n + 1);
+            let (what, home) = (format!("Alert {}", n + 1), self.home.clone());
             let work = move || {
+                // Without the list of secrets nobody can say that the text has none.
+                let clean = super::secrets::redactor(&home);
                 let done = args::small_program(&folder, &dir, &spec.run.program).and_then(|program| {
                     spec.run.program = program;
-                    outward::alert(&spec, &folder, &name, kind, &text)
+                    let text = clean.as_ref().map_or_else(|_| NO_TEXT.to_owned(), |clean| clean.text(&text));
+                    outward::alert(&spec, &folder, &name, kind, &text)?;
+                    clean.map(drop)
                 });
                 let mut slow = lock(&slow);
                 match done {
@@ -1950,6 +1959,33 @@ mod tests {
         }
         assert!(factory.state().runs.is_empty() && !factory.state().approved);
         assert!(t.temp.join("home").join("works").join("paint-app-1").join("state.json").is_file());
+    }
+
+    #[test]
+    fn an_alert_program_gets_no_secret() {
+        let t = test("world-alert-secret");
+        let me = std::env::current_exe().unwrap().display().to_string();
+        let run = Program { program: [me.as_str(), "works::messages::tests::the_sender", "--exact", "--ignored", "--nocapture"].map(String::from).to_vec(), limit_ms: 60_000 };
+        lock(&t.world.file).more.alerts = vec![canvas_model::works::keeper::spec::AlertSpec { kinds: vec![AlertKind::All], run, repeat_ms: 0 }];
+        super::super::secrets::set(&t.temp.join("home"), "token", "blue-horse-77").unwrap();
+        let sent = |lines: usize| {
+            t.world.alert(AlertKind::Wrong, "the program said blue-horse-77 to me");
+            let end = Instant::now() + Duration::from_secs(60);
+            loop {
+                let text = std::fs::read_to_string(t.temp.join("Paint app").join("sent.txt")).unwrap_or_default();
+                if text.ends_with('\n') && text.lines().count() == lines {
+                    return text.lines().last().unwrap().to_owned();
+                }
+                assert!(Instant::now() < end, "nothing came: {:?}", lock(&t.world.slow).failed);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let text = sent(1);
+        assert!(text.contains("the program said") && !text.contains("blue-horse"), "{text}");
+        // Nobody can say what is a secret: then none of the words go out.
+        std::fs::write(t.temp.join("home").join("works").join("secrets.json"), "{").unwrap();
+        let text = sent(2);
+        assert!(text.contains("see Atelier") && !text.contains("the program said"), "{text}");
     }
 
     #[test]
