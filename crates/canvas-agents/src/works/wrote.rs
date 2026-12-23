@@ -89,7 +89,7 @@ pub(super) fn transcript(spec: &RunSpec) -> Option<PathBuf> {
 }
 
 /// The transcript of a Claude run, and those of the agents that it started.
-fn transcripts(spec: &RunSpec) -> Vec<PathBuf> {
+pub(super) fn transcripts(spec: &RunSpec) -> Vec<PathBuf> {
     let Some(path) = transcript(spec) else { return Vec::new() };
     let more = std::fs::read_dir(path.with_extension("").join("subagents")).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|e| e == "jsonl"));
     [path.clone()].into_iter().chain(more).collect()

@@ -77,8 +77,11 @@ impl Factory {
 
     fn spawn(&self, exe: &Path, worker: &Value, fault: &str) {
         let (copilot, worker) = (self.root.join("copilot").display().to_string(), worker.to_string());
+        let claude = self.root.join("claude").display().to_string();
         let (gh, prs) = (self.copy("gh").display().to_string(), self.root.join("prs").display().to_string());
-        let env = [("COPILOT_HOME", copilot.as_str()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_SELFTEST", "1"), ("ATELIER_FAKE_WORKER", worker.as_str()), ("ATELIER_GH", gh.as_str()), ("ATELIER_FAKE_PRS", prs.as_str()), (fault::ENV, fault)];
+        // A file that names only `claude` means the copy here.
+        let path = std::env::join_paths([self.root.join("bin")].into_iter().chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap().into_string().unwrap();
+        let env = [("PATH", path.as_str()), ("COPILOT_HOME", copilot.as_str()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_SELFTEST", "1"), ("ATELIER_FAKE_WORKER", worker.as_str()), ("ATELIER_GH", gh.as_str()), ("ATELIER_FAKE_PRS", prs.as_str()), ("CLAUDE_CONFIG_DIR", claude.as_str()), (fault::ENV, fault)];
         conn::spawn_service_exe(exe, &self.instance, &env).unwrap();
     }
 
@@ -431,6 +434,46 @@ fn a_missed_loop_runs_once_after_a_long_stop() {
     ran(2);
     t.stop(conn);
     assert_eq!(t.workers().len(), 2, "seven times were missed, and it runs once");
+}
+
+/// A worker that prints nothing for a longer time than its stage permits.
+fn silent(work: Value) -> Outcome {
+    let t = Factory::new("Paint app");
+    t.copy("claude");
+    // By its name: only then it has a conversation that Atelier knows.
+    std::fs::write(t.folder.join(".canvas").join("factory.yaml"), "name: Paint app\nagents:\n  builder: { program: claude }\nstages:\n  - { id: build, name: Build, agent: builder, limit: 1, quiet: 25s }\n").unwrap();
+    let mut worker = t.worker(0);
+    for (key, value) in work.as_object().unwrap() {
+        worker[key] = value.clone();
+    }
+    let conn = t.start(&worker, "");
+    t.fill(&conn, &["Paint the fence blue"]);
+    t.connect(&conn);
+    let end = Instant::now() + 3 * LIMIT;
+    loop {
+        let first = t.state().and_then(|state| state.runs.values().next().map(|run| run.phase.clone()));
+        if let Some(Phase::Ended(outcome)) = first {
+            t.stop(conn);
+            return outcome;
+        }
+        assert!(Instant::now() < end, "it does not end: {first:?}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[test]
+fn a_silent_worker_that_only_writes_its_history_works() {
+    assert_eq!(silent(json!({ "history_s": 45 })), Outcome::Good);
+}
+
+#[test]
+fn a_silent_worker_that_waits_for_its_busy_program_works() {
+    assert_eq!(silent(json!({ "child": { "pulse_s": 45 }, "sleep_ms": 45_000 })), Outcome::Good);
+}
+
+#[test]
+fn a_silent_worker_that_does_nothing_is_ended() {
+    assert_eq!(silent(json!({ "sleep_ms": 80_000 })), Outcome::NoProgress);
 }
 
 /// "Merge when the checks pass" in a group whose folder has no git: the makers

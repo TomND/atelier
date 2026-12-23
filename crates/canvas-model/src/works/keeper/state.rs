@@ -47,7 +47,8 @@ pub enum Phase {
 data! {
     /// Signs of life of a run; each number only grows.
     pub struct Beat {
-        /// Bytes of output.
+        /// Bytes of output, and of what its agent program adds to the history
+        /// of its conversation.
         pub bytes: u64,
         /// Processor time of its process tree.
         pub cpu_ms: u64,

@@ -22,6 +22,7 @@ use canvas_sys::spawn::CommandExt;
 
 use super::secrets::{self, NoSecret, Redactor};
 use super::calls::Calls;
+use super::written::Written;
 use super::spawn::{self, BeatFile, Claim, Hold, NO_CHECK, RunResult, RunSpec, TreeFile};
 use super::tree::{Proc, Tree};
 
@@ -382,6 +383,7 @@ struct Signs {
     helpers: Helpers,
     known: Vec<Proc>,
     calls: Option<Calls>,
+    written: Option<Written>,
 }
 
 impl Signs {
@@ -407,7 +409,7 @@ impl Signs {
             {
                 same = (times, line.to_owned());
             }
-            let beat = Beat { bytes: output.bytes.load(SeqCst), cpu_ms: tree.cpu_ms(), helpers: self.helpers.cpu_ms(dir), repeats: same.0, same: same.1 };
+            let beat = Beat { bytes: output.bytes.load(SeqCst) + self.written.as_mut().map_or(0, Written::grown), cpu_ms: tree.cpu_ms(), helpers: self.helpers.cpu_ms(dir), repeats: same.0, same: same.1 };
             let _ = spawn::swap(&dir.join(spawn::BEAT), &BeatFile { at_ms, clock, beat });
         }
     }
@@ -467,6 +469,7 @@ fn work(run: &Run, tree: &mut Tree, output: &Arc<Output>) -> Done {
     let names: Vec<(String, String)> = secrets.iter().map(|secret| (secret.name.clone(), secret.value.clone())).collect();
     let redactor = Redactor::new(&names);
     let calls = Calls::new(spec, redactor.clone());
+    let written = Written::new(spec);
     if stopped(dir) {
         return Done::early(Outcome::Stopped);
     }
@@ -488,7 +491,7 @@ fn work(run: &Run, tree: &mut Tree, output: &Arc<Output>) -> Done {
     if spec.priority == Priority::Low {
         process::set_priority(child.id(), process::Class::Background);
     }
-    let mut signs = Signs { calls: Some(calls), ..Signs::default() };
+    let mut signs = Signs { calls: Some(calls), written: Some(written), ..Signs::default() };
     let ending = wait(run, &mut child, spec.limit_ms, tree, &mut signs, output);
     if !matches!(ending, Ending::Exit(_)) {
         let _ = child.kill();

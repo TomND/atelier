@@ -1590,6 +1590,12 @@ stop` it does not.
   (`restart: 3`) it stays off and is under "Went wrong": pause and resume the
   factory to start it again. *Stop now*, the emergency stop, a disconnect, a
   handover and the loss of the approval end it. A restart of Atelier does not.
+- **Work that is silent**: a run that shows no sign of life for `quiet` (at a stage;
+  30 minutes is the standard) ends as "no progress". Signs are its output, what its
+  agent adds to the history of its conversation, and the processor time of all
+  programs that it started. A program outside the run is not seen, such as an editor
+  that was open before or a build on a server: where an agent waits for one, set
+  `quiet` longer than the longest wait (`quiet: 2h`).
 - **Work that repeats**: a run that makes the same call with the same result 12
   times in a row (also a cycle of 2 to 4 calls), and goes on with it for a minute,
   ends as "no progress" with that line, and its step is tried again.
