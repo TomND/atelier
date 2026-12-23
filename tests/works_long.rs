@@ -1076,9 +1076,10 @@ fn life(days: usize, hard: bool) {
     println!("peak of each day in MB: {:?}", peaks.iter().map(|bytes| bytes / MB).collect::<Vec<_>>());
     println!("lowest of each day in MB: {:?}", floors.iter().map(|bytes| bytes / MB).collect::<Vec<_>>());
     if days >= 40 && !hard {
+        // The lowest value: the memory at one moment depends on when the service gave some back.
         let mean = |days: &[u64]| days.iter().sum::<u64>() / days.len() as u64;
-        let (before, last) = (mean(&each[days - 20..days - 10]), mean(&each[days - 10..]));
-        println!("mean of the last 10 days {} KB, of the 10 before {} KB", last / 1024, before / 1024);
+        let (before, last) = (mean(&floors[days - 20..days - 10]), mean(&floors[days - 10..]));
+        println!("mean of the lowest memory of the last 10 days {} KB, of the 10 before {} KB", last / 1024, before / 1024);
         assert!(last <= before + 3 * MB, "the memory still grows: {} KB, and {} KB in the 10 days before", last / 1024, before / 1024);
     }
     assert!(seen.unknown.is_empty(), "went wrong, and nothing that the month did causes it: {:#?}", seen.unknown);
