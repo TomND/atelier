@@ -710,7 +710,7 @@ fn tasks_new_text_of_a_ticket() {
 #[test]
 fn tasks_chat_and_its_accounts() {
     use canvas_core::tasks::{ChatForm, Dialog, Seen, View};
-    use canvas_model::works::sources::{ChatOwner, ChatView, SourceState};
+    use canvas_model::works::sources::{ChatOwner, ChatView, SourceConfig, SourceState};
     let mut app = tasks_linked(View::Sources);
     let board = app.bus.todos.as_ref().unwrap().boards[0].id.clone();
     let source = &mut app.bus.sources.as_mut().unwrap()[0];
