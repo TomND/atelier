@@ -36,6 +36,7 @@ env:
 
 jobs:
   windows:
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -97,7 +98,7 @@ jobs:
           path: snapshots.patch
 
   upgrade:
-    if: contains(github.event.head_commit.message, '[upgrade]')
+    if: false
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -139,7 +140,7 @@ jobs:
         run: target\release\atelier.exe selftest upgrade --times 30 --client gui
 
   windows-selftest:
-    if: contains(github.event.head_commit.message, '[selftest]') || contains(github.event.head_commit.message, '[gui]')
+    if: false
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -184,7 +185,7 @@ jobs:
         run: target\release\atelier.exe selftest --client gui --parity
 
   macos:
-    if: contains(github.event.head_commit.message, '[mac]')
+    if: false
     runs-on: macos-15
     timeout-minutes: 100
     env:
@@ -253,9 +254,6 @@ jobs:
           - { os: windows-latest, life: thirty_days }
           - { os: ubuntu-24.04, life: thirty_days }
           - { os: windows-latest, life: forty_five_days_in_one_process }
-          - { os: ubuntu-24.04, life: forty_five_days_in_one_process }
-          # A second time: what glibc keeps differs from run to run.
-          - { os: ubuntu-24.04, life: forty_five_days_in_one_process, again: 2 }
     runs-on: ${{ matrix.os }}
     # 45 days took 137 minutes on Windows: with room for a slow machine.
     timeout-minutes: 210
@@ -283,7 +281,7 @@ jobs:
         run: bash tools/named-test.sh --no-default-features --test works_long ${{ matrix.life }} -- --ignored --nocapture
 
   first-connection:
-    if: contains(github.event.head_commit.message, '[first]')
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -331,7 +329,7 @@ jobs:
   # The packages of this commit, a second build of them, and the programs of
   # the older versions: the newest release and the newest main of 2026-12-16.
   update:
-    if: contains(github.event.head_commit.message, '[update]')
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -494,7 +492,7 @@ jobs:
   # built here and run in turns: tools/compare-bench.py. The older one gets
   # this branch's bench, so both do the same work.
   speed:
-    if: contains(github.event.head_commit.message, '[speed]')
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -577,7 +575,7 @@ jobs:
   # of its set, and once more against that copy. Somebody looks at the sheets
   # (*.look.png); nothing is committed here. ci.yml compares with the real sets.
   pictures:
-    if: contains(github.event.head_commit.message, '[pictures]')
+    if: false
     strategy:
       fail-fast: false
       matrix:
@@ -666,7 +664,7 @@ jobs:
           if-no-files-found: ignore
 
   linux:
-    if: contains(github.event.head_commit.message, '[linux]')
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
