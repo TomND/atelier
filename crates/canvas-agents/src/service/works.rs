@@ -430,12 +430,12 @@ impl Outside for Desk {
     }
 
     fn report(&self, id: &str, title: &str, text: &str, now_ms: u64) -> Result<(), String> {
-        let (home, key) = (&self.shared.instance.home, canvas_model::works::key(&self.canvas, &self.group));
+        let key = canvas_model::works::key(&self.canvas, &self.group);
         let report = answer_report(&key, id, title, text, now_ms)?;
-        if reports::items_dir(home).join(&report.id).exists() || reports::spool_dir(home).join(format!("{}.json", report.id)).exists() {
-            return Ok(());
-        }
-        reports::spool(home, &report).map(drop).map_err(|e| format!("{e:#}"))
+        // As the brief: not through the spool.
+        let done = lock(&self.shared.reports).publish_own(&report, &key, now_ms).map_err(|e| format!("{e:#}"))?;
+        super::inbox::tell(&self.shared, &done);
+        Ok(())
     }
 
     fn brief_words(&self, words: u32) -> Option<String> {
