@@ -10,31 +10,31 @@
     Feedback round            ▷3 │
  ✦  Needs you                 ◆1 │ WENT WRONG 1
     Goals                        │▎✗ The nightly check did not run                                          again in 2h
- ◈  Queue                  Ⅱ1000 │
-    Loops                     ✗1 │ LAST START AND REPAIRS                    │ BUDGET
- ⇄  Rules & skills   ╭─ Disconnect Paint app? ────────────────────────────────────────────────────╮
-    Outbox           │                                                                            │, 5 % kept for you
- ≡ ▎Health           │  What ends: nothing starts here by itself any more, and its loops do not   │f claude]
-                     │  run.                                                                      │
+ ◈  Queue           1000 on hold │
+    Loops            ╭─ Disconnect Paint app? ────────────────────────────────────────────────────╮
+ ⇄  Rules & skills   │                                                                            │
+    Outbox           │  What ends: nothing starts here by itself any more, and its loops do not   │, 5 % kept for you
+ ≡ ▎Health           │  run.                                                                      │f claude]
+                     │                                                                            │
  ✉  MADE FROM        │  What stays: the todos, the notes, the history, and the file               │
      factory.yaml    │  factory.yaml.                                                             │         120 GB free
-                     │  To connect it again: open this group here and approve its file (◇ in the  │
-                     │  list on the left).                                                        │olds new work
                      │                                                                            │
+                     │  To connect it again: open this group here and approve its file (◇ in the  │olds new work
+                     │  list on the left).                                                        │
+                     │                                                                            │E
                      │                                                                            │
-                     │   Disconnect    Cancel                                                     │
-                     ╰────────────────────────────────────────────────────────────────────────────╯m, 48m more
-                                 │                                           │   [Give it back]
-                                 │                                           │ ○ The printer                       free
-                                 │                                           │   [Take it for yourself]
-                                 │                                           │
-                                 │                                           │ FROM ANOTHER ENGINE
-                                 │                                           │ Did another engine run this factory? Its
-                                 │                                           │ handover file says what it did.
-                                 │                                           │ [Take over]
-                                 │                                           │
+                     │   Disconnect    Cancel                                                     │m, 48m left
+                     ╰────────────────────────────────────────────────────────────────────────────╯
+                                 │ This page follows the file                │ ○ The printer                       free
+                                 │ .canvas/factory.yaml of the group.        │   [Take it for yourself]
+                                 │ [Disconnect this factory]                 │
                                  │                                           │ YOU WORK ALONG
-                                 │                                           │ for 25m more: long work waits
-                                 │─ ▼ below: CONNECTION ────────────────────────────────────────────────────────────────
+                                 │                                           │ Long work waits for 25m more.
+                                 │                                           │ [I am away: end this now]
+                                 │
+                                 │
+                                 │
+                                 │
+                                 │──────────────────────────────────────────────────────────────────────────────────────
                                  │ / Tell the factory: a task, a question or a rule                 Do it now ▾  [Send]
  N next that needs you · 1-4 answer · / tell the factory · V view · Alt+, back · Alt+. forward · ? help

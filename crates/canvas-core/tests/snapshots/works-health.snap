@@ -10,7 +10,7 @@
     Feedback round            ▷3 │
  ✦  Needs you                 ◆1 │ WENT WRONG 1
     Goals                        │▎✗ The nightly check did not run                                          again in 2h
- ◈  Queue                     Ⅱ4 │
+ ◈  Queue              4 on hold │
     Loops                     ✗1 │ LAST START AND REPAIRS                    │ BUDGET
  ⇄  Rules & skills               │ ✓ A worker stopped: continued     2h ago  │ claude · normal
     Outbox                       │ ✓ Usage limit: waited 22m         6h ago  │ ▇▇▇▇▇▇░░░░ 55 % used, 5 % kept for you
@@ -21,20 +21,20 @@
                                  │   The test "dark grid" fails.             │ ! memory
                                  │                                           │   3 of 4 GB free · holds new work
                                  │ RUNNING NOW 3                             │
-                                 │ ▶ The dark theme hides the grid           │ FROM ANOTHER ENGINE
-                                 │   Build · 9m                              │ Did another engine run this factory? Its
-                                 │ ▶ The color picker closes too early       │ handover file says what it did.
-                                 │   Check · 12m                             │ [Take over]
+                                 │ ▶ The dark theme hides the grid           │
+                                 │   Build · 9m                              │
+                                 │ ▶ The color picker closes too early       │
+                                 │   Check · 12m                             │
                                  │ ▶ Broken links                Check · 2m  │
-                                 │                                           │ CONNECTION
-                                 │                                           │ This page follows the file
-                                 │                                           │ .canvas/factory.yaml of the group.
-                                 │                                           │ [Disconnect this factory]
-                                 │
-                                 │
-                                 │
-                                 │
-                                 │
+                                 │                                           │
+                                 │ CONNECTION                                │
+                                 │ Did another engine run this factory       │
+                                 │ before?                                   │
+                                 │ [Take over]                               │
+                                 │                                           │
+                                 │ This page follows the file                │
+                                 │ .canvas/factory.yaml of the group.        │
+                                 │ [Disconnect this factory]                 │
                                  │──────────────────────────────────────────────────────────────────────────────────────
                                  │ / Tell the factory: a task, a question or a rule                 Do it now ▾  [Send]
  N next that needs you · 1-4 answer · / tell the factory · V view · Alt+, back · Alt+. forward · ? help

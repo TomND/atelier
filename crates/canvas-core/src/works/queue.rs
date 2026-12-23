@@ -198,6 +198,8 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         let why = if one.why.trim().is_empty() { "No reason given".to_owned() } else { one.why.clone() };
         let label = if ids.len() == 1 { "Release it".to_owned() } else { format!("Release these {}", ids.len()) };
         rows.item(Item { id: name(one), glyph: HELD, text: why, right, buttons: vec![ask(label, Bulk::Release, Some(name(one)))], ..Item::default() });
+        // The last one has its own line, not "and 1 more".
+        let most = if ids.len() == most + 1 { most + 1 } else { most };
         for id in ids.iter().take(most) {
             let number = (book.title(id) != *id).then(|| (*id).to_owned());
             let right = [number, book.goal(id).map(|goal| clean(&goal.title))].into_iter().flatten().collect::<Vec<_>>().join(" · ");

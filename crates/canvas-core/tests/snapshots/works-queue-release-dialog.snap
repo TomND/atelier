@@ -4,34 +4,34 @@
     ○ Todo bot                   │
  ◷  ▶ Weekly digest              │ ON HOLD 1000
     + Add a factory              │ [Release all 1000]
- ⧉                               │ Ⅱ From the old list                                     980 todos · on hold · by you
-    THIS FACTORY                 │   [Release these 980]
- ⌁  Overview                     │ Ⅱ PA-100
-    Feedback round            ▷3 │ Ⅱ PA-101
- ✦  Needs you                 ◆1 │ Ⅱ PA-102
-    Goals                        │ Ⅱ PA-103
- ◈ ▎Queue            ╭─ Release 1000 todos? ──────────────────────────────────────────────────────╮
+ ⧉                               │
+    THIS FACTORY                 │ Ⅱ From the old list                                               980 todos · by you
+ ⌁  Overview                     │   [Release these 980]
+    Feedback round            ▷3 │   · PA-100
+ ✦  Needs you                 ◆1 │   · PA-101
+    Goals                        │   · PA-102
+ ◈ ▎Queue           1╭─ Release 1000 todos? ──────────────────────────────────────────────────────╮
     Loops            │                                                                            │
- ⇄  Rules & skills   │  1000 todos can start again.                                               │
-    Outbox           │  They do not start all at once. Each one waits for a free place and for    │Keeper · for 3h more
+ ⇄  Rules & skills   │  1000 todos can start again.                                               │Keeper · for 3h more
+    Outbox           │  They do not start all at once. Each one waits for a free place and for    │
  ≡  Health           │  the budget, and it asks you first where it must.                          │
                      │                                                                            │
- ✉  MADE FROM        │  PA-100                                                                    │
-     factory.yaml    │  PA-101                                                                    │· put aside · by you
+ ✉  MADE FROM        │  PA-100                                                                    │s · put aside by you
+     factory.yaml    │  PA-101                                                                    │
                      │  PA-102                                                                    │
                      │  and 997 more                                                              │
                      │                                                                            │
                      │  They go out in 2 parts, with at most 500 in each.                         │
                      │                                                                            │
                      │                                                                            │
-                     │   Release    Cancel                                                        │
-                     ╰────────────────────────────────────────────────────────────────────────────╯
-                                 │ WAITING, IN THIS ORDER 3
-                                 │ ⋯ 1. Export to SVG                                                   needs an answer
-                                 │▎⋯ 2. Zoom with the wheel                                               Check is full
+                     │   Release    Cancel                                                        │     needs an answer
+                     ╰────────────────────────────────────────────────────────────────────────────╯       Check is full
                                  │▎  [To the front] [To the back] [Hold] [Open the todo]
                                  │ ⋯ 3. Faster start: measure                                             Check is full
                                  │ Select a todo to move it or to hold it.
+                                 │
+                                 │
+                                 │
                                  │
                                  │
                                  │
