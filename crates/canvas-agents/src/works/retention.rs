@@ -828,6 +828,8 @@ mod tests {
         for (from, to) in [(r#","plain_loop":true"#, ""), ("true,\"at_ms\"", "false,\"at_ms\""), ("\"loop\"", "\"maker\""), ("\"exit\":0", "\"exit\":3"), ("\"flags\":[]", "\"flags\":[\"x\"]"), ("\"flags\":[],", ""), ("\"good\"", "{\"failed\":\"x\"}"), ("\"v\":1", "\"v\":2")] {
             let result = PLAIN.replace(from, to);
             assert!(result != PLAIN && !quiet(&result, None), "{result}");
+            // Also alone: the state can still say that the run was good.
+            assert!(!spawn::led_to_nothing(&first), "{result}");
         }
         assert!(quiet(PLAIN, None));
         assert!(!folders(&temp, &BTreeSet::from(["r1".to_owned()])).unwrap()[0].quiet);
@@ -880,6 +882,8 @@ mod tests {
             assert_eq!(pass.more.load(Ordering::Acquire), more, "{left:?}");
         }
         assert_eq!(left, [20, 0, 0]);
+        // 100 loops of a minute, and no longer pass than a minute on a slow disk.
+        assert!(QUIET_LIMIT as u64 >= 100 * SOON / MIN && QUIET_LIMIT <= 1_000);
     }
 
     /// `cargo test --release -p canvas-agents --lib -- --ignored --nocapture ten_thousand`

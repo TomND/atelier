@@ -157,7 +157,8 @@ impl Room {
         let (copilot, claude) = (text(self.root.join("copilot")), text(self.root.join("bin").join(format!("claude{}", std::env::consts::EXE_SUFFIX))));
         if self.real {
             let none = text(self.root.join("bin").join("none"));
-            let env = [("COPILOT_HOME", copilot.as_str()), ("ATELIER_SELFTEST", "1"), ("ATELIER_SCHEDULER", "none"), ("ATELIER_COPILOT", &none), ("ATELIER_OPENCODE", &none), ("ATELIER_GH", &none), ("ATELIER_AZ", &none)];
+            let mut env = vec![("COPILOT_HOME", copilot.as_str()), ("ATELIER_SELFTEST", "1"), ("ATELIER_SCHEDULER", "none"), ("ATELIER_COPILOT", &none), ("ATELIER_OPENCODE", &none), ("ATELIER_GH", &none), ("ATELIER_AZ", &none)];
+            env.extend(more);
             conn::spawn_service_exe(Path::new(EXE), &self.instance, &env).unwrap();
             return self.window();
         }

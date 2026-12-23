@@ -594,7 +594,9 @@ fn a_dead_run_with_a_damaged_order_names_what_is_left() {
     let dir = t.prepare_with(family(&t), |spec| spec.never_stop = vec!["nothing".into()]);
     t.start(&dir);
     let family = [t.process("agent.txt"), t.process("child.txt")];
-    std::thread::sleep(Duration::from_millis(2_300));
+    // The runner writes down whom it saw; a slow computer needs longer for that.
+    let seen = || std::fs::read(dir.join("tree.json")).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok());
+    t.until("the family in the list", || seen().filter(|tree| family.iter().all(|one| tree["processes"].as_array().is_some_and(|all| all.iter().any(|p| p["pid"] == one.pid)))));
     let claim = t.claim(&dir);
     std::fs::write(dir.join("run.json"), "").unwrap();
     assert!(process::kill_if(claim.pid, &claim.identity));
@@ -656,7 +658,10 @@ fn stop_among(count: u64) {
     let last = t.until("the end of all 30", || agents.iter().all(|agent| !agent.runs()).then(|| begin.elapsed()));
     let (report, all) = stop.join().unwrap();
     println!("30 runs that work are stopped after {} ms among {count} others; the report came after {} ms", last.as_millis(), all.as_millis());
-    std::fs::remove_dir(&broken).unwrap();
+    // The end of the test looks at each folder that is left.
+    for n in 100..100 + count {
+        let _ = std::fs::remove_dir_all(t.runs.join(format!("r{n}")));
+    }
     assert_eq!(report.stopped, 30, "{report}");
     assert!(report.failed.len() == 1 && report.failed[0].contains("Run r100 of paint-app-1"), "{report}");
 }
