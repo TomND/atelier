@@ -251,6 +251,14 @@ jobs:
         include:
           - { os: ubuntu-24.04, life: each_new_rule }
           - { os: windows-latest, life: each_new_rule }
+          - { os: ubuntu-24.04, life: each_new_rule, off: "checklist" }
+          - { os: ubuntu-24.04, life: each_new_rule, off: "fast" }
+          - { os: ubuntu-24.04, life: each_new_rule, off: "commands" }
+          - { os: ubuntu-24.04, life: each_new_rule, off: "limits.put_back" }
+          - { os: ubuntu-24.04, life: each_new_rule, off: "features: round" }
+          - { os: ubuntu-24.04, life: each_new_rule, off: "mix" }
+          - { os: ubuntu-24.04, life: each_new_rule, off: "limits.waiting_checks" }
+          - { os: ubuntu-24.04, life: each_new_rule, off: "during_pause" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     steps:
@@ -271,6 +279,7 @@ jobs:
           ATELIER_SECRETS: file
           CARGO_PROFILE_DEV_OPT_LEVEL: "1"
           # Empty: all days.
+          RULE_OFF: ${{ matrix.off }}
           LONG_DAYS: ${{ !contains(github.event.head_commit.message, '[month]') && '1' || '' }}
           RUST_BACKTRACE: "1"
         run: cargo test --no-default-features --test works_long ${{ matrix.life }} -- --ignored --nocapture

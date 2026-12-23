@@ -46,6 +46,25 @@ pub fn all() {
     let file = folder.join(".canvas").join("factory.yaml");
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains("outside: [dev-server]"));
+    let off = std::env::var("RULE_OFF").unwrap_or_default();
+    let mut text = text.replace("\r\n", "\n");
+    let block = |from: &str, to: &str| { let a = text.find(from).unwrap(); let b = a + text[a..].find(to).unwrap(); text[a..b].to_owned() };
+    let gone = match off.as_str() {
+        "" => String::new(),
+        "checklist" => block("checklist: ", "\n"),
+        "fast" => block("fast: ", "\nchecklist"),
+        "commands" => block("commands: ", "    uses:"),
+        "limits.put_back" => block("put_back: ", "\n"),
+        "features: round" => block("features: round", "\n"),
+        "mix" => block("mix: {", "\n"),
+        "limits.waiting_checks" => block("waiting_checks: ", "\n"),
+        "during_pause" => block("during_pause: ", "\n"),
+        _ => panic!("{off}"),
+    };
+    if !off.is_empty() {
+        println!("    WITHOUT {gone:?}");
+        text = text.replace(&gone, if off == "commands" { "agent: worker\n    prompt: .canvas/prompts/build.md\n" } else { "" });
+    }
     std::fs::write(&file, text.replace("outside: [dev-server]", &format!("outside: [{SERVER}]"))).unwrap();
     let time = room.time();
     let mut window = room.start(&[]);
@@ -62,6 +81,9 @@ pub fn all() {
         ("during_pause", Rules::one_loop_looks_in_a_pause),
     ];
     for (rule, event) in events {
+        if !off.is_empty() && off != rule {
+            continue;
+        }
         let begin = Instant::now();
         // Another hour of the limit of starts.
         rules.time.sleep(2 * HOUR);
