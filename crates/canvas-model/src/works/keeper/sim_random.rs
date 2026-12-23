@@ -1306,10 +1306,21 @@ impl World {
         for (id, run) in &new {
             assert!(run.agent.is_empty() || file.base.agents.contains_key(&run.agent), "{id} starts an agent that is not approved");
         }
-        // A line in the log before each use of a standing approval.
+        // A line in the log before each use of a standing approval. What was
+        // decided of the approvals until now counts: it is saved before the start.
+        let mut decided = facts.standing.clone();
+        for effect in &state.outbox {
+            match &effect.what {
+                What::StandingLog(line) => super::standing::log(&mut decided, line),
+                What::StandingEnd { id, why } => drop(super::standing::end(&mut decided, id, why, self.s.clock.wall_ms)),
+                _ => {}
+            }
+        }
         for (id, run) in &new {
             if run.standing.is_some() {
-                assert!(facts.standing.iter().all(|s| Some(&s.id) != run.standing.as_ref() || s.unsaid().is_none()), "{id} starts with an approval that waits for the person: {:?} {:?}", run.item, facts.standing);
+                let of = decided.iter().find(|s| Some(&s.id) == run.standing.as_ref());
+                assert!(of.is_some_and(|s| s.unsaid().is_none()), "{id} starts with an approval that waits for the person: {:?} {of:?}", run.item);
+                assert!(of.is_some_and(|s| s.active(self.s.clock.wall_ms)), "{id} starts with an approval that ended: {:?} {of:?}", run.item);
                 assert!(facts.standing.iter().any(|s| s.used.iter().any(|u| u.run == **id)), "{id} uses an approval without a line in the log");
             }
         }
