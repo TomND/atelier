@@ -1104,6 +1104,11 @@ mod tests {
         let state = KeeperState { next_run: 9, runs, ..KeeperState::default() };
         let known: Vec<&str> = ["r6", "r7", "r8", "r9", "r10"].into_iter().filter(|id| knows_the_end(&state, id)).collect();
         assert_eq!(known, ["r6", "r8"]);
+        // A run that a lost state had: the state that goes on is past its
+        // number, and names it at the step, so its folder stays.
+        let rec = canvas_model::works::keeper::queue::ItemRec { ran: Some("r6".into()), ..Default::default() };
+        let state = KeeperState { items: [("A".to_owned(), rec)].into(), ..state };
+        assert!(knows_the_end(&state, "r6") && named_runs(&state, &[], &[], &[]).unwrap().contains("r6"));
     }
 
     #[test]

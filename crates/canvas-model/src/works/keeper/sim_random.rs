@@ -729,9 +729,10 @@ impl World {
             }
             self.s.facts.runs.insert(id, if was.is_none() { RunFact::Void } else if own.chance(50) { RunFact::Dead } else { RunFact::Result(Outcome::Good, Some(good()), vec![]) });
         }
-        self.s.facts.lost_runs.clear();
+        let first = older.next_run;
         self.s.lose(older);
-        for item in self.s.facts.lost_runs.values().filter_map(|lost| lost.item.clone()) {
+        // Also those of a loss before, when this older state does not know them.
+        for item in self.s.facts.lost_runs.iter().filter(|(id, _)| KeeperState::run_number(id) >= first).filter_map(|(_, lost)| lost.item.clone()) {
             self.yes.retain(|(of, _)| *of != item);
             self.used_up.insert(item);
         }
