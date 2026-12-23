@@ -527,6 +527,7 @@ impl Seen<'_> {
     fn failed(&self) -> Vec<RunView> {
         let recent = self.clock.wall_ms.saturating_sub(DAY);
         let mut runs: Vec<RunView> = self.state.runs.iter().filter(|(_, run)| run.started_ms >= recent).filter_map(|(id, run)| match &run.phase {
+            Phase::Ended(Outcome::NoProgress) => Some(self.run(id, run, format!("{}.", canvas_model::works::calm::capital(&run.no_progress())))),
             Phase::Ended(outcome) => failure(outcome).map(|error| self.run(id, run, error)),
             _ => None,
         }).collect();

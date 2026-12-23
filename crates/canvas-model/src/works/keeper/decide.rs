@@ -87,6 +87,9 @@ fn held_by(items: &[WorkItem], id: &str) -> usize {
 }
 
 /// The work of one decision.
+/// So long a run does the same before it is ended.
+const SAME_MS: u64 = MIN;
+
 /// What is another thing `now`, also when nobody could name it before.
 fn first_known(before: &super::lanes::Thing, now: &super::lanes::Thing) -> Option<String> {
     if before.known() || !now.known() {
@@ -151,6 +154,9 @@ impl<'a> Core<'a> {
         self.lost_runs();
         self.things();
         self.storm();
+        for (id, why) in &self.f.helpers {
+            self.alert(&format!("helper:{id}"), AlertKind::Wrong, why.clone());
+        }
         self.guards();
         self.resources();
         self.budgets();
@@ -632,8 +638,18 @@ impl<'a> Core<'a> {
 
     fn beat(&mut self, id: &str, beat: &Beat) {
         self.ran(id);
-        let now = self.now;
+        let (now, facts) = (self.now, self.f);
         let Some(run) = self.s.runs.get_mut(id) else { return };
+        let limit = if matches!(run.role, Role::Maker | Role::Checker) { facts.file.repeat_limit(&run.stage) } else { 0 };
+        let first = run.same_since.take().filter(|(times, _)| *times <= beat.repeats);
+        if limit > 0 && beat.repeats >= limit {
+            let (times, since) = *run.same_since.insert(first.unwrap_or((beat.repeats, now)));
+            // Not for many equal lines at once: it goes on with it.
+            if beat.repeats > times && now.saturating_sub(since) >= SAME_MS && run.kill.is_none() {
+                (run.kill, run.kill_active) = (Some(Why::NoProgress), now);
+                run.same = super::cut(if beat.same.is_empty() { "…" } else { &beat.same }, 150);
+            }
+        }
         // Small steps add up: the last counted beat stays until then.
         if beat.bytes > run.beat.bytes || beat.cpu_ms >= run.beat.cpu_ms + CPU_MS || beat.helpers >= run.beat.helpers + CPU_MS {
             (run.beat, run.beat_active_ms) = (beat.clone(), now);

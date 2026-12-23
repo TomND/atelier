@@ -1364,9 +1364,11 @@ you can decide.
   first if the work is done. Steps that do not act outside simply run again.
   Known limits: after a damaged state, loops and the Planner run again without a
   question; a run whose claim cannot be read counts as alive until you look; of
-  two lost runs of one step only the newest is named; the forge is asked each
-  minute, so a commit that comes in the seconds before a merge starts is not
-  seen by Atelier; what you decided after the
+  two lost runs of one step only the newest is named; Atelier
+  asks the forge each minute, so only the forge itself can refuse a commit that
+  comes in the seconds before a merge: the worker hears the approved commit in
+  its prompt and in `ATELIER_TARGET_HEAD` (`ATELIER_TARGET` has the pull request),
+  and a merge names it, with GitHub `gh pr merge 5 --match-head-commit <commit>`; what you decided after the
   last good state (put aside, *Not right*) can be lost, so the factory waits for
   your *Resume*. Exactly: one yes, one start; again without a question only when the start is
   proven not to have happened, or the worker says that it failed and changed
@@ -1391,6 +1393,19 @@ you can decide.
   code 75 says that it certainly sent nothing: it gets three tries. Every other
   error counts as "perhaps sent". Full paths become `[path]`, and `@everyone`,
   `@here` and other mentions call nobody.
+- **Helper programs**: `helpers: [{ id: relay, program: [python, tools/relay.py] }]`
+  are programs that you approve and that run as long as the factory does, also in
+  a pause. They are no runs and use no place. When one ends, it starts again after
+  10 seconds, then 1 minute, then 10 minutes; after three starts in one hour
+  (`restart: 3`) it stays off and is under "Went wrong": pause and resume the
+  factory to start it again. *Stop now*, the emergency stop, a disconnect, a
+  handover and the loss of the approval end it. A restart of Atelier does not.
+- **Work that repeats**: a run that makes the same call with the same result 12
+  times in a row (also a cycle of 2 to 4 calls), and goes on with it for a minute,
+  ends as "no progress" with that line, and its step is tried again.
+  `repeat_limit: 0` at a stage turns this off, for example for an agent that
+  waits for something with equal calls. The calls are known for Claude Code; for
+  other programs only their output counts.
 - **Archive**: a step that nobody touched for `limits: { archive_days: 14 }` days
   (default 14) goes to the archive. It stays in search.
 - **Shared folders**: `folders: [{ path: ../notes, shared: true }]` (or `path: .`)

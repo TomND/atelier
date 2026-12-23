@@ -7,7 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use canvas_model::todos::{self, Actor};
 use canvas_model::works::keeper::Clock;
@@ -17,13 +17,13 @@ use canvas_model::works::keeper::trust::Approval;
 use canvas_model::works::keeper::watched;
 use canvas_model::works::keeper::asks::{Asks, is_open};
 use canvas_model::works::keeper::standing::StandingAction;
-use canvas_model::works::keeper::state::{Act, Engine as Course, Facts, KeeperState, PersonAct, RunFact, RunRec, STATE_VERSION, Stop};
+use canvas_model::works::keeper::state::{Act, Engine as Course, Facts, KeeperState, PersonAct, RunFact, RunRec, Stop};
 use canvas_model::works::{Ask, ControlAct, Finding, NewAsk, Op, QueueAct, RunState, TellKind, WatchedStatus, key};
 use serde_json::{Value, json};
 
-use super::engine::{Factory, Tick, run_number};
-use super::store::{self, Loaded};
+use super::engine::{Factory, Tick};
 use super::lock::{Engine, Held, Owner};
+use super::keepalive;
 use super::outward::StatusFile;
 use super::person::without_factory;
 use super::world::{FileApproval, approval_of, Others, Outside, Stamp, Store, World, to_approve};
@@ -113,6 +113,10 @@ struct Open {
     /// Why the facts of the last tick could not be read.
     unread: String,
     cleanup: super::retention::Schedule,
+    /// What is wrong with its helper programs, for the next decision.
+    helpers: BTreeMap<String, String>,
+    /// A person resumed it: helpers that reached their limit start again.
+    resumed: bool,
     /// The right to run it, until the last use of the rest.
     _lock: Engine,
 }
@@ -227,7 +231,7 @@ impl Host {
         })?;
         let (world, state) = World::open(&self.home, reg, &self.exe, self.service.outside(reg));
         let dir = dir(&self.home, &reg.key);
-        Ok(Box::new(Open { factory: Factory::open(&dir, state, &lock.owner.id, world), status: StatusFile::new(&dir), tick: Tick::default(), unread: String::new(), cleanup: Default::default(), _lock: lock }))
+        Ok(Box::new(Open { factory: Factory::open(&dir, state, &lock.owner.id, world), status: StatusFile::new(&dir), tick: Tick::default(), unread: String::new(), cleanup: Default::default(), helpers: BTreeMap::new(), resumed: false, _lock: lock }))
     }
 
     pub fn tick(&mut self) {
@@ -247,7 +251,7 @@ impl Host {
         let Some((reg, mut one)) = self.factories.remove(key) else { return };
         // A person approved that another program runs it now, or none any more.
         let other = match &one {
-            One::Runs(open) => matches!(open.factory.hands().watches(), Ok(Some(_))) && !open.factory.state().runs.values().any(RunRec::active),
+            One::Runs(open) => matches!(open.factory.hands().watches(), Ok(Some(_))) && !open.factory.state().runs.values().any(RunRec::active) && matches!(keepalive::stop_all(&dir(&self.home, key)), Ok(true)),
             One::Watches(watching) => matches!(watching.world.watches(), Ok(None)),
             One::Held { .. } => false,
         };
@@ -272,7 +276,7 @@ impl Host {
         if let One::Runs(mut open) = one {
             open.factory.hands().others(self.others(clock.wall_ms));
             let ran = catch_unwind(AssertUnwindSafe(|| {
-                step(&reg, &mut open, &clock);
+                step(&self.home, &self.exe, &reg, &mut open, &clock);
                 open
             }));
             one = match ran {
@@ -385,10 +389,12 @@ impl Host {
         }
         let (message, act) = self.world(&key)?.op(op, by, now_ms())?;
         let Some(act) = act else { return Ok(message) };
+        let resumes = matches!(act, Act::Control(ControlAct::Resume));
         if matches!(act, Act::Nothing) {
             return Ok(message);
         }
         self.runs(&key)?.factory.act(PersonAct { id: request.to_owned(), by: by.clone(), act });
+        self.runs(&key)?.resumed |= resumes;
         self.tick_one(&key);
         self.mark();
         let open = self.runs(&key)?;
@@ -405,7 +411,7 @@ impl Host {
         let clock = self.clock();
         let said = match self.factories.get_mut(key) {
             Some((_, One::Runs(open))) => {
-                let said = open.factory.stop_now(by, &clock);
+                let said = and_helpers(open.factory.stop_now(by, &clock), &dir(&self.home, key));
                 open.factory.act(PersonAct { id: request.to_owned(), by: by.clone(), act: Act::Control(ControlAct::StopNow) });
                 said
             }
@@ -415,7 +421,7 @@ impl Host {
                 _ => {
                     let kept = super::stop::keep_now(&dir(&self.home, key), Path::new(&reg.folder), true);
                     let report = super::stop::end_runs(&self.home, key);
-                    let wrong: Vec<String> = report.failed.into_iter().chain(kept.err().map(|why| format!("No disk keeps the stop: {why}"))).collect();
+                    let wrong: Vec<String> = report.failed.into_iter().chain(keepalive::end_all(&dir(&self.home, key), HELPERS_END).err()).chain(kept.err().map(|why| format!("No disk keeps the stop: {why}"))).collect();
                     if wrong.is_empty() { Ok(format!("Stopped. {} runs were ended.", report.stopped)) } else { Err(format!("Not all is stopped. {}", wrong.join(" "))) }
                 }
             },
@@ -506,12 +512,14 @@ impl Host {
                 Err(Held::Busy(_) | Held::OtherMachine(_)) => told = "Disconnected here. The other engine goes on.",
                 // Nobody else has it, so what lives is of this one.
                 Ok(_) | Err(Held::Io(_)) if spawn::may_live(&dir(&self.home, key)) => return Err("workers of this factory can still run, and nobody can ask its engine: use the emergency stop first".into()),
-                Ok(_) | Err(Held::Io(_)) => {}
+                Ok(_) | Err(Held::Io(_)) => keepalive::end_all(&dir(&self.home, key), HELPERS_END)?,
             },
             _ => {
                 if self.runs(key)?.factory.state().runs.values().any(RunRec::active) {
                     return Err("workers still run: stop the factory first".into());
                 }
+                // Before the lock goes back.
+                keepalive::end_all(&dir(&self.home, key), HELPERS_END)?;
             }
         }
         let all: Vec<Registration> = self.factories.iter().filter(|(k, _)| *k != key).map(|(_, (reg, _))| reg.clone()).collect();
@@ -606,7 +614,7 @@ impl Host {
     /// The handover to another engine (`works.export`): this one stops, so a
     /// command may do it. One from another engine is [`Op::TakeOver`].
     fn hand(&mut self, verb: &str, key: &str, data: &Value, via: &Via) -> Reply {
-        let clock = self.clock();
+        let (clock, folder) = (self.clock(), dir(&self.home, key));
         let mut done = || -> Result<Reply, String> {
             if !matches!(via, Via::Terminal | Via::Window) {
                 return Err("only a person can hand a factory over".into());
@@ -620,6 +628,8 @@ impl Host {
             }
             let to = data["to"].as_str().map(str::trim).filter(|to| !to.is_empty()).unwrap_or("another engine");
             let given = open.factory.hand_over(to, &clock)?;
+            // The other engine starts its own. It can be asked again.
+            keepalive::end_all(&folder, HELPERS_END)?;
             Ok(Reply { ok: true, message: "This engine starts nothing any more. Disconnect the factory here, so that the other engine can take it.".into(), data: Some(json!(given)) })
         };
         let reply = done().unwrap_or_else(no);
@@ -801,7 +811,8 @@ fn same_map<T>(a: &BTreeMap<String, T>, b: &BTreeMap<String, T>, same: impl Fn(&
 /// The number of a guard and the beat of a run change at each look: what the
 /// Keeper makes of them is in its state.
 fn same_facts(a: &Facts, b: &Facts) -> bool {
-    equal!(Facts, a, b, [file waits approved items judged sessions seen resources meters live_request stop acts asks standing passed done refused events last_run lost_runs spent spent_seq spent_unsure], not [runs guards])
+    equal!(Facts, a, b, [file waits approved items judged sessions seen resources meters live_request stop acts asks standing passed done refused events last_run lost_runs spent spent_seq spent_unsure], not [runs guards helpers])
+        && a.helpers == b.helpers
         && same_map(&a.runs, &b.runs, |x, y| matches!((x, y), (RunFact::Live(_), RunFact::Live(_))) || x == y)
         && same_map(&a.guards, &b.guards, |x, y| x.is_some() == y.is_some())
 }
@@ -817,14 +828,26 @@ fn same_state(a: &KeeperState, b: &KeeperState) -> bool {
 fn same_run(a: &RunRec, b: &RunRec) -> bool {
     equal!(
         RunRec, a, b,
-        [phase item loop_id role stage agent program model effort folder limit_ms uses care goal finding started_ms started_active asked_active asked_again standing yes spends kill kill_active resume again whys due seen unknown_since unknown],
-        not [beat beat_active_ms]
+        [phase item loop_id role stage agent program model effort folder limit_ms uses care goal finding started_ms started_active asked_active asked_again standing yes spends kill kill_active resume again whys due seen unknown_since unknown same],
+        not [beat beat_active_ms same_since]
     )
 }
 
 impl Factories {
     pub fn same(&self, other: &Factories) -> bool {
         self.unread == other.unread && self.list.len() == other.list.len() && self.list.iter().zip(&other.list).all(|(a, b)| a.same(b))
+    }
+}
+
+/// How long helper programs may take to end.
+const HELPERS_END: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(8) };
+
+/// What a stop says, with the helper programs of the factory in `dir`.
+fn and_helpers(said: Result<String, String>, dir: &Path) -> Result<String, String> {
+    match (said, keepalive::end_all(dir, HELPERS_END)) {
+        (said, Ok(())) => said,
+        (Ok(_), Err(why)) => Err(format!("Not all is stopped. {why}")),
+        (Err(said), Err(why)) => Err(format!("{said} {why}")),
     }
 }
 
@@ -897,8 +920,11 @@ fn named_runs(state: &KeeperState, asks: &[Ask], items: &[WorkItem], lines: &[St
     Some(text.split(|c: char| !c.is_ascii_alphanumeric()).filter(run).map(str::to_owned).collect())
 }
 
-fn step(reg: &Registration, open: &mut Open, clock: &Clock) {
-    let facts = open.factory.hands().facts(open.factory.state(), clock);
+fn step(home: &Path, exe: &Path, reg: &Registration, open: &mut Open, clock: &Clock) {
+    let mut facts = open.factory.hands().facts(open.factory.state(), clock);
+    if let Ok(facts) = &mut facts {
+        facts.helpers = open.helpers.clone();
+    }
     open.unread = facts.as_ref().err().cloned().unwrap_or_default();
     let approved = facts.as_ref().map_or(true, |facts| facts.approved);
     open.tick = open.factory.tick(facts, clock);
@@ -914,6 +940,7 @@ fn step(reg: &Registration, open: &mut Open, clock: &Clock) {
     if let Err(e) = open.status.write(&WatchedStatus { state: word, summary, ..WatchedStatus::default() }, clock.wall_ms) {
         open.tick.health.push(format!("The status file cannot be written: {e}"));
     }
+    help(home, exe, reg, open);
     if open.cleanup.due(clock) && open.factory.knows_its_runs() && open.unread.is_empty() {
         let (dir, now_ms) = (open.factory.hands().dir().to_owned(), clock.wall_ms);
         let state = open.factory.state();
@@ -935,6 +962,24 @@ fn step(reg: &Registration, open: &mut Open, clock: &Clock) {
         if let Err(e) = std::thread::Builder::new().name("works-clean".into()).spawn(work) {
             open.tick.health.push(format!("Old runs of {key} cannot be deleted: {e}"));
         }
+    }
+}
+
+/// Starts, finds again and stops the helper programs.
+fn help(home: &Path, exe: &Path, reg: &Registration, open: &mut Open) {
+    let state = open.factory.state();
+    let said = match open.factory.facts().filter(|_| open.unread.is_empty()) {
+        Some(facts) => keepalive::tick(home, reg, exe, state, &facts, open.resumed),
+        // Without the todos nothing starts; a stop still holds.
+        None if state.emergency || matches!(state.engine, Course::Stopped { .. } | Course::HandedOver { .. }) => keepalive::stop_all(&dir(home, &reg.key)).map(|_| keepalive::Report::default()).map_err(|e| e.to_string()),
+        None => return,
+    };
+    match said {
+        Ok(report) => {
+            (open.helpers, open.resumed) = (report.wrong, false);
+            open.tick.health.extend(report.errors);
+        }
+        Err(why) => open.tick.health.push(format!("The helper programs: {why}")),
     }
 }
 
@@ -986,7 +1031,7 @@ mod tests {
     use std::sync::Mutex;
 
     use canvas_model::todos::{Ctx, Level, NewTodo, Status, TodoBook, TodoOp};
-    use canvas_model::works::keeper::state::{Beat, Outcome, Phase};
+    use canvas_model::works::keeper::state::Beat;
     use canvas_model::works::LoopAct;
     use canvas_model::works::ops::StandingAct;
 
@@ -1166,6 +1211,25 @@ mod tests {
         assert!(press(ControlAct::StopNow, Via::Network).ok);
         assert_eq!(press(ControlAct::Resume, Via::Network).message, WHERE);
         assert!(press(ControlAct::Resume, Via::Window).ok);
+    }
+
+    #[test]
+    fn a_stop_and_a_disconnect_name_a_helper_program_that_can_still_run() {
+        let desks = desks("host-helper");
+        let mut host = host(&desks);
+        let key = connect(&mut host, &desks, "g1");
+        host.tick();
+        let helper = dir(&host.home, &key).join("helpers").join("h1");
+        std::fs::create_dir_all(&helper).unwrap();
+        std::fs::write(helper.join(spawn::CLAIM), "{").unwrap();
+        let ask = |host: &mut Host, id: &str, op: &Op| host.op(id, op, &Via::Window, &Actor::human(), "c1");
+        let stop = ask(&mut host, "1", &control(&key, ControlAct::StopNow));
+        assert!(!stop.ok && stop.message.contains("helper program can still run"), "{stop:?}");
+        assert!(helper.join("STOP").exists());
+        let gone = ask(&mut host, "2", &Op::Disconnect { factory: key.clone() });
+        assert!(!gone.ok && gone.message.contains("helper program can still run"), "{gone:?}");
+        std::fs::remove_dir_all(&helper).unwrap();
+        assert!(ask(&mut host, "3", &Op::Disconnect { factory: key }).ok);
     }
 
     #[test]

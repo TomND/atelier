@@ -754,6 +754,18 @@ canvas opened meanwhile reads the change. Every book is read by one function,
 `Hub::load_book`, open or not: a migration belongs there. A refusal, a book of a newer version
 or one that cannot be read changes nothing.
 
+**Helper programs** (`works/keepalive.rs`; `helpers:` of the file) have a run
+folder each in `works/<key>/helpers/h<n>` and the same detached runner, claim and
+process identity as a run, so a restart of the service finds them again; their
+starts and back-off are in `helpers.json`, never in the state of the Keeper. The
+host looks at them after each decision. What is wrong with one is a fact of the
+next decision (`Facts.helpers`), which makes the alert `helper:<id>`.
+
+**Work that repeats**: the runner counts equal lines of the output (`works/repeat.rs`)
+and equal calls in the transcript of Claude Code (`works/calls.rs`), and writes the
+number and the last line to `beat.json` (`beat.repeats`, `beat.same`; secrets are
+out). The Keeper ends the run with `NoProgress`; `RunRec.same` keeps the line.
+
 **The page** (`service/works_page.rs`): the thread `works-page` looks every 2 s
 while a client with `CAP_WORKS` is there (and at once on `wake`). It takes what
 each factory gives (`works_input::page_inputs`) and, for a group without one, its
@@ -834,7 +846,10 @@ number that grows with each entry, and the state keeps the newest one that it
 knows: a list that is behind it, damaged or gone proves nothing, so each step
 that acts outside asks once. The runner looks last (`works/last.rs`): when the
 yes, the approval or the text is not the same any more, it makes the run void
-before it claims it. What the yes is for (`Thing`) is a part of its question: a
+before it claims it. The run gets the approved pull requests and their commits in
+its prompt, `ATELIER_TARGET` and `ATELIER_TARGET_HEAD` (more than one: a space
+between them, in the same order), so that the forge itself can refuse another
+commit; that refusal is `failed` with nothing changed outside. What the yes is for (`Thing`) is a part of its question: a
 question whose thing changes, or is known only later, is taken back and asked
 anew. The revision of a question is random, so an
 old answer never counts for a new question.

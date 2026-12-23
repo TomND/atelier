@@ -408,7 +408,16 @@ impl Sim {
     pub fn helpers(&mut self, bytes: u64, cpu_ms: u64, helpers: u64) {
         for fact in self.facts.runs.values_mut() {
             if let RunFact::Live(beat) = fact {
-                *beat = Beat { bytes: beat.bytes + bytes, cpu_ms: beat.cpu_ms + cpu_ms, helpers: beat.helpers + helpers };
+                *beat = Beat { bytes: beat.bytes + bytes, cpu_ms: beat.cpu_ms + cpu_ms, helpers: beat.helpers + helpers, ..beat.clone() };
+            }
+        }
+    }
+
+    /// All runs did the same `more` times more; 0 with no line: something else.
+    pub fn repeat(&mut self, more: u32, line: &str) {
+        for fact in self.facts.runs.values_mut() {
+            if let RunFact::Live(beat) = fact {
+                (beat.repeats, beat.same) = (if line.is_empty() { 0 } else { beat.repeats + more }, line.to_owned());
             }
         }
     }

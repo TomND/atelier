@@ -1,22 +1,17 @@
-//! Factory helpers, separate from the workers. Not connected yet.
+//! Factory helpers, separate from the workers: programs that run as long as
+//! the factory does (`helpers:`), also in a pause. Each has a run folder of its
+//! own in `helpers/`, so it lives through a restart of the service, and the
+//! next service finds it again.
 //!
-//! On the factory thread, with the engine lock, after a saved tick (also a
-//! pause), call `keepalive::tick(home, reg, exe, state, facts, None)`. Pass
-//! `Some(id)` once instead for a person's explicit Start. Use fresh facts.
-//! On Stop now, loss of approval, disconnect or handover call
-//! `keepalive::stop_all(dir)` before releasing the lock. In the emergency
-//! stop pass call it for each factory after setting STOP, even without a
-//! service. Retry `Ok(false)` on the stop thread until the deadline; report
-//! `Err` or a timeout. The detached runner checks STOP itself.
-//! Send each `report.alerts` text once with `AlertKind::Wrong`. Show `report.wrong` in
-//! `FactoryPage.wrong` (`WrongView.text`, id `helper:<id>`):
-//! "Helper <id> reached its start limit in one hour. Start it by hand."
-//! or "Helper <id> may still be running. Check its claim and processes."
-//! Put errors in health. No calls from a view, the bus or the runner.
+//! The host calls [`tick`] on the factory thread, with the lock of the engine,
+//! after each decision, and [`stop_all`] for a stop, before a disconnect and
+//! after a handover. The emergency stop calls it without a service. What is
+//! wrong with a helper is a fact for the next decision (`Facts::helpers`).
 
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use canvas_model::works::keeper::spec::{EngineFile, HelperSpec, Program};
 use canvas_model::works::keeper::state::{Engine, Facts, KeeperState, Stop};
@@ -187,6 +182,27 @@ fn request_stop(dir: &Path) -> io::Result<()> {
     if stop.try_exists()? { Ok(()) } else { canvas_sys::fs::write_private(&stop, b"stop\n") }
 }
 
+/// [`stop_all`] for at most `limit`; says what still lives.
+pub(super) fn end_all(dir: &Path, limit: Duration) -> Result<(), String> {
+    let end = Instant::now() + limit;
+    loop {
+        let why = match stop_all(dir) {
+            Ok(true) => return Ok(()),
+            Ok(false) => "it does not end".to_owned(),
+            Err(e) => e.to_string(),
+        };
+        if Instant::now() >= end {
+            return Err(format!("A helper program can still run: {why}. Its folder: {}", dir.join(FOLDERS).display()));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// The folders of all helpers, also of those that ended.
+pub(super) fn folders(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    spawn::entries(&dir.join(FOLDERS))
+}
+
 /// Also works without the engine or a readable book. True when all ended.
 pub(super) fn stop_all(dir: &Path) -> io::Result<bool> {
     let mut done = true;
@@ -227,7 +243,7 @@ fn live_records(dir: &Path) -> io::Result<Vec<PathBuf>> {
 
 #[derive(Default)]
 pub(super) struct Report {
-    pub alerts: Vec<String>,
+    /// By helper, as long as it is so.
     pub wrong: BTreeMap<String, String>,
     pub errors: Vec<String>,
 }
@@ -261,11 +277,11 @@ impl Factory<'_> {
 
 /// One writer, under the factory lock. Never take an older intent: the
 /// missing one could own a live process.
-pub(super) fn tick(home: &Path, reg: &Registration, exe: &Path, state: &KeeperState, facts: &Facts, manual: Option<&str>) -> Result<Report, String> {
+pub(super) fn tick(home: &Path, reg: &Registration, exe: &Path, state: &KeeperState, facts: &Facts, manual: bool) -> Result<Report, String> {
     step(home, reg, state, facts, manual, |path| spawn::start(exe, path))
 }
 
-fn step(home: &Path, reg: &Registration, state: &KeeperState, facts: &Facts, manual: Option<&str>, mut start: impl FnMut(&Path) -> io::Result<()>) -> Result<Report, String> {
+fn step(home: &Path, reg: &Registration, state: &KeeperState, facts: &Facts, manual: bool, mut start: impl FnMut(&Path) -> io::Result<()>) -> Result<Report, String> {
     let factory = Factory { home, reg, dir: super::dir(home, &reg.key) };
     let dir = &factory.dir;
     let path = dir.join("helpers.json");
@@ -318,7 +334,7 @@ fn step(home: &Path, reg: &Registration, state: &KeeperState, facts: &Facts, man
         let previous = book.records.remove(&id).unwrap_or_default();
         let old = previous.attempt.map(|n| folder(dir, n));
         let want = wanted.get(&id).zip(approval.as_ref()).map(|((helper, command), a)| Wanted {
-            approval: &a.fingerprint, command, limit: helper.restart, manual: manual == Some(id.as_str()),
+            approval: &a.fingerprint, command, limit: helper.restart, manual,
         });
         let life = old.as_ref().map_or(Life::Gone, |p| {
             let expire = want.is_none_or(|w| w.command != previous.command) || previous.stopping || state.active_ms.saturating_sub(previous.since) >= 10 * SECOND;
@@ -334,11 +350,8 @@ fn step(home: &Path, reg: &Registration, state: &KeeperState, facts: &Facts, man
         }
         if rec.unknown || rec.held {
             let text = if rec.unknown { format!("Helper {id} may still be running. Check its claim and processes.") }
-                else { format!("Helper {id} reached its start limit in one hour. Start it by hand.") };
-            if action == Action::Alert {
-                report.alerts.push(text.clone());
-            }
-            report.wrong.insert(format!("helper:{id}"), text);
+                else { format!("Helper {id} reached its start limit in one hour. Pause and resume the factory to start it again.") };
+            report.wrong.insert(id.clone(), text);
         }
         if action == Action::Start {
             book.next = book.next.checked_add(1).ok_or("No helper numbers left.")?;
@@ -397,7 +410,6 @@ mod tests {
     use canvas_model::works::keeper::{Clock, decide::decide as keeper_decide};
     use canvas_sys::spawn::{CommandExt, DETACHED, NO_WINDOW};
     use std::process::{Child, Command, Stdio};
-    use std::time::{Duration, Instant};
 
     const WANT: Wanted<'static> = Wanted { approval: "first", command: "tool", limit: 3, manual: false };
 
@@ -504,7 +516,7 @@ mod tests {
         let (home, reg, facts) = setup();
         let state = KeeperState::default();
         let factory = dir(&home, &reg.key);
-        let report = step(&home, &reg, &state, &facts, None, |path| {
+        let report = step(&home, &reg, &state, &facts, false, |path| {
             let spec = spawn::spec_of(path)?;
             assert_eq!(spec.cwd, reg.folder);
             assert!(spec.limit_ms == 0 && spec.item.is_none() && spec.stage.is_empty() && spec.check.is_none());
@@ -518,14 +530,13 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_claim_keeps_the_place_of_the_process_and_alerts_once() {
+    fn an_unreadable_claim_keeps_the_place_of_the_process_and_is_said() {
         let (home, reg, facts) = setup();
         let state = KeeperState::default();
-        step(&home, &reg, &state, &facts, None, |path| std::fs::write(path.join(spawn::CLAIM), "{")).unwrap();
-        for expected in [1, 0, 0] {
-            let report = step(&home, &reg, &state, &facts, Some("watch"), |_| panic!("started twice")).unwrap();
-            assert_eq!(report.alerts.len(), expected);
-            assert!(report.wrong["helper:watch"].contains("claim"));
+        step(&home, &reg, &state, &facts, false, |path| std::fs::write(path.join(spawn::CLAIM), "{")).unwrap();
+        for _ in 0..3 {
+            let report = step(&home, &reg, &state, &facts, true, |_| panic!("started twice")).unwrap();
+            assert!(report.wrong["watch"].contains("claim"));
         }
     }
 
@@ -533,21 +544,19 @@ mod tests {
     fn the_alert_survives_a_service_restart_and_a_person_can_try_again() {
         let (home, reg, facts) = setup();
         let mut starts = 0;
-        let mut alerts = 0;
         for active_ms in [0, 0, 10 * SECOND, 10 * SECOND, 70 * SECOND, 70 * SECOND, HOUR, 2 * HOUR] {
             let state = KeeperState { active_ms, ..KeeperState::default() };
-            let report = step(&home, &reg, &state, &facts, None, |_| {
+            let report = step(&home, &reg, &state, &facts, false, |_| {
                 starts += 1;
                 Err(io::Error::other("could not start"))
             }).unwrap();
-            alerts += report.alerts.len();
             if active_ms >= HOUR {
-                assert!(report.wrong["helper:watch"].contains("start limit"));
+                assert!(report.wrong["watch"].contains("start limit"));
             }
         }
-        assert_eq!((starts, alerts), (3, 1));
+        assert_eq!(starts, 3);
         let state = KeeperState { active_ms: 2 * HOUR, ..KeeperState::default() };
-        let report = step(&home, &reg, &state, &facts, Some("watch"), |_| {
+        let report = step(&home, &reg, &state, &facts, true, |_| {
             starts += 1;
             Ok(())
         }).unwrap();
@@ -590,7 +599,7 @@ mod tests {
 
     fn running(home: &Path, reg: &Registration, facts: &Facts) -> (TestProcess, Proc) {
         let mut runner = None;
-        let report = step(home, reg, &KeeperState::default(), facts, None, |path| {
+        let report = step(home, reg, &KeeperState::default(), facts, false, |path| {
             let child = Command::new(std::env::current_exe()?).args(["works::keepalive::tests::helper_runner", "--ignored", "--exact"])
                 .env("TEST_HELPER_DIR", path).spawn_flags(DETACHED | NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
             runner = Some(TestProcess(child));
@@ -610,8 +619,8 @@ mod tests {
         let (mut runner, child) = running(&home, &reg, &facts);
         let factory = dir(&home, &reg.key);
         let state = KeeperState { active_ms: MIN, ..KeeperState::default() };
-        let report = step(&home, &reg, &state, &facts, None, |_| panic!("started twice")).unwrap();
-        assert!(report.alerts.is_empty() && child.runs());
+        let report = step(&home, &reg, &state, &facts, false, |_| panic!("started twice")).unwrap();
+        assert!(report.wrong.is_empty() && child.runs());
         assert_eq!(spawn::entries(&factory.join(FOLDERS)).unwrap().len(), 1);
         assert_eq!(observe(&folder(&factory, 1), true).unwrap(), Life::Live);
         stop_all(&factory).unwrap();
@@ -626,12 +635,12 @@ mod tests {
             let (mut runner, child) = running(&home, &reg, &facts);
             facts.stop = Stop::Pause;
             let state = KeeperState::default();
-            step(&home, &reg, &state, &facts, None, |_| panic!("started twice")).unwrap();
+            step(&home, &reg, &state, &facts, false, |_| panic!("started twice")).unwrap();
             let path = folder(&dir(&home, &reg.key), 1);
             assert!(child.runs() && !path.join(crate::works::STOP).exists());
             if stop == Stop::Now {
                 facts.stop = stop;
-                step(&home, &reg, &state, &facts, None, |_| panic!("started while stopped")).unwrap();
+                step(&home, &reg, &state, &facts, false, |_| panic!("started while stopped")).unwrap();
             } else {
                 crate::works::stop::set(&home, None).unwrap();
             }
@@ -647,7 +656,7 @@ mod tests {
         let mut other = TestProcess(Command::new(std::env::current_exe().unwrap()).args(["works::small::tests::a_program_that_hangs", "--ignored", "--exact"])
             .no_window().stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
         let state = KeeperState::default();
-        step(&home, &reg, &state, &facts, None, |path| {
+        step(&home, &reg, &state, &facts, false, |path| {
             claim(path, other.0.id());
             Ok(())
         }).unwrap();

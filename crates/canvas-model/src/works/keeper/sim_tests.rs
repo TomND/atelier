@@ -144,6 +144,53 @@ fn a_silent_worker_that_computes_is_not_stopped() {
 }
 
 #[test]
+fn a_run_that_repeats_ends_as_no_progress_with_the_line() {
+    // (the limit of the stage, how often in the first minute and each minute after it, ended)
+    for (limit, first, more, ends) in [(None, 12, 1, true), (None, 11, 0, false), (None, 500, 0, false), (Some(0), 50, 5, false), (Some(20), 12, 1, false), (Some(20), 12, 9, true)] {
+        let mut s = sim().stage("build", 1).step("A");
+        s.stage_more("build").repeat_limit = limit;
+        s.start();
+        s.repeat(first, "Read a.txt");
+        s.busy(MIN);
+        assert!(s.kills().is_empty(), "one minute is not enough");
+        for _ in 0..4 {
+            s.repeat(more, "Read a.txt");
+            s.busy(MIN);
+        }
+        assert_eq!(s.kills().first().map(|kill| kill.1), ends.then_some(Why::NoProgress), "{limit:?} {first} {more}");
+        if ends {
+            let id = s.kills()[0].0.clone();
+            s.end(&id, Outcome::Stopped, None);
+            assert_eq!(s.state.runs[&id].phase, Phase::Ended(Outcome::NoProgress));
+            assert!(matches!(&s.state.items["A"].last, Some(Again::Failed(why)) if why.contains("Read a.txt")), "{:?}", s.state.items["A"].last);
+        }
+    }
+    // It goes on with its work.
+    let mut s = sim().stage("build", 1).step("A");
+    s.start();
+    s.repeat(30, "wait");
+    s.busy(MIN);
+    s.repeat(0, "");
+    s.busy(MIN);
+    s.repeat(13, "wait");
+    s.busy(MIN);
+    assert!(s.kills().is_empty());
+}
+
+#[test]
+fn a_helper_program_that_does_not_run_is_an_alert_until_it_does() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.facts.helpers.insert("relay".into(), "Helper relay reached its start limit in one hour.".into());
+    s.tick();
+    s.tick();
+    assert!(s.state.alerts["helper:relay"].on);
+    assert_eq!(s.active().len(), 1, "the work goes on");
+    s.facts.helpers.clear();
+    s.tick();
+    assert!(!s.state.alerts["helper:relay"].on);
+}
+
+#[test]
 fn a_working_helper_is_progress() {
     let mut s = sim().stage("build", 1).step("A");
     s.start();

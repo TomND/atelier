@@ -80,12 +80,17 @@ pub fn of_run(dir: &Path, folder: &Path) -> Wrote {
     wrote
 }
 
+/// The transcript of a Claude run.
+pub(super) fn transcript(spec: &RunSpec) -> Option<PathBuf> {
+    let claude = Path::new(&spec.program).file_stem().is_some_and(|name| name.eq_ignore_ascii_case("claude"));
+    let id = spec.conversation.as_ref().filter(|id| claude && crate::index::is_session_id(id))?;
+    let home = spec.env.iter().rev().find(|(name, _)| name == "CLAUDE_CONFIG_DIR").map_or_else(claude_history::claude_dir, |(_, dir)| dir.into());
+    claude_history::find_transcript(&home, id, Some(&spec.cwd))
+}
+
 /// The transcript of a Claude run, and those of the agents that it started.
 fn transcripts(spec: &RunSpec) -> Vec<PathBuf> {
-    let claude = Path::new(&spec.program).file_stem().is_some_and(|name| name.eq_ignore_ascii_case("claude"));
-    let Some(id) = spec.conversation.as_ref().filter(|id| claude && crate::index::is_session_id(id)) else { return Vec::new() };
-    let home = spec.env.iter().rev().find(|(name, _)| name == "CLAUDE_CONFIG_DIR").map_or_else(claude_history::claude_dir, |(_, dir)| dir.into());
-    let Some(path) = claude_history::find_transcript(&home, id, Some(&spec.cwd)) else { return Vec::new() };
+    let Some(path) = transcript(spec) else { return Vec::new() };
     let more = std::fs::read_dir(path.with_extension("").join("subagents")).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|e| e == "jsonl"));
     [path.clone()].into_iter().chain(more).collect()
 }

@@ -1,7 +1,6 @@
-//! In runner.rs keep `repeat: super::repeat::Repeat` in `Tail`. In `Tail::feed`
-//! on the redacted bytes: `let repeats = self.repeat.feed(bytes);`.
-//! For beat.json add `#[serde(default)] pub repeats: u32` to `BeatFile`.
-//! `self.repeat.line()` gives the short line for the message.
+//! Finds output that comes again and again: equal lines, or a cycle of 2 to 4
+//! lines. The runner feeds it what the program prints, and [`super::calls`]
+//! what an agent program calls.
 
 use std::hash::{DefaultHasher, Hasher};
 

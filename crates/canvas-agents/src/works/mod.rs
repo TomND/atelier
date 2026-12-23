@@ -7,6 +7,7 @@
 
 pub mod args;
 pub mod book;
+mod calls;
 pub mod changes;
 pub mod cli;
 pub mod engine;
@@ -25,7 +26,7 @@ pub mod outward;
 pub mod passed;
 pub mod person;
 pub mod record;
-pub mod repeat;
+mod repeat;
 pub mod retention;
 pub mod runner;
 pub mod secrets;

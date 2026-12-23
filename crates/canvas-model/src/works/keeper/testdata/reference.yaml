@@ -20,6 +20,10 @@ agents:                             # default: none
     priority: low                   # new  low (default) or normal
 folders: ["../paint-assets"]        # P  new  more folders, relative or absolute; default: none; { path: ../notes, shared: true }
                                     # when others write there, too (`.` is the group's own): only what a run did for certain counts for it
+helpers:                            # P  new  programs that run as long as the factory, also in a pause, and are no runs; default: none
+  - id: relay                       # letters, digits, "-"; mandatory
+    program: [python, tools/relay.py]   # P  mandatory
+    restart: 3                      # starts in one hour, 10 s, 1 m and 10 m after each end; then it is an alert; default 3
 never_stop: [adb]                   # P  new  names of programs that a clean-up leaves alone; default: none
 owners: { team-chat: ["81726354"] } # P  new  chat (the --source of `intake add`): account ids that are you, never names;
                                     # their requests get your order and place, and are no answer or yes; default: nobody
@@ -44,6 +48,8 @@ stages:                             # default: one stage "work" with the first a
     check: { program: [python, tools/look.py, "{run}"], limit: 1m }   # P  new  flags a run; default: none
     uses: [screen]                  # new  one-user resources; default: none
     long: false                     # new  waits in live mode; default false
+    repeat_limit: 12                # new  so many equal calls or lines in a row (also a cycle of 2 to 4), and still more a minute later:
+                                    # the run ends as "no progress"; 0: never; default 12
     places: true                    # P  new  false: its runs take no place of the budget's mode (`places`), because a thing
                                     # with one user limits them already; Slow, the reserve and the start limits stay; default true
     model: sonnet                   # new  one of the agent's `models`

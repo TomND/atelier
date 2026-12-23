@@ -21,6 +21,7 @@ use canvas_sys::process;
 use canvas_sys::spawn::CommandExt;
 
 use super::secrets::{self, NoSecret, Redactor};
+use super::calls::Calls;
 use super::spawn::{self, BeatFile, Claim, Hold, NO_CHECK, RunResult, RunSpec, TreeFile};
 use super::tree::{Proc, Tree};
 
@@ -209,10 +210,13 @@ struct Output {
 struct Tail {
     lines: VecDeque<String>,
     open: Vec<u8>,
+    repeat: super::repeat::Repeat,
+    repeats: u32,
 }
 
 impl Tail {
     fn feed(&mut self, bytes: &[u8]) {
+        self.repeats = self.repeat.feed(bytes);
         for part in bytes.split_inclusive(|b| *b == b'\n') {
             let room = TAIL_LINE.saturating_sub(self.open.len());
             self.open.extend(part.iter().take(room));
@@ -238,6 +242,12 @@ impl Output {
         let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
         last.close();
         last.lines.iter().map(String::as_str).collect::<Vec<_>>().join("\n")
+    }
+
+    /// How often it printed the same, and the line.
+    fn same(&self) -> (u32, String) {
+        let last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        (last.repeats, last.repeat.line().to_owned())
     }
 
     /// Reads `from` to its end on a thread of its own, also when nothing more
@@ -369,6 +379,7 @@ struct Signs {
     beat: Option<Instant>,
     helpers: Helpers,
     known: Vec<Proc>,
+    calls: Option<Calls>,
 }
 
 impl Signs {
@@ -388,7 +399,13 @@ impl Signs {
         }
         if due {
             self.beat = Some(now);
-            let beat = Beat { bytes: output.bytes.load(SeqCst), cpu_ms: tree.cpu_ms(), helpers: self.helpers.cpu_ms(dir) };
+            let mut same = output.same();
+            if let Some((times, line)) = self.calls.as_mut().map(Calls::look)
+                && times > same.0
+            {
+                same = (times, line.to_owned());
+            }
+            let beat = Beat { bytes: output.bytes.load(SeqCst), cpu_ms: tree.cpu_ms(), helpers: self.helpers.cpu_ms(dir), repeats: same.0, same: same.1 };
             let _ = spawn::swap(&dir.join(spawn::BEAT), &BeatFile { at_ms, clock, beat });
         }
     }
@@ -447,6 +464,7 @@ fn work(run: &Run, tree: &mut Tree, output: &Arc<Output>) -> Done {
     };
     let names: Vec<(String, String)> = secrets.iter().map(|secret| (secret.name.clone(), secret.value.clone())).collect();
     let redactor = Redactor::new(&names);
+    let calls = Calls::new(spec, redactor.clone());
     let (mut child, ended) = match agent(dir, spec, &secrets, &redactor, output) {
         Ok(started) => started,
         Err(why) => return Done::early(Outcome::Failed(redactor.text(&why))),
@@ -458,7 +476,7 @@ fn work(run: &Run, tree: &mut Tree, output: &Arc<Output>) -> Done {
     if spec.priority == Priority::Low {
         process::set_priority(child.id(), process::Class::Background);
     }
-    let mut signs = Signs::default();
+    let mut signs = Signs { calls: Some(calls), ..Signs::default() };
     let ending = wait(run, &mut child, spec.limit_ms, tree, &mut signs, output);
     if !matches!(ending, Ending::Exit(_)) {
         let _ = child.kill();
