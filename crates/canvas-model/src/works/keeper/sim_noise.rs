@@ -10,7 +10,7 @@ use super::{Clock, DAY, HOUR, MIN, SECOND};
 use super::budget::Sample;
 use super::lanes::{CheckIs, LaneHint, PullIs, Seen, Thing};
 use super::planner::PlanWhy;
-use super::queue::{ItemClass, ItemRec, NeedState, WorkItem};
+use super::queue::{ItemClass, ItemRec, NeedState, ReviewBy, WorkItem};
 use super::sim::{Sim, good, push, sim};
 use super::asks::Asks;
 use super::standing::{Standing, StandingAction};
@@ -2741,4 +2741,185 @@ fn a_forge_that_nobody_can_read_is_one_alert_for_all_its_steps() {
     s.wait(MIN);
     assert_eq!((questions(&s), s.state.forge_since), (0, None));
     assert!(!s.active().is_empty(), "{}", s.waits("A"));
+}
+
+// ----- a pull request as proof: the step is closed only when it is merged
+
+/// The plan of the example "software": two steps with a pull request each, the
+/// second one on top of the first, and one last step that merges both. L needs
+/// the merged code.
+fn software() -> Sim {
+    let mut s = sim().no_planner().stage("build", 3).check("check", "build").steps(["A", "B", "M", "L"]);
+    s.auto = true;
+    s.by_pull = ["A", "B", "M"].map(str::to_owned).into();
+    let need = |ids: &[&str]| ids.iter().map(|id| ((*id).to_owned(), NeedState::Open)).collect::<Vec<_>>();
+    s.item("B").needs = need(&["A"]);
+    (s.item("M").needs, s.item("M").kind) = (need(&["A", "B"]), "merge".into());
+    s.item("L").needs = need(&["A"]);
+    s.state.items.entry("M".into()).or_default().hint.action = Some(merge());
+    s
+}
+
+/// The worker of `id` is ready, and then its check.
+fn ends_well(s: &mut Sim, id: &str, report: Report) {
+    s.play_report(report);
+    s.wait(MIN);
+    if at_work(s).iter().any(|of| of == id) {
+        s.play_report(good());
+    }
+}
+
+/// The items with a run now.
+fn at_work(s: &Sim) -> Vec<String> {
+    s.active().iter().filter_map(|id| s.state.runs[id].item.clone()).collect()
+}
+
+#[test]
+fn a_plan_whose_proof_is_pull_requests_comes_to_its_merge() {
+    for restart in [false, true] {
+        for approved in [false, true] {
+            let mut s = software();
+            if approved {
+                s = s.approve(merge());
+                s.auto = true;
+            }
+            let on = |s: &mut Sim, all: &[&str]| {
+                s.wait(MIN);
+                if restart {
+                    s.restart();
+                    s.wait(MIN);
+                }
+                assert_eq!(at_work(s), all, "{restart} {approved}: A {}, B {}, M {}", s.waits("A"), s.waits("B"), s.waits("M"));
+            };
+            on(&mut s, &["A"]);
+            ends_well(&mut s, "A", good());
+            on(&mut s, &["B"]);
+            assert_eq!(s.waits("A"), "it is finished, and its pull request waits for the merge");
+            ends_well(&mut s, "B", good());
+            s.item("M").thing = thing("c1");
+            if approved {
+                on(&mut s, &[]);
+                s.facts.passed.push(("M".into(), "tests".into()));
+            } else {
+                on(&mut s, &[]);
+                assert_eq!(s.asks(), ["Start this? M"]);
+                s.answer(Some(0), "");
+            }
+            on(&mut s, &["M"]);
+            assert_eq!(s.waits("L"), "it waits for A", "it needs the merged code");
+            ends_well(&mut s, "M", merged());
+            on(&mut s, &[]);
+            s.merged(&["A", "B", "M"]);
+            on(&mut s, &["L"]);
+            let starts = s.state.runs.values().filter(|r| r.item.as_deref() == Some("M") && r.role == Role::Maker).count();
+            assert_eq!((starts, questions(&s)), (1, usize::from(!approved)), "one yes, one start: {:?}", s.asks());
+            s.wait(DAY);
+            assert!(s.alerts().iter().all(|text| !text.contains("stands still")), "{:?}", s.alerts());
+        }
+    }
+}
+
+#[test]
+fn a_yes_to_the_finished_work_is_no_merge() {
+    for pull in [false, true] {
+        let mut s = software();
+        s.wait(MIN);
+        let target = if pull { "https://github.com/octo/paint/pull/7" } else { "all tests" };
+        let mut report = good();
+        (report.hint.new_feature, report.proof[0].kind, report.proof[0].target) = (true, "link".into(), target.into());
+        ends_well(&mut s, "A", report);
+        s.wait(MIN);
+        assert_eq!(questions(&s), 1, "{:?}", s.asks());
+        s.answer(Some(0), "");
+        s.wait(MIN);
+        // With a pull request the book waits for its merge, and L for the code.
+        assert_eq!((s.has("A"), s.waits("L").as_str(), questions(&s)), (pull, if pull { "it waits for A" } else { "it is in work" }, 1), "{pull}");
+        assert_eq!(at_work(&s), if pull { vec!["B"] } else { vec!["B", "L"] });
+    }
+}
+
+#[test]
+fn work_that_nothing_can_end_is_told_one_time_with_its_names() {
+    let mut s = software();
+    // Nobody planned a merge.
+    s.facts.items.retain(|i| i.id != "M");
+    s.wait(MIN);
+    ends_well(&mut s, "A", good());
+    s.wait(5 * MIN);
+    assert!(s.alerts().is_empty(), "the book needs a moment: {:?}", s.alerts());
+    s.wait(10 * MIN);
+    let text = "Work stands still, and nothing here ends that: B \"B\" waits for A; L \"L\" waits for A. No step can merge the pull request of A (octo/paint#A)";
+    assert_eq!(s.alerts(), [text]);
+    s.restart();
+    s.wait(3 * DAY);
+    assert_eq!((s.alerts().len(), questions(&s)), (1, 0), "one time");
+    assert!(s.state.alerts.values().any(|a| a.on && a.text == text), "and the page still shows it");
+    // Somebody merges it by hand: all goes on, and the page is quiet again.
+    s.merged(&["A"]);
+    s.wait(MIN);
+    assert_eq!(at_work(&s), ["B", "L"]);
+    assert!(s.state.still.is_empty() && !s.state.alerts.values().any(|a| a.on && a.text == text));
+}
+
+#[test]
+fn what_waits_for_a_person_a_time_or_a_run_does_not_stand_still() {
+    for how in 0..4 {
+        let mut s = software();
+        s.facts.items.retain(|i| i.id != "M");
+        s.wait(MIN);
+        ends_well(&mut s, "A", good());
+        match how {
+            0 => s.control(ControlAct::Pause),
+            1 => {
+                for id in ["B", "L"] {
+                    s.queue_act(id, QueueAct::Hold { why: "later".into(), until_ms: None });
+                    s.wait(MIN);
+                }
+            }
+            2 => s.item("A").review = ReviewBy::Person,
+            _ => {
+                // Its work was taken up again.
+                (s.item("A").in_review, s.item("A").not_right) = (false, true);
+                s.wait(MIN);
+                s.busy(2 * HOUR);
+                assert_eq!(at_work(&s), ["A"]);
+            }
+        }
+        s.wait(3 * HOUR);
+        assert!(!s.alerts().iter().any(|text| text.contains("stands still")), "{how}: {:?}", s.alerts());
+    }
+}
+
+#[test]
+fn a_pull_request_closed_without_a_merge_holds_what_comes_after_it() {
+    let mut s = software();
+    s.wait(MIN);
+    ends_well(&mut s, "A", good());
+    s.wait(MIN);
+    ends_well(&mut s, "B", good());
+    s.item("M").thing = thing("c1");
+    s.wait(MIN);
+    // Closed before the merge begins.
+    at_the_forge(&mut s, "M", PullIs::Unknown);
+    s.answer(Some(0), "");
+    at_the_forge(&mut s, "M", PullIs::Closed);
+    s.item("A").review = ReviewBy::Nobody;
+    s.wait(DAY);
+    assert_eq!((s.asks(), questions(&s), at_work(&s).len()), (vec!["M: its pull request was closed".to_owned()], 2, 0));
+}
+
+#[test]
+fn a_new_push_after_a_passed_check_is_not_merged_on_that_check() {
+    let mut s = covered_merge();
+    s.wait(MIN);
+    // It passed for c1; before the start somebody pushes c2, and that one has
+    // no check yet.
+    check_passes(&mut s);
+    s.item("A").thing = thing("c2");
+    s.facts.passed.clear();
+    s.wait(30 * MIN);
+    assert_eq!((s.active().len(), questions(&s)), (0, 0), "{}", s.waits("A"));
+    check_passes(&mut s);
+    s.wait(MIN);
+    assert_eq!(s.active().len(), 1);
 }

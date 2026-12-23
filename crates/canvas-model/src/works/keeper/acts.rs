@@ -407,7 +407,7 @@ impl Core<'_> {
 
     /// The person knows that a lost run did the work of this stage.
     fn is_done(&mut self, id: &str, said: String) {
-        let (facts, key) = (self.f, format!("accepted:{id}:{}", self.s.seq));
+        let facts = self.f;
         let Some(item) = self.item(id) else { return };
         let Some(rec) = self.s.items.get_mut(id) else { return };
         (rec.last, rec.ran, rec.ran_said, rec.logged) = (None, None, String::new(), None);
@@ -416,9 +416,10 @@ impl Core<'_> {
             super::decide::new_stage(rec);
             return;
         }
-        (rec.finished, rec.finished_lane) = (Some(key.clone()), Some(Lane::Do));
-        let proof = rec.proofs.iter().rev().take(20).cloned().collect();
-        self.effect(&key, What::Todo(vec![TodoOp::Done { id: id.to_owned(), note: Some(said), proof }]));
+        let key = self.close_accepted(id, said);
+        if let Some(rec) = self.s.items.get_mut(id) {
+            (rec.finished, rec.finished_lane) = (Some(key), Some(Lane::Do));
+        }
     }
 
     /// `answer`: which answer it is, of all; `choice`: what it means.
@@ -467,13 +468,12 @@ impl Core<'_> {
                 }
             }
             (AskWhy::Finished, Some(0)) => {
-                // The todo book takes this key, and `cancel:`, as the
-                // person's own act; every other key is the Keeper's.
-                let key = format!("accepted:{id}:{seq}");
-                (rec.finished, rec.finished_lane) = (Some(key.clone()), Some(Lane::Do));
                 rec.seen = Default::default();
-                let (said, proof) = (note(&format!("Accepted: {}", super::cut(&rec.said, 300))), rec.proofs.iter().rev().take(20).cloned().collect());
-                self.effect(&key, What::Todo(vec![TodoOp::Done { id: id.clone(), note: Some(said), proof }]));
+                let said = note(&format!("Accepted: {}", super::cut(&rec.said, 300)));
+                let key = self.close_accepted(&id, said);
+                if let Some(rec) = self.s.items.get_mut(&id) {
+                    (rec.finished, rec.finished_lane) = (Some(key), Some(Lane::Do));
+                }
                 if let Some(request) = request {
                     self.accepted(request);
                 }

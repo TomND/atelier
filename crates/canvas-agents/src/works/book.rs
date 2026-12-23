@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use canvas_model::todos::{Actor, ActorKind, Lane, Level, Made, NewTodo, RelKind, Resolution, Status, Todo, TodoBook, TodoEvent, TodoOp, TodoUpdate, VerdictKind, Via};
 use canvas_model::works::keeper::KEEPER;
 use canvas_model::works::keeper::live::CLEAN_UP;
-use canvas_model::works::keeper::queue::{ItemClass, Judged, NeedState, WorkItem};
+use canvas_model::works::keeper::queue::{ItemClass, Judged, NeedState, ReviewBy, WorkItem};
 use canvas_model::works::keeper::talk::PlannedStep;
 use sha2::{Digest, Sha256};
 
@@ -135,6 +135,14 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, (boards, goals): (&BTreeSet<St
         // The forge says it, not the book.
         thing: Default::default(),
         forge: Default::default(),
+        pulls: if todo.status == Status::InReview { todo.pending_prs() } else { todo.pull_requests().into_iter().map(|(pr, _)| pr).collect() }.iter().map(|pr| pr.short()).collect(),
+        review: if todo.persons_verdict() || todo.status != Status::InReview {
+            ReviewBy::Person
+        } else if todo.pending_prs().is_empty() || todo.closed_pr() {
+            ReviewBy::Nobody
+        } else {
+            ReviewBy::Merge
+        },
         by_agent,
     }
 }
@@ -511,6 +519,28 @@ mod tests {
         let all = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
         assert_eq!(live_request(&book, &all), Some(request.clone()));
         assert_eq!([&request, &step, &of_goal].map(|id| of(&all, id).class), [ItemClass::Live, ItemClass::Live, ItemClass::Goal], "a step of a live request is live");
+    }
+
+    #[test]
+    fn a_finished_step_with_an_open_pull_request_waits_for_the_merge_alone() {
+        let mut book = book();
+        let (you, keeper) = (Actor::human(), Actor::bot(KEEPER));
+        let [a, b] = ["A", "B"].map(|title| add(&mut book, &you, new(title)));
+        let link = |todo: &mut Todo| todo.links.push(canvas_model::todos::Link { kind: canvas_model::todos::LinkKind::Pr, target: "https://github.com/octo/paint/pull/5".into(), title: String::new() });
+        link(todo(&mut book, &a));
+        book.apply(TodoOp::Submit { id: a.clone(), pr: None, summary: None, proof: vec![] }, &keeper, &canvas_model::todos::Ctx::at(NOW)).unwrap();
+        let review = |book: &TodoBook, id: &str| {
+            let all = items(book, "g1", NOW, &Owners::new(), &Owners::new());
+            (of(&all, id).in_review, of(&all, id).review, of(&all, id).pulls.clone())
+        };
+        assert_eq!(review(&book, &a), (true, ReviewBy::Merge, vec!["octo/paint#5".to_owned()]));
+        assert_eq!(review(&book, &b), (false, ReviewBy::Person, vec![]));
+        // Closed without a merge: nothing ends it by itself.
+        let mut closed = book.clone();
+        todo(&mut closed, &a).blocked = Some(format!("{}: octo/paint#5", canvas_model::todos::CLOSED_PR));
+        assert_eq!(review(&closed, &a).1, ReviewBy::Nobody);
+        todo(&mut book, &a).lane = Some(Lane::Show);
+        assert_eq!(review(&book, &a).1, ReviewBy::Person, "a person judges it");
     }
 
     #[test]

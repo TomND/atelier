@@ -820,6 +820,22 @@ impl<'a> Core<'a> {
         key
     }
 
+    /// The person said that the work is right, or done. That is no merge: a step
+    /// whose proof is a pull request is closed by the merge, as without a
+    /// question.
+    pub fn close_accepted(&mut self, id: &str, said: String) -> String {
+        let proof: Vec<Proof> = self.s.items.get(id).map(|rec| rec.proofs.iter().rev().take(20).cloned().collect()).unwrap_or_default();
+        let pull = |p: &Proof| matches!(p.kind.as_str(), "pr" | "link") && crate::prs::PrRef::parse(&p.target).is_ok();
+        if let Some(item) = self.item(id).filter(|item| item.level == Level::Step && proof.iter().any(pull)) {
+            return self.close(item, said);
+        }
+        // The todo book takes this key, and `cancel:`, as the person's own act;
+        // every other key is the Keeper's.
+        let key = format!("accepted:{id}:{}", self.s.seq);
+        self.effect(&key, What::Todo(vec![TodoOp::Done { id: id.to_owned(), note: Some(said), proof }]));
+        key
+    }
+
     /// The merge that it was for has happened: nothing is left to do or to ask.
     pub fn merged_by_hand(&mut self, item: &WorkItem, rec: &ItemRec, said: String) {
         if let Some(key) = &rec.asked {

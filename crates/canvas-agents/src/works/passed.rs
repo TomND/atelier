@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use canvas_model::prs::{Host, PrRef};
-use canvas_model::todos::TodoBook;
+use canvas_model::todos::{Status, Todo, TodoBook};
 use canvas_model::works::keeper::lanes::{CheckIs, Thing};
 use canvas_model::works::keeper::standing::StandingAction;
 use canvas_model::works::keeper::state::KeeperState;
@@ -32,7 +32,8 @@ pub struct Wanted {
     pub check: String,
     /// The branch.
     pub target: String,
-    /// The step's own, or, when it has none, those of the steps before it.
+    /// The step's own, or, when it has none, those of the steps before it
+    /// ([`before`]).
     pub prs: Vec<PrRef>,
 }
 
@@ -72,10 +73,27 @@ pub fn wanted(state: &KeeperState, book: &TodoBook) -> Vec<Wanted> {
         let step = todo(id).filter(|todo| todo.status.open())?;
         let prs = |todo: &canvas_model::todos::Todo| todo.pull_requests().into_iter().map(|(pr, _)| pr).collect::<Vec<_>>();
         let own = prs(step);
-        let prs = if own.is_empty() { step.blocked_by().filter_map(todo).flat_map(prs).collect() } else { own };
+        let prs = if own.is_empty() { before(book, step).into_iter().flat_map(prs).collect() } else { own };
         (!check.is_empty() || !prs.is_empty()).then(|| Wanted { item: id.clone(), check, target, prs })
     };
     state.items.iter().filter_map(of).collect()
+}
+
+/// The steps before a merge: those that it needs, and, while the pull request of
+/// one of them is open, the steps before that one with an open pull request too.
+fn before<'a>(book: &'a TodoBook, step: &'a Todo) -> Vec<&'a Todo> {
+    let todo = |id: &str| book.todos.iter().find(|todo| todo.id == id);
+    let open = |todo: &Todo| todo.status == Status::InReview && !todo.pending_prs().is_empty();
+    let mut all: Vec<&Todo> = step.blocked_by().filter_map(todo).collect();
+    let mut at = 0;
+    while let Some(one) = all.get(at).copied() {
+        at += 1;
+        if open(one) {
+            let more: Vec<&Todo> = one.blocked_by().filter_map(todo).filter(|todo| open(todo) && !all.iter().any(|known| known.id == todo.id)).collect();
+            all.extend(more);
+        }
+    }
+    all
 }
 
 /// The repositories of the group's folder and of the approved folders. The makers can work in a repository beside the group's
@@ -329,6 +347,29 @@ mod tests {
         assert!(one.len() == 1 && one[0].check.is_empty() && one[0].prs[0].number == 5, "{one:?}");
         book.todos[0].links.clear();
         assert!(wanted(&state, &book).is_empty(), "no pull request, so no question to the forge");
+    }
+
+    #[test]
+    fn a_merge_has_the_open_pull_requests_of_all_steps_before_it() {
+        let mut book = TodoBook::default();
+        let mut apply = |op: TodoOp| book.apply(op, &Actor::human(), &Ctx::at(1)).unwrap().created;
+        apply(TodoOp::AddBoard { name: "Paint".into(), prefix: Some("PNT".into()), parent: None, groups: vec!["g1".into()], x: None, y: None });
+        // Each step needs the one before it; the merge names only the last one.
+        let ids = ["Old", "First", "Second", "Merge"].map(|title| apply(TodoOp::Add(Box::new(NewTodo { board: "PNT".into(), title: title.into(), ..NewTodo::default() }))).unwrap());
+        for n in 1..4 {
+            book.todos[n].relations.push(canvas_model::todos::Relation { kind: canvas_model::todos::RelKind::BlockedBy, id: ids[n - 1].clone() });
+        }
+        for (n, status) in [(0, Status::Done), (1, Status::InReview), (2, Status::InReview)] {
+            book.todos[n].status = status;
+            book.todos[n].links.push(Link { kind: LinkKind::Pr, target: format!("https://github.com/octo/paint/pull/{n}"), title: String::new() });
+        }
+        let mut state = KeeperState::default();
+        state.items.entry(ids[3].clone()).or_default().hint.publishes = true;
+        let numbers = |book: &TodoBook| wanted(&state, book)[0].prs.iter().map(|pr| pr.number).collect::<Vec<_>>();
+        assert_eq!(numbers(&book), [2, 1]);
+        // Merged work that a finished step needed is no part of it.
+        book.todos[1].status = Status::Done;
+        assert_eq!(numbers(&book), [2]);
     }
 
     #[test]
