@@ -88,6 +88,15 @@ pub(super) struct Schedule {
 
 impl Schedule {
     pub(super) fn due(&mut self, now: &Clock) -> bool {
+        self.due_after(now, HOUR)
+    }
+
+    /// The same for the looks: their age is a time of the wall, too.
+    pub(super) fn soon(&mut self, now: &Clock) -> bool {
+        self.due_after(now, SOON)
+    }
+
+    fn due_after(&mut self, now: &Clock, every: u64) -> bool {
         let steady = self.last.replace(*now).is_some_and(|last| {
             let (wall, awake) = (now.wall_ms.checked_sub(last.wall_ms), now.mono_ms.checked_sub(last.mono_ms));
             matches!((wall, awake), (Some(wall), Some(awake)) if wall.saturating_add(MIN) > awake && wall.saturating_sub(awake) <= SLEEP)
@@ -96,7 +105,7 @@ impl Schedule {
             self.since = now.mono_ms;
             self.pass.more.store(false, Ordering::Release);
         }
-        let wait = if self.pass.more.load(Ordering::Acquire) { SOON } else { HOUR };
+        let wait = if self.pass.more.load(Ordering::Acquire) { SOON } else { every };
         if now.mono_ms.saturating_sub(self.since) < wait || self.pass.busy.load(Ordering::Acquire) {
             return false;
         }

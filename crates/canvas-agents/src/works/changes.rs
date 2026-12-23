@@ -48,6 +48,11 @@ pub struct Shot {
 }
 
 impl Shot {
+    /// What another run can still need of it: the names of all files are much.
+    pub fn thin(self) -> Shot {
+        Shot { rules: self.rules, ..Shot::default() }
+    }
+
     /// The content of a file that must stay as it is.
     pub fn rule(&self, name: &str) -> Option<&String> {
         self.rules.get(name)
@@ -75,17 +80,52 @@ pub fn look(folder: &Path, rules: &[String], since: Option<&Shot>) -> Result<Sho
         return Ok(Shot { rules, files, ..Shot::default() });
     };
     let prefix = git(folder, &["rev-parse", "--show-prefix"])?.trim_end_matches(['\n', '\r']).to_owned();
-    let mut changed = BTreeMap::new();
-    for line in git(folder, &["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", &commit, "--"])?.split('\0').filter(|line| !line.is_empty()) {
+    let mut changed: BTreeMap<String, (usize, bool)> = BTreeMap::new();
+    // A file with a new time and its old text is here, too: its name, and the
+    // hash that it had.
+    let mut same: BTreeMap<String, String> = BTreeMap::new();
+    let mut binary = Vec::new();
+    // First `:<modes> <hashes> <letter>` and the name of each file, then its lines.
+    let text = git(folder, &["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--raw", "--no-abbrev", "--numstat", "-z", &commit, "--"])?;
+    let mut lines = text.split('\0').filter(|line| !line.is_empty());
+    while let Some(line) = lines.next() {
+        if let Some(line) = line.strip_prefix(':') {
+            let name = lines.next().ok_or("git gave a change without a file")?;
+            changed.entry(name.to_owned()).or_default().1 |= line.ends_with(" D");
+            if let [old, new, hash, _, "M"] = line.split(' ').collect::<Vec<_>>()[..]
+                && old == new
+            {
+                same.insert(name.to_owned(), hash.to_owned());
+            }
+            continue;
+        }
         let mut parts = line.splitn(3, '\t');
         // A binary file has `-` for its lines.
-        let mut count = || parts.next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(1);
-        let lines = count() + count();
-        changed.insert(parts.next().ok_or("git gave a line without a file")?.to_owned(), (lines, false));
+        let mut count = || parts.next().and_then(|n| n.parse::<usize>().ok());
+        let (more, less) = (count(), count());
+        let name = parts.next().ok_or("git gave a line without a file")?;
+        if more.is_none() {
+            binary.push(name.to_owned());
+        } else if more != Some(0) || less != Some(0) {
+            same.remove(name);
+        }
+        changed.entry(name.to_owned()).or_default().0 = more.unwrap_or(1) + less.unwrap_or(1);
     }
-    for name in git(folder, &["diff", "--no-ext-diff", "--no-renames", "--diff-filter=D", "--name-only", "-z", &commit, "--"])?.split('\0').filter(|name| !name.is_empty()) {
-        changed.entry(name.to_owned()).or_insert((0, true)).1 = true;
+    binary.retain(|name| same.contains_key(name));
+    for names in binary.chunks(100) {
+        // One that cannot be read now counts as changed.
+        let up = "../".repeat(prefix.matches('/').count());
+        let paths: Vec<String> = names.iter().map(|name| format!("{up}{name}")).collect();
+        let args: Vec<&str> = ["hash-object", "--"].into_iter().chain(paths.iter().map(String::as_str)).collect();
+        let hashes = git(folder, &args).unwrap_or_default();
+        let mut hashes = hashes.lines();
+        for name in names {
+            if hashes.next() != same.get(name).map(String::as_str) {
+                same.remove(name);
+            }
+        }
     }
+    changed.retain(|name, _| !same.contains_key(name));
     // `:/`: the whole repository, with names from its top.
     let files = git(folder, &["ls-files", "--others", "--exclude-standard", "--full-name", "-z", "--", ":/"])?.split('\0').filter(|name| !name.is_empty()).map(str::to_owned).collect();
     Ok(Shot { rules, commit: Some(commit), prefix, changed, files })
@@ -215,8 +255,10 @@ fn list(top: &Path, dir: &Path, files: &mut BTreeSet<String>) -> Result<(), Stri
 
 pub(super) fn git(folder: &Path, args: &[&str]) -> Result<String, String> {
     let exe = crate::service::find_on_path(&canvas_sys::host::exe_name("git")).ok_or("git was not found")?;
-    // A look takes no lock away from a worker and starts no program of the repository.
-    let program: Vec<String> = [exe.to_string_lossy().into_owned()].into_iter().chain(["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false"].iter().chain(args).map(|arg| (*arg).to_owned())).collect();
+    // A look takes no lock away from a worker and starts no program of the
+    // repository. `git diff` writes the index in spite of the first option when
+    // a file has a new time and its old text; the third one forbids it.
+    let program: Vec<String> = [exe.to_string_lossy().into_owned()].into_iter().chain(["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false", "-c", "core.quotePath=false"].iter().chain(args).map(|arg| (*arg).to_owned())).collect();
     small::whole(&program, folder, GIT_LIMIT, MAX_OUTPUT)
 }
 
@@ -262,6 +304,48 @@ mod tests {
             write(site.join("new.txt"), "1\n2\n");
         });
         assert_eq!(seen, Seen { changed_lines: 3, ..Seen::default() });
+    }
+
+    #[test]
+    fn a_name_with_a_colon_and_an_empty_file_are_read_as_they_are() {
+        let (temp, site) = repository("changes-names");
+        // Windows has no such name.
+        let odd = if cfg!(windows) { "1\u{e4} b" } else { ":1\t2 D" };
+        write(site.join(odd), "");
+        write(site.join("empty"), "");
+        for args in [&["add", "."][..], &["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "two"]] {
+            git(&temp, args).unwrap();
+        }
+        std::fs::remove_file(site.join(odd)).unwrap();
+        write(site.join("empty"), "one\n");
+        let changed = look(&site, &[], None).unwrap().changed;
+        assert_eq!(changed, [(format!("site/{odd}"), (0, true)), ("site/empty".to_owned(), (1, false))].into());
+    }
+
+    #[test]
+    fn a_look_does_not_write_the_index() {
+        let (temp, site) = repository("changes-index");
+        for name in ["same.bin", "other.bin"] {
+            std::fs::write(site.join(name), b"\0one").unwrap();
+        }
+        for args in [&["add", "."][..], &["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "two"]] {
+            git(&temp, args).unwrap();
+        }
+        std::fs::write(site.join("other.bin"), b"\0two").unwrap();
+        // Written again with the same text, as many programs do it.
+        for name in ["a.txt", "same.bin"] {
+            let file = std::fs::File::options().write(true).open(site.join(name)).unwrap();
+            file.set_modified(std::time::SystemTime::now() - Duration::from_secs(1_000)).unwrap();
+        }
+        let other = || BTreeMap::from([("site/other.bin".to_owned(), (2, false))]);
+        let index = || std::fs::read(temp.join(".git/index")).unwrap();
+        let before = index();
+        // A worker holds the lock: a look needs none, too.
+        write(temp.join(".git/index.lock"), "");
+        assert_eq!(look(&site, &[], None).unwrap().changed, other());
+        std::fs::remove_file(temp.join(".git/index.lock")).unwrap();
+        assert_eq!(look(&site, &[], None).unwrap().changed, other(), "the text of the two is the same");
+        assert!(before == index(), "the look wrote the index");
     }
 
     #[test]

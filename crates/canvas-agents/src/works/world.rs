@@ -50,6 +50,8 @@ const LOOKS: &str = "looks";
 
 /// A look that is younger can be of a run that `active` does not have yet.
 const LOOK_STAYS: Duration = Duration::from_secs(10 * 60);
+/// A look of this size is worth no work.
+const THIN_LOOK: u64 = 64 << 10;
 /// Keys of effects that a store remembers.
 const MAX_APPLIED: usize = 500;
 /// The largest named file that is hashed.
@@ -1648,6 +1650,23 @@ pub(super) fn drop_looks(factory: &Path, active: &BTreeSet<String>) {
     }
 }
 
+/// Takes the names of all files out of the looks at runs that are over: in a
+/// large folder without git they are megabytes for each run. A run that worked at
+/// the same time can still need the rest until the next cleaning.
+pub(super) fn thin_looks(factory: &Path, active: &BTreeSet<String>) {
+    for look in spawn::entries(&factory.join(LOOKS)).unwrap_or_default() {
+        let old = std::fs::metadata(&look).is_ok_and(|meta| meta.len() > THIN_LOOK && meta.modified().is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LOOK_STAYS)));
+        if old
+            && look.file_name().is_some_and(|name| !active.contains(name.to_string_lossy().split('.').next().unwrap_or_default()))
+            && let Some(shot) = shot(&look)
+            && let Ok(text) = serde_json::to_vec(&Ok::<_, String>(shot.thin()))
+            && (text.len() as u64) < THIN_LOOK
+        {
+            let _ = canvas_sys::fs::write_private(&look, &text);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use canvas_model::works::AskKind;
@@ -1695,6 +1714,37 @@ mod tests {
         drop_looks(&temp, &BTreeSet::from(["active".to_owned()]));
         assert!(!look("over").exists() && look("active").exists());
         assert!(look("new").exists(), "it can be of a run that began after the state was read");
+    }
+
+    #[test]
+    fn a_large_look_at_a_run_that_is_over_keeps_only_the_rules() {
+        let temp = Temp::new("thin-looks");
+        let folder = temp.join("Paint app");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("GOALS.md"), "one\n").unwrap();
+        for n in 0..700 {
+            std::fs::write(folder.join(format!("{n}-{}", "x".repeat(100))), "").unwrap();
+        }
+        let whole = changes::look(&folder, &["GOALS.md".into()], None).unwrap();
+        let text = serde_json::to_vec(&Ok::<_, String>(&whole)).unwrap();
+        assert!(text.len() as u64 > THIN_LOOK, "{}", text.len());
+        let file = |id: &str| look_file(&temp.join("runs").join(id));
+        std::fs::create_dir_all(file("r1").parent().unwrap()).unwrap();
+        let old = [file("r1"), after_file(&temp.join("runs").join("r1")), file("r2")];
+        for path in old.iter().chain([&file("r3")]) {
+            std::fs::write(path, &text).unwrap();
+        }
+        for path in &old {
+            std::fs::File::options().write(true).open(path).unwrap().set_modified(SystemTime::now() - Duration::from_secs(7_200)).unwrap();
+        }
+        thin_looks(&temp, &BTreeSet::from(["r2".to_owned()]));
+        for path in &old[..2] {
+            let left = shot(path).unwrap();
+            assert!(left.rule("GOALS.md").is_some() && left.rule("GOALS.md") == whole.rule("GOALS.md") && left != whole);
+            assert!(std::fs::metadata(path).unwrap().len() < 1_000);
+        }
+        assert!(shot(&file("r2")).unwrap() == whole, "it works");
+        assert!(shot(&file("r3")).unwrap() == whole, "it can be of a run that began after the state was read");
     }
 
     /// GOALS.md changes in a shared folder while the runs r1 and r2 work.
@@ -1791,6 +1841,12 @@ mod tests {
         std::fs::write(look_file(&dir("r2")), serde_json::to_vec(&now).unwrap()).unwrap();
         assert_eq!(after().unsure_rules.len(), 1, "it was so before that run began");
         std::fs::write(look_file(&dir("r2")), first).unwrap();
+        // What is left of its looks when it is over for some time is enough.
+        for path in [look_file(&dir("r2")), after_file(&dir("r2"))] {
+            let left = shot(&path).unwrap().thin();
+            std::fs::write(&path, serde_json::to_vec(&Ok::<_, String>(left)).unwrap()).unwrap();
+        }
+        assert!(after().unsure_rules.is_empty(), "it is still known that r2 did it");
         // Or the owner saved exactly this in a window.
         report("r2", "");
         crate::works::wrote::owner_saved(&folder.join("GOALS.md"), &canvas_model::notebook::rev_of(b"two\n"));
