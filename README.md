@@ -1580,11 +1580,21 @@ stop` it does not.
   run, answer, time or thing from outside can end that, "What went wrong" says so
   one time after 10 minutes, with the names: "Work stands still, and nothing here ends
   that: …". A pause, a hold and the limit of an account are no such case.
+- **A change that the todo book refuses** (the todo is locked, or the proof is no
+  address): the factory waits 1 minute, then 4, 16 and so on up to 6 hours, and tries
+  at once when the todo changed. "What went wrong" has one line with the reason.
+- **A plan with too many steps** (`planner: { steps: 12 }`): a request that loses a step
+  over the limit, or needs one of those, gets none of its steps, so no work goes on
+  without the step that finishes it. The Planner hears the number and the request at its
+  next call; after three such plans you are asked.
+- **"It was something else"**, or words without a choice, about where a run acted ends an
+  earlier yes to the next start of that step, too: there is a new question.
 - **A late check**: a merge with a standing approval waits for the check that the
   approval names, at most 60 minutes from the moment that the step is ready. Then, or at
   once when the check failed, there is one question that names the check. When the check
   passes while the question is open, the question goes and the approval counts; an answer
-  that you gave before that counts first.
+  that you gave before that counts first. New commits have a new check, and their own 60
+  minutes.
 - **New features**: with `features: round` a finished new feature that you asked
   for yourself is no question at its end, also when it is large. It stands with
   the work to look at as "New, please look", where you can say *Not right*.
@@ -1621,6 +1631,13 @@ stop` it does not.
   same name. It is part of your approval and is no place for a secret. With it a
   factory can also give git a setting: `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0` and
   `GIT_CONFIG_VALUE_0`. Guards, meters and `helpers` are no runs and do not get it.
+  `{run}` in a value is the folder of the run, and `{folder}` the folder of the group.
+  So each run can have its own folder for temporary files:
+  `env: { TEMP: "{run}/tmp", TMP: "{run}/tmp", TMPDIR: "{run}/tmp" }`. Atelier makes it
+  before the start, and it goes with the folder of the run (`keep`), not at the end
+  of the run. Its size counts for `keep.size_gb`. The path is longer than the usual
+  one: a program with a limit for paths can need a short one. `/tmp` in Git Bash on
+  Windows does not follow these variables; `$TMPDIR` and `mktemp` do.
 - **Work that repeats**: a run that makes the same call with the same result 12
   times in a row (also a cycle of 2 to 4 calls), and goes on with it for a minute,
   ends as "no progress" with that line, and its step is tried again.

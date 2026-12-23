@@ -439,7 +439,13 @@ impl World {
             looks.seen.clone()
         };
         self.tell_owner(&now.file, &todos, &items, clock.wall_ms);
-        let mut forge = self.passed(passed::wanted(state, &todos), if approval.is_some() { &now.file.more.folders } else { &[] });
+        let wanted = passed::wanted(state, &todos);
+        for one in &wanted {
+            if let Some(item) = items.iter_mut().find(|item| item.id == one.item) {
+                item.links = one.prs.iter().map(|pr| pr.url()).collect();
+            }
+        }
+        let mut forge = self.passed(wanted, if approval.is_some() { &now.file.more.folders } else { &[] });
         for item in &mut items {
             item.thing = forge.things.remove(&item.id).unwrap_or_default();
             item.forge = forge.forge.remove(&item.id).unwrap_or_default();
@@ -449,6 +455,7 @@ impl World {
             passed: forge.passed,
             checks: forge.checks,
             live_request: book::live_request(&todos, &items),
+            proposed: book::proposed(&todos, &self.reg.group, state.steps.keys()),
             judged: book::judged(&todos, &self.reg.group, clock.wall_ms),
             last_run: book::last_run(&todos, &self.reg.group),
             items,

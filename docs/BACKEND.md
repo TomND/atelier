@@ -911,7 +911,9 @@ factory is no session of the canvas, so its request also has `factory` (the key 
 **Rights of a worker.** `works/args.rs` starts each known agent program with its
 permission questions off (`allow_all`), because nobody answers them. `denied` in the
 file takes tools away. `env` at the top of the file goes to each run, before the
-`env` of the agent (`args::variables`). The approval decides which programs start and a standing
+`env` of the agent (`args::variables`), with `{run}` and `{folder}` filled; a folder in the
+run's own one that `TEMP`, `TMP` or `TMPDIR` names is made by the runner
+(`runner::temp_folders`). The approval decides which programs start and a standing
 approval who decides; neither is a sandbox: a worker has the rights of the user.
 
 **In the contract, and in no window yet:** `Op::ConnectTask`.

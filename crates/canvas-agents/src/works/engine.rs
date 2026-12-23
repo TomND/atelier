@@ -665,7 +665,7 @@ impl<H: Hands> Factory<H> {
                 };
                 // Nobody may start it later.
                 let fact = if fact == RunFact::Unclaimed { self.hands.void(&dir) } else { fact };
-                others.insert(id, fact);
+                others.insert(id, short(fact));
             }
             (self.others, self.others_mono_ms) = (others, Some(clock.mono_ms));
         }
@@ -688,7 +688,13 @@ impl<H: Hands> Factory<H> {
         let ids: BTreeSet<&String> = self.others.keys().chain(counted).filter(|id| !self.repaired && self.state.may_have_lost(id, self.lost_from)).chain(named).collect();
         let mut lost = BTreeMap::new();
         for id in ids {
-            let (dir, fact) = (self.run_dir(id), self.others.get(id));
+            let dir = self.run_dir(id);
+            // With its report, which is not kept.
+            let fact = self.others.get(id).map(|kept| match (kept, matches!(kept, RunFact::Result(..)).then(|| self.hands.lives(&dir))) {
+                (_, Some(whole @ RunFact::Result(..))) => whole,
+                _ => kept.clone(),
+            });
+            let fact = fact.as_ref();
             let whose = self.hands.whose(&dir);
             // It never started; or it does nothing that may not come twice.
             let spends = whose.as_ref().map_or_else(|| starts.spent.values().any(|spent| spent.run == *id), |whose| !whose.spends.is_empty());
@@ -757,10 +763,9 @@ impl<H: Hands> Factory<H> {
     /// and keep their results. Whether one still lives.
     fn find_strays(&mut self, facts: &Facts, clock: &Clock) -> bool {
         let mut lives = false;
-        for (id, fact) in self.others.clone() {
-            if self.state.runs.contains_key(&id) || facts.lost_runs.get(&id).is_some_and(|lost| lost.back.is_some()) || (!open(&fact) && !self.strays.contains_key(&id)) {
-                continue;
-            }
+        let stray = |(id, fact): &(&String, &RunFact)| !self.state.runs.contains_key(*id) && facts.lost_runs.get(*id).is_none_or(|lost| lost.back.is_none()) && (open(fact) || self.strays.contains_key(*id));
+        let strays: Vec<(String, RunFact)> = self.others.iter().filter(stray).map(|(id, fact)| (id.clone(), fact.clone())).collect();
+        for (id, fact) in strays {
             let dir = self.run_dir(&id);
             let whose = self.hands.whose(&dir);
             // A newer run has its step: the core ends this one.
@@ -905,7 +910,7 @@ impl<H: Hands> Factory<H> {
             for dir in dirs {
                 let Some(id) = dir.file_name().map(|name| name.to_string_lossy().into_owned()) else { continue };
                 if !self.state.runs.get(&id).is_some_and(RunRec::active) {
-                    open_too.push((id, self.hands.lives(&dir)));
+                    open_too.push((id, short(self.hands.lives(&dir))));
                 }
             }
         });
@@ -1028,6 +1033,15 @@ pub(super) fn run_number(id: &str) -> u64 {
 
 fn open(fact: &RunFact) -> bool {
     matches!(fact, RunFact::Unclaimed | RunFact::Live(_) | RunFact::Unknown(_) | RunFact::Waits(_))
+}
+
+/// The fact of a run that is over, without its report. There is one for each run
+/// folder, thousands after a month, and each tick copies all of them.
+fn short(fact: RunFact) -> RunFact {
+    match fact {
+        RunFact::Result(outcome, ..) => RunFact::Result(outcome, None, Vec::new()),
+        fact => fact,
+    }
 }
 
 /// `state` without what changes in each tick.
@@ -1590,6 +1604,23 @@ mod tests {
         assert_eq!((world.count("start"), world.count("kill")), (1, 0));
         assert!(t.tick().health.iter().any(|line| line.contains("Its files are in")));
         assert_eq!(world.alerts.borrow().iter().filter(|fold| *fold == "stray:r7").count(), 2, "that it works, and that it ended");
+    }
+
+    #[test]
+    fn the_reports_of_old_runs_are_not_kept_for_each_tick() {
+        let world = World::default();
+        let mut t = engine(&world);
+        t.tick();
+        for n in 1..=20 {
+            let report = Report { result: Word::Done, line: "a long line ".repeat(50), ..Report::default() };
+            world.runs.borrow_mut().insert(format!("r{n}"), RunFact::Result(Outcome::Good, Some(report), vec!["a flag".into()]));
+        }
+        t.factory.state.next_run = 30;
+        t.factory.others_mono_ms = None;
+        t.tick();
+        let over = |runs: &BTreeMap<String, RunFact>| runs.values().filter(|fact| **fact == RunFact::Result(Outcome::Good, None, Vec::new())).count();
+        assert!(over(&t.factory.others) >= 19, "{:?}", t.factory.others);
+        assert!(over(&t.factory.facts.as_ref().unwrap().runs) >= 19);
     }
 
     #[test]

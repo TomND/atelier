@@ -455,10 +455,23 @@ fn environment(command: &mut Command, spec: &RunSpec) {
     }
 }
 
+/// Makes the folder for temporary files that a variable names in the folder of
+/// the run: many programs fail without it. Another folder is not ours to make.
+fn temp_folders(dir: &Path, spec: &RunSpec) -> Result<(), String> {
+    let inside = |value: &String| Path::new(value).strip_prefix(dir).is_ok_and(|rest| rest.components().all(|part| matches!(part, std::path::Component::Normal(_))));
+    for (name, value) in spec.env.iter().filter(|(name, value)| super::args::is_temp(name) && inside(value)) {
+        std::fs::create_dir_all(value).map_err(|e| format!("The folder of {name} cannot be made: {value}: {e}"))?;
+    }
+    Ok(())
+}
+
 fn work(run: &Run, tree: &mut Tree, output: &Arc<Output>) -> Done {
     let (dir, spec) = (run.dir, run.spec);
     if stopped(dir) {
         return Done::early(Outcome::Stopped);
+    }
+    if let Err(why) = temp_folders(dir, spec) {
+        return Done::early(Outcome::Failed(why));
     }
     let secrets = match open_secrets(dir, spec) {
         Ok(secrets) => secrets,
@@ -643,6 +656,21 @@ mod tests {
             assert!(back.flags.is_some_and(|flags| !flags.is_empty()), "flags never go away");
             assert!(tail.ends_with(&back.tail) && (tail.is_empty() || back.tail.len() > 1_000), "{}", back.tail.len());
         }
+    }
+
+    #[test]
+    fn only_a_folder_for_temporary_files_in_the_run_is_made() {
+        let temp = Temp::new("tmpdir");
+        let dir = temp.join("runs").join("r1");
+        let env = |name: &str, path: PathBuf| (name.to_owned(), path.display().to_string());
+        let spec = RunSpec { env: vec![env("Temp", dir.join("tmp")), env("TMPDIR", temp.join("other")), env("TMP", dir.join("..").join("up")), env("OUT", dir.join("out"))], ..RunSpec::default() };
+        std::fs::create_dir_all(&dir).unwrap();
+        temp_folders(&dir, &spec).unwrap();
+        temp_folders(&dir, &spec).unwrap();
+        assert!(dir.join("tmp").is_dir());
+        assert_eq!((std::fs::read_dir(&dir).unwrap().count(), std::fs::read_dir(&*temp).unwrap().count()), (1, 1));
+        std::fs::write(dir.join("file"), "").unwrap();
+        assert!(temp_folders(&dir, &RunSpec { env: vec![env("TMP", dir.join("file"))], ..RunSpec::default() }).unwrap_err().contains("TMP"));
     }
 
     #[test]

@@ -278,13 +278,22 @@ fn run_id(path: &Path) -> Option<(&str, u64)> {
     Some((id, number.parse().ok()?))
 }
 
-// An unreadable entry or a link anywhere protects the whole folder.
+/// The folder of a run where its programs put temporary files, when the factory
+/// file says so (`{run}/tmp`).
+const TMP: &str = "tmp";
+
+// An unreadable entry or a link protects the whole folder. In [`TMP`] programs make
+// links as they like: such a link goes with the folder, and nobody follows it.
 fn measure(dir: &Path) -> Option<(u64, u64)> {
+    let tmp = dir.join(TMP);
     let mut pending = vec![dir.to_owned()];
     let (mut bytes, mut last) = (0_u64, UNIX_EPOCH);
     while let Some(path) = pending.pop() {
         let meta = fs::symlink_metadata(&path).ok()?;
         if !plain(&meta) {
+            if path.strip_prefix(&tmp).is_ok_and(|rest| rest != Path::new("")) {
+                continue;
+            }
             return None;
         }
         last = last.max(meta.modified().ok()?);
@@ -1095,5 +1104,15 @@ mod tests {
         assert!(folders(&temp, &BTreeSet::new()).unwrap().is_empty());
         delete(&temp, std::slice::from_ref(&path), &BTreeSet::new()).unwrap();
         assert!(path.exists() && other.join("proof").exists());
+        // Its folder for temporary files as a link protects the run as well; a link in that folder goes with it.
+        fs::rename(path.join("link"), path.join(TMP)).unwrap();
+        delete(&temp, std::slice::from_ref(&path), &BTreeSet::new()).unwrap();
+        assert!(path.exists());
+        fs::rename(path.join(TMP), path.join("link")).unwrap();
+        fs::create_dir(path.join(TMP)).unwrap();
+        fs::rename(path.join("link"), path.join(TMP).join("link")).unwrap();
+        assert_eq!(folders(&temp, &BTreeSet::new()).unwrap().len(), 1);
+        delete(&temp, std::slice::from_ref(&path), &BTreeSet::new()).unwrap();
+        assert!(!path.exists() && other.join("proof").exists());
     }
 }

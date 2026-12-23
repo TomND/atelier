@@ -846,7 +846,7 @@ fn same_map<T>(a: &BTreeMap<String, T>, b: &BTreeMap<String, T>, same: impl Fn(&
 /// The number of a guard and the beat of a run change at each look: what the
 /// Keeper makes of them is in its state.
 fn same_facts(a: &Facts, b: &Facts) -> bool {
-    equal!(Facts, a, b, [file waits approved items judged sessions seen resources meters live_request stop acts asks standing passed checks done refused events last_run checklist lost_runs spent spent_seq spent_unsure], not [runs guards helpers])
+    equal!(Facts, a, b, [file waits approved items judged sessions seen resources meters live_request stop acts asks standing passed checks proposed done refused events last_run checklist lost_runs spent spent_seq spent_unsure], not [runs guards helpers])
         && a.helpers == b.helpers
         && same_map(&a.runs, &b.runs, |x, y| matches!((x, y), (RunFact::Live(_), RunFact::Live(_))) || x == y)
         && same_map(&a.guards, &b.guards, |x, y| x.is_some() == y.is_some())
@@ -855,7 +855,7 @@ fn same_facts(a: &Facts, b: &Facts) -> bool {
 fn same_state(a: &KeeperState, b: &KeeperState) -> bool {
     equal!(
         KeeperState, a, b,
-        [version owner engine emergency emergency_ended approved items loops due retired budgets resources guards planner live live_last learned failures alerts told_files outbox steps asked heard ask_seen acts goal_turn line loop_had closed brief_day next_run slow spent_seq fast_times mix_starts listed agreed places shown forge_since still],
+        [version owner engine emergency emergency_ended approved items loops due retired budgets resources guards planner live live_last learned failures alerts told_files outbox steps asked heard ask_seen acts goal_turn line loop_had closed brief_day next_run slow spent_seq fast_times mix_starts listed agreed places shown forge_since still refused],
         not [seq active_ms last_mono_ms runs]
     ) && same_map(&a.runs, &b.runs, same_run)
 }
