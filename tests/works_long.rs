@@ -561,6 +561,10 @@ fn size(path: &Path) -> u64 {
 /// All files of a factory without the folders of its runs, in KB. Measured: 16
 /// MB for the two parts of its record (8 MB each), and less than 1 MB more.
 const REST: u64 = 24 * 1024;
+/// A look at the folder before a run goes 10 minutes after it, with the next
+/// cleaning. That time is of the real clock, so here the looks of some days are
+/// there: they have a limit of their own, in real time.
+const LOOK_STAYS: Duration = Duration::from_secs(25 * 60);
 /// So much may a run folder have on average, in KB.
 const FOLDER: u64 = 48;
 /// What `keep` of each factory says, in days (good and failed runs).
@@ -679,7 +683,13 @@ impl Folders {
             let quiet_left = left.iter().filter(|(id, _)| self.looks.get(&(name, (*id).clone())).is_some_and(|quiet| *quiet)).count();
             let quiet_most = quiet[quiet.len() - 1] - quiet.len().checked_sub(late as usize + 2).map_or(0, |day| quiet[day]) + needed.len() + NEWEST;
             let kb = size(&factory.join("runs")) / 1024;
-            let rest = (size(&factory) / 1024).saturating_sub(kb);
+            let shots = factory.join("looks");
+            let shots_kb = size(&shots) / 1024;
+            let ages: Vec<Duration> = std::fs::read_dir(&shots).into_iter().flatten().flatten().filter_map(|file| file.metadata().ok()?.modified().ok()?.elapsed().ok()).collect();
+            let oldest = ages.iter().max().copied().unwrap_or_default();
+            println!("    {name}: {} looks before a run with {shots_kb} KB, the oldest is {} real seconds old", ages.len(), oldest.as_secs());
+            assert!(oldest < LOOK_STAYS, "{name}: a look before a run stays");
+            let rest = (size(&factory) / 1024).saturating_sub(kb + shots_kb);
             // The good runs of the days that `keep` names, and all others.
             let before = starts.len().checked_sub((good + late) as usize + 1).map_or(0, |day| starts[day]);
             let most = mine.len() - before + failed + unknown + needed.len();
