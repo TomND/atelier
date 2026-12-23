@@ -981,13 +981,19 @@ impl<'a> Core<'a> {
         let facts = self.f;
         let now = self.now;
         let halted = self.halted().is_some();
+        let wait_of: BTreeMap<&str, &Waits> = waits.iter().map(|(id, w)| (id.as_str(), w)).collect();
+        // It waits for a step that waits for the person, also through others.
+        let behind = |wait: &Waits| {
+            let next = |wait: &&Waits| if let Waits::Step(id) = wait { wait_of.get(id.as_str()).copied() } else { None };
+            std::iter::successors(next(&wait), next).take(20).any(|w| matches!(w, Waits::Verdict | Waits::NeedsAnswer | Waits::Hold(_) | Waits::Aside(_)))
+        };
         for (id, wait) in waits {
             let limit = facts.file.more.limits.long_wait_ms;
             let Some(item) = self.item(id) else { continue };
             // A pause for the even use of the budget is no trouble.
             let rests = matches!(wait, Waits::Budget(..)) && !item.owner && !self.helps.contains_key(id) && self.s.items.get(id).and_then(|r| super::queue::chosen(&r.settings, &r.stage, &facts.file, &self.modes())).is_some_and(|with| self.rests(&with.program));
             let Some(rec) = self.s.items.get_mut(id) else { continue };
-            if rests {
+            if rests || behind(wait) {
                 (rec.queued_ms, rec.long_told_ms) = (None, None);
             } else if wait.for_a_place() {
                 rec.queued_ms.get_or_insert(self.c.wall_ms);
@@ -999,7 +1005,6 @@ impl<'a> Core<'a> {
                 self.alert(&format!("long:{id}"), AlertKind::LongWait, format!("\"{}\" waits very long: {}", super::cut(&item.title, 80), wait.words()));
             }
         }
-        let wait_of: BTreeMap<&str, &Waits> = waits.iter().map(|(id, w)| (id.as_str(), w)).collect();
         // A goal that nobody works on, and that does not wait for a person.
         let idle = facts.items.iter().any(|goal| {
             let steps = facts.items.iter().filter(|i| i.level == Level::Step && i.goal.as_ref() == Some(&goal.id));
@@ -1007,7 +1012,20 @@ impl<'a> Core<'a> {
         });
         let steps = facts.items.iter().filter(|i| i.level == Level::Step);
         let moves = steps.filter_map(|s| wait_of.get(s.id.as_str())).filter(|w| w.for_a_place() || matches!(w, Waits::Running | Waits::Guard(_) | Waits::Time(_))).count();
-        let plannable = facts.items.iter().any(|i| planner::is_unit(i) && self.plannable(i));
+        // What waits for the person. A request with such a step has its plan:
+        // the answer is the next thing, and not the Planner. A goal goes on, but
+        // one more plan of the same book mostly costs money and finds the same.
+        let theirs: Vec<&WorkItem> = facts.items.iter().filter(|i| matches!(wait_of.get(i.id.as_str()), Some(Waits::Verdict | Waits::NeedsAnswer | Waits::Hold(_) | Waits::Aside(_)))).collect();
+        let above = |step: &WorkItem, id: &str| std::iter::successors(step.parent.as_deref(), |at| self.item(at)?.parent.as_deref()).take(10).any(|at| at == id);
+        let planned = |unit: &WorkItem| unit.level == Level::Request && theirs.iter().any(|step| above(step, &unit.id));
+        let units: Vec<&WorkItem> = facts.items.iter().filter(|i| planner::is_unit(i) && self.plannable(i) && !planned(i)).collect();
+        let plannable = !units.is_empty();
+        let waits_too = |unit: &WorkItem| unit.level == Level::Goal && theirs.iter().any(|i| i.goal.as_ref() == Some(&unit.id) || above(i, &unit.id));
+        let same = self.s.planner.saw == planner::mark(&facts.items);
+        let empty = if self.s.planner.owners_turn && !same { 0 } else { self.s.planner.empty };
+        let turn = !theirs.is_empty() && (!plannable || empty > 0 && same && units.iter().all(|unit| waits_too(unit)));
+        let resting = if turn { units.iter().map(|unit| unit.id.clone()).collect() } else { Vec::new() };
+        (self.s.planner.owners_turn, self.s.planner.resting, self.s.planner.empty) = (turn, resting, empty);
         let mut free = Vec::new();
         for stage in facts.file.base.stages.iter().filter(|s| s.checks.is_none()) {
             let used = self.s.runs.values().filter(|r| r.active() && !r.care && r.item.is_some() && r.stage == stage.id).count();

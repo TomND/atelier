@@ -380,6 +380,7 @@ impl Core<'_> {
         self.s.planner.due.retain(|w| !whys.contains(w));
         let id = self.start(None, RunRec { role: Role::Planner, agent: agent.to_owned(), program: spec.program.clone(), model, limit_ms, whys, ..RunRec::default() });
         self.s.planner.run = Some(id);
+        self.s.planner.saw = planner::mark(&self.f.items);
     }
 
     /// Gives the places in the order of work, and says why the rest waits.
