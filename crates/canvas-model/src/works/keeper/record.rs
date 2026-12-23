@@ -120,6 +120,9 @@ data! {
         pub no_step: Option<String>,
         /// The last verdict that counted ([`ItemRec::verdict_ms`]).
         pub verdict_ms: u64,
+        /// A run of it that nobody knows here can have acted outside already
+        /// ([`ItemRec::ran`]): it asks before it runs again.
+        pub ran: bool,
     }
 
     /// A question without its answer.
@@ -158,12 +161,13 @@ impl HandItem {
             question: question.map(|a| HandAsk { why: a.why, title: a.new.title.clone(), reason: a.new.reason.clone(), choices: a.new.choices.clone() }),
             no_step: rec.no_step.clone(),
             verdict_ms: rec.verdict_ms,
+            ran: rec.ran.is_some(),
         }
     }
 
     /// Something that a new record of the item would not have.
     pub fn says_something(&self) -> bool {
-        self.hint != Some(LaneHint::default()) || self.seen != Seen::default() || self.settings != StepSettings::default() || self.no_step.is_some() || self.aside.is_some() || self.hold.is_some() || self.not_before_ms.is_some()
+        self.hint != Some(LaneHint::default()) || self.seen != Seen::default() || self.settings != StepSettings::default() || self.no_step.is_some() || self.aside.is_some() || self.hold.is_some() || self.not_before_ms.is_some() || self.ran
     }
 }
 
@@ -190,7 +194,7 @@ impl Handover {
             factory: facts.file.base.name.clone(),
             at_ms: 0,
             from: state.owner.clone(),
-            items: state.items.iter().map(|(id, r)| HandItem::of(id, r, &state.asked)).collect(),
+            items: state.items.iter().map(|(id, r)| HandItem { ran: r.ran.is_some() || r.used.is_some(), ..HandItem::of(id, r, &state.asked) }).collect(),
             loops: state.loops.iter().map(|(id, r)| HandLoop { id: id.clone(), last_ms: r.last_ms, last_slot: r.last_slot.clone(), paused: r.paused, freedom: loops::freedom(r) }).collect(),
             alerts: state.alerts.iter().map(|(fold, a)| (fold.clone(), a.told_ms)).collect(),
             budgets: state.budgets.iter().filter_map(|(p, b)| Some((p.clone(), b.hold.as_ref()?.until_ms))).collect(),
@@ -225,6 +229,7 @@ impl Handover {
                 said.push(format!("{}: the stage {} does not exist here", item.id, item.stage));
             }
             rec.no_step = item.no_step;
+            rec.ran = item.ran.then(|| super::starts::SOME_RUN.to_owned());
             (rec.tries, rec.hold, rec.not_before_ms) = (item.tries.min(tries - 1), item.hold, item.not_before_ms);
             rec.queued_ms = item.queued_ms.map(|q| q.min(now));
             (rec.hint, rec.seen, rec.thing, rec.aside) = (item.hint.unwrap_or_else(unknown_hint), item.seen, item.thing, item.aside);
@@ -334,7 +339,7 @@ mod tests {
         }
         s.facts.runs.clear();
         let a = s.state.items.get_mut("A").unwrap();
-        (a.stage, a.tries, a.queued_ms, a.place) = ("polish".into(), 2, Some(NOW - 5), Some(1));
+        (a.stage, a.tries, a.queued_ms, a.place, a.ran) = ("polish".into(), 2, Some(NOW - 5), Some(1), Some("r7".into()));
         let b = s.state.items.get_mut("B").unwrap();
         (b.hold, b.not_before_ms) = (Some(Hold { why: "wait".into(), by: String::new(), until: Until::Time(NOW + 9) }), Some(NOW + 7));
         let look = s.state.loops.entry("look".into()).or_default();
@@ -359,6 +364,7 @@ mod tests {
         let mut empty = paused();
         assert!(read.into_state(&mut empty, &s.facts, &s.clock).unwrap().is_empty());
         assert!(matches!(empty.engine, Engine::Paused { .. }), "a person starts it");
+        assert_eq!((empty.items["A"].ran.as_deref(), empty.items["B"].ran.as_deref()), (Some(super::super::starts::SOME_RUN), None), "it can have acted already");
         assert_eq!(Handover { at_ms: given.at_ms, ..Handover::from_state(&empty, &s.facts).unwrap() }, given);
     }
 

@@ -297,6 +297,7 @@ impl<'a> Core<'a> {
                 // yes that it had.
                 (rec.settings, rec.aside, rec.hold, rec.not_before_ms) = (known.settings, known.aside, known.hold, known.not_before_ms);
                 (rec.hint, rec.seen, rec.thing, rec.no_step) = (known.hint.unwrap_or_else(unknown_hint), known.seen, known.thing, known.no_step);
+                rec.ran = known.ran.then(|| super::starts::SOME_RUN.to_owned());
             } else if new && !item.made_by.is_empty() {
                 // The Planner or a loop made it, and what it said of it is lost.
                 rec.hint = unknown_hint();
