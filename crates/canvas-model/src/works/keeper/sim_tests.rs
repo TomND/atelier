@@ -373,7 +373,7 @@ fn an_effect_that_can_never_be_done_is_told() {
     let key = s.state.outbox[0].key.clone();
     s.facts.refused.insert(key, "the todo is locked".into());
     s.tick();
-    assert_eq!(s.alerts(), ["something could not be done: the todo is locked"]);
+    assert_eq!(s.alerts(), ["something could not be done: the todo is locked (\"A\")"]);
     assert!(s.waits("A").contains("locked"));
     assert!(s.active().is_empty());
 }

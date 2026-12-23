@@ -31,6 +31,8 @@ pub(super) const ONLY_END: &str = " It is the only step of your request, so \"Ac
 const MAX_SHOWN: usize = 500;
 /// So many full plans without a step for a request: then it has none.
 const LEFT_OUT: u32 = 3;
+/// The title of the question about it.
+pub(super) const TOO_LARGE: &str = "its plan has too many steps";
 /// A continued conversation that fails so early did not continue.
 const EARLY_MS: u64 = 60 * SECOND;
 /// Partial results in a row without a new proof, and in all: then it is a try.
@@ -871,7 +873,12 @@ impl<'a> Core<'a> {
             self.take_question_back(key.clone());
         }
         if let Some(rec) = self.s.items.get_mut(&item.id) {
-            rec.proofs.extend(rec.thing.pulls.keys().map(|pull| Proof { kind: "link".into(), target: pull.clone(), ..Proof::default() }));
+            // The forge has the addresses; the names alone do not say its server.
+            for target in if item.links.is_empty() { rec.thing.pulls.keys().cloned().collect() } else { item.links.clone() } {
+                if !rec.proofs.iter().any(|p| p.target == target) {
+                    rec.proofs.push(Proof { kind: if crate::prs::PrRef::parse(&target).is_ok() { "pr" } else { "merge" }.into(), target, ..Proof::default() });
+                }
+            }
             (rec.yes, rec.logged, rec.asked, rec.planning) = (None, None, None, false);
         }
         let key = self.close(item, said);
@@ -932,11 +939,32 @@ impl<'a> Core<'a> {
                 }
             }
         }
-        let full = report.steps.len() >= facts.file.more.planner.steps as usize;
+        let most = facts.file.more.planner.steps as usize;
+        let full = report.steps.len() >= most;
+        let too_many = super::talk::too_many(&report.steps, most);
         for why in &run.whys {
             let Some(item) = why.item().and_then(|i| self.item(i)) else { continue };
             let mine = steps.iter().any(|s| s.parent == item.id);
             let Some(rec) = self.s.items.get_mut(&item.id) else { continue };
+            if too_many.contains(&item.id) {
+                // None of its steps is taken, and the next call names it.
+                if rec.left_out < LEFT_OUT {
+                    rec.left_out += 1;
+                    if !self.s.planner.due.contains(why) {
+                        self.s.planner.due.push(why.clone());
+                    }
+                    continue;
+                }
+                let said = format!("The Planner makes {} steps in one plan, and a plan has at most {most}. So nothing of its plan for this was taken.", report.steps.len());
+                (rec.left_out, rec.planning, rec.planned) = (0, false, Some(item.text_hash.clone()));
+                if item.level == Level::Step || item.open_steps > 0 || item.in_review || rec.finished.is_some() {
+                    self.alert(&format!("plan:{}", item.id), AlertKind::Wrong, format!("\"{}\" is not planned to its end: {said}", super::cut(&item.title, 80)));
+                } else {
+                    let new = NewAsk { kind: AskKind::Decide, title: format!("{}: {TOO_LARGE}", super::cut(&item.title, 80)), reason: said, choices: vec!["Plan it again".into(), "Put aside".into(), "Cancel it".into()], no_answer: "It waits.".into(), undo: true, todo: item.id.clone(), ..NewAsk::default() };
+                    self.ask_item(AskWhy::Empty, &item.id, new);
+                }
+                continue;
+            }
             match why {
                 PlanWhy::Again(_) | PlanWhy::Blocked(_) | PlanWhy::BadNeed(_) => rec.planning = false,
                 PlanWhy::Request(_) => {

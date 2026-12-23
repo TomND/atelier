@@ -82,6 +82,8 @@ struct World {
     /// The clock at the last decision, and how long the person has lived in this
     /// world: a clock that is set back takes no day away from them.
     lived: (u64, u64),
+    /// When the book refused the end of a todo, by what it was for and why.
+    no_ends: BTreeMap<(String, String), Vec<u64>>,
     dice: Dice,
     real: BTreeMap<String, Real>,
     /// Every effect that went out, by its key.
@@ -270,7 +272,7 @@ fn world(seed: u64) -> World {
     let hostile = dice.chance(40);
     let away = if hostile { 400 } else { 0 };
     let full = s.facts.file.clone();
-    World { s, seed, questions: Vec::new(), lived: (0, 0), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), start_asked: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), sees: BTreeSet::new(), chats: false, more: false, lines: BTreeSet::new(), lossy: false, own: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), used_up: BTreeSet::new(), told: BTreeSet::new(), late: BTreeMap::new(), closed: BTreeSet::new(), list_gone: 0, used: BTreeMap::new(), unsure: BTreeSet::new() }
+    World { s, seed, questions: Vec::new(), lived: (0, 0), no_ends: BTreeMap::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), start_asked: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), sees: BTreeSet::new(), chats: false, more: false, lines: BTreeSet::new(), lossy: false, own: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), used_up: BTreeSet::new(), told: BTreeSet::new(), late: BTreeMap::new(), closed: BTreeSet::new(), list_gone: 0, used: BTreeMap::new(), unsure: BTreeSet::new() }
 }
 
 impl World {
@@ -1296,6 +1298,12 @@ impl World {
                 if full && self.own(KeeperState::run_number(&effect.key) << 8 ^ 11).chance(25) {
                     self.s.facts.refused.insert(effect.key.clone(), "the board is locked".into());
                 }
+                // Nor the end of some todos, for a long time.
+                let locked = self.more && !self.quiet && matches!(&effect.what, What::Todo(_)) && !self.s.facts.done.contains(&effect.key);
+                if locked && super::decide::subject(&effect).is_some_and(|(_, item)| (self.seed + item[1..].parse::<u64>().unwrap_or(1)).is_multiple_of(9)) {
+                    self.s.facts.refused.insert(effect.key.clone(), "the todo is locked".into());
+                }
+                let refused = self.s.facts.refused.len();
                 if !self.s.facts.refused.contains_key(&effect.key) && (self.quiet || self.dice.chance(85)) {
                     if let What::Ask(new) = &effect.what
                         && let Some(rec) = self.s.state.items.get(&new.todo)
@@ -1306,6 +1314,16 @@ impl World {
                     // The book has some of what a loop finds already.
                     self.s.found_before = self.more && self.own(KeeperState::run_number(&effect.key) << 8 ^ 13).chance(40);
                     self.s.apply(&effect.key, &effect.what);
+                    assert!(self.s.facts.refused.len() == refused, "the book cannot take this: {:?}: {effect:?}", self.s.facts.refused.get(&effect.key));
+                }
+                if let Some(why) = self.s.facts.refused.get(&effect.key)
+                    && let Some((about, _)) = super::decide::subject(&effect)
+                {
+                    let now = self.lived.1;
+                    let times = self.no_ends.entry((about, why.clone())).or_default();
+                    times.retain(|at| at + HOUR > now);
+                    times.push(now);
+                    assert!(times.len() <= 6, "the book refused this {} times in an hour: {effect:?}", times.len());
                 }
             }
         }
@@ -1683,11 +1701,12 @@ impl World {
             let Some(RunFact::Result(Outcome::Good, Some(report), flags)) = facts.runs.get(id) else { continue };
             if run.role == Role::Planner && report.result != Word::Failed {
                 let full = report.steps.len() >= file.more.planner.steps as usize;
+                let too_many = super::talk::too_many(&report.steps, file.more.planner.steps as usize);
                 for request in run.whys.iter().filter_map(|w| if let super::planner::PlanWhy::Request(id) = w { Some(id) } else { None }) {
                     let none = !coming(request) && item_of(request).is_some_and(|i| i.open_steps == 0);
                     let asks = state.items.get(request).and_then(|r| r.asked.as_ref()).is_some_and(|key| key.starts_with("ask:empty:"));
                     let times = self.left_out.entry(request.clone()).or_default();
-                    *times = if full && none { *times + 1 } else { 0 };
+                    *times = if full && (none || too_many.contains(request)) { *times + 1 } else { 0 };
                     assert!(!full || !none || !asks || *times > 3, "{request} had no room in a full plan, and the person is asked");
                 }
             }
@@ -1805,6 +1824,9 @@ impl World {
                 }
                 What::Ask(new) if effect.key.starts_with("ask:empty:") => {
                     let Some(item) = item_of(&new.todo) else { continue };
+                    if new.title.ends_with(super::ends::TOO_LARGE) {
+                        continue;
+                    }
                     assert_eq!(item.closed_steps, 0, "the book has steps of {}, and the person is asked", item.id);
                     assert!(self.no_step.insert((item.id.clone(), item.text_hash.clone())), "\"found no step\" is asked again: {}", item.id);
                 }

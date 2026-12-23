@@ -102,6 +102,8 @@ data! {
         pub forge: super::lanes::PullIs,
         /// Its own pull requests, as its todo has them.
         pub pulls: Vec<String>,
+        /// The web addresses of the pull requests that `forge` speaks of.
+        pub links: Vec<String>,
         /// Of a finished item that is in review: what ends the review.
         pub review: ReviewBy,
         /// A run or a session of an agent added it, or a step above it: nobody
