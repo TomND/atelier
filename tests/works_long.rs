@@ -663,12 +663,13 @@ impl Folders {
             let left: Vec<_> = self.seen.iter().filter(|((of, id), _)| *of == name && !self.gone.contains(&(name, id.clone()))).map(|((_, id), end)| (id, *end)).collect();
             // The factory itself can still need a run, or say that it ended badly.
             let mut named = BTreeSet::new();
-            let mut badly = BTreeSet::new();
+            let (mut badly, mut texts) = (BTreeSet::new(), String::new());
             for file in ["state.json", "state.json.prev"] {
                 let Loaded::Good(mut state) = store::load::<KeeperState>(&factory.join(file), STATE_VERSION) else { continue };
                 badly.extend(state.runs.iter().filter(|(_, run)| !matches!(run.phase, Phase::Ended(Outcome::Good))).map(|(id, _)| id.clone()));
                 state.runs.clear();
-                named.extend(run_ids(&serde_json::to_string(&state).unwrap()));
+                texts = serde_json::to_string(&state).unwrap();
+                named.extend(run_ids(&texts));
             }
             let old: Vec<_> = left.iter().filter(|(id, end)| end.is_some_and(|(at, well)| now.saturating_sub(at) > (if !well || badly.contains(*id) { bad } else if self.is_quiet(name, id) { 1 } else { good } + late) * DAY)).map(|(id, _)| (*id).clone()).collect();
             // The newest of all, and the newest without the quiet ones.
@@ -683,6 +684,10 @@ impl Folders {
                 })
                 .collect();
             let (needed, old): (Vec<_>, Vec<_>) = old.into_iter().partition(|id| named.contains(id) || id[1..].parse().is_ok_and(|n| newest.contains(&n)));
+            if let Some((id, at)) = needed.iter().find_map(|id| Some((id, texts.match_indices(id.as_str()).find(|(at, _)| !texts[at + id.len()..].starts_with(|c: char| c.is_ascii_digit()))?.0))) {
+                let from = (0..=at.saturating_sub(160)).rev().find(|n| texts.is_char_boundary(*n)).unwrap_or(0);
+                println!("    {name}: the state still names {id}: {}", texts[from..].chars().take(260).collect::<String>());
+            }
             let unknown = left.iter().filter(|(_, end)| end.is_none()).count();
             let failed = left.iter().filter(|(id, end)| badly.contains(*id) || end.is_some_and(|(_, well)| !well)).count();
             let starts = self.starts.entry(name).or_default();
