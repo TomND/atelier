@@ -1232,6 +1232,34 @@ fn a_hard_limit_is_never_a_line_of_a_list() {
 }
 
 #[test]
+fn what_a_loop_said_of_a_find_stays_only_while_it_can_become_a_todo() {
+    for (freedom, found_before) in [(1, false), (1, true), (2, true)] {
+        let mut s = sim();
+        s.add_loop("look", Some(DAY));
+        s.state.loops.entry("look".into()).or_default().freedom = freedom;
+        (s.found_before, s.auto) = (found_before, false);
+        let step = PlannedStep { title: "A line is not straight".into(), hint: LaneHint { money: true, ..LaneHint::default() }, ..PlannedStep::default() };
+        s.play_report(Report { result: Word::Found, steps: vec![step], ..Report::default() });
+        s.wait(MIN);
+        assert!(s.state.steps.contains_key("r1:steps#1"), "the book did not do it yet");
+        let (key, what) = s.effects_with("r1:steps")[0].clone();
+        s.auto = true;
+        s.apply(&key, &what);
+        s.wait(MIN);
+        // The book has it already: no todo comes, and its run can be cleaned.
+        assert_eq!(s.state.steps.contains_key("r1:steps#1"), !found_before, "{freedom}");
+        if !found_before {
+            s.wait(20 * DAY / 1_000);
+            s.facts.proposed.clear();
+            s.add("T", ItemClass::Finding).made_by = "r1:steps#1".into();
+            s.tick();
+            assert!(s.state.items["T"].hint.money, "what the loop said of it is known when the person accepts it");
+            assert!(s.state.steps.is_empty());
+        }
+    }
+}
+
+#[test]
 fn what_a_loop_finds_again_does_not_push_a_waiting_proposal_out() {
     let mut s = sim().stage("build", 1);
     let step = |title: &str| PlannedStep { title: title.into(), hint: LaneHint { kind: title.to_lowercase(), money: true, ..LaneHint::default() }, lane: Some(Lane::Ask), ..PlannedStep::default() };
@@ -1239,6 +1267,7 @@ fn what_a_loop_finds_again_does_not_push_a_waiting_proposal_out() {
     s.state.steps.insert("r300:steps#1".into(), step("Sand the floor"));
     for n in (2..900).filter(|n| *n != 300) {
         s.state.steps.insert(format!("r{n}:steps#1"), step("paint  the Door"));
+        s.facts.proposed.extend(s.state.steps.keys().cloned());
         s.state.next_run = n + 1;
         s.tick();
     }

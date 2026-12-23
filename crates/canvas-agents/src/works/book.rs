@@ -204,6 +204,14 @@ pub fn made(book: &TodoBook, key: &str) -> bool {
     book.todos.iter().any(|todo| todo.made.as_ref().is_some_and(|made| made.key == key))
 }
 
+/// Those of `steps` (by [`made`]) that the book has, and that can still become
+/// an open item: a proposal that waits, also a declined one, until its archive.
+pub fn proposed<'a>(book: &TodoBook, group: &str, steps: impl Iterator<Item = &'a String>) -> BTreeSet<String> {
+    let boards = book.group_board_ids(group);
+    let made: BTreeSet<&str> = book.todos.iter().filter(|todo| boards.contains(&todo.board) && todo.archived_ms.is_none()).filter_map(|todo| Some(todo.made.as_ref()?.key.as_str())).collect();
+    steps.filter(|key| made.contains(key.as_str())).cloned().collect()
+}
+
 /// The mark of the content that the book has for this key.
 fn kept<'a>(book: &'a TodoBook, group: &str, key: &str) -> Option<&'a str> {
     let own = format!("{group}/{key}");
@@ -717,6 +725,14 @@ mod tests {
         let roof = book.todos[2].id.clone();
         book.apply(TodoOp::Decline { id: roof, reason: None }, &you, &ctx).unwrap();
         assert_eq!((find(&mut book, &[step("Paint the roof", &[])], true), find(&mut book, &[step("Paint the roof", &[])], false)), (0, 0));
+        // What the loop said stays known of its own todos, also of the declined
+        // one, and not of what the book had: that can never become a todo.
+        let said: Vec<String> = (1..9).map(|n| format!("r{n}:steps#1")).collect();
+        assert_eq!(proposed(&book, "g1", said.iter()), BTreeSet::from(["r1:steps#1".to_owned(), "r6:steps#1".to_owned()]));
+        assert!(proposed(&book, "g2", said.iter()).is_empty());
+        let mut later = book.clone();
+        todo(&mut later, &id).archived_ms = Some(NOW);
+        assert_eq!(proposed(&later, "g1", said.iter()).len(), 1);
         // Done, and there again: that is new.
         book.apply(TodoOp::Done { id, note: None, proof: vec![] }, &you, &ctx).unwrap();
         assert_eq!(find(&mut book, &[step("Paint the door", &[])], true), 1);
