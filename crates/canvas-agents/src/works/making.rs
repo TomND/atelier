@@ -76,7 +76,7 @@ pub fn make(place: Place, dir: &Path, id: &str, state: &KeeperState, facts: &Fac
     let round = None;
     let is_item = matches!(rec.role, Role::Maker | Role::Checker);
     let ctx = RunCtx { home: place.home, key: place.key, dir, folder: place.folder, file: approved, role: rec.role, agent: Some(rec.agent.as_str()).filter(|agent| !agent.is_empty()), program: program.as_ref(), settings: &settings, stage, loop_id: rec.loop_id.as_deref(), item: is_item.then_some(&item), round, resume };
-    let spec = args::build(&ctx).map_err(NotMade::Never)?;
+    let spec = RunSpec { spends: rec.spends.clone(), ..args::build(&ctx).map_err(NotMade::Never)? };
     if program.is_some() {
         return Ok(Made { spec, prompt: String::new(), item });
     }
@@ -90,7 +90,7 @@ pub fn make(place: Place, dir: &Path, id: &str, state: &KeeperState, facts: &Fac
     // A plan has the words of all todos in it.
     let outside = item.outside || rec.role == Role::Planner && facts.items.iter().any(|item| item.outside);
     let run = dir.to_string_lossy();
-    let prompt = prompt(&PromptCtx { template: template.as_deref(), rules: &rules, item: &item, stage: &rec.stage, role: rec.role, run: &run, again: rec.again.clone(), proof, outside, mark: &mark, questions: &questions, plan_steps: approved.more.planner.steps }).map_err(NotMade::Never)?;
+    let prompt = prompt(&PromptCtx { template: template.as_deref(), rules: &rules, item: &item, stage: &rec.stage, role: rec.role, run: &run, again: rec.again.clone(), proof, outside, mark: &mark, questions: &questions, plan_steps: approved.more.planner.steps, shared: &approved.more.shared }).map_err(NotMade::Never)?;
     Ok(Made { spec, prompt, item })
 }
 

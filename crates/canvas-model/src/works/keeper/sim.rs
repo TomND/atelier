@@ -4,15 +4,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::todos::{Actor, Level, TodoOp};
-use crate::works::{AgentSpec, ControlAct, Lane, LoopAct, LoopKind, LoopRun, LoopSpec, Proof, QueueAct, StageSpec, VerdictKind};
+use crate::works::{AgentSpec, ControlAct, Lane, LoopAct, LoopKind, LoopRun, LoopSpec, NewAsk, Proof, QueueAct, StageSpec, VerdictKind};
 
 use super::budget::{Fault, HoldWhy};
 use super::decide::{decide, waits};
+use super::lanes::LaneHint;
 use super::planner::is_unit;
 use super::queue::{ItemClass, NeedState, WorkItem, order};
 use super::spec::{EngineFile, GuardSpec, LoopMore, PoolSpec, ResourceSpec, StageMore, Watch};
 use super::standing::{Standing, StandingAction, grant, propose};
-use super::state::{Act, Action, Beat, Facts, KeeperState, Outcome, PersonAct, Role, RunFact, RunRec, Stop, What, Why};
+use super::state::{Act, Action, Beat, Facts, KeeperState, LostRun, Outcome, PersonAct, Role, RunFact, RunRec, Stop, What, Why};
 use super::talk::{PlannedStep, Report, Word};
 use super::{Clock, MIN, SECOND};
 
@@ -30,6 +31,8 @@ pub struct Sim {
     pub killed: Vec<(String, Why)>,
     /// Runs that started and that no test asked for yet.
     pub new: Vec<String>,
+    /// What the list of the starts keeps of those that act outside.
+    started: BTreeMap<String, super::state::Back>,
     acts: u32,
     made: u32,
     /// The parent of each step that the book ever had.
@@ -49,6 +52,11 @@ impl std::ops::Deref for Run {
     }
 }
 
+/// The place of the answer that means this.
+pub fn place(ask: &NewAsk, meaning: Option<u8>) -> Option<u8> {
+    (0..ask.choices.len() as u8).find(|n| super::asks::meant(ask, Some(*n)) == meaning).or(meaning)
+}
+
 pub fn sim() -> Sim {
     let mut file = EngineFile::default();
     file.base.name = "Paint app".into();
@@ -57,7 +65,7 @@ pub fn sim() -> Sim {
     file.more.care_places = 1;
     let facts = Facts { file, approved: true, ..Facts::default() };
     let state = KeeperState { brief_day: "2027-01-15".into(), ..KeeperState::default() };
-    Sim { state, facts, clock: Clock { wall_ms: NOW, mono_ms: 1_000, offset_min: 0 }, effects: Vec::new(), auto: true, killed: Vec::new(), new: Vec::new(), acts: 0, made: 0, parents: BTreeMap::new() }
+    Sim { state, facts, clock: Clock { wall_ms: NOW, mono_ms: 1_000, offset_min: 0 }, effects: Vec::new(), auto: true, killed: Vec::new(), new: Vec::new(), started: BTreeMap::new(), acts: 0, made: 0, parents: BTreeMap::new() }
 }
 
 pub fn good() -> Report {
@@ -242,9 +250,10 @@ impl Sim {
     }
 
     /// Answers the oldest open ask.
+    /// `choice`: what it means ([`super::asks::meant`]).
     pub fn answer(&mut self, choice: Option<u8>, text: &str) {
         let ask = self.facts.asks.list.iter().find(|a| super::asks::is_open(a)).unwrap();
-        let (id, rev) = (ask.id.clone(), ask.rev);
+        let (id, rev, choice) = (ask.id.clone(), ask.rev, place(&ask.new, choice));
         self.facts.asks.answer(&id, rev, choice, text, &Actor::human(), self.clock.wall_ms).unwrap();
         self.tick();
     }
@@ -283,6 +292,15 @@ impl Sim {
     pub fn play_action(&mut self, action: &Action) {
         match action {
             Action::Start(id) => {
+                let run = &self.state.runs[id];
+                if !run.spends.is_empty() {
+                    let item = self.state.items[run.item.as_ref().unwrap()].clone();
+                    self.started.insert(id.clone(), super::state::Back { run: run.clone(), item });
+                }
+                if !run.spends.is_empty() {
+                    let old = self.facts.spent.insert(run.spends.clone(), id.clone());
+                    assert!(old.as_ref().is_none_or(|old| old == id), "{id} and {old:?} start with one yes: {run:?}");
+                }
                 if !self.facts.runs.contains_key(id) {
                     self.new.push(id.clone());
                     self.facts.runs.insert(id.clone(), RunFact::Live(Beat::default()));
@@ -405,6 +423,31 @@ impl Sim {
     pub fn set_wall(&mut self, by: i64) {
         self.clock.wall_ms = self.clock.wall_ms.saturating_add_signed(by);
         self.decide();
+    }
+
+    /// The last state is lost: the disk has this older one. What the engine
+    /// tells of the runs that it does not know ([`Facts::lost_runs`]).
+    /// `certain`: the files of the lost runs are whole.
+    pub fn lose_all_but_files(&mut self, older: KeeperState) {
+        self.lose(older);
+        for (id, lost) in &mut self.facts.lost_runs {
+            if matches!(self.facts.runs.get(id), Some(RunFact::Live(_) | RunFact::Result(_, Some(_), _))) {
+                lost.back = self.started.get(id).cloned();
+            }
+        }
+    }
+
+    pub fn lose(&mut self, older: KeeperState) {
+        for (id, run) in self.state.runs.iter().filter(|(id, r)| r.role == Role::Maker && older.may_have_lost(id, older.next_run)) {
+            let (open, result, hint) = match self.facts.runs.get(id) {
+                None | Some(RunFact::Void) => continue,
+                Some(RunFact::Result(_, Some(report), _)) => (false, Some(report.line.clone()), report.hint.clone()),
+                Some(RunFact::Result(..) | RunFact::Dead) => (false, None, LaneHint::default()),
+                Some(_) => (true, None, LaneHint::default()),
+            };
+            self.facts.lost_runs.insert(id.clone(), LostRun { item: run.item.clone(), open, last_ms: Some(self.clock.wall_ms), result, hint, back: None });
+        }
+        self.state = older;
     }
 
     /// A new service with the state from the disk.

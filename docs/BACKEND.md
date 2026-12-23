@@ -804,7 +804,7 @@ Who is at the other end of a window's connection (`service/who.rs`):
 | the local pipe, from a process of a run, of an agent's terminal, or below an agent program in a plain terminal | that agent; it also changes no todos and answers no source as a window |
 | the local pipe, from any other process | the person |
 | TCP or WebSocket with the secret of a paired device | the person; the log has the device's name |
-| TCP with the service's token (`--remote loopback`), or a process that the system does not name | nobody that is known (`Via::Network`): it may look, use sessions and todos, tell, pause and stop. It may not connect, approve, answer, grant, accept an offer, turn a loop up, take over, resume after a stop, end an emergency, connect a source or let one write or sort; the refusal says where to do it |
+| TCP with the service's token (`--remote loopback`), or a process that the system does not name | nobody that is known (`Via::Network`): it may look, use sessions and todos, pause, stop and hold, and tell, which is a proposal of nobody. It may not connect, approve, answer, grant, accept an offer, turn a loop up, release, take over, resume, end an emergency, connect a source or let one write or sort; the refusal says where to do it |
 
 This is a rule between programs that keep to it, no wall. A window proves itself
 with the service's token (`run/`), and each program of the same user can read
@@ -815,7 +815,29 @@ operation of a window is in the service's log with its process or device.
 **What a run changed** (`works/changes.rs`) comes from two looks with git, before
 and after it. Files that git ignores, and changes outside the repository of the
 group's folder, are not seen. So "no changes" is no proof: a page that shows
-changes says it (`works::UNSEEN_CHANGES`).
+changes says it (`works::UNSEEN_CHANGES`). The look before a run is in
+`<factory>/looks/`, where no worker writes. When a look fails, `Seen.unknown` is
+set, and a person is always asked. In a folder that the file calls shared, only
+what the report names or the transcript shows (`works/wrote.rs`) counts for a
+run. A changed file of `rules` without a known writer is a question
+(`AskWhy::File`), once for each content.
+
+**One yes, one start** (`works/engine.rs::Starts.spent`): each yes has an identity
+(key and revision of its question, stage, and how often it certainly did not
+start, or failed and changed nothing outside, as its worker says). It is written and synced into `starts.json`
+before the program starts, with the records of the run and its step, and stands
+in the `run.json` of the run (`spends`). Nothing starts whose identity is there.
+A run that the state lost comes back when both say the same and it works or left a
+report; else a person is asked ("Run this again?"). An entry goes only when
+neither `state.json` nor `state.json.prev` has its run or its yes. The list has a
+number that grows with each entry, and the state keeps the newest one that it
+knows: a list that is behind it, damaged or gone proves nothing, so each step
+that acts outside asks once. The runner looks last (`works/last.rs`): when the
+yes, the approval or the text is not the same any more, it makes the run void
+before it claims it. What the yes is for (`Thing`) is a part of its question: a
+question whose thing changes, or is known only later, is taken back and asked
+anew. The revision of a question is random, so an
+old answer never counts for a new question.
 
 **"Merge when the checks pass"** (`works/passed.rs`): the service asks GitHub
 itself (`gh pr view`), each minute while a step waits. An answer counts for 3

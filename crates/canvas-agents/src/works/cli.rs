@@ -9,9 +9,10 @@ use serde_json::{Value, json};
 use super::{helpers, secrets, stop};
 use crate::prs_cli;
 
-const USAGE: &str = "usage: atelier factory status (--format json) · factory request TEXT · factory pause | stop · factory hold TODO WHY (each with --factory NAME when there is more than one) · factory stop --emergency [FACTORY] · factory export FILE · factory replay FILE [PAIR_SECONDS] (--format json) · factory helper PID · factory secret set NAME (the value on standard input)";
+const USAGE: &str = "usage: atelier factory status (--format json) · factory request TEXT · factory pause | resume | stop (from a chat: pause | resume --source CHAT --account ID; else a window resumes) · factory hold TODO WHY (each with --factory NAME when there is more than one) · factory stop --emergency [FACTORY] · factory export FILE · factory replay FILE [PAIR_SECONDS] (--format json) · factory helper PID · factory secret set NAME (the value on standard input)";
 
-pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String>, json: bool) -> Result<()> {
+/// `chat`: the name of a chat and the id of an account there.
+pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String>, chat: (Option<String>, Option<String>), json: bool) -> Result<()> {
     let flag = |name: &str| flags.iter().any(|f| f == name);
     match words {
         ["stop", rest @ ..] if flag("emergency") && rest.len() < 2 => {
@@ -78,7 +79,12 @@ pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String
             say(prs_cli::ask(home, "works.import", json!({ "factory": of(factory), "handover": given }))?)
         }
         _ => {
-            let (kind, data) = request(words, factory).context(USAGE)?;
+            let (kind, mut data) = request(words, factory).context(USAGE)?;
+            for (name, value) in [("source", chat.0), ("account", chat.1)] {
+                if let Some(value) = value {
+                    data[name] = value.into();
+                }
+            }
             let answer = prs_cli::ask(home, &kind, data)?;
             if let Some(data) = answer.as_ref().filter(|answer| answer.ok && json).and_then(|answer| answer.data.as_ref()) {
                 println!("{}", serde_json::to_string_pretty(data)?);
@@ -157,7 +163,7 @@ mod tests {
         for key in ["paint-app-1", "todo-bot-1"] {
             std::fs::create_dir_all(crate::works::dir(&temp, key)).unwrap();
         }
-        let emergency = |words: &[&str], factory: Option<&str>| run(&temp, words, &["emergency".into()], factory.map(str::to_owned), false);
+        let emergency = |words: &[&str], factory: Option<&str>| run(&temp, words, &["emergency".into()], factory.map(str::to_owned), (None, None), false);
         assert!(emergency(&["stop"], Some("none")).is_err() && emergency(&["stop", "paint-app-1"], Some("todo-bot-1")).is_err());
         assert!(!stop::file(&temp, None).exists());
         emergency(&["stop"], Some("paint-app-1")).unwrap();
@@ -172,10 +178,10 @@ mod tests {
         let temp = Temp::new("cli-replay");
         let file = temp.join("record.jsonl");
         std::fs::write(&file, "{\"record\":1}\n{\"clock\":{\"wall_ms\":1000,\"mono_ms\":1000}}\n").unwrap();
-        run(&temp, &["replay", &file.to_string_lossy()], &[], None, false).unwrap();
-        assert!(run(&temp, &["replay", &temp.join("none").to_string_lossy()], &[], None, false).is_err());
-        run(&temp, &["replay", &file.to_string_lossy(), "300"], &[], None, true).unwrap();
-        assert!(run(&temp, &["replay", &file.to_string_lossy(), "soon"], &[], None, false).is_err());
+        run(&temp, &["replay", &file.to_string_lossy()], &[], None, (None, None), false).unwrap();
+        assert!(run(&temp, &["replay", &temp.join("none").to_string_lossy()], &[], None, (None, None), false).is_err());
+        run(&temp, &["replay", &file.to_string_lossy(), "300"], &[], None, (None, None), true).unwrap();
+        assert!(run(&temp, &["replay", &file.to_string_lossy(), "soon"], &[], None, (None, None), false).is_err());
         let there: Vec<_> = std::fs::read_dir(&*temp).unwrap().map(|entry| entry.unwrap().file_name()).collect();
         assert_eq!(there, ["record.jsonl"]);
     }

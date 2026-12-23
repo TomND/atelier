@@ -351,7 +351,7 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
             Err(why) => r.error(line, why),
         }
     }
-    more.folders = r.texts(top, "folders");
+    folders(r, top, &mut more);
     more.never_stop = r.texts(top, "never_stop");
     owners(r, top, &mut more);
 
@@ -388,6 +388,13 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
     more.live = LiveSpec { for_ms: r.time(&mut live, "for").unwrap_or(45 * MIN), extra: r.count(&mut live, "extra", 0, 8).unwrap_or(1) };
     r.end(live, "`live`");
 
+    if let Some((line, word)) = r.text_at(top, "features") {
+        more.features_round = word == "round";
+        if !matches!(word.as_str(), "ask" | "round") {
+            r.error(line, format!("`features` must be ask or round, not `{}`", cut(&word, 40)));
+        }
+    }
+
     let node = top.take("limits");
     let mut limits = r.block(node, "`limits`");
     let d = Limits::default();
@@ -407,6 +414,7 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
     r.end(limits, "`limits`");
 
     let node = top.take("brief");
+    let brief_line = node.as_ref().map_or(1, |node| node.line);
     let mut brief = r.block(node, "`brief`");
     let d = BriefSpec::default();
     let at_minutes = r.text_at(&mut brief, "at").map_or(d.at_minutes, |(line, at)| {
@@ -419,6 +427,12 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
     r.end(brief, "`brief`");
 
     alerts(r, top, &mut more);
+    messages(r, top, &mut more);
+    for to in &base.brief.send {
+        if !more.messages.iter().any(|message| message.id == *to) {
+            r.error(brief_line, format!("`send`: there is no `{}` in `messages`", cut(to, 40)));
+        }
+    }
     let node = top.take("emergency");
     more.emergency = r.program(node, "`emergency`").map(|p| Program { limit_ms: p.limit_ms.min(30 * SECOND), ..p });
 
@@ -539,6 +553,33 @@ fn agents(r: &mut Reader, top: &mut Block, base: &mut FactoryFile, more: &mut En
     first
 }
 
+/// More folders, and which of them others write in.
+fn folders(r: &mut Reader, top: &mut Block, more: &mut EngineSpec) {
+    for node in r.list(top, "folders") {
+        let (path, shared) = if let Value::Map(_) = &node.value {
+            let line = node.line;
+            let mut block = r.block(Some(node), "a folder");
+            let (path, shared) = (r.text(&mut block, "path"), r.flag(&mut block, "shared"));
+            r.end(block, "a folder");
+            let Some(path) = path else {
+                r.error(line, "a folder needs its `path`");
+                continue;
+            };
+            (path, shared)
+        } else {
+            let Some((_, path)) = r.scalar(node, "folders") else { continue };
+            (path, false)
+        };
+        if shared {
+            more.shared.push(path.clone());
+        }
+        // The group's own folder is always there.
+        if path != "." {
+            more.folders.push(path);
+        }
+    }
+}
+
 /// A folder in the group's folder, or an entry of `folders`.
 fn folder(r: &mut Reader, line: u32, path: &str, folders: &[String]) -> Option<String> {
     if folders.iter().any(|f| f == path) {
@@ -595,6 +636,7 @@ fn resources(r: &mut Reader, top: &mut Block, more: &mut EngineSpec, loop_ids: &
 /// Who the person is in a chat. Only an exact id counts, so anything else is
 /// an error and not an entry that never fits.
 fn owners(r: &mut Reader, top: &mut Block, more: &mut EngineSpec) {
+    const MAY: &str = "pause, resume, live";
     let node = top.take("owners");
     for (chat, line, node) in r.block(node, "`owners`").entries {
         let Value::List(ids) = node.value else {
@@ -603,24 +645,28 @@ fn owners(r: &mut Reader, top: &mut Block, more: &mut EngineSpec) {
         };
         for node in ids {
             let line = node.line;
-            let (id, at_once) = if let Value::Map(_) = &node.value {
+            let (id, at_once, may) = if let Value::Map(_) = &node.value {
                 let mut block = r.block(Some(node), "an owner");
                 let (id, accept) = (r.text(&mut block, "id"), r.text_at(&mut block, "accept"));
+                let may: Vec<May> = r.texts_at(&mut block, "may").into_iter().filter_map(|(line, word)| r.word::<May>(line, "may", &word, MAY).filter(|one| known(r, line, "may", *one, May::Unknown, MAY))).collect();
                 r.end(block, "an owner");
                 if let Some((line, word)) = accept.as_ref().filter(|(_, word)| word != "at-once") {
                     r.error(*line, format!("`accept` must be at-once, not `{}`; without it a person accepts each message", cut(word, 40)));
                     continue;
                 }
-                (id.unwrap_or_default(), accept.is_some())
+                (id.unwrap_or_default(), accept.is_some(), may)
             } else {
                 let Some((_, id)) = r.scalar(node, "owners") else { continue };
-                (id, false)
+                (id, false, Vec::new())
             };
             match crate::todos::account_id(&id) {
                 Some(id) => {
                     let chat = chat.trim().to_lowercase();
                     if at_once {
                         more.at_once.entry(chat.clone()).or_default().push(id.clone());
+                    }
+                    if !may.is_empty() {
+                        more.may.entry(chat.clone()).or_default().insert(id.clone(), may);
                     }
                     more.owners.entry(chat).or_default().push(id);
                 }
@@ -830,6 +876,29 @@ fn alerts(r: &mut Reader, top: &mut Block, more: &mut EngineSpec) {
             None => r.error(block.line, "an alert needs a `program`"),
         }
         r.end(block, "an alert");
+    }
+}
+
+fn messages(r: &mut Reader, top: &mut Block, more: &mut EngineSpec) {
+    const ABOUT: &str = "question, done, alert";
+    let mut seen = BTreeSet::new();
+    for node in r.list(top, "messages") {
+        let mut block = r.block(Some(node), "a message");
+        let id = r.id(&mut block, &mut seen);
+        let mut about = Vec::new();
+        for (line, word) in r.texts_at(&mut block, "about") {
+            if let Some(one) = r.word::<About>(line, "about", &word, ABOUT)
+                && known(r, line, "about", if one == About::Brief { About::Unknown } else { one }, About::Unknown, ABOUT)
+            {
+                about.push(one);
+            }
+        }
+        let limit_ms = r.time(&mut block, "limit").unwrap_or(SMALL_LIMIT_MS);
+        match (id, block.take("program").and_then(|n| r.command(n, "program"))) {
+            (Some(id), Some(program)) => more.messages.push(MessageSpec { id, about, run: Program { program, limit_ms } }),
+            _ => r.error(block.line, "a message needs `id` and `program`"),
+        }
+        r.end(block, "a message");
     }
 }
 
@@ -1081,6 +1150,43 @@ pub(crate) mod tests {
         assert_eq!(owners("owners: { Team-Chat: [81726354, \"0042\"], other: [] }\n"), Some([("team-chat".to_owned(), vec!["81726354".to_owned(), "0042".to_owned()])].into()));
         for bad in ["owners: { chat: 81726354 }", "owners: { chat: [\"Ana Silva\"] }", "owners: { chat: [\"*\"] }", "owners: { chat: [\"\"] }", "owners: { chat: [\"\u{430}na\"] }", "owners: [ana]"] {
             assert_eq!(wrong(&format!("{bad}\n")), [3], "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_owner_says_what_a_chat_may() {
+        let may = |text: &str| parse(&format!("{AGENT}owners: {{ Team: [{{ id: \"7\", {text} }}, \"8\"] }}\n")).file.map(|f| f.more.may);
+        assert_eq!(may("may: [pause, resume]"), Some(BTreeMap::from([("team".to_owned(), BTreeMap::from([("7".to_owned(), vec![May::Pause, May::Resume])]))])));
+        assert_eq!(may("accept: at-once"), Some(BTreeMap::new()));
+        for bad in ["may: [stop]", "may: [approve]", "may: [unknown]"] {
+            assert_eq!(may(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn messages_say_what_goes_where() {
+        let text = |more: &str| format!("{AGENT}messages:\n  - {{ id: phone, about: [question, alert], program: [python, tools/send.py] }}\n{more}");
+        let file = parse(&text("brief: { send: [phone] }\n")).file.unwrap();
+        assert_eq!((file.more.messages[0].id.as_str(), &file.more.messages[0].about, file.base.brief.send), ("phone", &vec![About::Question, About::Alert], vec!["phone".to_owned()]));
+        assert!(parse(AGENT).file.unwrap().more.messages.is_empty());
+        for bad in ["brief: { send: [mail] }\n", "  - { id: phone, program: [python] }\n", "  - { id: b, about: [all], program: [python] }\n", "  - { id: b, about: [done] }\n"] {
+            assert!(!parse(&text(bad)).findings.is_empty(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn new_features_ask_or_stand_in_the_round() {
+        let round = |text: &str| parse(&format!("{AGENT}{text}")).file.map(|f| f.more.features_round);
+        assert_eq!([round(""), round("features: ask\n"), round("features: round\n")], [Some(false), Some(false), Some(true)]);
+        assert!(!parse(&format!("{AGENT}features: never\n")).findings.is_empty());
+    }
+
+    #[test]
+    fn a_folder_says_that_others_write_in_it() {
+        let more = |text: &str| parse(&format!("{AGENT}{text}")).file.map(|f| (f.more.folders, f.more.shared));
+        assert_eq!(more("folders: [../a, { path: ., shared: true }, { path: ../b, shared: true }, { path: ../c }]\n"), Some((["../a", "../b", "../c"].map(String::from).to_vec(), [".", "../b"].map(String::from).to_vec())));
+        for bad in ["folders: [{ shared: true }]\n", "folders: [{ path: a, shared: yes please }]\n", "folders: [{ path: a, share: true }]\n"] {
+            assert!(!parse(&format!("{AGENT}{bad}")).findings.is_empty(), "{bad}");
         }
     }
 
