@@ -693,7 +693,7 @@ fn facts_for(shared: &Shared, routing: &Routing, op: Option<&TodoOp>, vm: bool) 
         return Facts { closed: closed.unwrap_or_else(|why| { log(&shared.instance, &format!("todos: {why:#}")); Vec::new() }), ..Facts::default() };
     }
     if let Some(TodoOp::GoodMany { .. }) = op {
-        return Facts { asked: super::works::asked(shared, routing), ..Facts::default() };
+        return Facts { asked: super::works::asked(shared, routing), merged: super::prs::facts(shared, routing, now_ms()).merged, ..Facts::default() };
     }
     let names_stage = match op {
         Some(TodoOp::Add(new)) => new.stage.is_some(),
@@ -704,7 +704,9 @@ fn facts_for(shared: &Shared, routing: &Routing, op: Option<&TodoOp>, vm: bool) 
         return Facts { factories: crate::works::stages(&shared.instance.home, &routing.canvas), ..Facts::default() };
     }
     let proofs = op.map(proofs_of).unwrap_or_default();
-    if proofs.is_empty() {
+    // These can close a step that has a pull request.
+    let closes = matches!(op, Some(TodoOp::Verdict { .. } | TodoOp::Done { .. } | TodoOp::Move { status: Some(Status::Done), .. }));
+    if proofs.is_empty() && !closes {
         return Facts::default();
     }
     let PrFacts { merged, unmerged, .. } = super::prs::facts(shared, routing, now_ms());
