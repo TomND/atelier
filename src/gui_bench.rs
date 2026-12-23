@@ -703,11 +703,6 @@ fn perf_canvas(instance: &Instance, root: &Path, options: &Options, file: &str) 
         // The window tells the service its groups, and the page comes back.
         std::thread::sleep(Duration::from_secs(5));
     }
-    if file == "factory" || factories.is_some_and(|n| n > 0) {
-        let page = factories.map_or_else(synthetic_page, synthetic_factories);
-        let answer = ui.request(json!({ "cmd": "works", "page": page }))?;
-        anyhow::ensure!(answer["ok"] == true, "the page of the factory: {answer}");
-    }
     std::thread::sleep(Duration::from_secs(1));
     let seconds = Duration::from_secs(options.seconds.max(3));
     let scale = |ui: &GuiDriver| ui.request(json!({ "cmd": "tree" })).ok().and_then(|t| t["tree"]["canvas"]["scale"].as_f64()).unwrap_or(1.0);
@@ -721,6 +716,12 @@ fn perf_canvas(instance: &Instance, root: &Path, options: &Options, file: &str) 
             ui.send(if now > target { b"-" } else { b"+" })?;
             std::thread::sleep(Duration::from_millis(150));
         }
+        if file == "factory" || factories.is_some_and(|n| n > 0) {
+            // Each time: the service's own page, without a factory, replaces it.
+            let page = factories.map_or_else(synthetic_page, synthetic_factories);
+            let answer = ui.request(json!({ "cmd": "works", "page": page }))?;
+            anyhow::ensure!(answer["ok"] == true, "the page of the factory: {answer}");
+        }
         eprintln!("panning at {label} %…");
         let panned = pan(&ui, seconds)?;
         let mut summary = frames(&panned);
@@ -730,7 +731,8 @@ fn perf_canvas(instance: &Instance, root: &Path, options: &Options, file: &str) 
         let tree = ui.request(json!({ "cmd": "tree" }))?;
         let cards = tree["tree"]["canvas"]["cards"].as_array().cloned().unwrap_or_default();
         let frames = cards.iter().filter(|card| card["kind"] == "Frame").count();
-        anyhow::ensure!(file != "examples" || label != "50" || frames > 0, "no factory in the window: {cards:?}");
+        let at_work = file == "examples" || factories.is_some_and(|n| n > 0);
+        anyhow::ensure!(!at_work || label != "50" || frames > 0, "no factory in the window: {cards:?}");
         summary["cards"] = json!(cards.len());
         summary["factory_frames"] = json!(frames);
         zooms.insert(format!("zoom_{label}"), summary);
