@@ -328,6 +328,11 @@ impl<'a> Core<'a> {
             let Some(rec) = self.s.items.get_mut(&item.id) else { continue };
             if item.thing.known() {
                 rec.thing = item.thing.clone();
+                // Nobody could name it when the question was asked: the answer
+                // is for what was known first, not for what comes after it.
+                for asked in self.s.asked.values_mut().filter(|a| a.of == item.id && matches!(a.why, AskWhy::Start | AskWhy::Finished) && !a.thing.known()) {
+                    asked.thing = item.thing.clone();
+                }
             }
             if rec.yes.is_none() {
                 continue;

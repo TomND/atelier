@@ -1479,3 +1479,43 @@ fn a_new_feature_of_the_owner_asks_one_time_and_only_at_its_end() {
     assert_eq!(questions(&s), 1, "{:?}", s.asks());
     assert!(s.asks()[0].contains("is this right?"), "{:?}", s.asks());
 }
+
+#[test]
+fn a_yes_that_was_taken_back_stays_so_when_the_state_that_knew_it_is_lost() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.publishes = true;
+    s.wait(MIN);
+    s.control(ControlAct::Pause);
+    s.tick();
+    s.answer(Some(0), "");
+    s.tick();
+    let older = s.state.clone();
+    assert!(older.items["A"].yes.is_some());
+    let id = s.facts.asks.list[0].id.clone();
+    s.facts.asks.reopen(&id, &Actor::human()).unwrap();
+    s.tick();
+    assert!(s.state.items["A"].yes.is_none() && s.facts.asks.list[0].withdrawn);
+    s.lose(older);
+    s.restart();
+    s.control(ControlAct::Resume);
+    s.wait(MIN);
+    assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
+}
+
+#[test]
+fn an_answer_is_for_what_was_known_first() {
+    let thing = |head: &str| Thing { pulls: [("octo/paint#2".to_owned(), head.to_owned())].into(), target: "main".into(), ..Thing::default() };
+    // (what is there when the person answers, whether it starts)
+    for (now, starts) in [("c1", true), ("c2", false)] {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        s.state.items.entry("A".into()).or_default().hint.publishes = true;
+        s.wait(MIN);
+        for head in ["c1", now] {
+            s.item("A").thing = thing(head);
+            s.tick();
+        }
+        s.answer(Some(0), "");
+        s.wait(MIN);
+        assert_eq!((s.active().len(), questions(&s)), if starts { (1, 1) } else { (0, 2) }, "{now}: {:?}", s.asks());
+    }
+}

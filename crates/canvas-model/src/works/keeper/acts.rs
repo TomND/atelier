@@ -183,7 +183,10 @@ impl Core<'_> {
         self.s.heard.retain(|key, _| ours.iter().any(|a| a.new.key == *key));
         let mut last_words = Vec::new();
         for ask in ours {
-            if ask.withdrawn || self.s.asked.contains_key(&ask.new.key) || self.s.heard.get(&ask.new.key) == Some(&ask.rev) {
+            let heard = self.s.heard.get(&ask.new.key);
+            // One that is withdrawn says something only when its answer was
+            // taken back, and the state that knew it was lost.
+            if ask.withdrawn && heard.is_none() || self.s.asked.contains_key(&ask.new.key) || heard == Some(&ask.rev) {
                 continue;
             }
             let known = self.s.heard.insert(ask.new.key.clone(), ask.rev).is_some();
