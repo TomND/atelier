@@ -12,6 +12,9 @@ use super::state::{Act, AskWhy, AskedRec, Engine, LoopDue, Stop, What};
 use super::talk::Again;
 use super::{KEEPER_KEYS, is_person, live, queue};
 
+/// So long the owner is not asked for a place that a run can find.
+const PLACE_WAIT_MS: u64 = 15 * super::MIN;
+
 impl Core<'_> {
     pub fn acts(&mut self) {
         let facts = self.f;
@@ -165,6 +168,86 @@ impl Core<'_> {
         }
     }
 
+    /// A run with a standing approval is done and did not say where: a person
+    /// says it, and until then the approval starts nothing more. The mark is in
+    /// the approval itself, so a lost state asks again.
+    pub fn unsaid_places(&mut self) {
+        let list = self.standing();
+        let now = self.c.wall_ms;
+        let open: Vec<(String, &super::standing::Standing, &super::standing::Use)> = list.iter().filter(|s| s.active(now)).flat_map(|s| s.used.iter().filter(|u| u.unsaid).map(move |u| (format!("{}|{}", s.id, u.run), s, u))).collect();
+        let old: Vec<String> = self.s.asked.iter().filter(|(_, a)| a.why == AskWhy::Place && !open.iter().any(|(of, ..)| *of == a.of)).map(|(key, _)| key.clone()).collect();
+        for key in old {
+            self.take_question_back(key);
+        }
+        self.s.places.retain(|of, _| open.iter().any(|(o, ..)| o == of));
+        for (of, it, used) in open {
+            if self.s.asked.values().any(|a| a.why == AskWhy::Place && a.of == of) {
+                continue;
+            }
+            // First a run that only reads looks for it, one time.
+            let (first, looked) = self.s.places.entry(of.clone()).or_insert((self.now, String::new())).clone();
+            if looked.is_empty() && self.file().planner_agent().is_some() && (self.looks_for(&of) || self.now.saturating_sub(first) < PLACE_WAIT_MS) {
+                continue;
+            }
+            let looked = if looked.is_empty() { looked } else { format!(" {looked}") };
+            let (words, title) = (super::cut(&it.action.words(), 300), self.item(&used.item).map_or_else(|| used.item.clone(), |i| super::cut(&i.title, 90)));
+            let new = NewAsk {
+                kind: AskKind::Decide,
+                title: format!("Did it {}?", super::cut(&words, 90)),
+                reason: format!("The run {} ({title}) is done with your standing approval, and its report does not say where it did it.{looked} Approved is only: {words}. Your approval stays, and starts nothing more until you answer. Something else ends it. Choose one of the answers: words alone do not say it.", used.run),
+                choices: vec![super::asks::NOT_AS_APPROVED.into(), super::asks::AS_APPROVED.into()],
+                no_answer: "The standing approval starts nothing more.".into(),
+                todo: used.item.clone(),
+                ..NewAsk::default()
+            };
+            self.ask(AskWhy::Place, &of, new);
+        }
+    }
+
+    /// A run works on it now.
+    pub fn looks_for(&self, of: &str) -> bool {
+        self.s.runs.values().any(|run| run.active() && run.whys.iter().any(|why| matches!(why, PlanWhy::Place(one) if one == of)))
+    }
+
+    /// The end of the run that looked where another one acted. Only the exact
+    /// approved action with a proof counts; all else is for the person.
+    pub fn place_said(&mut self, id: &str, of: &str, report: Option<&super::talk::Report>) {
+        let Some((approval, _)) = of.split_once('|') else { return };
+        let Some(it) = self.f.standing.iter().find(|s| s.id == approval) else { return };
+        let action = report.and_then(|r| r.hint.action.as_ref()).filter(|a| **a != super::standing::StandingAction::Unknown);
+        let said = match (report, action) {
+            (Some(report), Some(action)) if *action == it.action && !report.proof.is_empty() => return self.settle_place(of, true, false, id),
+            (_, Some(action)) if *action != it.action => format!("The run {id} looked for it and says: {}.", super::cut(&action.words(), 200)),
+            (Some(report), _) if !report.line.trim().is_empty() => format!("The run {id} looked for it and could not show it: {}.", super::cut(report.line.trim_end_matches('.'), 200)),
+            _ => format!("The run {id} looked for it and found no answer."),
+        };
+        if let Some(place) = self.s.places.get_mut(of) {
+            place.1 = said;
+        }
+    }
+
+    /// Words without a choice, and a question that went away, say nothing: it
+    /// is asked again.
+    fn place_answer(&mut self, of: &str, choice: Option<u8>) {
+        match choice {
+            Some(0) => self.settle_place(of, true, false, ""),
+            Some(1) => {
+                let Some((approval, run)) = of.split_once('|') else { return };
+                self.effect(&format!("place:{of}:{}:end", self.s.seq), What::StandingEnd { id: approval.to_owned(), why: format!("you said that the run {run} did something else") });
+            }
+            _ => {}
+        }
+    }
+
+    /// Writes what is known now of the place of a run.
+    fn settle_place(&mut self, of: &str, good: bool, unsaid: bool, by: &str) {
+        let Some((approval, run)) = of.split_once('|') else { return };
+        let Some(it) = self.f.standing.iter().find(|s| s.id == approval) else { return };
+        let Some(used) = it.used.iter().find(|u| u.run == run) else { return };
+        let line = super::standing::LogLine { at_ms: self.c.wall_ms, approval: approval.to_owned(), item: used.item.clone(), run: run.to_owned(), action: it.action.clone(), place: it.action.place(), outcome: Some(good), unsaid, said_by: by.to_owned() };
+        self.effect(&format!("place:{of}:{}", self.s.seq), What::StandingLog(line));
+    }
+
     /// The Keeper's open questions that nothing waits for: another engine had
     /// the factory, or a person took an answer back. They are withdrawn.
     fn old_questions(&mut self) {
@@ -190,6 +273,13 @@ impl Core<'_> {
                 continue;
             }
             let known = self.s.heard.insert(ask.new.key.clone(), ask.rev).is_some();
+            if let Some(of) = ask.new.key.strip_prefix("ask:place:").and_then(|key| key.rsplit_once(':')) {
+                if known && !ask.withdrawn {
+                    self.s.places.insert(of.0.to_owned(), (self.now, "You took your answer back.".into()));
+                    self.settle_place(of.0, false, true, "");
+                }
+                continue;
+            }
             if let Some(rec) = self.s.items.get_mut(&ask.new.todo) {
                 rec.yes = None;
             }
@@ -197,15 +287,17 @@ impl Core<'_> {
             // question ("is this right?") waits for the person.
             let finished = self.s.items.get(&ask.new.todo).is_some_and(|r| r.finished.is_some());
             // "Not now" and "Cancel it" need no new question; a yes does.
+            // "It is done" is no yes to the run that began in the meantime.
+            let said = super::asks::meant(&ask.new, ask.answer.as_ref().and_then(|a| a.choice)).map(|said| if said == 3 { 1 } else { said });
             if known
                 && ask.new.key.starts_with(&format!("{KEEPER_KEYS}start:"))
-                && let Some(answer) = ask.answer.as_ref().filter(|a| a.choice == Some(2) || (a.choice == Some(1) && !finished))
+                && let Some(answer) = ask.answer.as_ref().filter(|_| said == Some(2) || (said == Some(1) && !finished))
             {
-                last_words.push((AskedRec { new: ask.new.clone(), why: AskWhy::Start, of: ask.new.todo.clone(), ..AskedRec::default() }, answer.choice, answer.text.trim().to_owned()));
+                last_words.push((AskedRec { new: ask.new.clone(), why: AskWhy::Start, of: ask.new.todo.clone(), ..AskedRec::default() }, said, answer.text.trim().to_owned()));
             }
         }
         for (asked, choice, text) in last_words {
-            self.answer_item(&asked, choice, &text, false);
+            self.answer_item(&asked, choice, &text, "", false);
         }
     }
 
@@ -233,15 +325,17 @@ impl Core<'_> {
                 self.ask_once_more(&key, &rec);
                 continue;
             }
-            let (choice, text) = ask.answer.as_ref().map_or((Some(1), String::new()), |a| (a.choice, a.text.trim().to_owned()));
+            let (choice, text) = ask.answer.as_ref().map_or((Some(1), String::new()), |a| (super::asks::meant(&ask.new, a.choice), a.text.trim().to_owned()));
             match rec.why {
                 AskWhy::Keep => match choice {
                     Some(0) => self.loop_act(&rec.of, LoopAct::Keep),
                     Some(1) if ask.answer.is_some() => self.loop_act(&rec.of, LoopAct::Retire),
                     _ => {}
                 },
+                AskWhy::File => {}
+                AskWhy::Place => self.place_answer(&rec.of, choice.filter(|_| ask.answer.is_some())),
                 AskWhy::Offer => self.offer_answer(&rec.of, choice == Some(0) && ask.answer.is_some()),
-                _ if self.s.items.get(&rec.of).is_some_and(|r| r.asked.as_ref() == Some(&key)) => self.answer_item(&rec, choice, &text, ask.answer.is_none()),
+                _ if self.s.items.get(&rec.of).is_some_and(|r| r.asked.as_ref() == Some(&key)) => self.answer_item(&rec, choice, &text, &format!("{key}@{}", ask.rev), ask.answer.is_none()),
                 _ => {
                     if let Some(item) = self.s.items.get_mut(&rec.of).filter(|_| choice != Some(0)) {
                         item.yes = None;
@@ -278,7 +372,24 @@ impl Core<'_> {
         }
     }
 
-    fn answer_item(&mut self, asked: &AskedRec, choice: Option<u8>, text: &str, withdrawn: bool) {
+    /// The person knows that a lost run did the work of this stage.
+    fn is_done(&mut self, id: &str, said: String) {
+        let (facts, key) = (self.f, format!("accepted:{id}:{}", self.s.seq));
+        let Some(item) = self.item(id) else { return };
+        let Some(rec) = self.s.items.get_mut(id) else { return };
+        (rec.last, rec.ran, rec.ran_said, rec.logged) = (None, None, String::new(), None);
+        if let Some(next) = super::decide::next_stage(facts, item, &rec.stage) {
+            rec.stage = next;
+            super::decide::new_stage(rec);
+            return;
+        }
+        (rec.finished, rec.finished_lane) = (Some(key.clone()), Some(Lane::Do));
+        let proof = rec.proofs.iter().rev().take(20).cloned().collect();
+        self.effect(&key, What::Todo(vec![TodoOp::Done { id: id.to_owned(), note: Some(said), proof }]));
+    }
+
+    /// `answer`: which answer it is, of all; `choice`: what it means.
+    fn answer_item(&mut self, asked: &AskedRec, choice: Option<u8>, text: &str, answer: &str, withdrawn: bool) {
         let id = asked.of.clone();
         let planner = self.file().planner_agent().is_some();
         // Its request, when the question said that the answer is for both.
@@ -300,6 +411,10 @@ impl Core<'_> {
         let finished = asked.why == AskWhy::Finished;
         let kind = kind_of(rec, self.f.items.iter().find(|i| i.id == id));
         let note = |start: &str| if text.is_empty() { start.to_owned() } else { format!("a person says: {text}") };
+        if asked.why == AskWhy::Start && choice == Some(3) && !withdrawn {
+            self.is_done(&id, note("You said that it is done."));
+            return;
+        }
         match (asked.why, choice) {
             _ if withdrawn && !finished => rec.aside = Some("its question was taken back".into()),
             // Without a question the work goes to the person's review.
@@ -331,9 +446,13 @@ impl Core<'_> {
                 (rec.finished, rec.finished_lane) = (Some(key.clone()), Some(Lane::Do));
                 self.effect(&key, What::Todo(vec![TodoOp::Cancel { id, reason: Some(note("You cancelled it.")), resolution: None::<Resolution> }]));
             }
-            (_, Some(1)) => rec.aside = Some(note("by you")),
+            (_, Some(1)) => {
+                let look = rec.ran.as_ref().filter(|_| asked.new.choices.iter().any(|word| word == super::asks::LOOK_FIRST)).map(|run| if run == super::starts::SOME_RUN { "you look first if it ran already".into() } else { format!("you look first what the run {run} did (the folder runs/{run} of this factory)") });
+                rec.aside = Some(look.unwrap_or_else(|| note("by you")));
+            }
             (AskWhy::Start, Some(0)) => {
                 (rec.yes, rec.yes_thing) = (Some(asked.yes_for.clone()), asked.thing.clone());
+                (rec.yes_id, rec.yes_free) = (answer.to_owned(), 0);
                 rec.yes_ends = asked.new.reason.contains(ONLY_START);
                 rec.changed.clear();
             }

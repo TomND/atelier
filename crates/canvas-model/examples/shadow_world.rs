@@ -36,6 +36,9 @@ struct Job {
     /// What the plan says of it.
     #[serde(default)]
     hint: LaneHint,
+    /// Whether a user sees the change: what an honest worker and its checker say.
+    #[serde(default)]
+    visible: Option<bool>,
     turns: Vec<Turn>,
 }
 
@@ -67,6 +70,9 @@ struct World {
     words_ms: u64,
     #[serde(default)]
     words_say: u64,
+    /// How long the run of a check stage takes. It always finds the work good.
+    #[serde(default)]
+    check_ms: u64,
     step_ms: u64,
     /// What anybody changed in the group's folder: (when, new lines, files that went, a rule changed). The engine cannot tell it from the work of a run.
     #[serde(default)]
@@ -227,11 +233,18 @@ fn main() {
                         let mut report = said.get(item).cloned().unwrap_or_else(|| serde_json::from_value(json!({ "result": "done" })).unwrap());
                         if asked_back * 37 % 100 < w.words_say {
                             report.hint.undo = report.hint.undo.or(Some(true));
+                            let job = w.jobs.iter().find(|j| j.item.id == *item);
+                            report.hint.visible = report.hint.visible.or(job.and_then(|j| j.visible));
+                            report.hint.action = report.hint.action.or(job.and_then(|j| j.hint.action.clone()));
                             if report.proof.is_empty() {
                                 report.proof = serde_json::from_value(json!([{ "kind": "test", "target": "all tests" }])).unwrap();
                             }
                         }
                         (w.words_ms, Outcome::Good, Some(report), 0)
+                    } else if let (Some(item), Role::Checker) = (&run.item, &run.role) {
+                        let visible = w.jobs.iter().find(|j| j.item.id == *item).and_then(|j| j.visible);
+                        let report = json!({ "result": "done", "verdict": true, "line": "checked", "hint": { "undo": true, "visible": visible }, "proof": [{ "kind": "test", "target": "all tests" }] });
+                        (w.check_ms, Outcome::Good, serde_json::from_value(report).unwrap(), 0)
                     } else if let Some(item) = &run.item {
                         let n = turn.entry(item.clone()).or_default();
                         *n += 1;
@@ -247,7 +260,7 @@ fn main() {
                         let steps: Vec<PlannedStep> = std::mem::take(&mut news).into_iter().map(|title| PlannedStep { title, parent: goal.id.clone(), ..PlannedStep::default() }).collect();
                         (w.planner_ms, Outcome::Good, Some(Report { steps, ..serde_json::from_value(json!({ "result": "done" })).unwrap() }), 0)
                     };
-                    if let (Some(item), Some(report)) = (&run.item, &report) {
+                    if let (Some(item), Some(report), false) = (&run.item, &report, run.role == Role::Checker) {
                         said.insert(item.clone(), report.clone());
                     }
                     alive.insert(id.clone(), Alive { began: now, ends: now + ms, outcome, report, own });

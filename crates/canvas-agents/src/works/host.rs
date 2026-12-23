@@ -12,12 +12,12 @@ use std::time::Instant;
 use canvas_model::todos::{self, Actor};
 use canvas_model::works::keeper::Clock;
 use canvas_model::works::keeper::queue::WorkItem;
-use canvas_model::works::keeper::spec::EngineFile;
+use canvas_model::works::keeper::spec::{EngineFile, May};
 use canvas_model::works::keeper::trust::Approval;
 use canvas_model::works::keeper::watched;
 use canvas_model::works::keeper::asks::{Asks, is_open};
 use canvas_model::works::keeper::standing::StandingAction;
-use canvas_model::works::keeper::state::{Act, Engine as Course, Facts, KeeperState, PersonAct, RunFact, RunRec, STATE_VERSION};
+use canvas_model::works::keeper::state::{Act, Engine as Course, Facts, KeeperState, PersonAct, RunFact, RunRec, STATE_VERSION, Stop};
 use canvas_model::works::{Ask, ControlAct, Finding, NewAsk, Op, QueueAct, RunState, TellKind, WatchedStatus, key};
 use serde_json::{Value, json};
 
@@ -57,17 +57,21 @@ pub enum Via {
 /// What a connection without a name is told.
 pub const WHERE: &str = "This connection does not say which program it is, so it cannot give power or decide for you. Do it in a window on the computer where Atelier runs, or on a device that you paired (`atelier remote pair`). Nothing was changed.";
 
+/// Where a person does what a command cannot.
+const ONLY_WINDOW: &str = "only a person can do this, in a window of Atelier that no agent started: open its Factory page (Ctrl+4)";
+
 /// Whether `op` may come from there: what gives power, and what a person
 /// decides, only from a window. Less work is always allowed.
 pub fn allowed(op: &Op, via: &Via) -> Result<(), String> {
     match (via, op) {
         (Via::Window, _) => Ok(()),
-        (Via::Network, op) => if op.decides() { Err(WHERE.into()) } else { Ok(()) },
         (_, Op::Control { act: ControlAct::Pause | ControlAct::StopNow, .. }) => Ok(()),
         (_, Op::Tell { .. }) => Ok(()),
         // The core allows an agent only its own step.
         (_, Op::Queue { act: QueueAct::Hold { .. }, .. }) => Ok(()),
-        _ => Err("only a person can do this, in a window of Atelier that no agent started".into()),
+        (Via::Network, _) => Err(WHERE.into()),
+        (_, Op::Control { act: ControlAct::Resume, .. }) => Err(format!("{ONLY_WINDOW}. The approved file can also let your account in a chat do it (`may: [resume]`)")),
+        _ => Err(ONLY_WINDOW.into()),
     }
 }
 
@@ -340,7 +344,7 @@ impl Host {
             }
             Err(why) => self.service.log(&format!("the answers to requests: {why}")),
         }
-        let reply = Reply::from(allowed(op, via).and_then(|()| self.may_resume(op, via)).and_then(|()| self.done(request, op, via, by, canvas)));
+        let reply = Reply::from(allowed(op, via).and_then(|()| self.done(request, op, via, by, canvas)));
         let kept = self.answers.change(None, |known| {
             known.push((request.to_owned(), reply.clone()));
             let over = known.len().saturating_sub(MAX_ANSWERS);
@@ -350,20 +354,6 @@ impl Host {
             self.service.log(&why);
         }
         reply
-    }
-
-    /// The end of a stop needs a person that is known. A stop of which nobody
-    /// can say anything counts as one.
-    fn may_resume(&self, op: &Op, via: &Via) -> Result<(), String> {
-        let Op::Control { factory, act: ControlAct::Resume } = op else { return Ok(()) };
-        let stopped = || match self.factories.get(factory) {
-            Some((_, One::Runs(open))) => {
-                let state = open.factory.state();
-                state.emergency || !matches!(state.engine, Course::Running | Course::Paused { .. })
-            }
-            _ => true,
-        };
-        if *via == Via::Network && stopped() { Err(WHERE.into()) } else { Ok(()) }
     }
 
     fn done(&mut self, request: &str, op: &Op, via: &Via, by: &Actor, canvas: &str) -> Result<String, String> {
@@ -377,7 +367,7 @@ impl Host {
         }
         let key = factory_of(op).unwrap_or_default().to_owned();
         if let Op::Tell { kind, text, .. } = op {
-            let from = if matches!(via, Via::Window | Via::Network) { todos::Via::Window } else { todos::Via::Command { as_me: false } };
+            let from = if *via == Via::Window { todos::Via::Window } else { todos::Via::Command { as_me: false } };
             return self.world(&key)?.tell(text, *kind, by, from, now_ms());
         }
         // A group without a factory has questions and rounds too. One that is
@@ -562,6 +552,17 @@ impl Host {
             return self.hand(verb, &key, data, via);
         }
         let text = |field: &str| data[field].as_str().unwrap_or_default().trim().to_owned();
+        if !text("account").is_empty() || !text("source").is_empty() {
+            let may = match verb {
+                "pause" => (May::Pause, ControlAct::Pause),
+                "resume" => (May::Resume, ControlAct::Resume),
+                _ => return no("an account of a chat can only pause and resume; its requests come with `atelier intake add`"),
+            };
+            return match self.owner_of_chat(&key, may.0, &text("source"), &text("account"), via) {
+                Ok(owner) => self.op(&text("request"), &Op::Control { factory: key, act: may.1 }, &Via::Window, &owner, canvas),
+                Err(why) => no(why),
+            };
+        }
         let control = |act| Op::Control { factory: key.clone(), act };
         let op = match verb {
             "pause" => control(ControlAct::Pause),
@@ -579,6 +580,33 @@ impl Host {
         self.op(&text("request"), &op, via, by, canvas)
     }
 
+    /// The owner behind an account of a chat, when the approved file lets it do
+    /// this. It never lifts what Atelier stopped, or what a stop did.
+    fn owner_of_chat(&mut self, key: &str, may: May, source: &str, account: &str, via: &Via) -> Result<Actor, String> {
+        // A session, or a program that nobody knows, does not make a word the owner's.
+        if !matches!(via, Via::Terminal | Via::Window) {
+            return Err("an agent cannot speak for an account of a chat".into());
+        }
+        let chat = source.to_lowercase();
+        if !self.world(key)?.may(&chat, account).contains(&may) {
+            return Err(format!("the approved file does not let this account of {source:?} do that (`may` at its entry in `owners`): do it in a window of Atelier"));
+        }
+        if may == May::Resume {
+            let open = self.runs(key)?;
+            let state = open.factory.state();
+            let by_person = match &state.engine {
+                Course::Running => true,
+                Course::Paused { why, .. } => why.is_empty(),
+                _ => false,
+            };
+            let stop = open.factory.hands().stop() != Stop::No;
+            if !by_person || state.emergency || stop || !open.unread.is_empty() {
+                return Err("Atelier stopped this itself, or a stop is there: it goes on only in the window, where you can see why".into());
+            }
+        }
+        Ok(Actor { name: Some(format!("you, from the chat {source}, account {account}")), ..Actor::human() })
+    }
+
     /// The handover to another engine (`works.export`): this one stops, so a
     /// command may do it. One from another engine is [`Op::TakeOver`].
     fn hand(&mut self, verb: &str, key: &str, data: &Value, via: &Via) -> Reply {
@@ -588,7 +616,7 @@ impl Host {
                 return Err("only a person can hand a factory over".into());
             }
             if verb == "import" {
-                return Err("only a person can take a factory over, in a window of Atelier".into());
+                return Err("only a person can take a factory over, in a window of Atelier: open its Factory page (Ctrl+4)".into());
             }
             let open = self.runs(key)?;
             if !open.unread.is_empty() {
@@ -772,7 +800,7 @@ fn same_map<T>(a: &BTreeMap<String, T>, b: &BTreeMap<String, T>, same: impl Fn(&
 /// The number of a guard and the beat of a run change at each look: what the
 /// Keeper makes of them is in its state.
 fn same_facts(a: &Facts, b: &Facts) -> bool {
-    equal!(Facts, a, b, [file waits approved items judged sessions seen resources meters live_request stop acts asks standing passed done refused events last_run checklist lost_runs], not [runs guards])
+    equal!(Facts, a, b, [file waits approved items judged sessions seen resources meters live_request stop acts asks standing passed done refused events last_run checklist lost_runs spent spent_seq spent_unsure], not [runs guards])
         && same_map(&a.runs, &b.runs, |x, y| matches!((x, y), (RunFact::Live(_), RunFact::Live(_))) || x == y)
         && same_map(&a.guards, &b.guards, |x, y| x.is_some() == y.is_some())
 }
@@ -780,7 +808,7 @@ fn same_facts(a: &Facts, b: &Facts) -> bool {
 fn same_state(a: &KeeperState, b: &KeeperState) -> bool {
     equal!(
         KeeperState, a, b,
-        [version owner engine emergency emergency_ended approved items loops due retired budgets resources guards planner live live_last learned failures alerts told_files outbox steps asked heard ask_seen acts goal_turn line loop_had closed brief_day next_run slow fast_times mix_starts listed agreed],
+        [version owner engine emergency emergency_ended approved items loops due retired budgets resources guards planner live live_last learned failures alerts told_files outbox steps asked heard ask_seen acts goal_turn line loop_had closed brief_day next_run slow spent_seq fast_times mix_starts listed agreed places shown],
         not [seq active_ms last_mono_ms runs]
     ) && same_map(&a.runs, &b.runs, same_run)
 }
@@ -788,7 +816,7 @@ fn same_state(a: &KeeperState, b: &KeeperState) -> bool {
 fn same_run(a: &RunRec, b: &RunRec) -> bool {
     equal!(
         RunRec, a, b,
-        [phase item loop_id role stage agent program model effort folder limit_ms uses care goal finding started_ms started_active asked_active asked_again standing yes kill kill_active resume again whys due seen unknown_since unknown],
+        [phase item loop_id role stage agent program model effort folder limit_ms uses care goal finding started_ms started_active asked_active asked_again standing yes spends kill kill_active resume again whys due seen unknown_since unknown],
         not [beat beat_active_ms]
     )
 }
@@ -1120,7 +1148,7 @@ mod tests {
             Op::Answer { factory: factory.clone(), need: "q1".into(), rev: 1, choice: 0, note: String::new() },
             Op::Loop { factory: factory.clone(), id: "links".into(), act: LoopAct::Up },
             Op::Offer { factory: factory.clone(), kind: "spacing".into(), accept: true },
-            Op::Standing { factory: factory.clone(), id: "s1".into(), act: StandingAct::Grant { rev: 1, until_ms: 9 } },
+            Op::Standing { factory: factory.clone(), id: "s1".into(), act: StandingAct::Grant { rev: 1, until_ms: 9, per_day: 0 } },
             Op::Queue { factory: factory.clone(), todo: "PNT-1".into(), act: QueueAct::Exempt { on: true } },
             Op::TakeOver { factory: factory.clone(), handover: json!({}) },
             control("f", ControlAct::Resume),
@@ -1137,10 +1165,12 @@ mod tests {
             }
         }
         assert!(ops.iter().all(|op| allowed(op, &Via::Window).is_ok()));
-        // Over TCP with the common token: the first six and the last ones.
+        // Over TCP with the common token: none of them, and only less work.
         let refused: Vec<bool> = ops.iter().map(|op| allowed(op, &Via::Network).is_err_and(|why| why == WHERE)).collect();
-        assert_eq!(refused, [true, true, true, true, true, true, false, true, false, true, false, true], "a resume is looked at with the state");
-        assert!(allowed(&Op::Offer { factory: factory.clone(), kind: "spacing".into(), accept: false }, &Via::Network).is_ok());
+        assert!(refused.iter().all(|no| *no), "{refused:?}");
+        for safer in [control("f", ControlAct::Pause), control("f", ControlAct::StopNow), Op::Queue { factory: factory.clone(), todo: "PNT-1".into(), act: QueueAct::Hold { why: "look".into(), until_ms: None } }, Op::Tell { factory, kind: TellKind::Task, text: "Add a brush".into() }] {
+            assert!(allowed(&safer, &Via::Network).is_ok(), "{safer:?}");
+        }
     }
 
     #[test]
@@ -1154,8 +1184,8 @@ mod tests {
             n += 1;
             host.op(&n.to_string(), &control(&key, act), &via, &Actor::human(), "c1")
         };
-        // A pause is no stop.
-        assert!(press(ControlAct::Pause, Via::Network).ok && press(ControlAct::Resume, Via::Network).ok);
+        assert!(press(ControlAct::Pause, Via::Network).ok);
+        assert_eq!(press(ControlAct::Resume, Via::Network).message, WHERE);
         assert!(press(ControlAct::StopNow, Via::Network).ok);
         assert_eq!(press(ControlAct::Resume, Via::Network).message, WHERE);
         assert!(press(ControlAct::Resume, Via::Window).ok);
@@ -1469,6 +1499,39 @@ mod tests {
         host.tick();
         let state = |host: &Host, group: &str| host.views().into_iter().find(|view| view.reg.group == group).unwrap().state;
         assert_eq!((state(&host, "g1"), state(&host, "g2")), (RunState::Failed, RunState::Idle));
+    }
+
+    #[test]
+    fn an_approved_account_of_a_chat_pauses_and_resumes_but_ends_no_stop() {
+        let desks = desks("host-account");
+        let folder = desks.temp.join("g1");
+        std::fs::write(folder.join(".canvas").join(FILE), "name: Paint app\nowners: { Team: [{ id: \"7\", may: [pause, resume] }, { id: \"8\", may: [pause] }] }\n").unwrap();
+        let mut host = host(&desks);
+        let key = connect(&mut host, &desks, "g1");
+        host.tick();
+        let mut n = 0;
+        let mut ask = |host: &mut Host, verb: &str, account: &str, via: &Via| {
+            n += 1;
+            host.request(verb, &json!({ "request": n.to_string(), "source": "team", "account": account }), via, &Actor::bot("a command"), "c1", "")
+        };
+        let state = |host: &Host| host.views()[0].state;
+        // Not an account that is not named, and not an agent that says it is.
+        assert!(!ask(&mut host, "pause", "9", &Via::Terminal).ok && !ask(&mut host, "pause", "7", &Via::Agent("s1".into())).ok);
+        assert!(!ask(&mut host, "stop", "7", &Via::Terminal).ok);
+        assert_ne!(state(&host), RunState::Paused);
+        assert!(ask(&mut host, "pause", "8", &Via::Terminal).ok);
+        assert_eq!(state(&host), RunState::Paused);
+        assert!(host.views()[0].summary.contains("account 8"), "{}", host.views()[0].summary);
+        assert!(!ask(&mut host, "resume", "8", &Via::Terminal).ok);
+        assert!(ask(&mut host, "resume", "7", &Via::Terminal).ok);
+        assert_ne!(state(&host), RunState::Paused);
+        // What a stop did ends only in a window.
+        assert!(host.op("w1", &control(&key, ControlAct::StopNow), &Via::Window, &Actor::human(), "c1").ok);
+        assert!(ask(&mut host, "resume", "7", &Via::Terminal).message.contains("only in the window"));
+        assert!(host.op("w2", &control(&key, ControlAct::Resume), &Via::Window, &Actor::human(), "c1").ok);
+        super::super::stop::set(&desks.temp.join("home"), None).unwrap();
+        host.tick();
+        assert!(ask(&mut host, "resume", "7", &Via::Terminal).message.contains("only in the window"));
     }
 
     #[test]

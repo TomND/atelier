@@ -69,7 +69,7 @@ impl Who {
     pub fn sender(&self) -> (Via, Actor) {
         match self {
             Who::Window(_) | Who::Device(_) => (Via::Window, Actor::human()),
-            Who::Unknown => (Via::Network, Actor::human()),
+            Who::Unknown => (Via::Network, Actor::bot("a connection without a name")),
             Who::Run(id, _) | Who::Session(id, _) => (Via::Agent(id.clone()), Actor::agent(id, "")),
         }
     }
@@ -110,7 +110,8 @@ mod tests {
     fn only_a_window_and_a_paired_device_are_the_person() {
         assert_eq!(Who::Window(1).sender().0, Via::Window);
         assert_eq!(Who::Device("phone".into()).sender().0, Via::Window);
-        assert_eq!(Who::Unknown.sender().0, Via::Network);
+        let (via, nobody) = Who::Unknown.sender();
+        assert!(via == Via::Network && !nobody.is_person());
         assert_eq!(Who::Session("box".into(), 1).sender(), (Via::Agent("box".into()), Actor::agent("box", "")));
         assert!(Who::Device("phone".into()).words().contains("\"phone\"") && Who::Run("r1".into(), 1).is_agent());
     }

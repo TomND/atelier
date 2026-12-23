@@ -56,15 +56,34 @@ pub fn judged(book: &TodoBook, group: &str, now_ms: u64) -> Vec<WorkItem> {
     book.todos.iter().filter(new).map(|todo| item(todo, &BTreeMap::new(), &BTreeMap::new(), 0, 0, Chats { owners: &Owners::new(), at_once: &Owners::new() })).collect()
 }
 
+/// The person's requests that wait for their look, and those that ended
+/// without one, not long ago: a key for each end, and the title.
+pub fn finished(book: &TodoBook, group: &str, open: &[WorkItem], owners: &Owners, now_ms: u64) -> Vec<(String, String)> {
+    let boards = book.group_board_ids(group);
+    let owner: BTreeSet<&str> = open.iter().filter(|item| item.owner).map(|item| item.id.as_str()).collect();
+    let done = |todo: &&Todo| {
+        // What a person said was good they know already.
+        let new = todo.status == Status::Done && todo.done_ms.is_some_and(|at| at.saturating_add(JUDGED_MS) > now_ms) && (todo.created_by.kind == ActorKind::Human || wrote(todo, owners)) && todo.verdict.as_ref().is_none_or(|v| v.kind != VerdictKind::Good);
+        todo.level == Level::Request && boards.contains(&todo.board) && (todo.status == Status::InReview && owner.contains(todo.id.as_str()) || new)
+    };
+    // The same end has the same key, in review and closed; after "not right" it is another one.
+    book.todos.iter().filter(done).map(|todo| (format!("done:{}:{}", todo.id, todo.verdict.as_ref().map_or(0, |v| v.ms)), todo.title.clone())).collect()
+}
+
 fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, open_steps: u32, place: usize, chats: Chats) -> WorkItem {
     let chain: Vec<&Todo> = std::iter::successors(Some(todo), |todo| all.get(todo.parent.as_deref()?).copied()).take(MAX_CHAIN).collect();
     let goal = chain[1..].iter().find(|above| above.level == Level::Goal).map(|goal| goal.id.clone());
     let person = |todo: &Todo| todo.created_by.kind == ActorKind::Human;
     let of = |who: &dyn Fn(&Todo) -> bool| who(todo) || chain[1..].iter().any(|above| above.level == Level::Request && who(above));
     let in_window = of(&person);
+    // It has the order of its request, but nobody said what it does.
+    let by_agent = todo.reworded || !person(todo) && chain.iter().take_while(|todo| todo.level != Level::Request).any(|todo| todo.created_by.kind == ActorKind::Agent);
     let owner = in_window || of(&|todo| wrote(todo, chats.owners));
     // Accepted by the rule, which still counts: as if they wrote it in a window.
     let by_rule = of(&|todo| todo.requested_by.as_ref().is_some_and(|by| by.by_rule) && wrote(todo, chats.at_once));
+    let own = |todo: &Todo| !todo.reworded && (person(todo) && todo.origin.is_none() && todo.requested_by.as_ref().is_none_or(|by| by.source.is_empty()) || todo.requested_by.as_ref().is_some_and(|by| by.by_rule) && wrote(todo, chats.at_once));
+    // Up to it, only what the owner or the Planner made, in their words.
+    let wanted = chain.iter().find(|todo| own(todo) || !(!todo.reworded && todo.level == Level::Step && todo.created_by == Actor::bot(KEEPER) && todo.made.as_ref().is_some_and(|made| matches!(made.by.as_str(), "planner" | "keeper")))).is_some_and(|todo| own(todo) && (todo.id == chain[0].id || todo.level == Level::Request));
     // The steps of a live request are the live work.
     let class = if of(&|todo| todo.live) {
         ItemClass::Live
@@ -100,6 +119,7 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, o
         needs,
         owner,
         by_message: owner && !in_window && !by_rule,
+        wanted,
         outside: chain.iter().any(|todo| outside(todo)),
         open_steps,
         closed_steps: 0,
@@ -111,6 +131,7 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, o
         verdict: todo.verdict.as_ref().filter(|v| v.kind != VerdictKind::Unknown).map(|v| Judged { ms: v.ms, good: v.kind == VerdictKind::Good, words: v.comment.trim().chars().take(MAX_SAID).collect() }),
         // The forge says it, not the book.
         thing: Default::default(),
+        by_agent,
     }
 }
 
@@ -138,7 +159,7 @@ fn wrote(todo: &Todo, owners: &Owners) -> bool {
 }
 
 /// Of all that a yes of the person is for.
-fn text_hash(todo: &Todo) -> String {
+pub(super) fn text_hash(todo: &Todo) -> String {
     let lines = |lines: Vec<&String>| serde_json::json!(lines);
     let mut all = vec![serde_json::json!(todo.title), serde_json::json!(todo.body), lines(todo.done_when.iter().map(|line| &line.text).collect()), lines(todo.checklist.iter().map(|line| &line.text).collect())];
     // Another stage can be another program. Without one it is the hash of before.
@@ -266,7 +287,7 @@ pub fn add_steps(book: &mut TodoBook, group: &str, key: &str, steps: &[PlannedSt
         events.extend(applied.events);
         let id = applied.created.ok_or("the todo book gave the new step no id")?;
         if let Some(todo) = next.todos.iter_mut().find(|todo| todo.id == id) {
-            todo.made = Some(Made { key: format!("{key}#{}", n + 1), kind: step.kind.clone() });
+            todo.made = Some(Made { key: format!("{key}#{}", n + 1), kind: step.kind.clone(), by: by.to_owned() });
         }
         ids.push(id);
     }
@@ -388,8 +409,34 @@ mod tests {
         todo(&mut book, &from_ticket).origin = Some(Origin::default());
         let all = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
         assert_eq!((of(&all, &step).class, of(&all, &step).owner, of(&all, &step).goal.clone()), (ItemClass::Request, true, Some(goal.clone())));
+        assert!(of(&all, &step).by_agent && !of(&all, &step).wanted && !of(&all, &request).by_agent, "it has the order of its request, and is no wish of the owner");
         assert_eq!((of(&all, &of_goal).class, of(&all, &of_goal).owner, of(&all, &of_goal).goal_rank), (ItemClass::Goal, false, 0));
         assert_eq!((of(&all, &found).class, of(&all, &found).goal_rank), (ItemClass::Finding, u32::MAX));
+        // Only the owner's words, and what the Planner makes of them.
+        let planned = |by: &str| PlannedStep { title: format!("From the {by}"), parent: request.clone(), ..PlannedStep::default() };
+        add_steps(&mut book, "g1", "r1:steps", &[planned("planner")], false, "planner", NOW).unwrap();
+        add_steps(&mut book, "g1", "r2:steps", &[planned("links")], false, "links", NOW).unwrap();
+        let wanted: Vec<(String, bool)> = items(&book, "g1", NOW, &Owners::new(), &Owners::new()).into_iter().map(|item| (item.title, item.wanted)).collect();
+        for (title, is) in [("Request", true), ("Step", false), ("Ticket", false), ("For the goal", false), ("From the planner", true), ("From the links", false)] {
+            assert!(wanted.contains(&(title.to_owned(), is)), "{title} {wanted:?}");
+        }
+        // Words, a place or a line of an agent: not all of it is the owner's now.
+        let mine = add(&mut book, &you, NewTodo { parent: Some(request.clone()), ..new("Mine") });
+        let planned = book.todos.iter().find(|todo| todo.title == "From the planner").unwrap().id.clone();
+        let is_wanted = |book: &TodoBook, id: &str| of(&items(book, "g1", NOW, &Owners::new(), &Owners::new()), id).wanted;
+        let update = |change: TodoUpdate| TodoOp::Update(Box::new(change));
+        let ways = [
+            (&mine, update(TodoUpdate { id: mine.clone(), body: Some("And more".into()), ..TodoUpdate::default() })),
+            (&mine, TodoOp::AddCheck { id: mine.clone(), text: "And this".into() }),
+            (&planned, update(TodoUpdate { id: planned.clone(), title: Some("Another one".into()), ..TodoUpdate::default() })),
+        ];
+        for (id, op) in ways {
+            for (who, is) in [(&you, true), (&agent, false)] {
+                let mut book = book.clone();
+                book.apply(op.clone(), who, &canvas_model::todos::Ctx::at(NOW)).unwrap();
+                assert_eq!(is_wanted(&book, id), is, "{op:?} by {who:?}");
+            }
+        }
         assert_eq!((of(&all, &goal).open_steps, of(&all, &request).open_steps), (2, 1));
         assert!(of(&all, &from_ticket).outside && !of(&all, &step).outside);
         assert_eq!(live_request(&book, &all), None);
@@ -410,7 +457,7 @@ mod tests {
         let all = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
         assert_eq!(of(&all, &a).needs, [("the new brushes".to_owned(), NeedState::Open)]);
         assert_eq!(of(&all, &b).needs, [("One, who has it".to_owned(), NeedState::Open)]);
-        assert_eq!(of(&all, &c).needs, [(a, NeedState::Open)]);
+        assert_eq!(of(&all, &c).needs, [(a.clone(), NeedState::Open)]);
         todo(&mut book, &c).verdict = Some(Verdict { kind: VerdictKind::NotRight, comment: "Too dark".into(), by: you, ms: NOW });
         let all = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
         assert_eq!((of(&all, &c).not_right, of(&all, &c).not_right_words()), (true, Some("Too dark")));
@@ -419,6 +466,33 @@ mod tests {
         (done.status, done.verdict) = (Status::Done, Some(Verdict { kind: VerdictKind::Good, comment: String::new(), by: Actor::human(), ms: NOW }));
         assert!(judged(&book, "g1", NOW).iter().all(|i| i.id == c && i.verdict.as_ref().is_some_and(|v| v.good)) && judged(&book, "g1", NOW).len() == 1);
         assert!(judged(&book, "g1", NOW + JUDGED_MS).is_empty() && judged(&book, "g2", NOW).is_empty());
+        // From a file with a list: its words come from outside.
+        todo(&mut book, &a).made = Some(Made { key: "list:ai-docs/TODO.md#1".into(), ..Made::default() });
+        assert!(items(&book, "g1", NOW, &Owners::new(), &Owners::new()).iter().all(|i| i.outside == (i.id == a)));
+    }
+
+    #[test]
+    fn a_finished_request_of_the_person_has_one_key_for_each_end() {
+        let mut book = book();
+        let you = Actor::human();
+        let id = add(&mut book, &you, new("A"));
+        todo(&mut book, &id).level = Level::Request;
+        let told = |book: &TodoBook| {
+            let open = items(book, "g1", NOW, &Owners::new(), &Owners::new());
+            finished(book, "g1", &open, &Owners::new(), NOW).into_iter().map(|(key, _)| key).collect::<Vec<_>>()
+        };
+        assert!(told(&book).is_empty());
+        todo(&mut book, &id).status = Status::InReview;
+        let first = told(&book);
+        assert_eq!(first.len(), 1);
+        let one = todo(&mut book, &id);
+        (one.status, one.done_ms) = (Status::Done, Some(NOW));
+        assert_eq!(told(&book), first, "closed without a look: the same end");
+        todo(&mut book, &id).verdict = Some(Verdict { kind: VerdictKind::Good, by: you.clone(), ms: NOW, comment: String::new() });
+        assert!(told(&book).is_empty(), "they know it");
+        let one = todo(&mut book, &id);
+        (one.status, one.verdict) = (Status::InReview, Some(Verdict { kind: VerdictKind::NotRight, by: you, ms: NOW, comment: String::new() }));
+        assert!(told(&book) != first && told(&book).len() == 1, "finished again");
     }
 
     #[test]

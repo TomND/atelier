@@ -20,6 +20,9 @@ data! {
         pub large: bool,
         /// Whether it is easy to undo (`None`: not said).
         pub undo: Option<bool>,
+        /// Whether a user of the product sees or notices the change (`None`:
+        /// not said, which counts as yes).
+        pub visible: Option<bool>,
         /// It restores decided behaviour.
         pub restores: bool,
         pub proof: bool,
@@ -53,6 +56,8 @@ data! {
         pub changed_rules: bool,
         pub deleted_files: usize,
         pub changed_lines: usize,
+        /// Nobody can say what it changed: always a question.
+        pub unknown: bool,
         /// It wrote outside the group's folder.
         pub outside_folder: bool,
         /// Files that changed in a shared folder while it worked, when nobody
@@ -161,7 +166,7 @@ pub fn stakes(hints: &[&LaneHint], seen: &Seen, approval: Option<&Standing>) -> 
         (Stake::Publish, open(any(|h| h.publishes), &publishes)),
         (Stake::Delete, open(any(|h| h.deletes) || (seen.deleted_files > 0 && !undo), &deletes)),
         (Stake::Outside, seen.outside_folder),
-        (Stake::Unknown, actions.iter().any(|a| **a == StandingAction::Unknown)),
+        (Stake::Unknown, seen.unknown || actions.iter().any(|a| **a == StandingAction::Unknown)),
     ];
     all.into_iter().filter(|(_, is)| *is).map(|(stake, _)| stake).collect()
 }
@@ -175,7 +180,7 @@ pub fn stake_words(stake: Stake) -> &'static str {
         Stake::Publish => "it publishes something",
         Stake::Delete => "it deletes something",
         Stake::Outside => "it changed something outside the factory's folder",
-        Stake::Unknown => "nobody can say what it does",
+        Stake::Unknown => "nobody can say what it does or changed",
     }
 }
 
@@ -240,6 +245,9 @@ pub fn since_yes(yes: &str, hint: &LaneHint, seen: &Seen, text_hash: &str, ended
             _ => "it is large",
         }.to_owned());
     }
+    if seen.unknown {
+        new.push(stake_words(Stake::Unknown).to_owned());
+    }
     if seen.outside_folder {
         new.push(stake_words(Stake::Outside).to_owned());
     }
@@ -282,8 +290,13 @@ impl Thing {
 impl Seen {
     /// What two runs of one work did.
     pub fn and(&self, other: &Seen) -> Seen {
-        Seen { changed_rules: self.changed_rules || other.changed_rules, deleted_files: self.deleted_files.max(other.deleted_files), changed_lines: self.changed_lines.max(other.changed_lines), outside_folder: self.outside_folder || other.outside_folder, ..self.clone() }
+        Seen { changed_rules: self.changed_rules || other.changed_rules, deleted_files: self.deleted_files.max(other.deleted_files), changed_lines: self.changed_lines.max(other.changed_lines), outside_folder: self.outside_folder || other.outside_folder, unknown: self.unknown || other.unknown, ..self.clone() }
     }
+}
+
+/// The worker says that no user sees the change, and the checker says it too.
+pub fn unseen(maker: &LaneHint, checker: Option<&LaneHint>) -> bool {
+    maker.visible == Some(false) && checker.is_some_and(|c| c.visible == Some(false))
 }
 
 /// The lane of finished work, and why.
@@ -310,6 +323,7 @@ pub fn settle(suggested: Option<Lane>, maker: &LaneHint, checker: Option<&LaneHi
         return (Lane::Ask, "it is not easy to undo");
     }
     match learned.lane(&maker.kind).or(suggested) {
+        None if undo == Some(true) && maker.proof && unseen(maker, checker) => (Lane::Do, "it is proven, checked and easy to undo, and no user sees it"),
         Some(Lane::Do) if undo == Some(true) && maker.proof && checker.is_some() => (Lane::Do, "it is proven, checked and easy to undo"),
         Some(Lane::Do) if undo == Some(true) => (Lane::Show, "it has no proof or no check"),
         Some(Lane::Show) => (Lane::Show, "you judge the result"),
@@ -364,6 +378,12 @@ mod tests {
 
     #[test]
     fn do_needs_proof_and_a_check() {
+        // Nobody suggested a lane: only what no user sees closes by itself.
+        let hidden = |visible| LaneHint { visible, ..safe("export") };
+        for (maker, checker, lane) in [(Some(false), Some(false), Lane::Do), (Some(false), None, Lane::Show), (None, Some(false), Lane::Show), (Some(true), Some(false), Lane::Show), (Some(false), Some(true), Lane::Show), (None, None, Lane::Show)] {
+            assert_eq!(settle(None, &hidden(maker), Some(&hidden(checker)), &Seen::default(), true, &Learned::default(), None).0, lane, "{maker:?} {checker:?}");
+        }
+        assert_eq!(settle(None, &hidden(Some(false)), None, &Seen::default(), true, &Learned::default(), None).0, Lane::Show, "nobody checked it");
         let go = |maker: &LaneHint, checker: Option<&LaneHint>| settle(Some(Lane::Do), maker, checker, &Seen::default(), true, &Learned::default(), None).0;
         assert_eq!(go(&safe("x"), Some(&safe("x"))), Lane::Do);
         assert_eq!(go(&safe("x"), None), Lane::Show);

@@ -88,6 +88,12 @@ pub struct RunSpec {
     /// ([`super::commands`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub commands: Vec<Vec<String>>,
+    /// Which yes it uses up ([`canvas_model::works::keeper::state::RunRec::spends`]).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub spends: String,
+    /// What the runner looks at before it takes a run that acts outside.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<super::last::LastLook>,
 }
 
 /// `claim`: who has the run.

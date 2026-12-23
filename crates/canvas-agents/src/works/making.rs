@@ -77,13 +77,21 @@ pub fn make(place: Place, dir: &Path, id: &str, state: &KeeperState, facts: &Fac
     let round = None;
     let is_item = matches!(rec.role, Role::Maker | Role::Checker);
     let ctx = RunCtx { home: place.home, key: place.key, dir, folder: place.folder, file: approved, role: rec.role, agent: Some(rec.agent.as_str()).filter(|agent| !agent.is_empty()), program: program.as_ref(), settings: &settings, stage, loop_id: rec.loop_id.as_deref(), item: is_item.then_some(&item), round, resume, read_only: told::only_answers(rec) };
-    let spec = args::build(&ctx).map_err(NotMade::Never)?;
+    let spec = RunSpec { spends: rec.spends.clone(), ..args::build(&ctx).map_err(NotMade::Never)? };
     if program.is_some() || !spec.commands.is_empty() {
         return Ok(Made { spec, prompt: String::new(), item });
     }
     let template = template.map(|name| text(place.folder, &name)).transpose()?;
     // A small question needs no rules.
     let rules = if rec.role == Role::Probe { Vec::new() } else { approved.base.rules.iter().map(|name| Ok((name.clone(), text(place.folder, name)?))).collect::<Result<Vec<_>, NotMade>>()? };
+    if let Some(PlanWhy::Place(of)) = rec.whys.first() {
+        let gone = || NotMade::Never("the standing approval that it asks about is gone".into());
+        let (approval, used) = of.split_once('|').and_then(|(id, run)| facts.standing.iter().find(|one| one.id == id).and_then(|one| Some((one, one.used.iter().find(|used| used.run == run)?)))).ok_or_else(gone)?;
+        let about = facts.items.iter().find(|item| item.id == used.item).map_or_else(|| used.item.clone(), |item| format!("{} {}", item.id, item.title));
+        let mark = uuid::Uuid::new_v4().simple().to_string();
+        let prompt = told::place_prompt(&approval.action, &about, &dir.with_file_name(&used.run).to_string_lossy(), &dir.to_string_lossy(), &mark).map_err(NotMade::Never)?;
+        return Ok(Made { spec, prompt, item });
+    }
     if told::only_answers(rec) {
         let told: Vec<&told::Told> = facts.asks.told.iter().filter(|one| rec.whys.contains(&PlanWhy::Question(one.id.clone()))).collect();
         let mark = uuid::Uuid::new_v4().simple().to_string();

@@ -45,6 +45,9 @@ data! {
         /// The lane that the worker suggests.
         pub lane: Option<Lane>,
         pub hint: LaneHint,
+        /// Of work that acts outside: it failed, and nothing outside is changed.
+        /// Not said: nobody knows.
+        pub nothing_outside: bool,
         /// Checkers: whether the work is right.
         pub verdict: Option<bool>,
         /// Steps of the Planner, or what a loop found.
@@ -259,10 +262,10 @@ const ACTIONS: &str = "When the step merges, pushes, publishes or deletes, name 
 fn contract(ctx: &PromptCtx) -> String {
     let (role, run, plan_steps) = (ctx.role, ctx.run, ctx.plan_steps);
     let what = match role {
-        Role::Checker => "{\"result\": \"done\", \"verdict\": true, \"line\": \"one line: what you checked\", \"proof\": [{\"kind\": \"test\", \"target\": \"what shows it\"}], \"hint\": {\"undo\": true}}\n\n`verdict` is false when the work is not right; `line` then says what is wrong. A `true` needs a proof.",
+        Role::Checker => "{\"result\": \"done\", \"verdict\": true, \"line\": \"one line: what you checked\", \"proof\": [{\"kind\": \"test\", \"target\": \"what shows it\"}], \"hint\": {\"undo\": true, \"visible\": true}}\n\n`verdict` is false when the work is not right; `line` then says what is wrong. A `true` needs a proof. `hint.visible`: look yourself. `false` only when no user of the product can see or notice the change; then nobody else looks at it.",
         Role::Planner => "{\"result\": \"done\", \"line\": \"one line\", \"steps\": [{\"title\": \"…\", \"text\": \"what to do\", \"parent\": \"id of the goal, request or step\", \"kind\": \"one word\", \"done_when\": [\"…\"], \"needs\": [\"an id, or #2 for the second step here\"], \"hint\": {}}]}\n\nAt most {plan_steps} steps; what has no room comes in the next plan, so give each request its first step before one gets many. When you give fewer, a request without a step here needs none. In `hint` say `money`, `publishes`, `deletes`, `rights`, `rules`, `new_feature` or `changes_decision` when it is true for the step.",
         Role::Loop => "{\"result\": \"found\", \"line\": \"one line\", \"number\": 3, \"steps\": []}\n\n`result` is `found`, `nothing`, `deferred` (not now: `until_ms`, in Unix milliseconds and at most a day away, says when) or `failed`. `number` and `steps` (title, text, kind) are optional.",
-        Role::Maker | Role::Probe => "{\"result\": \"done\", \"line\": \"one line: what is different now\", \"proof\": [{\"kind\": \"file\", \"target\": \"path\"}], \"hint\": {\"undo\": true}}\n\nWhen the result is `done`, two parts are required. `hint.undo`: `true` when a person can easily take your change back, `false` when not. `proof`: at least one thing that shows the result, with its kind (`file`, `picture`, `test`, `link`) and where it is. Without them a person must look at work that needs no look. Never invent one. `lane` is optional: `do` (nobody must look), `show` (the owner judges the result) or `ask` (the owner decides).\n\n`result` is `done`, `partial` (more is left), `blocked` (`line` says by what), `deferred` (not now: `until_ms`, in Unix milliseconds and at most a day away, says when) or `failed`. In `hint` say `money`, `publishes`, `deletes`, `rights`, `rules`, `new_feature`, `changes_decision`, `restores` or `large` when it is true.",
+        Role::Maker | Role::Probe => "{\"result\": \"done\", \"line\": \"one line: what is different now\", \"proof\": [{\"kind\": \"file\", \"target\": \"path\"}], \"hint\": {\"undo\": true, \"visible\": true}}\n\nWhen the result is `done`, three parts are required. `hint.undo`: `true` when a person can easily take your change back, `false` when not. `hint.visible`: `true` when a user of the product can see or notice the change (its look, its words, how it works or how fast it is), `false` when no user can; a checker looks at it too. `proof`: at least one thing that shows the result, with its kind (`file`, `picture`, `test`, `link`) and where it is. Without them a person must look at work that needs no look. Never invent one. `lane` is optional: `do` (nobody must look), `show` (the owner judges the result) or `ask` (the owner decides).\n\n`result` is `done`, `partial` (more is left), `blocked` (`line` says by what), `deferred` (not now: `until_ms`, in Unix milliseconds and at most a day away, says when) or `failed`. In `hint` say `money`, `publishes`, `deletes`, `rights`, `rules`, `new_feature`, `changes_decision`, `restores` or `large` when it is true.",
     }
     .replace("{plan_steps}", &plan_steps.to_string());
     let what = if role == Role::Probe { what } else { format!("{what}\n\n{ACTIONS}") };
@@ -271,7 +274,12 @@ fn contract(ctx: &PromptCtx) -> String {
     } else {
         String::new()
     };
-    format!("At the end write the file `{run}/report.json`. Without it the run counts as a crash.\n\n{what}{shared}")
+    let outside = if role == Role::Maker {
+        "\n\nWork that acts outside (it publishes, merges, sends, pays, deletes or changes rights) runs again only when the owner says so. Only when it is `failed`, and you are certain that it changed nothing outside, add `\"nothing_outside\": true`: then it is tried again without a question."
+    } else {
+        ""
+    };
+    format!("At the end write the file `{run}/report.json`. Without it the run counts as a crash.\n\n{what}{outside}{shared}")
 }
 
 /// Reads `report.json`. No file, or a broken one, is a crash, whatever the
@@ -284,7 +292,7 @@ pub fn report(role: Role, text: Option<&str>) -> Result<Report, String> {
     let mut map: serde_json::Map<String, Value> = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("its report is not readable: {e}"))?;
     let word = map.get("result").and_then(Value::as_str).unwrap_or_default().trim().to_lowercase();
     map.insert("result".into(), word.clone().into());
-    const KNOWN: [&str; 11] = ["result", "line", "number", "proof", "links", "lane", "hint", "verdict", "steps", "until_ms", "propose"];
+    const KNOWN: [&str; 12] = ["nothing_outside", "result", "line", "number", "proof", "links", "lane", "hint", "verdict", "steps", "until_ms", "propose"];
     let mut free: serde_json::Map<String, Value> = map.remove("free").and_then(|v| if let Value::Object(map) = v { Some(map) } else { None }).unwrap_or_default();
     for key in map.keys().filter(|k| !KNOWN.contains(&k.as_str())).cloned().collect::<Vec<_>>() {
         if let Some(value) = map.remove(&key) {

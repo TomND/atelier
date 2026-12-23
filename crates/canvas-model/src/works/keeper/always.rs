@@ -14,8 +14,9 @@ use super::DAY;
 
 /// How long an "always" is good.
 pub const ALWAYS_MS: u64 = 30 * DAY;
-/// Its place in the choices of "Start this?".
-pub const ALWAYS: u8 = 3;
+/// What this answer to "Start this?" means ([`super::asks::meant`]).
+pub const ALWAYS: u8 = 4;
+pub const ALWAYS_WORD: &str = "Start it, and always for this kind";
 /// So many equal yeses come before the offer.
 const EQUAL: u32 = 2;
 const MAX_KEPT: usize = 50;
@@ -70,7 +71,7 @@ impl Core<'_> {
         }
         agreed.offered = Some((item.to_owned(), now));
         new.reason = format!("You said yes to exactly this {} times. \"Always\" lets the factory {} without a question for {} days, at most {PER_DAY} times a day, until you end it.\n\n{}", agreed.times, super::cut(&action.words(), 150), ALWAYS_MS / DAY, new.reason);
-        new.choices.push("Start it, and always for this kind".into());
+        new.choices.push(ALWAYS_WORD.into());
         new.always = Some(action.clone());
     }
 

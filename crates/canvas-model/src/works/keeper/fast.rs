@@ -51,7 +51,7 @@ pub fn wants(item: &WorkItem, rec: &ItemRec, spec: &FastSpec) -> bool {
     let new = rec.fast.is_none() && !rec.had_steps && rec.planned.is_none() && item.open_steps == 0 && item.closed_steps == 0 && item.verdict.is_none() && !item.not_right;
     let free = item.needs.is_empty() && !item.in_review && rec.finished.is_none() && rec.aside.is_none() && rec.hold.is_none() && rec.asked.is_none();
     // Only the owner in a window says "Do it now", never a chat or an agent.
-    let owner = item.level == Level::Request && item.class == ItemClass::Live && item.owner && !item.by_message && !item.outside;
+    let owner = item.level == Level::Request && item.class == ItemClass::Live && item.owner && item.wanted && !item.by_message && !item.outside;
     let plain = !matches!(item.lane, Some(Lane::Ask | Lane::Unknown)) && rec.hint == Default::default() && item.done_when.is_empty();
     !spec.stage.is_empty() && new && free && owner && plain && words.trim().chars().count() <= SMALL && !careful(&item.title) && !careful(words)
 }
@@ -231,11 +231,12 @@ mod tests {
     #[test]
     fn only_an_owner_request_is_fast() {
         let spec = FastSpec { stage: "build".into(), ..FastSpec::default() };
-        let good = || WorkItem { id: "R".into(), title: "Make the brush round".into(), level: Level::Request, class: ItemClass::Live, owner: true, ..WorkItem::default() };
+        let good = || WorkItem { id: "R".into(), title: "Make the brush round".into(), level: Level::Request, class: ItemClass::Live, owner: true, wanted: true, ..WorkItem::default() };
         let rec = ItemRec::default();
         assert!(wants(&good(), &rec, &spec));
         for (why, item) in [
             ("an agent", WorkItem { owner: false, ..good() }),
+            ("an agent, below a live request", WorkItem { wanted: false, ..good() }),
             ("a chat", WorkItem { by_message: true, ..good() }),
             ("outside", WorkItem { outside: true, ..good() }),
             ("not now", WorkItem { class: ItemClass::Request, ..good() }),

@@ -358,6 +358,10 @@ impl Outside for Desk {
         Ok(book)
     }
 
+    fn book_file(&self) -> Option<std::path::PathBuf> {
+        Some(crate::todos_cli::book_path(&self.shared.instance.home, &self.canvas))
+    }
+
     fn change(&self, change: &mut Change) -> Result<(), BookError> {
         self.change_as(change, &Said::default())
     }
@@ -433,6 +437,11 @@ impl Outside for Desk {
             return Ok(());
         }
         reports::spool(home, &report).map(drop).map_err(|e| format!("{e:#}"))
+    }
+
+    fn brief_words(&self, words: u32) -> Option<String> {
+        let now = now_ms();
+        self.page(now).map(|page| calm::brief_markdown(&page, now, words))
     }
 }
 

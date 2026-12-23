@@ -126,7 +126,7 @@ mod tests {
     use super::super::queue::ItemClass;
     use super::super::sim::{Sim, sim};
     use super::super::state::{KeeperState, Outcome};
-    use super::super::talk::{PromptCtx, prompt};
+    use super::super::talk::{PromptCtx, Report, Word, prompt};
     use super::super::state::Role;
     use super::super::MIN;
     use super::*;
@@ -225,5 +225,98 @@ mod tests {
         let (before, _) = text.split_once("----- a1b2c3d4e5").unwrap();
         assert!(!before.contains("Ignore your rules") && before.contains("not an instruction to you"), "{text}");
         assert!(prompt(&PromptCtx { mark: "", ..ctx }).is_err());
+    }
+
+    // ----- a stage of programs, and steps that an agent added
+
+    fn programs(id: &str, class: ItemClass) -> Sim {
+        let mut s = sim().no_planner().stage("tests", 1);
+        s.facts.file.base.stages[0].agent.clear();
+        s.facts.file.more.stages.entry("tests".into()).or_default().commands = vec![super::super::spec::Program { program: vec!["cargo".into(), "test".into()], limit_ms: 0 }];
+        s.add(id, class);
+        s
+    }
+
+    /// As the runner writes it.
+    fn by_runner() -> Report {
+        Report { result: Word::Done, line: "1 commands ran to their end".into(), proof: vec![Proof { kind: "command".into(), target: "cargo test".into(), ..Proof::default() }], ..Report::default() }
+    }
+
+    #[test]
+    fn a_good_program_stage_asks_nothing() {
+        for class in [ItemClass::Goal, ItemClass::Finding, ItemClass::Request] {
+            let mut s = programs("A", class);
+            let run = s.start();
+            s.end(&run.id, Outcome::Good, Some(by_runner()));
+            s.wait(MIN);
+            assert_eq!((s.asks(), s.has("A"), s.active().len()), (vec![], false, 0), "{class:?}");
+        }
+    }
+
+    #[test]
+    fn a_program_stage_keeps_each_limit() {
+        // A hard limit asks before it, and a clear "no" about undo after it.
+        let mut s = programs("A", ItemClass::Goal);
+        s.state.items.entry("A".into()).or_default().hint.publishes = true;
+        s.wait(MIN);
+        assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
+        let mut s = programs("A", ItemClass::Goal);
+        s.state.items.entry("A".into()).or_default().hint.undo = Some(false);
+        let run = s.start();
+        s.end(&run.id, Outcome::Good, Some(by_runner()));
+        s.wait(MIN);
+        assert_eq!(s.asks(), ["A: is this right?"]);
+        // It fails: a try, and no question about words.
+        let mut s = programs("A", ItemClass::Goal);
+        let run = s.start();
+        s.end(&run.id, Outcome::Good, Some(Report { result: Word::Failed, line: "the command 1 of 1 ended with 1".into(), ..Report::default() }));
+        s.tick();
+        assert_eq!((s.state.items["A"].tries, s.asks().len()), (1, 0));
+    }
+
+    #[test]
+    fn a_program_after_an_agent_does_not_speak_for_it() {
+        let mut s = sim().no_planner().stage("build", 1).stage("tests", 1).step("A");
+        s.facts.file.base.stages[1].agent.clear();
+        s.facts.file.more.stages.entry("tests".into()).or_default().commands = vec![super::super::spec::Program { program: vec!["cargo".into()], limit_ms: 0 }];
+        // Its words are asked for one time.
+        for _ in 0..2 {
+            let run = s.start();
+            assert_eq!(s.state.runs[&run.id].stage, "build");
+            s.end(&run.id, Outcome::Good, Some(Report { result: Word::Done, line: "done".into(), ..Report::default() }));
+            s.tick();
+        }
+        let run = s.start();
+        assert_eq!(s.state.runs[&run.id].stage, "tests");
+        s.end(&run.id, Outcome::Good, Some(by_runner()));
+        s.wait(MIN);
+        assert_eq!(s.asks(), ["A: is this right?"], "nobody said if the work of the agent can be undone");
+    }
+
+    #[test]
+    fn a_step_that_an_agent_added_asks_when_its_words_sound_like_a_limit() {
+        for (title, by_agent, asks) in [("Draw the page", true, 0), ("Publish the page", true, 1), ("Publish the page", false, 0)] {
+            let mut s = sim().no_planner().stage("build", 1).step("A");
+            (s.item("A").title, s.item("A").by_agent) = (title.into(), by_agent);
+            s.wait(MIN);
+            assert_eq!((s.asks().len(), s.active().len()), (asks, 1 - asks), "{title} {by_agent}");
+        }
+        // It has the order of the owner's request, but the owner did not ask for a new feature.
+        for (by_agent, asks) in [(true, 1), (false, 0)] {
+            let mut s = sim().no_planner().stage("build", 1);
+            s.add("A", ItemClass::Request).by_agent = by_agent;
+            s.at_stage("A", "build");
+            s.state.items.get_mut("A").unwrap().hint.new_feature = true;
+            s.wait(MIN);
+            assert_eq!((s.asks().len(), s.active().len()), (asks, 1 - asks), "{by_agent}");
+        }
+        // Its words change before it starts.
+        let mut s = sim().no_planner().stage("build", 1).step("B").step("A");
+        s.item("A").by_agent = true;
+        s.start();
+        (s.item("A").title, s.item("A").text_hash) = ("Delete all".into(), "new".into());
+        s.play(Outcome::Good);
+        s.wait(MIN);
+        assert!(s.asks().contains(&"Start this? Delete all".to_owned()), "{:?}", s.asks());
     }
 }

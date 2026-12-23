@@ -10,7 +10,7 @@ use super::lanes::{LaneHint, is_act, settle, since_yes, stakes};
 use super::planner::{self, PlanWhy};
 use super::queue::{ItemRec, WorkItem};
 use super::spec::AlertKind;
-use super::standing::{LogLine, Standing, StandingAction, place_mismatch};
+use super::standing::{LogLine, Standing, StandingAction, Fits, fits};
 use super::state::{AskWhy, Failure, LoopDue, Outcome, Phase, Role, RunFact, RunRec, What, Why};
 use super::talk::{Again, Report, Word, accept_plan, accept_steps};
 use super::{HOUR, MIN, SECOND, loops, resources};
@@ -22,8 +22,9 @@ pub(super) const CHANGED: &str = "it was stopped while it worked";
 /// What the next run is told when the last one may have acted outside.
 const LOOK_FIRST: &str = "It may already have done what it was started for: look first whether that is so, and do not do it a second time";
 /// How a question says that its answer is also for the request of the step.
-pub(super) const ONLY_START: &str = " It is the only step of your request, so your yes ends the request too when this has happened.";
+pub(super) const ONLY_START: &str = " It is the only step of your request, so your yes ends the request too when this has happened and no user of the product sees a change.";
 pub(super) const ONLY_END: &str = " It is the only step of your request, so \"Accept\" is for the request too.";
+const MAX_SHOWN: usize = 500;
 /// So many full plans without a step for a request: then it has none.
 const LEFT_OUT: u32 = 3;
 /// A continued conversation that fails so early did not continue.
@@ -53,6 +54,29 @@ const FAILS: u32 = 3;
 /// A runner that did not come after so many starts gives its place back.
 pub(super) const MAX_ASKED_AGAIN: u32 = 4;
 
+/// The next run of work that acts outside hears it.
+fn look_first(rec: &mut ItemRec) {
+    if let Some(Again::Interrupted(why) | Again::Failed(why) | Again::Partial(why) | Again::CheckFailed(why)) = &mut rec.last
+        && !why.contains(LOOK_FIRST)
+    {
+        *why = format!("{why}. {LOOK_FIRST}");
+    }
+}
+
+/// How the last run of a step ended, for the question whether it runs again.
+pub(super) fn how_it_ended(last: Option<&Again>) -> String {
+    let said = |why: &str| super::cut(why.split(LOOK_FIRST).next().unwrap_or_default().trim_end_matches([' ', '.']), 150);
+    match last {
+        Some(Again::CheckFailed(why)) => format!("was finished, and its check says \"{}\"", said(why)),
+        Some(Again::Flagged(flags)) => format!("was finished, and its report has an error ({})", super::cut(&flags.join(", "), 150)),
+        Some(Again::Failed(why) | Again::Interrupted(why) | Again::Partial(why)) => format!("ended (\"{}\")", said(why)),
+        _ => "was finished".into(),
+    }
+}
+
+/// Before what the owner looks at in the round instead of a question.
+const NEW_PART: &str = "New, please look: ";
+
 impl<'a> Core<'a> {
     /// A run is over, whoever says it.
     pub fn end_run(&mut self, id: &str, outcome: Outcome, report: Option<&Report>, flags: &[String]) {
@@ -73,6 +97,11 @@ impl<'a> Core<'a> {
         let run = run.clone();
         resources::give_back(&mut self.s.resources, id);
         self.program(id, &run, &outcome);
+        self.changed_files(id, &run);
+        // However it ended: the next look before a run has these changes in it.
+        if let Some(item) = run.item.as_ref().filter(|_| run.role == Role::Maker) {
+            self.saw(item, id);
+        }
         self.used(id, &run, &outcome, report);
         if (run.yes.is_some() || run.standing.is_some()) && matches!(run.kill, Some(Why::NoYes | Why::Closed)) {
             self.tell_what_it_did(id, &run, &outcome, report);
@@ -85,7 +114,7 @@ impl<'a> Core<'a> {
         }
         match run.role {
             Role::Probe => {}
-            Role::Planner if super::told::only_answers(&run) => self.told_end(&run, &outcome, report),
+            Role::Planner if super::told::only_answers(&run) => self.told_end(id, &run, &outcome, report),
             Role::Planner if never_came(&run) => {
                 // Its reasons are still there; the next one waits longer.
                 (self.s.planner.run, self.s.planner.last_ms, self.s.planner.last_active) = (None, self.c.wall_ms, now);
@@ -141,7 +170,7 @@ impl<'a> Core<'a> {
         if let Some(rec) = self.s.items.get_mut(&item).filter(|_| *outcome != Outcome::Good) {
             rec.last = Some(Again::Interrupted(format!("{}: {did}", if changed.is_empty() { NO_YES } else { CHANGED })));
         }
-        let why = if changed.is_empty() { "you said no".to_owned() } else { format!("your yes was for another thing ({changed})") };
+        let why = if run.standing.is_some() && changed.is_empty() { "its standing approval ended".to_owned() } else if changed.is_empty() { "you said no".to_owned() } else { format!("your yes was for another thing ({changed})") };
         self.alert(&format!("no:{id}"), AlertKind::Wrong, format!("\"{name}\" was stopped, because {why}: {did}"));
     }
 
@@ -185,10 +214,10 @@ impl<'a> Core<'a> {
         let Some(approval) = &run.standing else { return };
         let Some(it) = self.f.standing.iter().find(|s| s.id == *approval) else { return };
         let good = *outcome == Outcome::Good && report.is_some_and(|r| r.result == Word::Done);
-        let wrong = place_mismatch(&it.action, good, report.and_then(|r| r.hint.action.as_ref()));
-        let line = LogLine { at_ms: self.c.wall_ms, approval: it.id.clone(), item: run.item.clone().unwrap_or_default(), run: id.to_owned(), action: it.action.clone(), place: it.action.place(), outcome: Some(good && wrong.is_none()) };
+        let fit = fits(&it.action, good, report.and_then(|r| r.hint.action.as_ref()));
+        let line = LogLine { at_ms: self.c.wall_ms, approval: it.id.clone(), item: run.item.clone().unwrap_or_default(), run: id.to_owned(), action: it.action.clone(), place: it.action.place(), outcome: Some(good && fit == Fits::Yes), unsaid: fit == Fits::Unsaid, said_by: String::new() };
         self.effect(&format!("{id}:used"), What::StandingLog(line));
-        if let Some(why) = wrong {
+        if let Fits::No(why) = fit {
             self.alert(&format!("standing:{approval}"), AlertKind::Wrong, format!("a standing approval ended: {why}"));
             self.effect(&format!("{id}:standing-end"), What::StandingEnd { id: approval.clone(), why });
         }
@@ -202,7 +231,6 @@ impl<'a> Core<'a> {
         let mut often = 0;
         if matches!(run.again, Some(Again::Unclear(_))) && flags.is_empty() && run.kill != Some(Why::NoYes) && !(outcome == Outcome::Good && report.is_some_and(|r| matches!(r.result, Word::Done | Word::Partial | Word::Blocked | Word::Failed))) {
             // The work was done before: only the words are missing.
-            self.saw(item, id);
             self.no_words(item);
             return;
         }
@@ -212,17 +240,28 @@ impl<'a> Core<'a> {
         }
         // One yes, or one use of an approval, starts work that acts outside one
         // time. Only a program that never began did certainly nothing.
-        let began = !matches!(outcome, Outcome::Failed(_)) && run.seen && self.f.runs.get(id) != Some(&RunFact::Void);
-        let acts = run.role == Role::Maker && run.kill != Some(Why::NoYes) && (run.standing.is_some() || run.yes.as_deref().is_some_and(is_act));
-        let used_up = (acts && began && (outcome != Outcome::Good || report.is_none())).then_some(match &outcome {
-            Outcome::Stopped => "was stopped",
-            Outcome::NoProgress => "gave no sign of life and was ended",
-            Outcome::OverTime => "took too long and was ended",
-            Outcome::Fault(_) => "could not go on",
-            Outcome::Good => "left no report",
-            Outcome::Crashed(_) => "crashed",
-            _ => "was interrupted",
+        let began = !matches!(outcome, Outcome::Failed(_)) && (run.seen || self.f.spent.contains_key(&run.spends)) && self.f.runs.get(id) != Some(&RunFact::Void);
+        // Or one that says itself that it failed and changed nothing outside:
+        // it is tried again as often as other work. No other word counts.
+        let nothing = outcome == Outcome::Good && report.is_some_and(|r| r.nothing_outside && r.result == Word::Failed);
+        let acts = run.role == Role::Maker && run.kill != Some(Why::NoYes) && !run.spends.is_empty();
+        let said = |how: &str| report.map_or_else(|| how.to_owned(), |r| format!("{how} (\"{}\")", super::cut(&r.line, 150)));
+        let used_up = (acts && began && !nothing && report.is_none_or(|r| r.result != Word::Done)).then(|| match (&outcome, report.map(|r| r.result)) {
+            (Outcome::Stopped, _) => "was stopped".to_owned(),
+            (Outcome::NoProgress, _) => "gave no sign of life and was ended".into(),
+            (Outcome::OverTime, _) => "took too long and was ended".into(),
+            (Outcome::Fault(_), _) => "could not go on".into(),
+            (Outcome::Good, None) => "left no report".into(),
+            (Outcome::Good, Some(Word::Partial)) => said("did only a part"),
+            (Outcome::Good, Some(Word::Blocked)) => said("was blocked"),
+            (Outcome::Good, Some(Word::Deferred)) => said("put the step off"),
+            (Outcome::Good, _) => said("failed"),
+            (Outcome::Crashed(_), _) => "crashed".into(),
+            _ => "was interrupted".into(),
         });
+        if acts && (!began || nothing) {
+            rec.yes_free += 1;
+        }
         match outcome {
             Outcome::Fault(Fault::Login) => rec.last = Some(Again::Interrupted(format!("{limit_name} is not signed in"))),
             Outcome::Fault(Fault::Limit { .. }) => {
@@ -271,9 +310,7 @@ impl<'a> Core<'a> {
         {
             let at = super::when::slot(i64::from(self.c.offset_min) + (wall / MIN) as i64).replace('T', " ");
             (rec.yes, rec.logged, rec.ran, rec.ran_said) = (None, None, Some(id.to_owned()), format!("{how} at {at}"));
-            if let Some(Again::Interrupted(why) | Again::Failed(why)) = &mut rec.last {
-                *why = format!("{why}. {LOOK_FIRST}");
-            }
+            look_first(rec);
         }
         if often > 0 {
             let name = self.item(item).map_or_else(|| item.to_owned(), |i| super::cut(&i.title, 80));
@@ -314,7 +351,7 @@ impl<'a> Core<'a> {
         }
         let (tries, replanned, last) = (rec.tries, rec.replanned, rec.last.as_ref().map(Again::words).unwrap_or_default());
         let title = self.item(item).map(|i| super::cut(&i.title, 80)).unwrap_or_default();
-        let new = NewAsk { kind: AskKind::Decide, title: format!("{title} failed {tries} times{}", if replanned { ", also after a new plan" } else { "" }), reason: last, choices: vec!["Try again".into(), "Put aside".into(), "Cancel it".into()], recommended: Some(1), no_answer: "It waits.".into(), undo: true, todo: item.to_owned(), ..NewAsk::default() };
+        let new = NewAsk { kind: AskKind::Decide, title: format!("{title} failed {tries} times{}", if replanned { ", also after a new plan" } else { "" }), reason: last, choices: vec!["Put aside".into(), "Try again".into(), "Cancel it".into()], recommended: Some(1), no_answer: "It waits.".into(), undo: true, todo: item.to_owned(), ..NewAsk::default() };
         self.ask_item(AskWhy::Failed, item, new);
     }
 
@@ -361,8 +398,9 @@ impl<'a> Core<'a> {
                 // The same reason again, after the Planner looked at it.
                 if rec.blocked.as_ref() == Some(&line) || !planner {
                     rec.blocked = Some(line.clone());
+                    rec.last = Some(Again::Failed(format!("it was blocked: {line}")));
                     let title = self.item(item).map(|i| super::cut(&i.title, 80)).unwrap_or_default();
-                    let new = NewAsk { kind: AskKind::Decide, title: format!("{title} is blocked"), reason: line, choices: vec!["Try again".into(), "Put aside".into(), "Cancel it".into()], no_answer: "It waits.".into(), undo: true, todo: item.to_owned(), ..NewAsk::default() };
+                    let new = NewAsk { kind: AskKind::Decide, title: format!("{title} is blocked"), reason: line, choices: vec!["Put aside".into(), "Try again".into(), "Cancel it".into()], no_answer: "It waits.".into(), undo: true, todo: item.to_owned(), ..NewAsk::default() };
                     self.ask_item(AskWhy::Blocked, item, new);
                     return;
                 }
@@ -392,7 +430,7 @@ impl<'a> Core<'a> {
                     return self.try_failed(item, Again::Failed(format!("it put the step off more than {limit} times in a row: {line}")));
                 }
                 let title = self.item(item).map(|i| super::cut(&i.title, 80)).unwrap_or_default();
-                let new = NewAsk { kind: AskKind::Decide, title: format!("{title} puts itself off again and again"), reason: line, choices: vec!["Try again".into(), "Put aside".into(), "Cancel it".into()], no_answer: "It waits.".into(), undo: true, todo: item.to_owned(), ..NewAsk::default() };
+                let new = NewAsk { kind: AskKind::Decide, title: format!("{title} puts itself off again and again"), reason: line, choices: vec!["Put aside".into(), "Try again".into(), "Cancel it".into()], no_answer: "It waits.".into(), undo: true, todo: item.to_owned(), ..NewAsk::default() };
                 self.ask_item(AskWhy::Blocked, item, new);
             }
             Word::Failed => self.try_failed(item, Again::Failed(line)),
@@ -406,22 +444,28 @@ impl<'a> Core<'a> {
         let words_only = matches!(run.again, Some(Again::Unclear(_)));
         let last = facts.file.check_of(&run.stage).is_some() || self.item(item).is_some_and(|i| next_stage(facts, i, &run.stage).is_none());
         let now = self.now;
-        self.saw(item, id);
+        let program = facts.file.runs_commands(&run.stage);
         let Some(rec) = self.s.items.get_mut(item) else { return };
         // A person's yes was for what was known then: `yes` holds what that was.
         let before = rec.hint.proof;
         rec.hint = join(&rec.hint, &report.hint);
+        if report.hint.visible.is_none() && !words_only {
+            // An earlier "no user sees it" was not about this work.
+            rec.hint.visible = rec.hint.visible.filter(|sees| *sees);
+        }
         rec.hint.proof = !report.proof.is_empty() || words_only && before;
         rec.suggested = report.lane.or(rec.suggested);
         rec.blocked = None;
         if !words_only {
+            rec.programs = program && (rec.maker_run.is_none() || rec.programs);
             (rec.maker_run, rec.said, rec.used) = (Some(id.to_owned()), line, run.standing.clone());
         }
         (rec.last, rec.partial, rec.partial_all) = (None, 0, 0);
         // What cannot be done twice is never sent back; nor is work whose
         // conversation is gone: it would be done again.
         let acts = run.standing.is_some() || run.yes.is_some() || rec.hint.action.is_some() || !stakes(&[&rec.hint], &rec.seen, None).is_empty();
-        let missing = missing(rec);
+        // Nobody is there to ask: the approved program did what it does.
+        let missing = if rec.programs { vec![] } else { missing(rec) };
         let known = rec.clone();
         if last && !words_only && !acts && !missing.is_empty() && known.unclear.is_none() && self.can_go_on(&known) {
             let Some(rec) = self.s.items.get_mut(item) else { return };
@@ -433,8 +477,7 @@ impl<'a> Core<'a> {
     }
 
     /// What code saw of its work. What nobody can say of a shared folder is a
-    /// line in the history, and one notice for each new content of a file that
-    /// must stay as it is: no question.
+    /// line in the history.
     fn saw(&mut self, item: &str, id: &str) {
         let Some(seen) = self.f.seen.get(id) else { return };
         if let Some(rec) = self.s.items.get_mut(item) {
@@ -445,10 +488,26 @@ impl<'a> Core<'a> {
             let text = format!("{} files changed in a shared folder while the run {id} worked, and nobody can say that it did it. They do not count for it: {}{more}", seen.unsure, seen.unsure_files.join(", "));
             self.effect(&format!("{id}:others"), What::Todo(vec![TodoOp::Note { id: item.to_owned(), text }]));
         }
+    }
+
+    /// Files that must stay as they are, in a shared folder, that somebody
+    /// changed: one question for each new content, and never two for one file.
+    fn changed_files(&mut self, id: &str, run: &RunRec) {
+        let Some(seen) = self.f.seen.get(id) else { return };
         for (name, content) in &seen.unsure_rules {
-            if self.s.told_files.insert(name.clone(), content.clone()).as_ref() != Some(content) {
-                self.alert(&format!("file:{name}"), AlertKind::Wrong, format!("the file {name} must stay as it is, and it changed in a shared folder while the run {id} worked. Nobody can say who did it: look at it"));
+            // Others that worked at that time saw the same change. A run that
+            // began later saw the file change to it again.
+            if self.s.told_files.get(name).is_some_and(|told| told.content == *content && run.started_active <= told.active_ms) {
+                continue;
             }
+            self.s.told_files.insert(name.clone(), super::state::ToldFile { content: content.clone(), active_ms: self.now });
+            let old: Vec<String> = self.s.asked.iter().filter(|(_, a)| a.why == AskWhy::File && a.of == *name).map(|(key, _)| key.clone()).collect();
+            for key in old {
+                self.take_question_back(key);
+            }
+            let what = if content.is_empty() { "it was deleted" } else { "it changed" };
+            let new = NewAsk { kind: AskKind::Decide, title: format!("{}: is this change right?", super::cut(name, 90)), reason: format!("This file must stay as it is, and {what} in a shared folder while the run {id} worked. Nobody can say who did it. Look at the file; the version {} is meant.", if content.is_empty() { "without it" } else { content.get(..8).unwrap_or(content) }), choices: vec!["It is right".into(), "Not right, I correct it".into()], no_answer: "Work goes on, and the file stays as it is now.".into(), stakes: vec![crate::works::Stake::Rules], ..NewAsk::default() };
+            self.ask(AskWhy::File, name, new);
         }
     }
 
@@ -491,6 +550,12 @@ impl<'a> Core<'a> {
         }
     }
 
+    /// Whether it is a part of an open request: the person judges that one.
+    fn in_request(&self, step: &WorkItem) -> bool {
+        let above = |item: &WorkItem| item.parent.as_deref().and_then(|id| self.item(id));
+        std::iter::successors(above(step), |item| above(item)).take(10).any(|item| item.level == Level::Request)
+    }
+
     /// The open request that a step belongs to, also through other steps. A
     /// person judges it at its end.
     fn request_of(&self, step: &WorkItem) -> Option<&'a WorkItem> {
@@ -517,10 +582,15 @@ impl<'a> Core<'a> {
             None
         };
         if let Some(why) = bad {
+            let mut acted = false;
             if let Some(rec) = self.s.items.get_mut(item) {
                 rec.stage = maker;
+                acted = rec.used.is_some() || rec.yes.as_deref().is_some_and(is_act);
             }
             self.try_failed(item, why);
+            if let Some(rec) = self.s.items.get_mut(item).filter(|_| acted) {
+                look_first(rec);
+            }
             return;
         }
         if report.proof.is_empty() {
@@ -540,6 +610,7 @@ impl<'a> Core<'a> {
         let facts = self.f;
         let Some(todo) = self.item(item) else { return };
         let next = next_stage(facts, todo, stage);
+        let (in_request, open_request, was_shown) = (self.in_request(todo), self.request_of(todo).is_some(), self.was_shown(todo));
         let Some(rec) = self.s.items.get_mut(item) else { return };
         if let Some(next) = next {
             rec.stage = next;
@@ -551,7 +622,16 @@ impl<'a> Core<'a> {
         // round. That it is new, and so large, is no question then; all else is.
         let mut looked = rec.clone();
         let mut checked = checker.cloned();
-        let for_round = facts.file.more.features_round && todo.owner && !todo.by_message && (rec.hint.new_feature || checker.is_some_and(|c| c.new_feature));
+        let inside = todo.goal.is_some() || todo.owner || rec.programs || in_request;
+        if rec.programs {
+            // The person approved exactly these programs, and their end is the
+            // check: nobody has to say it. What was said, and each limit, counts.
+            looked.hint.undo.get_or_insert(true);
+            looked.suggested.get_or_insert(Lane::Do);
+            looked.hint.visible.get_or_insert(false);
+            checked.get_or_insert_default().visible.get_or_insert(false);
+        }
+        let for_round = facts.file.more.features_round && todo.wanted && !rec.seen.unknown && (rec.hint.new_feature || checker.is_some_and(|c| c.new_feature));
         if for_round {
             for hint in std::iter::once(&mut looked.hint).chain(checked.as_mut()) {
                 (hint.new_feature, hint.large) = (false, false);
@@ -560,9 +640,9 @@ impl<'a> Core<'a> {
         }
         // With the words that are missing it would be no question.
         let said_all = ItemRec { hint: LaneHint { undo: rec.hint.undo.or(Some(true)), proof: true, ..looked.hint.clone() }, ..looked.clone() };
-        let rec_hint = rec.hint.clone();
-        let mut clear = !matches!(lane(&said_all, checked.as_ref(), todo.goal.is_some() || todo.owner, &self.s.learned, approval).0, Lane::Ask | Lane::Unknown);
-        let (mut lane, why) = lane(&looked, checked.as_ref(), todo.goal.is_some() || todo.owner, &self.s.learned, approval);
+        let rec_hint = LaneHint { undo: rec.hint.undo.or(looked.hint.undo), ..rec.hint.clone() };
+        let mut clear = !matches!(lane(&said_all, checked.as_ref(), inside, &self.s.learned, approval).0, Lane::Ask | Lane::Unknown);
+        let (mut lane, why) = lane(&looked, checked.as_ref(), inside, &self.s.learned, approval);
         if for_round && lane == Lane::Do {
             lane = Lane::Show;
         }
@@ -585,25 +665,35 @@ impl<'a> Core<'a> {
             clear = false;
             why = format!("{why}, and this changed since your yes: {}", rec.changed);
         }
-        if happened {
-            lane = Lane::Do;
+        // What a user sees, and what the owner asked for by name, waits for
+        // their look: here, or with the open request that it belongs to. Not
+        // when they said themselves that this kind of work needs none.
+        let by_name = !rec.programs && todo.owner && !todo.by_agent && todo.made_by.is_empty() && !in_request;
+        if lane == Lane::Do && (by_name || !super::lanes::unseen(&looked.hint, checked.as_ref())) && self.s.learned.lane(&looked.hint.kind) != Some(Lane::Do) && !open_request {
+            lane = Lane::Show;
         }
-        let new = if for_round && !matches!(lane, Lane::Ask | Lane::Unknown) { "New, please look: " } else { "" };
-        let (said, proofs, yes_ends) = (format!("{new}{}", super::cut(&rec.said, 300)), rec.proofs.clone(), rec.yes.is_some() && rec.yes_ends);
+        // A yes to an action is no look at its result: what a user sees comes
+        // to the owner one time, alone or with its request.
+        let sees = self.s.learned.lane(&looked.hint.kind) != Some(Lane::Do) && (looked.hint.visible != Some(false) || checked.as_ref().is_some_and(|c| c.visible != Some(false))) && !was_shown;
+        if happened {
+            lane = if sees && !open_request { Lane::Show } else { Lane::Do };
+        }
+        let in_round = |lane: Lane, said: &str| if for_round && lane == Lane::Show { format!("{NEW_PART}{said}") } else { said.to_owned() };
+        let (said, proofs, yes_ends) = (super::cut(&rec.said, 300), rec.proofs.clone(), rec.yes.is_some() && rec.yes_ends);
         let (kind, limits) = (rec.hint.kind.clone(), !stakes(&[&all], &rec.seen, approval).is_empty());
         // The person judges the request: its only step is not judged before.
         let request = self.only_step(todo);
         let mut only = "";
         if let Some(request) = request {
             if happened {
-                if yes_ends {
+                if yes_ends && !sees {
                     self.accepted(request);
                 }
             } else if matches!(lane, Lane::Ask | Lane::Unknown) && limits {
                 only = ONLY_END;
             }
             if only.is_empty() && let Some(rec) = self.s.items.get_mut(&request.id) {
-                (rec.said, rec.proofs) = (said.clone(), proofs.clone());
+                (rec.said, rec.proofs) = (in_round(lane, &said), proofs.clone());
                 rec.judge_why = if happened || lane == Lane::Show { String::new() } else { why.clone() };
                 if lane == Lane::Show {
                     // Its verdict teaches about this kind of work.
@@ -625,9 +715,14 @@ impl<'a> Core<'a> {
                 && let Some(rec) = self.s.items.get_mut(&request.id)
             {
                 (rec.unproven, rec.unsaid) = (rec.unproven + u32::from(!proof), rec.unsaid + u32::from(undo.is_none()));
+                rec.new_part |= for_round;
             }
         }
+        if lane != Lane::Do || request.is_some() || open_request {
+            self.is_shown(todo);
+        }
         let title = super::cut(&todo.title, 90);
+        let said = in_round(lane, &said);
         let key = match lane {
             Lane::Do => self.close(todo, said),
             Lane::Ask | Lane::Unknown => {
@@ -657,6 +752,25 @@ impl<'a> Core<'a> {
         }
     }
 
+    /// The owner saw this change already: the step that made it, or its pull
+    /// request.
+    fn was_shown(&self, todo: &WorkItem) -> bool {
+        let pulls = |thing: &super::lanes::Thing| thing.pulls.keys().map(|pull| format!("pull:{pull}")).collect::<Vec<_>>();
+        let rec = self.s.items.get(&todo.id);
+        let known = todo.needs.iter().map(|(id, _)| id.clone()).chain(pulls(&todo.thing)).chain(rec.map(|rec| pulls(&rec.thing)).unwrap_or_default());
+        known.into_iter().any(|one| self.s.shown.contains(&one))
+    }
+
+    fn is_shown(&mut self, todo: &WorkItem) {
+        let thing = if todo.thing.known() { todo.thing.clone() } else { self.s.items.get(&todo.id).map(|rec| rec.thing.clone()).unwrap_or_default() };
+        for one in std::iter::once(todo.id.clone()).chain(thing.pulls.keys().map(|pull| format!("pull:{pull}"))) {
+            self.s.shown.retain(|old| *old != one);
+            self.s.shown.push(one);
+        }
+        let over = self.s.shown.len().saturating_sub(MAX_SHOWN);
+        self.s.shown.drain(..over);
+    }
+
     /// The Keeper closes a step itself.
     fn close(&mut self, item: &WorkItem, said: String) -> String {
         let key = format!("done:{}:{}", item.id, self.s.seq);
@@ -683,6 +797,7 @@ impl<'a> Core<'a> {
             Some(rec) if rec.unproven + rec.unsaid > 0 => format!("{said}\n\n{}", missing_words(rec)),
             _ => said,
         };
+        let said = if self.s.items.get(item).is_some_and(|rec| rec.new_part) && !said.starts_with(NEW_PART) { format!("{NEW_PART}{said}") } else { said };
         let proof = self.s.items.get(item).map(|rec| rec.proofs.iter().rev().take(20).cloned().collect()).unwrap_or_default();
         self.effect(&key, What::Todo(vec![TodoOp::Submit { id: item.to_owned(), pr: None, summary: Some(said), proof }]));
         key
@@ -936,6 +1051,7 @@ fn join(a: &LaneHint, b: &LaneHint) -> LaneHint {
         rules: a.rules || b.rules,
         large: a.large || b.large,
         undo,
+        visible: if a.visible == Some(true) { a.visible } else { b.visible.or(a.visible) },
         restores: b.restores,
         proof: b.proof,
         action: if unknown { Some(StandingAction::Unknown) } else { b.action.clone().or_else(|| a.action.clone()) },
