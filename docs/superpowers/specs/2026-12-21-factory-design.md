@@ -16,6 +16,7 @@ limits below. This is the only current version. The plans are in
   old name, and the Sources screen of the GPU client. The rest of section 4 was tried by
   hand with the real GitHub in the TUI.
 - The speed on a real graphics card.
+- The look of the new screens against reference pictures: none are recorded yet.
 
 **Not built**
 - All of plan 2b, the points marked (s) in section 7.1: fast lane, a worker that puts
@@ -30,6 +31,8 @@ limits below. This is the only current version. The plans are in
 - The Sources screen shows the newest 100 open tickets and no labels.
 
 **Known faults**
+- The simulated month on Linux once asked "is this right?" for five merges that had their
+  yes (`thirty_days`, run 51228012540). The cause is not known yet.
 - On Windows and macOS, a helper of a run can be refused after the clock was set back.
 - A deleted ticket that no request uses can stay "open" for up to a day.
 - Speed: the differences that were accepted are in plan 6, task 4.
