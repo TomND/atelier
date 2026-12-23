@@ -164,17 +164,22 @@ mod tests {
     }
 
     /// The owner accepted the line as a proposal: that it belongs to no goal
-    /// is no second question. A result that they can see still is one.
+    /// is no second question. Only a result that they can see waits for a look.
     #[test]
-    fn an_accepted_line_asks_only_about_what_is_to_see() {
-        for (visible, asks) in [(Some(false), 0), (Some(true), 1), (None, 1)] {
-            let mut s = list("- [ ] One\n");
+    fn an_accepted_line_asks_nothing_and_waits_only_with_what_is_to_see() {
+        for (visible, waits) in [(Some(false), false), (Some(true), true), (None, true)] {
+            let mut s = list("- [ ] One\n").check("tests", "build");
+            s.tick();
             let run = s.start();
             let mut report = super::super::sim::good();
             report.hint.visible = visible;
             s.end(&run.id, Outcome::Good, Some(report));
+            s.tick();
+            let check = s.start();
+            s.end(&check.id, Outcome::Good, Some(super::super::sim::good()));
             s.wait(MIN);
-            assert_eq!(s.asks().len(), asks, "{visible:?}: {:?}", s.asks());
+            assert!(s.asks().is_empty(), "{visible:?}: {:?}", s.asks());
+            assert_eq!(s.facts.items.iter().any(|i| i.in_review), waits, "{visible:?}");
         }
     }
 
