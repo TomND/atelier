@@ -732,6 +732,8 @@ impl World {
             self.s.facts.runs.insert(id, if was.is_none() { RunFact::Void } else if self.own.chance(50) { RunFact::Dead } else { RunFact::Result(Outcome::Good, Some(good()), vec![]) });
         }
         let first = older.next_run;
+        // The active time since then is lost, too: a live time ends later.
+        (self.live.active_ms, self.live.until, self.live.last) = (older.active_ms, older.live.as_ref().map(|live| live.until_active), Some(older.live_last.clone()).filter(|id| !id.is_empty()));
         self.s.lose(older);
         // Also those of a loss before, when this older state does not know them.
         for item in self.s.facts.lost_runs.iter().filter(|(id, _)| KeeperState::run_number(id) >= first).filter_map(|(_, lost)| lost.item.clone()) {
