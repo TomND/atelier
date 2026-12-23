@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use canvas_model::works::keeper::lanes::Seen;
+use canvas_model::works::keeper::lanes::{RULE_FILES, Seen};
 use canvas_model::works::keeper::spec::EngineFile;
 use canvas_model::works::keeper::trust::files_to_hash;
 use serde::{Deserialize, Serialize};
@@ -114,6 +114,9 @@ pub fn compare(folder: &Path, before: &Shot, after: &Shot, allowed: &[String], s
             seen.unsure_rules.insert(name.clone(), after.rules.get(name).cloned().unwrap_or_default());
         } else {
             seen.changed_rules = true;
+            if seen.rule_files.len() < RULE_FILES && !seen.rule_files.contains(name) {
+                seen.rule_files.push(name.clone());
+            }
         }
     }
     let top = top(folder, &after.prefix);
@@ -264,7 +267,8 @@ mod tests {
     #[test]
     fn rules_deleted_files_and_places_outside_are_seen() {
         let (temp, site) = repository("changes-hard");
-        assert!(see(&site, || write(site.join("RULES.md"), "b\n")).changed_rules);
+        let seen = see(&site, || write(site.join("RULES.md"), "b\n"));
+        assert_eq!((seen.changed_rules, seen.rule_files), (true, vec!["RULES.md".to_owned()]));
         assert_eq!(see(&site, || std::fs::remove_file(site.join("b.txt")).unwrap()).deleted_files, 1);
         assert!(!see(&site, || write(temp.join("assets/new.txt"), "1\n")).outside_folder, "approved");
         assert!(see(&site, || write(temp.join("other/new.txt"), "1\n")).outside_folder);

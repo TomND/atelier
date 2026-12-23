@@ -53,6 +53,10 @@ data! {
         pub cpu_ms: u64,
         /// Processor time of its live declared helpers.
         pub helpers: u64,
+        /// How often it did or printed the same in a row (0: not), and the
+        /// last line of that.
+        pub repeats: u32,
+        pub same: String,
     }
 }
 
@@ -90,6 +94,9 @@ pub enum RunFact {
     /// Nobody can say it now, and why ("the claim cannot be read", "processes
     /// of the run still run"). It counts as alive.
     Unknown(String),
+    /// It has ended, and its result waits for the end of these runs: they can
+    /// have changed the same file.
+    Waits(Vec<String>),
 }
 
 /// The version of [`KeeperState`]; a newer one is never read or overwritten.
@@ -244,6 +251,11 @@ data! {
         pub beat: Beat,
         /// Active time of its last progress.
         pub beat_active_ms: u64,
+        /// It did the same as often as its stage permits: how often then, and
+        /// the active time.
+        pub same_since: Option<(u32, u64)>,
+        /// The line, when it was ended for that.
+        pub same: String,
         /// The standing approval that it uses.
         pub standing: Option<String>,
         /// The person's yes that it works with ([`ItemRec::yes`]).
@@ -265,6 +277,8 @@ data! {
         /// Active time since which nobody can say how it is, and why.
         pub unknown_since: Option<u64>,
         pub unknown: String,
+        /// It has ended, and its result waits for the end of these runs.
+        pub waits_for: Vec<String>,
     }
 
     pub struct LoopDue {
@@ -342,6 +356,8 @@ data! {
         pub seen: BTreeMap<String, Seen>,
         pub resources: BTreeMap<String, ResourceFact>,
         pub guards: BTreeMap<String, Option<f64>>,
+        /// What is wrong with a helper program of the file.
+        pub helpers: BTreeMap<String, String>,
         /// By agent program.
         pub meters: BTreeMap<String, Sample>,
         /// The todo that the owner wants now.
@@ -525,6 +541,11 @@ impl Default for What {
 }
 
 impl RunRec {
+    /// What [`Outcome::NoProgress`] means here.
+    pub fn no_progress(&self) -> String {
+        if self.same.is_empty() { "it gave no sign of life for a long time".into() } else { format!("it did the same again and again without progress (\"{}\")", self.same) }
+    }
+
     /// It has not ended, as far as the state knows.
     pub fn active(&self) -> bool {
         !matches!(self.phase, Phase::Ended(_))

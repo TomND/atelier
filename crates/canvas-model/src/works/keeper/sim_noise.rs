@@ -1764,6 +1764,42 @@ fn a_list_of_starts_that_is_not_the_last_one_frees_no_yes() {
 }
 
 #[test]
+fn a_changed_file_that_nobody_judged_is_told_when_its_step_is_closed() {
+    use super::state::RunFact;
+    // Closed by a session; or judged by a person; or it changed nothing.
+    for (changed, judged, told) in [(true, false, 1), (true, true, 0), (false, false, 0)] {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        s.wait(MIN);
+        let id = s.active()[0].clone();
+        s.facts.seen.insert(id.clone(), Seen { changed_rules: changed, rule_files: vec!["RULES.md".into()], ..Seen::default() });
+        s.end(&id, Outcome::Good, Some(Report { result: Word::Partial, ..good() }));
+        s.tick();
+        s.effects.clear();
+        let item = s.item("A").clone();
+        s.facts.items.clear();
+        if judged {
+            s.facts.judged.push(item);
+        }
+        s.wait(10 * MIN);
+        let alerts: Vec<_> = s.alerts().into_iter().filter(|text| text.contains("RULES.md") && text.contains("A was closed")).collect();
+        assert_eq!(alerts.len(), told, "{changed} {judged}: {:?}", s.alerts());
+    }
+    // A run that waits for another one has a state of its own.
+    let mut s = sim().no_planner().stage("build", 2).step("A").step("B");
+    s.wait(MIN);
+    let [first, second] = [s.active()[0].clone(), s.active()[1].clone()];
+    s.facts.runs.insert(first.clone(), RunFact::Waits(vec![second.clone()]));
+    s.state.runs.get_mut(&first).unwrap().limit_ms = 5 * MIN;
+    s.wait(30 * MIN);
+    let run = &s.state.runs[&first];
+    assert!(run.active() && run.kill.is_none() && run.unknown_since.is_none() && run.waits_for == [second], "{run:?}");
+    assert!(!s.alerts().iter().any(|text| text.contains(&first)), "{:?}", s.alerts());
+    s.end(&first, Outcome::Good, Some(good()));
+    s.tick();
+    assert!(!s.state.runs.get(&first).is_some_and(|run| run.active()));
+}
+
+#[test]
 fn a_changed_file_is_known_however_its_run_ended() {
     for word in [Word::Done, Word::Partial, Word::Blocked, Word::Failed] {
         let mut s = sim().no_planner().stage("build", 1).step("A");

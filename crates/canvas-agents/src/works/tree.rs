@@ -62,7 +62,7 @@ pub(super) fn outside(dir: &Path) -> io::Result<Vec<Proc>> {
     let own = super::spawn::record_path(dir);
     for key in entries(works)? {
         for record in entries(&key.join(super::spawn::LIVE))? {
-            if record == own || record.extension().is_none_or(|e| e != "json") {
+            if record == own || record.extension().is_none_or(|e| e != "json" && e != "helper") {
                 continue;
             }
             // One that ends in this moment takes its record away.

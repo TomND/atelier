@@ -103,6 +103,9 @@ pub struct Claim {
     pub v: u32,
     /// Nobody starts this run any more.
     pub void: bool,
+    /// The service wrote that, because it found nobody who has the run. Files
+    /// can be lost, so this is no proof that nobody had it before.
+    pub late: bool,
     pub pid: u32,
     /// `canvas_sys::process::identity`.
     pub identity: String,
@@ -200,7 +203,9 @@ pub(super) fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
 
 /// The record of a run in [`LIVE`].
 pub(super) fn record_path(dir: &Path) -> PathBuf {
-    let name = format!("{}.json", dir.file_name().unwrap_or_default().to_string_lossy());
+    // Keep the same stop files, but never list a helper as a run in `all`.
+    let suffix = if dir.parent().and_then(Path::file_name).is_some_and(|name| name == "helpers") { "helper" } else { "json" };
+    let name = format!("{}.{suffix}", dir.file_name().unwrap_or_default().to_string_lossy());
     // <home>/works/<key>/runs/<id>
     dir.parent().and_then(Path::parent).unwrap_or(dir).join(LIVE).join(name)
 }
@@ -498,12 +503,17 @@ pub fn void(dir: &Path) -> RunFact {
         Ok(Who::Nobody) => {}
         _ => return look(dir),
     }
-    match claim(dir, &Claim { v: VERSION, void: true, at_ms: super::now_ms(), ..Claim::default() }) {
+    match claim(dir, &Claim { v: VERSION, void: true, late: true, at_ms: super::now_ms(), ..Claim::default() }) {
         Ok(_) => look(dir),
         // Its folder went in this moment.
         Err(e) if e.kind() == io::ErrorKind::NotFound => look(dir),
         Err(e) => RunFact::Unknown(format!("it cannot be made void: {e}")),
     }
+}
+
+/// Whether the runner of a void run said before its start that it must not start.
+pub fn never_began(dir: &Path) -> bool {
+    matches!(read::<Claim>(&dir.join(CLAIM)), Ok(Some(claim)) if claim.void && !claim.late)
 }
 
 /// Ends the runner and everything that it started, and nothing else. A run
@@ -516,7 +526,7 @@ pub fn kill(dir: &Path) -> io::Result<()> {
             RunFact::Void | RunFact::Result(..) | RunFact::Dead => return Ok(()),
             RunFact::Unknown(why) => return Err(io::Error::other(why)),
             // A runner was faster.
-            RunFact::Live(_) | RunFact::Unclaimed => match who(dir)? {
+            RunFact::Live(_) | RunFact::Unclaimed | RunFact::Waits(_) => match who(dir)? {
                 Who::Runner(runner) => runner,
                 Who::Nobody | Who::Void => return Err(io::Error::other("nobody can say who has this run")),
             },
@@ -638,46 +648,6 @@ pub fn living(dir: &Path) -> Vec<Proc> {
     named(&found)
 }
 
-/// How much stays of the runs that ended.
-#[derive(Clone, Copy, Debug)]
-pub struct Keep {
-    /// The newest ones stay, whatever their size.
-    pub last: usize,
-    pub runs: usize,
-    pub bytes: u64,
-}
-
-fn size(dir: &Path) -> u64 {
-    std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.metadata().map_or(0, |meta| if meta.is_dir() { size(&entry.path()) } else { meta.len() })).sum()
-}
-
-/// Deletes the folders and records of runs that ended before `before_ms` and
-/// of the oldest that are more than `keep`, but for those that `needed` names.
-/// A run that lives, or of which nobody knows it, stays with all its files.
-/// Gives what could not be deleted.
-pub fn clean_up(factory: &Path, before_ms: u64, keep: Keep, needed: &dyn Fn(&str) -> bool) -> io::Result<Vec<String>> {
-    let mut failed = Vec::new();
-    // What has no time is not counted and stays.
-    let mut dirs: Vec<(u64, PathBuf)> = all(factory)?.into_iter().filter_map(|dir| Some((at_ms(&dir)?, dir))).collect();
-    // The newest first.
-    dirs.sort_by(|a, b| b.cmp(a));
-    let (mut count, mut bytes) = (0, 0);
-    for (at, dir) in dirs {
-        let id = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        (count, bytes) = (count + 1, bytes + size(&dir));
-        let much = count > keep.last && (count > keep.runs || bytes > keep.bytes);
-        if needed(&id) || (at >= before_ms && !much) || !matches!(void(&dir), RunFact::Result(..) | RunFact::Void | RunFact::Dead) {
-            continue;
-        }
-        // The record last: without it, a folder that is half deleted looks new.
-        match std::fs::remove_dir_all(&dir) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => failed.push(format!("the folder of the run {id} cannot be deleted: {e}")),
-            _ => forget(&dir),
-        }
-    }
-    Ok(failed)
-}
-
 /// When something was last known of a run.
 pub fn at_ms(dir: &Path) -> Option<u64> {
     let of = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64);
@@ -696,7 +666,7 @@ mod tests {
 
     fn mine(void: bool) -> Claim {
         let pid = std::process::id();
-        Claim { v: VERSION, void, pid, identity: canvas_sys::process::identity(pid).unwrap(), contained: false, at_ms: crate::works::now_ms() }
+        Claim { v: VERSION, void, late: false, pid, identity: canvas_sys::process::identity(pid).unwrap(), contained: false, at_ms: crate::works::now_ms() }
     }
 
     #[test]
@@ -751,6 +721,7 @@ mod tests {
         assert_eq!(look(&dir), RunFact::Unclaimed);
         kill(&dir).unwrap();
         assert_eq!((void(&dir), void(&dir), look(&dir)), (RunFact::Void, RunFact::Void, RunFact::Void));
+        assert!(!never_began(&dir), "the service wrote it, and files can be lost");
         assert!(!claim(&dir, &mine(false)).unwrap());
         assert!(prepare(&dir, &RunSpec::default(), "again").is_err());
         assert_eq!(void(&dir.with_file_name("gone")), RunFact::Void);
@@ -836,49 +807,6 @@ mod tests {
             }
             assert_eq!(look(&dir), RunFact::Dead, "{text:?}: its runner is gone and it left nothing");
         }
-    }
-
-    #[test]
-    fn old_runs_and_their_records_go_and_a_live_one_never() {
-        let temp = Temp::new("clean-up");
-        let factory = temp.join("works").join("paint-app-1");
-        let run = |id: &str| factory.join("runs").join(id);
-        for id in ["dead", "live", "needed", "folderless", "unread"] {
-            prepare(&run(id), &RunSpec::default(), "").unwrap();
-            let own = if id == "live" { mine(false) } else { Claim { identity: "1".into(), ..mine(false) } };
-            assert!(claim(&run(id), &own).unwrap() && record(&run(id), &own).unwrap());
-        }
-        std::fs::remove_dir_all(run("folderless")).unwrap();
-        std::fs::create_dir(run("unread").join(TREE)).unwrap();
-        prepare(&run("waits"), &RunSpec::default(), "").unwrap();
-        assert_eq!(all(&factory).unwrap().len(), 6);
-        let keep = Keep { last: 6, runs: 6, bytes: 0 };
-        clean_up(&factory, 1, keep, &|_| false).unwrap();
-        assert_eq!(all(&factory).unwrap().len(), 6, "they are not old, and the last ones stay whatever their size");
-        assert_eq!(clean_up(&factory, u64::MAX, keep, &|id| id == "needed").unwrap(), Vec::<String>::new());
-        let left: Vec<String> = all(&factory).unwrap().iter().map(|dir| dir.file_name().unwrap().to_string_lossy().into_owned()).collect();
-        assert_eq!(left, ["live", "needed", "unread"]);
-        assert_eq!(entries(&factory.join(LIVE)).unwrap().len(), 3);
-    }
-
-    #[test]
-    fn the_oldest_runs_go_when_there_are_too_many_or_too_large_ones() {
-        let temp = Temp::new("clean-up-much");
-        let factory = temp.join("works").join("paint-app-1");
-        for n in 1..=9 {
-            let run = factory.join("runs").join(format!("r{n}"));
-            prepare(&run, &RunSpec::default(), "").unwrap();
-            claim(&run, &Claim { identity: "1".into(), ..mine(false) }).unwrap();
-            std::fs::write(run.join("out.log"), vec![b'x'; 100_000]).unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        let left = || all(&factory).unwrap().iter().map(|dir| dir.file_name().unwrap().to_string_lossy()[1..].parse().unwrap()).collect::<Vec<u64>>();
-        clean_up(&factory, 1, Keep { last: 2, runs: 7, bytes: u64::MAX }, &|id| id == "r1").unwrap();
-        assert_eq!(left(), [1, 3, 4, 5, 6, 7, 8, 9], "r2 is too much, r1 is needed");
-        clean_up(&factory, 1, Keep { last: 2, runs: 99, bytes: 450_000 }, &|_| false).unwrap();
-        assert_eq!(left(), [6, 7, 8, 9]);
-        clean_up(&factory, 1, Keep { last: 2, runs: 0, bytes: 0 }, &|_| false).unwrap();
-        assert_eq!(left(), [8, 9], "the last ones stay");
     }
 
     #[test]

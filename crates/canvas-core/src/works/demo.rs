@@ -258,6 +258,7 @@ pub fn paint_app() -> FactoryPage {
             budgets: vec![BudgetView { agent: "claude".into(), mode: BudgetMode::Normal, used: Some(0.55), reserve: 0.05, ..Default::default() }],
             guards: vec![GuardView { name: "disk".into(), ok: true, text: "120 GB free, needs 25".into() }, GuardView { name: "memory".into(), ok: false, text: "3 GB free, needs 4".into() }],
             kept_places: String::new(),
+            machine: Default::default(),
         },
         last_activity_ms: ago(2 * MIN),
         ..Default::default()

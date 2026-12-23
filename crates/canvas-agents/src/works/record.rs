@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
 
 use canvas_model::todos::TodoOp;
 use canvas_model::works::keeper::decide::{decide, waits};
@@ -27,8 +26,6 @@ const OLD: &str = "record.1.jsonl";
 const VERSION: u32 = 1;
 /// A part that is larger is the old one, and a new one begins.
 const MAX_BYTES: u64 = 8 << 20;
-/// The old part goes after this time.
-const MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// While only times and signs of life change, a line comes this often.
 const QUIET_MS: u64 = 30_000;
 /// The same decision this much earlier or later is no difference, when
@@ -143,7 +140,6 @@ pub struct Recorder {
     last: Option<Tick>,
     quiet: KeeperState,
     told: BTreeSet<String>,
-    cleaned: bool,
 }
 
 impl Recorder {
@@ -156,10 +152,6 @@ impl Recorder {
     /// with the state again, so that nothing is missing without a sign.
     /// `clean` gives what takes secrets out of each text.
     pub fn add(&mut self, tick: &Decided, clean_with: impl FnOnce() -> Result<Redactor, String>) -> io::Result<()> {
-        if !self.cleaned {
-            self.cleaned = true;
-            clean(&self.dir)?;
-        }
         if self.last.is_none() {
             // Also after an error: a part that is too large gets no line more.
             self.turn()?;
@@ -169,7 +161,7 @@ impl Recorder {
         let mut facts = tick.facts.clone();
         // Old runs decide nothing, and there are many.
         let active = |id: &String| [tick.before, tick.after].iter().any(|state| state.runs.get(id).is_some_and(RunRec::active));
-        facts.runs.retain(|id, fact| active(id) || matches!(fact, RunFact::Live(_) | RunFact::Unknown(_) | RunFact::Unclaimed));
+        facts.runs.retain(|id, fact| active(id) || matches!(fact, RunFact::Live(_) | RunFact::Unknown(_) | RunFact::Unclaimed | RunFact::Waits(_)));
         let quiet = without_times(tick.after);
         let same = self.last.as_ref().is_some_and(|last| did.is_empty() && tick.clock.mono_ms.saturating_sub(last.clock.mono_ms) < QUIET_MS && quiet == self.quiet && calm(&last.facts) == calm(&facts));
         if same {
@@ -232,10 +224,16 @@ fn calm(facts: &Facts) -> Facts {
     facts
 }
 
-fn clean(dir: &Path) -> io::Result<()> {
+pub(super) fn clean(dir: &Path, now_ms: u64, keep_ms: u64) -> io::Result<()> {
     let old = dir.join(OLD);
-    match std::fs::metadata(&old).and_then(|meta| meta.modified()) {
-        Ok(at) if SystemTime::now().duration_since(at).is_ok_and(|age| age > MAX_AGE) => std::fs::remove_file(old),
+    match std::fs::symlink_metadata(&old) {
+        Ok(meta) if meta.is_file() && super::retention::plain(&meta) => {
+            if let Ok(at) = meta.modified()?.duration_since(std::time::UNIX_EPOCH)
+                && at.as_millis() < u128::from(now_ms.saturating_sub(keep_ms)) {
+                std::fs::remove_file(old)?;
+            }
+            Ok(())
+        }
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
@@ -630,9 +628,11 @@ mod tests {
         assert!(temp.join(OLD).metadata().unwrap().len() > MAX_BYTES);
         assert!(text(&temp).trim_start().starts_with("{\"at_ms\"") || text(&temp).contains("\"record\":1"), "it begins with the state");
         assert_eq!(replay(text(&temp).as_bytes(), NEAR_MS).unwrap().differences, []);
-        let long_ago = SystemTime::now() - MAX_AGE - Duration::from_secs(60);
-        File::options().write(true).open(temp.join(OLD)).unwrap().set_modified(long_ago).unwrap();
-        clean(&temp).unwrap();
+        let now = crate::works::now_ms();
+        let day = canvas_model::works::keeper::DAY;
+        clean(&temp, now + 2 * day, 7 * day).unwrap();
+        assert!(temp.join(OLD).exists());
+        clean(&temp, now + 2 * day, day).unwrap();
         assert!(!temp.join(OLD).exists() && temp.join(RECORD).exists());
     }
 
