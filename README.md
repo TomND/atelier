@@ -1621,6 +1621,13 @@ stop` it does not.
   same name. It is part of your approval and is no place for a secret. With it a
   factory can also give git a setting: `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0` and
   `GIT_CONFIG_VALUE_0`. Guards, meters and `helpers` are no runs and do not get it.
+  `{run}` in a value is the folder of the run, and `{folder}` the folder of the group.
+  So each run can have its own folder for temporary files:
+  `env: { TEMP: "{run}/tmp", TMP: "{run}/tmp", TMPDIR: "{run}/tmp" }`. Atelier makes it
+  before the start, and it goes with the folder of the run (`keep`), not at the end
+  of the run. Its size counts for `keep.size_gb`. The path is longer than the usual
+  one: a program with a limit for paths can need a short one. `/tmp` in Git Bash on
+  Windows does not follow these variables; `$TMPDIR` and `mktemp` do.
 - **Work that repeats**: a run that makes the same call with the same result 12
   times in a row (also a cycle of 2 to 4 calls), and goes on with it for a minute,
   ends as "no progress" with that line, and its step is tried again.

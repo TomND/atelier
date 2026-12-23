@@ -214,7 +214,7 @@ pub fn build(ctx: &RunCtx) -> Result<RunSpec, String> {
         spec.program = text(&std::env::current_exe().map_err(|e| format!("Atelier does not find itself: {e}"))?)?;
         spec.args = vec!["factory".into(), "commands".into()];
         spec.cwd = text(ctx.folder)?;
-        spec.env.extend(variables(ctx, &BTreeMap::new()));
+        spec.env.extend(variables(ctx, &BTreeMap::new())?);
         spec.limit_ms = ctx.stage.map_or(0, |stage| ctx.file.stage_limit_ms(stage));
     } else if ctx.program.is_none() || asked.is_some() {
         let name = asked.or(ctx.agent).ok_or("The run has no agent and no program.")?;
@@ -229,7 +229,7 @@ pub fn build(ctx: &RunCtx) -> Result<RunSpec, String> {
         (spec.program, spec.args) = program_run(ctx, &program.program)?;
         spec.plain_loop = ctx.role == Role::Loop;
         spec.cwd = text(ctx.folder)?;
-        spec.env.extend(variables(ctx, &BTreeMap::new()));
+        spec.env.extend(variables(ctx, &BTreeMap::new())?);
         spec.limit_ms = match program.limit_ms {
             0 => ctx.loop_id.map_or(LOOP_LIMIT_MS, |id| ctx.file.loop_limit_ms(id)),
             limit => limit,
@@ -267,9 +267,21 @@ fn is_id(text: &str) -> bool {
 
 /// Those of Atelier, then those of the file for each run, then the agent's:
 /// each name one time, with its last value (Windows does not know its case).
-fn variables(ctx: &RunCtx, own: &BTreeMap<String, String>) -> Vec<(String, String)> {
+/// `{run}` and `{folder}` in a value of the file are filled, as in arguments.
+fn variables(ctx: &RunCtx, own: &BTreeMap<String, String>) -> Result<Vec<(String, String)>, String> {
     let all: Vec<(String, String)> = QUIET.iter().map(|(name, value)| ((*name).to_owned(), (*value).to_owned())).chain(ctx.file.more.env.clone()).chain(own.clone()).collect();
-    all.iter().enumerate().filter(|(n, (name, _))| !all[n + 1..].iter().any(|(later, _)| later.eq_ignore_ascii_case(name))).map(|(_, one)| one.clone()).collect()
+    let (names, values): (Vec<_>, Vec<_>) = all.iter().enumerate().filter(|(n, (name, _))| !all[n + 1..].iter().any(|(later, _)| later.eq_ignore_ascii_case(name))).map(|(_, one)| one.clone()).unzip();
+    let value = |(name, value): (String, String)| {
+        // One kind of separator: a program can cut its folder at each of them.
+        let value = if is_temp(&name) && Path::new(&value).is_absolute() { text(&Path::new(&value).components().collect::<PathBuf>())? } else { value };
+        Ok((name, value))
+    };
+    names.into_iter().zip(filled(ctx.folder, ctx.dir, &values)?).map(value).collect()
+}
+
+/// The names that say where a program puts its temporary files.
+pub(super) fn is_temp(name: &str) -> bool {
+    ["TEMP", "TMP", "TMPDIR"].iter().any(|one| one.eq_ignore_ascii_case(name))
 }
 
 fn agent_run(ctx: &RunCtx, name: &str, agent: &AgentSpec, spec: &mut RunSpec) -> Result<(), String> {
@@ -314,7 +326,7 @@ fn agent_run(ctx: &RunCtx, name: &str, agent: &AgentSpec, spec: &mut RunSpec) ->
         spec.stdin = Some(spawn::PROMPT.to_owned());
     }
     spec.priority = more.priority;
-    spec.env.extend(variables(ctx, &more.env));
+    spec.env.extend(variables(ctx, &more.env)?);
     spec.secrets = more.secrets.iter().map(|(variable, name)| (variable.clone(), name.clone())).collect();
     Ok(())
 }
@@ -722,6 +734,17 @@ mod tests {
         let rules: serde_json::Value = serde_json::from_str(env(&opencode, "OPENCODE_PERMISSION").unwrap()).unwrap();
         assert_eq!(rules["WebSearch"], "deny");
         assert!(rules["external_directory"].is_object(), "beside the folders that it may use");
+    }
+
+    #[test]
+    fn a_variable_can_name_the_folder_of_its_run() {
+        let mut t = paint("claude");
+        t.file.more.env = [("TMPDIR", "{run}/tmp"), ("temp", "{run}/tmp"), ("SEEN", "{folder}|{run}|{other}")].map(|(name, value)| (name.to_owned(), value.to_owned())).into();
+        let own = t.dir.join("tmp").display().to_string();
+        let spec = t.build().unwrap();
+        assert_eq!((env(&spec, "TMPDIR"), env(&spec, "temp")), (Some(own.as_str()), Some(own.as_str())));
+        assert_eq!(env(&spec, "SEEN"), Some(format!("{}|{}|{{other}}", t.folder.display(), t.dir.display()).as_str()));
+        assert!(!t.dir.join("tmp").exists(), "its runner makes it");
     }
 
     #[test]
