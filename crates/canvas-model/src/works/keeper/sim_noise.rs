@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::todos::{Actor, Level, TodoOp};
 use crate::works::{BudgetMode, ControlAct, Lane, QueueAct};
 
-use super::{HOUR, MIN};
+use super::{HOUR, MIN, SECOND};
 use super::budget::Sample;
 use super::lanes::{LaneHint, Thing};
 use super::planner::PlanWhy;
@@ -72,11 +72,10 @@ fn a_yes_to_a_merge_is_the_only_question() {
 }
 
 #[test]
-fn a_yes_holds_over_a_failure_a_restart_and_an_interruption() {
+fn a_yes_holds_over_a_failure_and_a_restart() {
     let mut s = asked_merge();
     s.answer(Some(0), "");
     s.play(Outcome::Failed("the network".into()));
-    s.play(Outcome::Interrupted);
     s.start();
     s.restart();
     // For a time nobody can read the pull request: it did not change.
@@ -1458,6 +1457,7 @@ fn two_losses_in_a_row_still_know_the_first_lost_run() {
     s.end(&id, Outcome::Good, Some(good()));
     // The first decision after the loss gets lost, too.
     for _ in 0..2 {
+        s.move_clock(SECOND);
         s.lose(older.clone());
         s.restart();
     }

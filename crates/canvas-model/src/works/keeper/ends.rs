@@ -215,7 +215,7 @@ impl<'a> Core<'a> {
         // time. Only a program that never began did certainly nothing.
         let began = !matches!(outcome, Outcome::Failed(_)) && run.seen && self.f.runs.get(id) != Some(&RunFact::Void);
         let acts = run.role == Role::Maker && run.kill != Some(Why::NoYes) && (run.standing.is_some() || run.yes.as_deref().is_some_and(is_act));
-        let used_up = (acts && began && (outcome != Outcome::Good || report.is_none())).then(|| match &outcome {
+        let used_up = (acts && began && (outcome != Outcome::Good || report.is_none())).then_some(match &outcome {
             Outcome::Stopped => "was stopped",
             Outcome::NoProgress => "gave no sign of life and was ended",
             Outcome::OverTime => "took too long and was ended",

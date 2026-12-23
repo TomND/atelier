@@ -61,7 +61,7 @@ enum Real {
     Over,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct LiveTime {
     active_ms: u64,
     mono_ms: u64,
@@ -828,6 +828,16 @@ impl World {
 
     /// What must always hold.
     fn check(&mut self, before: &KeeperState, actions: &[Action], repaired: bool) {
+        // A run that may have acted, and did not say what it did, used up its yes.
+        let facts = &self.s.facts;
+        let over: Vec<String> = self.s.state.runs.iter().filter(|(id, r)| {
+            let silent = matches!(facts.runs.get(*id), Some(RunFact::Dead)) || matches!(facts.runs.get(*id), Some(RunFact::Result(outcome, report, _)) if !matches!(outcome, Outcome::Failed(_)) && (*outcome != Outcome::Good || report.is_none()));
+            r.role == Role::Maker && !r.active() && before.runs.get(*id).is_some_and(|r| r.active()) && r.kill != Some(super::state::Why::NoYes) && (r.standing.is_some() || self.by_yes.contains_key(*id)) && silent
+        }).filter_map(|(_, r)| r.item.clone()).collect();
+        for item in &over {
+            self.yes.retain(|(id, _)| id != item);
+            self.asked_about.retain(|(id, _)| id != item);
+        }
         self.little_noise(before, actions);
         let (state, facts, file) = (&self.s.state, &self.s.facts, &self.s.facts.file);
         let helps = super::queue::helpers(&facts.items, &state.items);
@@ -874,7 +884,7 @@ impl World {
             let here: Vec<&(&String, &super::state::RunRec)> = active.iter().filter(|(_, r)| r.item.is_some() && r.stage == stage.id && !r.care).collect();
             let live = here.iter().filter(|(id, _)| class_of(id) == ItemClass::Live).count() as u32;
             let all = here.len() as u32;
-            assert!(all <= stage.limit + live.min(file.more.live.extra), "{} has {all} runs of {}, {live} live: {here:?}", stage.id, stage.limit);
+            assert!(all <= stage.limit + live.min(file.more.live.extra), "{} has {all} runs of {}, {live} live: {here:?}\nlive: {:?}, for the judge {:?}", stage.id, stage.limit, state.live, self.live);
             // Who starts when a goal waits leaves a place for it.
             let goal_waits = facts.items.iter().any(|i| i.class == ItemClass::Goal && i.level == Level::Step && state.items[&i.id].stage == stage.id && matches!(wait_of.get(i.id.as_str()), Some(Waits::StageFull | Waits::PlaceForGoals)));
             let goal_runs = here.iter().any(|(_, r)| r.goal);
@@ -911,15 +921,6 @@ impl World {
         for (id, run) in &new {
             let held = state.budgets.get(&run.program).is_some_and(|b| b.hold.is_some());
             assert!(!held || run.role == Role::Probe, "{id} starts while {} does not work", run.program);
-        }
-        // A run that may have acted, and did not say what it did, used up its yes.
-        let over: Vec<String> = state.runs.iter().filter(|(id, r)| {
-            let silent = matches!(facts.runs.get(*id), Some(RunFact::Dead)) || matches!(facts.runs.get(*id), Some(RunFact::Result(outcome, report, _)) if !matches!(outcome, Outcome::Failed(_)) && (*outcome != Outcome::Good || report.is_none()));
-            r.role == Role::Maker && !r.active() && before.runs.get(*id).is_some_and(|r| r.active()) && r.kill != Some(super::state::Why::NoYes) && (r.standing.is_some() || self.by_yes.contains_key(*id)) && silent
-        }).filter_map(|(_, r)| r.item.clone()).collect();
-        for item in &over {
-            self.yes.retain(|(id, _)| id != item);
-            self.asked_about.retain(|(id, _)| id != item);
         }
         // Only a clear yes to exactly this, or an approval for exactly this
         // action, starts work with a hard limit.
