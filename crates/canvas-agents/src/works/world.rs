@@ -1175,8 +1175,8 @@ impl Hands for World {
             let id = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
             if !lock(&self.looks).told.contains(&id) {
                 self.look_after(&id, dir);
-                let on = lock(&self.looks).waits.get(&id).map(|on| on.iter().cloned().collect::<Vec<_>>().join(", "));
-                return RunFact::Unknown(on.map_or_else(|| "it has ended, and its changes are looked at".into(), |on| format!("it has ended, and waits for the end of {on}, which can have changed the same file that must stay as it is")));
+                let on = lock(&self.looks).waits.get(&id).map(|on| on.iter().cloned().collect());
+                return on.map_or_else(|| RunFact::Unknown("it has ended, and its changes are looked at".into()), RunFact::Waits);
             }
         }
         fact
