@@ -9,15 +9,15 @@
  ⧉   ◇ DEC-007 Cache d… proposed │    ◐ The first read is still in progress. The tickets come here ││ Proposed 1                                                                   │
      ◎ WI-003 Todo bo… in review │    by themselves.                                               ││ Backlog  1                                                                   │
  ⌁                               │                                                                 ││ Todo     2                                                                   │
-    READY 3                      │   Connect…                                                      ││ In prog… 1/2                                                                 │
+    READY 3                      │   Connect…   Connect a chat…                                    ││ In prog… 1/2                                                                 │
  ✦   ✱ DEC-003 Crash when a… !!! │                                                                 ││ In revi… 1                                                                   │
-     ✚ DEC-005 Parse the com… !! │  C connect · K check now · B send back · S sort · Enter         ││ Done     1                                                                   │
- ◈   ¶ WI-004 Docs for the Ta… ! │  tickets, or answer · U use a ticket · N its new text           ││  + New todo   + New board                                                    │
-                                 │                                                                 ││                                                                              │
+     ✚ DEC-005 Parse the com… !! │  C connect · H connect a chat · K check now · B send back · S   ││ Done     1                                                                   │
+ ◈   ¶ WI-004 Docs for the Ta… ! │  sort · Enter tickets, or answer · U use a ticket · N its new   ││  + New todo   + New board                                                    │
+                                 │  text                                                           ││                                                                              │
  ⇄  CLAIMED BY SESSIONS 2        │                                                                 ││ KEYS                                                                         │
      ◫ Build session canvas      │                                                                 ││ 1 2 3 4             People · Agents · Intake · Sources                       │
  ≡     ✚ WI-002 Gen… In progress │                                                                 ││ Up · Down · Enter   select · its tickets, or answer                          │
-     ◫ Review implementation     │                                                                 ││ C · K               connect · check now                                      │
+     ◫ Review implementation     │                                                                 ││ C · H · K           connect · a chat · check now                             │
  ✉     ✚ WI-003 Todo … In review │                                                                 ││ B · S               send back · sort                                         │
                                  │                                                                 ││ U · N               use a ticket · its new text                              │
     BOARDS 2                     │                                                                 ││                                                                              │

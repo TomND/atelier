@@ -62,6 +62,13 @@ programs, arguments and folders on the Factory page. When you change one of
 these, the factory goes on with the approved version and the page shows the owner
 the difference. Say in your report what you changed and why.
 
+A worker runs without permission questions and with the rights of the owner's
+account. So give an agent only what it needs: `denied: [WebFetch]` takes tools away,
+`limits: { starts_per_hour: 10, starts_per_day: 40 }` keeps the cost small (default 60
+and 600), and a folder of its own keeps the rest safe. Use the programs and models that
+the owner has; ask when you do not know. `brief: send:` and `limits: archive_days:` are
+read and do nothing yet.
+
 `owners: { team-chat: ["81726354"] }` names the accounts of a chat that are the
 owner: exact ids, never names. `{ id: "81726354", accept: at-once }` instead of
 the id also accepts their messages (`atelier intake add --account ID`, not from a
@@ -155,6 +162,7 @@ never publish it again as an alert.
 Only a person does these, in their window. There is no command for them, and you
 must not look for another way:
 
+- start work again after a pause or a stop
 - answer an ask, or give a verdict (*Good*, *Not right*)
 - approve a program, a folder or a changed file, or connect a factory
 - pin or move a tile

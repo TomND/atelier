@@ -254,21 +254,21 @@ TODOS (the canvas's todo boards, the Tasks space; see the canvas-todos skill)
                                         ready, the rules and the commands (agents: run it first)
   atelier todo boards [--tree] [--format json]
   atelier todo list [--board B] [--status S] [--type T] [--level goal|request|step]
-                 [--mine] [--all] [--archived] [--stuck] [--format json]
+                 [--find TEXT] [--mine] [--all] [--archived] [--stuck] [--format json]
                                         open todos of this group's boards (--all: every board, done too;
                                         --archived: the steps nobody touched for 14 days)
   atelier todo show ID [--format json] · todo ready [--board B] [--format json]
   atelier todo add TITLE --type T [--level goal|request|step] [--parent ID] [--board B] [--priority P]
                  [--status backlog|todo] [--body FILE|-] [--label L]… [--check TEXT]… [--discovered-from ID]
                  [--done-when TEXT]… [--round ID] [--lane do|show|ask] [--try-it TEXT] [--as-me]
-                 [--requested-by NAME --source KIND --link URL --words TEXT]
+                 [--stage NAME] [--requested-by NAME --source KIND --link URL --words TEXT]
                                         a step needs a parent (a goal, a request or a step); goals and
                                         requests are yours: --requested-by records what a person asked
   atelier todo propose TITLE --type T --why TEXT [--level L] [--parent ID] [--board B] [--discovered-from ID]
                  [--priority P] [--body FILE|-]                  your own idea: the user accepts or declines it
   atelier todo update ID [--title T] [--type T] [--priority P] [--blocked WHY|none] [--blocker yes|no]
                  [--body FILE|-] [--label L|-L]… [--parent ID|none] [--lane L] [--try-it TEXT|none]
-                 [--round ID|none] [--done-when TEXT]…
+                 [--stage NAME|none] [--round ID|none] [--done-when TEXT]…
   atelier todo move ID --status S [--board B]
   atelier todo claim ID [--session NAME|ID] [--force] · todo release ID · todo note ID TEXT
                                         (--session: you assign it to a session of the canvas)
@@ -284,6 +284,7 @@ TODOS (the canvas's todo boards, the Tasks space; see the canvas-todos skill)
                  · later ID [--days N] · accept ID [--status backlog|todo|in_progress|in_review]
                  · decline ID [--reason TEXT] · reopen ID · delete ID
                                         yours: outside the window say so with --as-me
+                                        (not on a board of a factory: there only a window decides)
   atelier todo board add NAME [--prefix P] [--parent B] · todo board link B [--group NAME|ID]
   atelier todo board unlink B --group NAME|ID · todo board delete B [--with-todos]
                                         (you; a board goes with its swimlanes; one holding todos only with
@@ -333,12 +334,11 @@ REVIEW FOLLOW-UPS (a canvas-wide agent messages the authors of PRs you reviewed;
 FACTORIES (a group's work done by agents, from its .canvas/factory.yaml)
   atelier factory status         every connected factory: its state and what is wrong (--format json;
                                         `factory list` is the same)
-  atelier factory request TEXT   a new request for the factory
-  atelier factory pause|resume|stop
-                                        pause: runs finish; stop: runs end too
-  atelier factory hold TODO WHY  a step waits until a person releases it
+  atelier factory request TEXT   a new request for the factory: a person accepts it
+  atelier factory pause|stop     pause: runs finish; stop: runs end too (a person starts it
+                                        again, on the Factory page)
+  atelier factory hold TODO WHY  a step waits (no window can release it yet)
   atelier factory export FILE    gives the factory to another engine (this one starts nothing more)
-  atelier factory import FILE    takes it over; it is paused until you resume it
   atelier factory replay FILE    decides again on a record of a factory and names each difference; it
                                         starts and writes nothing (docs/FACTORY-RECORD.md)
   atelier factory stop --emergency [FACTORY]

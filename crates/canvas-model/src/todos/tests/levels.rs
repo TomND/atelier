@@ -257,6 +257,49 @@ fn a_verdict_is_the_persons() {
 }
 
 #[test]
+fn one_good_for_many_is_only_for_what_the_person_saw() {
+    let id = |n: u32| format!("DEC-{n:03}");
+    let mut book = book();
+    for title in ["A", "B", "C", "D"] {
+        add(&mut book, at(Level::Request, title, None), &you()).unwrap();
+    }
+    let submit = |book: &mut TodoBook, n: u32| {
+        book.apply(TodoOp::Submit { id: id(n), pr: None, summary: None, proof: Vec::new() }, &agent("s1"), &ctx()).unwrap();
+    };
+    (1..=3).for_each(|n| submit(&mut book, n));
+    let mut todos: Vec<Seen> = (1..=4).map(|n| Seen { id: id(n), rev: book.todo(&id(n)).unwrap().rev }).collect();
+    todos.push(Seen { id: "DEC-099".into(), rev: 1 });
+    todos.push(todos[0].clone());
+    // One changes while the person reads.
+    book.apply(TodoOp::Note { id: id(3), text: "One thing more.".into() }, &agent("s1"), &ctx()).unwrap();
+    let op = TodoOp::GoodMany { todos };
+    for (actor, via) in [(agent("s1"), Via::Window), (bot(), Via::Window), (you(), Via::Command { as_me: false }), (you(), Via::Command { as_me: true })] {
+        let before = book.clone();
+        assert!(book.apply(op.clone(), &actor, &Ctx { via, ..ctx() }).is_err(), "{actor:?} {via:?}");
+        assert_eq!(book, before);
+    }
+    let backlog = status(&book, &id(4));
+    let applied = book.apply(op.clone(), &you(), &ctx()).unwrap();
+    assert_eq!((1..=4).map(|n| status(&book, &id(n))).collect::<Vec<_>>(), [Status::Done, Status::Done, Status::InReview, backlog]);
+    for part in ["2 todos are accepted as done.", "changed after you saw it: DEC-003.", "does not wait for a verdict: DEC-004.", "is not in the book: DEC-099."] {
+        assert!(applied.message.contains(part), "{part}: {}", applied.message);
+    }
+    assert_eq!(applied.changed, [id(1), id(2)]);
+    assert_eq!(applied.events.iter().filter(|e| e.kind == "todo.verdict").count(), 2, "one for each");
+    for n in [1, 2] {
+        assert!(book.todo(&id(n)).unwrap().log.iter().any(|l| l.text == "verdict: good"), "its own history");
+    }
+    let ms = |n| book.todo(&id(n)).unwrap().verdict.as_ref().unwrap().ms;
+    assert_eq!(ms(1), ms(2), "the mark of one answer: the Keeper counts them as one");
+    // The same again finds nothing, and changes nothing.
+    let before = book.clone();
+    assert!(book.apply(op, &you(), &ctx()).unwrap_err().starts_with("Nothing was changed."));
+    assert_eq!(book, before);
+    let many = TodoOp::GoodMany { todos: vec![Seen { id: id(1), rev: 1 }; GOOD_MANY + 1] };
+    assert!(book.apply(many, &you(), &ctx()).unwrap_err().contains("at most 500"));
+}
+
+#[test]
 fn a_verdict_is_for_the_todo_that_the_person_saw() {
     let mut book = book();
     add(&mut book, at(Level::Request, "R", None), &you()).unwrap();
@@ -419,6 +462,8 @@ fn no_operation_lets_others_touch_the_peoples_list() {
         TodoOp::Merge { id: id(4), into: id(2) },
         TodoOp::Candidates { labels: vec![] },
         TodoOp::KeepSteps { ids: vec![id(3)] },
+        TodoOp::DecideMany { ids: vec![id(4)], accept: true },
+        TodoOp::DecideMany { ids: vec![id(4)], accept: false },
         TodoOp::Move { id: id(2), status: Some(Status::Todo), board: Some("Parser".into()), after: None, before: None, rank: None },
         TodoOp::Move { id: id(1), status: None, board: None, after: None, before: None, rank: Some("z".into()) },
         TodoOp::EditCheck { id: id(2), index: 0, text: "other".into() },

@@ -668,7 +668,7 @@ fn tasks_linked(view: canvas_core::tasks::View) -> App {
     ];
     let config = SourceConfig { id: "paint-1".into(), kind: "github".into(), name: "Paint".into(), target: "example/paint".into(), write_back: true, ..Default::default() };
     app.bus.sources = Some(vec![SourceSummary { id: "paint-1".into(), name: "Paint".into(), kind: "github".into(), state: SourceState::Failed, items: 2, linked: 1, error: "ticket 7 is another one now than the one that is known: it is neither read nor written".into(), config, asks, ..Default::default() }]);
-    let ticket = |key: &str, title: &str, todo: Option<String>| Ticket { key: key.into(), title: title.into(), todo, ..Default::default() };
+    let ticket = |key: &str, title: &str, todo: Option<String>| Ticket { key: key.into(), title: title.into(), todo, labels: if key == "42" { ["bug", "good first issue", "needs a look by Ana", "roof"].map(String::from).to_vec() } else { Vec::new() }, ..Default::default() };
     app.tasks.tickets = Some(("paint-1".into(), canvas_core::tasks::Tickets::Got(vec![ticket("41", "Paint the door, and the wall", Some(id)), ticket("42", "Paint the roof", None)])));
     app
 }
@@ -705,6 +705,26 @@ fn tasks_new_text_of_a_ticket() {
     let form = NewText { ticket: TicketText::Got(Box::new(ticket)), ..NewText::new("paint-1".into(), "41".into()) };
     app.modals.push(canvas_core::dialogs::Modal::Tasks(Box::new(Dialog::NewText(form))));
     check_sized("tasks-new-text", &mut app, Sections { cells: true, painted: false }, (120, 40));
+}
+
+#[test]
+fn tasks_chat_and_its_accounts() {
+    use canvas_core::tasks::{ChatForm, Dialog, Seen, View};
+    use canvas_model::works::sources::{ChatOwner, ChatView, SourceConfig, SourceState};
+    let mut app = tasks_linked(View::Sources);
+    let board = app.bus.todos.as_ref().unwrap().boards[0].id.clone();
+    let source = &mut app.bus.sources.as_mut().unwrap()[0];
+    source.kind = "chat".into();
+    source.config = SourceConfig { id: "chat-1".into(), kind: "chat".into(), name: "Team chat".into(), board, ..Default::default() };
+    (source.id, source.name, source.chat, source.state) = ("chat-1".into(), "Team chat".into(), true, SourceState::Ok);
+    source.error.clear();
+    source.asks.clear();
+    app.tasks.tickets = None;
+    let mut form = ChatForm::new("chat-1");
+    let owners = vec![ChatOwner { account: "4200".into(), at_once: true, counts: true, counts_at_once: true }, ChatOwner { account: "7700".into(), ..Default::default() }];
+    form.take(Seen::Got(Box::new(ChatView { group: "g1".into(), factory: "Paint".into(), seen: "ab".into(), owners, waits: true, ..Default::default() })));
+    app.modals.push(canvas_core::dialogs::Modal::Tasks(Box::new(Dialog::Chat(form))));
+    check_sized("tasks-chat", &mut app, Sections { cells: true, painted: false }, (120, 40));
 }
 
 #[test]

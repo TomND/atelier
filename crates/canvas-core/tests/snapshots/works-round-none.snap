@@ -10,14 +10,14 @@
    ▎Feedback round               │                                                   │▎  a repair, with a test · 4h ago
  ✦  Needs you                    │                                                   │▎  [Undo]
     Goals                        │                                                   │ ✓ 12 old work folders deleted
- ◈  Loops                        │                                                   │   merged and clean · 5h ago
-    Rules & skills               │                                                   │   [Log]
- ⇄  Outbox                       │                                                   │ ✓ A warning in the build is gone
-    Health                       │                                                   │   the build log · 6h ago
- ≡                               │                                                   │   [Undo]
-    MADE FROM                    │                                                   │
- ✉   factory.yaml                │                                                   │ WHO DECIDES?
-                                 │                                                   │ A repair with a test, easy to
+ ◈  Queue                        │                                                   │   merged and clean · 5h ago
+    Loops                        │                                                   │   [Log]
+ ⇄  Rules & skills               │                                                   │ ✓ A warning in the build is gone
+    Outbox                       │                                                   │   the build log · 6h ago
+ ≡  Health                       │                                                   │   [Undo]
+                                 │                                                   │
+ ✉  MADE FROM                    │                                                   │ WHO DECIDES?
+     factory.yaml                │                                                   │ A repair with a test, easy to
                                  │                                                   │ undo
                                  │                                                   │ → it does it
                                  │                                                   │ You must judge the result,

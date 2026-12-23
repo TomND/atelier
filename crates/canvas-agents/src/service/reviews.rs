@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use super::prs::{elsewhere, reach, running, who, wide};
+use super::prs::{WINDOW, elsewhere, nobody, reach, running, who, wide};
 use super::{Shared, lock, log};
 use crate::bus::{BusState, Event, Mail, PassiveSpec, Routing, Target};
 use crate::prs_cli::{Answer, write_answer};
@@ -76,10 +76,26 @@ pub(super) fn is_request(event: &Event) -> bool {
     event.kind == REQUEST
 }
 
-/// Requests only a window may make (`ClientMsg::Bus`): an approval. The bus
-/// loop ignores them in the inbox, where any process (an agent too) can drop a file.
-pub(super) fn window_only(event: &Event) -> bool {
-    is_request(event) && event.data["op"] == "approve"
+/// The review follow-up agent whose own session sent it.
+fn own_agent<'a>(routing: &'a Routing, event: &Event) -> Option<&'a PassiveSpec> {
+    if event.source.is_empty() {
+        return None;
+    }
+    routing.passive_by_session(&event.source).filter(|p| p.canvas_wide && p.reviews.is_some())
+}
+
+/// Who may ask for what. Only a person in a window gives the yes to a message
+/// to another person, or takes it back; the agent's records are for the agent
+/// itself (and a window). A review can be handed off by every program.
+pub(super) fn gate(routing: &Routing, event: &Event) -> Result<(), String> {
+    match event.data["op"].as_str().unwrap_or_default() {
+        "approve" | "dismiss-message" if !event.by_person => Err(format!("only you decide about a message to another person: {WINDOW}")),
+        op @ ("draft" | "sent" | "needs-you" | "failed" | "checked" | "request" | "assign" | "unwatch" | "check-now") if !event.by_person && own_agent(routing, event).is_none() => {
+            Err(format!("only the review follow-up agent does {op:?}, in its own session: {WINDOW}"))
+        }
+        "done" | "dismiss" if nobody(event) => Err(format!("a command without a session can be any program: {WINDOW}")),
+        _ => Ok(()),
+    }
 }
 
 /// A report about a review follow-up (on behalf of its agent).
@@ -118,7 +134,7 @@ pub(super) fn request(shared: &Shared, routing: &Routing, state: &mut BusState, 
     let mut notes = Vec::new();
     let op = event.data["op"].as_str().unwrap_or_default().to_owned();
     let answer = handle(shared, routing, state, event, now, &mut out, &mut notes).unwrap_or_else(|why| Answer { ok: false, message: why, state: String::new(), data: None });
-    log(&shared.instance, &format!("review {op} from {}: {}{}", who(routing, &event.source), if answer.ok { "" } else { "refused: " }, answer.message));
+    log(&shared.instance, &format!("review {op} from {}: {}{}", who(routing, event), if answer.ok { "" } else { "refused: " }, answer.message));
     write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &answer);
     for note in notes {
         report(shared, routing, note, now);
@@ -136,14 +152,11 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
     }
     let data = &event.data;
     let text = |key: &str| data[key].as_str().unwrap_or_default().trim().to_owned();
+    // A command's own `request` is the name of its answer.
+    let request_id = || Some(text("id")).filter(|id| !id.is_empty()).unwrap_or_else(|| text("request"));
     let followed = agent(routing);
-    // The agent's records: canvas-wide agents with review follow-ups, and you.
-    let agent_or_you = || -> Result<Option<&PassiveSpec>, String> {
-        if source.is_empty() {
-            return Ok(None);
-        }
-        routing.passive_by_session(source).filter(|p| p.canvas_wide && p.reviews.is_some()).map(Some).ok_or_else(|| "only a canvas-wide agent with review follow-ups (or you) records messages, checks and requests".to_owned())
-    };
+    gate(routing, event)?;
+    let own = own_agent(routing, event);
     let op = data["op"].as_str().unwrap_or_default();
     // The pull request a hand-off names is also followed (its end), outside this module's lock.
     let mut reviewed: Option<(PrRef, String)> = None;
@@ -177,6 +190,7 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
                     links,
                     reviewer: reviewer.clone(),
                     reviewer_name: routing.names.get(&reviewer).cloned().unwrap_or_default(),
+                    by_program: nobody(event),
                 };
                 let (id, new) = book.handoff(handoff, now)?;
                 let review = book.review(&id).cloned().expect("recorded");
@@ -198,17 +212,16 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
                             // Nothing is missing: there is an agent with a channel.
                             let (spec, settings) = followed.expect("an agent");
                             out.push(completed_event(routing, &review, settings, event.hop));
-                            let approval = if settings.approval { " (you approve it before it is sent)" } else { "" };
+                            let approval = if settings.approval || review.by_program { " (you approve it before it is sent)" } else { "" };
                             Answer { ok: true, message: format!("Review {id} of {} recorded for {}: {} drafts the message to the author{approval}.", pr.short(), review.author, spec.name), state: "recorded".into(), data: None }
                         }
                     }
                 }
             }
             "draft" => {
-                let spec = agent_or_you()?;
-                let approval = spec.and_then(|s| s.reviews.as_ref()).or(followed.map(|(_, s)| s)).is_none_or(|s| s.approval);
+                let approval = own.and_then(|s| s.reviews.as_ref()).or(followed.map(|(_, s)| s)).is_none_or(|s| s.approval);
                 let id = text("review");
-                let state = book.draft(&id, data["text"].as_str().unwrap_or_default(), &spec.map(|s| s.key.clone()).unwrap_or_default(), approval, now)?;
+                let state = book.draft(&id, data["text"].as_str().unwrap_or_default(), &own.map(|s| s.key.clone()).unwrap_or_default(), approval, now)?;
                 let review = book.review(&id).cloned().expect("drafted");
                 if state == MessageState::AwaitingApproval {
                     notes.push(Note {
@@ -225,9 +238,6 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
                 }
             }
             "approve" => {
-                if !source.is_empty() {
-                    return Err("only you approve a message (◎ Agents › Review follow-ups)".into());
-                }
                 let id = text("review");
                 book.approve(&id, now)?;
                 let review = book.review(&id).cloned().expect("approved");
@@ -246,9 +256,8 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
                 Answer { ok: true, message: format!("Approved: the message to {} is sent by the review follow-up agent.", review.author), state: "approved".into(), data: None }
             }
             "sent" => {
-                let spec = agent_or_you()?;
                 let id = text("review");
-                let channel = spec.and_then(|s| s.reviews.as_ref()).or(followed.map(|(_, s)| s)).map(|s| s.channel.clone()).unwrap_or_default();
+                let channel = own.and_then(|s| s.reviews.as_ref()).or(followed.map(|(_, s)| s)).map(|s| s.channel.clone()).unwrap_or_default();
                 book.sent(&id, &text("conversation"), &text("recipient"), &channel, now)?;
                 let review = book.review(&id).cloned().expect("sent");
                 notes.push(Note {
@@ -263,7 +272,6 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
                 Answer { ok: true, message: format!("Recorded as sent to {}; the canvas asks for a check of {} every {} min.", review.message.recipient, review.message.conversation, (every / 60_000).max(1)), state: "sent".into(), data: None }
             }
             "needs-you" | "failed" => {
-                agent_or_you()?;
                 let id = text("review");
                 book.problem(&id, &text("reason"), op == "needs-you", now)?;
                 let review = book.review(&id).cloned().expect("recorded");
@@ -278,9 +286,6 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
                 Answer { ok: true, message: format!("Recorded: the user sees “{}”.", review.message.reason), state: op.into(), data: None }
             }
             "dismiss-message" => {
-                if !source.is_empty() {
-                    return Err("only you dismiss a message".into());
-                }
                 let id = text("review");
                 let review = book.reviews.iter_mut().find(|r| r.id == id).ok_or("no such review")?;
                 if review.message.state == MessageState::Sent {
@@ -291,7 +296,6 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
                 Answer { ok: true, message: "Dismissed: nothing is sent.".into(), state: "dismissed".into(), data: None }
             }
             "checked" => {
-                agent_or_you()?;
                 let conversation = text("conversation");
                 let failed = text("failed");
                 let mark = text("mark");
@@ -302,7 +306,6 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
                 Answer { ok: true, message: if failed.is_empty() { "Check recorded.".into() } else { format!("Failure recorded ({} in a row).", book.checks.failures) }, state: "checked".into(), data: None }
             }
             "request" => {
-                agent_or_you()?;
                 let pr = Some(text("url")).filter(|u| !u.is_empty()).map(|u| PrRef::parse(&u)).transpose()?;
                 match book.request(&text("conversation"), &text("message_id"), &text("kind"), data["text"].as_str().unwrap_or_default(), pr.as_ref(), now)? {
                     Requested::Duplicate(id, st) => Answer { ok: true, message: format!("This message was recorded before ({id}, {}); nothing new.", st.word()), state: "duplicate".into(), data: None },
@@ -321,9 +324,9 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
                 }
             }
             "done" | "dismiss" => {
-                let id = text("request");
+                let id = request_id();
                 let q = book.requests.iter().find(|q| q.id == id).cloned().ok_or_else(|| format!("no request {id:?}"))?;
-                if !wide(routing, source) && source != q.to {
+                if !wide(routing, event) && source != q.to {
                     return Err("only the review session it went to, a canvas-wide agent or you finish a request".into());
                 }
                 state.mailbox.retain(|m| m.id != id);
@@ -331,25 +334,16 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
                 Answer { ok: true, message: format!("Request {id} {}.", if op == "dismiss" { "dismissed" } else { "done" }), state: op.into(), data: None }
             }
             "assign" => {
-                if !wide(routing, source) {
-                    return Err("only you and canvas-wide agents clarify a request".into());
-                }
-                book.assign(&text("request"), &text("review"), now)?;
+                book.assign(&request_id(), &text("review"), now)?;
                 Answer { ok: true, message: "Assigned: it goes to that review's session when it is idle.".into(), state: "assigned".into(), data: None }
             }
             "unwatch" => {
-                if !wide(routing, source) {
-                    return Err("only you and canvas-wide agents stop watching a conversation".into());
-                }
                 let id = text("conversation");
                 let c = book.conversations.iter_mut().find(|c| c.id == id).ok_or_else(|| format!("no conversation {id:?}"))?;
                 c.watching = false;
                 Answer { ok: true, message: format!("No longer watching {id}."), state: "unwatched".into(), data: None }
             }
             "check-now" => {
-                if !wide(routing, source) {
-                    return Err("only you and canvas-wide agents ask for a check".into());
-                }
                 book.checks.next_ms = now;
                 Answer { ok: true, message: "A check is asked for now.".into(), state: "check".into(), data: None }
             }
@@ -375,7 +369,7 @@ fn completed_event(routing: &Routing, review: &Review, settings: &ReviewSettings
             "review": review.id, "pr": review.pr, "url": review.url, "short": review.short, "title": review.title,
             "author": review.author, "author_id": review.author_id, "outcome": review.outcome,
             "results": excerpt(&review.results, 4_000), "links": review.links.iter().map(|l| serde_json::json!({ "title": l.title, "url": l.url })).collect::<Vec<_>>(),
-            "reviewer_name": review.reviewer_name, "channel": settings.channel, "tool": settings.tool, "recipients": settings.recipients, "approval": settings.approval,
+            "reviewer_name": review.reviewer_name, "channel": settings.channel, "tool": settings.tool, "recipients": settings.recipients, "approval": settings.approval || review.by_program,
         }),
         hop,
         ..Default::default()
@@ -548,9 +542,35 @@ mod tests {
         routing.passive[0].paused = true;
         assert!(agent(&routing).is_none(), "a paused agent asks for no checks");
         assert_eq!(thread("github.com/o/r#7"), "review:github.com/o/r#7");
-        // Approvals are a window's: the inbox (where any process can drop a file) never carries one.
-        let approve = Event { kind: REQUEST.into(), data: serde_json::json!({ "op": "approve", "review": "rv-1" }), ..Default::default() };
-        assert!(window_only(&approve));
-        assert!(!window_only(&Event { data: serde_json::json!({ "op": "sent" }), ..approve }));
+    }
+
+    #[test]
+    fn a_message_to_another_person_needs_a_window() {
+        let agent = |key: &str, session: &str, reviews| PassiveSpec { key: key.into(), session_id: session.into(), name: key.into(), canvas_wide: true, reviews, ..Default::default() };
+        let routing = Routing {
+            canvas: "c1".into(),
+            names: [("rev".to_owned(), "Reviewer".to_owned())].into(),
+            passive: vec![agent("follow", "f", Some(ReviewSettings::default())), agent("other", "o", None), agent("unborn", "", Some(ReviewSettings::default()))],
+            ..Default::default()
+        };
+        let may = |source: &str, op: &str, by_person: bool| gate(&routing, &Event { kind: REQUEST.into(), source: source.into(), data: serde_json::json!({ "op": op }), by_person, ..Default::default() });
+        let every = ["approve", "dismiss-message", "draft", "sent", "needs-you", "failed", "checked", "request", "assign", "unwatch", "check-now", "done", "dismiss", "handoff"];
+        for op in every {
+            assert!(may("", op, true).is_ok(), "a window: {op}");
+            // [a program, the reviewer, another canvas-wide agent, the agent for it]
+            let expected = match op {
+                "approve" | "dismiss-message" => [false; 4],
+                // Whose request it is, is looked at when it is known.
+                "done" | "dismiss" => [false, true, true, true],
+                "handoff" => [true; 4],
+                _ => [false, false, false, true],
+            };
+            assert_eq!(["", "rev", "o", "f"].map(|source| may(source, op, false).is_ok()), expected, "{op}");
+            for source in ["", "rev", "o", "f"] {
+                if let Err(why) = may(source, op, false) {
+                    assert!(why.contains("decide this in a window of Atelier"), "{op}: {why}");
+                }
+            }
+        }
     }
 }

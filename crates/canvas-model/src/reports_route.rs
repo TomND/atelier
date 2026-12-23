@@ -58,8 +58,8 @@ pub fn brief_thread(factory: &str) -> String {
     format!("brief:{factory}")
 }
 
-/// Only the service publishes without a session: a session cannot call its
-/// report the brief.
+/// Only the service makes a report of a factory that has no session, and it
+/// gives the thread of the briefs to no other report.
 fn is_brief(report: &Report) -> bool {
     report.source.is_empty() && report.thread == brief_thread(&report.factory)
 }

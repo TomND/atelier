@@ -10,14 +10,14 @@
     Feedback round            ▷3 │ ◎ MESSAGE Plan agent waits for    │ With no answer: "The work waits." You can undo
  ✦ ▎Needs you                 ◆9 │   you                             │ this.
     Goals                        │ ✗ LOOP Nightly check              │
- ◈  Loops                     ✗1 │ and 3 more, after these           │ [Add a note to your answer]
-    Rules & skills               │                                   │
- ⇄  Outbox                       │ READY FOR YOU 1                   │ Asked by Build, 3h ago
-    Health                       │ ▷ Layers can have names           │ Holds up 4 steps
- ≡                               │                                   │
-    MADE FROM                    │                                   │ ANSWERED TODAY 1
- ✉   factory.yaml                │                                   │ ✓ Icon set: Outline                     [Change]
-                                 │
+ ◈  Queue              4 on hold │ and 3 more, after these           │ [Add a note to your answer]
+    Loops                     ✗1 │                                   │
+ ⇄  Rules & skills               │ READY FOR YOU 1                   │ Asked by Build, 3h ago
+    Outbox                       │ ▷ Layers can have names           │ Holds up 4 steps
+ ≡  Health                       │                                   │
+                                 │                                   │ ANSWERED TODAY 1
+ ✉  MADE FROM                    │                                   │ ✓ Icon set: Outline                     [Change]
+     factory.yaml                │
                                  │
                                  │
                                  │

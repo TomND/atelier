@@ -5,11 +5,13 @@
 //! It checks what it can, posts one request for the service (the bus inbox,
 //! as `atelier todo` does) and waits for its answer while the service runs:
 //! `{"op": "new", "ask": NewAsk}`, `{"op": "list"}`, `{"op": "show", "id"}`,
-//! `{"op": "withdraw", "id"}`. The service says who asks.
+//! `{"op": "withdraw", "id"}`. The service says who asks. A run of a factory is
+//! no session of the canvas, so its request also names its `factory`. The
+//! answer's data is the list of open questions (`list`) or the question (`show`).
 
 use std::path::Path;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use canvas_model::works::{ASK_REQUEST, Ask, AskKind, MAX_ASK_CHOICES, NewAsk};
 use serde_json::json;
 
@@ -32,13 +34,18 @@ pub fn run(home: &Path, words: &[&str], options: &[(String, String)], flags: &[S
 /// The command's text for `who`.
 pub fn execute(home: &Path, words: &[&str], options: &[(String, String)], flags: &[String], who: &Identity) -> Result<String> {
     let option = |name: &str| options.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v.trim()).filter(|v| !v.is_empty());
-    let post = |data: serde_json::Value| crate::prs_cli::ask_from(home, ASK_REQUEST, &who.session, data);
+    let post = |mut data: serde_json::Value| {
+        if !who.factory.is_empty() {
+            data["factory"] = who.factory.clone().into();
+        }
+        crate::prs_cli::ask_from(home, ASK_REQUEST, &who.session, data)
+    };
     match words {
         [] => bail!("{USAGE}"),
         ["answer", ..] => bail!("Only a person answers, on the Factory page."),
         ["list"] => {
             let data = answered(post(json!({ "op": "list" }))?)?;
-            let asks: Vec<Ask> = data.and_then(|d| serde_json::from_value(d["asks"].clone()).ok()).unwrap_or_default();
+            let asks: Vec<Ask> = read(data)?;
             if option("format").is_some_and(|f| f.eq_ignore_ascii_case("json")) {
                 return Ok(serde_json::to_string_pretty(&asks)?);
             }
@@ -46,8 +53,7 @@ pub fn execute(home: &Path, words: &[&str], options: &[(String, String)], flags:
         }
         ["show", id] => {
             let data = answered(post(json!({ "op": "show", "id": id }))?)?;
-            let Some(ask) = data.and_then(|d| serde_json::from_value::<Ask>(d["ask"].clone()).ok()) else { bail!("the service did not send the question {id}") };
-            Ok(shown(&ask))
+            Ok(shown(&read(data)?))
         }
         ["withdraw", id] => {
             answered(post(json!({ "op": "withdraw", "id": id }))?)?;
@@ -72,6 +78,12 @@ fn answered(answer: Option<Answer>) -> Result<Option<serde_json::Value>> {
         Some(answer) => bail!("Atelier refused: {}", answer.message),
         None => bail!("the Atelier service is not running, or it did not answer in time"),
     }
+}
+
+/// What the service sent. What cannot be read is never "no question".
+pub(crate) fn read<T: serde::de::DeserializeOwned>(data: Option<serde_json::Value>) -> Result<T> {
+    let data = data.context("the service did not send the questions: restart it after an update of Atelier")?;
+    serde_json::from_value(data).context("the service sent questions that this command cannot read")
 }
 
 /// The new ask, checked; an error names the option and gives an example.
@@ -205,7 +217,7 @@ mod tests {
     #[test]
     fn it_posts_one_request() {
         let home = home("post");
-        let who = Identity { session: "box-1".into(), ..Identity::default() };
+        let who = Identity { session: "box-1".into(), factory: "paint-app-1".into(), ..Identity::default() };
         let text = execute(&home, &["Export", "format?"], &options(&GOOD), &[], &who).unwrap();
         assert!(text.contains("service is not running"), "{text}");
         let mut found = Vec::new();
@@ -221,6 +233,7 @@ mod tests {
         }
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].kind.as_str(), found[0].source.as_str(), found[0].data["op"].as_str()), (ASK_REQUEST, "box-1", Some("new")));
+        assert_eq!(found[0].data["factory"].as_str(), Some("paint-app-1"), "a run is no session of the canvas");
         assert_eq!(serde_json::from_value::<NewAsk>(found[0].data["ask"].clone()).unwrap().title, "Export format?");
         assert!(execute(&home, &["list"], &[], &[], &who).is_err(), "a list needs the service");
         let _ = std::fs::remove_dir_all(home);

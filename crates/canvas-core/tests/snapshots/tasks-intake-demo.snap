@@ -3,14 +3,14 @@
  ◆ Atelier   ◫ Canvas  ✎ Notebook  ☑ Tasks  ◈ Factory   DEMO · native shells   + New   ▢ Single   ?   ⏻ Quit                                                          3 sessions
     ☑ TASKS                      │▌1 People 3 · 2 Agents 10 · 3 Intake 2 · 4 Sources               │┌──────────────────────────────────────────────────────────────────────────────┐
 ▌☑  / filter        all types ▾  │                                                                 ││ ▦ Canvas App · WI   ≡                                                        │
-                                 │  ◇ step    Show todo counts on group chips                  3 d ││ 1 of 6 done · ⚑ 1 blocked                                                    │
- ◷  NEEDS YOU 3                  │            recorded by Build session canvas · Sessions would s… ││ Groups   Canvas project                                                      │
-     ◇ WI-006 Show tod… proposed │  ◇ step    Cache decompiled functions between runs          2 d ││ Agents   add todos directly                                                  │
- ⧉   ◇ DEC-007 Cache d… proposed │            recorded by Build session canvas · Every run decomp… ││ Proposed 1                                                                   │
-     ◎ WI-003 Todo bo… in review │                                                                 ││ Backlog  1                                                                   │
- ⌁                               │  A accept · L not now · M merge · D decline                     ││ Todo     2                                                                   │
+                                 │   Accept these 2… (T)   Decline these 2… (X)                    ││ 1 of 6 done · ⚑ 1 blocked                                                    │
+ ◷  NEEDS YOU 3                  │                                                                 ││ Groups   Canvas project                                                      │
+     ◇ WI-006 Show tod… proposed │  ◇ step    Show todo counts on group chips                  3 d ││ Agents   add todos directly                                                  │
+ ⧉   ◇ DEC-007 Cache d… proposed │            recorded by Build session canvas · Sessions would s… ││ Proposed 1                                                                   │
+     ◎ WI-003 Todo bo… in review │  ◇ step    Cache decompiled functions between runs          2 d ││ Backlog  1                                                                   │
+ ⌁                               │            recorded by Build session canvas · Every run decomp… ││ Todo     2                                                                   │
     READY 3                      │                                                                 ││ In prog… 1/2                                                                 │
- ✦   ✱ DEC-003 Crash when a… !!! │                                                                 ││ In revi… 1                                                                   │
+ ✦   ✱ DEC-003 Crash when a… !!! │  A accept · L not now · M merge · D decline                     ││ In revi… 1                                                                   │
      ✚ DEC-005 Parse the com… !! │                                                                 ││ Done     1                                                                   │
  ◈   ¶ WI-004 Docs for the Ta… ! │                                                                 ││  + New todo   + New board                                                    │
                                  │                                                                 ││                                                                              │
@@ -19,8 +19,8 @@
  ≡     ✚ WI-002 Gen… In progress │                                                                 ││ Up · Down · Enter   select · details here                                    │
      ◫ Review implementation     │                                                                 ││ A · L               accept · not now (7 days)                                │
  ✉     ✚ WI-003 Todo … In review │                                                                 ││ M · D               merge · decline                                          │
-                                 │                                                                 ││ / · right-click     filter · menus                                           │
-    BOARDS 2                     │                                                                 ││                                                                              │
+                                 │                                                                 ││ T · X               accept · decline all in the list                         │
+    BOARDS 2                     │                                                                 ││ / · right-click     filter · menus                                           │
      ▦ Canvas App · WI         7 │                                                                 ││                                                                              │
      ▦ Decomps · DEC           4 │                                                                 ││                                                                              │
        └ Parser                2 │                                                                 ││                                                                              │

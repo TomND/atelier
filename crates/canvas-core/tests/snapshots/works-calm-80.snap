@@ -10,14 +10,14 @@
     Feedback round  ▷3 │ ▷ 3 ready · ◐ 3 in work · ◆ 1 question · ✓ 1 accepted
  ✦  Needs you       ◆1 │ READY FOR YOU 1                                   open
     Goals              │ ▷ Layers can have names
- ◈  Loops           ✗1 │ NEEDS YOU 1
-    Rules & skills     │ ◆ Export format: PNG only, or also SVG?
- ⇄  Outbox             │   [PNG only] [Both]
-    Health             │ WENT WRONG 1
- ≡                     │ ✗ The nightly check did not run            again in 2h
-    MADE FROM          │ HANDLED WITHOUT YOU                       see the list
- ✉   factory.yaml      │ ✓ 3 things, each with a proof
-                       │ Goals: 2 move, 1 rests.                 Goals · Health
+ ◈  Queue    4 on hold │ NEEDS YOU 1
+    Loops           ✗1 │ ◆ Export format: PNG only, or also SVG?
+ ⇄  Rules & skills     │   [PNG only] [Both]
+    Outbox             │ WENT WRONG 1
+ ≡  Health             │ ✗ The nightly check did not run            again in 2h
+                       │ HANDLED WITHOUT YOU                       see the list
+ ✉  MADE FROM          │ ✓ 3 things, each with a proof
+     factory.yaml      │ Goals: 2 move, 1 rests.                 Goals · Health
                        │
                        │
                        │────────────────────────────────────────────────────────

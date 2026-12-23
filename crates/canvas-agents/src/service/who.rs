@@ -65,6 +65,12 @@ impl Who {
         matches!(self, Who::Run(..) | Who::Session(..))
     }
 
+    /// A window, or a device that a person paired: what is done there is the
+    /// person's. All else is a program.
+    pub fn is_person(&self) -> bool {
+        matches!(self, Who::Window(_) | Who::Device(_))
+    }
+
     /// How the factories see it, and who did it.
     pub fn sender(&self) -> (Via, Actor) {
         match self {
@@ -113,6 +119,8 @@ mod tests {
         let (via, nobody) = Who::Unknown.sender();
         assert!(via == Via::Network && !nobody.is_person());
         assert_eq!(Who::Session("box".into(), 1).sender(), (Via::Agent("box".into()), Actor::agent("box", "")));
+        let person = [Who::Window(1), Who::Device("phone".into()), Who::Unknown, Who::Run("r1".into(), 1), Who::Session("box".into(), 1)].map(|who| who.is_person());
+        assert_eq!(person, [true, true, false, false, false]);
         assert!(Who::Device("phone".into()).words().contains("\"phone\"") && Who::Run("r1".into(), 1).is_agent());
     }
 }

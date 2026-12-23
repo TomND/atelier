@@ -21,6 +21,8 @@ const GATHER_MS: u64 = 2 * 60_000;
 const AGAIN_MS: [u64; 2] = [60_000, 10 * 60_000];
 /// An event that is not there any more is known so long.
 const KNOWN_MS: u64 = 30 * 86_400_000;
+/// A question that comes so soon in the place of another one is not news.
+const OPEN_MS: u64 = 15 * 60_000;
 /// Lines of one message; the others are a number.
 const LINES: usize = 20;
 /// Characters of a line, and of a brief.
@@ -43,6 +45,11 @@ pub struct Event {
     pub at_ms: u64,
     /// For this one alone, in place of all that want `about`.
     pub to: Vec<String>,
+    /// The step that it asks about, and whether it takes the place of a
+    /// question that nobody answered: then the message that went out stays
+    /// right, and a window shows what is new.
+    pub step: String,
+    pub instead: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -72,6 +79,8 @@ struct Kept {
     begun: bool,
     /// Event → when it was seen last.
     known: BTreeMap<String, u64>,
+    /// Step → when a question about it was open last.
+    open: BTreeMap<String, u64>,
     queues: BTreeMap<String, Queue>,
     next: u64,
 }
@@ -143,6 +152,8 @@ impl Messages {
         }
         let old = |seen: &u64| around.now_ms.abs_diff(*seen) > KNOWN_MS / 30;
         let news = now.iter().any(|event| kept.known.get(&event.id).is_none_or(old));
+        let late = |event: &Event| !event.step.is_empty() && kept.open.get(&event.step).is_none_or(|at| around.now_ms.abs_diff(*at) > OPEN_MS / 3);
+        let news = news || now.iter().any(late);
         let gone = kept.queues.keys().any(|to| !around.specs.iter().any(|spec| spec.id == *to));
         if !(first && all) && !news && !gone {
             return Ok(());
@@ -151,7 +162,11 @@ impl Messages {
             kept.begun |= all;
             kept.queues.retain(|to, _| around.specs.iter().any(|spec| spec.id == *to));
             for event in now {
-                let told = kept.known.insert(event.id.clone(), around.now_ms).is_some() || first && all;
+                let mut told = kept.known.insert(event.id.clone(), around.now_ms).is_some() || first && all;
+                if !event.step.is_empty() {
+                    let open = kept.open.insert(event.step.clone(), around.now_ms);
+                    told |= event.instead && open.is_some_and(|at| around.now_ms.abs_diff(at) <= OPEN_MS);
+                }
                 if told {
                     continue;
                 }
@@ -162,6 +177,7 @@ impl Messages {
                 }
             }
             kept.known.retain(|_, seen| around.now_ms.abs_diff(*seen) <= KNOWN_MS);
+            kept.open.retain(|_, seen| around.now_ms.abs_diff(*seen) <= OPEN_MS);
         })?;
         Ok(())
     }
@@ -246,7 +262,7 @@ fn ended(queue: &mut Queue, said: Said, now_ms: u64) {
 /// Words from outside for a chat: a path on this computer, which can have the
 /// name of a person in it, is only `[path]`, and no word calls people
 /// (`@everyone`, `<@id>`, `<!channel>`).
-fn safe(text: &str) -> String {
+pub(super) fn safe(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     let mut before = ' ';
@@ -281,29 +297,22 @@ fn path_at(before: char, text: &str) -> Option<usize> {
     if !(text.starts_with("file://") || a.is_ascii_alphabetic() && b == ':' && slash(c) || text.starts_with("\\\\") || a == '~' && slash(b) || unix) {
         return None;
     }
-    let close = |c: char| matches!(c, '"' | '\'' | '`' | '<' | '>' | '|' | ')' | '\n' | '\r');
-    if matches!(before, '"' | '\'' | '`')
-        && let Some(end) = text.find(before)
-    {
-        return Some(end);
-    }
-    let line = &text[..text.find(close).unwrap_or(text.len())];
-    // A name can have spaces: up to the last of the next words that goes on
-    // with the path.
-    let mut end = line.find(char::is_whitespace).unwrap_or(line.len());
-    let mut at = end;
-    for word in line[end..].split_inclusive(char::is_whitespace).filter(|word| !word.trim().is_empty()).take(4) {
-        // The next one is a path of its own.
-        if line[..at].trim_end().ends_with([',', ';', ':']) || path_at(' ', word).is_some() {
-            break;
-        }
-        let from = line[at..].find(word).map_or(at, |found| at + found);
-        at = from + word.len();
-        if word.contains(slash) && !word.contains("://") {
-            end = from + word.trim_end().len();
+    if matches!(before, '"' | '\'' | '`') {
+        // `Jane's` does not end it.
+        let ends = |(at, _): &(usize, &str)| !text[at + 1..].starts_with(char::is_alphanumeric);
+        if let Some((end, _)) = text.match_indices(before).find(ends) {
+            return Some(end);
         }
     }
-    Some(line[..end].trim_end_matches([',', ';', ':', '.', '!', '?']).len())
+    // Without quotes nobody knows where a name with spaces ends, and it can be
+    // the name of a person: better too much than a part of it. So it goes to
+    // the end of the line, or to what is in no name.
+    let mut open = 0;
+    let end = text.char_indices().find(|&(at, c)| {
+        open += i32::from(c == '(') - i32::from(c == ')');
+        matches!(c, '"' | '<' | '>' | '|' | '\n' | '\r') || c == ':' && text[at + 1..].starts_with(char::is_whitespace) || open < 0 && before == '('
+    });
+    Some(text[..end.map_or(text.len(), |(at, _)| at)].trim_end_matches([',', ';', ':', '.', '!', '?', ' ']).len())
 }
 
 /// What the program reads: JSON on its standard input, never arguments.
@@ -368,11 +377,16 @@ mod tests {
     #[test]
     fn paths_and_mentions_have_no_effect_in_any_message() {
         for (text, safe) in [
-            ("see C:\\Users\\Jane\\work\\a.txt now", "see [path] now"),
+            ("see C:\\Users\\Jane\\work\\a.txt now", "see [path]"),
             ("\"C:\\Users\\Jane Doe\\a b.txt\" is new", "\"[path]\" is new"),
-            ("C:\\Users\\Jane Doe\\a.txt is new", "[path] is new"),
-            ("d:/work/a.txt, /home/jane/a.txt: and ~/a", "[path], [path]: and [path]"),
-            ("\\\\server\\share\\x (file:///home/jane/a.txt)", "[path] ([path])"),
+            ("C:\\Users\\Jane Doe\\a.txt is new", "[path]"),
+            // Its last part has the space, or a sign that ends words elsewhere.
+            ("C:\\Users\\Jane Doe", "[path]"),
+            ("/home/jane doe is full\nthe next line", "[path]\nthe next line"),
+            ("in C:\\Users\\Jane's Doe (x86)\\Doe, J: not found", "in [path]: not found"),
+            ("'C:\\Users\\Jane's Doe' is new", "'[path]' is new"),
+            ("d:/work/a.txt, /home/jane/a.txt: and ~/a", "[path]: and [path]"),
+            ("\\\\server\\share\\x\n(file:///home/jane/a b.txt) is new", "[path]\n([path]) is new"),
             ("https://example.com/a/b and/or 3/4, say /pause", "https://example.com/a/b and/or 3/4, say /pause"),
             ("@everyone @here <@123> <@&9> <!channel> a@b.example", "@\u{200b}everyone @\u{200b}here <@\u{200b}123> <@\u{200b}&9> <!\u{200b}channel> a@\u{200b}b.example"),
         ] {
@@ -383,6 +397,26 @@ mod tests {
             let text = input("@here /home/jane/paint", &Out { id: "m1".into(), events: vec![event(about)], ..Out::default() });
             assert!(!text.contains("@everyone") && !text.contains("@here") && !text.to_lowercase().contains("jane"), "{text}");
         }
+    }
+
+    #[test]
+    fn a_question_in_the_place_of_an_open_one_sends_no_second_message() {
+        let mut bench = Bench { temp: Temp::new("messages-replaced"), specs: vec![spec("phone", &[About::Question], "the_sender")], now_ms: 1_000_000_000 };
+        let messages = Messages::open(&bench.temp);
+        let texts = |messages: &Messages| messages.store.get().unwrap().queues.values().flat_map(|queue| queue.waiting.iter().map(|event| event.id.clone())).collect::<Vec<_>>();
+        bench.add(&messages, &[]);
+        let ask = |id: &str, instead: bool| Event { step: "A".into(), instead, ..event(id, About::Question) };
+        for n in 1..=50 {
+            bench.now_ms += 60_000;
+            bench.add(&messages, &[ask(&format!("q{n}"), n > 1)]);
+        }
+        assert_eq!(texts(&messages), ["q1"], "each commit made a new question");
+        // After an answer the next one is news, and so is one much later.
+        bench.add(&messages, &[ask("r1", false)]);
+        bench.add(&messages, &[]);
+        bench.now_ms += OPEN_MS + 1;
+        bench.add(&messages, &[ask("r2", true)]);
+        assert_eq!(texts(&messages), ["q1", "r1", "r2"]);
     }
 
     fn event(id: &str, about: About) -> Event {

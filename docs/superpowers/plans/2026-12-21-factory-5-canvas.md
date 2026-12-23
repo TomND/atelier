@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Status (2026-12-22):** built. The boxes below were not ticked during the work. Known limits: section "Known limits" of the spec.
+
 **Goal:** The canvas shows each group as one tile from far, a factory as one frame from the middle distance, and the boxes as today from near, and thousands of runs cost nothing.
 
 **Architecture:** A pure rule turns the zoom into a level. A level hides boxes with the mechanism that decks and hidden boxes already use, so drawing, clicks and area selection agree. What a tile or frame says is a list of rows from one pure function; the TUI draws the rows as cells, the GUI as sharp text.

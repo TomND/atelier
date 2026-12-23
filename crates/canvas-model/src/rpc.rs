@@ -250,6 +250,8 @@ pub enum Request {
     ClosedTodos { canvas: String, find: String, before: Option<u64> },
     /// One of them whole, with its family in short (`Response::ClosedTodo`).
     ClosedTodo { canvas: String, id: String },
+    /// A connected chat: who the person is there (`Response::SourceChat`).
+    SourceChat { canvas: String, source: String },
 }
 
 /// Largest file an upload writes.
@@ -303,6 +305,8 @@ pub enum Response {
     ClosedTodos(crate::todos::ClosedPage),
     /// One of it (`Request::ClosedTodo`; `None`: the file has none with that id).
     ClosedTodo(Option<Box<crate::todos::ClosedTodo>>),
+    /// A chat (`Request::SourceChat`; `None`: no such chat is connected).
+    SourceChat(Option<Box<crate::works::ChatView>>),
 }
 
 /// An open pairing code (`Request::PairCode`).
@@ -537,6 +541,7 @@ impl Request {
             Request::SourceTicket { .. } => "source ticket",
             Request::ClosedTodos { .. } => "archive of closed todos",
             Request::ClosedTodo { .. } => "closed todo",
+            Request::SourceChat { .. } => "source chat",
         }
     }
 
@@ -1277,6 +1282,8 @@ mod tests {
         assert_eq!(postcard::to_stdvec(&Response::SourceTickets(vec![])).unwrap(), [30, 0]);
         assert_eq!(postcard::to_stdvec(&Request::ClosedTodos { canvas: String::new(), find: String::new(), before: None }).unwrap(), [69, 0, 0, 0]);
         assert_eq!(postcard::to_stdvec(&Response::ClosedTodo(None)).unwrap(), [33, 0]);
+        assert_eq!(postcard::to_stdvec(&Request::SourceChat { canvas: String::new(), source: String::new() }).unwrap(), [71, 0, 0]);
+        assert_eq!(postcard::to_stdvec(&Response::SourceChat(None)).unwrap(), [34, 0]);
     }
     #[test]
     fn requests_for_the_archive_round_trip_and_wait_apart_from_the_quick_ones() {
@@ -1293,14 +1300,14 @@ mod tests {
     #[test]
     fn source_requests_round_trip_and_old_services_say_so() {
         let ticket = crate::works::Ticket { key: "42".into(), title: "Crash".into(), ..Default::default() };
-        for request in [Request::SourceTickets { canvas: "c1".into(), source: "s1".into() }, Request::SourceTicket { canvas: "c1".into(), source: "s1".into(), key: "42".into() }] {
+        for request in [Request::SourceTickets { canvas: "c1".into(), source: "s1".into() }, Request::SourceTicket { canvas: "c1".into(), source: "s1".into(), key: "42".into() }, Request::SourceChat { canvas: "c1".into(), source: "s1".into() }] {
             let json = serde_json::to_string(&request).unwrap();
             assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), request, "{json}");
             assert!(request.is_quick() && !request.is_service_state(), "read from the store");
             let reply = answer_json(&json.replacen("Source", "FutureSource", 1), |_| Response::Done);
             assert!(matches!(serde_json::from_str::<Response>(&reply).unwrap(), Response::Error(e) if e.contains("does not support")), "{json}");
         }
-        for reply in [Response::SourceTickets(vec![ticket.clone()]), Response::SourceTicket(Some(Box::new(ticket))), Response::SourceTicket(None)] {
+        for reply in [Response::SourceTickets(vec![ticket.clone()]), Response::SourceTicket(Some(Box::new(ticket))), Response::SourceTicket(None), Response::SourceChat(Some(Box::new(crate::works::ChatView { factory: "Paint".into(), owners: vec![Default::default()], ..Default::default() })))] {
             assert_eq!(serde_json::from_str::<Response>(&serde_json::to_string(&reply).unwrap()).unwrap(), reply);
         }
     }

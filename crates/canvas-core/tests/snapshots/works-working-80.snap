@@ -10,14 +10,14 @@
     Feedback round  ▷3 │ ▶ Check  ◆ full  2 of 2 run · 6 wait, 1 failed
  ✦  Needs you       ◆1 │ ○ Done  10 today
     Goals              │ LOOPS ✓ 1 on time · △ 1 late · ✗ 1 missed ·
- ◈  Loops           ✗1 │ Ⅱ 1 paused · ○ 1 new                              open
-    Rules & skills     │
- ⇄  Outbox             │ RUNNING NOW 3
-    Health             │ ▶ The dark theme hides the grid             Build · 9m
- ≡                     │ ▶ The color picker closes too early        Check · 12m
-    MADE FROM          │ ▶ Broken links                              Check · 2m
- ✉   factory.yaml      │ WAITING, AND WHY 7
-                       │ ⋯ Export to SVG                        needs an answer
+ ◈  Queue    4 on hold │ Ⅱ 1 paused · ○ 1 new                              open
+    Loops           ✗1 │
+ ⇄  Rules & skills     │ RUNNING NOW 3
+    Outbox             │ ▶ The dark theme hides the grid             Build · 9m
+ ≡  Health             │ ▶ The color picker closes too early        Check · 12m
+                       │ ▶ Broken links                              Check · 2m
+ ✉  MADE FROM          │ WAITING, AND WHY 7                                open
+     factory.yaml      │ ⋯ Export to SVG                        needs an answer
                        │ ⋯ Zoom with the wheel                    Check is full
                        │ ⋯ Faster start: measure                  Check is full
                        │─ ▼ below: NEEDS YOU 1 · YOUR REQUESTS 2 · TILES OF TH…─

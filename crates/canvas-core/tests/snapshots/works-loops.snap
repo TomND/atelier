@@ -10,14 +10,14 @@
     Feedback round            ▷3 │ MAKERS: change things                          │
  ✦  Needs you                 ◆1 │ △ Dead code             every 7d ■■!■ Late 1d  │ [Run now] [Pause] [Retire]
     Goals                        │                                                │ [Tell it…]
- ◈ ▎Loops                     ✗1 │ REPORTERS: write for people                    │
-    Rules & skills               │ Ⅱ Weekly summary         every 7d ■■■■ Paused  │ Freedom 1 of 3: proposes only
- ⇄  Outbox                       │                                                │ [Up one level]
-    Health                       │ ■ found · □ nothing · ! failed · ✗ did not     │
- ≡                               │ run                                            │ LAST RESULT
-    MADE FROM                    │                                                │ │ nothing: all 412 tests pass
- ✉   factory.yaml                │                                                │
-                                 │                                                │ MEASURES
+ ◈  Queue              4 on hold │ REPORTERS: write for people                    │
+   ▎Loops                     ✗1 │ Ⅱ Weekly summary         every 7d ■■■■ Paused  │ Freedom 1 of 3: proposes only
+ ⇄  Rules & skills               │                                                │ [Up one level]
+    Outbox                       │ ■ found · □ nothing · ! failed · ✗ did not     │
+ ≡  Health                       │ run                                            │ LAST RESULT
+                                 │                                                │ │ nothing: all 412 tests pass
+ ✉  MADE FROM                    │                                                │
+     factory.yaml                │                                                │ MEASURES
                                  │                                                │ 25.4 ms  ▂▃▁▃▃▄▆▇  limit 28
                                  │                                                │
                                  │                                                │ Goal: Paint app 2.0            open

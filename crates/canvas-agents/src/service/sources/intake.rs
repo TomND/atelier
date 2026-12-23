@@ -58,11 +58,7 @@ fn print(message: &Message, by: &Deliverer) -> String {
     hash.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect()
 }
 
-/// The origin of a chat's todos. The colon keeps it apart from the ids of
-/// connected sources: a message can never pass for one of their tickets.
-pub(super) fn origin_of(chat: &str) -> String {
-    format!("{CHAT}:{}", chat.to_lowercase())
-}
+pub(super) use canvas_model::works::sources::chat_origin as origin_of;
 
 /// Who handed a message over. Any program can, so the proposal always says it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -253,6 +249,29 @@ pub(super) fn take(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, mess
     Ok(answer)
 }
 
+/// A message of this connected chat came: windows say when the last one did.
+fn heard(hub: &Mutex<Hub>, message: &Message, now: u64) {
+    let mut hub = lock(hub);
+    if let Some(chat) = hub.sources.iter_mut().find(|s| s.config.kind == CHAT && s.config.name.eq_ignore_ascii_case(&message.source)) {
+        chat.last_ms = now;
+    }
+}
+
+/// A test message of a connected chat, from a window: it goes the way of a
+/// message, but names no account, so it always waits as a proposal.
+pub(super) fn test(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, chat: &str) -> Result<String, String> {
+    let message = Message {
+        source: chat.to_owned(),
+        id: format!("atelier-test-{}", world.now),
+        person: "Atelier".into(),
+        link: "https://github.com/TomND/atelier".into(),
+        text: "Test message\nA person sent this test from the Sources view. Decline it: there is nothing to do.".into(),
+        ..Default::default()
+    };
+    let answer = take(hub, home, world, &message, &Deliverer::default(), &[])?;
+    Ok(format!("{answer} It tests Atelier only: the program that reads the chat was not asked."))
+}
+
 pub(in crate::service) fn is_request(event: &Event) -> bool {
     event.kind == REQUEST
 }
@@ -264,6 +283,9 @@ pub(in crate::service) fn request(shared: &Shared, routing: &Routing, event: &Ev
         Ok(message) => super::with_world(shared, &routing.canvas, now, |world| {
             let by = Deliverer { session: event.source.clone(), name: routing.names.get(&event.source).cloned().unwrap_or_default() };
             let rules = if !message.account.is_empty() { crate::works::chats(&shared.instance.home, &routing.canvas) } else { Vec::new() };
+            if let Ok(message) = message.checked() {
+                heard(&shared.sources, &message, world.now);
+            }
             // The hop goes on, so agents that answer each other come to an end.
             let emit = |e: Event| (world.emit)(Event { hop: event.hop, ..e });
             take(&shared.sources, &shared.instance.home, &World { canvas: world.canvas, now: world.now, book: world.book, asks: world.asks, emit: &emit }, &message, &by, &rules)

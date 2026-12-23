@@ -252,12 +252,13 @@ pub fn draw_info(app: &mut App, buf: &mut Buffer, area: Rect) -> Option<(u16, u1
             ("Up · Down · Enter", "select · details here"),
             ("A · L", "accept · not now (7 days)"),
             ("M · D", "merge · decline"),
+            ("T · X", "accept · decline all in the list"),
             ("/ · right-click", "filter · menus"),
         ],
         Some(View::Sources) => &[
             ("1 2 3 4", "People · Agents · Intake · Sources"),
             ("Up · Down · Enter", "select · its tickets, or answer"),
-            ("C · K", "connect · check now"),
+            ("C · H · K", "connect · a chat · check now"),
             ("B · S", "send back · sort"),
             ("U · N", "use a ticket · its new text"),
         ],
@@ -454,6 +455,10 @@ fn todo_lines(app: &App, b: &TodoBook, todo: &Todo, out: &mut Out) {
     } else if proposal {
         buttons.push(("Accept".into(), op(TodoOp::Accept { id: id.clone(), status: None }), true));
         buttons.push(("Decline".into(), op(TodoOp::Decline { id: id.clone(), reason: None }), false));
+    }
+    if levels && todo.by_command && !proposal && !closed {
+        out.wrap("A command wrote this, or an agent brought it here. A factory takes it as yours only after you accept it.", fg(MUTED), None);
+        buttons.push(("Accept as mine".into(), op(TodoOp::Accept { id: id.clone(), status: None }), false));
     }
     let judge = levels && !proposal && !closed && (peoples || b.waits_for_verdict(todo));
     if judge {

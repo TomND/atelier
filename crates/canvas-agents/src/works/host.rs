@@ -11,13 +11,14 @@ use std::time::Instant;
 
 use canvas_model::todos::{self, Actor};
 use canvas_model::works::keeper::Clock;
-use canvas_model::works::keeper::queue::WorkItem;
+use canvas_model::works::keeper::queue::{self, WorkItem};
 use canvas_model::works::keeper::spec::{EngineFile, May};
 use canvas_model::works::keeper::trust::Approval;
 use canvas_model::works::keeper::watched;
 use canvas_model::works::keeper::asks::{Asks, is_open};
 use canvas_model::works::keeper::standing::StandingAction;
 use canvas_model::works::keeper::state::{Act, Engine as Course, Facts, KeeperState, PersonAct, RunFact, RunRec, STATE_VERSION, Stop};
+use canvas_model::works::ops::QUEUE_MANY;
 use canvas_model::works::{Ask, ControlAct, Finding, NewAsk, Op, QueueAct, RunState, TellKind, WatchedStatus, key};
 use serde_json::{Value, json};
 
@@ -68,7 +69,7 @@ pub fn allowed(op: &Op, via: &Via) -> Result<(), String> {
         (_, Op::Control { act: ControlAct::Pause | ControlAct::StopNow, .. }) => Ok(()),
         (_, Op::Tell { .. }) => Ok(()),
         // The core allows an agent only its own step.
-        (_, Op::Queue { act: QueueAct::Hold { .. }, .. }) => Ok(()),
+        (_, Op::Queue { act: QueueAct::Hold { .. }, .. } | Op::QueueMany { act: QueueAct::Hold { .. }, .. }) => Ok(()),
         (Via::Network, _) => Err(WHERE.into()),
         (_, Op::Control { act: ControlAct::Resume, .. }) => Err(format!("{ONLY_WINDOW}. The approved file can also let your account in a chat do it (`may: [resume]`)")),
         _ => Err(ONLY_WINDOW.into()),
@@ -379,7 +380,7 @@ impl Host {
             return without_factory(&self.home, &reg, &*self.service.outside(&reg), op, by, now_ms());
         }
         match self.factories.get(&key) {
-            Some((_, One::Watches(_))) if matches!(op, Op::Queue { .. } | Op::Loop { .. } | Op::Offer { .. } | Op::Control { .. }) && !matches!(op, Op::Control { act: ControlAct::Named { .. }, .. }) => {
+            Some((_, One::Watches(_))) if matches!(op, Op::Queue { .. } | Op::QueueMany { .. } | Op::Loop { .. } | Op::Offer { .. } | Op::Control { .. }) && !matches!(op, Op::Control { act: ControlAct::Named { .. }, .. }) => {
                 return Err("another program runs this factory: use the controls that its file names".into());
             }
             Some((reg, One::Runs(open))) if matches!(op, Op::Approve { .. }) && open.factory.state().runs.values().any(RunRec::active) && to_approve(Path::new(&reg.folder))?.0.base.status.is_some() => {
@@ -387,20 +388,52 @@ impl Host {
             }
             _ => {}
         }
+        if let Op::QueueMany { todos, act, .. } = op {
+            return self.queue_many(request, &key, todos, act, by);
+        }
         let (message, act) = self.world(&key)?.op(op, by, now_ms())?;
         let Some(act) = act else { return Ok(message) };
         if matches!(act, Act::Nothing) {
             return Ok(message);
         }
-        self.runs(&key)?.factory.act(PersonAct { id: request.to_owned(), by: by.clone(), act });
-        self.tick_one(&key);
+        self.give(request, &key, by, act, message)
+    }
+
+    /// Gives the core what a person does, and looks whether it is kept.
+    fn give(&mut self, request: &str, key: &str, by: &Actor, act: Act, message: String) -> Result<String, String> {
+        self.runs(key)?.factory.act(PersonAct { id: request.to_owned(), by: by.clone(), act });
+        self.tick_one(key);
         self.mark();
-        let open = self.runs(&key)?;
+        let open = self.runs(key)?;
         if open.factory.state().acts.iter().any(|id| id == request) {
             return Ok(if message.is_empty() { words(open.factory.state(), &open.tick).1 } else { message });
         }
         // It stays in the queue of the engine; a restart would lose it.
         Err(format!("this is not done yet. It is tried again, but a restart of Atelier would lose it. {}", open.tick.health.join(" ")).trim().to_owned())
+    }
+
+    /// One act for many todos: what is allowed is kept in one write, or
+    /// nothing is. The others are named, with the reason.
+    fn queue_many(&mut self, request: &str, key: &str, todos: &[String], act: &QueueAct, by: &Actor) -> Result<String, String> {
+        if todos.len() > QUEUE_MANY {
+            return Err(format!("these are {} todos, and one request takes at most {QUEUE_MANY}. Nothing was changed.", todos.len()));
+        }
+        let (now, state) = (now_ms(), self.runs(key)?.factory.state());
+        let mut refused: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+        let mut items = Vec::new();
+        for id in todos.iter().collect::<BTreeSet<_>>() {
+            let may = state.items.get(id).ok_or_else(|| "not in the queue".to_owned()).and_then(|rec| queue::act(&mut rec.clone(), act, by, now));
+            match may {
+                Ok(()) => items.push(id.clone()),
+                Err(why) => refused.entry(why).or_default().push(id),
+            }
+        }
+        let no: Vec<String> = refused.iter().map(|(why, ids)| format!("Refused for {}, because {why}: {}.", ids.len(), ids.join(", "))).collect();
+        if items.is_empty() {
+            return Err(format!("Nothing was changed. {}", no.join(" ")).trim().to_owned());
+        }
+        let done = format!("Done for {} {}. {}", items.len(), if items.len() == 1 { "todo" } else { "todos" }, no.join(" "));
+        self.give(request, key, by, Act::QueueMany { items, act: act.clone() }, done.trim().to_owned())
     }
 
     /// Ends the runs of a factory and starts none, also when its todos, its
@@ -848,6 +881,7 @@ fn factory_of(op: &Op) -> Option<&str> {
         | Op::Offer { factory, .. }
         | Op::Standing { factory, .. }
         | Op::Queue { factory, .. }
+        | Op::QueueMany { factory, .. }
         | Op::TakeOver { factory, .. } => Some(factory),
         Op::Connect { .. } | Op::Example { .. } => None,
     }
@@ -1174,6 +1208,48 @@ mod tests {
     }
 
     #[test]
+    fn many_todos_are_one_act_and_the_refused_ones_are_named() {
+        use canvas_model::works::keeper::queue::ItemRec;
+        let many = |todos: &[&str], act: QueueAct| Op::QueueMany { factory: "f".into(), todos: todos.iter().map(|t| (*t).to_owned()).collect(), act };
+        let hold = QueueAct::Hold { why: "look".into(), until_ms: None };
+        let one = |act: QueueAct| Op::Queue { factory: "f".into(), todo: "a".into(), act };
+        for via in [Via::Agent("s1".into()), Via::Terminal, Via::Network] {
+            for op in [one(hold.clone()), many(&["a"], hold.clone())] {
+                assert!(allowed(&op, &via).is_ok() && !op.decides(), "{op:?} {via:?}");
+            }
+            for act in [QueueAct::Release, QueueAct::First, QueueAct::Last, QueueAct::Aside { why: String::new() }, QueueAct::Exempt { on: true }] {
+                for op in [one(act.clone()), many(&["a"], act.clone())] {
+                    // The page asks `decides` to say so before a press.
+                    assert!(allowed(&op, &via).is_err() && op.decides(), "{op:?} {via:?}");
+                }
+            }
+        }
+        let desks = desks("host-many");
+        let mut host = host(&desks);
+        let key = connect(&mut host, &desks, "g1");
+        for n in 1..=2 {
+            let mut book = desks.desks["g1"].book.lock().unwrap();
+            let board = book.boards[0].id.clone();
+            book.apply(TodoOp::Add(Box::new(NewTodo { board, title: format!("Step {n}"), level: Some(Level::Request), ..NewTodo::default() })), &Actor::human(), &Ctx::at(1)).unwrap();
+        }
+        host.tick();
+        let send = |host: &mut Host, id: &str, todos: Vec<String>, act: QueueAct| host.op(id, &Op::QueueMany { factory: key.clone(), todos, act }, &Via::Window, &Actor::human(), "c1");
+        let known: Vec<String> = host.views()[0].facts.as_ref().unwrap().items.iter().map(|item| item.id.clone()).collect();
+        assert!(!known.is_empty(), "the test needs a todo");
+        let reply = send(&mut host, "m1", [known.clone(), vec!["PNT-999".into()]].concat(), hold.clone());
+        assert!(reply.ok && reply.message.contains("Refused for 1, because not in the queue: PNT-999."), "{reply:?}");
+        let rec = |host: &Host| -> ItemRec { host.views()[0].keeper.as_ref().unwrap().items[&known[0]].clone() };
+        assert!(rec(&host).hold.is_some());
+        let reply = send(&mut host, "m2", vec!["PNT-999".into()], QueueAct::Release);
+        assert!(!reply.ok && reply.message.starts_with("Nothing was changed."), "{reply:?}");
+        let reply = send(&mut host, "m3", vec!["x".into(); QUEUE_MANY + 1], QueueAct::Release);
+        assert!(!reply.ok && reply.message.contains("at most 500"), "{reply:?}");
+        assert!(rec(&host).hold.is_some());
+        assert!(send(&mut host, "m4", known.clone(), QueueAct::Release).ok);
+        assert!(rec(&host).hold.is_none());
+    }
+
+    #[test]
     fn only_a_known_person_goes_on_after_a_stop() {
         let desks = desks("host-network");
         let mut host = host(&desks);
@@ -1327,7 +1403,12 @@ mod tests {
         // But it has asks.
         let ask = json!({ "op": "new", "ask": { "kind": "decide", "title": "Red or blue?" } });
         assert!(host.ask(&ask, &Actor::agent("s1", "One"), "c1", "g1").ok);
-        assert!(host.ask(&json!({ "op": "list" }), &Actor::human(), "c1", "g1").message.contains("Red or blue?"));
+        let listed = host.ask(&json!({ "op": "list" }), &Actor::human(), "c1", "g1");
+        assert!(listed.message.contains("Red or blue?"));
+        // `atelier ask list` and `ask show` read exactly this.
+        let open: Vec<Ask> = crate::asks_cli::read(listed.data).unwrap();
+        let one: Ask = crate::asks_cli::read(host.ask(&json!({ "op": "show", "id": open[0].id }), &Actor::human(), "c1", "g1").data).unwrap();
+        assert_eq!((open.len(), one.new.title.as_str()), (1, "Red or blue?"));
     }
 
     #[test]

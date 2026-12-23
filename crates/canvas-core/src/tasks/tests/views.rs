@@ -238,6 +238,57 @@ fn intake_answers_a_proposal_in_four_ways() {
 }
 
 #[test]
+fn one_question_answers_the_proposals_of_the_list() {
+    let mut book = people_book(); // one proposal, "Idea" of Listener
+    let night = Actor::agent("s8", "Night shift");
+    for n in 1..=29 {
+        let why = Some("The owner said it".into());
+        book.apply(TodoOp::Add(Box::new(NewTodo { board: "Board".into(), title: format!("Note {n}"), level: Some(Level::Request), propose: true, why, ..Default::default() })), &night, &Ctx::at(2_000)).unwrap();
+    }
+    let titles = |app: &App, status: Status| super::book(app).unwrap().todos.iter().filter(|t| t.status == status && t.created_by.is_agent() && t.title != "R2").count();
+    for (letter, accept, word) in [('t', true, "Accept"), ('x', false, "Decline")] {
+        let mut rig = with_book(book.clone());
+        run(&mut rig.app, Action::Show(View::Intake));
+        assert!(text(&render(&mut rig.app, W, 50)).contains("Accept these 30… (T)"));
+        // The filter knows who wrote them down: the idea of the other session stays out.
+        rig.app.tasks.filter = crate::dialogs::TextInput::new("night");
+        let shown = text(&render(&mut rig.app, W, 50));
+        assert!(shown.contains("Accept these 29… (T)") && shown.contains("Decline these 29… (X)") && !shown.contains("Idea"), "{shown}");
+        press(&mut rig.app, letter);
+        let shown = text(&render(&mut rig.app, W, 50));
+        for part in [format!("{word} 29 proposals?").as_str(), "Note 1", "Note 2", "Note 3", "and 26 more", "“night”"] {
+            assert!(shown.contains(part), "{part} in\n{shown}");
+        }
+        // Cancel is chosen.
+        key(&mut rig.app, KeyCode::Enter);
+        assert!(rig.app.modals.is_empty() && sent_ops(&rig).is_empty());
+        press(&mut rig.app, letter);
+        key(&mut rig.app, KeyCode::Left);
+        key(&mut rig.app, KeyCode::Enter);
+        let sent = sent_ops(&rig);
+        assert!(matches!(&sent[..], [TodoOp::DecideMany { ids, accept: yes }] if ids.len() == 29 && *yes == accept), "{sent:?}");
+        assert_eq!((titles(&rig.app, if accept { Status::Backlog } else { Status::Canceled }), titles(&rig.app, Status::Proposed)), (29, 1));
+        press(&mut rig.app, letter);
+        assert!(rig.app.modals.is_empty(), "nothing of the filter is left");
+    }
+}
+
+#[test]
+fn what_a_command_wrote_is_accepted_from_its_details() {
+    let mut book = people_book();
+    let id = book.todos.iter().find(|t| t.title == "R3").unwrap().id.clone();
+    let mut rig = with_book(book.clone());
+    run(&mut rig.app, Action::Select(id.clone()));
+    assert!(!detail_text(&mut rig).contains("Accept as mine"));
+    book.todos.iter_mut().find(|t| t.id == id).unwrap().by_command = true;
+    let mut rig = with_book(book);
+    run(&mut rig.app, Action::Select(id.clone()));
+    assert!(detail_text(&mut rig).contains("Accept as mine"));
+    run(&mut rig.app, Action::Op(Box::new(TodoOp::Accept { id: id.clone(), status: None })));
+    assert!(!todo(&rig.app, &id).by_command && !detail_text(&mut rig).contains("Accept as mine"));
+}
+
+#[test]
 fn an_old_books_steps_are_lifted_from_one_list() {
     let mut book = people_book();
     book.migration = Some(Migration { ms: 1, ..Default::default() });
@@ -308,6 +359,105 @@ fn a_source_is_connected_checked_and_changed_from_its_buttons() {
     key(&mut rig.app, KeyCode::Left);
     key(&mut rig.app, KeyCode::Enter);
     assert_eq!(sent_sources(&rig)[0].1, SourceOp::SetWriteBack { source: id(), on: true });
+}
+
+/// A service whose chats have this file behind them.
+struct ThisChat(canvas_model::works::ChatView);
+
+impl crate::rpc::Backend for ThisChat {
+    fn call(&self, request: crate::rpc::Request) -> anyhow::Result<crate::rpc::Response> {
+        match request {
+            crate::rpc::Request::SourceChat { .. } => Ok(crate::rpc::Response::SourceChat(Some(Box::new(self.0.clone())))),
+            other => Err(anyhow::anyhow!("no {}", other.name())),
+        }
+    }
+}
+
+#[test]
+fn a_chat_is_connected_named_tested_and_disconnected() {
+    use canvas_model::works::{ChatOwner, ChatView};
+    let mut rig = with_book(people_book());
+    rig.app.bus.sources = Some(vec![]);
+    run(&mut rig.app, Action::Show(View::Sources));
+    press(&mut rig.app, 'h');
+    key(&mut rig.app, KeyCode::Enter);
+    assert!(!rig.app.modals.is_empty() && sent_sources(&rig).is_empty(), "it needs a name");
+    typed(&mut rig.app, "Team chat");
+    key(&mut rig.app, KeyCode::Enter);
+    let board = book(&rig.app).unwrap().boards[0].id.clone();
+    assert_eq!(sent_sources(&rig)[0].1, SourceOp::Connect { kind: "chat".into(), name: "Team chat".into(), target: String::new(), board: board.clone() });
+
+    // It is there: its dialog opens by itself, once.
+    let owner = |account: &str, at_once: bool, counts: bool| ChatOwner { account: account.into(), at_once, counts, counts_at_once: counts && at_once };
+    let view = ChatView { group: "g1".into(), factory: "Paint".into(), path: "factory.yaml".into(), seen: "ab".into(), owners: vec![owner("42", true, true), owner("7", false, false)], waits: true, ..Default::default() };
+    rig.app.backend = std::sync::Arc::new(ThisChat(view.clone()));
+    let config = canvas_model::works::SourceConfig { id: "t".into(), kind: "chat".into(), name: "Team chat".into(), board, ..Default::default() };
+    let snapshot = canvas_model::bus::Snapshot { todos: rig.app.bus.todos.clone(), sources: Some(vec![SourceSummary { id: "t".into(), name: "Team chat".into(), kind: "chat".into(), state: SourceState::Ok, chat: true, config, ..Default::default() }]), ..Default::default() };
+    for _ in 0..2 {
+        rig.app.on_bus(&serde_json::to_string(&snapshot).unwrap());
+    }
+    assert_eq!(rig.app.modals.len(), 1);
+    receive_one(&mut rig);
+    let shown = text(&render(&mut rig.app, W, 40));
+    for part in ["connected · no message came yet", "factory Paint", "atelier intake add --source \"Team chat\"", "[x] accept at once", "✓ counts", "[ ] accept at once", "◆ after your approval", "agents can start", "Approve…", "Test message"] {
+        assert!(shown.contains(part), "{part} in\n{shown}");
+    }
+
+    // A name is no account; then the third row, with its mark.
+    for _ in 0..4 {
+        key(&mut rig.app, KeyCode::Tab);
+    }
+    typed(&mut rig.app, "Ana Silva");
+    key(&mut rig.app, KeyCode::Enter);
+    assert!(sent_sources(&rig).is_empty() && text(&render(&mut rig.app, W, 40)).contains("not the name that it shows"));
+    for _ in 0..9 {
+        key(&mut rig.app, KeyCode::Backspace);
+    }
+    typed(&mut rig.app, "99");
+    key(&mut rig.app, KeyCode::Tab);
+    press(&mut rig.app, ' ');
+    assert!(text(&render(&mut rig.app, W, 40)).contains("○ not saved"));
+    key(&mut rig.app, KeyCode::Enter);
+    let sent = sent_sources(&rig);
+    let plain = |account: &str, at_once: bool| owner(account, at_once, false);
+    assert_eq!(sent[0].1, SourceOp::SetOwners { source: "t".into(), seen: "ab".into(), owners: vec![plain("42", true), plain("7", false), plain("99", true)] });
+    let answer = |request: &str, ok: bool, message: &str| serde_json::json!({ "kind": "answer", "request": request, "ok": ok, "message": message }).to_string();
+    // Refused: what was typed stays, with why. Then it is written.
+    answered(&mut rig.app, &answer(&sent[0].0, false, "The file changed"));
+    let shown = text(&render(&mut rig.app, W, 40));
+    assert!(shown.contains("The file changed") && shown.contains("99"), "{shown}");
+    key(&mut rig.app, KeyCode::Enter);
+    let sent = sent_sources(&rig);
+    let new = ChatView { seen: "cd".into(), owners: [view.owners.clone(), vec![owner("99", true, false)]].concat(), ..view };
+    rig.app.backend = std::sync::Arc::new(ThisChat(new));
+    answered(&mut rig.app, &answer(&sent[0].0, true, "written"));
+    receive_one(&mut rig);
+    let shown = text(&render(&mut rig.app, W, 40));
+    assert_eq!((shown.matches("◆ after your approval").count(), shown.contains("not saved")), (2, false), "{shown}");
+
+    // Disconnect asks first, and Keep it is chosen.
+    key(&mut rig.app, KeyCode::Esc);
+    run(&mut rig.app, Action::RemoveSource("t".into()));
+    assert!(text(&render(&mut rig.app, W, 40)).contains("leave the factory's file"));
+    key(&mut rig.app, KeyCode::Enter);
+    assert!(sent_sources(&rig).is_empty() && rig.app.modals.is_empty());
+}
+
+#[test]
+fn a_chat_of_no_factory_names_no_account() {
+    let mut rig = with_book(people_book());
+    rig.app.bus.sources = Some(vec![SourceSummary { id: "t".into(), name: "Team chat".into(), state: SourceState::Ok, chat: true, last_ms: Some(1), ..Default::default() }]);
+    rig.app.backend = std::sync::Arc::new(ThisChat(Default::default()));
+    run(&mut rig.app, Action::Chat("t".into()));
+    receive_one(&mut rig);
+    let shown = text(&render(&mut rig.app, W, 40));
+    assert!(shown.contains("belongs to no factory") && shown.contains("last message") && !shown.contains("Save accounts"), "{shown}");
+    // The first button is the test.
+    key(&mut rig.app, KeyCode::Enter);
+    assert_eq!(sent_sources(&rig)[0].1, SourceOp::TestMessage { source: "t".into() });
+    // Small windows keep the buttons.
+    let shown = text(&render(&mut rig.app, 80, 20));
+    assert!(shown.contains("Test message") && shown.contains("Close"), "{shown}");
 }
 
 /// A service that has these tickets.

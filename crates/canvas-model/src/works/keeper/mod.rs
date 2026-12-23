@@ -23,6 +23,7 @@ pub mod lanes;
 pub mod live;
 pub mod loops;
 pub mod mix;
+pub mod owners;
 pub mod planner;
 pub mod queue;
 pub mod record;

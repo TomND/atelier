@@ -1999,6 +1999,85 @@ fn a_run_whose_number_was_only_kept_for_an_approval_is_not_started_again() {
 }
 
 #[test]
+fn a_kept_number_that_a_lost_state_used_for_nothing_is_not_used_again() {
+    let mut s = sim().no_planner().stage("build", 1).step("A").approve(push("origin", "main"));
+    s.state.items.entry("A".into()).or_default().hint.action = Some(push("origin", "main"));
+    let mut kept = None;
+    for _ in 0..10 {
+        s.tick();
+        kept = s.state.items["A"].logged.as_ref().map(|(_, run, _)| run.clone());
+        if kept.is_some() {
+            break;
+        }
+        s.effect_done();
+    }
+    // The lost state started it, and it never came: its folder says so.
+    let id = kept.expect("its use is written first");
+    s.facts.runs.insert(id.clone(), RunFact::Void);
+    s.auto = true;
+    s.wait(MIN);
+    assert_eq!(s.active().len(), 1, "{:?}", s.asks());
+    assert!(KeeperState::run_number(&s.active()[0]) > KeeperState::run_number(&id), "{:?}", s.active());
+}
+
+#[test]
+fn a_run_of_an_approval_hears_of_the_one_before_it_whatever_a_person_said() {
+    let mut s = sim().no_planner().stage("build", 1).step("A").approve(push("origin", "main"));
+    s.auto = true;
+    s.state.items.entry("A".into()).or_default().hint.action = Some(push("origin", "main"));
+    s.wait(MIN);
+    let id = s.active()[0].clone();
+    s.end(&id, Outcome::Interrupted, None);
+    s.control(ControlAct::Pause);
+    s.wait(MIN);
+    assert_eq!(s.state.items["A"].ran.as_ref(), Some(&id));
+    // The words of the person are the reason now.
+    s.state.items.get_mut("A").unwrap().last = Some(Again::CheckFailed("a person says: hm".into()));
+    s.control(ControlAct::Resume);
+    s.wait(HOUR);
+    let next = s.state.runs.iter().find(|(run, _)| **run != id).expect("the approval is enough").1.clone();
+    let words = next.again.as_ref().unwrap().words();
+    assert!(words.contains("hm") && words.contains("look first"), "{words}");
+    // It never came: the next one, here or in another engine, hears it too.
+    let rec = &s.state.items["A"];
+    assert!(rec.ran.is_none() && super::record::HandItem::of("A", rec, &s.state.asked).ran);
+}
+
+#[test]
+fn a_check_does_not_hide_that_a_run_can_be_lost() {
+    let mut s = sim().no_planner().stage("build", 1).check("check", "build").stage("ship", 1).step("A");
+    s.wait(MIN);
+    s.state.items.get_mut("A").unwrap().ran = Some(super::starts::SOME_RUN.into());
+    s.play(Outcome::Good);
+    s.wait(MIN);
+    let id = s.active()[0].clone();
+    assert_eq!(s.state.runs[&id].role, Role::Checker);
+    // Only now it is known that the step acts outside.
+    s.state.items.get_mut("A").unwrap().hint.action = Some(push("origin", "main"));
+    s.end(&id, Outcome::Good, Some(good()));
+    let mut s = s.approve(push("origin", "main"));
+    s.auto = true;
+    s.wait(MIN);
+    assert_eq!((s.asks(), s.active().len()), (vec!["Run this again? A".to_owned()], 0));
+}
+
+#[test]
+fn a_question_for_another_reason_names_the_run_before_it_too() {
+    let mut s = sim().no_planner().stage("build", 1).stage("ship", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.action = Some(push("origin", "main"));
+    s.item("A").lane = Some(Lane::Ask);
+    s.wait(MIN);
+    s.answer(Some(0), "");
+    let first = s.active()[0].clone();
+    let mut s = s.approve(push("origin", "main"));
+    s.auto = true;
+    s.end(&first, Outcome::Good, Some(good()));
+    s.wait(MIN);
+    assert_eq!(s.active().len(), 0, "its lane asks");
+    assert!(last_reason(&s).contains(&first) && last_reason(&s).contains("needs its own"), "{}", last_reason(&s));
+}
+
+#[test]
 fn a_yes_that_was_taken_back_during_the_loss_ends_the_run_that_came_back() {
     let (mut s, id, older) = lost_merge();
     let ask = s.facts.asks.list[0].id.clone();
@@ -2115,4 +2194,105 @@ fn one_press_for_many_is_one_answer() {
     s.answer(Some(1), "");
     judged_good(&mut s, "sing", 1, 1);
     assert!(s.asks().len() == 1 && s.asks()[0].contains("sing"), "{:?}", s.asks());
+}
+
+#[test]
+fn one_yes_starts_one_stage_and_the_next_one_asks() {
+    let mut s = sim().no_planner().stage("build", 1).stage("ship", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.publishes = true;
+    s.item("A").thing = thing("c1");
+    s.wait(MIN);
+    s.answer(Some(0), "");
+    let first = s.active()[0].clone();
+    s.end(&first, Outcome::Good, Some(merged()));
+    s.wait(MIN);
+    let ask = s.facts.asks.list.last().unwrap().new.clone();
+    assert_eq!((s.active().len(), questions(&s)), (0, 2), "{:?}", s.state.runs);
+    assert!(ask.reason.contains(&first) && ask.reason.contains("\"ship\" needs its own"), "{ask:?}");
+    let yes = ask.choices.iter().position(|choice| choice == "Start it").unwrap() as u8;
+    let (id, rev) = s.facts.asks.list.last().map(|ask| (ask.id.clone(), ask.rev)).unwrap();
+    s.facts.asks.answer(&id, rev, Some(yes), "", &Actor::human(), s.clock.wall_ms).unwrap();
+    s.wait(MIN);
+    let second = s.active()[0].clone();
+    assert_eq!((second != first, s.state.runs[&second].stage.as_str()), (true, "ship"));
+    s.end(&second, Outcome::Good, Some(merged()));
+    s.wait(MIN);
+    assert_eq!((s.has("A"), questions(&s)), (false, 2), "{:?}", s.asks());
+    // Work that acts on nothing outside goes through all its stages.
+    let mut s = sim().no_planner().stage("build", 1).stage("ship", 1).step("A");
+    s.wait(MIN);
+    s.play(Outcome::Good);
+    s.wait(MIN);
+    assert_eq!((s.active().len(), questions(&s)), (1, 0));
+}
+
+#[test]
+fn a_yes_that_started_nothing_is_not_for_what_becomes_known_later() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.publishes = true;
+    s.wait(MIN);
+    s.answer(Some(0), "");
+    let id = s.active()[0].clone();
+    s.control(ControlAct::Pause);
+    s.facts.runs.insert(id.clone(), RunFact::Void);
+    s.wait(MIN);
+    assert!(s.active().is_empty() && s.state.items["A"].yes.is_some(), "it did not start");
+    s.item("A").thing = thing("c1");
+    s.wait(MIN);
+    s.control(ControlAct::Resume);
+    s.wait(MIN);
+    assert_eq!((s.active().len(), questions(&s)), (0, 2), "{:?}", s.asks());
+}
+
+#[test]
+fn what_a_person_judged_is_not_asked_about_at_each_later_end() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.wait(MIN);
+    let id = s.active()[0].clone();
+    s.facts.seen.insert(id.clone(), Seen { changed_rules: true, ..Seen::default() });
+    s.end(&id, Outcome::Good, Some(good()));
+    s.wait(MIN);
+    assert!(last_reason(&s).contains("it changes the rules"), "{}", last_reason(&s));
+    s.answer(Some(1), "do it better");
+    s.wait(MIN);
+    let next = s.active()[0].clone();
+    s.end(&next, Outcome::Good, Some(good()));
+    s.wait(MIN);
+    assert_eq!(questions(&s), 1, "{:?}", s.asks());
+}
+
+#[test]
+fn a_changed_protected_file_is_named_however_the_step_ended() {
+    for word in [Word::Blocked, Word::Failed] {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        for _ in 0..200 {
+            if questions(&s) > 0 {
+                break;
+            }
+            if let Some(id) = s.active().first().cloned() {
+                s.facts.seen.insert(id.clone(), Seen { changed_rules: true, ..Seen::default() });
+                s.end(&id, Outcome::Good, Some(Report { result: word, line: "no".into(), ..Report::default() }));
+            }
+            s.wait(MIN);
+        }
+        let ask = s.facts.asks.list.last().unwrap().new.clone();
+        assert!(ask.reason.contains("it changes the rules") && ask.stakes.contains(&crate::works::Stake::Rules), "{word:?}: {ask:?}");
+    }
+}
+
+#[test]
+fn a_new_commit_takes_back_only_a_question_about_work_that_acts() {
+    for (acts, count) in [(false, 1), (true, 4)] {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        let hint = &mut s.state.items.entry("A".into()).or_default().hint;
+        (hint.large, hint.publishes) = (true, acts);
+        s.item("A").thing = thing("c0");
+        s.wait(MIN);
+        for commit in ["c1", "c2", "c3"] {
+            s.item("A").thing = thing(commit);
+            s.wait(MIN);
+        }
+        let open = s.facts.asks.list.iter().filter(|ask| super::asks::is_open(ask)).count();
+        assert_eq!((questions(&s), open), (count, 1), "{acts}: {:?}", s.asks());
+    }
 }
