@@ -6,7 +6,7 @@
 //! It says "all stopped" only when it knows that. For all others it names the
 //! run, the reason and each process that lives, so that a person can act.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -218,14 +218,15 @@ fn open(dir: &Path, why: &str) -> String {
 /// hangs does not keep the others alive. Gives what cannot be listed.
 fn pass(home: &Path, factory: Option<&str>, runs: &mut BTreeMap<PathBuf, Result<Standing, String>>) -> Vec<String> {
     let mut unread = Vec::new();
-    let mut found = Vec::new();
+    let (mut found, mut works) = (Vec::new(), BTreeSet::new());
     match folders(home, factory) {
         Ok(folders) => {
             for dir in folders {
-                match spawn::all(&dir) {
-                    Ok(all) => found.extend(all),
-                    Err(e) => unread.push(format!("The runs in {} cannot be listed: {e}", dir.display())),
-                }
+                // Those that work are not among those that only the look finds.
+                works.extend(spawn::recorded(&dir).unwrap_or_default());
+                let (all, fault) = spawn::listed(&dir);
+                found.extend(all);
+                unread.extend(fault.map(|e| format!("The runs in {} cannot be listed: {e}", dir.display())));
             }
         }
         Err(e) => unread.push(format!("The factories in {} cannot be listed: {e}", super::root(home).display())),
@@ -234,10 +235,9 @@ fn pass(home: &Path, factory: Option<&str>, runs: &mut BTreeMap<PathBuf, Result<
     found.sort();
     found.dedup();
     found.retain(|dir| !matches!(runs.get(dir), Some(Ok(_))));
-    // The newest first: they work.
-    found.sort_by_key(|dir| std::cmp::Reverse((dir.as_os_str().len(), dir.clone())));
+    let (works, found): (Vec<PathBuf>, Vec<PathBuf>) = found.into_iter().partition(|dir| works.contains(dir));
     let over = |dir: &Path| matches!(spawn::standing(dir), Ok(Standing::Over)).then_some(Ok(Standing::Over));
-    for (dir, end) in each(&found, over, stop) {
+    for (dir, end) in each(&works, &found, over, stop) {
         let worked = matches!(runs.get(&dir), Some(Err(_)));
         // One that was open before did work, also when it has ended by itself now.
         runs.insert(dir, end.map(|standing| if worked { Standing::Works } else { standing }));
@@ -249,14 +249,22 @@ fn pass(home: &Path, factory: Option<&str>, runs: &mut BTreeMap<PathBuf, Result<
 /// over, and no system gives a program so many threads.
 const LOOKS: usize = 16;
 
-/// What `over` says of each, or else `stop`, which has a thread of its own. A
-/// panic, or no thread, leaves none out and stops no other.
-fn each<T: Send>(dirs: &[PathBuf], over: impl Fn(&Path) -> Option<Result<T, String>> + Sync, stop: impl Fn(&Path) -> Result<T, String> + Sync) -> Vec<(PathBuf, Result<T, String>)> {
+/// `stop` of all that work, at once and without a look. Of the others what
+/// `over` says, or else `stop`. Each `stop` has a thread of its own. A panic, or
+/// no thread, leaves none out and stops no other.
+fn each<T: Send>(works: &[PathBuf], dirs: &[PathBuf], over: impl Fn(&Path) -> Option<Result<T, String>> + Sync, stop: impl Fn(&Path) -> Result<T, String> + Sync) -> Vec<(PathBuf, Result<T, String>)> {
     let (next, ends) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
     let done = |dir: &Path, end| ends.lock().unwrap_or_else(PoisonError::into_inner).push((dir.to_owned(), end));
     let end = |dir: &Path| done(dir, catch_unwind(AssertUnwindSafe(|| stop(dir))).unwrap_or_else(|_| Err("its stop failed".into())));
     std::thread::scope(|scope| {
         let (over, end, done, next) = (&over, &end, &done, &next);
+        let mut late = Vec::new();
+        for dir in works {
+            if std::thread::Builder::new().spawn_scoped(scope, move || end(dir)).is_err() {
+                late.push(dir);
+            }
+        }
+        late.into_iter().for_each(|dir| end(dir));
         let look = move || {
             while let Some(dir) = dirs.get(next.fetch_add(1, Ordering::Relaxed)) {
                 match catch_unwind(AssertUnwindSafe(|| over(dir))) {
@@ -475,7 +483,7 @@ mod tests {
             assert!(dir != Path::new("7"), "a stop that panics");
             Ok(1)
         };
-        let ends: BTreeMap<PathBuf, Result<i32, String>> = each(&dirs, over, stop).into_iter().collect();
+        let ends: BTreeMap<PathBuf, Result<i32, String>> = each(&[], &dirs, over, stop).into_iter().collect();
         assert_eq!(ends.len(), 200);
         assert!(most.load(Ordering::SeqCst) <= LOOKS);
         for (dir, end) in ends {
@@ -485,7 +493,50 @@ mod tests {
                 _ => assert_eq!(end, Ok(0)),
             }
         }
-        assert!(each(&[], over, stop).is_empty());
+        assert!(each(&[], &[], over, stop).is_empty());
+    }
+
+    #[test]
+    fn a_run_that_works_is_stopped_while_the_looks_at_the_others_hang() {
+        let paths = |n: std::ops::Range<u32>| n.map(|n| n.to_string().into()).collect::<Vec<PathBuf>>();
+        let (works, others) = (paths(0..30), paths(30..200));
+        let stopped = AtomicUsize::new(0);
+        // Each look waits for all of those that work.
+        let over = |_: &Path| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while stopped.load(Ordering::SeqCst) < 30 {
+                assert!(Instant::now() < end, "it was held up");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Some(Ok(0))
+        };
+        let stop = |_: &Path| {
+            stopped.fetch_add(1, Ordering::SeqCst);
+            Ok(1)
+        };
+        let ends = each(&works, &others, over, stop);
+        assert_eq!((ends.len(), ends.iter().filter(|(_, end)| *end == Ok(1)).count()), (200, 30));
+    }
+
+    /// What of the list can be read is stopped, and the rest is said.
+    #[cfg(unix)]
+    #[test]
+    fn a_list_that_cannot_be_read_whole_keeps_no_run_alive() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = Temp::new("stop-half-list");
+        let dir = run(&temp, "r1");
+        let live = super::super::dir(&temp, "paint-app-1").join("live");
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::set_permissions(&live, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&live).is_ok() {
+            println!("skipped: this user can read everything");
+            return;
+        }
+        let mut runs = BTreeMap::new();
+        let unread = pass(&temp, None, &mut runs);
+        std::fs::set_permissions(&live, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(unread.len() == 1 && unread[0].contains("cannot be listed"), "{unread:?}");
+        assert!(runs.contains_key(&dir), "it was tried");
     }
 
     /// `cargo test --release -p canvas-agents --lib -- --ignored --nocapture finished_runs_hold_up`

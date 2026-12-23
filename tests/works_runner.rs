@@ -636,6 +636,43 @@ fn an_emergency_stop_works_with_no_service() {
     assert!(t.lines("late.txt").is_empty());
 }
 
+/// `count` finished runs, 30 older ones that work, and one that cannot be read.
+fn stop_among(count: u64) {
+    let t = Sandbox::new();
+    let home = t.root.join("home");
+    let works: Vec<PathBuf> = (0..30).map(|n| t.prepare(json!({"append": t.file(&format!("agent{n}.txt")), "sleep_ms": 120_000}))).collect();
+    for n in 100..100 + count {
+        let dir = t.runs.join(format!("r{n}"));
+        spawn::prepare(&dir, &t.spec(&dir, json!({})), "").unwrap();
+        std::fs::write(dir.join("claim"), json!({"v": 1, "pid": 4_000_000, "identity": "gone", "at_ms": 1}).to_string()).unwrap();
+        std::fs::write(dir.join("result.json"), json!({"v": 1, "outcome": "good", "exit": 0}).to_string()).unwrap();
+    }
+    let broken = t.runs.join("r100").join("claim");
+    unreadable(&broken);
+    works.iter().for_each(|dir| t.start(dir));
+    let agents: Vec<Seen> = (0..30).map(|n| t.process(&format!("agent{n}.txt"))).collect();
+    let begin = Instant::now();
+    let stop = std::thread::spawn(move || (canvas_agents::works::stop::emergency(&home, None), begin.elapsed()));
+    let last = t.until("the end of all 30", || agents.iter().all(|agent| !agent.runs()).then(|| begin.elapsed()));
+    let (report, all) = stop.join().unwrap();
+    println!("30 runs that work are stopped after {} ms among {count} others; the report came after {} ms", last.as_millis(), all.as_millis());
+    std::fs::remove_dir(&broken).unwrap();
+    assert_eq!(report.stopped, 30, "{report}");
+    assert!(report.failed.len() == 1 && report.failed[0].contains("Run r100 of paint-app-1"), "{report}");
+}
+
+#[test]
+fn an_emergency_stop_ends_what_works_beside_a_folder_that_cannot_be_read() {
+    stop_among(100);
+}
+
+/// `cargo test --release --test works_runner -- --ignored --nocapture ten_thousand`
+#[test]
+#[ignore = "measures the time, and makes 40,000 files"]
+fn an_emergency_stop_among_ten_thousand_finished_runs() {
+    stop_among(10_000);
+}
+
 /// Only where this user can start a process that it cannot end (`sudo`
 /// without a password, as on GitHub).
 #[cfg(target_os = "linux")]
