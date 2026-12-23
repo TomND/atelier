@@ -39,7 +39,7 @@ const END_WAIT: Duration = Duration::from_secs(5);
 /// The start of the events that are requests to a factory.
 const REQUESTS: &str = "works.";
 /// Those a command can send; other `works.` events are news.
-const VERBS: [&str; 9] = ["status", "request", "pause", "resume", "stop", "hold", "standing", "export", "import"];
+const VERBS: [&str; 10] = ["status", "request", "pause", "resume", "stop", "hold", "standing", "export", "import", "metrics"];
 
 enum Job {
     /// From a window.
@@ -470,7 +470,7 @@ mod tests {
     #[test]
     fn a_request_is_told_from_news() {
         let event = |kind: &str| Event { kind: kind.into(), ..Event::default() };
-        assert!(["works.pause", "works.request", "canvas.ask"].iter().all(|kind| is_request(&event(kind))));
+        assert!(["works.pause", "works.request", "works.metrics", "canvas.ask"].iter().all(|kind| is_request(&event(kind))));
         assert!(["works.answer", "works.loop", "pr.merged", "works."].iter().all(|kind| !is_request(&event(kind))));
     }
 

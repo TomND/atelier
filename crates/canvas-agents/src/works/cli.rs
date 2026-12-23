@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::{helpers, secrets, stop};
 use crate::prs_cli;
 
-const USAGE: &str = "usage: atelier factory status (--format json) · factory request TEXT · factory pause | resume | stop (from a chat: pause | resume --source CHAT --account ID; else a window resumes) · factory hold TODO WHY (each with --factory NAME when there is more than one) · factory stop --emergency [FACTORY] · factory export FILE · factory replay FILE [PAIR_SECONDS] (--format json) · factory helper PID · factory secret set NAME (the value on standard input)";
+const USAGE: &str = "usage: atelier factory status (--format json) · factory metrics · factory request TEXT · factory pause | resume | stop (from a chat: pause | resume --source CHAT --account ID; else a window resumes) · factory hold TODO WHY (each with --factory NAME when there is more than one) · factory stop --emergency [FACTORY] · factory export FILE · factory replay FILE [PAIR_SECONDS] (--format json) · factory helper PID · factory secret set NAME (the value on standard input)";
 
 /// `chat`: the name of a chat and the id of an account there.
 pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String>, chat: (Option<String>, Option<String>), json: bool) -> Result<()> {
@@ -86,6 +86,12 @@ pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String
                 }
             }
             let answer = prs_cli::ask(home, &kind, data)?;
+            if kind == "works.metrics" {
+                let answer = answer.context("the service gave no answer")?;
+                anyhow::ensure!(answer.ok, "{}", answer.message);
+                print!("{}", answer.message);
+                return Ok(());
+            }
             if let Some(data) = answer.as_ref().filter(|answer| answer.ok && json).and_then(|answer| answer.data.as_ref()) {
                 println!("{}", serde_json::to_string_pretty(data)?);
                 return Ok(());
@@ -114,7 +120,7 @@ fn of(factory: Option<String>) -> String {
 /// The request to the service: its kind and its data.
 fn request(words: &[&str], factory: Option<String>) -> Option<(String, Value)> {
     let mut data = match words {
-        ["list" | "status" | "pause" | "resume" | "stop"] => json!({}),
+        ["list" | "status" | "metrics" | "pause" | "resume" | "stop"] => json!({}),
         ["request", text @ ..] if !text.is_empty() => json!({ "text": text.join(" ") }),
         ["hold", todo, why @ ..] if !why.is_empty() => json!({ "todo": todo, "why": why.join(" ") }),
         _ => return None,
@@ -152,6 +158,7 @@ mod tests {
         let (kind, data) = request(&["request", "Make", "it red"], Some("Paint app".into())).unwrap();
         assert_eq!((kind.as_str(), data["text"].as_str(), data["factory"].as_str()), ("works.request", Some("Make it red"), Some("Paint app")));
         assert_eq!((request(&["pause"], None).unwrap().0, request(&["list"], None).unwrap().0), ("works.pause".into(), "works.status".into()));
+        assert_eq!(request(&["metrics"], Some("work".into())), Some(("works.metrics".into(), json!({ "factory": "work" }))));
         for bad in [&["request"][..], &["hold", "PNT-1"], &["start"], &[]] {
             assert!(request(bad, None).is_none());
         }

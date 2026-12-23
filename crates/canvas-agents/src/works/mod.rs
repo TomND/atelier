@@ -14,13 +14,18 @@ pub mod fault;
 pub mod helpers;
 pub mod host;
 pub mod input;
+#[allow(dead_code)] // The factory thread does not call it yet.
+mod keepalive;
 pub mod lock;
 pub mod making;
 mod messages;
+pub mod metrics;
 pub mod outward;
 pub mod passed;
 pub mod person;
 pub mod record;
+pub mod repeat;
+pub mod retention;
 pub mod runner;
 pub mod secrets;
 pub mod small;

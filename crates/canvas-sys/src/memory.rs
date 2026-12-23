@@ -1,6 +1,44 @@
 //! Free memory of the computer, for the floors of a factory's guards, and how
 //! a program gives its own memory back.
 
+/// Total and idle processor ticks. Two readings give the load without a wait.
+pub fn cpu_ticks() -> Option<(u64, u64)> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetSystemTimes};
+        let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+        let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut idle, mut kernel, mut user) = (zero, zero, zero);
+        // SAFETY: three writable times. Kernel time includes idle time.
+        let ok = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+        (ok != 0).then(|| (ticks(kernel) + ticks(user), ticks(idle)))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let text = std::fs::read_to_string("/proc/stat").ok()?;
+        // Guest time is already in user time.
+        let ticks: Vec<u64> = text.lines().next()?.strip_prefix("cpu ")?.split_whitespace().take(8).map(str::parse).collect::<Result<_, _>>().ok()?;
+        Some((ticks.iter().sum(), ticks.get(3)? + ticks.get(4)?))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn mach_host_self() -> libc::mach_port_t;
+            fn host_statistics(host: libc::mach_port_t, flavor: i32, info: *mut i32, count: *mut u32) -> i32;
+        }
+        static HOST: std::sync::OnceLock<libc::mach_port_t> = std::sync::OnceLock::new();
+        // SAFETY: one port right; HOST_CPU_LOAD_INFO returns four counters.
+        let host = *HOST.get_or_init(|| unsafe { mach_host_self() });
+        let mut ticks = [0_u32; 4];
+        let mut count = 4;
+        // SAFETY: the buffer has room for count integers.
+        let ok = unsafe { host_statistics(host, 3, ticks.as_mut_ptr().cast(), &mut count) };
+        (ok == 0 && count == 4).then(|| (ticks.into_iter().map(u64::from).sum(), u64::from(ticks[2])))
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    None
+}
+
 /// Bytes of memory that programs can take now without paging others out.
 pub fn free() -> Option<u64> {
     os::free()

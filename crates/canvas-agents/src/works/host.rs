@@ -33,10 +33,6 @@ use super::{Registration, connected, dir, now_ms, root, set_connected, spawn};
 const MAX_ANSWERS: usize = 500;
 /// A factory that could not be opened is tried again after this time.
 const AGAIN_MS: u64 = 60_000;
-const CLEAN_UP_MS: u64 = 60 * 60_000;
-/// Folders of runs that ended are kept this long, and not more than these.
-const KEEP_RUNS_MS: u64 = 30 * 24 * 60 * 60_000;
-const KEEP: spawn::Keep = spawn::Keep { last: 20, runs: 500, bytes: 32 << 20 };
 /// It is no fault, so Health does not list it.
 const STARTS: &str = "It starts.";
 
@@ -116,7 +112,7 @@ struct Open {
     tick: Tick,
     /// Why the facts of the last tick could not be read.
     unread: String,
-    cleaned_ms: Option<u64>,
+    cleanup: super::retention::Schedule,
     /// The right to run it, until the last use of the rest.
     _lock: Engine,
 }
@@ -231,7 +227,7 @@ impl Host {
         })?;
         let (world, state) = World::open(&self.home, reg, &self.exe, self.service.outside(reg));
         let dir = dir(&self.home, &reg.key);
-        Ok(Box::new(Open { factory: Factory::open(&dir, state, &lock.owner.id, world), status: StatusFile::new(&dir), tick: Tick::default(), unread: String::new(), cleaned_ms: None, _lock: lock }))
+        Ok(Box::new(Open { factory: Factory::open(&dir, state, &lock.owner.id, world), status: StatusFile::new(&dir), tick: Tick::default(), unread: String::new(), cleanup: Default::default(), _lock: lock }))
     }
 
     pub fn tick(&mut self) {
@@ -544,8 +540,8 @@ impl Host {
 
     /// A command or a session (`works.<verb>`). `group`: of the session.
     pub fn request(&mut self, verb: &str, data: &Value, via: &Via, by: &Actor, canvas: &str, group: &str) -> Reply {
-        if verb == "status" {
-            return self.status(data);
+        if matches!(verb, "status" | "metrics") {
+            return self.status(data, verb == "metrics");
         }
         let key = match self.named(data, canvas, group) {
             Ok(key) => key,
@@ -689,12 +685,16 @@ impl Host {
         }
     }
 
-    fn status(&self, data: &Value) -> Reply {
+    fn status(&self, data: &Value, metrics: bool) -> Reply {
         if let Some((why, _)) = &self.unlisted {
             return no(why.clone());
         }
         let wanted = data["factory"].as_str().unwrap_or_default().trim();
         let views: Vec<View> = self.views().into_iter().filter(|view| wanted.is_empty() || view.reg.key == wanted || view.reg.name.eq_ignore_ascii_case(wanted)).collect();
+        if metrics {
+            let message = super::metrics::of_views(&views);
+            return Reply { ok: true, message, data: None };
+        }
         let approvals: Vec<FileApproval> = views.iter().map(|view| approval_of(&self.home, &view.reg)).collect();
         let lines: Vec<String> = views.iter().zip(&approvals).map(|(view, file)| [vec![format!("{} ({}): {}", view.reg.name, view.reg.key, super::input::summary(view))], file.words(&view.clock).map(|line| format!("  {line}")).into_iter().collect(), view.health.iter().map(|line| format!("  {line}")).collect()].concat().join("\n")).collect();
         let data = views.iter().zip(&approvals).map(|(view, file)| json!({ "key": view.reg.key, "name": view.reg.name, "state": view.state, "summary": view.summary, "health": view.health, "approval": file.state, "changed_ms": file.changed_ms, "approved_ms": file.approved_ms })).collect();
@@ -712,16 +712,16 @@ impl Host {
         let of = |(reg, one): &(Registration, One)| match one {
             One::Runs(open) => {
                 let (state, summary) = words(open.factory.state(), &open.tick);
-                View { reg: reg.clone(), state, summary, health: health(open), keeper: Some(Arc::new(open.factory.state().clone())), facts: open.factory.facts(), unread: open.unread.clone(), findings: open.factory.hands().findings(), asks: open.factory.hands().asks(), to_approve: open.factory.hands().difference(), clock, watched: None, file: None }
+                View { reg: reg.clone(), state, summary, health: health(open), keeper: Some(Arc::new(open.factory.state().clone())), facts: open.factory.facts(), unread: open.unread.clone(), findings: open.factory.hands().findings(), asks: open.factory.hands().asks(), to_approve: open.factory.hands().difference(), clock, watched: None, file: None, machine: open.factory.hands().machine() }
             }
             One::Watches(watching) => {
                 let seen = watched::view(watching.last.as_deref(), watching.problem.as_deref(), clock.wall_ms);
                 let mut health = watching.world.health();
                 // Without a last good one it is the summary.
                 health.extend(watching.problem.clone().filter(|_| watching.last.is_some()));
-                View { reg: reg.clone(), state: seen.state, summary: seen.headline, health, keeper: None, facts: None, unread: String::new(), findings: watching.world.findings(), asks: watching.world.asks(), to_approve: watching.world.difference(), clock, watched: watching.last.clone(), file: watching.file.clone() }
+                View { reg: reg.clone(), state: seen.state, summary: seen.headline, health, keeper: None, facts: None, unread: String::new(), findings: watching.world.findings(), asks: watching.world.asks(), to_approve: watching.world.difference(), clock, watched: watching.last.clone(), file: watching.file.clone(), machine: Default::default() }
             }
-            One::Held { why, .. } => View { reg: reg.clone(), state: RunState::Failed, summary: why.clone(), health: Some(why.clone()).filter(|why| why != STARTS).into_iter().collect(), keeper: None, facts: None, unread: why.clone(), findings: Vec::new(), asks: Err(why.clone()), to_approve: None, clock, watched: None, file: None },
+            One::Held { why, .. } => View { reg: reg.clone(), state: RunState::Failed, summary: why.clone(), health: Some(why.clone()).filter(|why| why != STARTS).into_iter().collect(), keeper: None, facts: None, unread: why.clone(), findings: Vec::new(), asks: Err(why.clone()), to_approve: None, clock, watched: None, file: None, machine: Default::default() },
         };
         let mut views: Vec<View> = self.factories.values().map(of).collect();
         if !self.watch.is_empty() {
@@ -765,6 +765,7 @@ pub struct View {
     /// file (names, controls, tiles), which is there from the first look.
     pub watched: Option<Arc<WatchedStatus>>,
     pub file: Option<Arc<EngineFile>>,
+    pub machine: canvas_model::works::MachineView,
 }
 
 impl View {
@@ -888,19 +889,15 @@ fn approval(home: &Path, key: &str) -> Result<Option<Approval>, String> {
     super::world::trust(&dir(home, key)).0.get()
 }
 
-/// The runs whose folders stay: each one that the state names (that of a step
-/// that is open or waits for the person, one that failed, an effect or an
-/// alert), an open question, an open todo, or a line of Health. `None`: all.
+/// Open work, questions and alerts can still need a run's proof. `None`: keep all.
 fn named_runs(state: &KeeperState, asks: &[Ask], items: &[WorkItem], lines: &[String]) -> Option<BTreeSet<String>> {
     let open: Vec<&Ask> = asks.iter().filter(|ask| is_open(ask)).collect();
-    let text = [serde_json::to_string(state).ok()?, serde_json::to_string(&open).ok()?, serde_json::to_string(items).ok()?, lines.join("\n")].join("\n");
+    // The end itself is not a reference to the proof.
+    let mut state = state.clone();
+    state.runs.retain(|_, run| run.active());
+    let text = [serde_json::to_string(&state).ok()?, serde_json::to_string(&open).ok()?, serde_json::to_string(items).ok()?, lines.join("\n")].join("\n");
     let run = |word: &&str| word.strip_prefix('r').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
     Some(text.split(|c: char| !c.is_ascii_alphanumeric()).filter(run).map(str::to_owned).collect())
-}
-
-/// Whether this state gave the run its number, and has it as ended.
-fn knows_the_end(state: &KeeperState, run: &str) -> bool {
-    run_number(run) < state.next_run && !state.runs.get(run).is_some_and(RunRec::active)
 }
 
 fn step(reg: &Registration, open: &mut Open, clock: &Clock) {
@@ -920,26 +917,22 @@ fn step(reg: &Registration, open: &mut Open, clock: &Clock) {
     if let Err(e) = open.status.write(&WatchedStatus { state: word, summary, ..WatchedStatus::default() }, clock.wall_ms) {
         open.tick.health.push(format!("The status file cannot be written: {e}"));
     }
-    if open.cleaned_ms.is_none_or(|at| clock.mono_ms.saturating_sub(at) >= CLEAN_UP_MS) && open.factory.knows_its_runs() {
-        open.cleaned_ms = Some(clock.mono_ms);
-        let (dir, before) = (open.factory.hands().dir().to_owned(), clock.wall_ms.saturating_sub(KEEP_RUNS_MS));
+    if open.cleanup.due(clock) && open.factory.knows_its_runs() && open.unread.is_empty() {
+        let (dir, now_ms) = (open.factory.hands().dir().to_owned(), clock.wall_ms);
         let state = open.factory.state();
-        let items = open.factory.facts().map(|facts| facts.items.clone()).unwrap_or_default();
+        let Some(facts) = open.factory.facts() else { return };
+        let keep = facts.file.more.keep;
         // Without the questions nobody knows what a person still has to see.
         let Ok(asks) = open.factory.hands().asks() else { return };
-        let named = named_runs(state, &asks, &items, &[open.factory.stray_ids(), open.tick.health.join("\n"), open.unread.clone()]);
+        let Ok(proofs) = open.factory.hands().open_proofs() else { return };
+        let Some(named) = named_runs(state, &asks, &facts.items, &[open.factory.stray_ids(), open.tick.health.join("\n"), proofs]) else { return };
         // The state is on the disk: what these changed is counted.
         let active: BTreeSet<String> = state.runs.iter().filter(|(_, run)| run.active()).map(|(id, _)| id.clone()).collect();
         let key = reg.key.clone();
         let work = move || {
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 super::world::drop_looks(&dir, &active);
-                // Both states on the disk must know the end of a run: the one before the last can be used, too.
-                let old = match store::load::<KeeperState>(&store::previous(&dir.join("state.json")), STATE_VERSION) {
-                    Loaded::Good(old) => old,
-                    _ => return Ok(Vec::new()),
-                };
-                spawn::clean_up(&dir, before, KEEP, &|run| !knows_the_end(&old, run) || named.as_ref().is_none_or(|named| named.contains(run)))
+                super::retention::clean(&dir, &keep, &named, now_ms)
             }));
         };
         if let Err(e) = std::thread::Builder::new().name("works-clean".into()).spawn(work) {
@@ -1117,29 +1110,13 @@ mod tests {
         let items = [WorkItem { id: "PNT-2".into(), made_by: "r5:steps#1".into(), ..WorkItem::default() }];
         let named = named_runs(&state, &asks, &items, &[" \"r6\"".into(), "The run r7 cannot be read.".into()]).unwrap();
         assert_eq!(named.iter().map(String::as_str).collect::<Vec<_>>(), ["r1", "r2", "r3", "r5", "r6", "r7"], "an answered question needs nothing");
-        // Far beyond each limit, only the others go.
-        let home = Temp::new("named-runs");
-        let factory = home.join("works").join("paint-app-1");
-        for n in 1..=9 {
-            spawn::prepare(&factory.join("runs").join(format!("r{n}")), &spawn::RunSpec::default(), "").unwrap();
-        }
-        spawn::clean_up(&factory, u64::MAX, spawn::Keep { last: 0, runs: 0, bytes: 0 }, &|run| named.contains(run)).unwrap();
-        let left: Vec<String> = spawn::all(&factory).unwrap().iter().map(|dir| dir.file_name().unwrap().to_string_lossy().into_owned()).collect();
-        assert_eq!(left, ["r1", "r2", "r3", "r5", "r6", "r7"]);
     }
 
     #[test]
-    fn a_run_stays_until_the_state_before_the_last_one_knows_its_end() {
-        let run = |phase: Phase| RunRec { phase, ..RunRec::default() };
-        let runs = [("r7".to_owned(), run(Phase::Running)), ("r8".to_owned(), run(Phase::Ended(Outcome::Good)))].into();
-        let state = KeeperState { next_run: 9, runs, ..KeeperState::default() };
-        let known: Vec<&str> = ["r6", "r7", "r8", "r9", "r10"].into_iter().filter(|id| knows_the_end(&state, id)).collect();
-        assert_eq!(known, ["r6", "r8"]);
-        // A run that a lost state had: the state that goes on is past its
-        // number, and names it at the step, so its folder stays.
+    fn the_folder_of_a_run_that_a_lost_state_had_stays_while_its_step_names_it() {
         let rec = canvas_model::works::keeper::queue::ItemRec { ran: Some("r6".into()), ..Default::default() };
-        let state = KeeperState { items: [("A".to_owned(), rec)].into(), ..state };
-        assert!(knows_the_end(&state, "r6") && named_runs(&state, &[], &[], &[]).unwrap().contains("r6"));
+        let state = KeeperState { items: [("A".to_owned(), rec)].into(), ..KeeperState::default() };
+        assert!(named_runs(&state, &[], &[], &[]).unwrap().contains("r6"));
     }
 
     #[test]
@@ -1278,6 +1255,18 @@ mod tests {
     }
 
     #[test]
+    fn metrics_read_only_the_selected_factory() {
+        let desks = desks("host-metrics");
+        let mut host = host(&desks);
+        let key = connect(&mut host, &desks, "g1");
+        let before = host.all();
+        let reply = host.request("metrics", &json!({ "factory": key }), &Via::Terminal, &Actor::human(), "", "");
+        assert!(reply.ok && reply.message.contains("# TYPE atelier_factory_runs_active gauge"));
+        assert!(!reply.message.contains(&key) && before.same(&host.all()));
+        assert!(host.status(&json!({ "factory": "absent" }), true).message.is_empty());
+    }
+
+    #[test]
     fn the_status_says_that_the_file_changed_after_its_approval() {
         let desks = desks("host-status");
         let mut host = host(&desks);
@@ -1285,7 +1274,7 @@ mod tests {
         let path = desks.temp.join("g1").join(".canvas").join(FILE);
         let trust = dir(&desks.temp.join("home"), &key).join("trust.json");
         let status = |host: &Host| {
-            let reply = host.status(&json!({}));
+            let reply = host.status(&json!({}), false);
             let one = reply.data.unwrap()[0].clone();
             (one["approval"].as_str().unwrap().to_owned(), one["changed_ms"].as_u64(), one["approved_ms"].as_u64(), reply.message)
         };

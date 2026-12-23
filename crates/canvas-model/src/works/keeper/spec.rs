@@ -9,6 +9,21 @@ use crate::works::{BudgetMode, FactoryFile};
 
 use super::{HOUR, LOOP_LIMIT_MS, MIN, PLANNER_LIMIT_MS, QUIET_MS, RUN_LIMIT_MS};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeepSpec {
+    pub runs_ms: u64,
+    pub failed_ms: u64,
+    pub records_ms: u64,
+    pub size_gb: u32,
+}
+
+impl Default for KeepSpec {
+    fn default() -> Self {
+        Self { runs_ms: 30 * super::DAY, failed_ms: 90 * super::DAY, records_ms: 7 * super::DAY, size_gb: 5 }
+    }
+}
+
 data! {
     /// The whole file as it is understood.
     pub struct EngineFile {
@@ -35,6 +50,7 @@ data! {
         pub live: LiveSpec,
         pub limits: MoreLimits,
         pub alerts: Vec<AlertSpec>,
+        pub helpers: Vec<HelperSpec>,
         pub emergency: Option<Program>,
         /// Names of programs that a clean-up leaves alone.
         pub never_stop: Vec<String>,
@@ -59,6 +75,14 @@ data! {
         pub may: BTreeMap<String, BTreeMap<String, Vec<May>>>,
         /// Programs that tell the owner something outside Atelier.
         pub messages: Vec<MessageSpec>,
+        pub keep: KeepSpec,
+    }
+
+    pub struct HelperSpec {
+        pub id: String,
+        pub program: Vec<String>,
+        /// Starts in one hour, including the first.
+        pub restart: u32,
     }
 
     /// So many runs at a time in all its stages together, whatever the mix.
@@ -105,6 +129,8 @@ data! {
         /// them as other work. A part of the approval, with its limit.
         pub without_place: bool,
         pub limit_ms: u64,
+        /// Missing uses the usual limit; zero turns the check off.
+        pub repeat_limit: Option<u32>,
         pub model: Option<String>,
         pub effort: Option<String>,
     }
@@ -352,6 +378,10 @@ impl EngineFile {
 
     pub fn stage_limit_ms(&self, stage: &str) -> u64 {
         or(self.more.stages.get(stage).map_or(0, |s| s.limit_ms), RUN_LIMIT_MS)
+    }
+
+    pub fn repeat_limit(&self, stage: &str) -> u32 {
+        self.more.stages.get(stage).and_then(|s| s.repeat_limit).unwrap_or(12)
     }
 
     pub fn loop_limit_ms(&self, id: &str) -> u64 {
