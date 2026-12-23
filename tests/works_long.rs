@@ -9,6 +9,7 @@
 //! the output says which of the two it is.
 
 mod factory_room;
+mod new_rules;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -18,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use canvas_agents::works::store::{self, Loaded};
 use canvas_agents::works::{dir, spawn};
-use canvas_model::works::keeper::state::{KeeperState, STATE_VERSION};
+use canvas_model::works::keeper::state::{KeeperState, Role, STATE_VERSION};
 use canvas_model::works::{NeedKind, NeedView, RunState};
 use canvas_sys::process;
 use factory_room::{CANVAS, DAY, HOUR, MIN, RATE, Room, Time, Window};
@@ -356,6 +357,75 @@ enum Left {
     Damaged,
 }
 
+/// The power fails for these runs too: their runners and workers end.
+fn end_runs(runs: &[PathBuf]) {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let living: Vec<_> = runs.iter().flat_map(|run| spawn::living(run)).map(|one| one.pid).collect();
+        if living.is_empty() {
+            return;
+        }
+        assert!(Instant::now() < end, "the runs do not end: {living:?}");
+        for pid in living {
+            process::process_start_ms(pid).map(|started| process::kill_started(pid, started));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The last state is damaged, and the one before it is `before`.
+fn lose_state(path: &Path, before: &[u8]) {
+    std::fs::write(store::previous(path), before).unwrap();
+    let last = std::fs::read(path).unwrap();
+    std::fs::write(path, [&last[..last.len() / 2], b"\xff\xfe\x00"].concat()).unwrap();
+}
+
+/// The power fails just after the steps of a plan came into the todo book, and
+/// the last state is damaged: the state that is left still waits for the
+/// Planner. Nobody is asked more than with a whole state: one yes for the merge.
+fn plan_lost(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut Time) {
+    time.sleep(2 * HOUR);
+    let title = "a request whose plan is lost";
+    let merge = format!("Merge: {title}");
+    let (log, path) = (room.root.join("log"), dir(&room.instance.home, &room.key("software")).join("state.json"));
+    let (hold, copy) = (log.join("hold"), log.join("state-copy.json"));
+    let book = room.instance.home.join("canvas-agents").join(CANVAS).join("todos").join("book.json");
+    // The first step does not begin its work before the power fails.
+    std::fs::write(&hold, "").unwrap();
+    window.tell("software", title);
+    let (mut before, end) = (None, Instant::now() + Duration::from_secs(90));
+    while !std::fs::read_to_string(&book).is_ok_and(|text| text.contains(&merge)) {
+        assert!(Instant::now() < end, "the plan does not come into the book");
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        std::fs::write(&copy, &bytes).unwrap();
+        if let Loaded::Good(state) = store::load::<KeeperState>(&copy, STATE_VERSION)
+            && let Some((id, _)) = state.runs.iter().find(|(_, run)| run.role == Role::Planner && run.active())
+        {
+            before = Some((bytes, id.clone()));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    kill(room);
+    let (bytes, plan) = before.expect("a state that waits for the Planner");
+    let runs: Vec<PathBuf> = std::fs::read_dir(path.with_file_name("runs")).unwrap().flatten().map(|entry| entry.path()).collect();
+    end_runs(&runs);
+    lose_state(&path, &bytes);
+    println!("    lost the plan {plan} of {title:?} after its steps came into the book");
+    std::fs::remove_file(&hold).unwrap();
+    seen.events.insert("damage", usize::MAX - 1);
+    *window = room.start(&[]);
+    window.until("the factories after a restart", |window| (window.page.factories.len() == ALL.len()).then_some(()));
+    let end = Instant::now() + Duration::from_secs(300);
+    while !(seen.judged.contains_key(title) && is_idle(window)) {
+        assert!(Instant::now() < end, "no end: {}", serde_json::to_string_pretty(&window.page).unwrap());
+        work(window, seen);
+    }
+    let asked: Vec<_> = seen.questions.iter().filter(|question| question.contains(title)).collect();
+    assert_eq!(asked, [&format!("Start this? {merge}")], "the questions after a lost plan");
+    let merges = one_run_for_a_yes(room, seen);
+    assert_eq!(merges[&merge].len(), 1, "the merge ran more than one time");
+}
+
 /// The power fails between the start of a merge and the next save, and the last
 /// state is damaged: the state that is left does not know the run, and the yes
 /// is in `asks.json`. What becomes of the merge depends on its worker ([`Left`]).
@@ -391,22 +461,15 @@ fn merge_cut_off(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut T
     let first = window.until("the worker of the merge", |_| room.starts().into_iter().find(|start| start.title == merge));
     kill(room);
     let run = path.with_file_name("runs").join(&first.run);
-    let end = Instant::now() + Duration::from_secs(20);
-    while left == Left::Nothing && !spawn::living(&run).is_empty() {
-        assert!(Instant::now() < end, "the worker does not end: {:?}", spawn::living(&run));
-        for one in spawn::living(&run) {
-            process::process_start_ms(one.pid).map(|started| process::kill_started(one.pid, started));
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    if left == Left::Nothing {
+        end_runs(std::slice::from_ref(&run));
     }
     if left == Left::Damaged {
         let file = run.join(spawn::RUN);
         let old = std::fs::read(&file).unwrap();
         std::fs::write(&file, &old[..old.len() / 2]).unwrap();
     }
-    std::fs::write(store::previous(&path), bytes).unwrap();
-    let last = std::fs::read(&path).unwrap();
-    std::fs::write(&path, [&last[..last.len() / 2], b"\xff\xfe\x00"].concat()).unwrap();
+    lose_state(&path, &bytes);
     println!("    cut off after the start of {merge:?} as {}; the state that is left has its yes: {yes}, its run: false; what is left of the run: {left:?}", first.run);
     seen.events.insert("damage", usize::MAX - 1);
     *window = room.start(&[]);
@@ -546,18 +609,19 @@ fn damage(room: &Room, seen: &mut Seen, day: usize) -> Option<(PathBuf, Vec<u8>)
 #[ignore = "runs for a long time: it has a job of its own"]
 fn thirty_days() {
     life(30, true);
+    new_rules::all();
+}
+
+/// Only the events of the rules, for who changes one of them.
+#[test]
+#[ignore = "runs for a long time: it has a job of its own"]
+fn each_new_rule() {
+    new_rules::all();
 }
 
 /// A real service runs for weeks. Nothing is killed or damaged, so its memory
-/// is that of all these days; the todo book has its full size after 14.
-#[test]
-#[ignore = "runs for a long time: it has a job of its own"]
-fn twenty_days_in_one_process() {
-    life(20, false);
-}
-
-/// The memory of a service that runs for weeks stays where it is: the last ten
-/// days have no more than the ten before.
+/// is that of all these days; the todo book has its full size after 14. It
+/// stays where it is: the last ten days have no more than the ten before.
 #[test]
 #[ignore = "runs for a long time: it has a job of its own"]
 fn forty_five_days_in_one_process() {
@@ -597,6 +661,20 @@ impl Peak {
 impl Drop for Peak {
     fn drop(&mut self) {
         self.end.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Where two pages are not the same: how often, and the last new value.
+fn differences(old: &serde_json::Value, new: &serde_json::Value, at: &str, found: &mut BTreeMap<String, (usize, String)>) {
+    use serde_json::Value;
+    match (old, new) {
+        (Value::Object(a), Value::Object(b)) if a.keys().eq(b.keys()) => a.iter().for_each(|(key, one)| differences(one, &b[key], &format!("{at}.{key}"), found)),
+        (Value::Array(a), Value::Array(b)) if a.len() == b.len() => a.iter().zip(b).enumerate().for_each(|(n, (one, two))| differences(one, two, &format!("{at}.{n}"), found)),
+        _ if old != new => {
+            let one = found.entry(at.to_owned()).or_default();
+            *one = (one.0 + 1, new.to_string().chars().take(200).collect());
+        }
+        _ => {}
     }
 }
 
@@ -767,12 +845,16 @@ fn life(days: usize, hard: bool) {
     }
     let pages = window.pages;
     let quiet = Instant::now() + Duration::from_secs(20);
+    let (mut last, mut changed) = (serde_json::to_value(&window.page).unwrap(), BTreeMap::new());
     while Instant::now() < quiet {
         window.take();
+        let now = serde_json::to_value(&window.page).unwrap();
+        differences(&last, &now, "", &mut changed);
+        last = now;
     }
     // Times alone (when the Keeper looked last) go out once a minute.
     println!("pages in 10 quiet minutes: {}", window.pages - pages);
-    assert!(window.pages - pages <= 11, "{} pages while nothing happened", window.pages - pages);
+    assert!(window.pages - pages <= 11, "{} pages while nothing happened, and in them changed: {changed:#?}", window.pages - pages);
     assert!(window.largest.max(largest) < 256 * 1024, "the largest page has {} bytes", window.largest.max(largest));
 
     // Each step once at each stage; the merges have their own rule.
@@ -819,6 +901,7 @@ fn life(days: usize, hard: bool) {
     assert!(twice.is_empty(), "a line was done two times: {twice:?}");
 
     if hard {
+        plan_lost(&room, &mut window, &mut seen, &mut time);
         for left in [Left::Nothing, Left::Worker, Left::Damaged] {
             merge_cut_off(&room, &mut window, &mut seen, &mut time, left);
         }

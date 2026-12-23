@@ -461,12 +461,13 @@ jobs:
         include:
           - { os: windows-latest, life: thirty_days }
           - { os: ubuntu-24.04, life: thirty_days }
-          - { os: windows-latest, life: twenty_days_in_one_process }
+          - { os: windows-latest, life: forty_five_days_in_one_process }
           - { os: ubuntu-24.04, life: forty_five_days_in_one_process }
           # A second time: what glibc keeps differs from run to run.
           - { os: ubuntu-24.04, life: forty_five_days_in_one_process, again: 2 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 150
+    # 45 days took 137 minutes on Windows: with room for a slow machine.
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
@@ -485,7 +486,8 @@ jobs:
           ATELIER_SECRETS: file
           CARGO_PROFILE_DEV_OPT_LEVEL: "1"
           RUST_BACKTRACE: "1"
-        run: cargo test --no-default-features --test works_long ${{ matrix.life }} -- --ignored --nocapture
+        shell: bash
+        run: bash tools/named-test.sh --no-default-features --test works_long ${{ matrix.life }} -- --ignored --nocapture
 
   linux:
     needs: ghostty-linux
@@ -529,7 +531,7 @@ jobs:
       - name: Secret Service backend
         run: |
           dbus-run-session -- sh -c 'printf runner | gnome-keyring-daemon --unlock --components=secrets >/dev/null &&
-            ATELIER_SECRET_SERVICE_TESTS=1 cargo test -p canvas-sys --lib secret -- --nocapture'
+            ATELIER_SECRET_SERVICE_TESTS=1 bash tools/named-test.sh -p canvas-sys --lib secret -- --nocapture'
       - name: alacritty-only build (no Zig)
         if: ${{ !cancelled() }}
         run: cargo build --no-default-features

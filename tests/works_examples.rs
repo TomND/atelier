@@ -4,6 +4,7 @@
 mod factory_room;
 
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use canvas_model::works::{LoopWord, NeedKind};
 use factory_room::{EXE, HOUR, Room, example};
@@ -15,7 +16,8 @@ const ALL: [&str; 3] = ["software", "todo-bot", "notes-digest"];
 fn each_example_has_no_finding() {
     let room = Room::new(&[]);
     let mut wrong = Vec::new();
-    for name in ALL {
+    // The page does not offer the last one: it shows the special settings.
+    for name in ALL.into_iter().chain(["project-care"]) {
         let out = Command::new(EXE).args(["factory", "check"]).arg(example(name)).args(["--format", "json", "--home"]).arg(&room.instance.home).output().unwrap();
         let found: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{name}: {e}: {}", String::from_utf8_lossy(&out.stderr)));
         if !out.status.success() || found != json!([]) {
@@ -47,6 +49,49 @@ fn the_software_factory_merges_only_after_a_yes() {
     assert_eq!((room.runs("software", "build"), room.runs("software", "review"), room.runs("software", "merge")), (1, 1, 1), "each step once");
     window.todo(json!({ "op": "verdict", "id": ready.id, "verdict": "good" }));
     window.factory("software", "the end of the request", |page| (page.ready.is_empty() && page.requests.is_empty() && page.needs.is_empty()).then_some(()));
+}
+
+/// A file that does not say which stage merges: the step goes through "build"
+/// and "merge", each with a worker that can merge. One yes starts one of them.
+#[test]
+fn each_stage_of_a_merge_needs_its_own_yes() {
+    let room = Room::new(&["software"]);
+    let file = room.folder("software").join(".canvas").join("factory.yaml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let less: String = text.lines().filter(|line| !line.starts_with("roles:")).map(|line| format!("{line}\n")).collect();
+    assert_eq!(less.lines().count() + 1, text.lines().count());
+    std::fs::write(&file, less).unwrap();
+    room.time();
+    let mut window = room.start(&[]);
+    window.approve("software");
+    window.tell("software", "The start page shows the version");
+    let merge = "Merge: The start page shows the version";
+    let stages = || room.starts().into_iter().filter(|start| start.title == merge && start.role == "maker").map(|start| start.stage).collect::<Vec<_>>();
+    let question = |need: &canvas_model::works::NeedView| need.title.contains(merge) && need.choices.iter().any(|one| one == "Start it");
+    // The work itself went through all stages too, and the person looks at it first.
+    let work = window.need("software", "the work", |need| need.kind == NeedKind::Review);
+    // The factory waits for the person. The Planner ran for the request, and can
+    // run one time for the result of the step, but not again and again.
+    let end = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < end {
+        window.take();
+    }
+    let plans = room.starts().iter().filter(|start| start.role == "planner").count();
+    assert!((1..=2).contains(&plans), "{plans} runs of the Planner while the person has to look");
+    window.factory("software", "no alert", |page| (!page.wrong.iter().any(|one| one.id == "alert:slow")).then_some(()));
+    window.todo(json!({ "op": "verdict", "id": work.todo, "verdict": "good" }));
+    let first = window.need("software", "the question before the first stage", question);
+    assert!(stages().is_empty(), "{:?}", stages());
+    window.answer("software", &first, "Start it");
+    let second = window.need("software", "the question before the second stage", |need| question(need) && need.id != first.id);
+    assert_eq!(stages(), ["build"]);
+    assert!(second.reason.contains("needs its own"), "{second:?}");
+    window.answer("software", &second, "Start it");
+    window.factory("software", "the result", |page| {
+        assert!(!page.needs.iter().any(|need| question(need) && need.id != first.id && need.id != second.id), "{:?}", page.needs);
+        page.ready.first().cloned()
+    });
+    assert_eq!(stages(), ["build", "merge"]);
 }
 
 #[test]

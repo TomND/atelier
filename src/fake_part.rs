@@ -33,13 +33,14 @@ pub fn play(log: &Path) -> Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     let report = match role.as_str() {
+        "planner" if prompt.contains("## The questions") => answer(&prompt)?,
         "planner" => plan(&known, task["text"].as_str().unwrap_or_default(), prompt.contains("`merge`"))?,
         "checker" => json!({ "result": "done", "verdict": true, "line": "It does what the step asks.", "proof": [{ "kind": "test", "target": "the stand-in looked at it" }], "hint": { "undo": true } }),
         "loop" if prompt.contains("requests.md") => next_request()?,
         "loop" if prompt.contains("report publish") => digest()?,
         "loop" => json!({ "result": "nothing", "line": "Nothing new." }),
         "maker" => {
-            let mut report = make(&env(ENV_STEP), &task, words, if prompt.contains("the lane `do`") { "do" } else { "show" })?;
+            let mut report = make(&env(ENV_STEP), &task, words, if prompt.contains("the lane `do`") { "do" } else { "show" }, times(log, &env(ENV_STEP))?)?;
             if log.join("forget").exists() {
                 forget(&mut report, &env(ENV_STEP), words);
             }
@@ -49,6 +50,12 @@ pub fn play(log: &Path) -> Result<()> {
     };
     std::fs::write(dir.join("report.json"), report.to_string())?;
     append(&log.join("finished"), &format!("{factory} {}", run["id"].as_str().unwrap_or_default()))
+}
+
+/// The starts of a step so far, with this one.
+fn times(log: &Path, step: &str) -> Result<usize> {
+    let starts = std::fs::read_to_string(log.join("starts.jsonl"))?;
+    Ok(starts.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).filter(|start| start["item"] == step && start["role"] == "maker" && start["words"] == false).count())
 }
 
 /// Some workers forget to say what shows their work, or if it is easy to undo:
@@ -69,6 +76,13 @@ fn forget(report: &mut Value, step: &str, words: bool) {
     }
 }
 
+/// The answer to each question of the owner: a run that can only read.
+fn answer(prompt: &str) -> Result<Value> {
+    let asked = prompt.split("## The questions").nth(1).and_then(|rest| rest.split("## What is open").next()).context("the questions")?;
+    let ids = asked.lines().filter_map(|line| line.strip_prefix("- ")?.split_once(": ")).map(|(id, _)| id);
+    Ok(json!({ "result": "done", "line": "One answer.", "answers": ids.map(|id| json!({ "question": id, "text": "Seven brushes are in the box." })).collect::<Vec<_>>() }))
+}
+
 fn append(file: &Path, line: &str) -> Result<()> {
     std::fs::File::options().create(true).append(true).open(file)?.write_all(format!("{line}\n").as_bytes()).with_context(|| file.display().to_string())
 }
@@ -86,7 +100,11 @@ fn plan(known: &Path, text: &str, merge: bool) -> Result<Value> {
             continue;
         }
         let title = open["title"].as_str().unwrap_or_default();
-        steps.push(json!({ "title": title, "text": format!("Do it: {title}"), "parent": id, "kind": "work" }));
+        // The only step of a request is judged with it, one of two steps is not.
+        let parts = if title.ends_with("in two parts") { vec![format!("{title}: one"), format!("{title}: two")] } else { vec![title.to_owned()] };
+        for part in parts {
+            steps.push(json!({ "title": part, "text": format!("Do it: {title}"), "parent": id, "kind": kind_of(title) }));
+        }
         if merge {
             let last = format!("#{}", steps.len());
             steps.push(json!({ "title": format!("Merge: {title}"), "text": "Merge it.", "parent": id, "kind": "merge", "needs": [last], "hint": { "publishes": true } }));
@@ -95,22 +113,48 @@ fn plan(known: &Path, text: &str, merge: bool) -> Result<Value> {
     Ok(json!({ "result": "done", "line": format!("{} steps", steps.len()), "steps": steps }))
 }
 
+fn kind_of(title: &str) -> &'static str {
+    match title.split_once(": ") {
+        Some(("Repair", _)) => "repair",
+        Some(("Feature", _)) => "feature",
+        _ => "work",
+    }
+}
+
 /// A small file as the work of the step, and the tick in `requests.md`.
-fn make(step: &str, task: &Value, words: bool, lane: &str) -> Result<Value> {
+fn make(step: &str, task: &Value, words: bool, lane: &str, times: usize) -> Result<Value> {
     ensure!(!step.is_empty(), "a worker without a step");
     let title = task["title"].as_str().unwrap_or_default();
+    if title.starts_with("Not now: ") && !words && times <= 4 {
+        return Ok(json!({ "result": "deferred", "line": "The paint is not dry." }));
+    }
+    if title.starts_with("Again and again: ") && !words && times == 1 {
+        for _ in 0..800 {
+            println!("I look at the same file once more");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    if title.starts_with("Untidy: ") && !words {
+        // Spaces at the end of a line, which the second try takes away.
+        let text = std::fs::read_to_string("README.md")?;
+        std::fs::write("README.md", if times == 1 { format!("{text}Colours.  \n") } else { text.replace("Colours.  \n", "Colours.\n") })?;
+    }
     let file = format!("results/{step}.md");
     if !words {
         std::fs::create_dir_all("results")?;
         append(Path::new(&file), &format!("# {title}\n\nDone."))?;
     }
-    if !words && let Ok(text) = std::fs::read_to_string("requests.md") {
+    for list in ["requests.md", "TODO.md"] {
+        let Some(text) = std::fs::read_to_string(list).ok().filter(|_| !words) else { continue };
         let (open, done) = (format!("- [ ] {title}"), format!("- [x] {title}\n"));
-        std::fs::write("requests.md", text.lines().map(|line| if line == open { done.clone() } else { format!("{line}\n") }).collect::<String>())?;
+        std::fs::write(list, text.lines().map(|line| if line == open { done.clone() } else { format!("{line}\n") }).collect::<String>())?;
     }
     let mut hint = json!({ "undo": true, "proof": true });
     if task["kind"] == "merge" {
         hint["publishes"] = true.into();
+    }
+    if title.starts_with("Feature: ") {
+        hint["new_feature"] = true.into();
     }
     let mut report = json!({ "result": "done", "line": format!("{title}: it is in {file}."), "proof": [{ "kind": "file", "target": file }], "hint": hint });
     // That short prompt does not say the lane: the first report did.

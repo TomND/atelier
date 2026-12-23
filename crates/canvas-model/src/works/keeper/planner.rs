@@ -129,10 +129,13 @@ fn rest_ms(state: &KeeperState, facts: &Facts, clock: &Clock) -> u64 {
     every.saturating_mul(1 << state.planner.empty.saturating_sub(1).min(20)).min(MAX_REST_MS.max(every))
 }
 
-/// When the Planner looks at the resting goals again, if they rest.
+/// When the Planner looks at the resting goals again, if they rest. It counts
+/// from the end of the last run, which does not move: a page that looks at an
+/// older state at a later time says the same. (Sleep of the computer can make
+/// it later.)
 pub fn looks_again_ms(state: &KeeperState, facts: &Facts, clock: &Clock) -> Option<u64> {
     let rec = &state.planner;
-    (rec.owners_turn && !rec.resting.is_empty() && rec.run.is_none()).then(|| clock.wall_ms + rec.last_active.saturating_add(rest_ms(state, facts, clock)).saturating_sub(state.active_ms))
+    (rec.owners_turn && !rec.resting.is_empty() && rec.run.is_none()).then(|| rec.last_ms.saturating_add(rest_ms(state, facts, clock)))
 }
 
 /// The gap after the last run.

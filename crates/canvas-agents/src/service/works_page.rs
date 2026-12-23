@@ -133,6 +133,11 @@ fn without_times(page: &WorksPage) -> WorksPage {
         for guard in &mut f.health.guards {
             guard.text.clear();
         }
+        // The same for what is measured: only the first number is news.
+        let machine = &mut f.health.machine;
+        for reading in [&mut machine.load_percent, &mut machine.disk_free_bytes, &mut machine.memory_free_bytes].into_iter().flatten() {
+            (reading.value, reading.at_ms) = (0, 0);
+        }
         // The window counts it from the next run (`calm::late_ms`).
         for l in &mut f.loops {
             l.late_ms = 0;
@@ -1296,6 +1301,23 @@ mod tests {
         assert!(!told.behind(1, "c1", sent.count) && told.behind(2, "c1", sent.count) && !told.behind(2, "c1", sent.count));
         // A window that opens another canvas and comes back.
         assert!(told.behind(1, "c2", sent.count) && told.behind(1, "c1", sent.count));
+    }
+
+    #[test]
+    fn a_new_number_of_the_computer_goes_out_with_the_times() {
+        let with = |value: Option<u64>| {
+            let mut page = whole(input());
+            let reading = value.map(|value| canvas_model::works::Reading { value, at_ms: 1_000 + value });
+            let machine = &mut page.factories[0].health.machine;
+            (machine.load_percent, machine.disk_free_bytes, machine.memory_free_bytes) = (reading.clone(), reading.clone(), reading);
+            page
+        };
+        let mut sent = Sent::default();
+        assert!(sent.take(with(None), 1_000));
+        assert!(sent.take(with(Some(10)), 2_000), "the first number is shown at once");
+        assert!(!sent.take(with(Some(20)), 3_000));
+        assert!(!sent.take(with(Some(30)), 1_999 + TIMES_MS));
+        assert!(sent.take(with(Some(40)), 2_000 + TIMES_MS), "a new one is shown each minute");
     }
 
     #[test]

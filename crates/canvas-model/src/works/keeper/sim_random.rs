@@ -1488,7 +1488,9 @@ impl World {
                         // stage, a run or a file that is lost.
                         let named = names_a_cause(&new.reason);
                         // An older state does not know what the action works on.
-                        because = self.lossy && new.reason.starts_with("Since the last question: it is known now what it is about: ");
+                        because = self.lossy && new.reason.starts_with("Since the last question: it is known now what it is about: ")
+                            // The person answered an older question at the same time.
+                            || without_the_offer(&new.reason).starts_with(&format!("You said yes before. Since then: {}. ", super::acts::OLDER_ANSWER));
                         assert!(self.start_asked.insert(new.todo.clone()) || named, "a second question about a start, and it names no cause: {:?}, {what:?}: {}", new.title, new.reason);
                     }
                     let again = (new.title.starts_with("Run this again?") || new.reason.contains("needs its own")) && self.used.keys().any(|(item, was)| (item, was) == (&what.0, &what.1));
@@ -1565,12 +1567,16 @@ const MAY_ACT: &str = "act";
 /// engine that asks for ever. (In 21,600 worlds the worst day had 41.)
 const MOST_ACTS: usize = 60;
 
+/// The offer of "Always" is one paragraph before the reason.
+fn without_the_offer(reason: &str) -> &str {
+    if reason.starts_with("You said yes to exactly this ") { reason.split_once("\n\n").map_or(reason, |(_, rest)| rest) } else { reason }
+}
+
 /// Whether a question that is not the first one of its step says why it comes:
 /// the exact words of the engine, because the text of the last run stands in
 /// the reason too.
 fn names_a_cause(reason: &str) -> bool {
-    // The offer of "Always" is one paragraph before it.
-    let reason = if reason.starts_with("You said yes to exactly this ") { reason.split_once("\n\n").map_or(reason, |(_, rest)| rest) } else { reason };
+    let reason = without_the_offer(reason);
     ["Since the last question: ", "You said yes before. Since then: "].iter().any(|cause| reason.starts_with(cause))
         || ["because this step already ran", "because this step can have run already", "so nobody can say if this step ran already. Look before you say yes", "\" needs its own)"].iter().any(|cause| reason.contains(cause))
 }

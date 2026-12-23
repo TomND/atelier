@@ -210,13 +210,15 @@ impl TodoBook {
             return Err(format!("these are {} todos, and one verdict takes at most {GOOD_MANY}. Nothing was changed", todos.len()));
         }
         // All are compared first: what one verdict changes is no change of another one.
-        let (mut good, mut stay): (Vec<&str>, [Vec<&str>; 3]) = Default::default();
+        let (mut good, mut stay): (Vec<&str>, [Vec<&str>; 4]) = Default::default();
         let mut named = BTreeSet::new();
         for seen in todos.iter().filter(|seen| named.insert(seen.id.as_str())) {
             let why = match self.todo(&seen.id) {
-                None => 2,
+                None => 3,
                 Some(todo) if todo.rev != seen.rev => 0,
-                Some(todo) if todo.status != Status::InReview || !todo.persons_verdict() => 1,
+                // It came while the person read: they did not see it.
+                Some(todo) if ctx.facts.asked.contains(&todo.id) => 1,
+                Some(todo) if todo.status != Status::InReview || !todo.persons_verdict() => 2,
                 Some(_) => {
                     good.push(&seen.id);
                     continue;
@@ -232,7 +234,7 @@ impl TodoBook {
             1 => "1 todo is accepted as done.".into(),
             n => format!("{n} todos are accepted as done."),
         }];
-        let why = ["Not done, because it changed after you saw it", "Not done, because it does not wait for a verdict", "Not done, because it is not in the book"];
+        let why = ["Not done, because it changed after you saw it", "Not done, because a question about it waits for you", "Not done, because it does not wait for a verdict", "Not done, because it is not in the book"];
         lines.extend(why.iter().zip(&stay).filter(|(_, ids)| !ids.is_empty()).map(|(why, ids)| format!("{why}: {}.", ids.join(", "))));
         out.message = lines.join("\n");
         if good.is_empty() { Err(out.message.clone()) } else { Ok(()) }

@@ -197,15 +197,16 @@ file can be written: the disk is full. `tests/works_long.rs` uses it for the
 three example factories, in jobs of their own in `ci.yml` (`[month]` in a commit
 message runs them for a `factory-*` branch, `[day]` only their first day): `thirty_days` has a kill and a
 damaged file each day, a sleep of three days and a full disk;
-`twenty_days_in_one_process` (Windows) and `forty_five_days_in_one_process`
-(Linux) have none of these and look at the memory: each day prints what holds
-it, and the last ten of the 45 days may have at most 3 MB more than the ten
-before (this one runs two times, because what glibc keeps differs from run to
+`forty_five_days_in_one_process` (Windows and Linux) has none of these and looks
+at the memory: each day prints what holds it, and the last ten days may have at
+most 3 MB more than the ten before (on Linux it runs two times, because what glibc keeps differs from run to
 run). The limits are for the end of a day; the peak beside it shows bursts. Each day also prints the runs of each merge
 beside the yeses of the person, and is red when one yes had two runs, or a whole run was repeated. A fault
 that is known and not corrected yet stands in `FAULTS` there, with its sequence
 and owner; the month is a proof only while that list is empty. `LONG_DAYS=2 cargo
 test --test works_long thirty_days -- --ignored --nocapture` is a short look.
+After the days, `tests/new_rules/mod.rs` has one event for each rule that only the
+example `project-care` uses (`each_new_rule` runs these alone).
 
 ## 2. Code map by task
 

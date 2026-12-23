@@ -14,7 +14,7 @@ use super::queue::{ItemClass, ItemRec, NeedState, WorkItem};
 use super::sim::{Sim, good, push, sim};
 use super::asks::Asks;
 use super::standing::{Standing, StandingAction};
-use super::state::{Engine, KeeperState, LostRun, Outcome, Role, RunFact, What, Why};
+use super::state::{Act, Engine, KeeperState, LostRun, Outcome, Role, RunFact, What, Why};
 use super::talk::{Again, PlannedStep, Report, Word};
 
 fn merge() -> StandingAction {
@@ -1665,6 +1665,101 @@ fn a_yes_that_was_taken_back_stays_so_when_the_state_that_knew_it_is_lost() {
     s.control(ControlAct::Resume);
     s.wait(MIN);
     assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
+}
+
+/// The person sent the step back, and it was asked anew. The withdrawal of
+/// the first question is not done yet.
+fn two_open_questions() -> Sim {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.publishes = true;
+    s.wait(MIN);
+    s.act(Act::Verdict { item: "A".into(), good: false, comment: "hm".into() });
+    s.tick();
+    assert_eq!((s.facts.asks.list.len(), s.asks()), (2, vec!["Start this? A".to_owned()]));
+    s.facts.asks.list[0].withdrawn = false;
+    s
+}
+
+fn say_yes(s: &mut Sim, at: usize) {
+    let ask = s.facts.asks.list[at].clone();
+    s.facts.asks.answer(&ask.id, ask.rev, super::sim::place(&ask.new, Some(0)), "", &Actor::human(), s.clock.wall_ms).unwrap();
+}
+
+#[test]
+fn a_yes_stays_while_an_older_question_that_nobody_answered_is_open() {
+    let mut s = two_open_questions();
+    say_yes(&mut s, 1);
+    s.wait(MIN);
+    assert_eq!((s.asks(), s.active().len()), (vec![], 1));
+}
+
+#[test]
+fn a_question_after_an_answer_to_an_older_one_says_why_it_comes() {
+    let mut s = two_open_questions();
+    say_yes(&mut s, 0);
+    say_yes(&mut s, 1);
+    s.wait(MIN);
+    assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
+    let reason = &s.facts.asks.list.last().unwrap().new.reason;
+    assert!(reason.starts_with(&format!("You said yes before. Since then: {}. ", super::acts::OLDER_ANSWER)), "{reason}");
+}
+
+#[test]
+fn an_older_yes_that_is_taken_back_ends_the_newer_one_too() {
+    let thing = |head: &str| Thing { pulls: [("octo/paint#2".to_owned(), head.to_owned())].into(), target: "main".into(), ..Thing::default() };
+    for restarted in [false, true] {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        s.state.items.entry("A".into()).or_default().hint.publishes = true;
+        s.item("A").thing = thing("c1");
+        s.wait(MIN);
+        s.control(ControlAct::Pause);
+        say_yes(&mut s, 0);
+        s.tick();
+        assert!(s.state.items["A"].yes.is_some());
+        s.item("A").thing = thing("c2");
+        s.tick();
+        s.control(ControlAct::Resume);
+        s.wait(MIN);
+        s.control(ControlAct::Pause);
+        say_yes(&mut s, 1);
+        s.tick();
+        assert!(s.state.items["A"].yes.is_some());
+        if restarted {
+            s.state = serde_json::from_str(&serde_json::to_string(&s.state).unwrap()).unwrap();
+            s.restart();
+        }
+        let first = s.facts.asks.list[0].id.clone();
+        s.facts.asks.reopen(&first, &Actor::human()).unwrap();
+        s.tick();
+        assert!(s.state.items["A"].yes.is_none(), "restarted: {restarted}");
+        s.control(ControlAct::Resume);
+        s.wait(MIN);
+        assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0), "restarted: {restarted}");
+    }
+}
+
+#[test]
+fn an_answer_to_only_the_older_question_claims_no_yes() {
+    let thing = |head: &str| Thing { pulls: [("octo/paint#2".to_owned(), head.to_owned())].into(), target: "main".into(), ..Thing::default() };
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.publishes = true;
+    s.item("A").thing = thing("c1");
+    s.wait(MIN);
+    s.item("A").thing = thing("c2");
+    s.wait(MIN);
+    s.facts.asks.list[0].withdrawn = false;
+    // The older one is the first open one.
+    s.answer(Some(0), "");
+    s.wait(MIN);
+    assert!(s.state.items["A"].yes.is_none() && s.state.items["A"].changed != super::acts::OLDER_ANSWER);
+    // The open question, and the next one, which has a cause of its own.
+    for head in ["c2", "c3"] {
+        s.item("A").thing = thing(head);
+        s.wait(MIN);
+        assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0), "{head}");
+        let reason = &s.facts.asks.list.last().unwrap().new.reason;
+        assert!(reason.starts_with("Since the last question: ") && !reason.contains("You said yes before") && !reason.contains(super::acts::OLDER_ANSWER), "{head}: {reason}");
+    }
 }
 
 #[test]

@@ -69,7 +69,7 @@ pub(super) fn first_factory_steps<U: Ui>(instance: &Instance, work: &Path, args:
 }
 
 /// Leaves the window; the service goes on.
-fn leave<U: Ui>(instance: &Instance, mut ui: U) -> Result<()> {
+pub(super) fn leave<U: Ui>(instance: &Instance, mut ui: U) -> Result<()> {
     ui.send(&ctrl_digit(1))?;
     ui.send(b"q")?;
     std::thread::sleep(Duration::from_millis(300));
@@ -78,7 +78,7 @@ fn leave<U: Ui>(instance: &Instance, mut ui: U) -> Result<()> {
     }
     let code = ui.wait_exit(Duration::from_secs(10))?;
     ensure!(code == 0, "client exited with {code}");
-    ensure!(crate::client::conn::service_answers(instance), "the factory goes on without a window");
+    ensure!(crate::client::conn::service_answers(instance), "the service goes on without a window");
     Ok(())
 }
 
