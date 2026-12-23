@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status (2026-12-22):** tasks 1, 2, 3 and 6 are built. **Tasks 4 (`repeat_limit`), 5 (`helpers`) and 7 (machine health, retention, metrics) are not built.** The boxes below were not ticked during the work. Known limits: section "Known limits" of the spec.
+**Status (2026-12-22):** built. The boxes below were not ticked during the work. Known limits: section "Known limits" of the spec.
 
 **Goal:** The points of section 7.1 that are marked (s), on top of a finished Keeper.
 
@@ -63,6 +63,8 @@
 
 ### Task 4: Output without progress
 
+**Built.** For Claude Code the calls and their results count, from its transcript (`calls.rs`); for other programs the output. The run ends only when it still repeats a minute after the limit.
+
 **Files:** Create `canvas-agents/src/works/repeat.rs`; modify `runner.rs` (`beat.json` gets `repeats: u32`), `decide.rs`. New key `stages[].repeat_limit: 12`, 0 turns it off.
 
 **Interfaces:** `Repeat::feed(&mut self, bytes: &[u8]) -> u32`: equal lines in a row after digits and times are removed, also cycles of 2 to 4 lines.
@@ -71,6 +73,8 @@
 - [ ] Run → FAIL. Implement. → PASS. Commit `Find output without progress`.
 
 ### Task 5: Watch a helper program
+
+**Built.** A held helper starts again after a pause and a resume of the factory.
 
 **Files:** Create `canvas-agents/src/works/keepalive.rs`; modify `spec.rs`, `trust.rs`, `engine.rs`. New key `helpers: [{ id, program: […], restart: 3 }]` (approved).
 
@@ -89,6 +93,8 @@
 - [ ] Run → FAIL. Implement. → PASS. Commit `Program stage and checklist`.
 
 ### Task 7: Machine health, retention, metrics
+
+**Built.** The clean-up looks once an hour, after an hour with a steady clock.
 
 **Files:** Create `canvas-agents/src/works/{retention,metrics}.rs`; modify `engine.rs`, `cli.rs`, `spec.rs`. New key `keep: { runs: 30d, failed: 90d, records: 7d, size_gb: 5 }`.
 
