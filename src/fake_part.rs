@@ -34,14 +34,16 @@ pub fn play(log: &Path) -> Result<()> {
     }
     let report = match role.as_str() {
         "planner" if prompt.contains("## The questions") => answer(&prompt)?,
-        "planner" => plan(&known, task["text"].as_str().unwrap_or_default(), prompt.contains("`merge`"))?,
+        "planner" => plan(&known, task["text"].as_str().unwrap_or_default(), prompt.contains("`merge`"), prompt.contains("`trunk`"))?,
         "checker" => json!({ "result": "done", "verdict": true, "line": "It does what the step asks.", "proof": [{ "kind": "test", "target": "the stand-in looked at it" }], "hint": { "undo": true } }),
         "loop" if prompt.contains("requests.md") => next_request()?,
         "loop" if prompt.contains("report publish") => digest()?,
         "loop" => json!({ "result": "nothing", "line": "Nothing new." }),
         "maker" => {
-            let mut report = make(&env(ENV_STEP), &task, words, if prompt.contains("the lane `do`") { "do" } else { "show" }, times(log, &env(ENV_STEP))?)?;
-            if log.join("forget").exists() {
+            let elsewhere = crate::fake_yard::make(&env(ENV_STEP), &task)?;
+            let here = elsewhere.is_none();
+            let mut report = if let Some(report) = elsewhere { report } else { make(&env(ENV_STEP), &task, words, if prompt.contains("the lane `do`") { "do" } else { "show" }, times(log, &env(ENV_STEP))?)? };
+            if here && log.join("forget").exists() {
                 forget(&mut report, &env(ENV_STEP), words);
             }
             report
@@ -118,7 +120,7 @@ fn append(file: &Path, line: &str) -> Result<()> {
 /// room (12 steps); with `merge` a second
 /// one that waits for it and needs a yes. `known` has each parent that a step was done for: a
 /// plan can be lost with the state, so it is not in there.
-fn plan(known: &Path, text: &str, merge: bool) -> Result<Value> {
+fn plan(known: &Path, text: &str, merge: bool, trunk: bool) -> Result<Value> {
     let planned = std::fs::read_to_string(known).unwrap_or_default();
     let mut steps: Vec<Value> = Vec::new();
     for open in text.lines().filter_map(|line| serde_json::from_str::<Value>(line.strip_prefix("- ")?).ok()) {
@@ -134,7 +136,11 @@ fn plan(known: &Path, text: &str, merge: bool) -> Result<Value> {
         }
         if merge {
             let last = format!("#{}", steps.len());
-            steps.push(json!({ "title": format!("Merge: {title}"), "text": "Merge it.", "parent": id, "kind": "merge", "needs": [last], "hint": { "publishes": true } }));
+            let mut hint = json!({ "publishes": true });
+            if trunk {
+                hint["action"] = json!({ "kind": "merge_after", "target": "trunk", "check": "build" });
+            }
+            steps.push(json!({ "title": format!("Merge: {title}"), "text": "Merge it.", "parent": id, "kind": "merge", "needs": [last], "hint": hint }));
         }
     }
     Ok(json!({ "result": "done", "line": format!("{} steps", steps.len()), "steps": steps }))

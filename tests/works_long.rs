@@ -10,6 +10,7 @@
 
 mod factory_room;
 mod each_minute;
+mod elsewhere;
 mod new_rules;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -100,6 +101,8 @@ struct Seen {
     /// The titles of steps that waited for a review.
     reviewed: BTreeSet<String>,
     no_step: BTreeMap<String, usize>,
+    /// Merges of the factory elsewhere that were a question before their check passed.
+    waited: BTreeSet<String>,
     /// The lines of "went wrong" since this morning; what happened today and
     /// yesterday; and the lines that nothing of it causes.
     wrong: BTreeSet<String>,
@@ -148,6 +151,7 @@ fn work(window: &mut Window, seen: &mut Seen) {
     }
     let page = window.page.clone();
     for factory in &page.factories {
+        let waits = |need: &&NeedView| factory.group == elsewhere::NAME && start_of(&need.title).is_some();
         for one in &factory.wrong {
             let text = format!("{}: {}", factory.group, one.text);
             if seen.wrong.insert(text.clone()) {
@@ -167,6 +171,11 @@ fn work(window: &mut Window, seen: &mut Seen) {
             }
         }
         for need in &factory.needs {
+            // The approval is there: the question goes when the check has passed.
+            if waits(&need) {
+                seen.waited.insert(need.todo.clone());
+                continue;
+            }
             // One answer; again when the question still stands after a while (an
             // answer can be lost with a damaged file).
             let sort = match need.kind {
@@ -293,7 +302,7 @@ fn same_number(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut Tim
             store::save(path, state).unwrap();
         }
         *window = room.start(&[]);
-        window.until("the factories after a restart", |window| (window.page.factories.len() == ALL.len()).then_some(()));
+        window.until("the factories after a restart", |window| (window.page.factories.len() >= ALL.len()).then_some(()));
         let titles = ["software", "todo-bot"].map(|name| (name, format!("{name} with the number of another, try {n}")));
         titles.iter().for_each(|(name, title)| window.tell(name, title));
         let end = Instant::now() + Duration::from_secs(300);
@@ -415,7 +424,7 @@ fn plan_lost(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut Time)
     std::fs::remove_file(&hold).unwrap();
     seen.events.insert("damage", usize::MAX - 1);
     *window = room.start(&[]);
-    window.until("the factories after a restart", |window| (window.page.factories.len() == ALL.len()).then_some(()));
+    window.until("the factories after a restart", |window| (window.page.factories.len() >= ALL.len()).then_some(()));
     let end = Instant::now() + Duration::from_secs(300);
     while !(seen.judged.contains_key(title) && is_idle(window)) {
         assert!(Instant::now() < end, "no end: {}", serde_json::to_string_pretty(&window.page).unwrap());
@@ -475,7 +484,7 @@ fn merge_cut_off(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut T
     seen.events.insert("damage", usize::MAX - 1);
     *window = room.start(&[]);
     // The service has seen a worker that lives before it ends its work.
-    window.until("the factories after a restart", |window| (window.page.factories.len() == ALL.len()).then_some(()));
+    window.until("the factories after a restart", |window| (window.page.factories.len() >= ALL.len()).then_some(()));
     std::fs::remove_file(&hold).unwrap();
     let end = Instant::now() + Duration::from_secs(300);
     while !(seen.judged.contains_key(title) && is_idle(window)) {
@@ -880,7 +889,9 @@ fn holds(room: &Room, window: &Window) -> String {
 /// `hard`: with a kill and a damaged file each day, a long sleep and a full disk.
 fn life(days: usize, hard: bool) {
     let days: usize = std::env::var("LONG_DAYS").ok().and_then(|days| days.parse().ok()).unwrap_or(days);
-    let room = Room::new(&ALL);
+    let mut room = Room::new(&ALL);
+    let yard = hard.then(|| elsewhere::Yard::new(&mut room));
+    let room = room;
     // One factory shows the cleaning; the others keep what is usual.
     let file = room.folder("todo-bot").join(".canvas").join("factory.yaml");
     let text = std::fs::read_to_string(&file).unwrap();
@@ -896,6 +907,9 @@ fn life(days: usize, hard: bool) {
         println!("KNOWN FAULT: {}\n    {}\n    owner: {}, told {}\n    the month goes around it: {}", fault.name, fault.sequence, fault.owner, fault.told, fault.around);
     }
     ALL.iter().for_each(|name| window.approve(name));
+    if let Some(yard) = &yard {
+        yard.approve(&room, &mut window, &time);
+    }
     let (mut each, mut peaks): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
     let peak = Peak::new(&room);
     let (mut early, mut largest, begin) = (0, 0, Instant::now());
@@ -909,9 +923,13 @@ fn life(days: usize, hard: bool) {
         let file = room.folder("todo-bot").join("requests.md");
         std::fs::write(&file, format!("{}- [ ] {line}\n", std::fs::read_to_string(&file).unwrap_or_default())).unwrap();
         let (mut rounds, mut killed) = (0, !hard);
+        if let Some(yard) = &yard {
+            yard.tell(&mut window, day);
+        }
         let end = Instant::now() + Duration::from_secs(600);
         loop {
             work(&mut window, &mut seen);
+            yard.iter().for_each(elsewhere::Yard::tick);
             assert!(Instant::now() < end, "day {day} does not end: {}", serde_json::to_string_pretty(&window.page).unwrap());
             // In the middle of the day, just after new requests came.
             if !killed && rounds > ROUNDS / 2 {
@@ -921,7 +939,7 @@ fn life(days: usize, hard: bool) {
                 let mend = damage(&room, &mut seen, day);
                 window = room.start(&[]);
                 up = Instant::now();
-                window.until("the factories after a restart", |window| (window.page.factories.len() == ALL.len()).then_some(()));
+                window.until("the factories after a restart", |window| (window.page.factories.len() >= ALL.len()).then_some(()));
                 if day == 9 {
                     println!("    three days of sleep");
                     time.sleep(3 * DAY);
@@ -942,7 +960,7 @@ fn life(days: usize, hard: bool) {
                     std::fs::write(path, old).unwrap();
                 }
             }
-            let done = is_idle(&window) && seen.judged.len() == seen.told.len();
+            let done = is_idle(&window) && seen.told.iter().all(|(_, title)| seen.judged.contains_key(title));
             if done {
                 folders.look(&room, &window, time.now());
             }
@@ -965,6 +983,7 @@ fn life(days: usize, hard: bool) {
         let evening = Duration::from_millis((HOUR + if (9..=11).contains(&day) { 45 } else { 15 } * MIN) / RATE);
         while hard && days >= 9 && up.elapsed() < evening {
             work(&mut window, &mut seen);
+            yard.iter().for_each(elsewhere::Yard::tick);
         }
         let pid = service_of(&room);
         assert!(hard || pid == first, "the service started again");
@@ -994,12 +1013,24 @@ fn life(days: usize, hard: bool) {
         assert!(twice.is_empty(), "more than one question before one merge, on day {day}: {twice:?}");
         each.push(memory);
         assert!(memory < early + 50 * MB || day <= 5, "the service grew from {} to {} MB", early / MB, memory / MB);
+        if let Some(yard) = &yard {
+            yard.print(&room, &seen.waited);
+        }
         // The night.
         let next = morning + DAY * (1 + time.now().saturating_sub(morning) / DAY);
         time.sleep_until(next);
     }
     if days >= 9 {
         assert!(folders.gone.iter().any(|(name, _)| *name == "todo-bot"), "no run folder of the todo bot went away");
+    }
+    if let Some(yard) = &yard {
+        let end = Instant::now() + Duration::from_secs(600);
+        while !yard.is_done(&window) {
+            assert!(Instant::now() < end, "merges are left: {}\n{}", yard.print(&room, &seen.waited), serde_json::to_string_pretty(&window.page).unwrap());
+            work(&mut window, &mut seen);
+            yard.tick();
+        }
+        yard.right(&room, days, &seen.waited);
     }
     println!("memory of each day in MB: {:?}", each.iter().map(|bytes| bytes / MB).collect::<Vec<_>>());
     println!("peak of each day in MB: {:?}", peaks.iter().map(|bytes| bytes / MB).collect::<Vec<_>>());
@@ -1043,7 +1074,7 @@ fn life(days: usize, hard: bool) {
     println!("{} reports went back once for what they did not say", words.len());
     assert!(!words.is_empty(), "no report went back, but some said not everything");
     assert_eq!(words.iter().collect::<BTreeSet<_>>().len(), words.len(), "a report went back two times: {words:?}");
-    for start in starts.iter().filter(|start| !start.item.is_empty() && !start.words && start.stage != "merge") {
+    for start in starts.iter().filter(|start| !start.item.is_empty() && !start.words && start.stage != "merge" && start.factory != room.key(elsewhere::NAME)) {
         *once.entry((start.factory.clone(), start.item.clone(), start.stage.clone())).or_default() += 1;
     }
     let merges = one_run_for_a_yes(&room, &seen);
