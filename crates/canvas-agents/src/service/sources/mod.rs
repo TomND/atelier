@@ -405,11 +405,12 @@ impl Board {
         self.listed_ms = listing.started_ms;
     }
 
-    /// Old closed tickets leave, and what is more than the store holds
+    /// Old closed tickets leave, those that the source no longer has, and
+    /// what is more than the store holds
     /// (closed ones first, then the oldest). A linked ticket always stays.
     fn trim(&mut self, now: u64) {
         let closed = |t: &Ticket| matches!(t.state, TicketState::Done | TicketState::Declined);
-        self.tickets.retain(|_, t| t.todo.is_some() || !closed(t) || now.saturating_sub(t.updated_ms) <= KEEP_CLOSED_MS);
+        self.tickets.retain(|_, t| t.todo.is_some() || (!t.missing && (!closed(t) || now.saturating_sub(t.updated_ms) <= KEEP_CLOSED_MS)));
         let extra = self.tickets.len().saturating_sub(MAX_TICKETS);
         if extra > 0 {
             let mut free: Vec<(bool, u64, String)> = self.tickets.values().filter(|t| t.todo.is_none()).map(|t| (!closed(t), t.updated_ms, t.key.clone())).collect();
@@ -670,11 +671,30 @@ impl Hub {
                 }
                 stored.next_ms = 0;
                 stored.asked = true;
+                // Whole: also what was deleted there is seen now, not tomorrow.
+                if let Some(held) = self.boards.get_mut(&source) {
+                    held.board.listed_ms = 0;
+                }
                 format!("“{name}” is checked now.")
             }
             SourceOp::Use { .. } | SourceOp::TakeText { .. } | SourceOp::KeepText { .. } | SourceOp::ProposeComment { .. } | SourceOp::Answer { .. } => return Err("not supported".into()),
         };
         Ok(message)
+    }
+
+    /// The place of a source is called `target` now. Its shown name follows
+    /// when it was the old target; a name that the person gave stays.
+    fn renamed(&mut self, id: &str, target: &str) {
+        let Some(old) = self.source(id).map(|s| s.config.clone()) else { return };
+        let config = SourceConfig { target: target.to_owned(), ..old.clone() };
+        if place(&old) == place(&config) {
+            return;
+        }
+        let taken = self.sources.iter().any(|s| s.config.id != id && s.config.name.eq_ignore_ascii_case(target));
+        let follows = old.name.eq_ignore_ascii_case(&old.target) && !taken;
+        if let Some(stored) = self.source_mut(id) {
+            stored.config = SourceConfig { name: if follows { contract::clean_line(target, 80) } else { old.name }, ..config };
+        }
     }
 
     fn new_id(&self, name: &str) -> String {
@@ -735,12 +755,17 @@ pub(super) fn pass(hub: &Mutex<Hub>, env: &Env, source: &str) -> Vec<Change> {
 }
 
 /// Whether `connection` still leads to the place that was connected; the
-/// first read (`pin`) says which one that is.
+/// first read (`pin`) says which one that is. A place that was renamed is
+/// known by its new name from now on.
 fn same_place(hub: &Mutex<Hub>, env: &Env, source: &str, connection: &dyn Connection, pin: bool) -> Result<(), Stop> {
-    let id = connection.identity()?;
+    let contract::Place { id, target } = connection.identity()?;
     let mut hub = lock(hub);
     if hub.canvas != env.canvas {
         return Err(Stop::Gone);
+    }
+    let known = hub.source(source).is_some_and(|s| s.place == id);
+    if known && !target.is_empty() {
+        hub.renamed(source, &target);
     }
     let twin = hub.sources.iter().find(|s| s.config.id != source && s.place == id).map(|s| s.config.name.clone());
     let stored = hub.source_mut(source).ok_or(Stop::Gone)?;

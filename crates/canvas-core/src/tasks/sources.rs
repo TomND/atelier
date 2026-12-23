@@ -221,6 +221,10 @@ fn ticket_lines(app: &App, source: &SourceSummary, tickets: &Tickets, wide: usiz
             pieces.push(text(" ", fg(TEXT)));
             pieces.push(button("≠ New text…", Action::NewText { source: source.id.clone(), key: ticket.key.clone() }));
         }
+        // Before the title: a long one is cut at the edge.
+        if let Some(labels) = labels(ticket) {
+            pieces.push(text(format!(" {labels}"), fg(GRAY)));
+        }
         pieces.push(text(format!(" {}", ticket.title), fg(TEXT)));
         out.push(Line::row(Pick::Ticket(ticket.key.clone()), pieces).right(state.to_owned()));
     }
@@ -232,6 +236,20 @@ fn ticket_lines(app: &App, source: &SourceSummary, tickets: &Tickets, wide: usiz
     if source.items > shown {
         views::words(out, 3, wide, &format!("The newest {shown} of {} open tickets are here. An older one comes here when it changes at the source, for example by a comment.", source.items), fg(ATTENTION));
     }
+}
+
+/// The labels that a ticket has at its source, in brackets; what does not fit
+/// is counted.
+fn labels(ticket: &Ticket) -> Option<String> {
+    let mut shown = String::new();
+    for (i, label) in ticket.labels.iter().enumerate() {
+        let next = format!("{shown}[{}]", truncate(label, 18));
+        if i > 0 && crate::paint::text_width(&next) > 26 {
+            return Some(format!("{shown} +{}", ticket.labels.len() - i));
+        }
+        shown = next;
+    }
+    (!shown.is_empty()).then_some(shown)
 }
 
 /// Why the list of tickets is not whole yet.

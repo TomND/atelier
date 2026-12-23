@@ -668,7 +668,7 @@ fn tasks_linked(view: canvas_core::tasks::View) -> App {
     ];
     let config = SourceConfig { id: "paint-1".into(), kind: "github".into(), name: "Paint".into(), target: "example/paint".into(), write_back: true, ..Default::default() };
     app.bus.sources = Some(vec![SourceSummary { id: "paint-1".into(), name: "Paint".into(), kind: "github".into(), state: SourceState::Failed, items: 2, linked: 1, error: "ticket 7 is another one now than the one that is known: it is neither read nor written".into(), config, asks, ..Default::default() }]);
-    let ticket = |key: &str, title: &str, todo: Option<String>| Ticket { key: key.into(), title: title.into(), todo, ..Default::default() };
+    let ticket = |key: &str, title: &str, todo: Option<String>| Ticket { key: key.into(), title: title.into(), todo, labels: if key == "42" { ["bug", "good first issue", "needs a look by Ana", "roof"].map(String::from).to_vec() } else { Vec::new() }, ..Default::default() };
     app.tasks.tickets = Some(("paint-1".into(), canvas_core::tasks::Tickets::Got(vec![ticket("41", "Paint the door, and the wall", Some(id)), ticket("42", "Paint the roof", None)])));
     app
 }

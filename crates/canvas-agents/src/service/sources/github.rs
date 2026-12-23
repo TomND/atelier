@@ -6,7 +6,7 @@ use canvas_common::paths::{format_rfc3339_ms, now_ms, parse_rfc3339_ms};
 use canvas_model::works::sources::{Ticket, TicketComment, TicketState};
 use serde_json::{Value, json};
 
-use super::contract::{self, Connection, Page, SourceError, clean, clean_line, clean_link};
+use super::contract::{self, Connection, Page, Place, SourceError, clean, clean_line, clean_link};
 use super::rules::limit_until;
 use crate::service::gh::{self, Reply};
 use crate::service::prs::{PollError, classify};
@@ -187,9 +187,13 @@ fn may_not_write(error: SourceError) -> SourceError {
 }
 
 impl Connection for GitHub {
-    fn identity(&self) -> Result<String, SourceError> {
-        let id = self.call("GET", "", None, false)?["id"].as_u64().ok_or_else(|| SourceError::Failed("the source gave the repository no id".into()))?;
-        Ok(format!("{}/{id}", self.host))
+    fn identity(&self) -> Result<Place, SourceError> {
+        let found = self.call("GET", "", None, false)?;
+        let id = found["id"].as_u64().ok_or_else(|| SourceError::Failed("the source gave the repository no id".into()))?;
+        // As a person writes it; a name that is none says nothing.
+        let name = text(&found["full_name"]);
+        let target = if self.host == "github.com" { name.to_owned() } else { format!("https://{}/{name}", self.host) };
+        Ok(Place { id: format!("{}/{id}", self.host), target: parse_target(&target).map(|_| target).unwrap_or_default() })
     }
 
     fn list(&self, page: u32) -> Result<Page, SourceError> {
@@ -461,6 +465,7 @@ mod tests {
         let fake = FakeGitHub::new(vec![renamed]);
         fake.0.lock().unwrap().renamed = Some("example/colour".into());
         assert_eq!(fake.client().get("7").unwrap().moved_to, None);
+        assert_eq!(fake.client().identity().unwrap(), Place { id: "github.com/42".into(), target: "example/colour".into() });
         // A change goes to the new name, once: a look only is led there.
         fake.client().set_state("7", TicketState::Done).unwrap();
         let id = fake.client().comment("7", "Done.", "m-1").unwrap();
@@ -470,6 +475,7 @@ mod tests {
         // A name that is none is not called.
         fake.0.lock().unwrap().renamed = Some("example/../x".into());
         assert!(matches!(fake.client().set_state("7", TicketState::Open), Err(SourceError::Failed(_))));
+        assert_eq!(fake.client().identity().unwrap().target, "");
     }
 
     #[test]
