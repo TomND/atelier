@@ -148,7 +148,7 @@ impl<'a> Core<'a> {
         self.things();
         self.runs();
         self.answers();
-        self.places();
+        self.unsaid_places();
         self.lost_runs();
         self.things();
         self.storm();

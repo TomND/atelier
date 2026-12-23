@@ -1885,7 +1885,7 @@ mod tests {
         let id = standing::propose(&mut list, action.clone(), vec![], "it is routine", &Actor::bot(KEEPER)).unwrap();
         standing::grant(&mut list, &id, 1, t.clock.wall_ms + day, &Actor::human(), t.clock.wall_ms).unwrap();
         t.world.trust.change(None, |approval| *approval = Some(Approval { standing: list, ..Approval::default() })).unwrap();
-        let line = |outcome| LogLine { at_ms: t.clock.wall_ms, approval: id.clone(), item: "PNT-1".into(), run: "r1".into(), place: action.place(), action: action.clone(), outcome };
+        let line = |outcome| LogLine { at_ms: t.clock.wall_ms, approval: id.clone(), item: "PNT-1".into(), run: "r1".into(), place: action.place(), action: action.clone(), outcome, ..LogLine::default() };
         let used = |world: &World| world.trust.get().unwrap().unwrap().standing[0].used.clone();
         let log = t.temp.join("home").join("works").join("paint-app-1").join("standing.log");
         // Without the log nothing counts.

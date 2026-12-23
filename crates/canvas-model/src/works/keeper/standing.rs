@@ -245,7 +245,7 @@ pub fn reserve(list: &mut [Standing], id: &str, item: &str, run: &str, now_ms: u
         if it.today(now_ms) >= it.per_day as usize {
             return Err(format!("the standing approval is used {} times in 24 hours", it.per_day));
         }
-        it.used.push(Use { at_ms: now_ms, item: item.to_owned(), run: run.to_owned(), outcome: None });
+        it.used.push(Use { at_ms: now_ms, item: item.to_owned(), run: run.to_owned(), ..Use::default() });
         // Never forget a use that still counts for the day.
         let over = it.used.len().saturating_sub(MAX_USED.max(it.per_day as usize));
         it.used.drain(..over);

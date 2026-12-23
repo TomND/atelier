@@ -610,7 +610,7 @@ impl<'a> Core<'a> {
         let facts = self.f;
         let Some(todo) = self.item(item) else { return };
         let next = next_stage(facts, todo, stage);
-        let in_request = self.in_request(todo);
+        let (in_request, open_request, was_shown) = (self.in_request(todo), self.request_of(todo).is_some(), self.was_shown(todo));
         let Some(rec) = self.s.items.get_mut(item) else { return };
         if let Some(next) = next {
             rec.stage = next;
@@ -669,14 +669,14 @@ impl<'a> Core<'a> {
         // their look: here, or with the open request that it belongs to. Not
         // when they said themselves that this kind of work needs none.
         let by_name = !rec.programs && todo.owner && !todo.by_agent && todo.made_by.is_empty() && !in_request;
-        if lane == Lane::Do && (by_name || !super::lanes::unseen(&looked.hint, checked.as_ref())) && self.s.learned.lane(&looked.hint.kind) != Some(Lane::Do) && self.request_of(todo).is_none() {
+        if lane == Lane::Do && (by_name || !super::lanes::unseen(&looked.hint, checked.as_ref())) && self.s.learned.lane(&looked.hint.kind) != Some(Lane::Do) && !open_request {
             lane = Lane::Show;
         }
         // A yes to an action is no look at its result: what a user sees comes
         // to the owner one time, alone or with its request.
-        let sees = self.s.learned.lane(&looked.hint.kind) != Some(Lane::Do) && (looked.hint.visible != Some(false) || checked.as_ref().is_some_and(|c| c.visible != Some(false))) && !self.was_shown(todo);
+        let sees = self.s.learned.lane(&looked.hint.kind) != Some(Lane::Do) && (looked.hint.visible != Some(false) || checked.as_ref().is_some_and(|c| c.visible != Some(false))) && !was_shown;
         if happened {
-            lane = if sees && self.request_of(todo).is_none() { Lane::Show } else { Lane::Do };
+            lane = if sees && !open_request { Lane::Show } else { Lane::Do };
         }
         let in_round = |lane: Lane, said: &str| if for_round && lane == Lane::Show { format!("{NEW_PART}{said}") } else { said.to_owned() };
         let (said, proofs, yes_ends) = (super::cut(&rec.said, 300), rec.proofs.clone(), rec.yes.is_some() && rec.yes_ends);
@@ -718,7 +718,7 @@ impl<'a> Core<'a> {
                 rec.new_part |= for_round;
             }
         }
-        if lane != Lane::Do || request.is_some() || self.request_of(todo).is_some() {
+        if lane != Lane::Do || request.is_some() || open_request {
             self.is_shown(todo);
         }
         let title = super::cut(&todo.title, 90);

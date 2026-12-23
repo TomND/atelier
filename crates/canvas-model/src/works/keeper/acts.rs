@@ -171,7 +171,7 @@ impl Core<'_> {
     /// A run with a standing approval is done and did not say where: a person
     /// says it, and until then the approval starts nothing more. The mark is in
     /// the approval itself, so a lost state asks again.
-    pub fn places(&mut self) {
+    pub fn unsaid_places(&mut self) {
         let list = self.standing();
         let now = self.c.wall_ms;
         let open: Vec<(String, &super::standing::Standing, &super::standing::Use)> = list.iter().filter(|s| s.active(now)).flat_map(|s| s.used.iter().filter(|u| u.unsaid).map(move |u| (format!("{}|{}", s.id, u.run), s, u))).collect();
@@ -216,7 +216,7 @@ impl Core<'_> {
         let Some(it) = self.f.standing.iter().find(|s| s.id == approval) else { return };
         let action = report.and_then(|r| r.hint.action.as_ref()).filter(|a| **a != super::standing::StandingAction::Unknown);
         let said = match (report, action) {
-            (Some(report), Some(action)) if *action == it.action && !report.proof.is_empty() => return self.place(of, true, false, id),
+            (Some(report), Some(action)) if *action == it.action && !report.proof.is_empty() => return self.settle_place(of, true, false, id),
             (_, Some(action)) if *action != it.action => format!("The run {id} looked for it and says: {}.", super::cut(&action.words(), 200)),
             (Some(report), _) if !report.line.trim().is_empty() => format!("The run {id} looked for it and could not show it: {}.", super::cut(report.line.trim_end_matches('.'), 200)),
             _ => format!("The run {id} looked for it and found no answer."),
@@ -230,7 +230,7 @@ impl Core<'_> {
     /// is asked again.
     fn place_answer(&mut self, of: &str, choice: Option<u8>) {
         match choice {
-            Some(0) => self.place(of, true, false, ""),
+            Some(0) => self.settle_place(of, true, false, ""),
             Some(1) => {
                 let Some((approval, run)) = of.split_once('|') else { return };
                 self.effect(&format!("place:{of}:{}:end", self.s.seq), What::StandingEnd { id: approval.to_owned(), why: format!("you said that the run {run} did something else") });
@@ -240,7 +240,7 @@ impl Core<'_> {
     }
 
     /// Writes what is known now of the place of a run.
-    fn place(&mut self, of: &str, good: bool, unsaid: bool, by: &str) {
+    fn settle_place(&mut self, of: &str, good: bool, unsaid: bool, by: &str) {
         let Some((approval, run)) = of.split_once('|') else { return };
         let Some(it) = self.f.standing.iter().find(|s| s.id == approval) else { return };
         let Some(used) = it.used.iter().find(|u| u.run == run) else { return };
@@ -276,7 +276,7 @@ impl Core<'_> {
             if let Some(of) = ask.new.key.strip_prefix("ask:place:").and_then(|key| key.rsplit_once(':')) {
                 if known && !ask.withdrawn {
                     self.s.places.insert(of.0.to_owned(), (self.now, "You took your answer back.".into()));
-                    self.place(of.0, false, true, "");
+                    self.settle_place(of.0, false, true, "");
                 }
                 continue;
             }
