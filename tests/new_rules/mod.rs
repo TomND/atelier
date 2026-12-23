@@ -52,7 +52,7 @@ pub fn all() {
     let block = |from: &str, to: &str| { let a = text.find(from).unwrap(); let b = a + text[a..].find(to).unwrap(); text[a..b].to_owned() };
     let gone = match off.as_str() {
         "" => String::new(),
-        only if only.starts_with("only ") => String::new(),
+        only if only.starts_with("only ") || only == "last keep" => String::new(),
         "checklist" => block("checklist: ", "\n"),
         "fast" => block("fast: ", "\nchecklist"),
         "commands" => block("commands: ", "    uses:"),
@@ -66,7 +66,7 @@ pub fn all() {
         "helpers" => block("# helpers:", "loops:"),
         _ => panic!("{off}"),
     };
-    if !off.is_empty() && !off.starts_with("only ") {
+    if !off.is_empty() && !off.starts_with("only ") && off != "last keep" {
         println!("    WITHOUT {gone:?}");
         text = text.replace(&gone, if off == "commands" { "agent: worker\n    prompt: .canvas/prompts/build.md\n" } else if off == "repeat_limit" { "repeat_limit: 0" } else { "" });
     }
@@ -84,7 +84,7 @@ pub fn all() {
     let mut window = room.start(&[("ATELIER_FAKE_WORKER", &worker)]);
     window.approve(NAME);
     let mut rules = Rules { room, window, time, asked: BTreeSet::new(), judged: BTreeSet::new() };
-    let events: [(&str, Event); 11] = [
+    let mut events: [(&str, Event); 11] = [
         // The first one: at most 50 folders go in an hour, the oldest first.
         ("keep", Rules::old_folders_go_and_failed_ones_stay),
         ("checklist", Rules::a_line_is_done_one_time),
@@ -99,8 +99,12 @@ pub fn all() {
         // The last one: it ends the factory.
         ("helpers", Rules::a_program_runs_as_long_as_the_factory),
     ];
+    if off == "last keep" {
+        events.swap(0, 9);
+        assert_eq!(events[9].0, "keep");
+    }
     for (rule, event) in events {
-        if !off.is_empty() && off.trim_start_matches("only ") != rule {
+        if !off.is_empty() && off != "last keep" && off.trim_start_matches("only ") != rule {
             continue;
         }
         let begin = Instant::now();

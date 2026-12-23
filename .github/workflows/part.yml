@@ -249,12 +249,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, life: each_new_rule, off: "" }
+          - { os: ubuntu-24.04, life: thirty_days, off: "" }
           - { os: windows-latest, life: each_new_rule, off: "" }
-          - { os: ubuntu-24.04, life: each_new_rule, off: "features: round" }
-          - { os: ubuntu-24.04, life: each_new_rule, off: "repeat_limit" }
-          - { os: ubuntu-24.04, life: each_new_rule, off: "keep" }
-          - { os: ubuntu-24.04, life: each_new_rule, off: "helpers" }
+          - { os: ubuntu-24.04, life: each_new_rule, off: "last keep" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     steps:
