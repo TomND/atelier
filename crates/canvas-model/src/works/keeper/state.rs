@@ -386,6 +386,9 @@ data! {
         /// By todo: how the check of its `merge_after` is that did not pass.
         /// Nothing here: nobody knows it.
         pub checks: BTreeMap<String, super::lanes::CheckIs>,
+        /// The keys of [`KeeperState::steps`] whose todo is in the book, but is
+        /// no open item: a proposal, or one that comes back later.
+        pub proposed: BTreeSet<String>,
         /// Keys of effects that are done.
         pub done: BTreeSet<String>,
         /// Effects that can never be done, and why.
