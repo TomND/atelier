@@ -104,6 +104,10 @@ impl Core<'_> {
             let new = |rec: &super::queue::ItemRec| rec.maker_run.is_none() && rec.last.is_none() && rec.finished.is_none();
             let effect = format!("ticked:{}:{}", item.id, self.s.seq);
             let Some(rec) = self.s.items.get_mut(&item.id).filter(|rec| !runs && new(rec)) else { continue };
+            if rec.asked.is_some() {
+                // When the book refuses it and the tick goes away, it asks again.
+                rec.changed = format!("its line in {} was ticked, and is open again", super::cut(path, 80));
+            }
             (rec.finished, rec.finished_lane, rec.asked) = (Some(effect.clone()), Some(Lane::Do), None);
             let proof = vec![Proof { kind: "file".into(), target: path.clone(), ..Proof::default() }];
             self.effect(&effect, What::Todo(vec![TodoOp::Done { id: item.id.clone(), note: Some(format!("Its line in {path} is ticked.")), proof }]));
@@ -250,6 +254,27 @@ mod tests {
         s.play(Outcome::Good);
         s.wait(MIN);
         assert!(s.active().is_empty());
+    }
+
+    #[test]
+    fn a_tick_that_the_book_refused_and_that_goes_away_asks_again_and_says_why() {
+        let mut s = list("- [ ] Publish the page\n");
+        s.wait(MIN);
+        assert_eq!(s.asks(), ["Start this? Publish the page"]);
+        s.auto = false;
+        s.facts.checklist = Some(read("- [x] Publish the page\n"));
+        s.tick();
+        let ticked = s.state.outbox.iter().find(|e| e.key.starts_with("ticked:")).unwrap().key.clone();
+        s.facts.refused.insert(ticked, "the todo is locked".into());
+        s.facts.checklist = Some(read("- [ ] Publish the page\n"));
+        s.auto = true;
+        s.tick();
+        s.facts.refused.clear();
+        s.queue_act("P1", crate::works::QueueAct::Release);
+        s.wait(MIN);
+        assert_eq!((s.asks().len(), s.active().len()), (1, 0));
+        let reason = &s.facts.asks.list.last().unwrap().new.reason;
+        assert!(reason.starts_with("Since the last question: its line in TODO.md was ticked"), "{reason}");
     }
 
     #[test]
