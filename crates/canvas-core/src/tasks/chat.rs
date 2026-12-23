@@ -72,8 +72,10 @@ impl ChatForm {
         }
         self.seen = seen;
         let view = self.view().filter(|v| !v.seen.is_empty());
-        self.rows = view.map(|v| v.owners.iter().map(|o| (TextInput::new(&o.account), o.at_once)).collect()).unwrap_or_default();
-        if view.is_some() {
+        let rows = view.map(|v| v.owners.iter().map(|o| (TextInput::new(&o.account), o.at_once)).collect());
+        let named = rows.is_some();
+        self.rows = rows.unwrap_or_default();
+        if named {
             self.grow();
         }
         self.focus = self.focus.min(self.places() - 1);
@@ -332,7 +334,10 @@ pub(super) fn draw(app: &App, buf: &mut Buffer, screen: Rect, form: &ChatForm, c
         let at = (form.focus / 2).min(form.rows.len() - 1);
         let first = (at + 1).saturating_sub(shown).min(form.rows.len() - shown);
         let room = (w as i32 - 48).clamp(8, 32);
-        for row in (first..first + shown).take_while(|_| y <= last) {
+        for row in first..first + shown {
+            if y > last {
+                break;
+            }
             let (input, on) = &form.rows[row];
             let focused = form.focus == 2 * row;
             cursor = field(buf, x, y, room, input, focused, "account id", rect).or(cursor);
