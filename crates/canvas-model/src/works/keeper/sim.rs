@@ -8,11 +8,12 @@ use crate::works::{AgentSpec, ControlAct, Lane, LoopAct, LoopKind, LoopRun, Loop
 
 use super::budget::{Fault, HoldWhy};
 use super::decide::{decide, waits};
+use super::lanes::LaneHint;
 use super::planner::is_unit;
 use super::queue::{ItemClass, NeedState, WorkItem, order};
 use super::spec::{EngineFile, GuardSpec, LoopMore, PoolSpec, ResourceSpec, StageMore, Watch};
 use super::standing::{Standing, StandingAction, grant, propose};
-use super::state::{Act, Action, Beat, Facts, KeeperState, Outcome, PersonAct, Role, RunFact, RunRec, Stop, What, Why};
+use super::state::{Act, Action, Beat, Facts, KeeperState, LostRun, Outcome, PersonAct, Role, RunFact, RunRec, Stop, What, Why};
 use super::talk::{PlannedStep, Report, Word};
 use super::{Clock, MIN, SECOND};
 
@@ -407,6 +408,21 @@ impl Sim {
     pub fn set_wall(&mut self, by: i64) {
         self.clock.wall_ms = self.clock.wall_ms.saturating_add_signed(by);
         self.decide();
+    }
+
+    /// The last state is lost: the disk has this older one. What the engine
+    /// tells of the runs that it does not know ([`Facts::lost_runs`]).
+    pub fn lose(&mut self, older: KeeperState) {
+        for (id, run) in self.state.runs.iter().filter(|(id, r)| r.role == Role::Maker && !older.runs.contains_key(*id) && KeeperState::run_number(id) >= older.next_run) {
+            let (open, result, hint) = match self.facts.runs.get(id) {
+                None | Some(RunFact::Void) => continue,
+                Some(RunFact::Result(_, Some(report), _)) => (false, Some(report.line.clone()), report.hint.clone()),
+                Some(RunFact::Result(..) | RunFact::Dead) => (false, None, LaneHint::default()),
+                Some(_) => (true, None, LaneHint::default()),
+            };
+            self.facts.lost_runs.insert(id.clone(), LostRun { item: run.item.clone(), open, last_ms: Some(self.clock.wall_ms), result, hint });
+        }
+        self.state = older;
     }
 
     /// A new service with the state from the disk.

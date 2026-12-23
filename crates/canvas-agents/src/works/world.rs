@@ -1124,6 +1124,10 @@ impl Hands for World {
         spawn::spec_of(dir).ok().map(|spec| Whose { role: spec.role, item: spec.item, stage: spec.stage })
     }
 
+    fn last_ms(&self, dir: &Path) -> Option<u64> {
+        spawn::at_ms(dir)
+    }
+
     fn starts(&self) -> Result<Starts, String> {
         self.starts.get()
     }

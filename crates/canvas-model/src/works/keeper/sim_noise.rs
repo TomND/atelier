@@ -1,7 +1,9 @@
 //! How often a person is asked: one unchanged action is one question, and
 //! what nobody needs to decide twice comes one time.
 
-use crate::todos::{Level, TodoOp};
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::todos::{Actor, Level, TodoOp};
 use crate::works::{BudgetMode, ControlAct, Lane, QueueAct};
 
 use super::{DAY, HOUR, MIN};
@@ -11,7 +13,7 @@ use super::planner::PlanWhy;
 use super::queue::{ItemClass, ItemRec, NeedState};
 use super::sim::{Sim, good, push, sim};
 use super::standing::StandingAction;
-use super::state::{KeeperState, Outcome, Role, What, Why};
+use super::state::{KeeperState, LostRun, Outcome, Role, RunFact, What, Why};
 use super::talk::{Again, PlannedStep, Report, Word};
 
 fn merge() -> StandingAction {
@@ -1241,6 +1243,151 @@ fn an_old_limit_message_after_the_reset_does_not_hold_the_program() {
     s.wait(MIN);
     let next = s.active();
     assert!(next.len() == 1 && s.state.runs[&next[0]].role == Role::Probe, "it is tried at once, not in 5 hours: {}", s.waits("A"));
+}
+
+// ----- files are lost
+
+/// What is lost at one moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lost {
+    /// The last state: the one before it counts.
+    Last,
+    /// Both saved states.
+    States,
+    Asks,
+    All,
+}
+
+/// A request that is built and then merged, by a person who says yes to all.
+/// `lose`: at this moment this is lost, after all that the last decision
+/// ordered. Gives the questions (title and reason), the runs of the merge, and
+/// how many of them have no yes of their own.
+fn merge_with_a_loss(lose: Option<(usize, Lost)>) -> (Vec<(String, String)>, usize, usize) {
+    let mut s = sim().stage("build", 1).stage("merge", 1);
+    s.facts.file.more.roles.insert("merge".into(), "merge".into());
+    s.unit("R", Level::Request);
+    let step = |title: &str, hint: LaneHint| PlannedStep { title: title.into(), parent: "R".into(), hint, ..PlannedStep::default() };
+    let report = |role: Role, title: &str, planned: bool| match role {
+        Role::Planner if !planned => {
+            let merge = step("Merge", LaneHint { publishes: true, ..LaneHint::default() });
+            Report { result: Word::Done, steps: vec![step("Build", LaneHint { undo: Some(true), ..LaneHint::default() }), PlannedStep { kind: "merge".into(), needs: vec!["#1".into()], ..merge }], ..Report::default() }
+        }
+        Role::Planner => Report { result: Word::Nothing, ..Report::default() },
+        _ if title == "Merge" => merged(),
+        _ => good(),
+    };
+    let mut titles: BTreeMap<String, String> = BTreeMap::new();
+    let mut asked: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let (mut before, mut merges, mut yes, mut without) = (s.state.clone(), BTreeSet::new(), 0, 0);
+    for moment in 0..120 {
+        // First a decision, and then what the world does with it.
+        if moment % 2 == 0 {
+            before = s.state.clone();
+            s.tick();
+            titles.extend(s.facts.items.iter().map(|i| (i.id.clone(), i.title.clone())));
+            asked.extend(s.facts.asks.list.iter().map(|a| (a.new.key.clone(), (a.new.title.clone(), a.new.reason.clone()))));
+            for (id, run) in s.state.runs.iter().filter(|(id, _)| s.facts.runs.contains_key(*id)) {
+                if run.item.as_ref().is_some_and(|i| titles[i] == "Merge") && merges.insert(id.clone()) {
+                    without += usize::from(merges.len() > yes);
+                }
+            }
+        }
+        let planned = titles.values().any(|title| title == "Merge");
+        let said = |s: &Sim, id: &str| {
+            let run = &s.state.runs[id];
+            report(run.role, run.item.as_ref().map_or("", |i| &titles[i]), planned)
+        };
+        if moment % 2 == 1 {
+            s.facts.items.retain(|i| !i.in_review);
+            let open: Vec<(String, u64, String)> = s.facts.asks.list.iter().filter(|a| super::asks::is_open(a)).map(|a| (a.id.clone(), a.rev, a.new.title.clone())).collect();
+            for (id, rev, title) in open {
+                s.facts.asks.answer(&id, rev, Some(0), "", &Actor::human(), s.clock.wall_ms).unwrap();
+                yes += usize::from(["Start this? Merge", "Run this again? Merge"].contains(&title.as_str()));
+            }
+            for id in s.active() {
+                let said = said(&s, &id);
+                s.end(&id, Outcome::Good, Some(said));
+            }
+        }
+        let Some((_, what)) = lose.filter(|(at, _)| *at == moment) else { continue };
+        if matches!(what, Lost::Asks | Lost::All) {
+            s.facts.asks = super::asks::Asks::default();
+        }
+        if what != Lost::Asks {
+            let older = if what == Lost::Last { before.clone() } else { KeeperState { brief_day: before.brief_day.clone(), ..KeeperState::default() } };
+            // What the older state does not know ends by itself, as the engine
+            // lets it; the person resumes after it.
+            for id in s.active().into_iter().filter(|id| !older.runs.contains_key(id)) {
+                let said = said(&s, &id);
+                s.end(&id, Outcome::Good, Some(said));
+            }
+            s.lose(older);
+        }
+        s.restart();
+    }
+    (asked.into_values().collect(), merges.len(), without)
+}
+
+#[test]
+fn one_yes_starts_a_merge_one_time_whatever_is_lost() {
+    let whole = merge_with_a_loss(None);
+    assert_eq!((whole.0.len(), whole.1, whole.2), (1, 1, 0), "{whole:?}");
+    let mut wrong = Vec::new();
+    let mut again = 0;
+    for what in [Lost::Last, Lost::States, Lost::Asks, Lost::All] {
+        for at in 0..40 {
+            let (asked, merges, without) = merge_with_a_loss(Some((at, what)));
+            println!("{what:?} {at}: merges {merges}, without a yes {without}, {:?}", asked.iter().map(|(title, _)| title).collect::<Vec<_>>());
+            let count = |part: &str| asked.iter().filter(|(title, _)| title.contains(part)).count();
+            // With the last state alone, what the steps are is still known.
+            let more = if what == Lost::Last || what == Lost::Asks { asked.len() <= 2 } else { count("Merge") <= 3 && count("Build") <= 1 };
+            let reasons = asked.iter().all(|(title, why)| why.contains("You decide, because ") && (!title.starts_with("Run this again?") || why.contains("already ran") && why.contains("the run r")));
+            let once_more = count("Run this again? Merge");
+            again += once_more;
+            if without > 0 || merges == 0 || merges > 1 + once_more || !more || !reasons {
+                wrong.push((what, at, asked, merges, without));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(again > 0, "no moment lost the run of the merge");
+}
+
+#[test]
+fn a_lost_run_asks_only_before_work_that_acts_outside() {
+    // (what the step does, whose run it is, whether it works, the question)
+    for (publishes, of, open, title) in [(true, Some("A"), false, Some("Run this again? A")), (true, None, false, Some("Run this again? A")), (true, Some("B"), false, Some("Start this? A")), (true, Some("A"), true, None), (false, Some("A"), false, None)] {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        s.state.items.entry("A".into()).or_default().hint = LaneHint { publishes, ..LaneHint::default() };
+        s.facts.lost_runs.insert("r7".into(), LostRun { item: of.map(str::to_owned), open, ..LostRun::default() });
+        s.facts.runs.insert("r7".into(), RunFact::Dead);
+        s.wait(MIN);
+        assert_eq!(s.asks(), title.map(str::to_owned).into_iter().collect::<Vec<_>>(), "{publishes} {of:?} {open}");
+        assert_eq!(s.active().len(), usize::from(!publishes), "{publishes} {of:?} {open}");
+        if title.is_some() {
+            // One yes is enough, and it counts for one lost run only.
+            s.answer(Some(0), "");
+            s.wait(MIN);
+            assert_eq!((s.active().len(), questions(&s)), (1, 1));
+        }
+    }
+}
+
+#[test]
+fn an_approval_does_not_run_lost_work_again() {
+    let mut s = sim().no_planner().stage("build", 1).step("A").approve(push("origin", "main"));
+    s.auto = true;
+    s.state.items.entry("A".into()).or_default().hint.action = Some(push("origin", "main"));
+    let older = s.state.clone();
+    s.wait(MIN);
+    assert_eq!((s.active().len(), s.asks().len()), (1, 0), "the approval is enough");
+    let id = s.active()[0].clone();
+    s.end(&id, Outcome::Good, Some(good()));
+    s.lose(older);
+    s.restart();
+    s.wait(MIN);
+    assert_eq!((s.asks(), s.active().len()), (vec!["Run this again? A".to_owned()], 0));
+    assert!(last_reason(&s).contains(&id), "{}", last_reason(&s));
 }
 
 // ----- a limit for "not now" (`limits.put_back`)

@@ -673,7 +673,7 @@ pub fn clean_up(factory: &Path, before_ms: u64, keep: Keep, needed: &dyn Fn(&str
 }
 
 /// When something was last known of a run.
-fn at_ms(dir: &Path) -> Option<u64> {
+pub fn at_ms(dir: &Path) -> Option<u64> {
     let of = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_millis() as u64);
     [dir.join(RESULT), dir.join(BEAT), dir.join(CLAIM), dir.join(RUN), record_path(dir), dir.to_owned()].iter().filter_map(|path| of(path)).max()
 }

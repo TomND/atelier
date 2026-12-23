@@ -191,6 +191,9 @@ data! {
         /// The clear yes of a person to its start, and to exactly what
         /// ([`super::lanes::yes_for`]): it counts while that stays the same.
         pub yes: Option<String>,
+        /// A run of it that the state had lost. Nobody knows what it did, so its
+        /// yes is used up ([`super::starts`] asks), until the next run starts.
+        pub ran: Option<String>,
         /// What its action works on, as it was last known; the same when the
         /// person was asked; and what became another thing after the yes.
         pub thing: Thing,

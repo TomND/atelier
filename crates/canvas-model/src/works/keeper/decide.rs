@@ -101,11 +101,13 @@ pub(super) struct Core<'a> {
     pub repair: bool,
     /// Fold keys of the alerts that are true now.
     raised: BTreeSet<String>,
+    /// The first run number that this state did not give.
+    lost_from: u64,
 }
 
 impl<'a> Core<'a> {
     pub fn new(state: &KeeperState, facts: &'a Facts, clock: &'a Clock) -> Self {
-        Core { s: state.clone(), f: facts, c: clock, now: state.active_ms, kills: Vec::new(), starts: Vec::new(), helps: BTreeMap::new(), repair: false, raised: BTreeSet::new() }
+        Core { s: state.clone(), f: facts, c: clock, now: state.active_ms, kills: Vec::new(), starts: Vec::new(), helps: BTreeMap::new(), repair: false, raised: BTreeSet::new(), lost_from: state.next_run }
     }
 
     pub fn file(&self) -> &'a EngineFile {
@@ -135,6 +137,7 @@ impl<'a> Core<'a> {
         self.things();
         self.runs();
         self.answers();
+        self.lost_runs();
         self.things();
         self.storm();
         self.guards();
@@ -338,6 +341,20 @@ impl<'a> Core<'a> {
                 (rec.yes, rec.changed) = (None, change);
             } else if !rec.yes_thing.known() {
                 rec.yes_thing = rec.thing.clone();
+            }
+        }
+    }
+
+    /// One yes starts a step one time, whatever file is lost: a run that the
+    /// state does not know used it, or can have used it. (Once for each run,
+    /// because the next number is after it now.)
+    fn lost_runs(&mut self) {
+        for (id, lost) in self.f.lost_runs.iter().filter(|(id, _)| KeeperState::run_number(id) >= self.lost_from) {
+            for (_, rec) in self.s.items.iter_mut().filter(|(item, _)| lost.item.as_ref().is_none_or(|of| of == *item)) {
+                (rec.yes, rec.logged) = (None, None);
+                if rec.ran.as_ref().is_none_or(|old| KeeperState::run_number(old) < KeeperState::run_number(id)) {
+                    rec.ran = Some(id.clone());
+                }
             }
         }
     }

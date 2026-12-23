@@ -652,6 +652,7 @@ impl<'a> Core<'a> {
             }
             return;
         };
+        self.bring_back(&format!("{id}:steps"), report);
         let (steps, said) = accept_plan(report, &facts.items, &facts.file);
         self.s.planner.failed = 0;
         self.s.planner.said = said;
@@ -721,6 +722,20 @@ impl<'a> Core<'a> {
             }
         }
         self.new_steps(&key, steps, false, "planner");
+    }
+
+    /// The todo book has the steps of this plan already, and the state does not
+    /// know it: the last one was damaged. What the plan says of its steps
+    /// counts, when nobody was asked about them yet; else they stay unknown.
+    fn bring_back(&mut self, key: &str, report: &Report) {
+        let made = |item: &WorkItem| item.made_by.strip_prefix(key).is_some_and(|n| n.starts_with('#'));
+        let before: Vec<WorkItem> = self.f.items.iter().filter(|i| !made(i)).cloned().collect();
+        for (n, step) in accept_plan(report, &before, &self.f.file).0.into_iter().enumerate() {
+            let Some(item) = self.f.items.iter().find(|i| i.made_by == format!("{key}#{}", n + 1) && i.title == step.title && i.parent.as_ref() == Some(&step.parent)) else { continue };
+            if let Some(rec) = self.s.items.get_mut(&item.id).filter(|r| r.hint == super::decide::unknown_hint() && r.yes.is_none() && r.asked.is_none()) {
+                (rec.settings, rec.hint, rec.not_before_ms, rec.suggested) = (step.settings, step.hint, step.not_before_ms, step.lane);
+            }
+        }
     }
 
     fn loop_end(&mut self, id: &str, run: &RunRec, outcome: &Outcome, report: Option<&Report>, started: bool) {
