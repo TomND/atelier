@@ -8,7 +8,10 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use canvas_model::works::keeper::spec::Program;
@@ -231,16 +234,44 @@ fn pass(home: &Path, factory: Option<&str>, runs: &mut BTreeMap<PathBuf, Result<
     found.sort();
     found.dedup();
     found.retain(|dir| !matches!(runs.get(dir), Some(Ok(_))));
-    let ends: Vec<_> = std::thread::scope(|scope| {
-        let ends: Vec<_> = found.into_iter().map(|dir| scope.spawn(move || (stop(&dir), dir))).collect();
-        ends.into_iter().filter_map(|end| end.join().ok()).collect()
-    });
-    for (end, dir) in ends {
+    // The newest first: they work.
+    found.sort_by_key(|dir| std::cmp::Reverse((dir.as_os_str().len(), dir.clone())));
+    let over = |dir: &Path| matches!(spawn::standing(dir), Ok(Standing::Over)).then_some(Ok(Standing::Over));
+    for (dir, end) in each(&found, over, stop) {
         let worked = matches!(runs.get(&dir), Some(Err(_)));
         // One that was open before did work, also when it has ended by itself now.
         runs.insert(dir, end.map(|standing| if worked { Standing::Works } else { standing }));
     }
     unread
+}
+
+/// So many runs are looked at at the same time. There can be 10,000 that are
+/// over, and no system gives a program so many threads.
+const LOOKS: usize = 16;
+
+/// What `over` says of each, or else `stop`, which has a thread of its own. A
+/// panic, or no thread, leaves none out and stops no other.
+fn each<T: Send>(dirs: &[PathBuf], over: impl Fn(&Path) -> Option<Result<T, String>> + Sync, stop: impl Fn(&Path) -> Result<T, String> + Sync) -> Vec<(PathBuf, Result<T, String>)> {
+    let (next, ends) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+    let done = |dir: &Path, end| ends.lock().unwrap_or_else(PoisonError::into_inner).push((dir.to_owned(), end));
+    let end = |dir: &Path| done(dir, catch_unwind(AssertUnwindSafe(|| stop(dir))).unwrap_or_else(|_| Err("its stop failed".into())));
+    std::thread::scope(|scope| {
+        let (over, end, done, next) = (&over, &end, &done, &next);
+        let look = move || {
+            while let Some(dir) = dirs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                match catch_unwind(AssertUnwindSafe(|| over(dir))) {
+                    Ok(Some(is)) => done(dir, is),
+                    _ if std::thread::Builder::new().spawn_scoped(scope, move || end(dir)).is_ok() => {}
+                    _ => end(dir),
+                }
+            }
+        };
+        for _ in 1..LOOKS.min(dirs.len()) {
+            let _ = std::thread::Builder::new().spawn_scoped(scope, look);
+        }
+        look();
+    });
+    ends.into_inner().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn stop(dir: &Path) -> Result<Standing, String> {
@@ -418,6 +449,72 @@ mod tests {
         if spawn::entries(&runs).is_err() {
             assert!(emergency(&temp, Some("todo-bot-1")).failed.len() == 1);
         }
+    }
+
+    #[test]
+    fn many_runs_that_are_over_take_few_threads_and_one_that_hangs_holds_up_none() {
+        let dirs: Vec<PathBuf> = (0..200).map(|n| n.to_string().into()).collect();
+        let (now, most, looked) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
+        let over = |dir: &Path| {
+            most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(1));
+            now.fetch_sub(1, Ordering::SeqCst);
+            looked.fetch_add(1, Ordering::SeqCst);
+            assert!(dir != Path::new("199"), "a look that panics");
+            (dir.to_string_lossy().parse::<u32>().unwrap() >= 20).then_some(Ok(0))
+        };
+        // Twenty that wait for the look at all others: more than look.
+        let stop = |dir: &Path| {
+            let end = Instant::now() + Duration::from_secs(20);
+            while looked.load(Ordering::SeqCst) < 200 {
+                if Instant::now() > end {
+                    return Err("it was held up".into());
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(dir != Path::new("7"), "a stop that panics");
+            Ok(1)
+        };
+        let ends: BTreeMap<PathBuf, Result<i32, String>> = each(&dirs, over, stop).into_iter().collect();
+        assert_eq!(ends.len(), 200);
+        assert!(most.load(Ordering::SeqCst) <= LOOKS);
+        for (dir, end) in ends {
+            match dir.to_string_lossy().parse::<u32>().unwrap() {
+                7 => assert_eq!(end, Err("its stop failed".into())),
+                199 | 0..20 => assert_eq!(end, Ok(1)),
+                _ => assert_eq!(end, Ok(0)),
+            }
+        }
+        assert!(each(&[], over, stop).is_empty());
+    }
+
+    /// `cargo test --release -p canvas-agents --lib -- --ignored --nocapture finished_runs_hold_up`
+    #[test]
+    #[ignore = "measures the time, and makes 40,000 files"]
+    fn many_finished_runs_hold_up_no_stop() {
+        let temp = Temp::new("stop-many");
+        let report = format!(r#"{{"result":"nothing","line":"{}"}}"#, "x".repeat(100));
+        let result = format!(r#"{{"v":1,"outcome":"good","exit":0,"flags":[],"clean":true,"role":"loop","at_ms":1,"tail":"{}"}}"#, "y".repeat(500));
+        for n in 1..=10_000 {
+            let dir = run(&temp, &format!("r{n}"));
+            assert!(spawn::claim(&dir, &Claim { v: 1, pid: 4_000_000, identity: "gone".into(), ..Claim::default() }).unwrap());
+            std::fs::write(dir.join(spawn::REPORT), &report).unwrap();
+            std::fs::write(dir.join(spawn::RESULT), &result).unwrap();
+        }
+        let factory = super::super::dir(&temp, "paint-app-1");
+        let time = |name: &str, what: &mut dyn FnMut()| {
+            for _ in 0..2 {
+                let begin = Instant::now();
+                what();
+                println!("the time of {name}: {} ms", begin.elapsed().as_millis());
+            }
+        };
+        time("who is a window", &mut || assert_eq!(super::super::helpers::run_of(&temp, std::process::id()), None));
+        time("the list", &mut || assert_eq!(spawn::all(&factory).unwrap().len(), 10_000));
+        let mut facts = BTreeMap::new();
+        time("the first look", &mut || facts = spawn::all(&factory).unwrap().into_iter().map(|dir| (dir.display().to_string(), spawn::look(&dir))).collect());
+        time("a copy of the facts", &mut || assert_eq!(facts.clone().len(), 10_000));
+        time("an emergency stop", &mut || assert!(emergency(&temp, None).all()));
     }
 
     #[test]
