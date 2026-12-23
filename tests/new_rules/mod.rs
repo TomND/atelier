@@ -329,6 +329,23 @@ impl Rules {
         self.room.starts().into_iter().filter(|start| start.role == "maker" && start.title == title).map(|start| runs.join(start.run)).collect()
     }
 
+    /// Where the files of the factory still name a run, and which folders are left.
+    fn names(&self, run: &Path) -> String {
+        let dir = canvas_agents::works::dir(&self.room.instance.home, &self.room.key(NAME));
+        let id = run.file_name().unwrap().to_string_lossy().into_owned();
+        let mut found = Vec::new();
+        for name in ["state.json", "state.json.prev"] {
+            let text = std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+            for (at, _) in text.match_indices(&id).filter(|(at, _)| !text[at + id.len()..].starts_with(|c: char| c.is_ascii_alphanumeric())).take(6) {
+                let from = (0..=at.saturating_sub(120)).rev().find(|n| text.is_char_boundary(*n)).unwrap_or(0);
+                found.push(format!("{name}: {}", text[from..].chars().take(200).collect::<String>()));
+            }
+        }
+        let files: Vec<_> = std::fs::read_dir(run).into_iter().flatten().flatten().map(|file| file.file_name()).collect();
+        let left = std::fs::read_dir(dir.join("runs")).into_iter().flatten().flatten().count();
+        format!("{id}, {left} folders left, its files {files:?}, named at {found:#?}")
+    }
+
     /// With `repeat_limit: 0` the first run goes on to its end, and is the only one.
     fn the_same_again_and_again_ends(&mut self) {
         let title = "Again and again: a look at one file";
@@ -350,7 +367,11 @@ impl Rules {
         assert!(well.len() == 1 && badly.len() == 2 && well.iter().chain(&badly).all(|dir| dir.is_dir()), "{well:?} {badly:?}");
         self.time.sleep(8 * DAY);
         // It cleans up when the clock was steady for an hour: two minutes here.
-        self.within(300, "the folder of the good run goes", |_| (!well[0].exists()).then_some(()));
+        let end = Instant::now() + Duration::from_secs(300);
+        while well[0].exists() {
+            assert!(Instant::now() < end, "the folder of the good run stays: {}", self.names(&well[0]));
+            self.work();
+        }
         assert!(badly[0].is_dir(), "the folder of the failed run is gone");
     }
 
