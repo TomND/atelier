@@ -195,12 +195,12 @@ impl App { pub fn group_facts(&self, group: &Group, now: u64) -> Facts; }
 pub fn tile_rows(facts: &Facts, cols: u16, rows: u16) -> Vec<CardRow>;
 ```
 
-Rows in order: needs you (`◆ 3 need you`), stages (`Write 2/2 · Check 1/1`), goals (`3 goals · 5 runs`), loops (`✓ 4 on time · ◔ 1 late`), sessions, state and age. A plain group has: needs you, sessions by status, passive sessions. When rows are missing in height, the last goes first. A row that does not fit in width is cut with `…`; below 14 columns only the glyph and number stay (`◆3`).
+Rows in order: needs you (`◆ 3 need you`), stages (`Write 2/2 · Check 1/1`), goals (`3 goals · 5 runs`), loops (`✓ 4 on time · △ 1 late`), sessions, state and age. A plain group has: needs you, sessions by status, passive sessions. When rows are missing in height, the last goes first. A row that does not fit in width is cut with `…`; below 14 columns only the glyph and number stay (`◆3`).
 
 - [ ] **Step 1: Write the failing tests** (pure, with a `Facts` literal of the invented factory "Paint app")
 
 ```rust
-fn a_factory_tile_says_four_things()       // 30 x 6: rows contain "◆ 3 need you", "Write 2/2", "3 goals", "◔ 1 late", in this order
+fn a_factory_tile_says_four_things()       // 30 x 6: rows contain "◆ 3 need you", "Write 2/2", "3 goals", "△ 1 late", in this order
 fn the_smallest_tile_still_says_needs_you() // 6 x 1 free row -> ["◆3"]; 0 rows -> []; no row is wider than cols for cols 1..=40 and titles of 5,000 wide characters
 fn nothing_to_say_is_calm()                // needs 0: the first row is "nothing needs you", not bold
 fn old_status_is_not_shown_as_new()        // at_ms is 16 minutes ago: "? status is old · 16m"; stages, runs and loops are not shown; needs you from boxes still is
@@ -361,7 +361,7 @@ The canvas reads plan 3's `works::page::FactoryPage` and needs no wire message o
 
 - **Two more fields in `FactoryPage`** (`#[serde(default)]`): `finished_total: u32` (finished runs, a count; the runs themselves are not sent) and `last_activity_ms: u64` (last start or end of a run, answer or loop).
 - **Fields that this plan reads**, with the meaning of plan 3: `id`, `group` (the id of the canvas group), `name`, `source`, `fresh`, `needs` with `NeedView.node`, `needs_total`, `stages`, `goals`, `runs` with `goal`, `stage` and `since_ms`, `runs_total`, `loops` with `state`, `state`. A page is a factory when `source` is `Engine` or `Watched`; `Group` is a plain group.
-- **`works::LoopState`** once, with `glyph()` (`○ ✓ ◔ ✗ ! Ⅱ`, unknown `?`) and `word()`.
+- **`works::LoopState`** once, with `glyph()` (`○ ✓ △ ✗ ! Ⅱ`, unknown `?`) and `word()`.
 - **`RunView.goal`** is the id of a `GoalView`, or empty.
 - **`App`:** a field with the last `WorksPage` and the time it arrived (`app.works.page: WorksPage`, `app.works.service_now() -> u64`), also filled when the factory page is closed. Plan 5 only reads it; its tests fill it. Until it is there, every group is a plain group.
 - **`Action::OpenWorks { factory: String, target: works::page::PageTarget }`** in `canvas-core/src/dialogs.rs`. Plan 0 adds it with an arm that selects the group; plan 3 makes it go to `NavTarget::Works`. `PageTarget` needs one more variant, `Goal { id: String }`.

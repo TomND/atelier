@@ -26,18 +26,28 @@ START = [("old", "start"), ("new", "start")]
 PAIRS = [(("old", "standard"), ("new", "standard")), (START[0], START[1]), (("old", "synthetic"), ("new", "synthetic")), (("old", "folders"), ("new", "folders")), (("old", "folders"), ("new", "examples")), (("new", "folders"), ("new", "examples"))]
 # What a person waits for or sees, and the memory at rest.
 LIMITED = re.compile(r"first_paint\..*|at_rest\..*_mb|(panning_100pct|panning\.zoom_\d+|streaming_4_tiles_100pct)\.frame_ms\.p50|full_frame_1300_boxes_fit\.full_frame_ms\.p50")
-# (system, probe, number): the ratio that was seen and accepted, and why. It may
-# not grow over the ceiling.
+# The sum of two pairs that are judged: only listed.
+LISTED = (("old", "folders"), ("new", "examples"))
+# What was seen and accepted: system, the build of "before", probe, number, the
+# ratio it may reach, or else how much more (ms, MB), and why. With "before" of
+# the new build it is what three working factories cost over the same boxes.
 ACCEPTED = [
-    ("Windows", "start", r"first_paint\.first_start_of_a_build_ms", 1.51, 1.60, "one time for each update: it copies the stores for the way back"),
-    ("Linux", "start", r"first_paint\.first_start_of_a_build_ms", 1.16, 1.25, "one time for each update: it copies the stores for the way back"),
-    ("Windows", "standard", r"first_paint\.warm_.*", 1.10, 1.15, "13 ms more, a known difference"),
-    ("Windows", "synthetic|folders", r"at_rest\.service_mb", 1.13, 1.17, "0.7 MB more, a known difference"),
+    ("Windows", "old", "start", r"first_paint\.first_start_of_a_build_ms", 1.60, 0, "one time for each update: it copies the stores for the way back (seen 1.51)"),
+    ("Linux", "old", "start", r"first_paint\.first_start_of_a_build_ms", 1.25, 0, "one time for each update: it copies the stores for the way back (seen 1.16)"),
+    ("Windows", "old", "standard", r"first_paint\.warm_.*", 1.15, 0, "a known difference (seen 1.10, 13 to 23 ms)"),
+    ("Windows", "old", "synthetic|folders", r"at_rest\.service_mb", 1.17, 0, "a known difference (seen 1.13, 0.7 MB)"),
+    ("Windows", "new", "examples", r"at_rest\.service_mb", 0, 2.0, "three working factories (seen 1.8 MB)"),
+    ("Linux", "new", "examples", r"at_rest\.service_mb", 0, 1.5, "three working factories (seen 1.1 MB)"),
+    ("Windows|Linux", "new", "examples", r"panning\.zoom_50\.frame_ms\.p50", 1.10, 0.3, "the words of three factories in their frames"),
 ]
 
 
-def accepted(system, probe, name):
-    return next((one for one in ACCEPTED if one[0] == system and re.fullmatch(one[1], probe) and re.fullmatch(one[2], name)), None)
+def accepted(system, a, b, name):
+    return next((one for one in ACCEPTED if re.fullmatch(one[0], system) and one[1] == a[0] and re.fullmatch(one[2], b[1]) and re.fullmatch(one[3], name)), None)
+
+
+def ceiling(one):
+    return " or ".join(([f"{one[4]:.2f} times"] if one[4] else []) + ([f"{one[5]:.1f} more"] if one[5] else []))
 
 
 def run(exes, out, build, probe, number):
@@ -119,14 +129,14 @@ def judge(runs, system):
             if not slower:
                 continue
             row = f"| {what} | {name} | {mx:.2f} | {my:.2f} | {ratio:.3f} |"
-            known = accepted(system, b[1], name) if a[0] == "old" else None
+            known = accepted(system, a, b, name)
             # Its few cold starts say less than the many of the start alone.
-            if not LIMITED.fullmatch(name) or (a[1] == "standard" and re.match(r"first_paint\.(cold|first)", name)):
+            if (a, b) == LISTED or not LIMITED.fullmatch(name) or (a[1] == "standard" and re.match(r"first_paint\.(cold|first)", name)):
                 other.append(row)
-            elif known and ratio <= known[4]:
-                over.append(f"{row} accepted up to {known[4]:.2f} (seen {known[3]:.2f}): {known[5]} |")
+            elif known and (ratio <= known[4] or my - mx <= known[5]):
+                over.append(f"{row} accepted up to {ceiling(known)}: {known[6]} |")
             else:
-                over.append(f"{row} {f'OVER ITS CEILING {known[4]:.2f}' if known else 'OVER'} |")
+                over.append(f"{row} {f'OVER ITS CEILING {ceiling(known)}' if known else 'OVER'} |")
                 bad.append(f"{what}: {name} {mx:.2f} -> {my:.2f} ({ratio:.3f})")
     lines += ["", f"## Parts and unsteady numbers more than 5 % over, without a limit of their own: {len(other)}", "", "| probes | number | before | after | after / before |", "|---|---|---|---|---|"] + other
     lines += ["", f"## Over the limit: {len(over)}, not accepted: {len(bad)}", "", "| probes | number | before | after | after / before | |", "|---|---|---|---|---|---|"] + over

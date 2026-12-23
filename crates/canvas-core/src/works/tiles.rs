@@ -100,7 +100,7 @@ fn body(app: &App, page: &FactoryPage, tile: &TileView, rows: &mut Rows) {
                 let (glyph, tone) = match line.state {
                     LineState::Plain => ("·", Tone::Plain),
                     LineState::Ok => ("✓", Tone::Good),
-                    LineState::Late => ("◔", Tone::Needs),
+                    LineState::Late => ("△", Tone::Needs),
                     LineState::Bad => ("✗", Tone::Wrong),
                     LineState::Open => ("○", Tone::Plain),
                     LineState::Unknown => ("?", Tone::Plain),

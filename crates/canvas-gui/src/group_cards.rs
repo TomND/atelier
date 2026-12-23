@@ -9,7 +9,6 @@ use canvas_core::paint;
 use ratatui::style::Modifier;
 
 use crate::canvas::{Ctx, rgb};
-use crate::quads::Quad;
 use crate::scene::{self, Painter};
 use crate::text::Spec;
 use crate::theme::{self, BG};
@@ -25,6 +24,20 @@ pub(crate) fn paint_badge(p: &mut Painter, card: &GroupCard, size: f32, (mut x, 
     x
 }
 
+/// What a group's own area is filled with (colour, and how solid) while its
+/// card is `shown` (0 to 1): a card that covers the boxes' place is that fill.
+/// A second one over the first would show nothing more, and costs its area again.
+pub(crate) fn group_fill(card: Option<&GroupCard>, tint: ([u8; 3], f32), shown: f32) -> [f32; 4] {
+    match card {
+        Some(card) if shown > 0.0 && matches!(card.kind, CardKind::Tile | CardKind::Frame) => {
+            // The panel over the tint.
+            let solid = shown + tint.1 * (1.0 - shown);
+            theme::rgba(theme::mix(tint.0, theme::rgb(paint::PANEL, BG), shown / solid), solid)
+        }
+        _ => theme::rgba(tint.0, tint.1),
+    }
+}
+
 /// One card over its group, `shown` (0 to 1) of the way faded in.
 pub(crate) fn paint(p: &mut Painter, cx: &Ctx, card: &GroupCard, shown: f32) {
     let r = cx.rect(card.rect);
@@ -37,11 +50,8 @@ pub(crate) fn paint(p: &mut Painter, cx: &Ctx, card: &GroupCard, shown: f32) {
     // Inside the outline.
     let (left, right, bottom) = (r[0] + line, r[0] + r[2] - line, r[1] + r[3] - line);
     let solid = matches!(card.kind, CardKind::Tile | CardKind::Frame);
-    let top = r[1] + cell_h;
+    // (Its area is the group's own: `group_fill`.)
     let fill = if solid { theme::rgb(paint::PANEL, BG) } else { BG };
-    if solid && right > left && bottom > top {
-        p.under(layer, Quad::rounded(left, top, right - left, bottom - top, 3.0 * cx.dpi, theme::rgba(fill, shown), [0.0; 4], 0.0, cx.clip));
-    }
     // The size in cells that the rows were made for (`App::group_screen`).
     let cells = |len: f32, least: i32| ((len * cx.model.scale).round() as i32).max(least);
     let cols = cells(card.rect.w, 6);
@@ -122,6 +132,19 @@ mod tests {
                 assert!(inside(x0, y0, x1, y1) && text.y >= r[1] && text.x >= r[0], "{:?} in {r:?} at {scale}", text.clip);
             }
         }
+    }
+
+    /// The area of a card is filled one time, with the group's own quad.
+    #[test]
+    fn a_card_fills_its_group_once() {
+        let panel = theme::rgba(theme::rgb(paint::PANEL, BG), 1.0);
+        let tint = ([200, 40, 40], 0.045);
+        let tile = card(400.0, 200.0, &["3 need you"]);
+        assert_eq!(group_fill(Some(&tile), tint, 1.0), panel);
+        assert_eq!(group_fill(Some(&tile), tint, 0.0), theme::rgba(tint.0, tint.1), "not faded in yet");
+        assert_eq!(group_fill(None, tint, 1.0), theme::rgba(tint.0, tint.1));
+        assert_eq!(group_fill(Some(&GroupCard { kind: CardKind::Outline, ..tile.clone() }), tint, 1.0), theme::rgba(tint.0, tint.1), "it holds other groups");
+        assert!(painted(&tile, 0.34).1.layers[scene::CANVAS].under.is_empty(), "the card itself paints texts only");
     }
 
     /// The texts that a frame of `app`'s canvas paints.

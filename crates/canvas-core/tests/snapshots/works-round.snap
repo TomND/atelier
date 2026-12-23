@@ -19,9 +19,9 @@
  ✉   factory.yaml                │   [G Good] [B Not right]                          │ → it does it
                                  │                                                   │ You must judge the result,
                                  │ IN WORK 3                                         │ inside your goal
-                                 │ ◔ The dark theme hides the grid         in Build  │ → it does it, then you try it
-                                 │ ◔ The color picker closes too early     in Check  │ New, money, delete, publish
-                                 │ ◔ Zoom with the wheel is too fast        in Plan  │ → it asks you
+                                 │ ◐ The dark theme hides the grid         in Build  │ → it does it, then you try it
+                                 │ ◐ The color picker closes too early     in Check  │ New, money, delete, publish
+                                 │ ◐ Zoom with the wheel is too fast        in Plan  │ → it asks you
                                  │                                                   │ These limits are fixed for
                                  │ ACCEPTED 1                                        │ money, deletion and publishing.
                                  │ ✓ The save button is too small                    │

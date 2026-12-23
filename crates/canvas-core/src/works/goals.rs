@@ -113,10 +113,10 @@ fn detail(app: &App, page: &FactoryPage, goal: &GoalView, rows: &mut Rows) {
     let tasks = || vec![("open in Tasks", Action::GoTasks(goal.id.clone()))];
     let requests = goal.open + goal.in_work + goal.ready;
     rows.heading("REQUESTS", Some(requests), None);
-    rows.links(&if requests == 0 { "none".into() } else { some(&[(goal.in_work, "◔", "in work"), (goal.ready, "▷", "ready"), (goal.open, "○", "not started")]) }, tasks());
+    rows.links(&if requests == 0 { "none".into() } else { some(&[(goal.in_work, "◐", "in work"), (goal.ready, "▷", "ready"), (goal.open, "○", "not started")]) }, tasks());
     if goal.steps > 0 {
         rows.heading("STEPS OF THE AGENTS", Some(goal.steps), None);
-        let counts = some(&[(goal.steps_in_work, "◔", "in work"), (goal.steps_blocked, "⚑", "blocked")]);
+        let counts = some(&[(goal.steps_in_work, "◐", "in work"), (goal.steps_blocked, "⚑", "blocked")]);
         rows.text(&if counts.is_empty() { "nothing in work".into() } else { counts }, fg(GRAY));
     }
     let runs: Vec<_> = page.runs.iter().filter(|r| r.goal == goal.id || goal.runs.contains(&r.id)).collect();

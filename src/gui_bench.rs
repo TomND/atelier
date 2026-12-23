@@ -594,9 +594,13 @@ fn stress(instance: &Instance, root: &Path, options: &Options, n: usize, m: usiz
 /// A realistic canvas for `--perf-canvas synthetic`: 94 sessions in 9 groups
 /// with subagents and a few subsessions (no real canvas file is needed).
 fn synthetic_canvas() -> Doc {
+    synthetic_groups(9)
+}
+
+fn synthetic_groups(groups: i32) -> Doc {
     let mut doc = Doc { subagents_shown: true, ..Doc::default() };
     let mut i = 0;
-    for g in 0..9i32 {
+    for g in 0..groups {
         let (gx, gy) = ((g % 3) * 140, (g / 3) * 70);
         let count = if g < 4 { 11 } else { 10 };
         for k in 0..count {
@@ -636,15 +640,35 @@ fn synthetic_page() -> Value {
     json!({ "sent_ms": 3_600_000, "factories": [factory] })
 }
 
+/// The page for `--perf-canvas factories:N`: the first N groups are factories
+/// at work, each about as large as one of the examples.
+fn synthetic_factories(count: usize) -> Value {
+    let one = |i: usize| {
+        let runs: Vec<Value> = (0..2).map(|r| json!({ "id": format!("r{r}"), "title": format!("Run {r}: measure and fix"), "goal": format!("G-{r}"), "since_ms": 1 + r })).collect();
+        json!({
+            "id": format!("bench-{i}"), "group": format!("g{i}"), "name": format!("Factory {i}"), "source": "engine", "needs_total": 1,
+            "stages": [{ "id": "write", "name": "Write", "running": 2, "limit": 2 }, { "id": "check", "name": "Check", "limit": 1 }],
+            "goals": [{ "id": "G-0", "title": "A faster start" }, { "id": "G-1", "title": "Fewer questions" }],
+            "runs": runs, "runs_total": 2, "finished_total": 38,
+            "loops": [{ "id": "nightly", "name": "Nightly", "state": "on_time" }],
+        })
+    };
+    json!({ "sent_ms": 3_600_000, "factories": (0..count).map(one).collect::<Vec<_>>() })
+}
+
 /// `--perf-canvas FILE`: pans a copy of a canvas at 100, 50 and 25 %.
 fn perf_canvas(instance: &Instance, root: &Path, options: &Options, file: &str) -> Result<Value> {
     let canvas = root.join("perf-canvas.json");
+    let factories: Option<usize> = file.strip_prefix("factories:").map(str::parse).transpose().context("factories:N takes a number")?;
     let source = if file == "synthetic" {
         Store::open(&canvas)?.save(&synthetic_canvas())?;
         "synthetic: 94 sessions, 9 groups, subagents and subsessions".to_owned()
     } else if file == "factory" {
         Store::open(&canvas)?.save(&synthetic_canvas())?;
         "synthetic, its first group a factory with 5,000 runs".to_owned()
+    } else if factories.is_some() {
+        Store::open(&canvas)?.save(&synthetic_groups(12))?;
+        format!("synthetic with 12 groups, {} of them factories", factories.unwrap_or_default())
     } else if file == "folders" || file == "examples" {
         let mut doc = synthetic_canvas();
         doc.canvas_id = Some("c0000000-0000-0000-0000-00000000bec4".into());
@@ -679,10 +703,6 @@ fn perf_canvas(instance: &Instance, root: &Path, options: &Options, file: &str) 
         // The window tells the service its groups, and the page comes back.
         std::thread::sleep(Duration::from_secs(5));
     }
-    if file == "factory" {
-        let answer = ui.request(json!({ "cmd": "works", "page": synthetic_page() }))?;
-        anyhow::ensure!(answer["ok"] == true, "the page of the factory: {answer}");
-    }
     std::thread::sleep(Duration::from_secs(1));
     let seconds = Duration::from_secs(options.seconds.max(3));
     let scale = |ui: &GuiDriver| ui.request(json!({ "cmd": "tree" })).ok().and_then(|t| t["tree"]["canvas"]["scale"].as_f64()).unwrap_or(1.0);
@@ -696,6 +716,12 @@ fn perf_canvas(instance: &Instance, root: &Path, options: &Options, file: &str) 
             ui.send(if now > target { b"-" } else { b"+" })?;
             std::thread::sleep(Duration::from_millis(150));
         }
+        if file == "factory" || factories.is_some_and(|n| n > 0) {
+            // Each time: the service's own page, without a factory, replaces it.
+            let page = factories.map_or_else(synthetic_page, synthetic_factories);
+            let answer = ui.request(json!({ "cmd": "works", "page": page }))?;
+            anyhow::ensure!(answer["ok"] == true, "the page of the factory: {answer}");
+        }
         eprintln!("panning at {label} %…");
         let panned = pan(&ui, seconds)?;
         let mut summary = frames(&panned);
@@ -705,7 +731,8 @@ fn perf_canvas(instance: &Instance, root: &Path, options: &Options, file: &str) 
         let tree = ui.request(json!({ "cmd": "tree" }))?;
         let cards = tree["tree"]["canvas"]["cards"].as_array().cloned().unwrap_or_default();
         let frames = cards.iter().filter(|card| card["kind"] == "Frame").count();
-        anyhow::ensure!(file != "examples" || label != "50" || frames > 0, "no factory in the window: {cards:?}");
+        let at_work = file == "examples" || factories.is_some_and(|n| n > 0);
+        anyhow::ensure!(!at_work || label != "50" || frames > 0, "no factory in the window: {cards:?}");
         summary["cards"] = json!(cards.len());
         summary["factory_frames"] = json!(frames);
         zooms.insert(format!("zoom_{label}"), summary);

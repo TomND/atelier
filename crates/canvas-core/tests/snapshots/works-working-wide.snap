@@ -8,14 +8,14 @@
     THIS FACTORY                 │ │ 0 of 2 run                 │→│ 1 of 2 run                 │→┃ 2 of 2 run                 ┃→│ 10 today                   │
  ⌁ ▎Overview                     │ │ 4 wait                     │ │ 1 wait                     │ ┃ 6 wait, 1 failed           ┃ │                            │
     Feedback round            ▷3 │ └────────────────────────────┘ └────────────────────────────┘ ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛ └────────────────────────────┘
- ✦  Needs you                 ◆1 │ LOOPS ✓ 1 on time · ◔ 1 late · ✗ 1 missed · Ⅱ 1 paused · ○ 1 new                                                                                      open
+ ✦  Needs you                 ◆1 │ LOOPS ✓ 1 on time · △ 1 late · ✗ 1 missed · Ⅱ 1 paused · ○ 1 new                                                                                      open
     Goals                        │
  ◈  Loops                     ✗1 │ NEEDS YOU 1                                 open  │ RUNNING NOW 3                                     │ WAITING, AND WHY 7
-    Rules & skills               │ ◆ Export format: PNG only, or also SVG?           │ ▶ The dark theme hides the grid       Build · 9m  │ ◷ Export to SVG                    needs an answer
- ⇄  Outbox                       │                                                   │ ▶ The color picker closes too early  Check · 12m  │ ◷ Zoom with the wheel                Check is full
-    Health                       │ YOUR REQUESTS 2                                   │ ▶ Broken links                        Check · 2m  │ ◷ Faster start: measure              Check is full
+    Rules & skills               │ ◆ Export format: PNG only, or also SVG?           │ ▶ The dark theme hides the grid       Build · 9m  │ ⋯ Export to SVG                    needs an answer
+ ⇄  Outbox                       │                                                   │ ▶ The color picker closes too early  Check · 12m  │ ⋯ Zoom with the wheel                Check is full
+    Health                       │ YOUR REQUESTS 2                                   │ ▶ Broken links                        Check · 2m  │ ⋯ Faster start: measure              Check is full
  ≡                               │ ▷ Undo works after a save  ready to try · 4 of 4  │                                                   │ and 4 more
-    MADE FROM                    │ ◔ The dark theme hides the grid                   │                                                   │
+    MADE FROM                    │ ◐ The dark theme hides the grid                   │                                                   │
  ✉   factory.yaml                │   in Build · 1 of 4                               │                                                   │
                                  │
                                  │ TILES OF THIS FACTORY

@@ -249,7 +249,7 @@ mod tests {
 
     #[test]
     fn loop_states_have_their_glyph_and_word() {
-        let pairs = [(LoopState::New, "○", "new"), (LoopState::OnTime, "✓", "on time"), (LoopState::Late, "◔", "late"), (LoopState::Missed, "✗", "missed"), (LoopState::Failed, "!", "failed"), (LoopState::Paused, "Ⅱ", "paused")];
+        let pairs = [(LoopState::New, "○", "new"), (LoopState::OnTime, "✓", "on time"), (LoopState::Late, "△", "late"), (LoopState::Missed, "✗", "missed"), (LoopState::Failed, "!", "failed"), (LoopState::Paused, "Ⅱ", "paused")];
         for (state, glyph, word) in pairs {
             assert_eq!((state.glyph(), state.word(), crate::paint::text_width(state.glyph())), (glyph, word, 1));
         }

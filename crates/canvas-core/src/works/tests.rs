@@ -588,7 +588,7 @@ fn n_walks_all_things_that_need_you() {
 
 #[test]
 fn every_state_of_a_note_has_a_glyph_and_a_word() {
-    let pairs = [(NoteState::Received, "·"), (NoteState::Question, "◆"), (NoteState::InWork, "◔"), (NoteState::Ready, "▷"), (NoteState::Accepted, "✓"), (NoteState::NotRight, "✗")];
+    let pairs = [(NoteState::Received, "·"), (NoteState::Question, "◆"), (NoteState::InWork, "◐"), (NoteState::Ready, "▷"), (NoteState::Accepted, "✓"), (NoteState::NotRight, "✗")];
     for (state, glyph) in pairs {
         assert_eq!((state.glyph(), crate::paint::text_width(state.glyph())), (glyph, 1));
         assert!(state.word().len() > 3);
@@ -742,7 +742,7 @@ fn a_planned_pause_says_until_when_and_what_still_starts() {
         let text = screen(&mut app, 200, 50);
         assert!(text.contains("goes on at about 04:15.") && text.contains("Your own work and live work still"), "{text}");
         assert!(!text.contains("Held") && !text.contains("Nothing runs"), "{text}");
-        assert!(!working || text.contains("◌ Waits"), "{text}");
+        assert!(!working || text.contains("⋯ Waits"), "{text}");
     }
     go(&mut app, Screen::Health, "");
     let text = screen(&mut app, 200, 50);

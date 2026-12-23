@@ -26,6 +26,8 @@ use crate::works::data::{Condition, condition};
 pub const OLD_AFTER_MS: u64 = 15 * 60_000;
 /// Narrower rows show a mark and a number only.
 const NARROW: u16 = 14;
+/// Longest name of a run or a box in a row (cells).
+const NAME: usize = 24;
 /// A group nobody used for this long rests: its boxes make room (7 days).
 pub const REST_AFTER_MS: u64 = 604_800_000;
 /// A subagent box that ended this long ago goes on the shelf (a day).
@@ -643,7 +645,7 @@ impl Facts<'_> {
         for run in &lane.runs {
             let (glyph, color) = if run.error.is_empty() { ("●", ACCENT) } else { ("!", NEGATIVE) };
             let age = if run.since_ms > 0 { format!(" {}", format_age(run.since_ms, self.now)) } else { String::new() };
-            let parts = [(format!("  {glyph} "), fg(color)), (paint::truncate(&clean(&run.title), 24), fg(TEXT)), (age, fg(MUTED))];
+            let parts = [(format!("  {glyph} "), fg(color)), (paint::truncate(&clean(&run.title), NAME), fg(TEXT)), (age, fg(MUTED))];
             // What follows, "+N", keeps its place: room for four digits, so a
             // number that grows moves nothing.
             let rest = lane.count - named - 1;
@@ -696,8 +698,9 @@ impl Facts<'_> {
         let head = if cols >= NARROW as usize { "Sessions  " } else { "" };
         let row = |(i, b): (usize, &BoxFact)| {
             let (glyph, word, color) = box_state(b.status);
-            // The name yields to the state's word.
-            let room = cols.saturating_sub(head.len() + 5 + word.len());
+            // The name yields to the state's word. It is as short as a run's in a
+            // goal's row: a whole one for every box is long to read, and to draw.
+            let room = cols.saturating_sub(head.len() + 5 + word.len()).min(NAME);
             let mut parts = vec![(if i == 0 { head.to_owned() } else { " ".repeat(head.len()) }, bold(TEXT)), (format!("{glyph} "), fg(color)), (paint::truncate(&clean(&b.name), room), fg(TEXT))];
             if room > 0 {
                 parts.push((format!(" · {word}"), fg(color)));
@@ -1141,9 +1144,9 @@ mod tests {
     fn a_factory_tile_says_four_things() {
         let page = paint_app();
         let rows = tile_rows(&facts(&page), 30, 6);
-        assert_eq!(texts(&rows), ["◆ 3 need you", "Write 2/2 · Check 1/1", "3 goals · 5 runs", "✓ 4 on time · ◔ 1 late", "▶ running · 4m"]);
+        assert_eq!(texts(&rows), ["◆ 3 need you", "Write 2/2 · Check 1/1", "3 goals · 5 runs", "✓ 4 on time · △ 1 late", "▶ running · 4m"]);
         // Too narrow for all loops: the late one stays.
-        assert_eq!(texts(&tile_rows(&facts(&page), 16, 6))[3], "◔ 1 late");
+        assert_eq!(texts(&tile_rows(&facts(&page), 16, 6))[3], "△ 1 late");
         // Each row views; the late loop's leads to it.
         assert_eq!(rows[3].action, Some(Action::OpenWorks { factory: "paint".into(), target: PageTarget::Loop { id: "e".into() } }));
         assert!(rows.iter().all(|r| matches!(r.action, Some(Action::OpenWorks { .. }))));
@@ -1172,9 +1175,9 @@ mod tests {
         let budget = |until_ms| canvas_model::works::BudgetView { agent: "claude".into(), rests: true, until_ms, reason: "it waits for the even use of the week".into(), ..Default::default() };
         let page = |until_ms| FactoryPage { state: RunState::Idle, needs_total: 0, runs_total: 0, health: canvas_model::works::HealthView { budgets: vec![budget(until_ms)], ..Default::default() }, ..paint_app() };
         let rests = page(NOW + 3 * 3_600_000);
-        assert_eq!(texts(&tile_rows(&facts(&rests), 30, 9))[..2], ["nothing needs you", "◌ waits · goes on in 3h"]);
-        assert!(texts(&frame_rows(&facts(&rests), 60, 9))[0].contains("◌ waits · goes on in 3h"));
-        assert_eq!(texts(&tile_rows(&facts(&page(0)), 30, 9))[1], "◌ waits · time not known");
+        assert_eq!(texts(&tile_rows(&facts(&rests), 30, 9))[..2], ["nothing needs you", "⋯ waits · goes on in 3h"]);
+        assert!(texts(&frame_rows(&facts(&rests), 60, 9))[0].contains("⋯ waits · goes on in 3h"));
+        assert_eq!(texts(&tile_rows(&facts(&page(0)), 30, 9))[1], "⋯ waits · time not known");
         // The person's own work runs: the card says that.
         let own = FactoryPage { state: RunState::Running, runs_total: 1, ..rests };
         assert!(!texts(&tile_rows(&facts(&own), 30, 9)).iter().any(|t| t.contains("waits")));
@@ -1307,7 +1310,7 @@ mod tests {
                 "Goal 0  ● Run 1 5m  ● Run 2 5m",
                 "Goal 2  ● Run 3 5m",
                 "Other work  ● Run 4 5m",
-                "↻ ✓ 4 on time · ◔ 1 late",
+                "↻ ✓ 4 on time · △ 1 late",
                 "Sessions  ◆ Bo · needs you",
                 "          ▶ Cy · working",
                 "          ○ Ann · quiet",
@@ -1323,7 +1326,7 @@ mod tests {
         let rows = frame_rows(&all, 60, 5);
         assert_eq!(
             texts(&rows),
-            ["◆ 1 needs you · Write 2/2 · Check 1/1", "Goal 0  ● Run 1 5m  ● Run 2 5m  +2 more", "↻ ✓ 4 on time · ◔ 1 late", "Sessions  ◆ Bo · needs you  +2 more", "≡ 38 finished · 4 subagents"]
+            ["◆ 1 needs you · Write 2/2 · Check 1/1", "Goal 0  ● Run 1 5m  ● Run 2 5m  +2 more", "↻ ✓ 4 on time · △ 1 late", "Sessions  ◆ Bo · needs you  +2 more", "≡ 38 finished · 4 subagents"]
         );
         // The rows that are left go to the goals, then to the sessions.
         assert_eq!(texts(&frame_rows(&all, 60, 8)).iter().filter(|t| t.contains("Run")).count(), 3);

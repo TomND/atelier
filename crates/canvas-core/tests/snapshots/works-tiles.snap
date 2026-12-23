@@ -8,18 +8,18 @@
     THIS FACTORY                 │ │ 0 of 2 run       │→│ 1 of 2 run       │→┃ 2 of 2 run       ┃→│ 10 today         │
  ⌁ ▎Overview                     │ │ 4 wait           │ │ 1 wait           │ ┃ 6 wait, 1 failed ┃ │                  │
     Feedback round            ▷3 │ └──────────────────┘ └──────────────────┘ ┗━━━━━━━━━━━━━━━━━━┛ └──────────────────┘
- ✦  Needs you                 ◆1 │ LOOPS ✓ 1 on time · ◔ 1 late · ✗ 1 missed · Ⅱ 1 paused · ○ 1 new                open
+ ✦  Needs you                 ◆1 │ LOOPS ✓ 1 on time · △ 1 late · ✗ 1 missed · Ⅱ 1 paused · ○ 1 new                open
     Goals                        │
  ◈  Loops                     ✗1 │ RUNNING NOW 3                             │ WAITING, AND WHY 7
-    Rules & skills               │ ▶ The dark theme hides the grid           │ ◷ Export to SVG          needs an answer
- ⇄  Outbox                       │   Build · 9m                              │ ◷ Zoom with the wheel      Check is full
-    Health                       │ ▶ The color picker closes too early       │ ◷ Faster start: measure    Check is full
+    Rules & skills               │ ▶ The dark theme hides the grid           │ ⋯ Export to SVG          needs an answer
+ ⇄  Outbox                       │   Build · 9m                              │ ⋯ Zoom with the wheel      Check is full
+    Health                       │ ▶ The color picker closes too early       │ ⋯ Faster start: measure    Check is full
  ≡                               │   Check · 12m                             │ and 4 more
     MADE FROM                    │ ▶ Broken links                Check · 2m  │
  ✉   factory.yaml                │                                           │ YOUR REQUESTS 2
                                  │ NEEDS YOU 1                         open  │ ▷ Undo works after a save
                                  │ ◆ Export format: PNG only, or also SVG?   │   ready to try · 4 of 4
-                                 │                                           │ ◔ The dark theme hides the grid
+                                 │                                           │ ◐ The dark theme hides the grid
                                  │                                           │   in Build · 1 of 4
                                  │
                                  │ TILES OF THIS FACTORY
@@ -35,7 +35,7 @@
                                  │ └────────────────────────────── 1h ago ┘  │ and 12 more                          │
                                  │ ┌ "Links" from this factory ───────────┐  │ [Show on the calm view]              │
                                  │ │ ✓ The start page                  1h │  └────────────────────────────── 1h ago ┘
-                                 │ │ ◔ The help page                   2d │  ┌ "Release notes" from this factory ───┐
+                                 │ │ △ The help page                   2d │  ┌ "Release notes" from this factory ───┐
                                  │ │ ✗ The shop                      gone │  │ Version 2                            │
                                  │ │ ○ The blog                           │  │ ━━━━━━━━━                            │
                                  │ │ and 5 more                           │  │                                      │
