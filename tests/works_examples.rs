@@ -67,6 +67,9 @@ fn each_stage_of_a_merge_needs_its_own_yes() {
     let merge = "Merge: The start page shows the version";
     let stages = || room.starts().into_iter().filter(|start| start.title == merge && start.role == "maker").map(|start| start.stage).collect::<Vec<_>>();
     let question = |need: &canvas_model::works::NeedView| need.title.contains(merge) && need.choices.iter().any(|one| one == "Start it");
+    // The work itself went through all stages too, and the person looks at it first.
+    let work = window.need("software", "the work", |need| need.kind == NeedKind::Review);
+    window.todo(json!({ "op": "verdict", "id": work.todo, "verdict": "good" }));
     let first = window.need("software", "the question before the first stage", question);
     assert!(stages().is_empty(), "{:?}", stages());
     window.answer("software", &first, "Start it");
