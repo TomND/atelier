@@ -15,6 +15,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use canvas_model::works::keeper::spec::Program;
+use canvas_model::works::keeper::state::Outcome;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -240,7 +241,10 @@ fn pass(home: &Path, factory: Option<&str>, runs: &mut BTreeMap<PathBuf, Result<
     for (dir, end) in each(&works, &found, over, stop) {
         let worked = matches!(runs.get(&dir), Some(Err(_)));
         // One that was open before did work, also when it has ended by itself now.
-        runs.insert(dir, end.map(|standing| if worked { Standing::Works } else { standing }));
+        // Its runner can see the stop file before this looks at it, and end it.
+        let ended = || works.contains(&dir) && spawn::result_of(&dir).is_some_and(|result| result.outcome == Outcome::Stopped);
+        let end = end.map(|standing| if worked || standing == Standing::Over && ended() { Standing::Works } else { standing });
+        runs.insert(dir, end);
     }
     unread
 }
@@ -485,7 +489,7 @@ mod tests {
         };
         let ends: BTreeMap<PathBuf, Result<i32, String>> = each(&[], &dirs, over, stop).into_iter().collect();
         assert_eq!(ends.len(), 200);
-        assert!(most.load(Ordering::SeqCst) <= LOOKS);
+        assert!(most.load(Ordering::SeqCst) <= LOOKS && LOOKS <= 32);
         for (dir, end) in ends {
             match dir.to_string_lossy().parse::<u32>().unwrap() {
                 7 => assert_eq!(end, Err("its stop failed".into())),
@@ -516,6 +520,26 @@ mod tests {
         };
         let ends = each(&works, &others, over, stop);
         assert_eq!((ends.len(), ends.iter().filter(|(_, end)| *end == Ok(1)).count()), (200, 30));
+    }
+
+    #[test]
+    fn a_run_whose_own_runner_was_faster_counts_as_stopped() {
+        let temp = Temp::new("stop-by-itself");
+        // Over before: it has no record, or another end.
+        for (id, live, outcome) in [("r1", true, "stopped"), ("r2", false, "stopped"), ("r3", true, "good")] {
+            let dir = run(&temp, id);
+            // Its runner is gone: the number is that of another process.
+            let claim = Claim { v: 1, pid: std::process::id(), identity: "gone".into(), ..Claim::default() };
+            assert!(spawn::claim(&dir, &claim).unwrap() && spawn::record(&dir, &claim).unwrap());
+            std::fs::write(dir.join(spawn::RESULT), format!(r#"{{"v":1,"outcome":"{outcome}"}}"#)).unwrap();
+            if !live {
+                std::fs::remove_file(spawn::record_path(&dir)).unwrap();
+            }
+        }
+        let (mut runs, mut report) = (BTreeMap::new(), StopReport::default());
+        assert!(pass(&temp, None, &mut runs).is_empty());
+        report.count(runs);
+        assert_eq!(report, StopReport { stopped: 1, ..StopReport::default() });
     }
 
     /// What of the list can be read is stopped, and the rest is said.
