@@ -26,12 +26,12 @@
                        │   [G Good] [B Not right]
                        │
                        │ IN WORK 3
-                       │ ◔ The dark theme hides the grid
+                       │ ◐ The dark theme hides the grid
                        │   in Build
-                       │ ◔ The color picker closes too
+                       │ ◐ The color picker closes too
                        │   early
                        │   in Check
-                       │ ◔ Zoom with the wheel is too fast
+                       │ ◐ Zoom with the wheel is too fast
                        │   in Plan
                        │
                        │ ACCEPTED 1

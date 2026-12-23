@@ -7,7 +7,7 @@
  ◷  ▾ ▣ Paint app              4 │  ╎ ◆ 3 need you · Write 2/2 · Check 1/1                       ╎    ╎ ■ Shell                    ╎
       ◧ Set folder…              │  ╎ Faster start  ● Cache the fonts 5m  ● Measure 2m           ╎ ·  ╎ stopped         ·  ·  ·  · ╎·  ·  ·  ·  ·  ·
  ⧉    ⟲ Passive: none · + add…   │  ╎ Brushes feel right  ● Pressure curve 41m                   ╎    ╎                            ╎
-      ■ Lead                     │  ╎ ↻ ✓ 1 on time · ◔ 1 late                                   ╎ ·  ╎  ·  ·  ·  ·  ·  ·  ·  ·  · ╎·  ·  ·  ·  ·  ·
+      ■ Lead                     │  ╎ ↻ ✓ 1 on time · △ 1 late                                   ╎ ·  ╎  ·  ·  ·  ·  ·  ·  ·  ·  · ╎·  ·  ·  ·  ·  ·
  ⌁    ■ Writer                   │  ╎ Sessions  ○ Lead · quiet                                   ╎    ╎                            ╎
       ■ Tester                   │  ╎           ○ Writer · quiet                                 ╎ ·  ╎  ·  ·  ·  ·  ·  ·  ·  ·  · ╎·  ·  ·  ·  ·  ·
  ✦    ■ Notes                    │  ╎           ○ Tester · quiet                                 ╎    ╎                            ╎
@@ -55,7 +55,7 @@ card g-paint Frame rect=0,0 124x34
   row "◆ 3 need you · Write 2/2 · Check 1/1" action=Some(OpenWorks { factory: "paint", target: None })
   row "Faster start  ● Cache the fonts 5m  ● Measure 2m" action=Some(OpenWorks { factory: "paint", target: Goal { id: "PA-0" } })
   row "Brushes feel right  ● Pressure curve 41m" action=Some(OpenWorks { factory: "paint", target: Goal { id: "PA-1" } })
-  row "↻ ✓ 1 on time · ◔ 1 late" action=Some(OpenWorks { factory: "paint", target: Loop { id: "ideas" } })
+  row "↻ ✓ 1 on time · △ 1 late" action=Some(OpenWorks { factory: "paint", target: Loop { id: "ideas" } })
   row "Sessions  ○ Lead · quiet" action=Some(Open("Lead"))
   row "          ○ Writer · quiet" action=Some(Open("Writer"))
   row "          ○ Tester · quiet" action=Some(Open("Tester"))

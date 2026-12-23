@@ -9,7 +9,7 @@
  ⌁ ▎Overview           │ ▶ Build  1 of 2 run · 1 wait
     Feedback round  ▷3 │ ▶ Check  ◆ full  2 of 2 run · 6 wait, 1 failed
  ✦  Needs you       ◆1 │ ○ Done  10 today
-    Goals              │ LOOPS ✓ 1 on time · ◔ 1 late · ✗ 1 missed ·
+    Goals              │ LOOPS ✓ 1 on time · △ 1 late · ✗ 1 missed ·
  ◈  Loops           ✗1 │ Ⅱ 1 paused · ○ 1 new                              open
     Rules & skills     │
  ⇄  Outbox             │ RUNNING NOW 3
@@ -17,9 +17,9 @@
  ≡                     │ ▶ The color picker closes too early        Check · 12m
     MADE FROM          │ ▶ Broken links                              Check · 2m
  ✉   factory.yaml      │ WAITING, AND WHY 7
-                       │ ◷ Export to SVG                        needs an answer
-                       │ ◷ Zoom with the wheel                    Check is full
-                       │ ◷ Faster start: measure                  Check is full
+                       │ ⋯ Export to SVG                        needs an answer
+                       │ ⋯ Zoom with the wheel                    Check is full
+                       │ ⋯ Faster start: measure                  Check is full
                        │─ ▼ below: NEEDS YOU 1 · YOUR REQUESTS 2 · TILES OF TH…─
                        │ / Tell the factory…                Do it now ▾  [Send]
  N next that needs you · 1-4 answer · / tell the factory · V view · Alt+, back…

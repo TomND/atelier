@@ -325,7 +325,7 @@ delay the switch.
 
 One list from factory files, passive agents, automations, and system tasks
 that the owner connects. States, each with a glyph: New `○`, On time `✓`, Late
-`◔`, Missed `✗`, Failed `!`, Paused `Ⅱ`. Default grace: 25 % of the interval, at
+`△`, Missed `✗`, Failed `!`, Paused `Ⅱ`. Default grace: 25 % of the interval, at
 least 10 minutes. Event loops are never late. Results: `found`, `nothing`,
 `failed`, one line, optional number. Atelier keeps 60 results and 200 numbers
 for each loop. A maker with 50 times `nothing` in at least 14 days gets "Keep

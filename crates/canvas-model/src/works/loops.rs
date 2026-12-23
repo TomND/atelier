@@ -35,7 +35,7 @@ impl LoopState {
         match self {
             LoopState::New => "○",
             LoopState::OnTime => "✓",
-            LoopState::Late => "◔",
+            LoopState::Late => "△",
             LoopState::Missed => "✗",
             LoopState::Failed => "!",
             LoopState::Paused => "Ⅱ",

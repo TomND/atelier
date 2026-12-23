@@ -1030,7 +1030,7 @@ fn service_executable(instance: &Instance) -> Result<std::path::PathBuf> {
     anyhow::ensure!(exe.is_file(), "the service executable {} is missing", exe.display());
     let dir = instance.bin_dir();
     std::fs::create_dir_all(&dir)?;
-    let name = format!("atelier-service-{}{}", build_id(), std::env::consts::EXE_SUFFIX);
+    let name = paths::service_copy(build_id());
     let target = dir.join(&name);
     if !target.is_file() {
         let temp = dir.join(format!("{name}.tmp"));

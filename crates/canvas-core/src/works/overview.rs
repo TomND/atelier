@@ -328,7 +328,7 @@ pub(crate) fn run_line(app: &App, run: &canvas_model::works::RunView, narrow: bo
     }
 }
 
-/// "✓ 4 on time", "◔ 1 late", "✗ 1 missed": only what is there.
+/// "✓ 4 on time", "△ 1 late", "✗ 1 missed": only what is there.
 pub(crate) fn loop_counts(page: &FactoryPage) -> Vec<String> {
     let states = [LoopState::OnTime, LoopState::Late, LoopState::Missed, LoopState::Failed, LoopState::Paused, LoopState::New, LoopState::Unknown];
     let parts: Vec<String> = states
@@ -371,7 +371,7 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
         for wait in page.waits.iter().take(LINES) {
             let why = clean(&wait.why);
             let tone = if why.is_empty() { Tone::Wrong } else { Tone::Plain };
-            out.item(Item { id: format!("wait:{}", wait.id), glyph: "◷", tone, text: wait.title.clone(), right: if why.is_empty() { "no reason given".into() } else { why }, ..Item::default() });
+            out.item(Item { id: format!("wait:{}", wait.id), glyph: "⋯", tone, text: wait.title.clone(), right: if why.is_empty() { "no reason given".into() } else { why }, ..Item::default() });
         }
         let left = total - page.waits.len().min(LINES) as u32;
         if left > 0 {
