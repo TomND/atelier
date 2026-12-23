@@ -540,11 +540,25 @@ impl<'a> Core<'a> {
             return;
         }
         let approval = rec.used.as_ref().and_then(|id| facts.standing.iter().find(|s| s.id == *id));
+        // The owner wanted it, and the file says that new features wait for the
+        // round. That it is new, and so large, is no question then; all else is.
+        let mut looked = rec.clone();
+        let mut checked = checker.cloned();
+        let for_round = facts.file.more.features_round && todo.owner && !todo.by_message && (rec.hint.new_feature || checker.is_some_and(|c| c.new_feature));
+        if for_round {
+            for hint in std::iter::once(&mut looked.hint).chain(checked.as_mut()) {
+                (hint.new_feature, hint.large) = (false, false);
+            }
+            looked.seen.changed_lines = 0;
+        }
         // With the words that are missing it would be no question.
-        let said_all = ItemRec { hint: LaneHint { undo: rec.hint.undo.or(Some(true)), proof: true, ..rec.hint.clone() }, ..rec.clone() };
+        let said_all = ItemRec { hint: LaneHint { undo: rec.hint.undo.or(Some(true)), proof: true, ..looked.hint.clone() }, ..looked.clone() };
         let rec_hint = rec.hint.clone();
-        let mut clear = !matches!(lane(&said_all, checker, todo.goal.is_some() || todo.owner, &self.s.learned, approval).0, Lane::Ask | Lane::Unknown);
-        let (mut lane, why) = lane(rec, checker, todo.goal.is_some() || todo.owner, &self.s.learned, approval);
+        let mut clear = !matches!(lane(&said_all, checked.as_ref(), todo.goal.is_some() || todo.owner, &self.s.learned, approval).0, Lane::Ask | Lane::Unknown);
+        let (mut lane, why) = lane(&looked, checked.as_ref(), todo.goal.is_some() || todo.owner, &self.s.learned, approval);
+        if for_round && lane == Lane::Do {
+            lane = Lane::Show;
+        }
         let mut why = why.to_owned();
         // One unchanged action is one question: what a person said yes to, or
         // what a standing approval covers, has happened now.
@@ -567,7 +581,8 @@ impl<'a> Core<'a> {
         if happened {
             lane = Lane::Do;
         }
-        let (said, proofs, yes_ends) = (super::cut(&rec.said, 300), rec.proofs.clone(), rec.yes.is_some() && rec.yes_ends);
+        let new = if for_round && !matches!(lane, Lane::Ask | Lane::Unknown) { "New, please look: " } else { "" };
+        let (said, proofs, yes_ends) = (format!("{new}{}", super::cut(&rec.said, 300)), rec.proofs.clone(), rec.yes.is_some() && rec.yes_ends);
         let (kind, limits) = (rec.hint.kind.clone(), !stakes(&[&all], &rec.seen, approval).is_empty());
         // The person judges the request: its only step is not judged before.
         let request = self.only_step(todo);

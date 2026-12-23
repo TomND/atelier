@@ -1347,6 +1347,10 @@ you can decide.
 - **`.canvas/factory.yaml`** in the group's folder describes a factory. It can
   start programs, so nothing in it runs until you approve its programs, folders
   and controls on the page.
+- **New features**: with `features: round` a finished new feature that you asked
+  for yourself is no question at its end. It stands with the work to look at as
+  "New, please look", where you can say *Not right*. Features that agents, loops
+  or strangers want still ask, and so do merges, money, rights and rules.
 - **Shared folders**: `folders: [{ path: ../notes, shared: true }]` (or `path: .`)
   marks a folder where others write, too. There a change counts for a run only
   when its report names the file, or the transcript of its Claude session shows

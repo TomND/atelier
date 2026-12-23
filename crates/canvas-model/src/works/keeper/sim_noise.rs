@@ -10,7 +10,7 @@ use super::{HOUR, MIN, SECOND};
 use super::budget::Sample;
 use super::lanes::{LaneHint, Seen, Thing};
 use super::planner::PlanWhy;
-use super::queue::{ItemClass, ItemRec, NeedState};
+use super::queue::{ItemClass, ItemRec, NeedState, WorkItem};
 use super::sim::{Sim, good, push, sim};
 use super::standing::StandingAction;
 use super::state::{KeeperState, LostRun, Outcome, Role, RunFact, What, Why};
@@ -1534,4 +1534,40 @@ fn the_work_of_others_in_a_shared_folder_is_a_line_and_no_question() {
     assert_eq!((look(&mut s, "c1"), questions(&s)), (1, 0), "{:?}", s.asks());
     // The same content is said once, whatever run saw it.
     assert_eq!((look(&mut s, "c1"), questions(&s)), (1, 0), "{:?}", s.asks());
+}
+
+#[test]
+fn a_feature_for_the_round_asks_nothing_and_stands_with_the_work_to_look_at() {
+    type Set = fn(&mut WorkItem, &mut LaneHint);
+    let cases: [(&str, bool, Set, usize); 7] = [
+        ("the owner wanted it", true, |_, _| {}, 0),
+        ("a large one", true, |_, h| h.large = true, 0),
+        ("the default", false, |_, _| {}, 1),
+        ("a finding", true, |i, _| i.owner = false, 1),
+        ("a chat that is not accepted at once", true, |i, _| (i.outside, i.by_message) = (true, true), 1),
+        ("another decision", true, |_, h| h.changes_decision = true, 1),
+        ("rules", true, |_, h| h.rules = true, 1),
+    ];
+    for (name, round, set, asked) in cases {
+        let mut s = sim().no_planner().stage("build", 1).step("A");
+        s.facts.file.more.features_round = round;
+        s.item("A").owner = true;
+        let mut hint = LaneHint { new_feature: true, ..good().hint };
+        set(s.item("A"), &mut hint);
+        s.wait(MIN);
+        if s.active().is_empty() {
+            // It asks before it starts.
+            assert_eq!(questions(&s), asked, "{name}");
+            continue;
+        }
+        let id = s.active()[0].clone();
+        s.end(&id, Outcome::Good, Some(Report { hint, ..good() }));
+        s.wait(MIN);
+        assert_eq!(questions(&s), asked, "{name}: {:?}", s.asks());
+        if asked == 0 {
+            assert!(s.item("A").in_review, "{name}");
+            // "Not right" sends it back.
+            s.state.items.get("A").map(|r| assert_eq!(r.finished_lane, Some(Lane::Show))).unwrap();
+        }
+    }
 }

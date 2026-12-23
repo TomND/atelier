@@ -388,6 +388,13 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
     more.live = LiveSpec { for_ms: r.time(&mut live, "for").unwrap_or(45 * MIN), extra: r.count(&mut live, "extra", 0, 8).unwrap_or(1) };
     r.end(live, "`live`");
 
+    if let Some((line, word)) = r.text_at(&mut top, "features") {
+        more.features_round = word == "round";
+        if !matches!(word.as_str(), "ask" | "round") {
+            r.error(line, format!("`features` must be ask or round, not `{}`", cut(&word, 40)));
+        }
+    }
+
     let node = top.take("limits");
     let mut limits = r.block(node, "`limits`");
     let d = Limits::default();
@@ -1109,6 +1116,13 @@ pub(crate) mod tests {
         for bad in ["owners: { chat: 81726354 }", "owners: { chat: [\"Ana Silva\"] }", "owners: { chat: [\"*\"] }", "owners: { chat: [\"\"] }", "owners: { chat: [\"\u{430}na\"] }", "owners: [ana]"] {
             assert_eq!(wrong(&format!("{bad}\n")), [3], "{bad}");
         }
+    }
+
+    #[test]
+    fn new_features_ask_or_stand_in_the_round() {
+        let round = |text: &str| parse(&format!("{AGENT}{text}")).file.map(|f| f.more.features_round);
+        assert_eq!([round(""), round("features: ask\n"), round("features: round\n")], [Some(false), Some(false), Some(true)]);
+        assert!(!parse(&format!("{AGENT}features: never\n")).findings.is_empty());
     }
 
     #[test]
