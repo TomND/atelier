@@ -1559,7 +1559,10 @@ stop` it does not.
   Right before the program starts, its runner looks again if the yes, the
   approval and the text still stand and no stop is there; a look that is older
   than a minute is repeated. While nobody can read the pull request that a yes or an
-  approval is for, the step waits and says so.
+  approval is for, the step waits and says so; after 60 minutes there is one alert for
+  all these steps, "GitHub cannot be read since …". When somebody merged it by hand into
+  the branch that the step names, the step is done, without a question. When somebody
+  closed it, there is one question: end the step, or build it again? An earlier yes is over.
 - **A late check**: a merge with a standing approval waits for the check that the
   approval names, at most 60 minutes from the moment that the step is ready. Then, or at
   once when the check failed, there is one question that names the check. When the check

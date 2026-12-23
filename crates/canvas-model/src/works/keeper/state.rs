@@ -174,6 +174,9 @@ data! {
         pub alerts: BTreeMap<String, AlertRec>,
         /// Files of a shared folder that a person heard of, with their content.
         pub told_files: BTreeMap<String, ToldFile>,
+        /// (active time, clock) since when steps wait because the forge
+        /// cannot be read.
+        pub forge_since: Option<(u64, u64)>,
         /// Effects that are not done yet, oldest first.
         pub outbox: Vec<Effect>,
         /// Planned steps that no item has yet, by `<effect key>#<n>`.
@@ -252,6 +255,9 @@ data! {
         pub beat: Beat,
         /// Active time of its last progress.
         pub beat_active_ms: u64,
+        /// The processor time of its whole tree at the begin of a window, with
+        /// the active time and the clock then.
+        pub cpu_from: Option<(u64, u64, u64)>,
         /// It did the same as often as its stage permits: how often then, and
         /// the active time.
         pub same_since: Option<(u32, u64)>,
