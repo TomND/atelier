@@ -57,7 +57,7 @@ pub(super) fn rows(sb: &Sandbox, gui: &mut Gui, rows: &mut Vec<Row>) {
         result?;
         std::thread::sleep(Duration::from_millis(500));
         anyhow::ensure!(launches(sb) == before, "the Factory space started something");
-        Ok("eight screens, both views, the file offered, nothing launched".into())
+        Ok("nine screens, both views, the file offered, nothing launched".into())
     });
 
     let only = Kind::Only("GUI only: the TUI shows the page as text (snapshot works-tiles)");
@@ -321,6 +321,6 @@ pub(super) fn late_rows(sb: &Sandbox, rows: &mut Vec<Row>) {
         anyhow::ensure!(launches(sb) == before, "the remote Factory space started something");
         let _ = gui.req(json!({ "cmd": "quit" }));
         let _ = gui.driver.wait_exit(Duration::from_secs(10));
-        Ok("over loopback TCP: eight screens and both views, nothing launched".into())
+        Ok("over loopback TCP: nine screens and both views, nothing launched".into())
     });
 }
