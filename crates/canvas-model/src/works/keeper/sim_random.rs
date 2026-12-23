@@ -1298,6 +1298,8 @@ impl World {
                     {
                         self.shown.insert(new.key.clone(), (new.todo.clone(), what_it_is(&rec.hint, &item.text_hash, self.read.get(&item.id))));
                     }
+                    // The book has some of what a loop finds already.
+                    self.s.found_before = self.more && self.own(KeeperState::run_number(&effect.key) << 8 ^ 13).chance(40);
                     self.s.apply(&effect.key, &effect.what);
                 }
             }
@@ -1338,6 +1340,11 @@ impl World {
     fn check(&mut self, before: &KeeperState, actions: &[Action], repaired: bool) {
         // A run that may have acted, and did not say what it did, used up its yes.
         let facts = &self.s.facts;
+        // Each one keeps the folder of its run.
+        for made in self.s.state.steps.keys().filter(|_| !repaired) {
+            let key = made.rsplit_once('#').map_or(made.as_str(), |(key, _)| key);
+            assert!(self.s.state.waits_for(key) || facts.proposed.contains(made), "{made} is kept, and no todo of it can come");
+        }
         let over: Vec<String> = self.s.state.runs.iter().filter(|(id, r)| {
             // It used up its yes, unless it did what the yes was for.
             let fact = facts.runs.get(*id);
