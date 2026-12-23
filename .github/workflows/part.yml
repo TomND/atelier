@@ -252,9 +252,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, life: forty_five_days_in_one_process, fill: 3100, mode: optimize }
-          - { os: windows-latest, life: forty_five_days_in_one_process, fill: 3100, mode: both }
-          - { os: windows-latest, life: forty_five_days_in_one_process, fill: 3100, mode: segment }
+          - { os: windows-latest, life: forty_five_days_in_one_process, fill: 0, mode: none }
     runs-on: ${{ matrix.os }}
     # 45 days took 137 minutes on Windows: with room for a slow machine.
     timeout-minutes: 210
@@ -283,7 +281,7 @@ jobs:
           ATELIER_SECRETS: file
           CARGO_PROFILE_DEV_OPT_LEVEL: "1"
           # Empty: all days.
-          LONG_DAYS: "10"
+          LONG_DAYS: "45"
           FILL: ${{ matrix.fill }}
           HEAP_MODE: ${{ matrix.mode }}
           CARGO_PROFILE_DEV_DEBUG: "line-tables-only"

@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 pub struct Count;
-const EACH: i64 = 256 * 1024;
+const EACH: i64 = 64 * 1024;
 const DEEP: usize = 48;
 static LIVE: AtomicI64 = AtomicI64::new(0);
 static BLOCKS: AtomicI64 = AtomicI64::new(0);
@@ -194,8 +194,8 @@ pub fn report() -> String {
         let mut words: Vec<String> = Vec::new();
         for at in stack.iter().take_while(|at| **at != 0) {
             let one = names.entry(*at).or_insert_with(|| name(*at));
-            if (one.contains("canvas_") || one.contains("atelier")) && !one.contains("canvas_sys::count") && !one.contains("5count") && words.last() != Some(one) {
-                words.push(one.chars().take(110).collect());
+            if ours(one) {
+                words.push(one.chars().take(260).collect());
             }
             if words.len() == 6 {
                 break;
@@ -221,7 +221,7 @@ pub fn report() -> String {
     let _ = writeln!(text, "ALLOC by size {}", classes.join(", "));
     let mut all: Vec<_> = by.into_iter().collect();
     all.sort_by_key(|(_, one)| -one.0);
-    for (who, (bytes, n, _)) in all.iter().take(40) {
+    for (who, (bytes, n, _)) in all.iter().take(70) {
         let _ = writeln!(text, "HOLDS {} KB, {n} samples: {who}", bytes / 1024);
     }
     all.sort_by_key(|(_, one)| -one.2);
@@ -229,6 +229,18 @@ pub fn report() -> String {
         let _ = writeln!(text, "TAKES {} MB: {who}", total >> 20);
     }
     drop(all);
+    // The caller frees what counts.
     OFF.with(|off| off.set(false));
-    text
+    let out = text.clone();
+    OFF.with(|off| off.set(true));
+    drop(text);
+    OFF.with(|off| off.set(false));
+    out
+}
+
+/// Whether a name (mangled) is a function of this program, and not one of the
+/// library for a type of it.
+fn ours(name: &str) -> bool {
+    let first = ["5alloc", "4core", "3std", "10serde", "11serde", "canvas_", "7atelier"].iter().filter_map(|one| Some((name.find(one)?, *one))).min();
+    first.is_some_and(|(_, one)| one == "canvas_" || one == "7atelier") && !name.contains("5count")
 }
