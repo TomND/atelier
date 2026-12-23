@@ -251,6 +251,7 @@ jobs:
         include:
           - { os: ubuntu-24.04, life: thirty_days }
           - { os: windows-latest, life: thirty_days }
+          - { os: windows-latest, life: twenty_days_in_one_process }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     steps:
