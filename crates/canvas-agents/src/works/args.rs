@@ -146,11 +146,14 @@ fn more_args(kind: AgentKind, more: &AgentMore, effort: Option<&str>, dirs: &[St
     (args, env)
 }
 
+/// Arguments, and variables of the environment (name, value).
+type ArgsAndEnv = (Vec<String>, Vec<(String, String)>);
+
 /// A run that reads the project and writes only `report`. From the programs'
 /// own documentation (December 2026): code.claude.com/docs/en/permissions,
 /// docs.github.com/en/copilot/reference (tool permission patterns),
 /// opencode.ai/docs/permissions.
-fn only_reads(kind: AgentKind, report: &Path) -> Result<(Vec<String>, Vec<(String, String)>), String> {
+fn only_reads(kind: AgentKind, report: &Path) -> Result<ArgsAndEnv, String> {
     let path = text(report)?.replace('\\', "/");
     Ok(match kind {
         AgentKind::Claude => {
