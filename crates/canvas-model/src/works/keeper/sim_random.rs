@@ -288,7 +288,11 @@ impl World {
         // "Do it now" in a window: small, large, or with careful words.
         let new: Vec<String> = self.s.facts.items.iter().filter(|i| i.level == Level::Request && i.class == ItemClass::Request && !i.outside && !self.s.state.items.contains_key(&i.id)).map(|i| i.id.clone()).collect();
         for id in new {
-            if own.chance(70) {
+            if own.chance(12) {
+                // Somebody writes "do it now" in a chat: no person waits in a window.
+                let item = self.s.item(&id);
+                (item.class, item.text, item.outside, item.by_message, item.wanted) = (ItemClass::Live, "Make it round.".into(), true, true, false);
+            } else if own.chance(70) {
                 let text = [String::new(), "Make it round.".to_owned(), "Make it round. ".repeat(40), "Publish it.".to_owned()][own.below(4) as usize].clone();
                 let item = self.s.item(&id);
                 (item.class, item.text) = (ItemClass::Live, text);
@@ -307,20 +311,30 @@ impl World {
                 continue;
             }
             let item_of = |id: &str| facts.items.iter().find(|i| i.id == id);
+            // The book did not take them the first time.
+            let (all, again) = (key, key.contains(":again:"));
+            let key = key.split(":again:").next().unwrap();
             match by.as_str() {
                 "keeper" if key.starts_with("fast:") => {
                     let request = key.strip_prefix("fast:").and_then(item_of).unwrap_or_else(|| panic!("the Keeper plans by itself: {key}"));
-                    assert!(steps.len() == 1 && request.class == ItemClass::Live && request.owner && request.text.len() < 400 && !request.text.contains("Publish"), "{key} is no small request of the owner: {request:?}");
-                    assert!(facts.items.iter().all(|i| i.parent.as_ref() != Some(&request.id) || i.made_by.starts_with(key.as_str())), "{key} has steps already");
+                    assert!(steps.len() == 1 && request.class == ItemClass::Live && request.owner && request.wanted && !request.outside && !request.by_message && request.text.len() < 400 && !request.text.contains("Publish"), "{key} is no small request of the owner: {request:?}");
+                    assert!(facts.items.iter().all(|i| i.parent.as_ref() != Some(&request.id) || i.made_by.starts_with(key)), "{key} has steps already");
                 }
                 "checklist" => {
                     let id = key.strip_prefix("list:").unwrap();
+                    // (The book takes one key one time, so a repeat is harmless.)
+                    let twice = facts.items.iter().any(|i| i.made_by.starts_with("list:") && i.made_by.split([':', '#']).nth(1) == Some(id));
+                    assert!(!twice || facts.done.contains(all), "{all}: its line has a step already");
+                    if again {
+                        continue;
+                    }
                     let line = facts.checklist.iter().flatten().find(|l| l.id == id).unwrap_or_else(|| panic!("{key} has no line"));
                     assert!(!line.done && steps[0].parent.is_empty() && (is_hard(&steps[0].hint) || !line.text.contains("Publish")), "{key}: {steps:?}");
                 }
                 "planner" => {
                     assert!(state.runs.get(key.trim_end_matches(":steps")).is_none_or(|r| !super::told::only_answers(r)), "a question became work: {steps:?}");
-                    for step in steps {
+                    // (The second try is the same plan: it was judged when the report came.)
+                    for step in steps.iter().filter(|_| !again) {
                         // As it was known when the report came: new words make a new plan.
                         let same = item_of(&step.parent).zip(before.items.get(&step.parent)).is_some_and(|(i, r)| r.planned.as_ref() == Some(&i.text_hash));
                         assert!(!same || !facts.items.iter().any(|i| i.made_by.starts_with("fast:") && i.parent.as_ref() == Some(&step.parent)), "the Planner plans {} and a fast worker has it", step.parent);
@@ -1048,7 +1062,12 @@ impl World {
                 }
             },
             Action::Apply(effect) => {
-                if self.quiet || self.dice.chance(85) {
+                // The book does not take some of the new steps.
+                let full = self.more && !self.quiet && matches!(&effect.what, What::Steps { propose: false, .. }) && !self.s.facts.done.contains(&effect.key);
+                if full && self.own(KeeperState::run_number(&effect.key) << 8 ^ 11).chance(25) {
+                    self.s.facts.refused.insert(effect.key.clone(), "the board is locked".into());
+                }
+                if !self.s.facts.refused.contains_key(&effect.key) && (self.quiet || self.dice.chance(85)) {
                     if let What::Ask(new) = &effect.what
                         && let Some(rec) = self.s.state.items.get(&new.todo)
                         && let Some(item) = self.s.facts.items.iter().find(|i| i.id == new.todo)
@@ -1328,6 +1347,19 @@ impl World {
         for (id, rec) in &state.items {
             assert!(rec.tries <= file.base.limits.tries, "{id} has {} tries", rec.tries);
         }
+        // An approval goes on only when it is certain where its run acted: the
+        // run said it, another run looked and shows it, or the person says so.
+        for action in actions {
+            let Action::Apply(super::state::Effect { key, what: What::StandingLog(line) }) = action else { continue };
+            if line.outcome != Some(true) || line.unsaid || self.sent.contains_key(key) {
+                continue;
+            }
+            let said = |run: &str, proof: bool| matches!(facts.runs.get(run), Some(RunFact::Result(Outcome::Good, Some(report), _)) if report.hint.action.as_ref() == Some(&line.action) && (!proof || !report.proof.is_empty()));
+            let asked = format!("The run {} (", line.run);
+            let person = || facts.asks.list.iter().any(|ask| ask.by == super::KEEPER && ask.new.reason.starts_with(&asked) && ask.answer.is_some());
+            let sure = if !key.starts_with("place:") { said(&line.run, false) } else if line.said_by.is_empty() { person() } else { said(&line.said_by, true) };
+            assert!(sure, "an approval goes on, and nobody showed where its run acted: {key} {line:?}");
+        }
         // Every step that does not run has a reason that a person can read.
         for item in &facts.items {
             let wait = wait_of.get(item.id.as_str()).unwrap_or_else(|| panic!("{} has no reason", item.id));
@@ -1514,6 +1546,10 @@ impl World {
                 }
                 What::Todo(ops) => {
                     let Some(id) = ops.iter().find_map(|op| if let crate::todos::TodoOp::Submit { id, .. } = op { Some(id) } else { None }) else { continue };
+                    // Nobody says "every step is done" of a request that never had one.
+                    let request = item_of(id).is_some_and(|i| i.level == Level::Request);
+                    let honest = ops.iter().any(|op| matches!(op, crate::todos::TodoOp::Submit { summary: Some(said), .. } if said.contains("The Planner looked again and found no step")));
+                    assert!(!request || honest || self.s.parents.values().any(|p| p == id), "{id} is ready for the person, and the book never had a step of it: {ops:?}");
                     if let Some(request) = self.s.parents.get(id).and_then(|p| item_of(p)).filter(|p| p.level == Level::Request && !p.in_review) {
                         assert!(!only(&request.id) || state.items[&request.id].finished.is_some(), "{id} is the only step of {}, and both are judged", request.id);
                     }

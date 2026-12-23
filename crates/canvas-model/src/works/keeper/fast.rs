@@ -119,7 +119,9 @@ impl Core<'_> {
     /// request still has the words that it was made from.
     pub fn fast_works(&self, request: &str) -> bool {
         let same = self.item(request).zip(self.s.items.get(request)).is_some_and(|(item, rec)| rec.planned.as_ref() == Some(&item.text_hash));
-        same && (self.s.waits_for(&key(request)) || self.f.items.iter().any(|i| is_step(i) && i.parent.as_deref() == Some(request)))
+        // (With its second key, too, when the book did not take the first one.)
+        let coming = |made: &str| made.strip_prefix(key(request).as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with(':'));
+        same && (self.s.outbox.iter().any(|e| coming(&e.key)) || self.f.items.iter().any(|i| is_step(i) && i.parent.as_deref() == Some(request)))
     }
 
     /// A plan has no more steps for a request that a fast worker has. The
@@ -205,19 +207,27 @@ mod tests {
     #[test]
     fn the_planner_does_not_plan_it_too() {
         // It runs already, for something else, and has a step for the request.
-        let mut s = fast();
-        s.unit("AIM", Level::Goal);
-        assert_eq!(s.start().role, Role::Planner);
-        s.auto = false;
-        ask(&mut s, "R", "Make the brush round");
-        s.tick();
-        assert_eq!(s.effects_with("fast:").len(), 1);
-        s.plan(&[("The round brush", "R"), ("The other", "AIM")]);
-        s.effect_done();
-        s.tick();
-        let of = |s: &Sim, id: &str| s.facts.items.iter().filter(|i| i.parent.as_deref() == Some(id)).count();
-        assert_eq!((of(&s, "R"), of(&s, "AIM")), (1, 1));
-        assert!(s.state.planner.said[0].contains("a worker has it already"), "{:?}", s.state.planner.said);
+        // The same when the book took the fast step only the second time.
+        for refused in [false, true] {
+            let mut s = fast();
+            s.unit("AIM", Level::Goal);
+            assert_eq!(s.start().role, Role::Planner);
+            s.auto = false;
+            ask(&mut s, "R", "Make the brush round");
+            s.tick();
+            assert_eq!(s.effects_with("fast:").len(), 1);
+            if refused {
+                s.facts.refused.insert(key("R"), "the board is locked".into());
+                s.tick();
+                assert_eq!(s.effects_with("fast:R:again:").len(), 1);
+            }
+            s.plan(&[("The round brush", "R"), ("The other", "AIM")]);
+            s.effect_done();
+            s.tick();
+            let of = |s: &Sim, id: &str| s.facts.items.iter().filter(|i| i.parent.as_deref() == Some(id)).count();
+            assert!(s.state.planner.said[0].contains("a worker has it already"), "{refused} {:?}", s.state.planner.said);
+            assert_eq!((of(&s, "R"), of(&s, "AIM")), (1, 1));
+        }
         // It read the request before the fast lane saw it: then it plans it.
         let mut s = fast();
         s.facts.stop = super::super::state::Stop::Pause;

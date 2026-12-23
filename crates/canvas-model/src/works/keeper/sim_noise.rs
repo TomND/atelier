@@ -635,6 +635,26 @@ fn a_plan_that_the_book_did_not_take_goes_out_again() {
 }
 
 #[test]
+fn a_lost_state_does_not_make_the_second_try_of_a_plan_twice() {
+    let mut s = sim().stage("build", 1);
+    s.unit("R", Level::Request);
+    s.tick();
+    s.auto = false;
+    s.plan(&[("Draw", "R")]);
+    let older = s.state.clone();
+    let first = refuse(&mut s);
+    s.auto = true;
+    s.tick();
+    s.tick();
+    let steps = |s: &Sim| s.facts.items.iter().filter(|i| i.title == "Draw").count();
+    assert_eq!((older.waits_for(&first), steps(&s)), (true, 1));
+    // The older state sends the first key again, and the book refuses it again.
+    s.state = older;
+    s.wait(MIN);
+    assert_eq!((steps(&s), s.alerts().len()), (1, 0), "{:?}", s.facts.items);
+}
+
+#[test]
 fn a_step_waits_for_the_new_key_of_what_was_made_for_it() {
     let mut s = sim().stage("build", 1).step("A");
     s.tick();

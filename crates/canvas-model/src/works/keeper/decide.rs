@@ -37,6 +37,8 @@ const CPU_MS: u64 = 500;
 const STORM_MS: u64 = 15 * MIN;
 const REPEAT_MS: u64 = 4 * HOUR;
 const MAX_ENDED: usize = 50;
+/// In the second key of new steps that the book did not take.
+const AGAIN: &str = ":again:";
 const MAX_ACTS: usize = 200;
 /// Planned steps that the book did not show yet.
 const MAX_PLANNED: usize = 500;
@@ -222,13 +224,21 @@ impl<'a> Core<'a> {
         }
     }
 
+    /// The second key of steps that the book did not take the first time: they
+    /// are there, or on their way. A state that was lost, or a line that comes
+    /// back, does not make them once more.
+    fn second_key(&self, key: &str) -> Option<String> {
+        let start = format!("{key}{AGAIN}");
+        let made = self.f.items.iter().filter_map(|i| i.made_by.rsplit_once('#').map(|(key, _)| key));
+        self.s.outbox.iter().map(|e| e.key.as_str()).chain(made).find(|key| key.starts_with(&start)).map(str::to_owned)
+    }
+
     /// New steps that the todo book did not take: a plan or a finding is not
     /// forgotten. They go out one time more with a key that is new for sure;
     /// after that their parent waits for the person, who hears what is missing.
     fn refused_steps(&mut self, key: &str, what: What, why: &str) {
-        const AGAIN: &str = ":again:";
         let What::Steps { steps, .. } = &what else { return };
-        let next = (!key.contains(AGAIN)).then(|| format!("{key}{AGAIN}{}", self.s.seq));
+        let next = (!key.contains(AGAIN)).then(|| self.second_key(key).unwrap_or_else(|| format!("{key}{AGAIN}{}", self.s.seq)));
         for (n, step) in steps.iter().enumerate() {
             let made = format!("{key}#{}", n + 1);
             let settings = self.s.steps.remove(&made);
@@ -822,6 +832,13 @@ impl<'a> Core<'a> {
 
     /// New todos. The settings of each stay here until the book has it.
     pub fn new_steps(&mut self, key: &str, steps: Vec<super::talk::PlannedStep>, propose: bool, by: &str) {
+        let second = self.second_key(key);
+        if let Some(second) = &second {
+            // Who waits for them waits for those.
+            let start = format!("{key}#");
+            self.s.items.values_mut().flat_map(|r| &mut r.after).filter(|a| a.starts_with(&start)).for_each(|a| *a = a.replacen(key, second, 1));
+        }
+        let key = second.as_deref().unwrap_or(key);
         if steps.is_empty() || self.f.done.contains(key) {
             return;
         }

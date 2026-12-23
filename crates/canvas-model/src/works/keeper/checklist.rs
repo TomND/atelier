@@ -82,6 +82,12 @@ pub fn read(text: &str) -> Vec<CheckLine> {
 }
 
 impl Core<'_> {
+    /// Whether the line `id` made this step: also with the second key, when
+    /// the book did not take the first one.
+    fn from_line(made: &str, id: &str) -> bool {
+        made.strip_prefix(key(id).as_str()).is_some_and(|rest| rest.starts_with(['#', ':']))
+    }
+
     /// New lines become steps; the step of a line that somebody ticked before
     /// it began is done. A list that nobody can read changes nothing.
     pub fn checklist(&mut self) {
@@ -92,7 +98,7 @@ impl Core<'_> {
         }
         let ids: BTreeSet<&str> = lines.iter().map(|l| l.id.as_str()).collect();
         self.s.listed.retain(|id| ids.contains(id.as_str()));
-        let line_of = |item: &WorkItem| lines.iter().find(|l| item.made_by == format!("{}#1", key(&l.id)));
+        let line_of = |item: &WorkItem| lines.iter().find(|l| Self::from_line(&item.made_by, &l.id));
         for item in facts.items.iter().filter(|i| is_step(i) && !i.in_review && line_of(i).is_some_and(|l| l.done)) {
             let runs = self.s.runs.values().any(|r| r.active() && r.item.as_ref() == Some(&item.id));
             let new = |rec: &super::queue::ItemRec| rec.maker_run.is_none() && rec.last.is_none() && rec.finished.is_none();
@@ -181,6 +187,35 @@ mod tests {
             assert!(s.asks().is_empty(), "{visible:?}: {:?}", s.asks());
             assert_eq!(s.facts.items.iter().any(|i| i.in_review), waits, "{visible:?}");
         }
+    }
+
+    #[test]
+    fn a_line_that_the_book_took_the_second_time_is_one_step_too() {
+        let both = "- [ ] One\n- [ ] Two\n";
+        let mut s = list(both);
+        s.facts.refused.insert(key(&read(both)[1].id), "the board is locked".into());
+        s.auto = false;
+        s.tick();
+        s.auto = true;
+        let first = s.state.outbox.iter().find(|e| e.key.starts_with("list:") && !s.facts.refused.contains_key(&e.key)).unwrap().clone();
+        s.apply(&first.key, &first.what);
+        s.tick();
+        s.tick();
+        assert_eq!(titles(&s), ["One", "Two"]);
+        assert!(s.facts.items[1].made_by.contains(":again:"), "{:?}", s.facts.items[1]);
+        // The line goes away and comes back: it has its step.
+        s.facts.refused.clear();
+        for text in ["- [ ] One\n", both] {
+            s.facts.checklist = Some(read(text));
+            s.tick();
+            s.tick();
+        }
+        assert_eq!(titles(&s), ["One", "Two"]);
+        // Its tick closes it: One has the only place, and nobody began.
+        s.facts.checklist = Some(read("- [ ] One\n- [x] Two\n"));
+        s.tick();
+        s.tick();
+        assert_eq!(titles(&s), ["One"]);
     }
 
     #[test]
