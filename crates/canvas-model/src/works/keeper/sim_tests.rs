@@ -2369,6 +2369,15 @@ fn what_waits_for_the_person_calls_no_agent() {
         s.item("R").text_hash = "new words".into();
         assert!(calls(&mut s, 1) >= 1, "{level:?}");
     }
+    // It changed while the Planner worked: that plan is old, and no rest.
+    let mut s = begin(Level::Goal);
+    looks(&mut s);
+    while !s.state.runs.values().any(|r| r.role == Role::Planner && r.active()) {
+        s.wait(10 * SECOND);
+    }
+    s.item("P1").text_hash = "new words".into();
+    s.plan(&[]);
+    assert_eq!(calls(&mut s, 1), 1, "one more, and then it rests");
     // Nothing of this goal waits for a person: its plans go on as always.
     let mut s = sim().stage("build", 1);
     s.unit("G", Level::Goal);
