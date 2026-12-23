@@ -192,7 +192,10 @@ status: out/status.json       # only for a factory that another program runs
   `hint.visible: false` (no user of the product can see or notice it). Only one
   of them, `true`, or no word: the owner looks. A step inside an open request is
   looked at with its request. A kind of work that the owner moved to `do`
-  (below) needs no such word. Hard limits, new features and large work ask as
+  (below) needs no such word. A yes to an action, and a standing approval, is no
+  look at its result: a change that a user sees, and that the owner did not see
+  yet with its step, its pull request or its request, comes to the owner one
+  time. Hard limits, new features and large work ask as
   before.
 - When they are still missing, a step inside an open request does not ask: the
   steps after it go on, and the finished request says "No proof given for N
@@ -262,9 +265,10 @@ delay the switch.
   offer, and only an answer in a window of the owner grants it. It counts at most
   10 times in 24 hours, or another number from 1 to 50 that the owner says when
   they grant it; no proposal, run or file changes the number.
-  When a run is done and does not say where it acted, the owner gets one question
-  about this run, and the approval starts nothing more until the answer; it
-  stays. It ends when the report names another action or place, when the owner
+  When a run is done and does not say where it acted, a run that only reads looks
+  for it, one time. It counts when it names exactly the approved action with a
+  proof, and the page says which run said it. Else the owner gets one question
+  about this run. Until then the approval starts nothing more, and it stays. It ends when the report names another action or place, when the owner
   answers "It was something else", or when the owner ends it, and it says which.
 - **The owner is away:** an ask can have a time limit and a safe default that its
   author wrote. The Keeper takes it only if it is easy to undo or covered by a

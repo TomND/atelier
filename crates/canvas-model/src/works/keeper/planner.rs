@@ -31,6 +31,9 @@ pub enum PlanWhy {
     Blocked(String),
     /// The person asked this back about a question of the factory.
     Question(String),
+    /// Where did this use of a standing approval happen? (Never a plan:
+    /// [`super::told::place_prompt`].)
+    Place(String),
 }
 
 data! {

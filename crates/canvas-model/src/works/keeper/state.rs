@@ -179,6 +179,13 @@ data! {
         /// The newest entry of the list of the starts that it knows
         /// ([`Facts::spent_seq`]).
         pub spent_seq: u64,
+        /// Uses of standing approvals of which nobody knows the place yet
+        /// ([`Core::places`]): the active time of the first look, and what the
+        /// run that looked for it said.
+        pub places: BTreeMap<String, (u64, String)>,
+        /// Changes that the owner saw, or sees with the request: steps, and
+        /// pull requests (`pull:…`). The last ones.
+        pub shown: Vec<String>,
         /// Ids of acts that were done (the last ones).
         pub acts: Vec<String>,
         /// Time that the engine really ran.

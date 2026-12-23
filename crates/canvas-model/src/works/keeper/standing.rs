@@ -51,6 +51,9 @@ data! {
         /// The run is done and did not say where. Until a person says it, the
         /// approval starts nothing more.
         pub unsaid: bool,
+        /// The run that said the place in its stead ("": the run itself, or the
+        /// person).
+        pub said_by: String,
     }
 }
 
@@ -76,6 +79,8 @@ data! {
         pub outcome: Option<bool>,
         /// [`Use::unsaid`].
         pub unsaid: bool,
+        /// [`Use::said_by`].
+        pub said_by: String,
     }
 }
 
@@ -245,7 +250,7 @@ pub fn reserve(list: &mut [Standing], id: &str, item: &str, run: &str, now_ms: u
         let over = it.used.len().saturating_sub(MAX_USED.max(it.per_day as usize));
         it.used.drain(..over);
     }
-    Ok(LogLine { at_ms: now_ms, approval: id.to_owned(), item: item.to_owned(), run: run.to_owned(), place: it.action.place(), action: it.action.clone(), outcome: None, unsaid: false })
+    Ok(LogLine { at_ms: now_ms, approval: id.to_owned(), item: item.to_owned(), run: run.to_owned(), place: it.action.place(), action: it.action.clone(), outcome: None, unsaid: false, said_by: String::new() })
 }
 
 /// A line of the log: a use before its run, and what came of it.
@@ -253,7 +258,7 @@ pub fn log(list: &mut [Standing], line: &LogLine) {
     match line.outcome {
         None => drop(reserve(list, &line.approval, &line.item, &line.run, line.at_ms)),
         // The core compared the place; a wrong one ends the approval by itself.
-        Some(good) => list.iter_mut().filter(|one| one.id == line.approval).flat_map(|one| &mut one.used).filter(|used| used.run == line.run).for_each(|used| (used.outcome, used.unsaid) = (Some(good), line.unsaid)),
+        Some(good) => list.iter_mut().filter(|one| one.id == line.approval).flat_map(|one| &mut one.used).filter(|used| used.run == line.run).for_each(|used| (used.outcome, used.unsaid, used.said_by) = (Some(good), line.unsaid, line.said_by.clone())),
     }
 }
 

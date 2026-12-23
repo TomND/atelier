@@ -122,6 +122,8 @@ struct World {
     later: BTreeMap<String, (u64, u64)>,
     /// (step, request, text of the request): a yes that was for both.
     both: BTreeSet<(String, String, String)>,
+    /// Steps of which a report did not say "no user sees it".
+    sees: BTreeSet<String>,
     /// Many requests are messages of the owner's account. Only in worlds of
     /// their own: the others stay as they were.
     chats: bool,
@@ -247,7 +249,7 @@ fn world(seed: u64) -> World {
     let hostile = dice.chance(40);
     let away = if hostile { 400 } else { 0 };
     let full = s.facts.file.clone();
-    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), chats: false, more: false, lines: BTreeSet::new(), lossy: false, own: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), used_up: BTreeSet::new(), used: BTreeMap::new() }
+    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), sees: BTreeSet::new(), chats: false, more: false, lines: BTreeSet::new(), lossy: false, own: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), used_up: BTreeSet::new(), used: BTreeMap::new() }
 }
 
 impl World {
@@ -381,6 +383,9 @@ impl World {
         let mut report = self.full_report(role, id);
         if super::told::only_answers(&self.s.state.runs[id]) {
             let mut own = self.own(5);
+            if matches!(self.s.state.runs[id].whys.first(), Some(super::planner::PlanWhy::Place(_))) {
+                (report.hint.action, report.proof) = ([Some(push("origin", "main")), Some(merge()), None][own.below(3) as usize].clone(), if own.chance(80) { good().proof } else { vec![] });
+            }
             let mut answers = Vec::new();
             for told in &self.s.facts.asks.told {
                 let word = if own.chance(75) { "text" } else { "unclear" };
@@ -405,6 +410,7 @@ impl World {
         // Whether a user sees it: said, or not.
         if !self.quiet && matches!(role, Role::Maker | Role::Checker) {
             report.hint.visible = [Some(false), Some(false), Some(true), None][own.below(4) as usize];
+            self.sees.extend(self.s.state.runs[id].item.clone().filter(|_| report.hint.visible != Some(false)));
         }
         report
     }
@@ -1324,7 +1330,7 @@ impl World {
                     if let Some(request) = item_of(id).filter(|i| i.level == Level::Request && only(&i.id)) {
                         let answered = self.both.iter().find(|(_, r, text)| *r == request.id && *text == request.text_hash);
                         let closed = |step: &str| self.sent.keys().any(|k| k.starts_with(&format!("done:{step}:")) || k.starts_with(&format!("accepted:{step}:")));
-                        assert!(answered.is_none_or(|(step, ..)| !closed(step)), "the answer about {answered:?} was for the request too, and it is asked again");
+                        assert!(answered.is_none_or(|(step, ..)| !closed(step) || self.sees.contains(step)), "the answer about {answered:?} was for the request too, and it is asked again");
                     }
                 }
                 _ => {}
@@ -1341,7 +1347,7 @@ impl World {
         // In a pause of the budget only the person's requests are planned.
         let rests = state.budgets.get("claude").is_some_and(|b| b.rests(&file.base.budget, &file.more.budget.get("claude").cloned().unwrap_or_default(), &self.s.clock));
         for (id, run) in state.runs.iter().filter(|(id, r)| rests && r.role == Role::Planner && !before.runs.contains_key(*id)) {
-            assert!(run.whys.iter().all(|w| matches!(w, super::planner::PlanWhy::Question(_)) || w.item().and_then(item_of).is_some_and(|i| i.owner || helps.contains_key(&i.id))), "{id} plans work that waits for the budget: {run:?}");
+            assert!(run.whys.iter().all(|w| matches!(w, super::planner::PlanWhy::Question(_)) || super::told::is_told(w) || w.item().and_then(item_of).is_some_and(|i| i.owner || helps.contains_key(&i.id))), "{id} plans work that waits for the budget: {run:?}");
         }
         // A stage without places waits for no place of the mode.
         let slow = state.budgets.get("claude").is_some_and(|b| b.mode(&file.base.budget, &self.s.clock) == BudgetMode::Slow);

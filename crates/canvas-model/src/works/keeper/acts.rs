@@ -12,6 +12,9 @@ use super::state::{Act, AskWhy, AskedRec, Engine, LoopDue, Stop, What};
 use super::talk::Again;
 use super::{KEEPER_KEYS, is_person, live, queue};
 
+/// So long the owner is not asked for a place that a run can find.
+const PLACE_WAIT_MS: u64 = 15 * super::MIN;
+
 impl Core<'_> {
     pub fn acts(&mut self) {
         let facts = self.f;
@@ -176,15 +179,22 @@ impl Core<'_> {
         for key in old {
             self.take_question_back(key);
         }
+        self.s.places.retain(|of, _| open.iter().any(|(o, ..)| o == of));
         for (of, it, used) in open {
             if self.s.asked.values().any(|a| a.why == AskWhy::Place && a.of == of) {
                 continue;
             }
+            // First a run that only reads looks for it, one time.
+            let (first, looked) = self.s.places.entry(of.clone()).or_insert((self.now, String::new())).clone();
+            if looked.is_empty() && self.file().planner_agent().is_some() && (self.looks_for(&of) || self.now.saturating_sub(first) < PLACE_WAIT_MS) {
+                continue;
+            }
+            let looked = if looked.is_empty() { looked } else { format!(" {looked}") };
             let (words, title) = (super::cut(&it.action.words(), 300), self.item(&used.item).map_or_else(|| used.item.clone(), |i| super::cut(&i.title, 90)));
             let new = NewAsk {
                 kind: AskKind::Decide,
                 title: format!("Did it {}?", super::cut(&words, 90)),
-                reason: format!("The run {} ({title}) is done with your standing approval, and its report does not say where it did it. Approved is only: {words}. Your approval stays, and starts nothing more until you answer. Something else ends it. Choose one of the answers: words alone do not say it.", used.run),
+                reason: format!("The run {} ({title}) is done with your standing approval, and its report does not say where it did it.{looked} Approved is only: {words}. Your approval stays, and starts nothing more until you answer. Something else ends it. Choose one of the answers: words alone do not say it.", used.run),
                 choices: vec![super::asks::NOT_AS_APPROVED.into(), super::asks::AS_APPROVED.into()],
                 no_answer: "The standing approval starts nothing more.".into(),
                 todo: used.item.clone(),
@@ -194,11 +204,33 @@ impl Core<'_> {
         }
     }
 
+    /// A run works on it now.
+    pub fn looks_for(&self, of: &str) -> bool {
+        self.s.runs.values().any(|run| run.active() && run.whys.iter().any(|why| matches!(why, PlanWhy::Place(one) if one == of)))
+    }
+
+    /// The end of the run that looked where another one acted. Only the exact
+    /// approved action with a proof counts; all else is for the person.
+    pub fn place_said(&mut self, id: &str, of: &str, report: Option<&super::talk::Report>) {
+        let Some((approval, _)) = of.split_once('|') else { return };
+        let Some(it) = self.f.standing.iter().find(|s| s.id == approval) else { return };
+        let action = report.and_then(|r| r.hint.action.as_ref()).filter(|a| **a != super::standing::StandingAction::Unknown);
+        let said = match (report, action) {
+            (Some(report), Some(action)) if *action == it.action && !report.proof.is_empty() => return self.place(of, true, false, id),
+            (_, Some(action)) if *action != it.action => format!("The run {id} looked for it and says: {}.", super::cut(&action.words(), 200)),
+            (Some(report), _) if !report.line.trim().is_empty() => format!("The run {id} looked for it and could not show it: {}.", super::cut(report.line.trim_end_matches('.'), 200)),
+            _ => format!("The run {id} looked for it and found no answer."),
+        };
+        if let Some(place) = self.s.places.get_mut(of) {
+            place.1 = said;
+        }
+    }
+
     /// Words without a choice, and a question that went away, say nothing: it
     /// is asked again.
     fn place_answer(&mut self, of: &str, choice: Option<u8>) {
         match choice {
-            Some(0) => self.place(of, true, false),
+            Some(0) => self.place(of, true, false, ""),
             Some(1) => {
                 let Some((approval, run)) = of.split_once('|') else { return };
                 self.effect(&format!("place:{of}:{}:end", self.s.seq), What::StandingEnd { id: approval.to_owned(), why: format!("you said that the run {run} did something else") });
@@ -208,11 +240,11 @@ impl Core<'_> {
     }
 
     /// Writes what is known now of the place of a run.
-    fn place(&mut self, of: &str, good: bool, unsaid: bool) {
+    fn place(&mut self, of: &str, good: bool, unsaid: bool, by: &str) {
         let Some((approval, run)) = of.split_once('|') else { return };
         let Some(it) = self.f.standing.iter().find(|s| s.id == approval) else { return };
         let Some(used) = it.used.iter().find(|u| u.run == run) else { return };
-        let line = super::standing::LogLine { at_ms: self.c.wall_ms, approval: approval.to_owned(), item: used.item.clone(), run: run.to_owned(), action: it.action.clone(), place: it.action.place(), outcome: Some(good), unsaid };
+        let line = super::standing::LogLine { at_ms: self.c.wall_ms, approval: approval.to_owned(), item: used.item.clone(), run: run.to_owned(), action: it.action.clone(), place: it.action.place(), outcome: Some(good), unsaid, said_by: by.to_owned() };
         self.effect(&format!("place:{of}:{}", self.s.seq), What::StandingLog(line));
     }
 
@@ -243,7 +275,8 @@ impl Core<'_> {
             let known = self.s.heard.insert(ask.new.key.clone(), ask.rev).is_some();
             if let Some(of) = ask.new.key.strip_prefix("ask:place:").and_then(|key| key.rsplit_once(':')) {
                 if known && !ask.withdrawn {
-                    self.place(of.0, false, true);
+                    self.s.places.insert(of.0.to_owned(), (self.now, "You took your answer back.".into()));
+                    self.place(of.0, false, true, "");
                 }
                 continue;
             }

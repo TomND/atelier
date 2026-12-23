@@ -348,7 +348,7 @@ fn standing(facts: &Facts, clock: &Clock) -> Vec<StandingView> {
         id: one.id.clone(),
         rev: one.rev,
         text: if one.only.is_empty() { one.action.words() } else { format!("{} (only {})", one.action.words(), one.only.join(", ")) },
-        why: one.unsaid().map_or_else(|| one.why.clone(), |used| format!("it starts nothing more until you say where the run {} did its work", used.run)),
+        why: one.unsaid().map_or_else(|| one.used.last().filter(|used| !used.said_by.is_empty()).map_or_else(|| one.why.clone(), |used| format!("{} The run {} said where the run {} did its work.", one.why, used.said_by, used.run).trim().to_owned()), |used| format!("it starts nothing more until you say where the run {} did its work", used.run)),
         by: one.proposed_by.clone(),
         granted: one.granted_ms.is_some(),
         until_ms: one.until_ms,

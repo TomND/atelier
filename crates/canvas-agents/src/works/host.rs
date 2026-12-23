@@ -808,7 +808,7 @@ fn same_facts(a: &Facts, b: &Facts) -> bool {
 fn same_state(a: &KeeperState, b: &KeeperState) -> bool {
     equal!(
         KeeperState, a, b,
-        [version owner engine emergency emergency_ended approved items loops due retired budgets resources guards planner live live_last learned failures alerts told_files outbox steps asked heard ask_seen acts goal_turn line loop_had closed brief_day next_run slow spent_seq fast_times mix_starts listed agreed],
+        [version owner engine emergency emergency_ended approved items loops due retired budgets resources guards planner live live_last learned failures alerts told_files outbox steps asked heard ask_seen acts goal_turn line loop_had closed brief_day next_run slow spent_seq fast_times mix_starts listed agreed places shown],
         not [seq active_ms last_mono_ms runs]
     ) && same_map(&a.runs, &b.runs, same_run)
 }

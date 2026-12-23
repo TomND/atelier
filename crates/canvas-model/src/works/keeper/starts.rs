@@ -327,8 +327,12 @@ impl Core<'_> {
     /// may never plan too.
     fn start_answers(&mut self) {
         let off = self.s.emergency || matches!(self.f.stop, Stop::Now | Stop::Emergency) || matches!(self.s.engine, Engine::Stopped { .. } | Engine::HandedOver { .. });
-        let told = self.told_due();
-        if off || told.is_empty() || self.s.planner.run.is_some() || !self.told_may() {
+        let mut whys: Vec<PlanWhy> = if self.told_may() { self.told_due().into_iter().map(PlanWhy::Question).collect() } else { Vec::new() };
+        if whys.is_empty() {
+            // One for each: an answer is about one run.
+            whys.extend(self.s.places.iter().find(|(of, (_, looked))| looked.is_empty() && !self.s.asked.values().any(|a| a.why == AskWhy::Place && a.of == **of)).map(|(of, _)| PlanWhy::Place(of.clone())));
+        }
+        if off || whys.is_empty() || self.s.planner.run.is_some() {
             return;
         }
         let file = self.file();
@@ -337,7 +341,6 @@ impl Core<'_> {
             return;
         }
         let model = Some(spec.model.clone()).filter(|m| !m.is_empty());
-        let whys = told.into_iter().map(PlanWhy::Question).collect();
         let id = self.start(None, RunRec { role: Role::Planner, agent: agent.to_owned(), program: spec.program.clone(), model, limit_ms: file.more.planner.limit_ms, whys, ..RunRec::default() });
         self.s.planner.run = Some(id);
     }
