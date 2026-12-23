@@ -307,7 +307,7 @@ fn main() {
                             let _ = standing::reserve(&mut facts.standing, &line.approval, &line.item, &line.run, now);
                         }
                         What::StandingLog(line) => {
-                            standing::settle(&mut facts.standing, &line.approval, &line.run, line.outcome == Some(true), Some(&line.action), now);
+                            standing::log(&mut facts.standing, line);
                         }
                         What::StandingEnd { id, why } => {
                             println!("{}", json!({ "at": now, "approval_ended": id, "why": why }));
