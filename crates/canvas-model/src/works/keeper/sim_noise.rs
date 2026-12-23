@@ -2076,3 +2076,43 @@ fn the_named_time_is_at_most_24_hours() {
     let until = s.state.items["A"].deferred.unwrap().1;
     assert!(until <= s.clock.wall_ms + DAY && until > s.clock.wall_ms + DAY - MIN);
 }
+
+/// Finished work of one kind, looked at by the person: `presses` times, and so
+/// many todos with each press.
+fn judged_good(s: &mut Sim, kind: &str, presses: u64, each: usize) {
+    for press in 0..presses {
+        let mut done = Vec::new();
+        for n in 0..each {
+            let id = format!("{kind}{press}x{n}");
+            s.add(&id, ItemClass::Goal).kind = kind.into();
+            let rec = s.state.items.entry(id.clone()).or_default();
+            (rec.finished, rec.finished_lane) = (Some("end".into()), Some(Lane::Show));
+            s.item(&id).in_review = true;
+            done.push(id);
+        }
+        s.wait(MIN);
+        let at = s.clock.wall_ms;
+        for id in done {
+            let place = s.facts.items.iter().position(|i| i.id == id).unwrap();
+            let mut item = s.facts.items.remove(place);
+            item.verdict = Some(super::queue::Judged { ms: at, good: true, ..Default::default() });
+            s.facts.judged.push(item);
+        }
+        s.wait(MIN);
+    }
+}
+
+#[test]
+fn one_press_for_many_is_one_answer() {
+    let mut s = sim().no_planner().stage("build", 1);
+    judged_good(&mut s, "paint", 1, 30);
+    assert_eq!((s.asks().len(), s.state.learned.kinds["paint"].good), (0, 1));
+    judged_good(&mut s, "draw", 10, 1);
+    assert_eq!(s.asks().len(), 1, "ten looks are ten answers: {:?}", s.asks());
+    // One offer at a time: the next one comes after it.
+    judged_good(&mut s, "sing", 11, 2);
+    assert_eq!(s.asks().len(), 1, "{:?}", s.asks());
+    s.answer(Some(1), "");
+    judged_good(&mut s, "sing", 1, 1);
+    assert!(s.asks().len() == 1 && s.asks()[0].contains("sing"), "{:?}", s.asks());
+}

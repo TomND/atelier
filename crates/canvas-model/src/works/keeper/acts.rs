@@ -143,12 +143,22 @@ impl Core<'_> {
     pub(super) fn learn_from(&mut self, rec: &queue::ItemRec, item: &queue::WorkItem, good: bool) {
         // Without a result of the factory it says nothing about its work.
         if rec.finished.is_some() {
-            self.learn(&kind_of(rec, Some(item)), rec.finished_lane.unwrap_or(Lane::Show), good);
+            let (kind, at) = (kind_of(rec, Some(item)), item.verdict.as_ref().map_or(0, |v| v.ms));
+            if good && at > 0 && !self.s.learned.counts(&kind, at) {
+                return;
+            }
+            self.learn(&kind, rec.finished_lane.unwrap_or(Lane::Show), good);
+            if let Some(known) = self.s.learned.kinds.get_mut(&kind).filter(|_| good) {
+                known.last_ms = at;
+            }
         }
     }
 
     pub(super) fn learn(&mut self, kind: &str, lane: Lane, good: bool) {
         if let Some(Offer { kind, from, to }) = self.s.learned.answer(kind, lane, good) {
+            if self.s.asked.values().any(|a| a.why == AskWhy::Offer) {
+                return self.s.learned.later(&kind);
+            }
             let word = |lane: Lane| match lane {
                 Lane::Do => "done without you",
                 Lane::Show => "shown to you",

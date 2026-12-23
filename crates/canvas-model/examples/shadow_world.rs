@@ -9,6 +9,7 @@ use canvas_model::works::keeper::Clock;
 use canvas_model::works::keeper::asks::is_open;
 use canvas_model::works::keeper::lanes::{LaneHint, Seen};
 use canvas_model::works::keeper::decide::{ask_lists, decide, waits};
+use canvas_model::works::keeper::planner::PlanWhy;
 use canvas_model::works::keeper::queue::{NeedState, WorkItem};
 use canvas_model::works::keeper::standing;
 use canvas_model::works::keeper::state::{Action, Beat, Facts, KeeperState, Outcome, Role, RunFact, What};
@@ -189,7 +190,7 @@ fn main() {
             let lists: Vec<(String, usize)> = ask_lists(&state, &facts, &clock).into_iter().map(|l| (l.kind, l.lines.len() + l.more)).collect();
             println!("{}", json!({ "at": now, "answering": open, "lists": lists, "seen": open + lists.len() - lists.iter().map(|l| l.1).sum::<usize>() }));
             for ask in facts.asks.list.clone().iter().filter(|a| is_open(a)) {
-                let _ = facts.asks.answer(&ask.id, ask.rev, Some(ask.new.choices.iter().position(|c| c == "Start it" || c == "It is right").map_or(ask.new.recommended.unwrap_or(0), |n| n as u8)), "", &Actor::human(), now);
+                let _ = facts.asks.answer(&ask.id, ask.rev, Some(ask.new.choices.iter().position(|c| c == "Start it" || c == "It is right" || c == "It was there").map_or(ask.new.recommended.unwrap_or(0), |n| n as u8)), "", &Actor::human(), now);
             }
         }
         let open: BTreeSet<String> = facts.items.iter().map(|i| i.id.clone()).collect();
@@ -256,6 +257,12 @@ fn main() {
                         }
                     } else if let Some(l) = &run.loop_id {
                         (w.loops.get(l).copied().unwrap_or(5_000), Outcome::Good, serde_json::from_value(json!({ "result": if program { "nothing" } else { "found" } })).unwrap(), 0)
+                    } else if let Some(of) = run.whys.iter().find_map(|why| if let PlanWhy::Place(of) = why { Some(of) } else { None }) {
+                        // It only looks where another run acted, and does not always find it.
+                        asked_back += 1;
+                        let found = facts.standing.iter().find(|s| of.starts_with(&format!("{}|", s.id))).filter(|_| asked_back * 37 % 100 < w.words_say);
+                        let report = json!({ "result": "done", "line": "looked", "hint": { "action": found.map(|s| &s.action) }, "proof": [{ "kind": "link", "target": "the merge" }] });
+                        (w.words_ms, Outcome::Good, serde_json::from_value(report).unwrap(), 0)
                     } else {
                         let steps: Vec<PlannedStep> = std::mem::take(&mut news).into_iter().map(|title| PlannedStep { title, parent: goal.id.clone(), ..PlannedStep::default() }).collect();
                         (w.planner_ms, Outcome::Good, Some(Report { steps, ..serde_json::from_value(json!({ "result": "done" })).unwrap() }), 0)
