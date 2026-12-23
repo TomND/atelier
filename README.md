@@ -1473,9 +1473,10 @@ stop` it does not.
 - **Many finished results**: *All of these N are good* accepts what shows in *Needs
   you* or in a round, after one question with the number and the first titles. A
   filter (`F`) says which ones show. A result that changed after you saw it stays
-  open, and *Not right* is for one at a time. Work of which only the worker says
-  that a user sees nothing is one closed line, *Nothing visible, says the worker*,
-  with its own *All of these N are good*. *Needs you* does not count it.
+  open, and so does one about which a question came meanwhile. *Not right* is for
+  one at a time. Work of which only the worker says that a user sees nothing is one
+  closed line, *Nothing visible, says the worker*, with its own *All of these N are
+  good*. *Needs you* does not count it.
 - **Tell the factory** (`/`, the last line): *Do it now* goes before all other work;
   Tab changes that to *Task*, which waits its turn, *Question* or *Rule*. One run
   that can only read answers a question; the answer comes to its line and into the
@@ -1541,13 +1542,18 @@ stop` it does not.
   and a merge names it, with GitHub `gh pr merge 5 --match-head-commit <commit>`; what you decided after the
   last good state (put aside, *Not right*) can be lost, so the factory waits for
   your *Resume*. Exactly: one yes, one start; again without a question only when the start is
-  proven not to have happened, or the worker says that it failed and changed
+  proven not to have happened (the program that starts the worker says so itself, or this
+  Atelier knows that it did not start it; a run that Atelier marked as void later, because
+  it found nobody, proves nothing), or the worker says that it failed and changed
   nothing outside (`"result": "failed", "nothing_outside": true`; at most the
   usual tries). After every other end the yes is used up. A yes is for one start
-  of the step, also when several stages make something: the first one uses it, and
+  of the step, also when several stages make something: the first stage uses it, and
   the next one asks. Give a kind of work its one stage with `roles`
   (`roles: { merge: release }`), and there is one question. A crash in the moment
-  before a start can ask once too often. A yes is for the text
+  before a start can ask once too often. A second start is possible only when several
+  files are lost together: the state, the list of starts and the folder of the run, and
+  then the state again; or the claim and the result of a run in its first seconds; or when
+  the whole folder of the factory goes back to an earlier time. A yes is for the text
   of the step and the pull request with its commit that the question was about:
   when one of them changes, or is known only later, there is a new question.
   Right before the program starts, its runner looks again if the yes, the
@@ -1584,6 +1590,12 @@ stop` it does not.
   `repeat_limit: 0` at a stage turns this off, for example for an agent that
   waits for something with equal calls. The calls are known for Claude Code; for
   other programs only their output counts.
+- **What stays on the disk**: `keep: { runs: 30d, failed: 90d, records: 7d, size_gb: 5 }`
+  (these are the defaults) says how long the folders of good and failed runs and the old
+  record stay. Over `size_gb` the oldest good runs go first. A run that works, or that a
+  todo still needs as its proof, always stays. *Health* also shows the load, the free disk and
+  the free memory of the computer; `atelier factory metrics` prints numbers for a
+  monitoring program, without titles and paths.
 - **Archive**: a step that nobody touched for `limits: { archive_days: 14 }` days
   (default 14) goes to the archive. It stays in search.
 - **The order of the work** (all of it optional): `fast: { stage: build, limit: 30m }`
@@ -1635,6 +1647,7 @@ The skill `canvas-factory` teaches agents all this.
 atelier factory check [DIR] [--format json]             every mistake in .canvas/factory.yaml and in the files it names
 atelier factory preview [DIR] [--screen S] [--working] [--size 120x40]     the page as text, without live data
 atelier factory status [--format json]                  every connected factory and what is wrong
+atelier factory metrics                                 numbers for a monitoring program (text)
 atelier factory request TEXT                            a new request; you accept it in Tasks › Intake
 atelier factory pause | stop                            pause: runs finish; stop: runs end too
 atelier factory hold TODO WHY                           this todo does not start; you release it on the page
@@ -1653,7 +1666,8 @@ emergency stop need no service.
   right* or release what is on hold.
 - Atelier believes the session id that a command names, and `accept: at-once` in a
   factory's file believes the account that a program names.
-<!-- Open: `helpers` and `repeat_limit` come here when they are built. -->
+- `repeat_limit` sees the calls of Claude Code only. For other agent programs it sees
+  what they print.
 - "Merge when the checks pass" knows only pull requests on GitHub.
 - On Windows and macOS, a run whose helper program was named before the computer's clock
   was set back can lose that helper: it is refused, not counted as a sign of life.
@@ -2056,7 +2070,7 @@ atelier bench [--terminals N] [--seconds S] [--json FILE]
 atelier bench --client gui     the GPU client's latency, frame cost, idle CPU, memory, first paint
 atelier selftest               end-to-end UI test in a hidden console (demo shells only; its
                                       last step, a box on a VM, uses local sandboxes, never a cloud)
-atelier selftest --client gui  the same 49 steps against the GPU client (over its test hooks)
+atelier selftest --client gui  the same 50 steps against the GPU client (over its test hooks)
 atelier selftest --client gui --parity
                                       one GUI check per row of the parity matrix (docs/PARITY.md)
 atelier kitty-demo             print a small test image (iTerm2 inline image; the GPU client shows it)

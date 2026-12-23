@@ -4,7 +4,7 @@
 //! One thread owns the factories. Windows and the bus loop only leave a job
 //! for it, so no disk or process work of a factory holds them up.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -236,6 +236,17 @@ pub(super) fn watch_entry(shared: Arc<Shared>) {
 /// for a factory.
 pub(super) fn factories(shared: &Shared) -> Arc<Factories> {
     lock(&shared.works.now).clone()
+}
+
+/// The todos of this canvas that a question to the person is open about: of
+/// its factories, and of its groups without one.
+pub(super) fn asked(shared: &Shared, routing: &Routing) -> BTreeSet<String> {
+    let all = factories(shared);
+    let of_factories = all.list.iter().filter(|view| view.reg.canvas == routing.canvas).filter_map(|view| view.asks.clone().ok());
+    let plain = routing.groups.iter().map(|group| canvas_model::works::key(&routing.canvas, &group.id)).filter(|key| !all.list.iter().any(|view| view.reg.key == *key));
+    let plain = plain.filter_map(|key| crate::works::person::asks(&shared.instance.home, &key).ok());
+    let open = of_factories.chain(plain).flatten().filter(|ask| ask.answer.is_none() && !ask.withdrawn);
+    open.map(|ask| ask.new.todo).filter(|todo| !todo.is_empty()).collect()
 }
 
 /// A person's operation, from a window. That window gets the answer
