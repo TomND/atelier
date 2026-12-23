@@ -249,7 +249,10 @@ delay the switch.
 - **Standing approval:** the owner approves one kind of action (publish to a
   named place, delete with a copy, merge after a named check, push) with scope,
   end date and a log of each use. It is part of the trusted settings; an agent
-  can only propose one. Money cannot have one.
+  can only propose one. Money cannot have one. After two equal yeses to one
+  exact merge or push, the next question about it also offers "always, for this
+  kind" (30 days, one time for each); publishing and deletion never get this
+  offer, and only an answer in a window of the owner grants it.
 - **The owner is away:** an ask can have a time limit and a safe default that its
   author wrote. The Keeper takes it only if it is easy to undo or covered by a
   standing approval, and logs "taken by the factory", never "answered". Before a
@@ -370,7 +373,11 @@ Outbox, Health.
   wrong; handled without you; one line of goals. At most 3 lines in a list.
 - **Working view:** stages with runs and limits, waits with reasons, loops, tiles.
 - **Health:** Keeper, last start and repair, budget, guards, runs that failed.
-- **Tell the factory:** one line to send a task, a question or a rule.
+- **Tell the factory:** one line to send a task, a question or a rule. A
+  question gets one run that can only read; it never becomes work, and its
+  answer comes to the line and into the Outbox. A rule goes, word for word and
+  with the date, to the first file of `rules`; only a window of the owner can
+  send one.
 - **Tiles:** number, graph, table, list, progress, text, gallery, compare,
   answer buttons; plus an HTML tile without scripts in the locked-down view
   (GUI; the TUI shows its text). A tile cannot hide or imitate Needs you, the

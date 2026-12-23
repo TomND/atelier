@@ -612,7 +612,7 @@ mod tests {
         // Another script under an approved command.
         let now = effective(&old, Some(&approve_with(&old, &hashes("tools/look.py", "aa"))), &hashes("tools/look.py", "bb"));
         assert!(programs(&now).is_empty() && now.waits == ["stage look: tools/look.py changed"], "{:?}", now.waits);
-        assert!(programs(&effective(&old, None, &BTreeMap::new())).is_empty());
+        assert!(!effective(&old, None, &BTreeMap::new()).file.runs_commands("look"));
     }
 
     #[test]

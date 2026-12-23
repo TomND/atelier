@@ -1328,7 +1328,7 @@ you can decide.
 - **Answers** go out once. The line shows *sending…*, then *sent ✓*, or says why
   not; the page never sends one again by itself. An answer that cannot be taken
   back asks first.
-- **Tell the factory** (`/`, the last line): a task, a question or a rule.
+- **Tell the factory** (`/`, the last line): a task, a question or a rule. A question is answered by one run that can only read; the answer comes to its line and into the Outbox. A rule is written, word for word and with the date, at the end of the first file in `rules:`.
 - **Start with an example**: the page of a group with a folder and no factory
   offers three (*Software*, *Todo bot*, *Notes digest*;
   [examples/factories](examples/factories)). A press and a yes copy its files

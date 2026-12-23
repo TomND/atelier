@@ -162,14 +162,20 @@ mod tests {
 
     #[test]
     fn live_care_and_round_notes_ignore_the_mix() {
-        let mut s = sim().stage("build", 1).no_planner();
-        s.facts.file.more.mix = mix(&[("repair", 1.0)]);
-        add(&mut s, "G", ItemClass::Goal, "repair");
-        add(&mut s, "N1", ItemClass::RoundNote, "feature");
-        add(&mut s, "N2", ItemClass::RoundNote, "repair");
-        add(&mut s, "R", ItemClass::Request, "feature");
-        assert_eq!(s.play_all(), ["N1", "N2", "R", "G"], "the classes stay in their order, and notes in theirs");
-        assert_eq!(s.state.mix_starts.len(), 2);
+        let play = |spec: BTreeMap<String, f32>| {
+            let mut s = sim().stage("build", 1).no_planner();
+            s.facts.file.more.mix = spec;
+            add(&mut s, "G", ItemClass::Goal, "repair");
+            add(&mut s, "N1", ItemClass::RoundNote, "feature");
+            add(&mut s, "N2", ItemClass::RoundNote, "repair");
+            add(&mut s, "C", ItemClass::Care, "feature");
+            add(&mut s, "R", ItemClass::Request, "feature");
+            (s.play_all(), s.state.mix_starts.len())
+        };
+        let (order, counted) = play(mix(&[("repair", 1.0)]));
+        // With one place, a goal has its turn before the request.
+        assert_eq!(order, ["C", "N1", "N2", "G", "R"], "the classes stay in their order, and notes in theirs");
+        assert_eq!((order, counted), (play(BTreeMap::new()).0, 2), "as without a mix, and only the last two count");
     }
 
     #[test]
