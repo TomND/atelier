@@ -47,6 +47,13 @@ pub struct Shot {
     files: BTreeSet<String>,
 }
 
+impl Shot {
+    /// The content of a file that must stay as it is.
+    pub fn rule(&self, name: &str) -> Option<&String> {
+        self.rules.get(name)
+    }
+}
+
 /// What must stay as it is unless a person agrees.
 pub fn rules(file: &EngineFile) -> Vec<String> {
     let mut names: BTreeSet<String> = files_to_hash(file, None).into_iter().chain(file.base.rules.iter().cloned()).collect();

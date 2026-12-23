@@ -27,6 +27,11 @@ const LINES: usize = 20;
 const LINE: usize = 300;
 const BRIEF: usize = 16_000;
 
+/// The exit code of a program that certainly sent nothing (`EX_TEMPFAIL`):
+/// only then it is tried again. After every other error nobody knows if the
+/// message arrived.
+const NOT_SENT: i32 = 75;
+
 /// Something to tell, with the same `id` each time that it is seen.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -77,7 +82,7 @@ enum Said {
     Sent,
     /// It certainly did not send it.
     Not(String),
-    /// It was stopped: nobody knows.
+    /// It failed or was stopped: nobody knows.
     Perhaps(String),
 }
 
@@ -199,10 +204,11 @@ impl Messages {
             let (working, to, folder) = (self.working.clone(), spec.id.clone(), around.folder.to_owned());
             let (input, limit) = (input(around.factory, &out), Duration::from_millis(spec.run.limit_ms.max(1_000)));
             let work = move || {
-                let said = match program.and_then(|program| small::run(&program, &folder, &input, limit)) {
-                    Ok(_) => Said::Sent,
-                    Err(why) if why.ends_with(small::STOPPED) => Said::Perhaps(why),
+                let said = match program.map(|program| small::run_known(&program, &folder, &input, limit)) {
                     Err(why) => Said::Not(why),
+                    Ok(Ok(_)) => Said::Sent,
+                    Ok(Err(failed)) if !failed.began || failed.code == Some(NOT_SENT) => Said::Not(failed.why),
+                    Ok(Err(failed)) => Said::Perhaps(failed.why),
                 };
                 lock(&working).insert(to, Some(said));
             };
@@ -237,14 +243,77 @@ fn ended(queue: &mut Queue, said: Said, now_ms: u64) {
     queue.out = None;
 }
 
+/// Words from outside for a chat: a path on this computer, which can have the
+/// name of a person in it, is only `[path]`, and no word calls people
+/// (`@everyone`, `<@id>`, `<!channel>`).
+fn safe(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    let mut before = ' ';
+    while let Some(c) = rest.chars().next() {
+        if let Some(end) = path_at(before, rest) {
+            out.push_str("[path]");
+            rest = &rest[end..];
+            before = ']';
+            continue;
+        }
+        out.push(c);
+        if c == '@' || (c == '!' && before == '<') {
+            out.push('\u{200b}');
+        }
+        before = c;
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
+/// The length of the full path that `text` begins with. `before`: the
+/// character in front of it.
+fn path_at(before: char, text: &str) -> Option<usize> {
+    if before.is_alphanumeric() {
+        return None;
+    }
+    let slash = |c: char| matches!(c, '/' | '\\');
+    let mut chars = text.chars();
+    let (a, b, c) = (chars.next()?, chars.next()?, chars.next().unwrap_or(' '));
+    // `/a/b` and no lone word like `/pause`.
+    let unix = a == '/' && !slash(before) && b.is_alphanumeric() && text.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ',')).next().is_some_and(|word| word[1..].contains('/'));
+    if !(text.starts_with("file://") || a.is_ascii_alphabetic() && b == ':' && slash(c) || text.starts_with("\\\\") || a == '~' && slash(b) || unix) {
+        return None;
+    }
+    let close = |c: char| matches!(c, '"' | '\'' | '`' | '<' | '>' | '|' | ')' | '\n' | '\r');
+    if matches!(before, '"' | '\'' | '`')
+        && let Some(end) = text.find(before)
+    {
+        return Some(end);
+    }
+    let line = &text[..text.find(close).unwrap_or(text.len())];
+    // A name can have spaces: up to the last of the next words that goes on
+    // with the path.
+    let mut end = line.find(char::is_whitespace).unwrap_or(line.len());
+    let mut at = end;
+    for word in line[end..].split_inclusive(char::is_whitespace).filter(|word| !word.trim().is_empty()).take(4) {
+        // The next one is a path of its own.
+        if line[..at].trim_end().ends_with([',', ';', ':']) || path_at(' ', word).is_some() {
+            break;
+        }
+        let from = line[at..].find(word).map_or(at, |found| at + found);
+        at = from + word.len();
+        if word.contains(slash) && !word.contains("://") {
+            end = from + word.trim_end().len();
+        }
+    }
+    Some(line[..end].trim_end_matches([',', ';', ':', '.', '!', '?']).len())
+}
+
 /// What the program reads: JSON on its standard input, never arguments.
 fn input(factory: &str, out: &Out) -> String {
-    let mut lines: Vec<String> = out.events.iter().take(LINES).map(|event| event.text.clone()).collect();
+    let mut lines: Vec<String> = out.events.iter().take(LINES).map(|event| safe(&event.text)).collect();
     if out.events.len() > LINES {
         lines.push(format!("and {} more", out.events.len() - LINES));
     }
-    let events: Vec<_> = out.events.iter().take(LINES).map(|event| serde_json::json!({ "about": event.about, "text": event.text })).collect();
-    serde_json::json!({ "id": out.id, "factory": factory, "text": lines.join("\n"), "events": events }).to_string()
+    let events: Vec<_> = out.events.iter().take(LINES).map(|event| serde_json::json!({ "about": event.about, "text": safe(&event.text) })).collect();
+    serde_json::json!({ "id": out.id, "factory": safe(factory), "text": lines.join("\n"), "events": events }).to_string()
 }
 
 #[cfg(test)]
@@ -274,7 +343,46 @@ mod tests {
     fn the_sender_without_a_network() {
         the_sender();
         eprintln!("no network");
-        std::process::exit(3);
+        std::process::exit(NOT_SENT);
+    }
+
+    #[test]
+    #[ignore = "a program for the tests below"]
+    fn the_sender_that_falls_after_it_sent() {
+        the_sender();
+        std::process::exit(1);
+    }
+
+    #[test]
+    fn a_program_that_fails_with_another_code_may_have_sent_it() {
+        let mut b = Bench { temp: Temp::new("messages-fell"), specs: vec![spec("phone", &[About::Alert], "the_sender_that_falls_after_it_sent")], now_ms: 1_000_000_000 };
+        let messages = Messages::open(&b.temp);
+        b.add(&messages, &[]);
+        b.add(&messages, &[event("alert:1", About::Alert)]);
+        b.send(&messages, GATHER_MS);
+        assert!(messages.trouble()[0].contains("nobody knows if the message"), "{:?}", messages.trouble());
+        b.send(&messages, AGAIN_MS[1]);
+        assert_eq!(b.sent().len(), 1);
+    }
+
+    #[test]
+    fn paths_and_mentions_have_no_effect_in_any_message() {
+        for (text, safe) in [
+            ("see C:\\Users\\Jane\\work\\a.txt now", "see [path] now"),
+            ("\"C:\\Users\\Jane Doe\\a b.txt\" is new", "\"[path]\" is new"),
+            ("C:\\Users\\Jane Doe\\a.txt is new", "[path] is new"),
+            ("d:/work/a.txt, /home/jane/a.txt: and ~/a", "[path], [path]: and [path]"),
+            ("\\\\server\\share\\x (file:///home/jane/a.txt)", "[path] ([path])"),
+            ("https://example.com/a/b and/or 3/4, say /pause", "https://example.com/a/b and/or 3/4, say /pause"),
+            ("@everyone @here <@123> <@&9> <!channel> a@b.example", "@\u{200b}everyone @\u{200b}here <@\u{200b}123> <@\u{200b}&9> <!\u{200b}channel> a@\u{200b}b.example"),
+        ] {
+            assert_eq!(super::safe(text), safe);
+        }
+        let event = |about: About| Event { id: "1".into(), about, text: "@everyone C:\\Users\\Jane\\x".into(), ..Event::default() };
+        for about in [About::Question, About::Done, About::Alert, About::Brief] {
+            let text = input("@here /home/jane/paint", &Out { id: "m1".into(), events: vec![event(about)], ..Out::default() });
+            assert!(!text.contains("@everyone") && !text.contains("@here") && !text.to_lowercase().contains("jane"), "{text}");
+        }
     }
 
     fn event(id: &str, about: About) -> Event {

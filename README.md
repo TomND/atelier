@@ -1364,11 +1364,18 @@ you can decide.
   first if the work is done. Steps that do not act outside simply run again.
   Known limits: after a damaged state, loops and the Planner run again without a
   question; a run whose claim cannot be read counts as alive until you look; of
-  two lost runs of one step only the newest is named; what you decided after the
+  two lost runs of one step only the newest is named; the forge is asked each
+  minute, so a commit that comes in the seconds before a merge starts is not
+  seen by Atelier; what you decided after the
   last good state (put aside, *Not right*) can be lost, so the factory waits for
-  your *Resume*. The yes also ends when the run did only a part, failed, was
-  blocked, or its check said no. It stays when the program never began, or when
-  the report of work that is not done says `"nothing_outside": true`.
+  your *Resume*. Exactly: one yes, one start; again without a question only when the start is
+  proven not to have happened, or the worker says that it failed and changed
+  nothing outside (`"result": "failed", "nothing_outside": true`; at most the
+  usual tries). After every other end the yes is used up. A yes is for the text
+  of the step and the pull request with its commit that the question was about:
+  when one of them changes, or is known only later, there is a new question.
+  Right before the program starts, its runner looks again if the yes, the
+  approval and the text still stand and no stop is there.
 - **New features**: with `features: round` a finished new feature that you asked
   for yourself is no question at its end, also when it is large. It stands with
   the work to look at as "New, please look", where you can say *Not right*.
@@ -1380,7 +1387,10 @@ you can decide.
   (`id`, `factory`, `text`, `events`) on its standard input. What comes in two
   minutes is one message. `brief: { send: [phone] }` sends the brief there, too.
   Each event goes out at most once: when nobody can know if a message arrived, it
-  is shown in Health and not sent again. A program that fails gets three tries.
+  is shown in Health and not sent again. Only a program that ends with the exit
+  code 75 says that it certainly sent nothing: it gets three tries. Every other
+  error counts as "perhaps sent". Full paths become `[path]`, and `@everyone`,
+  `@here` and other mentions call nobody.
 - **Archive**: a step that nobody touched for `limits: { archive_days: 14 }` days
   (default 14) goes to the archive. It stays in search.
 - **Shared folders**: `folders: [{ path: ../notes, shared: true }]` (or `path: .`)

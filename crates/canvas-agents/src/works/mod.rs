@@ -18,6 +18,7 @@ pub mod input;
 mod keepalive;
 pub mod lock;
 pub mod making;
+mod last;
 mod messages;
 pub mod metrics;
 pub mod outward;

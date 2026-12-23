@@ -280,9 +280,11 @@ fn only_a_known_person_gives_power() {
     assert!(!window.page.look_only);
     window.does(connect);
     window.factory("the factory", |page| (page.source == PageSource::Engine && page.state == RunState::Idle).then_some(()));
-    // What is safe goes on, and what a person did there with todos too.
+    // Less work is always allowed, and only a known person goes on after it.
+    // What a person did there with todos works too.
     loopback.does(op("pause"));
-    loopback.does(op("resume"));
+    refused(&mut loopback, op("resume"));
+    window.does(op("resume"));
     let add = |title: &str| json!({ "op": "add", "board": "PNT", "title": title, "status": "backlog", "level": "step" });
     let (ok, why) = loopback.todo(CANVAS, add("Over TCP"));
     assert!(ok, "{why}");

@@ -350,7 +350,7 @@ impl Core<'_> {
                 self.effect(&key, What::Todo(vec![TodoOp::Cancel { id, reason: Some(note("You cancelled it.")), resolution: None::<Resolution> }]));
             }
             (_, Some(1)) => {
-                let look = rec.ran.as_ref().filter(|_| asked.new.choices.iter().any(|word| word == super::asks::LOOK_FIRST)).map(|run| format!("you look first what the run {run} did (the folder runs/{run} of this factory)"));
+                let look = rec.ran.as_ref().filter(|_| asked.new.choices.iter().any(|word| word == super::asks::LOOK_FIRST)).map(|run| if run == super::starts::SOME_RUN { "you look first if it ran already".into() } else { format!("you look first what the run {run} did (the folder runs/{run} of this factory)") });
                 rec.aside = Some(look.unwrap_or_else(|| note("by you")));
             }
             (AskWhy::Start, Some(0)) => {

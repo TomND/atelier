@@ -1263,6 +1263,12 @@ impl TodoBook {
         Ok(())
     }
 }
+/// Words that `actor` writes are not the person's. The factory itself only
+/// moves its own steps.
+fn rewords(actor: &Actor) -> bool {
+    !actor.is_person() && *actor != Actor::bot(crate::works::keeper::KEEPER)
+}
+
 /// Where `TodoOp::Move` takes a todo.
 struct MoveTo {
     id: String,
@@ -1391,6 +1397,7 @@ impl TodoBook {
             out.message = format!("Nothing changed on {id}.");
             return Ok(());
         }
+        todo.reworded |= rewords(actor) && ["title", "body", "parent", "done when", "stage"].iter().any(|word| what.contains(word));
         record(todo, actor, now, LogKind::History, format!("changed {}", what.join(", ")));
         out.message = format!("Updated {id}: {}.", what.join(", "));
         out.changed.push(id);
@@ -1620,6 +1627,7 @@ impl TodoBook {
                     return Err(format!("a checklist has at most {MAX_CHECKLIST} items"));
                 }
                 self.todos[i].checklist.push(CheckItem { text: text.clone(), done: false });
+                self.todos[i].reworded |= rewords(actor);
                 record(&mut self.todos[i], actor, now, LogKind::History, format!("added checklist item “{text}”"));
                 out.message = format!("Added checklist item {} to {id}.", self.todos[i].checklist.len());
             }
@@ -1633,6 +1641,7 @@ impl TodoBook {
                     return Ok(());
                 }
                 let old = std::mem::replace(&mut item.text, text.clone());
+                self.todos[i].reworded |= rewords(actor);
                 record(&mut self.todos[i], actor, now, LogKind::History, format!("reworded checklist item “{old}” as “{text}”"));
                 out.message = format!("Changed checklist item {} of {id}.", index + 1);
             }
