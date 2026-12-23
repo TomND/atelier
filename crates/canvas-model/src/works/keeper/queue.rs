@@ -229,6 +229,10 @@ data! {
         /// The time of the last verdict of a person that was seen: each one
         /// counts one time.
         pub verdict_ms: u64,
+        /// Requests: active time when the fast lane took it, one time only, and
+        /// whether its time to "ready for you" is measured.
+        pub fast: Option<u64>,
+        pub fast_ready: bool,
     }
 }
 

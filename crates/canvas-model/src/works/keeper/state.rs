@@ -192,6 +192,8 @@ data! {
         pub brief_day: String,
         pub next_run: u64,
         pub slow: SlowRec,
+        /// The last times of the fast lane: (when it was ready, how long).
+        pub fast_times: Vec<(u64, u64)>,
     }
 
     pub struct RunRec {

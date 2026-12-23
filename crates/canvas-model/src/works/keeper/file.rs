@@ -306,7 +306,7 @@ pub fn parse(text: &str) -> Parsed {
     }
     let mut r = Reader::default();
     let mut top = r.block(Some(root), "the file");
-    for key in ["guards", "limits", "budget", "never_stop", "emergency", "live"] {
+    for key in ["guards", "limits", "budget", "never_stop", "emergency", "live", "fast"] {
         r.not_empty(&top, key);
     }
     for (key, most) in [("loops", MAX_LOOPS), ("stages", MAX_STAGES), ("agents", 100), ("resources", 100), ("pools", 100), ("tiles", 100), ("controls", 100), ("alerts", 100)] {
@@ -387,6 +387,7 @@ fn read(r: &mut Reader, top: &mut Block) -> EngineFile {
     let mut live = r.block(node, "`live`");
     more.live = LiveSpec { for_ms: r.time(&mut live, "for").unwrap_or(45 * MIN), extra: r.count(&mut live, "extra", 0, 8).unwrap_or(1) };
     r.end(live, "`live`");
+    fast(r, top, &base, &mut more);
 
     let node = top.take("limits");
     let mut limits = r.block(node, "`limits`");
@@ -551,6 +552,27 @@ fn folder(r: &mut Reader, line: u32, path: &str, folders: &[String]) -> Option<S
             None
         }
     }
+}
+
+/// `fast: { stage: build, limit: 30m, target: 20m }`.
+fn fast(r: &mut Reader, top: &mut Block, base: &FactoryFile, more: &mut EngineSpec) {
+    let Some(node) = top.take("fast") else { return };
+    let line = node.line;
+    let mut block = r.block(Some(node), "`fast`");
+    let makes: Vec<&StageSpec> = base.stages.iter().filter(|s| s.checks.is_none()).collect();
+    let stage = match r.value_at(&mut block, "stage") {
+        Some((line, stage)) if !makes.iter().any(|s| s.id == stage) => {
+            r.error(line, format!("`stage` of `fast` must be a stage that makes something, not `{}`", cut(&stage, 40)));
+            stage
+        }
+        Some((_, stage)) => stage,
+        None => makes.first().map(|s| s.id.clone()).unwrap_or_default(),
+    };
+    if stage.is_empty() {
+        r.error(line, "`fast` needs a stage");
+    }
+    more.fast = Some(FastSpec { stage, limit_ms: r.time(&mut block, "limit").unwrap_or(30 * MIN), target_ms: r.time(&mut block, "target").unwrap_or(20 * MIN) });
+    r.end(block, "`fast`");
 }
 
 fn planner(r: &mut Reader, top: &mut Block, base: &FactoryFile, more: &mut EngineSpec, first: Option<&str>) {
@@ -945,6 +967,18 @@ pub(crate) mod tests {
         for nothing in ["", "# only a comment\n", "just text", "[1, 2]"] {
             assert_eq!(parse(nothing).findings.len(), 1, "{nothing}");
         }
+    }
+
+    #[test]
+    fn the_fast_lane_names_a_stage_that_makes_something() {
+        let stages = "stages:\n  - { id: a, agent: w }\n  - { id: b, agent: w, checks: a }\n";
+        let fast = |text: &str| parse(&format!("{AGENT}{stages}fast: {text}\n")).file.and_then(|f| f.more.fast);
+        assert_eq!(fast("{ stage: a, limit: 10m, target: 5m }"), Some(FastSpec { stage: "a".into(), limit_ms: 10 * MIN, target_ms: 5 * MIN }));
+        assert_eq!(fast("{ target: 5m }"), Some(FastSpec { stage: "a".into(), limit_ms: 30 * MIN, target_ms: 5 * MIN }));
+        for bad in ["{ stage: b }", "{ stage: ghost }", "", "{ limit: soon }"] {
+            assert_eq!(wrong(&format!("{stages}fast: {bad}\n")), [6], "{bad}");
+        }
+        assert_eq!(parse(&format!("{AGENT}{stages}")).file.unwrap().more.fast, None);
     }
 
     #[test]
