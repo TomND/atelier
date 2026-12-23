@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status (2026-12-22):** tasks 1, 3, 5 and 7 are done. Open before `main`: the month asked again for a merge that had its yes (task 2, `thirty_days` on Linux in run 51228012540), the reference pictures of the GUI (task 4, steps 2 and 4), and the clean-up (task 8). **Task 6, a real agent program, is not done.** The boxes below were not ticked during the work. Known limits: section "Known limits" of the spec.
+**Status (2026-12-22):** tasks 1, 3, 5 and 7 are done. The month that asked again for a merge (run 51228012540) passed later on Linux and Windows (run 51278898221). Open before `main`: the reference pictures of the GUI on Windows (task 4, steps 2 and 4), and the clean-up (task 8). **Task 6, a real agent program, is not done.** The boxes below were not ticked during the work. Known limits: section "Known limits" of the spec.
 
 **Goal:** Prove that a factory works as a whole, on three systems, in the real window and with real agent programs, before anybody trusts it with real work.
 

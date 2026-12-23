@@ -200,6 +200,9 @@ impl Rules {
         self.pass(10);
         std::fs::write(&file, text).unwrap();
         assert_eq!((self.times("Sharpen the icon"), self.times("An old line")), (1, 0));
+        // It was accepted one time: that it belongs to no goal is no second question.
+        let asked: Vec<_> = self.asked.iter().filter(|(_, title)| title.contains("Sharpen the icon")).map(|(kind, _)| kind.as_str()).collect();
+        assert!(asked.contains(&"Proposal") && !asked.contains(&"Decide"), "{asked:?}");
     }
 
     /// Without `fast` the step has the key of a run of the Planner.
@@ -255,7 +258,9 @@ impl Rules {
         self.lines(&[&format!("- [ ] {strange}")]);
         self.until("both features", |rules| (rules.judged.contains(own) && rules.asked_at_end(strange)).then_some(()));
         self.rest();
-        assert!(!self.asked.iter().any(|(_, title)| title.contains(own)), "{:?}", self.asked);
+        // Each part is there to be looked at, and none is a question.
+        let kinds: BTreeSet<&str> = self.asked.iter().filter(|(_, title)| title.contains(own)).map(|(kind, _)| kind.as_str()).collect();
+        assert_eq!(kinds, BTreeSet::from(["Review"]), "{:?}", self.asked);
         // It was built already when it was known to be new: before its tests nobody is asked.
         assert!(!self.asked.iter().any(|(_, title)| *title == format!("Start this? {strange}")), "{:?}", self.asked);
     }
