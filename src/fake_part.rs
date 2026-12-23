@@ -48,7 +48,7 @@ pub fn play(log: &Path) -> Result<()> {
         _ => return Ok(()),
     };
     std::fs::write(dir.join("report.json"), report.to_string())?;
-    Ok(())
+    append(&log.join("finished"), &format!("{factory} {}", run["id"].as_str().unwrap_or_default()))
 }
 
 /// Some workers forget to say what shows their work, or if it is easy to undo:
