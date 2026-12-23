@@ -198,14 +198,18 @@ three example factories, in jobs of their own in `ci.yml` (`[month]` in a commit
 message runs them for a `factory-*` branch, `[day]` only their first day): `thirty_days` has a kill and a
 damaged file each day, a sleep of three days and a full disk;
 `forty_five_days_in_one_process` (Windows and Linux) has none of these and looks
-at the memory: each day prints what holds it, and the last ten days may have at
-most 3 MB more than the ten before (on Linux it runs two times, because what glibc keeps differs from run to
+at the memory: each day prints what holds it, and its lowest value may on average be at
+most 3 MB higher in the last ten days than in the ten before (on Linux it runs two times, because what glibc keeps differs from run to
 run). The limits are for the end of a day; the peak beside it shows bursts. Each day also prints the runs of each merge
 beside the yeses of the person, and is red when one yes had two runs, or a whole run was repeated.
 There the todo bot keeps its run folders 7 days (14 after a bad end) and the others the usual
 30 and 90. The month is red when a folder goes too early or stays more than 3 days too long (6 after the long sleep),
 when something open on the page names a folder that is gone, and when all
 other files of a factory have more than 24 MB.
+`thirty_days` also has a factory whose group folder has no git (`tests/elsewhere/mod.rs`):
+its pull requests have conflicts, red checks and reviews that send work back, one goes on from the branch
+of another, and a person merges one by hand. Each day is red when work stands still for 200 seconds
+while no question is about it.
 `ten_days_of_looks` has programs that look about 1,100 times a day and mostly find nothing:
 those run folders go after a day, and those of all other runs stay their full time. A fault
 that is known and not corrected yet stands in `FAULTS` there, with its sequence

@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use canvas_agents::works::store::{self, Loaded};
 use canvas_agents::works::{dir, spawn};
 use canvas_model::works::keeper::state::{KeeperState, Outcome, Phase, Role, STATE_VERSION};
-use canvas_model::works::{NeedKind, NeedView, RunState};
+use canvas_model::works::{FactoryPage, NeedKind, NeedView, RunState, WaitView};
 use canvas_sys::process;
 use factory_room::{CANVAS, DAY, HOUR, MIN, RATE, Room, Time, Window};
 use serde_json::json;
@@ -903,24 +903,66 @@ fn holds(room: &Room, window: &Window) -> String {
     lines.iter().map(|line| format!("    {line}")).collect::<Vec<_>>().join("\n")
 }
 
-/// Work that waits while nothing runs and nobody is asked: a person would never
-/// learn of it. The forge is asked once a minute, so a short time says nothing.
-fn no_standstill(window: &mut Window, seen: &mut Seen, yard: Option<&elsewhere::Yard>, day: usize) {
-    let mut still = Instant::now();
-    loop {
-        let stands: Vec<_> = window.page.factories.iter().filter(|one| !one.waits.is_empty() && one.runs.is_empty() && one.needs.is_empty() && one.ready.is_empty()).map(|one| (&one.group, &one.summary, &one.waits, &one.wrong)).collect();
-        if stands.is_empty() {
-            // Another part of the work goes on: is it over, too?
-            if window.page.factories.iter().all(|one| one.waits.is_empty()) || still.elapsed() > Duration::from_secs(1) {
-                return;
+/// Waiting work that nothing moves: the step that it waits for (over other
+/// waiting steps) is not in work, and no question is about it. A question about
+/// something else is no excuse: it would hide the standstill.
+fn standing(one: &FactoryPage) -> Vec<String> {
+    let step = |wait: &WaitView| Some(wait.why.strip_prefix("it waits for ")?.split(',').next()?.to_owned()).filter(|id| id.rsplit_once('-').is_some_and(|(_, number)| number.parse::<u32>().is_ok()));
+    let quiet = one.runs.is_empty() && one.needs.is_empty() && one.ready.is_empty();
+    let moves = |id: &str| one.runs.iter().any(|run| run.todo == id) || one.needs.iter().any(|need| need.todo == id) || one.ready.iter().any(|ready| ready.id == id);
+    let stands = |wait: &&WaitView| {
+        let mut at = *wait;
+        // Never more steps than there are: two can wait for each other.
+        for _ in 0..one.waits.len() {
+            let Some(id) = step(at) else { return quiet && !moves(&at.id) };
+            if moves(&at.id) || moves(&id) {
+                return false;
+            }
+            match one.waits.iter().find(|next| next.id == id) {
+                Some(next) => at = next,
+                None => return true,
             }
         }
-        assert!(still.elapsed() < Duration::from_secs(200), "day {day}: work waits, nothing runs, and nobody is asked: {stands:#?}");
+        true
+    };
+    one.waits.iter().filter(stands).map(|wait| format!("{}: {} ({}): {}", one.group, wait.id, wait.title, wait.why)).collect()
+}
+
+#[test]
+fn a_question_about_other_work_does_not_hide_a_standstill() {
+    let wait = |id: &str, why: &str| WaitView { id: id.into(), why: why.into(), ..Default::default() };
+    let ask = |todo: &str| NeedView { todo: todo.into(), ..Default::default() };
+    let of = |waits: Vec<WaitView>, needs: Vec<NeedView>| standing(&FactoryPage { waits, needs, ..Default::default() }).len();
+    let chain = || vec![wait("A-3", "it waits for A-2"), wait("A-2", "it waits for A-1")];
+    assert_eq!(of(chain(), vec![]), 2, "nothing moves A-1");
+    assert_eq!(of(chain(), vec![ask("A-9")]), 2, "the question is about other work");
+    assert_eq!(of(chain(), vec![ask("A-1")]), 0, "the answer moves both");
+    assert_eq!(of(vec![wait("A-1", "it waits for A-2"), wait("A-2", "it waits for A-1")], vec![ask("A-9")]), 2, "two that wait for each other");
+    assert_eq!(of(vec![wait("A-1", "every place of its stage is in use")], vec![]), 1);
+    assert_eq!(of(vec![], vec![]), 0);
+}
+
+/// Work that stands still while nobody is asked: a person would never learn of
+/// it. The forge is asked once a minute, so a short time says nothing.
+fn no_standstill(window: &mut Window, seen: &mut Seen, yard: Option<&elsewhere::Yard>, day: usize) {
+    let begin = Instant::now();
+    let (mut quiet, mut moved) = (begin, begin);
+    loop {
+        let stands: Vec<String> = window.page.factories.iter().flat_map(standing).collect();
+        let busy = window.page.factories.iter().any(|one| !one.runs.is_empty());
+        if stands.is_empty() {
+            moved = Instant::now();
+        }
+        if busy || !stands.is_empty() {
+            quiet = Instant::now();
+        }
+        if quiet.elapsed() > Duration::from_secs(1) {
+            return;
+        }
+        assert!(moved.elapsed() < Duration::from_secs(200), "day {day}: work stands still, and no question is about it: {stands:#?}");
+        assert!(begin.elapsed() < Duration::from_secs(900), "day {day}: the work does not come to an end");
         work(window, seen);
         yard.iter().for_each(|yard| yard.tick());
-        if window.page.factories.iter().any(|one| !one.runs.is_empty()) {
-            still = Instant::now();
-        }
     }
 }
 
