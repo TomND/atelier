@@ -611,15 +611,8 @@ fn thirty_days() {
 }
 
 /// A real service runs for weeks. Nothing is killed or damaged, so its memory
-/// is that of all these days; the todo book has its full size after 14.
-#[test]
-#[ignore = "runs for a long time: it has a job of its own"]
-fn twenty_days_in_one_process() {
-    life(20, false);
-}
-
-/// The memory of a service that runs for weeks stays where it is: the last ten
-/// days have no more than the ten before.
+/// is that of all these days; the todo book has its full size after 14. It
+/// stays where it is: the last ten days have no more than the ten before.
 #[test]
 #[ignore = "runs for a long time: it has a job of its own"]
 fn forty_five_days_in_one_process() {
