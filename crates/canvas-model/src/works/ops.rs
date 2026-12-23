@@ -167,6 +167,8 @@ impl Op {
     pub fn decides(&self) -> bool {
         match self {
             Op::Answer { .. } | Op::AnswerLines { .. } | Op::Approve { .. } | Op::Connect { .. } | Op::ConnectTask { .. } | Op::TakeOver { .. } | Op::Example { .. } => true,
+            // A rule is read by each run; the rest of what the person tells is not.
+            Op::Tell { kind, .. } => *kind == TellKind::Rule,
             Op::Offer { accept, .. } => *accept,
             Op::Standing { act, .. } => matches!(act, StandingAct::Grant { .. }),
             Op::Loop { act, .. } => *act == LoopAct::Up,

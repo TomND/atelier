@@ -425,6 +425,15 @@ impl Outside for Desk {
         }
         reports::spool(home, &report).map(|_| true).map_err(|e| format!("{e:#}"))
     }
+
+    fn report(&self, id: &str, title: &str, text: &str, now_ms: u64) -> Result<(), String> {
+        let (home, key) = (&self.shared.instance.home, canvas_model::works::key(&self.canvas, &self.group));
+        let report = answer_report(&key, id, title, text, now_ms)?;
+        if reports::items_dir(home).join(&report.id).exists() || reports::spool_dir(home).join(format!("{}.json", report.id)).exists() {
+            return Ok(());
+        }
+        reports::spool(home, &report).map(drop).map_err(|e| format!("{e:#}"))
+    }
 }
 
 impl Desk {
@@ -434,6 +443,28 @@ impl Desk {
         let key = canvas_model::works::key(&self.canvas, &self.group);
         works_page::for_brief(&self.shared, &self.canvas, &key, &*self.book().ok()?, now)
     }
+}
+
+/// The answer to a question of the person, as a report. `id`: the question and
+/// its time, so a second try is the same report.
+fn answer_report(key: &str, id: &str, title: &str, text: &str, now: u64) -> Result<Submission, String> {
+    let at: u64 = id.rsplit(':').next().and_then(|at| at.parse().ok()).ok_or("the question has no time")?;
+    let mark: String = Sha256::digest(format!("answer\0{key}\0{id}")).iter().take(4).map(|byte| format!("{byte:02x}")).collect();
+    let report = Submission {
+        version: SUBMISSION_VERSION,
+        id: format!("{at:013}-{mark}"),
+        title: canvas_model::reports::clean_title(&format!("Answer: {}", title.chars().take(80).collect::<String>())),
+        format: Format::Markdown,
+        kind: "info".into(),
+        body: text.to_owned(),
+        created_ms: now,
+        source_name: KEEPER.into(),
+        thread: format!("answer:{key}:{id}"),
+        factory: key.into(),
+        ..Submission::default()
+    };
+    report.validate().map_err(|e| format!("{e:#}"))?;
+    Ok(report)
 }
 
 /// The brief of one day as a report. Its id is made from the day and the

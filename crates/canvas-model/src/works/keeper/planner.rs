@@ -48,6 +48,10 @@ data! {
         /// From the last look at the queue.
         pub free_place: bool,
         pub empty_queue: bool,
+        /// Runs in a row that answered no question of the person, and when
+        /// the last run about one ended ([`super::told`]).
+        pub told_failed: u32,
+        pub told_ms: u64,
     }
 }
 

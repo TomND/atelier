@@ -1328,7 +1328,7 @@ you can decide.
 - **Answers** go out once. The line shows *sending…*, then *sent ✓*, or says why
   not; the page never sends one again by itself. An answer that cannot be taken
   back asks first.
-- **Tell the factory** (`/`, the last line): a task, a question or a rule.
+- **Tell the factory** (`/`, the last line): a task, a question or a rule. A question is answered by one run that can only read; the answer comes to its line and into the Outbox. A rule is written, word for word and with the date, at the end of the first file in `rules:`.
 - **Start with an example**: the page of a group with a folder and no factory
   offers three (*Software*, *Todo bot*, *Notes digest*;
   [examples/factories](examples/factories)). A press and a yes copy its files
@@ -1347,6 +1347,15 @@ you can decide.
 - **`.canvas/factory.yaml`** in the group's folder describes a factory. It can
   start programs, so nothing in it runs until you approve its programs, folders
   and controls on the page.
+- **New features**: with `features: round` a finished new feature that you asked
+  for yourself is no question at its end. It stands with the work to look at as
+  "New, please look", where you can say *Not right*. Features that agents, loops
+  or strangers want still ask, and so do merges, money, rights and rules.
+- **Shared folders**: `folders: [{ path: ../notes, shared: true }]` (or `path: .`)
+  marks a folder where others write, too. There a change counts for a run only
+  when its report names the file, or the transcript of its Claude session shows
+  that it wrote it. Other changes are a line in the history. A file that must
+  stay as it is (`rules`) gives one alert, not one for each run.
 - **Tiles** show a small data file (at most 1 MiB) in a frame that names the
   factory, below the page's own parts. An agent adds tiles; only you put one on
   the calm view (two at most).

@@ -17,11 +17,12 @@ use canvas_model::works::keeper::trust::Approval;
 use canvas_model::works::keeper::watched;
 use canvas_model::works::keeper::asks::{Asks, is_open};
 use canvas_model::works::keeper::standing::StandingAction;
-use canvas_model::works::keeper::state::{Act, Engine as Course, Facts, KeeperState, PersonAct, RunFact, RunRec};
+use canvas_model::works::keeper::state::{Act, Engine as Course, Facts, KeeperState, PersonAct, RunFact, RunRec, STATE_VERSION};
 use canvas_model::works::{Ask, ControlAct, Finding, NewAsk, Op, QueueAct, RunState, TellKind, WatchedStatus, key};
 use serde_json::{Value, json};
 
-use super::engine::{Factory, Tick};
+use super::engine::{Factory, Tick, run_number};
+use super::store::{self, Loaded};
 use super::lock::{Engine, Held, Owner};
 use super::outward::StatusFile;
 use super::person::without_factory;
@@ -377,7 +378,7 @@ impl Host {
         let key = factory_of(op).unwrap_or_default().to_owned();
         if let Op::Tell { kind, text, .. } = op {
             let from = if matches!(via, Via::Window | Via::Network) { todos::Via::Window } else { todos::Via::Command { as_me: false } };
-            return self.world(&key)?.tell(text, *kind == TellKind::Live, by, from, now_ms());
+            return self.world(&key)?.tell(text, *kind, by, from, now_ms());
         }
         // A group without a factory has questions and rounds too. One that is
         // connected and does not run has another owner of them.
@@ -771,7 +772,7 @@ fn same_map<T>(a: &BTreeMap<String, T>, b: &BTreeMap<String, T>, same: impl Fn(&
 /// The number of a guard and the beat of a run change at each look: what the
 /// Keeper makes of them is in its state.
 fn same_facts(a: &Facts, b: &Facts) -> bool {
-    equal!(Facts, a, b, [file waits approved items judged sessions seen resources meters live_request stop acts asks standing passed done refused events last_run checklist], not [runs guards])
+    equal!(Facts, a, b, [file waits approved items judged sessions seen resources meters live_request stop acts asks standing passed done refused events last_run checklist lost_runs], not [runs guards])
         && same_map(&a.runs, &b.runs, |x, y| matches!((x, y), (RunFact::Live(_), RunFact::Live(_))) || x == y)
         && same_map(&a.guards, &b.guards, |x, y| x.is_some() == y.is_some())
 }
@@ -779,7 +780,7 @@ fn same_facts(a: &Facts, b: &Facts) -> bool {
 fn same_state(a: &KeeperState, b: &KeeperState) -> bool {
     equal!(
         KeeperState, a, b,
-        [version owner engine emergency emergency_ended approved items loops due retired budgets resources guards planner live live_last learned failures alerts outbox steps asked heard ask_seen acts goal_turn line loop_had closed brief_day next_run slow fast_times mix_starts listed agreed],
+        [version owner engine emergency emergency_ended approved items loops due retired budgets resources guards planner live live_last learned failures alerts told_files outbox steps asked heard ask_seen acts goal_turn line loop_had closed brief_day next_run slow fast_times mix_starts listed agreed],
         not [seq active_ms last_mono_ms runs]
     ) && same_map(&a.runs, &b.runs, same_run)
 }
@@ -866,6 +867,11 @@ fn named_runs(state: &KeeperState, asks: &[Ask], items: &[WorkItem], lines: &[St
     Some(text.split(|c: char| !c.is_ascii_alphanumeric()).filter(run).map(str::to_owned).collect())
 }
 
+/// Whether this state gave the run its number, and has it as ended.
+fn knows_the_end(state: &KeeperState, run: &str) -> bool {
+    run_number(run) < state.next_run && !state.runs.get(run).is_some_and(RunRec::active)
+}
+
 fn step(reg: &Registration, open: &mut Open, clock: &Clock) {
     let facts = open.factory.hands().facts(open.factory.state(), clock);
     open.unread = facts.as_ref().err().cloned().unwrap_or_default();
@@ -897,7 +903,12 @@ fn step(reg: &Registration, open: &mut Open, clock: &Clock) {
         let work = move || {
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 super::world::drop_looks(&dir, &active);
-                spawn::clean_up(&dir, before, KEEP, &|run| named.as_ref().is_none_or(|named| named.contains(run)))
+                // Both states on the disk must know the end of a run: the one before the last can be used, too.
+                let old = match store::load::<KeeperState>(&store::previous(&dir.join("state.json")), STATE_VERSION) {
+                    Loaded::Good(old) => old,
+                    _ => return Ok(Vec::new()),
+                };
+                spawn::clean_up(&dir, before, KEEP, &|run| !knows_the_end(&old, run) || named.as_ref().is_none_or(|named| named.contains(run)))
             }));
         };
         if let Err(e) = std::thread::Builder::new().name("works-clean".into()).spawn(work) {
@@ -954,7 +965,7 @@ mod tests {
     use std::sync::Mutex;
 
     use canvas_model::todos::{Ctx, Level, NewTodo, Status, TodoBook, TodoOp};
-    use canvas_model::works::keeper::state::Beat;
+    use canvas_model::works::keeper::state::{Beat, Outcome, Phase};
     use canvas_model::works::LoopAct;
     use canvas_model::works::ops::StandingAct;
 
@@ -1084,6 +1095,20 @@ mod tests {
         spawn::clean_up(&factory, u64::MAX, spawn::Keep { last: 0, runs: 0, bytes: 0 }, &|run| named.contains(run)).unwrap();
         let left: Vec<String> = spawn::all(&factory).unwrap().iter().map(|dir| dir.file_name().unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(left, ["r1", "r2", "r3", "r5", "r6", "r7"]);
+    }
+
+    #[test]
+    fn a_run_stays_until_the_state_before_the_last_one_knows_its_end() {
+        let run = |phase: Phase| RunRec { phase, ..RunRec::default() };
+        let runs = [("r7".to_owned(), run(Phase::Running)), ("r8".to_owned(), run(Phase::Ended(Outcome::Good)))].into();
+        let state = KeeperState { next_run: 9, runs, ..KeeperState::default() };
+        let known: Vec<&str> = ["r6", "r7", "r8", "r9", "r10"].into_iter().filter(|id| knows_the_end(&state, id)).collect();
+        assert_eq!(known, ["r6", "r8"]);
+        // A run that a lost state had: the state that goes on is past its
+        // number, and names it at the step, so its folder stays.
+        let rec = canvas_model::works::keeper::queue::ItemRec { ran: Some("r6".into()), ..Default::default() };
+        let state = KeeperState { items: [("A".to_owned(), rec)].into(), ..state };
+        assert!(knows_the_end(&state, "r6") && named_runs(&state, &[], &[], &[]).unwrap().contains("r6"));
     }
 
     #[test]

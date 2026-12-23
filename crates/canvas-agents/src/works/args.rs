@@ -98,6 +98,8 @@ pub struct RunCtx<'a> {
     pub item: Option<&'a WorkItem>,
     pub round: Option<&'a str>,
     pub resume: Option<Resume<'a>>,
+    /// It may write its report, and no other file.
+    pub read_only: bool,
 }
 
 /// What an agent program calls the things that `AgentLaunch` does not have
@@ -142,6 +144,39 @@ fn more_args(kind: AgentKind, more: &AgentMore, effort: Option<&str>, dirs: &[St
         }
     }
     (args, env)
+}
+
+/// What gives an agent program all rights ([`crate::agents`]).
+const FREE: [&str; 3] = ["--dangerously-skip-permissions", "--allow-all", "--auto"];
+
+/// Arguments, and variables of the environment (name, value).
+type ArgsAndEnv = (Vec<String>, Vec<(String, String)>);
+
+/// A run that reads the project and writes only `report`. From the programs'
+/// own documentation (December 2026): code.claude.com/docs/en/permissions,
+/// docs.github.com/en/copilot/reference (tool permission patterns),
+/// opencode.ai/docs/permissions.
+fn only_reads(kind: AgentKind, report: &Path) -> Result<ArgsAndEnv, String> {
+    let path = text(report)?.replace('\\', "/");
+    Ok(match kind {
+        AgentKind::Claude => {
+            // `C:\x` is `/c/x` there, and `//` begins an absolute path. The mode
+            // refuses what no rule allows. No other server gives it more tools.
+            let path = match path.split_once(":/") {
+                Some((drive, rest)) => format!("/{}/{rest}", drive.to_lowercase()),
+                None => path,
+            };
+            let args = ["--permission-mode", "dontAsk", "--strict-mcp-config", "--tools", "Read,Grep,Glob,Write", "--disallowedTools", "Bash,PowerShell,NotebookEdit,Task,WebFetch", "--allowedTools"];
+            (args.into_iter().map(str::to_owned).chain([format!("Read,Grep,Glob,Edit(/{path})")]).collect(), Vec::new())
+        }
+        AgentKind::Copilot => (vec!["--deny-tool=shell".into(), format!("--allow-tool=write({path})")], Vec::new()),
+        AgentKind::OpenCode => {
+            // The last rule that fits counts, so its order must stay.
+            let path = serde_json::Value::from(path);
+            let rules = format!(r#"{{"*":"deny","read":"allow","grep":"allow","glob":"allow","list":"allow","external_directory":"allow","edit":{{"*":"deny",{path}:"allow"}}}}"#);
+            (Vec::new(), vec![("OPENCODE_PERMISSION".to_owned(), rules)])
+        }
+    })
 }
 
 /// The agent program that a name in the file means (`None`: any program).
@@ -244,6 +279,8 @@ fn agent_run(ctx: &RunCtx, name: &str, agent: &AgentSpec, spec: &mut RunSpec) ->
     let kind = kind_of(&agent.program);
     if let Some(kind) = kind {
         known(ctx, kind, agent, more, model, effort, dirs, spec)?;
+    } else if ctx.read_only {
+        return Err(format!("{} is not an agent program that Atelier can start so that it only reads. Name claude, copilot or opencode as the Planner's program.", agent.program));
     } else {
         // Never a silent gap: what the program cannot be told is an error.
         for (what, set) in [("tools can be denied", !more.denied.is_empty()), ("an effort can be chosen", effort.is_some()), ("more folders can be given", !dirs.is_empty()), ("a conversation can go on", ctx.resume.is_some())] {
@@ -287,7 +324,7 @@ fn known(ctx: &RunCtx, kind: AgentKind, agent: &AgentSpec, more: &AgentMore, mod
         model,
         effort,
         add_dirs: dirs,
-        allow_all: true,
+        allow_all: !ctx.read_only,
         // The run folder: `prompt.md` and `report.json` are there.
         group_folder: Some(run.clone()),
         headless_prompt: Some(format!("Read the file {} in the folder {run} and do what it says.", spawn::PROMPT)),
@@ -308,12 +345,26 @@ fn known(ctx: &RunCtx, kind: AgentKind, agent: &AgentSpec, more: &AgentMore, mod
         }
     }
     words.extend(args);
-    words.extend(filled(ctx.folder, ctx.dir, &agent.args)?);
+    if ctx.read_only {
+        // A run without a window gets all rights, whatever `allow_all` says;
+        // the last arguments of the file could give them too.
+        words.retain(|word| !FREE.contains(&word.as_str()));
+        words.extend(only_reads(kind, &ctx.dir.join(spawn::REPORT))?.0);
+    } else {
+        words.extend(filled(ctx.folder, ctx.dir, &agent.args)?);
+    }
     spec.program = command.program;
     spec.args = words;
     spec.env.extend(command.env);
     spec.env.extend(agents::session_agent_env(kind));
     spec.env.push(("PATH".to_owned(), path_with(&ctx.home.join("cli"))));
+    if ctx.read_only {
+        // Its rules are the only ones, whoever set some before.
+        for (name, value) in only_reads(kind, &ctx.dir.join(spawn::REPORT))?.1 {
+            spec.env.retain(|(other, _)| *other != name);
+            spec.env.push((name, value));
+        }
+    }
     spec.conversation = conversation;
     Ok(())
 }
@@ -469,7 +520,7 @@ mod tests {
 
     impl Paint {
         fn ctx(&self) -> RunCtx<'_> {
-            RunCtx { home: self.temp.0.as_path(), key: "paint-app-1", dir: &self.dir, folder: &self.folder, file: &self.file, role: Role::Maker, agent: Some("builder"), program: None, settings: &self.settings, stage: Some("build"), loop_id: None, item: Some(&self.item), round: Some(&self.round), resume: None }
+            RunCtx { home: self.temp.0.as_path(), key: "paint-app-1", dir: &self.dir, folder: &self.folder, file: &self.file, role: Role::Maker, agent: Some("builder"), program: None, settings: &self.settings, stage: Some("build"), loop_id: None, item: Some(&self.item), round: Some(&self.round), resume: None, read_only: false }
         }
 
         fn build(&self) -> Result<RunSpec, String> {
@@ -547,6 +598,31 @@ mod tests {
             assert!(!spec.env.iter().any(|(n, _)| n.trim_start_matches('-') == name), "{name} stays");
         }
         assert!(env(&spec, "PATH").unwrap().contains("cli"));
+    }
+
+    #[test]
+    fn a_run_that_only_reads_can_write_its_report_and_nothing_else() {
+        for (program, wanted) in [("claude", "--permission-mode"), ("copilot", "--deny-tool=shell"), ("opencode", "")] {
+            let t = paint(program);
+            let spec = build(&RunCtx { read_only: true, ..t.ctx() }).unwrap();
+            let all = spec.args.join(" ");
+            assert!(all.contains(wanted), "{all}");
+            assert!(!["dangerously", "allow-all", "--auto", "yolo"].iter().any(|free| all.contains(free)), "{all}");
+            let rules = env(&spec, "OPENCODE_PERMISSION").unwrap_or(&all).to_owned();
+            assert!(rules.contains("r7/report.json"), "{rules}");
+            assert!(spec.env.iter().filter(|(name, _)| name == "OPENCODE_PERMISSION").count() <= 1);
+            // Arguments of the file come last, so they could open it again.
+            let mut own = paint(program);
+            let name = own.ctx().agent.unwrap().to_owned();
+            own.file.base.agents.get_mut(&name).unwrap().args = vec!["--yolo".into()];
+            assert!(!build(&RunCtx { read_only: true, ..own.ctx() }).unwrap().args.contains(&"--yolo".to_owned()));
+            assert!(own.build().unwrap().args.contains(&"--yolo".to_owned()));
+            let free = t.build().unwrap().args.join(" ");
+            assert!(!free.contains("report.json"), "{free}");
+        }
+        assert!(build(&RunCtx { read_only: true, ..paint("program").ctx() }).unwrap_err().contains("only reads"));
+        let (args, _) = only_reads(AgentKind::Claude, Path::new(r"C:\Data home\r7\report.json")).unwrap();
+        assert!(args.last().unwrap().ends_with("Edit(//c/Data home/r7/report.json)"), "{args:?}");
     }
 
     #[test]

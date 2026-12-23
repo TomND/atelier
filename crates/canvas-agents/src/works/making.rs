@@ -3,11 +3,12 @@
 
 use std::path::Path;
 
+use canvas_model::works::keeper::planner::PlanWhy;
 use canvas_model::works::keeper::queue::WorkItem;
 use canvas_model::works::keeper::spec::Program;
 use canvas_model::works::keeper::state::{Facts, KeeperState, Role, RunRec};
 use canvas_model::works::keeper::talk::{PromptCtx, StepSettings, prompt};
-use canvas_model::works::keeper::file;
+use canvas_model::works::keeper::{file, told};
 use canvas_model::works::{LoopRun, Proof};
 
 use super::args::{self, Resume, RunCtx};
@@ -75,7 +76,7 @@ pub fn make(place: Place, dir: &Path, id: &str, state: &KeeperState, facts: &Fac
     };
     let round = None;
     let is_item = matches!(rec.role, Role::Maker | Role::Checker);
-    let ctx = RunCtx { home: place.home, key: place.key, dir, folder: place.folder, file: approved, role: rec.role, agent: Some(rec.agent.as_str()).filter(|agent| !agent.is_empty()), program: program.as_ref(), settings: &settings, stage, loop_id: rec.loop_id.as_deref(), item: is_item.then_some(&item), round, resume };
+    let ctx = RunCtx { home: place.home, key: place.key, dir, folder: place.folder, file: approved, role: rec.role, agent: Some(rec.agent.as_str()).filter(|agent| !agent.is_empty()), program: program.as_ref(), settings: &settings, stage, loop_id: rec.loop_id.as_deref(), item: is_item.then_some(&item), round, resume, read_only: told::only_answers(rec) };
     let spec = args::build(&ctx).map_err(NotMade::Never)?;
     if program.is_some() || !spec.commands.is_empty() {
         return Ok(Made { spec, prompt: String::new(), item });
@@ -83,6 +84,12 @@ pub fn make(place: Place, dir: &Path, id: &str, state: &KeeperState, facts: &Fac
     let template = template.map(|name| text(place.folder, &name)).transpose()?;
     // A small question needs no rules.
     let rules = if rec.role == Role::Probe { Vec::new() } else { approved.base.rules.iter().map(|name| Ok((name.clone(), text(place.folder, name)?))).collect::<Result<Vec<_>, NotMade>>()? };
+    if told::only_answers(rec) {
+        let told: Vec<&told::Told> = facts.asks.told.iter().filter(|one| rec.whys.contains(&PlanWhy::Question(one.id.clone()))).collect();
+        let mark = uuid::Uuid::new_v4().simple().to_string();
+        let prompt = told::prompt(&rules, &item.text, &told, &dir.to_string_lossy(), &mark).map_err(NotMade::Never)?;
+        return Ok(Made { spec, prompt, item });
+    }
     let proof: &[Proof] = rec.item.as_ref().and_then(|item| state.items.get(item)).map(|item| item.proofs.as_slice()).unwrap_or_default();
     // What the owner asked back: about this todo, or for the Planner about all.
     let questions: Vec<(String, String, String)> = facts.asks.questions().into_iter().filter(|(_, ask, _)| rec.role == Role::Planner || is_item && !ask.new.todo.is_empty() && ask.new.todo == item.id).map(|(id, ask, back)| (id, short(&ask.new.title), back.text.clone())).collect();
@@ -90,7 +97,7 @@ pub fn make(place: Place, dir: &Path, id: &str, state: &KeeperState, facts: &Fac
     // A plan has the words of all todos in it.
     let outside = item.outside || rec.role == Role::Planner && facts.items.iter().any(|item| item.outside);
     let run = dir.to_string_lossy();
-    let prompt = prompt(&PromptCtx { template: template.as_deref(), rules: &rules, item: &item, stage: &rec.stage, role: rec.role, run: &run, again: rec.again.clone(), proof, outside, mark: &mark, questions: &questions, plan_steps: approved.more.planner.steps }).map_err(NotMade::Never)?;
+    let prompt = prompt(&PromptCtx { template: template.as_deref(), rules: &rules, item: &item, stage: &rec.stage, role: rec.role, run: &run, again: rec.again.clone(), proof, outside, mark: &mark, questions: &questions, plan_steps: approved.more.planner.steps, shared: &approved.more.shared }).map_err(NotMade::Never)?;
     Ok(Made { spec, prompt, item })
 }
 

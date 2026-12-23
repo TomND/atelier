@@ -65,7 +65,8 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, o
     let owner = in_window || of(&|todo| wrote(todo, chats.owners));
     // Accepted by the rule, which still counts: as if they wrote it in a window.
     let by_rule = of(&|todo| todo.requested_by.as_ref().is_some_and(|by| by.by_rule) && wrote(todo, chats.at_once));
-    let class = if todo.live {
+    // The steps of a live request are the live work.
+    let class = if of(&|todo| todo.live) {
         ItemClass::Live
     } else if todo.round.is_some() {
         ItemClass::RoundNote
@@ -121,9 +122,11 @@ fn state(status: Status) -> NeedState {
     }
 }
 
-/// Its words come from a ticket, a chat or a program that is not the Keeper.
+/// Its words come from a ticket, a chat, a file with a list, or a program that
+/// is not the Keeper.
 fn outside(todo: &Todo) -> bool {
-    todo.origin.is_some() || todo.requested_by.as_ref().is_some_and(|by| !by.source.is_empty()) || todo.created_by.kind == ActorKind::Bot && todo.created_by != Actor::bot(KEEPER)
+    let of_list = todo.made.as_ref().is_some_and(|made| made.key.starts_with("list:"));
+    of_list || todo.origin.is_some() || todo.requested_by.as_ref().is_some_and(|by| !by.source.is_empty()) || todo.created_by.kind == ActorKind::Bot && todo.created_by != Actor::bot(KEEPER)
 }
 
 /// The person wrote it in a chat: the account is one of theirs, whatever name
@@ -391,7 +394,9 @@ mod tests {
         assert!(of(&all, &from_ticket).outside && !of(&all, &step).outside);
         assert_eq!(live_request(&book, &all), None);
         todo(&mut book, &request).live = true;
-        assert_eq!(live_request(&book, &items(&book, "g1", NOW, &Owners::new(), &Owners::new())), Some(request));
+        let all = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
+        assert_eq!(live_request(&book, &all), Some(request.clone()));
+        assert_eq!([&request, &step, &of_goal].map(|id| of(&all, id).class), [ItemClass::Live, ItemClass::Live, ItemClass::Goal], "a step of a live request is live");
     }
 
     #[test]

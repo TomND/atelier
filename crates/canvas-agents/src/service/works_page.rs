@@ -714,8 +714,10 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
                 done: done.min(255) as u8,
                 of: of.min(255) as u8,
                 at_ms: t.updated_ms,
+                ..RequestView::default()
             }
         })
+        .chain(input.questions.iter().cloned())
         .collect();
     requests.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
 

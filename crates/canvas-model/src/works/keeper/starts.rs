@@ -14,7 +14,7 @@ use super::planner::{self, PlanWhy};
 use super::queue::{Chosen, ItemClass, ItemRec, NeedState, QueueView, Waits, WorkItem, bad_need, chosen, circles, helpers, order, resource_wait};
 use super::resources::{self, Free};
 use super::standing::{Standing, StandingAction, covers, reserve};
-use super::state::{AskWhy, LoopDue, Phase, Role, RunRec, Stop, What};
+use super::state::{Engine, AskWhy, LoopDue, Phase, Role, RunRec, Stop, What};
 use super::talk::Again;
 use super::PLANNER_LIMIT_MS;
 
@@ -282,11 +282,31 @@ impl Core<'_> {
         self.s.planner.due.retain(|w| if matches!(w, PlanWhy::Result(_)) { units } else { w.item().is_none_or(open) });
     }
 
+    /// A run for the questions of the person alone: it can only read, so it
+    /// may never plan too.
+    fn start_answers(&mut self) {
+        let off = self.s.emergency || matches!(self.f.stop, Stop::Now | Stop::Emergency) || matches!(self.s.engine, Engine::Stopped { .. } | Engine::HandedOver { .. });
+        let told = self.told_due();
+        if off || told.is_empty() || self.s.planner.run.is_some() || !self.told_may() {
+            return;
+        }
+        let file = self.file();
+        let Some((agent, spec)) = file.planner_agent().and_then(|a| Some((a, file.base.agents.get(a)?))) else { return };
+        if self.place(&spec.program, Who::Owner, None, true, true).is_err() {
+            return;
+        }
+        let model = Some(spec.model.clone()).filter(|m| !m.is_empty());
+        let whys = told.into_iter().map(PlanWhy::Question).collect();
+        let id = self.start(None, RunRec { role: Role::Planner, agent: agent.to_owned(), program: spec.program.clone(), model, limit_ms: file.more.planner.limit_ms, whys, ..RunRec::default() });
+        self.s.planner.run = Some(id);
+    }
+
     pub fn start_planner(&mut self) {
         // A run that is over, or that nobody knows, is not in the way.
         if self.s.planner.run.as_ref().is_some_and(|id| !self.s.runs.get(id).is_some_and(|r| r.active())) {
             self.s.planner.run = None;
         }
+        self.start_answers();
         let Some(mut whys) = planner::due(&self.s, self.f, self.c) else { return };
         if self.plans_rest() {
             // Only what the person waits for; the rest is still due after it.
@@ -614,12 +634,20 @@ impl Core<'_> {
         if !wait.for_a_place() || said_yes(item, rec) {
             return wait;
         }
+        let ran = self.lost_run(item, rec);
+        if ran.as_ref().is_some_and(|(open, _)| *open) {
+            return Waits::Paused("a run of it that the state had lost still works".into());
+        }
         // Its use can be in the log already, and be the last one of the day.
         let logged = rec.logged.as_ref().and_then(|(by, ..)| standing.iter().find(|s| s.id == *by && s.active(self.c.wall_ms) && Some(&s.action) == rec.hint.action.as_ref()));
         let approval = self.approval(item, rec, standing, logged);
         let limits: Vec<&str> = stakes(&[&rec.hint], &Default::default(), approval).into_iter().map(stake_words).collect();
         let words = limits.join(", and ");
-        let why = if !limits.is_empty() {
+        // Its approval permits another use, and the next run is told to look first.
+        let ran = ran.filter(|_| rec.ran_said.is_empty() || approval.is_none() || !limits.is_empty());
+        let why = if let Some((_, said)) = &ran {
+            Some(said.as_str())
+        } else if !limits.is_empty() {
             Some(words.as_str())
         } else if logged.is_some() {
             None
@@ -645,15 +673,35 @@ impl Core<'_> {
         let changed = if changed.is_empty() { changed } else { format!("You said yes before. Since then: {}. ", super::cut(&changed, 200)) };
         // When it has happened, nothing is left to judge for its request.
         let only = if self.only_step(item).is_some() && is_act(&yes_for(&rec.hint, &item.text_hash)) { ONLY_START } else { "" };
-        let mut new = NewAsk { kind: AskKind::Approve, title: format!("Start this? {}", super::cut(&item.title, 90)), reason: format!("{changed}You decide, because {why}.{only}{}{}\n\n{}", match &rec.last {
+        let mut new = NewAsk { kind: AskKind::Approve, title: format!("{} {}", if ran.is_some() { "Run this again?" } else { "Start this?" }, super::cut(&item.title, 90)), reason: format!("{changed}You decide, because {why}.{only}{}{}\n\n{}", match &rec.last {
             Some(Again::Interrupted(text)) if text.starts_with(NO_YES) || text.starts_with(CHANGED) => format!(" {text}."),
             _ => String::new(),
         }, rec.hint.action.as_ref().map(|a| format!(" It wants to {}.", super::cut(&a.words(), 150))).unwrap_or_default(), super::cut(&item.text, 300)), choices: vec!["Start it".into(), "Not now".into(), "Cancel it".into()], no_answer: "It does not start.".into(), todo: item.id.clone(), ..NewAsk::default() };
-        if item.lane != Some(Lane::Ask) && item.lane != Some(Lane::Unknown) {
+        if ran.is_none() && item.lane != Some(Lane::Ask) && item.lane != Some(Lane::Unknown) {
             self.offer_always(&item.id, &rec.hint, &mut new);
         }
         self.ask_item(AskWhy::Start, &item.id, new);
         Waits::NeedsAnswer
+    }
+
+    /// A step that acts outside, and that a lost run did already or can have
+    /// done: whether that run still works, and what is known of it.
+    fn lost_run(&self, item: &WorkItem, rec: &ItemRec) -> Option<(bool, String)> {
+        let id = rec.ran.as_ref()?;
+        let lost = self.f.lost_runs.get(id).cloned().unwrap_or_default();
+        if !rec.ran_said.is_empty() {
+            return Some((false, format!("this step already ran: the run {id} {}, and may already have acted. Look at what it did before you say yes", rec.ran_said)));
+        }
+        if !is_act(&yes_for(&rec.hint, &item.text_hash)) && stakes(&[&rec.hint, &lost.hint], &Default::default(), None).is_empty() {
+            return None;
+        }
+        let at = lost.last_ms.map(|ms| format!(" at {}", super::when::slot(i64::from(self.c.offset_min) + (ms / super::MIN) as i64).replace('T', " "))).unwrap_or_default();
+        let whose = if lost.item.is_some() { "this step already ran" } else { "this step can have run already" };
+        let end = match &lost.result {
+            Some(said) => format!("the run {id} ended{at}: \"{}\"", super::cut(said, 150)),
+            None => format!("the run {id} left no result that can be read, and was last seen{at}"),
+        };
+        Some((lost.open, format!("{whose}, and the state of the factory was lost: {end}. Look at what it did before you say yes")))
     }
 
     /// Starts a step, or first writes the use of its standing approval.
@@ -701,7 +749,7 @@ impl Core<'_> {
         let role = if checker { Role::Checker } else { Role::Maker };
         self.start(id, RunRec { item: Some(item.id.clone()), role, stage: rec.stage.clone(), agent: with.agent, program: with.program, model: with.model, effort: with.effort, folder: with.folder, limit_ms, uses, care, goal: item.class == ItemClass::Goal, finding: item.class == ItemClass::Finding, standing: approval, yes: rec.yes.clone().filter(|_| said_yes(item, rec)), resume, again: rec.last.clone(), ..RunRec::default() });
         if let Some(rec) = self.s.items.get_mut(&item.id) {
-            rec.logged = None;
+            (rec.logged, rec.ran, rec.ran_said) = (None, None, String::new());
         }
         true
     }

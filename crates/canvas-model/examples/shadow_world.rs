@@ -7,9 +7,10 @@ use canvas_model::todos::{Actor, TodoOp};
 use canvas_model::works::LoopRun;
 use canvas_model::works::keeper::Clock;
 use canvas_model::works::keeper::asks::is_open;
-use canvas_model::works::keeper::lanes::Seen;
+use canvas_model::works::keeper::lanes::{LaneHint, Seen};
 use canvas_model::works::keeper::decide::{ask_lists, decide, waits};
 use canvas_model::works::keeper::queue::{NeedState, WorkItem};
+use canvas_model::works::keeper::standing;
 use canvas_model::works::keeper::state::{Action, Beat, Facts, KeeperState, Outcome, Role, RunFact, What};
 use canvas_model::works::keeper::talk::{Again, PlannedStep, Report, StepSettings};
 use serde::Deserialize;
@@ -20,6 +21,9 @@ struct Turn {
     ms: u64,
     outcome: Outcome,
     report: Option<Report>,
+    /// Lines that this run wrote itself in the group's folder, as its transcript shows.
+    #[serde(default)]
+    own: usize,
 }
 
 #[derive(Deserialize)]
@@ -29,6 +33,9 @@ struct Job {
     /// The old engine took it away without a run.
     gone_ms: Option<u64>,
     settings: StepSettings,
+    /// What the plan says of it.
+    #[serde(default)]
+    hint: LaneHint,
     turns: Vec<Turn>,
 }
 
@@ -64,6 +71,9 @@ struct World {
     /// What anybody changed in the group's folder: (when, new lines, files that went, a rule changed). The engine cannot tell it from the work of a run.
     #[serde(default)]
     others: Vec<(u64, usize, usize, bool)>,
+    /// The folder is `shared: true`: what others changed is only named.
+    #[serde(default)]
+    shared: bool,
 }
 
 struct Alive {
@@ -71,6 +81,7 @@ struct Alive {
     ends: u64,
     outcome: Outcome,
     report: Option<Report>,
+    own: usize,
 }
 
 fn at<T: Clone>(list: &[(u64, T)], now: u64) -> Option<T> {
@@ -91,7 +102,7 @@ fn main() {
         let job = run.item.as_ref().and_then(|i| w.jobs.iter().find(|j| j.item.id == *i));
         let first = job.and_then(|j| j.turns.first());
         let ends = first.map_or(w.from_ms + w.step_ms, |t| (run.started_ms + t.ms).max(w.from_ms + w.step_ms));
-        alive.insert(id.clone(), Alive { began: run.started_ms, ends, outcome: Outcome::Good, report: first.and_then(|t| t.report.clone()) });
+        alive.insert(id.clone(), Alive { began: run.started_ms, ends, outcome: Outcome::Good, report: first.and_then(|t| t.report.clone()), own: first.map_or(0, |t| t.own) });
         if let Some(job) = job {
             turn.insert(job.item.id.clone(), 1);
         }
@@ -110,7 +121,8 @@ fn main() {
         for job in &w.jobs {
             if job.at_ms <= now && arrived.insert(job.item.id.clone()) {
                 facts.items.push(job.item.clone());
-                state.items.entry(job.item.id.clone()).or_default().settings = job.settings.clone();
+                let rec = state.items.entry(job.item.id.clone()).or_default();
+                (rec.settings, rec.hint) = (job.settings.clone(), job.hint.clone());
                 news.push(job.item.title.clone());
                 println!("{}", json!({ "at": now, "came": job.item.id, "class": job.item.class, "level": job.item.level }));
             }
@@ -123,8 +135,16 @@ fn main() {
         // ----- runs
         facts.runs = alive.iter().map(|(id, a)| (id.clone(), if a.ends <= now { RunFact::Result(a.outcome.clone(), a.report.clone(), vec![]) } else { RunFact::Live(Beat { bytes, cpu_ms: bytes * 1000, helpers: 0 }) })).collect();
         facts.seen = state.runs.iter().filter(|(_, r)| r.active() && r.role == Role::Maker && r.item.is_some()).filter_map(|(id, _)| alive.get(id).filter(|a| a.ends <= now).map(|a| {
-            let mut seen = Seen::default();
-            for (_, lines, gone, rule) in w.others.iter().filter(|o| o.0 > a.began && o.0 <= a.ends) {
+            let mut seen = Seen { changed_lines: a.own, ..Seen::default() };
+            for (when, lines, gone, rule) in w.others.iter().filter(|o| o.0 > a.began && o.0 <= a.ends) {
+                if w.shared {
+                    if *rule {
+                        seen.unsure_rules.insert("a protected file".into(), when.to_string());
+                    } else {
+                        seen.unsure += 1;
+                    }
+                    continue;
+                }
                 seen.changed_lines += lines;
                 seen.deleted_files += gone;
                 seen.changed_rules |= rule;
@@ -163,7 +183,7 @@ fn main() {
             let lists: Vec<(String, usize)> = ask_lists(&state, &facts, &clock).into_iter().map(|l| (l.kind, l.lines.len() + l.more)).collect();
             println!("{}", json!({ "at": now, "answering": open, "lists": lists, "seen": open + lists.len() - lists.iter().map(|l| l.1).sum::<usize>() }));
             for ask in facts.asks.list.clone().iter().filter(|a| is_open(a)) {
-                let _ = facts.asks.answer(&ask.id, ask.rev, Some(ask.new.recommended.unwrap_or(0)), "", &Actor::human(), now);
+                let _ = facts.asks.answer(&ask.id, ask.rev, Some(ask.new.choices.iter().position(|c| c == "Start it" || c == "It is right").map_or(ask.new.recommended.unwrap_or(0), |n| n as u8)), "", &Actor::human(), now);
             }
         }
         let open: BTreeSet<String> = facts.items.iter().map(|i| i.id.clone()).collect();
@@ -201,7 +221,7 @@ fn main() {
                     let run = &next.runs[id];
                     let program = run.loop_id.as_ref().is_some_and(|l| facts.file.base.loops.iter().any(|x| x.id == *l && matches!(x.run, LoopRun::Program(_))));
                     let words = matches!(run.again, Some(Again::Unclear(_)));
-                    let (ms, outcome, report) = if let (Some(item), true) = (&run.item, words) {
+                    let (ms, outcome, report, own) = if let (Some(item), true) = (&run.item, words) {
                         // Only the report is asked for: no turn of the work, and not always a good answer.
                         asked_back += 1;
                         let mut report = said.get(item).cloned().unwrap_or_else(|| serde_json::from_value(json!({ "result": "done" })).unwrap());
@@ -211,26 +231,26 @@ fn main() {
                                 report.proof = serde_json::from_value(json!([{ "kind": "test", "target": "all tests" }])).unwrap();
                             }
                         }
-                        (w.words_ms, Outcome::Good, Some(report))
+                        (w.words_ms, Outcome::Good, Some(report), 0)
                     } else if let Some(item) = &run.item {
                         let n = turn.entry(item.clone()).or_default();
                         *n += 1;
                         let turns = w.jobs.iter().find(|j| j.item.id == *item).map(|j| &j.turns);
                         match turns.and_then(|t| t.get(*n - 1).or(t.last())) {
                             // After its last known turn the work is done.
-                            Some(t) if *n <= turns.unwrap().len() => (t.ms, t.outcome.clone(), t.report.clone()),
-                            t => (t.map_or(600_000, |t| t.ms), Outcome::Good, serde_json::from_value(json!({ "result": "done" })).unwrap()),
+                            Some(t) if *n <= turns.unwrap().len() => (t.ms, t.outcome.clone(), t.report.clone(), t.own),
+                            t => (t.map_or(600_000, |t| t.ms), Outcome::Good, serde_json::from_value(json!({ "result": "done" })).unwrap(), 0),
                         }
                     } else if let Some(l) = &run.loop_id {
-                        (w.loops.get(l).copied().unwrap_or(5_000), Outcome::Good, serde_json::from_value(json!({ "result": if program { "nothing" } else { "found" } })).unwrap())
+                        (w.loops.get(l).copied().unwrap_or(5_000), Outcome::Good, serde_json::from_value(json!({ "result": if program { "nothing" } else { "found" } })).unwrap(), 0)
                     } else {
                         let steps: Vec<PlannedStep> = std::mem::take(&mut news).into_iter().map(|title| PlannedStep { title, parent: goal.id.clone(), ..PlannedStep::default() }).collect();
-                        (w.planner_ms, Outcome::Good, Some(Report { steps, ..serde_json::from_value(json!({ "result": "done" })).unwrap() }))
+                        (w.planner_ms, Outcome::Good, Some(Report { steps, ..serde_json::from_value(json!({ "result": "done" })).unwrap() }), 0)
                     };
                     if let (Some(item), Some(report)) = (&run.item, &report) {
                         said.insert(item.clone(), report.clone());
                     }
-                    alive.insert(id.clone(), Alive { began: now, ends: now + ms, outcome, report });
+                    alive.insert(id.clone(), Alive { began: now, ends: now + ms, outcome, report, own });
                     if !program {
                         println!("{}", json!({ "at": now, "start": id, "role": run.role, "item": run.item, "loop": run.loop_id, "stage": run.stage, "care": run.care, "words": words, "whys": run.whys }));
                     }
@@ -268,6 +288,17 @@ fn main() {
                         }
                         What::AnswerBack { question, text } => {
                             facts.asks.answer_back(question, text, now);
+                        }
+                        What::StandingLog(line) if line.outcome.is_none() => {
+                            println!("{}", json!({ "at": now, "approved": line.item, "by": line.approval }));
+                            let _ = standing::reserve(&mut facts.standing, &line.approval, &line.item, &line.run, now);
+                        }
+                        What::StandingLog(line) => {
+                            standing::settle(&mut facts.standing, &line.approval, &line.run, line.outcome == Some(true), Some(&line.action), now);
+                        }
+                        What::StandingEnd { id, why } => {
+                            println!("{}", json!({ "at": now, "approval_ended": id, "why": why }));
+                            let _ = standing::end(&mut facts.standing, id, why, now);
                         }
                         What::Withdraw(key) => {
                             if let Some(id) = facts.asks.keepers(key).map(|a| a.id.clone()) {

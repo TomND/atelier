@@ -48,6 +48,12 @@ data! {
         /// Those of [`EngineSpec::owners`] whose messages the service accepts
         /// at once (`accept: at-once`). Default: nobody's.
         pub at_once: BTreeMap<String, Vec<String>>,
+        /// Folders where others write, too (`shared: true`): `.` is the group's
+        /// own. A change there counts for a run only when the run did it.
+        pub shared: Vec<String>,
+        /// `features: round`: a finished new feature that the owner asked for
+        /// is no question at its end; it stands with the work to look at.
+        pub features_round: bool,
         /// `None`: small requests go the way of the others.
         pub fast: Option<FastSpec>,
         /// Kind of work → its share of the starts ([`super::mix`]).
@@ -261,11 +267,14 @@ pub struct MoreLimits {
     pub storm: u32,
     /// More steps than this that wait for their check hold new work.
     pub waiting_checks: Option<u32>,
+    /// So many times in a row a worker puts its step off; once more is a
+    /// failed try. `None`: after 8 times or 3 days a person is asked.
+    pub put_back: Option<u32>,
 }
 
 impl Default for MoreLimits {
     fn default() -> Self {
-        MoreLimits { long_wait_ms: 24 * HOUR, storm: 4, waiting_checks: None }
+        MoreLimits { long_wait_ms: 24 * HOUR, storm: 4, waiting_checks: None, put_back: None }
     }
 }
 
