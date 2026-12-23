@@ -691,7 +691,8 @@ fn stages(r: &mut Reader, top: &mut Block, base: &mut FactoryFile, more: &mut En
         }
         let without_place = block.entries.iter().any(|(key, ..)| key == "places") && !r.flag(&mut block, "places");
         let node = block.take("check");
-        let mut extra = StageMore { prompt: r.path(&mut block, "prompt"), check: r.program(node, "`check`"), uses: uses(r, &mut block, more), long: r.flag(&mut block, "long"), without_place, limit_ms: r.time(&mut block, "run_limit").unwrap_or(RUN_LIMIT_MS), model: None, effort: None };
+        let repeat_limit = r.count(&mut block, "repeat_limit", 0, u32::MAX);
+        let mut extra = StageMore { prompt: r.path(&mut block, "prompt"), check: r.program(node, "`check`"), uses: uses(r, &mut block, more), long: r.flag(&mut block, "long"), without_place, limit_ms: r.time(&mut block, "run_limit").unwrap_or(RUN_LIMIT_MS), repeat_limit, model: None, effort: None };
         let lists = more.agents.get(&agent).cloned().unwrap_or_default();
         if let Some((line, model)) = r.text_at(&mut block, "model") {
             r.one_of(line, "model", &model, &lists.models, &agent);
@@ -936,6 +937,25 @@ pub(crate) mod tests {
 
     pub(crate) const FULL: &str = include_str!("testdata/weekly-digest.yaml"); // the example of spec section 5
     pub(crate) const REFERENCE: &str = include_str!("testdata/reference.yaml"); // Appendix A of the plan
+
+    #[test]
+    fn repeat_limit_defaults_to_twelve_and_zero_turns_it_off() {
+        let read = |key: &str| parse(&format!("{AGENT}stages:\n  - id: work\n    agent: w\n    {key}\n"));
+        assert_eq!(parse(AGENT).file.unwrap().repeat_limit("work"), 12);
+        for (key, limit) in [("", 12), ("repeat_limit: 0", 0), ("repeat_limit: 7", 7)] {
+            let parsed = read(key);
+            assert_eq!(parsed.findings, []);
+            let file = parsed.file.unwrap();
+            assert_eq!(file.repeat_limit("work"), limit);
+            let saved = serde_json::to_value(&file).unwrap();
+            assert_eq!(saved["more"]["stages"]["work"].get("repeat_limit").is_none(), key.is_empty());
+            assert_eq!(serde_json::from_value::<EngineFile>(saved).unwrap().repeat_limit("work"), limit);
+        }
+        for value in ["-1", "1.5", "many", "4294967296", "[]"] {
+            let parsed = read(&format!("repeat_limit: {value}"));
+            assert!(parsed.file.is_none() && parsed.findings[0].line == 6, "{value}");
+        }
+    }
 
     #[test]
     fn keep_has_defaults_and_names_the_wrong_line() {

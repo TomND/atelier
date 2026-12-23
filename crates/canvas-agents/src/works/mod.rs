@@ -21,6 +21,7 @@ pub mod outward;
 pub mod passed;
 pub mod person;
 pub mod record;
+pub mod repeat;
 pub mod retention;
 pub mod runner;
 pub mod secrets;

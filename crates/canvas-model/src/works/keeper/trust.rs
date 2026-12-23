@@ -536,9 +536,11 @@ mod tests {
         let mut live = old.clone();
         live.base.agents.get_mut("writer").unwrap().args = vec!["--other".into()];
         live.base.stages[0].limit = 5;
+        live.more.stages.get_mut("write").unwrap().repeat_limit = Some(0);
         let now = effective(&live, Some(&approval), &BTreeMap::new());
         assert_eq!(now.file.base.agents["writer"].args, Vec::<String>::new(), "the approved command");
         assert_eq!(now.file.base.stages[0].limit, 5, "a limit is not power");
+        assert_eq!(now.file.repeat_limit("write"), 0);
         assert_eq!(now.difference.unwrap().1, ["agent writer: args [] → [--other]"]);
         let same = effective(&old, Some(&approval), &BTreeMap::new());
         assert_eq!((same.file, same.waits, same.difference), (old, vec![], None));

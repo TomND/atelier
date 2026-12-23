@@ -110,6 +110,8 @@ data! {
         /// them as other work. A part of the approval, with its limit.
         pub without_place: bool,
         pub limit_ms: u64,
+        /// Missing uses the usual limit; zero turns the check off.
+        pub repeat_limit: Option<u32>,
         pub model: Option<String>,
         pub effort: Option<String>,
     }
@@ -330,6 +332,10 @@ impl EngineFile {
 
     pub fn stage_limit_ms(&self, stage: &str) -> u64 {
         or(self.more.stages.get(stage).map_or(0, |s| s.limit_ms), RUN_LIMIT_MS)
+    }
+
+    pub fn repeat_limit(&self, stage: &str) -> u32 {
+        self.more.stages.get(stage).and_then(|s| s.repeat_limit).unwrap_or(12)
     }
 
     pub fn loop_limit_ms(&self, id: &str) -> u64 {
