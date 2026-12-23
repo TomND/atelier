@@ -42,6 +42,25 @@ pub(super) fn one_form(path: &Path) -> PathBuf {
     if cfg!(windows) { path.to_string_lossy().replace('/', "\\").to_lowercase().into() } else { path }
 }
 
+/// What the owner saved in the Notebook of a window since this service began:
+/// the file, and the start of the hash of its content.
+static OWNER: std::sync::Mutex<std::collections::VecDeque<(PathBuf, String)>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+const OWNER_MAX: usize = 1_000;
+
+/// `rev`: `notebook::rev_of` the text.
+pub(crate) fn owner_saved(path: &Path, rev: &str) {
+    let mut all = OWNER.lock().unwrap_or_else(|e| e.into_inner());
+    if all.len() >= OWNER_MAX {
+        all.pop_front();
+    }
+    all.push_back((one_form(path), rev.to_owned()));
+}
+
+pub(super) fn by_owner(path: &Path, hash: &str) -> bool {
+    let path = one_form(path);
+    OWNER.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(of, rev)| *of == path && !rev.is_empty() && hash.starts_with(rev.as_str()))
+}
+
 /// What the run of `dir` wrote; `folder` is the group's.
 pub fn of_run(dir: &Path, folder: &Path) -> Wrote {
     let mut wrote = Wrote::default();
@@ -100,6 +119,16 @@ fn read(from: impl Read, cwd: &Path, wrote: &mut Wrote) {
 mod tests {
     use super::*;
     use crate::works::testing::Temp;
+
+    #[test]
+    fn what_the_owner_saved_in_a_window_is_theirs() {
+        let file = std::env::temp_dir().join("atelier-owner").join("GOALS.md");
+        let hash = "0123456789abcdef0123";
+        assert!(!by_owner(&file, hash));
+        owner_saved(&file, "0123456789abcdef");
+        assert!(by_owner(&file, hash));
+        assert!(!by_owner(&file, "ffff456789abcdef0123") && !by_owner(&file, "") && !by_owner(&file.join("other"), hash));
+    }
 
     #[test]
     fn the_report_and_the_transcript_say_what_a_run_wrote() {

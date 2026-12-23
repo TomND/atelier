@@ -218,7 +218,7 @@ pub fn parts(file: &EngineFile, hashes: &BTreeMap<String, String>) -> Vec<TrustP
         whole.push(format!("shared_folders {}", list(&file.more.shared)));
     }
     if file.more.features_round {
-        whole.push("new_features stand in the round and ask nothing, when the owner wanted them".to_owned());
+        whole.push("new_features that the owner wanted stand in the round and ask nothing at their end, also when they are large".to_owned());
     }
     add("factory", whole);
     for control in &file.base.controls {

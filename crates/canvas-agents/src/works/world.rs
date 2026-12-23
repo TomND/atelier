@@ -18,7 +18,7 @@ use canvas_model::works::keeper::resources::ResourceFact;
 use canvas_model::works::keeper::spec::{About, AlertKind, EngineFile, MAX_STARTS, May, Program, Watch};
 use canvas_model::works::keeper::standing::{self, LogLine, Standing, StandingAction};
 use canvas_model::works::keeper::queue::{NeedState, WorkItem};
-use canvas_model::works::keeper::state::{Act, Effect, Facts, KeeperState, Role, RunFact, RunRec, Stop, What};
+use canvas_model::works::keeper::state::{Act, Effect, Facts, KeeperState, Outcome, Phase, Role, RunFact, RunRec, Stop, What};
 use canvas_model::works::keeper::trust::{Approval, effective, files_to_hash, fingerprint, parts};
 use canvas_model::works::keeper::watched::{self, FileAct};
 use canvas_model::works::keeper::{Clock, KEEPER, file};
@@ -43,7 +43,7 @@ use super::{Registration, args, book, is_there, outward, small, spawn};
 pub const FILE: &str = "factory.yaml";
 const VERSION: u32 = 1;
 /// In the folder of a run: its group's folder before it.
-const BEFORE: &str = "before.json";
+const LOOKS: &str = "looks";
 
 /// A look that is younger can be of a run that `active` does not have yet.
 const LOOK_STAYS: Duration = Duration::from_secs(10 * 60);
@@ -246,6 +246,8 @@ struct Looks {
     /// The folder before a run that has not started.
     before: BTreeMap<String, Result<Shot, String>>,
     seen: BTreeMap<String, Seen>,
+    /// The runs that work, and those that ended well: when each began.
+    runs: BTreeMap<String, u64>,
     /// Those of `seen` that the last facts had.
     told: BTreeSet<String>,
     /// Runs of which nobody can say what they changed, and why.
@@ -257,6 +259,7 @@ impl Looks {
         let active = |run: &String| state.runs.get(run).is_some_and(RunRec::active);
         self.before.retain(|run, _| active(run));
         self.seen.retain(|run, _| active(run));
+        self.runs = state.runs.iter().filter(|(_, run)| run.active() || run.phase == Phase::Ended(Outcome::Good)).map(|(id, run)| (id.clone(), run.started_ms)).collect();
         // A line for a person stays while the state knows the run.
         self.failed.retain(|run, _| state.runs.contains_key(run));
     }
@@ -766,18 +769,31 @@ impl World {
             return;
         }
         let (folder, file, dir) = (self.folder.clone(), lock(&self.file).clone(), dir.to_owned());
-        let path = dir.join(BEFORE);
-        let all_shared = file.more.shared.iter().any(|shared| shared == ".");
+        let path = look_file(&dir);
+        let (began, others) = {
+            let looks = lock(&self.looks);
+            (looks.runs.get(id).copied(), looks.runs.keys().filter(|other| *other != id).map(|other| self.dir.join("runs").join(other)).collect::<Vec<_>>())
+        };
         let look = move || {
             let text = std::fs::read(&path).map_err(|e| format!("the look before it cannot be read: {e}"))?;
             let before = serde_json::from_slice::<Result<Shot, String>>(&text).map_err(|e| format!("the look before it is damaged: {e}"))??;
             let after = changes::look(&folder, &changes::rules(&file), Some(&before))?;
             let shared = file.more.shared.clone();
             let wrote = if shared.is_empty() { Default::default() } else { super::wrote::of_run(&dir, &folder) };
-            Ok(changes::compare(&folder, &before, &after, &file.more.folders, &Shared { folders: shared, wrote }))
+            let mut seen = changes::compare(&folder, &before, &after, &file.more.folders, &Shared { folders: shared, wrote });
+            // Its writer is known: the owner in the Notebook, or another run,
+            // which answers for it.
+            seen.unsure_rules.retain(|name, content| !super::wrote::by_owner(&folder.join(name), content));
+            if !seen.unsure_rules.is_empty() {
+                let since = began.unwrap_or(0);
+                for other in others.iter().filter(|other| spawn::at_ms(other).is_none_or(|at| at >= since)) {
+                    let wrote = super::wrote::of_run(other, &folder);
+                    seen.unsure_rules.retain(|name, _| !wrote.has(&folder.join(name)));
+                }
+            }
+            Ok(seen)
         };
         self.looking(id, look, move |looks, id, seen| {
-            let seen = seen.or_else(|why| if all_shared { Ok(changes::unsure(&why)) } else { Err(why) });
             if let Err(why) = &seen {
                 looks.failed.insert(id.clone(), format!("Nobody can say what the run {id} changed, so a person looks at it: {why}"));
             }
@@ -1034,10 +1050,11 @@ impl Hands for World {
         };
         making::write(dir, &made)?;
         // Not for a run that was claimed before: its own look is there.
-        let path = dir.join(BEFORE);
+        let path = look_file(dir);
         if is_there(&path) {
             return Ok(());
         }
+        path.parent().map_or(Ok(()), super::make_dir).map_err(|e| NotMade::Later(format!("{} cannot be made: {e}", path.display())))?;
         let text = serde_json::to_vec(&before).map_err(|e| NotMade::Later(e.to_string()))?;
         canvas_sys::fs::write_private(&path, &text).map_err(|e| NotMade::Later(format!("{} cannot be written: {e}", path.display())))
     }
@@ -1080,7 +1097,7 @@ impl Hands for World {
     }
 
     fn whose(&self, dir: &Path) -> Option<Whose> {
-        spawn::spec_of(dir).ok().map(|spec| Whose { role: spec.role, item: spec.item, stage: spec.stage })
+        spawn::spec_of(dir).ok().map(|spec| Whose { role: spec.role, item: spec.item, stage: spec.stage, spends: spec.spends })
     }
 
     fn last_ms(&self, dir: &Path) -> Option<u64> {
@@ -1351,13 +1368,19 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Where the look before a run is: beside the folders of the runs, because a
+/// worker can write in its own.
+fn look_file(dir: &Path) -> PathBuf {
+    let factory = dir.parent().and_then(Path::parent).unwrap_or(dir);
+    factory.join(LOOKS).join(format!("{}.json", dir.file_name().unwrap_or_default().to_string_lossy()))
+}
+
 /// Deletes the look before each run that is not active any more: it has a line
 /// for each file of the folder. `active`: from the state on the disk.
 pub(super) fn drop_looks(factory: &Path, active: &BTreeSet<String>) {
-    for dir in spawn::all(factory).unwrap_or_default() {
-        let look = dir.join(BEFORE);
+    for look in spawn::entries(&factory.join(LOOKS)).unwrap_or_default() {
         let old = std::fs::metadata(&look).and_then(|meta| meta.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LOOK_STAYS));
-        if old && dir.file_name().is_some_and(|id| !active.contains(&*id.to_string_lossy())) {
+        if old && look.file_stem().is_some_and(|id| !active.contains(&*id.to_string_lossy())) {
             // One that stays is tried again in an hour.
             let _ = std::fs::remove_file(look);
         }
@@ -1368,7 +1391,6 @@ pub(super) fn drop_looks(factory: &Path, active: &BTreeSet<String>) {
 mod tests {
     use canvas_model::todos::Status;
     use canvas_model::works::AskKind;
-    use canvas_model::works::keeper::state::Outcome;
 
     use super::super::engine::Factory;
     use super::*;
@@ -1386,7 +1408,7 @@ mod tests {
     #[test]
     fn the_look_before_a_run_goes_when_the_run_is_over() {
         let temp = Temp::new("drop-looks");
-        let look = |id: &str| temp.join("runs").join(id).join(BEFORE);
+        let look = |id: &str| look_file(&temp.join("runs").join(id));
         for id in ["over", "active", "new"] {
             std::fs::create_dir_all(look(id).parent().unwrap()).unwrap();
             std::fs::write(look(id), "{}").unwrap();
@@ -1397,6 +1419,65 @@ mod tests {
         drop_looks(&temp, &BTreeSet::from(["active".to_owned()]));
         assert!(!look("over").exists() && look("active").exists());
         assert!(look("new").exists(), "it can be of a run that began after the state was read");
+    }
+
+    /// GOALS.md changes in a shared folder while the runs r1 and r2 work.
+    #[test]
+    fn a_protected_file_is_asked_about_only_when_nobody_is_known() {
+        let t = test("world-shared");
+        let folder = t.temp.join("Paint app");
+        std::fs::write(folder.join("GOALS.md"), "one\n").unwrap();
+        {
+            let mut file = lock(&t.world.file);
+            (file.base.rules, file.more.shared) = (vec!["GOALS.md".into()], vec![".".into()]);
+        }
+        let file = lock(&t.world.file).clone();
+        let dir = |id: &str| t.world.dir.join("runs").join(id);
+        let report = |id: &str, files: &str| {
+            std::fs::create_dir_all(dir(id)).unwrap();
+            std::fs::write(dir(id).join(spawn::REPORT), format!(r#"{{"result":"done","line":"ok","files":[{files}]}}"#)).unwrap();
+        };
+        let before = |folder: &Path| {
+            let look: Result<Shot, String> = changes::look(folder, &changes::rules(&file), None);
+            for id in ["r1", "r2"] {
+                std::fs::create_dir_all(look_file(&dir(id)).parent().unwrap()).unwrap();
+                std::fs::write(look_file(&dir(id)), serde_json::to_vec(&look).unwrap()).unwrap();
+            }
+        };
+        let after = || {
+            lock(&t.world.looks).seen.clear();
+            t.world.look_after("r1", &dir("r1"));
+            let end = Instant::now() + Duration::from_secs(20);
+            loop {
+                if let Some(seen) = lock(&t.world.looks).seen.get("r1") {
+                    return seen.clone();
+                }
+                assert!(Instant::now() < end, "no look");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        report("r1", "");
+        report("r2", "");
+        lock(&t.world.looks).runs = [("r1".to_owned(), 0), ("r2".to_owned(), 0)].into();
+        before(&folder);
+        std::fs::write(folder.join("GOALS.md"), "two\n").unwrap();
+        let seen = after();
+        assert_eq!((seen.changed_rules, seen.unsure_rules.keys().cloned().collect::<Vec<_>>()), (false, vec!["GOALS.md".to_owned()]), "{seen:?}");
+        // Another run names it, or the owner saved exactly this in a window.
+        report("r2", "\"GOALS.md\"");
+        assert!(after().unsure_rules.is_empty());
+        report("r2", "");
+        crate::works::wrote::owner_saved(&folder.join("GOALS.md"), &canvas_model::notebook::rev_of(b"two\n"));
+        assert!(after().unsure_rules.is_empty());
+        std::fs::write(folder.join("GOALS.md"), "three\n").unwrap();
+        assert_eq!(after().unsure_rules.len(), 1, "not what the owner saved");
+        // The run itself.
+        report("r1", "\"GOALS.md\"");
+        assert!(after().changed_rules);
+        // Without the look before it nobody can say anything, also when all is
+        // shared.
+        std::fs::write(look_file(&dir("r1")), "{").unwrap();
+        assert!(after().unknown);
     }
 
     /// The todo book of a test.
@@ -1670,7 +1751,7 @@ mod tests {
         let seen = to_approve(&folder).unwrap().2;
         t.world.op(&Op::Approve { factory: String::new(), fingerprint: seen }, &Actor::human(), 1).unwrap();
         facts(&t).unwrap();
-        assert_eq!(t.world.apply(&effect("ask:start:1:1", What::Ask(NewAsk { key: "ask:start:1:1".into(), title: "Start this? Blue".into(), ..NewAsk::default() }))), Applied::Done);
+        assert_eq!(t.world.apply(&effect("ask:start:1:1", What::Ask(NewAsk { key: "ask:start:1:1".into(), kind: AskKind::Decide, title: "Start this? Blue".into(), ..NewAsk::default() }))), Applied::Done);
         let alert = effect("alert:x:1", What::Alert { fold: "x".into(), kind: AlertKind::Wrong, text: "it burns".into() });
         for _ in 0..2 {
             assert_eq!(t.world.apply(&alert), Applied::Done);
@@ -1717,10 +1798,10 @@ mod tests {
         let later = ids.pop().unwrap();
         let line = |id: &String, rev: u64, choice: u8, note: &str| LineAnswer { need: id.clone(), rev, choice, note: note.into() };
         let send = |lines: Vec<LineAnswer>| t.world.op(&Op::AnswerLines { factory: String::new(), list: "list:gone".into(), lines }, &Actor::human(), t.clock.wall_ms).map(|(text, _)| text);
-        let rev = t.world.asks().unwrap()[0].rev;
-        assert!(send(Vec::new()).is_err() && send(vec![line(&ids[0], rev, 0, ""); 21]).is_err());
-        let mut lines: Vec<LineAnswer> = ids.iter().map(|id| line(id, rev, 0, "")).collect();
-        lines[1] = line(&ids[1], rev, 1, "It is not blue.");
+        let revs: BTreeMap<String, u64> = t.world.asks().unwrap().into_iter().map(|ask| (ask.id, ask.rev)).collect();
+        assert!(send(Vec::new()).is_err() && send(vec![line(&ids[0], revs[&ids[0]], 0, ""); 21]).is_err());
+        let mut lines: Vec<LineAnswer> = ids.iter().map(|id| line(id, revs[id], 0, "")).collect();
+        lines[1] = line(&ids[1], revs[&ids[1]], 1, "It is not blue.");
         lines[2].rev += 1;
         let text = send(lines.clone()).unwrap();
         assert!(text.starts_with("5 answered. 1 not answered:\n- Step 2: is this right?: the ask changed") && text.ends_with("1 more of this kind is open: you did not see it yet."), "{text}");

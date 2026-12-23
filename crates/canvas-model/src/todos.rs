@@ -495,6 +495,9 @@ pub struct Made {
     /// The kind of work, in the factory's words.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub kind: String,
+    /// `planner`, or the loop that found it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub by: String,
 }
 
 /// What agents may do on a board.

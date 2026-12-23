@@ -132,6 +132,7 @@ impl<'a> Core<'a> {
         self.time();
         self.outbox();
         self.sync_items();
+        self.take_back();
         self.stop_files();
         self.acts();
         self.things();
@@ -166,7 +167,7 @@ impl<'a> Core<'a> {
         self.s.last_mono_ms = self.c.mono_ms;
         self.s.active_ms += passed;
         self.now = self.s.active_ms;
-        let known = self.f.runs.keys().chain(self.s.runs.keys()).map(|id| KeeperState::run_number(id)).max().unwrap_or(0).max(self.f.last_run);
+        let known = self.f.runs.keys().chain(self.s.runs.keys()).chain(self.f.spent.values()).map(|id| KeeperState::run_number(id)).max().unwrap_or(0).max(self.f.last_run);
         self.s.next_run = self.s.next_run.max(known + 1);
         self.s.approved |= self.f.approved;
     }
@@ -345,11 +346,63 @@ impl<'a> Core<'a> {
         }
     }
 
+    /// A lost run that is certainly of its step is a run like each other: its
+    /// report counts, and nothing starts next to it.
+    fn take_back(&mut self) {
+        let facts = self.f;
+        let of = |item: &str| facts.lost_runs.iter().filter(move |(_, lost)| lost.item.as_deref().is_none_or(|of| of == item)).map(|(id, _)| KeeperState::run_number(id)).max();
+        for (id, lost) in &facts.lost_runs {
+            let Some(back) = lost.back.as_ref().filter(|_| self.s.may_have_lost(id, self.lost_from)) else { continue };
+            let Some(item) = back.run.item.as_ref().filter(|item| self.s.items.contains_key(*item)) else { continue };
+            if of(item) != Some(KeeperState::run_number(id)) || self.file().stage(&back.run.stage).is_none() {
+                continue;
+            }
+            // What this state still sees at work had ended when it started.
+            let before: Vec<(String, Outcome)> = self.s.runs.iter().filter(|(_, run)| run.active() && run.item.as_ref() == Some(item)).map(|(id, _)| (id.clone(), match facts.runs.get(id) {
+                Some(RunFact::Result(outcome, ..)) => outcome.clone(),
+                _ => Outcome::Interrupted,
+            })).collect();
+            if before.iter().any(|(id, _)| matches!(facts.runs.get(id), Some(RunFact::Live(_) | RunFact::Unknown(_) | RunFact::Unclaimed))) {
+                continue;
+            }
+            for (id, outcome) in before {
+                if let Some(run) = self.s.runs.get_mut(&id) {
+                    run.phase = Phase::Ended(outcome);
+                }
+            }
+            let old: Vec<String> = self.s.asked.iter().filter(|(_, a)| a.of == *item && !matches!(a.why, AskWhy::Keep | AskWhy::Offer | AskWhy::File)).map(|(key, _)| key.clone()).collect();
+            // The lost state had heard the answers from before the start. The
+            // yes itself: only when it is still the same one.
+            let of_yes = back.item.yes_id.rsplit_once('@').map(|(key, _)| key).unwrap_or_default();
+            for ask in facts.asks.of_the_keeper().into_iter().filter(|ask| ask.new.todo == *item && !super::asks::is_open(ask)) {
+                let key = &ask.new.key;
+                let heard = if *key == of_yes { format!("{key}@{}", ask.rev) == back.item.yes_id } else { ask.answer.as_ref().is_none_or(|answer| answer.at_ms <= back.run.started_ms) };
+                if heard {
+                    self.s.heard.insert(key.clone(), ask.rev);
+                }
+            }
+            for key in old {
+                if key == of_yes || facts.asks.keepers(&key).is_some_and(|ask| !super::asks::is_open(ask)) {
+                    self.s.asked.remove(&key);
+                    self.s.outbox.retain(|e| e.key != key);
+                } else {
+                    self.take_question_back(key);
+                }
+            }
+            // The active time of the lost state is not the one of this state.
+            self.s.runs.insert(id.clone(), super::state::RunRec { phase: Phase::Running, seen: true, started_active: self.now, asked_active: self.now, beat_active_ms: self.now, kill: None, unknown_since: None, ..back.run.clone() });
+            self.s.items.insert(item.clone(), ItemRec { asked: None, ..back.item.clone() });
+        }
+    }
+
     /// One yes starts a step one time, whatever file is lost: a run that the
     /// state does not know used it, or can have used it. (Once for each run,
     /// because the next number is after it now.)
     fn lost_runs(&mut self) {
-        for (id, lost) in self.f.lost_runs.iter().filter(|(id, _)| KeeperState::run_number(id) >= self.lost_from) {
+        let before = self.s.clone();
+        for (id, lost) in self.f.lost_runs.iter().filter(|(id, _)| before.may_have_lost(id, self.lost_from)) {
+            // Known from the list of the starts only, its number is taken too.
+            self.s.next_run = self.s.next_run.max(KeeperState::run_number(id) + 1);
             for (_, rec) in self.s.items.iter_mut().filter(|(item, _)| lost.item.as_ref().is_none_or(|of| of == *item)) {
                 (rec.yes, rec.logged) = (None, None);
                 if rec.ran.as_ref().is_none_or(|old| KeeperState::run_number(old) < KeeperState::run_number(id)) {
@@ -708,7 +761,9 @@ impl<'a> Core<'a> {
     /// that back.
     fn yes_is_over(&self, run: &super::state::RunRec) -> bool {
         let said = run.yes.is_some() && run.item.as_ref().and_then(|i| self.s.items.get(i)).is_none_or(|r| r.yes != run.yes);
-        said || run.standing.as_ref().is_some_and(|id| self.f.standing.iter().any(|s| s.id == *id && s.ended_ms.is_some()))
+        // Its time can end while the run waits for its start.
+        let waits = run.phase == Phase::Intended && !run.seen;
+        said || run.standing.as_ref().is_some_and(|id| self.f.standing.iter().any(|s| s.id == *id && (s.ended_ms.is_some() || waits && !s.active(self.c.wall_ms))))
     }
 
     /// Which runs the Keeper ends.
@@ -911,8 +966,7 @@ impl<'a> Core<'a> {
     /// Asks a person, and remembers what the answer is for.
     pub fn ask(&mut self, why: AskWhy, of: &str, mut new: NewAsk) -> String {
         let word = serde_json::to_value(why).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
-        let key = format!("ask:{word}:{of}:{}", self.s.seq);
-        (new.key, new.title, new.reason) = (key.clone(), super::cut(&new.title, crate::works::ask::MAX_ASK_TITLE), super::cut(&new.reason, crate::works::ask::MAX_ASK_REASON));
+        (new.title, new.reason) = (super::cut(&new.title, crate::works::ask::MAX_ASK_TITLE), super::cut(&new.reason, crate::works::ask::MAX_ASK_REASON));
         // What a yes would open, from what the Keeper knows itself.
         let (mut yes, mut thing) = (String::new(), Default::default());
         if matches!(why, AskWhy::Start | AskWhy::Finished)
@@ -930,6 +984,11 @@ impl<'a> Core<'a> {
         if why == AskWhy::Offer {
             new.stakes = vec![Stake::Rules];
         }
+        // An older state counts from an earlier number, also when the clock went
+        // back: the key of another question is never the same.
+        let what = serde_json::json!([new.title, new.reason, new.choices, yes, thing]).to_string();
+        let key = format!("ask:{word}:{of}:{}-{}", self.s.seq, &super::sha(&what)[..12]);
+        new.key = key.clone();
         self.s.asked.insert(key.clone(), AskedRec { new: new.clone(), why, of: of.to_owned(), active_ms: self.now, yes_for: yes, thing });
         self.effect(&key, What::Ask(new));
         key
@@ -974,15 +1033,19 @@ impl<'a> Core<'a> {
         let over = self.s.acts.len().saturating_sub(MAX_ACTS);
         self.s.acts.drain(..over);
         // Nobody waits for the ask of a closed item.
-        let lost: Vec<String> = self.s.asked.iter().filter(|(key, a)| !matches!(a.why, AskWhy::Keep | AskWhy::Offer) && self.s.items.get(&a.of).is_none_or(|r| r.asked.as_ref() != Some(*key) && r.finished.as_ref() != Some(*key))).map(|(k, _)| k.clone()).collect();
+        let lost: Vec<String> = self.s.asked.iter().filter(|(key, a)| !matches!(a.why, AskWhy::Keep | AskWhy::Offer | AskWhy::File) && self.s.items.get(&a.of).is_none_or(|r| r.asked.as_ref() != Some(*key) && r.finished.as_ref() != Some(*key))).map(|(k, _)| k.clone()).collect();
         for key in lost {
-            self.s.asked.remove(&key);
-            if self.s.waits_for(&key) {
-                self.s.outbox.retain(|e| e.key != key);
-            }
-            // Also when it did not go out: that is not known for sure.
-            self.effect(&format!("withdraw:{key}"), What::Withdraw(key));
+            self.take_question_back(key);
         }
+    }
+
+    pub fn take_question_back(&mut self, key: String) {
+        self.s.asked.remove(&key);
+        if self.s.waits_for(&key) {
+            self.s.outbox.retain(|e| e.key != key);
+        }
+        // Also when it did not go out: that is not known for sure.
+        self.effect(&format!("withdraw:{key}"), What::Withdraw(key));
     }
 
     fn finish(self) -> (KeeperState, Vec<Action>) {

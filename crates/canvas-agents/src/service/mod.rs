@@ -528,7 +528,7 @@ impl Agents {
         server::spawn_named("docs", { let a = agents.clone(); move || docs_loop(a) });
         for (count, jobs) in [(RPC_WORKERS, &rpc_rx), (BULKY_RPC_WORKERS, &bulky_rx), (QUICK_RPC_WORKERS, &quick_rx)] {
             for _ in 0..count {
-                let (ctx, jobs, owner) = (Ctx::new(&instance), jobs.clone(), instance.clone());
+                let (ctx, jobs, owner) = (Ctx::new(&instance), jobs.clone(), agents.clone());
                 server::spawn_named("rpc", move || rpc_worker(ctx, jobs, owner));
             }
         }
@@ -1421,7 +1421,8 @@ fn docs_loop(shared: Arc<Agents>) {
 }
 
 /// Answers backend requests (the same handler as the in-process backend).
-fn rpc_worker(ctx: Ctx, jobs: Receiver<RpcJob>, instance: Instance) {
+fn rpc_worker(ctx: Ctx, jobs: Receiver<RpcJob>, shared: Arc<Shared>) {
+    let instance = shared.instance.clone();
     use canvas_model::rpc::{Request, Response, unsupported};
     for job in jobs {
         // Its client is gone (a reconnect asks again): nobody waits for the
@@ -1436,8 +1437,17 @@ fn rpc_worker(ctx: Ctx, jobs: Receiver<RpcJob>, instance: Instance) {
                 if let Request::OpenFolder { path } | Request::OpenTarget { target: path } = &request {
                     log(&instance, &format!("{name} for a client: {path}"));
                 }
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::backend::handle(&ctx, request)))
-                    .unwrap_or_else(|_| Response::Error(format!("the service failed answering {name}")))
+                let note = if let Request::NoteWrite { path, .. } = &request { Some(PathBuf::from(path)) } else { None };
+                let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::backend::handle(&ctx, request)))
+                    .unwrap_or_else(|_| Response::Error(format!("the service failed answering {name}")));
+                // The factories know that a file was changed by the owner.
+                if let (Some(path), Response::NoteSaved { rev }) = (&note, &response)
+                    && works::has_work(&shared)
+                    && matches!(who::of(&shared, &job.client), who::Who::Window(_) | who::Who::Device(_))
+                {
+                    crate::works::wrote::owner_saved(path, rev);
+                }
+                response
             }
             Err(error) => unsupported(&error),
         };

@@ -151,15 +151,9 @@ pub fn compare(folder: &Path, before: &Shot, after: &Shot, allowed: &[String], s
     seen
 }
 
-/// The whole folder is shared, and nobody can compare it: that says nothing
-/// about the run.
-pub fn unsure(why: &str) -> Seen {
-    Seen { unsure: 1, unsure_files: vec![format!("nobody can say which ({why})")], ..Seen::default() }
-}
-
 /// Nobody can say what the run changed, so a person looks at it.
 pub fn unknown() -> Seen {
-    Seen { changed_lines: usize::MAX, ..Seen::default() }
+    Seen { unknown: true, changed_lines: usize::MAX, ..Seen::default() }
 }
 
 /// The top of the repository, from the place of the folder in it.

@@ -79,6 +79,9 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, o
     let owner = in_window || of(&|todo| wrote(todo, chats.owners));
     // Accepted by the rule, which still counts: as if they wrote it in a window.
     let by_rule = of(&|todo| todo.requested_by.as_ref().is_some_and(|by| by.by_rule) && wrote(todo, chats.at_once));
+    let own = |todo: &Todo| person(todo) && todo.origin.is_none() && todo.requested_by.as_ref().is_none_or(|by| by.source.is_empty()) || todo.requested_by.as_ref().is_some_and(|by| by.by_rule) && wrote(todo, chats.at_once);
+    // Up to it, only what the owner or the Planner made.
+    let wanted = chain.iter().find(|todo| own(todo) || !(todo.level == Level::Step && todo.created_by == Actor::bot(KEEPER) && todo.made.as_ref().is_some_and(|made| matches!(made.by.as_str(), "planner" | "keeper")))).is_some_and(|todo| own(todo) && (todo.id == chain[0].id || todo.level == Level::Request));
     // The steps of a live request are the live work.
     let class = if of(&|todo| todo.live) {
         ItemClass::Live
@@ -114,6 +117,7 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, o
         needs,
         owner,
         by_message: owner && !in_window && !by_rule,
+        wanted,
         outside: chain.iter().any(|todo| outside(todo)),
         open_steps,
         closed_steps: 0,
@@ -280,7 +284,7 @@ pub fn add_steps(book: &mut TodoBook, group: &str, key: &str, steps: &[PlannedSt
         events.extend(applied.events);
         let id = applied.created.ok_or("the todo book gave the new step no id")?;
         if let Some(todo) = next.todos.iter_mut().find(|todo| todo.id == id) {
-            todo.made = Some(Made { key: format!("{key}#{}", n + 1), kind: step.kind.clone() });
+            todo.made = Some(Made { key: format!("{key}#{}", n + 1), kind: step.kind.clone(), by: by.to_owned() });
         }
         ids.push(id);
     }
@@ -404,6 +408,14 @@ mod tests {
         assert_eq!((of(&all, &step).class, of(&all, &step).owner, of(&all, &step).goal.clone()), (ItemClass::Request, true, Some(goal.clone())));
         assert_eq!((of(&all, &of_goal).class, of(&all, &of_goal).owner, of(&all, &of_goal).goal_rank), (ItemClass::Goal, false, 0));
         assert_eq!((of(&all, &found).class, of(&all, &found).goal_rank), (ItemClass::Finding, u32::MAX));
+        // Only the owner's words, and what the Planner makes of them.
+        let planned = |by: &str| PlannedStep { title: format!("From the {by}"), parent: request.clone(), ..PlannedStep::default() };
+        add_steps(&mut book, "g1", "r1:steps", &[planned("planner")], false, "planner", NOW).unwrap();
+        add_steps(&mut book, "g1", "r2:steps", &[planned("links")], false, "links", NOW).unwrap();
+        let wanted: Vec<(String, bool)> = items(&book, "g1", NOW, &Owners::new(), &Owners::new()).into_iter().map(|item| (item.title, item.wanted)).collect();
+        for (title, is) in [("Request", true), ("Step", false), ("Ticket", false), ("For the goal", false), ("From the planner", true), ("From the links", false)] {
+            assert!(wanted.contains(&(title.to_owned(), is)), "{title} {wanted:?}");
+        }
         assert_eq!((of(&all, &goal).open_steps, of(&all, &request).open_steps), (2, 1));
         assert!(of(&all, &from_ticket).outside && !of(&all, &step).outside);
         assert_eq!(live_request(&book, &all), None);

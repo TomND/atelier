@@ -45,6 +45,9 @@ data! {
         /// The lane that the worker suggests.
         pub lane: Option<Lane>,
         pub hint: LaneHint,
+        /// Of work that acts outside: it is not done, and nothing outside is
+        /// changed. Not said: nobody knows.
+        pub nothing_outside: bool,
         /// Checkers: whether the work is right.
         pub verdict: Option<bool>,
         /// Steps of the Planner, or what a loop found.
@@ -266,7 +269,12 @@ fn contract(ctx: &PromptCtx) -> String {
     } else {
         String::new()
     };
-    format!("At the end write the file `{run}/report.json`. Without it the run counts as a crash.\n\n{what}{shared}")
+    let outside = if role == Role::Maker {
+        "\n\nWork that acts outside (it publishes, merges, sends, pays, deletes or changes rights) runs again only when the owner says so. When it is `blocked`, `deferred` or `failed`, and you are certain that it changed nothing outside, add `\"nothing_outside\": true`: then nobody is asked."
+    } else {
+        ""
+    };
+    format!("At the end write the file `{run}/report.json`. Without it the run counts as a crash.\n\n{what}{outside}{shared}")
 }
 
 /// Reads `report.json`. No file, or a broken one, is a crash, whatever the
@@ -279,7 +287,7 @@ pub fn report(role: Role, text: Option<&str>) -> Result<Report, String> {
     let mut map: serde_json::Map<String, Value> = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("its report is not readable: {e}"))?;
     let word = map.get("result").and_then(Value::as_str).unwrap_or_default().trim().to_lowercase();
     map.insert("result".into(), word.clone().into());
-    const KNOWN: [&str; 11] = ["result", "line", "number", "proof", "links", "lane", "hint", "verdict", "steps", "until_ms", "propose"];
+    const KNOWN: [&str; 12] = ["nothing_outside", "result", "line", "number", "proof", "links", "lane", "hint", "verdict", "steps", "until_ms", "propose"];
     let mut free: serde_json::Map<String, Value> = map.remove("free").and_then(|v| if let Value::Object(map) = v { Some(map) } else { None }).unwrap_or_default();
     for key in map.keys().filter(|k| !KNOWN.contains(&k.as_str())).cloned().collect::<Vec<_>>() {
         if let Some(value) = map.remove(&key) {

@@ -84,6 +84,9 @@ pub struct RunSpec {
     pub item: Option<String>,
     pub stage: String,
     pub role: Role,
+    /// Which yes it uses up ([`canvas_model::works::keeper::state::RunRec::spends`]).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub spends: String,
 }
 
 /// `claim`: who has the run.

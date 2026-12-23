@@ -320,7 +320,7 @@ mod tests {
         let mut b = Bench { temp: Temp::new("messages"), specs: vec![spec("phone", &[About::Question, About::Alert], "the_sender")], now_ms: 1_000_000_000 };
         let messages = Messages::open(&b.temp);
         let old = event("ask:old", About::Question);
-        b.add(&messages, &[old.clone()]);
+        b.add(&messages, std::slice::from_ref(&old));
         let all = [old, event("ask:1", About::Question), event("done:1", About::Done), event("alert:1", About::Alert)];
         b.add(&messages, &all);
         b.add(&messages, &all);

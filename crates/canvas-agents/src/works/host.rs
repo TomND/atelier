@@ -65,11 +65,11 @@ const ONLY_WINDOW: &str = "only a person can do this, in a window of Atelier tha
 pub fn allowed(op: &Op, via: &Via) -> Result<(), String> {
     match (via, op) {
         (Via::Window, _) => Ok(()),
-        (Via::Network, op) => if op.decides() { Err(WHERE.into()) } else { Ok(()) },
         (_, Op::Control { act: ControlAct::Pause | ControlAct::StopNow, .. }) => Ok(()),
         (_, Op::Tell { .. }) => Ok(()),
         // The core allows an agent only its own step.
         (_, Op::Queue { act: QueueAct::Hold { .. }, .. }) => Ok(()),
+        (Via::Network, _) => Err(WHERE.into()),
         (_, Op::Control { act: ControlAct::Resume, .. }) => Err(format!("{ONLY_WINDOW}. The approved file can also let your account in a chat do it (`may: [resume]`)")),
         _ => Err(ONLY_WINDOW.into()),
     }
@@ -344,7 +344,7 @@ impl Host {
             }
             Err(why) => self.service.log(&format!("the answers to requests: {why}")),
         }
-        let reply = Reply::from(allowed(op, via).and_then(|()| self.may_resume(op, via)).and_then(|()| self.done(request, op, via, by, canvas)));
+        let reply = Reply::from(allowed(op, via).and_then(|()| self.done(request, op, via, by, canvas)));
         let kept = self.answers.change(None, |known| {
             known.push((request.to_owned(), reply.clone()));
             let over = known.len().saturating_sub(MAX_ANSWERS);
@@ -354,20 +354,6 @@ impl Host {
             self.service.log(&why);
         }
         reply
-    }
-
-    /// The end of a stop needs a person that is known. A stop of which nobody
-    /// can say anything counts as one.
-    fn may_resume(&self, op: &Op, via: &Via) -> Result<(), String> {
-        let Op::Control { factory, act: ControlAct::Resume } = op else { return Ok(()) };
-        let stopped = || match self.factories.get(factory) {
-            Some((_, One::Runs(open))) => {
-                let state = open.factory.state();
-                state.emergency || !matches!(state.engine, Course::Running | Course::Paused { .. })
-            }
-            _ => true,
-        };
-        if *via == Via::Network && stopped() { Err(WHERE.into()) } else { Ok(()) }
     }
 
     fn done(&mut self, request: &str, op: &Op, via: &Via, by: &Actor, canvas: &str) -> Result<String, String> {
@@ -381,7 +367,10 @@ impl Host {
         }
         let key = factory_of(op).unwrap_or_default().to_owned();
         if let Op::Tell { kind, text, .. } = op {
-            let from = if matches!(via, Via::Window | Via::Network) { todos::Via::Window } else { todos::Via::Command { as_me: false } };
+            let from = if *via == Via::Window { todos::Via::Window } else { todos::Via::Command { as_me: false } };
+            // Nobody can say who it is, so it is a proposal of nobody.
+            let nobody = Actor::bot("a connection without a name");
+            let by = if *via == Via::Network { &nobody } else { by };
             return self.world(&key)?.tell(text, *kind == TellKind::Live, by, from, now_ms());
         }
         // A group without a factory has questions and rounds too. One that is
@@ -572,7 +561,7 @@ impl Host {
                 "resume" => (May::Resume, ControlAct::Resume),
                 _ => return no("an account of a chat can only pause and resume; its requests come with `atelier intake add`"),
             };
-            return match self.from_chat(&key, may.0, &text("source"), &text("account"), via) {
+            return match self.owner_of_chat(&key, may.0, &text("source"), &text("account"), via) {
                 Ok(owner) => self.op(&text("request"), &Op::Control { factory: key, act: may.1 }, &Via::Window, &owner, canvas),
                 Err(why) => no(why),
             };
@@ -596,7 +585,7 @@ impl Host {
 
     /// The owner behind an account of a chat, when the approved file lets it do
     /// this. It never lifts what Atelier stopped, or what a stop did.
-    fn from_chat(&mut self, key: &str, may: May, source: &str, account: &str, via: &Via) -> Result<Actor, String> {
+    fn owner_of_chat(&mut self, key: &str, may: May, source: &str, account: &str, via: &Via) -> Result<Actor, String> {
         // A session, or a program that nobody knows, does not make a word the owner's.
         if !matches!(via, Via::Terminal | Via::Window) {
             return Err("an agent cannot speak for an account of a chat".into());
@@ -814,7 +803,7 @@ fn same_map<T>(a: &BTreeMap<String, T>, b: &BTreeMap<String, T>, same: impl Fn(&
 /// The number of a guard and the beat of a run change at each look: what the
 /// Keeper makes of them is in its state.
 fn same_facts(a: &Facts, b: &Facts) -> bool {
-    equal!(Facts, a, b, [file waits approved items judged sessions seen resources meters live_request stop acts asks standing passed done refused events last_run lost_runs], not [runs guards])
+    equal!(Facts, a, b, [file waits approved items judged sessions seen resources meters live_request stop acts asks standing passed done refused events last_run lost_runs spent], not [runs guards])
         && same_map(&a.runs, &b.runs, |x, y| matches!((x, y), (RunFact::Live(_), RunFact::Live(_))) || x == y)
         && same_map(&a.guards, &b.guards, |x, y| x.is_some() == y.is_some())
 }
@@ -830,7 +819,7 @@ fn same_state(a: &KeeperState, b: &KeeperState) -> bool {
 fn same_run(a: &RunRec, b: &RunRec) -> bool {
     equal!(
         RunRec, a, b,
-        [phase item loop_id role stage agent program model effort folder limit_ms uses care goal finding started_ms started_active asked_active asked_again standing yes kill kill_active resume again whys due seen unknown_since unknown],
+        [phase item loop_id role stage agent program model effort folder limit_ms uses care goal finding started_ms started_active asked_active asked_again standing yes spends kill kill_active resume again whys due seen unknown_since unknown],
         not [beat beat_active_ms]
     )
 }
@@ -1179,10 +1168,12 @@ mod tests {
             }
         }
         assert!(ops.iter().all(|op| allowed(op, &Via::Window).is_ok()));
-        // Over TCP with the common token: the first six and the last ones.
+        // Over TCP with the common token: none of them, and only less work.
         let refused: Vec<bool> = ops.iter().map(|op| allowed(op, &Via::Network).is_err_and(|why| why == WHERE)).collect();
-        assert_eq!(refused, [true, true, true, true, true, true, false, true, false, true, false, true], "a resume is looked at with the state");
-        assert!(allowed(&Op::Offer { factory: factory.clone(), kind: "spacing".into(), accept: false }, &Via::Network).is_ok());
+        assert!(refused.iter().all(|no| *no), "{refused:?}");
+        for safer in [control("f", ControlAct::Pause), control("f", ControlAct::StopNow), Op::Queue { factory: factory.clone(), todo: "PNT-1".into(), act: QueueAct::Hold { why: "look".into(), until_ms: None } }, Op::Tell { factory, kind: TellKind::Task, text: "Add a brush".into() }] {
+            assert!(allowed(&safer, &Via::Network).is_ok(), "{safer:?}");
+        }
     }
 
     #[test]
@@ -1196,8 +1187,8 @@ mod tests {
             n += 1;
             host.op(&n.to_string(), &control(&key, act), &via, &Actor::human(), "c1")
         };
-        // A pause is no stop.
-        assert!(press(ControlAct::Pause, Via::Network).ok && press(ControlAct::Resume, Via::Network).ok);
+        assert!(press(ControlAct::Pause, Via::Network).ok);
+        assert_eq!(press(ControlAct::Resume, Via::Network).message, WHERE);
         assert!(press(ControlAct::StopNow, Via::Network).ok);
         assert_eq!(press(ControlAct::Resume, Via::Network).message, WHERE);
         assert!(press(ControlAct::Resume, Via::Window).ok);

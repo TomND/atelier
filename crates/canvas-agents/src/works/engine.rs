@@ -14,7 +14,7 @@ use canvas_model::works::keeper::decide::decide;
 use canvas_model::works::keeper::record::{self, Handover};
 use canvas_model::works::keeper::repair::repair;
 use canvas_model::works::keeper::spec::{AlertKind, StartLimits};
-use canvas_model::works::keeper::state::{Act, Action, Effect, Engine as Course, Facts, KeeperState, PersonAct, Phase, Role, LostRun, RunFact, RunRec, STATE_VERSION, Stop, What, Why};
+use canvas_model::works::keeper::state::{Act, Action, Back, Effect, Engine as Course, Facts, KeeperState, PersonAct, Phase, Role, LostRun, RunFact, RunRec, STATE_VERSION, Stop, What, Why};
 use canvas_model::todos::Actor;
 use canvas_model::works::{ControlAct, QueueAct};
 use serde::{Deserialize, Serialize};
@@ -119,6 +119,8 @@ pub struct Whose {
     pub role: Role,
     pub item: Option<String>,
     pub stage: String,
+    /// [`RunRec::spends`].
+    pub spends: String,
 }
 
 /// More starts of one step, loop or planner than this in [`QUICK_MS`] are a
@@ -153,7 +155,25 @@ pub struct Starts {
     /// Each start of an agent in the last day.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     agents: Vec<(String, u64)>,
+    /// What a start used up (`RunRec::spends`) → by whom. It is on the disk
+    /// before the program starts, and nothing starts with it again.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    spent: BTreeMap<String, Spent>,
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Spent {
+    run: String,
+    item: String,
+    at_ms: u64,
+    /// The run and its step when it started, for a state that lost them.
+    back: Option<Back>,
+}
+
+/// A saved state can still have the yes of a step that is closed now: it is
+/// kept so long, and until both copies of the state are from this service.
+const SPENT_MS: u64 = 30 * DAY_MS;
 
 impl Starts {
     /// What a run was for (`step <id>`, ...).
@@ -179,6 +199,26 @@ impl Starts {
         }
         self.agents.push((run.to_owned(), now_ms));
         Ok(())
+    }
+
+    /// Uses it up for `run`; `Err`: another run did.
+    fn spend(&mut self, what: &str, run: &str, item: &str, now_ms: u64, back: Option<Back>) -> Result<(), String> {
+        let spent = self.spent.entry(what.to_owned()).or_insert_with(|| Spent { run: run.to_owned(), item: item.to_owned(), at_ms: now_ms, back });
+        if spent.run == run { Ok(()) } else { Err(format!("The run {run} does not start: the run {} already used the yes that it has.", spent.run)) }
+    }
+
+    /// The records of a lost run, when its folder and this list say the same
+    /// of its step, its stage and its yes.
+    fn back(&self, run: &str, whose: &Whose) -> Option<Back> {
+        let (what, spent) = self.spent.iter().find(|(_, spent)| spent.run == run)?;
+        let back = spent.back.as_ref()?;
+        let same = !what.is_empty() && *what == back.run.spends && *what == whose.spends && whose.role == Role::Maker && back.run.role == Role::Maker && whose.item.as_ref() == Some(&spent.item) && back.run.item == whose.item && back.run.stage == whose.stage;
+        same.then(|| back.clone())
+    }
+
+    /// Forgets what no saved state can use any more.
+    fn forget_spent(&mut self, open: impl Fn(&str) -> bool, now_ms: u64) {
+        self.spent.retain(|_, spent| open(&spent.item) || now_ms.saturating_sub(spent.at_ms) < SPENT_MS);
     }
 
     /// Why no agent starts.
@@ -265,6 +305,8 @@ pub struct Factory<H> {
     /// The state is the one before the last: said until a person can have seen it.
     older: Option<String>,
     lost: bool,
+    /// When this service began to work on it.
+    since_mono_ms: Option<u64>,
     /// The first run number that the state on the disk did not give, at the start.
     lost_from: u64,
     /// For the next decision; they stay until a state that knows them is on the disk.
@@ -313,6 +355,7 @@ impl<H: Hands> Factory<H> {
         Factory {
             hands,
             dir: dir.to_owned(),
+            since_mono_ms: None,
             lost_from: state.next_run,
             state,
             saved: None,
@@ -419,10 +462,13 @@ impl<H: Hands> Factory<H> {
                 return self.report(vec![format!("Nothing is decided, because nobody can say which work has run already: {why}")]);
             }
         };
+        // Without the list nothing starts.
+        facts.spent = self.hands.starts().unwrap_or_default().spent.into_iter().filter(|(_, spent)| facts.items.iter().any(|item| item.id == spent.item)).map(|(what, spent)| (what, spent.run)).collect();
+        self.since_mono_ms.get_or_insert(clock.mono_ms);
         if !self.repaired {
             // One that ended while no service ran is named, too.
             let of_open = |lost: &LostRun| lost.item.as_ref().is_none_or(|of| facts.items.iter().any(|item| item.id == *of));
-            self.strays.extend(facts.lost_runs.iter().filter(|(id, lost)| !lost.open && self.others.contains_key(*id) && of_open(lost)).map(|(id, _)| (id.clone(), String::new())));
+            self.strays.extend(facts.lost_runs.iter().filter(|(id, lost)| !lost.open && lost.back.is_none() && self.others.contains_key(*id) && of_open(lost)).map(|(id, _)| (id.clone(), String::new())));
         }
         let strays = self.find_strays(&facts, clock);
         // Runs without a state: it was lost, and with it a pause or a stop.
@@ -595,8 +641,8 @@ impl<H: Hands> Factory<H> {
         }
         let starts = self.hands.starts();
         let starts = if self.repaired || (self.older.is_none() && !self.new) { starts.unwrap_or_default() } else { starts? };
-        let counted = starts.list.values().flatten().map(|(id, _)| id);
-        let ids: BTreeSet<&String> = self.others.keys().chain(counted).filter(|id| !self.repaired && run_number(id) >= self.lost_from && !self.state.runs.contains_key(*id)).chain(named).collect();
+        let counted = starts.list.values().flatten().map(|(id, _)| id).chain(starts.spent.values().map(|spent| &spent.run));
+        let ids: BTreeSet<&String> = self.others.keys().chain(counted).filter(|id| !self.repaired && self.state.may_have_lost(id, self.lost_from)).chain(named).collect();
         let mut lost = BTreeMap::new();
         for id in ids {
             let (dir, fact) = (self.run_dir(id), self.others.get(id));
@@ -604,7 +650,10 @@ impl<H: Hands> Factory<H> {
             if fact == Some(&RunFact::Void) {
                 continue;
             }
-            let item = match (self.hands.whose(&dir), starts.of(id)) {
+            let whose = self.hands.whose(&dir);
+            // One that works, or that left its report.
+            let back = whose.as_ref().filter(|_| matches!(fact, Some(RunFact::Live(_) | RunFact::Result(_, Some(_), _)))).and_then(|whose| starts.back(id, whose));
+            let item = match (whose, starts.of(id)) {
                 (Some(whose), _) => match whose.item {
                     Some(item) if whose.role == Role::Maker => Some(item),
                     _ => continue,
@@ -613,14 +662,14 @@ impl<H: Hands> Factory<H> {
                     Some(item) => Some(item.to_owned()),
                     None => continue,
                 },
-                (None, None) => None,
+                (None, None) => starts.spent.values().find(|spent| spent.run == *id).map(|spent| spent.item.clone()),
             };
             let (result, hint) = match fact {
                 Some(RunFact::Result(_, Some(report), _)) => (Some(report.line.clone()), report.hint.clone()),
                 Some(RunFact::Result(outcome, None, _)) => (Some(format!("no report ({outcome:?})")), Default::default()),
                 _ => (None, Default::default()),
             };
-            lost.insert(id.clone(), LostRun { item, open: fact.is_some_and(open), last_ms: self.hands.last_ms(&dir), result, hint });
+            lost.insert(id.clone(), LostRun { item, open: fact.is_some_and(open), last_ms: self.hands.last_ms(&dir), result, hint, back });
         }
         Ok(lost)
     }
@@ -642,6 +691,9 @@ impl<H: Hands> Factory<H> {
                 // It had a runner. Without its folder and its record nobody
                 // can say that the worker is gone; a stop by a person ends it.
                 RunFact::Void if rec.seen && rec.kill.is_none() => RunFact::Unknown("its folder and its record are gone; if its worker does not run any more, stop the factory and resume it".into()),
+                // It can have come, worked and gone while nobody looked: only a
+                // folder that says that nobody took it is a proof.
+                RunFact::Void if !rec.spends.is_empty() && self.hands.whose(&dir).is_none() && self.hands.starts().map_or(true, |starts| starts.spent.get(&rec.spends).is_some_and(|spent| spent.run == *id)) => RunFact::Dead,
                 fact => fact,
             };
             runs.insert(id.clone(), fact);
@@ -659,7 +711,7 @@ impl<H: Hands> Factory<H> {
     fn find_strays(&mut self, facts: &Facts, clock: &Clock) -> bool {
         let mut lives = false;
         for (id, fact) in self.others.clone() {
-            if self.state.runs.contains_key(&id) || (!open(&fact) && !self.strays.contains_key(&id)) {
+            if self.state.runs.contains_key(&id) || facts.lost_runs.get(&id).is_some_and(|lost| lost.back.is_some()) || (!open(&fact) && !self.strays.contains_key(&id)) {
                 continue;
             }
             let dir = self.run_dir(&id);
@@ -713,6 +765,14 @@ impl<H: Hands> Factory<H> {
         let (of, agent) = (counted(run), !run.program.is_empty());
         let mut starts = self.hands.starts()?;
         let mut may = starts.add(&of, id, clock.wall_ms, agent.then_some(&facts.file.more.starts));
+        if may.is_ok() && !run.spends.is_empty() {
+            let item = run.item.as_ref().and_then(|item| self.state.items.get(item));
+            may = starts.spend(&run.spends, id, run.item.as_deref().unwrap_or_default(), clock.wall_ms, item.map(|item| Back { run: run.clone(), item: item.clone() }));
+        }
+        // Both copies of the state are newer than this service by then.
+        if self.since_mono_ms.is_some_and(|since| clock.mono_ms.saturating_sub(since) > HOUR_MS) {
+            starts.forget_spent(|of| facts.items.iter().any(|item| item.id == of), clock.wall_ms);
+        }
         self.hands.keep_starts(&starts).map_err(|why| format!("The run {id} waits: {why}"))?;
         if may.is_ok() && agent {
             may = self.hands.home_add(id, clock.wall_ms);
@@ -995,6 +1055,8 @@ mod tests {
         save_fails: Cell<bool>,
         other_engine: Cell<bool>,
         unlisted: Cell<bool>,
+        /// The folders of the runs do not name the yes.
+        strange: Cell<bool>,
         no_program: Cell<bool>,
         /// How often a run cannot be made yet.
         not_yet: Cell<u32>,
@@ -1097,7 +1159,7 @@ mod tests {
             vec!["77 (claude)".into()]
         }
         fn whose(&self, dir: &Path) -> Option<Whose> {
-            self.items.borrow().get(&id(dir)).map(|item| Whose { role: Role::Maker, item: Some(item.clone()), stage: "build".into() })
+            self.items.borrow().get(&id(dir)).map(|item| Whose { role: Role::Maker, item: Some(item.clone()), stage: "build".into(), spends: self.starts.borrow().spent.iter().find(|(_, spent)| spent.run == id(dir)).map(|(what, _)| what.clone()).filter(|_| !self.strange.get()).unwrap_or_default() })
         }
         fn starts(&self) -> Result<Starts, String> {
             Ok(self.starts.borrow().clone())
@@ -1469,6 +1531,99 @@ mod tests {
             let ask = state.asked.values().next().unwrap_or_else(|| panic!("no question: {:?}", state.items));
             assert!(ask.new.title == "Run this again? A" && ask.new.reason.contains(&run) && ask.new.reason.contains("it is merged") == folder, "{:?}", ask.new);
         }
+    }
+
+    /// A step that publishes, and that a person said yes to.
+    fn said_yes(t: &mut Test) -> KeeperState {
+        t.tick();
+        t.factory.state.items.get_mut("A").unwrap().hint.publishes = true;
+        t.factory.state.engine = Course::Running;
+        for _ in 0..5 {
+            t.tick();
+            let asked: Vec<_> = t.factory.state().asked.values().map(|ask| ask.new.clone()).collect();
+            for new in asked {
+                let key = new.key.clone();
+                if t.facts.asks.keepers(&key).is_none() {
+                    t.facts.asks.add(new, &Actor::bot("factory"), &t.clock).unwrap();
+                }
+                let ask = t.facts.asks.keepers(&key).unwrap();
+                let (id, rev, open) = (ask.id.clone(), ask.rev, ask.answer.is_none());
+                if open {
+                    t.facts.asks.answer(&id, rev, Some(1), "", &Actor::human(), 1).unwrap();
+                    return t.factory.state().clone();
+                }
+            }
+        }
+        panic!("no question: {:?}", t.factory.state());
+    }
+
+    #[test]
+    fn a_yes_that_the_list_of_the_starts_has_starts_nothing_again() {
+        // The state knows the run and nobody saw it; or it does not know it.
+        for known in [true, false] {
+            let world = World::default();
+            let mut t = engine(&world);
+            // Not before the question: the first run would take the place.
+            t.factory.state.engine = Course::Paused { by: "you".into(), why: String::new(), since_ms: 1 };
+            let asked = said_yes(&mut t);
+            let run = t.started();
+            assert!(world.starts.borrow().spent.values().any(|spent| spent.run == run && spent.item == "A"), "before the program starts");
+            let state = if known { world.disk.borrow().clone().unwrap() } else { asked };
+            assert_eq!(state.runs.get(&run).map(|run| run.seen), known.then_some(false));
+            // It worked and ended, and its folder and its record are gone.
+            world.runs.borrow_mut().clear();
+            world.log();
+            t.factory = Factory::open(Path::new("works/paint-app-1"), Loaded::Good(state), "two", &world);
+            for _ in 0..70 {
+                t.tick();
+            }
+            assert_eq!(world.count("start"), 0, "{known}: {:?}", world.log());
+            let state = t.factory.state();
+            let ask = state.asked.values().next().unwrap_or_else(|| panic!("no question: {:?}", state.items));
+            assert!(ask.new.title == "Run this again? A" && ask.new.reason.contains(&run), "{:?}", ask.new);
+        }
+    }
+
+    #[test]
+    fn a_lost_run_with_a_yes_is_taken_back_when_its_files_say_the_same() {
+        for (strange, ended) in [(false, false), (false, true), (true, true)] {
+            let world = World::default();
+            let mut t = engine(&world);
+            t.factory.state.engine = Course::Paused { by: "you".into(), why: String::new(), since_ms: 1 };
+            let older = said_yes(&mut t);
+            let run = t.started();
+            let report = Report { result: Word::Done, line: "it is merged".into(), hint: LaneHint { publishes: true, ..LaneHint::default() }, ..Report::default() };
+            let end = RunFact::Result(Outcome::Good, Some(report), Vec::new());
+            world.runs.borrow_mut().insert(run.clone(), if ended { end.clone() } else { RunFact::Live(Beat::default()) });
+            world.items.borrow_mut().insert(run.clone(), "A".into());
+            world.strange.set(strange);
+            world.log();
+            t.factory = Factory::open(Path::new("works/paint-app-1"), Loaded::Good(older), "two", &world);
+            for _ in 0..70 {
+                t.tick();
+            }
+            if !ended {
+                assert!(t.factory.state().runs[&run].active());
+                world.runs.borrow_mut().insert(run.clone(), end);
+                t.tick();
+            }
+            let state = t.factory.state();
+            assert_eq!((world.count("start"), world.count("kill")), (0, 0), "{:?}", world.log());
+            assert_eq!((state.runs.get(&run).is_some_and(|run| run.phase == Phase::Ended(Outcome::Good)), state.asked.values().any(|ask| ask.new.title.starts_with("Run this again?"))), (!strange, strange), "{strange} {ended}: {:?}", state.asked);
+        }
+    }
+
+    #[test]
+    fn a_used_yes_is_kept_as_long_as_a_state_can_have_it() {
+        let mut starts = Starts::default();
+        starts.spend("A|k|build|0", "r1", "A", 0, None).unwrap();
+        starts.spend("B|k|build|0", "r2", "B", 0, None).unwrap();
+        assert!(starts.spend("A|k|build|0", "r1", "A", 9, None).is_ok(), "the same start again");
+        assert!(starts.spend("A|k|build|0", "r3", "A", 9, None).unwrap_err().contains("the run r1 already used"));
+        starts.forget_spent(|item| item == "A", SPENT_MS - 1);
+        assert_eq!(starts.spent.len(), 2);
+        starts.forget_spent(|item| item == "A", SPENT_MS);
+        assert_eq!(starts.spent.keys().collect::<Vec<_>>(), ["A|k|build|0"], "A is open");
     }
 
     #[test]
