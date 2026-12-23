@@ -1216,10 +1216,6 @@ impl World {
             if !is_hard(hint) {
                 continue;
             }
-            // An approval came in between: when it ends, the step asks again.
-            if run.standing.is_some() {
-                self.start_asked.remove(&item.id);
-            }
             let yes = (item.id.clone(), what_it_is(hint, &item.text_hash, self.read.get(&item.id)));
             if self.yes.contains(&yes) {
                 if run.role == Role::Maker && run.standing.is_none() {
@@ -1310,10 +1306,21 @@ impl World {
         for (id, run) in &new {
             assert!(run.agent.is_empty() || file.base.agents.contains_key(&run.agent), "{id} starts an agent that is not approved");
         }
-        // A line in the log before each use of a standing approval.
+        // A line in the log before each use of a standing approval. What was
+        // decided of the approvals until now counts: it is saved before the start.
+        let mut decided = facts.standing.clone();
+        for effect in &state.outbox {
+            match &effect.what {
+                What::StandingLog(line) => super::standing::log(&mut decided, line),
+                What::StandingEnd { id, why } => drop(super::standing::end(&mut decided, id, why, self.s.clock.wall_ms)),
+                _ => {}
+            }
+        }
         for (id, run) in &new {
             if run.standing.is_some() {
-                assert!(facts.standing.iter().all(|s| Some(&s.id) != run.standing.as_ref() || s.unsaid().is_none()), "{id} starts with an approval that waits for the person");
+                let of = decided.iter().find(|s| Some(&s.id) == run.standing.as_ref());
+                assert!(of.is_some_and(|s| s.unsaid().is_none()), "{id} starts with an approval that waits for the person: {:?} {of:?}", run.item);
+                assert!(of.is_some_and(|s| s.active(self.s.clock.wall_ms)), "{id} starts with an approval that ended: {:?} {of:?}", run.item);
                 assert!(facts.standing.iter().any(|s| s.used.iter().any(|u| u.run == **id)), "{id} uses an approval without a line in the log");
             }
         }
@@ -1338,6 +1345,13 @@ impl World {
                 // later: all else of the use of its approval is the same.
                 if let (true, What::StandingLog(old), What::StandingLog(line)) = (self.lossy, &*first, &mut what) {
                     line.at_ms = old.at_ms;
+                }
+                // So does a Planner, and what was closed since then gets no
+                // step any more. The book took the first ones.
+                if let (true, What::Steps { steps: old, .. }, What::Steps { steps, .. }) = (self.lossy, &*first, &mut what)
+                    && steps.iter().all(|step| old.contains(step))
+                {
+                    steps.clone_from(old);
                 }
                 assert_eq!(*first, what, "{} says two things", effect.key);
             }
@@ -1485,6 +1499,12 @@ impl World {
                     let known = !self.asked_about.insert(what.clone());
                     assert!(!known || because || !is_hard(&state.items[&new.todo].hint), "a second question about one unchanged action: {:?}, {what:?}: {}", new.title, new.reason);
                 }
+                // An approval came in between: when it ends, also before the
+                // start, the step asks again.
+                What::StandingLog(line) if line.outcome.is_none() => {
+                    self.start_asked.remove(&line.item);
+                    self.asked_about.retain(|(item, _)| *item != line.item);
+                }
                 What::Ask(new) if effect.key.starts_with("ask:empty:") => {
                     let Some(item) = item_of(&new.todo) else { continue };
                     assert_eq!(item.closed_steps, 0, "the book has steps of {}, and the person is asked", item.id);
@@ -1549,6 +1569,8 @@ const MOST_ACTS: usize = 60;
 /// the exact words of the engine, because the text of the last run stands in
 /// the reason too.
 fn names_a_cause(reason: &str) -> bool {
+    // The offer of "Always" is one paragraph before it.
+    let reason = if reason.starts_with("You said yes to exactly this ") { reason.split_once("\n\n").map_or(reason, |(_, rest)| rest) } else { reason };
     ["Since the last question: ", "You said yes before. Since then: "].iter().any(|cause| reason.starts_with(cause))
         || ["because this step already ran", "because this step can have run already", "so nobody can say if this step ran already. Look before you say yes", "\" needs its own)"].iter().any(|cause| reason.contains(cause))
 }

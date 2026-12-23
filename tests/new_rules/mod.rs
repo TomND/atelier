@@ -85,6 +85,8 @@ pub fn all() {
     window.approve(NAME);
     let mut rules = Rules { room, window, time, asked: BTreeSet::new(), judged: BTreeSet::new() };
     let events: [(&str, Event); 11] = [
+        // The first one: at most 50 folders go in an hour, the oldest first.
+        ("keep", Rules::old_folders_go_and_failed_ones_stay),
         ("checklist", Rules::a_line_is_done_one_time),
         ("fast", Rules::a_small_request_needs_no_plan),
         ("commands", Rules::a_program_sends_work_back),
@@ -94,7 +96,6 @@ pub fn all() {
         ("limits.waiting_checks", Rules::nothing_new_while_the_tests_wait),
         ("during_pause", Rules::one_loop_looks_in_a_pause),
         ("repeat_limit", Rules::the_same_again_and_again_ends),
-        ("keep", Rules::old_folders_go_and_failed_ones_stay),
         // The last one: it ends the factory.
         ("helpers", Rules::a_program_runs_as_long_as_the_factory),
     ];
@@ -355,6 +356,24 @@ impl Rules {
         self.room.starts().into_iter().filter(|start| start.role == "maker" && start.title == title).map(|start| runs.join(start.run)).collect()
     }
 
+    /// Where the files of the factory still name a run, and which folders are left.
+    fn names(&self, run: &Path) -> String {
+        let dir = canvas_agents::works::dir(&self.room.instance.home, &self.room.key(NAME));
+        let id = run.file_name().unwrap().to_string_lossy().into_owned();
+        let mut found = Vec::new();
+        for name in ["state.json", "state.json.prev"] {
+            let text = std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+            for (at, _) in text.match_indices(&id).filter(|(at, _)| !text[at + id.len()..].starts_with(|c: char| c.is_ascii_alphanumeric())).take(6) {
+                let from = (0..=at.saturating_sub(120)).rev().find(|n| text.is_char_boundary(*n)).unwrap_or(0);
+                found.push(format!("{name}: {}", text[from..].chars().take(200).collect::<String>()));
+            }
+        }
+        let files: Vec<_> = std::fs::read_dir(run).into_iter().flatten().flatten().map(|file| file.file_name()).collect();
+        let left = std::fs::read_dir(dir.join("runs")).into_iter().flatten().flatten().count();
+        let health = self.window.page.factories.iter().map(|one| format!("{} {:?}", one.summary, one.health)).collect::<Vec<_>>();
+        format!("{id}, {left} folders left, its files {files:?}, named at {found:#?}, the factory {health:?}")
+    }
+
     /// With `repeat_limit: 0` the first run goes on to its end, and is the only one.
     fn the_same_again_and_again_ends(&mut self) {
         let title = "Again and again: a look at one file";
@@ -376,7 +395,11 @@ impl Rules {
         assert!(well.len() == 1 && badly.len() == 2 && well.iter().chain(&badly).all(|dir| dir.is_dir()), "{well:?} {badly:?}");
         self.time.sleep(8 * DAY);
         // It cleans up when the clock was steady for an hour: two minutes here.
-        self.within(300, "the folder of the good run goes", |_| (!well[0].exists()).then_some(()));
+        let end = Instant::now() + Duration::from_secs(300);
+        while well[0].exists() {
+            assert!(Instant::now() < end, "the folder of the good run stays: {}", self.names(&well[0]));
+            self.work();
+        }
         assert!(badly[0].is_dir(), "the folder of the failed run is gone");
     }
 

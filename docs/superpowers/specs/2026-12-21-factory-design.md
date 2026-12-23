@@ -341,7 +341,9 @@ delay the switch.
 
 **Planning and the queue**
 - **Planner starts** on a result, a free place, an empty queue, a request,
-  slowness, or an interval; with a minimum gap, a back-off, a time limit.
+  slowness, or an interval; with a minimum gap, a back-off, a time limit. Work
+  that waits for the owner is no reason: a request then calls no Planner, and a
+  goal is looked at after 2, 4 and then each 8 hours until the book changes.
 - **Exclusive role:** one kind of action (for example merge) belongs to one role.
 - **Dependencies:** a step waits for steps or for a time; a loop for a loop. If
   the needed step failed, is cancelled or does not exist, the waiting step is
