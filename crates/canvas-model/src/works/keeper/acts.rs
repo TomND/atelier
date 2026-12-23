@@ -247,7 +247,10 @@ impl Core<'_> {
 
     /// Words without a choice, and a question that went away, say nothing: it
     /// is asked again.
-    fn place_answer(&mut self, of: &str, choice: Option<u8>) {
+    fn place_answer(&mut self, of: &str, choice: Option<u8>, todo: &str, answered: bool) {
+        if answered && choice != Some(0) {
+            self.yes_in_doubt(todo, of);
+        }
         match choice {
             Some(0) => self.settle_place(of, true, false, ""),
             Some(1) => {
@@ -255,6 +258,17 @@ impl Core<'_> {
                 self.effect(&format!("place:{of}:{}:end", self.s.seq), What::StandingEnd { id: approval.to_owned(), why: format!("you said that the run {run} did something else") });
             }
             _ => {}
+        }
+    }
+
+    /// "It was something else" is said after the yes to the next start of the
+    /// same step: that yes counted on a run that did what is approved.
+    fn yes_in_doubt(&mut self, todo: &str, of: &str) {
+        let run = of.split_once('|').map_or(of, |(_, run)| run);
+        if let Some(rec) = self.s.items.get_mut(todo)
+            && rec.yes.take().is_some()
+        {
+            rec.changed = format!("your answer about the run {run} was not \"{}\"", super::asks::AS_APPROVED);
         }
     }
 
@@ -297,6 +311,10 @@ impl Core<'_> {
                     self.s.places.insert(of.0.to_owned(), (self.now, "You took your answer back.".into()));
                     self.settle_place(of.0, false, true, "");
                 }
+                let good = ask.answer.as_ref().is_some_and(|a| super::asks::meant(&ask.new, a.choice) == Some(0));
+                if !ask.withdrawn && !good && (known || ask.answer.is_some()) {
+                    self.yes_in_doubt(&ask.new.todo, of.0);
+                }
                 continue;
             }
             // Its withdrawal is on the way, and nobody said anything there: a yes
@@ -338,7 +356,9 @@ impl Core<'_> {
     pub fn answers(&mut self) {
         self.old_questions();
         let facts = self.f;
-        let asked: Vec<(String, AskedRec)> = self.s.asked.iter().map(|(k, a)| (k.clone(), a.clone())).collect();
+        let mut asked: Vec<(String, AskedRec)> = self.s.asked.iter().map(|(k, a)| (k.clone(), a.clone())).collect();
+        // The last word comes last; of two in one moment, what is no yes.
+        asked.sort_by_key(|(key, _)| facts.asks.keepers(key).and_then(|ask| ask.answer.as_ref().map(|a| (a.at_ms, super::asks::meant(&ask.new, a.choice) != Some(0)))));
         for (key, rec) in asked {
             let Some(ask) = facts.asks.keepers(&key) else {
                 if !self.s.waits_for(&key) {
@@ -366,7 +386,7 @@ impl Core<'_> {
                     _ => {}
                 },
                 AskWhy::File => {}
-                AskWhy::Place => self.place_answer(&rec.of, choice.filter(|_| ask.answer.is_some())),
+                AskWhy::Place => self.place_answer(&rec.of, choice.filter(|_| ask.answer.is_some()), &rec.new.todo, ask.answer.is_some()),
                 AskWhy::Offer => self.offer_answer(&rec.of, choice == Some(0) && ask.answer.is_some()),
                 _ if self.s.items.get(&rec.of).is_some_and(|r| r.asked.as_ref() == Some(&key)) => self.answer_item(&rec, choice, &text, &format!("{key}@{}", ask.rev), ask.answer.is_none()),
                 _ => {
@@ -509,7 +529,7 @@ impl Core<'_> {
                     super::decide::again(rec, item, self.f, &words);
                 }
                 if let Some(rec) = self.s.items.get_mut(&asked.of) {
-                    (rec.thing, rec.yes_thing) = Default::default();
+                    (rec.thing, rec.yes_thing, rec.check_since) = Default::default();
                 }
             }
             // The person's own words, and no choice: they are not a yes.
