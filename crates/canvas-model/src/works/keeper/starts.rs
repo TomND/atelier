@@ -10,7 +10,7 @@ use super::budget::{Places, Who};
 use super::decide::{Core, next_stage, role_stage};
 use super::ends::{CHANGED, NO_YES, ONLY_START, WORDS_LIMIT_MS};
 use super::guards::holds;
-use super::lanes::{hard_limit, is_act, since_yes, stake_words, stakes, yes_for};
+use super::lanes::{CheckIs, hard_limit, is_act, since_yes, stake_words, stakes, yes_for};
 use super::planner::{self, PlanWhy};
 use super::queue::{Chosen, ItemClass, ItemRec, NeedState, QueueView, Waits, WorkItem, bad_need, chosen, circles, helpers, order, resource_wait};
 use super::resources::{self, Free};
@@ -44,6 +44,10 @@ fn said_yes(item: &WorkItem, rec: &ItemRec) -> bool {
 /// A run that nobody can name ([`ItemRec::ran`]): the list of the starts is not
 /// certainly the last one.
 pub const SOME_RUN: &str = "?";
+
+/// So long (active time) a step waits for the check of its standing approval,
+/// from the moment that it was ready. Then a person is asked.
+pub const LATE_CHECK_MS: u64 = 60 * super::MIN;
 
 /// What a person's yes to work that acts outside permits, word for word as in
 /// the documents.
@@ -477,7 +481,7 @@ impl Core<'_> {
                 wait = self.gate(item, &rec, wait, &view, &standing);
             } else if !start && wait.for_a_place() {
                 // The page says the same reason, and asks nothing.
-                wait = self.place_open(item, &rec, &standing).unwrap_or(wait);
+                wait = self.place_open(item, &rec, &standing).or_else(|| self.not_read(item, &rec, &standing)).or_else(|| self.check_open(item, &rec, &standing)?.err()).unwrap_or(wait);
             }
             list.push((item.id.clone(), wait));
         }
@@ -704,6 +708,9 @@ impl Core<'_> {
         }
         let used = self.use_up(item, rec);
         let rec = used.as_ref().unwrap_or(rec);
+        if let Some(wait) = self.not_read(item, rec, standing) {
+            return wait;
+        }
         if said_yes(item, rec) {
             return wait;
         }
@@ -717,35 +724,30 @@ impl Core<'_> {
         if approval.is_none() && let Some(wait) = self.place_open(item, rec, standing) {
             return wait;
         }
-        let limits: Vec<&str> = stakes(&[&rec.hint], &Default::default(), approval).into_iter().map(stake_words).collect();
-        let words = limits.join(", and ");
-        // Its approval permits another use, and the next run is told to look first.
-        let asks = ran.as_ref().filter(|_| rec.ran_said.is_empty() || approval.is_none() || !limits.is_empty());
-        let why = if let Some((_, said, _)) = asks {
-            Some(said.as_str())
-        } else if !limits.is_empty() {
-            Some(words.as_str())
-        } else if logged.is_some() {
-            None
-        } else if item.lane == Some(Lane::Ask) {
-            Some("its lane is \"ask first\"")
-        } else if item.lane == Some(Lane::Unknown) {
-            Some("this version does not know its lane")
-        } else if self.file().stage(&rec.stage).is_some_and(|s| s.checks.is_some()) {
-            // It is built: what it is, is a question about the result.
-            None
-        } else if rec.hint.new_feature && (!item.owner || item.by_message || item.by_agent) {
-            Some("it is a new feature")
-        } else if rec.hint.changes_decision {
-            Some("it changes an earlier decision")
-        } else if rec.hint.large {
-            Some("it is large")
-        } else {
-            None
+        if approval.is_some()
+            && let Some(rec) = self.s.items.get_mut(&item.id)
+        {
+            rec.check_since = None;
+        }
+        let late = match self.check_open(item, rec, standing) {
+            Some(late) => {
+                if let Some(rec) = self.s.items.get_mut(&item.id) {
+                    rec.check_since.get_or_insert(self.now);
+                }
+                match late {
+                    Err(wait) => return wait,
+                    Ok(cause) => Some(cause),
+                }
+            }
+            None => None,
         };
-        let Some(why) = why else { return wait };
+        let Some(why) = late.clone().or_else(|| self.asks_why(item, rec, approval, ran.as_ref())) else { return wait };
         // A question names the run before it, whatever it asks for.
-        let why = ran.as_ref().map_or(why, |(_, said, _)| said);
+        let why = match (&ran, late) {
+            (Some((_, said, _)), Some(cause)) => format!("{cause}; and {said}"),
+            (Some((_, said, _)), None) => said.clone(),
+            (None, _) => why,
+        };
         // This stage did not run yet: only the one before it did.
         let next = ran.is_some() && rec.ran.as_ref().and_then(|id| self.s.runs.get(id)).is_some_and(|ran| ran.stage != rec.stage);
         // An earlier yes, and what is another thing now.
@@ -770,6 +772,98 @@ impl Core<'_> {
         }
         self.ask_item(AskWhy::Start, &item.id, new);
         Waits::NeedsAnswer
+    }
+
+    /// Why a person decides about its start, when it has this approval.
+    /// `ran`: [`Core::lost_run`].
+    fn asks_why(&self, item: &WorkItem, rec: &ItemRec, approval: Option<&Standing>, ran: Option<&(bool, String, bool)>) -> Option<String> {
+        let limits: Vec<&str> = stakes(&[&rec.hint], &Default::default(), approval).into_iter().map(stake_words).collect();
+        // Its approval permits another use, and the next run is told to look
+        // first. Not when the state had lost that run: then a person is asked.
+        let why = if let Some((_, said, _)) = ran.filter(|_| rec.ran_said.is_empty() || approval.is_none() || !limits.is_empty()) {
+            return Some(said.clone());
+        } else if !limits.is_empty() {
+            return Some(limits.join(", and "));
+        } else if rec.logged.as_ref().is_some_and(|(by, ..)| approval.is_some_and(|a| a.id == *by)) {
+            return None;
+        } else if item.lane == Some(Lane::Ask) {
+            "its lane is \"ask first\""
+        } else if item.lane == Some(Lane::Unknown) {
+            "this version does not know its lane"
+        } else if self.file().stage(&rec.stage).is_some_and(|s| s.checks.is_some()) {
+            // It is built: what it is, is a question about the result.
+            return None;
+        } else if rec.hint.new_feature && (!item.owner || item.by_message || item.by_agent) {
+            "it is a new feature"
+        } else if rec.hint.changes_decision {
+            "it changes an earlier decision"
+        } else if rec.hint.large {
+            "it is large"
+        } else {
+            return None;
+        };
+        Some(why.into())
+    }
+
+    /// Its yes or its approval is for a pull request that nobody can read now:
+    /// "cannot read" is not "as it was", so it does not act before that.
+    fn not_read(&self, item: &WorkItem, rec: &ItemRec, standing: &[Standing]) -> Option<Waits> {
+        let checker = self.file().stage(&rec.stage).is_some_and(|s| s.checks.is_some());
+        let (yes, known) = (said_yes(item, rec), rec.thing.known() || rec.yes_thing.known());
+        if checker || item.thing.known() || !known || !is_act(&yes_for(&rec.hint, &item.text_hash)) {
+            return None;
+        }
+        let acts = yes || rec.stage == self.acts_at(item) && self.approval(item, rec, standing, self.counted(rec, standing)).is_some();
+        acts.then(|| Waits::Paused("its pull request cannot be read now, or is not open any more: it waits until it can be read".into()))
+    }
+
+    /// Only the check of its standing approval is missing. `Err`: it waits for
+    /// that; `Ok`: why a person is asked now.
+    fn check_open(&self, item: &WorkItem, rec: &ItemRec, standing: &[Standing]) -> Option<Result<String, Waits>> {
+        let action = rec.hint.action.as_ref()?;
+        let StandingAction::MergeAfter { check, .. } = action else { return None };
+        let has = self.counted(rec, standing);
+        if said_yes(item, rec) || self.approval(item, rec, standing, has).is_some() {
+            return None;
+        }
+        // No check comes before the stage that acts when there is no pull
+        // request, and none while it waits when a stage of the file is the check.
+        let at = self.acts_at(item);
+        if rec.stage != at && !rec.thing.known() || self.file().stage(check).is_some() {
+            return None;
+        }
+        let by = has.or_else(|| covers(standing, action, &at, self.c))?;
+        if self.asks_why(item, rec, Some(by), self.lost_run(item, rec).as_ref()).is_some() {
+            return None;
+        }
+        let check = super::cut(check, 80);
+        Some(match self.f.checks.get(&item.id) {
+            Some(CheckIs::Failed(how)) => Ok(format!("the check \"{check}\" of its standing approval {}", super::cut(how, 150))),
+            _ if rec.check_since.is_none_or(|since| self.now.saturating_sub(since) < LATE_CHECK_MS) => Err(Waits::Paused(format!("it waits for the check \"{check}\""))),
+            Some(CheckIs::Pending) => Ok(format!("the check \"{check}\" of its standing approval did not end within 60 minutes")),
+            _ => Ok(format!("the check \"{check}\" of its standing approval did not pass within 60 minutes, and nobody could read how it is")),
+        })
+    }
+
+    /// The check passed while its question is open: the standing approval
+    /// decides, and the question goes. An answer that came first counts.
+    pub fn checks_passed(&mut self) {
+        let (facts, standing) = (self.f, self.standing());
+        for item in &facts.items {
+            let Some(rec) = self.s.items.get(&item.id) else { continue };
+            let Some(key) = rec.asked.clone().filter(|key| self.s.asked.get(key).is_some_and(|asked| asked.why == AskWhy::Start)) else { continue };
+            if !matches!(rec.hint.action, Some(StandingAction::MergeAfter { .. })) || facts.asks.keepers(&key).is_some_and(|ask| !super::asks::is_open(ask)) {
+                continue;
+            }
+            let Some(by) = self.approval(item, rec, &standing, self.counted(rec, &standing)) else { continue };
+            if self.asks_why(item, rec, Some(by), self.lost_run(item, rec).as_ref()).is_some() {
+                continue;
+            }
+            self.take_question_back(key);
+            if let Some(rec) = self.s.items.get_mut(&item.id) {
+                (rec.asked, rec.check_since) = (None, None);
+            }
+        }
     }
 
     /// A step that acts outside, and that a lost run did already or can have
@@ -856,7 +950,7 @@ impl Core<'_> {
         };
         self.start(id, RunRec { item: Some(item.id.clone()), role, stage: rec.stage.clone(), agent: with.agent, program: with.program, model: with.model, effort: with.effort, folder: with.folder, limit_ms, uses, care, goal: item.class == ItemClass::Goal, finding: item.class == ItemClass::Finding, standing: approval, yes, spends, resume, again, ..RunRec::default() });
         if let Some(rec) = self.s.items.get_mut(&item.id) {
-            rec.logged = None;
+            (rec.logged, rec.check_since) = (None, None);
             if !checker {
                 // A check acts on nothing: the next maker still hears of it.
                 (rec.ran, rec.ran_said) = (None, String::new());

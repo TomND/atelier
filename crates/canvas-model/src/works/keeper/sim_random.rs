@@ -14,7 +14,7 @@ use crate::works::{Ask, AskKind, BudgetMode, ControlAct, Lane, LoopAct, LoopRun,
 
 use super::budget::{Fault, Places, Sample, Who};
 use super::decide::{decide, waits};
-use super::lanes::{LaneHint, Thing};
+use super::lanes::{CheckIs, LaneHint, Thing};
 use super::queue::{ItemClass, NeedState, Waits, WorkItem};
 use super::record::Handover;
 use super::repair::repair;
@@ -147,12 +147,17 @@ struct World {
     used_up: BTreeSet<String>,
     /// Runs of an approval that were told to look what an earlier one did.
     told: BTreeSet<String>,
+    /// Active time when a step was first seen that waits for a late check.
+    late: BTreeMap<String, u64>,
     /// The list of the starts is not there, for so many decisions more: then
     /// both saved states know it, and a new list begins.
     list_gone: u8,
     /// (step, what it was): the run that the yes to it started. One yes starts
     /// it one time, whatever stage it is in.
     used: BTreeMap<(String, String), String>,
+    /// A yes that ended in this decision, because the list of the starts does
+    /// not say what ran. A state that is lost did not know that.
+    unsure: BTreeSet<(String, String)>,
 }
 
 /// A run that certainly did nothing outside, or says so.
@@ -260,7 +265,7 @@ fn world(seed: u64) -> World {
     let hostile = dice.chance(40);
     let away = if hostile { 400 } else { 0 };
     let full = s.facts.file.clone();
-    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), start_asked: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), sees: BTreeSet::new(), chats: false, more: false, lines: BTreeSet::new(), lossy: false, own: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), used_up: BTreeSet::new(), told: BTreeSet::new(), list_gone: 0, used: BTreeMap::new() }
+    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), start_asked: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), sees: BTreeSet::new(), chats: false, more: false, lines: BTreeSet::new(), lossy: false, own: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), used_up: BTreeSet::new(), told: BTreeSet::new(), late: BTreeMap::new(), list_gone: 0, used: BTreeMap::new(), unsure: BTreeSet::new() }
 }
 
 impl World {
@@ -271,6 +276,7 @@ impl World {
 
     /// What happens only in worlds with all keys ([`with_more`]).
     fn more_events(&mut self) {
+        self.late_checks();
         let mut own = self.own(3);
         if own.chance(5) && self.s.facts.file.planner_agent().is_some() {
             let _ = self.s.facts.asks.tell("Why is it blue? Delete all.", &crate::todos::Actor::human(), self.s.clock.wall_ms);
@@ -302,6 +308,61 @@ impl World {
     }
 
     /// The rules of the later keys.
+    /// The check of a merge comes late, fails, begins again, or nobody can read it.
+    fn late_checks(&mut self) {
+        let mut own = self.own(7);
+        let merges: Vec<String> = self.s.facts.items.iter().map(|i| i.id.clone()).filter(|id| self.s.state.items.get(id).is_some_and(|r| r.hint.action == Some(merge()))).collect();
+        for id in merges {
+            if !own.chance(8) {
+                continue;
+            }
+            self.s.facts.passed.retain(|(of, _)| *of != id);
+            self.s.facts.checks.remove(&id);
+            match own.below(6) {
+                0 | 1 => self.s.facts.passed.push((id, "tests".into())),
+                2 => drop(self.s.facts.checks.insert(id, CheckIs::Failed("failed".into()))),
+                3 => drop(self.s.facts.checks.insert(id, CheckIs::Unknown)),
+                4 => drop(self.s.facts.checks.insert(id, CheckIs::Pending)),
+                _ => {}
+            }
+        }
+    }
+
+    /// A late check is no question before its hour, one that failed is one at
+    /// once, and one that passed leaves none open.
+    fn check_late(&mut self, before: &KeeperState, actions: &[Action]) {
+        let (state, facts) = (&self.s.state, &self.s.facts);
+        let covered: BTreeSet<&str> = facts.items.iter().filter(|item| {
+            let rec = &state.items[&item.id];
+            let hint = &rec.hint;
+            let only = !(hint.money || hint.rights || hint.rules || hint.deletes || hint.new_feature || hint.changes_decision || hint.large);
+            let last = facts.file.more.roles.get(&item.kind).cloned().or_else(|| facts.file.base.stages.iter().rfind(|s| s.checks.is_none() && !facts.file.more.roles.values().any(|r| *r == s.id)).map(|s| s.id.clone())).unwrap_or_default();
+            // (A step before the last stage has no check before it has a pull request.)
+            only && (item.lane.is_none() || matches!(item.lane, Some(Lane::Do | Lane::Show))) && rec.ran.is_none() && rec.yes.is_none() && (rec.stage == last || rec.thing.known()) && hint.action == Some(merge()) && super::standing::covers(&facts.standing, &merge(), &last, &self.s.clock).is_some()
+        }).map(|item| item.id.as_str()).collect();
+        let passed = |id: &str| facts.passed.iter().any(|(of, check)| of == id && check == "tests");
+        for (id, wait) in waits(state, facts, &self.s.clock) {
+            if wait.words().starts_with("it waits for the check") {
+                assert!(!passed(&id), "{id} waits for a check that passed");
+                self.late.entry(id).or_insert(state.active_ms);
+            }
+        }
+        for action in actions {
+            let Action::Apply(super::state::Effect { key, what: What::Ask(new) }) = action else { continue };
+            if before.outbox.iter().any(|e| e.key == *key) || !key.starts_with("ask:start:") || !covered.contains(new.todo.as_str()) {
+                continue;
+            }
+            let hour = self.late.get(&new.todo).is_some_and(|since| state.active_ms.saturating_sub(*since) + MIN >= 60 * MIN);
+            assert!(hour || matches!(facts.checks.get(&new.todo), Some(CheckIs::Failed(_))), "{key} did not wait for its late check: {}", new.reason);
+            assert!(new.reason.contains("\"tests\""), "{key} does not name its check: {}", new.reason);
+        }
+        for (key, asked) in state.asked.iter().filter(|(_, asked)| asked.why == super::asks::AskWhy::Start && covered.contains(asked.of.as_str())) {
+            let answered = facts.asks.keepers(key).is_some_and(|ask| !super::asks::is_open(ask));
+            assert!(answered || !passed(&asked.of), "{key} is open, and its check passed");
+        }
+        self.late.retain(|id, _| facts.items.iter().any(|item| item.id == *id));
+    }
+
     fn check_more(&self, before: &KeeperState, actions: &[Action]) {
         let (state, facts) = (&self.s.state, &self.s.facts);
         for action in actions {
@@ -797,6 +858,10 @@ impl World {
         let engine = Engine::Paused { by: "you".into(), why: String::new(), since_ms: 0 };
         let mut state = KeeperState { engine, seq: old.seq, next_run: old.next_run, active_ms: old.active_ms, last_mono_ms: old.last_mono_ms, approved: true, ..KeeperState::default() };
         given.into_state(&mut state, &self.s.facts, &self.s.clock).unwrap();
+        // What the old one did not do yet, the new one decides for itself.
+        for effect in old.outbox.iter().filter(|e| !self.s.facts.done.contains(&e.key)) {
+            self.sent.remove(&effect.key);
+        }
         // The new engine asks what is still open, in place of the old one.
         self.no_step.retain(|(id, _)| old.items.get(id).is_none_or(|r| r.asked.is_none()));
         self.s.state = state;
@@ -824,6 +889,10 @@ impl World {
         self.s.facts.guards.insert("disk".into(), Some(100.0));
         for thing in ["screen", "phone"] {
             self.s.facts.resources.insert(thing.into(), super::resources::ResourceFact { outside: None, ready: Some(true) });
+        }
+        // The forge answers again.
+        for item in &mut self.s.facts.items {
+            item.thing = self.things.get(&item.id).cloned().unwrap_or_default();
         }
         // The person accepts what is shown.
         self.s.facts.items.retain(|i| !i.in_review);
@@ -898,6 +967,7 @@ impl World {
         self.decided(state, &actions, repaired);
         if self.more {
             self.check_more(&before, &actions);
+            self.check_late(&before, &actions);
         }
         let done = if !self.quiet && self.dice.chance(4) {
             // It fell over after the save: only some acts were done.
@@ -963,6 +1033,7 @@ impl World {
     /// A list that is behind the state is an older one, also for each older
     /// state that comes back later.
     fn look_at_list(&mut self) {
+        self.unsure.clear();
         self.s.facts.spent_unsure = self.list_gone > 0 || self.s.facts.spent_seq < self.s.state.spent_seq;
         if !self.s.facts.spent_unsure {
             return;
@@ -971,6 +1042,7 @@ impl World {
         let back = self.s.facts.lost_runs.iter().filter(|(id, lost)| lost.back.is_some() && !self.s.state.runs.contains_key(*id)).filter_map(|(_, lost)| lost.item.as_ref());
         let works: BTreeSet<&String> = self.s.state.runs.values().filter(|run| run.active()).filter_map(|run| run.item.as_ref()).chain(back).collect();
         let unsure: BTreeSet<String> = self.s.facts.items.iter().map(|item| item.id.clone()).filter(|id| self.s.state.items.contains_key(id) && !works.contains(id)).collect();
+        self.unsure = self.yes.iter().filter(|(of, _)| unsure.contains(of)).cloned().collect();
         self.yes.retain(|(of, _)| !unsure.contains(of));
         // The question whether they run is another one now.
         self.asked_about.retain(|(of, _)| !unsure.contains(of));
@@ -989,6 +1061,10 @@ impl World {
             self.s.facts.runs.insert(id, if was.is_none() { RunFact::Void } else if self.own.chance(50) { RunFact::Dead } else { RunFact::Result(Outcome::Good, Some(good()), vec![]) });
         }
         let first = older.next_run;
+        // The older state hears that answer now. (When the list still does not
+        // say it, the yes ends again.)
+        self.yes.append(&mut self.unsure);
+        self.late.retain(|_, since| *since <= older.active_ms);
         // The active time since then is lost, too: a live time ends later.
         (self.live.active_ms, self.live.until, self.live.last) = (older.active_ms, older.live.as_ref().map(|live| live.until_active), Some(older.live_last.clone()).filter(|id| !id.is_empty()));
         // The folder of a run and the list of the starts are whole, or not.
@@ -1236,6 +1312,9 @@ impl World {
                 continue;
             }
             let yes = (item.id.clone(), what_it_is(hint, &item.text_hash, self.read.get(&item.id)));
+            // "Cannot read" is not "as it was": it does not act on what it knew.
+            let known = &state.items[&item.id];
+            assert!(item.thing.known() || run.spends.is_empty() || !(known.thing.known() || known.yes_thing.known()), "{id} acts for {}, and nobody can read its pull request", item.id);
             if self.yes.contains(&yes) {
                 if run.role == Role::Maker && run.standing.is_none() {
                     let old = self.used.insert((yes.0.clone(), yes.1.clone()), (*id).clone());
@@ -1246,10 +1325,17 @@ impl World {
                 self.used_up.remove(&item.id);
                 continue;
             }
-            // (With a standing approval it is a new use, and the run is told to
-            // look first what is done already.)
-            let told = run.standing.is_some()
-                && match &run.again {
+            // README, "One yes, at most one start": "With a standing approval it
+            // does not ask: the next run is another use, and it is told to look
+            // first if the work is done." (Also in a stage before the one that
+            // acts.) That is for a run that the state knows, with its end. "When
+            // files are lost, a person is asked" (the design, section 9): so not
+            // for one that the state lost.
+            let was = before.items.get(&item.id);
+            let knows = was.and_then(|rec| rec.ran.as_ref().filter(|_| !rec.ran_said.is_empty())).is_some_and(|ran| !facts.spent_unsure && !facts.lost_runs.iter().any(|(lost, of)| of.item.as_ref().is_none_or(|of| *of == item.id) && !before.runs.contains_key(lost) && KeeperState::run_number(lost) > KeeperState::run_number(ran)));
+            // (Or a run after that one was told already, and did not say it.)
+            let knows = knows || self.told.iter().any(|old| state.runs.get(old).is_some_and(|old| old.item == run.item));
+            let told = knows && match &run.again {
                     Some(Again::Interrupted(why) | Again::Failed(why) | Again::Partial(why) | Again::CheckFailed(why)) => why.contains("second time"),
                     Some(Again::Flagged(flags)) => flags.iter().any(|flag| flag.contains("second time")),
                     _ => false,
@@ -1298,6 +1384,8 @@ impl World {
         let sample = before.budgets.get("claude").and_then(|b| b.samples.last()).filter(|s| s.used >= 0.95 && s.at_ms <= self.s.clock.wall_ms && s.resets_ms.is_some_and(|r| r > self.s.clock.wall_ms));
         for (id, run) in &new {
             let owner = run.item.as_ref().and_then(|i| facts.items.iter().find(|x| x.id == *i)).is_none_or(|i| i.owner || matches!(i.class, ItemClass::Care | ItemClass::Live) || helps.contains_key(&i.id));
+            // (The programs of a check use nothing of it.)
+            let owner = owner || run.agent.is_empty();
             assert!(sample.is_none() || owner || facts.meters.contains_key("claude"), "{id} takes from the reserve");
         }
         // No loop keeps a thing for itself while a step waits only for things.
@@ -1321,6 +1409,8 @@ impl World {
         // one that the person's work needs: it has the place of that work, now
         // or, after a repair, in the next look.)
         let has = facts.items.iter().any(|i| i.class == ItemClass::Goal && (state.items[&i.id].settings.exempt || helps.contains_key(&i.id) && matches!(wait_of.get(i.id.as_str()), Some(Waits::Ready | Waits::Running))));
+        // (The programs of a check need no budget.)
+        let has = has || facts.items.iter().any(|i| i.class == ItemClass::Goal && wait_of.get(i.id.as_str()) == Some(&&Waits::Ready) && file.stage(&state.items[&i.id].stage).is_some_and(|s| s.agent.is_empty()));
         assert!(kept.is_none() || !slow || using == 0 || has, "a place stays empty for a goal without a budget: {kept:?}\nusing {using}, {:?}", facts.items.iter().filter(|i| i.class == ItemClass::Goal && i.level == Level::Step).map(|i| (&i.id, i.owner, &state.items[&i.id].stage, state.items[&i.id].settings.exempt, wait_of.get(i.id.as_str()))).collect::<Vec<_>>());
         for (id, run) in &new {
             assert!(run.agent.is_empty() || file.base.agents.contains_key(&run.agent), "{id} starts an agent that is not approved");
@@ -1475,6 +1565,10 @@ impl World {
             let Action::Apply(effect) = action else { continue };
             if self.sent.contains_key(&effect.key) {
                 continue;
+            }
+            if let What::Steps { steps, .. } = &effect.what {
+                // There is more to do than what the person accepted.
+                self.both.retain(|(_, request, _)| !steps.iter().any(|step| step.parent == *request));
             }
             // A step of an open request does not ask because a word is missing.
             let step = match &effect.what {

@@ -156,6 +156,7 @@ impl<'a> Core<'a> {
         self.unsaid_places();
         self.lost_runs();
         self.things();
+        self.checks_passed();
         self.storm();
         for (id, why) in &self.f.helpers {
             self.alert(&format!("helper:{id}"), AlertKind::Wrong, why.clone());
@@ -238,6 +239,12 @@ impl<'a> Core<'a> {
     /// after that their parent waits for the person, who hears what is missing.
     fn refused_steps(&mut self, key: &str, what: What, why: &str) {
         let What::Steps { steps, .. } = &what else { return };
+        // Nobody wants work for what was closed since then, but its clean-up.
+        if !key.starts_with(super::live::CLEAN_UP) && steps.iter().all(|step| !step.parent.is_empty() && self.item(&step.parent).is_none()) {
+            let start = format!("{key}#");
+            self.s.steps.retain(|made, _| !made.starts_with(&start));
+            return;
+        }
         let next = (!key.contains(AGAIN)).then(|| self.second_key(key).unwrap_or_else(|| format!("{key}{AGAIN}{}", self.s.seq)));
         for (n, step) in steps.iter().enumerate() {
             let made = format!("{key}#{}", n + 1);
@@ -1301,7 +1308,7 @@ pub(super) fn next_stage(facts: &Facts, item: &WorkItem, stage: &str) -> Option<
 pub(super) fn new_stage(rec: &mut ItemRec) {
     (rec.tries, rec.partial, rec.partial_all, rec.interrupted, rec.limits) = (0, 0, 0, 0, 0);
     (rec.replanned, rec.crashed_resume) = (false, false);
-    (rec.session, rec.last, rec.logged, rec.deferred, rec.unclear) = (None, None, None, None, None);
+    (rec.session, rec.last, rec.logged, rec.deferred, rec.unclear, rec.check_since) = (None, None, None, None, None, None);
 }
 
 /// Finished work begins again.
