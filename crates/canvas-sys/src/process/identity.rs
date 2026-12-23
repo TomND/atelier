@@ -19,6 +19,37 @@ pub fn identity(pid: u32) -> Option<String> {
     }
 }
 
+/// How much later the process with the identity `later` started than the one
+/// with `earlier`, in ms; negative: it started before it. `None`: nobody can
+/// say it (another boot, or no identity). Both are of one clock, which is never
+/// compared with the wall time: on Linux the ticks of one boot (usually 10 ms),
+/// so two starts in one tick are equal, and setting the clock changes nothing.
+/// Windows and macOS stamp a process with the wall time of its start: there a
+/// clock that is set back between two starts gives them the wrong order.
+pub fn start_gap_ms(earlier: &str, later: &str) -> Option<i64> {
+    let number = |text: &str| text.parse::<i64>().ok();
+    match (earlier.split_once(':'), later.split_once(':')) {
+        #[cfg(target_os = "linux")]
+        (Some((boot, a)), Some((same, b))) if boot == same && !boot.is_empty() => Some(number(b)?.checked_sub(number(a)?)?.saturating_mul(1_000) / super::os::ticks_per_second() as i64),
+        #[cfg(not(target_os = "linux"))]
+        (None, None) => number(later)?.checked_sub(number(earlier)?),
+        _ => None,
+    }
+}
+
+/// This moment, as the identity of a process that starts now has it: for
+/// [`start_gap_ms`], and nothing else.
+pub fn clock() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        super::os::boot_and_now()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|now| now.as_millis().to_string())
+    }
+}
+
 /// Whether `pid` still is the process that had `identity`.
 pub fn is(pid: u32, identity: &str) -> bool {
     !identity.is_empty() && self::identity(pid).as_deref() == Some(identity)
@@ -175,6 +206,25 @@ mod tests {
         let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
         let field = stat.rsplit_once(')').unwrap().1.split_whitespace().nth(19).unwrap().to_owned();
         assert_eq!(ticks, field);
+    }
+
+    #[test]
+    fn starts_are_compared_on_their_own_clock() {
+        let mine = identity(std::process::id()).unwrap();
+        let mut child = child("rest");
+        let theirs = identity(child.id()).unwrap();
+        let _ = (child.kill(), child.wait());
+        let now = clock().unwrap();
+        assert!(start_gap_ms(&mine, &theirs).is_some_and(|gap| gap >= 0) && start_gap_ms(&theirs, &mine).is_some_and(|gap| gap <= 0), "{mine} {theirs}");
+        // One tick, and on Linux the time since the start is cut to a tick too.
+        assert!(start_gap_ms(&theirs, &now).is_some_and(|gap| (-20..60_000).contains(&gap)), "{theirs} {now}");
+        for (a, b) in [("", ""), (mine.as_str(), ""), ("x", mine.as_str()), ("another-boot:5", mine.as_str())] {
+            assert_eq!(start_gap_ms(a, b), None, "{a} {b}");
+        }
+        #[cfg(target_os = "linux")]
+        assert_eq!((start_gap_ms("b:100", "b:350").map(|gap| gap * super::super::os::ticks_per_second() as i64), start_gap_ms("a:1", "b:2"), start_gap_ms("1", "2")), (Some(250_000), None, None));
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!((start_gap_ms("100", "350"), start_gap_ms("350", "100")), (Some(250), Some(-250)));
     }
 
     #[test]

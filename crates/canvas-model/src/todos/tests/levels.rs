@@ -62,6 +62,67 @@ fn asked() -> RequestedBy {
 }
 
 #[test]
+fn a_step_names_a_stage_that_its_factory_has() {
+    let mut book = book();
+    let factory = |group: &str, stages: &[&str], unread: Option<&str>| FactoryStages { group: group.into(), name: "Paint app".into(), stages: stages.iter().map(|s| (*s).to_owned()).collect(), roles: [("bug".to_owned(), "build".to_owned())].into(), unread: unread.map(str::to_owned) };
+    let goal = add(&mut book, at(Level::Goal, "Goal", None), &you()).unwrap().created.unwrap();
+    let board = book.todo(&goal).unwrap().board.clone();
+    book.boards.iter_mut().find(|b| b.id == board).unwrap().canvas_groups = vec!["g1".into()];
+    let step = |stage: &str, kind: TodoType, level: Level| NewTodo { stage: Some(stage.into()), kind, ..at(level, "Step", (level == Level::Step).then_some(goal.as_str())) };
+    let with = |factories: Vec<FactoryStages>| Ctx { facts: Facts { factories, ..Default::default() }, ..ctx() };
+    let mut run = |new: NewTodo, factories: Vec<FactoryStages>| book.apply(TodoOp::Add(Box::new(new)), &agent("s1"), &with(factories)).map(|a| a.created.unwrap());
+    let good = || vec![factory("g1", &["build", "polish"], None)];
+    let id = run(step("Polish", TodoType::Feature, Level::Step), good()).unwrap();
+    let no = |answer: Result<String, String>, part: &str| assert!(answer.as_ref().is_err_and(|why| why.contains(part)), "{part}: {answer:?}");
+    no(run(step("ghost", TodoType::Feature, Level::Step), good()), "no stage \"ghost\" for work (\"Paint app\" has build, polish)");
+    no(run(step("polish", TodoType::Bug, Level::Step), good()), "only at the stage build");
+    no(run(step("polish", TodoType::Feature, Level::Goal), good()), "only a step has a stage");
+    no(run(step("polish", TodoType::Feature, Level::Step), vec![factory("g2", &["polish"], None)]), "no factory works on this board");
+    no(run(step("polish", TodoType::Feature, Level::Step), vec![factory("g1", &[], Some("it has an error"))]), "it has an error");
+    no(run(step("polish", TodoType::Feature, Level::Step), vec![FactoryStages { unread: Some("the list cannot be read".into()), ..Default::default() }]), "nobody can say");
+    assert_eq!(book.todo(&id).unwrap().stage.as_deref(), Some("polish"), "as the file writes it");
+    let mut change = |stage: &str| book.apply(TodoOp::Update(Box::new(TodoUpdate { id: id.clone(), stage: Some(stage.into()), ..Default::default() })), &agent("s1"), &with(good())).map(|_| book.todo(&id).unwrap().stage.clone());
+    assert!(change("ghost").is_err());
+    assert_eq!((change("build").unwrap().as_deref(), change("none").unwrap()), (Some("build"), None));
+}
+
+#[test]
+fn only_a_source_says_which_account_wrote_it() {
+    let mut book = book();
+    let new = || NewTodo { requested_by: Some(RequestedBy { account: "81726354".into(), ..asked() }), ..at(Level::Request, "Blue", None) };
+    for actor in [you(), agent("s1"), bot()] {
+        assert!(add(&mut book, new(), &actor).unwrap_err().contains("which account"), "{actor:?}");
+    }
+    let id = book.apply(TodoOp::Add(Box::new(new())), &bot(), &Ctx { via: Via::Service, ..ctx() }).unwrap().created.unwrap();
+    assert_eq!(book.todo(&id).unwrap().requested_by.as_ref().unwrap().account, "81726354");
+    for name in ["Ana Silva", "", "*", "ana\u{430}", "a\nb"] {
+        assert_eq!(account_id(name), None, "{name:?}");
+    }
+}
+
+#[test]
+fn a_rule_accepts_only_a_message_of_a_known_account_and_no_person_did_it() {
+    let mut book = book();
+    let service = Ctx { via: Via::Service, ..ctx() };
+    let message = |account: &str| NewTodo { propose: true, requested_by: Some(RequestedBy { account: account.into(), by_rule: true, ..asked() }), ..at(Level::Request, "Blue", None) };
+    let mut take = |account: &str| book.apply(TodoOp::Add(Box::new(message(account))), &bot(), &service).unwrap().created.unwrap();
+    let (mine, twice, nobody) = (take("42"), take("42"), take(""));
+    assert!(!book.todo(&mine).unwrap().requested_by.as_ref().unwrap().by_rule, "whoever adds it cannot say so");
+    assert!(book.accept_by_rule(&nobody, &[], &bot(), 9).unwrap_err().contains("which account"));
+    let before = book.rev;
+    assert!(book.accept_by_rule(&mine, &["DEC-999".into()], &bot(), 9).is_err());
+    assert_eq!((book.rev, status(&book, &mine)), (before, Status::Proposed), "all or nothing");
+    let done = book.accept_by_rule(&mine, std::slice::from_ref(&twice), &bot(), 9).unwrap();
+    let todo = book.todo(&mine).unwrap();
+    assert_eq!((todo.status, todo.rev, todo.updated_ms), (Status::Backlog, book.rev, 9));
+    assert!(todo.requested_by.as_ref().unwrap().by_rule && !todo.live);
+    assert!(todo.log.iter().any(|l| l.text.starts_with("accepted by the rule of the factory file")) && todo.log.iter().all(|l| !l.by.is_person()), "{:?}", todo.log);
+    assert_eq!((status(&book, &twice), book.todo(&twice).unwrap().resolution), (Status::Canceled, Some(Resolution::Duplicate)));
+    assert_eq!(done.events.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>().first(), Some(&"todo.accepted"));
+    assert!(book.accept_by_rule(&mine, &[], &bot(), 9).is_err(), "once");
+}
+
+#[test]
 fn nobody_but_a_person_adds_goals_and_requests() {
     for actor in [agent("s1"), bot()] {
         let mut book = book();

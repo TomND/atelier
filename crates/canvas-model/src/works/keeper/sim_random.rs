@@ -122,6 +122,9 @@ struct World {
     later: BTreeMap<String, (u64, u64)>,
     /// (step, request, text of the request): a yes that was for both.
     both: BTreeSet<(String, String, String)>,
+    /// Many requests are messages of the owner's account. Only in worlds of
+    /// their own: the others stay as they were.
+    chats: bool,
 }
 
 /// Everything about a step that a yes is for.
@@ -199,11 +202,24 @@ fn world(seed: u64) -> World {
     let hostile = dice.chance(40);
     let away = if hostile { 400 } else { 0 };
     let full = s.facts.file.clone();
-    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new() }
+    World { s, seed, questions: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), chats: false }
 }
 
 impl World {
     fn new_item(&mut self) {
+        self.new_thing();
+        let id = format!("I{}", self.items);
+        // Dice of its own, so that the other events of this world stay.
+        let mut own = Dice((self.seed << 20 ^ u64::from(self.items)).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        if self.chats && self.s.item(&id).class == ItemClass::Request && own.chance(70) {
+            let item = self.s.item(&id);
+            // Accepted by the rule of the file, or by a person.
+            (item.owner, item.outside, item.by_message) = (true, true, own.chance(50));
+            self.s.state.items.entry(id).or_default().hint.new_feature = true;
+        }
+    }
+
+    fn new_thing(&mut self) {
         self.items += 1;
         let id = format!("I{}", self.items);
         let class = [ItemClass::Goal, ItemClass::Goal, ItemClass::Request, ItemClass::Finding, ItemClass::Finding, ItemClass::RoundNote, ItemClass::Care, ItemClass::Live][self.dice.below(8) as usize];
@@ -919,9 +935,11 @@ impl World {
         let using = active.iter().filter(|(_, r)| r.program == "claude" && !r.care && !matches!(r.role, Role::Probe | Role::Planner)).count();
         let slow = state.budgets.get("claude").is_some_and(|b| b.mode(&file.base.budget, &self.s.clock) == BudgetMode::Slow);
         let kept = list.iter().find(|(_, w)| *w == Waits::PlaceForGoals);
-        // (A step that a person took out of the slow mode has a budget.)
-        let exempt = facts.items.iter().any(|i| i.class == ItemClass::Goal && state.items[&i.id].settings.exempt);
-        assert!(kept.is_none() || !slow || using == 0 || exempt, "a place stays empty for a goal without a budget: {kept:?}\nusing {using}, {:?}", facts.items.iter().filter(|i| i.class == ItemClass::Goal && i.level == Level::Step).map(|i| (&i.id, i.owner, &state.items[&i.id].stage, state.items[&i.id].settings.exempt, wait_of.get(i.id.as_str()))).collect::<Vec<_>>());
+        // (A step that a person took out of the slow mode has a budget. So has
+        // one that the person's work needs: it has the place of that work, now
+        // or, after a repair, in the next look.)
+        let has = facts.items.iter().any(|i| i.class == ItemClass::Goal && (state.items[&i.id].settings.exempt || helps.contains_key(&i.id) && matches!(wait_of.get(i.id.as_str()), Some(Waits::Ready | Waits::Running))));
+        assert!(kept.is_none() || !slow || using == 0 || has, "a place stays empty for a goal without a budget: {kept:?}\nusing {using}, {:?}", facts.items.iter().filter(|i| i.class == ItemClass::Goal && i.level == Level::Step).map(|i| (&i.id, i.owner, &state.items[&i.id].stage, state.items[&i.id].settings.exempt, wait_of.get(i.id.as_str()))).collect::<Vec<_>>());
         for (id, run) in &new {
             assert!(run.agent.is_empty() || file.base.agents.contains_key(&run.agent), "{id} starts an agent that is not approved");
         }
@@ -1001,6 +1019,9 @@ impl World {
                 && let (Some(old), Some(new)) = (before.items.get(item), state.items.get(item))
                 && old.stage == run.stage
                 && old.finished.is_none()
+                // Its work was done before: it put off only the words, and
+                // nobody waits for them.
+                && !matches!(run.again, Some(super::talk::Again::Unclear(_)))
             {
                 assert!(new.tries <= old.tries, "{item} was put off, and that is a try");
                 if let Some(until) = report.until_ms.filter(|_| new.asked.is_none()) {
@@ -1053,8 +1074,11 @@ impl World {
             }
             match &effect.what {
                 What::Ask(new) if effect.key.starts_with("ask:start:") || effect.key.starts_with("ask:finished:") => {
+                    let feature = effect.key.starts_with("ask:start:") && new.reason.contains("it is a new feature");
+                    assert!(!feature || item_of(&new.todo).is_none_or(|i| !i.owner || i.by_message), "the owner asked for {} already: {}", new.todo, new.reason);
                     let Some(what) = what_of(&new.todo) else { continue };
-                    assert!(effect.key.starts_with("ask:start:") || !self.covered.contains(&what), "an approval covers it, and the person is asked: {what:?}: {}", new.reason);
+                    // (An approval of the action does not judge a new feature.)
+                    assert!(effect.key.starts_with("ask:start:") || new.reason.contains("it is a new feature") || !self.covered.contains(&what), "an approval covers it, and the person is asked: {what:?}: {}", new.reason);
                     // What the check says is not in the step's own hint: a new
                     // question names it, and that one comes once too.
                     let since = new.reason.split_once("new since your yes to the start: ").map(|(_, words)| words.to_owned()).unwrap_or_default();
@@ -1112,6 +1136,9 @@ impl World {
     }
 }
 
+/// So many questions in one day are too many in any of these worlds.
+const MOST_QUESTIONS: usize = 45;
+
 /// The most questions in one day, and how many in all: with the lists, and
 /// one by one.
 fn noise(questions: &[(u64, String, bool)]) -> [usize; 4] {
@@ -1121,8 +1148,9 @@ fn noise(questions: &[(u64, String, bool)]) -> [usize; 4] {
 }
 
 /// Runs, the length of the quiet end, the questions, and the hours in all.
-fn play(seed: u64, ticks: u32) -> (u32, u32, [usize; 4], u64) {
+fn play(seed: u64, ticks: u32, chats: bool) -> (u32, u32, [usize; 4], u64) {
     let mut w = world(seed);
+    w.chats = chats;
     for _ in 0..6 {
         w.new_item();
     }
@@ -1153,7 +1181,11 @@ fn play(seed: u64, ticks: u32) -> (u32, u32, [usize; 4], u64) {
     // The reason can be with something that is not the owner's: show all.
     assert!(open.is_empty(), "these wait for ever (seed {seed}): {}\nall: {:?}\nthe Planner: {:?}\nbudgets: {:?}\nruns: {:?}", open.join(", "), waits(&w.s.state, &w.s.facts, &w.s.clock), w.s.state.planner, w.s.state.budgets, w.s.state.runs.iter().filter(|(_, r)| r.active()).collect::<Vec<_>>());
 
-    (w.starts, last, noise(&w.questions), w.s.clock.wall_ms.saturating_sub(super::sim::NOW) / HOUR)
+    // These worlds are full of failures, limits and merges, and still: the
+    // worst of 4,800 had 42 in one day.
+    let asked = noise(&w.questions);
+    assert!(asked[0] <= MOST_QUESTIONS, "{} questions in one day: {:?}", asked[0], w.questions);
+    (w.starts, last, asked, w.s.clock.wall_ms.saturating_sub(super::sim::NOW) / HOUR)
 }
 
 /// Seeds that broke a rule once, and what it was. A change of the dice changes
@@ -1174,7 +1206,7 @@ const FOUND: [(u64, &str); 12] = [
 ];
 
 /// The worlds of one of four parts, so that they run beside each other.
-fn worlds(part: u64) {
+fn worlds(part: u64, chats: bool) {
     let seeds: u64 = std::env::var("KEEPER_SEEDS").ok().and_then(|n| n.parse().ok()).unwrap_or(8).max(4);
     let (mut count, mut starts, mut longest, mut broken) = (0, 0, 0, BTreeMap::<String, Vec<u64>>::new());
     let (mut days, mut asked, mut hours) = (Vec::new(), [0; 2], 0);
@@ -1186,7 +1218,7 @@ fn worlds(part: u64) {
     let all: BTreeSet<u64> = one.map_or(from..=from + seeds - 1, |one| one..=one).chain(found).collect();
     for seed in all.into_iter().filter(|s| s % 4 == part) {
         count += 1;
-        match std::panic::catch_unwind(|| play(seed, 300)) {
+        match std::panic::catch_unwind(|| play(seed, 300, chats)) {
             Ok((some, last, [most, all, most_alone, every], time)) => {
                 starts += some;
                 days.push((most, most_alone, seed));
@@ -1210,20 +1242,27 @@ fn worlds(part: u64) {
 
 #[test]
 fn the_rules_hold_when_everything_goes_wrong_1() {
-    worlds(1);
+    worlds(1, false);
 }
 
 #[test]
 fn the_rules_hold_when_everything_goes_wrong_2() {
-    worlds(2);
+    worlds(2, false);
 }
 
 #[test]
 fn the_rules_hold_when_everything_goes_wrong_3() {
-    worlds(3);
+    worlds(3, false);
 }
 
 #[test]
 fn the_rules_hold_when_everything_goes_wrong_4() {
-    worlds(0);
+    worlds(0, false);
+}
+
+/// Requests that came as messages: a feature that the owner asked for is not
+/// asked again, and all else asks and holds as in the other worlds.
+#[test]
+fn the_rules_hold_with_messages_of_the_owner() {
+    std::thread::scope(|all| (0..4).for_each(|part| drop(all.spawn(move || worlds(part, true)))));
 }

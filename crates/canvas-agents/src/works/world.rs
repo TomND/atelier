@@ -17,6 +17,7 @@ use canvas_model::works::keeper::lanes::Seen;
 use canvas_model::works::keeper::resources::ResourceFact;
 use canvas_model::works::keeper::spec::{AlertKind, EngineFile, MAX_STARTS, Program, Watch};
 use canvas_model::works::keeper::standing::{self, LogLine, Standing, StandingAction};
+use canvas_model::works::keeper::queue::NeedState;
 use canvas_model::works::keeper::state::{Act, Effect, Facts, KeeperState, Role, RunFact, RunRec, Stop, What};
 use canvas_model::works::keeper::trust::{Approval, effective, files_to_hash, fingerprint, parts};
 use canvas_model::works::keeper::watched::{self, FileAct};
@@ -377,7 +378,13 @@ impl World {
         *lock(&self.file) = now.file.clone();
         *lock(&self.different) = self.to_offer(approval.as_ref(), now.difference);
         let todos = self.outside.book()?;
-        let mut items = book::items(&todos, &self.reg.group, clock.wall_ms);
+        let mut items = book::items(&todos, &self.reg.group, clock.wall_ms, &now.file.more.owners, &now.file.more.at_once);
+        for item in &mut items {
+            // Not in another place: whoever named the stage said that it needs it.
+            if let Some(stage) = item.stage.as_ref().filter(|stage| now.file.work_stage(stage).is_none()) {
+                item.needs.push((format!("the stage {stage}, which {FILE} does not have"), NeedState::Open));
+            }
+        }
         self.measure(state, &now.file);
         let seen = {
             let mut looks = lock(&self.looks);
@@ -870,6 +877,62 @@ impl World {
     }
 }
 
+/// How the file of a factory stands to its approval, now.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct FileApproval {
+    /// `approved`, `changed` (after the approval), `error` (it cannot be used
+    /// now), `never` (approved) or `unknown` (the approval cannot be read).
+    pub state: &'static str,
+    /// The last change of the file, or of a program that it names, for the
+    /// states `changed`, `error` and `never`; `None`: nobody can say when.
+    pub changed_ms: Option<u64>,
+    /// When the version that counts was approved; `None`: none counts.
+    pub approved_ms: Option<u64>,
+    why: String,
+}
+
+impl FileApproval {
+    /// A line for people; `None`: all is well.
+    pub fn words(&self, clock: &Clock) -> Option<String> {
+        let at = |ms: Option<u64>| ms.map(|ms| format!(" (since {})", super::input::time(ms, clock))).unwrap_or_default();
+        let counts = match self.approved_ms {
+            Some(ms) => format!("The version approved on {} still counts", super::input::time(ms, clock)),
+            None => "No version counts, so nothing of it runs".into(),
+        };
+        match self.state {
+            "approved" => None,
+            "changed" => Some(format!("{FILE} changed after its approval{}. {counts}: a person approves the change on the Factory page.", at(self.changed_ms))),
+            "error" => Some(format!("{FILE} cannot be used now{}: {}. {counts}.", at(self.changed_ms), self.why.trim_end_matches('.'))),
+            "never" => Some(format!("Nobody approved {FILE}{}. {counts}: a person approves it on the Factory page.", at(self.changed_ms))),
+            _ => Some(format!("Nobody can say whether {FILE} is approved: {}.", self.why.trim_end_matches('.'))),
+        }
+    }
+}
+
+/// Looks at the files themselves, so it does not wait for the next look of the engine.
+pub(super) fn approval_of(home: &Path, reg: &super::Registration) -> FileApproval {
+    let approval = match trust(&super::dir(home, &reg.key)).0.get() {
+        Ok(approval) => approval,
+        Err(why) => return FileApproval { state: "unknown", changed_ms: None, approved_ms: None, why },
+    };
+    let folder = Path::new(&reg.folder);
+    let (now, named, why) = match to_approve(folder) {
+        Ok((file, _, fingerprint)) => (Some(fingerprint), files_to_hash(&file, None), String::new()),
+        Err(why) => (None, Vec::new(), why),
+    };
+    let state = match (&approval, &now) {
+        (Some(approval), Some(now)) if approval.fingerprint == *now => "approved",
+        (Some(_), Some(_)) => "changed",
+        (_, None) => "error",
+        (None, Some(_)) => "never",
+    };
+    let since = approval.as_ref().map_or(0, |approval| approval.at_ms);
+    let modified = |path: PathBuf| std::fs::metadata(path).and_then(|meta| meta.modified()).ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|at| at.as_millis() as u64);
+    // A file that was put back with an old time does not say when it changed.
+    let changed_ms = if state == "approved" { None } else { std::iter::once(folder.join(".canvas").join(FILE)).chain(named.iter().map(|name| folder.join(name))).filter_map(modified).filter(|at| *at > since).max() };
+    FileApproval { state, changed_ms, approved_ms: approval.map(|approval| approval.at_ms), why }
+}
+
 /// The approval. An older one can give a power that a person took back, so
 /// it is none, and the person approves again.
 pub(super) fn trust(dir: &Path) -> (Store<Option<Approval>>, Option<String>) {
@@ -1124,7 +1187,7 @@ pub(super) fn is_person(by: &Actor) -> bool {
     by.kind == ActorKind::Human && by.session.is_none()
 }
 
-fn read_text(path: &Path) -> Result<String, String> {
+pub(crate) fn read_text(path: &Path) -> Result<String, String> {
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
     if meta.len() > file::MAX_BYTES as u64 {
         return Err("it is too large".into());
@@ -1338,6 +1401,38 @@ mod tests {
         drop(t.world);
         std::fs::remove_dir_all(t.temp.join("home").join("works").join("paint-app-1")).unwrap();
         assert_eq!(open(&t.temp, &t.desk).0.facts(&KeeperState::default(), &t.clock).unwrap().last_run, 7);
+    }
+
+    #[test]
+    fn a_stage_that_the_file_lost_is_a_wait_with_its_reason() {
+        let t = test("world-stage");
+        let home = t.temp.join("home");
+        let file = t.temp.join("Paint app").join(".canvas").join(FILE);
+        let named = |stage: &str| lock(&t.desk.book).todos[0].stage = Some(stage.into());
+        named("work");
+        assert_eq!(facts(&t).unwrap().items[0].stage, None, "a request has no stage");
+        lock(&t.desk.book).todos[0].level = canvas_model::todos::Level::Step;
+        let one = facts(&t).unwrap().items.remove(0);
+        assert_eq!((one.stage.as_deref(), one.needs.len()), (Some("work"), 1), "a file with no agent has no stage");
+        std::fs::write(&file, "name: Paint app\nagents: { w: { program: claude } }\nstages: [{ id: build, agent: w }, { id: look, agent: w, checks: build }]\nroles: { merge: build }\n").unwrap();
+        for (stage, waits) in [("build", 0), ("look", 1), ("ghost", 1)] {
+            named(stage);
+            let one = facts(&t).unwrap().items.remove(0);
+            assert_eq!((one.stage.as_deref(), one.needs.len()), (Some(stage), waits), "{:?}", one.needs);
+        }
+        // What the service compares a new step with.
+        assert!(crate::works::stages(&home, "c1").is_empty());
+        let reg = Registration { key: "paint-app-1".into(), folder: t.temp.join("Paint app").display().to_string(), canvas: "c1".into(), group: "g1".into(), name: "Paint app".into(), ..Registration::default() };
+        crate::works::set_connected(&home, &[reg]).unwrap();
+        let now = || crate::works::stages(&home, "c1").remove(0);
+        assert_eq!((now().group.as_str(), now().stages, now().roles.len(), now().unread), ("g1", vec!["build".to_owned()], 1, None));
+        assert!(crate::works::stages(&home, "c2").is_empty(), "another canvas");
+        std::fs::write(&file, "name: [\n").unwrap();
+        assert_eq!(now().stages, ["build"], "its last good version");
+        std::fs::remove_file(home.join("works").join("paint-app-1").join("good.yaml")).unwrap();
+        assert!(now().unread.is_some() && now().stages.is_empty());
+        std::fs::write(home.join("works").join("factories.json"), "{").unwrap();
+        assert!(crate::works::stages(&home, "c1").iter().all(|f| f.unread.is_some()) && !crate::works::stages(&home, "c1").is_empty(), "unreadable is not none");
     }
 
     #[test]

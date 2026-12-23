@@ -310,9 +310,10 @@ PULL REQUESTS (a canvas-wide PR coordinator follows them; see the canvas-prs ski
 
 SOURCES (outside boards and chats; a person connects, uses and removes them in a window)
   atelier source list [--format json]   the connected sources, their state and switches
-  atelier intake add --source NAME --id MESSAGE-ID --person NAME --link URL (--text TEXT | --stdin)
+  atelier intake add --source NAME --id MESSAGE-ID --person NAME [--account ID] [--board KEY] --link URL (--text TEXT | --stdin)
                                         a message of a chat becomes one proposal in the intake: the same
-                                        id is the same message; a person accepts or declines it
+                                        id is the same message; a person accepts or declines it. KEY: the board
+                                        (else the one of the factory whose file names the account)
 
 REVIEW FOLLOW-UPS (a canvas-wide agent messages the authors of PRs you reviewed; canvas-review-followup skill)
   atelier review handoff --pr URL --author NAME [--author-id ID] --results FILE|- [--notes FILE]
@@ -832,11 +833,11 @@ fn real_main() -> Result<()> {
             } else {
                 option("text").unwrap_or_default()
             };
-            let message = sources_cli::Message { source: option("source").unwrap_or_default(), id: option("id").unwrap_or_default(), person: option("person").unwrap_or_default(), link: option("link").unwrap_or_default(), text };
+            let message = sources_cli::Message { source: option("source").unwrap_or_default(), id: option("id").unwrap_or_default(), person: option("person").unwrap_or_default(), link: option("link").unwrap_or_default(), text, account: option("account").unwrap_or_default(), board: option("board").unwrap_or_default() };
             println!("{}", sources_cli::add(&instance.home, &message)?);
             Ok(())
         }
-        ["intake", ..] => bail!("usage: atelier intake add --source NAME --id MESSAGE-ID --person NAME --link URL (--text TEXT | --stdin)"),
+        ["intake", ..] => bail!("usage: atelier intake add --source NAME --id MESSAGE-ID --person NAME [--account ID] [--board KEY] --link URL (--text TEXT | --stdin)"),
         ["source"] | ["source", "list"] => {
             println!("{}", sources_cli::list(&instance.home, option("format").is_some_and(|f| f.eq_ignore_ascii_case("json")))?);
             Ok(())

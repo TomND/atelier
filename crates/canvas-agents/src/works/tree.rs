@@ -53,9 +53,8 @@ pub(super) fn outside(dir: &Path) -> io::Result<Vec<Proc>> {
     // <home>/works/<key>/runs/<id>
     let mut above = dir.ancestors().skip(3);
     let (Some(works), Some(home)) = (above.next(), above.next()) else { return Ok(found) };
-    if let Some(service) = super::spawn::read::<Service>(&crate::reports::dir(home).join("service.json"))?
-        && let Some(started) = process::process_start_ms(service.pid)
-        && (service.started_ms == 0 || started.abs_diff(service.started_ms) < 2_000)
+    if let Some(service) = super::spawn::read::<crate::reports::Alive>(&crate::reports::dir(home).join("service.json"))?
+        && service.runs()
         && let Some(proc) = Proc::now(service.pid, "")
     {
         found.push(proc);
@@ -74,14 +73,6 @@ pub(super) fn outside(dir: &Path) -> io::Result<Vec<Proc>> {
     }
     found.retain(|proc| proc.pid != 0 && !proc.gone());
     Ok(found)
-}
-
-/// `reports/service.json`: the running service.
-#[derive(Deserialize)]
-struct Service {
-    pid: u32,
-    #[serde(default)]
-    started_ms: u64,
 }
 
 /// What is in a folder; one that is not there has nothing.
@@ -346,13 +337,19 @@ impl Tree {
     }
 }
 
+/// The one place where the wall clock decides about a start: Windows and macOS
+/// know no other time of it. So a correction of the clock by up to this much,
+/// just after the runner started, does not leave a process of the run behind.
+/// Linux counts from the boot and needs nothing.
+const SET_BACK_MS: i64 = if cfg!(target_os = "linux") { 0 } else { 3_000 };
+
 /// What another process knows of a run: enough to end it.
 pub struct Known<'a> {
     pub runner: Proc,
     pub agent: Option<Proc>,
     pub others: Vec<Proc>,
-    /// Between these wall times (ms) the runner can have started something.
-    pub window: (u64, u64),
+    /// So long after its own start the runner can have started something (ms).
+    pub worked_ms: u64,
     pub never_stop: &'a [String],
     /// [`outside`].
     pub outside: Vec<Proc>,
@@ -379,7 +376,7 @@ pub fn end_run(known: &Known, limit: Duration, save: impl Fn(Vec<Proc>)) -> Vec<
     };
     // A process that is older than the run is not of it, whatever a file says:
     // with it, all that it started would end.
-    let others: Vec<Proc> = known.others.iter().filter(|p| p.pid > 1 && process::process_start_ms(p.pid).is_none_or(|started| started >= known.window.0)).cloned().collect();
+    let others: Vec<Proc> = known.others.iter().filter(|p| p.pid > 1 && process::start_gap_ms(&known.runner.identity, &p.identity).is_some_and(|gap| gap >= -SET_BACK_MS)).cloned().collect();
     let always: Vec<u32> = [Some(&known.runner), known.agent.as_ref()].into_iter().flatten().map(|p| p.pid).collect();
     let mut ours: Vec<u32> = always.clone();
     ours.extend(others.iter().filter(|p| !p.kept && !p.gone()).map(|p| p.pid));
@@ -444,8 +441,11 @@ pub fn end_run(known: &Known, limit: Duration, save: impl Fn(Vec<Proc>)) -> Vec<
 fn orphans(known: &Known, table: &Table) -> Vec<u32> {
     let runner = known.runner.pid;
     // Somebody else has the number now, and what started since then is theirs.
-    let theirs = known.runner.gone().then(|| process::process_start_ms(runner)).flatten();
-    let ours = |pid: u32| process::process_start_ms(pid).is_some_and(|started| (known.window.0..=known.window.1).contains(&started) && theirs.is_none_or(|since| started < since));
+    let theirs = known.runner.gone().then(|| process::identity(runner)).flatten();
+    let ours = |pid: u32| {
+        let Some(one) = process::identity(pid) else { return false };
+        process::start_gap_ms(&known.runner.identity, &one).is_some_and(|gap| (-SET_BACK_MS..=known.worked_ms as i64).contains(&gap)) && theirs.as_ref().is_none_or(|since| process::start_gap_ms(&one, since).is_some_and(|gap| gap > 0))
+    };
     #[cfg(unix)]
     {
         // No system gives the number of a session away while the session lives.

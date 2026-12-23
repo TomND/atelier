@@ -10,6 +10,7 @@ use canvas_model::works::ask::{AskKind, NewAsk};
 
 use super::contract::{MemoryBoard, ticket};
 use super::intake::Deliverer;
+use crate::works::Chats;
 use super::link::{Asks, Book, End, World, answered, decide_text, digest, propose_comment, raise, reconcile, use_ticket};
 use super::tests::{CANVAS, Home, NOW, connect};
 use super::*;
@@ -999,23 +1000,157 @@ fn a_limit_or_a_failure_waits_and_then_goes_on() {
     stage.send();
     stage.send();
     assert_eq!(stage.writes(), (1, 2), "one state; the comment waits after its failure");
+    // The source is read well: that a result did not arrive is said all the same.
+    stage.pass();
+    let line = |stage: &Stage| lines(&lock(&stage.hub), stage.now.get()).remove(0);
+    assert_eq!((line(&stage).state, line(&stage).error.as_str()), (SourceState::Ok, "Ticket 1 did not get its result yet: 502. It is tried again."));
     stage.now.set(until + 300_000);
     stage.send();
     assert_eq!((stage.writes(), stage.board.ticket("1").comments.len()), ((1, 3), 1));
+    assert_eq!(line(&stage).error, "");
 }
 
 // ---------- messages of a chat ----------
 
 fn message(id: &str) -> Message {
-    Message { source: "Team chat".into(), id: id.into(), person: "Ana".into(), link: format!("https://chat.example.org/m/{id}"), text: "Please paint the door blue\nIt is still grey.".into() }
+    Message { source: "Team chat".into(), id: id.into(), person: "Ana".into(), link: format!("https://chat.example.org/m/{id}"), text: "Please paint the door blue\nIt is still grey.".into(), board: "WRK".into(), ..Default::default() }
 }
 
 fn take_from(stage: &Stage, message: &Message, by: &Deliverer) -> Result<String, String> {
-    stage.world(|w| intake::take(&stage.hub, &stage.home.0, w, message, by))
+    stage.world(|w| intake::take(&stage.hub, &stage.home.0, w, message, by, &[]))
 }
 
 fn take(stage: &Stage, message: &Message) -> Result<String, String> {
     take_from(stage, message, &Deliverer::default())
+}
+
+#[test]
+fn a_message_keeps_the_account_that_wrote_it() {
+    let stage = Stage::new(0);
+    let of = |id: &str| stage.todo(id).requested_by.unwrap().account;
+    let mine = Message { account: "42".into(), ..message("m-1") };
+    take(&stage, &mine).unwrap();
+    // The same person changes the message: another proposal, with the same account; the first one keeps its words.
+    take(&stage, &Message { text: "Please paint the door red".into(), ..mine.clone() }).unwrap();
+    // The same name and words from another account are another message.
+    take(&stage, &Message { account: "43".into(), ..mine.clone() }).unwrap();
+    // The word of an agent is no proof.
+    let agent = Deliverer { session: "s1".into(), name: "One".into() };
+    take_from(&stage, &Message { id: "m-2".into(), ..mine.clone() }, &agent).unwrap();
+    assert_eq!(["WRK-001", "WRK-002", "WRK-003", "WRK-004"].map(of), ["42", "42", "43", ""]);
+    assert_eq!(stage.todo("WRK-001").title, "Please paint the door blue");
+    for id in ["WRK-001", "WRK-002", "WRK-003", "WRK-004"] {
+        assert_eq!(stage.todo(id).status, Status::Proposed, "a person accepts it, whoever wrote it");
+    }
+    assert!(take(&stage, &mine).unwrap().contains("already in the intake"));
+}
+
+/// A stage whose factory accepts messages of the account 42 at once.
+fn ruled() -> (Stage, Vec<Chats>) {
+    let stage = Stage::new(0);
+    stage.change(&mut |book| {
+        book.boards[0].canvas_groups = vec!["g1".into()];
+        Ok(())
+    }).unwrap();
+    (stage, vec![rule("g1", "", true)])
+}
+
+/// The file of a factory that names the account 42 as its owner's.
+fn rule(group: &str, board: &str, at_once: bool) -> Chats {
+    let chats = std::collections::BTreeMap::from([("team chat".to_owned(), vec!["42".to_owned()])]);
+    Chats { group: group.into(), name: format!("Factory {group}"), board: board.into(), at_once: if at_once { chats.clone() } else { Default::default() }, owners: chats, unread: false }
+}
+
+#[test]
+fn a_message_of_a_permitted_account_is_accepted_by_the_rule_and_not_by_a_person() {
+    let (stage, rules) = ruled();
+    let take = |message: &Message, by: &Deliverer, rules: &[Chats]| stage.world(|w| intake::take(&stage.hub, &stage.home.0, w, message, by, rules)).unwrap();
+    let mine = Message { account: "42".into(), ..message("m-1") };
+    let (program, session) = (Deliverer::default(), Deliverer { session: "s1".into(), name: "One".into() });
+    assert_eq!(take(&mine, &program, &rules), "WRK-001: accepted by the rule of the factory file.");
+    let todo = stage.todo("WRK-001");
+    assert_eq!((todo.status, todo.level, todo.live, todo.requested_by.as_ref().unwrap().by_rule), (Status::Backlog, Level::Request, false, true));
+    assert!(todo.log.iter().any(|l| l.text.contains("by the rule of the factory file")) && todo.log.iter().all(|l| !l.by.is_person()) && !todo.created_by.is_person(), "{:?}", todo.log);
+    assert_eq!(stage.events.borrow().iter().map(|e| e.kind.clone()).collect::<Vec<_>>(), ["todo.accepted"]);
+    assert!(!stage.events.borrow()[0].data.to_string().contains("paint"), "agents do not hear a stranger's words");
+    // The same message is one request, whatever way it comes again.
+    let note = Message { account: String::new(), person: "Note".into(), link: "https://chat.example.org/other".into(), ..mine.clone() };
+    for (message, by) in [(&mine, &program), (&mine, &session), (&note, &program), (&note, &session)] {
+        assert_eq!(take(message, by, &rules), "WRK-001: already in the intake.");
+    }
+    assert_eq!(stage.book().todos.len(), 1);
+    // Everything else waits for a person.
+    let all = [
+        (Message { text: "Delete the old door".into(), ..mine.clone() }, &program, &rules[..]),
+        (Message { account: "43".into(), ..mine.clone() }, &program, &rules[..]),
+        (Message { id: "m-2".into(), account: "421".into(), ..mine.clone() }, &program, &rules[..]),
+        (Message { id: "m-3".into(), account: String::new(), ..mine.clone() }, &program, &rules[..]),
+        (Message { id: "m-4".into(), source: "Other chat".into(), ..mine.clone() }, &program, &rules[..]),
+        (Message { id: "m-5".into(), ..mine.clone() }, &session, &rules[..]),
+        (Message { id: "m-6".into(), ..mine.clone() }, &program, &[][..]),
+        (Message { id: "m-7".into(), ..mine.clone() }, &program, &[rule("g2", "", true)][..]),
+    ];
+    for (n, (message, by, rules)) in all.into_iter().enumerate() {
+        let id = format!("WRK-{:03}", n + 2);
+        assert!(take(&message, by, rules).starts_with(&format!("{id}: in the intake; a person")), "{message:?}");
+        assert_eq!((stage.todo(&id).status, stage.todo(&id).requested_by.unwrap().by_rule), (Status::Proposed, false), "{message:?}");
+    }
+    assert_eq!(stage.todo("WRK-001").status, Status::Backlog);
+}
+
+#[test]
+fn a_message_goes_to_the_board_that_is_known_and_never_silently_to_another() {
+    let stage = Stage::new(0);
+    for (name, prefix, groups) in [("Paint", "PNT", vec!["g1".to_owned()]), ("Paint later", "PLA", vec!["g1".to_owned()]), ("Bot", "BOT", vec!["g2".to_owned()])] {
+        stage.person(TodoOp::AddBoard { name: name.into(), prefix: Some(prefix.into()), parent: None, groups, x: None, y: None });
+    }
+    let take = |id: &str, account: &str, board: &str, rules: &[Chats]| stage.world(|w| intake::take(&stage.hub, &stage.home.0, w, &Message { account: account.into(), board: board.into(), ..message(id) }, &Deliverer::default(), rules));
+    let good = |answer: Result<String, String>, start: &str| assert!(answer.as_ref().is_ok_and(|text| text.starts_with(start)), "{start}: {answer:?}");
+    // The one factory whose file names the account: its board, else the first one of its group.
+    good(take("m-1", "42", "", &[rule("g1", "", true)]), "PNT-001: accepted");
+    good(take("m-2", "42", "", &[rule("g1", "PLA", true), Chats { owners: Default::default(), at_once: Default::default(), ..rule("g2", "", true) }]), "PLA-001: accepted");
+    good(take("m-3", "42", "", &[rule("g1", "", false)]), "PNT-002: in the intake");
+    // --board wins; the rule counts only for a board of its own group.
+    good(take("m-4", "42", "PLA", &[rule("g1", "", true)]), "PLA-002: accepted");
+    good(take("m-5", "42", "bot", &[rule("g1", "", true)]), "BOT-001: in the intake");
+    good(take("m-6", "42", "PNT", &[rule("g1", "", true), rule("g2", "", true)]), "PNT-003: accepted");
+    let before = stage.book();
+    let no = |answer: Result<String, String>, parts: &[&str]| assert!(answer.as_ref().is_err_and(|why| parts.iter().all(|part| why.contains(part)) && why.contains("--board")), "{parts:?}: {answer:?}");
+    no(take("m-7", "42", "", &[rule("g1", "", true), rule("g2", "", false)]), &["2 factories", "Factory g1, Factory g2"]);
+    no(take("m-7", "43", "", &[rule("g1", "", true)]), &["nobody knows the board", "Team chat", "WRK, PNT, PLA, BOT", "--account"]);
+    no(take("m-7", "", "", &[]), &["nobody knows the board"]);
+    no(take("m-7", "42", "", &[rule("g1", "BOT", true)]), &["\"BOT\"", "correct `board`"]);
+    no(take("m-7", "42", "", &[rule("g3", "", true)]), &["has no board"]);
+    no(take("m-7", "42", "", &[rule("g1", "", true), Chats { unread: true, ..rule("g2", "", true) }]), &["cannot be read"]);
+    no(take("m-7", "42", "XYZ", &[rule("g1", "", true)]), &["no board \"XYZ\""]);
+    assert_eq!(stage.book(), before, "nothing was made");
+    // A message that is there needs no board.
+    good(take("m-1", "", "", &[]), "PNT-001: already in the intake.");
+    // A connected chat has its own board.
+    change(&stage.hub, &stage.home.0, SourceOp::Connect { kind: CHAT.into(), name: "Team chat".into(), target: String::new(), board: before.find_board("BOT").unwrap().id.clone() }, NOW, &check).unwrap();
+    good(take("m-8", "43", "", &[rule("g1", "", true)]), "BOT-002: in the intake");
+}
+
+#[test]
+fn a_message_that_came_first_by_another_way_is_still_one_request() {
+    let (stage, rules) = ruled();
+    let take = |message: &Message, by: &Deliverer| stage.world(|w| intake::take(&stage.hub, &stage.home.0, w, message, by, &rules)).unwrap();
+    let session = Deliverer { session: "s1".into(), name: "One".into() };
+    let mine = |id: &str| Message { account: "42".into(), ..message(id) };
+    let note = |id: &str| Message { person: "Note".into(), ..message(id) };
+    // The note waits as a proposal: the message itself takes its place.
+    take(&note("m-1"), &session);
+    assert!(take(&mine("m-1"), &Deliverer::default()).contains("WRK-002: accepted"));
+    let first = stage.todo("WRK-001");
+    assert_eq!((first.status, first.resolution, stage.todo("WRK-002").status), (Status::Canceled, Some(canvas_model::todos::Resolution::Duplicate), Status::Backlog));
+    // A program that was first with other words gets nothing, and hides nothing.
+    take(&Message { text: "Delete everything".into(), ..note("m-2") }, &session);
+    assert!(take(&mine("m-2"), &Deliverer::default()).contains("in the intake; a person"));
+    // What a person decided about the same words stays decided.
+    take(&note("m-3"), &session);
+    stage.person(TodoOp::Decline { id: "WRK-005".into(), reason: None });
+    assert_eq!(take(&mine("m-3"), &Deliverer::default()), "WRK-005: already in the intake.");
+    assert_eq!(stage.book().todos.len(), 5);
 }
 
 #[test]
@@ -1125,7 +1260,7 @@ fn a_message_without_a_link_is_refused() {
 fn an_inbox_file_cannot_act_as_a_person() {
     let stage = Stage::new(1);
     let mut data = serde_json::to_value(message("m-1")).unwrap();
-    for (key, value) in [("op", "accept"), ("actor", "human"), ("status", "todo"), ("bot", ""), ("level", "goal"), ("origin", "x"), ("board", "other")] {
+    for (key, value) in [("op", "accept"), ("actor", "human"), ("status", "todo"), ("bot", ""), ("level", "goal"), ("origin", "x"), ("by_rule", "true")] {
         data[key] = value.into();
     }
     take(&stage, &serde_json::from_value(data).unwrap()).unwrap();

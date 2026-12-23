@@ -191,6 +191,16 @@ pub fn parts(file: &EngineFile, hashes: &BTreeMap<String, String>) -> Vec<TrustP
     if !free.is_empty() {
         whole.push(format!("stages_without_places {}", list(&free)));
     }
+    // Whoever is an owner decides the order of the work: agents that can write
+    // the file must not make themselves one.
+    let owners: Vec<String> = file.more.owners.iter().flat_map(|(chat, ids)| ids.iter().map(move |id| format!("{chat}: {id}"))).collect();
+    if !owners.is_empty() {
+        whole.push(format!("owners {}", list(&owners)));
+    }
+    let at_once: Vec<String> = file.more.at_once.iter().flat_map(|(chat, ids)| ids.iter().map(move |id| format!("{chat}: {id}"))).collect();
+    if !at_once.is_empty() {
+        whole.push(format!("{AT_ONCE} {}", list(&at_once)));
+    }
     add("factory", whole);
     for control in &file.base.controls {
         add(&format!("control {}", control.id), vec![format!("name {}", word(&control.name)), format!("file {} {:?}", word(&control.file), control.does)]);
@@ -233,10 +243,22 @@ fn fields(part: &TrustPart) -> BTreeMap<&str, &str> {
     part.fields.iter().filter_map(|f| f.split_once(' ')).filter(|(key, _)| *key != "file" || part.what.starts_with("control ")).collect()
 }
 
+/// The field of the accounts whose messages are accepted at once.
+const AT_ONCE: &str = "accept_at_once";
+
+/// What the option permits, and what it cannot know.
+const AT_ONCE_WORDS: &str = "become accepted requests of yours at once. Money, publishing, deletion, rights, rules, changed decisions and large work still ask you. The limit: a program on this computer with your rights can pretend to be this account.";
+
+/// A sentence for each account whose messages are accepted at once.
+pub fn at_once_words(file: &EngineFile) -> Vec<String> {
+    file.more.at_once.iter().flat_map(|(chat, ids)| ids.iter().map(move |id| show_exact(&format!("Messages of the account {id} in the chat {chat} {AT_ONCE_WORDS}")))).collect()
+}
+
 /// A part as a person reads it. Only here hidden characters are marked: the
 /// part itself, and its fingerprint, stay as they are.
 pub fn readable(part: &TrustPart) -> String {
-    show_exact(&format!("{}: {}", part.what, part.fields.join(" · ")))
+    let more = if fields(part).contains_key(AT_ONCE) { format!(" — {AT_ONCE}: messages of these accounts {AT_ONCE_WORDS}") } else { String::new() };
+    show_exact(&format!("{}: {}{more}", part.what, part.fields.join(" · ")))
 }
 
 /// One readable line for each change. With another fingerprint there is at
@@ -272,6 +294,9 @@ fn changes(old: &[TrustPart], new: &[TrustPart]) -> Vec<String> {
             let (a, b) = (a.get(key).copied().unwrap_or("\"\""), b.get(key).copied().unwrap_or("\"\""));
             if a != b {
                 lines.push(format!("{what}: {key} {a} → {b}"));
+            }
+            if a != b && *key == AT_ONCE && b != "\"\"" {
+                lines.push(format!("{AT_ONCE}: messages of these accounts {AT_ONCE_WORDS}"));
             }
         }
         lines.extend(changed_files(Some(&before), Some(part)).into_iter().map(|line| format!("{what}: {line}")));
@@ -409,6 +434,16 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, hashes: &BTreeM
     (starts.per_hour, starts.per_day) = (starts.per_hour.min(old.more.starts.per_hour), starts.per_day.min(old.more.starts.per_day));
     file.more.planner.steps = file.more.planner.steps.min(old.more.planner.steps);
     file.more.never_stop = old.more.never_stop.clone();
+    // One less counts at once, a new one only after the approval.
+    file.more.owners.retain(|chat, ids| {
+        ids.retain(|id| old.more.owners.get(chat).is_some_and(|known| known.contains(id)));
+        !ids.is_empty()
+    });
+    let owners = &file.more.owners;
+    file.more.at_once.retain(|chat, ids| {
+        ids.retain(|id| [owners, &old.more.at_once].iter().all(|known| known.get(chat).is_some_and(|known| known.contains(id))));
+        !ids.is_empty()
+    });
     file.base.controls = old.base.controls.clone();
     file.base.status = old.base.status.clone();
     file.base.brief.send = old.base.brief.send.clone();
@@ -617,6 +652,39 @@ mod tests {
             let now = effective(&other, Some(&approve(&base)), &BTreeMap::new());
             assert!(!serde_json::to_string(&now.file).unwrap().contains("\"other\""), "{place}");
         }
+    }
+
+    #[test]
+    fn a_new_owner_in_a_chat_counts_only_after_the_approval() {
+        let with = |owners: &str| file(&format!("name: Todo bot\n{owners}"));
+        let (none, one, two) = (with(""), with("owners: { chat: [\"1\"] }\n"), with("owners: { chat: [\"1\", \"2\"], other: [\"1\"] }\n"));
+        let owners = |live: &EngineFile, approved: Option<&EngineFile>| effective(live, approved.map(approve).as_ref(), &BTreeMap::new()).file.more.owners;
+        let ana = BTreeMap::from([("chat".to_owned(), vec!["1".to_owned()])]);
+        assert_eq!(owners(&one, Some(&one)), ana);
+        assert_eq!(owners(&two, Some(&one)), ana, "no other account, and no other chat");
+        assert_eq!(owners(&one, Some(&two)), ana, "one that is gone is gone at once");
+        assert!(owners(&one, Some(&none)).is_empty() && owners(&one, None).is_empty());
+        assert!(effective(&one, Some(&approve(&none)), &BTreeMap::new()).difference.is_some_and(|(_, lines)| lines.iter().any(|l| l.contains("owners") && l.contains("chat: 1"))));
+        assert!(!parts(&none, &BTreeMap::new()).iter().any(|p| p.fields.iter().any(|f| f.starts_with("owners"))), "an approval from before stays");
+    }
+
+    #[test]
+    fn accepting_at_once_counts_only_after_the_approval_and_says_what_it_permits() {
+        let with = |owners: &str| file(&format!("name: Todo bot\n{owners}"));
+        let (plain, one) = (with("owners: { chat: [\"1\"] }\n"), with("owners: { chat: [{ id: \"1\", accept: at-once }] }\n"));
+        let two = with("owners: { chat: [{ id: \"1\", accept: at-once }, { id: \"2\", accept: at-once }] }\nrules: [NEW.md]\n");
+        let at_once = |live: &EngineFile, approved: Option<&EngineFile>| effective(live, approved.map(approve).as_ref(), &BTreeMap::new()).file.more.at_once;
+        let ana = BTreeMap::from([("chat".to_owned(), vec!["1".to_owned()])]);
+        assert_eq!(at_once(&one, Some(&one)), ana);
+        assert_eq!(at_once(&two, Some(&one)), ana, "a change that nobody approved: the approved version counts");
+        assert!(at_once(&one, Some(&plain)).is_empty() && at_once(&one, None).is_empty());
+        assert!(at_once(&plain, Some(&one)).is_empty(), "one that is gone is gone at once");
+        let lines = effective(&one, Some(&approve(&plain)), &BTreeMap::new()).difference.unwrap().1;
+        let said = |line: &str| line.contains("still ask you") && line.contains("can pretend to be this account");
+        assert!(lines.iter().any(|l| l.contains("chat: 1")) && lines.iter().any(|l| said(l)), "{lines:?}");
+        let whole = |file: &EngineFile| parts(file, &BTreeMap::new()).iter().map(readable).collect::<Vec<_>>();
+        assert!(whole(&one).iter().any(|l| said(l)) && !whole(&plain).iter().any(|l| l.contains(AT_ONCE)), "an approval from before stays");
+        assert!(at_once_words(&plain).is_empty() && at_once_words(&one).iter().all(|l| said(l) && l.contains("account 1 in the chat chat")));
     }
 
     #[test]

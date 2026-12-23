@@ -1,13 +1,15 @@
 //! Messages of a chat (`atelier intake add`): each becomes one proposal in
 //! the intake, and a person decides about it. Any program of this computer
 //! can hand one over, so it is data only: the fields of [`Message`] are read
-//! and nothing else, and what is made is a proposal by a bot.
+//! and nothing else, and what is made is a proposal by a bot. Only a message of
+//! an account that the approved file of a factory names with `accept: at-once`
+//! is accepted at once, by that rule and not by a person.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 
 use canvas_model::bus::{Event, Routing};
-use canvas_model::todos::{Actor, Level, NewTodo, Origin, RequestedBy, Status, TodoOp};
+use canvas_model::todos::{Actor, Level, NewTodo, Origin, RequestedBy, Status, TodoBook, TodoOp};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -16,6 +18,7 @@ use super::{CHAT, Hub, contract, flush};
 use crate::prs_cli::{Answer, write_answer};
 use crate::service::{Shared, lock, log};
 use crate::sources_cli::{Message, REQUEST};
+use crate::works::Chats;
 
 /// Proposals of one chat that may wait for the person.
 const MAX_WAITING: usize = 200;
@@ -49,6 +52,9 @@ fn print(message: &Message, by: &Deliverer) -> String {
         hash.update(part);
         hash.update([0]);
     }
+    if !message.account.is_empty() {
+        hash.update(&message.account);
+    }
     hash.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect()
 }
 
@@ -81,10 +87,41 @@ impl Deliverer {
     }
 }
 
+/// The board for a message: the one that it names, the one of its connected
+/// chat, or the one of the only factory whose file names its account. Never
+/// silently another one.
+fn board_of(book: &TodoBook, message: &Message, connected: &str, rules: &[Chats]) -> Result<String, String> {
+    let names = || book.boards.iter().filter(|b| b.parent.is_none()).map(|b| b.prefix.clone()).collect::<Vec<_>>().join(", ");
+    if !message.board.is_empty() {
+        return book.find_board(&message.board).map(|b| b.id.clone()).ok_or_else(|| format!("no board {:?} on this canvas: --board needs one of {}", message.board, names()));
+    }
+    if !connected.is_empty() {
+        return board_for(book, connected);
+    }
+    if let Some(one) = rules.iter().find(|one| one.unread) {
+        return Err(format!("nobody can say which factory names this account, because the approval of {:?} cannot be read: add --board KEY ({})", one.name, names()));
+    }
+    let ours: Vec<&Chats> = rules.iter().filter(|one| has(&one.owners, message)).collect();
+    match ours[..] {
+        [one] => {
+            let own = book.group_board_ids(&one.group);
+            let board = if one.board.is_empty() { book.default_board(Some(&one.group)) } else { book.find_board(&one.board).filter(|b| own.contains(&b.id)) };
+            board.map(|b| b.id.clone()).ok_or_else(|| if one.board.is_empty() { format!("the group of the factory {:?} has no board: add --board KEY ({})", one.name, names()) } else { format!("the file of the factory {:?} names the board {:?}, which its group does not have: correct `board` there, or add --board KEY ({})", one.name, one.board, names()) })
+        }
+        [] => Err(format!("nobody knows the board for the chat {:?}: add --board KEY ({}), or give --account with an id that `owners` of an approved factory file names", message.source, names())),
+        _ => Err(format!("{} factories name this account ({}): add --board KEY ({})", ours.len(), ours.iter().map(|one| one.name.as_str()).collect::<Vec<_>>().join(", "), names())),
+    }
+}
+
+/// `accounts` (chat → ids) has exactly the account of this message.
+fn has(accounts: &BTreeMap<String, Vec<String>>, message: &Message) -> bool {
+    !message.account.is_empty() && accounts.get(&message.source.to_lowercase()).is_some_and(|ids| ids.contains(&message.account))
+}
+
 /// Takes one message: the todo's words for the sender, once for each id, its
 /// words and its sender. Other words or another sender under a known id make a
 /// proposal of their own, and all of them say so.
-pub(super) fn take(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, message: &Message, by: &Deliverer) -> Result<String, String> {
+pub(super) fn take(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, message: &Message, by: &Deliverer, rules: &[Chats]) -> Result<String, String> {
     let message = message.checked()?;
     let (origin, uid) = (origin_of(&message.source), print(&message, by));
     let (known, mut others, chat) = {
@@ -113,18 +150,48 @@ pub(super) fn take(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, mess
             done = (id.clone(), format!("{id}: already in the intake."), Vec::new());
             return Ok(());
         }
+        // The same words of nobody else, which came another way (a note, a session).
+        let account = message.account.as_str();
+        let equal: BTreeMap<String, (Status, bool)> = same.iter().filter_map(|(id, _)| {
+            let todo = book.todo(id)?;
+            let asked = todo.requested_by.as_ref().filter(|asked| asked.words.trim() == message.text.trim() && (account.is_empty() || asked.account.is_empty() || asked.account == account))?;
+            Some((id.clone(), (todo.status, asked.by_rule)))
+        }).collect();
+        // Accepted by the rule: whatever way it comes again, it is that request.
+        if let Some((id, _)) = equal.iter().find(|(_, (_, by_rule))| *by_rule) {
+            done = (id.clone(), format!("{id}: already in the intake."), Vec::new());
+            return Ok(());
+        }
+        let board = board_of(book, &message, &board, rules)?;
+        let owner = by.session.is_empty() && rules.iter().any(|one| has(&one.at_once, &message) && book.group_board_ids(&one.group).contains(&board));
+        // What a person decided about these words stays decided.
+        if let Some((id, _)) = equal.iter().find(|(_, (status, _))| owner && *status != Status::Proposed) {
+            done = (id.clone(), format!("{id}: already in the intake."), Vec::new());
+            return Ok(());
+        }
         others.extend(same.iter().map(|(id, _)| id.clone()));
         others.sort();
         others.dedup();
-        let waiting = book.todos.iter().filter(|t| t.status == Status::Proposed && t.origin.as_ref().is_some_and(|o| o.source == origin)).count();
+        // Other words under a known id: a person looks at them.
+        let at_once = owner && others.iter().all(|id| equal.contains_key(id));
+        if at_once {
+            others.clear();
+        }
+        let counts = |t: &canvas_model::todos::Todo| if at_once { t.status.open() && t.requested_by.as_ref().is_some_and(|asked| asked.by_rule) } else { t.status == Status::Proposed };
+        let waiting = book.todos.iter().filter(|t| counts(t) && t.origin.as_ref().is_some_and(|o| o.source == origin)).count();
+        if waiting >= MAX_WAITING && at_once {
+            return Err(format!("{MAX_WAITING} requests of this chat that the factory file accepted are still open: finish or cancel some of them first"));
+        }
         if waiting >= MAX_WAITING {
             return Err(format!("{MAX_WAITING} messages wait in the intake already: a person must look at them first"));
         }
         let first = message.text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
         let title = contract::clean_line(first, 80);
-        let requested_by = RequestedBy { person: message.person.clone(), source: message.source.clone(), link: message.link.clone(), words: message.text.clone(), via: by.words() };
+        // An agent's word does not make a message the person's.
+        let account = if by.session.is_empty() { message.account.clone() } else { String::new() };
+        let requested_by = RequestedBy { person: message.person.clone(), source: message.source.clone(), link: message.link.clone(), words: message.text.clone(), via: by.words(), account, by_rule: false };
         let new = NewTodo {
-            board: board_for(book, &board)?,
+            board,
             body: if title == message.text.trim() { String::new() } else { message.text.clone() },
             title,
             propose: true,
@@ -137,6 +204,12 @@ pub(super) fn take(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, mess
         let applied = book.apply(TodoOp::Add(Box::new(new)), &actor, &service(world.now))?;
         let id = applied.created.clone().ok_or("the proposal was not made")?;
         let mut sent = events(world, book, &applied, &actor);
+        if at_once {
+            let accepted = book.accept_by_rule(&id, &equal.keys().cloned().collect::<Vec<_>>(), &actor, world.now)?;
+            // It never waited for a person: nobody hears that it was proposed.
+            sent = events(world, book, &accepted, &actor);
+        }
+        let same = if at_once { Vec::new() } else { same };
         for (other, origin) in same.into_iter().filter(|(_, o)| !o.same_id) {
             // Only a mark: without it the message is still there.
             let _ = book.apply(TodoOp::SourceChanged { id: other, origin: Some(Origin { same_id: true, ..origin }), suggestion: None }, &actor, &service(world.now));
@@ -148,7 +221,8 @@ pub(super) fn take(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, mess
             data.insert("title".into(), mark.clone().into());
         }
         let twice = if others.is_empty() { String::new() } else { format!(" Its message id came before, with other words or from another sender ({}): a person looks at each of them.", others.join(", ")) };
-        done = (id.clone(), format!("{id}: in the intake; a person accepts or declines it.{twice}"), sent);
+        let answer = if at_once { format!("{id}: accepted by the rule of the factory file.") } else { format!("{id}: in the intake; a person accepts or declines it.{twice}") };
+        done = (id.clone(), answer, sent);
         Ok(())
     })?;
     let (id, answer, sent) = done;
@@ -183,9 +257,10 @@ pub(in crate::service) fn request(shared: &Shared, routing: &Routing, event: &Ev
     let result = match serde_json::from_value::<Message>(event.data.clone()) {
         Ok(message) => super::with_world(shared, &routing.canvas, now, |world| {
             let by = Deliverer { session: event.source.clone(), name: routing.names.get(&event.source).cloned().unwrap_or_default() };
+            let rules = if !message.account.is_empty() { crate::works::chats(&shared.instance.home, &routing.canvas) } else { Vec::new() };
             // The hop goes on, so agents that answer each other come to an end.
             let emit = |e: Event| (world.emit)(Event { hop: event.hop, ..e });
-            take(&shared.sources, &shared.instance.home, &World { canvas: world.canvas, now: world.now, book: world.book, asks: world.asks, emit: &emit }, &message, &by)
+            take(&shared.sources, &shared.instance.home, &World { canvas: world.canvas, now: world.now, book: world.book, asks: world.asks, emit: &emit }, &message, &by, &rules)
         }),
         Err(_) => Err("not a message this service knows".into()),
     };

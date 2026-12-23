@@ -114,6 +114,10 @@ pub struct NewTodo {
     pub lane: Option<Lane>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub try_it: Option<String>,
+    /// A step's stage in the factory of its board; an update with an empty
+    /// text or `none`: the factory decides again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
     /// The ticket of a source it is made from (only the service says so).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
@@ -159,6 +163,10 @@ pub struct TodoUpdate {
     pub lane: Option<Lane>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub try_it: Option<String>,
+    /// A step's stage in the factory of its board; an update with an empty
+    /// text or `none`: the factory decides again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
 }
 
 /// Every change to a todo book (JSON: `{"op": "claim", "id": "DEC-031", …}`).
@@ -673,8 +681,14 @@ impl TodoBook {
 
     /// One operation on this very book (a refusal may leave half of it: only for a copy).
     fn apply_here(&mut self, op: TodoOp, actor: &Actor, ctx: &Ctx) -> Result<Applied, String> {
+        let mut applied = self.run(op, actor, ctx)?;
+        self.touched(&mut applied, ctx.now);
+        Ok(applied)
+    }
+
+    /// What each change of the book ends with: the new `rev` of what it changed.
+    pub(super) fn touched(&mut self, applied: &mut Applied, now: u64) {
         let next = self;
-        let mut applied = next.run(op, actor, ctx)?;
         // Columns whose ranks grew long are spread again.
         let changed: BTreeSet<&str> = applied.changed.iter().map(String::as_str).collect();
         let columns: BTreeSet<(String, Status, bool)> = next.todos.iter().filter(|t| changed.contains(t.id.as_str())).map(|t| (t.board.clone(), t.status, t.level == Level::Goal)).collect();
@@ -687,10 +701,9 @@ impl TodoBook {
         let rev = next.rev;
         for todo in next.todos.iter_mut().filter(|t| seen.contains(&t.id)) {
             todo.rev = rev;
-            todo.updated_ms = ctx.now;
+            todo.updated_ms = now;
             todo.archived_ms = None;
         }
-        Ok(applied)
     }
 
     /// Applies `ops` in order, all or nothing, and at most once per `key`: a
@@ -1150,7 +1163,8 @@ impl TodoBook {
             }
         }
         let entry = rules::entry(&new, level, parent.as_deref().and_then(|p| self.todo(p)), actor, ctx)?;
-        let requested_by = new.requested_by.as_ref().map(rules::clean_asked).transpose()?;
+        let requested_by = new.requested_by.as_ref().map(|asked| rules::clean_asked(asked, ctx)).transpose()?;
+        let stage = new.stage.as_deref().filter(|s| !s.trim().is_empty()).map(|stage| rules::clean_stage(self, &board, level, new.kind.word(), stage, ctx)).transpose()?;
         let line = |text: &Option<String>, what: &str, max: usize| text.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(|t| clean_line(t, what, max)).transpose();
         let (round, try_it) = (line(&new.round, "round", 120)?, line(&new.try_it, "\"try it\" line", 500)?);
         if new.lane == Some(Lane::Unknown) {
@@ -1213,6 +1227,7 @@ impl TodoBook {
             round,
             lane: new.lane,
             try_it,
+            stage,
             origin: new.origin,
             body: clean_body(&new.body)?,
             labels: clean_labels(&new.labels)?,
@@ -1296,6 +1311,11 @@ impl TodoBook {
         let note = u.note.as_deref().map(str::trim).map(|n| if none(n) { Ok(None) } else { clean_line(n, "note path", 1_000).map(Some) }).transpose()?;
         let line = |text: &Option<String>, what: &str, max: usize| text.as_deref().map(str::trim).map(|t| if none(t) { Ok(None) } else { clean_line(t, what, max).map(Some) }).transpose();
         let (round, try_it) = (line(&u.round, "round", 120)?, line(&u.try_it, "\"try it\" line", 500)?);
+        let stage = match u.stage.as_deref().map(str::trim) {
+            None => None,
+            Some(s) if none(s) => Some(None),
+            Some(s) => Some(Some(rules::clean_stage(self, &self.todos[i].board, self.todos[i].level, u.kind.unwrap_or(self.todos[i].kind).word(), s, ctx)?)),
+        };
         let done_when = match &u.done_when {
             Some(_) if self.todos[i].level != Level::Goal => return Err(format!("{id} is a {}: only a goal has lines of \"done when\"", self.todos[i].level.word())),
             Some(lines) => Some(rules::clean_done(lines, &self.todos[i].done_when)?),
@@ -1362,6 +1382,10 @@ impl TodoBook {
         if let Some(try_it) = try_it.filter(|t| *t != todo.try_it) {
             todo.try_it = try_it;
             what.push("try it");
+        }
+        if let Some(stage) = stage.filter(|s| *s != todo.stage) {
+            todo.stage = stage;
+            what.push("stage");
         }
         if what.is_empty() {
             out.message = format!("Nothing changed on {id}.");

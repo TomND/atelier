@@ -124,17 +124,38 @@ pub fn goal_of(book: &TodoBook, id: &str) -> Option<String> {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Alive {
-    pid: u32,
+pub(crate) struct Alive {
+    pub pid: u32,
+    #[serde(default)]
     started_ms: u64,
+    /// `process::identity`: it stays when the clock is set.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    identity: String,
+}
+
+impl Alive {
+    /// It is that process, and not a later owner of the number.
+    pub fn runs(&self) -> bool {
+        if !self.identity.is_empty() {
+            return canvas_sys::process::is(self.pid, &self.identity);
+        }
+        // A file of an older version has only the wall time of the start.
+        canvas_sys::process::process_start_ms(self.pid).is_some_and(|started| self.started_ms == 0 || started.abs_diff(self.started_ms) < 2_000)
+    }
 }
 
 /// The service announces itself (the CLI then waits for it to store reports).
 pub fn announce_service(home: &Path) -> Result<()> {
     let pid = std::process::id();
-    let alive = Alive { pid, started_ms: canvas_sys::process::process_start_ms(pid).unwrap_or(0) };
+    let alive = Alive { pid, started_ms: canvas_sys::process::process_start_ms(pid).unwrap_or(0), identity: canvas_sys::process::identity(pid).unwrap_or_default() };
     crate::paths::write_atomic(&alive_path(home), &serde_json::to_vec(&alive)?)?;
     Ok(())
+}
+
+/// The announced service is `pid` and runs. `false` says nothing about an
+/// older version, which announced itself without an identity.
+pub(crate) fn announced(home: &Path, pid: u32) -> bool {
+    std::fs::read(alive_path(home)).ok().and_then(|b| serde_json::from_slice::<Alive>(&b).ok()).is_some_and(|alive| alive.pid == pid && !alive.identity.is_empty() && alive.runs())
 }
 
 /// A service of this home runs (its process, not a recycled pid).
@@ -142,7 +163,7 @@ pub fn service_alive(home: &Path) -> bool {
     let Some(alive) = std::fs::read(alive_path(home)).ok().and_then(|b| serde_json::from_slice::<Alive>(&b).ok()) else { return false };
     alive.pid != 0
         && canvas_sys::process::alive(alive.pid)
-        && canvas_sys::process::process_start_ms(alive.pid).is_some_and(|started| alive.started_ms == 0 || started.abs_diff(alive.started_ms) < 2_000)
+        && alive.runs()
 }
 
 /// The stored reports (newest first) and the state, read only.
@@ -1005,6 +1026,31 @@ mod tests {
             passive: vec![PassiveSpec { key: "k1".into(), session_id: "pass-1".into(), name: "Rollout tracker".into(), group: "g1".into(), ..Default::default() }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn the_announced_service_is_known_after_the_clock_was_set() {
+        let home = home("alive");
+        announce_service(&home).unwrap();
+        let me = std::process::id();
+        assert!(service_alive(&home) && announced(&home, me) && !announced(&home, me + 1));
+        let change = |field: &str, value: serde_json::Value| {
+            let mut file: serde_json::Value = serde_json::from_slice(&std::fs::read(alive_path(&home)).unwrap()).unwrap();
+            file[field] = value;
+            std::fs::write(alive_path(&home), file.to_string()).unwrap();
+        };
+        // As Linux gives the start after the clock was set by an hour.
+        let started = canvas_sys::process::process_start_ms(me).unwrap();
+        change("started_ms", (started + 3_600_000).into());
+        assert!(service_alive(&home) && announced(&home, me));
+        change("identity", "1".into());
+        assert!(!service_alive(&home) && !announced(&home, me), "a later owner of the number");
+        // An older version wrote no identity.
+        change("identity", "".into());
+        assert!(!service_alive(&home));
+        change("started_ms", started.into());
+        assert!(service_alive(&home) && !announced(&home, me));
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     fn args(message: &str) -> PublishArgs {

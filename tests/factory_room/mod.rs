@@ -95,9 +95,27 @@ pub struct Room {
     pub root: PathBuf,
     pub instance: Instance,
     names: Vec<String>,
+    /// The agent program is the installed one, with its account.
+    real: bool,
 }
 
 impl Room {
+    /// Groups whose folders in `root` the test makes itself. With `real` a
+    /// worker is the installed Claude Code, and every run costs money. No other
+    /// agent program, no forge and no scheduler can be found from there, and
+    /// the folder stays: what the program said is in it.
+    pub fn own(root: PathBuf, names: &[&str], real: bool) -> Self {
+        for dir in [root.join("home"), root.join("copilot").join("session-state"), root.join("bin"), root.join("log")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::copy(EXE, root.join("bin").join(format!("claude{}", std::env::consts::EXE_SUFFIX))).unwrap();
+        for name in names {
+            std::fs::create_dir_all(root.join(name).join(".canvas")).unwrap();
+        }
+        let instance = Instance::new(Some(format!("real{}", &uuid::Uuid::new_v4().simple().to_string()[..8])), Some(root.join("home")), Some(root.join("copilot").join("session-state"))).unwrap();
+        Room { root, instance, names: names.iter().map(|name| (*name).to_owned()).collect(), real }
+    }
+
     /// A folder for each of these examples, with a copy of it. The group has
     /// the name of the example as its id.
     pub fn new(names: &[&str]) -> Self {
@@ -111,7 +129,7 @@ impl Room {
             copy(&example(name), &root.join(name));
         }
         let instance = Instance::new(Some(format!("ex{}", &id.simple().to_string()[..8])), Some(root.join("home")), Some(root.join("copilot").join("session-state"))).unwrap();
-        Room { root, instance, names: names.iter().map(|name| (*name).to_owned()).collect() }
+        Room { root, instance, names: names.iter().map(|name| (*name).to_owned()).collect(), real: false }
     }
 
     pub fn key(&self, name: &str) -> String {
@@ -134,6 +152,12 @@ impl Room {
     pub fn start(&self, more: &[(&str, &str)]) -> Window {
         let text = |path: PathBuf| path.display().to_string();
         let (copilot, claude) = (text(self.root.join("copilot")), text(self.root.join("bin").join(format!("claude{}", std::env::consts::EXE_SUFFIX))));
+        if self.real {
+            let none = text(self.root.join("bin").join("none"));
+            let env = [("COPILOT_HOME", copilot.as_str()), ("ATELIER_SELFTEST", "1"), ("ATELIER_SCHEDULER", "none"), ("ATELIER_COPILOT", &none), ("ATELIER_OPENCODE", &none), ("ATELIER_GH", &none), ("ATELIER_AZ", &none)];
+            conn::spawn_service_exe(Path::new(EXE), &self.instance, &env).unwrap();
+            return self.window();
+        }
         let worker = json!({ "play": text(self.root.join("log")) }).to_string();
         let mut env = vec![("COPILOT_HOME", copilot.as_str()), ("ATELIER_CLAUDE", claude.as_str()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_SELFTEST", "1"), ("ATELIER_FAKE_WORKER", worker.as_str())];
         let clock = text(self.clock());
@@ -173,6 +197,10 @@ impl Room {
 
 impl Drop for Room {
     fn drop(&mut self) {
+        if self.real {
+            // Also after a failure nothing goes on that costs money.
+            let _ = std::process::Command::new(EXE).args(["factory", "stop", "--emergency", "--home"]).arg(&self.instance.home).output();
+        }
         if let Ok(conn) = conn::try_connect(&self.instance) {
             let _ = conn.tx.send(ClientMsg::Shutdown);
             // The connection stays until the service has read it.
@@ -180,6 +208,9 @@ impl Drop for Room {
             while conn::service_answers(&self.instance) && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(100));
             }
+        }
+        if self.real {
+            return;
         }
         for _ in 0..100 {
             if std::fs::remove_dir_all(&self.root).is_ok() || !self.root.exists() {

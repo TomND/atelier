@@ -40,9 +40,9 @@ pub use export::{canvas_summary, client_action, demo_book, group_summary, json_c
 pub use levels::{Via, default_level, parent_allowed};
 pub use markdown::{Imported, import_markdown, mirror_markdown};
 pub use ops::{Applied, Ctx, NewTodo, TodoEvent, TodoOp, TodoUpdate, date};
-pub use rules::{Ask, Checked, Entry, Facts, check_proof, entry, may};
+pub use rules::{Ask, Checked, Entry, FactoryStages, Facts, check_proof, entry, may};
 pub use upkeep::{ARCHIVE_DAYS, CLOSED_PR, ClosedPage, ClosedTodo, LEAVE_DAYS, Left, OPENED_AGAIN};
-pub use work::{DoneLine, DoneState, Lane, Level, MAX_APPLIED, Migration, Origin, Proof, RequestedBy, Suggestion, TicketState, Verdict, VerdictKind, WorkRefs};
+pub use work::{DoneLine, DoneState, Lane, Level, MAX_APPLIED, Migration, Origin, Proof, RequestedBy, Suggestion, TicketState, Verdict, VerdictKind, WorkRefs, account_id};
 
 /// The book's format version. Bump it when a change adds data an older
 /// version would drop on its next write (it reads unknown fields as
@@ -709,6 +709,9 @@ pub struct Todo {
     /// One line: how the person can try the result.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub try_it: Option<String>,
+    /// The one stage of its factory that does this step.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
     /// *Not now*: it waits until this time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub later_ms: Option<u64>,

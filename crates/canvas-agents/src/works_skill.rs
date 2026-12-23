@@ -62,6 +62,13 @@ programs, arguments and folders on the Factory page. When you change one of
 these, the factory goes on with the approved version and the page shows the owner
 the difference. Say in your report what you changed and why.
 
+`owners: { team-chat: ["81726354"] }` names the accounts of a chat that are the
+owner: exact ids, never names. `{ id: "81726354", accept: at-once }` instead of
+the id also accepts their messages (`atelier intake add --account ID`, not from a
+session) without a click. Only the owner decides that: write it only when they
+ask for it, and tell them its limit, that a program on this computer with their
+rights can pretend to be this account.
+
 If another program is the engine, add `status: out/status.json`. Atelier then
 only reads. Write that file often: when it is older than 15 minutes the page says
 "Status is old" and shows no state.

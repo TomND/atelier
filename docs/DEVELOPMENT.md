@@ -837,7 +837,15 @@ canvas with every status, the canvas visuals) and compares each with
 - A failure writes `<name>.actual.png` and `<name>.diff.png` (red pixels,
   yellow blocks, blue masks) next to the golden (ignored by Git);
   `CANVAS_GOLDEN_DIR` puts the goldens elsewhere.
-- `--update` rewrites every golden. Open each changed PNG (and its old
+- `<name>.look.png` shows old, new and difference side by side, and below the
+  same in grey: a state that only a colour shows is lost there. A shot without
+  a golden keeps its capture too.
+- `[pictures]` in the message of a `factory-*` commit makes the sets of all
+  three systems on CI (`part.yml`), in a copy: the artifacts `pictures-*` have
+  the new set and a sheet for each new or changed one. The Linux and macOS
+  files can be committed after somebody looked at them. Those of Windows are
+  only to look at: its set comes from the reference machine.
+- `--update` rewrites every golden and says which are new or changed. Open each changed PNG (and its old
   version) and look at it before committing; re-bless only changes you
   intended, and say which in the commit message.
 - The goldens belong to the reference machine (RTX 3070, 125 % DPI, its
