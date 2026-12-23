@@ -15,7 +15,7 @@ use super::planner::{self, PlanWhy};
 use super::queue::{Chosen, ItemClass, ItemRec, NeedState, QueueView, Waits, WorkItem, bad_need, chosen, circles, helpers, order, resource_wait};
 use super::resources::{self, Free};
 use super::standing::{Standing, StandingAction, covers, reserve};
-use super::state::{AskWhy, LoopDue, Phase, Role, RunRec, Stop, What};
+use super::state::{Engine, AskWhy, LoopDue, Phase, Role, RunRec, Stop, What};
 use super::talk::Again;
 use super::PLANNER_LIMIT_MS;
 
@@ -118,7 +118,8 @@ impl Core<'_> {
     /// counts them as others.
     fn without_place(&self, program: &str, stage: &str) -> bool {
         let slow = || self.s.budgets.get(program).is_some_and(|b| b.mode(&self.file().base.budget, self.c) == BudgetMode::Slow);
-        self.file().more.stages.get(stage).is_some_and(|s| s.without_place) && !slow()
+        // (Programs of the project use no budget at all.)
+        program.is_empty() || self.file().more.stages.get(stage).is_some_and(|s| s.without_place) && !slow()
     }
 
     /// The places of a program, for one kind of work.
@@ -170,7 +171,7 @@ impl Core<'_> {
     pub fn plans_rest(&self) -> bool {
         let file = self.file();
         let planner = file.planner_agent().and_then(|a| file.program_of(a)).is_some_and(|p| self.rests(p));
-        planner || (!file.base.stages.is_empty() && file.base.stages.iter().all(|s| file.program_of(&s.agent).is_some_and(|p| self.rests(p))))
+        planner || (!file.base.stages.is_empty() && file.base.stages.iter().any(|s| !s.agent.is_empty()) && file.base.stages.iter().filter(|s| !s.agent.is_empty()).all(|s| file.program_of(&s.agent).is_some_and(|p| self.rests(p))))
     }
 
     /// Whether one more run of a program may start; `Err`: why not. `care`:
@@ -222,15 +223,17 @@ impl Core<'_> {
     }
 
     pub fn start_loops(&mut self) {
-        if self.halted().is_some() {
-            return;
-        }
+        let halted = self.halted().is_some();
+        let pause = self.only_paused();
         let file = self.file();
         let mut due: Vec<(bool, u64, String, LoopDue)> = self.s.due.iter().map(|(id, d)| (!self.care_loop(id), d.since_ms, id.clone(), d.clone())).collect();
         due.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
         for (_, _, id, one) in due {
             let Some(spec) = file.loop_spec(&id) else { continue };
             let more = file.more.loops.get(&id).cloned().unwrap_or_default();
+            if halted && !(pause && more.during_pause && matches!(spec.run, LoopRun::Program(_))) {
+                continue;
+            }
             let care = self.care_loop(&id);
             // After a clock that went back, a short wait is over.
             let later = one.later.is_some_and(|(from, until)| self.c.wall_ms + 5 * super::MIN >= from && self.c.wall_ms < until);
@@ -320,11 +323,34 @@ impl Core<'_> {
         self.s.planner.due.retain(|w| if matches!(w, PlanWhy::Result(_)) { units } else { w.item().is_none_or(open) });
     }
 
+    /// A run for the questions of the person alone: it can only read, so it
+    /// may never plan too.
+    fn start_answers(&mut self) {
+        let off = self.s.emergency || matches!(self.f.stop, Stop::Now | Stop::Emergency) || matches!(self.s.engine, Engine::Stopped { .. } | Engine::HandedOver { .. });
+        let mut whys: Vec<PlanWhy> = if self.told_may() { self.told_due().into_iter().map(PlanWhy::Question).collect() } else { Vec::new() };
+        if whys.is_empty() {
+            // One for each: an answer is about one run.
+            whys.extend(self.s.places.iter().find(|(of, (_, looked))| looked.is_empty() && !self.s.asked.values().any(|a| a.why == AskWhy::Place && a.of == **of)).map(|(of, _)| PlanWhy::Place(of.clone())));
+        }
+        if off || whys.is_empty() || self.s.planner.run.is_some() {
+            return;
+        }
+        let file = self.file();
+        let Some((agent, spec)) = file.planner_agent().and_then(|a| Some((a, file.base.agents.get(a)?))) else { return };
+        if self.place(&spec.program, Who::Owner, None, true, true).is_err() {
+            return;
+        }
+        let model = Some(spec.model.clone()).filter(|m| !m.is_empty());
+        let id = self.start(None, RunRec { role: Role::Planner, agent: agent.to_owned(), program: spec.program.clone(), model, limit_ms: file.more.planner.limit_ms, whys, ..RunRec::default() });
+        self.s.planner.run = Some(id);
+    }
+
     pub fn start_planner(&mut self) {
         // A run that is over, or that nobody knows, is not in the way.
         if self.s.planner.run.as_ref().is_some_and(|id| !self.s.runs.get(id).is_some_and(|r| r.active())) {
             self.s.planner.run = None;
         }
+        self.start_answers();
         let Some(mut whys) = planner::due(&self.s, self.f, self.c) else { return };
         if self.plans_rest() {
             // Only what the person waits for; the rest is still due after it.
@@ -445,9 +471,14 @@ impl Core<'_> {
                 wait = Waits::NeedsAnswer;
             } else if start && halted.is_none() {
                 wait = self.gate(item, &rec, wait, &view, &standing);
+            } else if !start && wait.for_a_place() {
+                // The page says the same reason, and asks nothing.
+                wait = self.place_open(item, &rec, &standing).unwrap_or(wait);
             }
             list.push((item.id.clone(), wait));
         }
+        self.checks_full(&mut list);
+        self.mix(&mut list);
         // A goal's step that waits only for a place.
         let mut goal_ready: BTreeMap<String, bool> = BTreeMap::new();
         // The same for a pool, when nothing but the pool can stop that step.
@@ -519,6 +550,7 @@ impl Core<'_> {
                         *wait = why;
                     } else if start && self.start_item(item, &rec, with, uses.clone(), care, &standing) {
                         *wait = Waits::Running;
+                        self.mixed(item, &rec.stage);
                         findings += u32::from(class == ItemClass::Finding);
                         if !care {
                             let one = used.entry(rec.stage.clone()).or_default();
@@ -623,6 +655,23 @@ impl Core<'_> {
         has.or_else(|| covers(standing, action, &self.acts_at(item), self.c))
     }
 
+    /// The approval whose use for this step is in the log already.
+    fn counted<'b>(&self, rec: &ItemRec, standing: &'b [Standing]) -> Option<&'b Standing> {
+        let (by, ..) = rec.logged.as_ref()?;
+        standing.iter().find(|s| s.id == *by && s.active(self.c.wall_ms) && s.unsaid().is_none() && Some(&s.action) == rec.hint.action.as_ref())
+    }
+
+    /// Its approval would cover it, but waits for the place of an earlier run.
+    fn place_open(&self, item: &WorkItem, rec: &ItemRec, standing: &[Standing]) -> Option<Waits> {
+        if said_yes(item, rec) || standing.iter().all(|s| s.unsaid().is_none()) {
+            return None;
+        }
+        let said: Vec<Standing> = standing.iter().map(|s| Standing { used: s.used.iter().map(|u| super::standing::Use { unsaid: false, ..u.clone() }).collect(), ..s.clone() }).collect();
+        let by = self.approval(item, rec, &said, self.counted(rec, &said))?;
+        let run = &standing.iter().find(|s| s.id == by.id)?.unsaid()?.run;
+        Some(Waits::Paused(format!("its standing approval starts nothing more until you say where the run {run} did its work")))
+    }
+
     /// Before the first run: what the Planner or a person must say first.
     fn gate(&mut self, item: &WorkItem, rec: &ItemRec, wait: Waits, view: &QueueView, standing: &[Standing]) -> Waits {
         if let Waits::BadNeed { id, state } = &wait {
@@ -659,8 +708,11 @@ impl Core<'_> {
             return Waits::Paused("a run of it that the state had lost still works".into());
         }
         // Its use can be in the log already, and be the last one of the day.
-        let logged = rec.logged.as_ref().and_then(|(by, ..)| standing.iter().find(|s| s.id == *by && s.active(self.c.wall_ms) && Some(&s.action) == rec.hint.action.as_ref()));
+        let logged = self.counted(rec, standing);
         let approval = self.approval(item, rec, standing, logged);
+        if approval.is_none() && let Some(wait) = self.place_open(item, rec, standing) {
+            return wait;
+        }
         let limits: Vec<&str> = stakes(&[&rec.hint], &Default::default(), approval).into_iter().map(stake_words).collect();
         let words = limits.join(", and ");
         // Its approval permits another use, and the next run is told to look first.
@@ -675,7 +727,7 @@ impl Core<'_> {
             Some("its lane is \"ask first\"")
         } else if item.lane == Some(Lane::Unknown) {
             Some("this version does not know its lane")
-        } else if rec.hint.new_feature && (!item.owner || item.by_message) {
+        } else if rec.hint.new_feature && (!item.owner || item.by_message || item.by_agent) {
             Some("it is a new feature")
         } else if rec.hint.changes_decision {
             Some("it changes an earlier decision")
@@ -694,7 +746,7 @@ impl Core<'_> {
         // When it has happened, nothing is left to judge for its request.
         let only = if self.only_step(item).is_some() && is_act(&yes_for(&rec.hint, &item.text_hash)) { ONLY_START } else { "" };
         let promise = if is_act(&yes_for(&rec.hint, &item.text_hash)) { format!(" {PROMISE}") } else { String::new() };
-        let new = NewAsk { kind: AskKind::Approve, title: format!("{} {}", if ran.is_some() { "Run this again?" } else { "Start this?" }, super::cut(&item.title, 90)), reason: format!("{changed}You decide, because {why}.{only}{}{}{promise}\n\n{}", match &rec.last {
+        let mut new = NewAsk { kind: AskKind::Approve, title: format!("{} {}", if ran.is_some() { "Run this again?" } else { "Start this?" }, super::cut(&item.title, 90)), reason: format!("{changed}You decide, because {why}.{only}{}{}{promise}\n\n{}", match &rec.last {
             Some(Again::Interrupted(text)) if text.starts_with(NO_YES) || text.starts_with(CHANGED) => format!(" {text}."),
             _ => String::new(),
         }, rec.hint.action.as_ref().map(|a| format!(" It wants to {}.", super::cut(&a.words(), 150))).unwrap_or_default(), super::cut(&item.text, 300)), choices: match &ran {
@@ -702,6 +754,9 @@ impl Core<'_> {
             Some(_) => vec![LOOK_FIRST.into(), "Run it again".into(), IS_DONE.into(), "Cancel it".into()],
             None => vec!["Not now".into(), "Start it".into(), "Cancel it".into()],
         }, no_answer: "It does not start.".into(), todo: item.id.clone(), ..NewAsk::default() };
+        if ran.is_none() && item.lane != Some(Lane::Ask) && item.lane != Some(Lane::Unknown) {
+            self.offer_always(&item.id, &rec.hint, &mut new);
+        }
         self.ask_item(AskWhy::Start, &item.id, new);
         Waits::NeedsAnswer
     }
@@ -738,6 +793,7 @@ impl Core<'_> {
         if !checker && rec.stage == self.acts_at(item) && !said_yes(item, rec) && hard_limit(&[&rec.hint], &Default::default(), None).is_some() {
             match &rec.logged {
                 Some((_, _, key)) if self.s.waits_for(key) => return false,
+                Some((by, ..)) if standing.iter().any(|s| s.id == *by && s.unsaid().is_some()) => return false,
                 Some((by, run, _)) if self.f.standing.iter().any(|s| s.id == *by && s.active(self.c.wall_ms)) => (id, approval) = (Some(run.clone()), Some(by.clone())),
                 old => {
                     if old.is_some()

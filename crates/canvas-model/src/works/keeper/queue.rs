@@ -95,6 +95,9 @@ data! {
         pub verdict: Option<Judged>,
         /// What its action works on, when somebody can say it.
         pub thing: Thing,
+        /// A run or a session of an agent added it, or a step above it: nobody
+        /// said what it does, so its words can ask before it starts.
+        pub by_agent: bool,
     }
 
     /// *Good* or *Not right*, with the person's own words. They tell a worker
@@ -245,6 +248,12 @@ data! {
         /// The time of the last verdict of a person that was seen: each one
         /// counts one time.
         pub verdict_ms: u64,
+        /// Only approved programs of the file (`commands`) worked on it.
+        pub programs: bool,
+        /// Requests: active time when the fast lane took it, one time only, and
+        /// whether its time to "ready for you" is measured.
+        pub fast: Option<u64>,
+        pub fast_ready: bool,
     }
 }
 
@@ -290,6 +299,8 @@ pub enum Waits {
     Steps(u32),
     /// Several stages share this many places, and all are in use.
     PoolFull(String),
+    /// So many finished steps wait for their check: no new work before that.
+    ChecksFull(u32),
 }
 
 impl Waits {
@@ -299,6 +310,7 @@ impl Waits {
             Waits::Ready => "it is next".into(),
             Waits::Running => "it is in work".into(),
             Waits::PoolFull(name) => format!("every place of {name}, which several stages share, is in use"),
+            Waits::ChecksFull(n) => format!("no new work: {n} finished steps wait for their check"),
             Waits::StageFull => "every place of its stage is in use".into(),
             Waits::Hold(why) if why.is_empty() => "it is on hold".into(),
             Waits::Hold(why) => format!("it is on hold: {why}"),
@@ -340,7 +352,7 @@ impl Waits {
 
     /// Only a place or a moment is missing: the work itself could run.
     pub fn for_a_place(&self) -> bool {
-        matches!(self, Waits::Ready | Waits::StageFull | Waits::PoolFull(_) | Waits::PlaceForGoals | Waits::Share | Waits::Resource(..) | Waits::Budget(..))
+        matches!(self, Waits::Ready | Waits::StageFull | Waits::PoolFull(_) | Waits::PlaceForGoals | Waits::Share | Waits::Resource(..) | Waits::Budget(..) | Waits::ChecksFull(_))
     }
 }
 
@@ -382,6 +394,10 @@ pub struct Chosen {
 /// `None`: the agent is not in the approved file.
 pub fn chosen(settings: &StepSettings, stage: &str, file: &EngineFile, modes: &BTreeMap<String, ModeSpec>) -> Option<Chosen> {
     let spec = file.stage(stage)?;
+    if file.runs_commands(stage) {
+        // Whatever agent the step names: the file's own programs run.
+        return Some(Chosen { limit_ms: settings.limit_ms.unwrap_or_else(|| file.stage_limit_ms(stage)), ..Chosen::default() });
+    }
     // An agent that is not in the file any more does not hold the step.
     let agent = settings.agent.clone().filter(|a| file.base.agents.contains_key(a)).unwrap_or_else(|| spec.agent.clone());
     let base = file.base.agents.get(&agent)?;
@@ -504,7 +520,7 @@ pub fn waits(item: &WorkItem, rec: &ItemRec, file: &EngineFile, view: &QueueView
         return Waits::Role(role.clone());
     }
     let Some(chosen) = chosen(&rec.settings, &rec.stage, file, &view.modes) else {
-        return Waits::NotApproved(file.stage(&rec.stage).map_or_else(|| "its stage".into(), |s| format!("the agent {}", s.agent)));
+        return Waits::NotApproved(file.stage(&rec.stage).map_or_else(|| "its stage".into(), |s| if s.agent.is_empty() { "what its stage runs".into() } else { format!("the agent {}", s.agent) }));
     };
     if let Some(why) = &view.paused {
         return Waits::Paused(why.clone());

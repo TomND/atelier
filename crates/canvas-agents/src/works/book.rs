@@ -76,6 +76,8 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, o
     let person = |todo: &Todo| todo.created_by.kind == ActorKind::Human;
     let of = |who: &dyn Fn(&Todo) -> bool| who(todo) || chain[1..].iter().any(|above| above.level == Level::Request && who(above));
     let in_window = of(&person);
+    // It has the order of its request, but nobody said what it does.
+    let by_agent = todo.reworded || !person(todo) && chain.iter().take_while(|todo| todo.level != Level::Request).any(|todo| todo.created_by.kind == ActorKind::Agent);
     let owner = in_window || of(&|todo| wrote(todo, chats.owners));
     // Accepted by the rule, which still counts: as if they wrote it in a window.
     let by_rule = of(&|todo| todo.requested_by.as_ref().is_some_and(|by| by.by_rule) && wrote(todo, chats.at_once));
@@ -129,6 +131,7 @@ fn item(todo: &Todo, all: &BTreeMap<&str, &Todo>, goals: &BTreeMap<&str, u32>, o
         verdict: todo.verdict.as_ref().filter(|v| v.kind != VerdictKind::Unknown).map(|v| Judged { ms: v.ms, good: v.kind == VerdictKind::Good, words: v.comment.trim().chars().take(MAX_SAID).collect() }),
         // The forge says it, not the book.
         thing: Default::default(),
+        by_agent,
     }
 }
 
@@ -406,6 +409,7 @@ mod tests {
         todo(&mut book, &from_ticket).origin = Some(Origin::default());
         let all = items(&book, "g1", NOW, &Owners::new(), &Owners::new());
         assert_eq!((of(&all, &step).class, of(&all, &step).owner, of(&all, &step).goal.clone()), (ItemClass::Request, true, Some(goal.clone())));
+        assert!(of(&all, &step).by_agent && !of(&all, &step).wanted && !of(&all, &request).by_agent, "it has the order of its request, and is no wish of the owner");
         assert_eq!((of(&all, &of_goal).class, of(&all, &of_goal).owner, of(&all, &of_goal).goal_rank), (ItemClass::Goal, false, 0));
         assert_eq!((of(&all, &found).class, of(&all, &found).goal_rank), (ItemClass::Finding, u32::MAX));
         // Only the owner's words, and what the Planner makes of them.

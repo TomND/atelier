@@ -69,7 +69,7 @@ pub fn sim() -> Sim {
 }
 
 pub fn good() -> Report {
-    Report { result: Word::Done, line: "ready".into(), verdict: Some(true), proof: vec![Proof { kind: "test".into(), target: "all tests".into(), ..Proof::default() }], hint: super::lanes::LaneHint { undo: Some(true), ..Default::default() }, ..Report::default() }
+    Report { result: Word::Done, line: "ready".into(), verdict: Some(true), proof: vec![Proof { kind: "test".into(), target: "all tests".into(), ..Proof::default() }], hint: super::lanes::LaneHint { undo: Some(true), visible: Some(false), ..Default::default() }, ..Report::default() }
 }
 
 pub fn push(remote: &str, branch: &str) -> StandingAction {
@@ -142,7 +142,7 @@ impl Sim {
     pub fn add(&mut self, id: &str, class: ItemClass) -> &mut WorkItem {
         let created_ms = self.facts.items.len() as u64;
         let owner = matches!(class, ItemClass::Live | ItemClass::Request | ItemClass::RoundNote);
-        self.facts.items.push(WorkItem { id: id.into(), title: id.into(), class, owner, goal: (class == ItemClass::Goal).then(|| "AIM".into()), text_hash: format!("hash of {id}"), created_ms, ..WorkItem::default() });
+        self.facts.items.push(WorkItem { id: id.into(), title: id.into(), class, owner, wanted: owner, goal: (class == ItemClass::Goal).then(|| "AIM".into()), text_hash: format!("hash of {id}"), created_ms, ..WorkItem::default() });
         let at = self.facts.items.len() - 1;
         &mut self.facts.items[at]
     }
@@ -192,7 +192,7 @@ impl Sim {
     pub fn unit(&mut self, id: &str, level: Level) -> &mut WorkItem {
         let class = if level == Level::Goal { ItemClass::Goal } else { ItemClass::Request };
         let item = self.add(id, class);
-        (item.level, item.owner, item.goal) = (level, true, None);
+        (item.level, item.owner, item.wanted, item.goal) = (level, true, true, None);
         item
     }
 
@@ -349,6 +349,7 @@ impl Sim {
             What::AnswerBack { question, text } => {
                 self.facts.asks.answer_back(question, text, now);
             }
+            What::Unclear { question, text } => self.facts.asks.unclear(question, text, &self.clock.clone()).unwrap(),
             What::Withdraw(key) => {
                 if let Some(id) = self.facts.asks.keepers(key).map(|a| a.id.clone()) {
                     let _ = self.facts.asks.withdraw(&id, &Actor::bot("factory"));
@@ -368,17 +369,15 @@ impl Sim {
                     let item = self.add(&id, class);
                     (item.title, item.parent, item.made_by, item.needs) = (step.title.clone(), Some(step.parent.clone()).filter(|p| !p.is_empty()), format!("{key}#{}", n + 1), needs);
                     item.goal = parent.as_ref().and_then(|p| if p.level == Level::Goal { Some(p.id.clone()) } else { p.goal.clone() });
-                    (item.owner, item.kind) = (parent.is_some_and(|p| p.owner && p.class != ItemClass::Goal), step.kind.clone());
+                    (item.owner, item.kind) = (parent.as_ref().is_some_and(|p| p.owner && p.class != ItemClass::Goal), step.kind.clone());
+                    item.wanted = item.owner && parent.as_ref().is_some_and(|p| p.wanted);
                 }
             }
             What::StandingLog(line) => {
-                if let Some(outcome) = line.outcome {
-                    let used = self.facts.standing.iter_mut().flat_map(|s| s.used.iter_mut()).find(|u| u.run == line.run);
-                    used.unwrap().outcome = Some(outcome);
-                } else {
-                    let _ = super::standing::reserve(&mut self.facts.standing, &line.approval, &line.item, &line.run, now);
-                }
+                assert!(line.outcome.is_none() || self.facts.standing.iter().any(|s| s.used.iter().any(|u| u.run == line.run)));
+                super::standing::log(&mut self.facts.standing, line);
             }
+            What::Propose { action, why, by } => drop(propose(&mut self.facts.standing, action.clone(), vec![], why, &Actor::agent(by, ""))),
             What::StandingEnd { id, why } => super::standing::end(&mut self.facts.standing, id, why, now).unwrap(),
             _ => {}
         }

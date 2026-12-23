@@ -148,6 +148,7 @@ impl<'a> Core<'a> {
         self.things();
         self.runs();
         self.answers();
+        self.unsaid_places();
         self.lost_runs();
         self.things();
         self.storm();
@@ -159,6 +160,8 @@ impl<'a> Core<'a> {
         self.ends_of_runs();
         self.late_words();
         self.due_loops();
+        self.fast_lane();
+        self.checklist();
         self.plan_reasons();
         if start {
             self.start_loops();
@@ -292,6 +295,9 @@ impl<'a> Core<'a> {
             if let Some(step) = planned {
                 (rec.settings, rec.hint, rec.not_before_ms) = (step.settings, step.hint, step.not_before_ms);
                 rec.suggested = step.lane;
+                if super::fast::is_step(item) {
+                    rec.stage = facts.file.more.fast.as_ref().map(|f| f.stage.clone()).unwrap_or_default();
+                }
             } else if let Some((_, known)) = closed {
                 // It begins again, with what is known of it, and without the
                 // yes that it had.
@@ -299,6 +305,11 @@ impl<'a> Core<'a> {
                 (rec.hint, rec.seen, rec.thing, rec.no_step) = (known.hint.unwrap_or_else(unknown_hint), known.seen, known.thing, known.no_step);
             } else if new && !item.made_by.is_empty() {
                 // The Planner or a loop made it, and what it said of it is lost.
+                rec.hint = unknown_hint();
+            }
+            // An agent added it and said nothing of what it does; its words can
+            // change later, too.
+            if item.by_agent && item.made_by.is_empty() && rec.hint == Default::default() && (super::fast::careful(&item.title) || super::fast::careful(&item.text)) {
                 rec.hint = unknown_hint();
             }
             // The book did what it was told, and the item is open: a person
@@ -406,7 +417,7 @@ impl<'a> Core<'a> {
                     run.phase = Phase::Ended(outcome);
                 }
             }
-            let old: Vec<String> = self.s.asked.iter().filter(|(_, a)| a.of == *item && !matches!(a.why, AskWhy::Keep | AskWhy::Offer | AskWhy::File)).map(|(key, _)| key.clone()).collect();
+            let old: Vec<String> = self.s.asked.iter().filter(|(_, a)| a.of == *item && !matches!(a.why, AskWhy::Keep | AskWhy::Offer | AskWhy::File | AskWhy::Place)).map(|(key, _)| key.clone()).collect();
             // The lost state had heard the answers from before the start. The
             // yes itself: only when it is still the same one.
             let of_yes = back.item.yes_id.rsplit_once('@').map(|(key, _)| key).unwrap_or_default();
@@ -507,6 +518,11 @@ impl<'a> Core<'a> {
         }
     }
 
+    /// A pause, and nothing harder than that.
+    pub fn only_paused(&self) -> bool {
+        !self.s.emergency && !matches!(self.s.engine, Engine::HandedOver { .. } | Engine::Stopped { .. }) && matches!(self.f.stop, Stop::Pause | Stop::No) && self.halted().is_some()
+    }
+
     /// Runs end too.
     pub fn ends_all(&self) -> Option<Why> {
         if self.s.emergency {
@@ -582,7 +598,8 @@ impl<'a> Core<'a> {
                 }
                 Some(RunFact::Result(outcome, report, flags)) => {
                     self.ran(&id);
-                    self.end_run(&id, outcome.clone(), report.as_ref(), flags);
+                    let less = report.as_ref().filter(|_| self.s.runs.get(&id).is_some_and(|r| r.role == Role::Planner)).and_then(|r| self.without_fast(r));
+                    self.end_run(&id, outcome.clone(), less.as_ref().or(report.as_ref()), flags);
                 }
                 // No news. A stopped run whose folder is gone has ended.
                 None => {
@@ -787,7 +804,7 @@ impl<'a> Core<'a> {
             away.hints.insert(ask.id.clone(), rec.hint.clone());
             // The use that it has already, also when that was the last one.
             let run = away_run(&ask.id);
-            let has = standing.iter().find(|s| s.active(self.c.wall_ms) && Some(&s.action) == rec.hint.action.as_ref() && s.used.iter().any(|u| u.run == run));
+            let has = standing.iter().find(|s| s.active(self.c.wall_ms) && s.unsaid().is_none() && Some(&s.action) == rec.hint.action.as_ref() && s.used.iter().any(|u| u.run == run));
             if let Some(item) = self.item(&ask.new.todo)
                 && let Some(by) = self.approval(item, rec, &standing, has)
             {
@@ -978,7 +995,8 @@ impl<'a> Core<'a> {
 
     /// The Planner can do something for this goal or request.
     pub fn plannable(&self, item: &WorkItem) -> bool {
-        !item.in_review && self.s.items.get(&item.id).is_none_or(|r| r.finished.is_none() && r.aside.is_none() && r.hold.is_none() && r.asked.is_none())
+        // (A worker of the fast lane has it: one plan is enough.)
+        !item.in_review && !self.fast_works(&item.id) && self.s.items.get(&item.id).is_none_or(|r| r.finished.is_none() && r.aside.is_none() && r.hold.is_none() && r.asked.is_none())
     }
 
     /// Something that a person should know, folded by its key. It is told
@@ -1103,7 +1121,7 @@ impl<'a> Core<'a> {
         let over = self.s.acts.len().saturating_sub(MAX_ACTS);
         self.s.acts.drain(..over);
         // Nobody waits for the ask of a closed item.
-        let lost: Vec<String> = self.s.asked.iter().filter(|(key, a)| !matches!(a.why, AskWhy::Keep | AskWhy::Offer | AskWhy::File) && self.s.items.get(&a.of).is_none_or(|r| r.asked.as_ref() != Some(*key) && r.finished.as_ref() != Some(*key))).map(|(k, _)| k.clone()).collect();
+        let lost: Vec<String> = self.s.asked.iter().filter(|(key, a)| !matches!(a.why, AskWhy::Keep | AskWhy::Offer | AskWhy::File | AskWhy::Place) && self.s.items.get(&a.of).is_none_or(|r| r.asked.as_ref() != Some(*key) && r.finished.as_ref() != Some(*key))).map(|(k, _)| k.clone()).collect();
         for key in lost {
             self.take_question_back(key);
         }
@@ -1129,10 +1147,10 @@ impl<'a> Core<'a> {
     pub fn standing(&self) -> Vec<Standing> {
         let mut list = self.f.standing.clone();
         for effect in &self.s.outbox {
-            if let What::StandingLog(line) = &effect.what
-                && line.outcome.is_none()
-            {
-                let _ = reserve(&mut list, &line.approval, &line.item, &line.run, line.at_ms);
+            match &effect.what {
+                What::StandingLog(line) => super::standing::log(&mut list, line),
+                What::StandingEnd { id, why } => drop(super::standing::end(&mut list, id, why, self.c.wall_ms)),
+                _ => {}
             }
         }
         list

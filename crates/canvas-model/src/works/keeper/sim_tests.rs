@@ -8,7 +8,7 @@ use super::planner::PlanWhy;
 use super::queue::{ItemClass, NeedState};
 use super::sim::{Sim, good, push, sim};
 use super::spec::{AlertKind, GuardSpec};
-use super::state::{Act, Action, Engine, Outcome, Phase, Role, RunFact, Stop, What, Why};
+use super::state::{Act, Action, Engine, KeeperState, Outcome, Phase, Role, RunFact, Stop, What, Why};
 use super::talk::{Again, PlannedStep, Report, Word};
 use super::{DAY, HOUR, MIN, SECOND};
 
@@ -635,6 +635,238 @@ fn a_standing_approval_is_logged_before_the_run() {
     s.tick();
     assert!(s.standing_ended() && s.alerts().len() == 1);
     assert_eq!(s.facts.standing[0].used[0].outcome, Some(false));
+}
+
+/// A push with a standing approval that is done, and does not say where; and
+/// another step that wants the same push.
+fn place_unsaid() -> Sim {
+    let mut s = sim().no_planner().stage("release", 1).step("A").step("B").approve(push("origin", "main"));
+    s.auto = true;
+    for id in ["A", "B"] {
+        s.state.items.entry(id.into()).or_default().hint.action = Some(push("origin", "main"));
+    }
+    s.wait(MIN);
+    let run = s.start();
+    assert!(run.standing.is_some());
+    s.end(&run.id, Outcome::Good, Some(good()));
+    s.wait(10 * MIN);
+    s
+}
+
+#[test]
+fn a_place_that_is_not_said_asks_one_time_and_the_approval_stays() {
+    let mut s = place_unsaid();
+    assert_eq!((s.asks(), s.active().len()), (vec!["Did it push main to origin?".to_owned()], 0));
+    assert!(s.facts.standing[0].active(s.clock.wall_ms) && !s.standing_ended() && s.alerts().is_empty());
+    assert!(s.waits("B").contains("until you say where the run"), "{}", s.waits("B"));
+    let ask = s.facts.asks.list.last().unwrap().clone();
+    assert!(ask.new.reason.contains("does not say where") && ask.new.reason.contains("push main to origin"), "{}", ask.new.reason);
+    // A state that is lost or older knows it from the approval.
+    s.state = serde_json::from_value(serde_json::to_value(&s.state).unwrap()).unwrap();
+    s.answer(Some(0), "");
+    s.wait(MIN);
+    assert_eq!((s.asks().len(), s.active().len(), s.facts.standing[0].used[0].outcome), (0, 1, Some(true)), "the next one starts by itself");
+    let run = s.start();
+    assert!(run.standing.is_some() && run.item.as_deref() == Some("B"));
+    s.end(&run.id, Outcome::Good, Some(Report { hint: super::lanes::LaneHint { action: Some(push("origin", "main")), ..good().hint }, ..good() }));
+    s.wait(10 * MIN);
+    assert_eq!((s.asks().len(), s.facts.standing[0].ended_ms), (0, None), "it said where");
+}
+
+#[test]
+fn only_the_person_or_another_place_ends_the_approval() {
+    let mut s = place_unsaid();
+    // Words without a choice say nothing about the place.
+    s.answer(None, "all is well");
+    s.wait(MIN);
+    assert_eq!((s.asks().len(), s.active().len(), s.standing_ended()), (1, 0, false));
+    s.answer(Some(1), "");
+    s.wait(MIN);
+    assert!(s.standing_ended() && s.facts.standing[0].ended_why.contains("you said that the run"), "{:?}", s.facts.standing[0]);
+    assert_eq!(s.asks(), ["Start this? B"], "without an approval it asks");
+}
+
+#[test]
+fn an_answer_about_the_place_can_be_taken_back() {
+    let mut s = place_unsaid();
+    s.answer(Some(0), "");
+    let id = s.facts.asks.list.iter().find(|a| a.new.title.starts_with("Did it")).unwrap().id.clone();
+    s.wait(MIN);
+    s.facts.asks.reopen(&id, &crate::todos::Actor::human()).unwrap();
+    s.wait(MIN);
+    assert_eq!((s.asks(), s.facts.standing[0].unsaid().is_some()), (vec!["Did it push main to origin?".to_owned()], true));
+}
+
+#[test]
+fn a_lost_state_asks_about_the_place_again() {
+    let mut s = place_unsaid();
+    s.lose_all_but_files(KeeperState::default());
+    s.restart();
+    s.wait(MIN);
+    assert_eq!(s.asks().iter().filter(|ask| ask.starts_with("Did it push")).count(), 1, "{:?}", s.asks());
+    assert!(!s.active().iter().any(|id| s.state.runs[id].standing.is_some()));
+}
+
+/// A night of merges, one after the other, with one standing approval. What
+/// each report says of its place, and what the run that looks for it says.
+/// The owner sleeps. How many ran, and the world.
+fn night(places: &[Option<super::standing::StandingAction>], look: Option<super::standing::StandingAction>, proven: bool) -> (usize, Sim) {
+    let main = push("origin", "main");
+    let mut s = sim().stage("release", 1).approve(main.clone());
+    s.auto = true;
+    for n in 0..places.len() {
+        let id = format!("M{n}");
+        s.add(&id, ItemClass::Goal);
+        s.state.items.entry(id).or_default().hint.action = Some(main.clone());
+    }
+    let mut ran = 0;
+    for _ in 0..400 {
+        s.wait(MIN);
+        for id in s.active() {
+            let run = s.state.runs[&id].clone();
+            let hint = |action| super::lanes::LaneHint { action, ..good().hint };
+            let report = match run.role {
+                Role::Maker => {
+                    assert!(run.standing.is_some());
+                    ran += 1;
+                    Report { hint: hint(places[ran - 1].clone()), ..good() }
+                }
+                Role::Planner if matches!(run.whys[0], PlanWhy::Place(_)) => {
+                    assert!(super::told::only_answers(&run) && run.item.is_none(), "it reads, and starts nothing");
+                    Report { hint: hint(look.clone()), line: "I looked".into(), proof: if proven { good().proof } else { vec![] }, ..good() }
+                }
+                _ => Report { result: Word::Done, line: "nothing to plan".into(), ..Report::default() },
+            };
+            s.end(&id, Outcome::Good, Some(report));
+        }
+    }
+    (ran, s)
+}
+
+#[test]
+fn a_forgotten_place_does_not_stop_the_night() {
+    let main = push("origin", "main");
+    let mut places = vec![Some(main.clone()); 10];
+    places[3] = None;
+    let (ran, s) = night(&places, Some(main), true);
+    assert_eq!((ran, s.asks().len(), s.standing_ended()), (10, 0, false), "{:?}", s.asks());
+    let said: Vec<&super::standing::Use> = s.facts.standing[0].used.iter().filter(|used| !used.said_by.is_empty()).collect();
+    assert_eq!((said.len(), said[0].outcome), (1, Some(true)), "and it is known who said it");
+}
+
+#[test]
+fn a_place_that_nobody_can_show_waits_for_the_owner() {
+    let main = push("origin", "main");
+    let mut places = vec![Some(main.clone()); 10];
+    places[3] = None;
+    for (look, proven, says) in [(None, true, "I looked"), (Some(push("origin", "other")), true, "push other to origin"), (Some(main.clone()), false, "I looked")] {
+        let (ran, s) = night(&places, look.clone(), proven);
+        assert_eq!((ran, s.asks(), s.standing_ended()), (4, vec!["Did it push main to origin?".to_owned()], false), "{look:?}");
+        let reason = &s.facts.asks.list.last().unwrap().new.reason;
+        assert!(reason.contains(says), "{reason}");
+    }
+}
+
+#[test]
+fn a_really_different_place_stops_the_night() {
+    let main = push("origin", "main");
+    let mut places = vec![Some(main.clone()); 10];
+    places[3] = Some(push("origin", "other"));
+    let (ran, s) = night(&places, Some(main), true);
+    assert_eq!((ran, s.standing_ended()), (4, true));
+    assert!(s.facts.standing[0].ended_why.contains("push other to origin") && !s.asks().is_empty());
+}
+
+#[test]
+fn what_a_user_sees_is_looked_at_one_time_also_after_a_yes() {
+    let main = push("origin", "main");
+    // (what the merge says, the step before was looked at, looks)
+    for (visible, before, looks) in [(Some(true), false, 1), (None, false, 1), (Some(false), false, 0), (Some(true), true, 0), (None, true, 0)] {
+        let mut s = sim().no_planner().stage("release", 1).approve(main.clone());
+        s.auto = true;
+        if before {
+            s.add("P", ItemClass::Goal);
+            let run = s.start();
+            s.end(&run.id, Outcome::Good, Some(good()));
+            s.wait(MIN);
+        }
+        let looked = |s: &Sim, id: &str| s.effects.iter().filter(|(_, what)| matches!(what, What::Todo(ops) if ops.iter().any(|op| matches!(op, crate::todos::TodoOp::Submit { id: of, .. } if of == id)))).count();
+        assert_eq!(looked(&s, "P"), usize::from(before));
+        s.add("M", ItemClass::Goal).needs = if before { vec![("P".into(), NeedState::Done)] } else { vec![] };
+        s.state.items.entry("M".into()).or_default().hint.action = Some(main.clone());
+        s.wait(MIN);
+        let id = s.active()[0].clone();
+        s.end(&id, Outcome::Good, Some(Report { hint: super::lanes::LaneHint { visible, action: Some(main.clone()), ..good().hint }, ..good() }));
+        s.wait(MIN);
+        assert_eq!((looked(&s, "M"), s.asks().len()), (looks, 0), "{visible:?} {before}");
+    }
+}
+
+/// Finished and checked work: what becomes of it, "closed" or "look".
+fn end_of(change: impl Fn(&mut Sim), maker: Option<bool>, checker: Option<bool>) -> &'static str {
+    let mut s = sim().no_planner().stage("build", 1).stage("check", 1).step("A");
+    s.facts.file.base.stages[1].checks = Some("build".into());
+    change(&mut s);
+    for visible in [maker, checker] {
+        let run = s.start();
+        s.end(&run.id, Outcome::Good, Some(Report { hint: super::lanes::LaneHint { visible, ..good().hint }, ..good() }));
+        s.tick();
+    }
+    s.wait(MIN);
+    assert!(s.asks().is_empty(), "{:?}", s.asks());
+    let of = |op: &crate::todos::TodoOp| match op {
+        crate::todos::TodoOp::Submit { .. } => Some("look"),
+        crate::todos::TodoOp::Done { .. } => Some("closed"),
+        _ => None,
+    };
+    s.effects.iter().filter_map(|(_, what)| if let What::Todo(ops) = what { ops.iter().find_map(of) } else { None }).next_back().expect("it is finished")
+}
+
+#[test]
+fn only_what_no_user_sees_closes_without_a_look() {
+    assert_eq!(end_of(|_| {}, Some(false), Some(false)), "closed");
+    for (maker, checker) in [(None, Some(false)), (Some(false), None), (Some(true), Some(false)), (Some(false), Some(true)), (None, None)] {
+        assert_eq!(end_of(|_| {}, maker, checker), "look", "{maker:?} {checker:?}");
+        // Also when the worker suggests that nobody looks.
+        assert_eq!(end_of(|s| s.state.items.entry("A".into()).or_default().suggested = Some(Lane::Do), maker, checker), "look");
+    }
+    // The worker wants a look; and the owner asked for exactly this.
+    assert_eq!(end_of(|s| s.state.items.entry("A".into()).or_default().suggested = Some(Lane::Show), Some(false), Some(false)), "look");
+    assert_eq!(end_of(|s| s.item("A").owner = true, Some(false), Some(false)), "look");
+    // The Planner made it for the owner's own work: nobody asked for it by name.
+    let planned = |s: &mut Sim| {
+        s.state.items.entry("A".into()).or_default();
+        (s.item("A").owner, s.item("A").made_by) = (true, "r1:steps#1".into());
+    };
+    assert_eq!(end_of(planned, Some(false), Some(false)), "closed");
+    // The owner said that this kind of work needs no look.
+    let learned = |s: &mut Sim| {
+        s.state.items.entry("A".into()).or_default().hint.kind = "paint".into();
+        s.state.learned.kinds.insert("paint".into(), super::lanes::KindRec { lanes: vec![Lane::Do], ..Default::default() });
+    };
+    assert_eq!(end_of(learned, None, None), "closed");
+}
+
+/// What the page reads: the word of the last work, and a "yes" of the checker.
+#[test]
+fn an_older_no_is_not_the_word_of_the_new_work() {
+    let run = |s: &mut Sim, visible| {
+        let run = s.start();
+        s.end(&run.id, Outcome::Good, Some(Report { hint: super::lanes::LaneHint { visible, ..good().hint }, ..good() }));
+        s.tick();
+    };
+    let mut s = sim().no_planner().stage("build", 1).check("check", "build").step("A");
+    run(&mut s, Some(false));
+    run(&mut s, None);
+    assert_eq!(s.state.items["A"].hint.visible, Some(false), "only the worker says it");
+    let mut s = sim().no_planner().stage("build", 1).check("check", "build").step("A");
+    run(&mut s, Some(false));
+    run(&mut s, Some(true));
+    assert_eq!(s.state.items["A"].hint.visible, Some(true));
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.visible = Some(false);
+    run(&mut s, None);
+    assert_eq!(s.state.items["A"].hint.visible, None, "the Planner's word before the work");
 }
 
 #[test]
@@ -1872,4 +2104,45 @@ fn words_of_a_person_end_an_earlier_yes() {
     s.answer(None, "stop, do not pay");
     s.wait(MIN);
     assert_eq!((s.asks(), s.active().len()), (vec!["Run this again? A".to_owned()], 0));
+}
+
+#[test]
+fn a_program_stage_uses_no_agent_and_no_budget() {
+    let mut s = sim().stage("build", 1).check("tests", "build").step("A");
+    s.facts.file.base.stages[1].agent.clear();
+    s.stage_more("tests").commands = vec![super::spec::Program { program: vec!["cargo".into(), "test".into()], limit_ms: 0 }];
+    s.play(Outcome::Good);
+    // The agent program rests: its limit is no matter for the commands.
+    s.state.budgets.entry("claude".into()).or_default().hit(&Fault::Limit { resets_ms: Some(s.clock.wall_ms + 5 * HOUR) }, &s.clock);
+    let run = s.start();
+    assert_eq!((run.role, run.stage.as_str(), run.program.as_str(), run.agent.as_str()), (Role::Checker, "tests", "", ""));
+    // The commands fail: the work goes back to its maker, with their words.
+    s.end(&run.id, Outcome::Good, Some(Report { result: Word::Done, verdict: Some(false), line: "the command 1 of 1 ended with 1".into(), ..Report::default() }));
+    s.tick();
+    assert_eq!((s.state.items["A"].stage.as_str(), s.state.items["A"].tries), ("build", 1));
+    // Without approved commands nothing runs there, and it says so.
+    s.at_stage("A", "tests");
+    s.stage_more("tests").commands.clear();
+    s.state.budgets.clear();
+    s.tick();
+    assert_eq!(s.waits("A"), "what its stage runs is not approved");
+}
+
+#[test]
+fn only_a_marked_watcher_runs_in_a_pause() {
+    let begin = |pause: fn(&mut Sim)| {
+        let mut s = sim().stage("build", 1).no_planner().step("A");
+        pause(&mut s);
+        for id in ["alive", "other"] {
+            s.add_loop(id, Some(HOUR));
+        }
+        s.loop_more("alive").during_pause = true;
+        s.wait(MIN);
+        s.active().iter().map(|id| s.state.runs[id].loop_id.clone().unwrap_or_default()).collect::<Vec<_>>()
+    };
+    assert_eq!(begin(|s| s.control(ControlAct::Pause)), ["alive"]);
+    assert_eq!(begin(|s| s.facts.stop = Stop::Pause), ["alive"]);
+    assert!(begin(|s| s.control(ControlAct::StopNow)).is_empty());
+    assert!(begin(|s| s.facts.stop = Stop::Now).is_empty());
+    assert!(begin(|s| s.state.emergency = true).is_empty());
 }

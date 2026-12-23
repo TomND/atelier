@@ -79,12 +79,22 @@ pub enum ControlAct {
     Release { resource: String },
 }
 
+fn not_said(number: &u32) -> bool {
+    *number == 0
+}
+
 /// What the person does with a standing approval.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum StandingAct {
-    /// Grants it as it was at `rev`.
-    Grant { rev: u64, until_ms: u64 },
+    /// Grants it as it was at `rev`. `per_day`: how often it counts in 24
+    /// hours, 1 to 50; 0 leaves the number that the question names.
+    Grant {
+        rev: u64,
+        until_ms: u64,
+        #[serde(default, skip_serializing_if = "not_said")]
+        per_day: u32,
+    },
     End,
 }
 
@@ -167,6 +177,8 @@ impl Op {
     pub fn decides(&self) -> bool {
         match self {
             Op::Answer { .. } | Op::AnswerLines { .. } | Op::Approve { .. } | Op::Connect { .. } | Op::ConnectTask { .. } | Op::TakeOver { .. } | Op::Example { .. } => true,
+            // A rule is read by each run; the rest of what the person tells is not.
+            Op::Tell { kind, .. } => *kind == TellKind::Rule,
             Op::Offer { accept, .. } => *accept,
             Op::Standing { act, .. } => matches!(act, StandingAct::Grant { .. }),
             Op::Loop { act, .. } => *act == LoopAct::Up,

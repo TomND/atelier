@@ -84,6 +84,10 @@ pub struct RunSpec {
     pub item: Option<String>,
     pub stage: String,
     pub role: Role,
+    /// What `atelier factory commands` runs, each with an absolute path
+    /// ([`super::commands`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<Vec<String>>,
     /// Which yes it uses up ([`canvas_model::works::keeper::state::RunRec::spends`]).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub spends: String,

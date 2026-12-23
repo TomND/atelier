@@ -368,7 +368,7 @@ impl Host {
         let key = factory_of(op).unwrap_or_default().to_owned();
         if let Op::Tell { kind, text, .. } = op {
             let from = if *via == Via::Window { todos::Via::Window } else { todos::Via::Command { as_me: false } };
-            return self.world(&key)?.tell(text, *kind == TellKind::Live, by, from, now_ms());
+            return self.world(&key)?.tell(text, *kind, by, from, now_ms());
         }
         // A group without a factory has questions and rounds too. One that is
         // connected and does not run has another owner of them.
@@ -800,7 +800,7 @@ fn same_map<T>(a: &BTreeMap<String, T>, b: &BTreeMap<String, T>, same: impl Fn(&
 /// The number of a guard and the beat of a run change at each look: what the
 /// Keeper makes of them is in its state.
 fn same_facts(a: &Facts, b: &Facts) -> bool {
-    equal!(Facts, a, b, [file waits approved items judged sessions seen resources meters live_request stop acts asks standing passed done refused events last_run lost_runs spent spent_seq spent_unsure], not [runs guards])
+    equal!(Facts, a, b, [file waits approved items judged sessions seen resources meters live_request stop acts asks standing passed done refused events last_run checklist lost_runs spent spent_seq spent_unsure], not [runs guards])
         && same_map(&a.runs, &b.runs, |x, y| matches!((x, y), (RunFact::Live(_), RunFact::Live(_))) || x == y)
         && same_map(&a.guards, &b.guards, |x, y| x.is_some() == y.is_some())
 }
@@ -808,7 +808,7 @@ fn same_facts(a: &Facts, b: &Facts) -> bool {
 fn same_state(a: &KeeperState, b: &KeeperState) -> bool {
     equal!(
         KeeperState, a, b,
-        [version owner engine emergency emergency_ended approved items loops due retired budgets resources guards planner live live_last learned failures alerts told_files outbox steps asked heard ask_seen acts goal_turn line loop_had closed brief_day next_run slow spent_seq],
+        [version owner engine emergency emergency_ended approved items loops due retired budgets resources guards planner live live_last learned failures alerts told_files outbox steps asked heard ask_seen acts goal_turn line loop_had closed brief_day next_run slow spent_seq fast_times mix_starts listed agreed places shown],
         not [seq active_ms last_mono_ms runs]
     ) && same_map(&a.runs, &b.runs, same_run)
 }
@@ -1148,7 +1148,7 @@ mod tests {
             Op::Answer { factory: factory.clone(), need: "q1".into(), rev: 1, choice: 0, note: String::new() },
             Op::Loop { factory: factory.clone(), id: "links".into(), act: LoopAct::Up },
             Op::Offer { factory: factory.clone(), kind: "spacing".into(), accept: true },
-            Op::Standing { factory: factory.clone(), id: "s1".into(), act: StandingAct::Grant { rev: 1, until_ms: 9 } },
+            Op::Standing { factory: factory.clone(), id: "s1".into(), act: StandingAct::Grant { rev: 1, until_ms: 9, per_day: 0 } },
             Op::Queue { factory: factory.clone(), todo: "PNT-1".into(), act: QueueAct::Exempt { on: true } },
             Op::TakeOver { factory: factory.clone(), handover: json!({}) },
             control("f", ControlAct::Resume),

@@ -28,6 +28,9 @@ data! {
         pub next: u64,
         /// Ask → active time when it was first seen.
         pub seen: BTreeMap<String, u64>,
+        /// What the person asked the factory, oldest first ([`super::told`]).
+        pub told: Vec<super::told::Told>,
+        pub next_told: u64,
     }
 
     /// What the rules of the absence look at.
@@ -186,6 +189,9 @@ impl Asks {
         new.validate()?;
         let keeper = *by == Actor::bot(KEEPER);
         let by = by.label();
+        if !keeper {
+            new.always = None;
+        }
         if !keeper && (by == KEEPER || new.key.starts_with(KEEPER_KEYS)) {
             return Err(format!("the name `{KEEPER}` and the keys that begin with `{KEEPER_KEYS}` are the Keeper's own"));
         }
@@ -248,6 +254,8 @@ impl Asks {
         }
         let answer = AskAnswer { choice, text: super::cut(note, 2_000), by: by.label(), at_ms: now_ms, taken: false };
         ask.answer = Some(answer.clone());
+        let key = if ask.by == KEEPER { ask.new.key.clone() } else { String::new() };
+        self.cleared(&key, choice, note, now_ms);
         self.prune();
         Ok(answer)
     }
@@ -274,6 +282,9 @@ impl Asks {
 
     /// Writes what an agent said to one question; `false`: nobody waits for it.
     pub fn answer_back(&mut self, question: &str, text: &str, now_ms: u64) -> bool {
+        if !question.contains('#') {
+            return self.answer_told(question, text, now_ms);
+        }
         let Some((id, n)) = question.split_once('#').and_then(|(id, n)| Some((id, n.parse::<usize>().ok()?.checked_sub(1)?))) else { return false };
         let Some(one) = self.list.iter_mut().find(|a| a.id == id).and_then(|a| a.back.get_mut(n)).filter(|b| b.answered_ms == 0) else { return false };
         (one.answer, one.answered_ms) = (super::cut(text, 1_000), now_ms.max(1));
@@ -361,21 +372,27 @@ fn about_stake(about: &str) -> Option<Stake> {
 }
 
 /// What an answer to a question of the Keeper means, by its words and not by
-/// its place: 0 goes on, 1 does not, 2 cancels, 3 is done already. An answer
+/// its place: 0 goes on, 1 does not, 2 cancels, 3 is done already, 4
+/// goes on now and always for this kind. An answer
 /// that can start something that acts outside never stands first.
 pub fn meant(ask: &NewAsk, choice: Option<u8>) -> Option<u8> {
     let word = ask.choices.get(usize::from(choice?))?;
     Some(match word.as_str() {
         "Start it" | "Run it again" | "Start it anyway" | "Try again" => 0,
-        "Not now" | "Put aside" | LOOK_FIRST => 1,
+        AS_APPROVED => 0,
+        "Not now" | "Put aside" | LOOK_FIRST | NOT_AS_APPROVED => 1,
         "Cancel it" => 2,
         IS_DONE => 3,
+        super::always::ALWAYS_WORD => super::always::ALWAYS,
         _ => return choice,
     })
 }
 
 /// A lost or interrupted run did it already.
 pub const IS_DONE: &str = "It is done";
+/// A run with a standing approval did not say where it acted.
+pub const AS_APPROVED: &str = "It was there";
+pub const NOT_AS_APPROVED: &str = "It was something else";
 /// The step waits until the person knows what that run did.
 pub const LOOK_FIRST: &str = "Look first";
 
@@ -450,6 +467,15 @@ mod tests {
 
     fn ok() -> Case {
         Case { default: Some(0), after: 30 * MIN, undo: true, hint: LaneHint::default(), approval: None, wall: 30 * MIN, active: 30 * MIN, about: "", answered: false }
+    }
+
+    #[test]
+    fn only_the_keeper_offers_always() {
+        let mut asks = Asks::default();
+        for (by, offered) in [(Actor::bot(super::super::KEEPER), true), (Actor::agent("s1", ""), false), (Actor::human(), false), (Actor::bot("links"), false)] {
+            let id = asks.add(NewAsk { always: Some(publish("site")), ..new("", &format!("For {}?", by.label())) }, &by, &at(NOW)).unwrap();
+            assert_eq!(asks.get(&id).unwrap().new.always.is_some(), offered, "{by:?}");
+        }
     }
 
     #[test]

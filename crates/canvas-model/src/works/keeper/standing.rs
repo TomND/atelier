@@ -48,6 +48,12 @@ data! {
         pub run: String,
         /// `None`: the run did not end yet.
         pub outcome: Option<bool>,
+        /// The run is done and did not say where. Until a person says it, the
+        /// approval starts nothing more.
+        pub unsaid: bool,
+        /// The run that said the place in its stead ("": the run itself, or the
+        /// person).
+        pub said_by: String,
     }
 }
 
@@ -55,6 +61,8 @@ data! {
 pub const MAX_GRANT_MS: u64 = 90 * DAY;
 /// Uses in 24 hours when nobody says another number.
 pub const PER_DAY: u32 = 10;
+/// The most that a person can say.
+pub const MAX_PER_DAY: u32 = 50;
 /// Uses that are kept.
 const MAX_USED: usize = 50;
 const MAX_LIST: usize = 100;
@@ -69,6 +77,10 @@ data! {
         pub action: StandingAction,
         pub place: String,
         pub outcome: Option<bool>,
+        /// [`Use::unsaid`].
+        pub unsaid: bool,
+        /// [`Use::said_by`].
+        pub said_by: String,
     }
 }
 
@@ -131,6 +143,11 @@ impl Standing {
         self.granted_ms.is_some() && self.ended_ms.is_none() && now_ms < self.until_ms
     }
 
+    /// The use of which a person must say where it happened.
+    pub fn unsaid(&self) -> Option<&Use> {
+        self.used.iter().find(|used| used.unsaid)
+    }
+
     /// Uses of the last 24 hours. A use "in the future" counts too: a clock
     /// that went back gives no new uses.
     fn today(&self, now_ms: u64) -> usize {
@@ -180,6 +197,30 @@ pub fn grant(list: &mut [Standing], id: &str, rev: u64, until_ms: u64, by: &Acto
     Ok(())
 }
 
+/// So many uses in 24 hours. Only a person says it, and nothing else changes
+/// the number: not a proposal, not a run and not a file.
+pub fn set_per_day(list: &mut [Standing], id: &str, per_day: u32, by: &Actor) -> Result<(), String> {
+    if !super::is_person(by) {
+        return Err("only a person can say how often a standing approval counts".into());
+    }
+    if !(1..=MAX_PER_DAY).contains(&per_day) {
+        return Err(format!("say a number from 1 to {MAX_PER_DAY} for the times in a day"));
+    }
+    list.iter_mut().find(|s| s.id == id).ok_or_else(|| format!("there is no standing approval {id}"))?.per_day = per_day;
+    Ok(())
+}
+
+/// The person's "always" to a question: a proposal and its grant in one.
+pub fn always(list: &mut Vec<Standing>, action: StandingAction, by: &Actor, now_ms: u64) -> Result<String, String> {
+    if !super::is_person(by) {
+        return Err("only a person can grant a standing approval".into());
+    }
+    let id = propose(list, action, vec![], "you said \"always\" to a question", by)?;
+    let rev = list.iter().find(|s| s.id == id).map_or(0, |s| s.rev);
+    grant(list, &id, rev, now_ms + super::always::ALWAYS_MS, by, now_ms)?;
+    Ok(id)
+}
+
 pub fn end(list: &mut [Standing], id: &str, why: &str, now_ms: u64) -> Result<(), String> {
     let it = list.iter_mut().find(|s| s.id == id).ok_or_else(|| format!("there is no standing approval {id}"))?;
     if it.ended_ms.is_none() {
@@ -191,7 +232,7 @@ pub fn end(list: &mut [Standing], id: &str, why: &str, now_ms: u64) -> Result<()
 /// The approval for exactly this action at this loop or stage, with a use left.
 pub fn covers<'a>(list: &'a [Standing], wanted: &StandingAction, at: &str, clock: &Clock) -> Option<&'a Standing> {
     let now = clock.wall_ms;
-    list.iter().find(|s| *wanted != StandingAction::Unknown && s.action == *wanted && s.active(now) && (s.only.is_empty() || s.only.iter().any(|o| o == at)) && s.today(now) < s.per_day as usize)
+    list.iter().find(|s| *wanted != StandingAction::Unknown && s.action == *wanted && s.active(now) && s.unsaid().is_none() && (s.only.is_empty() || s.only.iter().any(|o| o == at)) && s.today(now) < s.per_day as usize)
 }
 
 /// Counts a use. The line goes to the log before the run starts.
@@ -204,36 +245,40 @@ pub fn reserve(list: &mut [Standing], id: &str, item: &str, run: &str, now_ms: u
         if it.today(now_ms) >= it.per_day as usize {
             return Err(format!("the standing approval is used {} times in 24 hours", it.per_day));
         }
-        it.used.push(Use { at_ms: now_ms, item: item.to_owned(), run: run.to_owned(), outcome: None });
+        it.used.push(Use { at_ms: now_ms, item: item.to_owned(), run: run.to_owned(), ..Use::default() });
         // Never forget a use that still counts for the day.
         let over = it.used.len().saturating_sub(MAX_USED.max(it.per_day as usize));
         it.used.drain(..over);
     }
-    Ok(LogLine { at_ms: now_ms, approval: id.to_owned(), item: item.to_owned(), run: run.to_owned(), place: it.action.place(), action: it.action.clone(), outcome: None })
+    Ok(LogLine { at_ms: now_ms, approval: id.to_owned(), item: item.to_owned(), run: run.to_owned(), place: it.action.place(), action: it.action.clone(), outcome: None, unsaid: false, said_by: String::new() })
 }
 
-/// What came of a use: `did` is the action that the report names. Another
-/// place ends the approval; the text says why.
-pub fn settle(list: &mut [Standing], id: &str, run: &str, good: bool, did: Option<&StandingAction>, now_ms: u64) -> Option<String> {
-    let it = list.iter_mut().find(|s| s.id == id)?;
-    let wrong = place_mismatch(&it.action, good, did);
-    if let Some(used) = it.used.iter_mut().find(|u| u.run == run) {
-        used.outcome = Some(good && wrong.is_none());
+/// A line of the log: a use before its run, and what came of it.
+pub fn log(list: &mut [Standing], line: &LogLine) {
+    match line.outcome {
+        None => drop(reserve(list, &line.approval, &line.item, &line.run, line.at_ms)),
+        // The core compared the place; a wrong one ends the approval by itself.
+        Some(good) => list.iter_mut().filter(|one| one.id == line.approval).flat_map(|one| &mut one.used).filter(|used| used.run == line.run).for_each(|used| (used.outcome, used.unsaid, used.said_by) = (Some(good), line.unsaid, line.said_by.clone())),
     }
-    if let Some(why) = &wrong {
-        let _ = end(list, id, why, now_ms);
-    }
-    wrong
 }
 
-/// Why a report does not fit the approved action. A good end that does not
-/// name its place does not fit either.
-pub fn place_mismatch(approved: &StandingAction, good: bool, did: Option<&StandingAction>) -> Option<String> {
-    match did {
-        Some(did) if did == approved => None,
-        Some(did) => Some(format!("approved was \"{}\", the report says \"{}\"", approved.words(), did.words())),
-        None if good => Some(format!("approved was \"{}\", and the report names no place", approved.words())),
-        None => None,
+/// How a report fits the approved action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fits {
+    Yes,
+    /// It names another action or place: that is certain, and why.
+    No(String),
+    /// It is done, and nobody can read where: a person says it.
+    Unsaid,
+}
+
+/// `did`: the action that the report names.
+pub fn fits(approved: &StandingAction, good: bool, did: Option<&StandingAction>) -> Fits {
+    match did.filter(|did| **did != StandingAction::Unknown) {
+        Some(did) if did == approved => Fits::Yes,
+        Some(did) => Fits::No(format!("approved was \"{}\", the report says \"{}\"", approved.words(), did.words())),
+        None if good => Fits::Unsaid,
+        None => Fits::Yes,
     }
 }
 
@@ -338,17 +383,46 @@ mod tests {
     }
 
     #[test]
-    fn a_wrong_place_in_the_report_ends_the_approval() {
-        for did in [Some(push("origin", "other")), None] {
-            let mut list = granted(push("origin", "main"), NOW + DAY);
-            reserve(&mut list, "s1", "A", "r1", NOW).unwrap();
-            assert!(settle(&mut list, "s1", "r1", true, did.as_ref(), NOW).is_some());
-            assert_eq!((list[0].ended_ms, list[0].used[0].outcome), (Some(NOW), Some(false)));
+    fn only_another_place_is_certainly_wrong() {
+        let main = push("origin", "main");
+        let of = |good, did: Option<StandingAction>| fits(&main, good, did.as_ref());
+        assert!(matches!(of(true, Some(push("origin", "other"))), Fits::No(why) if why.contains("push other to origin")));
+        assert!(matches!(of(false, Some(publish("site"))), Fits::No(_)), "also when it failed");
+        assert_eq!((of(true, Some(main.clone())), of(false, None)), (Fits::Yes, Fits::Yes));
+        assert_eq!((of(true, None), of(true, Some(StandingAction::Unknown))), (Fits::Unsaid, Fits::Unsaid));
+    }
+
+    #[test]
+    fn a_use_without_its_place_holds_the_approval_and_does_not_end_it() {
+        let main = push("origin", "main");
+        let mut list = granted(main.clone(), NOW + DAY);
+        let line = reserve(&mut list, "s1", "A", "r1", NOW).unwrap();
+        for (unsaid, covered) in [(true, false), (false, true)] {
+            log(&mut list, &LogLine { outcome: Some(!unsaid), unsaid, ..line.clone() });
+            assert_eq!((covers(&list, &main, "", &at(NOW)).is_some(), list[0].active(NOW), list[0].unsaid().is_some()), (covered, true, unsaid));
         }
-        let mut list = granted(push("origin", "main"), NOW + DAY);
-        reserve(&mut list, "s1", "A", "r1", NOW).unwrap();
-        assert_eq!(settle(&mut list, "s1", "r1", true, Some(&push("origin", "main")), NOW), None);
-        assert_eq!((list[0].ended_ms, list[0].used[0].outcome), (None, Some(true)));
+    }
+
+    #[test]
+    fn only_a_person_says_how_often_it_counts() {
+        let main = push("origin", "main");
+        let mut list = granted(main.clone(), NOW + DAY);
+        assert!(set_per_day(&mut list, "s1", 20, &agent("s1")).is_err() && set_per_day(&mut list, "s1", 20, &Actor::bot("keeper")).is_err());
+        assert!(set_per_day(&mut list, "s1", 0, &you()).is_err() && set_per_day(&mut list, "s1", MAX_PER_DAY + 1, &you()).is_err());
+        assert_eq!(list[0].per_day, PER_DAY);
+        set_per_day(&mut list, "s1", 2, &you()).unwrap();
+        // The same action, proposed again by an agent, changes nothing.
+        propose(&mut list, main.clone(), vec![], "more often", &agent("s1")).unwrap();
+        for run in ["r1", "r2"] {
+            assert!(covers(&list, &main, "", &at(NOW)).is_some());
+            reserve(&mut list, "s1", "A", run, NOW).unwrap();
+        }
+        assert!(covers(&list, &main, "", &at(NOW)).is_none());
+        set_per_day(&mut list, "s1", MAX_PER_DAY, &you()).unwrap();
+        for n in 2..MAX_PER_DAY {
+            reserve(&mut list, "s1", "A", &format!("q{n}"), NOW).unwrap();
+        }
+        assert!(reserve(&mut list, "s1", "A", "q99", NOW).is_err(), "every use of the day is remembered");
     }
 
     #[test]
