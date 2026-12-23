@@ -806,29 +806,40 @@ fn ten_days_of_looks() {
 /// two looks is not seen.
 struct Peak {
     most: Arc<AtomicU64>,
+    least: Arc<AtomicU64>,
     end: Arc<AtomicBool>,
 }
 
 impl Peak {
     fn new(room: &Room) -> Self {
-        let (most, end) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
-        let (file, seen, over) = (room.instance.home.join("reports").join("service.json"), most.clone(), end.clone());
+        let (most, least, end) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(u64::MAX)), Arc::new(AtomicBool::new(false)));
+        let (file, seen, low, over) = (room.instance.home.join("reports").join("service.json"), most.clone(), least.clone(), end.clone());
         std::thread::spawn(move || {
             while !over.load(Ordering::Relaxed) {
                 // While the service starts again there is none.
                 let pid = std::fs::read(&file).ok().and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok()).and_then(|info| info["pid"].as_u64());
                 if let Some(pid) = pid {
-                    seen.fetch_max(process::process_usage(Some(pid as u32)).private, Ordering::Relaxed);
+                    let now = process::process_usage(Some(pid as u32)).private;
+                    seen.fetch_max(now, Ordering::Relaxed);
+                    // 0: the process is over.
+                    if now > 0 {
+                        low.fetch_min(now, Ordering::Relaxed);
+                    }
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
         });
-        Peak { most, end }
+        Peak { most, least, end }
     }
 
     /// The most since the last call.
     fn take(&self) -> u64 {
         self.most.swap(0, Ordering::Relaxed)
+    }
+
+    /// The least since the last call: it does not depend on the moment of a burst.
+    fn take_least(&self) -> u64 {
+        self.least.swap(u64::MAX, Ordering::Relaxed)
     }
 }
 
@@ -937,7 +948,7 @@ fn life(days: usize, hard: bool) {
     if let Some(yard) = &yard {
         yard.approve(&room, &mut window, &time);
     }
-    let (mut each, mut peaks): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
+    let (mut each, mut peaks, mut floors): (Vec<u64>, Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new(), Vec::new());
     let peak = Peak::new(&room);
     let (mut early, mut largest, begin) = (0, 0, Instant::now());
     let first = service_of(&room);
@@ -1019,6 +1030,7 @@ fn life(days: usize, hard: bool) {
         // The limit counts for the end of the day; the peak shows the bursts.
         let most = peak.take().max(memory);
         peaks.push(most);
+        floors.push(peak.take_least().min(memory));
         if day == 5.min(days - 1) {
             early = memory;
         }
@@ -1062,6 +1074,7 @@ fn life(days: usize, hard: bool) {
     }
     println!("memory of each day in MB: {:?}", each.iter().map(|bytes| bytes / MB).collect::<Vec<_>>());
     println!("peak of each day in MB: {:?}", peaks.iter().map(|bytes| bytes / MB).collect::<Vec<_>>());
+    println!("lowest of each day in MB: {:?}", floors.iter().map(|bytes| bytes / MB).collect::<Vec<_>>());
     if days >= 40 && !hard {
         let mean = |days: &[u64]| days.iter().sum::<u64>() / days.len() as u64;
         let (before, last) = (mean(&each[days - 20..days - 10]), mean(&each[days - 10..]));
