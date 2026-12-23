@@ -800,11 +800,14 @@ impl World {
         let path = look_file(&dir);
         let (began, active, others) = {
             let looks = lock(&self.looks);
-            let works = |run: &String| looks.active.contains(run) && !is_there(&after_file(&self.dir.join("runs").join(run)));
+            let works = |run: &String| {
+                let dir = self.dir.join("runs").join(run);
+                looks.active.contains(run) && !is_there(&after_file(&dir)) && in_time(&dir, looks.runs.get(run).copied())
+            };
             if looks.waits.get(id).is_some_and(|on| on.iter().all(works)) {
                 return;
             }
-            (looks.runs.get(id).copied(), looks.active.clone(), looks.runs.keys().filter(|other| *other != id).map(|other| self.dir.join("runs").join(other)).collect::<Vec<_>>())
+            (looks.runs.get(id).copied(), looks.active.iter().filter(|run| in_time(&self.dir.join("runs").join(run), looks.runs.get(*run).copied())).cloned().collect::<BTreeSet<_>>(), looks.runs.keys().filter(|other| *other != id).map(|other| self.dir.join("runs").join(other)).collect::<Vec<_>>())
         };
         let look = move || {
             let text = std::fs::read(&path).map_err(|e| format!("the look before it cannot be read: {e}"))?;
@@ -1133,7 +1136,8 @@ impl Hands for World {
         if let Some(run) = state.runs.get(id).filter(|run| !run.spends.is_empty()) {
             let yes = run.yes.as_ref().filter(|_| run.standing.is_none()).and_then(|_| Some(state.items.get(&made.item.id)?.yes_id.clone()));
             let book = self.outside.book_file().map(|path| path.display().to_string()).unwrap_or_default();
-            made.spec.last = Some(LastLook { book, todo: made.item.id.clone(), text: made.item.text_hash.clone(), standing: run.standing.clone(), yes });
+            let until_ms = run.standing.as_ref().and_then(|id| approval.as_ref()?.standing.iter().find(|one| one.id == *id)).map(|one| one.until_ms);
+            made.spec.last = Some(LastLook { until_ms, book, todo: made.item.id.clone(), text: made.item.text_hash.clone(), standing: run.standing.clone(), yes });
         }
         if state.runs.get(id).is_none_or(|run| run.role != Role::Maker) {
             return making::write(dir, &made);
@@ -1184,6 +1188,10 @@ impl Hands for World {
 
     fn void(&self, dir: &Path) -> RunFact {
         self.runs.void(dir)
+    }
+
+    fn never_began(&self, dir: &Path) -> bool {
+        self.runs.never_began(dir)
     }
 
     fn kill(&self, dir: &Path) {
@@ -1491,6 +1499,13 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Whether a run that began at `began` can still end by itself. Its runner
+/// ends it at its limit; when that does not come, nobody waits for it.
+fn in_time(dir: &Path, began: Option<u64>) -> bool {
+    let limit = spawn::spec_of(dir).map_or(0, |spec| spec.limit_ms);
+    began.is_none_or(|at| super::now_ms() < at.saturating_add(limit).saturating_add(LIMIT_LATE_MS))
+}
+
 /// Where the look before a run is: beside the folders of the runs, because a
 /// worker can write in its own.
 fn look_file(dir: &Path) -> PathBuf {
@@ -1601,7 +1616,7 @@ mod tests {
         let look = || serde_json::to_vec(&changes::look(&folder, &changes::rules(&file), None)).unwrap();
         std::fs::write(after_file(&dir("r2")), look()).unwrap();
         for (role, is_known) in [(Role::Checker, false), (Role::Planner, false), (Role::Maker, true)] {
-            spawn::prepare(&dir("r2"), &spawn::RunSpec { id: "r2".into(), role, ..spawn::RunSpec::default() }, "").unwrap();
+            spawn::prepare(&dir("r2"), &spawn::RunSpec { id: "r2".into(), role, limit_ms: u64::MAX, ..spawn::RunSpec::default() }, "").unwrap();
             assert_eq!(after().unsure_rules.is_empty(), is_known, "{role:?}");
         }
         // It ended, and nobody knows what it left.
@@ -1634,6 +1649,12 @@ mod tests {
             std::fs::write(folder.join("GOALS.md"), "two\n").unwrap();
             std::fs::remove_file(after_file(&dir("r2"))).unwrap();
         }
+        // Nobody waits longer than the other one may work.
+        let limit = |limit_ms: u64| spawn::prepare(&dir("r2"), &spawn::RunSpec { id: "r2".into(), role: Role::Maker, limit_ms, ..spawn::RunSpec::default() }, "").unwrap();
+        lock(&t.world.looks).active = ["r2".to_owned()].into();
+        limit(1);
+        assert_eq!(after().unsure_rules.len(), 1, "its time is over");
+        limit(u64::MAX);
         lock(&t.world.looks).active.clear();
         std::fs::write(after_file(&dir("r2")), look()).unwrap();
         let first = std::fs::read(look_file(&dir("r2"))).unwrap();
@@ -1947,21 +1968,6 @@ mod tests {
     }
 
     #[test]
-    fn a_factory_that_nobody_approved_starts_nothing() {
-        let mut t = test("world-engine");
-        let (world, state) = open(&t.temp, &t.desk);
-        let mut factory = Factory::open(&t.temp.join("home").join("works").join("paint-app-1"), state, "one", world);
-        for _ in 0..3 {
-            t.clock.mono_ms += 1_000;
-            let facts = factory.hands().facts(factory.state(), &t.clock);
-            let tick = factory.tick(facts, &t.clock);
-            assert!(tick.health.iter().all(|line| !line.contains("cannot")), "{tick:?}");
-        }
-        assert!(factory.state().runs.is_empty() && !factory.state().approved);
-        assert!(t.temp.join("home").join("works").join("paint-app-1").join("state.json").is_file());
-    }
-
-    #[test]
     fn an_alert_program_gets_no_secret() {
         let t = test("world-alert-secret");
         let me = std::env::current_exe().unwrap().display().to_string();
@@ -1986,6 +1992,21 @@ mod tests {
         std::fs::write(t.temp.join("home").join("works").join("secrets.json"), "{").unwrap();
         let text = sent(2);
         assert!(text.contains("see Atelier") && !text.contains("the program said"), "{text}");
+    }
+
+    #[test]
+    fn a_factory_that_nobody_approved_starts_nothing() {
+        let mut t = test("world-engine");
+        let (world, state) = open(&t.temp, &t.desk);
+        let mut factory = Factory::open(&t.temp.join("home").join("works").join("paint-app-1"), state, "one", world);
+        for _ in 0..3 {
+            t.clock.mono_ms += 1_000;
+            let facts = factory.hands().facts(factory.state(), &t.clock);
+            let tick = factory.tick(facts, &t.clock);
+            assert!(tick.health.iter().all(|line| !line.contains("cannot")), "{tick:?}");
+        }
+        assert!(factory.state().runs.is_empty() && !factory.state().approved);
+        assert!(t.temp.join("home").join("works").join("paint-app-1").join("state.json").is_file());
     }
 
     #[test]

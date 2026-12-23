@@ -161,7 +161,7 @@ impl Recorder {
         let mut facts = tick.facts.clone();
         // Old runs decide nothing, and there are many.
         let active = |id: &String| [tick.before, tick.after].iter().any(|state| state.runs.get(id).is_some_and(RunRec::active));
-        facts.runs.retain(|id, fact| active(id) || matches!(fact, RunFact::Live(_) | RunFact::Unknown(_) | RunFact::Unclaimed));
+        facts.runs.retain(|id, fact| active(id) || matches!(fact, RunFact::Live(_) | RunFact::Unknown(_) | RunFact::Unclaimed | RunFact::Waits(_)));
         let quiet = without_times(tick.after);
         let same = self.last.as_ref().is_some_and(|last| did.is_empty() && tick.clock.mono_ms.saturating_sub(last.clock.mono_ms) < QUIET_MS && quiet == self.quiet && calm(&last.facts) == calm(&facts));
         if same {

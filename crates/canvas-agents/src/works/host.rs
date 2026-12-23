@@ -828,7 +828,7 @@ fn same_state(a: &KeeperState, b: &KeeperState) -> bool {
 fn same_run(a: &RunRec, b: &RunRec) -> bool {
     equal!(
         RunRec, a, b,
-        [phase item loop_id role stage agent program model effort folder limit_ms uses care goal finding started_ms started_active asked_active asked_again standing yes spends kill kill_active resume again whys due seen unknown_since unknown same],
+        [phase item loop_id role stage agent program model effort folder limit_ms uses care goal finding started_ms started_active asked_active asked_again standing yes spends kill kill_active resume again whys due seen unknown_since unknown waits_for same],
         not [beat beat_active_ms same_since]
     )
 }

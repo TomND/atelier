@@ -93,6 +93,9 @@ pub enum RunFact {
     /// Nobody can say it now, and why ("the claim cannot be read", "processes
     /// of the run still run"). It counts as alive.
     Unknown(String),
+    /// It has ended, and its result waits for the end of these runs: they can
+    /// have changed the same file.
+    Waits(Vec<String>),
 }
 
 /// The version of [`KeeperState`]; a newer one is never read or overwritten.
@@ -258,6 +261,8 @@ data! {
         /// Active time since which nobody can say how it is, and why.
         pub unknown_since: Option<u64>,
         pub unknown: String,
+        /// It has ended, and its result waits for the end of these runs.
+        pub waits_for: Vec<String>,
     }
 
     pub struct LoopDue {

@@ -517,7 +517,7 @@ impl Seen<'_> {
     }
 
     fn runs(&self) -> Vec<RunView> {
-        let why = |run: &RunRec| if run.unknown_since.is_some() { format!("Nobody can say how it is: {}", run.unknown) } else { String::new() };
+        let why = |run: &RunRec| if !run.waits_for.is_empty() { format!("It has ended, and waits for the end of {}: both can have changed the same file that must stay as it is.", run.waits_for.join(", ")) } else if run.unknown_since.is_some() { format!("Nobody can say how it is: {}", run.unknown) } else { String::new() };
         let mut runs: Vec<RunView> = self.active().map(|(id, run)| self.run(id, run, why(run))).collect();
         runs.sort_by(|a, b| (a.since_ms, &a.id).cmp(&(b.since_ms, &b.id)));
         runs

@@ -412,7 +412,7 @@ impl<'a> Core<'a> {
                 Some(RunFact::Result(outcome, ..)) => outcome.clone(),
                 _ => Outcome::Interrupted,
             })).collect();
-            if before.iter().any(|(id, _)| matches!(facts.runs.get(id), Some(RunFact::Live(_) | RunFact::Unknown(_) | RunFact::Unclaimed))) {
+            if before.iter().any(|(id, _)| matches!(facts.runs.get(id), Some(RunFact::Live(_) | RunFact::Unknown(_) | RunFact::Unclaimed | RunFact::Waits(_)))) {
                 continue;
             }
             for (id, outcome) in before {
@@ -566,8 +566,18 @@ impl<'a> Core<'a> {
                 continue;
             }
             let seen = self.s.runs.get(&id).is_some_and(|r| r.seen);
+            if let Some(run) = self.s.runs.get_mut(&id) {
+                run.waits_for = if let Some(RunFact::Waits(on)) = fact { on.clone() } else { Vec::new() };
+            }
             match fact {
                 Some(RunFact::Unknown(why)) => self.unknown(&id, why, false),
+                // Its own work is over: it is not late and not without progress.
+                Some(RunFact::Waits(_)) => {
+                    self.ran(&id);
+                    if let Some(run) = self.s.runs.get_mut(&id) {
+                        run.beat_active_ms = self.now;
+                    }
+                }
                 // It had a runner, so it can still have one: it does not start
                 // again and is not over.
                 Some(RunFact::Unclaimed) if seen => self.unknown(&id, "its claim is gone", true),
@@ -888,7 +898,7 @@ impl<'a> Core<'a> {
                     Some(Why::Closed)
                 } else if self.yes_is_over(run) {
                     Some(Why::NoYes)
-                } else if running && self.now.saturating_sub(run.started_active) >= run.limit_ms {
+                } else if running && run.waits_for.is_empty() && self.now.saturating_sub(run.started_active) >= run.limit_ms {
                     Some(Why::OverTime)
                 } else if running && run.unknown_since.is_none() && self.now.saturating_sub(run.beat_active_ms) >= quiet {
                     Some(Why::NoProgress)
@@ -903,7 +913,7 @@ impl<'a> Core<'a> {
             }
             let Some(run) = self.s.runs.get(&id) else { continue };
             if let Some(why) = run.kill {
-                let late = self.now.saturating_sub(run.kill_active) > KILL_LATE_MS;
+                let late = run.waits_for.is_empty() && self.now.saturating_sub(run.kill_active) > KILL_LATE_MS;
                 self.kills.push((id.clone(), why));
                 if late {
                     self.alert(&format!("kill:{id}"), AlertKind::Wrong, format!("the run {id} was stopped and still lives"));
