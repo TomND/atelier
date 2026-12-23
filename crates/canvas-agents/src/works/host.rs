@@ -846,7 +846,7 @@ fn same_map<T>(a: &BTreeMap<String, T>, b: &BTreeMap<String, T>, same: impl Fn(&
 /// The number of a guard and the beat of a run change at each look: what the
 /// Keeper makes of them is in its state.
 fn same_facts(a: &Facts, b: &Facts) -> bool {
-    equal!(Facts, a, b, [file waits approved items judged sessions seen resources meters live_request stop acts asks standing passed checks done refused events last_run checklist lost_runs spent spent_seq spent_unsure], not [runs guards helpers])
+    equal!(Facts, a, b, [file waits approved items judged sessions seen resources meters live_request stop acts asks standing passed checks proposed done refused events last_run checklist lost_runs spent spent_seq spent_unsure], not [runs guards helpers])
         && a.helpers == b.helpers
         && same_map(&a.runs, &b.runs, |x, y| matches!((x, y), (RunFact::Live(_), RunFact::Live(_))) || x == y)
         && same_map(&a.guards, &b.guards, |x, y| x.is_some() == y.is_some())

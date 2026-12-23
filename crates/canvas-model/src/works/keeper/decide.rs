@@ -1192,11 +1192,13 @@ impl<'a> Core<'a> {
         key
     }
 
-    /// Settings of steps that never became todos. A loop finds the same thing
-    /// again and again while its first proposal waits or was declined, and the
-    /// book makes no todo of the repeats: they go before all others. The first
-    /// and the newest one stay, because one of them can still become a todo.
+    /// Settings of steps that never became todos. They go when the book did
+    /// what it was told and has no todo of them: a loop finds the same thing
+    /// again and again, and the book has it already. Each one that stays keeps
+    /// the folder of its run.
     fn forget_steps(&mut self) {
+        let (facts, outbox) = (self.f, &self.s.outbox);
+        self.s.steps.retain(|made, _| facts.proposed.contains(made) || outbox.iter().any(|e| made.strip_prefix(&e.key).is_some_and(|n| n.starts_with('#'))));
         let over = self.s.steps.len().saturating_sub(MAX_PLANNED);
         if over == 0 {
             return;

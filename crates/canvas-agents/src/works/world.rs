@@ -449,6 +449,7 @@ impl World {
             passed: forge.passed,
             checks: forge.checks,
             live_request: book::live_request(&todos, &items),
+            proposed: book::proposed(&todos, &self.reg.group, state.steps.keys()),
             judged: book::judged(&todos, &self.reg.group, clock.wall_ms),
             last_run: book::last_run(&todos, &self.reg.group),
             items,
