@@ -1342,10 +1342,11 @@ fn one_yes_starts_a_merge_one_time_whatever_is_lost() {
             // With the last state alone, what the steps are is still known.
             let more = if what == Lost::Last || what == Lost::Asks { asked.len() <= 2 } else { count("Merge") <= 3 && count("Build") <= 1 };
             let reasons = asked.iter().all(|(title, why)| why.contains("You decide, because ") && (!title.starts_with("Run this again?") || why.contains("already ran") && why.contains("the run r")));
-            if without > 0 || merges == 0 || merges > 1 + count("Run this again? Merge") || !more || !reasons {
+            let once_more = count("Run this again? Merge");
+            again += once_more;
+            if without > 0 || merges == 0 || merges > 1 + once_more || !more || !reasons {
                 wrong.push((what, at, asked, merges, without));
             }
-            again += count("Run this again? Merge");
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");

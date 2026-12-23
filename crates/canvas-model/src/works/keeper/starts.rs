@@ -608,7 +608,7 @@ impl Core<'_> {
         if !wait.for_a_place() || said_yes(item, rec) {
             return wait;
         }
-        let ran = self.ran(item, rec);
+        let ran = self.lost_run(item, rec);
         if ran.as_ref().is_some_and(|(open, _)| *open) {
             return Waits::Paused("a run of it that the state had lost still works".into());
         }
@@ -655,7 +655,7 @@ impl Core<'_> {
 
     /// A step that acts outside, and that a lost run did already or can have
     /// done: whether that run still works, and what is known of it.
-    fn ran(&self, item: &WorkItem, rec: &ItemRec) -> Option<(bool, String)> {
+    fn lost_run(&self, item: &WorkItem, rec: &ItemRec) -> Option<(bool, String)> {
         let id = rec.ran.as_ref()?;
         let lost = self.f.lost_runs.get(id).cloned().unwrap_or_default();
         if !is_act(&yes_for(&rec.hint, &item.text_hash)) && stakes(&[&rec.hint, &lost.hint], &Default::default(), None).is_empty() {
