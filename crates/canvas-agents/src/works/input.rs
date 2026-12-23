@@ -445,7 +445,8 @@ impl Seen<'_> {
         let Some(first) = goals.first() else { return String::new() };
         let more = if goals.len() > 1 { format!(" and {} more", goals.len() - 1) } else { String::new() };
         let at = slot(local_minute(&Clock { wall_ms: again, ..self.clock }));
-        format!("Goal \"{}\"{more}: no new step found; looks again at {}.", first.chars().take(60).collect::<String>(), &at[11..])
+        let when = if again <= self.clock.wall_ms { "soon".to_owned() } else { format!("at {}", &at[11..]) };
+        format!("Goal \"{}\"{more}: no new step found; looks again {when}.", first.chars().take(60).collect::<String>())
     }
 
     fn active(&self) -> impl Iterator<Item = (&String, &RunRec)> {
@@ -1128,13 +1129,22 @@ mod tests {
     fn a_goal_that_rests_says_when_it_is_looked_at_again() {
         let mut state = KeeperState { active_ms: HOUR, ..KeeperState::default() };
         (state.planner.owners_turn, state.planner.resting, state.planner.empty) = (true, vec!["G".into(), "H".into()], 1);
-        state.planner.last_active = HOUR;
+        (state.planner.last_active, state.planner.last_ms) = (HOUR, NOW);
         let goal = |id: &str| WorkItem { level: Level::Goal, ..item(id) };
         let facts = Facts { file: spec(), items: vec![goal("G"), goal("H")], ..Facts::default() };
         let said = |state: KeeperState| page(&view(state, facts.clone()), None, Person::default(), &Offer::default(), NOW).health.links.into_iter().find(|link| link.name == "planner").unwrap();
         let link = said(state.clone());
         let every = facts.file.more.planner.every_ms;
         assert_eq!((link.state, link.note), (LinkState::Ok, format!("Goal \"Todo G\" and 1 more: no new step found; looks again at {:02}:{:02}.", (12 + every / HOUR) % 24, every % HOUR / MIN)));
+        // Another look at the same state says the same: no new page message.
+        let look = |state: &KeeperState, now: u64| {
+            let view = View { clock: Clock { wall_ms: now, ..Clock::default() }, ..view(state.clone(), facts.clone()) };
+            page(&view, None, Person::default(), &Offer::default(), now).health.links.into_iter().find(|link| link.name == "planner").unwrap().note
+        };
+        for after in [0, 20_000, 40_000, 60_000, HOUR] {
+            assert_eq!(look(&state, NOW + after), look(&state, NOW), "{after}");
+        }
+        assert!(look(&state, NOW + every).ends_with("looks again soon."));
         state.planner.owners_turn = false;
         assert_eq!(said(state).note, "");
     }
