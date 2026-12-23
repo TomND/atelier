@@ -269,7 +269,7 @@ pub fn rounds(person: &Person) -> Vec<RoundView> {
 }
 
 /// `14:30`, or with the day when that is another one.
-fn time(ms: u64, clock: &Clock) -> String {
+pub(super) fn time(ms: u64, clock: &Clock) -> String {
     let at = slot(local_minute(&Clock { wall_ms: ms, ..*clock }));
     if at[..10] == slot(local_minute(clock))[..10] { at[11..].to_owned() } else { at.replace('T', " ") }
 }
