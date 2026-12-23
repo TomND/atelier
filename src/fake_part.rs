@@ -92,7 +92,11 @@ fn plan(known: &Path, text: &str, merge: bool) -> Result<Value> {
             continue;
         }
         let title = open["title"].as_str().unwrap_or_default();
-        steps.push(json!({ "title": title, "text": format!("Do it: {title}"), "parent": id, "kind": kind_of(title) }));
+        // The only step of a request is judged with it, one of two steps is not.
+        let parts = if title.ends_with("in two parts") { vec![format!("{title}: one"), format!("{title}: two")] } else { vec![title.to_owned()] };
+        for part in parts {
+            steps.push(json!({ "title": part, "text": format!("Do it: {title}"), "parent": id, "kind": kind_of(title) }));
+        }
         if merge {
             let last = format!("#{}", steps.len());
             steps.push(json!({ "title": format!("Merge: {title}"), "text": "Merge it.", "parent": id, "kind": "merge", "needs": [last], "hint": { "publishes": true } }));

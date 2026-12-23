@@ -211,6 +211,11 @@ impl Rules {
         assert!(keys.iter().any(|key| key.starts_with("fast:")), "{keys:?}");
         self.rest();
         self.window.yes(json!({ "op": "control", "factory": self.room.key(NAME), "act": { "do": "end_live" } }));
+        // Its request is closed already: the factory's own step needs no yes for that.
+        let clean = "Clean up after the live work";
+        self.until("the clean-up", |rules| (rules.times(clean) == 1).then_some(()));
+        self.rest();
+        assert!(!self.asked.iter().any(|(kind, title)| kind != "Review" && title.contains(clean)), "{:?}", self.asked);
     }
 
     /// Without `commands` nobody sees the spaces that the first try leaves.
@@ -242,14 +247,16 @@ impl Rules {
         assert!(self.prompt(title).contains("it put the step off more than 3 times in a row"), "{}", self.prompt(title));
     }
 
-    /// Without `features: round` the owner's own feature asks at its end too.
+    /// Without `features: round` each part of the owner's own feature asks at its end too.
     fn only_a_strange_feature_asks(&mut self) {
-        let (own, strange) = ("Feature: a page of help", "Feature: a second colour");
+        let (own, strange) = ("Feature: a page of help in two parts", "Feature: a second colour");
         self.tell(own);
         self.lines(&[&format!("- [ ] {strange}")]);
         self.until("both features", |rules| (rules.judged.contains(own) && rules.asked_at_end(strange)).then_some(()));
         self.rest();
         assert!(!self.asked.iter().any(|(_, title)| title.contains(own)), "{:?}", self.asked);
+        // It was built already when it was known to be new: before its tests nobody is asked.
+        assert!(!self.asked.iter().any(|(_, title)| *title == format!("Start this? {strange}")), "{:?}", self.asked);
     }
 
     /// Without `mix` the repairs start first: they came first.
