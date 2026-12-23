@@ -741,7 +741,7 @@ pub(super) fn run(shared: Arc<Shared>) {
             }
             let result = poll(&pr.pr);
             for event in apply(&shared, &routing, &pr.key, result, interval, now_ms()) {
-                let _ = shared.bus_tx.send(event);
+                let _ = shared.bus_tx.send(Event { from_forge: true, ..event });
             }
         }
     }

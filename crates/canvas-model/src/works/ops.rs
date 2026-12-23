@@ -189,6 +189,8 @@ impl Op {
             Op::Standing { act, .. } => matches!(act, StandingAct::Grant { .. }),
             Op::Loop { act, .. } => *act == LoopAct::Up,
             Op::Control { act, .. } => *act == ControlAct::EndEmergency,
+            // A hold is the safe direction; the core keeps the person's own hold.
+            Op::Queue { act, .. } | Op::QueueMany { act, .. } => !matches!(act, QueueAct::Hold { .. }),
             _ => false,
         }
     }

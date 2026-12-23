@@ -81,6 +81,11 @@ impl Look<'_> {
     }
 }
 
+/// A todo that a factory has to do with.
+pub(super) fn of_factory(book: &TodoBook, factories: &Factories, id: &str) -> bool {
+    Look { book, facts: &Facts::default(), factories }.todo(id)
+}
+
 /// A session or an automation does not bring a board to a factory: what is on
 /// it was said for other work.
 pub(super) fn links(factories: &Factories, op: &TodoOp) -> Result<(), String> {

@@ -1212,10 +1212,16 @@ mod tests {
         use canvas_model::works::keeper::queue::ItemRec;
         let many = |todos: &[&str], act: QueueAct| Op::QueueMany { factory: "f".into(), todos: todos.iter().map(|t| (*t).to_owned()).collect(), act };
         let hold = QueueAct::Hold { why: "look".into(), until_ms: None };
-        for via in [Via::Agent("s1".into()), Via::Terminal] {
-            assert!(allowed(&many(&["a"], hold.clone()), &via).is_ok());
+        let one = |act: QueueAct| Op::Queue { factory: "f".into(), todo: "a".into(), act };
+        for via in [Via::Agent("s1".into()), Via::Terminal, Via::Network] {
+            for op in [one(hold.clone()), many(&["a"], hold.clone())] {
+                assert!(allowed(&op, &via).is_ok() && !op.decides(), "{op:?} {via:?}");
+            }
             for act in [QueueAct::Release, QueueAct::First, QueueAct::Last, QueueAct::Aside { why: String::new() }, QueueAct::Exempt { on: true }] {
-                assert!(allowed(&many(&["a"], act), &via).is_err());
+                for op in [one(act.clone()), many(&["a"], act.clone())] {
+                    // The page asks `decides` to say so before a press.
+                    assert!(allowed(&op, &via).is_err() && op.decides(), "{op:?} {via:?}");
+                }
             }
         }
         let desks = desks("host-many");

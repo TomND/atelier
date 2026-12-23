@@ -11,8 +11,8 @@
 //! get the book in `bus::Snapshot::todos`. Applied operations send bus
 //! events (`todo.created`, `todo.claimed`, …) to the first canvas group
 //! linked to the board, never back to the actor; a merged pull request
-//! (`pr.merged` from the PR monitor or a session's history) finishes the
-//! todos linked to it; the Markdown mirror is rewritten after every change;
+//! (`pr.merged` from the PR monitor, a session's history or a window; on a
+//! board of a factory only from the monitor) finishes the todos linked to it; the Markdown mirror is rewritten after every change;
 //! the digests of passive runs get a `# Todos` section.
 //!
 //! Trust: as for `atelier pr` and `review` requests, an inbox request
@@ -24,7 +24,8 @@
 //! requests and proposals. On a board of a factory that word counts for
 //! nothing, because a worker can say it too: there such a request may propose
 //! and comment, and no more ([`guard`]). The log line keeps what it said. What only the service's own word may do stays out of the inbox:
-//! `pr.merged` finishes todos only from the PR monitor or a session's history.
+//! `pr.merged` never finishes a todo from there, and on a board of a factory
+//! only the service's own look at the forge does.
 //!
 //! Safety of the stored book: a book that cannot be read (damaged, or written
 //! by a newer version) is never replaced (changes are refused until it reads
@@ -1099,14 +1100,18 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
 /// about, only gets the proof: the last merge closes it. The actor is the
 /// bot "pull request merged". Returns their events; what the merge was told
 /// about already stays as it is, also when the person opened it again.
-pub(super) fn finish_merged(hub: &mut Hub, home: &Path, routing: &Routing, event: &Event, known: &PrFacts, now: u64) -> Vec<Event> {
+///
+/// `heard`: only somebody's word says it (a window, a session's history), not
+/// the service's own look at the forge. Then the todos of these factories stay
+/// as they are, without a proof, until the service has looked itself.
+fn finish_merged(hub: &mut Hub, home: &Path, routing: &Routing, event: &Event, known: &PrFacts, heard: Option<&guard::Factories>, now: u64) -> Vec<Event> {
     if event.kind != "pr.merged" || !crate::doc::valid_canvas_id(&routing.canvas) {
         return Vec::new();
     }
     let links: Vec<String> = ["url", "pr"].iter().filter_map(|k| event.data[*k].as_str()).map(str::to_owned).filter(|l| !l.trim().is_empty()).collect();
     let Some(pr) = links.iter().find_map(|l| PrRef::parse(l).ok()) else { return Vec::new() };
     hub.open(home, &routing.canvas);
-    follow_prs(hub, home, routing, &[pr], known, (event.hop, now), usize::MAX).0
+    follow_prs(hub, home, routing, (&[pr], heard), known, (event.hop, now), usize::MAX).0
 }
 
 /// Brings the book held up to what is known about pull requests, in one
@@ -1114,18 +1119,19 @@ pub(super) fn finish_merged(hub: &mut Hub, home: &Path, routing: &Routing, event
 /// ([`finish_merged`]; answers whether more are left), and marks the steps
 /// in review whose pull requests were all closed without a merge
 /// ([`todos::CLOSED_PR`]) until one is open again.
-fn follow_prs(hub: &mut Hub, home: &Path, routing: &Routing, merged: &[PrRef], known: &PrFacts, (hop, now): (u32, u64), most: usize) -> (Vec<Event>, bool) {
+fn follow_prs(hub: &mut Hub, home: &Path, routing: &Routing, (merged, heard): (&[PrRef], Option<&guard::Factories>), known: &PrFacts, (hop, now): (u32, u64), most: usize) -> (Vec<Event>, bool) {
     if hub.unreadable.is_some() || hub.newer.is_some() {
         return (Vec::new(), false);
     }
     let news: BTreeSet<String> = merged.iter().map(PrRef::key).collect();
-    let is_merged = |pr: &PrRef| news.contains(&pr.key()) || known.merged.contains(&pr.key());
     let (mut finish, mut marks, mut facts, mut more) = (Vec::new(), Vec::new(), Facts::default(), false);
     for todo in hub.book.todos.iter().filter(|t| matches!(t.status, Status::InProgress | Status::InReview)) {
-        let (fresh, waits): (Vec<PrRef>, Vec<PrRef>) = todo.pending_prs().into_iter().partition(|pr| is_merged(pr));
+        let hearsay = heard.is_some_and(|factories| todo.pending_prs().iter().any(|pr| news.contains(&pr.key())) && guard::of_factory(&hub.book, factories, &todo.id));
+        let is_news = |pr: &PrRef| !hearsay && news.contains(&pr.key());
+        let (fresh, waits): (Vec<PrRef>, Vec<PrRef>) = todo.pending_prs().into_iter().partition(|pr| is_news(pr) || known.merged.contains(&pr.key()));
         let closed = waits.iter().all(|pr| known.closed.contains(&pr.key()));
         let (id, judged) = (todo.id.clone(), hub.book.judged(todo));
-        if !fresh.iter().any(|pr| news.contains(&pr.key())) {
+        if !fresh.iter().any(is_news) {
             if todo.status == Status::InReview && !judged {
                 let open = waits.iter().any(|pr| known.unmerged.contains(&pr.key()) && !known.closed.contains(&pr.key()));
                 let blocked = match waits.first() {
@@ -1162,15 +1168,17 @@ fn follow_prs(hub: &mut Hub, home: &Path, routing: &Routing, merged: &[PrRef], k
     (events, more)
 }
 
-/// `pr.merged` from the PR monitor or a session's history (the bus loop
-/// never passes events from inbox files here). Returns events to route.
+/// `pr.merged` from the PR monitor, a session's history or a window (the bus
+/// loop never passes events from inbox files here). On a board of a factory
+/// only the monitor's own word counts. Returns events to route.
 pub(super) fn merged(shared: &Shared, routing: &Routing, event: &Event, now: u64) -> Vec<Event> {
     if event.kind != "pr.merged" {
         return Vec::new();
     }
     let mut known = super::prs::facts(shared, routing, now);
     lock(&shared.todo_upkeep).add_to(&mut known);
-    let events = finish_merged(&mut lock(&shared.todos), &shared.instance.home, routing, event, &known, now);
+    let factories = (!event.from_forge).then(|| guard::Factories::read(&shared.instance.home, &routing.canvas));
+    let events = finish_merged(&mut lock(&shared.todos), &shared.instance.home, routing, event, &known, factories.as_ref(), now);
     for error in flush(shared) {
         log(&shared.instance, &format!("todos: {error}"));
     }
@@ -1424,9 +1432,9 @@ mod tests {
         applied(&mut hub, &home, &r, TodoOp::Submit { id: "DEC-001".into(), pr: Some("https://github.com/O/R/pull/4".into()), summary: None, proof: Vec::new() }, &s1, run());
         assert!(std::fs::read_to_string(&mirror).unwrap().contains("- [ ] **DEC-001: [[DEC-001 - Load the file]]** - (canvas: in review; claimed by Fix flaky test)"));
         let closed = Event { kind: "pr.closed".into(), data: json!({ "url": "https://github.com/o/r/pull/4" }), ..Default::default() };
-        assert!(finish_merged(&mut hub, &home, &r, &closed, &PrFacts::default(), NOW).is_empty());
+        assert!(finish_merged(&mut hub, &home, &r, &closed, &PrFacts::default(), None, NOW).is_empty());
         let merged = Event { kind: "pr.merged".into(), source: "s1".into(), data: json!({ "pr": "github.com/o/r#4", "url": "https://github.com/o/r/pull/4", "monitor": "atelier" }), hop: 1, ..Default::default() };
-        let events = finish_merged(&mut hub, &home, &r, &merged, &PrFacts::default(), NOW);
+        let events = finish_merged(&mut hub, &home, &r, &merged, &PrFacts::default(), None, NOW);
         hub.write_now();
         assert_eq!(events.len(), 1, "only the todo in review; one in todo stays");
         assert_eq!((events[0].kind.as_str(), events[0].data["id"].as_str(), events[0].data["by"].as_str(), events[0].group.as_str()), ("todo.done", Some("DEC-001"), Some("pull request merged"), "g1"));
@@ -1435,7 +1443,7 @@ mod tests {
         assert!(done.log.iter().any(|l| l.text == "Its pull request was merged: https://github.com/O/R/pull/4"));
         assert_eq!(hub.book.todo("DEC-002").unwrap().status, todos::Status::Todo);
         assert!(std::fs::read_to_string(&mirror).unwrap().contains("- [x] **DEC-001: [[DEC-001 - Load the file]]**"), "the mirror is rewritten");
-        assert!(finish_merged(&mut hub, &home, &r, &merged, &PrFacts::default(), NOW).is_empty(), "once");
+        assert!(finish_merged(&mut hub, &home, &r, &merged, &PrFacts::default(), None, NOW).is_empty(), "once");
         let _ = std::fs::remove_dir_all(home);
     }
 
@@ -2411,12 +2419,12 @@ mod tests {
         // A request and a step of it, both In review, both linked to PR 4.
         let (home, routing, mut hub) = in_review(&[Level::Request, Level::Step], "https://github.com/o/r/pull/4");
         let event = Event { kind: "pr.merged".into(), data: serde_json::json!({"url": "https://github.com/o/r/pull/4"}), ..Default::default() };
-        let events = finish_merged(&mut hub, &home, &routing, &event, &PrFacts::default(), NOW);
+        let events = finish_merged(&mut hub, &home, &routing, &event, &PrFacts::default(), None, NOW);
         let of = |hub: &Hub, i: usize| (hub.book.todos[i].status, hub.book.todos[i].proof.iter().filter(|p| p.checked()).count());
         assert_eq!((of(&hub, 0), of(&hub, 1)), ((Status::InReview, 1), (Status::Done, 1)));
         assert_eq!(events.iter().filter(|e| e.kind == "todo.done").count(), 1);
         let rev = hub.book.rev;
-        assert!(finish_merged(&mut hub, &home, &routing, &event, &PrFacts::default(), NOW + 1).is_empty(), "the same merge again");
+        assert!(finish_merged(&mut hub, &home, &routing, &event, &PrFacts::default(), None, NOW + 1).is_empty(), "the same merge again");
         assert_eq!(hub.book.rev, rev);
         let _ = std::fs::remove_dir_all(home);
     }
@@ -2559,6 +2567,27 @@ mod tests {
         Event { kind: "pr.merged".into(), data: json!({ "url": format!("https://github.com/o/r/pull/{n}") }), ..Default::default() }
     }
 
+    #[test]
+    fn only_the_services_own_look_at_the_forge_finishes_the_work_of_a_factory() {
+        for (group, held) in [("g1", true), ("elsewhere", false)] {
+            let (home, routing, mut hub) = in_review(&[Level::Request, Level::Step], "https://github.com/o/r/pull/4");
+            applied(&mut hub, &home, &routing, TodoOp::LinkBoard { board: "Decomps".into(), group: "g1".into(), unlink: false }, &Actor::human(), Run { now: NOW, ..Default::default() }).result.unwrap();
+            let factories = guard::Factories::Of(vec![group.into()]);
+            let state = |hub: &Hub| hub.book.todos.iter().map(|t| (t.status, t.proof.len())).collect::<Vec<_>>();
+            let before = state(&hub);
+            // A window or a session says it.
+            finish_merged(&mut hub, &home, &routing, &merge_of(4), &PrFacts::default(), Some(&factories), NOW);
+            assert_eq!(state(&hub) == before, held, "{group}");
+            // The monitor read it.
+            finish_merged(&mut hub, &home, &routing, &merge_of(4), &PrFacts::default(), None, NOW + 1);
+            assert_eq!((hub.book.todos[0].status, hub.book.todos[1].status), (Status::InReview, Status::Done));
+            assert!(hub.book.todos.iter().all(|t| t.proof.iter().any(|p| p.checked())));
+            let _ = std::fs::remove_dir_all(home);
+        }
+        let said = serde_json::from_value::<Event>(json!({ "type": "pr.merged", "from_forge": true, "data": { "monitor": "atelier" } })).unwrap();
+        assert!(!said.from_forge, "nobody else can say it");
+    }
+
     fn link(id: &str, n: u32) -> TodoOp {
         TodoOp::Link { id: id.into(), kind: todos::LinkKind::Pr, target: format!("https://github.com/o/r/pull/{n}"), title: None }
     }
@@ -2570,18 +2599,18 @@ mod tests {
             applied(&mut hub, &home, &routing, link("DEC-001", 5), &Actor::human(), Run { now: NOW, ..Default::default() }).result.unwrap();
             let state = |hub: &Hub| (hub.book.todos[0].status, hub.book.todos[0].proof.iter().filter(|p| p.checked()).count());
             // The other one is unknown, then known as open.
-            assert!(finish_merged(&mut hub, &home, &routing, &merge_of(4), &PrFacts::default(), NOW).iter().all(|e| e.kind != "todo.done"));
+            assert!(finish_merged(&mut hub, &home, &routing, &merge_of(4), &PrFacts::default(), None, NOW).iter().all(|e| e.kind != "todo.done"));
             assert_eq!(state(&hub), (Status::InReview, 1));
-            assert!(finish_merged(&mut hub, &home, &routing, &merge_of(4), &known(&[4], &[5], &[]), NOW).is_empty());
+            assert!(finish_merged(&mut hub, &home, &routing, &merge_of(4), &known(&[4], &[5], &[]), None, NOW).is_empty());
             assert_eq!(state(&hub), (Status::InReview, 1));
-            finish_merged(&mut hub, &home, &routing, &merge_of(5), &known(&[4], &[], &[]), NOW);
+            finish_merged(&mut hub, &home, &routing, &merge_of(5), &known(&[4], &[], &[]), None, NOW);
             assert_eq!(state(&hub), (end, 2));
             let _ = std::fs::remove_dir_all(home);
         }
         // Closed without a merge: it does not hold the step.
         let (home, routing, mut hub) = in_review(&[Level::Step], "https://github.com/o/r/pull/4");
         applied(&mut hub, &home, &routing, link("DEC-001", 5), &Actor::human(), Run { now: NOW, ..Default::default() }).result.unwrap();
-        finish_merged(&mut hub, &home, &routing, &merge_of(4), &known(&[], &[], &[5]), NOW);
+        finish_merged(&mut hub, &home, &routing, &merge_of(4), &known(&[], &[], &[5]), None, NOW);
         assert_eq!(hub.book.todos[0].status, Status::Done);
         let _ = std::fs::remove_dir_all(home);
     }
@@ -2590,18 +2619,18 @@ mod tests {
     fn a_merge_that_was_judged_does_not_undo_the_persons_word() {
         let (home, routing, mut hub) = in_review(&[Level::Request, Level::Step], "https://github.com/o/r/pull/4");
         let you = |hub: &mut Hub, op| applied(hub, &home, &routing, op, &Actor::human(), Run { now: NOW, ..Default::default() }).result.unwrap();
-        finish_merged(&mut hub, &home, &routing, &merge_of(4), &PrFacts::default(), NOW);
+        finish_merged(&mut hub, &home, &routing, &merge_of(4), &PrFacts::default(), None, NOW);
         you(&mut hub, TodoOp::Verdict { id: "DEC-001".into(), verdict: todos::VerdictKind::NotRight, comment: Some("Too dark".into()), rev: None });
         you(&mut hub, TodoOp::Reopen { id: "DEC-002".into() });
         for id in ["DEC-001", "DEC-002"] {
             you(&mut hub, TodoOp::Move { id: id.into(), status: Some(Status::InProgress), board: None, after: None, before: None, rank: None });
         }
         let before = hub.book.clone();
-        assert!(finish_merged(&mut hub, &home, &routing, &merge_of(4), &known(&[4], &[], &[]), NOW + 1).is_empty());
+        assert!(finish_merged(&mut hub, &home, &routing, &merge_of(4), &known(&[4], &[], &[]), None, NOW + 1).is_empty());
         assert_eq!(hub.book, before, "both are in progress still");
         // New work with a new pull request counts.
         you(&mut hub, link("DEC-001", 5));
-        finish_merged(&mut hub, &home, &routing, &merge_of(5), &known(&[4], &[], &[]), NOW + 2);
+        finish_merged(&mut hub, &home, &routing, &merge_of(5), &known(&[4], &[], &[]), None, NOW + 2);
         assert_eq!(hub.book.todos[0].status, Status::InReview);
         let _ = std::fs::remove_dir_all(home);
     }
@@ -2618,9 +2647,9 @@ mod tests {
             let mut now_known = PrFacts::default();
             upkeep.add_to(&mut now_known);
             let rev = hub.book.rev;
-            follow_prs(&mut hub, &home, &routing, &[], &now_known, (0, NOW), CHANGES_IN_TEST);
+            follow_prs(&mut hub, &home, &routing, (&[], None), &now_known, (0, NOW), CHANGES_IN_TEST);
             assert_eq!(hub.book.stuck().len(), stuck, "{state:?}");
-            follow_prs(&mut hub, &home, &routing, &[], &now_known, (0, NOW), CHANGES_IN_TEST);
+            follow_prs(&mut hub, &home, &routing, (&[], None), &now_known, (0, NOW), CHANGES_IN_TEST);
             assert!(hub.book.rev <= rev + 1, "told once");
         }
         assert_eq!(upkeep.due(&hub.book, &PrFacts::default(), NOW + 7 * 3_600_000), [pr], "a closed one is asked about again");
@@ -2637,9 +2666,9 @@ mod tests {
         let all: Vec<u32> = (1..=25).collect();
         let prs: Vec<PrRef> = all.iter().map(|n| PrRef::parse(&format!("https://github.com/o/r/pull/{n}")).unwrap()).collect();
         let generation = hub.generation;
-        let (events, more) = follow_prs(&mut hub, &home, &routing, &prs, &known(&all, &[], &[]), (0, NOW), 20);
+        let (events, more) = follow_prs(&mut hub, &home, &routing, (&prs, None), &known(&all, &[], &[]), (0, NOW), 20);
         assert_eq!((events.len(), more, hub.generation), (20, true, generation + 1));
-        let (events, more) = follow_prs(&mut hub, &home, &routing, &prs, &known(&all, &[], &[]), (0, NOW), 20);
+        let (events, more) = follow_prs(&mut hub, &home, &routing, (&prs, None), &known(&all, &[], &[]), (0, NOW), 20);
         assert_eq!((events.len(), more), (5, false));
         hub.write_now();
         assert_eq!(log_lines(&home).len(), 25, "a line for each");
@@ -2688,7 +2717,7 @@ mod tests {
         println!("writing it (no lock): {}", ms(at));
         let prs: Vec<PrRef> = (1..=20).map(|n| PrRef::parse(&format!("https://github.com/o/r/pull/{n}")).unwrap()).collect();
         let at = Instant::now();
-        let done = follow_prs(&mut lock(&hub), &home, &routing, &prs, &PrFacts::default(), (0, NOW), 20).0.len();
+        let done = follow_prs(&mut lock(&hub), &home, &routing, (&prs, None), &PrFacts::default(), (0, NOW), 20).0.len();
         println!("a sweep that closes {done} steps (lock held): {}", ms(at));
         let at = Instant::now();
         let archived = lock(&hub).book.archive(NOW + 60 * 86_400_000, |_| 14);
