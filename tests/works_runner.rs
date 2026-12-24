@@ -214,6 +214,25 @@ fn a_worker_leaves_the_job_of_its_starter() {
 }
 
 #[test]
+fn a_crash_at_each_runner_write_leaves_at_most_one_claimant() {
+    let t = Sandbox::new();
+    for point in ["room-saved", "claim-saved", "record-saved"] {
+        let dir = t.prepare(json!({"append": t.file(point)}));
+        let run = || {
+            let mut command = std::process::Command::new(EXE);
+            command.arg("works-run").arg(&dir).env("ATELIER_FAKE_COPILOT", "1");
+            command
+        };
+        assert!(!run().env(canvas_agents::works::fault::ENV, point).status().unwrap().success(), "{point}");
+        assert!(t.lines(point).is_empty(), "{point}");
+        assert_eq!(dir.join(spawn::CLAIM).exists(), point != "room-saved");
+        assert_eq!(dir.ancestors().nth(2).unwrap().join("live").join(dir.file_name().unwrap()).with_extension("json").exists(), point == "record-saved");
+        for _ in 0..2 { assert!(run().status().unwrap().success()); }
+        assert_eq!(t.lines(point).len(), usize::from(point == "room-saved"), "{point}");
+    }
+}
+
+#[test]
 fn two_runners_for_one_folder_start_one_agent() {
     let t = Sandbox::new();
     let dir = t.prepare(json!({"append": t.file("starts.txt"), "sleep_ms": 200}));

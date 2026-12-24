@@ -2180,6 +2180,29 @@ mod tests {
     }
 
     #[test]
+    fn simultaneous_devices_commit_only_one_answer_and_reopening_rejects_both_old_copies() {
+        let t = test("world-two-answers");
+        let world = &t.world;
+        let new = NewAsk { kind: AskKind::Approve, title: "Start this?".into(), todo: "PNT-001".into(), key: "ask:start:PNT-001:1-a".into(), choices: vec!["Not now".into(), "Start it".into()], ..Default::default() };
+        let need = world.ask(new, &Actor::bot(KEEPER), &t.clock).unwrap();
+        let rev = world.asks().unwrap()[0].rev;
+        let answer = |choice| world.op(&Op::Answer { factory: String::new(), need: need.clone(), rev, choice, note: String::new() }, &Actor::human(), 5).is_ok();
+        let barrier = std::sync::Barrier::new(2);
+        let device = |choice| { barrier.wait(); answer(choice) };
+        let (no, yes) = std::thread::scope(|scope| {
+            let other = scope.spawn(|| device(0));
+            let yes = device(1);
+            (other.join().unwrap(), yes)
+        });
+        assert_ne!(no, yes);
+        let read = || Store::<Asks>::open(world.dir().join("asks.json")).0.get().unwrap().list.remove(0);
+        assert_eq!(read().answer.unwrap().choice, Some(u8::from(yes)));
+        world.op(&Op::Reopen { factory: String::new(), need: need.clone() }, &Actor::human(), 6).unwrap();
+        assert!(!answer(0) && !answer(1));
+        assert!(read().answer.is_none());
+    }
+
+    #[test]
     fn a_refused_grant_cannot_raise_the_daily_limit() {
         check_grant("world-invalid-grant", 0);
     }
