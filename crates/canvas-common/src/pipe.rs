@@ -314,6 +314,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_early_disconnect_keeps_the_service_pipe_reserved() {
+        let name = format!(r"\\.\pipe\atelier-test-{}", uuid::Uuid::new_v4());
+        let mut server = PipeServer::bind(&name).unwrap();
+        // A starting service has bound the pipe but may not have published its token yet.
+        drop(connect(&name, Duration::ZERO).unwrap());
+        let next = std::thread::spawn(move || connect(&name, Duration::from_secs(5)).unwrap());
+        let pipe = server.accept().unwrap();
+        let _client = next.join().unwrap();
+        assert_eq!(pipe.client_pid(), Some(std::process::id()));
+    }
+
+    #[test]
     fn a_look_takes_no_connection() {
         let name = format!(r"\\.\pipe\atelier-test-{}", uuid::Uuid::new_v4());
         assert!(!is_there(&name));
