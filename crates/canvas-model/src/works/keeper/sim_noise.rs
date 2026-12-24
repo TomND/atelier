@@ -1782,6 +1782,28 @@ fn a_lost_run_asks_only_before_work_that_acts_outside() {
 }
 
 #[test]
+fn a_local_stage_does_not_clear_uncertainty_about_a_later_push() {
+    let action = push("origin", "main");
+    let mut s = sim().no_planner().stage("build", 1).stage("polish", 1).step("A").approve(action.clone());
+    s.auto = true;
+    s.control(ControlAct::Pause);
+    s.facts.spent_unsure = true;
+    s.tick();
+    assert!(s.state.items["A"].ran.is_some());
+    s.facts.spent_unsure = false;
+    s.control(ControlAct::Resume);
+    let build = s.start();
+    assert_eq!(build.stage, "build");
+    let mut report = good();
+    report.hint.action = Some(action);
+    s.end(&build.id, Outcome::Good, Some(report));
+    s.wait(MIN);
+    assert!(s.active().is_empty(), "the local build did not establish whether the push already ran");
+    assert_eq!(s.asks(), ["Run this again? A"]);
+    assert!(s.facts.standing[0].used.is_empty());
+}
+
+#[test]
 fn an_approval_does_not_run_lost_work_again() {
     let mut s = sim().no_planner().stage("build", 1).step("A").approve(push("origin", "main"));
     s.auto = true;
