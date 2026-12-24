@@ -396,7 +396,7 @@ impl World {
     fn resources(&self, file: &EngineFile, measured: &BTreeMap<String, ResourceFact>) -> BTreeMap<String, ResourceFact> {
         let others = lock(&self.others);
         let of = |id: &String| {
-            let mut fact = measured.get(id).cloned().unwrap_or_else(|| ResourceFact { outside: Some("somebody, perhaps: nobody looked yet".into()), ready: None });
+            let mut fact = measured.get(id).cloned().unwrap_or_else(|| ResourceFact { outside: Some(canvas_model::works::keeper::resources::UNCHECKED.into()), ready: None });
             if let Some(by) = others.used.get(id).or(others.unknown.as_ref()) {
                 fact.outside = Some(by.clone());
             }
