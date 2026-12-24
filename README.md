@@ -1587,15 +1587,17 @@ stop` it does not.
 - **A plan with too many steps** (`planner: { steps: 12 }`): a request that loses a step
   over the limit, or needs one of those, gets none of its steps, so no work goes on
   without the step that finishes it. The Planner hears the number and the request at its
-  next call; after three such plans you are asked.
+  next call; after three such plans you are asked. A new request that a plan leaves
+  out while it has steps for others waits for the next plan in the same way.
 - **"It was something else"**, or words without a choice, about where a run acted ends an
   earlier yes to the next start of that step, too: there is a new question.
 - **A late check**: a merge with a standing approval waits for the check that the
   approval names, at most 60 minutes from the moment that the step is ready. Then, or at
   once when the check failed, there is one question that names the check. When the check
   passes while the question is open, the question goes and the approval counts; an answer
-  that you gave before that counts first. New commits have a new check, and their own 60
-  minutes.
+  that you gave before that counts first. If the approval stops covering the step before
+  it starts, the next question explains why the first one went away. New commits have a
+  new check, and their own 60 minutes.
 - **New features**: with `features: round` a finished new feature that you asked
   for yourself is no question at its end, also when it is large. It stands with
   the work to look at as "New, please look", where you can say *Not right*.

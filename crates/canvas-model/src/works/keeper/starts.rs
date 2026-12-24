@@ -900,7 +900,7 @@ impl Core<'_> {
                 continue;
             }
             if let Some(key) = start {
-                self.take_question_back(key.clone());
+                self.take_question_back(key.clone(), &format!("the pull request {title}"));
             }
             if let Some(rec) = self.s.items.get_mut(&item.id) {
                 (rec.yes, rec.logged, rec.asked, rec.hand_told) = (None, None, None, told);
@@ -965,9 +965,9 @@ impl Core<'_> {
             if self.asks_why(item, rec, Some(by), self.lost_run(item, rec).as_ref()).is_some() {
                 continue;
             }
-            self.take_question_back(key);
+            self.take_question_back(key, "the check passed and the standing approval covered this step for a time");
             if let Some(rec) = self.s.items.get_mut(&item.id) {
-                (rec.asked, rec.check_since) = (None, None);
+                rec.check_since = None;
             }
         }
     }
