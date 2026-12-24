@@ -64,9 +64,7 @@ pub fn run(dir: &Path, contained: bool) -> i32 {
     let Ok(spec) = spawn::spec_of(&dir) else { return 2 };
     // A run that acts outside looks once more if it still may. Void is the proof
     // that it did not start.
-    let looked = super::last::Looked::now(super::now_ms());
-    if let (Some(last), Some(factory)) = (&spec.last, dir.ancestors().nth(2))
-        && (stopped(&dir) || super::last::stands(factory, last, super::now_ms()).is_err())
+    if spec.last.is_some() && (stopped(&dir) || super::last::permitted(&dir, &spec).is_err())
     {
         return i32::from(spawn::claim(&dir, &Claim { v: spawn::VERSION, void: true, at_ms: super::now_ms(), ..Claim::default() }).is_err());
     }
@@ -89,7 +87,7 @@ pub fn run(dir: &Path, contained: bool) -> i32 {
     }
     let output = Arc::new(Output::default());
     let done = match spawn::record(&dir, &own) {
-        Ok(true) => work(&Run { dir: &dir, spec: &spec, own: &own, looked }, &mut tree, &output),
+        Ok(true) => work(&Run { dir: &dir, spec: &spec, own: &own }, &mut tree, &output),
         Ok(false) => return 0,
         // Without the record a deleted claim could start a second worker.
         Err(_) => Done::early(Outcome::Interrupted),
@@ -110,7 +108,6 @@ struct Run<'a> {
     dir: &'a Path,
     spec: &'a RunSpec,
     own: &'a Claim,
-    looked: super::last::Looked,
 }
 
 /// What came of the work.
@@ -486,13 +483,6 @@ fn work(run: &Run, tree: &mut Tree, output: &Arc<Output>) -> Done {
     if stopped(dir) {
         return Done::early(Outcome::Stopped);
     }
-    // Claimed, and nothing has started: "failed" says that, as void does before
-    // the claim.
-    if let (Some(last), Some(factory)) = (&spec.last, dir.ancestors().nth(2))
-        && let Err(why) = run.looked.again(factory, last, super::now_ms())
-    {
-        return Done::early(Outcome::Failed(format!("it did not start: {why}")));
-    }
     let (mut child, ended) = match agent(dir, spec, &secrets, &redactor, output) {
         Ok(started) => started,
         Err(why) => return Done::early(Outcome::Failed(redactor.text(&why))),
@@ -570,6 +560,7 @@ fn agent(dir: &Path, spec: &RunSpec, secrets: &[Secret], redactor: &Redactor, ou
     command.die_with_parent();
     // Not tied to this thread but to this process; the command, with its ends
     // of the pipe, is gone after the start.
+    super::last::permitted(dir, spec)?;
     let child = canvas_sys::spawn::spawn_tied(command).map_err(|e| failed(&spec.program, e))?;
     let log = canvas_sys::fs::create_private(&dir.join(spawn::LOG)).ok();
     Ok((child, output.keep(reader, redactor.clone(), log)))
