@@ -2729,6 +2729,36 @@ fn check_passes(s: &mut Sim) {
 }
 
 #[test]
+fn a_standing_merge_cannot_retry_on_an_unchecked_commit() {
+    pending_merge("c2", CheckIs::Pending);
+}
+
+#[test]
+fn a_standing_merge_cannot_retry_after_the_check_turns_red() {
+    pending_merge("c1", CheckIs::Failed("failed".into()));
+}
+
+fn pending_merge(head: &str, check: CheckIs) {
+    let mut s = covered_merge();
+    check_passes(&mut s);
+    for _ in 0..10 {
+        s.tick();
+        if !s.active().is_empty() {
+            break;
+        }
+    }
+    let id = s.active()[0].clone();
+    s.facts.runs.insert(id.clone(), RunFact::Unclaimed);
+    s.item("A").thing = thing(head);
+    s.facts.passed.clear();
+    s.facts.checks.insert("A".into(), check);
+    for _ in 0..45 {
+        let actions = s.tick();
+        assert!(!actions.contains(&super::state::Action::Start(id.clone())), "retried {id} without a passing check");
+    }
+}
+
+#[test]
 fn a_standing_approval_waits_for_a_late_check() {
     for is in [None, Some(CheckIs::Unknown), Some(CheckIs::Pending)] {
         for late in [0, 5 * SECOND, 59 * MIN] {
