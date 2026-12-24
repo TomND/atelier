@@ -1041,7 +1041,9 @@ impl World {
     }
 
     /// A person says something that is not a yes.
+    #[track_caller]
     fn no(&mut self, item: &str) {
+        if self.launches.answers.contains_key(item) { eprintln!("NO seed={} {item} by {} pending={:?} acts={:?}", self.seed, std::panic::Location::caller(), self.launches.pending.iter().filter(|(_,r)| r.item.as_deref()==Some(item)).map(|(id,_)|id).collect::<Vec<_>>(), self.s.facts.acts); }
         self.launches.answers.remove(item);
         self.yes.retain(|(i, _)| i != item);
         self.asked_about.retain(|(i, _)| i != item);
@@ -1163,6 +1165,9 @@ impl World {
         if self.quiet { self.calm() } else { self.others() }
         if self.more && !self.quiet {
             self.more_events();
+        }
+        for (id, order) in &self.launches.pending {
+            if self.real.get(id)==Some(&Real::Coming) && !order.spends.is_empty() && order.standing.is_none() && !self.launches.answers.contains_key(order.item.as_ref().unwrap()) { eprintln!("GAP seed={} {id} {} acts={:?} asks={:?}", self.seed, order.spends, self.s.facts.acts, self.s.facts.asks.list.iter().filter(|a| Some(&a.new.todo)==order.item.as_ref()).map(|a|(&a.new.key,a.rev,&a.answer)).collect::<Vec<_>>()); }
         }
         self.runners();
         let before = self.s.state.clone();
@@ -2011,6 +2016,15 @@ fn noise(questions: &[(u64, String, bool)]) -> [usize; 6] {
         (0..times.len()).map(|at| times[at..].iter().take_while(|ms| **ms < times[at] + DAY).count()).max().unwrap_or(0)
     };
     [most(true), questions.iter().filter(|q| q.2).count(), most(false), questions.len(), of(true), of(false)]
+}
+
+#[test]
+fn trace_arrivals() {
+    let mut bad = Vec::new();
+    for (seed,lossy,more) in [(652,false,false),(1146,false,false),(201746,false,false),(201155,false,false),(100259,true,false),(100790,true,false),(101304,true,false),(200406,true,true),(101843,false,true)] {
+        if std::panic::catch_unwind(||play(seed,300,false,lossy,more)).is_err() { bad.push(seed); }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
 }
 
 /// Runs, the length of the quiet end, the questions, and the hours in all.
