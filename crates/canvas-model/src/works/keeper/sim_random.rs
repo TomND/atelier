@@ -1102,6 +1102,12 @@ impl World {
         let before = self.s.state.clone();
         self.recount();
         self.look_at_list();
+        if let Ok(of) = std::env::var("KEEPER_TRACE") {
+            let lost: Vec<_> = self.s.facts.lost_runs.iter().filter(|(_, r)| r.item.as_ref() == Some(&of)).map(|(id,r)| (id,r.back.is_some())).collect();
+            let runs: Vec<_> = before.runs.iter().filter(|(_,r)| r.item.as_ref()==Some(&of)).map(|(id,r)| (id,&r.phase,&r.stage,&r.kill)).collect();
+            let asks: Vec<_> = self.s.facts.asks.list.iter().filter(|a| a.new.todo==of).map(|a| (&a.new.key,a.answer.as_ref().map(|a|a.choice),a.withdrawn)).collect();
+            println!("DIAG {} used={} unsure={} lost={lost:?} runs={runs:?} asks={asks:?} before={:?} acts={:?}",before.seq,self.used_up.contains(&of), self.s.facts.spent_unsure,before.items.get(&of).map(|i|(&i.stage,&i.ran,&i.ran_said,&i.last,&i.asked,i.left_out,&i.no_step,i.had_steps,i.steps,&i.hint.action)),self.s.facts.acts);
+        }
         let (state, actions) = if self.crashed {
             // A new service: its own clock, the state as it is on the disk,
             // and the runs without a runner are made void.
@@ -1164,6 +1170,7 @@ impl World {
         let acts = self.s.state.runs.iter().any(|(id, run)| run.active() && !run.spends.is_empty() && !before.runs.contains_key(id));
         if self.lossy && !self.quiet && self.own.chance(if acts { 25 } else { 4 }) {
             self.lose(before);
+            println!("DIAG LOSS");
         }
     }
 
@@ -1724,6 +1731,9 @@ impl World {
                     let asks = state.items.get(request).and_then(|r| r.asked.as_ref()).is_some_and(|key| key.starts_with("ask:empty:"));
                     let times = self.left_out.entry(request.to_owned()).or_default();
                     *times = if (full || taken) && (none || too_many.contains(request)) { *times + 1 } else { 0 };
+                    if std::env::var("KEEPER_TRACE").as_deref()==Ok(request) {
+                        println!("DIAG PLAN {id} full={full} taken={taken} none={none} too_many={} times={times} asked={asks} reasons={:?} after={:?} steps={:?}",too_many.contains(request),run.whys,state.items.get(request).map(|r|(r.left_out,&r.no_step,&r.asked,r.had_steps,r.steps)),report.steps.iter().map(|s|&s.parent).collect::<Vec<_>>());
+                    }
                     assert!(!full && !taken || !none || !asks || *times > 3, "{request} had no room in a full plan, and the person is asked");
                 }
             }
