@@ -1985,7 +1985,7 @@ fn a_text_that_changes_before_the_start_ends_the_yes() {
 
 #[test]
 fn a_resource_not_checked_yet_is_held_but_not_a_second_user() {
-    for (by, conflict) in [("somebody, perhaps: nobody looked yet", false), ("another factory", true)] {
+    for (by, conflict) in [(super::resources::UNCHECKED, false), ("another factory", true)] {
         let mut s = asked_merge().resource("rig");
         s.stage_more("build").uses = vec!["rig".into()];
         s.facts.resources.insert("rig".into(), super::resources::ResourceFact { outside: None, ready: Some(true) });

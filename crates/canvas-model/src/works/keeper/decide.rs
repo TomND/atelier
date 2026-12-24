@@ -531,7 +531,7 @@ impl<'a> Core<'a> {
             self.s.items.insert(item.clone(), ItemRec { asked: None, ..back.item.clone() });
             // It has its things too, whoever took one in the meantime.
             for one in &back.run.uses {
-                if let Some(by) = facts.resources.get(one).and_then(|fact| fact.outside.as_ref()) {
+                if let Some(by) = facts.resources.get(one).and_then(|fact| fact.outside.as_deref()).filter(|by| *by != resources::UNCHECKED) {
                     self.alert(&format!("back:{id}:{one}"), AlertKind::Wrong, format!("the run {id} came back after the state was lost, and it uses {one}; {by} uses it too"));
                 }
                 self.s.resources.entry(one.clone()).or_default().run = Some(id.clone());

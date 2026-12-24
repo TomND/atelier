@@ -9,6 +9,9 @@ use super::MIN;
 pub const REPAIR_GAP_MS: u64 = 30 * MIN;
 pub const REPAIR_ALERT: u32 = 3;
 
+/// Blocks starts before the first measurement, but is not evidence of a conflict.
+pub const UNCHECKED: &str = "somebody, perhaps: nobody looked yet";
+
 data! {
     /// What the Keeper remembers of a resource.
     pub struct ResourceRec {
