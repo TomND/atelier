@@ -579,12 +579,46 @@ jobs:
           git worktree add --detach old "$base"
           [ -d "$RUNNER_TEMP/old-target" ] && mv "$RUNNER_TEMP/old-target" old/target
           cp src/gui_bench.rs old/src/gui_bench.rs
+          if [ "$RUNNER_OS" = Windows ]; then
+          for dir in . old; do
+            (cd "$dir" && python - <<'PY'
+          from pathlib import Path
+          def mark(path, points):
+              path = Path(path)
+              text = path.read_text(encoding='utf8')
+              for line, code in points:
+                  assert text.count(line) == 1, line
+                  text = text.replace(line, code + '\n' + line)
+              path.write_text(text, encoding='utf8')
+          mark('crates/canvas-core/src/conn.rs', [
+              ('    spawn_service(instance)?;', '    let timer = Instant::now(); let _ = build_id(); let hash = timer.elapsed();'),
+              ('    wait_started(instance, || open_pipe(instance, options, session))', '    eprintln!("hash {:?} through spawn {:?}", hash, timer.elapsed());'),
+              ('        std::fs::copy(&exe, &temp)', '        let copy_timer = Instant::now();'),
+              ('        canvas_sys::fs::strip_quarantine(&temp);', '        eprintln!("stage {:?} size {}", copy_timer.elapsed(), std::fs::metadata(&exe)?.len());')])
+          mark('crates/canvas-agents/src/service/mod.rs', [
+              ('        let instance = host.instance.clone();', '        let bench_timer = std::time::Instant::now();'),
+              ('        if let Err(error) = crate::cli::install_cli(&instance.home)', '        let setup = bench_timer.elapsed();'),
+              ("        // This service's copies of group skill folders", '        let _ = std::fs::write(instance.home.join("timing"), format!("setup {:?} through install {:?}", setup, bench_timer.elapsed()));')])
+          mark('src/gui_bench.rs', [('    let first = first.elapsed();', '    eprintln!("connected {:?} {}", first.elapsed(), std::fs::read_to_string(instance.home.join("timing")).unwrap_or_default());')])
+          PY
+            )
+          done
+          fi
           printf '%s\n' 'pub fn connect(_: &crate::paths::Instance, _: &std::path::Path, _: &crate::client::doc::Doc) -> anyhow::Result<()> {' '    anyhow::bail!("this build has no factories")' '}' > old/src/gui_bench_examples.rs
           mkdir -p old/target
           rm -rf old/target/ghostty
           cp -r target/ghostty old/target/ghostty
           cargo build --release
           (cd old && cargo build --release)
+      - name: Profile both Windows service starts in turns
+        if: runner.os == 'Windows'
+        timeout-minutes: 120
+        run: |
+          for i in {1..10}; do
+            for dir in old .; do
+              CANVAS_GUI_TEST_VISIBLE=1 "$dir/target/release/atelier.exe" bench --client gui --perf-canvas start
+            done
+          done
       - name: seven rounds in turns
         timeout-minutes: 120
         run: |
