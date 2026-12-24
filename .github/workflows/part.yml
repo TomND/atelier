@@ -585,6 +585,7 @@ jobs:
           cp -r target/ghostty old/target/ghostty
           cargo build --release
           (cd old && cargo build --release)
+          ls -l old/target/release/atelier{,.exe} target/release/atelier{,.exe} 2>/dev/null || true
       - name: seven rounds in turns
         timeout-minutes: 120
         run: |
