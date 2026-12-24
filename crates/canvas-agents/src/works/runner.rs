@@ -754,7 +754,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(crate::works::STOP), "").unwrap();
         let check = Program { program: vec![std::env::current_exe().unwrap().display().to_string(), "--list".into()], limit_ms: 5_000 };
-        let run = Run { dir: &dir, spec: &RunSpec::default(), own: &Claim::default(), looked: crate::works::last::Looked::now(0) };
+        let pid = std::process::id();
+        let own = Claim { v: spawn::VERSION, pid, identity: process::identity(pid).unwrap(), ..Claim::default() };
+        assert!(spawn::claim(&dir, &own).unwrap() && spawn::record(&dir, &own).unwrap());
+        let run = Run { dir: &dir, spec: &RunSpec::default(), own: &own };
         let mut tree = Tree::of_this_process(&dir, &[]);
         let flags = check_run(&run, &check, &mut tree, &mut Signs::default(), &Redactor::new(&[]));
         assert!(!tree.followed_any_child());
