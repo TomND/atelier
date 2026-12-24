@@ -260,6 +260,16 @@ fn family(t: &Sandbox) -> Value {
 }
 
 #[test]
+#[cfg(windows)]
+fn a_worker_exiting_with_the_windows_still_active_code_finishes_cleanup() {
+    // The runner holds the child handle through cleanup. The exit code alone
+    // cannot tell a finished process from a running one while that handle lives.
+    let t = Sandbox::new();
+    let (_, end) = t.run(json!({"sleep_ms": 500, "exit": 259}), |_| {});
+    assert!(matches!(end, RunFact::Result(Outcome::Crashed(ref why), ..) if why.contains("259")), "{end:?}");
+}
+
+#[test]
 fn a_kill_ends_the_whole_run_and_nothing_else() {
     let t = Sandbox::new();
     let (one, other) = (t.prepare(family(&t)), t.prepare(json!({"append": t.file("other.txt"), "sleep_ms": 40_000})));
