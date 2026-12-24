@@ -241,6 +241,8 @@ data! {
         pub yes_thing: Thing,
         /// The question said that the yes is for the step's request, too.
         pub yes_ends: bool,
+        /// The request and text the question covered. Older starts cover only the step.
+        pub yes_request: String,
         pub changed: String,
         /// Needs that a person took away.
         pub waived: Vec<String>,

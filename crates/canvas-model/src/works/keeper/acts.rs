@@ -505,7 +505,7 @@ impl Core<'_> {
                 if let Some(rec) = self.s.items.get_mut(&id) {
                     (rec.finished, rec.finished_lane) = (Some(key), Some(Lane::Do));
                 }
-                if let Some(request) = request {
+                if let Some(request) = request.filter(|r| asked.new.about == super::ends::request_mark(r)) {
                     self.accepted(request);
                 }
                 self.learn(&kind, Lane::Ask, true);
@@ -532,6 +532,7 @@ impl Core<'_> {
                 (rec.yes, rec.yes_thing) = (Some(asked.yes_for.clone()), asked.thing.clone());
                 (rec.yes_id, rec.yes_free) = (answer.to_owned(), 0);
                 rec.yes_ends = asked.new.reason.contains(ONLY_START);
+                rec.yes_request = asked.new.about.clone();
                 rec.changed.clear();
             }
             (AskWhy::Need, Some(0)) => {
