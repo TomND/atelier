@@ -222,6 +222,11 @@ show (`sync::stable_id`), so they end up as one box.
 
 ### Reconnecting
 
+On Windows a client can leave before the service accepts its pipe, for
+example while the service is still publishing its token. The service creates
+the next pipe before closing the abandoned one, keeping the name reserved
+and accepting the next client without the delay for a listener failure.
+
 After a reconnect (or a service restart) the client opens the document again.
 `Replica::resync` takes the service's document and puts the client's own
 changes that are not known to have arrived on top; they go out with the next
