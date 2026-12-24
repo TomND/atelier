@@ -1047,6 +1047,9 @@ impl Core<'_> {
         {
             super::ends::tell_of_it(rec);
             again = rec.last.clone();
+            // A local stage that never heard about the lost run cannot clear
+            // the uncertainty for a later stage that acts outside.
+            (rec.ran, rec.ran_said) = (None, String::new());
         }
         let yes = rec.yes.clone().filter(|_| said_yes(item, rec));
         let spends = match (&id, &yes) {
@@ -1060,10 +1063,6 @@ impl Core<'_> {
             (rec.logged, rec.check_since) = (None, None);
             if let Some(key) = used {
                 rec.yes_by = Some((key, run, rec.stage.clone()));
-            }
-            if !checker {
-                // A check acts on nothing: the next maker still hears of it.
-                (rec.ran, rec.ran_said) = (None, String::new());
             }
         }
         true
