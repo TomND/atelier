@@ -1071,6 +1071,20 @@ fn tell_the_sender_the_time_in_a_usage_pause() {
 }
 
 #[test]
+fn a_replayed_decision_cannot_give_two_alerts_the_same_key() {
+    let s = sim();
+    // Seed 1963: after losing the last state, the same sequence number can
+    // come back with a different count of Planner failures.
+    let key = |count| {
+        let mut core = super::decide::Core::new(&s.state, &s.facts, &s.clock);
+        core.alert("planner", AlertKind::Wrong, format!("the Planner failed {count} times"));
+        core.s.outbox[0].key.clone()
+    };
+    assert_eq!(key(4), key(4));
+    assert_ne!(key(4), key(3));
+}
+
+#[test]
 fn alerts_fold_and_repeat_after_their_time() {
     let mut s = sim();
     s.facts.file.more.guards.push(GuardSpec { id: "disk".into(), floor: 10.0, ..GuardSpec::default() });

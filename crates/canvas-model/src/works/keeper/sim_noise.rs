@@ -2784,6 +2784,25 @@ fn the_check_of_new_commits_has_an_hour_of_its_own() {
 }
 
 #[test]
+fn a_check_that_passed_before_a_start_explains_the_next_question() {
+    // Seed 100748: the approval covers the merge only briefly, while it waits.
+    let mut s = covered_merge();
+    s.facts.checks.insert("A".into(), CheckIs::Failed("failed".into()));
+    s.wait(MIN);
+    assert_eq!(s.asks(), ["Start this? A"]);
+    s.control(ControlAct::Pause);
+    check_passes(&mut s);
+    s.wait(MIN);
+    assert!(s.asks().is_empty() && s.active().is_empty());
+    s.facts.passed.clear();
+    s.facts.checks.insert("A".into(), CheckIs::Failed("failed".into()));
+    s.control(ControlAct::Resume);
+    s.wait(MIN);
+    assert_eq!((questions(&s), s.active().len()), (2, 0));
+    assert!(last_reason(&s).starts_with("Since the last question: the check passed"), "{}", last_reason(&s));
+}
+
+#[test]
 fn a_check_that_failed_asks_at_once_and_names_it() {
     let mut s = covered_merge();
     s.facts.checks.insert("A".into(), CheckIs::Failed("failed".into()));
