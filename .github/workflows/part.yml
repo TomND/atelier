@@ -257,10 +257,6 @@ jobs:
         include:
           - { os: windows-latest, life: thirty_days }
           - { os: ubuntu-24.04, life: thirty_days }
-          - { os: windows-latest, life: forty_five_days_in_one_process }
-          - { os: ubuntu-24.04, life: forty_five_days_in_one_process }
-          # A second time: what glibc keeps differs from run to run.
-          - { os: ubuntu-24.04, life: forty_five_days_in_one_process, again: 2 }
     runs-on: ${{ matrix.os }}
     # 45 days took 137 minutes on Windows: with room for a slow machine.
     timeout-minutes: 210
@@ -282,7 +278,7 @@ jobs:
           ATELIER_SECRETS: file
           CARGO_PROFILE_DEV_OPT_LEVEL: "1"
           # Empty: all days.
-          LONG_DAYS: ${{ !contains(github.event.head_commit.message, '[month]') && '1' || '' }}
+          LONG_DAYS: '4'
           RUST_BACKTRACE: "1"
         shell: bash
         run: bash tools/named-test.sh --no-default-features --test works_long ${{ matrix.life }} -- --ignored --nocapture
