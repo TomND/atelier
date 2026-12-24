@@ -450,6 +450,11 @@ impl<'a> Core<'a> {
                 let old: Vec<(String, String)> = self.s.asked.iter().filter(|(_, a)| a.of == *id && a.why == AskWhy::Start && super::lanes::is_act(&a.yes_for)).filter_map(|(key, a)| Some((key.clone(), first_known(&a.thing, &item.thing)?))).collect();
                 for (key, change) in old {
                     if let Some(ask) = facts.asks.keepers(&key).filter(|ask| !super::asks::is_open(ask)) {
+                        // A new commit invalidates permission, not a refusal. Leave
+                        // Cancel and Not now for answers() in this same decision.
+                        if ask.answer.as_ref().is_some_and(|a| matches!(super::asks::meant(&ask.new, a.choice), Some(1 | 2))) {
+                            continue;
+                        }
                         self.s.heard.insert(key.clone(), ask.rev);
                     }
                     self.take_question_back(key, &change);
@@ -531,7 +536,7 @@ impl<'a> Core<'a> {
             self.s.items.insert(item.clone(), ItemRec { asked: None, ..back.item.clone() });
             // It has its things too, whoever took one in the meantime.
             for one in &back.run.uses {
-                if let Some(by) = facts.resources.get(one).and_then(|fact| fact.outside.as_ref()) {
+                if let Some(by) = facts.resources.get(one).and_then(|fact| fact.outside.as_deref()).filter(|by| *by != resources::UNCHECKED) {
                     self.alert(&format!("back:{id}:{one}"), AlertKind::Wrong, format!("the run {id} came back after the state was lost, and it uses {one}; {by} uses it too"));
                 }
                 self.s.resources.entry(one.clone()).or_default().run = Some(id.clone());
@@ -1007,6 +1012,13 @@ impl<'a> Core<'a> {
                     Some(Why::Closed)
                 } else if self.yes_is_over(run) {
                     Some(Why::NoYes)
+                } else if run.phase == Phase::Intended && !run.seen && run.on.known()
+                    && self.f.runs.get(&id) == Some(&RunFact::Unclaimed)
+                    && run.item.as_deref().and_then(|id| self.item(id)).is_some_and(|item| !item.thing.known())
+                {
+                    // Both the runner retry and pending folder preparation bypass
+                    // the queue. Retire this attempt and let the queue check again.
+                    Some(Why::NotStarted)
                 } else if running && run.waits_for.is_empty() && self.now.saturating_sub(run.started_active) >= run.limit_ms {
                     Some(Why::OverTime)
                 } else if running && run.unknown_since.is_none() && self.now.saturating_sub(run.beat_active_ms) >= quiet {

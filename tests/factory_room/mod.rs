@@ -4,6 +4,7 @@
 
 #![allow(dead_code)] // Each test program uses a part of it.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -82,6 +83,7 @@ pub struct Start {
     pub run: String,
     pub role: String,
     pub stage: String,
+    pub spends: Option<String>,
     pub item: String,
     /// Of its todo: the same when a step was made two times.
     #[serde(default)]
@@ -98,6 +100,10 @@ pub struct Room {
     pub root: PathBuf,
     pub instance: Instance,
     names: Vec<String>,
+    /// Folders of groups that are not in `root`, or have another name.
+    places: BTreeMap<String, PathBuf>,
+    /// More variables for each start of the service.
+    pub env: Vec<(String, String)>,
     /// The agent program is the installed one, with its account.
     real: bool,
 }
@@ -116,7 +122,7 @@ impl Room {
             std::fs::create_dir_all(root.join(name).join(".canvas")).unwrap();
         }
         let instance = Instance::new(Some(format!("real{}", &uuid::Uuid::new_v4().simple().to_string()[..8])), Some(root.join("home")), Some(root.join("copilot").join("session-state"))).unwrap();
-        Room { root, instance, names: names.iter().map(|name| (*name).to_owned()).collect(), real }
+        Room { root, instance, names: names.iter().map(|name| (*name).to_owned()).collect(), places: BTreeMap::new(), env: Vec::new(), real }
     }
 
     /// A folder for each of these examples, with a copy of it. The group has
@@ -132,7 +138,19 @@ impl Room {
             copy(&example(name), &root.join(name));
         }
         let instance = Instance::new(Some(format!("ex{}", &id.simple().to_string()[..8])), Some(root.join("home")), Some(root.join("copilot").join("session-state"))).unwrap();
-        Room { root, instance, names: names.iter().map(|name| (*name).to_owned()).collect(), real: false }
+        Room { root, instance, names: names.iter().map(|name| (*name).to_owned()).collect(), places: BTreeMap::new(), env: Vec::new(), real: false }
+    }
+
+    /// One more folder, before the service starts, with a copy of an example.
+    pub fn add(&mut self, name: &str, like: &str) {
+        copy(&example(like), &self.root.join(name));
+        self.names.push(name.to_owned());
+    }
+
+    /// One more group with a folder that the test made itself.
+    pub fn add_at(&mut self, name: &str, folder: PathBuf) {
+        self.names.push(name.to_owned());
+        self.places.insert(name.to_owned(), folder);
     }
 
     pub fn key(&self, name: &str) -> String {
@@ -140,7 +158,7 @@ impl Room {
     }
 
     pub fn folder(&self, name: &str) -> PathBuf {
-        self.root.join(name)
+        self.places.get(name).cloned().unwrap_or_else(|| self.root.join(name))
     }
 
     pub fn clock(&self) -> PathBuf {
@@ -166,6 +184,7 @@ impl Room {
         let mut env = vec![("COPILOT_HOME", copilot.as_str()), ("ATELIER_CLAUDE", claude.as_str()), ("ATELIER_FAKE_COPILOT", "1"), ("ATELIER_SELFTEST", "1"), ("ATELIER_FAKE_WORKER", worker.as_str())];
         let clock = text(self.clock());
         env.push((clock::ENV, clock.as_str()));
+        env.extend(self.env.iter().map(|(name, value)| (name.as_str(), value.as_str())));
         env.extend(more);
         conn::spawn_service_exe(Path::new(EXE), &self.instance, &env).unwrap();
         self.window()
@@ -213,7 +232,8 @@ impl Drop for Room {
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
-        if self.real {
+        // Somebody looks at the files after a failure.
+        if self.real || std::thread::panicking() && std::env::var_os("KEEP_ROOM").is_some() {
             return;
         }
         for _ in 0..100 {

@@ -396,7 +396,7 @@ impl World {
     fn resources(&self, file: &EngineFile, measured: &BTreeMap<String, ResourceFact>) -> BTreeMap<String, ResourceFact> {
         let others = lock(&self.others);
         let of = |id: &String| {
-            let mut fact = measured.get(id).cloned().unwrap_or_else(|| ResourceFact { outside: Some("somebody, perhaps: nobody looked yet".into()), ready: None });
+            let mut fact = measured.get(id).cloned().unwrap_or_else(|| ResourceFact { outside: Some(canvas_model::works::keeper::resources::UNCHECKED.into()), ready: None });
             if let Some(by) = others.used.get(id).or(others.unknown.as_ref()) {
                 fact.outside = Some(by.clone());
             }
@@ -475,15 +475,12 @@ impl World {
         })
     }
 
-    // The work queue omits deferred items and proof targets.
-    pub(super) fn open_proofs(&self) -> Result<String, String> {
+    // The work queue omits deferred items and proof targets. Use the same
+    // snapshot for the open proofs and for runs that ever led to a todo.
+    pub(super) fn todo_runs(&self) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
         let book = self.outside.book()?;
-        serde_json::to_string(&shown_todos(&book.todos)).map_err(|e| e.to_string())
-    }
-
-    /// With those that are done, or were taken back.
-    pub(super) fn all_todos(&self) -> Result<String, String> {
-        serde_json::to_string(&self.outside.book()?.todos).map_err(|e| e.to_string())
+        let boards = book.group_board_ids(&self.reg.group);
+        Ok((todo_runs(shown_todos(&book.todos), &boards)?, todo_runs(&book.todos, &boards)?))
     }
 
     /// The answers to the lines that the person saw, in one change of the
@@ -1185,6 +1182,27 @@ fn shown_todos(all: &[canvas_model::todos::Todo]) -> Vec<&canvas_model::todos::T
     all.iter().filter(|todo| is_shown(todo.status) || todo.status == Status::Done && todo.parent.as_deref().is_some_and(|of| requests.contains(of))).collect()
 }
 
+/// A plan key names a run of its own factory. Other text can refer to a
+/// proof anywhere. Scan one todo at a time instead of copying the whole book.
+fn todo_runs<'a>(todos: impl IntoIterator<Item = &'a canvas_model::todos::Todo>, boards: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
+    let mut ids = BTreeSet::new();
+    let mut buf = Vec::new();
+    for todo in todos {
+        let mut local;
+        let todo = if todo.made.as_ref().is_some_and(|made| made.key.contains(":steps#")) && !boards.contains(&todo.board) {
+            local = todo.clone();
+            if let Some(made) = &mut local.made {
+                made.key.clear();
+            }
+            &local
+        } else { todo };
+        buf.clear();
+        serde_json::to_writer(&mut buf, todo).map_err(|e| e.to_string())?;
+        ids.extend(super::host::run_ids(std::str::from_utf8(&buf).map_err(|e| e.to_string())?));
+    }
+    Ok(ids)
+}
+
 /// Looks at the files themselves, so it does not wait for the next look of the engine.
 pub(super) fn approval_of(home: &Path, reg: &super::Registration) -> FileApproval {
     let approval = match trust(&super::dir(home, &reg.key)).0.get() {
@@ -1682,6 +1700,15 @@ mod tests {
     use super::super::engine::Factory;
     use super::*;
     use crate::works::testing::Temp;
+
+    #[test]
+    fn another_factory_can_have_the_same_run_number() {
+        use canvas_model::todos::{Made, Todo};
+        let step = |board: &str, key: &str, body: &str| Todo { board: board.into(), body: body.into(), made: Some(Made { key: key.into(), ..Made::default() }), ..Todo::default() };
+        let todos = [step("A", "r1:steps#1", ""), step("B", "r2:steps#1", "See runs/r3/out.log")];
+        let ids = todo_runs(todos.iter(), &["A".to_owned()].into()).unwrap();
+        assert_eq!(ids, ["r1".to_owned(), "r3".to_owned()].into(), "only the plan key is local, explicit references still count");
+    }
 
     #[test]
     fn the_steps_that_an_open_request_shows_are_still_needed() {

@@ -127,6 +127,11 @@ pub fn run(cli: &str, args: &[String]) -> i32 {
         }
     };
     let line = format!("{cli} {}", args.join(" "));
+    // The forge cannot be asked for some time.
+    if dir.join("down").exists() {
+        eprintln!("error connecting to api.github.com");
+        return 1;
+    }
     let result = if cli == "gh" { gh(&dir, args) } else { az(&dir, args) };
     match result {
         Ok(out) => {

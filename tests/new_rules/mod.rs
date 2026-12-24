@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use canvas_model::works::{NeedKind, RunState};
+use canvas_agents::prs_cli;
+use canvas_model::works::{ASK_REQUEST, NeedKind, RunState};
 use canvas_sys::process;
 use serde_json::{Value, json};
 
@@ -359,12 +360,30 @@ impl Rules {
 
     /// With the usual 30 days the folder of the good run stays.
     fn old_folders_go_and_failed_ones_stay(&mut self) {
-        let (good, bad) = ("A step that goes well", "Again and again: a step that ends badly");
-        for title in [good, bad] {
+        let (good, bad, open) = ("A step that goes well", "Again and again: a step that ends badly", "A step that a question names");
+        for title in [good, bad, open] {
             self.tell(title);
         }
-        self.until("both results", |rules| (rules.judged.contains(good) && rules.judged.contains(bad)).then_some(()));
+        self.until("the results", |rules| [good, bad, open].iter().all(|title| rules.judged.contains(*title)).then_some(()));
         self.rest();
+        // The last 20 finished runs always stay: these three are older.
+        let before = self.room.starts().len();
+        for n in 0.. {
+            if self.room.starts().len() >= before + 24 {
+                break;
+            }
+            let titles = [format!("One of many steps, {n} a"), format!("One of many steps, {n} b")];
+            titles.iter().for_each(|title| self.tell(title));
+            self.until("some more runs", |rules| titles.iter().all(|title| rules.judged.contains(title)).then_some(()));
+            self.rest();
+        }
+        // An agent asks about the third run, and the person does not answer for days.
+        let (named, question) = (self.folders(open), "Is the picture of this run right?");
+        let log = format!("runs/{}/out.log", named[0].file_name().unwrap().to_string_lossy());
+        let ask = json!({ "kind": "decide", "title": question, "reason": format!("Its end is in {log}."), "choices": ["Yes", "No"], "no_answer": "Nothing happens." });
+        self.asked.insert(("Decide".into(), question.into()));
+        prs_cli::ask_from(&self.room.instance.home, ASK_REQUEST, "", json!({ "op": "new", "factory": self.room.key(NAME), "ask": ask })).unwrap().expect("an answer");
+        let need = self.window.need(NAME, "the question", |need| need.title == question);
         let (well, badly) = (self.folders(good), self.folders(bad));
         assert!(well.len() == 1 && badly.len() == 2 && well.iter().chain(&badly).all(|dir| dir.is_dir()), "{well:?} {badly:?}");
         self.time.sleep(8 * DAY);
@@ -375,6 +394,8 @@ impl Rules {
             self.work();
         }
         assert!(badly[0].is_dir(), "the folder of the failed run is gone");
+        assert!(named[0].is_dir(), "the folder is gone, and an open question names it");
+        self.window.answer(NAME, &need, "Yes");
     }
 
     /// Without `helpers` nobody starts it.

@@ -578,6 +578,9 @@ impl<H: Hands> Factory<H> {
         let mut trouble = self.play(actions, &facts, clock);
         // The factory works on without its record.
         trouble.extend(recorded.err());
+        // Decisions and recovery above see every folder. Only keep the runs
+        // still in the state and possible strays for the page and handover.
+        facts.runs.retain(|id, fact| open(fact) || self.state.runs.contains_key(id));
         self.facts = Some(Arc::new(facts));
         let report = self.report(trouble.clone());
         self.trouble = trouble;
@@ -905,6 +908,8 @@ impl<H: Hands> Factory<H> {
             return Err("another engine runs this factory now: stop it there".into());
         }
         let kept = self.hands.keep_stop(true);
+        // A resume held until a stray ends must not undo this later stop.
+        self.acts.retain(|act| !matches!(act.act, Act::Control(ControlAct::Resume)));
         let mut open_too = Vec::new();
         let listed = self.hands.all().map(|dirs| {
             for dir in dirs {
@@ -1577,6 +1582,30 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_supersedes_a_resume_waiting_for_a_lost_run() {
+        let world = World::default();
+        world.runs.borrow_mut().insert("r7".into(), RunFact::Live(Beat::default()));
+        world.items.borrow_mut().insert("r7".into(), "A".into());
+        let mut t = engine(&world);
+        t.tick();
+        t.factory.act(PersonAct { id: "go".into(), by: Actor::human(), act: Act::Control(ControlAct::Resume) });
+        t.tick();
+        assert!(!t.factory.state().acts.contains(&"go".to_owned()));
+        // As in Host::stop_now, the immediate stop is followed by the queued act.
+        world.hangs.set(true);
+        t.factory.stop_now(&Actor::human(), &t.clock).unwrap_err();
+        t.factory.act(PersonAct { id: "stop".into(), by: Actor::human(), act: Act::Control(ControlAct::StopNow) });
+        t.tick();
+        world.hangs.set(false);
+        world.runs.borrow_mut().insert("r7".into(), RunFact::Dead);
+        for _ in 0..70 {
+            t.tick();
+        }
+        assert!(matches!(t.factory.state().engine, Course::Stopped { .. }), "{:?}", world.log());
+        assert_eq!(world.count("start"), 0);
+    }
+
+    #[test]
     fn a_lost_state_does_not_end_live_runs() {
         let world = World::default();
         for (id, item) in [("r7", "A"), ("r8", "B")] {
@@ -1620,7 +1649,12 @@ mod tests {
         t.tick();
         let over = |runs: &BTreeMap<String, RunFact>| runs.values().filter(|fact| **fact == RunFact::Result(Outcome::Good, None, Vec::new())).count();
         assert!(over(&t.factory.others) >= 19, "{:?}", t.factory.others);
-        assert!(over(&t.factory.facts.as_ref().unwrap().runs) >= 19);
+        // The decision still needs all the folder numbers, but the page must
+        // not keep a second copy of a month's results after the decision.
+        assert!(over(&t.factory.runs(&t.clock).unwrap()) >= 19);
+        let shown = &t.factory.facts.as_ref().unwrap().runs;
+        assert!(shown.iter().all(|(id, fact)| t.factory.state.runs.contains_key(id) || open(fact)));
+        assert!(!shown.contains_key("r20"));
     }
 
     #[test]
@@ -1738,6 +1772,27 @@ mod tests {
             assert_eq!(world.count("start"), 0, "{gone} {damaged} {saw}: {:?}", world.log());
             assert!(t.factory.state().asked.values().any(|ask| ask.new.title == "Run this again? A"), "{gone} {damaged} {saw}: {:?}", t.factory.state().items);
         }
+    }
+
+    #[test]
+    fn pending_preparation_rechecks_the_forge_before_launch() {
+        let world = World::default();
+        let mut t = engine(&world);
+        t.factory.state.engine = Course::Paused { by: "you".into(), why: String::new(), since_ms: 1 };
+        t.facts.items[0].thing.pulls.insert("octo/paint#5".into(), "c1".into());
+        said_yes(&mut t);
+        world.not_yet.set(10);
+        t.tick();
+        assert!(!t.factory.waiting.is_empty());
+        world.not_yet.set(0);
+        t.facts.items[0].thing.pulls.clear();
+        for _ in 0..5 {
+            t.tick();
+        }
+        assert_eq!(world.count("start"), 0);
+        t.facts.items[0].thing.pulls.insert("octo/paint#5".into(), "c1".into());
+        t.started();
+        assert_eq!(t.facts.asks.list.len(), 1);
     }
 
     #[test]

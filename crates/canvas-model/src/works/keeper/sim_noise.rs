@@ -1972,6 +1972,36 @@ fn an_answer_is_only_for_what_its_question_was_about() {
 }
 
 #[test]
+fn a_new_commit_does_not_take_back_a_persons_no() {
+    for choice in [2, 1] {
+        let mut s = asked_merge();
+        // The answer and the forge update reach the Keeper in the same tick.
+        s.item("A").thing = thing("c2");
+        s.answer(Some(choice), "");
+        s.wait(MIN);
+        if choice == 2 {
+            assert!(!s.has("A"), "Cancel it was lost: {:?}", s.asks());
+        } else {
+            assert!(s.state.items["A"].aside.is_some(), "Not now was lost: {:?}", s.asks());
+        }
+    }
+}
+
+#[test]
+fn a_runner_retry_waits_when_the_forge_goes_away_before_the_claim() {
+    let mut s = asked_merge();
+    s.answer(Some(0), "");
+    let id = s.active()[0].clone();
+    // The first attempt is still waiting for its folder. The next one could start.
+    s.facts.runs.insert(id.clone(), RunFact::Unclaimed);
+    s.item("A").thing = Thing::default();
+    for _ in 0..45 {
+        let actions = s.tick();
+        assert!(!actions.contains(&super::state::Action::Start(id.clone())), "retried {id} without its pull request");
+    }
+}
+
+#[test]
 fn a_text_that_changes_before_the_start_ends_the_yes() {
     let mut s = asked_merge();
     s.answer(Some(0), "");
@@ -1981,6 +2011,27 @@ fn a_text_that_changes_before_the_start_ends_the_yes() {
     s.item("A").text_hash = "another text".into();
     s.tick();
     assert!(s.killed.iter().any(|(run, why)| *run == id && *why == Why::NoYes), "{:?}", s.killed);
+}
+
+#[test]
+fn a_resource_not_checked_yet_is_held_but_not_a_second_user() {
+    for (by, conflict) in [(super::resources::UNCHECKED, false), ("another factory", true)] {
+        let mut s = asked_merge().resource("rig");
+        s.stage_more("build").uses = vec!["rig".into()];
+        s.facts.resources.insert("rig".into(), super::resources::ResourceFact { outside: None, ready: Some(true) });
+        let older = s.state.clone();
+        s.answer(Some(0), "");
+        s.tick();
+        let id = s.active()[0].clone();
+        s.lose_all_but_files(older);
+        s.facts.lost_runs.get_mut(&id).unwrap().item = Some("A".into());
+        let fact = super::resources::ResourceFact { outside: Some(by.into()), ready: None };
+        assert!(matches!(super::resources::free(&Default::default(), &fact, 0), super::resources::Free::Held { .. }));
+        s.facts.resources.insert("rig".into(), fact);
+        s.tick();
+        assert_eq!(s.state.resources["rig"].run.as_ref(), Some(&id));
+        assert_eq!(s.alerts().iter().any(|text| text.contains("uses it too")), conflict, "{by}");
+    }
 }
 
 #[test]

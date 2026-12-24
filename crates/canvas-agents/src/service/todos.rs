@@ -2435,6 +2435,23 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_correction_does_not_suspend_review_checks() {
+        let (mut book, none) = (TodoBook::default(), PrFacts::default());
+        fill_in_review(&mut book, 10);
+        let mut upkeep = Upkeep::default();
+        let ahead = NOW + 24 * 3_600_000;
+        let batch = upkeep.due(&book, &none, ahead);
+        assert_eq!(batch.len(), 10);
+        for pr in &batch {
+            upkeep.answered(pr, &Ok(PrState::Active), ahead);
+        }
+        // Correct the date just after the batch. Still respect the rolling minute.
+        assert!(upkeep.due(&book, &none, NOW).is_empty());
+        assert!(upkeep.due(&book, &none, NOW + 59_000).is_empty());
+        assert_eq!(upkeep.due(&book, &none, NOW + 5 * 60_000).len(), 10);
+    }
+
+    #[test]
     fn ten_questions_in_any_minute_even_across_a_slow_batch_and_a_restart() {
         let (mut book, none) = (TodoBook::default(), PrFacts::default());
         fill_in_review(&mut book, 20);

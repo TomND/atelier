@@ -87,18 +87,26 @@ pub fn heap() -> Option<(u64, u64)> {
 /// which else keep much of it. Nothing to do elsewhere.
 #[derive(Default)]
 pub struct GiveBack {
-    /// What the program had in memory after the last time.
+    /// Lowest use seen since the last trim.
     after: u64,
 }
 
 impl GiveBack {
+    #[cfg(any(windows, all(target_os = "linux", target_env = "gnu")))]
+    fn due(&mut self, current: u64, more: u64) -> bool {
+        // A trim during a large allocation must not set a permanent high
+        // water mark after the job releases that allocation.
+        self.after = self.after.min(current);
+        current - self.after > more
+    }
+
     /// Walks through the heap and gives the free pages back, only when the
-    /// program has `more` bytes more in memory than after the last time: one
+    /// program has `more` bytes more than its low since the last trim: one
     /// that is quiet does nothing. The time that it took, when it did.
     pub fn over(&mut self, more: u64) -> Option<std::time::Duration> {
         #[cfg(any(windows, all(target_os = "linux", target_env = "gnu")))]
         {
-            if resident()? <= self.after + more {
+            if !self.due(resident()?, more) {
                 return None;
             }
             let start = std::time::Instant::now();
@@ -250,6 +258,17 @@ mod os {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(any(windows, all(target_os = "linux", target_env = "gnu")))]
+    #[test]
+    fn a_busy_trim_does_not_hide_the_next_burst() {
+        // The last trim was during a large job. It finished, then a smaller
+        // job left free pages behind. Neither job alone stays in memory.
+        let mut back = super::GiveBack { after: 110 };
+        assert!(!back.due(60, 8));
+        assert!(!back.due(68, 8));
+        assert!(back.due(69, 8));
+    }
+
     #[test]
     fn memory_is_between_zero_and_total() {
         let (free, total) = (super::free().unwrap(), super::total().unwrap());

@@ -913,11 +913,17 @@ old answer never counts for a new question.
 
 **"Merge when the checks pass"** (`works/passed.rs`): the service asks GitHub
 itself (`gh pr view`), each minute while a step waits. An answer counts for 3
-minutes. The pull request must be open, of a repository that is a remote of the
+minutes. When a merge worker reports failure without an outside change, the
+service asks again before retrying: the old answer can name a different commit.
+The pull request must be open, of a repository that is a remote of the
 group's folder or of an entry of `folders` in the approved file (a folder that
 cannot be read says nothing), and to the approved branch, and the named check must have ended with success. All
 else is "not passed", also Azure DevOps. The name of a check stage works too:
 then its last good result for the same text of the todo counts.
+
+**Run folders**: a plan key such as `r1:steps#1` belongs to the boards of its
+factory. It does not keep `r1` of another factory alive. Explicit proof paths
+on other boards still count. Cleanup scans the book one todo at a time.
 
 **Questions of agents**: `atelier ask` posts the inbox event `canvas.ask` (`{"op":
 "new" \| "list" \| "show" \| "withdraw", …}`), as `atelier todo` does. A run of a

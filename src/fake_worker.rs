@@ -213,6 +213,7 @@ pub fn run_dir() -> Result<std::path::PathBuf> {
 
 /// `works-check RUN FLAG…`: a check program; each FLAG is printed when the run
 /// folder is its working folder too, and `fail` ends it with code 3.
+/// `works-look LOG`: the program of a loop ([`crate::fake_part::look`]).
 /// `works-start EXE RUN`: starts a runner as the service does (in a job that
 /// ends with this process), and ends at once.
 pub fn tool(words: &[&str]) -> Result<()> {
@@ -230,6 +231,7 @@ pub fn tool(words: &[&str]) -> Result<()> {
             canvas_sys::process::contain_descendants()?;
             spawn::start(Path::new(exe), Path::new(dir))?;
         }
+        ["works-look", log] => crate::fake_part::look(Path::new(log))?,
         _ => anyhow::bail!("unknown"),
     }
     Ok(())
