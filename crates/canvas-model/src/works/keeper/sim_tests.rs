@@ -1969,6 +1969,22 @@ fn live_and_care_work_are_beside_a_pool_as_beside_a_stage() {
 }
 
 #[test]
+fn a_missing_start_answer_while_paused_needs_a_new_question_on_resume() {
+    let mut s = about_money();
+    s.control(ControlAct::Pause);
+    s.answer(Some(0), "");
+    assert!(s.state.items["A"].yes.is_some() && s.active().is_empty());
+    // The answer file went back to before the question, or retention took it.
+    // A runner would refuse the missing answer on every attempt.
+    s.facts.asks.list.clear();
+    s.control(ControlAct::Resume);
+    s.wait(MIN);
+    assert_eq!((s.asks(), s.active().len()), (vec!["Start this? A".to_owned()], 0));
+    s.answer(Some(0), "");
+    assert_eq!(s.active().len(), 1);
+}
+
+#[test]
 fn a_yes_that_a_person_takes_back_is_no_yes() {
     let mut s = about_money();
     s.wait(MIN);
