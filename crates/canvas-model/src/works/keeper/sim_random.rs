@@ -74,7 +74,47 @@ struct LiveTime {
     acts: BTreeSet<String>,
 }
 
+/// Kept by the person, the log writer and the workers, never restored from
+/// KeeperState. A request to launch is not a launch: the runner may never come.
+#[derive(Default)]
+struct Launches {
+    answers: BTreeMap<String, String>,
+    logged: BTreeMap<String, (String, String)>,
+    pending: BTreeMap<String, super::state::RunRec>,
+    workers: BTreeSet<String>,
+    spent: BTreeMap<String, String>,
+    acted: BTreeSet<(String, String)>,
+}
+
+impl Launches {
+    fn worker(&mut self, id: &str, results: &BTreeMap<String, RunFact>) {
+        let run = self.pending.remove(id).expect("a worker without a launch request");
+        assert!(self.workers.insert(id.into()), "two workers claimed {id}");
+        let Some(item) = run.item else { return };
+        if run.role != Role::Maker { return; }
+        let stage = (item.clone(), run.stage.clone());
+        if run.spends.is_empty() {
+            assert!(run.standing.is_none() && !self.acted.contains(&stage), "{id} starts {stage:?} again without a spend");
+            return;
+        }
+        self.acted.insert(stage);
+        if let Some(grant) = run.standing {
+            assert_eq!(run.spends, format!("standing|{id}"));
+            assert_eq!(self.logged.remove(id), Some((grant, item)), "{id} has no matching logged grant");
+        } else {
+            // Strip only the engine's retry counter. Incrementing it is not
+            // evidence that the previous worker did nothing.
+            let key = run.spends.rsplit_once('|').unwrap().0;
+            assert_eq!(self.answers.get(&item).map(String::as_str), Some(key), "{id} starts {item} without the person's current answer");
+            if let Some(old) = self.spent.insert(key.into(), id.into()) {
+                assert!(did_nothing(results.get(&old)), "{old} and {id} both acted for {key}");
+            }
+        }
+    }
+}
+
 struct World {
+    launches: Launches,
     s: Sim,
     seed: u64,
     /// When a person was asked something: (time, kind, is it alone).
@@ -276,7 +316,7 @@ fn world(seed: u64) -> World {
     let hostile = dice.chance(40);
     let away = if hostile { 400 } else { 0 };
     let full = s.facts.file.clone();
-    World { s, seed, questions: Vec::new(), lived: (0, 0), no_ends: BTreeMap::new(), still: Vec::new(), ticked: BTreeSet::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), start_asked: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), sees: BTreeSet::new(), chats: false, more: false, lines: BTreeSet::new(), lossy: false, own: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), used_up: BTreeSet::new(), told: BTreeSet::new(), late: BTreeMap::new(), closed: BTreeSet::new(), list_gone: 0, used: BTreeMap::new(), unsure: BTreeSet::new() }
+    World { launches: Launches::default(), s, seed, questions: Vec::new(), lived: (0, 0), no_ends: BTreeMap::new(), still: Vec::new(), ticked: BTreeSet::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), start_asked: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), sees: BTreeSet::new(), chats: false, more: false, lines: BTreeSet::new(), lossy: false, own: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), used_up: BTreeSet::new(), told: BTreeSet::new(), late: BTreeMap::new(), closed: BTreeSet::new(), list_gone: 0, used: BTreeMap::new(), unsure: BTreeSet::new() }
 }
 
 impl World {
@@ -725,6 +765,7 @@ impl World {
             }
             if real == Real::Coming {
                 if self.quiet || self.dice.chance(70) {
+                    self.launches.worker(&id, &self.s.facts.runs);
                     self.real.insert(id.clone(), Real::Live);
                     // Most programs have a conversation that can go on.
                     if !(self.seed ^ KeeperState::run_number(&id)).is_multiple_of(5) {
@@ -948,6 +989,14 @@ impl World {
             // An answer to an agent says nothing about what the Keeper asked.
             return;
         }
+        if ask.key.starts_with("ask:start:") {
+            let word = choice.and_then(|n| ask.choices.get(n as usize)).map(String::as_str);
+            if matches!(word, Some("Start it" | "Run it again" | "Start it, and always for this kind")) {
+                self.launches.answers.insert(ask.todo.clone(), format!("{}|{}@{rev}", ask.todo, ask.key));
+            } else {
+                self.launches.answers.remove(&ask.todo);
+            }
+        }
         let choice = super::asks::meant(&ask, choice);
         self.later.remove(&ask.todo);
         let choice = if let Some(action) = ask.always.filter(|_| choice == Some(super::always::ALWAYS)) {
@@ -978,6 +1027,7 @@ impl World {
 
     /// A person says something that is not a yes.
     fn no(&mut self, item: &str) {
+        self.launches.answers.remove(item);
         self.yes.retain(|(i, _)| i != item);
         self.asked_about.retain(|(i, _)| i != item);
         self.start_asked.remove(item);
@@ -1027,6 +1077,7 @@ impl World {
         // A person gives each engine its own yes, and each begins its own
         // live time.
         self.yes.clear();
+        self.launches.answers.clear();
         self.asked_about.clear();
         self.start_asked.clear();
         self.covered.clear();
@@ -1271,6 +1322,7 @@ impl World {
                 // A claim is made once; a void run cannot be claimed.
                 let free = !matches!(self.s.facts.runs.get(&id), Some(RunFact::Void | RunFact::Dead | RunFact::Result(..)));
                 if free && !self.real.contains_key(&id) {
+                    self.launches.pending.insert(id.clone(), self.s.state.runs[&id].clone());
                     // The list of the starts is on the disk before the runner.
                     if let Some(run) = self.s.state.runs.get(&id).filter(|run| !run.spends.is_empty()).cloned() {
                         let old = self.s.facts.spent.insert(run.spends.clone(), id.clone());
@@ -1325,6 +1377,9 @@ impl World {
                     // The book has some of what a loop finds already.
                     self.s.found_before = self.more && self.own(KeeperState::run_number(&effect.key) << 8 ^ 13).chance(40);
                     self.s.apply(&effect.key, &effect.what);
+                    if let What::StandingLog(line) = &effect.what && line.outcome.is_none() && self.s.facts.done.contains(&effect.key) {
+                        self.launches.logged.insert(line.run.clone(), (line.approval.clone(), line.item.clone()));
+                    }
                     assert!(self.s.facts.refused.len() == refused, "the book cannot take this: {:?}: {effect:?}", self.s.facts.refused.get(&effect.key));
                 }
                 if let Some(why) = self.s.facts.refused.get(&effect.key)
