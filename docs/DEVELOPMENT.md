@@ -123,6 +123,11 @@ the older version as before the update:
    folder name, and use the `rename-…` copy.
 4. Install the older version and start it.
 
+When moving between versions that run factories, keep each factory store and
+its `.prev` together. A newer or unreadable `.prev` blocks a save even if the
+main file is missing. A damaged `.canvas/factory.owner.json` blocks takeover:
+restore the owner record from a good copy before trying again.
+
 The next update copies and migrates again. `atelier selftest update` does all
 of this with the real older programs on GitHub's machines (the `[update]` jobs
 of `part.yml`).
