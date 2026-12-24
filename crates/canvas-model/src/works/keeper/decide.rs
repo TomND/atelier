@@ -275,7 +275,7 @@ impl<'a> Core<'a> {
 
     /// The book refused the same a moment ago: it waits in the outbox.
     fn held(&self, effect: &Effect) -> bool {
-        !self.s.refused.is_empty() && subject(effect).is_some_and(|(about, item)| self.s.refused.get(&about).is_some_and(|rec| self.now < rec.until && self.as_it_is(item) == rec.of))
+        !self.s.refused.is_empty() && subject(effect).is_some_and(|(about, _)| self.s.refused.get(&about).is_some_and(|rec| self.now < rec.until))
     }
 
     /// The second key of steps that the book did not take the first time: they

@@ -93,17 +93,29 @@ impl Core<'_> {
     pub fn checklist(&mut self) {
         let facts = self.f;
         let (Some(path), Some(lines)) = (&facts.file.more.checklist, &facts.checklist) else { return };
+        let line_of = |item: &WorkItem| lines.iter().find(|l| Self::from_line(&item.made_by, &l.id));
+        // A tick that went away closes nothing: the book refused that end, and
+        // it still waits to be tried again.
+        for item in facts.items.iter().filter(|i| is_step(i) && !i.in_review && line_of(i).is_some_and(|l| !l.done)) {
+            let Some(rec) = self.s.items.get_mut(&item.id) else { continue };
+            let Some(key) = rec.finished.clone().filter(|key| key.starts_with("ticked:")) else { continue };
+            (rec.finished, rec.finished_lane) = (None, None);
+            self.s.outbox.retain(|effect| effect.key != key);
+        }
         if self.halted().is_some() {
             return;
         }
         let ids: BTreeSet<&str> = lines.iter().map(|l| l.id.as_str()).collect();
         self.s.listed.retain(|id| ids.contains(id.as_str()));
-        let line_of = |item: &WorkItem| lines.iter().find(|l| Self::from_line(&item.made_by, &l.id));
         for item in facts.items.iter().filter(|i| is_step(i) && !i.in_review && line_of(i).is_some_and(|l| l.done)) {
             let runs = self.s.runs.values().any(|r| r.active() && r.item.as_ref() == Some(&item.id));
             let new = |rec: &super::queue::ItemRec| rec.maker_run.is_none() && rec.last.is_none() && rec.finished.is_none();
             let effect = format!("ticked:{}:{}", item.id, self.s.seq);
             let Some(rec) = self.s.items.get_mut(&item.id).filter(|rec| !runs && new(rec)) else { continue };
+            if rec.asked.is_some() {
+                // When the book refuses it and the tick goes away, it asks again.
+                rec.changed = format!("its line in {} was ticked, and is open again", super::cut(path, 80));
+            }
             (rec.finished, rec.finished_lane, rec.asked) = (Some(effect.clone()), Some(Lane::Do), None);
             let proof = vec![Proof { kind: "file".into(), target: path.clone(), ..Proof::default() }];
             self.effect(&effect, What::Todo(vec![TodoOp::Done { id: item.id.clone(), note: Some(format!("Its line in {path} is ticked.")), proof }]));
@@ -250,6 +262,50 @@ mod tests {
         s.play(Outcome::Good);
         s.wait(MIN);
         assert!(s.active().is_empty());
+    }
+
+    #[test]
+    fn a_tick_that_the_book_refused_and_that_goes_away_asks_again_and_says_why() {
+        let mut s = list("- [ ] Publish the page\n");
+        s.wait(MIN);
+        assert_eq!(s.asks(), ["Start this? Publish the page"]);
+        s.auto = false;
+        s.facts.checklist = Some(read("- [x] Publish the page\n"));
+        s.tick();
+        let ticked = s.state.outbox.iter().find(|e| e.key.starts_with("ticked:")).unwrap().key.clone();
+        s.facts.refused.insert(ticked, "the todo is locked".into());
+        s.facts.checklist = Some(read("- [ ] Publish the page\n"));
+        s.auto = true;
+        s.tick();
+        s.facts.refused.clear();
+        s.queue_act("P1", crate::works::QueueAct::Release);
+        s.wait(MIN);
+        assert_eq!((s.asks().len(), s.active().len()), (1, 0));
+        let reason = &s.facts.asks.list.last().unwrap().new.reason;
+        assert!(reason.starts_with("Since the last question: its line in TODO.md was ticked"), "{reason}");
+    }
+
+    #[test]
+    fn a_tick_that_went_away_closes_nothing_later() {
+        let mut s = list("- [ ] Publish the page\n");
+        s.wait(MIN);
+        s.auto = false;
+        s.facts.checklist = Some(read("- [x] Publish the page\n"));
+        for _ in 0..3 {
+            s.tick();
+            for effect in s.state.outbox.clone().iter().filter(|e| e.key.starts_with("ticked:")) {
+                s.facts.refused.insert(effect.key.clone(), "the todo is locked".into());
+            }
+        }
+        // It waits for its next try, and the person takes the tick away.
+        s.facts.checklist = Some(read("- [ ] Publish the page\n"));
+        s.facts.refused.clear();
+        s.auto = true;
+        s.wait(10 * MIN);
+        assert_eq!(titles(&s), ["Publish the page"]);
+        s.facts.checklist = Some(read("- [x] Publish the page\n"));
+        s.wait(MIN);
+        assert!(titles(&s).is_empty(), "a new tick closes it");
     }
 
     #[test]
