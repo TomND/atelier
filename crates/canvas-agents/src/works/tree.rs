@@ -219,6 +219,11 @@ pub struct Tree {
 }
 
 impl Tree {
+    #[cfg(test)]
+    pub(super) fn followed_any_child(&self) -> bool {
+        !self.children.is_empty()
+    }
+
     /// For this process, the runner of `dir`, before it starts anything.
     pub fn of_this_process(dir: &Path, never_stop: &[String]) -> Tree {
         Tree {
