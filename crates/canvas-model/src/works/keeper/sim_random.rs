@@ -1732,6 +1732,7 @@ impl World {
                     let times = self.left_out.entry(request.to_owned()).or_default();
                     *times = if (full || taken) && (none || too_many.contains(request)) { *times + 1 } else { 0 };
                     if std::env::var("KEEPER_TRACE").as_deref()==Ok(request) {
+                        println!("DIAG fast {:?} outbox {:?} taken {:?}",facts.items.iter().filter(|i|super::fast::is_step(i)).map(|i|(&i.id,&i.parent)).collect::<Vec<_>>(),state.outbox.iter().map(|e|&e.key).collect::<Vec<_>>(),super::talk::accept_plan(report, &facts.items, file).0.iter().map(|s|&s.parent).collect::<Vec<_>>());
                         println!("DIAG PLAN {id} full={full} taken={taken} none={none} too_many={} times={times} asked={asks} reasons={:?} after={:?} steps={:?}",too_many.contains(request),run.whys,state.items.get(request).map(|r|(r.left_out,&r.no_step,&r.asked,r.had_steps,r.steps)),report.steps.iter().map(|s|&s.parent).collect::<Vec<_>>());
                     }
                     assert!(!full && !taken || !none || !asks || *times > 3, "{request} had no room in a full plan, and the person is asked");
