@@ -260,12 +260,25 @@ pub fn build_id() -> &'static str {
         if let Some(id) = exe.as_deref().and_then(copied_build) {
             return id;
         }
-        let digest = exe
-            .and_then(|exe| std::fs::read(exe).ok())
-            .map(|bytes| Sha256::digest(&bytes).to_vec())
-            .unwrap_or_default();
+        let digest = exe.and_then(|exe| executable_digest(exe).ok()).unwrap_or_default();
         format!("{}-{}", env!("CARGO_PKG_VERSION"), hex(&digest[..digest.len().min(8)]))
     })
+}
+
+/// Keep the read buffer small enough to hash while it is still in cache.
+fn executable_digest(exe: PathBuf) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(exe)?;
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0; 128 * 1024];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => return Ok(digest.finalize().to_vec()),
+            Ok(n) => digest.update(&buffer[..n]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
 }
 
 /// The name of the copy of `build` that its service runs from. It gets this
@@ -376,6 +389,13 @@ pub fn format_age(ms: u64, now: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_hash_matches_the_whole_executable() {
+        let exe = std::env::current_exe().unwrap();
+        let bytes = std::fs::read(&exe).unwrap();
+        assert_eq!(executable_digest(exe).unwrap(), Sha256::digest(bytes).to_vec());
+    }
 
     #[test]
     fn the_copy_of_a_service_says_its_build() {
