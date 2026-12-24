@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [clippy, test]
+        what: ${{ fromJSON(contains(github.event.head_commit.message, '[faults]') && '["clippy","test","faults"]' || '["clippy","test"]') }}
     name: windows ${{ matrix.what }}
     runs-on: windows-latest
     timeout-minutes: 60
@@ -48,7 +48,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: part-${{ matrix.what }}
+          shared-key: part-${{ matrix.what == 'faults' && 'test' || matrix.what }}
+          save-if: ${{ matrix.what != 'faults' }}
           cache-on-failure: true
       - id: cache
         uses: actions/cache@v6
@@ -71,8 +72,11 @@ jobs:
         if: matrix.what == 'test'
         timeout-minutes: 40
         run: cargo test --workspace --no-fail-fast
+      # A cold build on a separate runner should precede the repetition timer.
+      - if: matrix.what == 'faults'
+        run: cargo test --test works_faults --no-run
       - name: fault tests four more times
-        if: ${{ !cancelled() && matrix.what == 'test' && contains(github.event.head_commit.message, '[faults]') }}
+        if: matrix.what == 'faults'
         timeout-minutes: 15
         shell: bash
         run: for i in 1 2 3 4; do cargo test --test works_faults || exit 1; done
@@ -696,6 +700,17 @@ jobs:
 
   linux:
     if: contains(github.event.head_commit.message, '[linux]')
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [clippy, test, faults, tui, gui]
+        faults: ["${{ contains(github.event.head_commit.message, '[faults]') }}"]
+        selftest: ["${{ contains(github.event.head_commit.message, '[selftest]') }}"]
+        exclude:
+          - { what: faults, faults: false }
+          - { what: tui, selftest: false }
+          - { what: gui, selftest: false }
+    name: linux ${{ matrix.what }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -705,7 +720,10 @@ jobs:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: part-linux
+          # One writer per cache: test and faults share debug dependencies,
+          # both X11 jobs share release dependencies.
+          shared-key: part-linux-${{ (matrix.what == 'tui' || matrix.what == 'gui') && 'release' || matrix.what == 'faults' && 'test' || matrix.what }}
+          save-if: ${{ matrix.what != 'faults' && matrix.what != 'gui' }}
           cache-on-failure: true
       - id: cache
         uses: actions/cache@v6
@@ -730,18 +748,21 @@ jobs:
             gnome-keyring cron \
             libwebkit2gtk-4.1-0 bubblewrap xdg-dbus-proxy fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji fonts-noto-cjk
       - name: clippy
+        if: matrix.what == 'clippy'
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: tests
-        if: ${{ !cancelled() }}
+        if: matrix.what == 'test'
         timeout-minutes: 40
         run: cargo test --workspace --no-fail-fast
+      - if: matrix.what == 'faults'
+        run: cargo test --test works_faults --no-run
       - name: fault tests four more times
-        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[faults]') }}
+        if: matrix.what == 'faults'
         timeout-minutes: 15
         shell: bash
         run: for i in 1 2 3 4; do cargo test --test works_faults || exit 1; done
       - name: watch entry in systemd and in cron
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.what == 'test' }}
         timeout-minutes: 15
         run: |
           sudo loginctl enable-linger "$USER"
@@ -750,20 +771,23 @@ jobs:
           ATELIER_SCHEDULER=systemd cargo run -q --bin atelier -- selftest watch
           sudo systemctl start cron || sudo service cron start
           ATELIER_SCHEDULER=cron cargo run -q --bin atelier -- selftest watch
+      - name: GUI release build
+        if: matrix.what == 'gui'
+        run: cargo build --release
       # Copy and paste use the X11 clipboard (xclip) of a virtual display.
       - name: TUI self-test
-        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[selftest]') }}
+        if: matrix.what == 'tui'
         timeout-minutes: 40
         run: |
           cargo build --release
           xvfb-run -a target/release/atelier selftest
       # Over TCP the service does not know the window: other rules (who.rs).
       - name: TUI self-test over loopback TCP
-        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[selftest]') }}
+        if: ${{ !cancelled() && matrix.what == 'tui' }}
         timeout-minutes: 30
         run: xvfb-run -a target/release/atelier selftest --remote loopback
       - name: GUI self-test on X11 over loopback TCP
-        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[selftest]') }}
+        if: matrix.what == 'gui'
         timeout-minutes: 30
         run: |
           unset WAYLAND_DISPLAY
@@ -771,14 +795,14 @@ jobs:
           # Over TCP a window that is not paired cannot press the controls of a factory.
           xvfb-run -a -s "-screen 0 1920x1080x24" dbus-run-session -- env CANVAS_SELFTEST_ONLY=controls target/release/atelier selftest --client gui
       - name: GUI parity suite on X11
-        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[selftest]') }}
+        if: ${{ !cancelled() && matrix.what == 'gui' }}
         timeout-minutes: 30
         run: |
           unset WAYLAND_DISPLAY
           xvfb-run -a -s "-screen 0 1920x1080x24" dbus-run-session -- target/release/atelier selftest --client gui --parity
       # Only that it runs to its end: a shared runner's times say little.
       - name: GUI bench on X11
-        if: ${{ !cancelled() && contains(github.event.head_commit.message, '[selftest]') && contains(github.event.head_commit.message, '[gui]') }}
+        if: ${{ !cancelled() && matrix.what == 'gui' && contains(github.event.head_commit.message, '[gui]') }}
         timeout-minutes: 15
         run: |
           unset WAYLAND_DISPLAY
