@@ -174,6 +174,7 @@ fn merge(place: &Place, task: &Value) -> Result<Value> {
         // It is not there when the run before was cut off here.
         let _ = git(&place.repository, &["worktree", "remove", "--force", &place.trees.join(format!("Schritt {need}")).to_string_lossy()]);
     }
-    let proof = needs.iter().map(|need| Ok(json!({ "kind": "link", "target": pull(need)?.url() }))).collect::<Result<Vec<Value>>>()?;
+    // It names only one, also when it merged more: the service finds the others itself.
+    let proof = [json!({ "kind": "link", "target": pull(needs[0])?.url() })];
     Ok(json!({ "result": "done", "line": format!("{} is merged.", needs.join(", ")), "proof": proof, "hint": { "undo": false, "visible": false, "publishes": true, "action": action } }))
 }
