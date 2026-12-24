@@ -21,12 +21,20 @@ pub fn run(dir: &Path) -> Result<(), String> {
     if spec.commands.is_empty() {
         return Err("the run has no commands".into());
     }
+    let own = spawn::read::<spawn::Claim>(&spawn::record_path(dir)).map_err(|e| e.to_string())?.ok_or("no runner for these commands")?;
+    // The command interpreter is a separate process. Even two copies while
+    // the same runner lives must not both enter the list.
+    if !spawn::link_new(&dir.join("commands.claim"), &own).map_err(|e| e.to_string())? {
+        return Err("the command list already started".into());
+    }
     let mut failed = None;
     for (n, words) in spec.commands.iter().enumerate() {
         let shown = shown(words);
         println!("[{} of {}] {shown}", n + 1, spec.commands.len());
         let Some((program, args)) = words.split_first() else { return Err("a command is empty".into()) };
         // The folder, the variables and the output are those of this process.
+        if !canvas_sys::process::is(own.pid, &own.identity) { return Err("the runner ended".into()); }
+        super::last::launch(dir, &spec, &own)?;
         let why = match Command::new(program).args(args).stdin(Stdio::null()).status() {
             Ok(status) if status.success() => continue,
             Ok(status) => status.code().map_or_else(|| "was ended".to_owned(), |code| format!("ended with {code}")),
@@ -84,12 +92,17 @@ mod tests {
     /// The report of a run with these commands, and the files that they left.
     fn ran(name: &str, role: Role, lines: &[&str]) -> (talk::Report, Vec<String>) {
         let temp = super::super::testing::Temp::new(name);
-        let dir = temp.0.join("r1");
+        let dir = temp.0.join("runs").join("r1");
         std::fs::create_dir_all(&dir).unwrap();
         let commands = lines.iter().map(|line| shell(&line.replace("{run}", &dir.to_string_lossy()))).collect();
         let spec = RunSpec { v: 1, id: "r1".into(), role, commands, ..RunSpec::default() };
         std::fs::write(dir.join(spawn::RUN), serde_json::to_vec(&spec).unwrap()).unwrap();
+        // This unit test supplies the runner that normally owns the list.
+        let pid = std::process::id();
+        let own = spawn::Claim { v: spawn::VERSION, pid, identity: canvas_sys::process::identity(pid).unwrap(), ..Default::default() };
+        assert!(spawn::claim(&dir, &own).unwrap() && spawn::record(&dir, &own).unwrap());
         run(&dir).unwrap();
+        assert!(run(&dir).is_err(), "the same live claim cannot run the list twice");
         let text = std::fs::read_to_string(dir.join(spawn::REPORT)).unwrap();
         let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".txt")).collect();
         left.sort();
