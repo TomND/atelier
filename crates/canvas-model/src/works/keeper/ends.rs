@@ -29,7 +29,7 @@ const LOOK_FIRST: &str = "It may already have done what it was started for: look
 pub(super) const ONLY_START: &str = " It is the only step of your request, so your yes ends the request too when this has happened and no user of the product sees a change.";
 pub(super) const ONLY_END: &str = " It is the only step of your request, so \"Accept\" is for the request too.";
 const MAX_SHOWN: usize = 500;
-/// So many full plans without a step for a request: then it has none.
+/// So many plans with steps for others and none for a request: then it has none.
 const LEFT_OUT: u32 = 3;
 /// The title of the question about it.
 pub(super) const TOO_LARGE: &str = "its plan has too many steps";
@@ -975,7 +975,13 @@ impl<'a> Core<'a> {
                 PlanWhy::Again(_) | PlanWhy::Blocked(_) | PlanWhy::BadNeed(_) => rec.planning = false,
                 PlanWhy::Request(_) => {
                     let quiet = mine || item.open_steps > 0 || rec.finished.is_some() || item.in_review;
-                    if full && !quiet && rec.left_out < LEFT_OUT {
+                    // The book knows it too, when the state was lost.
+                    let had = rec.had_steps || item.closed_steps > 0 || facts.judged.iter().any(|i| i.parent.as_ref() == Some(&item.id));
+                    let hash = Some(item.text_hash.clone());
+                    // A plan with steps for others can leave a new request for the
+                    // next one, because its steps have not all room any more.
+                    let later = !steps.is_empty() && !had && rec.no_step != hash;
+                    if (full || later) && !quiet && rec.left_out < LEFT_OUT {
                         // There was no room for it: it stays a reason.
                         rec.left_out += 1;
                         continue;
@@ -984,9 +990,6 @@ impl<'a> Core<'a> {
                     if quiet {
                         continue;
                     }
-                    // The book knows it too, when the state was lost.
-                    let had = rec.had_steps || item.closed_steps > 0 || facts.judged.iter().any(|i| i.parent.as_ref() == Some(&item.id));
-                    let hash = Some(item.text_hash.clone());
                     if rec.accepted == hash && rec.steps.max(item.closed_steps.saturating_sub(rec.steps_before)) == 1 {
                         // The person accepted all that was done for it.
                         let key = format!("accepted:{}:{}", item.id, self.s.seq);
