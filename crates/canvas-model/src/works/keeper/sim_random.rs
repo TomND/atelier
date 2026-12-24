@@ -1254,8 +1254,6 @@ impl World {
         // A loop that the older state sees at work ends for it a second time:
         // the same event, which its key names, and only its time is another.
         let state = &self.s.state;
-        // (What is said of a long wait names a run, and that can be another.)
-        self.sent.retain(|key, _| !key.starts_with("alert:long:"));
         self.sent.retain(|key, _| key.strip_suffix(":loop").and_then(|id| state.runs.get(id)).is_none_or(|run| !run.active()));
         self.list_gone = if self.list_gone > 0 { 2 } else { 0 };
         self.crashed = true;

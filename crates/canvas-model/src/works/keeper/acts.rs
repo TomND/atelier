@@ -196,7 +196,7 @@ impl Core<'_> {
         let open: Vec<(String, &super::standing::Standing, &super::standing::Use)> = list.iter().filter(|s| s.active(now)).flat_map(|s| s.used.iter().filter(|u| u.unsaid).map(move |u| (format!("{}|{}", s.id, u.run), s, u))).collect();
         let old: Vec<String> = self.s.asked.iter().filter(|(_, a)| a.why == AskWhy::Place && !open.iter().any(|(of, ..)| *of == a.of)).map(|(key, _)| key.clone()).collect();
         for key in old {
-            self.take_question_back(key);
+            self.take_question_back(key, "the standing approval no longer needs a place");
         }
         self.s.places.retain(|of, _| open.iter().any(|(o, ..)| o == of));
         for (of, it, used) in open {

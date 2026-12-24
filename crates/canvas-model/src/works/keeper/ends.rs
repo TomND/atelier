@@ -559,7 +559,7 @@ impl<'a> Core<'a> {
             self.s.told_files.insert(name.clone(), super::state::ToldFile { content: content.clone(), active_ms: self.now });
             let old: Vec<String> = self.s.asked.iter().filter(|(_, a)| a.why == AskWhy::File && a.of == *name).map(|(key, _)| key.clone()).collect();
             for key in old {
-                self.take_question_back(key);
+                self.take_question_back(key, "the file changed again");
             }
             let what = if content.is_empty() { "it was deleted" } else { "it changed" };
             let new = NewAsk { kind: AskKind::Decide, title: format!("{}: is this change right?", super::cut(name, 90)), reason: format!("This file must stay as it is, and {what} in a shared folder while the run {id} worked. Nobody can say who did it. Look at the file; the version {} is meant.", if content.is_empty() { "without it" } else { content.get(..8).unwrap_or(content) }), choices: vec!["It is right".into(), "Not right, I correct it".into()], no_answer: "Work goes on, and the file stays as it is now.".into(), stakes: vec![crate::works::Stake::Rules], ..NewAsk::default() };
@@ -870,7 +870,7 @@ impl<'a> Core<'a> {
     /// The merge that it was for has happened: nothing is left to do or to ask.
     pub fn merged_by_hand(&mut self, item: &WorkItem, rec: &ItemRec, said: String) {
         if let Some(key) = &rec.asked {
-            self.take_question_back(key.clone());
+            self.take_question_back(key.clone(), "the pull request was merged by hand");
         }
         if let Some(rec) = self.s.items.get_mut(&item.id) {
             // The forge has the addresses; the names alone do not say its server.

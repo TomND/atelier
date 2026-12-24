@@ -1594,8 +1594,9 @@ stop` it does not.
   approval names, at most 60 minutes from the moment that the step is ready. Then, or at
   once when the check failed, there is one question that names the check. When the check
   passes while the question is open, the question goes and the approval counts; an answer
-  that you gave before that counts first. New commits have a new check, and their own 60
-  minutes.
+  that you gave before that counts first. If the approval stops covering the step before
+  it starts, the next question explains why the first one went away. New commits have a
+  new check, and their own 60 minutes.
 - **New features**: with `features: round` a finished new feature that you asked
   for yourself is no question at its end, also when it is large. It stands with
   the work to look at as "New, please look", where you can say *Not right*.
