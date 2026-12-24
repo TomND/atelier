@@ -527,6 +527,13 @@ mod tests {
     }
 
     #[test]
+    fn the_operation_log_names_the_action_without_its_private_words() {
+        let act = canvas_model::works::QueueAct::Hold { why: "private test value".into(), until_ms: None };
+        let line = word_of(&Op::Queue { factory: "paint".into(), todo: "P-1".into(), act });
+        assert!(line.contains("hold") && !line.contains("private test value"));
+    }
+
+    #[test]
     fn a_brief_of_a_day_is_one_report() {
         let of = |key: &str, day: &str, now: u64| brief(key, "Paint app", day, "Nothing needs you.\n".into(), now).unwrap();
         let first = of("paint-app-1", "2027-01-15", 5);

@@ -1241,6 +1241,9 @@ mod tests {
     fn only_a_window_gives_power() {
         let factory = String::from("f");
         let ops = [
+            Op::AnswerLines { factory: factory.clone(), list: "steps".into(), lines: vec![] },
+            Op::Tell { factory: factory.clone(), kind: TellKind::Rule, text: "Use the guide".into() },
+            Op::Tell { factory: factory.clone(), kind: TellKind::Question, text: "How far?".into() },
             Op::Approve { factory: factory.clone(), fingerprint: "abc".into() },
             Op::Connect { group: "g1".into(), fingerprint: "abc".into() },
             Op::Answer { factory: factory.clone(), need: "q1".into(), rev: 1, choice: 0, note: String::new() },
@@ -1254,7 +1257,7 @@ mod tests {
             control("f", ControlAct::Claim { resource: "screen".into(), until_ms: 9 }),
             Op::Example { group: "g1".into(), id: "todo-bot".into() },
         ];
-        for via in [Via::Agent("s1".into()), Via::Terminal] {
+        for via in [Via::Agent("s1".into()), Via::Agent("r1".into()), Via::Terminal] {
             for op in &ops {
                 assert!(allowed(op, &via).unwrap_err().contains("person"), "{op:?} {via:?}");
             }
@@ -1311,6 +1314,22 @@ mod tests {
         assert!(rec(&host).hold.is_some());
         assert!(send(&mut host, "m4", known.clone(), QueueAct::Release).ok);
         assert!(rec(&host).hold.is_none());
+    }
+
+    #[test]
+    fn a_saved_reply_is_not_a_right_to_resume() {
+        let desks = desks("host-reply-rights");
+        let mut host = host(&desks);
+        let key = connect(&mut host, &desks, "g1");
+        host.tick();
+        assert!(host.op("pause", &control(&key, ControlAct::Pause), &Via::Window, &Actor::human(), "c1").ok);
+        let resume = control(&key, ControlAct::Resume);
+        let first = host.op("again", &resume, &Via::Window, &Actor::human(), "c1");
+        assert!(first.ok);
+        for via in [Via::Terminal, Via::Network, Via::Agent("r1".into())] {
+            assert!(!host.op("again", &resume, &via, &Actor::bot("command"), "c1").ok, "{via:?}");
+        }
+        assert_eq!(host.op("again", &resume, &Via::Window, &Actor::human(), "c1"), first);
     }
 
     #[test]
