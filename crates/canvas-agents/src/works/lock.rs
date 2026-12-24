@@ -191,6 +191,18 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_owner_record_is_not_permission_to_take_over() {
+        let t = temp_factory();
+        left_by(&t, "laptop", &canonical(&t.folder));
+        let record = t.folder.join(".canvas").join(RECORD);
+        std::fs::write(&record, "{").unwrap();
+        assert!(matches!(Engine::take(&t.home, &t.folder, &owner("a")), Err(Held::Io(_))));
+        assert_eq!(std::fs::read(&record).unwrap(), b"{");
+        let there = left_by(&t, "laptop", &canonical(&t.folder));
+        assert!(Engine::take_over(&t.home, &t.folder, &owner("a"), &there).is_ok());
+    }
+
+    #[test]
     fn a_copied_folder_is_not_another_machine() {
         let t = temp_factory();
         left_by(&t, "laptop", "/somewhere/else");
