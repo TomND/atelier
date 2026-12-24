@@ -499,6 +499,15 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn a_protected_name_can_be_cut_in_the_middle_of_a_character() {
+        let name = "paint-helper-1é";
+        let short = String::from_utf8_lossy(&name.as_bytes()[..15]);
+        assert!(spared(&short, &[name.into()]));
+        assert!(!spared(&short, &["other-program-1é".into()]));
+    }
+
+    #[test]
     fn names_of_programs_that_stay() {
         let stay = ["adb".to_owned(), "Paint-App.exe".to_owned()];
         assert!(spared("adb.exe", &stay) && spared("ADB", &stay) && spared("paint-app", &stay));
