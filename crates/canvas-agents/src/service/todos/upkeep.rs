@@ -88,6 +88,8 @@ pub(in crate::service) struct Upkeep {
     canvas: String,
     /// The next look at the book.
     next_pass: u64,
+    /// Last wall time used for polling, including replies during a slow batch.
+    last_poll_ms: u64,
     /// By the key of the pull request.
     asked: BTreeMap<String, Asked>,
     /// One reservation per request in the last minute, shared by all books.
@@ -109,7 +111,24 @@ pub(in crate::service) struct Upkeep {
 impl Upkeep {
     /// The previous service may have spent the whole minute's allowance just now.
     pub(in crate::service) fn starting(now: u64) -> Self {
-        Self { minute: vec![now; A_MINUTE], ..Default::default() }
+        Self { last_poll_ms: now, minute: vec![now; A_MINUTE], ..Default::default() }
+    }
+
+    /// Keep the remaining waits and the rolling minute when the clock goes back.
+    /// Todo timestamps and archive dates belong to the book, not this schedule.
+    fn poll_time(&mut self, now: u64) {
+        let back = std::mem::replace(&mut self.last_poll_ms, now).saturating_sub(now);
+        if back == 0 {
+            return;
+        }
+        self.next_pass = self.next_pass.saturating_sub(back);
+        for time in self.minute.iter_mut().chain(self.rest_until.values_mut()) {
+            *time = time.saturating_sub(back);
+        }
+        for one in self.asked.values_mut() {
+            one.at = one.at.saturating_sub(back);
+            one.next = one.next.saturating_sub(back);
+        }
     }
 
     /// The pull requests to ask about now: of steps in review, not known by the PR
@@ -117,6 +136,7 @@ impl Upkeep {
     /// most 10 a minute. A change ([`touched`]) is a reason to ask at once: a step that
     /// merged it has just ended.
     pub(super) fn due(&mut self, book: &TodoBook, known: &PrFacts, now: u64) -> Vec<PrRef> {
+        self.poll_time(now);
         self.minute.retain(|at| now.saturating_sub(*at) < MINUTE);
         self.rest_until.retain(|_, until| now < *until);
         let awaited = if self.minute.len() < A_MINUTE { book.awaited_prs() } else { Vec::new() };
@@ -217,8 +237,9 @@ impl Upkeep {
 
     /// Whether the book is looked at in this pass; another canvas starts anew.
     fn pass(&mut self, canvas: &str, now: u64) -> bool {
+        self.poll_time(now);
         if self.canvas != canvas {
-            *self = Upkeep { canvas: canvas.to_owned(), busy: self.busy, rest_until: std::mem::take(&mut self.rest_until), minute: std::mem::take(&mut self.minute), ..Default::default() };
+            *self = Upkeep { canvas: canvas.to_owned(), last_poll_ms: now, busy: self.busy, rest_until: std::mem::take(&mut self.rest_until), minute: std::mem::take(&mut self.minute), ..Default::default() };
         }
         let due = now >= self.next_pass;
         if due {
@@ -299,7 +320,8 @@ fn factory_boards(home: &Path, book: &TodoBook, canvas: &str) -> BTreeSet<String
 /// the rest on a thread of its own, runs the daily archive. Returns events
 /// to route.
 pub(in crate::service) fn tick(shared: &Arc<Shared>, routing: &Routing, now: u64) -> Vec<Event> {
-    if !crate::doc::valid_canvas_id(&routing.canvas) || !lock(&shared.todo_upkeep).pass(&routing.canvas, now) {
+    // Sample under the lock: the bus tick can predate a reply from the worker.
+    if !crate::doc::valid_canvas_id(&routing.canvas) || !lock(&shared.todo_upkeep).pass(&routing.canvas, crate::paths::now_ms()) {
         return Vec::new();
     }
     let known = super::super::prs::facts(shared, routing, now);
@@ -333,7 +355,7 @@ pub(in crate::service) fn tick(shared: &Arc<Shared>, routing: &Routing, now: u64
             left = leave_pass(&mut hub, home, now, &boards);
         }
         if !upkeep.busy {
-            ask = upkeep.due(&hub.book, &known, now);
+            ask = upkeep.due(&hub.book, &known, crate::paths::now_ms());
             upkeep.busy = !ask.is_empty();
         }
     }
@@ -392,6 +414,7 @@ pub(super) fn ask_hosts(upkeep: &std::sync::Mutex<Upkeep>, ask: &[PrRef], probe:
         };
         let mut upkeep = lock(upkeep);
         let at = now();
+        upkeep.poll_time(at);
         // Only one batch runs at a time. Charge its slots through the actual calls,
         // even when the first one took most of a minute.
         if let Some(start) = upkeep.minute.len().checked_sub(ask.len()) {
@@ -405,6 +428,17 @@ pub(super) fn ask_hosts(upkeep: &std::sync::Mutex<Upkeep>, ask: &[PrRef], probe:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clock_correction_keeps_the_pass_and_the_server_rest_on_schedule() {
+        let mut upkeep = Upkeep::default();
+        let pr = PrRef::parse("o/r#1").unwrap();
+        assert!(upkeep.pass("book", 2 * DAY));
+        upkeep.answered(&pr, &Err(PollError::Unavailable("offline".into())), 2 * DAY);
+        assert!(!upkeep.pass("book", DAY));
+        assert!(upkeep.pass("book", DAY + PASS));
+        assert_eq!(upkeep.rest_until[&pr.server], DAY + WAIT);
+    }
 
     #[test]
     fn a_missing_azure_cli_does_not_hide_a_manual_merge_on_github() {
