@@ -68,6 +68,19 @@ mod tests {
         shell.iter().map(|w| (*w).to_owned()).chain([line.to_owned()]).collect()
     }
 
+    #[test]
+    fn a_saved_command_list_without_a_live_claim_is_not_a_start_permission() {
+        let temp = super::super::testing::Temp::new("commands-no-claim");
+        let dir = temp.join("runs").join("r1");
+        let mark = temp.join("started.txt");
+        let commands = vec![shell(&format!("echo ran > \"{}\"", mark.display()))];
+        let spec = RunSpec { id: "r1".into(), item: Some("A".into()), stage: "publish".into(), commands, ..RunSpec::default() };
+        spawn::prepare(&dir, &spec, "").unwrap();
+        let result = run(&dir);
+        assert!(!mark.exists(), "ran the command without its runner: {result:?}");
+        assert!(result.is_err());
+    }
+
     /// The report of a run with these commands, and the files that they left.
     fn ran(name: &str, role: Role, lines: &[&str]) -> (talk::Report, Vec<String>) {
         let temp = super::super::testing::Temp::new(name);

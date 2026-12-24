@@ -1746,6 +1746,62 @@ mod tests {
     }
 
     #[test]
+    fn the_runner_checks_the_decision_and_the_spend_as_they_are_at_launch() {
+        use crate::works::{last, store, testing::Temp, world::{Store, trust}};
+        use canvas_model::works::keeper::{asks::Asks, trust::Approval};
+
+        let world = World::default();
+        let mut t = engine(&world);
+        let pause = Course::Paused { by: "you".into(), why: String::new(), since_ms: 1 };
+        t.factory.state.engine = pause.clone();
+        said_yes(&mut t);
+        let id = t.started();
+        let state = world.disk.borrow().clone().unwrap();
+        let run = &state.runs[&id];
+        let temp = Temp::new("launch-decision");
+        let dir = temp.join("runs").join(&id);
+        let last = last::LastLook { todo: "A".into(), text: "a".into(), yes: Some(state.items["A"].yes_id.clone()), ..Default::default() };
+        let spec = spawn::RunSpec { id: id.clone(), item: run.item.clone(), stage: run.stage.clone(), role: run.role, spends: run.spends.clone(), last: Some(last), ..Default::default() };
+        spawn::prepare(&dir, &spec, "").unwrap();
+        spawn::write_task(&dir, &t.facts.items[0]).unwrap();
+        trust(&temp).0.change(None, |a| *a = Some(Approval::default())).unwrap();
+        Store::<Asks>::open(temp.join("asks.json")).0.change(None, |a| *a = t.facts.asks.clone()).unwrap();
+        let starts = Store::<Starts>::open(temp.join("starts.json")).0;
+        let save = |s: &KeeperState| store::save(&temp.join("state.json"), s).unwrap();
+        save(&state);
+        let mut missed = Vec::new();
+        if last::permitted(&dir, &spec).is_ok() { missed.push("missing spend"); }
+        starts.change(None, |s| *s = world.starts.borrow().clone()).unwrap();
+        last::permitted(&dir, &spec).unwrap();
+        for cause in ["pause", "stop", "emergency", "hold", "aside", "no", "target", "try", "revision"] {
+            let mut now = state.clone();
+            let item = now.items.get_mut("A").unwrap();
+            match cause {
+                "pause" => now.engine = pause.clone(),
+                "stop" => now.engine = Course::Stopped { by: "you".into(), since_ms: 1 },
+                "emergency" => now.emergency = true,
+                "hold" => item.hold = Some(Default::default()),
+                "aside" => item.aside = Some("not now".into()),
+                "no" => item.yes = None,
+                "target" => item.thing.target = "replacement".into(),
+                "try" => item.yes_free += 1,
+                "revision" => item.yes_id.push('0'),
+                _ => unreachable!(),
+            }
+            save(&now);
+            if last::permitted(&dir, &spec).is_ok() { missed.push(cause); }
+        }
+        save(&state);
+        let stripped = spawn::RunSpec { last: None, ..spec.clone() };
+        if last::permitted(&dir, &stripped).is_ok() { missed.push("missing last look"); }
+        let other = dir.with_file_name("r9999");
+        if last::permitted(&other, &spec).is_ok() { missed.push("different claim folder"); }
+        starts.change(None, |s| s.spent.get_mut(&spec.spends).unwrap().run = "r9999".into()).unwrap();
+        if last::permitted(&dir, &spec).is_ok() { missed.push("another run spent it"); }
+        assert!(missed.is_empty(), "launched despite {missed:?}");
+    }
+
+    #[test]
     fn a_yes_that_the_list_of_the_starts_has_starts_nothing_again() {
         // The state knows the run and nobody saw it; or it does not know it.
         for known in [true, false] {
