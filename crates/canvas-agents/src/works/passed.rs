@@ -414,6 +414,13 @@ mod tests {
         state.items.get_mut(&id).unwrap().hint.publishes = true;
         let one = wanted(&state, &book);
         assert!(one.len() == 1 && one[0].check.is_empty() && one[0].prs[0].number == 5, "{one:?}");
+        // The worker reported a refusal. The same pull request may now have
+        // another head: neither a cached nor an in-flight answer counts.
+        state.items.get_mut(&id).unwrap().look = Some((Thing::default(), "refused".into(), 100));
+        let after = wanted(&state, &book);
+        assert_ne!(one, after, "ask the forge again after the refusal");
+        state.items.get_mut(&id).unwrap().look = Some((Thing::default(), "refused".into(), 200));
+        assert_ne!(after, wanted(&state, &book), "each refusal needs its own look");
         book.todos[0].links.clear();
         assert!(wanted(&state, &book).is_empty(), "no pull request, so no question to the forge");
     }
