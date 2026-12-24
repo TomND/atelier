@@ -738,6 +738,28 @@ mod tests {
     }
 
     #[test]
+    fn the_worker_launch_itself_checks_the_claim_and_stop() {
+        let temp = Temp::new("agent-gate");
+        let dir = temp.join("runs").join("r1");
+        let spec = RunSpec { id: "r1".into(), program: std::env::current_exe().unwrap().display().to_string(), args: vec!["--list".into()], cwd: temp.display().to_string(), ..Default::default() };
+        spawn::prepare(&dir, &spec, "").unwrap();
+        let pid = std::process::id();
+        let own = Claim { v: spawn::VERSION, pid, identity: process::identity(pid).unwrap(), ..Claim::default() };
+        let run = Run { dir: &dir, spec: &spec, own: &own };
+        let refused = || match agent(&run, &[], &Redactor::new(&[]), &Arc::new(Output::default())) {
+            Ok((mut child, _)) => { child.wait().unwrap(); false }
+            Err(why) => why.contains("claim") || why.contains("stopped"),
+        };
+        assert!(refused(), "no claim");
+        assert!(spawn::claim(&dir, &own).unwrap());
+        assert!(refused(), "no record");
+        assert!(spawn::record(&dir, &own).unwrap());
+        super::super::last::launch(&dir, &spec, &own).unwrap();
+        std::fs::write(dir.join(crate::works::STOP), "stop").unwrap();
+        assert!(refused(), "stop between claim and worker");
+    }
+
+    #[test]
     fn a_stop_before_the_check_prevents_even_a_short_lived_child() {
         // Tree cleanup must never see children of other tests.
         if !std::env::args().any(|arg| arg == "--test-threads=1") {

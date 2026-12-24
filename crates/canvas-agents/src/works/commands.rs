@@ -77,6 +77,20 @@ mod tests {
     }
 
     #[test]
+    fn each_command_rechecks_the_stop_left_by_the_previous_one() {
+        let temp = super::super::testing::Temp::new("commands-stop");
+        let dir = temp.join("runs").join("r1");
+        let commands = ["STOP", "second"].map(|name| shell(&format!("echo ran > \"{}\"", dir.join(name).display()))).to_vec();
+        let spec = RunSpec { id: "r1".into(), commands, ..Default::default() };
+        spawn::prepare(&dir, &spec, "").unwrap();
+        let pid = std::process::id();
+        let own = spawn::Claim { v: spawn::VERSION, pid, identity: canvas_sys::process::identity(pid).unwrap(), ..Default::default() };
+        assert!(spawn::claim(&dir, &own).unwrap() && spawn::record(&dir, &own).unwrap());
+        assert!(run(&dir).is_err());
+        assert!(dir.join("STOP").exists() && !dir.join("second").exists());
+    }
+
+    #[test]
     fn a_saved_command_list_without_a_live_claim_is_not_a_start_permission() {
         let temp = super::super::testing::Temp::new("commands-no-claim");
         let dir = temp.join("runs").join("r1");
