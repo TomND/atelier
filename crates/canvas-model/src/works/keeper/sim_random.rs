@@ -765,6 +765,21 @@ impl World {
             }
             if real == Real::Coming {
                 if self.quiet || self.dice.chance(70) {
+                    // The real runner checks the answer file after `others`
+                    // and before claiming. Simulating every delayed arrival as
+                    // a worker invented launches after a reopen (51661250866).
+                    // Use the actual question file here, never the judge's
+                    // independent record of answers or spends.
+                    let order = &self.launches.pending[&id];
+                    let withdrawn = order.item.as_ref().is_some_and(|item| {
+                        !order.spends.is_empty() && order.standing.is_none() && order.spends.split_once('|').and_then(|(_, rest)| rest.rsplit_once('|'))
+                            .is_none_or(|(yes, _)| !self.s.facts.asks.permits_start(item, yes))
+                    });
+                    if withdrawn {
+                        self.real.insert(id.clone(), Real::Over);
+                        self.s.facts.runs.insert(id, RunFact::Void);
+                        continue;
+                    }
                     self.launches.worker(&id, &self.s.facts.runs);
                     self.real.insert(id.clone(), Real::Live);
                     // Most programs have a conversation that can go on.
@@ -1604,8 +1619,7 @@ impl World {
             // that acts: without it, the step asks again.
             self.start_asked.remove(&item.id);
             self.asked_about.retain(|(of, _)| *of != item.id);
-            let last = file.more.roles.get(&item.kind).cloned().or_else(|| file.base.stages.iter().rfind(|s| s.checks.is_none() && !file.more.roles.values().any(|r| *r == s.id)).map(|s| s.id.clone()));
-            assert!(run.standing.is_some() || Some(&run.stage) != last.as_ref(), "{id} acts for {} and its approval counts no use", item.id);
+            assert!(run.role != Role::Maker || run.standing.is_some() && !run.spends.is_empty(), "{id} acts for {} and its approval counts no use", item.id);
         }
         // The person's last word wins, also while it works; and the person
         // hears what is done already.

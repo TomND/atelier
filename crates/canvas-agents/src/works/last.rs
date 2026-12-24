@@ -9,8 +9,7 @@
 use std::path::Path;
 
 use canvas_model::todos::TodoBook;
-use canvas_model::works::keeper::asks::{Asks, meant};
-use canvas_model::works::keeper::always::ALWAYS;
+use canvas_model::works::keeper::asks::Asks;
 use canvas_model::works::keeper::lanes::{is_act, yes_for};
 use canvas_model::works::keeper::state::{Engine, KeeperState, Role, STATE_VERSION};
 use canvas_model::works::keeper::queue::WorkItem;
@@ -79,7 +78,7 @@ pub(super) fn permitted(dir: &Path, spec: &RunSpec) -> Result<(), String> {
         return Err("the step is no longer ready".into());
     }
     if run.spends.is_empty() {
-        if spec.last.is_some() || run.standing.is_some() || run.role == Role::Maker && run.yes.as_deref().is_some_and(is_act) {
+        if spec.last.is_some() || run.standing.is_some() || run.role == Role::Maker && (run.yes.as_deref().is_some_and(is_act) || is_act(&yes_for(&item.hint, ""))) {
             return Err("the run has no recorded spend".into());
         }
         return Ok(());
@@ -131,16 +130,11 @@ pub fn stands(factory: &Path, last: &LastLook, now_ms: u64) -> Result<(), String
         return Err(format!("the standing approval {id} has ended"));
     }
     if let Some(yes) = &last.yes {
-        let (key, rev) = yes.rsplit_once('@').ok_or("the yes has no revision")?;
         let (asks, older) = Store::<Asks>::open(factory.join("asks.json"));
         if let Some(why) = older {
             return Err(why);
         }
-        let asks = asks.get()?;
-        let ask = asks.keepers(key).ok_or("the yes cannot be found")?;
-        if ask.withdrawn || ask.rev.to_string() != rev || ask.new.todo != last.todo || !key.starts_with(&format!("ask:start:{}:", last.todo))
-            || !ask.answer.as_ref().is_some_and(|a| !a.taken && matches!(meant(&ask.new, a.choice), Some(0 | ALWAYS)))
-        {
+        if !asks.get()?.permits_start(&last.todo, yes) {
             return Err("the yes was taken back".into());
         }
     }
@@ -148,6 +142,9 @@ pub fn stands(factory: &Path, last: &LastLook, now_ms: u64) -> Result<(), String
         let text = std::fs::read(&last.book).map_err(|e| format!("the todo book cannot be read: {e}"))?;
         let book: TodoBook = serde_json::from_slice(&text).map_err(|e| format!("the todo book cannot be read: {e}"))?;
         let todo = book.todo(&last.todo).filter(|todo| todo.status.open()).ok_or("its todo is closed")?;
+        if todo.archived_ms.is_some() || todo.later_ms.is_some_and(|until| until > now_ms) || todo.status == canvas_model::todos::Status::InReview || todo.blocked.is_some() || todo.claimed_by.is_some() {
+            return Err("the todo is no longer ready".into());
+        }
         if super::book::text_hash(todo) != last.text {
             return Err("the text of its todo is another one now".into());
         }

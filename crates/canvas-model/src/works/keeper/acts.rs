@@ -301,7 +301,8 @@ impl Core<'_> {
         for (id, rec) in &mut self.s.items {
             if rec.yes.as_deref().is_some_and(super::lanes::is_act)
                 && !self.s.runs.values().any(|run| run.active() && run.item.as_ref() == Some(id))
-                && rec.yes_id.rsplit_once('@').is_none_or(|(key, _)| facts.asks.keepers(key).is_none())
+                && !facts.asks.permits_start(id, &rec.yes_id)
+                && rec.yes_id.rsplit_once('@').is_none_or(|(key, rev)| facts.asks.keepers(key).is_none_or(|ask| ask.rev.to_string() == rev))
             {
                 rec.yes = None;
                 rec.changed = "the earlier answer cannot be found".into();
