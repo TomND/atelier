@@ -144,6 +144,25 @@ fn answer_to(need: &NeedView) -> &'static str {
     ["Start it", "Accept", "Try again", "Plan it again", "Keep it", "Start it anyway", "Yes"].into_iter().find(|word| has(word)).unwrap_or_else(|| panic!("no answer to {need:?}"))
 }
 
+// LongWait counts wall time. On day 9 we deliberately add 72 hours while
+// the merge waits. The rest of its wait must still be below the 24-hour rule.
+fn slept_through(alert: &str, slept: bool) -> bool {
+    slept && alert.strip_prefix("The factory is slow: Merge: Wände streichen, Tag 9, ")
+        .and_then(|text| text.strip_suffix(" h"))
+        .and_then(|text| text.split_once(" waits for "))
+        .is_some_and(|(title, hours)| !title.contains(';') && hours.parse::<u32>().is_ok_and(|n| (72..96).contains(&n)))
+}
+
+#[test]
+fn only_the_sleep_of_three_days_explains_the_long_wait() {
+    let alert = "The factory is slow: Merge: Wände streichen, Tag 9, gemeinsame Datei 1 waits for 76 h";
+    assert!(slept_through(alert, true));
+    assert!(!slept_through(alert, false));
+    assert!(!slept_through(&alert.replace("76 h", "96 h"), true));
+    assert!(!slept_through(&alert.replace("Tag 9", "Tag 8"), true));
+    assert!(!slept_through(&format!("{alert}; another cause"), true));
+}
+
 /// Reads what came, and answers as a person who is there.
 fn work(window: &mut Window, seen: &mut Seen) {
     while window.take() {}
@@ -161,6 +180,10 @@ fn work(window: &mut Window, seen: &mut Seen) {
         for one in &factory.wrong {
             let text = format!("{}: {}", factory.group, one.text);
             if seen.wrong.insert(text.clone()) {
+                if elsewhere && slept_through(&one.text, seen.events.contains_key("three days of sleep")) {
+                    println!("    wrong: {text} [the computer slept for 72 hours]");
+                    continue;
+                }
                 let cause = CAUSED.iter().find(|(part, event, _)| text.contains(part) && seen.events.contains_key(event));
                 println!("    wrong: {text} [{}]", cause.map_or("NOT KNOWN", |(_, _, why)| *why));
                 if cause.is_none() {
@@ -1034,6 +1057,7 @@ fn life(days: usize, hard: bool) {
                 window.until("the factories after a restart", |window| (window.page.factories.len() >= ALL.len()).then_some(()));
                 if day == 9 {
                     println!("    three days of sleep");
+                    seen.events.insert("three days of sleep", day);
                     time.sleep(3 * DAY);
                 }
                 if day == 14 {

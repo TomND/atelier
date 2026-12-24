@@ -32,6 +32,15 @@ fn git(folder: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+// Every worktree shares store/* with the others. A fetch can otherwise
+// overwrite the tracking ref that a concurrent push has just advanced.
+fn sync(place: &Place, folder: &Path, args: &[&str]) -> Result<()> {
+    let lock = std::fs::File::options().create(true).truncate(false).write(true).open(place.trees.join("store.lock"))?;
+    lock.lock()?;
+    git(folder, args)?;
+    Ok(())
+}
+
 fn pull(step: &str) -> Result<PrRef> {
     let number = step.rsplit('-').next().unwrap_or_default();
     PrRef::parse(&format!("https://github.com/octo/paint/pull/{}", number.parse::<u64>().context("the number of the step")?)).map_err(|e| anyhow::anyhow!(e))
@@ -62,7 +71,7 @@ pub fn make(step: &str, task: &Value, times: usize, words: bool) -> Result<Optio
     let Ok(text) = std::fs::read_to_string("place.json") else { return Ok(None) };
     ensure!(!Path::new(".git").exists(), "the group's folder has git");
     let place: Place = serde_json::from_str(&text)?;
-    git(&place.repository, &["fetch", "-q", "store"])?;
+    sync(&place, &place.repository, &["fetch", "-q", "store"])?;
     if task["kind"] == "merge" { merge(&place, task) } else { build(&place, step, task, times, words) }.map(Some)
 }
 
@@ -92,7 +101,7 @@ fn build(place: &Place, step: &str, task: &Value, times: usize, words: bool) -> 
         if !git(&tree, &["status", "--porcelain"])?.is_empty() {
             git(&tree, &["commit", "-q", "-m", title])?;
         }
-        git(&tree, &["push", "-q", "--force", "store", &format!("HEAD:refs/heads/step/{step}")])?;
+        sync(place, &tree, &["push", "-q", "--force", "store", &format!("HEAD:refs/heads/step/{step}")])?;
         let end = match title {
             _ if title.ends_with("von Hand") => "PENDING",
             _ if title.contains("rote Prüfung") => "FAILURE",
@@ -129,7 +138,7 @@ fn renew(place: &Place, need: &str, pr: &PrRef, fixture: &mut Fixture) -> Result
     add_line(&tree, &fixture.title)?;
     git(&tree, &["add", "-A"])?;
     git(&tree, &["commit", "-q", "-m", &format!("Take {} in", place.branch)])?;
-    git(&tree, &["push", "-q", "--force", "store", &format!("HEAD:refs/heads/step/{need}")])?;
+    sync(place, &tree, &["push", "-q", "--force", "store", &format!("HEAD:refs/heads/step/{need}")])?;
     fixture.head = git(&tree, &["rev-parse", "HEAD"])?;
     fixture.checks.iter_mut().for_each(|check| check.conclusion = "PENDING".into());
     write(place, pr, fixture)
@@ -166,7 +175,7 @@ fn merge(place: &Place, task: &Value) -> Result<Value> {
                 let line = format!("{} has a conflict with {}: its branch is new, and its check runs again.", pr.short(), place.branch);
                 return Ok(json!({ "result": "failed", "nothing_outside": true, "line": line, "hint": { "publishes": true, "action": action } }));
             }
-            git(&tree, &["push", "-q", "store", &format!("HEAD:refs/heads/{}", place.branch)])?;
+            sync(place, &tree, &["push", "-q", "store", &format!("HEAD:refs/heads/{}", place.branch)])?;
         }
         merged += 1;
         fixture.state = "MERGED".into();
