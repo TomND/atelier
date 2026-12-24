@@ -907,6 +907,10 @@ cannot be read says nothing), and to the approved branch, and the named check mu
 else is "not passed", also Azure DevOps. The name of a check stage works too:
 then its last good result for the same text of the todo counts.
 
+**Run folders**: a plan key such as `r1:steps#1` belongs to the boards of its
+factory. It does not keep `r1` of another factory alive. Explicit proof paths
+on other boards still count. Cleanup scans the book one todo at a time.
+
 **Questions of agents**: `atelier ask` posts the inbox event `canvas.ask` (`{"op":
 "new" \| "list" \| "show" \| "withdraw", …}`), as `atelier todo` does. A run of a
 factory is no session of the canvas, so its request also has `factory` (the key from

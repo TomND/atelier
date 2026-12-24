@@ -957,7 +957,7 @@ fn named_runs(state: &KeeperState, asks: &[Ask], items: &[WorkItem], lines: &[St
     Some(run_ids(&text))
 }
 
-fn run_ids(text: &str) -> BTreeSet<String> {
+pub(super) fn run_ids(text: &str) -> BTreeSet<String> {
     let run = |word: &&str| word.strip_prefix('r').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
     text.split(|c: char| !c.is_ascii_alphanumeric()).filter(run).map(str::to_owned).collect()
 }
@@ -1002,10 +1002,11 @@ fn step(home: &Path, exe: &Path, reg: &Registration, open: &mut Open, clock: &Cl
         let keep = facts.file.more.keep;
         // Without the questions nobody knows what a person still has to see.
         let Ok(asks) = open.factory.hands().asks() else { return };
-        let Ok(proofs) = open.factory.hands().open_proofs() else { return };
-        let Ok(ever) = open.factory.hands().all_todos() else { return };
-        let ever = [ever, serde_json::to_string(&asks).unwrap_or_default()].join("\n");
-        let Some(named) = named_runs(state, &asks, &facts.items, &[open.factory.stray_ids(), open.tick.health.join("\n"), proofs]) else { return };
+        let Ok((proofs, mut ever)) = open.factory.hands().todo_runs() else { return };
+        let Ok(text) = serde_json::to_string(&asks) else { return };
+        ever.extend(run_ids(&text));
+        let Some(mut named) = named_runs(state, &asks, &facts.items, &[open.factory.stray_ids(), open.tick.health.join("\n")]) else { return };
+        named.extend(proofs);
         // The state is on the disk: what these changed is counted.
         let active = active_runs(state);
         let key = reg.key.clone();
@@ -1013,7 +1014,7 @@ fn step(home: &Path, exe: &Path, reg: &Registration, open: &mut Open, clock: &Cl
         let work = move || {
             let _ = catch_unwind(AssertUnwindSafe(|| {
                 super::world::drop_looks(&dir, &active);
-                super::retention::clean(&dir, &keep, &named, &run_ids(&ever), now_ms, &pass)
+                super::retention::clean(&dir, &keep, &named, &ever, now_ms, &pass)
             }));
         };
         if let Err(e) = std::thread::Builder::new().name("works-clean".into()).spawn(work) {
