@@ -1428,6 +1428,10 @@ only read.
 | Everything stops, also when the service does not answer | `atelier factory stop --emergency`. It ends the workers of all factories (or of the one you name), says what it could not end, and nothing starts, also not after a restart, before you end the emergency stop on the page |
 | It goes on | *Start new work again*, on the page. No command does this |
 
+A stop also prevents a pending check from starting. If the worker's process
+records are damaged, Atelier asks its runner to stop the worker and its children.
+If it cannot confirm cleanup, it reports the problem.
+
 To close the window stops nothing: the service goes on. While a factory is connected,
 an entry in the system's scheduler (`Atelier-Watch`) looks every 5 minutes and at
 sign-in whether the service is there, and starts it again. After `atelier service
