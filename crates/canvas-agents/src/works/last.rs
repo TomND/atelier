@@ -37,11 +37,17 @@ pub struct LastLook {
     pub yes: Option<String>,
 }
 
+/// Also for programs queued on a background thread before the stop.
+pub(super) fn stopped(factory: &Path, folder: &Path) -> bool {
+    factory.ancestors().take(2).any(|dir| super::is_there(&dir.join(super::STOP)))
+        || super::stop::now_files(factory, folder).iter().any(|p| super::is_there(p))
+}
+
 /// The runner needs the current decision, never the fallback copy. A question
 /// alone does not assign its answer to this run.
 pub(super) fn permitted(dir: &Path, spec: &RunSpec) -> Result<(), String> {
     let factory = dir.ancestors().nth(2).ok_or("no factory folder")?;
-    if super::runner::stop_files(dir).iter().any(|p| super::is_there(p)) || super::is_there(&factory.join("stopped-now")) {
+    if super::is_there(&dir.join(super::STOP)) || stopped(factory, Path::new(&spec.cwd)) {
         return Err("the factory stopped".into());
     }
     // Standalone programs (including helpers) have no step or stage.

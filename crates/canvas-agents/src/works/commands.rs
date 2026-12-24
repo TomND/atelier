@@ -95,7 +95,13 @@ mod tests {
         let dir = temp.0.join("runs").join("r1");
         std::fs::create_dir_all(&dir).unwrap();
         let commands = lines.iter().map(|line| shell(&line.replace("{run}", &dir.to_string_lossy()))).collect();
-        let spec = RunSpec { v: 1, id: "r1".into(), role, commands, ..RunSpec::default() };
+        // A command stage (maker or checker) always belongs to a saved step.
+        use canvas_model::works::keeper::state::{KeeperState, RunRec, STATE_VERSION};
+        let spec = RunSpec { v: 1, id: "r1".into(), role, commands, item: Some("A".into()), stage: "build".into(), ..RunSpec::default() };
+        let mut state = KeeperState { version: STATE_VERSION, ..Default::default() };
+        state.items.entry("A".into()).or_default().stage = spec.stage.clone();
+        state.runs.insert(spec.id.clone(), RunRec { role, stage: spec.stage.clone(), item: spec.item.clone(), ..Default::default() });
+        crate::works::store::save(&temp.join("state.json"), &state).unwrap();
         std::fs::write(dir.join(spawn::RUN), serde_json::to_vec(&spec).unwrap()).unwrap();
         // This unit test supplies the runner that normally owns the list.
         let pid = std::process::id();
