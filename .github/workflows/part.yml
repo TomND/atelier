@@ -698,7 +698,33 @@ jobs:
             sheets
           if-no-files-found: ignore
 
+  # As in ci.yml, fetch Zig dependencies only once on a cold cache.
+  ghostty-linux:
+    if: contains(github.event.head_commit.message, '[linux]')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - id: cache
+        uses: actions/cache@v6
+        with:
+          path: target/ghostty
+          key: part-ghostty-linux-${{ hashFiles('crates/ghostty-vt-sys/vendor/CHECKSUMS.sha256') }}
+      - name: build libghostty-vt
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          curl -sSfL "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz" -o "$RUNNER_TEMP/zig.tar.xz"
+          echo "$ZIG_SHA256_LINUX  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          ZIG="$RUNNER_TEMP/zig-x86_64-linux-$ZIG_VERSION/zig" cargo xtask build-ghostty --target x86_64-unknown-linux-gnu
+          rm -rf target/ghostty/src-* target/ghostty/zig-cache
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ghostty-linux
+          path: target/ghostty
+          if-no-files-found: error
+
   linux:
+    needs: ghostty-linux
     if: contains(github.event.head_commit.message, '[linux]')
     strategy:
       fail-fast: false
@@ -725,19 +751,10 @@ jobs:
           shared-key: part-linux-${{ (matrix.what == 'tui' || matrix.what == 'gui') && 'release' || matrix.what == 'faults' && 'test' || matrix.what }}
           save-if: ${{ matrix.what != 'faults' && matrix.what != 'gui' }}
           cache-on-failure: true
-      - id: cache
-        uses: actions/cache@v6
+      - uses: actions/download-artifact@v8
         with:
+          name: ghostty-linux
           path: target/ghostty
-          key: part-ghostty-linux-${{ hashFiles('crates/ghostty-vt-sys/vendor/CHECKSUMS.sha256') }}
-      - name: build libghostty-vt
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          curl -sSfL "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz" -o "$RUNNER_TEMP/zig.tar.xz"
-          echo "$ZIG_SHA256_LINUX  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
-          tar -xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
-          ZIG="$RUNNER_TEMP/zig-x86_64-linux-$ZIG_VERSION/zig" cargo xtask build-ghostty --target x86_64-unknown-linux-gnu
-          rm -rf target/ghostty/src-* target/ghostty/zig-cache
       - name: system packages
         run: |
           sudo apt-get update -q
