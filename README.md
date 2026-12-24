@@ -1223,7 +1223,8 @@ get the book with the service's bus snapshot.
   right", reopened) never closes the todo again. On a board of a factory only a
   merge that Atelier read at GitHub or Azure DevOps itself counts, not the word of a
   session or of a window. For steps in review the service also
-  asks about their pull requests by itself, a few at a time.
+  asks about their pull requests by itself, about every five minutes, so such a step is done
+  soon after the merge, whoever merged it.
 - **Events**: applied changes send `todo.created`, `todo.proposed`,
   `todo.accepted`, `todo.status` (`from`, `to`; also releases, cancels,
   declines and reopens), `todo.claimed`, `todo.submitted`, `todo.verdict` and `todo.done` to
