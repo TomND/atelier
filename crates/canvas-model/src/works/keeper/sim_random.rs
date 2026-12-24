@@ -129,6 +129,8 @@ struct World {
     no_step: BTreeSet<(String, String)>,
     /// Full plans in a row that had no step for a request.
     left_out: BTreeMap<String, u32>,
+    /// Steps whose start question went away because a person ticked their line.
+    ticked: BTreeSet<String>,
     /// What the alerts say of work that stands still.
     still: Vec<String>,
     /// Steps that a worker put off: (from, until).
@@ -274,7 +276,7 @@ fn world(seed: u64) -> World {
     let hostile = dice.chance(40);
     let away = if hostile { 400 } else { 0 };
     let full = s.facts.file.clone();
-    World { s, seed, questions: Vec::new(), lived: (0, 0), no_ends: BTreeMap::new(), still: Vec::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), start_asked: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), sees: BTreeSet::new(), chats: false, more: false, lines: BTreeSet::new(), lossy: false, own: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), used_up: BTreeSet::new(), told: BTreeSet::new(), late: BTreeMap::new(), closed: BTreeSet::new(), list_gone: 0, used: BTreeMap::new(), unsure: BTreeSet::new() }
+    World { s, seed, questions: Vec::new(), lived: (0, 0), no_ends: BTreeMap::new(), still: Vec::new(), ticked: BTreeSet::new(), dice, real: BTreeMap::new(), sent: BTreeMap::new(), class: BTreeMap::new(), live: LiveTime::default(), in_a_row: BTreeMap::new(), by_yes: BTreeMap::new(), crashed: false, quiet: false, items: 0, starts: 0, full, shown: BTreeMap::new(), yes: BTreeSet::new(), hostile, away, things: BTreeMap::new(), read: BTreeMap::new(), asked_about: BTreeSet::new(), start_asked: BTreeSet::new(), covered: BTreeSet::new(), no_step: BTreeSet::new(), left_out: BTreeMap::new(), later: BTreeMap::new(), both: BTreeSet::new(), sees: BTreeSet::new(), chats: false, more: false, lines: BTreeSet::new(), lossy: false, own: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), used_up: BTreeSet::new(), told: BTreeSet::new(), late: BTreeMap::new(), closed: BTreeSet::new(), list_gone: 0, used: BTreeMap::new(), unsure: BTreeSet::new() }
 }
 
 impl World {
@@ -1715,6 +1717,8 @@ impl World {
                 let too_many = super::talk::too_many(&report.steps, file.more.planner.steps as usize);
                 let planned: BTreeSet<&str> = run.whys.iter().filter(|w| matches!(w, super::planner::PlanWhy::Request(_))).filter_map(|w| w.item()).collect();
                 let others: BTreeSet<&str> = run.whys.iter().filter_map(|w| w.item()).filter(|id| !planned.contains(id) && too_many.contains(*id)).collect();
+                // (The step that cleans up after live work is no part of a plan.)
+                let coming = |request: &str| state.outbox.iter().any(|e| !e.key.starts_with(super::live::CLEAN_UP) && matches!(&e.what, What::Steps { steps, .. } if steps.iter().any(|s| s.parent == request)));
                 for request in planned.into_iter().chain(others) {
                     let none = !coming(request) && item_of(request).is_some_and(|i| i.open_steps == 0);
                     let asks = state.items.get(request).and_then(|r| r.asked.as_ref()).is_some_and(|key| key.starts_with("ask:empty:"));
@@ -1818,7 +1822,9 @@ impl World {
                         // An older state does not know what the action works on.
                         because = self.lossy && new.reason.starts_with("Since the last question: it is known now what it is about: ")
                             // The person answered an older question at the same time.
-                            || without_the_offer(&new.reason).starts_with(&format!("You said yes before. Since then: {}. ", super::acts::OLDER_ANSWER));
+                            || without_the_offer(&new.reason).starts_with(&format!("You said yes before. Since then: {}. ", super::acts::OLDER_ANSWER))
+                            // A person ticked its line and took the tick away: one more for each time.
+                            || new.reason.contains(" was ticked, and is open again. ") && self.ticked.remove(&new.todo);
                         assert!(self.start_asked.insert(new.todo.clone()) || named, "a second question about a start, and it names no cause: {:?}, {what:?}: {}", new.title, new.reason);
                     }
                     let again = (new.title.starts_with("Run this again?") || new.reason.contains("needs its own")) && self.used.keys().any(|(item, was)| (item, was) == (&what.0, &what.1));
@@ -1828,6 +1834,15 @@ impl World {
                     }
                     let known = !self.asked_about.insert(what.clone());
                     assert!(!known || because || !is_hard(&state.items[&new.todo].hint), "a second question about one unchanged action: {:?}, {what:?}: {}", new.title, new.reason);
+                }
+                What::Todo(_) if effect.key.starts_with("ticked:") => {
+                    let id = effect.key.split(':').nth(1).unwrap_or_default();
+                    // (A line that is gone, or a list that nobody can read, takes no tick away.)
+                    let open = item_of(id).is_some_and(|i| facts.checklist.iter().flatten().any(|l| !l.done && super::decide::Core::from_line(&i.made_by, &l.id)));
+                    assert!(!open, "{id} is closed, and nobody ticked its line");
+                    if before.items.get(id).is_some_and(|rec| rec.asked.is_some()) {
+                        self.ticked.insert(id.to_owned());
+                    }
                 }
                 // An approval came in between: when it ends, also before the
                 // start, the step asks again.
