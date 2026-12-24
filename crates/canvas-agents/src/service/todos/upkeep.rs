@@ -419,6 +419,27 @@ mod tests {
     }
 
     #[test]
+    fn only_the_same_server_can_end_its_outage_and_reset_its_missing_requests() {
+        let github = PrRef::parse("o/r#1").unwrap();
+        let other = PrRef::parse("o/r#2").unwrap();
+        let azure = PrRef::parse("https://dev.azure.com/org/project/_git/repo/pullrequest/3").unwrap();
+        let mut upkeep = Upkeep::default();
+        for at in [0, WAIT, 3 * WAIT] {
+            upkeep.answered(&github, &Err(PollError::Failed("HTTP 404".into())), at);
+            upkeep.answered(&azure, &Err(PollError::Failed("HTTP 404".into())), at);
+        }
+        let live = PrRef::parse("https://dev.azure.com/org/project/_git/repo/pullrequest/4").unwrap();
+        for at in [4 * WAIT, 5 * WAIT] {
+            upkeep.answered(&other, &Err(PollError::Failed("HTTP 502".into())), at);
+        }
+        upkeep.answered(&live, &Ok(PrState::Active), 5 * WAIT);
+        assert_eq!(upkeep.asked[&github.key()].next, 7 * WAIT);
+        upkeep.answered(&other, &Ok(PrState::Active), 5 * WAIT);
+        assert_eq!(upkeep.asked[&github.key()].next, 6 * WAIT);
+        assert_eq!(upkeep.asked[&azure.key()].next, 7 * WAIT);
+    }
+
+    #[test]
     fn only_what_the_host_does_not_have_is_asked_about_slowly() {
         let pr = |n: u64| PrRef::parse(&format!("https://github.com/o/r/pull/{n}")).unwrap();
         let (one, two) = (pr(1), pr(2));
