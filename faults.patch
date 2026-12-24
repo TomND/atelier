@@ -1,0 +1,936 @@
+diff --git a/crates/canvas-model/src/works/keeper/acts.rs b/crates/canvas-model/src/works/keeper/acts.rs
+index 247dddba..07a3ae6e 100644
+--- a/crates/canvas-model/src/works/keeper/acts.rs
++++ b/crates/canvas-model/src/works/keeper/acts.rs
+@@ -153,7 +153,7 @@ impl Core<'_> {
+         // Without a result of the factory it says nothing about its work.
+         if rec.finished.is_some() {
+             let (kind, at) = (kind_of(rec, Some(item)), item.verdict.as_ref().map_or(0, |v| v.ms));
+-            if good && at > 0 && !self.s.learned.counts(&kind, at) {
++            if !crate::works::keeper::fast::mutant("press-counts-each") && good && at > 0 && !self.s.learned.counts(&kind, at) {
+                 return;
+             }
+             self.learn(&kind, rec.finished_lane.unwrap_or(Lane::Show), good);
+@@ -165,7 +165,7 @@ impl Core<'_> {
+ 
+     pub(super) fn learn(&mut self, kind: &str, lane: Lane, good: bool) {
+         if let Some(Offer { kind, from, to }) = self.s.learned.answer(kind, lane, good) {
+-            if self.s.asked.values().any(|a| a.why == AskWhy::Offer) {
++            if !crate::works::keeper::fast::mutant("offers-at-once") && self.s.asked.values().any(|a| a.why == AskWhy::Offer) {
+                 return self.s.learned.later(&kind);
+             }
+             let word = |lane: Lane| match lane {
+@@ -205,7 +205,7 @@ impl Core<'_> {
+             }
+             // First a run that only reads looks for it, one time.
+             let (first, looked) = self.s.places.entry(of.clone()).or_insert((self.now, String::new())).clone();
+-            if looked.is_empty() && self.file().planner_agent().is_some() && (self.looks_for(&of) || self.now.saturating_sub(first) < PLACE_WAIT_MS) {
++            if !crate::works::keeper::fast::mutant("place-asks-at-once") && looked.is_empty() && self.file().planner_agent().is_some() && (self.looks_for(&of) || self.now.saturating_sub(first) < PLACE_WAIT_MS) {
+                 continue;
+             }
+             let looked = if looked.is_empty() { looked } else { format!(" {looked}") };
+@@ -235,7 +235,7 @@ impl Core<'_> {
+         let Some(it) = self.f.standing.iter().find(|s| s.id == approval) else { return };
+         let action = report.and_then(|r| r.hint.action.as_ref()).filter(|a| **a != super::standing::StandingAction::Unknown);
+         let said = match (report, action) {
+-            (Some(report), Some(action)) if *action == it.action && !report.proof.is_empty() => return self.settle_place(of, true, false, id),
++            (Some(report), Some(action)) if (*action == it.action || crate::works::keeper::fast::mutant("place-any")) && (!report.proof.is_empty() || crate::works::keeper::fast::mutant("place-no-proof")) => return self.settle_place(of, true, false, id),
+             (_, Some(action)) if *action != it.action => format!("The run {id} looked for it and says: {}.", super::cut(&action.words(), 200)),
+             (Some(report), _) if !report.line.trim().is_empty() => format!("The run {id} looked for it and could not show it: {}.", super::cut(report.line.trim_end_matches('.'), 200)),
+             _ => format!("The run {id} looked for it and found no answer."),
+@@ -248,7 +248,7 @@ impl Core<'_> {
+     /// Words without a choice, and a question that went away, say nothing: it
+     /// is asked again.
+     fn place_answer(&mut self, of: &str, choice: Option<u8>, todo: &str, answered: bool) {
+-        if answered && choice != Some(0) {
++        if answered && choice != Some(0) && !crate::works::keeper::fast::mutant("no-of-a-place-keeps-the-yes") {
+             self.yes_in_doubt(todo, of);
+         }
+         match choice {
+@@ -358,7 +358,7 @@ impl Core<'_> {
+         let facts = self.f;
+         let mut asked: Vec<(String, AskedRec)> = self.s.asked.iter().map(|(k, a)| (k.clone(), a.clone())).collect();
+         // The last word comes last; of two in one moment, what is no yes.
+-        asked.sort_by_key(|(key, _)| facts.asks.keepers(key).and_then(|ask| ask.answer.as_ref().map(|a| (a.at_ms, super::asks::meant(&ask.new, a.choice) != Some(0)))));
++        if !crate::works::keeper::fast::mutant("answers-by-name") { asked.sort_by_key(|(key, _)| facts.asks.keepers(key).and_then(|ask| ask.answer.as_ref().map(|a| (a.at_ms, super::asks::meant(&ask.new, a.choice) != Some(0))))); }
+         for (key, rec) in asked {
+             let Some(ask) = facts.asks.keepers(&key) else {
+                 if !self.s.waits_for(&key) {
+diff --git a/crates/canvas-model/src/works/keeper/always.rs b/crates/canvas-model/src/works/keeper/always.rs
+index d3a424e8..23bfd19d 100644
+--- a/crates/canvas-model/src/works/keeper/always.rs
++++ b/crates/canvas-model/src/works/keeper/always.rs
+@@ -65,7 +65,7 @@ impl Core<'_> {
+             return;
+         }
+         let over = known.filter(|s| s.granted_ms.is_some()).map(|s| s.until_ms);
+-        let Some(agreed) = self.s.agreed.iter_mut().find(|a| a.action == *action && a.times >= EQUAL) else { return };
++        let Some(agreed) = self.s.agreed.iter_mut().find(|a| a.action == *action && (a.times >= EQUAL || crate::works::keeper::fast::mutant("always-at-once"))) else { return };
+         if agreed.offered.as_ref().is_some_and(|(of, at)| of != item && over.is_none_or(|until| *at >= until)) {
+             return;
+         }
+diff --git a/crates/canvas-model/src/works/keeper/asks.rs b/crates/canvas-model/src/works/keeper/asks.rs
+index 0ba3db23..3c3f7175 100644
+--- a/crates/canvas-model/src/works/keeper/asks.rs
++++ b/crates/canvas-model/src/works/keeper/asks.rs
+@@ -189,7 +189,7 @@ impl Asks {
+         new.validate()?;
+         let keeper = *by == Actor::bot(KEEPER);
+         let by = by.label();
+-        if !keeper {
++        if !keeper && !crate::works::keeper::fast::mutant("agent-offers-always") {
+             new.always = None;
+         }
+         if !keeper && (by == KEEPER || new.key.starts_with(KEEPER_KEYS)) {
+diff --git a/crates/canvas-model/src/works/keeper/budget.rs b/crates/canvas-model/src/works/keeper/budget.rs
+index 0c8a1962..3954ca63 100644
+--- a/crates/canvas-model/src/works/keeper/budget.rs
++++ b/crates/canvas-model/src/works/keeper/budget.rs
+@@ -201,10 +201,10 @@ impl Price {
+     /// time counts with [`UNKNOWN`]. The meter can hide one percent (it may round down): runs
+     /// are not cheap before the measured time is long enough to say it.
+     fn of_one(&self, least: u64, window: u64) -> f64 {
+-        let unknown = UNKNOWN * ALL / window as f64;
++        let unknown = if crate::works::keeper::fast::mutant("10c") { 0.0 } else { UNKNOWN } * ALL / window as f64;
+         let used = self.used as f64;
+         let known = (used + unknown * least.saturating_sub(self.ms) as f64) / self.ms.max(least).max(1) as f64;
+-        let most = (used + 0.01 * ALL) / self.ms.max(1) as f64;
++        let most = (used + if crate::works::keeper::fast::mutant("10d") { 0.005 } else { 0.01 } * ALL) / self.ms.max(1) as f64;
+         (known * MARGIN).max(most.min(unknown * MARGIN))
+     }
+ }
+@@ -221,7 +221,7 @@ impl ProgramBudget {
+         // its named time. One small run shows whether it works again. The meter
+         // has one window and the limit can be of another, so only the fall
+         // counts, one time, and not a low use.
+-        if let Some(before) = self.samples.last().map(|s| s.used).filter(|used| used - sample.used >= FALL) {
++        if let Some(before) = self.samples.last().map(|s| s.used).filter(|used| !crate::works::keeper::fast::mutant("20") && used - sample.used >= FALL) {
+             if self.hold.as_ref().is_some_and(|h| h.why == HoldWhy::Limit) {
+                 self.try_now();
+             }
+@@ -284,7 +284,7 @@ impl ProgramBudget {
+         }
+         self.longest_ms = self.longest_ms.max(left);
+         let used = f64::from(sample.used);
+-        let ahead = ahead(used / cap, self.part(left));
++        let ahead = if crate::works::keeper::fast::mutant("2") { if used / cap > self.part(left) * 1.15 { 2.0 } else { 0.0 } } else { ahead(used / cap, self.part(left)) };
+         // Of the same window, a short time ago.
+         let recent = self.samples.iter().find(|s| s.at_ms < sample.at_ms && sample.at_ms - s.at_ms <= RECENT_MS && s.used <= sample.used);
+         let soon = recent.map_or(0.0, |s| f64::from(sample.used - s.used) / (sample.at_ms - s.at_ms).max(SAMPLE_OLD_MS) as f64 * SAMPLE_OLD_MS as f64);
+@@ -347,8 +347,8 @@ impl ProgramBudget {
+         let last = self.samples.last().map_or(0, |s| s.at_ms);
+         // A small sample says little: soon after it, a short time of work does
+         // not make each run expensive.
+-        let least = if now.saturating_sub(last) < window / 56 { window / 28 } else { window / 168 };
+-        let used = worked * self.price.of_one(least, window);
++        let least = if now.saturating_sub(last) < window / 56 && !crate::works::keeper::fast::mutant("10b") { window / 28 } else { window / 168 };
++        let used = if crate::works::keeper::fast::mutant("10a") { 0.0 } else { 1.0 } * worked * self.price.of_one(least, window);
+         guess.used = (guess.used as f64 + used).min(ALL) as u64;
+         guess.worked = all;
+         guess.at_ms = guess.at_ms.max(now);
+diff --git a/crates/canvas-model/src/works/keeper/checklist.rs b/crates/canvas-model/src/works/keeper/checklist.rs
+index 8b312594..3b7dc91f 100644
+--- a/crates/canvas-model/src/works/keeper/checklist.rs
++++ b/crates/canvas-model/src/works/keeper/checklist.rs
+@@ -98,7 +98,7 @@ impl Core<'_> {
+         // it still waits to be tried again.
+         for item in facts.items.iter().filter(|i| is_step(i) && !i.in_review && line_of(i).is_some_and(|l| !l.done)) {
+             let Some(rec) = self.s.items.get_mut(&item.id) else { continue };
+-            let Some(key) = rec.finished.clone().filter(|key| key.starts_with("ticked:")) else { continue };
++            let Some(key) = rec.finished.clone().filter(|key| key.starts_with("ticked:") && !crate::works::keeper::fast::mutant("an-old-tick-closes")) else { continue };
+             (rec.finished, rec.finished_lane) = (None, None);
+             self.s.outbox.retain(|effect| effect.key != key);
+         }
+@@ -112,7 +112,7 @@ impl Core<'_> {
+             let new = |rec: &super::queue::ItemRec| rec.maker_run.is_none() && rec.last.is_none() && rec.finished.is_none();
+             let effect = format!("ticked:{}:{}", item.id, self.s.seq);
+             let Some(rec) = self.s.items.get_mut(&item.id).filter(|rec| !runs && new(rec)) else { continue };
+-            if rec.asked.is_some() {
++            if rec.asked.is_some() && !crate::works::keeper::fast::mutant("a-tick-names-no-cause") {
+                 // When the book refuses it and the tick goes away, it asks again.
+                 rec.changed = format!("its line in {} was ticked, and is open again", super::cut(path, 80));
+             }
+@@ -122,7 +122,7 @@ impl Core<'_> {
+         }
+         let mut open = facts.items.iter().filter(|i| is_step(i)).count() + self.s.outbox.iter().filter(|e| e.key.starts_with("list:")).count();
+         for line in lines.iter().filter(|l| !l.done) {
+-            if open >= MAX_OPEN {
++            if open >= MAX_OPEN && !crate::works::keeper::fast::mutant("list-floods") {
+                 break;
+             }
+             if !self.s.listed.insert(line.id.clone()) {
+@@ -132,7 +132,7 @@ impl Core<'_> {
+             // The words are the same wherever the line is: so is the change.
+             let text = format!("{}\n\n(This is a line of the list {path}. When the work is done, tick it there.)", line.text);
+             // Nobody said what it does, and its words sound like a hard limit.
+-            let hint = if super::fast::careful(&line.text) { unknown_hint() } else { Default::default() };
++            let hint = if super::fast::careful(&line.text) && !crate::works::keeper::fast::mutant("list-careless") { unknown_hint() } else { Default::default() };
+             let step = PlannedStep { title: super::cut(&line.text, 200), text, kind: "checklist".into(), hint, ..PlannedStep::default() };
+             self.new_steps(&key(&line.id), vec![step], false, "checklist");
+         }
+diff --git a/crates/canvas-model/src/works/keeper/decide.rs b/crates/canvas-model/src/works/keeper/decide.rs
+index aa0073cb..67cccf8d 100644
+--- a/crates/canvas-model/src/works/keeper/decide.rs
++++ b/crates/canvas-model/src/works/keeper/decide.rs
+@@ -164,7 +164,7 @@ impl<'a> Core<'a> {
+         self.s.version = STATE_VERSION;
+         // Keys of effects have this number, and the todo book remembers them:
+         // a state that begins anew must not use one again.
+-        self.s.seq = (self.s.seq + 1).max(self.c.wall_ms);
++        self.s.seq = (self.s.seq + 1).max(if crate::works::keeper::fast::mutant("11a") { 0 } else { self.c.wall_ms });
+         self.time();
+         self.outbox();
+         self.sync_items();
+@@ -213,7 +213,7 @@ impl<'a> Core<'a> {
+         self.s.last_mono_ms = self.c.mono_ms;
+         self.s.active_ms += passed;
+         self.now = self.s.active_ms;
+-        let known = self.f.runs.keys().chain(self.s.runs.keys()).chain(self.f.spent.values()).map(|id| KeeperState::run_number(id)).max().unwrap_or(0).max(self.f.last_run);
++        let known = self.f.runs.keys().chain(self.s.runs.keys()).chain(self.f.spent.values()).map(|id| KeeperState::run_number(id)).max().unwrap_or(0).max(if crate::works::keeper::fast::mutant("11b") { 0 } else { self.f.last_run });
+         self.s.next_run = self.s.next_run.max(known + 1);
+         self.s.approved |= self.f.approved;
+     }
+@@ -258,7 +258,7 @@ impl<'a> Core<'a> {
+         for (about, rec) in self.s.refused.clone() {
+             let done = facts.done.iter().any(|key| key.strip_prefix(&about).is_some_and(|rest| rest.starts_with(':')));
+             let item = self.item(&rec.item);
+-            if done || item.is_none() || self.as_it_is(&rec.item) != rec.of || self.now > rec.until + REFUSED_MAX_MS {
++            if done || item.is_none() || !crate::works::keeper::fast::mutant("refused-ignores-a-change") && self.as_it_is(&rec.item) != rec.of || self.now > rec.until + REFUSED_MAX_MS {
+                 self.s.refused.remove(&about);
+                 continue;
+             }
+@@ -275,7 +275,7 @@ impl<'a> Core<'a> {
+ 
+     /// The book refused the same a moment ago: it waits in the outbox.
+     fn held(&self, effect: &Effect) -> bool {
+-        !self.s.refused.is_empty() && subject(effect).is_some_and(|(about, _)| self.s.refused.get(&about).is_some_and(|rec| self.now < rec.until))
++        !crate::works::keeper::fast::mutant("refused-at-once") && !self.s.refused.is_empty() && subject(effect).is_some_and(|(about, _)| self.s.refused.get(&about).is_some_and(|rec| self.now < rec.until))
+     }
+ 
+     /// The second key of steps that the book did not take the first time: they
+@@ -293,7 +293,7 @@ impl<'a> Core<'a> {
+     fn refused_steps(&mut self, key: &str, what: What, why: &str) {
+         let What::Steps { steps, .. } = &what else { return };
+         // Nobody wants work for what was closed since then, but its clean-up.
+-        if !key.starts_with(super::live::CLEAN_UP) && steps.iter().all(|step| !step.parent.is_empty() && self.item(&step.parent).is_none()) {
++        if !crate::works::keeper::fast::mutant("closed-request-again") && !key.starts_with(super::live::CLEAN_UP) && steps.iter().all(|step| !step.parent.is_empty() && self.item(&step.parent).is_none()) {
+             let start = format!("{key}#");
+             self.s.steps.retain(|made, _| !made.starts_with(&start));
+             return;
+@@ -309,7 +309,7 @@ impl<'a> Core<'a> {
+             } else if let Some(rec) = self.s.items.get_mut(&step.parent) {
+                 // They were never there: they do not count for the one
+                 // judgement of their request.
+-                rec.steps = rec.steps.saturating_sub(1);
++                rec.steps = rec.steps.saturating_sub(u32::from(!crate::works::keeper::fast::mutant("6b")));
+                 rec.had_steps &= rec.steps > 0;
+                 rec.after.retain(|a| *a != made);
+                 rec.aside = Some(super::cut(&format!("the todo book does not take its new steps: {why}"), 200));
+@@ -459,7 +459,7 @@ impl<'a> Core<'a> {
+             let Some(rec) = self.s.items.get_mut(id) else { continue };
+             if item.thing.known() {
+                 // Other commits have a check of their own, and it has its hour.
+-                if rec.thing.pulls != item.thing.pulls {
++                if rec.thing.pulls != item.thing.pulls && !crate::works::keeper::fast::mutant("new-commits-old-hour") {
+                     rec.check_since = None;
+                 }
+                 rec.thing = item.thing.clone();
+@@ -467,7 +467,7 @@ impl<'a> Core<'a> {
+             let Some(yes) = &rec.yes else { continue };
+             let change = if used || !super::lanes::is_act(yes) { rec.yes_thing.changed(&rec.thing) } else { first_known(&rec.yes_thing, &rec.thing) };
+             if let Some(change) = change {
+-                (rec.yes, rec.changed) = (None, change);
++                if crate::works::keeper::fast::mutant("1c") { rec.changed = change } else { (rec.yes, rec.changed) = (None, change) }
+             } else if !rec.yes_thing.known() {
+                 rec.yes_thing = rec.thing.clone();
+             }
+@@ -773,9 +773,9 @@ impl<'a> Core<'a> {
+         let cpu = beat.cpu_ms + beat.helpers;
+         let (from, since, clock) = *run.cpu_from.get_or_insert((cpu, now, wall));
+         let window = now.saturating_sub(since);
+-        let gap = wall.abs_diff(clock) > window + MIN;
++        let gap = wall.abs_diff(clock) > window + MIN && !crate::works::keeper::fast::mutant("a-gap-is-work");
+         let works = !gap && cpu.saturating_sub(from) >= (CPU_MS * window / CPU_WINDOW_MS).max(CPU_MS);
+-        if works || gap || cpu < from || window >= CPU_WINDOW_MS {
++        if works || gap || cpu < from || window >= CPU_WINDOW_MS && !crate::works::keeper::fast::mutant("small-steps-add-up") {
+             run.cpu_from = Some((cpu, now, wall));
+         }
+         if works || beat.bytes > run.beat.bytes {
+@@ -1083,9 +1083,9 @@ impl<'a> Core<'a> {
+             let limit = facts.file.more.limits.long_wait_ms;
+             let Some(item) = self.item(id) else { continue };
+             // A pause for the even use of the budget is no trouble.
+-            let rests = matches!(wait, Waits::Budget(..)) && !item.owner && !self.helps.contains_key(id) && self.s.items.get(id).and_then(|r| super::queue::chosen(&r.settings, &r.stage, &facts.file, &self.modes())).is_some_and(|with| self.rests(&with.program));
++            let rests = !crate::works::keeper::fast::mutant("9a") && matches!(wait, Waits::Budget(..)) && !item.owner && !self.helps.contains_key(id) && self.s.items.get(id).and_then(|r| super::queue::chosen(&r.settings, &r.stage, &facts.file, &self.modes())).is_some_and(|with| self.rests(&with.program));
+             let Some(rec) = self.s.items.get_mut(id) else { continue };
+-            if rests || behind(wait) {
++            if rests || behind(wait) && !crate::works::keeper::fast::mutant("wait-behind-owner-is-slow") {
+                 (rec.queued_ms, rec.long_told_ms) = (None, None);
+             } else if wait.for_a_place() {
+                 rec.queued_ms.get_or_insert(self.c.wall_ms);
+@@ -1109,13 +1109,13 @@ impl<'a> Core<'a> {
+         // one more plan of the same book mostly costs money and finds the same.
+         let theirs: Vec<&WorkItem> = facts.items.iter().filter(|i| matches!(wait_of.get(i.id.as_str()), Some(Waits::Verdict | Waits::Merge | Waits::Nobody | Waits::NeedsAnswer | Waits::Hold(_) | Waits::Aside(_)))).collect();
+         let above = |step: &WorkItem, id: &str| std::iter::successors(step.parent.as_deref(), |at| self.item(at)?.parent.as_deref()).take(10).any(|at| at == id);
+-        let planned = |unit: &WorkItem| unit.level == Level::Request && theirs.iter().any(|step| above(step, &unit.id));
++        let planned = |unit: &WorkItem| !crate::works::keeper::fast::mutant("request-calls-planner") && unit.level == Level::Request && theirs.iter().any(|step| above(step, &unit.id));
+         let units: Vec<&WorkItem> = facts.items.iter().filter(|i| planner::is_unit(i) && self.plannable(i) && !planned(i)).collect();
+         let plannable = !units.is_empty();
+         let waits_too = |unit: &WorkItem| unit.level == Level::Goal && theirs.iter().any(|i| i.goal.as_ref() == Some(&unit.id) || above(i, &unit.id));
+-        let same = self.s.planner.saw == planner::mark(&facts.items);
++        let same = crate::works::keeper::fast::mutant("book-never-changes") || self.s.planner.saw == planner::mark(&facts.items);
+         let empty = if self.s.planner.owners_turn && !same { 0 } else { self.s.planner.empty };
+-        let turn = !theirs.is_empty() && (!plannable || empty > 0 && same && units.iter().all(|unit| waits_too(unit)));
++        let turn = !theirs.is_empty() && (!plannable || empty > 0 && same && (units.iter().all(|unit| waits_too(unit)) || crate::works::keeper::fast::mutant("free-goal-rests-too")));
+         let resting = if turn { units.iter().map(|unit| unit.id.clone()).collect() } else { Vec::new() };
+         (self.s.planner.owners_turn, self.s.planner.resting, self.s.planner.empty) = (turn, resting, empty);
+         let mut free = Vec::new();
+@@ -1129,7 +1129,7 @@ impl<'a> Core<'a> {
+         }
+         (self.s.planner.empty_queue, self.s.planner.free_place) = (plannable && moves == 0, plannable && !free.is_empty());
+         let old = std::mem::take(&mut self.s.slow.free_since);
+-        if !halted && idle && !self.plans_rest() {
++        if !halted && idle && (!self.plans_rest() || crate::works::keeper::fast::mutant("9a")) {
+             self.s.slow.free_since = free.into_iter().map(|id| (id.clone(), old.get(&id).copied().unwrap_or(now))).collect();
+         }
+         if !halted
+@@ -1250,7 +1250,7 @@ impl<'a> Core<'a> {
+     /// the folder of its run.
+     fn forget_steps(&mut self) {
+         let (facts, outbox) = (self.f, &self.s.outbox);
+-        self.s.steps.retain(|made, _| facts.proposed.contains(made) || outbox.iter().any(|e| made.strip_prefix(&e.key).is_some_and(|n| n.starts_with('#'))));
++        self.s.steps.retain(|made, _| crate::works::keeper::fast::mutant("steps-stay") || facts.proposed.contains(made) && !crate::works::keeper::fast::mutant("steps-go-early") || outbox.iter().any(|e| made.strip_prefix(&e.key).is_some_and(|n| n.starts_with('#'))));
+         let over = self.s.steps.len().saturating_sub(MAX_PLANNED);
+         if over == 0 {
+             return;
+@@ -1265,7 +1265,7 @@ impl<'a> Core<'a> {
+         }
+         let repeats: BTreeSet<&String> = same.values().filter(|all| all.len() > 2).flat_map(|all| &all[1..all.len() - 1]).copied().collect();
+         // Stable: the oldest first in both parts.
+-        keys.sort_by_key(|k| !repeats.contains(k));
++        keys.sort_by_key(|k| !crate::works::keeper::fast::mutant("18") && !repeats.contains(k));
+         let gone: Vec<String> = keys.into_iter().take(over).cloned().collect();
+         for key in gone {
+             self.s.steps.remove(&key);
+@@ -1388,6 +1388,9 @@ pub(super) fn next_stage(facts: &Facts, item: &WorkItem, stage: &str) -> Option<
+ pub(super) fn new_stage(rec: &mut ItemRec) {
+     (rec.tries, rec.partial, rec.partial_all, rec.interrupted, rec.limits) = (0, 0, 0, 0, 0);
+     (rec.replanned, rec.crashed_resume) = (false, false);
++    if crate::works::keeper::fast::mutant("1b") {
++        rec.yes = None;
++    }
+     (rec.session, rec.last, rec.logged, rec.deferred, rec.unclear, rec.check_since) = (None, None, None, None, None, None);
+ }
+ 
+diff --git a/crates/canvas-model/src/works/keeper/ends.rs b/crates/canvas-model/src/works/keeper/ends.rs
+index d5866a30..c72587a5 100644
+--- a/crates/canvas-model/src/works/keeper/ends.rs
++++ b/crates/canvas-model/src/works/keeper/ends.rs
+@@ -144,7 +144,7 @@ impl<'a> Core<'a> {
+         }
+         match run.role {
+             Role::Probe => {}
+-            Role::Planner if super::told::only_answers(&run) => self.told_end(id, &run, &outcome, report),
++            Role::Planner if !crate::works::keeper::fast::mutant("question-is-work") && super::told::only_answers(&run) => self.told_end(id, &run, &outcome, report),
+             Role::Planner if never_came(&run) => {
+                 // Its reasons are still there; the next one waits longer.
+                 (self.s.planner.run, self.s.planner.last_ms, self.s.planner.last_active) = (None, self.c.wall_ms, now);
+@@ -218,7 +218,7 @@ impl<'a> Core<'a> {
+         match outcome {
+             // A run from before the limit says what is known. When the program
+             // is to be tried again, only the run that tries it decides.
+-            Outcome::Fault(Fault::Limit { .. }) if !probe && budget.hold.as_ref().is_some_and(|h| h.until_ms.is_none_or(|until| until <= clock.wall_ms)) => {}
++            Outcome::Fault(Fault::Limit { .. }) if !crate::works::keeper::fast::mutant("21") && !probe && budget.hold.as_ref().is_some_and(|h| h.until_ms.is_none_or(|until| until <= clock.wall_ms)) => {}
+             Outcome::Fault(fault) => budget.hit(fault, clock),
+             Outcome::Interrupted if probe && (never_came(run) || (run.kill.is_none() && !self.repair)) => {
+                 budget.hold = None;
+@@ -259,7 +259,7 @@ impl<'a> Core<'a> {
+         let good_runs = self.s.budgets.get(&run.program).map_or(0, |b| b.good);
+         let limit_name = run.program.clone();
+         let mut often = 0;
+-        if matches!(run.again, Some(Again::Unclear(_))) && flags.is_empty() && run.kill != Some(Why::NoYes) && !(outcome == Outcome::Good && report.is_some_and(|r| matches!(r.result, Word::Done | Word::Partial | Word::Blocked | Word::Failed))) {
++        if !crate::works::keeper::fast::mutant("19") && matches!(run.again, Some(Again::Unclear(_))) && flags.is_empty() && run.kill != Some(Why::NoYes) && !(outcome == Outcome::Good && report.is_some_and(|r| matches!(r.result, Word::Done | Word::Partial | Word::Blocked | Word::Failed))) {
+             // The work was done before: only the words are missing.
+             self.no_words(item);
+             return;
+@@ -470,8 +470,11 @@ impl<'a> Core<'a> {
+             Word::Deferred => {
+                 // Later is no failure and no try.
+                 rec.last = Some(Again::Interrupted(format!("it put the step off: {line}")));
++                if crate::works::keeper::fast::mutant("3a") {
++                    rec.tries += 1;
++                }
+                 let more = put_off(&mut rec.put_off, &mut rec.put_off_since, wall);
+-                if limit.map_or(more, |limit| rec.put_off <= limit) {
++                if limit.map_or(more, |limit| rec.put_off <= limit || crate::works::keeper::fast::mutant("put-back-for-ever")) {
+                     rec.deferred = Some((wall, comes_again(report, wall)));
+                     return;
+                 }
+@@ -483,7 +486,7 @@ impl<'a> Core<'a> {
+                 let new = NewAsk { kind: AskKind::Decide, title: format!("{title} puts itself off again and again"), reason: line, choices: vec!["Put aside".into(), "Try again".into(), "Cancel it".into()], no_answer: "It waits.".into(), undo: true, todo: item.to_owned(), ..NewAsk::default() };
+                 self.ask_item(AskWhy::Blocked, item, new);
+             }
+-            Word::Failed if report.nothing_outside && !run.spends.is_empty() && run.on.known() => {
++            Word::Failed if !crate::works::keeper::fast::mutant("refused-is-a-failure") && report.nothing_outside && !run.spends.is_empty() && run.on.known() => {
+                 // The forge can have refused it, because somebody pushed: that is
+                 // no failure of the worker. The next look says so ([`Core::looks`]).
+                 rec.last = Some(Again::Failed(line.clone()));
+@@ -519,11 +522,11 @@ impl<'a> Core<'a> {
+         (rec.last, rec.partial, rec.partial_all) = (None, 0, 0);
+         // What cannot be done twice is never sent back; nor is work whose
+         // conversation is gone: it would be done again.
+-        let acts = run.standing.is_some() || run.yes.is_some() || rec.hint.action.is_some() || !stakes(&[&rec.hint], &rec.seen, None).is_empty();
++        let acts = !crate::works::keeper::fast::mutant("16") && (run.standing.is_some() || run.yes.is_some() || rec.hint.action.is_some() || !stakes(&[&rec.hint], &rec.seen, None).is_empty());
+         // Nobody is there to ask: the approved program did what it does.
+         let missing = if rec.programs { vec![] } else { missing(rec) };
+         let known = rec.clone();
+-        if last && !words_only && !acts && !missing.is_empty() && known.unclear.is_none() && self.can_go_on(&known) {
++        if last && !crate::works::keeper::fast::mutant("14") && !words_only && !acts && !missing.is_empty() && (known.unclear.is_none() || crate::works::keeper::fast::mutant("17")) && self.can_go_on(&known) {
+             let Some(rec) = self.s.items.get_mut(item) else { return };
+             (rec.last, rec.unclear) = (Some(Again::Unclear(missing.join(", and "))), Some(now));
+             self.effect(&format!("{WORDS_KEY}{id}"), What::Todo(vec![TodoOp::Note { id: item.to_owned(), text: format!("asked for proof: the report of the run {id} does not say {}", missing.join(", and ")) }]));
+@@ -682,7 +685,7 @@ impl<'a> Core<'a> {
+         let mut looked = rec.clone();
+         let mut checked = checker.cloned();
+         // A line of the list runs only after the owner accepted its proposal.
+-        let inside = todo.made_by.starts_with(super::live::CLEAN_UP) || super::checklist::is_step(todo) || todo.goal.is_some() || todo.owner || rec.programs || in_request;
++        let inside = !crate::works::keeper::fast::mutant("clean-up-asks") && todo.made_by.starts_with(super::live::CLEAN_UP) || super::checklist::is_step(todo) || todo.goal.is_some() || todo.owner || rec.programs || in_request;
+         if rec.programs {
+             // The person approved exactly these programs, and their end is the
+             // check: nobody has to say it. What was said, and each limit, counts.
+@@ -729,13 +732,13 @@ impl<'a> Core<'a> {
+         // their look: here, or with the open request that it belongs to. Not
+         // when they said themselves that this kind of work needs none.
+         let by_name = !rec.programs && todo.owner && !todo.by_agent && todo.made_by.is_empty() && !in_request;
+-        if lane == Lane::Do && (by_name || !super::lanes::unseen(&looked.hint, checked.as_ref())) && self.s.learned.lane(&looked.hint.kind) != Some(Lane::Do) && !open_request {
++        if lane == Lane::Do && (by_name && !crate::works::keeper::fast::mutant("named-closes") || !super::lanes::unseen(&looked.hint, checked.as_ref())) && self.s.learned.lane(&looked.hint.kind) != Some(Lane::Do) && !open_request {
+             lane = Lane::Show;
+         }
+         // A yes to an action is no look at its result: what a user sees comes
+         // to the owner one time, alone or with its request.
+-        let sees = self.s.learned.lane(&looked.hint.kind) != Some(Lane::Do) && (looked.hint.visible != Some(false) || checked.as_ref().is_some_and(|c| c.visible != Some(false))) && !was_shown;
+-        if happened {
++        let sees = self.s.learned.lane(&looked.hint.kind) != Some(Lane::Do) && (looked.hint.visible != Some(false) || checked.as_ref().is_some_and(|c| c.visible != Some(false))) && (!was_shown || crate::works::keeper::fast::mutant("shown-twice")) && !crate::works::keeper::fast::mutant("yes-is-a-look");
++        if happened && !crate::works::keeper::fast::mutant("1a") {
+             lane = if sees && !open_request { Lane::Show } else { Lane::Do };
+         }
+         let in_round = |lane: Lane, said: &str| if for_round && lane == Lane::Show { format!("{NEW_PART}{said}") } else { said.to_owned() };
+@@ -768,7 +771,7 @@ impl<'a> Core<'a> {
+             && !happened
+             && let Some(request) = self.request_of(todo)
+         {
+-            if lane != Lane::Do && clear {
++            if lane != Lane::Do && clear && !crate::works::keeper::fast::mutant("15") {
+                 lane = Lane::Do;
+             }
+             if lane == Lane::Do
+@@ -802,7 +805,7 @@ impl<'a> Core<'a> {
+         let request = self.item(step.parent.as_deref()?).filter(|i| i.level == Level::Request && !i.in_review)?;
+         let rec = self.s.items.get(&request.id).filter(|r| r.finished.is_none())?;
+         let alone = !self.f.items.iter().any(|i| i.id != step.id && i.parent.as_ref() == Some(&request.id));
+-        (alone && rec.steps.max(request.closed_steps.saturating_sub(rec.steps_before) + 1) == 1).then_some(request)
++        (alone && !crate::works::keeper::fast::mutant("6") && rec.steps.max(request.closed_steps.saturating_sub(rec.steps_before) + 1) == 1).then_some(request)
+     }
+ 
+     /// A person's answer about the only step was for its request too.
+@@ -857,7 +860,7 @@ impl<'a> Core<'a> {
+     pub fn close_accepted(&mut self, id: &str, said: String) -> String {
+         let proof: Vec<Proof> = self.s.items.get(id).map(|rec| rec.proofs.iter().rev().take(20).cloned().collect()).unwrap_or_default();
+         let pull = |p: &Proof| matches!(p.kind.as_str(), "pr" | "link") && crate::prs::PrRef::parse(&p.target).is_ok();
+-        if let Some(item) = self.item(id).filter(|item| item.level == Level::Step && proof.iter().any(pull)) {
++        if let Some(item) = self.item(id).filter(|item| !crate::works::keeper::fast::mutant("a-yes-is-a-merge") && item.level == Level::Step && proof.iter().any(pull)) {
+             return self.close(item, said);
+         }
+         // The todo book takes this key, and `cancel:`, as the person's own act;
+@@ -955,7 +958,7 @@ impl<'a> Core<'a> {
+                     continue;
+                 }
+                 if !first || rec.left_out < LEFT_OUT {
+-                    rec.left_out += u32::from(first);
++                    rec.left_out += u32::from(first && !crate::works::keeper::fast::mutant("too-long-for-ever"));
+                     if !self.s.planner.due.contains(why) {
+                         self.s.planner.due.push(why.clone());
+                     }
+@@ -976,12 +979,12 @@ impl<'a> Core<'a> {
+                 PlanWhy::Request(_) => {
+                     let quiet = mine || item.open_steps > 0 || rec.finished.is_some() || item.in_review;
+                     // The book knows it too, when the state was lost.
+-                    let had = rec.had_steps || item.closed_steps > 0 || facts.judged.iter().any(|i| i.parent.as_ref() == Some(&item.id));
++                    let had = rec.had_steps || !crate::works::keeper::fast::mutant("4b") && item.closed_steps > 0 || !crate::works::keeper::fast::mutant("4b") && facts.judged.iter().any(|i| i.parent.as_ref() == Some(&item.id));
+                     let hash = Some(item.text_hash.clone());
+                     // A plan with steps for others can leave a new request for the
+                     // next one, because its steps have not all room any more.
+-                    let later = !steps.is_empty() && !had && rec.no_step != hash;
+-                    if (full || later) && !quiet && rec.left_out < LEFT_OUT {
++                    let later = !crate::works::keeper::fast::mutant("left-out-is-a-question") && !steps.is_empty() && !had && rec.no_step != hash;
++                    if (full || later) && !crate::works::keeper::fast::mutant("5") && !quiet && rec.left_out < LEFT_OUT {
+                         // There was no room for it: it stays a reason.
+                         rec.left_out += 1;
+                         continue;
+@@ -996,7 +999,7 @@ impl<'a> Core<'a> {
+                         (rec.finished, rec.finished_lane) = (Some(key.clone()), Some(Lane::Do));
+                         let note = Some(super::cut(&format!("You accepted its only step: {}", rec.said), 400));
+                         self.effect(&key, What::Todo(vec![TodoOp::Done { id: item.id.clone(), note, proof: Vec::new() }]));
+-                    } else if had || rec.no_step == hash {
++                    } else if had || (rec.no_step == hash && !crate::works::keeper::fast::mutant("4a")) {
+                         // All its steps are closed and nothing is missing; or
+                         // the person knows already that it has no step.
+                         let said = if !had {
+@@ -1149,6 +1152,9 @@ fn put_off(times: &mut u32, since: &mut Option<u64>, now_ms: u64) -> bool {
+ 
+ /// When it comes again: what it says, within limits.
+ fn comes_again(report: &Report, now_ms: u64) -> u64 {
++    if crate::works::keeper::fast::mutant("3b") {
++        return now_ms + if report.until_ms.is_some() { LATER_MIN_MS } else { LATER_MS };
++    }
+     report.until_ms.map_or(now_ms + LATER_MS, |u| u.clamp(now_ms + LATER_MIN_MS, now_ms + LATER_MAX_MS))
+ }
+ 
+diff --git a/crates/canvas-model/src/works/keeper/fast.rs b/crates/canvas-model/src/works/keeper/fast.rs
+index e8e48417..7cfe7d1b 100644
+--- a/crates/canvas-model/src/works/keeper/fast.rs
++++ b/crates/canvas-model/src/works/keeper/fast.rs
+@@ -38,6 +38,7 @@ pub(super) fn careful(text: &str) -> bool {
+     const BEGIN: [&str; 21] = ["publish", "releas", "deploy", "upload", "merg", "delet", "remov", "eras", "wip", "purchas", "pay", "invoic", "licen", "permission", "password", "credential", "secret", "token", "revert", "rollback", "uninstall"];
+     const WHOLE: [&str; 25] = ["push", "send", "post", "tweet", "mail", "email", "drop", "reset", "clean", "buy", "order", "money", "price", "cost", "rights", "access", "admin", "rule", "rules", "policy", "invite", "share", "account", "sign", "format"];
+     const PICTURE: [&str; 9] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "screenshot", "attached"];
++    if crate::works::keeper::fast::mutant("fast-careless") { return false; }
+     let text = text.to_lowercase();
+     text.contains("![")
+         || text.contains("<img")
+@@ -51,7 +52,7 @@ pub fn wants(item: &WorkItem, rec: &ItemRec, spec: &FastSpec) -> bool {
+     let new = rec.fast.is_none() && !rec.had_steps && rec.planned.is_none() && item.open_steps == 0 && item.closed_steps == 0 && item.verdict.is_none() && !item.not_right;
+     let free = item.needs.is_empty() && !item.in_review && rec.finished.is_none() && rec.aside.is_none() && rec.hold.is_none() && rec.asked.is_none();
+     // Only the owner in a window says "Do it now", never a chat or an agent.
+-    let owner = item.level == Level::Request && item.class == ItemClass::Live && item.owner && item.wanted && !item.by_message && !item.outside;
++    let owner = item.level == Level::Request && item.class == ItemClass::Live && (item.owner && item.wanted && !item.by_message && !item.outside || crate::works::keeper::fast::mutant("fast-for-all"));
+     let plain = !matches!(item.lane, Some(Lane::Ask | Lane::Unknown)) && rec.hint == Default::default() && item.done_when.is_empty();
+     !spec.stage.is_empty() && new && free && owner && plain && words.trim().chars().count() <= SMALL && !careful(&item.title) && !careful(words)
+ }
+@@ -82,7 +83,7 @@ impl Core<'_> {
+             let Some(rec) = self.s.items.get_mut(&item.id).filter(|rec| wants(item, rec, spec)) else { continue };
+             rec.fast = Some(self.now);
+             // It has its plan: this one step.
+-            (rec.planned, rec.had_steps, rec.steps) = (Some(item.text_hash.clone()), true, rec.steps + 1);
++            if !crate::works::keeper::fast::mutant("fast-planned-too") { (rec.planned, rec.had_steps, rec.steps) = (Some(item.text_hash.clone()), true, rec.steps + 1); }
+             self.s.planner.due.retain(|w| w.item() != Some(&item.id));
+             let text = if item.text.trim().is_empty() { item.title.clone() } else { item.text.clone() };
+             let step = PlannedStep { title: super::cut(&item.title, 200), text, parent: item.id.clone(), settings: StepSettings { limit_ms: Some(spec.limit_ms), ..StepSettings::default() }, ..PlannedStep::default() };
+@@ -93,7 +94,7 @@ impl Core<'_> {
+     /// One failure is enough: then it goes the usual way.
+     fn fast_failed(&mut self) {
+         let facts = self.f;
+-        if facts.file.planner_agent().is_none() {
++        if facts.file.planner_agent().is_none() || crate::works::keeper::fast::mutant("fast-tries-again") {
+             return;
+         }
+         for item in facts.items.iter().filter(|i| is_step(i)) {
+@@ -128,7 +129,7 @@ impl Core<'_> {
+     /// others keep their numbers.
+     pub fn without_fast(&self, report: &Report) -> Option<Report> {
+         let mine: Vec<bool> = report.steps.iter().map(|s| self.fast_works(&s.parent)).collect();
+-        if !mine.contains(&true) {
++        if !mine.contains(&true) || crate::works::keeper::fast::mutant("fast-plan-kept") {
+             return None;
+         }
+         let mut report = report.clone();
+@@ -335,3 +336,35 @@ mod tests {
+         assert_eq!((steps[0].text.as_str(), by.as_str()), (long.as_str(), "keeper"));
+     }
+ }
++
++pub(crate) fn mutant(name: &str) -> bool {
++    std::env::var("KEEPER_MUT").is_ok_and(|one| one == name)
++}
++
++#[cfg(test)]
++mod faults {
++    #[test]
++    fn each_old_fault_is_found() {
++        if std::env::var("KEEPER_MUT").is_ok() {
++            return;
++        }
++        let mut missed = Vec::new();
++        // Only the random worlds: what their judge finds alone.
++        let by_worlds = std::env::var("FAULT_WORLDS").is_ok();
++        let part: usize = std::env::var("FAULT_PART").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
++        for name in std::iter::once("none").chain(["refused-at-once", "refused-ignores-a-change", "an-old-tick-closes", "left-out-is-a-question", "a-tick-names-no-cause", "part-of-a-plan", "too-long-for-ever", "no-of-a-place-keeps-the-yes", "answers-by-name", "new-commits-old-hour", "steps-stay", "steps-go-early", "request-calls-planner", "goal-too-often", "goal-never-again", "wait-behind-owner-is-slow", "book-never-changes", "free-goal-rests-too", "yes-starts-twice", "again-names-no-cause", "check-asks", "clean-up-asks", "1a", "1b", "1c", "2", "3a", "3b", "4a", "4b", "5", "6", "8", "9a", "9b", "10a", "10b", "10d", "10c", "7", "6b", "11a", "11b", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21", "fast-planned-too", "fast-plan-kept", "fast-careless", "fast-for-all", "fast-tries-again", "mix-over-classes", "checks-stop-the-person", "put-back-for-ever", "list-careless", "list-floods", "pause-not-approved", "question-is-work", "question-under-a-stop", "question-for-ever", "agent-offers-always", "always-at-once", "press-counts-each", "offers-at-once", "page-says-next", "counted-asks", "place-ends", "place-ignored", "place-holds-nothing", "place-any", "place-no-proof", "place-asks-at-once", "visible-maker-alone", "visible-missing-is-no", "named-closes", "shown-twice", "yes-is-a-look", "agent-says-how-often", "forgotten-yes", "acts-unread", "late-asks-at-once", "late-waits-for-ever", "failed-check-waits", "late-question-stays", "lost-run-starts-again", "merged-is-nothing", "closed-asks-again", "closed-is-nothing", "unread-tells-nobody", "small-steps-add-up", "a-gap-is-work", "closed-request-again", "merge-waits-for-its-merge", "stacked-step-waits", "one-merge-is-enough", "two-plans-wait", "all-pass-an-open-pull", "merge-before-the-review", "closed-pull-passes", "silent-standstill", "standstill-tells-again", "a-yes-is-a-merge", "a-part-is-all", "refused-is-a-failure", "refused-goes-on-at-once", "stacked-step-hears-nothing"].into_iter().skip(part).step_by(4)) {
++            let out = std::process::Command::new(std::env::current_exe().unwrap()).args(if by_worlds { vec!["the_rules_hold"] } else { vec!["works::keeper::", "--skip", "with_a_lost_state", "--skip", "two_losses", "--skip", "everything_goes_wrong", "--skip", "messages_of_the_owner", "--skip", "last_state_is_lost", "--skip", "a_lost_state"] }).env("KEEPER_MUT", name).output().unwrap();
++            let text = String::from_utf8_lossy(&out.stdout);
++            let red: Vec<&str> = text.lines().filter(|l| l.ends_with("FAILED") && l.starts_with("test ") && !l.contains("result")).map(|l| l.trim_start_matches("test works::keeper::").trim_end_matches(" ... FAILED")).collect();
++            let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("FAULT {name}: {} red: {red:?}
++", red.len()));
++            if red.is_empty() != (name == "none") {
++                missed.push(name);
++                if name == "none" {
++                    break;
++                }
++            }
++        }
++        panic!("FAULTS THAT NO TEST FINDS: {missed:?}");
++    }
++}
+diff --git a/crates/canvas-model/src/works/keeper/lanes.rs b/crates/canvas-model/src/works/keeper/lanes.rs
+index 0d26fda7..472d70a2 100644
+--- a/crates/canvas-model/src/works/keeper/lanes.rs
++++ b/crates/canvas-model/src/works/keeper/lanes.rs
+@@ -351,7 +351,7 @@ impl Seen {
+ 
+ /// The worker says that no user sees the change, and the checker says it too.
+ pub fn unseen(maker: &LaneHint, checker: Option<&LaneHint>) -> bool {
+-    maker.visible == Some(false) && checker.is_some_and(|c| c.visible == Some(false))
++    (maker.visible == Some(false) || maker.visible.is_none() && crate::works::keeper::fast::mutant("visible-missing-is-no")) && (checker.is_some_and(|c| c.visible == Some(false)) || crate::works::keeper::fast::mutant("visible-maker-alone"))
+ }
+ 
+ /// The lane of finished work, and why.
+diff --git a/crates/canvas-model/src/works/keeper/mix.rs b/crates/canvas-model/src/works/keeper/mix.rs
+index 2659fa85..f775ed1e 100644
+--- a/crates/canvas-model/src/works/keeper/mix.rs
++++ b/crates/canvas-model/src/works/keeper/mix.rs
+@@ -49,7 +49,7 @@ impl Core<'_> {
+     fn part(&self, item: &WorkItem) -> (ItemClass, bool, i64) {
+         let class = self.helps.get(&item.id).map_or(item.class, |helps| item.class.min(*helps));
+         let class = if class == ItemClass::Live && self.s.live.is_none() { ItemClass::Request } else { class };
+-        (class, !item.not_right, self.s.items.get(&item.id).and_then(|r| r.place).unwrap_or(0))
++        (if crate::works::keeper::fast::mutant("mix-over-classes") { ItemClass::Request } else { class }, !item.not_right, self.s.items.get(&item.id).and_then(|r| r.place).unwrap_or(0))
+     }
+ 
+     /// Sorts what can start now, inside each class of the order.
+@@ -101,7 +101,7 @@ impl Core<'_> {
+             let person = item.owner || self.helps.contains_key(id) || !matches!(item.class, ItemClass::Goal | ItemClass::Finding | ItemClass::Request);
+             // Work that began goes on: its end makes room.
+             let new = rec.maker_run.is_none() && rec.last.is_none() && rec.session.is_none() && !self.checks_stage(&rec.stage);
+-            if new && !person {
++            if new && (!person || crate::works::keeper::fast::mutant("checks-stop-the-person")) {
+                 *wait = Waits::ChecksFull(waiting);
+             }
+         }
+diff --git a/crates/canvas-model/src/works/keeper/planner.rs b/crates/canvas-model/src/works/keeper/planner.rs
+index 841768d3..8fb6d177 100644
+--- a/crates/canvas-model/src/works/keeper/planner.rs
++++ b/crates/canvas-model/src/works/keeper/planner.rs
+@@ -97,7 +97,7 @@ pub fn add(rec: &mut PlannerRec, why: PlanWhy) {
+ 
+ /// The same for what a person waits for: it always gets in.
+ pub fn add_persons(rec: &mut PlannerRec, why: PlanWhy) {
+-    if rec.due.contains(&why) {
++    if rec.due.contains(&why) || (crate::works::keeper::fast::mutant("13") && rec.due.len() >= MAX_WHYS) {
+         return;
+     }
+     if matches!(why, PlanWhy::Request(_) | PlanWhy::Result(_)) {
+@@ -126,7 +126,7 @@ fn every_ms(state: &KeeperState, facts: &Facts, clock: &Clock) -> u64 {
+ /// run must not stop a goal for a night.
+ fn rest_ms(state: &KeeperState, facts: &Facts, clock: &Clock) -> u64 {
+     let every = every_ms(state, facts, clock);
+-    every.saturating_mul(1 << state.planner.empty.saturating_sub(1).min(20)).min(MAX_REST_MS.max(every))
++    if crate::works::keeper::fast::mutant("goal-too-often") { every } else { every.saturating_mul(1 << state.planner.empty.saturating_sub(1).min(20)).min(MAX_REST_MS.max(every)) }
+ }
+ 
+ /// When the Planner looks at the resting goals again, if they rest. It counts
+@@ -161,7 +161,7 @@ pub fn due(state: &KeeperState, facts: &Facts, clock: &Clock) -> Option<Vec<Plan
+     let paused = facts.stop == Stop::Pause || matches!(state.engine, Engine::Paused { .. });
+     let mut whys: Vec<PlanWhy> = rec.due.clone();
+     if !paused && rec.owners_turn {
+-        if !rec.resting.is_empty() && state.active_ms.saturating_sub(rec.last_active) >= rest_ms(state, facts, clock) {
++        if !crate::works::keeper::fast::mutant("goal-never-again") && !rec.resting.is_empty() && state.active_ms.saturating_sub(rec.last_active) >= rest_ms(state, facts, clock) {
+             whys.push(PlanWhy::Interval);
+         }
+     } else if !paused && facts.items.iter().any(is_unit) {
+diff --git a/crates/canvas-model/src/works/keeper/queue.rs b/crates/canvas-model/src/works/keeper/queue.rs
+index 62af91fe..28240d1a 100644
+--- a/crates/canvas-model/src/works/keeper/queue.rs
++++ b/crates/canvas-model/src/works/keeper/queue.rs
+@@ -561,7 +561,7 @@ pub fn before_merge(items: &[WorkItem], recs: &BTreeMap<String, ItemRec>, works:
+     let over = |item: &&WorkItem| {
+         // With a review of the factory before it: that one has passed.
+         let reviewed = recs.get(&item.id).is_none_or(|rec| rec.finished.is_some() || rec.maker_run.is_none());
+-        item.level == Level::Step && item.in_review && item.review == ReviewBy::Merge && !works.contains(&item.id) && reviewed
++        item.level == Level::Step && item.in_review && (item.review == ReviewBy::Merge || crate::works::keeper::fast::mutant("closed-pull-passes")) && (crate::works::keeper::fast::mutant("merge-before-the-review") || !works.contains(&item.id) && reviewed)
+     };
+     let done: Vec<&WorkItem> = items.iter().filter(over).collect();
+     if done.is_empty() {
+@@ -569,7 +569,7 @@ pub fn before_merge(items: &[WorkItem], recs: &BTreeMap<String, ItemRec>, works:
+     }
+     let before = Before::new(items, recs);
+     let mut passes = BTreeSet::new();
+-    for pull in done {
++    for pull in done.into_iter().filter(|_| !crate::works::keeper::fast::mutant("merge-waits-for-its-merge")) {
+         let merges = before.merges(recs, pull);
+         let need: Vec<&str> = before.of.iter().filter(|(_, needs)| needs.contains(&pull.id.as_str())).map(|(id, _)| *id).collect();
+         // What waits for this one, and must be done before the merge `m`.
+@@ -578,8 +578,8 @@ pub fn before_merge(items: &[WorkItem], recs: &BTreeMap<String, ItemRec>, works:
+             need.iter().copied().filter(|id| id != m && all.contains(id) && !before.items[id].in_review).collect()
+         }).collect();
+         // One merge that waits for none of them is enough: it comes first.
+-        let stacked = first.iter().all(|before| !before.is_empty());
+-        let of = need.iter().filter(|id| merges.contains(id) || stacked && first.iter().any(|before| before.contains(id)));
++        let stacked = crate::works::keeper::fast::mutant("one-merge-is-enough") || first.iter().all(|before| !before.is_empty()) && !(crate::works::keeper::fast::mutant("two-plans-wait") && first.len() > 1 && !need.iter().any(|id| first.iter().all(|before| before.contains(id))));
++        let of = need.iter().filter(|id| crate::works::keeper::fast::mutant("all-pass-an-open-pull") || merges.contains(id) || stacked && !crate::works::keeper::fast::mutant("stacked-step-waits") && first.iter().any(|before| before.contains(id)));
+         passes.extend(of.map(|id| ((*id).to_owned(), pull.id.clone())));
+     }
+     passes
+@@ -672,7 +672,7 @@ pub fn waits(item: &WorkItem, rec: &ItemRec, file: &EngineFile, view: &QueueView
+     if rec.asked.is_some() {
+         return Waits::NeedsAnswer;
+     }
+-    if rec.look.is_some() {
++    if rec.look.is_some() && !crate::works::keeper::fast::mutant("refused-goes-on-at-once") {
+         return Waits::Paused("its last run changed nothing: it looks at the pull request again first".into());
+     }
+     if let Some((id, state)) = bad_need(item, rec, view) {
+@@ -744,6 +744,9 @@ pub fn helpers(items: &[WorkItem], recs: &BTreeMap<String, ItemRec>) -> BTreeMap
+     let nothing = ItemRec::default();
+     let rec_of = |id: &str| recs.get(id).unwrap_or(&nothing);
+     let mut helps: BTreeMap<String, ItemClass> = BTreeMap::new();
++    if crate::works::keeper::fast::mutant("12") {
++        return helps;
++    }
+     for class in [ItemClass::Live, ItemClass::Request] {
+         // What a person put aside or holds does not wait for anything.
+         let begin = |i: &&WorkItem| if class == ItemClass::Live { i.class == class } else { i.owner && i.class != ItemClass::Goal };
+diff --git a/crates/canvas-model/src/works/keeper/standing.rs b/crates/canvas-model/src/works/keeper/standing.rs
+index 8c15ba73..46abac6b 100644
+--- a/crates/canvas-model/src/works/keeper/standing.rs
++++ b/crates/canvas-model/src/works/keeper/standing.rs
+@@ -200,7 +200,7 @@ pub fn grant(list: &mut [Standing], id: &str, rev: u64, until_ms: u64, by: &Acto
+ /// So many uses in 24 hours. Only a person says it, and nothing else changes
+ /// the number: not a proposal, not a run and not a file.
+ pub fn set_per_day(list: &mut [Standing], id: &str, per_day: u32, by: &Actor) -> Result<(), String> {
+-    if !super::is_person(by) {
++    if !super::is_person(by) && !crate::works::keeper::fast::mutant("agent-says-how-often") {
+         return Err("only a person can say how often a standing approval counts".into());
+     }
+     if !(1..=MAX_PER_DAY).contains(&per_day) {
+@@ -232,7 +232,7 @@ pub fn end(list: &mut [Standing], id: &str, why: &str, now_ms: u64) -> Result<()
+ /// The approval for exactly this action at this loop or stage, with a use left.
+ pub fn covers<'a>(list: &'a [Standing], wanted: &StandingAction, at: &str, clock: &Clock) -> Option<&'a Standing> {
+     let now = clock.wall_ms;
+-    list.iter().find(|s| *wanted != StandingAction::Unknown && s.action == *wanted && s.active(now) && s.unsaid().is_none() && (s.only.is_empty() || s.only.iter().any(|o| o == at)) && s.today(now) < s.per_day as usize)
++    list.iter().find(|s| *wanted != StandingAction::Unknown && s.action == *wanted && s.active(now) && (s.unsaid().is_none() || crate::works::keeper::fast::mutant("place-holds-nothing")) && (s.only.is_empty() || s.only.iter().any(|o| o == at)) && s.today(now) < s.per_day as usize)
+ }
+ 
+ /// Counts a use. The line goes to the log before the run starts.
+@@ -277,7 +277,8 @@ pub fn fits(approved: &StandingAction, good: bool, did: Option<&StandingAction>)
+     match did.filter(|did| **did != StandingAction::Unknown) {
+         Some(did) if did == approved => Fits::Yes,
+         Some(did) => Fits::No(format!("approved was \"{}\", the report says \"{}\"", approved.words(), did.words())),
+-        None if good => Fits::Unsaid,
++        None if good && crate::works::keeper::fast::mutant("place-ends") => Fits::No("no place".into()),
++        None if good && !crate::works::keeper::fast::mutant("place-ignored") => Fits::Unsaid,
+         None => Fits::Yes,
+     }
+ }
+diff --git a/crates/canvas-model/src/works/keeper/starts.rs b/crates/canvas-model/src/works/keeper/starts.rs
+index 059cfdc9..e4675244 100644
+--- a/crates/canvas-model/src/works/keeper/starts.rs
++++ b/crates/canvas-model/src/works/keeper/starts.rs
+@@ -71,7 +71,8 @@ impl Core<'_> {
+     /// The run that used it up already, as far as the list of the starts and
+     /// the state know.
+     pub fn spent_by(&self, key: &str) -> Option<String> {
+-        self.f.spent.get(key).cloned().or_else(|| self.s.runs.iter().find(|(_, run)| run.spends == key).map(|(id, _)| id.clone())).or_else(|| self.s.items.values().filter_map(|rec| rec.yes_by.as_ref()).find(|(by, ..)| by == key).map(|(_, run, _)| run.clone()))
++        if crate::works::keeper::fast::mutant("yes-starts-twice") { return None; }
++        self.f.spent.get(key).cloned().or_else(|| self.s.runs.iter().find(|(_, run)| run.spends == key).map(|(id, _)| id.clone())).or_else(|| self.s.items.values().filter_map(|rec| rec.yes_by.as_ref()).find(|(by, ..)| by == key && !crate::works::keeper::fast::mutant("forgotten-yes")).map(|(_, run, _)| run.clone()))
+     }
+ 
+     /// One rule for each start that acts outside: what a run used up starts
+@@ -130,7 +131,7 @@ impl Core<'_> {
+     fn without_place(&self, program: &str, stage: &str) -> bool {
+         let slow = || self.s.budgets.get(program).is_some_and(|b| b.mode(&self.file().base.budget, self.c) == BudgetMode::Slow);
+         // (Programs of the project use no budget at all.)
+-        program.is_empty() || self.file().more.stages.get(stage).is_some_and(|s| s.without_place) && !slow()
++        program.is_empty() || self.file().more.stages.get(stage).is_some_and(|s| s.without_place && !crate::works::keeper::fast::mutant("7")) && !slow()
+     }
+ 
+     /// The places of a program, for one kind of work.
+@@ -162,7 +163,7 @@ impl Core<'_> {
+         }
+         let of_person = |i: &WorkItem| i.owner || i.class == ItemClass::Live || self.helps.contains_key(&i.id);
+         let live = |i: &WorkItem| (i.class == ItemClass::Live || self.helps.get(&i.id) == Some(&ItemClass::Live)) && self.s.live.is_some();
+-        let Some(item) = item.filter(|i| of_person(i)) else { return false };
++        let Some(item) = item.filter(|i| of_person(i) && !crate::works::keeper::fast::mutant("8")) else { return false };
+         let extra = if self.s.live.is_some() { self.file().more.live.extra } else { 0 };
+         let (mut lives, mut owns) = (0, 0);
+         for one in self.active().filter(|r| r.program == program && !r.care).filter_map(|r| self.item(r.item.as_deref()?)).filter(|i| of_person(i)) {
+@@ -343,7 +344,7 @@ impl Core<'_> {
+             // One for each: an answer is about one run.
+             whys.extend(self.s.places.iter().find(|(of, (_, looked))| looked.is_empty() && !self.s.asked.values().any(|a| a.why == AskWhy::Place && a.of == **of)).map(|(of, _)| PlanWhy::Place(of.clone())));
+         }
+-        if off || whys.is_empty() || self.s.planner.run.is_some() {
++        if off && !crate::works::keeper::fast::mutant("question-under-a-stop") || whys.is_empty() || self.s.planner.run.is_some() {
+             return;
+         }
+         let file = self.file();
+@@ -363,7 +364,7 @@ impl Core<'_> {
+         }
+         self.start_answers();
+         let Some(mut whys) = planner::due(&self.s, self.f, self.c) else { return };
+-        if self.plans_rest() {
++        if self.plans_rest() && !crate::works::keeper::fast::mutant("9b") {
+             // Only what the person waits for; the rest is still due after it.
+             let helps = helpers(&self.f.items, &self.s.items);
+             whys.retain(|w| matches!(w, PlanWhy::Question(_)) || w.item().and_then(|id| self.item(id)).is_some_and(|i| i.owner && i.class != ItemClass::Goal || helps.contains_key(&i.id)));
+@@ -484,7 +485,7 @@ impl Core<'_> {
+                 wait = Waits::NeedsAnswer;
+             } else if start && halted.is_none() {
+                 wait = self.gate(item, &rec, wait, &view, &standing);
+-            } else if !start && wait.for_a_place() {
++            } else if !start && !crate::works::keeper::fast::mutant("page-says-next") && wait.for_a_place() {
+                 // The page says the same reason, and asks nothing.
+                 wait = self.place_open(item, &rec, &standing).or_else(|| self.not_read(item, &rec, &standing)).or_else(|| self.check_open(item, &rec, &standing)?.err()).unwrap_or(wait);
+             }
+@@ -680,7 +681,7 @@ impl Core<'_> {
+             return None;
+         }
+         let said: Vec<Standing> = standing.iter().map(|s| Standing { used: s.used.iter().map(|u| super::standing::Use { unsaid: false, ..u.clone() }).collect(), ..s.clone() }).collect();
+-        let by = self.approval(item, rec, &said, self.counted(rec, &said))?;
++        let by = self.approval(item, rec, &said, if crate::works::keeper::fast::mutant("counted-asks") { None } else { self.counted(rec, &said) })?;
+         let run = &standing.iter().find(|s| s.id == by.id)?.unsaid()?.run;
+         Some(Waits::Paused(format!("its standing approval starts nothing more until you say where the run {run} did its work")))
+     }
+@@ -760,7 +761,7 @@ impl Core<'_> {
+             Some(yes) => since_yes(yes, &rec.hint, &Default::default(), &item.text_hash, false).join(", and "),
+             None => rec.changed.clone(),
+         };
+-        let changed = if changed.is_empty() { changed } else { format!("{}: {}. ", if rec.yes_id.is_empty() { "Since the last question" } else { "You said yes before. Since then" }, super::cut(&changed, 200)) };
++        let changed = if changed.is_empty() || crate::works::keeper::fast::mutant("again-names-no-cause") { String::new() } else { format!("{}: {}. ", if rec.yes_id.is_empty() { "Since the last question" } else { "You said yes before. Since then" }, super::cut(&changed, 200)) };
+         // When it has happened, nothing is left to judge for its request.
+         let only = if self.only_step(item).is_some() && is_act(&yes_for(&rec.hint, &item.text_hash)) { ONLY_START } else { "" };
+         let promise = if is_act(&yes_for(&rec.hint, &item.text_hash)) { format!(" {PROMISE}") } else { String::new() };
+@@ -785,7 +786,7 @@ impl Core<'_> {
+         let limits: Vec<&str> = stakes(&[&rec.hint], &Default::default(), approval).into_iter().map(stake_words).collect();
+         // Its approval permits another use, and the next run is told to look
+         // first. Not when the state had lost that run: then a person is asked.
+-        let why = if let Some((_, said, _)) = ran.filter(|_| rec.ran_said.is_empty() || approval.is_none() || !limits.is_empty()) {
++        let why = if let Some((_, said, _)) = ran.filter(|_| rec.ran_said.is_empty() && !crate::works::keeper::fast::mutant("lost-run-starts-again") || approval.is_none() || !limits.is_empty()) {
+             return Some(said.clone());
+         } else if !limits.is_empty() {
+             return Some(limits.join(", and "));
+@@ -795,7 +796,7 @@ impl Core<'_> {
+             "its lane is \"ask first\""
+         } else if item.lane == Some(Lane::Unknown) {
+             "this version does not know its lane"
+-        } else if self.file().stage(&rec.stage).is_some_and(|s| s.checks.is_some()) {
++        } else if !crate::works::keeper::fast::mutant("check-asks") && self.file().stage(&rec.stage).is_some_and(|s| s.checks.is_some()) {
+             // It is built: what it is, is a question about the result.
+             return None;
+         } else if rec.hint.new_feature && (!item.owner || item.by_message || item.by_agent) {
+@@ -816,7 +817,7 @@ impl Core<'_> {
+         let checker = self.file().stage(&rec.stage).is_some_and(|s| s.checks.is_some());
+         let (yes, known) = (said_yes(item, rec), rec.thing.known() || rec.yes_thing.known());
+         // (Merged or closed is an answer: `by_hand`.)
+-        if checker || item.thing.known() || !matches!(item.forge, PullIs::Unknown | PullIs::Open) || !known || !is_act(&yes_for(&rec.hint, &item.text_hash)) {
++        if crate::works::keeper::fast::mutant("acts-unread") || checker || item.thing.known() || !matches!(item.forge, PullIs::Unknown | PullIs::Open) || !known || !is_act(&yes_for(&rec.hint, &item.text_hash)) {
+             return None;
+         }
+         let acts = yes || rec.stage == self.acts_at(item) && self.approval(item, rec, standing, self.counted(rec, standing)).is_some();
+@@ -844,8 +845,8 @@ impl Core<'_> {
+         }
+         let check = super::cut(check, 80);
+         Some(match self.f.checks.get(&item.id) {
+-            Some(CheckIs::Failed(how)) => Ok(format!("the check \"{check}\" of its standing approval {}", super::cut(how, 150))),
+-            _ if rec.check_since.is_none_or(|since| self.now.saturating_sub(since) < LATE_CHECK_MS) => Err(Waits::Paused(format!("it waits for the check \"{check}\""))),
++            Some(CheckIs::Failed(how)) if !crate::works::keeper::fast::mutant("failed-check-waits") => Ok(format!("the check \"{check}\" of its standing approval {}", super::cut(how, 150))),
++            _ if !crate::works::keeper::fast::mutant("late-asks-at-once") && rec.check_since.is_none_or(|since| crate::works::keeper::fast::mutant("late-waits-for-ever") || self.now.saturating_sub(since) < LATE_CHECK_MS) => Err(Waits::Paused(format!("it waits for the check \"{check}\""))),
+             // One alert for all of them, and no question for each ([`Core::by_hand`]).
+             None | Some(CheckIs::Unknown) if item.forge == PullIs::Unknown && !item.thing.known() && rec.thing.known() => Err(Waits::Paused(format!("it waits for the check \"{check}\", which cannot be read now"))),
+             Some(CheckIs::Pending) => Ok(format!("the check \"{check}\" of its standing approval did not end within 60 minutes")),
+@@ -882,7 +883,8 @@ impl Core<'_> {
+                     continue;
+                 }
+                 // The other steps before it are not ready: their pull requests come later.
+-                PullIs::Merged(_) if item.needs.iter().any(|(id, is)| *is != NeedState::Done && !rec.waived.contains(id) && !passes.contains(&(item.id.clone(), id.clone()))) => continue,
++                PullIs::Merged(_) if !crate::works::keeper::fast::mutant("a-part-is-all") && item.needs.iter().any(|(id, is)| *is != NeedState::Done && !rec.waived.contains(id) && !passes.contains(&(item.id.clone(), id.clone()))) => continue,
++                PullIs::Merged(_) if crate::works::keeper::fast::mutant("merged-is-nothing") => continue,
+                 PullIs::Merged(to) => {
+                     let to = if to.is_empty() { &rec.thing.target } else { to };
+                     if matches!(&rec.hint.action, Some(StandingAction::MergeAfter { target, .. }) if target == to) {
+@@ -893,10 +895,11 @@ impl Core<'_> {
+                     let wants = rec.hint.action.as_ref().map(|a| format!(" It wants to {}.", super::cut(&a.words(), 150))).unwrap_or_default();
+                     (format!("merged{place}"), "is merged", format!("Somebody merged {what} by hand{place}.{wants} Is the step done?"), vec!["Put aside".into(), IS_DONE.into(), "Go on with it".into(), "Cancel it".into()])
+                 }
++                PullIs::Closed if crate::works::keeper::fast::mutant("closed-is-nothing") => continue,
+                 PullIs::Closed => ("closed".to_owned(), "was closed", format!("{what}: was closed by hand, without a merge. End the step, or build it again? An earlier yes does not count any more."), vec!["Put aside".into(), BUILD_AGAIN.into(), "End it".into()]),
+             };
+             let start = rec.asked.as_ref().filter(|key| self.s.asked.get(*key).is_some_and(|asked| asked.why == AskWhy::Start));
+-            if rec.hand_told == told || rec.aside.is_some() || rec.asked.is_some() && start.is_none() {
++            if (rec.hand_told == told && !crate::works::keeper::fast::mutant("closed-asks-again")) || rec.aside.is_some() || rec.asked.is_some() && start.is_none() {
+                 continue;
+             }
+             if let Some(key) = start {
+@@ -907,7 +910,7 @@ impl Core<'_> {
+             }
+             self.ask_item(AskWhy::Blocked, &item.id, NewAsk { kind: AskKind::Decide, title: format!("{}: its pull request {title}", super::cut(&item.title, 80)), reason, choices, no_answer: "It waits.".into(), undo: true, todo: item.id.clone(), ..NewAsk::default() });
+         }
+-        if unread == 0 {
++        if unread == 0 || crate::works::keeper::fast::mutant("unread-tells-nobody") {
+             self.s.forge_since = None;
+             return;
+         }
+@@ -933,8 +936,8 @@ impl Core<'_> {
+         for fold in told {
+             self.told(&fold);
+         }
+-        let new: Vec<String> = self.s.still.iter().filter(|(_, (since, fold))| fold.is_empty() && self.now.saturating_sub(*since) >= STILL_MS).map(|(id, _)| id.clone()).collect();
+-        let Some(first) = new.first() else { return };
++        let new: Vec<String> = self.s.still.iter().filter(|(_, (since, fold))| (fold.is_empty() || crate::works::keeper::fast::mutant("standstill-tells-again")) && self.now.saturating_sub(*since) >= STILL_MS).map(|(id, _)| id.clone()).collect();
++        let Some(first) = new.first().filter(|_| !crate::works::keeper::fast::mutant("silent-standstill")) else { return };
+         let fold = format!("still:{first}:{}", self.s.seq);
+         // The steps first: a request only waits for them.
+         let mut lines: Vec<&WorkItem> = new.iter().filter_map(|id| self.item(id)).collect();
+@@ -954,6 +957,7 @@ impl Core<'_> {
+     /// The check passed while its question is open: the standing approval
+     /// decides, and the question goes. An answer that came first counts.
+     pub fn checks_passed(&mut self) {
++        if crate::works::keeper::fast::mutant("late-question-stays") { return; }
+         let (facts, standing) = (self.f, self.standing());
+         for item in &facts.items {
+             let Some(rec) = self.s.items.get(&item.id) else { continue };
+diff --git a/crates/canvas-model/src/works/keeper/talk.rs b/crates/canvas-model/src/works/keeper/talk.rs
+index 44246a43..5706cd05 100644
+--- a/crates/canvas-model/src/works/keeper/talk.rs
++++ b/crates/canvas-model/src/works/keeper/talk.rs
+@@ -284,7 +284,7 @@ fn contract(ctx: &PromptCtx) -> String {
+     } else {
+         ""
+     };
+-    let before = if role == Role::Maker && !ctx.not_merged.is_empty() {
++    let before = if role == Role::Maker && !ctx.not_merged.is_empty() && !crate::works::keeper::fast::mutant("stacked-step-hears-nothing") {
+         let list = ctx.not_merged.iter().map(|(step, pulls)| if pulls.is_empty() { step.clone() } else { format!("{step} ({})", pulls.join(", ")) }).collect::<Vec<_>>().join(", ");
+         format!("\n\nThis step needs work that is finished and not merged yet: {list}. Begin from the branch of that pull request, not from the main branch, and do not merge it: a later step merges all of them.")
+     } else {
+@@ -371,7 +371,7 @@ pub fn accept_plan(report: &Report, open: &[WorkItem], file: &EngineFile) -> (Ve
+ /// that needs one of those: it takes none of their steps, because the last
+ /// ones are those that finish the work.
+ pub fn too_many(steps: &[PlannedStep], most: usize) -> BTreeSet<String> {
+-    let mut out: BTreeSet<String> = steps.iter().skip(most).map(|step| step.parent.clone()).collect();
++    let mut out: BTreeSet<String> = steps.iter().skip(if crate::works::keeper::fast::mutant("part-of-a-plan") { usize::MAX } else { most }).map(|step| step.parent.clone()).collect();
+     let falls = |step: &PlannedStep, out: &BTreeSet<String>| step.needs.iter().filter_map(|need| steps.get(need.strip_prefix('#')?.parse::<usize>().ok()?.checked_sub(1)?)).any(|need| out.contains(&need.parent));
+     while let Some(step) = steps.iter().find(|step| !out.contains(&step.parent) && falls(step, &out)) {
+         out.insert(step.parent.clone());
+diff --git a/crates/canvas-model/src/works/keeper/told.rs b/crates/canvas-model/src/works/keeper/told.rs
+index 12efad2a..b768ee25 100644
+--- a/crates/canvas-model/src/works/keeper/told.rs
++++ b/crates/canvas-model/src/works/keeper/told.rs
+@@ -152,7 +152,7 @@ impl Core<'_> {
+         self.s.planner.told_ms = self.now;
+         let facts = self.f;
+         let asked = |t: &&Told| t.due() && run.whys.contains(&PlanWhy::Question(t.id.clone()));
+-        if self.s.planner.told_failed >= FAILS {
++        if self.s.planner.told_failed >= FAILS && !crate::works::keeper::fast::mutant("question-for-ever") {
+             self.s.planner.told_failed = 0;
+             for one in facts.asks.told.iter().filter(asked) {
+                 self.effect(&format!("back:{}", one.id), What::AnswerBack { question: one.id.clone(), text: format!("There is no answer: {FAILS} runs failed. The last one: {}.", words(outcome)) });
+diff --git a/crates/canvas-model/src/works/keeper/trust.rs b/crates/canvas-model/src/works/keeper/trust.rs
+index c8357990..d5230b80 100644
+--- a/crates/canvas-model/src/works/keeper/trust.rs
++++ b/crates/canvas-model/src/works/keeper/trust.rs
+@@ -425,7 +425,7 @@ pub fn effective(live: &EngineFile, approval: Option<&Approval>, hashes: &BTreeM
+         };
+     }
+     for (id, more) in &mut file.more.loops {
+-        more.during_pause &= old.more.loops.get(id).is_some_and(|l| l.during_pause);
++        more.during_pause &= crate::works::keeper::fast::mutant("pause-not-approved") || old.more.loops.get(id).is_some_and(|l| l.during_pause);
+     }
+     for (id, stage) in &mut file.more.stages {
+         let before = old.more.stages.get(id).cloned().unwrap_or_default();
