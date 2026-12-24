@@ -534,8 +534,10 @@ is not in the book: the service reads its family from the file first
 blocked with `OPENED_AGAIN` so that no factory starts it. The file is never
 rewritten: what is in the book counts, else the newest line. So a crash between
 the two files or a second request loses and doubles nothing. (One that you open
-again and then delete is still in the file, as it was when it left.) Then the archive once a day, and for steps in review the state of their pull requests, at most five
-a minute, one batch at a time. One pass over the book is one change: one copy
+again and then delete is still in the file, as it was when it left.) Then the archive once a day, and for steps in review the state of their pull requests, at most ten
+a minute, one batch at a time: each one every five minutes, and at once when a step
+that names it changes or a step that needs such a step ends. Only one that was closed without a
+merge, or that its host does not have, waits longer. One pass over the book is one change: one copy
 of the book and one write, however many todos it closes.
 
 **Digests.** A group passive run's `group-context.md` gains `# Todos` (the
