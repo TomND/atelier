@@ -97,6 +97,80 @@ mod tests {
     use super::*;
     use crate::works::testing::Temp;
 
+    fn start_answer(temp: &Temp, choice: u8) -> LastLook {
+        trust(temp).0.change(None, |kept| *kept = Some(Approval::default())).unwrap();
+        let key = "ask:start:PNT-001:1-a";
+        let rev = Store::<Asks>::open(temp.join("asks.json")).0.change(None, |asks| {
+            let new = NewAsk { kind: AskKind::Approve, title: "Start this?".into(), todo: "PNT-001".into(), key: key.into(), choices: vec!["Not now".into(), "Start it".into()], ..NewAsk::default() };
+            let id = asks.add(new, &Actor::bot(KEEPER), &Clock { wall_ms: 1, ..Clock::default() }).unwrap();
+            let rev = asks.get(&id).unwrap().rev;
+            asks.answer(&id, rev, Some(choice), "", &Actor::human(), 2).unwrap();
+            rev
+        }).unwrap().unwrap();
+        LastLook { todo: "PNT-001".into(), yes: Some(format!("{key}@{rev}")), ..LastLook::default() }
+    }
+
+    #[test]
+    fn the_right_revision_with_a_negative_answer_is_not_permission() {
+        let temp = Temp::new("last-no");
+        let last = start_answer(&temp, 0);
+        assert!(stands(&temp, &last, 3).is_err());
+    }
+
+    #[test]
+    fn an_unverifiable_question_does_not_prove_a_yes() {
+        let temp = Temp::new("last-missing");
+        let mut last = start_answer(&temp, 1);
+        stands(&temp, &last, 3).unwrap();
+        let mut accepted = Vec::new();
+        for word in ["ask:start:PNT-002:1-a@1", "broken", ""] {
+            last.yes = Some(word.into());
+            if stands(&temp, &last, 3).is_ok() {
+                accepted.push(word);
+            }
+        }
+        assert!(accepted.is_empty(), "accepted {accepted:?}");
+    }
+
+    #[test]
+    fn a_yes_taken_back_between_claim_and_worker_launch_holds_immediately() {
+        let temp = Temp::new("last-reopen");
+        let last = start_answer(&temp, 1);
+        let looked = Looked::now(3);
+        stands(&temp, &last, 3).unwrap();
+        Store::<Asks>::open(temp.join("asks.json")).0.change(None, |asks| {
+            let id = asks.keepers("ask:start:PNT-001:1-a").unwrap().id.clone();
+            asks.reopen(&id, &Actor::human()).unwrap();
+        }).unwrap();
+        assert!(stands(&temp, &last, 4).is_err());
+        assert!(looked.again(&temp, &last, 4).is_err());
+    }
+
+    #[test]
+    fn a_real_yes_without_a_saved_run_must_not_reach_the_program() {
+        use crate::works::spawn;
+        let temp = Temp::new("last-orphan");
+        let last = start_answer(&temp, 1);
+        stands(&temp, &last, 3).unwrap();
+        let dir = temp.join("runs").join("r1");
+        // A missing executable makes an attempted launch observable without running a worker.
+        let spec = spawn::RunSpec { id: "r1".into(), program: temp.join("nothing").display().to_string(), last: Some(last), ..spawn::RunSpec::default() };
+        spawn::prepare(&dir, &spec, "").unwrap();
+        // The runner sets up process containment, so give it its own process.
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["works::last::tests::orphan_runner", "--ignored", "--exact"]).env("TEST_ORPHAN_RUN", &dir).status().unwrap();
+        assert!(status.success());
+        assert!(matches!(spawn::look(&dir), canvas_model::works::keeper::state::RunFact::Void), "{:?}", spawn::look(&dir));
+    }
+
+    #[test]
+    #[ignore]
+    fn orphan_runner() {
+        if let Some(dir) = canvas_common::env::var_os("TEST_ORPHAN_RUN") {
+            assert_eq!(crate::works::runner::run(Path::new(&dir), false), 0);
+        }
+    }
+
     #[test]
     fn what_ended_or_changed_before_the_start_stops_it() {
         let temp = Temp::new("last-look");
