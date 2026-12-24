@@ -791,6 +791,9 @@ opens. The Keeper compares successive verdict timestamps for equality: the
 book is current even when the clock goes back. A cancellation supersedes a
 pending completion, and an edited step needs a fresh acceptance. Until a runner
 claims work, a pause, hold or invalid merge check prevents a retry.
+`ItemRec.yes_request` is optional in saved state. Without the request id and
+text hash from the question, a yes covers only the step. Manual merge effects
+carry a fingerprint in the key so a replacement pull request cancels a retry.
 
 A factory is named by `works::key(canvas, group)`: a stable text, safe as a
 folder name. A canvas keeps its factories while another canvas is open in the

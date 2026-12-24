@@ -269,7 +269,9 @@ impl TodoBook {
         let comment = comment.unwrap_or_default();
         let text = if comment.is_empty() { format!("verdict: {word}") } else { format!("verdict: {word}: {comment}") };
         record(&mut self.todos[i], actor, now, if comment.is_empty() { LogKind::History } else { LogKind::Note }, text);
-        self.todos[i].verdict = Some(Verdict { kind, comment: comment.clone(), by: actor.clone(), ms: now });
+        // The Keeper and the window distinguish consecutive verdicts by this stamp.
+        let ms = self.todos[i].verdict.as_ref().map_or(now, |old| now.max(old.ms.saturating_add(1)));
+        self.todos[i].verdict = Some(Verdict { kind, comment: comment.clone(), by: actor.clone(), ms });
         let round = self.todos[i].round.clone().unwrap_or_default();
         out.events.push(self.event("todo.verdict", i, actor, json!({ "verdict": kind, "comment": comment, "round": round })));
     }

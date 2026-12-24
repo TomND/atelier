@@ -268,7 +268,7 @@ impl<'a> Core<'a> {
     }
 
     /// What of an item a refusal can depend on.
-    fn as_it_is(&self, id: &str) -> String {
+    pub(super) fn as_it_is(&self, id: &str) -> String {
         let rec = self.s.items.get(id);
         self.item(id).map(|i| format!("{:?}", (&i.text_hash, i.in_review, &i.needs, &i.thing, &i.forge, &i.links, i.verdict.as_ref().map(|v| v.ms), rec.and_then(|r| r.maker_run.as_ref())))).unwrap_or_default()
     }
@@ -338,6 +338,9 @@ impl<'a> Core<'a> {
         let gone: Vec<String> = self.s.items.keys().filter(|id| !open.contains(id.as_str())).cloned().collect();
         for id in gone {
             if let Some(mut rec) = self.s.items.remove(&id) {
+                if let Some(key) = rec.finished.as_ref().filter(|key| key.contains(":hand:")) {
+                    self.s.outbox.retain(|e| &e.key != key);
+                }
                 // Another one closed it before a person judged what it did.
                 if rec.seen.changed_rules && rec.finished_lane != Some(crate::works::Lane::Do) && !facts.judged.iter().any(|i| i.id == id) {
                     let files = if rec.seen.rule_files.is_empty() { "a file".into() } else { rec.seen.rule_files.join(", ") };
@@ -357,6 +360,17 @@ impl<'a> Core<'a> {
             planner::add(&mut self.s.planner, PlanWhy::Result(id));
         }
         for item in &facts.items {
+            // A refused or delayed manual merge is evidence only for the same
+            // work. Let by_hand evaluate the current forge answer from scratch.
+            if let Some(key) = self.s.items.get(&item.id).and_then(|r| r.finished.as_ref())
+                && let Some((_, mark)) = key.rsplit_once(":hand:")
+                && self.s.waits_for(key) && mark != super::sha(&self.as_it_is(&item.id))
+            {
+                self.s.outbox.retain(|e| e.key != *key);
+                if let Some(rec) = self.s.items.get_mut(&item.id) {
+                    (rec.finished, rec.finished_lane) = (None, None);
+                }
+            }
             let new = !self.s.items.contains_key(&item.id);
             let planned = if new && !item.made_by.is_empty() { self.s.steps.remove(&item.made_by) } else { None };
             let closed = if new { self.s.closed.remove(&item.id) } else { None };
@@ -1116,6 +1130,8 @@ impl<'a> Core<'a> {
             } else if wait.for_a_place() {
                 rec.queued_ms.get_or_insert(self.c.wall_ms);
             }
+            // A rollback cannot postpone a long-wait alert until the old date.
+            rec.queued_ms = rec.queued_ms.map(|at| at.min(self.c.wall_ms));
             let theirs = matches!(wait, Waits::Running | Waits::Hold(_) | Waits::Aside(_) | Waits::NeedsAnswer | Waits::Verdict | Waits::Book | Waits::Merge | Waits::Nobody | Waits::Time(_));
             let long = !theirs && !halted && rec.queued_ms.is_some_and(|q| self.c.wall_ms.saturating_sub(q) >= limit);
             super::queue::tell_long_wait(rec, self.c.wall_ms, limit);
@@ -1243,6 +1259,9 @@ impl<'a> Core<'a> {
                 }
             }
             let item = self.item(of);
+            if let Some(request) = item.and_then(|i| self.only_step(i)) {
+                new.about = super::ends::request_mark(request);
+            }
             yes = yes_for(&rec.hint, item.map(|i| i.text_hash.as_str()).unwrap_or_default());
             thing = item.map(|i| &i.thing).filter(|t| t.known()).unwrap_or(&rec.thing).clone();
         }
@@ -1262,7 +1281,7 @@ impl<'a> Core<'a> {
         }
         // An older state counts from an earlier number, also when the clock went
         // back: the key of another question is never the same.
-        let what = serde_json::json!([new.title, new.reason, new.choices, yes, thing]).to_string();
+        let what = serde_json::json!([new.title, new.reason, new.choices, yes, thing, new.about]).to_string();
         let key = format!("ask:{word}:{of}:{}-{}", self.s.seq, &super::sha(&what)[..12]);
         new.key = key.clone();
         self.s.asked.insert(key.clone(), AskedRec { new: new.clone(), why, of: of.to_owned(), active_ms: self.now, yes_for: yes, thing });
