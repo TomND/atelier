@@ -8,6 +8,7 @@ mod fake_copilot;
 mod fake_gh;
 mod fake_issues;
 mod fake_part;
+mod fake_yard;
 mod fake_worker;
 mod golden;
 mod gui_bench;

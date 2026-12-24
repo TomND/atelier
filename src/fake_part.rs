@@ -11,8 +11,17 @@ use anyhow::{Context, Result, ensure};
 use canvas_model::works::{ENV_LOOP, ENV_STEP, ENV_WORKS};
 use serde_json::{Value, json};
 
-/// `log`: a folder outside the factory.
+/// `log`: a folder outside the factory. It also gets what went wrong here, so
+/// that a test can tell a fault of the stand-in from one of the service.
 pub fn play(log: &Path) -> Result<()> {
+    let end = part(log);
+    if let Err(error) = &end {
+        append(&log.join("errors.log"), &format!("{} {}: {error:#}", std::env::var(ENV_WORKS).unwrap_or_default(), std::env::var(ENV_STEP).unwrap_or_default()))?;
+    }
+    end
+}
+
+fn part(log: &Path) -> Result<()> {
     let dir = crate::fake_worker::run_dir()?;
     let read = |name: &str| std::fs::read_to_string(dir.join(name)).with_context(|| format!("{name} of the run"));
     let (run, prompt): (Value, String) = (serde_json::from_str(&read("run.json")?)?, read("prompt.md")?);
@@ -21,7 +30,7 @@ pub fn play(log: &Path) -> Result<()> {
     let (factory, role) = (env(ENV_WORKS), run["role"].as_str().unwrap_or_default().to_owned());
     // Asked once more for what its report did not say: the work is done already.
     let words = role == "maker" && prompt.contains("Do not work on it again");
-    let line = json!({ "words": words, "factory": factory, "run": run["id"], "dir": dir, "role": role, "stage": run["stage"], "item": env(ENV_STEP), "title": task["title"].as_str().unwrap_or_default(), "loop": env(ENV_LOOP), "pid": std::process::id() });
+    let line = json!({ "words": words, "factory": factory, "run": run["id"], "dir": dir, "role": role, "stage": run["stage"], "spends": run["spends"], "item": env(ENV_STEP), "title": task["title"].as_str().unwrap_or_default(), "loop": env(ENV_LOOP), "pid": std::process::id() });
     append(&log.join("starts.jsonl"), &line.to_string())?;
     let known = log.join(format!("known-{factory}"));
     if let ("maker", Some(parent)) = (role.as_str(), task["parent"].as_str()) {
@@ -34,14 +43,17 @@ pub fn play(log: &Path) -> Result<()> {
     }
     let report = match role.as_str() {
         "planner" if prompt.contains("## The questions") => answer(&prompt)?,
-        "planner" => plan(&known, task["text"].as_str().unwrap_or_default(), prompt.contains("`merge`"))?,
+        "planner" => plan(&known, task["text"].as_str().unwrap_or_default(), prompt.contains("`merge`"), prompt.contains("`trunk`"))?,
+        "checker" if !crate::fake_yard::check(task["title"].as_str().unwrap_or_default(), times(log, "checker", &env(ENV_STEP))?) => json!({ "result": "done", "verdict": false, "line": "The second wall is not painted." }),
         "checker" => json!({ "result": "done", "verdict": true, "line": "It does what the step asks.", "proof": [{ "kind": "test", "target": "the stand-in looked at it" }], "hint": { "undo": true } }),
         "loop" if prompt.contains("requests.md") => next_request()?,
         "loop" if prompt.contains("report publish") => digest()?,
         "loop" => json!({ "result": "nothing", "line": "Nothing new." }),
         "maker" => {
-            let mut report = make(&env(ENV_STEP), &task, words, if prompt.contains("the lane `do`") { "do" } else { "show" }, times(log, &env(ENV_STEP))?)?;
-            if log.join("forget").exists() {
+            let elsewhere = crate::fake_yard::make(&env(ENV_STEP), &task, times(log, "maker", &env(ENV_STEP))?, words)?;
+            let here = elsewhere.is_none();
+            let mut report = if let Some(report) = elsewhere { report } else { make(&env(ENV_STEP), &task, words, if prompt.contains("the lane `do`") { "do" } else { "show" }, times(log, "maker", &env(ENV_STEP))?)? };
+            if here && log.join("forget").exists() {
                 forget(&mut report, &env(ENV_STEP), words);
             }
             report
@@ -52,10 +64,37 @@ pub fn play(log: &Path) -> Result<()> {
     append(&log.join("finished"), &format!("{factory} {}", run["id"].as_str().unwrap_or_default()))
 }
 
+/// A program that looks each minute, and mostly finds nothing: then it leaves
+/// no report. Of 100 runs one finds a step, one reports only a number (that is
+/// quiet too), and two fail. The log has a line for each.
+pub fn look(log: &Path) -> Result<()> {
+    let dir = crate::fake_worker::run_dir()?;
+    let run = dir.file_name().context("no run")?.to_string_lossy().into_owned();
+    let number: u64 = run[1..].parse()?;
+    if number % 100 == 10 {
+        std::fs::write(dir.join("report.json"), json!({ "result": "found", "line": "7 files.", "number": 7 }).to_string())?;
+    }
+    let word = match number % 100 {
+        50 => "found",
+        25 | 75 => "failed",
+        _ => "quiet",
+    };
+    append(&log.join("looks"), &format!("{} {run} {word}", std::env::var(ENV_WORKS).unwrap_or_default()))?;
+    match word {
+        "found" => {
+            let title = format!("A small thing, number {number}");
+            std::fs::write(dir.join("report.json"), json!({ "result": "found", "line": title, "steps": [{ "title": title, "text": title, "kind": "work" }] }).to_string())?;
+        }
+        "failed" => anyhow::bail!("nobody can look now"),
+        _ => println!("nothing"),
+    }
+    Ok(())
+}
+
 /// The starts of a step so far, with this one.
-fn times(log: &Path, step: &str) -> Result<usize> {
+fn times(log: &Path, role: &str, step: &str) -> Result<usize> {
     let starts = std::fs::read_to_string(log.join("starts.jsonl"))?;
-    Ok(starts.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).filter(|start| start["item"] == step && start["role"] == "maker" && start["words"] == false).count())
+    Ok(starts.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).filter(|start| start["item"] == step && start["role"] == role && start["words"] == false).count())
 }
 
 /// Some workers forget to say what shows their work, or if it is easy to undo:
@@ -91,23 +130,34 @@ fn append(file: &Path, line: &str) -> Result<()> {
 /// room (12 steps); with `merge` a second
 /// one that waits for it and needs a yes. `known` has each parent that a step was done for: a
 /// plan can be lost with the state, so it is not in there.
-fn plan(known: &Path, text: &str, merge: bool) -> Result<Value> {
+fn plan(known: &Path, text: &str, merge: bool, trunk: bool) -> Result<Value> {
     let planned = std::fs::read_to_string(known).unwrap_or_default();
     let mut steps: Vec<Value> = Vec::new();
     for open in text.lines().filter_map(|line| serde_json::from_str::<Value>(line.strip_prefix("- ")?).ok()) {
         let (Some(id), Some(level)) = (open["id"].as_str(), open["level"].as_str()) else { continue };
-        if !matches!(level, "goal" | "request") || open["in_review"] == true || open["open_steps"].as_u64().unwrap_or_default() > 0 || planned.lines().any(|line| line == id) || steps.len() + 1 + usize::from(merge) > 12 {
+        if !matches!(level, "goal" | "request") || open["in_review"] == true || open["open_steps"].as_u64().unwrap_or_default() > 0 || planned.lines().any(|line| line == id) {
             continue;
         }
         let title = open["title"].as_str().unwrap_or_default();
         // The only step of a request is judged with it, one of two steps is not.
         let parts = if title.ends_with("in two parts") { vec![format!("{title}: one"), format!("{title}: two")] } else { vec![title.to_owned()] };
+        // All steps of a request or none: the service leaves out what is too much.
+        if steps.len() + parts.len() + usize::from(merge) > 12 {
+            continue;
+        }
+        let first = steps.len() + 1;
         for part in parts {
-            steps.push(json!({ "title": part, "text": format!("Do it: {title}"), "parent": id, "kind": kind_of(title) }));
+            // With pull requests the second part goes on from the first one.
+            let needs = if trunk && steps.len() >= first { vec![format!("#{first}")] } else { Vec::new() };
+            steps.push(json!({ "title": part, "text": format!("Do it: {title}"), "parent": id, "kind": kind_of(title), "needs": needs }));
         }
         if merge {
-            let last = format!("#{}", steps.len());
-            steps.push(json!({ "title": format!("Merge: {title}"), "text": "Merge it.", "parent": id, "kind": "merge", "needs": [last], "hint": { "publishes": true } }));
+            let needs: Vec<String> = (if trunk { first } else { steps.len() }..=steps.len()).map(|n| format!("#{n}")).collect();
+            let mut hint = json!({ "publishes": true });
+            if trunk {
+                hint["action"] = json!({ "kind": "merge_after", "target": "trunk", "check": "build" });
+            }
+            steps.push(json!({ "title": format!("Merge: {title}"), "text": "Merge it.", "parent": id, "kind": "merge", "needs": needs, "hint": hint }));
         }
     }
     Ok(json!({ "result": "done", "line": format!("{} steps", steps.len()), "steps": steps }))
@@ -128,6 +178,7 @@ fn make(step: &str, task: &Value, words: bool, lane: &str, times: usize) -> Resu
     if title.starts_with("Not now: ") && !words && times <= 4 {
         return Ok(json!({ "result": "deferred", "line": "The paint is not dry." }));
     }
+    ensure!(words || times > 1 || !title.starts_with("Breaks: "), "it does not work the first time");
     if title.starts_with("Again and again: ") && !words && times == 1 {
         for _ in 0..800 {
             println!("I look at the same file once more");
