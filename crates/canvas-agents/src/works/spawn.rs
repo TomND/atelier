@@ -256,7 +256,7 @@ pub(super) fn claim(dir: &Path, claim: &Claim) -> io::Result<bool> {
 }
 
 /// Creates `path`, whole, when it is not there yet.
-fn link_new(path: &Path, claim: &Claim) -> io::Result<bool> {
+pub(super) fn link_new(path: &Path, claim: &Claim) -> io::Result<bool> {
     let temp = temp_name(path);
     let linked = canvas_sys::fs::create_private(&temp).and_then(|mut file| {
         file.write_all(&serde_json::to_vec(claim)?)?;

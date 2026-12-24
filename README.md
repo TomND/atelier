@@ -1570,9 +1570,11 @@ stop` it does not.
   the whole folder of the factory goes back to an earlier time. A yes is for the text
   of the step and the pull request with its commit that the question was about:
   when one of them changes, or is known only later, there is a new question.
-  Right before the program starts, its runner looks again if the yes, the
-  approval and the text still stand and no stop is there; a look that is older
-  than a minute is repeated. While nobody can read the pull request that a yes or an
+  Right before the program starts, its runner reads the saved decision again.
+  A step that acts outside needs a matching entry in the list of starts and
+  the current answer or logged use of a standing approval. Each command and
+  the final check also need the live claim and a fresh look at the controls.
+  While nobody can read the pull request that a yes or an
   approval is for, the step waits and says so; after 60 minutes there is one alert for
   all these steps, "GitHub cannot be read since …". When somebody merged it by hand into
   the branch that the step names, the step is done, without a question. When somebody

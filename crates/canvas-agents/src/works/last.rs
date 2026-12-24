@@ -11,9 +11,13 @@ use std::path::Path;
 use canvas_model::todos::TodoBook;
 use canvas_model::works::keeper::asks::{Asks, meant};
 use canvas_model::works::keeper::always::ALWAYS;
-use canvas_model::works::keeper::state::{KeeperState, STATE_VERSION};
+use canvas_model::works::keeper::lanes::{is_act, yes_for};
+use canvas_model::works::keeper::state::{Engine, KeeperState, Role, STATE_VERSION};
+use canvas_model::works::keeper::queue::WorkItem;
 use serde::{Deserialize, Serialize};
 
+use super::engine::{Starts, Whose};
+use super::spawn::{self, Claim, RunSpec};
 use super::world::{Store, trust};
 
 /// What the decision to start stood on.
@@ -35,15 +39,81 @@ pub struct LastLook {
 
 /// The runner needs the current decision, never the fallback copy. A question
 /// alone does not assign its answer to this run.
-pub(super) fn permitted(dir: &Path, spec: &super::spawn::RunSpec) -> Result<(), String> {
-    let Some(last) = &spec.last else { return Ok(()) };
+pub(super) fn permitted(dir: &Path, spec: &RunSpec) -> Result<(), String> {
     let factory = dir.ancestors().nth(2).ok_or("no factory folder")?;
+    if super::runner::stop_files(dir).iter().any(|p| super::is_there(p)) || super::is_there(&factory.join("stopped-now")) {
+        return Err("the factory stopped".into());
+    }
+    // Standalone programs (including helpers) have no step or stage.
+    if spec.role == Role::Maker && spec.item.is_none() && spec.stage.is_empty() && spec.spends.is_empty() && spec.last.is_none() {
+        return Ok(());
+    }
+    if dir.file_name().and_then(|s| s.to_str()) != Some(&spec.id) {
+        return Err("the claim belongs to a different run".into());
+    }
     let state: KeeperState = super::store::exact(&factory.join("state.json"), STATE_VERSION).ok_or("no saved decision")?;
     let run = state.runs.get(&spec.id).ok_or("no decision for this run")?;
-    if !run.active() || run.kill.is_some() || run.item.as_ref() != Some(&last.todo) || run.item != spec.item || run.stage != spec.stage || run.role != spec.role || run.spends != spec.spends || run.standing != last.standing {
+    if !run.active() || run.kill.is_some() || run.item != spec.item || run.stage != spec.stage || run.role != spec.role || run.spends != spec.spends {
         return Err("the saved run is different".into());
     }
+    if state.emergency || matches!(state.engine, Engine::Stopped { .. } | Engine::HandedOver { .. }) {
+        return Err("the engine stopped".into());
+    }
+    if matches!(state.engine, Engine::Paused { .. }) && run.role != Role::Planner {
+        let allowed = run.role == Role::Loop && spec.plain_loop && run.loop_id.as_ref().is_some_and(|id| {
+            trust(factory).0.get().ok().flatten().and_then(|a| a.file.more.loops.get(id).map(|l| l.during_pause)) == Some(true)
+        });
+        if !allowed { return Err("the factory paused".into()); }
+    }
+    let Some(id) = &spec.item else {
+        return if spec.spends.is_empty() && spec.last.is_none() && !matches!(run.role, Role::Maker | Role::Checker) { Ok(()) } else { Err("no step for this run".into()) };
+    };
+    let item = state.items.get(id).ok_or("the step is gone")?;
+    if item.hold.is_some() || item.aside.is_some() || item.finished.is_some() || item.stage != run.stage || run.yes.is_some() && run.yes != item.yes {
+        return Err("the step is no longer ready".into());
+    }
+    if run.spends.is_empty() {
+        if spec.last.is_some() || run.standing.is_some() || run.role == Role::Maker && run.yes.as_deref().is_some_and(is_act) {
+            return Err("the run has no recorded spend".into());
+        }
+        return Ok(());
+    }
+    let last = spec.last.as_ref().ok_or("no last look for this start")?;
+    if &last.todo != id || run.standing != last.standing || run.on != item.thing {
+        return Err("the target or permission changed".into());
+    }
+    let (starts, older) = Store::<Starts>::open(factory.join("starts.json"));
+    if let Some(why) = older { return Err(why); }
+    let whose = Whose { role: spec.role, item: spec.item.clone(), stage: spec.stage.clone(), spends: spec.spends.clone() };
+    let back = starts.get()?.back(&spec.id, &whose).ok_or("no saved spend for this run")?;
+    if back.run.on != run.on || back.run.yes != run.yes || back.run.standing != run.standing || back.item.tries != item.tries || back.item.hint != item.hint {
+        return Err("the saved spend is for another try".into());
+    }
+    let task: WorkItem = spawn::read(&dir.join(spawn::TASK)).map_err(|e| e.to_string())?.ok_or("no task")?;
+    if task.id != *id || task.text_hash != last.text || task.thing.pulls != run.on.pulls || task.thing.target != run.on.target {
+        return Err("the prepared step changed".into());
+    }
+    if let Some(by) = &last.standing {
+        let approval = trust(factory).0.get()?.ok_or("no approval")?;
+        if spec.spends != format!("standing|{}", spec.id) || last.yes.is_some() || !approval.standing.iter().any(|s| {
+            s.id == *by && Some(&s.action) == item.hint.action.as_ref() && s.unsaid().is_none() && (s.only.is_empty() || s.only.contains(&run.stage))
+                && s.used.iter().any(|u| u.run == spec.id && u.item == *id && u.outcome.is_none())
+        }) { return Err("no standing approval use for this step and run".into()); }
+    } else if last.yes.as_ref() != Some(&item.yes_id) || run.yes != Some(yes_for(&item.hint, &last.text)) || spec.spends != format!("{id}|{}|{}", item.yes_id, item.yes_free)
+        || item.yes_thing.pulls != run.on.pulls || item.yes_thing.target != run.on.target {
+        return Err("the yes is for another start".into());
+    }
     stands(factory, last, super::now_ms())
+}
+
+/// A worker, a command in its list and the check after it all need the same
+/// live claim. The record is written exclusively before the first launch.
+pub(super) fn launch(dir: &Path, spec: &RunSpec, own: &Claim) -> Result<(), String> {
+    permitted(dir, spec)?;
+    if !matches!(spawn::holds(dir, own), Ok(spawn::Hold::Mine)) || !matches!(spawn::read::<Claim>(&spawn::record_path(dir)), Ok(Some(record)) if record == *own) {
+        return Err("the runner lost its claim".into());
+    }
+    Ok(())
 }
 
 /// Whether all of it is as it was. `factory`: `<home>/works/<key>`.
