@@ -119,12 +119,14 @@ impl Yard {
 
     /// The person merges a pull request at the forge, not in Atelier.
     fn by_hand(&self, pull: &Value) {
+        // As in fake_yard::make: only one writer to trunk at a time.
+        let lock = std::fs::File::options().create(true).truncate(false).write(true).open(self.pulls.join("trunk.lock")).unwrap();
+        lock.lock().unwrap();
         let (head, title) = (pull["head"].as_str().unwrap(), pull["title"].as_str().unwrap());
         let tree = self.far.join("Person");
         if !tree.exists() {
             git(&self.far, &["clone", "-q", &self.store.to_string_lossy(), "Person"]);
         }
-        // A worker can merge in the same moment.
         for _ in 0..5 {
             git(&tree, &["fetch", "-q", "origin"]);
             git(&tree, &["reset", "-q", "--hard", "origin/trunk"]);

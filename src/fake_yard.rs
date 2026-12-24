@@ -71,6 +71,13 @@ pub fn make(step: &str, task: &Value, times: usize, words: bool) -> Result<Optio
     let Ok(text) = std::fs::read_to_string("place.json") else { return Ok(None) };
     ensure!(!Path::new(".git").exists(), "the group's folder has git");
     let place: Place = serde_json::from_str(&text)?;
+    // The person uses a different clone. Keep the target branch stable from
+    // the initial fetch through the push, also for a stacked merge.
+    let _trunk = if task["kind"] == "merge" {
+        let file = std::fs::File::options().create(true).truncate(false).write(true).open(place.pulls.join("trunk.lock"))?;
+        file.lock()?;
+        Some(file)
+    } else { None };
     sync(&place, &place.repository, &["fetch", "-q", "store"])?;
     if task["kind"] == "merge" { merge(&place, task) } else { build(&place, step, task, times, words) }.map(Some)
 }
