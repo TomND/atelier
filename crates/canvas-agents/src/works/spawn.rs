@@ -235,7 +235,7 @@ pub fn prepare(dir: &Path, spec: &RunSpec, prompt: &str) -> io::Result<()> {
     super::make_dir(dir)?;
     canvas_sys::fs::write_private(&dir.join(PROMPT), prompt.as_bytes())?;
     super::fault::at("prompt-saved");
-    canvas_sys::fs::write_private(&dir.join(RUN), &serde_json::to_vec_pretty(&RunSpec { v: VERSION, ..spec.clone() })?)?;
+    canvas_sys::fs::write_private(&dir.join(RUN), &serde_json::to_vec(&RunSpec { v: VERSION, ..spec.clone() })?)?;
     super::store::sync_dir(&dir.join(RUN));
     super::fault::at("spec-saved");
     Ok(())
@@ -243,7 +243,7 @@ pub fn prepare(dir: &Path, spec: &RunSpec, prompt: &str) -> io::Result<()> {
 
 /// Writes the item of a run as data for programs.
 pub fn write_task<T: Serialize>(dir: &Path, item: &T) -> io::Result<()> {
-    canvas_sys::fs::write_private(&dir.join(TASK), &serde_json::to_vec_pretty(item)?)?;
+    canvas_sys::fs::write_private(&dir.join(TASK), &serde_json::to_vec(item)?)?;
     super::fault::at("task-saved");
     Ok(())
 }

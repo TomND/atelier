@@ -50,8 +50,8 @@ const LOOKS: &str = "looks";
 
 /// A look that is younger can be of a run that `active` does not have yet.
 const LOOK_STAYS: Duration = Duration::from_secs(10 * 60);
-/// A look of this size is worth no work.
-const THIN_LOOK: u64 = 64 << 10;
+/// Skip small inventories and the rule-only copies left by a previous pass.
+const THIN_LOOK: u64 = 2 << 10;
 /// Keys of effects that a store remembers.
 const MAX_APPLIED: usize = 500;
 /// The largest named file that is hashed.
@@ -1684,13 +1684,20 @@ pub(super) fn drop_looks(factory: &Path, active: &BTreeSet<String>) {
 /// large folder without git they are megabytes for each run. A run that worked at
 /// the same time can still need the rest until the next cleaning.
 pub(super) fn thin_looks(factory: &Path, active: &BTreeSet<String>) {
+    // The age guard protects runs that began after the active list was read.
+    // Both durable copies can prove the end earlier. Only the rules are still
+    // needed by overlapping runs; keep them until ordinary cleanup.
+    let states = super::retention::copies(factory);
     for look in spawn::entries(&factory.join(LOOKS)).unwrap_or_default() {
-        let old = std::fs::metadata(&look).is_ok_and(|meta| meta.len() > THIN_LOOK && meta.modified().is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LOOK_STAYS)));
-        if old
-            && look.file_name().is_some_and(|name| !active.contains(name.to_string_lossy().split('.').next().unwrap_or_default()))
+        let Some(id) = look.file_name().and_then(|name| name.to_str()).and_then(|name| name.split('.').next()) else { continue };
+        let Ok(meta) = std::fs::symlink_metadata(&look) else { continue };
+        if active.contains(id) || !meta.is_file() || !super::retention::plain(&meta) || meta.len() <= THIN_LOOK { continue; }
+        let old = meta.modified().is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LOOK_STAYS));
+        let ended = || states.as_ref().is_some_and(|both| id.strip_prefix('r').and_then(|n| n.parse().ok()).is_some_and(|n| super::retention::ended(both, id, n)));
+        if (old || ended())
             && let Some(shot) = shot(&look)
             && let Ok(text) = serde_json::to_vec(&Ok::<_, String>(shot.thin()))
-            && (text.len() as u64) < THIN_LOOK
+            && (text.len() as u64) < meta.len()
         {
             let _ = canvas_sys::fs::write_private(&look, &text);
         }
@@ -1766,7 +1773,7 @@ mod tests {
         }
         let whole = changes::look(&folder, &["GOALS.md".into()], None).unwrap();
         let text = serde_json::to_vec(&Ok::<_, String>(&whole)).unwrap();
-        assert!(text.len() as u64 > THIN_LOOK, "{}", text.len());
+        assert!(text.len() > 64 << 10, "{}", text.len());
         let file = |id: &str| look_file(&temp.join("runs").join(id));
         std::fs::create_dir_all(file("r1").parent().unwrap()).unwrap();
         let old = [file("r1"), after_file(&temp.join("runs").join("r1")), file("r2")];
@@ -1784,6 +1791,18 @@ mod tests {
         }
         assert!(shot(&file("r2")).unwrap() == whole, "it works");
         assert!(shot(&file("r3")).unwrap() == whole, "it can be of a run that began after the state was read");
+        std::fs::create_dir_all(temp.join("runs")).unwrap();
+        let mut state = KeeperState { version: STATE_VERSION, next_run: 4, ..Default::default() };
+        state.runs.insert("r3".into(), RunRec::default());
+        let save = |s: &KeeperState| store::save(&temp.join("state.json"), s).unwrap();
+        save(&state);
+        state.runs.get_mut("r3").unwrap().phase = Phase::Ended(Outcome::Good);
+        save(&state);
+        thin_looks(&temp, &BTreeSet::new());
+        assert_eq!(shot(&file("r3")).unwrap(), whole, "the fallback still needs the inventory");
+        save(&state);
+        thin_looks(&temp, &BTreeSet::new());
+        assert_eq!(shot(&file("r3")).unwrap(), whole.thin());
     }
 
     /// GOALS.md changes in a shared folder while the runs r1 and r2 work.
