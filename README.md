@@ -117,9 +117,15 @@ PC to the same canvas and live terminals.
 
 ## Quick start
 
+### What's new in 0.4.0
+
+- [Factories](#factories) let a group plan, run and review work while the window is closed. Open **Factory** (`Ctrl+4`) to see progress and answer questions. A yes to start a step can start it only once.
+- [Tasks](#todos) shows who is working on each step. Try the [example factories](examples/factories) in an empty folder.
+- Before a new build writes to your stores, it saves a copy for [going back to an older version](docs/DEVELOPMENT.md#back-to-an-older-version).
+
 ### Download the Windows preview
 
-Get the ZIP from [Releases](https://github.com/TomND/atelier/releases)
+Get `atelier-<version>-<commit>-windows-x64.zip` from [Releases](https://github.com/TomND/atelier/releases)
 and extract it. Keep **`atelier.exe` and `atelier-gui.exe` together**.
 No Rust or Zig installation is needed to run the prebuilt programs.
 
@@ -165,11 +171,11 @@ builds four packages per architecture (the `linux-packages-x86_64` and
 
 ```sh
 sudo apt install ./atelier_<version>_amd64.deb     # Debian, Ubuntu (arm64 alike)
-sudo dnf install ./atelier-<version>.x86_64.rpm     # Fedora and relatives
+sudo dnf install ./atelier-<version>-1.x86_64.rpm   # Fedora and relatives
 chmod +x Atelier-<version>-x86_64.AppImage          # any distribution, nothing installed:
 ./Atelier-<version>-x86_64.AppImage --demo          #   the GUI; `… cli ARGS` runs the CLI
 tar -xzf atelier-<version>-linux-x86_64.tar.gz      # or the tarball, into ~/.local
-./atelier-<version>/install.sh                      #   (PREFIX=… elsewhere; --uninstall)
+./atelier-<version>-linux-x86_64/install.sh         #   (PREFIX=… elsewhere; --uninstall)
 atelier --gui --demo                                # or Atelier in the app menu
 ```
 
@@ -195,8 +201,8 @@ packaging/linux/build.sh --arch x86_64 --bin target/release --out dist   # optio
 
 Atelier runs on macOS 13 Ventura or newer, on Apple silicon and Intel
 (one universal app). CI builds `Atelier-<version>-macos-universal.dmg`
-(the `macos-package` artifact of a CI run): open it and drag **Copilot
-Canvas** to Applications. The app carries the command line too:
+(the `macos-package` artifact of a CI run): open it and drag **Atelier**
+to Applications. The app carries the command line too:
 
 ```sh
 "/Applications/Atelier.app/Contents/MacOS/atelier" --gui --demo

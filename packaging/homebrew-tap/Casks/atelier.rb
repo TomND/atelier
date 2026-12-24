@@ -6,7 +6,7 @@
 # and into the owner's tap repository; until the first release it checks
 # nothing.
 cask "atelier" do
-  version "0.3.0"
+  version "0.4.0"
   sha256 :no_check
 
   url "https://github.com/TomND/atelier/releases/download/v#{version}/Atelier-#{version}-macos-universal.dmg"
