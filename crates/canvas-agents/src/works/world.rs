@@ -1101,7 +1101,7 @@ impl World {
                 let done = args::small_program(&folder, &dir, &spec.run.program).and_then(|program| {
                     spec.run.program = program;
                     let text = clean.as_ref().map_or_else(|_| NO_TEXT.to_owned(), |clean| clean.text(&text));
-                    outward::alert(&spec, &folder, &name, kind, &text)?;
+                    outward::alert(&dir, &spec, &folder, &name, kind, &text)?;
                     clean.map(drop)
                 });
                 let mut slow = lock(&slow);
@@ -1583,7 +1583,7 @@ fn measured(file: &EngineFile, folder: &Path, dir: &Path, active: &[PathBuf], me
     new.machine.disk_free_bytes = disk.map(reading);
     let run = |program: &Program| {
         let limit = if program.limit_ms == 0 { SMALL_LIMIT_MS } else { program.limit_ms };
-        args::small_program(folder, dir, &program.program).and_then(|words| small::run(&words, folder, "", Duration::from_millis(limit)))
+        args::small_program(folder, dir, &program.program).and_then(|words| small::run_known(dir, &words, folder, "", Duration::from_millis(limit)).map_err(|failed| failed.why))
     };
     for guard in &file.more.guards {
         let bytes = |bytes: Option<u64>| bytes.map(|bytes| bytes as f64 / GB);

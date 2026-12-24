@@ -36,25 +36,28 @@ impl Failed {
 /// Runs `program` (a full path and its arguments) in `cwd` for at most
 /// `limit`; gives its output. An error is one line.
 pub fn run(program: &[String], cwd: &Path, input: &str, limit: Duration) -> Result<String, String> {
-    run_max(program, cwd, input, limit, KEPT).map_err(|failed| failed.why)
+    run_max(None, program, cwd, input, limit, KEPT).map_err(|failed| failed.why)
 }
 
 /// [`run`] for a caller that must know what an error says.
-pub(super) fn run_known(program: &[String], cwd: &Path, input: &str, limit: Duration) -> Result<String, Failed> {
-    run_max(program, cwd, input, limit, KEPT)
+pub(super) fn run_known(factory: &Path, program: &[String], cwd: &Path, input: &str, limit: Duration) -> Result<String, Failed> {
+    run_max(Some(factory), program, cwd, input, limit, KEPT)
 }
 
 /// [`run`] for a list that must not be cut: more output than `max` is an error.
 pub fn whole(program: &[String], cwd: &Path, limit: Duration, max: usize) -> Result<String, String> {
-    let text = run_max(program, cwd, "", limit, max + 1).map_err(|failed| failed.why)?;
+    let text = run_max(None, program, cwd, "", limit, max + 1).map_err(|failed| failed.why)?;
     if text.len() > max { Err(format!("{} gave more than {} KB.", program[0], max >> 10)) } else { Ok(text) }
 }
 
-fn run_max(program: &[String], cwd: &Path, input: &str, limit: Duration, max: usize) -> Result<String, Failed> {
+fn run_max(factory: Option<&Path>, program: &[String], cwd: &Path, input: &str, limit: Duration, max: usize) -> Result<String, Failed> {
     let (name, args) = program.split_first().ok_or_else(|| Failed::before("There is no program."))?;
     let path = Path::new(name);
     if !path.is_absolute() || crate::agents::is_batch(path) {
         return Err(Failed::before(format!("{name} is not the full path of a program.")));
+    }
+    if factory.is_some_and(|dir| super::last::stopped(dir, cwd)) {
+        return Err(Failed::before("the factory stopped"));
     }
     let mut child = Command::new(path)
         .args(args)
