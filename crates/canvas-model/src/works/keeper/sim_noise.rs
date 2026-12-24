@@ -2516,6 +2516,25 @@ fn a_check_does_not_hide_that_a_run_can_be_lost() {
 }
 
 #[test]
+fn a_flagged_first_stage_cannot_retry_on_an_unrecorded_approval() {
+    let action = push("origin", "main");
+    let mut s = sim().no_planner().stage("build", 1).stage("ship", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.action = Some(action.clone());
+    s.wait(MIN);
+    s.answer(Some(0), "");
+    let first = s.start();
+    assert!(!first.spends.is_empty());
+    let mut s = s.approve(action);
+    s.auto = true;
+    s.facts.runs.insert(first.id, RunFact::Result(Outcome::Good, Some(good()), vec!["a flag".into()]));
+    s.wait(MIN);
+    let retry = s.start();
+    assert_eq!(retry.stage, "build");
+    assert_eq!(retry.standing.as_ref(), Some(&s.facts.standing[0].id), "a retry needs its own use");
+    assert!(s.facts.standing[0].used.iter().any(|u| u.run == retry.id));
+}
+
+#[test]
 fn a_question_for_another_reason_names_the_run_before_it_too() {
     let mut s = sim().no_planner().stage("build", 1).stage("ship", 1).step("A");
     s.state.items.entry("A".into()).or_default().hint.action = Some(push("origin", "main"));
