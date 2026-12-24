@@ -98,6 +98,10 @@ struct Seen {
     merges: BTreeMap<(String, String), BTreeSet<String>>,
     /// The revisions actually answered, by step title.
     yeses: BTreeMap<String, BTreeSet<u64>>,
+    /// The person's successful answers, also where different factories or
+    /// steps have the same title. The only standing grant is for trunk.
+    answers: BTreeSet<(String, String, u64)>,
+    grant: Option<String>,
     /// A saved intention without a folder at the instant we killed the service.
     intended: BTreeMap<String, (String, u64)>,
     interrupted: BTreeMap<String, (String, u64)>,
@@ -272,6 +276,8 @@ fn work(window: &mut Window, seen: &mut Seen) {
                     if !ok {
                         eprintln!("    {}: {:?} was not answered: {message}", factory.group, need.title);
                     } else if let Some(title) = start_of(&need.title).filter(|_| word != "It is done") {
+                        assert!(matches!(word, "Start it" | "Run it again"));
+                        seen.answers.insert((factory.id.clone(), need.todo.clone(), need.rev));
                         if elsewhere {
                             seen.repeated.insert(need.todo.clone());
                         }
@@ -505,6 +511,7 @@ fn merge_cut_off(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut T
     let (hold, copy) = (log.join("hold"), log.join("state-copy.json"));
     std::fs::write(&hold, "").unwrap();
     window.answer("software", &need, "Start it");
+    seen.answers.insert((room.key("software"), need.todo.clone(), need.rev));
     seen.yeses.entry(merge.clone()).or_default().insert(need.rev);
     // The last state on the disk that does not know the run.
     let (mut before, end) = (None, Instant::now() + Duration::from_secs(60));
@@ -778,6 +785,51 @@ fn run_ids(text: &str) -> BTreeSet<String> {
 fn approval(item: &str, spends: &str) -> u64 {
     let key = spends.strip_prefix(item).unwrap().strip_prefix('|').unwrap();
     key.rsplit_once('|').unwrap().0.rsplit_once('@').unwrap().1.parse().unwrap()
+}
+
+/// Compare the workers' own append-only log to what the window sent and the
+/// grant log. Do not use the current state or count successful merges as runs.
+fn check_launches(room: &Room, seen: &Seen, starts: &[factory_room::Start]) {
+    let yard = room.key(elsewhere::NAME);
+    let mut logged = BTreeSet::new();
+    if let Some(grant) = &seen.grant {
+        let text = std::fs::read_to_string(dir(&room.instance.home, &yard).join("standing.log")).unwrap();
+        for line in text.lines() {
+            let line: serde_json::Value = serde_json::from_str(line).unwrap();
+            if line["outcome"].is_null() {
+                assert_eq!(line["approval"].as_str(), Some(grant.as_str()));
+                assert_eq!(line["action"], json!({"kind":"merge_after", "target":"trunk", "check":"build"}));
+                assert!(logged.insert((line["run"].as_str().unwrap().to_owned(), line["item"].as_str().unwrap().to_owned())), "duplicate use: {line}");
+            }
+        }
+    }
+    let mut workers = BTreeSet::new();
+    let mut answers = seen.answers.clone();
+    let mut stages = BTreeMap::new();
+    for start in starts {
+        assert!(workers.insert((&start.factory, &start.run)), "two workers for one claim: {start:?}");
+        let merge = matches!(start.stage.as_str(), "merge" | "land");
+        if let Some(spend) = &start.spends {
+            assert!(!start.words && start.role == "maker", "not an acting worker: {start:?}");
+            if spend.starts_with("standing|") {
+                assert!(start.factory == yard && start.stage == "land" && *spend == format!("standing|{}", start.run));
+                assert!(logged.remove(&(start.run.clone(), start.item.clone())), "missing use: {start:?}");
+            } else {
+                let key = (start.factory.clone(), start.item.clone(), approval(&start.item, spend));
+                assert!(answers.remove(&key), "no distinct answer: {start:?}");
+            }
+        } else {
+            assert!(!merge, "unapproved merge worker: {start:?}");
+        }
+        if start.factory == yard && !merge && !start.item.is_empty() && !start.words {
+            let count = stages.entry((&start.item, start.stage.as_str())).or_insert(0);
+            *count += 1;
+            // Only the first negative review repeats both stages. The deliberate
+            // crash before a report repeats the build alone, never its review.
+            let repeat = start.title.ends_with("mit Rückfrage") || start.stage == "build" && start.title.ends_with("bricht ab");
+            assert!(*count <= 1 + usize::from(repeat), "unexpected repeat: {start:?}");
+        }
+    }
 }
 
 fn approved_once(yeses: &BTreeSet<u64>, workers: &[u64], interrupted: Option<u64>) -> bool {
@@ -1066,7 +1118,7 @@ fn life(days: usize, hard: bool) {
     }
     ALL.iter().for_each(|name| window.approve(name));
     if let Some(yard) = &yard {
-        yard.approve(&room, &mut window, &time);
+        seen.grant = Some(yard.approve(&room, &mut window, &time));
     }
     let (mut each, mut peaks, mut floors): (Vec<u64>, Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new(), Vec::new());
     let peak = Peak::new(&room);
@@ -1252,6 +1304,7 @@ fn life(days: usize, hard: bool) {
 
     // Each step once at each stage; the merges have their own rule.
     let starts = room.starts();
+    check_launches(&room, &seen, &starts);
     let mut once: BTreeMap<(String, String, String), usize> = BTreeMap::new();
     let words: Vec<_> = starts.iter().filter(|start| start.words).map(|start| (&start.factory, &start.item)).collect();
     println!("{} reports went back once for what they did not say", words.len());
