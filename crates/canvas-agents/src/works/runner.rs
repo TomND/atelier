@@ -616,6 +616,10 @@ fn check_run(run: &Run, check: &Program, tree: &mut Tree, signs: &mut Signs, red
         let (reader, writer) = io::pipe().map_err(|e| e.to_string())?;
         command.stdout(writer);
         command.die_with_parent();
+        // A stop can arrive while the worker exits or its output drains.
+        if stopped(dir) {
+            return Err(NO_CHECK.into());
+        }
         let child = canvas_sys::spawn::spawn_tied(command).map_err(|e| e.to_string())?;
         let output = Arc::new(Output::default());
         let ended = output.keep(reader, redactor.clone(), None);
