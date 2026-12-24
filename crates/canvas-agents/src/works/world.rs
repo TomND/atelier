@@ -50,8 +50,8 @@ const LOOKS: &str = "looks";
 
 /// A look that is younger can be of a run that `active` does not have yet.
 const LOOK_STAYS: Duration = Duration::from_secs(10 * 60);
-/// A look of this size is worth no work.
-const THIN_LOOK: u64 = 64 << 10;
+/// Skip small inventories and the rule-only copies left by a previous pass.
+const THIN_LOOK: u64 = 2 << 10;
 /// Keys of effects that a store remembers.
 const MAX_APPLIED: usize = 500;
 /// The largest named file that is hashed.
@@ -1101,7 +1101,7 @@ impl World {
                 let done = args::small_program(&folder, &dir, &spec.run.program).and_then(|program| {
                     spec.run.program = program;
                     let text = clean.as_ref().map_or_else(|_| NO_TEXT.to_owned(), |clean| clean.text(&text));
-                    outward::alert(&spec, &folder, &name, kind, &text)?;
+                    outward::alert(&dir, &spec, &folder, &name, kind, &text)?;
                     clean.map(drop)
                 });
                 let mut slow = lock(&slow);
@@ -1268,7 +1268,7 @@ fn stored(done: Result<(), String>) -> Applied {
 }
 
 impl Hands for World {
-    fn prepare(&self, dir: &Path, id: &str, state: &KeeperState, facts: &Facts) -> Result<(), NotMade> {
+    fn prepare(&self, dir: &Path, id: &str, state: &KeeperState, facts: &Facts) -> Result<Option<[u8; 32]>, NotMade> {
         // A script can have changed since the facts were made.
         let approval = self.trust.get().map_err(NotMade::Later)?;
         let live = self.live_file().map_err(NotMade::Later)?;
@@ -1284,7 +1284,7 @@ impl Hands for World {
             made.spec.last = Some(LastLook { until_ms, book, todo: made.item.id.clone(), text: made.item.text_hash.clone(), standing: run.standing.clone(), yes });
         }
         if state.runs.get(id).is_none_or(|run| run.role != Role::Maker) {
-            return making::write(dir, &made);
+            return making::write(dir, &made).map(|()| None);
         }
         let before = {
             let mut looks = lock(&self.looks);
@@ -1297,15 +1297,17 @@ impl Hands for World {
             self.look_before(id, &facts.file);
             return Err(NotMade::Soon);
         };
+        let order = made.spec.last.as_ref().map(|_| super::last::order(&made.spec, made.prompt.as_bytes())).transpose().map_err(NotMade::Never)?;
         making::write(dir, &made)?;
         // Not for a run that was claimed before: its own look is there.
         let path = look_file(dir);
         if is_there(&path) {
-            return Ok(());
+            return Ok(order);
         }
         path.parent().map_or(Ok(()), super::make_dir).map_err(|e| NotMade::Later(format!("{} cannot be made: {e}", path.display())))?;
         let text = serde_json::to_vec(&before).map_err(|e| NotMade::Later(e.to_string()))?;
-        canvas_sys::fs::write_private(&path, &text).map_err(|e| NotMade::Later(format!("{} cannot be written: {e}", path.display())))
+        canvas_sys::fs::write_private(&path, &text).map_err(|e| NotMade::Later(format!("{} cannot be written: {e}", path.display())))?;
+        Ok(order)
     }
 
     fn start(&self, dir: &Path) -> io::Result<()> {
@@ -1458,7 +1460,14 @@ impl Hands for World {
                 if let Err(why) = self.message(Event { id: key.clone(), about: About::Alert, text: format!("Alert: {text}"), ..Event::default() }) {
                     return Applied::Later(format!("the message: {why}"));
                 }
-                self.alert(*kind, text);
+                let sends = lock(&self.file).more.alerts.iter().any(|s| s.kinds.iter().any(|k| k == kind || *k == AlertKind::All));
+                if sends {
+                    match self.messages.begin_alert(once) {
+                        Ok(true) => self.alert(*kind, text),
+                        Ok(false) => {}
+                        Err(why) => return Applied::Later(why),
+                    }
+                }
                 Applied::Done
             }
             What::LoopEvent { id, result } => {
@@ -1583,7 +1592,7 @@ fn measured(file: &EngineFile, folder: &Path, dir: &Path, active: &[PathBuf], me
     new.machine.disk_free_bytes = disk.map(reading);
     let run = |program: &Program| {
         let limit = if program.limit_ms == 0 { SMALL_LIMIT_MS } else { program.limit_ms };
-        args::small_program(folder, dir, &program.program).and_then(|words| small::run(&words, folder, "", Duration::from_millis(limit)))
+        args::small_program(folder, dir, &program.program).and_then(|words| small::run_known(dir, &words, folder, "", Duration::from_millis(limit)).map_err(|failed| failed.why))
     };
     for guard in &file.more.guards {
         let bytes = |bytes: Option<u64>| bytes.map(|bytes| bytes as f64 / GB);
@@ -1684,13 +1693,20 @@ pub(super) fn drop_looks(factory: &Path, active: &BTreeSet<String>) {
 /// large folder without git they are megabytes for each run. A run that worked at
 /// the same time can still need the rest until the next cleaning.
 pub(super) fn thin_looks(factory: &Path, active: &BTreeSet<String>) {
+    // The age guard protects runs that began after the active list was read.
+    // Both durable copies can prove the end earlier. Only the rules are still
+    // needed by overlapping runs; keep them until ordinary cleanup.
+    let states = super::retention::copies(factory);
     for look in spawn::entries(&factory.join(LOOKS)).unwrap_or_default() {
-        let old = std::fs::metadata(&look).is_ok_and(|meta| meta.len() > THIN_LOOK && meta.modified().is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LOOK_STAYS)));
-        if old
-            && look.file_name().is_some_and(|name| !active.contains(name.to_string_lossy().split('.').next().unwrap_or_default()))
+        let Some(id) = look.file_name().and_then(|name| name.to_str()).and_then(|name| name.split('.').next()) else { continue };
+        let Ok(meta) = std::fs::symlink_metadata(&look) else { continue };
+        if active.contains(id) || !meta.is_file() || !super::retention::plain(&meta) || meta.len() <= THIN_LOOK { continue; }
+        let old = meta.modified().is_ok_and(|at| at.elapsed().is_ok_and(|age| age > LOOK_STAYS));
+        let ended = || states.as_ref().is_some_and(|both| id.strip_prefix('r').and_then(|n| n.parse().ok()).is_some_and(|n| super::retention::ended(both, id, n)));
+        if (old || ended())
             && let Some(shot) = shot(&look)
             && let Ok(text) = serde_json::to_vec(&Ok::<_, String>(shot.thin()))
-            && (text.len() as u64) < THIN_LOOK
+            && (text.len() as u64) < meta.len()
         {
             let _ = canvas_sys::fs::write_private(&look, &text);
         }
@@ -1766,7 +1782,7 @@ mod tests {
         }
         let whole = changes::look(&folder, &["GOALS.md".into()], None).unwrap();
         let text = serde_json::to_vec(&Ok::<_, String>(&whole)).unwrap();
-        assert!(text.len() as u64 > THIN_LOOK, "{}", text.len());
+        assert!(text.len() > 64 << 10, "{}", text.len());
         let file = |id: &str| look_file(&temp.join("runs").join(id));
         std::fs::create_dir_all(file("r1").parent().unwrap()).unwrap();
         let old = [file("r1"), after_file(&temp.join("runs").join("r1")), file("r2")];
@@ -1784,6 +1800,18 @@ mod tests {
         }
         assert!(shot(&file("r2")).unwrap() == whole, "it works");
         assert!(shot(&file("r3")).unwrap() == whole, "it can be of a run that began after the state was read");
+        std::fs::create_dir_all(temp.join("runs")).unwrap();
+        let mut state = KeeperState { version: STATE_VERSION, next_run: 4, ..Default::default() };
+        state.runs.insert("r3".into(), RunRec::default());
+        let save = |s: &KeeperState| store::save(&temp.join("state.json"), s).unwrap();
+        save(&state);
+        state.runs.get_mut("r3").unwrap().phase = Phase::Ended(Outcome::Good);
+        save(&state);
+        thin_looks(&temp, &BTreeSet::new());
+        assert_eq!(shot(&file("r3")).unwrap(), whole, "the fallback still needs the inventory");
+        save(&state);
+        thin_looks(&temp, &BTreeSet::new());
+        assert_eq!(shot(&file("r3")).unwrap(), whole.thin());
     }
 
     /// GOALS.md changes in a shared folder while the runs r1 and r2 work.
@@ -2180,6 +2208,29 @@ mod tests {
     }
 
     #[test]
+    fn simultaneous_devices_commit_only_one_answer_and_reopening_rejects_both_old_copies() {
+        let t = test("world-two-answers");
+        let world = &t.world;
+        let new = NewAsk { kind: AskKind::Approve, title: "Start this?".into(), todo: "PNT-001".into(), key: "ask:start:PNT-001:1-a".into(), choices: vec!["Not now".into(), "Start it".into()], ..Default::default() };
+        let need = world.ask(new, &Actor::bot(KEEPER), &t.clock).unwrap();
+        let rev = world.asks().unwrap()[0].rev;
+        let answer = |choice| world.op(&Op::Answer { factory: String::new(), need: need.clone(), rev, choice, note: String::new() }, &Actor::human(), 5).is_ok();
+        let barrier = std::sync::Barrier::new(2);
+        let device = |choice| { barrier.wait(); answer(choice) };
+        let (no, yes) = std::thread::scope(|scope| {
+            let other = scope.spawn(|| device(0));
+            let yes = device(1);
+            (other.join().unwrap(), yes)
+        });
+        assert_ne!(no, yes);
+        let read = || Store::<Asks>::open(world.dir().join("asks.json")).0.get().unwrap().list.remove(0);
+        assert_eq!(read().answer.unwrap().choice, Some(u8::from(yes)));
+        world.op(&Op::Reopen { factory: String::new(), need: need.clone() }, &Actor::human(), 6).unwrap();
+        assert!(!answer(0) && !answer(1));
+        assert!(read().answer.is_none());
+    }
+
+    #[test]
     fn a_refused_grant_cannot_raise_the_daily_limit() {
         check_grant("world-invalid-grant", 0);
     }
@@ -2286,6 +2337,41 @@ mod tests {
         }
         assert_eq!(["Start this? Blue", "it burns"].map(|text| kept().matches(text).count()), [1, 1], "{}", kept());
         assert_eq!(t.world.messages.trouble(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn replay_after_an_alert_program_started_does_not_send_it_twice() {
+        let t = test("world-alert-replay");
+        let folder = t.temp.join("Paint app");
+        let me = std::env::current_exe().unwrap().display().to_string();
+        let run = Program { program: [me.as_str(), "works::messages::tests::the_sender", "--exact", "--ignored", "--nocapture"].map(String::from).to_vec(), limit_ms: 60_000 };
+        let spec = canvas_model::works::keeper::spec::AlertSpec { kinds: vec![AlertKind::All], run, repeat_ms: 0 };
+        let alert = |key: &str| effect(key, What::Alert { fold: "fire".into(), kind: AlertKind::Wrong, text: key.into() });
+        let fire = |world: &World, key: &str| {
+            lock(&world.file).more.alerts = vec![spec.clone()];
+            assert_eq!(world.apply(&alert(key)), Applied::Done);
+        };
+        let sent = |key: &str| {
+            let end = Instant::now() + Duration::from_secs(30);
+            loop {
+                let text = std::fs::read_to_string(folder.join("sent.txt")).unwrap_or_default();
+                if text.contains(key) && text.ends_with('\n') { break text; }
+                assert!(Instant::now() < end, "missing {key}: {text}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        fire(&t.world, "alert:fire:1");
+        sent("alert:fire:1");
+        // No acknowledgement made it to state.json before restart.
+        let (again, _) = open(&t.temp, &t.desk);
+        fire(&again, "alert:fire:1");
+        // Check the durable reservation as well as the sender's output: a
+        // second sender might finish after the next, distinct alert.
+        let once = alert("alert:fire:1");
+        assert!(!again.messages.begin_alert(&Once::of(&once).unwrap()).unwrap());
+        fire(&again, "alert:fire:2");
+        let text = sent("alert:fire:2");
+        assert_eq!(text.matches("alert:fire:1").count(), 1, "{text}");
     }
 
     #[test]
@@ -2407,6 +2493,20 @@ mod tests {
         std::os::unix::fs::symlink(temp.join("out").join("new"), folder.join("file")).unwrap();
         assert!(within(&folder, "sub/STOP").is_ok());
         assert!(within(&folder, "link/STOP").is_err() && within(&folder, "file").is_err() && within(&folder, "../out").is_err());
+    }
+
+    #[test]
+    fn a_delayed_resource_look_cannot_run_its_program_after_stop() {
+        let t = test("world-stop-look");
+        let folder = t.temp.join("Paint app");
+        let mut file = file::parse("name: Paint app\nresources:\n  - { id: screen, name: The screen }\n").file.unwrap();
+        let me = std::env::current_exe().unwrap().display().to_string();
+        let program = [me.as_str(), "works::small::tests::a_program_that_prints", "--exact", "--ignored"].map(String::from).to_vec();
+        file.more.resources.get_mut("screen").unwrap().ready = Some(Program { program, limit_ms: 30_000 });
+        let look = || measured(&file, &folder, t.world.dir(), &[], false, None).resources["screen"].ready;
+        assert_eq!(look(), Some(true));
+        super::super::stop::keep_now(t.world.dir(), &folder, true).unwrap();
+        assert_ne!(look(), Some(true), "the queued measurement ran after stop");
     }
 
     #[test]

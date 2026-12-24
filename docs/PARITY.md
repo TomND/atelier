@@ -248,6 +248,10 @@ fixed-size chips) have these checks, on a separate canvas of the sandbox
 
 ## Last run
 
+Row 65: `a_ticket_is_used_from_its_row` checks that Use sends the row's digest
+and a refusal shows the changed body without retrying. The shared view test and
+the service regression passed on Windows and Linux in `51984024629`.
+
 Row 65: `a_tasks_verdict_identifies_the_revision_the_person_saw` covers both
 desktop clients' verdicts. Run `51578523503` reproduced the missing revision
 before the correction. Windows tests and clippy passed in `51621632978`.

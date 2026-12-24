@@ -127,7 +127,7 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
         Ok(Way::Source { factory, need, rev, choice }) => {
             let op = Op::Answer { factory: factory.clone(), need: need.clone(), rev, choice, note: String::new() };
             let who = super::who::of(shared, client);
-            super::log(&shared.instance, &format!("sources: an answer to {need} through {}", who.words()));
+            works::log_action(shared, &format!("sources: an answer to {need} through {}", who.words()));
             let routing = works_page::routing_of(shared, client.id);
             if let Err(why) = allowed(&op, &who.sender().0) {
                 Err(why)

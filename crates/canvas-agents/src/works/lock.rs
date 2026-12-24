@@ -96,7 +96,8 @@ impl Engine {
             }
         };
         let engine = Engine { locks: [mine, theirs], owner };
-        match who(&record) {
+        // Only a missing record means there is no previous owner to consult.
+        match super::spawn::read::<Owner>(&record).map_err(|e| io(&record, e))? {
             Some(last) if last.machine != engine.owner.machine && last.path == engine.owner.path && from != Some(&last) => return Err(Held::OtherMachine(Box::new(last))),
             _ => {}
         }
@@ -188,6 +189,18 @@ mod tests {
         assert!(Engine::take_over(&t.home, &t.folder, &owner("a"), &stale).is_err(), "the person agreed to another state of things");
         drop(Engine::take_over(&t.home, &t.folder, &owner("a"), &there).unwrap());
         assert!(Engine::take(&t.home, &t.folder, &owner("b")).is_ok(), "it is this machine's now");
+    }
+
+    #[test]
+    fn a_damaged_owner_record_is_not_permission_to_take_over() {
+        let t = temp_factory();
+        left_by(&t, "laptop", &canonical(&t.folder));
+        let record = t.folder.join(".canvas").join(RECORD);
+        std::fs::write(&record, "{").unwrap();
+        assert!(matches!(Engine::take(&t.home, &t.folder, &owner("a")), Err(Held::Io(_))));
+        assert_eq!(std::fs::read(&record).unwrap(), b"{");
+        let there = left_by(&t, "laptop", &canonical(&t.folder));
+        assert!(Engine::take_over(&t.home, &t.folder, &owner("a"), &there).is_ok());
     }
 
     #[test]

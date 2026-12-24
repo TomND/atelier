@@ -17,6 +17,9 @@ use crate::paint::{ACCENT, ATTENTION, GRAY, MUTED, NEGATIVE, TEXT, bold, fg, tru
 use crate::rpc::{Request, Response};
 use ratatui::style::Style;
 
+/// Request id and, for Use, the source and ticket to show on a stale press.
+pub(super) type Pending = (String, Option<(String, String)>);
+
 /// The tickets of a source as last asked for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Tickets {
@@ -225,7 +228,7 @@ fn ticket_lines(app: &App, source: &SourceSummary, tickets: &Tickets, wide: usiz
         let mut pieces = vec![text(format!("   {} ", ticket.key), fg(ACCENT))];
         match &ticket.todo {
             Some(todo) => pieces.push(views::Piece { text: format!(" → {todo} "), style: fg(ACCENT).bg(crate::paint::PANEL_HI), hit: Some(super::Hit::Todo(todo.clone())) }),
-            None if ticket.state == TicketState::Open && !ticket.missing => pieces.push(button("Use", send_op(SourceOp::Use { source: source.id.clone(), key: ticket.key.clone() }))),
+            None if ticket.state == TicketState::Open && !ticket.missing => pieces.push(button("Use", use_ticket(&source.id, ticket))),
             None => {}
         }
         if has_new_text(app, ticket) {
@@ -294,6 +297,10 @@ fn send_op(op: SourceOp) -> Action {
     Action::Source(op)
 }
 
+fn use_ticket(source: &str, ticket: &Ticket) -> Action {
+    Action::Source(SourceOp::Use { source: source.into(), key: ticket.key.clone(), words: ticket.words.clone() })
+}
+
 pub(super) fn key(app: &mut App, key: KeyEvent) -> bool {
     if key.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT) {
         return false;
@@ -313,7 +320,10 @@ pub(super) fn key(app: &mut App, key: KeyEvent) -> bool {
         return true;
     }
     let action = match (key.code, ticket) {
-        (KeyCode::Char('u' | 'U'), Some(key)) => Action::Source(SourceOp::Use { source: id, key }),
+        (KeyCode::Char('u' | 'U'), Some(key)) => {
+            let Some(ticket) = ticket_of(app, &key) else { return false };
+            use_ticket(&id, ticket)
+        }
         (KeyCode::Char('n' | 'N'), Some(key)) => {
             if !ticket_of(app, &key).is_some_and(|t| has_new_text(app, t)) {
                 app.notify(format!("Ticket {key} has no new text for a request."), false);
@@ -356,25 +366,38 @@ pub(super) fn send(app: &mut App, op: &SourceOp) -> bool {
         app.notify("The service of this canvas cannot connect sources yet (update Atelier on its machine).", true);
         return false;
     }
+    let used = if let SourceOp::Use { source, key, words } = op {
+        if words.is_empty() {
+            app.notify("Update and restart the service before using a ticket.", true);
+            return false;
+        }
+        Some((source.clone(), key.clone()))
+    } else { None };
     let request = uuid::Uuid::new_v4().to_string();
     app.bus_action(serde_json::json!({ "action": "sources", "request": request, "op": op }));
-    app.tasks.source_requests.push(request);
+    app.tasks.source_requests.push((request, used));
     true
 }
 
 /// The service's answer to a request of this view (others are not for it).
 pub(crate) fn answered(app: &mut App, json: &str) {
     let Ok(Msg::Answer { request, ok, message }) = serde_json::from_str(json) else { return };
-    let Some(at) = app.tasks.source_requests.iter().position(|r| *r == request) else { return };
-    app.tasks.source_requests.remove(at);
+    let Some(at) = app.tasks.source_requests.iter().position(|(r, _)| *r == request) else { return };
+    let (_, used) = app.tasks.source_requests.remove(at);
+    let stale = !ok && message == canvas_model::works::sources::USE_CHANGED;
     chat::answered(app, ok, &message);
     if !message.is_empty() {
         app.notify(message, !ok);
     } else if !ok {
         app.notify("The service refused it.", true);
     }
-    // A ticket in use shows its request.
-    if ok && let Some((id, _)) = app.tasks.tickets.clone() {
+    // A stale press shows even a body-only change. It never retries Use.
+    if stale && let Some((source, key)) = used
+        && app.tasks.tickets.as_ref().is_some_and(|(id, _)| id == &source)
+    {
+        ask_tickets(app, &source);
+        show_text(app, &source, &key, true);
+    } else if ok && let Some((id, _)) = app.tasks.tickets.clone() {
         ask_tickets(app, &id);
     }
     app.needs_draw = true;
@@ -417,7 +440,13 @@ fn ask_tickets(app: &mut App, id: &str) {
 /// Opens a ticket's new text beside the accepted one. The text comes from the
 /// service's store (no call to the source), on a thread.
 pub(super) fn new_text(app: &mut App, source: &str, key: &str) {
-    flows::push(app, Dialog::NewText(NewText::new(source.to_owned(), key.to_owned())));
+    show_text(app, source, key, false);
+}
+
+fn show_text(app: &mut App, source: &str, key: &str, read_only: bool) {
+    let mut form = NewText::new(source.to_owned(), key.to_owned());
+    form.read_only = read_only;
+    flows::push(app, Dialog::NewText(form));
     let canvas = app.doc.canvas_id.clone().unwrap_or_default();
     let (backend, tx, source, key) = (app.backend.clone(), app.app_tx.clone(), source.to_owned(), key.to_owned());
     std::thread::spawn(move || {

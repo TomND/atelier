@@ -66,8 +66,8 @@ pub enum NotMade {
 
 /// What the engine does in the world. `dir` is the folder of a run.
 pub trait Hands {
-    /// Makes the folder of the run `id` of `state`.
-    fn prepare(&self, dir: &Path, id: &str, state: &KeeperState, facts: &Facts) -> Result<(), NotMade>;
+    /// Makes the folder and returns the fingerprint of the approved order for an outside action.
+    fn prepare(&self, dir: &Path, id: &str, state: &KeeperState, facts: &Facts) -> Result<Option<[u8; 32]>, NotMade>;
     fn start(&self, dir: &Path) -> io::Result<()>;
     /// How an active run is. A result can wait for more than the run itself.
     fn look(&self, dir: &Path) -> RunFact;
@@ -182,6 +182,8 @@ struct Spent {
     at_ms: u64,
     /// The run and its step when it started, for a state that lost them.
     back: Option<Back>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    order: Option<[u8; 32]>,
 }
 
 /// What a saved state can still use of the list: its runs, and `<step>|<key of
@@ -235,17 +237,21 @@ impl Starts {
     /// Uses it up for `run`; `Err`: another run did.
     fn spend(&mut self, what: &str, run: &str, item: &str, now_ms: u64, back: Option<Back>) -> Result<(), String> {
         self.seq += u64::from(!self.spent.contains_key(what));
-        let spent = self.spent.entry(what.to_owned()).or_insert_with(|| Spent { run: run.to_owned(), item: item.to_owned(), at_ms: now_ms, back });
+        let spent = self.spent.entry(what.to_owned()).or_insert_with(|| Spent { run: run.to_owned(), item: item.to_owned(), at_ms: now_ms, back, order: None });
         if spent.run == run { Ok(()) } else { Err(format!("The run {run} does not start: the run {} already used the yes that it has.", spent.run)) }
     }
 
     /// The records of a lost run, when its folder and this list say the same
     /// of its step, its stage and its yes.
-    fn back(&self, run: &str, whose: &Whose) -> Option<Back> {
+    pub(super) fn back(&self, run: &str, whose: &Whose) -> Option<Back> {
         let (what, spent) = self.spent.iter().find(|(_, spent)| spent.run == run)?;
         let back = spent.back.as_ref()?;
         let same = !what.is_empty() && *what == back.run.spends && *what == whose.spends && whose.role == Role::Maker && back.run.role == Role::Maker && whose.item.as_ref() == Some(&spent.item) && back.run.item == whose.item && back.run.stage == whose.stage;
         same.then(|| back.clone())
+    }
+
+    pub(super) fn order(&self, key: &str) -> Option<[u8; 32]> {
+        self.spent.get(key)?.order
     }
 
     /// Forgets what no saved state can use any more.
@@ -351,7 +357,7 @@ pub struct Factory<H> {
     /// Runs that could not be prepared, and why.
     unprepared: BTreeMap<String, String>,
     /// Folders of runs that the state does not have as active.
-    others: BTreeMap<String, RunFact>,
+    others: BTreeMap<String, FolderFact>,
     /// Runs that lived without the state knowing them: an older or empty state
     /// took the place of the right one. What is told of each.
     strays: BTreeMap<String, String>,
@@ -432,7 +438,7 @@ impl<H: Hands> Factory<H> {
     /// Whether the state has each run that lives: without that, no folder of a
     /// run may be deleted.
     pub fn knows_its_runs(&self) -> bool {
-        self.repaired && !self.lost && self.refused.is_none() && !self.others.values().any(open)
+        self.repaired && !self.lost && self.refused.is_none() && !self.others.values().any(FolderFact::open)
     }
 
     /// The runs that a line for a person names, each in quotes.
@@ -477,20 +483,15 @@ impl<H: Hands> Factory<H> {
                 return self.report(vec![format!("Nothing is decided: {why}")]);
             }
         };
-        facts.runs = match self.runs(clock) {
-            Ok(runs) => runs,
+        if let Err(e) = self.scan(clock) {
             // The number of a new run could be one that is there.
-            Err(e) if !self.repaired => {
+            if !self.repaired {
                 self.end_when_stopped();
                 return self.report(vec![format!("The runs cannot be listed, and nothing starts: {e}")]);
             }
-            Err(e) => {
-                self.trouble.push(format!("The runs cannot be listed: {e}"));
-                let mut runs = self.others.clone();
-                runs.extend(self.look());
-                runs
-            }
-        };
+            self.trouble.push(format!("The runs cannot be listed: {e}"));
+        }
+        self.run_facts(&mut facts);
         if facts.runs.iter().any(|(id, fact)| matches!(fact, RunFact::Result(..)) && self.state.runs.get(id).is_some_and(RunRec::active)) {
             fault::at("result-seen");
         }
@@ -582,7 +583,7 @@ impl<H: Hands> Factory<H> {
         let mut trouble = self.play(actions, &facts, clock);
         // The factory works on without its record.
         trouble.extend(recorded.err());
-        // Decisions and recovery above see every folder. Only keep the runs
+        // Recovery above sees every folder. Only keep the runs
         // still in the state and possible strays for the page and handover.
         facts.runs.retain(|id, fact| open(fact) || self.state.runs.contains_key(id));
         self.facts = Some(Arc::new(facts));
@@ -597,7 +598,7 @@ impl<H: Hands> Factory<H> {
             return Err("the factory does not work now: see its Health".into());
         }
         // The state does not know these runs, so it cannot refuse for them.
-        if let Some(run) = self.others.iter().find(|(_, fact)| open(fact)).map(|(id, _)| id) {
+        if let Some(run) = self.others.iter().find(|(_, fact)| fact.open()).map(|(id, _)| id) {
             return Err(format!("the run {run} still lives: wait for its end"));
         }
         if !self.acts.is_empty() {
@@ -625,9 +626,15 @@ impl<H: Hands> Factory<H> {
 
     /// Gives the factory to another engine: this one starts nothing any more.
     /// It can be asked again, when its answer was lost.
-    pub fn hand_over(&mut self, to: &str, clock: &Clock) -> Result<Handover, String> {
+    pub fn hand_over(&mut self, to: &str, clock: &Clock, clean: &super::secrets::Redactor) -> Result<Handover, String> {
         let facts = self.settled()?;
         let (next, given) = record::hand_over(&self.state, &facts, to, clock)?;
+        // Editing a handover could change an id or the meaning of a hold.
+        // Refuse before transferring ownership rather than export edited state.
+        let text = serde_json::to_string(&given).map_err(|e| e.to_string())?;
+        if clean.text(&text) != text {
+            return Err("the handover contains a secret or token: remove it before exporting".into());
+        }
         self.replace(next, clock)?;
         Ok(given)
     }
@@ -655,9 +662,8 @@ impl<H: Hands> Factory<H> {
         Tick { health, lost: self.lost }
     }
 
-    /// The fact of each run that the state has as active, and of the folders
-    /// that it does not know.
-    fn runs(&mut self, clock: &Clock) -> io::Result<BTreeMap<String, RunFact>> {
+    /// Look for folders that the state does not know.
+    fn scan(&mut self, clock: &Clock) -> io::Result<()> {
         if self.others_mono_ms.is_none_or(|at| clock.mono_ms.saturating_sub(at) >= OTHERS_MS) {
             let mut others = BTreeMap::new();
             for dir in self.hands.all()? {
@@ -667,18 +673,36 @@ impl<H: Hands> Factory<H> {
                 }
                 // One that is over stays over.
                 let fact = match self.others.remove(&id) {
-                    Some(fact) if !open(&fact) => fact,
+                    Some(fact) if !fact.open() => {
+                        others.insert(id, fact);
+                        continue;
+                    }
                     _ => self.hands.lives(&dir),
                 };
                 // Nobody may start it later.
                 let fact = if fact == RunFact::Unclaimed { self.hands.void(&dir) } else { fact };
-                others.insert(id, short(fact));
+                others.insert(id, FolderFact::from(fact));
             }
             (self.others, self.others_mono_ms) = (others, Some(clock.mono_ms));
         }
-        let mut runs = self.others.clone();
-        runs.extend(self.look());
-        Ok(runs)
+        Ok(())
+    }
+
+    /// A month's finished folders used to be copied into every tick and
+    /// again into the recorder. Keep their numbers reserved via last_run.
+    /// Recovery, live runs and references from the state still need the facts.
+    fn run_facts(&self, facts: &mut Facts) {
+        let mut runs = self.look();
+        let named: BTreeSet<&String> = self.state.items.values().flat_map(|item| {
+            item.ran.iter().chain(item.logged.iter().map(|(_, id, _)| id)).chain(item.yes_by.iter().map(|(_, id, _)| id))
+        }).collect();
+        for (id, fact) in &self.others {
+            facts.last_run = facts.last_run.max(run_number(id));
+            if (!self.repaired || fact.open() || self.state.runs.contains_key(id) || named.contains(id)) && !runs.contains_key(id) {
+                runs.insert(id.clone(), fact.fact());
+            }
+        }
+        facts.runs = runs;
     }
 
     /// The runs of steps that the state lost: at the start all that began after
@@ -697,9 +721,9 @@ impl<H: Hands> Factory<H> {
         for id in ids {
             let dir = self.run_dir(id);
             // With its report, which is not kept.
-            let fact = self.others.get(id).map(|kept| match (kept, matches!(kept, RunFact::Result(..)).then(|| self.hands.lives(&dir))) {
+            let fact = self.others.get(id).map(|kept| match (kept, matches!(kept, FolderFact::Result(_)).then(|| self.hands.lives(&dir))) {
                 (_, Some(whole @ RunFact::Result(..))) => whole,
-                _ => kept.clone(),
+                _ => kept.fact(),
             });
             let fact = fact.as_ref();
             let whose = self.hands.whose(&dir);
@@ -770,8 +794,8 @@ impl<H: Hands> Factory<H> {
     /// and keep their results. Whether one still lives.
     fn find_strays(&mut self, facts: &Facts, clock: &Clock) -> bool {
         let mut lives = false;
-        let stray = |(id, fact): &(&String, &RunFact)| !self.state.runs.contains_key(*id) && facts.lost_runs.get(*id).is_none_or(|lost| lost.back.is_none()) && (open(fact) || self.strays.contains_key(*id));
-        let strays: Vec<(String, RunFact)> = self.others.iter().filter(stray).map(|(id, fact)| (id.clone(), fact.clone())).collect();
+        let stray = |(id, fact): &(&String, &FolderFact)| !self.state.runs.contains_key(*id) && facts.lost_runs.get(*id).is_none_or(|lost| lost.back.is_none()) && (fact.open() || self.strays.contains_key(*id));
+        let strays: Vec<(String, RunFact)> = self.others.iter().filter(stray).map(|(id, fact)| (id.clone(), fact.fact())).collect();
         for (id, fact) in strays {
             let dir = self.run_dir(&id);
             let whose = self.hands.whose(&dir);
@@ -837,7 +861,7 @@ impl<H: Hands> Factory<H> {
     }
 
     /// Counts a start that comes now.
-    fn count(&self, id: &str, facts: &Facts, clock: &Clock) -> Result<(), String> {
+    fn count(&self, id: &str, facts: &Facts, clock: &Clock, order: Option<[u8; 32]>) -> Result<(), String> {
         let run = self.state.runs.get(id).ok_or("the state does not know the run")?;
         let (of, agent) = (counted(run), !run.program.is_empty());
         let mut starts = self.hands.starts()?;
@@ -845,6 +869,11 @@ impl<H: Hands> Factory<H> {
         if may.is_ok() && !run.spends.is_empty() {
             let item = run.item.as_ref().and_then(|item| self.state.items.get(item));
             may = starts.spend(&run.spends, id, run.item.as_deref().unwrap_or_default(), clock.wall_ms, item.map(|item| Back { run: run.clone(), item: item.clone() }));
+            if may.is_ok() && let Some(spent) = starts.spent.get_mut(&run.spends) {
+                // A retry can prepare a new conversation. Only the order
+                // published before this launch may win the same run's claim.
+                spent.order = order;
+            }
         }
         // Only what neither copy of the state on the disk can use any more, as
         // they are now: a copy that somebody deleted changed which ones they are.
@@ -854,8 +883,10 @@ impl<H: Hands> Factory<H> {
             starts.forget_spent([&Uses::of(&before), &Uses::of(&last)]);
         }
         self.hands.keep_starts(&starts).map_err(|why| format!("The run {id} waits: {why}"))?;
+        fault::at("starts-saved");
         if may.is_ok() && agent {
             may = self.hands.home_add(id, clock.wall_ms);
+            if may.is_ok() { fault::at("home-starts-saved"); }
         }
         if let Err(text) = &may {
             let fold = format!("starts:{of}");
@@ -893,7 +924,7 @@ impl<H: Hands> Factory<H> {
 
     /// Runs that can live: those of the state, and folders that it does not know.
     fn open_runs(&self) -> Vec<PathBuf> {
-        let ids: BTreeSet<String> = self.state.runs.iter().filter(|(_, run)| run.active()).map(|(id, _)| id.clone()).chain(self.others.iter().filter(|(_, fact)| open(fact)).map(|(id, _)| id.clone())).collect();
+        let ids: BTreeSet<String> = self.state.runs.iter().filter(|(_, run)| run.active()).map(|(id, _)| id.clone()).chain(self.others.iter().filter(|(_, fact)| fact.open()).map(|(id, _)| id.clone())).collect();
         ids.iter().map(|id| self.run_dir(id)).filter(|dir| open(&self.hands.lives(dir))).collect()
     }
 
@@ -919,7 +950,7 @@ impl<H: Hands> Factory<H> {
             for dir in dirs {
                 let Some(id) = dir.file_name().map(|name| name.to_string_lossy().into_owned()) else { continue };
                 if !self.state.runs.get(&id).is_some_and(RunRec::active) {
-                    open_too.push((id, short(self.hands.lives(&dir))));
+                    open_too.push((id, FolderFact::from(self.hands.lives(&dir))));
                 }
             }
         });
@@ -999,10 +1030,10 @@ impl<H: Hands> Factory<H> {
                         continue;
                     }
                     match self.hands.prepare(&dir, &id, &self.state, facts) {
-                        Ok(()) => {
+                        Ok(order) => {
                             fault::at("folder-made");
                             // On the disk before the start.
-                            if let Err(why) = self.count(&id, facts, clock) {
+                            if let Err(why) = self.count(&id, facts, clock, order) {
                                 trouble.push(why);
                                 self.waiting.insert(id);
                             } else {
@@ -1044,12 +1075,33 @@ fn open(fact: &RunFact) -> bool {
     matches!(fact, RunFact::Unclaimed | RunFact::Live(_) | RunFact::Unknown(_) | RunFact::Waits(_))
 }
 
-/// The fact of a run that is over, without its report. There is one for each run
-/// folder, thousands after a month, and each tick copies all of them.
-fn short(fact: RunFact) -> RunFact {
-    match fact {
-        RunFact::Result(outcome, ..) => RunFact::Result(outcome, None, Vec::new()),
-        fact => fact,
+/// `RunFact::Result(_, None, _)` still reserves an entire inline Report in
+/// each map slot. Thousands of completed folders need only the outcome.
+#[derive(Debug)]
+enum FolderFact {
+    Result(canvas_model::works::keeper::state::Outcome),
+    Other(Box<RunFact>),
+}
+
+impl From<RunFact> for FolderFact {
+    fn from(fact: RunFact) -> Self {
+        match fact {
+            RunFact::Result(outcome, ..) => Self::Result(outcome),
+            other => Self::Other(Box::new(other)),
+        }
+    }
+}
+
+impl FolderFact {
+    fn open(&self) -> bool {
+        matches!(self, Self::Other(fact) if open(fact))
+    }
+
+    fn fact(&self) -> RunFact {
+        match self {
+            Self::Result(outcome) => RunFact::Result(outcome.clone(), None, Vec::new()),
+            Self::Other(fact) => (**fact).clone(),
+        }
     }
 }
 
@@ -1188,7 +1240,7 @@ mod tests {
     }
 
     impl Hands for &World {
-        fn prepare(&self, dir: &Path, _: &str, _: &KeeperState, _: &Facts) -> Result<(), NotMade> {
+        fn prepare(&self, dir: &Path, _: &str, _: &KeeperState, _: &Facts) -> Result<Option<[u8; 32]>, NotMade> {
             if self.no_program.get() {
                 return Err(NotMade::Never("The program claude was not found.".into()));
             }
@@ -1197,7 +1249,7 @@ mod tests {
                 return Err(if self.not_yet.get().is_multiple_of(2) { NotMade::Soon } else { NotMade::Later("the file changes".into()) });
             }
             self.runs.borrow_mut().entry(id(dir)).or_insert(RunFact::Unclaimed);
-            Ok(())
+            Ok(None)
         }
         fn start(&self, dir: &Path) -> io::Result<()> {
             self.log.borrow_mut().push(format!("start {}", id(dir)));
@@ -1672,10 +1724,20 @@ mod tests {
         t.factory.others_mono_ms = None;
         t.tick();
         let over = |runs: &BTreeMap<String, RunFact>| runs.values().filter(|fact| **fact == RunFact::Result(Outcome::Good, None, Vec::new())).count();
-        assert!(over(&t.factory.others) >= 19, "{:?}", t.factory.others);
-        // The decision still needs all the folder numbers, but the page must
-        // not keep a second copy of a month's results after the decision.
-        assert!(over(&t.factory.runs(&t.clock).unwrap()) >= 19);
+        assert!(std::mem::size_of::<FolderFact>() < std::mem::size_of::<RunFact>() / 2);
+        assert!(t.factory.others.values().filter(|fact| matches!(fact, FolderFact::Result(Outcome::Good))).count() >= 19, "{:?}", t.factory.others);
+        // A recovery still needs the individual folder facts. Normal ticks
+        // only need the largest number and anything still referenced.
+        let mut facts = Facts::default();
+        t.factory.repaired = false;
+        t.factory.run_facts(&mut facts);
+        assert!(over(&facts.runs) >= 19);
+        t.factory.repaired = true;
+        t.factory.state.items.get_mut("A").unwrap().logged = Some(("s1".into(), "r7".into(), "use".into()));
+        t.factory.run_facts(&mut facts);
+        assert_eq!(facts.last_run, 20);
+        assert!(facts.runs.contains_key("r7") && !facts.runs.contains_key("r20"));
+        assert_eq!(over(&facts.runs), 1);
         let shown = &t.factory.facts.as_ref().unwrap().runs;
         assert!(shown.iter().all(|(id, fact)| t.factory.state.runs.contains_key(id) || open(fact)));
         assert!(!shown.contains_key("r20"));
@@ -1737,6 +1799,98 @@ mod tests {
             }
         }
         panic!("no question: {:?}", t.factory.state());
+    }
+
+    #[test]
+    fn the_runner_checks_the_decision_and_the_spend_as_they_are_at_launch() {
+        use crate::works::{last, store, testing::Temp, world::{Store, trust}};
+        use canvas_model::works::keeper::{asks::Asks, trust::Approval};
+
+        let world = World::default();
+        let mut t = engine(&world);
+        let pause = Course::Paused { by: "you".into(), why: String::new(), since_ms: 1 };
+        t.factory.state.engine = pause.clone();
+        said_yes(&mut t);
+        let id = t.started();
+        let state = world.disk.borrow().clone().unwrap();
+        let run = &state.runs[&id];
+        let temp = Temp::new("launch-decision");
+        let dir = temp.join("runs").join(&id);
+        let last = last::LastLook { todo: "A".into(), text: "a".into(), yes: Some(state.items["A"].yes_id.clone()), ..Default::default() };
+        let spec = spawn::RunSpec { id: id.clone(), item: run.item.clone(), stage: run.stage.clone(), role: run.role, spends: run.spends.clone(), last: Some(last), ..Default::default() };
+        spawn::prepare(&dir, &spec, "").unwrap();
+        spawn::write_task(&dir, &t.facts.items[0]).unwrap();
+        trust(&temp).0.change(None, |a| *a = Some(Approval::default())).unwrap();
+        Store::<Asks>::open(temp.join("asks.json")).0.change(None, |a| *a = t.facts.asks.clone()).unwrap();
+        let starts = Store::<Starts>::open(temp.join("starts.json")).0;
+        let save = |s: &KeeperState| store::save(&temp.join("state.json"), s).unwrap();
+        save(&state);
+        let mut missed = Vec::new();
+        if last::permitted(&dir, &spec).is_ok() { missed.push("missing spend"); }
+        starts.change(None, |s| {
+            *s = world.starts.borrow().clone();
+            s.spent.get_mut(&spec.spends).unwrap().order = Some(last::order(&spec, b"").unwrap());
+        }).unwrap();
+        last::permitted(&dir, &spec).unwrap();
+        // A delayed order can carry variables from another target even
+        // when the task file and saved decision agree with each other.
+        let mut wrong_target = spec.clone();
+        wrong_target.env.extend(canvas_common::env::both(canvas_model::works::ENV_TARGET_HEAD, "other"));
+        if last::permitted(&dir, &wrong_target).is_ok() { missed.push("different target sent to worker"); }
+        let mut wrong_directory = spec.clone();
+        wrong_directory.cwd = temp.join("elsewhere").display().to_string();
+        if last::permitted(&dir, &wrong_directory).is_ok() { missed.push("different working folder"); }
+        // Seed 1146: another device reopens an older question for this
+        // same step after preparation. The latest question still says yes.
+        let asks = Store::<Asks>::open(temp.join("asks.json")).0;
+        let mut previous = t.facts.asks.list[0].clone();
+        previous.id = "q0".into();
+        previous.new.key = "ask:start:A:0-old".into();
+        let mut heard = state.clone();
+        heard.heard.insert(previous.new.key.clone(), previous.rev);
+        asks.change(None, |a| a.list.insert(0, previous)).unwrap();
+        save(&heard);
+        last::permitted(&dir, &spec).unwrap();
+        asks.change(None, |a| a.reopen("q0", &Actor::human()).unwrap()).unwrap();
+        if last::permitted(&dir, &spec).is_ok() { missed.push("another answer taken back"); }
+        asks.change(None, |a| *a = t.facts.asks.clone()).unwrap();
+        for cause in ["pause", "stop", "emergency", "hold", "aside", "no", "target", "try", "revision"] {
+            let mut now = state.clone();
+            let item = now.items.get_mut("A").unwrap();
+            match cause {
+                "pause" => now.engine = pause.clone(),
+                "stop" => now.engine = Course::Stopped { by: "you".into(), since_ms: 1 },
+                "emergency" => now.emergency = true,
+                "hold" => item.hold = Some(Default::default()),
+                "aside" => item.aside = Some("not now".into()),
+                "no" => item.yes = None,
+                "target" => item.thing.target = "replacement".into(),
+                "try" => item.yes_free += 1,
+                "revision" => item.yes_id.push('0'),
+                _ => unreachable!(),
+            }
+            save(&now);
+            if last::permitted(&dir, &spec).is_ok() { missed.push(cause); }
+        }
+        save(&state);
+        // The state and the order still agree if the same faulty decision
+        // left out both the yes and its spend. The hard limit is independent.
+        let mut bare = state.clone();
+        let maker = bare.runs.get_mut(&id).unwrap();
+        maker.spends.clear();
+        maker.yes = None;
+        bare.items.get_mut("A").unwrap().yes = None;
+        save(&bare);
+        let order = spawn::RunSpec { last: None, spends: String::new(), ..spec.clone() };
+        if last::permitted(&dir, &order).is_ok() { missed.push("unfunded outside action"); }
+        save(&state);
+        let stripped = spawn::RunSpec { last: None, ..spec.clone() };
+        if last::permitted(&dir, &stripped).is_ok() { missed.push("missing last look"); }
+        let other = dir.with_file_name("r9999");
+        if last::permitted(&other, &spec).is_ok() { missed.push("different claim folder"); }
+        starts.change(None, |s| s.spent.get_mut(&spec.spends).unwrap().run = "r9999".into()).unwrap();
+        if last::permitted(&dir, &spec).is_ok() { missed.push("another run spent it"); }
+        assert!(missed.is_empty(), "launched despite {missed:?}");
     }
 
     #[test]
@@ -1910,14 +2064,14 @@ mod tests {
         world.before.replace(Some(old));
         world.starts.borrow_mut().spend("A|k@1|0", "r50", "A", 0, None).unwrap();
         t.factory.state.runs.insert("r60".into(), RunRec { item: Some("A".into()), spends: "A|z@1|0".into(), ..RunRec::default() });
-        t.factory.count("r60", &t.facts, &t.clock).unwrap();
+        t.factory.count("r60", &t.facts, &t.clock, None).unwrap();
         assert!(world.starts.borrow().spent.contains_key("A|k@1|0"));
         // And nothing at all without both.
         world.before.replace(None);
-        t.factory.count("r60", &t.facts, &t.clock).unwrap();
+        t.factory.count("r60", &t.facts, &t.clock, None).unwrap();
         assert!(world.starts.borrow().spent.contains_key("A|k@1|0"));
         world.before.replace(Some(KeeperState::default()));
-        t.factory.count("r60", &t.facts, &t.clock).unwrap();
+        t.factory.count("r60", &t.facts, &t.clock, None).unwrap();
         assert!(!world.starts.borrow().spent.contains_key("A|k@1|0"));
     }
 

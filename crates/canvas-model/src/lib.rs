@@ -24,6 +24,7 @@ pub mod report_html;
 pub mod reports;
 pub mod reports_route;
 pub mod reviews;
+pub mod rights;
 pub mod rpc;
 pub mod skills;
 pub mod status;

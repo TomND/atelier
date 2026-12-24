@@ -392,6 +392,8 @@ pub struct NewText {
     pub source: String,
     pub key: String,
     pub ticket: TicketText,
+    /// Use was refused: there is no request to change.
+    pub read_only: bool,
     /// The first line that shows.
     pub scroll: usize,
     /// 0 takes the new text, 1 keeps the accepted one, 2 closes.
@@ -403,7 +405,7 @@ const NEW_TEXT: [&str; 3] = ["Take the new text", "Keep the accepted text", "Clo
 impl NewText {
     /// *Close* is chosen: nobody takes a text with one key before reading it.
     pub fn new(source: String, key: String) -> Self {
-        NewText { source, key, ticket: TicketText::Asked, scroll: 0, focus: 2 }
+        NewText { source, key, ticket: TicketText::Asked, read_only: false, scroll: 0, focus: 2 }
     }
 
     /// Scrolls; `end`: the last line that can be the first (`State::text_end`).
@@ -413,6 +415,7 @@ impl NewText {
 
     /// The answer is for the text that shows here: it carries its digest.
     fn press(&self, button: usize) -> Outcome {
+        if self.read_only { return Outcome::Close; }
         let TicketText::Got(ticket) = &self.ticket else { return if button == 2 { Outcome::Close } else { Outcome::Keep } };
         let (source, key, words) = (self.source.clone(), self.key.clone(), ticket.words.clone());
         let op = match button {
@@ -441,6 +444,9 @@ impl NewText {
         };
         let by = if ticket.author.is_empty() { String::new() } else { format!(" · by {}", ticket.author) };
         part(format!("THE TICKET NOW{by}"), &ticket.title, &ticket.text);
+        if self.read_only {
+            return out;
+        }
         match todo {
             Some(todo) => part(format!("WHAT {} KEEPS", todo.id), &todo.title, &todo.body),
             None => part("ITS REQUEST".into(), "It is gone.", ""),
@@ -462,12 +468,13 @@ fn draw_new_text(app: &mut App, buf: &mut Buffer, screen: Rect, form: &NewText, 
         text_at(buf, x, rect.y as i32 + 2 + i as i32, line, *style, rect);
     }
     let y = rect.bottom() as i32 - 3;
-    text_at(buf, x, y, "Agents read the new text only when you take it.", fg(MUTED), rect);
+    let hint = if form.read_only { "No request was made. Close to return to the list." } else { "Agents read the new text only when you take it." };
+    text_at(buf, x, y, hint, fg(MUTED), rect);
     if end > 0 {
         let more = format!(" {} {}/{} ", if scroll < end { "↓" } else { "↑" }, scroll + 1, end + 1);
         text_at(buf, rect.right() as i32 - 3 - text_width(&more) as i32, y, &more, fg(MUTED), rect);
     }
-    let ready = matches!(form.ticket, TicketText::Got(_));
+    let ready = !form.read_only && matches!(form.ticket, TicketText::Got(_));
     let mut at = x;
     for (i, label) in NEW_TEXT.iter().enumerate().filter(|(i, _)| ready || *i == 2) {
         at = button(buf, ctx, at, rect.bottom() as i32 - 2, label, form.focus == i, false, i, rect);
@@ -948,7 +955,7 @@ pub fn key(app: &mut App, dialog: &mut Dialog, key: KeyEvent) -> Outcome {
         Dialog::Chat(form) => chat::key(app, form, key),
         Dialog::NewText(form) => {
             let end = app.tasks.text_end;
-            let step = |form: &mut NewText, by: usize| form.focus = if matches!(form.ticket, TicketText::Got(_)) { (form.focus + by) % 3 } else { 2 };
+            let step = |form: &mut NewText, by: usize| form.focus = if !form.read_only && matches!(form.ticket, TicketText::Got(_)) { (form.focus + by) % 3 } else { 2 };
             match key.code {
                 KeyCode::Esc => return Outcome::Close,
                 KeyCode::Enter => return form.press(form.focus),

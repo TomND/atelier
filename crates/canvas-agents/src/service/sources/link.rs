@@ -246,7 +246,7 @@ fn asker(ticket: &Ticket, kind: &str) -> RequestedBy {
 }
 
 /// Makes the linked request of a ticket (a person asked for it), once.
-pub(super) fn use_ticket(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, source: &str, key: &str) -> Result<String, String> {
+pub(super) fn use_ticket(hub: &Mutex<Hub>, home: &std::path::Path, world: &World, source: &str, key: &str, seen: &str) -> Result<String, String> {
     let (ticket, config) = {
         let hub = lock(hub);
         if let Some((_, why)) = hub.locked_of(source) {
@@ -256,6 +256,12 @@ pub(super) fn use_ticket(hub: &Mutex<Hub>, home: &std::path::Path, world: &World
         (hub.ticket(source, key).cloned().ok_or("the source has no such ticket")?, config)
     };
     let (title, body) = words(&ticket);
+    if seen.is_empty() {
+        return Err("Update Atelier in this window before using a ticket.".into());
+    }
+    if digest_of(&title, &body) != seen {
+        return Err(canvas_model::works::sources::USE_CHANGED.into());
+    }
     let mut done = (String::new(), String::new(), Vec::new());
     world.book.change(&mut |book| {
         // A stop between the two stores must not make a second request.
@@ -286,7 +292,7 @@ pub(super) fn use_ticket(hub: &Mutex<Hub>, home: &std::path::Path, world: &World
         && let Some(held_ticket) = held.board.tickets.get_mut(key)
     {
         held_ticket.todo = Some(id);
-        held.board.links.entry(key.to_owned()).or_insert_with(|| Link { words: digest(&ticket), ..Default::default() });
+        held.board.links.entry(key.to_owned()).or_insert_with(|| Link { words: seen.to_owned(), ..Default::default() });
         held.dirty = true;
     }
     // The request is there; the link is found again in the book.

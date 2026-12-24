@@ -1927,6 +1927,21 @@ impl Drop for HeldGuard {
     }
 }
 
+/// Only reached after authentication. Handshakes and satellite traffic have
+/// their own readers. Every new message needs an explicit session right.
+fn session_allows(message: &ClientMsg, requests_only: bool, paired: bool) -> bool {
+    use ClientMsg::*;
+    match message {
+        Hello { .. } | Hello8 { .. } | Auth { .. } | Pair { .. } | PairStart { .. } | PairProof { .. } | Sat(_) => false,
+        Rpc { .. } | Heartbeat | Received { .. } | Stats => true,
+        Shutdown => !requests_only && !paired,
+        PushRegister { .. } => !requests_only && paired,
+        Track { .. } | RefreshSessions | Launch { .. } | Subscribe { .. } | Subscribe8 { .. } | Input { .. } | Input8 { .. }
+        | Resize { .. } | Scroll { .. } | Stop { .. } | Forget { .. } | Wheel { .. } | Click { .. } | Claim { .. }
+        | Routing { .. } | Bus { .. } | DocOpen { .. } | DocEdit { .. } => !requests_only,
+    }
+}
+
 /// The terminal a message is about (input, sizes, launches).
 fn message_terminal(message: &ClientMsg) -> Option<&str> {
     match message {
@@ -2033,11 +2048,19 @@ fn serve_messages(host: &Arc<Host>, client: &Arc<Client>, reader: &mut FrameRead
                     continue;
                 }
             };
-            // A connection for requests only gets nothing else served.
-            if client.requests_only && !matches!(message, ClientMsg::Rpc { .. } | ClientMsg::Heartbeat | ClientMsg::Received { .. } | ClientMsg::Stats) {
+            if !session_allows(&message, client.requests_only, client.remote_id.is_some()) {
                 refused += 1;
                 if refused == 1 {
-                    log(&host.instance, &format!("client {} (requests only) sent another message; skipped", client.id));
+                    log(&host.instance, &format!("client {} sent a message outside its session rights; skipped", client.id));
+                }
+                if !client.requests_only {
+                    let why = match message {
+                        ClientMsg::Shutdown => "remote clients cannot shut the service down",
+                        ClientMsg::PushRegister { .. } => "only paired phones receive notifications",
+                        ClientMsg::Sat(_) => "satellite messages come only from a satellite's own connection",
+                        _ => "unexpected handshake message",
+                    };
+                    client.send(ServiceMsg::Error { id: None, message: why.into() });
                 }
                 continue;
             }
@@ -3198,6 +3221,16 @@ fn idle_loop(host: Arc<Host>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn message_rights_follow_the_authenticated_session() {
+        let rights = |message| [(false, false), (false, true), (true, true)].map(|(only, paired)| session_allows(&message, only, paired));
+        assert_eq!(rights(ClientMsg::Rpc { id: 1, json: String::new() }), [true; 3]);
+        assert_eq!(rights(ClientMsg::Bus { json: String::new() }), [true, true, false]);
+        assert_eq!(rights(ClientMsg::Shutdown), [true, false, false]);
+        assert_eq!(rights(ClientMsg::PushRegister { token: String::new(), environment: String::new(), bundle: String::new(), label: String::new() }), [false, true, false]);
+        assert_eq!(rights(ClientMsg::Auth { proof: vec![] }), [false; 3]);
+    }
+
     use super::*;
     use crate::protocol::{CAP_FRAME8, SERVICE_V7_VARIANTS, TermInfo};
 

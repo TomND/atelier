@@ -64,15 +64,13 @@ pub fn run(dir: &Path, contained: bool) -> i32 {
     let Ok(spec) = spawn::spec_of(&dir) else { return 2 };
     // A run that acts outside looks once more if it still may. Void is the proof
     // that it did not start.
-    let looked = super::last::Looked::now(super::now_ms());
-    if let (Some(last), Some(factory)) = (&spec.last, dir.ancestors().nth(2))
-        && (stopped(&dir) || super::last::stands(factory, last, super::now_ms()).is_err())
-    {
+    if (spec.item.is_some() || spec.last.is_some() || !spec.spends.is_empty()) && super::last::permitted(&dir, &spec).is_err() {
         return i32::from(spawn::claim(&dir, &Claim { v: spawn::VERSION, void: true, at_ms: super::now_ms(), ..Claim::default() }).is_err());
     }
     // First the room for the result: without it the run stays free, and the
     // Keeper gives the step to nobody until there is room.
     let Ok(room) = Room::take(&dir) else { return 3 };
+    super::fault::at("room-saved");
     // The death of this process must end the worker. Not by a job when some
     // programs may live on: `tree.json` tells the next service what to end.
     if !cfg!(windows) || spec.never_stop.is_empty() {
@@ -83,13 +81,16 @@ pub fn run(dir: &Path, contained: bool) -> i32 {
     let Some(identity) = process::identity(pid) else { return 4 };
     let own = Claim { v: spawn::VERSION, void: false, late: false, pid, identity, contained, at_ms: super::now_ms() };
     match spawn::claim(&dir, &own) {
-        Ok(true) => {}
+        Ok(true) => super::fault::at("claim-saved"),
         Ok(false) => return 0,
         Err(_) => return 3,
     }
     let output = Arc::new(Output::default());
     let done = match spawn::record(&dir, &own) {
-        Ok(true) => work(&Run { dir: &dir, spec: &spec, own: &own, looked }, &mut tree, &output),
+        Ok(true) => {
+            super::fault::at("record-saved");
+            work(&Run { dir: &dir, spec: &spec, own: &own }, &mut tree, &output)
+        }
         Ok(false) => return 0,
         // Without the record a deleted claim could start a second worker.
         Err(_) => Done::early(Outcome::Interrupted),
@@ -110,7 +111,6 @@ struct Run<'a> {
     dir: &'a Path,
     spec: &'a RunSpec,
     own: &'a Claim,
-    looked: super::last::Looked,
 }
 
 /// What came of the work.
@@ -486,14 +486,7 @@ fn work(run: &Run, tree: &mut Tree, output: &Arc<Output>) -> Done {
     if stopped(dir) {
         return Done::early(Outcome::Stopped);
     }
-    // Claimed, and nothing has started: "failed" says that, as void does before
-    // the claim.
-    if let (Some(last), Some(factory)) = (&spec.last, dir.ancestors().nth(2))
-        && let Err(why) = run.looked.again(factory, last, super::now_ms())
-    {
-        return Done::early(Outcome::Failed(format!("it did not start: {why}")));
-    }
-    let (mut child, ended) = match agent(dir, spec, &secrets, &redactor, output) {
+    let (mut child, ended) = match agent(run, &secrets, &redactor, output) {
         Ok(started) => started,
         Err(why) => return Done::early(Outcome::Failed(redactor.text(&why))),
     };
@@ -554,7 +547,8 @@ fn open_secrets(dir: &Path, spec: &RunSpec) -> Result<Vec<Secret>, NoSecret> {
 }
 
 /// Starts the program of the run; its output goes to `out.log`.
-fn agent(dir: &Path, spec: &RunSpec, secrets: &[Secret], redactor: &Redactor, output: &Arc<Output>) -> Result<(Child, Receiver<()>), String> {
+fn agent(run: &Run, secrets: &[Secret], redactor: &Redactor, output: &Arc<Output>) -> Result<(Child, Receiver<()>), String> {
+    let (dir, spec) = (run.dir, run.spec);
     let failed = |what: &str, e: io::Error| format!("{what}: {e}");
     let mut command = Command::new(program(&spec.program)?);
     command.args(&spec.args).current_dir(&spec.cwd).no_window();
@@ -570,6 +564,7 @@ fn agent(dir: &Path, spec: &RunSpec, secrets: &[Secret], redactor: &Redactor, ou
     command.die_with_parent();
     // Not tied to this thread but to this process; the command, with its ends
     // of the pipe, is gone after the start.
+    super::last::launch(dir, spec, run.own)?;
     let child = canvas_sys::spawn::spawn_tied(command).map_err(|e| failed(&spec.program, e))?;
     let log = canvas_sys::fs::create_private(&dir.join(spawn::LOG)).ok();
     Ok((child, output.keep(reader, redactor.clone(), log)))
@@ -616,6 +611,8 @@ fn check_run(run: &Run, check: &Program, tree: &mut Tree, signs: &mut Signs, red
         let (reader, writer) = io::pipe().map_err(|e| e.to_string())?;
         command.stdout(writer);
         command.die_with_parent();
+        // A stop can arrive while the worker exits or its output drains.
+        super::last::launch(dir, run.spec, run.own)?;
         let child = canvas_sys::spawn::spawn_tied(command).map_err(|e| e.to_string())?;
         let output = Arc::new(Output::default());
         let ended = output.keep(reader, redactor.clone(), None);
@@ -738,6 +735,55 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!((lines.len(), lines[0], lines[39]), (40, "line 62", "last"));
         assert_eq!(lines[38].len(), TAIL_LINE);
+    }
+
+    #[test]
+    fn the_worker_launch_itself_checks_the_claim_and_stop() {
+        let temp = Temp::new("agent-gate");
+        let dir = temp.join("runs").join("r1");
+        let spec = RunSpec { id: "r1".into(), program: std::env::current_exe().unwrap().display().to_string(), args: vec!["--list".into()], cwd: temp.display().to_string(), ..Default::default() };
+        spawn::prepare(&dir, &spec, "").unwrap();
+        let pid = std::process::id();
+        let own = Claim { v: spawn::VERSION, pid, identity: process::identity(pid).unwrap(), ..Claim::default() };
+        let run = Run { dir: &dir, spec: &spec, own: &own };
+        let refused = || match agent(&run, &[], &Redactor::new(&[]), &Arc::new(Output::default())) {
+            Ok((mut child, _)) => { child.wait().unwrap(); false }
+            Err(why) => why.contains("claim") || why.contains("stopped"),
+        };
+        assert!(refused(), "no claim");
+        assert!(spawn::claim(&dir, &own).unwrap());
+        assert!(refused(), "no record");
+        assert!(spawn::record(&dir, &own).unwrap());
+        super::super::last::launch(&dir, &spec, &own).unwrap();
+        std::fs::write(dir.join(crate::works::STOP), "stop").unwrap();
+        assert!(refused(), "stop between claim and worker");
+    }
+
+    #[test]
+    fn a_stop_before_the_check_prevents_even_a_short_lived_child() {
+        // Tree cleanup must never see children of other tests.
+        if !std::env::args().any(|arg| arg == "--test-threads=1") {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["works::runner::tests::a_stop_before_the_check_prevents_even_a_short_lived_child", "--exact", "--test-threads=1"])
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        // A marker written by the check can miss a start followed by an immediate
+        // kill. Observe the runner's own list, including children that exited.
+        let temp = Temp::new("stop-check");
+        let dir = temp.join("works").join("paint-app-1").join("runs").join("r1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(crate::works::STOP), "").unwrap();
+        let check = Program { program: vec![std::env::current_exe().unwrap().display().to_string(), "--list".into()], limit_ms: 5_000 };
+        let pid = std::process::id();
+        let own = Claim { v: spawn::VERSION, pid, identity: process::identity(pid).unwrap(), ..Claim::default() };
+        assert!(spawn::claim(&dir, &own).unwrap() && spawn::record(&dir, &own).unwrap());
+        let run = Run { dir: &dir, spec: &RunSpec { id: "r1".into(), ..Default::default() }, own: &own };
+        let mut tree = Tree::of_this_process(&dir, &[]);
+        let flags = check_run(&run, &check, &mut tree, &mut Signs::default(), &Redactor::new(&[]));
+        assert!(!tree.followed_any_child());
+        assert_eq!(flags, Some(vec![NO_CHECK.into()]));
     }
 
     #[test]

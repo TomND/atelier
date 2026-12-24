@@ -1323,7 +1323,8 @@ nothing becomes a todo until you use it.
 
 **Connect a repository**: *Tasks › 4 Sources › Connect…*, then the repository
 (`owner/name`) and the board for its requests. *Tickets* shows its issues, and
-*Use* makes a request from one. The service looks every 5 minutes, for the canvas that
+*Use* (`U`) makes a request from one. If its title or body changed since the list
+was shown, Atelier shows the new words and makes no request. The service looks every 5 minutes, for the canvas that
 a window opened last; *Check now* does it at once.
 
 ```text
@@ -1427,6 +1428,10 @@ only read.
 | Everything stops now | *Health › Stop now*, or `atelier factory stop`. The work goes back to the queue |
 | Everything stops, also when the service does not answer | `atelier factory stop --emergency`. It ends the workers of all factories (or of the one you name), says what it could not end, and nothing starts, also not after a restart, before you end the emergency stop on the page |
 | It goes on | *Start new work again*, on the page. No command does this |
+
+A stop also prevents a pending check from starting. If the worker's process
+records are damaged, Atelier asks its runner to stop the worker and its children.
+If it cannot confirm cleanup, it reports the problem.
 
 To close the window stops nothing: the service goes on. While a factory is connected,
 an entry in the system's scheduler (`Atelier-Watch`) looks every 5 minutes and at
@@ -1535,6 +1540,11 @@ stop` it does not.
   | A window or the TUI on a paired computer | everything | `atelier remote pair`, then `atelier remote add` ([Remote mode](#remote-mode)) |
   | `atelier --tui` over SSH on the computer of the service | everything | SSH |
   | The iPhone app | accept and decline proposals and accept finished todos; it has no Factory page | `atelier remote pair --qr` |
+
+  See [service entry rights](docs/BACKEND.md#service-entry-rights) for the full list.
+  Atelier removes stored secrets and recognized tokens from factory briefs and answers.
+  If a submitted report or factory export contains one, remove it and try again.
+  A refused export leaves the factory with its current engine.
   | `--remote loopback` with the common token | look, tell, hold, pause and stop | nothing: Atelier cannot see which program asks, so the page says where to decide |
 - **`.canvas/factory.yaml`** in the group's folder describes a factory. It can
   start programs, so nothing in it runs until you approve its programs, folders
@@ -1570,9 +1580,13 @@ stop` it does not.
   the whole folder of the factory goes back to an earlier time. A yes is for the text
   of the step and the pull request with its commit that the question was about:
   when one of them changes, or is known only later, there is a new question.
-  Right before the program starts, its runner looks again if the yes, the
-  approval and the text still stand and no stop is there; a look that is older
-  than a minute is repeated. While nobody can read the pull request that a yes or an
+  Right before the program starts, its runner reads the saved decision again.
+  A step that acts outside needs a matching entry in the list of starts and
+  the current answer or logged use of a standing approval. If the answer is
+  missing, Atelier asks again. The entry also identifies the worker's program,
+  working folder, target variables and prompt. Each command and
+  the final check also need the live claim and a fresh look at the controls.
+  While nobody can read the pull request that a yes or an
   approval is for, the step waits and says so; after 60 minutes there is one alert for
   all these steps, "GitHub cannot be read since …". When somebody merged it by hand into
   the branch that the step names, the step is done, without a question. When somebody

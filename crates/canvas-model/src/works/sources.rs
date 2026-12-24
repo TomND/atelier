@@ -65,8 +65,7 @@ data! {
         pub todo: Option<String>,
         /// Its lasting id at the source (its key can be used again).
         pub uid: String,
-        /// A digest of the title and text in this answer, for `take_text` and
-        /// `keep_text` (only in the answer for one ticket).
+        /// Digest of the title and body, even when the list omits the body.
         pub words: String,
     }
 
@@ -204,6 +203,9 @@ impl SourceState {
     }
 }
 
+/// A stale Use opens the ticket for reading, without accepting its new words.
+pub const USE_CHANGED: &str = "The ticket changed since you looked. No request was made.";
+
 /// What a window asks of the sources (`{"action": "sources", "request": …, "op": …}`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -213,8 +215,8 @@ pub enum SourceOp {
     SetWriteBack { source: String, on: bool },
     SetSort { source: String, on: bool },
     CheckNow { source: String },
-    /// Makes a linked request from a ticket.
-    Use { source: String, key: String },
+    /// Makes a linked request only for the version shown in the list.
+    Use { source: String, key: String, #[serde(default, skip_serializing_if = "String::is_empty")] words: String },
     /// The request takes the ticket's new title and text. `words` is the
     /// digest of what the person saw (`Ticket::words`): other words are refused.
     TakeText { source: String, key: String, words: String },

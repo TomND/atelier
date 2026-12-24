@@ -88,13 +88,14 @@ impl Yard {
     }
 
     /// The person approves the file, and the merges after their check.
-    pub fn approve(&self, room: &Room, window: &mut Window, time: &Time) {
+    pub fn approve(&self, room: &Room, window: &mut Window, time: &Time) -> String {
         window.approve(NAME);
         let action = json!({ "kind": "merge_after", "target": "trunk", "check": "build" });
         let said = prs_cli::ask_from(&room.instance.home, "works.standing", "", json!({ "factory": room.key(NAME), "proposal": action, "why": "Each merge is the same." })).unwrap().expect("an answer");
         assert!(said.ok, "{}", said.message);
         let id = said.message.trim_start_matches("Proposed as ").split('.').next().unwrap();
         window.yes(json!({ "op": "standing", "factory": room.key(NAME), "id": id, "act": { "do": "grant", "rev": 1, "until_ms": time.now() + 89 * DAY } }));
+        id.to_owned()
     }
 
     /// True: the forge cannot be asked now.

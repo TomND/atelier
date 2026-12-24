@@ -114,7 +114,7 @@ pub struct State {
     /// Counts how often they were asked for: only the last answer shows.
     tickets_turn: u64,
     /// Requests of the Sources view the service has not answered yet.
-    pub(crate) source_requests: Vec<String>,
+    pub(crate) source_requests: Vec<sources::Pending>,
     /// The chat that this window connects: its dialog opens when it is there.
     pub(crate) new_chat: Option<String>,
     /// How far the text of the open dialog scrolls, as last drawn.

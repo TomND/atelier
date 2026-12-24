@@ -222,6 +222,11 @@ show (`sync::stable_id`), so they end up as one box.
 
 ### Reconnecting
 
+On Windows a client can leave before the service accepts its pipe, for
+example while the service is still publishing its token. The service creates
+the next pipe before closing the abandoned one, keeping the name reserved
+and accepting the next client without the delay for a listener failure.
+
 After a reconnect (or a service restart) the client opens the document again.
 `Replica::resync` takes the service's document and puts the client's own
 changes that are not known to have arrived on top; they go out with the next
@@ -590,7 +595,7 @@ an argument or an instruction.
 | `ClientMsg::Bus` | `{"action": "sources", "request": <uuid>, "op": <SourceOp>}` from windows only (`connect`, `remove`, `set_write_back`, `set_sort`, `check_now`, `use`, `take_text`, `keep_text`, `propose_comment`, `set_owners`, `test_message`, `answer`); the same text in a file of the bus inbox does nothing | ignores unknown actions |
 | `ServiceMsg::Works` | `Msg::Answer {request, ok, message}` to that window (only with `CAP_WORKS`) | is not sent |
 | `ServiceMsg::Bus` (`bus::Snapshot`) | `sources`: one `SourceSummary` for each source of the routed canvas, with its open questions (`asks`) and whether it is a chat (`chat`: `last_ms` is then its last message); an empty list: this service can connect one; absent: an older service, or a canvas without an id | ignores it |
-| `Request` / `Response` | `SourceTickets` (the newest 100 open and every linked ticket, without text and comments), `SourceTicket` (one whole; `words` is the digest that `take_text` and `keep_text` send back). `SourceChat` (a connected chat: its factory, the accounts in that file, whether each counts now). All read files here: looking causes no call to the source | answers "does not support this request (update it)" |
+| `Request` / `Response` | `SourceTickets` (the newest 100 open and every linked ticket, without text and comments), `SourceTicket` (one whole); both include `words`, the digest that `use`, `take_text` and `keep_text` send back. `SourceChat` (a connected chat: its factory, the accounts in that file, whether each counts now). All read files here: looking causes no call to the source | A window or service missing the list digest must be updated before Use. |
 | `Todo` | `origin` (source, ticket, its lasting id `uid`, the state both sides had, `offered`, `missing`, `not_sent`, `new_text`, `same_id`), `requested_by` (`via`: who handed the words over; `account`: the exact id of the sender's account, only from the intake and not from an agent; `by_rule`: a factory file accepted it), `suggestion` | leaves them out |
 | bus inbox | `{"type": "canvas.intake", "data": {"source", "id", "person", "account", "board", "link", "text", "request"}}` (`atelier intake add`), answered in `<home>/bus/answers/`. Only these fields are read | an ordinary event nobody subscribes to |
 
@@ -856,6 +861,72 @@ the ask's key (`source:…`) as `need`: `works_input::action` takes these, refus
 one for a group of another canvas or for a question that changed (`rev`), and
 settles it as Tasks does (`sources::link::answered`).
 
+### Service entry rights
+
+`canvas_model::rights` names the rights for RPCs, bus actions and operations;
+`canvas_host::server::session_allows` checks the wire envelope before dispatch.
+No session means no client messages after the handshake. A **client** is an
+authenticated window (including a paired phone), or a local CLI using that
+connection. A requests-only connection gets just the four messages listed below.
+**Person** means the owner's window or a paired device; the phone has no Factory
+page. **Window** also includes the unidentified loopback client, never a known
+run or agent session. A **command** comes through the local inbox, with or
+without an agent session. It is never proof of a person. An unlisted operation
+is refused or ignored; ordinary events are data. A right to send a message is
+still subject to the named object's ownership, state and revision checks.
+
+| Entry (grouped by right) | What it does | Caller |
+|---|---|---|
+| `Hello`, `Hello8`, `Auth` | Establish a session | Connecting client, handshake only |
+| `PairStart`, `PairProof`; legacy `Pair` | Pair a device; legacy form refused | Pairing connection only |
+| `Sat` | Satellite link traffic | Authenticated satellite only |
+| `Heartbeat`, `Received`, `Stats`, `Rpc` | Keep alive, acknowledge bytes, inspect service, request backend work | Client, including requests-only; RPC checks below |
+| `PushRegister` | Register or remove phone notifications | Paired device |
+| `Shutdown`, Bus `service/restarting` | Stop service or announce restart | Service-token client, never a paired device |
+| `Track`, `RefreshSessions`, `Routing` | Index sessions and publish canvas membership | Client |
+| `Launch`, `Stop`, `Forget`, `Subscribe`, `Subscribe8` | Manage terminals and views | Client |
+| `Input`, `Input8`, `Resize`, `Claim`, `Scroll`, `Wheel`, `Click` | Operate a terminal | Client |
+| `DocOpen`, `DocEdit`, `Bus` | Open/edit the canvas, submit an action | Client; nested checks below |
+| RPC `PairCode`, `RemoteClients`, `RemoteRevoke` | Administer remote access | Local pipe only |
+| RPC `Info`, `ConfigSnapshot`, `ConfigSetEnabled`, `ConfigRemove`, `PluginUpdate`, `SkillAdd`, `McpAdd`, `ConfigSet`, `ConfigUnset`, `CliCommand`, `RestoreMouse` | Inspect or configure agent programs | Client |
+| RPC `Automations`, `AutomationsDir`, `AutomationSetEnabled`, `TaskSetEnabled`, `TaskRun`, `NewestMatches`, `Tails`, `DoctorFolder` | Inspect and operate scheduled work | Client |
+| RPC `VsCodeScan`, `MigratePlan`, `MigrateApply`, `HasHistory`, `Fork`, `Transcript` | Inspect, migrate or fork sessions | Client |
+| RPC `ListDir`, `ListEntries`, `PathInfo`, `DirsExist`, `ReadText`, `ReadBytes`, `OpenFolder`, `OpenTarget`, `GitProbe`, `WorktreeAdd`, `Upload`, `SetClipboardImage` | File, git and clipboard operations | Client |
+| RPC `PrepareGroup`, `EnsureCatalog`, `CreatePassive`, `CreateCanvasAgent`, `CanvasSkills`, `CreateCanvasSkill`, `SkillSources`, `DocBackup`, `DocBackups` | Prepare groups, agents, skills and backups | Client |
+| RPC `NotebookInfo`, `NotebookList`, `NoteRead`, `NoteWrite`, `NoteRevs`, `NoteMkdir`, `NoteRename`, `NoteTrash`, `NoteSearch` | Read or edit notes | Client |
+| RPC `VmList`, `VmPool`, `VmImages`, `VmAction`, `VmImageBuild`, `VmBudget`, `VmPackStatus` | Inspect and manage VM sessions | Client |
+| RPC `Reports`, `ReportContent`, `SourceTickets`, `SourceTicket`, `SourceChat`, `ClosedTodos`, `ClosedTodo` | Read stored reports, sources and archives | Client |
+| Bus `reports` (read, unread, read_all, wish, delete), `restore` (cancel) | Manage inbox or cancel restoration | Client |
+| Bus `run`, `pause`, `resume`, `stop`, `discard_mail`, `emit`, `effect_ack` | Passive sessions, mail, events and acknowledgements | Client; passive resume grants no factory rights |
+| Inbox `passive.status`, `passive.followup`, `message` | Update own status, schedule follow-up, send mail | Own passive session for the first two; command for mail |
+| Bus `todos` / inbox `canvas.todo`: AddBoard, UpdateBoard, MoveBoard, LinkBoard, DeleteBoard, SetMirror, Import | Manage boards, mirror and import | Window or command under board rules; an agent cannot link a board to a factory |
+| Same: Add, Update, Move, Accept, Decline, Claim, Release, Note, Check, AddCheck, EditCheck, RemoveCheck, Link, Unlink, Relate, Unrelate, Submit, Done, Cancel, Reopen, Delete, Verdict, SetLevel, KeepSteps, Candidates, Merge, NotNow, AddProof, SetDone | Change a todo under its level, claim and actor rules | Window or command; on a factory board a nameless caller can only propose or add a note. On every board a command naming the Keeper as its bot is recorded as “a command”, even after a move. |
+| Same: GoodMany, DecideMany, SourceChanged | Batch verdict, batch proposal decision, update source facts | Person, window under board rules, service respectively |
+| Bus `sources`: Connect, SetOwners, Answer, Use, TakeText, KeepText, SetWriteBack/SetSort on | Connect, decide on words and accounts, authorize work | Person |
+| Bus `sources`: Remove, CheckNow, ProposeComment, TestMessage, SetWriteBack/SetSort off | Remove, refresh, propose, test or disable | Window |
+| `canvas.intake` | Deliver chat text as a proposal | Command; approved account and board with `accept: at-once` and no session may accept by rule, never answer |
+| Bus `prs` / `canvas.pr`: track, check, dispatch | Hand off, poll, request follow-up | Person or command; a dispatching session must be a PR coordinator |
+| Same: untrack, dismiss, retry, reassign | Stop monitoring or change follow-ups | Person or canvas-wide session; PR owner can also untrack |
+| Bus `reviews` / `canvas.review`: handoff; done, dismiss | Hand off a review; settle a request | Person or command for handoff; person or authorized session to settle |
+| Same: draft, sent, needs-you, failed, checked, request, assign, unwatch, check-now | Maintain follow-ups | Person or review follow-up agent in its own session |
+| Same: approve, dismiss-message | Decide on an outgoing message | Person |
+| `canvas.ask`: new, list, show, withdraw | Ask, read, withdraw own question | Command; no answer operation |
+| `works.status`, `works.metrics`, `works.request`, `works.standing` | Read state, propose work or a standing approval | Command; proposing never grants |
+| `works.pause`, `works.stop`, `works.hold` | Reduce work | Command, subject to step ownership |
+| `works.pause`, `works.resume` with source and account | Pause or lift a voluntary pause | Chat bridge without an agent session, exact approved account and matching `may`; never lift a stop |
+| `works.export`, `works.import` | Hand over; import command refused | Local command without a session for export; person uses TakeOver to import |
+| Bus `works`: Tell Task/Live, Control Pause/StopNow, Queue/QueueMany Hold | Request work or reduce it | Client including run; only a person can mark live, others propose |
+| Bus `works`: Answer, AnswerLines, AskBack, Reopen, Undo, Tell Rule/Question, RoundStart, RoundNote, RoundEnd | Decide, ask, change rules or manage rounds | Person, also for a source answer |
+| Bus `works`: Connect, ConnectTask, Disconnect, Approve, Example, TakeOver, PinTile, Offer, Standing, Loop, LoopFeedback | Configure factory, approvals, loops and display | Person |
+| Bus `works`: Control Resume/Budget/Named/EndLive/EndEmergency/Claim/Release, Queue/QueueMany Release/Aside/First/Last/Exempt | Resume or change controls and queue | Person |
+
+Factory rights are checked before looking up a saved reply. A refusal at that
+gate cannot consume the person's id. The operation log omits free-form arguments.
+Factory briefs and answer reports clean titles and bodies before publication.
+Spooling and ingest check submitted reports for stored secret values and known
+token forms. A handover with such text is refused before changing engine ownership:
+rewriting its identifiers or holds would change what the next engine receives.
+
 **Who may do what with a factory** (`works/host.rs::allowed`): only a window
 connects, approves, answers, grants, releases or moves work in the queue, resumes,
 ends an emergency or takes a factory over. `Op::decides` says it to the window, which
@@ -912,11 +983,32 @@ service made it void when it found nobody who has the run, which proves nothing.
 number that grows with each entry, and the state keeps the newest one that it
 knows: a list that is behind it, damaged or gone proves nothing, so each step
 that acts outside asks once. The same after a handover, and for a step that was
-closed and opens again (`HandItem::ran`). The runner looks last (`works/last.rs`): when the
-yes, the approval or the text is not the same any more, it makes the run void
-before it claims it. When that look is older than a minute directly before the
-program starts, it looks again and ends the run as `failed`, which is a start that
-did not happen. The run gets the approved pull requests and their commits in
+closed and opens again (`HandItem::ran`). The runner checks before the claim
+and again at each program launch (`works/last.rs::launch`), without caching
+the answer. Before the claim, a refusal makes the run void. After the claim,
+a refusal before the first program is a failed start. A refused follow-up
+check is a missing check, not evidence the worker did nothing.
+
+For an outside action the optional `order` in `starts.json` is the SHA-256
+of the prepared run specification and prompt. This binds the working folder,
+arguments, environment, commands and check to the recorded spend. An older
+entry without it can still identify a lost run, but cannot authorize a new
+launch. The runner uses the current state, not the backup. It checks the
+actual answer, other changed answers for that step, the todo and holds, or
+the grant and its specific recorded use. A missing answer requires a new
+question. Each acting maker needs its own use, including earlier stages.
+
+| Launch path | Decision and last check |
+|---|---|
+| First maker, checker, merge, next stage, retry or resumed conversation | `keeper/starts.rs::start_item` → `start`; `works/making.rs::make` prepares the order. `engine.rs::Factory::play` calls `count` before `spawn.rs::start`. `runner.rs::run` wins `claim` and `record`; `agent` calls `last::launch` immediately before spawning. |
+| Delayed preparation, late runner, service restart, handover | `engine.rs::Factory::tick`, `keeper/decide.rs::runs` and `take_back`, `keeper/repair.rs::repair`, `keeper/record.rs::Handover::into_state`. Recovery adopts or voids old runs. New starts use the same path, including the detached fallback in `spawn.rs::reap`. |
+| Planner, answers, probes and loops | `keeper/starts.rs::start_planner`, `start_answers`, `probe`, `start_loops` → `start` and the same runner. Pause exceptions include the Planner and approved program loops marked `during_pause`. |
+| Commands and post-run check | `commands.rs::run` takes `commands.claim` once and calls `last::launch` for each command. `runner.rs::check_run` uses the same live claim. |
+| Helpers | `keepalive.rs::step` saves the attempt before launching. `last::launch` checks it through `keepalive::permitted` against the current helper book and approval. Helpers may run during pause. |
+| Guard, readiness and meter programs, alerts and grouped messages | `world.rs::measured`, `World::alert` → `outward.rs::alert`, `messages.rs::Messages::send` → `small.rs::run_known` → `run_max` checks `last::stopped`. These use the approved file, not a step yes. `Messages::begin_alert` reserves the alert effect before dispatch; grouped messages record each attempt before dispatch. |
+| Built-in observations and stop | `World::look_before` and `look_after` → `changes.rs::look` → `git`; `World::passed` → `passed.rs::look` → `remotes` and `service/works.rs::Desk::pull_request`. These read Git and forge evidence. `stop.rs::emergency` → `run_program` checks the saved emergency program's files and runs it **during** stop. `watch.rs::decide` can restart the service, not a step. |
+
+The run gets the approved pull requests and their commits in
 its prompt, `ATELIER_TARGET` and `ATELIER_TARGET_HEAD` (more than one: a space
 between them, in the same order), so that the forge itself can refuse another
 commit; that refusal is `failed` with nothing changed outside. What the yes is for (`Thing`) is a part of its question: a
