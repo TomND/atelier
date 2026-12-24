@@ -344,7 +344,7 @@ impl<'a> Core<'a> {
                     self.alert(&format!("rules:{id}"), AlertKind::Wrong, format!("the todo {id} was closed, and its work had changed {files}, which must stay as it is; nobody was asked about that"));
                 }
                 if let Some(item) = facts.judged.iter().find(|i| i.id == id)
-                    && let Some(said) = item.verdict.as_ref().filter(|v| v.ms > rec.verdict_ms)
+                    && let Some(said) = item.verdict.as_ref().filter(|v| v.ms != rec.verdict_ms)
                 {
                     self.learn_from(&rec, item, said.good);
                     rec.verdict_ms = said.ms;
@@ -363,9 +363,9 @@ impl<'a> Core<'a> {
             let pending = self.s.items.get(&item.id).and_then(|r| r.finished.clone()).is_some_and(|key| self.s.waits_for(&key));
             let rec = self.s.items.entry(item.id.clone()).or_default();
             // Closed as good, and now not right: that counts too.
-            let back = closed.as_ref().filter(|(_, known)| item.verdict.as_ref().is_some_and(|v| !v.good && v.ms > known.verdict_ms)).map(|(_, known)| ItemRec { hint: known.hint.clone().unwrap_or_default(), ..ItemRec::default() });
-            // A verdict from before this record is not new.
-            let said = item.verdict.as_ref().filter(|v| v.ms > rec.verdict_ms);
+            let back = closed.as_ref().filter(|(_, known)| item.verdict.as_ref().is_some_and(|v| !v.good && v.ms != known.verdict_ms)).map(|(_, known)| ItemRec { hint: known.hint.clone().unwrap_or_default(), ..ItemRec::default() });
+            // The book has the current verdict. Its clock can have moved back.
+            let said = item.verdict.as_ref().filter(|v| v.ms != rec.verdict_ms);
             rec.verdict_ms = said.map_or(rec.verdict_ms, |v| v.ms);
             let not_right = !new && said.is_some_and(|v| !v.good);
             let judged = (not_right && rec.finished.is_some()).then(|| rec.clone());

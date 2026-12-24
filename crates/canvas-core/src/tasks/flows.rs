@@ -131,7 +131,11 @@ pub fn run(app: &mut App, action: Action) {
         }
         Action::ShowDone(on) => app.tasks.people_done = on,
         Action::Accept(id) => people::accept(app, &id),
-        Action::NotRight(id) => ask(app, Ask::NotRight(id)),
+        Action::NotRight(id) => {
+            if let Some(rev) = book(app).and_then(|b| b.todo(&id)).map(|t| t.rev) {
+                ask(app, Ask::NotRight(id, rev));
+            }
+        }
         Action::ChangeGoal(id) => intake::change_parent(app, &id),
         Action::NewRequest(goal) => new_ask(app, Level::Request, goal),
         Action::NewGoal => new_ask(app, Level::Goal, None),

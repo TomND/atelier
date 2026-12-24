@@ -786,6 +786,12 @@ pages and answers each request of a window once.
 Words of these enums that a peer does not know load as `Unknown` and lose
 nothing beside them; fields with their default are not written.
 
+Tasks sends the todo revision with a verdict, captured when the comment prompt
+opens. The Keeper compares successive verdict timestamps for equality: the
+book is current even when the clock goes back. A cancellation supersedes a
+pending completion, and an edited step needs a fresh acceptance. Until a runner
+claims work, a pause, hold or invalid merge check prevents a retry.
+
 A factory is named by `works::key(canvas, group)`: a stable text, safe as a
 folder name. A canvas keeps its factories while another canvas is open in the
 windows, so the service changes a todo book by canvas id with

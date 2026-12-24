@@ -229,5 +229,6 @@ fn move_goal(app: &mut App, id: &str, down: bool) {
 
 /// *Accept as done*: the person looked at it and it is good.
 pub(super) fn accept(app: &mut App, id: &str) {
-    book::apply(app, TodoOp::Verdict { id: id.to_owned(), verdict: VerdictKind::Good, comment: None, rev: None });
+    let Some(rev) = book::book(app).and_then(|b| b.todo(id)).map(|t| t.rev) else { return };
+    book::apply(app, TodoOp::Verdict { id: id.to_owned(), verdict: VerdictKind::Good, comment: None, rev: Some(rev) });
 }

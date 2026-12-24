@@ -1480,7 +1480,9 @@ stop` it does not.
   you* or in a round, after one question with the number and the first titles. A
   filter (`F`) says which ones show. A result that changed after you saw it stays
   open, and so does one about which a question came meanwhile. *Not right* is for
-  one at a time. Work of which only the worker says that a user sees nothing is one
+  one at a time. In Tasks, *Accept as done* and *Not right* also apply only to
+  the version you saw. *Start it anyway* skips only the dependency named in
+  the question. Work of which only the worker says that a user sees nothing is one
   closed line, *Nothing visible, says the worker*, with its own *All of these N are
   good*. *Needs you* does not count it.
 - **Tell the factory** (`/`, the last line): *Do it now* goes before all other work;

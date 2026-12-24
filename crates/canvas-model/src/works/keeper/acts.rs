@@ -449,6 +449,17 @@ impl Core<'_> {
         // Its request, when the question said that the answer is for both.
         let always = asked.why == AskWhy::Start && choice == Some(super::always::ALWAYS);
         let choice = if always { Some(0) } else { choice };
+        if asked.why == AskWhy::Finished && choice == Some(0)
+            && let Some(item) = self.item(&id)
+            && let Some(rec) = self.s.items.get(&id)
+            && asked.yes_for != super::lanes::yes_for(&rec.hint, &item.text_hash)
+        {
+            let mut again = asked.clone();
+            again.new.title = format!("{}: is this right?", super::cut(&item.title, 90));
+            again.new.reason = format!("The step changed after this result. Check it against the current step.\n\n{}", asked.new.reason);
+            self.ask_once_more(&asked.new.key, &again);
+            return;
+        }
         if asked.why == AskWhy::Start && !withdrawn && choice.is_some() {
             let action = self.s.items.get(&id).and_then(|r| r.hint.action.clone());
             self.agreed(action.as_ref(), choice == Some(0));
@@ -504,6 +515,11 @@ impl Core<'_> {
                 self.begin_again(&id, text);
             }
             (_, Some(2)) => {
+                // The worker may have finished in this same decision. Only the
+                // cancellation goes to the book, even if the end was held.
+                if let Some(end) = rec.finished.take() {
+                    self.s.outbox.retain(|effect| effect.key != end);
+                }
                 let key = format!("cancel:{id}:{seq}");
                 (rec.finished, rec.finished_lane) = (Some(key.clone()), Some(Lane::Do));
                 self.effect(&key, What::Todo(vec![TodoOp::Cancel { id, reason: Some(note("You cancelled it.")), resolution: None::<Resolution> }]));
@@ -518,7 +534,14 @@ impl Core<'_> {
                 rec.yes_ends = asked.new.reason.contains(ONLY_START);
                 rec.changed.clear();
             }
-            (AskWhy::Need, Some(0)) => rec.waived.extend(self.f.items.iter().filter(|i| i.id == id).flat_map(|i| i.needs.iter().map(|(n, _)| n.clone()))),
+            (AskWhy::Need, Some(0)) => {
+                // An older question without the dependency id must be asked again.
+                if let Some(need) = asked.new.about.strip_prefix("need:")
+                    && self.f.items.iter().any(|i| i.id == id && i.needs.iter().any(|(n, _)| n == need))
+                {
+                    rec.waived.push(need.to_owned());
+                }
+            }
             // Its pull request was closed by hand: a new one, from the start.
             (AskWhy::Blocked, Some(0)) if asked.new.choices.iter().any(|word| word == super::asks::BUILD_AGAIN) => {
                 let words = note("its pull request was closed by hand, and you want it built again: it needs a new one");
