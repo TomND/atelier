@@ -188,6 +188,20 @@ fn people_lists_rounds_goals_and_requests() {
 }
 
 #[test]
+fn a_tasks_verdict_identifies_the_revision_the_person_saw() {
+    for key in ['a', 'x'] {
+        let mut rig = with_book(people_book());
+        select(&mut rig.app, "R1");
+        let seen = book(&rig.app).unwrap().todos.iter().find(|t| t.title == "R1").unwrap().rev;
+        press(&mut rig.app, key);
+        if key == 'x' {
+            submit_prompt(&mut rig.app, "Too dark");
+        }
+        assert!(matches!(&sent_ops(&rig)[..], [TodoOp::Verdict { rev: Some(rev), .. }] if *rev == seen), "{key}");
+    }
+}
+
+#[test]
 fn accept_and_not_right_send_a_verdict() {
     let mut rig = with_book(people_book());
     select(&mut rig.app, "R1");

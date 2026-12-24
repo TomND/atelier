@@ -320,6 +320,22 @@ fn a_change_that_comes_with_the_result_is_asked_about() {
 }
 
 #[test]
+fn accepting_a_finished_step_does_not_accept_a_later_edit() {
+    let mut s = asked_merge();
+    s.answer(Some(0), "");
+    let mut report = merged();
+    report.hint.money = true;
+    s.play_report(report);
+    s.wait(MIN);
+    assert_eq!(s.asks(), ["A: is this right?"]);
+    s.item("A").text_hash = "another task".into();
+    s.answer(Some(0), "");
+    s.wait(MIN);
+    assert!(s.has("A"), "the answer was about the earlier text");
+    assert!(!s.asks().is_empty() && s.active().is_empty());
+}
+
+#[test]
 fn work_that_did_more_than_its_yes_is_asked_about_once() {
     let mut s = asked_merge();
     s.answer(Some(0), "");
