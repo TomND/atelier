@@ -41,8 +41,9 @@ const LOST: u64 = 10 * MINUTE;
 pub(in crate::service) type Probe = dyn Fn(&PrRef) -> Result<PrState, PollError> + Send + Sync;
 
 /// One pull request that was asked about.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Asked {
+    server: String,
     /// When it may be asked about again.
     next: u64,
     /// In a row, how often its host said that there is none.
@@ -97,8 +98,8 @@ pub(in crate::service) struct Upkeep {
     archived_day: Option<u64>,
     /// A batch is being asked about right now.
     busy: bool,
-    /// Questions in a row that a host gave no answer to.
-    silent: u32,
+    /// Unanswered calls since each server last replied, across batches.
+    silent: BTreeMap<String, u32>,
     /// Answers "merged" whose todos were not all changed yet.
     merged: Vec<PrRef>,
     /// Pull request key → closed without a merge (else open), as last answered.
@@ -127,7 +128,7 @@ impl Upkeep {
             if self.rest_until.contains_key(&pr.server) || !keys.insert(key.clone()) {
                 continue;
             }
-            let last = self.asked.get(&key).copied().unwrap_or_default();
+            let last = self.asked.get(&key).cloned().unwrap_or_default();
             let touched = touched.get(&key).copied().unwrap_or_default().max(last.touched);
             let news = touched > last.touched && now.saturating_sub(last.at) >= MINUTE;
             if known.merged.contains(&key) || known.unmerged.contains(&key) || (now < last.next && !news) {
@@ -137,7 +138,19 @@ impl Upkeep {
             found.push((now < last.next, last.at, pr, Asked { next: now + LOST, at: now, touched, ..last }));
         }
         found.sort_by_key(|(early, at, ..)| (*early, *at));
-        found.truncate(A_MINUTE - self.minute.len());
+        let room = A_MINUTE - self.minute.len();
+        if found.len() > room {
+            // A silent server can leave most of its slots unused. Take turns
+            // across servers, keeping oldest first within each round.
+            let mut turns = BTreeMap::new();
+            for (early, rank, pr, _) in &mut found {
+                let turn = turns.entry((*early, pr.server.as_str())).or_insert(0);
+                *rank = *turn;
+                *turn += 1;
+            }
+            found.sort_by_key(|(early, rank, ..)| (*early, *rank));
+            found.truncate(room);
+        }
         self.minute.extend(std::iter::repeat_n(now, found.len()));
         found.into_iter().map(|(_, _, pr, asked)| {
             self.asked.insert(pr.key(), asked);
@@ -150,7 +163,7 @@ impl Upkeep {
     /// closed without a merge (it can be opened again) after 6 hours, and one that the
     /// host does not have after 5, 10, 20 … minutes, up to a day.
     pub(super) fn answered(&mut self, pr: &PrRef, state: &Result<PrState, PollError>, now: u64) {
-        let Asked { missing, touched, .. } = self.asked.get(&pr.key()).copied().unwrap_or_default();
+        let Asked { missing, touched, .. } = self.asked.get(&pr.key()).cloned().unwrap_or_default();
         match state {
             Ok(PrState::Merged) => _ = self.seen.remove(&pr.key()),
             Ok(state) => _ = self.seen.insert(pr.key(), state.ended()),
@@ -172,14 +185,14 @@ impl Upkeep {
             Err(PollError::Failed(_)) => (WAIT, missing),
         };
         if !answer(state) {
-            self.silent += 1;
-        } else if std::mem::take(&mut self.silent) >= SILENT {
+            *self.silent.entry(pr.server.clone()).or_default() += 1;
+        } else if self.silent.remove(&pr.server).unwrap_or_default() >= SILENT {
             // The host is back: what it did not have can be there again too.
-            for one in self.asked.values_mut().filter(|one| one.missing > 0) {
+            for one in self.asked.values_mut().filter(|one| one.missing > 0 && one.server == pr.server) {
                 (one.missing, one.next) = (0, one.next.min(now + WAIT));
             }
         }
-        self.asked.insert(pr.key(), Asked { next: now + wait, missing, at: now, touched });
+        self.asked.insert(pr.key(), Asked { server: pr.server.clone(), next: now + wait, missing, at: now, touched });
     }
 
     #[cfg(test)]
@@ -416,6 +429,27 @@ mod tests {
         }, &|| 1_000);
         let upkeep = upkeep.into_inner().unwrap();
         assert_eq!((count.load(std::sync::atomic::Ordering::Relaxed), upkeep.busy, upkeep.merged.len(), upkeep.rest_until["github.com"]), (2, false, 1, 1_000 + WAIT));
+    }
+
+    #[test]
+    fn only_the_same_server_can_end_its_outage_and_reset_its_missing_requests() {
+        let github = PrRef::parse("o/r#1").unwrap();
+        let other = PrRef::parse("o/r#2").unwrap();
+        let azure = PrRef::parse("https://dev.azure.com/org/project/_git/repo/pullrequest/3").unwrap();
+        let mut upkeep = Upkeep::default();
+        for at in [0, WAIT, 3 * WAIT] {
+            upkeep.answered(&github, &Err(PollError::Failed("HTTP 404".into())), at);
+            upkeep.answered(&azure, &Err(PollError::Failed("HTTP 404".into())), at);
+        }
+        let live = PrRef::parse("https://dev.azure.com/org/project/_git/repo/pullrequest/4").unwrap();
+        for at in [4 * WAIT, 5 * WAIT] {
+            upkeep.answered(&other, &Err(PollError::Failed("HTTP 502".into())), at);
+        }
+        upkeep.answered(&live, &Ok(PrState::Active), 5 * WAIT);
+        assert_eq!(upkeep.asked[&github.key()].next, 7 * WAIT);
+        upkeep.answered(&other, &Ok(PrState::Active), 5 * WAIT);
+        assert_eq!(upkeep.asked[&github.key()].next, 6 * WAIT);
+        assert_eq!(upkeep.asked[&azure.key()].next, 7 * WAIT);
     }
 
     #[test]

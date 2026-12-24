@@ -2453,6 +2453,29 @@ mod tests {
     }
 
     #[test]
+    fn a_silent_forge_cannot_take_every_slot_from_another_after_restart() {
+        let (mut book, none) = (TodoBook::default(), PrFacts::default());
+        fill_in_review(&mut book, 30);
+        let ctx = Ctx::at(NOW);
+        book.apply(TodoOp::Add(Box::new(todos::NewTodo { board: "Decomps".into(), title: "Other forge".into(), level: Some(Level::Step), ..Default::default() })), &Actor::human(), &ctx).unwrap();
+        let url = "https://dev.azure.com/org/project/_git/repo/pullrequest/31";
+        book.apply(TodoOp::Submit { id: "DEC-031".into(), pr: Some(url.into()), summary: None, proof: Vec::new() }, &Actor::human(), &ctx).unwrap();
+        let upkeep = std::sync::Mutex::new(Upkeep::starting(NOW));
+        for look in 0..=120 {
+            let now = NOW + look * 5_000;
+            let batch = lock(&upkeep).due(&book, &none, now);
+            assert!(batch.len() <= 10 && (look >= 12 || batch.is_empty()));
+            ask_hosts(&upkeep, &batch, &|pr| {
+                if pr.server == "github.com" { Err(PollError::Failed("HTTP 502".into())) } else { Ok(PrState::Merged) }
+            }, &|| now);
+            if !lock(&upkeep).take_merged().is_empty() {
+                return;
+            }
+        }
+        panic!("the reachable forge never got a turn in ten minutes");
+    }
+
+    #[test]
     fn busy_steps_cannot_starve_an_old_manual_merge() {
         let (mut book, none, mut upkeep) = (TodoBook::default(), PrFacts::default(), Upkeep::default());
         fill_in_review(&mut book, 11);

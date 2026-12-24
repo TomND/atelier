@@ -548,9 +548,11 @@ Open pull requests and transient errors get another check after five minutes;
 closed without a merge, after six hours; missing, after 5, 10, 20 … minutes up
 to a day. A change to a todo that names the pull request, or the end of a step
 that depends on it even indirectly, can bring the check forward. Regular checks
-come first, oldest first; even an early check waits a minute after the last one.
+come first, oldest first, with one turn per server before a second check on the
+same server. Even an early check waits a minute after the last one.
 Two calls without an answer stop that server's part of the batch. A missing CLI
-or sign-in pauses that server for five minutes. Other servers can still answer.
+or sign-in pauses that server for five minutes. Only a reply from the same server
+after an outage shortens the wait for its missing pull requests.
 
 **Digests.** A group passive run's `group-context.md` gains `# Todos` (the
 boards linked to the group: counts, rules, up to 20 open todos, in progress
