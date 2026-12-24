@@ -97,14 +97,16 @@ pub(super) fn named(procs: &[Proc]) -> Vec<Proc> {
 }
 
 /// Whether a clean-up leaves a program of this name alone. Names compare
-/// without case and `.exe`; Linux keeps only 15 characters of a name.
+/// without case and `.exe`; Linux keeps only 15 bytes of a name.
 pub fn spared(name: &str, never_stop: &[String]) -> bool {
     let plain = |name: &str| {
         let name = name.to_lowercase();
         name.strip_suffix(".exe").unwrap_or(&name).to_owned()
     };
     let name = plain(name);
-    never_stop.iter().map(|n| plain(n)).any(|n| n == name || cfg!(target_os = "linux") && name.len() == 15 && n.starts_with(&name))
+    never_stop.iter().map(|n| plain(n)).any(|n| {
+        n == name || cfg!(target_os = "linux") && n.as_bytes().get(..15).is_some_and(|short| String::from_utf8_lossy(short) == name)
+    })
 }
 
 /// The process table once: names, and (pid, parent).
@@ -217,6 +219,11 @@ pub struct Tree {
 }
 
 impl Tree {
+    #[cfg(test)]
+    pub(super) fn followed_any_child(&self) -> bool {
+        !self.children.is_empty()
+    }
+
     /// For this process, the runner of `dir`, before it starts anything.
     pub fn of_this_process(dir: &Path, never_stop: &[String]) -> Tree {
         Tree {
@@ -496,6 +503,15 @@ mod tests {
         assert_eq!(outside(&run).unwrap(), [mine]);
         std::fs::write(live.join("r2.json"), "{\"pid\":").unwrap();
         assert!(outside(&run).is_err());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_protected_name_can_be_cut_in_the_middle_of_a_character() {
+        let name = "paint-helper-1é";
+        let short = String::from_utf8_lossy(&name.as_bytes()[..15]);
+        assert!(spared(&short, &[name.into()]));
+        assert!(!spared(&short, &["other-program-1é".into()]));
     }
 
     #[test]

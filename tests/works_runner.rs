@@ -260,6 +260,16 @@ fn family(t: &Sandbox) -> Value {
 }
 
 #[test]
+#[cfg(windows)]
+fn a_worker_exiting_with_the_windows_still_active_code_finishes_cleanup() {
+    // The runner holds the child handle through cleanup. The exit code alone
+    // cannot tell a finished process from a running one while that handle lives.
+    let t = Sandbox::new();
+    let (_, end) = t.run(json!({"sleep_ms": 500, "exit": 259}), |_| {});
+    assert!(matches!(end, RunFact::Result(Outcome::Crashed(ref why), ..) if why.contains("259")), "{end:?}");
+}
+
+#[test]
 fn a_kill_ends_the_whole_run_and_nothing_else() {
     let t = Sandbox::new();
     let (one, other) = (t.prepare(family(&t)), t.prepare(json!({"append": t.file("other.txt"), "sleep_ms": 40_000})));
@@ -361,6 +371,36 @@ fn the_prompt_is_a_file_and_not_on_the_command_line() {
     assert_eq!(t.log(&dir), "Paint the fence blue.");
     let (_, end) = t.run(json!({}), |spec| spec.stdin = Some("../r1/prompt.md".into()));
     assert!(matches!(end, RunFact::Result(Outcome::Failed(_), ..)));
+}
+
+#[test]
+fn a_stop_at_the_end_of_the_worker_prevents_the_check_from_starting() {
+    let t = Sandbox::new();
+    // The worker itself leaves STOP as its last action, before a successful exit.
+    let worker = json!({"append": t.runs.parent().unwrap().join("STOP"), "of": {"check-marker": {"append": t.file("check.txt")}}});
+    let (_, end) = t.run(worker, |spec| {
+        spec.check = Some(Program { program: [t.claude.to_str().unwrap(), "-p", "check-marker"].map(str::to_owned).to_vec(), limit_ms: 20_000 });
+    });
+    assert!(t.runs.parent().unwrap().join("STOP").is_file());
+    assert!(matches!(end, RunFact::Result(Outcome::Good, _, ref flags) if flags == &["the check did not run"]) || matches!(end, RunFact::Result(Outcome::Stopped, ..)), "{end:?}");
+    assert!(t.lines("check.txt").is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_worker_name_cut_inside_a_character_keeps_its_identity_and_process_row() {
+    let t = Sandbox::new();
+    // Linux keeps 15 bytes: 14 ASCII bytes and only the first byte of é.
+    let name = "paint-helper-1é";
+    let path = t.root.join(name);
+    std::os::unix::fs::symlink("/bin/sleep", &path).unwrap();
+    let mut child = std::process::Command::new(path).arg("40").spawn().unwrap();
+    let identity = process::identity(child.id());
+    let row = process::process_entries().into_iter().find(|(pid, _, _)| *pid == child.id());
+    let _ = child.kill();
+    child.wait().unwrap();
+    assert!(identity.is_some());
+    assert_eq!(row.unwrap().1, std::process::id());
 }
 
 #[test]
@@ -568,6 +608,33 @@ fn an_emptied_folder_ends_its_worker() {
     });
     t.gone(&agent);
     assert!(matches!(t.wait(&dir), RunFact::Result(Outcome::Interrupted, ..) | RunFact::Dead));
+}
+
+#[test]
+fn a_live_runner_can_stop_its_family_with_a_broken_child_record() {
+    stop_with_broken_record("child.json");
+}
+
+#[test]
+fn a_live_runner_can_stop_its_family_with_a_broken_tree() {
+    stop_with_broken_record("tree.json");
+}
+
+#[test]
+fn a_live_runner_can_stop_its_family_with_a_broken_beat() {
+    stop_with_broken_record("beat.json");
+}
+
+fn stop_with_broken_record(name: &str) {
+    let t = Sandbox::new();
+    let dir = t.prepare(family(&t));
+    t.start(&dir);
+    let (agent, child) = (t.process("agent.txt"), t.process("child.txt"));
+    let record = dir.join(name);
+    t.until(name, || record.is_file().then_some(()));
+    std::fs::write(record, "{").unwrap();
+    spawn::kill(&dir).unwrap();
+    assert!(!agent.runs() && !child.runs());
 }
 
 /// Only the runner still knows what must live on, so it ends the run itself.

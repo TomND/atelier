@@ -616,6 +616,10 @@ fn check_run(run: &Run, check: &Program, tree: &mut Tree, signs: &mut Signs, red
         let (reader, writer) = io::pipe().map_err(|e| e.to_string())?;
         command.stdout(writer);
         command.die_with_parent();
+        // A stop can arrive while the worker exits or its output drains.
+        if stopped(dir) {
+            return Err(NO_CHECK.into());
+        }
         let child = canvas_sys::spawn::spawn_tied(command).map_err(|e| e.to_string())?;
         let output = Arc::new(Output::default());
         let ended = output.keep(reader, redactor.clone(), None);
@@ -738,6 +742,30 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!((lines.len(), lines[0], lines[39]), (40, "line 62", "last"));
         assert_eq!(lines[38].len(), TAIL_LINE);
+    }
+
+    #[test]
+    fn a_stop_before_the_check_prevents_even_a_short_lived_child() {
+        // Tree cleanup must never see children of other tests.
+        if !std::env::args().any(|arg| arg == "--test-threads=1") {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args(["works::runner::tests::a_stop_before_the_check_prevents_even_a_short_lived_child", "--exact", "--test-threads=1"])
+                .status().unwrap();
+            assert!(status.success());
+            return;
+        }
+        // A marker written by the check can miss a start followed by an immediate
+        // kill. Observe the runner's own list, including children that exited.
+        let temp = Temp::new("stop-check");
+        let dir = temp.join("works").join("paint-app-1").join("runs").join("r1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(crate::works::STOP), "").unwrap();
+        let check = Program { program: vec![std::env::current_exe().unwrap().display().to_string(), "--list".into()], limit_ms: 5_000 };
+        let run = Run { dir: &dir, spec: &RunSpec::default(), own: &Claim::default(), looked: crate::works::last::Looked::now(0) };
+        let mut tree = Tree::of_this_process(&dir, &[]);
+        let flags = check_run(&run, &check, &mut tree, &mut Signs::default(), &Redactor::new(&[]));
+        assert!(!tree.followed_any_child());
+        assert_eq!(flags, Some(vec![NO_CHECK.into()]));
     }
 
     #[test]
