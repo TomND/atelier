@@ -1110,6 +1110,7 @@ fn life(days: usize, hard: bool) {
     let mut window = room.start(&[]);
     let (mut folders, mut up) = (Folders::new(KEEPS), Instant::now());
     let mut seen = Seen { home: room.instance.home.clone(), ..Seen::default() };
+    let mut largest_store = (0, 0, "");
     seen.morning(0);
     // Some reports do not say everything.
     std::fs::write(room.clock().with_file_name("log").join("forget"), "").unwrap();
@@ -1227,6 +1228,13 @@ fn life(days: usize, hard: bool) {
             early = memory;
         }
         let stores: Vec<u64> = ALL.iter().map(|name| size(&dir(&room.instance.home, &room.key(name))) / 1024).collect();
+        // The old ceiling was per factory, including runs and looks. Keep
+        // every day's sample, but finish measuring memory before reporting a
+        // breach: a large store must not hide growth in the last ten days.
+        for (name, &kb) in ALL.iter().zip(&stores) {
+            largest_store = largest_store.max((kb, day, *name));
+        }
+        println!("    aggregate storage {} KB across the three examples; largest factory so far {} KB ({}, day {}), old ceiling {} KB", stores.iter().sum::<u64>(), largest_store.0, largest_store.2, largest_store.1, 64 * 1024);
         let rest: Vec<u64> = ["canvas-agents", "bus", "reports"].iter().map(|name| size(&room.instance.home.join(name)) / 1024).collect();
         println!("day {day}: {} s, {} runs, memory {} MB (peak of the day {} MB), CPU {} s since its start, stores {stores:?} KB, todos, bus and reports {rest:?} KB, page {} KB, book {} KB, wrong {}", begin.elapsed().as_secs(), room.starts().len(), memory / MB, most / MB, usage.cpu_ms / 1000, window.largest.max(largest) / 1024, std::fs::metadata(room.instance.home.join("canvas-agents").join(CANVAS).join("todos").join("book.json")).map_or(0, |meta| meta.len() / 1024), seen.wrong.len());
         println!("    questions of the day: {:?}", seen.today.iter().map(|((factory, sort), ids)| format!("{factory}, {sort}: {}", ids.len())).collect::<Vec<_>>());
@@ -1273,8 +1281,12 @@ fn life(days: usize, hard: bool) {
         let mean = |days: &[u64]| days.iter().sum::<u64>() / days.len() as u64;
         let (before, last) = (mean(&floors[days - 20..days - 10]), mean(&floors[days - 10..]));
         println!("mean of the lowest memory of the last 10 days {} KB, of the 10 before {} KB", last / 1024, before / 1024);
+        let (early_end, late_end) = (mean(&each[days - 20..days - 10]), mean(&each[days - 10..]));
+        println!("mean end-of-day memory of the last 10 days {} KB, of the 10 before {} KB, change {:+} KB", late_end / 1024, early_end / 1024, (late_end as i64 - early_end as i64) / 1024);
         assert!(last <= before + 3 * MB, "the memory still grows: {} KB, and {} KB in the 10 days before", last / 1024, before / 1024);
+        assert!(late_end <= early_end + 3 * MB, "end-of-day memory still grows: {} KB, and {} KB in the 10 days before", late_end / 1024, early_end / 1024);
     }
+    assert!(largest_store.0 < 64 * 1024, "{} reached {} KB on day {}", largest_store.2, largest_store.0, largest_store.1);
     assert!(seen.unknown.is_empty(), "went wrong, and nothing that the month did causes it: {:#?}", seen.unknown);
     let again: Vec<_> = seen.questions.iter().filter(|title| title.starts_with("Merge: ") && title.ends_with("is this right?")).collect();
     assert!(again.is_empty(), "the yes to the start of a merge is asked for again: {again:?}");
