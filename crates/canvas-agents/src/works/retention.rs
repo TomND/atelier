@@ -217,7 +217,7 @@ fn pin(path: &Path) -> Option<fs::File> {
     fs::File::open(path).ok()
 }
 
-fn copies(factory: &Path) -> Option<[KeeperState; 2]> {
+pub(super) fn copies(factory: &Path) -> Option<[KeeperState; 2]> {
     if !directory(factory) || !directory(&factory.join("runs")) {
         return None;
     }
@@ -234,7 +234,7 @@ fn copies(factory: &Path) -> Option<[KeeperState; 2]> {
 
 // Only ended runs leave the list. A standing approval can reserve a number
 // before its run enters the list, so that number still needs its folder.
-fn ended(states: &[KeeperState; 2], id: &str, number: u64) -> bool {
+pub(super) fn ended(states: &[KeeperState; 2], id: &str, number: u64) -> bool {
     if states.iter().any(|state| number >= state.next_run) {
         return false;
     }

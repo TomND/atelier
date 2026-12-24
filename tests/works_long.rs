@@ -119,6 +119,7 @@ struct Seen {
     wrong: BTreeSet<String>,
     events: BTreeMap<&'static str, usize>,
     slept: bool,
+    mended: Option<String>,
     unknown: BTreeSet<String>,
     paused: usize,
 }
@@ -128,6 +129,7 @@ impl Seen {
         self.wrong.clear();
         self.today.clear();
         self.slept = false;
+        self.mended = None;
         self.events.retain(|event, at| *event == "always" || *at + 1 >= day);
         self.events.insert("always", day);
     }
@@ -181,6 +183,22 @@ fn only_the_sleep_of_three_days_explains_the_long_wait() {
     assert!(!slept_through(&next.replace("it is next", "it waits for another step"), true));
 }
 
+// On day 12 of 51661628557 the test itself restored factory.yaml between
+// reading the file and preparing a worker. Waiting was the required result.
+fn during_repair(mended: Option<&str>, group: &str, text: &str) -> bool {
+    mended == Some(group) && text.strip_prefix("The run r").and_then(|s| s.strip_suffix(" waits: the factory's file changed at this moment"))
+        .is_some_and(|id| id.parse::<u64>().is_ok())
+}
+
+#[test]
+fn only_the_factory_file_we_just_restored_explains_a_changed_file() {
+    let text = "The run r1439 waits: the factory's file changed at this moment";
+    assert!(during_repair(Some("software"), "software", text));
+    assert!(!during_repair(None, "software", text));
+    assert!(!during_repair(Some("todo-bot"), "software", text));
+    assert!(!during_repair(Some("software"), "software", &format!("{text}; another fault")));
+}
+
 /// Reads what came, and answers as a person who is there.
 fn work(window: &mut Window, seen: &mut Seen) {
     while window.take() {}
@@ -198,6 +216,10 @@ fn work(window: &mut Window, seen: &mut Seen) {
         for one in &factory.wrong {
             let text = format!("{}: {}", factory.group, one.text);
             if seen.wrong.insert(text.clone()) {
+                if during_repair(seen.mended.as_deref(), &factory.group, &one.text) {
+                    println!("    wrong: {text} [the test restored factory.yaml]");
+                    continue;
+                }
                 if elsewhere && slept_through(&one.text, seen.slept) {
                     println!("    wrong: {text} [the computer slept for 72 hours]");
                     continue;
@@ -1188,6 +1210,7 @@ fn life(days: usize, hard: bool) {
                 }
                 if let Some((path, old)) = mend {
                     std::thread::sleep(Duration::from_secs(3));
+                    if path.ends_with("factory.yaml") { seen.mended = Some(ALL[day % 2].to_owned()); }
                     std::fs::write(path, old).unwrap();
                 }
             }
