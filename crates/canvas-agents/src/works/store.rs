@@ -133,13 +133,19 @@ fn save_with<T: Serialize>(path: &Path, value: &T, write: &Writer) -> io::Result
     let text = sealed(value)?;
     let mine = version(&text);
     let refuse = |why: String| Err(io::Error::new(io::ErrorKind::InvalidData, why));
+    // After a downgrade the backup can be the only copy from the newer program.
+    let backup = previous(path);
+    let before = read::<serde::de::IgnoredAny>(&backup, mine);
+    if let Found::Keep(why) = before {
+        return refuse(why);
+    }
     // Only a whole file becomes the one before: a broken one must not take its place.
     match read::<serde::de::IgnoredAny>(path, mine) {
-        Found::Good(_) => write(&previous(path), &std::fs::read(path)?)?,
+        Found::Good(_) => write(&backup, &std::fs::read(path)?)?,
         Found::Missing => {}
         Found::Keep(why) => return refuse(why),
         Found::Broken(why) => {
-            if !matches!(read::<serde::de::IgnoredAny>(&previous(path), mine), Found::Good(_)) {
+            if !matches!(before, Found::Good(_)) {
                 return refuse(format!("{why}, and there is none before it"));
             }
         }
