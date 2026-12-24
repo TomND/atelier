@@ -146,10 +146,19 @@ lto = "fat"
 codegen-units = 1
 
 [profile.release.package.atelier]
-opt-level = "s"
+opt-level = "z"
 
 [profile.release.package.canvas-agents]
-opt-level = "s"
+opt-level = "z"
 
 [profile.release.package.canvas-model]
+opt-level = "z"
+
+[profile.release.package.canvas-core]
+opt-level = "s"
+
+[profile.release.package.canvas-tui]
+opt-level = "z"
+
+[profile.release.package.canvas-common]
 opt-level = "s"
