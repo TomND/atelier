@@ -928,6 +928,11 @@ impl<'a> Core<'a> {
             }
             return;
         };
+        // A fast worker can take all the valid steps while the Planner is
+        // working. Other requests were still left out of a nonempty plan.
+        let less = self.without_fast(report);
+        let taken_fast = less.is_some() && !accept_plan(report, &facts.items, &facts.file).0.is_empty();
+        let report = less.as_ref().unwrap_or(report);
         self.bring_back(&format!("{id}:steps"), report);
         let (steps, said) = accept_plan(report, &facts.items, &facts.file);
         self.s.planner.failed = 0;
@@ -988,7 +993,7 @@ impl<'a> Core<'a> {
                     let hash = Some(item.text_hash.clone());
                     // A plan with steps for others can leave a new request for the
                     // next one, because its steps have not all room any more.
-                    let later = !steps.is_empty() && !had && rec.no_step != hash;
+                    let later = (!steps.is_empty() || taken_fast) && !had && rec.no_step != hash;
                     if (full || later) && !quiet && rec.left_out < LEFT_OUT {
                         // There was no room for it: it stays a reason.
                         rec.left_out += 1;

@@ -722,8 +722,7 @@ impl<'a> Core<'a> {
                 }
                 Some(RunFact::Result(outcome, report, flags)) => {
                     self.ran(&id);
-                    let less = report.as_ref().filter(|_| self.s.runs.get(&id).is_some_and(|r| r.role == Role::Planner)).and_then(|r| self.without_fast(r));
-                    self.end_run(&id, outcome.clone(), less.as_ref().or(report.as_ref()), flags);
+                    self.end_run(&id, outcome.clone(), report.as_ref(), flags);
                 }
                 // No news. A stopped run whose folder is gone has ended.
                 None => {
