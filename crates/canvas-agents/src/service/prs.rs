@@ -632,6 +632,23 @@ pub(super) fn fields(pr: &PrRef, names: &str) -> Result<String, String> {
     run_cli("gh", &super::gh::program()?, &["pr", "view", &pr.url(), "--json", names]).map_err(said)
 }
 
+/// Only whether a pull request is open, merged or closed: one request (read-only).
+pub(super) fn state(pr: &PrRef) -> Result<PrState, PollError> {
+    let poll = match pr.host {
+        prs::Host::GitHub => {
+            let gh = super::gh::program().map_err(PollError::Unavailable)?;
+            prs::parse_github(&run_cli("gh", &gh, &["pr", "view", &pr.url(), "--json", "number,url,state"])?, "[]")
+        }
+        prs::Host::Ado => prs::parse_ado(pr, &run_cli("az", &az()?, &["repos", "pr", "show", "--id", &pr.number.to_string(), "--org", &pr.server, "--output", "json", "--only-show-errors"])?, "{}", "[]"),
+    };
+    poll.map(|poll| poll.state).map_err(PollError::Failed)
+}
+
+/// The Azure CLI, which reads pull requests on Azure DevOps.
+fn az() -> Result<PathBuf, PollError> {
+    program("ATELIER_AZ", az_names()).ok_or_else(|| PollError::Unavailable("az (Azure CLI with the azure-devops extension) is not installed on the service's machine".into()))
+}
+
 /// Reads a pull request with its host's CLI (read-only).
 pub(super) fn poll(pr: &PrRef) -> Result<Poll, PollError> {
     match pr.host {
@@ -648,7 +665,7 @@ pub(super) fn poll(pr: &PrRef) -> Result<Poll, PollError> {
             prs::parse_github(&view, &inline).map_err(PollError::Failed)
         }
         prs::Host::Ado => {
-            let az = program("ATELIER_AZ", az_names()).ok_or_else(|| PollError::Unavailable("az (Azure CLI with the azure-devops extension) is not installed on the service's machine".into()))?;
+            let az = az()?;
             let id = pr.number.to_string();
             let common = ["--org", pr.server.as_str(), "--output", "json", "--only-show-errors"];
             let show = run_cli("az", &az, &[&["repos", "pr", "show", "--id", &id][..], &common[..]].concat())?;
