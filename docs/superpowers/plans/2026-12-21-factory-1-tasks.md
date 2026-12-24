@@ -670,7 +670,7 @@ fn a_file_is_looked_at_on_the_services_machine() {
   - `pub(super) fn tick(shared: &Shared, routing: &Routing, now: u64) -> Vec<Event>`
   - `pub(super) fn archive_pass(hub: &mut Hub, home: &Path, now: u64, days: &dyn Fn(&str) -> u32) -> Option<String>` (the log line). Plan 2 passes the `archive_days` of a factory file; until then `|_| ARCHIVE_DAYS`.
 
-Settled here: a merge closes a **step** (In progress or In review) with a verified `pr` proof, checked by "Atelier". A **goal or request** gets the proof and moves to In review; when it is there already only the proof is added; the same event again changes nothing and sends no event. `tick` first uses what the PR monitor knows, then asks the host for steps in review with an unknown pull request: at most 5 a minute, on one thread, never under a lock; not merged → again after 6 hours; an error → after 1, 2, 4 … hours, at most 24; `Unavailable` (no `gh`, not signed in) stops the pass for an hour. At most 20 todos change in one pass, so old books drain in small batches.
+Settled here: a merge closes a **step** (In progress or In review) with a verified `pr` proof, checked by "Atelier". A **goal or request** gets the proof and moves to In review; when it is there already only the proof is added; the same event again changes nothing and sends no event. `tick` first uses what the PR monitor knows, then asks the host for steps in review with an unknown pull request: at most 10 a minute, on one thread, never under a lock. Open pull requests are checked about every five minutes. See `docs/BACKEND.md` for early checks, closed pull requests and retries. At most 20 todos change in one pass, so old books drain in small batches.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -691,22 +691,22 @@ fn a_merge_closes_the_step_and_shows_the_request() {
 }
 
 #[test]
-fn old_steps_in_review_are_asked_about_slowly() {
+fn many_steps_in_review_are_asked_about_in_turn() {
     let mut book = TodoBook::default();
-    // 12 steps in review, PR 1 to 12, applied as a person with links.
-    fill_in_review(&mut book, 12);
+    // 25 steps in review, PR 1 to 25, applied as a person with links.
+    fill_in_review(&mut book, 25);
     let (mut upkeep, none) = (Upkeep::default(), Default::default());
     let first = upkeep.due(&book, &none, NOW);
-    assert_eq!(first.len(), 5);
-    assert!(upkeep.due(&book, &none, NOW + 1_000).is_empty(), "5 a minute");
+    assert_eq!(first.len(), 10);
+    assert!(upkeep.due(&book, &none, NOW + 1_000).is_empty(), "10 a minute");
     for pr in &first {
         upkeep.answered(pr, &Ok(PrState::Active), NOW);
     }
     let second = upkeep.due(&book, &none, NOW + 60_000);
-    assert!(second.len() == 5 && second.iter().all(|pr| !first.contains(pr)));
+    assert!(second.len() == 10 && second.iter().all(|pr| !first.contains(pr)));
     upkeep.answered(&second[0], &Err(PollError::Unavailable("not signed in".into())), NOW + 60_000);
-    assert!(upkeep.due(&book, &none, NOW + 120_000).is_empty(), "no gh: an hour of rest");
-    assert_eq!(upkeep.due(&book, &none, NOW + 60_000 + 3_600_000).len(), 5);
+    assert!(upkeep.due(&book, &none, NOW + 120_000).is_empty(), "no gh: five minutes of rest");
+    assert_eq!(upkeep.due(&book, &none, NOW + 60_000 + 300_000).len(), 10);
 }
 
 #[test]

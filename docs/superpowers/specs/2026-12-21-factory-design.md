@@ -1,10 +1,10 @@
 # Factory and Tasks: design
 
-Status: built on the branch `factory` (approved by the owner on 2026-12-21), with the
+Status: built (approved by the owner on 2026-12-21), with the
 limits below. This is the only current version. The plans are in
 `docs/superpowers/plans/2026-12-21-factory-*.md`.
 
-### Known limits (2026-12-22)
+### Known limits (2026-12-23)
 
 **Not proven**
 - No run with a real agent program yet: every test uses a stand-in. So the real text of
@@ -42,16 +42,33 @@ limits below. This is the only current version. The plans are in
 
 **One yes, one start: what is left**
 - A crash in the moment before a start can ask once too often.
+- Losing the state file or the claim file alone can mean one more question,
+  not a second start on the same yes. Section 9 lists the combined losses.
 - After a damaged state, loops and the Planner run again without a question, and what the
   person decided after the last good state can be lost. The factory then waits for *Resume*.
 - A run whose claim cannot be read counts as alive until a person looks. Of two lost runs
   of one step only the newest is named.
-- The forge is asked each minute, so a commit in the seconds before a merge is not seen.
+- While a merge waits for approval or checks, GitHub is asked each minute, so a
+  commit in the seconds before a merge may not be seen.
   The worker gets the approved commit and names it, and then the forge refuses another one.
   A worker that does not name it is not stopped.
 - A second start is possible only when several files are lost together (section 9).
 
 **Known faults**
+- A pull request closed without a merge can be reopened and merged by hand
+  before the next review check. That check is due after six hours, or sooner
+  if the step changes. Closing alone is never proof of a merge.
+- Cleanup can mistake two forward clock jumps of up to three days each for sleep.
+- **Windows memory, 45 simulated days, about 3,000 retained runs.** Run
+  `51443623113` failed the growth check: the last ten daily samples averaged
+  72.4 MB against 68.1 MB for the preceding ten, a rise of 4.3 MB (limit 3 MB).
+  Day 44 ended at 92 MB; the peak was 116 MB. About 100 MB at the end is an
+  observation, not a ceiling. An earlier run (`51430255921`) averaged 72.5 vs
+  70.7 MB with a wider daily limit, so it does not settle this.
+  In a separate counting run (`51464122448`), from day 28 to day 44 the Windows
+  heap in use rose from 100.2 to 101.9 MB while live blocks fell from 142,212
+  to 138,020. Those figures include the counter's own tables. Windows may be
+  retaining freed memory; the cause of the growth is still open.
 - On Windows and macOS, a helper of a run can be refused after the clock was set back.
 - A deleted ticket that no request uses can stay "open" for up to a day, or until
   *Check now*.
@@ -154,6 +171,13 @@ of the archive starts at the migration. The person gets one list of candidates
 to lift (chosen by labels that they give) and accepts or declines them. Old
 steps in review with a merged pull request are closed with that proof, in small
 batches. The book gets a new version, so an older service refuses to change it.
+
+For all steps in review, the service uses the PR monitor's answers first. It checks
+the remaining open pull requests about every five minutes, starting a minute after
+service startup. A changed step or the end of a dependent step can prompt an early
+check. These checks share ten requests a minute across all factories and boards
+(600 an hour; 30 open pull requests normally need 360). Above about 50 open pull
+requests, or while a forge is slow or unavailable, checks can take longer.
 
 ### Tasks screen
 Opens on **People**: goals, requests, rounds, one open item with *Accept as
@@ -326,13 +350,17 @@ delay the switch.
   While only the named check is missing, the step waits for it, at most 60 minutes
   from the moment that it was ready; then, or at once when the check failed, the
   owner gets one question that names the check. The question goes when the check
-  passes; an answer that came first counts.
+  passes; an answer that came first counts. If the approval stops covering the
+  step before it starts, the next question explains why the first went away.
 - **The owner is away:** an ask can have a time limit and a safe default that its
   author wrote. The Keeper takes it only if it is easy to undo or covered by a
   standing approval, and logs "taken by the factory", never "answered". Before a
   step with 3 failed tries becomes an ask, the Planner may plan it again once.
 - **Requests always work:** in a pause, in low budget and at a held stage the
   Planner still reads owner requests. In a usage pause the sender gets the time.
+  If the plan omits a new request while planning others, or the step limit cuts
+  off part of its work, that request waits for the next plan. After three such
+  plans the owner is asked. No partial set of steps starts for the request.
 - **Live mode:** starts with a request from the owner, ends by time (45 minutes)
   or by word. It holds long work, gives extra places to owner steps, never a
   second user of a one-user resource, never stops an urgent guard's repair, and
@@ -435,7 +463,7 @@ it?" once.
   for it goes on at once. When nothing else can go on before these answers, the
   list is first in "Needs you". A hard limit, and "Start this?", are never in a
   list: a yes is for exactly one thing.
-- One yes, one start: when several stages make something, the first one uses the yes
+- One yes, one start: a later no cancels an earlier yes. When several stages make something, the first one uses the yes
   and the next one asks. Again without a question only when the start is proven not
   to have happened, or the worker says that it failed and changed nothing
   outside. A proof is the word of its runner that it did not begin, or the memory

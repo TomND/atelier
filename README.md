@@ -1222,9 +1222,11 @@ get the book with the service's bus snapshot.
   merged the todo waits for that one too. A merge you judged already ("not
   right", reopened) never closes the todo again. On a board of a factory only a
   merge that Atelier read at GitHub or Azure DevOps itself counts, not the word of a
-  session or of a window. For steps in review the service also
-  asks about their pull requests by itself, about every five minutes, so such a step is done
-  soon after the merge, whoever merged it.
+  session or of a window. For steps in review the service checks open pull requests
+  about every five minutes, whoever merges them. These background checks share ten
+  requests a minute across all boards and factories, so a long queue can take longer.
+  A pull request closed without a merge is checked again after six hours. A change to
+  the step can bring the check forward.
 - **Events**: applied changes send `todo.created`, `todo.proposed`,
   `todo.accepted`, `todo.status` (`from`, `to`; also releases, cancels,
   declines and reopens), `todo.claimed`, `todo.submitted`, `todo.verdict` and `todo.done` to
@@ -1539,8 +1541,8 @@ stop` it does not.
   first if the work is done; but when the files of that run are lost, you are asked. Steps that do not act outside simply run again.
   Known limits: after a damaged state, loops and the Planner run again without a
   question; a run whose claim cannot be read counts as alive until you look; of
-  two lost runs of one step only the newest is named; Atelier
-  asks the forge each minute, so only the forge itself can refuse a commit that
+  two lost runs of one step only the newest is named. While a merge waits for approval
+  or checks, Atelier asks GitHub each minute, so only the forge itself can refuse a commit that
   comes in the seconds before a merge: the worker hears the approved commit in
   its prompt and in `ATELIER_TARGET_HEAD` (`ATELIER_TARGET` has the pull request),
   and a merge names it, with GitHub `gh pr merge 5 --match-head-commit <commit>`; what you decided after the
@@ -1552,7 +1554,7 @@ stop` it does not.
   nothing outside (`"result": "failed", "nothing_outside": true`; at most the
   usual tries). After every other end the yes is used up. A yes is for one start
   of the step, also when several stages make something: the first stage uses it, and
-  the next one asks. Give a kind of work its one stage with `roles`
+  the next one asks. A later *No* cancels an earlier *Yes*. Give a kind of work its one stage with `roles`
   (`roles: { merge: release }`), and there is one question. A crash in the moment
   before a start can ask once too often. A second start is possible only when several
   files are lost together: the state, the list of starts and the folder of the run, and

@@ -534,11 +534,23 @@ is not in the book: the service reads its family from the file first
 blocked with `OPENED_AGAIN` so that no factory starts it. The file is never
 rewritten: what is in the book counts, else the newest line. So a crash between
 the two files or a second request loses and doubles nothing. (One that you open
-again and then delete is still in the file, as it was when it left.) Then the archive once a day, and for steps in review the state of their pull requests, at most ten
-a minute, one batch at a time: each one every five minutes, and at once when a step
-that names it changes or a step that needs such a step ends. Only one that was closed without a
-merge, or that its host does not have, waits longer. One pass over the book is one change: one copy
-of the book and one write, however many todos it closes.
+again and then delete is still in the file, as it was when it left.) The archive runs
+once a day. One pass over the book makes one copy and one write, however many todos it closes.
+
+**Pull requests of steps in review** (`service/todos/upkeep.rs`). The service uses
+the PR monitor's answers first. For the rest it asks only for state, one batch at
+a time. All boards and factories share ten checks in any minute (600 an hour).
+Each slot stays in use for a minute after the call returns. The first minute after
+service start is reserved for calls the previous process may have made. The PR
+monitor and the checks for a standing approval below run separately.
+
+Open pull requests and transient errors get another check after five minutes;
+closed without a merge, after six hours; missing, after 5, 10, 20 … minutes up
+to a day. A change to a todo that names the pull request, or the end of a step
+that depends on it even indirectly, can bring the check forward. Regular checks
+come first, oldest first; even an early check waits a minute after the last one.
+Two calls without an answer stop that server's part of the batch. A missing CLI
+or sign-in pauses that server for five minutes. Other servers can still answer.
 
 **Digests.** A group passive run's `group-context.md` gains `# Todos` (the
 boards linked to the group: counts, rules, up to 20 open todos, in progress
