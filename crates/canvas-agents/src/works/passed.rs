@@ -28,6 +28,8 @@ pub const FIELDS: &str = "state,baseRefName,headRefOid,statusCheckRollup";
 #[derive(Clone, Debug, PartialEq)]
 pub struct Wanted {
     pub item: String,
+    /// A refusal needs an answer newer than the run, even for the same URL.
+    pub refused_at: Option<u64>,
     /// Empty: it waits for none.
     pub check: String,
     /// The branch.
@@ -77,7 +79,7 @@ pub fn wanted(state: &KeeperState, book: &TodoBook) -> Vec<Wanted> {
         let prs = |todo: &canvas_model::todos::Todo| todo.pull_requests().into_iter().map(|(pr, _)| pr).collect::<Vec<_>>();
         let own = prs(step);
         let prs = if own.is_empty() { before(book, step).into_iter().flat_map(prs).collect() } else { own };
-        (!check.is_empty() || !prs.is_empty()).then(|| Wanted { item: id.clone(), check, target, prs })
+        (!check.is_empty() || !prs.is_empty()).then(|| Wanted { item: id.clone(), refused_at: rec.look.as_ref().map(|look| look.2), check, target, prs })
     };
     state.items.iter().filter_map(of).collect()
 }
@@ -342,7 +344,7 @@ mod tests {
     #[test]
     fn a_yes_is_for_what_the_forge_says_now() {
         let temp = Temp::new("thing");
-        let step = |item: &str, prs: &[&str]| Wanted { item: item.into(), check: String::new(), target: String::new(), prs: prs.iter().map(|pr| PrRef::parse(pr).unwrap()).collect() };
+        let step = |item: &str, prs: &[&str]| Wanted { item: item.into(), refused_at: None, check: String::new(), target: String::new(), prs: prs.iter().map(|pr| PrRef::parse(pr).unwrap()).collect() };
         let open = |head: &str, checks: &str| view("OPEN", "main", checks).replacen('{', &format!("{{\"headRefOid\":\"{head}\","), 1);
         let bad = format!("{},{},{}", BUILD.replace("SUCCESS", "FAILURE"), BUILD.replace("SUCCESS", "CANCELLED").replace("build", "lint"), r#"{"context":"ci","state":"ERROR"}"#);
         let asked = std::cell::Cell::new(0);
@@ -379,7 +381,7 @@ mod tests {
             _ => Err("no answer".into()),
         };
         let is = |check: &str, prs: &[&str]| {
-            let one = Wanted { item: "A".into(), check: check.into(), target: "main".into(), prs: prs.iter().map(|pr| PrRef::parse(pr).unwrap()).collect() };
+            let one = Wanted { item: "A".into(), refused_at: None, check: check.into(), target: "main".into(), prs: prs.iter().map(|pr| PrRef::parse(pr).unwrap()).collect() };
             look(&temp, &[], &[one], ask).forge.remove("A").unwrap_or_default()
         };
         for check in ["", "build"] {
@@ -414,6 +416,13 @@ mod tests {
         state.items.get_mut(&id).unwrap().hint.publishes = true;
         let one = wanted(&state, &book);
         assert!(one.len() == 1 && one[0].check.is_empty() && one[0].prs[0].number == 5, "{one:?}");
+        // The worker reported a refusal. The same pull request may now have
+        // another head: neither a cached nor an in-flight answer counts.
+        state.items.get_mut(&id).unwrap().look = Some((Thing::default(), "refused".into(), 100));
+        let after = wanted(&state, &book);
+        assert_ne!(one, after, "ask the forge again after the refusal");
+        state.items.get_mut(&id).unwrap().look = Some((Thing::default(), "refused".into(), 200));
+        assert_ne!(after, wanted(&state, &book), "each refusal needs its own look");
         book.todos[0].links.clear();
         assert!(wanted(&state, &book).is_empty(), "no pull request, so no question to the forge");
     }
@@ -455,7 +464,7 @@ mod tests {
             changes::git(&dir, &["init", "-q"]).unwrap();
             changes::git(&dir, &["remote", "add", "origin", url]).unwrap();
         }
-        let one = [Wanted { item: "A".into(), check: "build".into(), target: "main".into(), prs: vec![PrRef::parse("octo/paint#5").unwrap()] }];
+        let one = [Wanted { item: "A".into(), refused_at: None, check: "build".into(), target: "main".into(), prs: vec![PrRef::parse("octo/paint#5").unwrap()] }];
         let said = |folders: &[&str]| look(&group, &folders.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>(), &one, |_| Ok(view("OPEN", "main", BUILD)));
         let yes = [("A".to_owned(), "build".to_owned())];
         assert_eq!(said(&["../app"]).passed, yes);
