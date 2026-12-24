@@ -193,6 +193,8 @@ pub fn grant(list: &mut [Standing], id: &str, rev: u64, until_ms: u64, by: &Acto
         return Err("it needs an end in the next 90 days".into());
     }
     it.action.validate()?;
+    // Another window still showing this proposal cannot replace the grant.
+    it.rev += 1;
     (it.granted_ms, it.granted_by, it.until_ms) = (Some(now_ms), by.label(), until_ms);
     Ok(())
 }

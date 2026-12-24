@@ -320,6 +320,22 @@ fn a_change_that_comes_with_the_result_is_asked_about() {
 }
 
 #[test]
+fn accepting_a_finished_step_does_not_accept_a_later_edit() {
+    let mut s = asked_merge();
+    s.answer(Some(0), "");
+    let mut report = merged();
+    report.hint.money = true;
+    s.play_report(report);
+    s.wait(MIN);
+    assert_eq!(s.asks(), ["A: is this right?"]);
+    s.item("A").text_hash = "another task".into();
+    s.answer(Some(0), "");
+    s.wait(MIN);
+    assert!(s.has("A"), "the answer was about the earlier text");
+    assert!(!s.asks().is_empty() && s.active().is_empty());
+}
+
+#[test]
 fn work_that_did_more_than_its_yes_is_asked_about_once() {
     let mut s = asked_merge();
     s.answer(Some(0), "");
@@ -680,6 +696,27 @@ fn what_the_book_refuses_is_not_sent_again_and_again() {
 }
 
 #[test]
+fn a_held_finish_by_hand_is_not_for_a_replacement_pull_request() {
+    let mut s = covered_merge();
+    s.wait(MIN);
+    s.auto = false;
+    at_the_forge(&mut s, "A", PullIs::Merged("main".into()));
+    let old = "https://github.com/octo/paint/pull/5";
+    s.item("A").links = vec![old.into()];
+    s.tick();
+    let key = s.state.items["A"].finished.clone().unwrap();
+    s.facts.refused.insert(key, "locked".into());
+    s.tick();
+    assert!(s.state.outbox.iter().any(|e| e.key.starts_with("done:A:")));
+    s.item("A").links = vec!["https://github.com/octo/paint/pull/6".into()];
+    s.item("A").thing = Thing { pulls: [("octo/paint#6".into(), "c2".into())].into(), ..thing("c1") };
+    s.item("A").forge = PullIs::Open;
+    s.auto = true;
+    s.wait(2 * MIN);
+    assert!(s.has("A"), "the old merge closed a step about another pull request");
+}
+
+#[test]
 fn a_merge_by_hand_ends_its_step_with_the_address_of_the_pull_request() {
     for links in [vec!["https://github.com/octo/paint/pull/5".to_owned()], vec![]] {
         let mut s = covered_merge();
@@ -843,6 +880,35 @@ fn an_answer_about_the_only_step_is_for_its_request_too() {
     planned(&mut s, 10 * MIN, |_| vec![]);
     assert_eq!((s.has("R"), questions(&s), judged(&s).len()), (false, 1, 0));
     assert_eq!(s.effects_with("accepted:R").len(), 1);
+}
+
+#[test]
+fn accepting_the_only_step_does_not_close_an_edited_request() {
+    let mut report = good();
+    report.hint.money = true;
+    let mut s = one_step(report);
+    assert!(last_reason(&s).contains("only step"));
+    s.item("R").text_hash = "another request".into();
+    s.answer(Some(0), "");
+    planned(&mut s, 10 * MIN, |_| vec![]);
+    assert!(s.has("R"), "the person's answer was for the earlier request");
+}
+
+#[test]
+fn a_yes_to_the_only_step_does_not_close_a_request_edited_during_the_run() {
+    let mut s = sim().stage("build", 1);
+    s.unit("R", Level::Request);
+    s.tick();
+    let id = s.active()[0].clone();
+    let step = PlannedStep { title: "Merge".into(), parent: "R".into(), hint: LaneHint { publishes: true, ..LaneHint::default() }, ..PlannedStep::default() };
+    s.end(&id, Outcome::Good, Some(Report { result: Word::Done, steps: vec![step], ..Report::default() }));
+    s.wait(MIN);
+    assert!(last_reason(&s).contains("only step"));
+    s.answer(Some(0), "");
+    s.item("R").text_hash = "another request".into();
+    s.play_report(merged());
+    planned(&mut s, 10 * MIN, |_| vec![]);
+    assert!(s.has("R"), "the person's yes was for the earlier request");
 }
 
 #[test]
@@ -1716,6 +1782,28 @@ fn a_lost_run_asks_only_before_work_that_acts_outside() {
 }
 
 #[test]
+fn a_local_stage_does_not_clear_uncertainty_about_a_later_push() {
+    let action = push("origin", "main");
+    let mut s = sim().no_planner().stage("build", 1).stage("polish", 1).step("A").approve(action.clone());
+    s.auto = true;
+    s.control(ControlAct::Pause);
+    s.facts.spent_unsure = true;
+    s.tick();
+    assert!(s.state.items["A"].ran.is_some());
+    s.facts.spent_unsure = false;
+    s.control(ControlAct::Resume);
+    let build = s.start();
+    assert_eq!(build.stage, "build");
+    let mut report = good();
+    report.hint.action = Some(action);
+    s.end(&build.id, Outcome::Good, Some(report));
+    s.wait(MIN);
+    assert!(s.active().is_empty(), "the local build did not establish whether the push already ran");
+    assert_eq!(s.asks(), ["Run this again? A"]);
+    assert!(s.facts.standing[0].used.is_empty());
+}
+
+#[test]
 fn an_approval_does_not_run_lost_work_again() {
     let mut s = sim().no_planner().stage("build", 1).step("A").approve(push("origin", "main"));
     s.auto = true;
@@ -2428,6 +2516,25 @@ fn a_check_does_not_hide_that_a_run_can_be_lost() {
 }
 
 #[test]
+fn a_flagged_first_stage_cannot_retry_on_an_unrecorded_approval() {
+    let action = push("origin", "main");
+    let mut s = sim().no_planner().stage("build", 1).stage("ship", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.action = Some(action.clone());
+    s.wait(MIN);
+    s.answer(Some(0), "");
+    let first = s.start();
+    assert!(!first.spends.is_empty());
+    let mut s = s.approve(action);
+    s.auto = true;
+    s.facts.runs.insert(first.id, RunFact::Result(Outcome::Good, Some(good()), vec!["a flag".into()]));
+    s.wait(MIN);
+    let retry = s.start();
+    assert_eq!(retry.stage, "build");
+    assert_eq!(retry.standing.as_ref(), Some(&s.facts.standing[0].id), "a retry needs its own use");
+    assert!(s.facts.standing[0].used.iter().any(|u| u.run == retry.id));
+}
+
+#[test]
 fn a_question_for_another_reason_names_the_run_before_it_too() {
     let mut s = sim().no_planner().stage("build", 1).stage("ship", 1).step("A");
     s.state.items.entry("A".into()).or_default().hint.action = Some(push("origin", "main"));
@@ -2726,6 +2833,36 @@ fn covered_merge() -> Sim {
 fn check_passes(s: &mut Sim) {
     s.facts.checks.remove("A");
     s.facts.passed.push(("A".into(), "tests".into()));
+}
+
+#[test]
+fn a_standing_merge_cannot_retry_on_an_unchecked_commit() {
+    pending_merge("c2", CheckIs::Pending);
+}
+
+#[test]
+fn a_standing_merge_cannot_retry_after_the_check_turns_red() {
+    pending_merge("c1", CheckIs::Failed("failed".into()));
+}
+
+fn pending_merge(head: &str, check: CheckIs) {
+    let mut s = covered_merge();
+    check_passes(&mut s);
+    for _ in 0..10 {
+        s.tick();
+        if !s.active().is_empty() {
+            break;
+        }
+    }
+    let id = s.active()[0].clone();
+    s.facts.runs.insert(id.clone(), RunFact::Unclaimed);
+    s.item("A").thing = thing(head);
+    s.facts.passed.clear();
+    s.facts.checks.insert("A".into(), check);
+    for _ in 0..45 {
+        let actions = s.tick();
+        assert!(!actions.contains(&super::state::Action::Start(id.clone())), "retried {id} without a passing check");
+    }
 }
 
 #[test]

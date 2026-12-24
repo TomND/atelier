@@ -205,6 +205,19 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_for_an_already_busy_fast_worker_is_not_an_empty_plan_for_others() {
+        let mut s = fast();
+        s.unit("R", Level::Request);
+        assert_eq!(s.start().role, Role::Planner);
+        ask(&mut s, "F", "Make the brush round");
+        s.tick();
+        assert_eq!(s.effects_with("fast:").len(), 1);
+        s.plan(&[("The round brush", "F")]);
+        assert!(s.asks().is_empty(), "the Planner spent this plan on F: {:?}", s.asks());
+        assert_eq!(s.state.items["R"].left_out, 1);
+    }
+
+    #[test]
     fn the_planner_does_not_plan_it_too() {
         // It runs already, for something else, and has a step for the request.
         // The same when the book took the fast step only the second time.

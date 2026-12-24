@@ -442,6 +442,10 @@ impl<H: Hands> Factory<H> {
 
     /// For the next decision.
     pub fn act(&mut self, act: PersonAct) {
+        // A resume waiting for a stray would otherwise run after this pause.
+        if matches!(act.act, Act::Control(ControlAct::Pause)) && !self.state.acts.contains(&act.id) {
+            self.acts.retain(|old| !matches!(old.act, Act::Control(ControlAct::Resume)));
+        }
         self.acts.push(act);
     }
 
@@ -1582,6 +1586,26 @@ mod tests {
     }
 
     #[test]
+    fn a_pause_supersedes_a_resume_waiting_for_a_lost_run() {
+        let world = World::default();
+        world.runs.borrow_mut().insert("r7".into(), RunFact::Live(Beat::default()));
+        world.items.borrow_mut().insert("r7".into(), "A".into());
+        let mut t = engine(&world);
+        t.tick();
+        for (id, act) in [("go", ControlAct::Resume), ("pause", ControlAct::Pause)] {
+            t.factory.act(PersonAct { id: id.into(), by: Actor::human(), act: Act::Control(act) });
+            t.tick();
+        }
+        assert!(t.factory.state().acts.contains(&"pause".to_owned()));
+        world.runs.borrow_mut().insert("r7".into(), RunFact::Dead);
+        for _ in 0..70 {
+            t.tick();
+        }
+        assert_eq!(world.count("start"), 0);
+        assert!(matches!(t.factory.state().engine, Course::Paused { .. }));
+    }
+
+    #[test]
     fn a_stop_supersedes_a_resume_waiting_for_a_lost_run() {
         let world = World::default();
         world.runs.borrow_mut().insert("r7".into(), RunFact::Live(Beat::default()));
@@ -1772,6 +1796,32 @@ mod tests {
             assert_eq!(world.count("start"), 0, "{gone} {damaged} {saw}: {:?}", world.log());
             assert!(t.factory.state().asked.values().any(|ask| ask.new.title == "Run this again? A"), "{gone} {damaged} {saw}: {:?}", t.factory.state().items);
         }
+    }
+
+    #[test]
+    fn pending_preparation_obeys_a_pause() {
+        pending_preparation_obeys(Act::Control(ControlAct::Pause));
+    }
+
+    #[test]
+    fn pending_preparation_obeys_a_hold() {
+        pending_preparation_obeys(Act::Queue { item: "A".into(), act: canvas_model::works::QueueAct::Hold { why: "wait".into(), until_ms: None } });
+    }
+
+    fn pending_preparation_obeys(act: Act) {
+        let world = World::default();
+        let mut t = engine(&world);
+        t.factory.state.engine = Course::Paused { by: "you".into(), why: String::new(), since_ms: 1 };
+        said_yes(&mut t);
+        world.not_yet.set(10);
+        t.tick();
+        assert!(!t.factory.waiting.is_empty());
+        t.factory.act(PersonAct { id: "wait".into(), by: Actor::human(), act });
+        world.not_yet.set(0);
+        for _ in 0..70 {
+            t.tick();
+        }
+        assert_eq!(world.count("start"), 0, "{:?}", world.log());
     }
 
     #[test]

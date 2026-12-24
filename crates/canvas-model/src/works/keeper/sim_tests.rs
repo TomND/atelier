@@ -1461,6 +1461,16 @@ fn a_bad_need_goes_to_the_planner_once_for_each_change() {
 }
 
 #[test]
+fn a_long_wait_is_told_after_the_clock_moves_back() {
+    let mut s = sim().no_planner().stage("build", 1).step("A").step("B");
+    s.facts.file.more.limits.long_wait_ms = 10 * MIN;
+    s.busy(MIN);
+    s.clock.wall_ms -= 30 * DAY;
+    s.busy(12 * MIN);
+    assert!(s.alerts().iter().any(|a| a.contains("waits very long")), "{:?}", s.alerts());
+}
+
+#[test]
 fn slowness_is_one_incident() {
     let mut s = sim().stage("build", 1).step("A").step("B").step("C").step("D");
     s.facts.file.base.limits.tries = 9;
@@ -1496,6 +1506,19 @@ fn a_worker_at_work_twice_is_one() {
 }
 
 // ----- found by the random world
+
+#[test]
+fn starting_despite_one_cancelled_need_does_not_waive_another() {
+    let mut s = sim().no_planner().stage("build", 1).step("A");
+    s.item("A").needs = vec![("X".into(), NeedState::Cancelled)];
+    s.wait(MIN);
+    assert_eq!(s.asks(), ["A waits for X"]);
+    s.item("A").needs.push(("Y".into(), NeedState::Cancelled));
+    s.answer(Some(0), "");
+    s.wait(MIN);
+    assert!(s.active().is_empty(), "the question never named Y");
+    assert_eq!(s.asks(), ["A waits for Y"]);
+}
 
 #[test]
 fn an_answer_that_decides_nothing_does_not_end_the_question() {
@@ -1644,6 +1667,19 @@ fn shown() -> Sim {
     s.tick();
     assert_eq!(s.active().len(), 0);
     s
+}
+
+#[test]
+fn a_send_back_after_a_clock_rollback_resets_the_good_streak() {
+    let mut s = shown();
+    // Good while an open pull request still keeps the step in review.
+    s.item("A").verdict = Some(super::queue::Judged { ms: s.clock.wall_ms, good: true, words: String::new() });
+    s.tick();
+    assert_eq!(s.state.learned.kinds["draw"].good, 1);
+    s.clock.wall_ms -= DAY;
+    judge(&mut s, "A", false, "Too dark");
+    s.tick();
+    assert_eq!(s.state.learned.kinds["draw"].good, 0);
 }
 
 #[test]
@@ -2097,6 +2133,20 @@ fn the_last_word_before_the_start_stops_the_start() {
             _ => assert!(!s.has("A")),
         }
     }
+}
+
+#[test]
+fn a_cancellation_and_a_result_together_do_not_send_two_ends() {
+    let (mut s, id) = yes_and_running();
+    take_back(&mut s, Some(2));
+    s.end(&id, Outcome::Good, Some(good()));
+    let actions = s.tick();
+    let ends: Vec<_> = actions.iter().filter_map(|a| match a {
+        Action::Apply(e) if matches!(e.what, What::Todo(_)) => Some(e.key.as_str()),
+        _ => None,
+    }).collect();
+    assert!(ends.iter().any(|key| key.starts_with("cancel:A:")), "{ends:?}");
+    assert!(!ends.iter().any(|key| key.starts_with("done:A:") || key.starts_with("accepted:A:") || key.starts_with("submit:A:")), "{ends:?}");
 }
 
 #[test]

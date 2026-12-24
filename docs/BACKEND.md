@@ -786,6 +786,19 @@ pages and answers each request of a window once.
 Words of these enums that a peer does not know load as `Unknown` and lose
 nothing beside them; fields with their default are not written.
 
+Tasks sends the todo revision with a verdict, captured when the comment prompt
+opens. The Keeper compares successive verdict timestamps for equality: the
+book is current even when the clock goes back. A cancellation supersedes a
+pending completion, and an edited step needs a fresh acceptance. Until a runner
+claims work, a pause, hold or invalid merge check prevents a retry.
+`ItemRec.yes_request` is optional in saved state. Without the request id and
+text hash from the question, a yes covers only the step. Manual merge effects
+carry a fingerprint in the key so a replacement pull request cancels a retry.
+The service saves a standing grant and its daily limit together and advances
+the proposal revision. When an earlier maker stage retries after spending a
+yes, it needs its own logged use of an applicable approval or a fresh yes.
+A local build cannot clear uncertainty about an earlier outside action.
+
 A factory is named by `works::key(canvas, group)`: a stable text, safe as a
 folder name. A canvas keeps its factories while another canvas is open in the
 windows, so the service changes a todo book by canvas id with

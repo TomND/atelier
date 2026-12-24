@@ -248,6 +248,10 @@ fixed-size chips) have these checks, on a separate canvas of the sandbox
 
 ## Last run
 
+Row 65: `a_tasks_verdict_identifies_the_revision_the_person_saw` covers both
+desktop clients' verdicts. Run `51578523503` reproduced the missing revision
+before the correction. Windows tests and clippy passed in `51621632978`.
+
 Tasks, the Factory space and the levels of the canvas (2026-12-23, CI run 51216938868 of c615bc4): rows 65, 66,
 66b, 66c and V7 ran for the first time in the complete suite. Windows (WARP) `PASS: 86 rows in 379.6s`, Linux
 (X11, Ubuntu 24.04) `PASS: 86 rows in 342.8s`. Row 65b has no check in the suite. The factories of these checks are

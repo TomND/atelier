@@ -28,6 +28,11 @@ const LOOK_FIRST: &str = "It may already have done what it was started for: look
 /// How a question says that its answer is also for the request of the step.
 pub(super) const ONLY_START: &str = " It is the only step of your request, so your yes ends the request too when this has happened and no user of the product sees a change.";
 pub(super) const ONLY_END: &str = " It is the only step of your request, so \"Accept\" is for the request too.";
+
+pub(super) fn request_mark(request: &WorkItem) -> String {
+    format!("request:{}:{}", request.id, request.text_hash)
+}
+
 const MAX_SHOWN: usize = 500;
 /// So many plans with steps for others and none for a request: then it has none.
 const LEFT_OUT: u32 = 3;
@@ -746,7 +751,7 @@ impl<'a> Core<'a> {
         let mut only = "";
         if let Some(request) = request {
             if happened {
-                if yes_ends && !sees {
+                if yes_ends && !sees && looked.yes_request == request_mark(request) {
                     self.accepted(request);
                 }
             } else if matches!(lane, Lane::Ask | Lane::Unknown) && limits {
@@ -784,7 +789,7 @@ impl<'a> Core<'a> {
         let title = super::cut(&todo.title, 90);
         let said = in_round(lane, &said);
         let key = match lane {
-            Lane::Do => self.close(todo, said),
+            Lane::Do => self.close(todo, said, ""),
             Lane::Ask | Lane::Unknown => {
                 let new = NewAsk { kind: AskKind::Decide, title: format!("{title}: is this right?"), reason: format!("{said}\n\nYou decide, because {why}.{only}"), choices: vec!["Accept".into(), "Not right".into(), "Cancel it".into()], no_answer: "It waits.".into(), todo: item.to_owned(), proof: proofs.into_iter().rev().take(20).collect(), ..NewAsk::default() };
                 self.ask_item(AskWhy::Finished, item, new)
@@ -832,8 +837,8 @@ impl<'a> Core<'a> {
     }
 
     /// The Keeper closes a step itself.
-    fn close(&mut self, item: &WorkItem, said: String) -> String {
-        let key = format!("done:{}:{}", item.id, self.s.seq);
+    fn close(&mut self, item: &WorkItem, said: String, suffix: &str) -> String {
+        let key = format!("done:{}:{}{suffix}", item.id, self.s.seq);
         let rec = self.s.items.get(&item.id);
         let mut proof: Vec<Proof> = rec.map(|rec| rec.proofs.iter().rev().take(20).cloned().collect()).unwrap_or_default();
         if proof.is_empty() {
@@ -858,7 +863,7 @@ impl<'a> Core<'a> {
         let proof: Vec<Proof> = self.s.items.get(id).map(|rec| rec.proofs.iter().rev().take(20).cloned().collect()).unwrap_or_default();
         let pull = |p: &Proof| matches!(p.kind.as_str(), "pr" | "link") && crate::prs::PrRef::parse(&p.target).is_ok();
         if let Some(item) = self.item(id).filter(|item| item.level == Level::Step && proof.iter().any(pull)) {
-            return self.close(item, said);
+            return self.close(item, said, "");
         }
         // The todo book takes this key, and `cancel:`, as the person's own act;
         // every other key is the Keeper's.
@@ -869,6 +874,7 @@ impl<'a> Core<'a> {
 
     /// The merge that it was for has happened: nothing is left to do or to ask.
     pub fn merged_by_hand(&mut self, item: &WorkItem, rec: &ItemRec, said: String) {
+        let previous = rec.proofs.len();
         if let Some(key) = &rec.asked {
             self.take_question_back(key.clone(), "the pull request was merged by hand");
         }
@@ -881,8 +887,10 @@ impl<'a> Core<'a> {
             }
             (rec.yes, rec.logged, rec.asked, rec.planning) = (None, None, None, false);
         }
-        let key = self.close(item, said);
+        let key = self.close(item, said, &format!(":hand:{}", super::sha(&self.as_it_is(&item.id))));
         if let Some(rec) = self.s.items.get_mut(&item.id) {
+            // The pending effect owns these proofs. A replacement PR must not inherit them.
+            rec.proofs.truncate(previous);
             (rec.finished, rec.finished_lane) = (Some(key), Some(Lane::Do));
         }
         planner::add(&mut self.s.planner, PlanWhy::Result(item.id.clone()));
@@ -920,6 +928,11 @@ impl<'a> Core<'a> {
             }
             return;
         };
+        // A fast worker can take all the valid steps while the Planner is
+        // working. Other requests were still left out of a nonempty plan.
+        let less = self.without_fast(report);
+        let taken_fast = less.is_some() && !accept_plan(report, &facts.items, &facts.file).0.is_empty();
+        let report = less.as_ref().unwrap_or(report);
         self.bring_back(&format!("{id}:steps"), report);
         let (steps, said) = accept_plan(report, &facts.items, &facts.file);
         self.s.planner.failed = 0;
@@ -980,7 +993,7 @@ impl<'a> Core<'a> {
                     let hash = Some(item.text_hash.clone());
                     // A plan with steps for others can leave a new request for the
                     // next one, because its steps have not all room any more.
-                    let later = !steps.is_empty() && !had && rec.no_step != hash;
+                    let later = (!steps.is_empty() || taken_fast) && !had && rec.no_step != hash;
                     if (full || later) && !quiet && rec.left_out < LEFT_OUT {
                         // There was no room for it: it stays a reason.
                         rec.left_out += 1;

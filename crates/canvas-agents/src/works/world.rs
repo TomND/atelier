@@ -563,11 +563,15 @@ impl World {
             Op::Standing { id, act, .. } => {
                 let done = |list: &mut Vec<Standing>| match act {
                     StandingAct::Grant { rev, until_ms, per_day } => {
-                        // The number first: a wrong one grants nothing.
+                        // Store::change saves even when the closure returns Err.
+                        // Publish the limit and the grant together or neither.
+                        let mut next = list.clone();
                         if *per_day > 0 {
-                            standing::set_per_day(list, id, *per_day, by)?;
+                            standing::set_per_day(&mut next, id, *per_day, by)?;
                         }
-                        standing::grant(list, id, *rev, *until_ms, by, now_ms)
+                        standing::grant(&mut next, id, *rev, *until_ms, by, now_ms)?;
+                        *list = next;
+                        Ok(())
                     }
                     StandingAct::End => standing::end(list, id, "a person ended it", now_ms),
                 };
@@ -2173,6 +2177,29 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "# Rules\r\n\r\n- One.\r\n- Never use *red*: # only blue. (2027-01-15, the owner)\r\n");
         let todos = lock(&t.desk.book).todos.len();
         assert_eq!(todos, 1, "it is no work");
+    }
+
+    #[test]
+    fn a_refused_grant_cannot_raise_the_daily_limit() {
+        check_grant("world-invalid-grant", 0);
+    }
+
+    #[test]
+    fn another_window_cannot_replace_a_grant_from_the_same_proposal() {
+        check_grant("world-stale-grant", 1);
+    }
+
+    fn check_grant(name: &str, rev: u64) {
+        let t = test(name);
+        let mut list = Vec::new();
+        let action = StandingAction::Push { remote: "origin".into(), branch: "main".into() };
+        let id = standing::propose(&mut list, action, vec![], "routine", &Actor::bot(KEEPER)).unwrap();
+        t.world.trust.change(None, |approval| *approval = Some(Approval { standing: list, ..Approval::default() })).unwrap();
+        let grant = |rev, per_day| t.world.op(&Op::Standing { factory: "paint-app-1".into(), id: id.clone(), act: StandingAct::Grant { rev, until_ms: t.clock.wall_ms + 60_000, per_day } }, &Actor::human(), t.clock.wall_ms);
+        grant(1, 1).unwrap();
+        let second = grant(rev, 2);
+        assert_eq!(t.world.trust.get().unwrap().unwrap().standing[0].per_day, 1, "{second:?}");
+        assert!(second.is_err());
     }
 
     #[test]
