@@ -364,6 +364,21 @@ fn the_prompt_is_a_file_and_not_on_the_command_line() {
 }
 
 #[test]
+fn a_stop_kept_while_the_worker_finishes_prevents_the_check_program() {
+    let t = Sandbox::new();
+    // Both programs inherit the worker settings; only the check has this argument.
+    let worker = json!({"append": t.file("worker"), "sleep_ms": 1500, "of": {"check": {"append": t.file("check")}}});
+    let dir = t.prepare_with(worker, |spec| {
+        spec.check = Some(Program { program: vec![t.claude.display().to_string(), "-p".into(), "check".into()], limit_ms: 20_000 });
+    });
+    t.start(&dir);
+    t.process("worker");
+    std::fs::write(t.runs.parent().unwrap().join("stopped-now"), "stop").unwrap();
+    let end = t.wait(&dir);
+    assert!(t.lines("check").is_empty(), "check started after the saved stop: {end:?}");
+}
+
+#[test]
 fn the_check_program_reads_the_run_and_can_flag_it() {
     let t = Sandbox::new();
     let check = |words: &[&str]| Some(Program { program: [t.claude.to_str().unwrap(), "works-check", "{run}"].iter().chain(words).map(|w| (*w).to_owned()).collect(), limit_ms: 20_000 });
