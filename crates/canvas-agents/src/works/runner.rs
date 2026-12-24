@@ -64,8 +64,7 @@ pub fn run(dir: &Path, contained: bool) -> i32 {
     let Ok(spec) = spawn::spec_of(&dir) else { return 2 };
     // A run that acts outside looks once more if it still may. Void is the proof
     // that it did not start.
-    if spec.last.is_some() && (stopped(&dir) || super::last::permitted(&dir, &spec).is_err())
-    {
+    if (spec.item.is_some() || spec.last.is_some() || !spec.spends.is_empty()) && super::last::permitted(&dir, &spec).is_err() {
         return i32::from(spawn::claim(&dir, &Claim { v: spawn::VERSION, void: true, at_ms: super::now_ms(), ..Claim::default() }).is_err());
     }
     // First the room for the result: without it the run stays free, and the
@@ -483,7 +482,7 @@ fn work(run: &Run, tree: &mut Tree, output: &Arc<Output>) -> Done {
     if stopped(dir) {
         return Done::early(Outcome::Stopped);
     }
-    let (mut child, ended) = match agent(dir, spec, &secrets, &redactor, output) {
+    let (mut child, ended) = match agent(run, &secrets, &redactor, output) {
         Ok(started) => started,
         Err(why) => return Done::early(Outcome::Failed(redactor.text(&why))),
     };
@@ -544,7 +543,8 @@ fn open_secrets(dir: &Path, spec: &RunSpec) -> Result<Vec<Secret>, NoSecret> {
 }
 
 /// Starts the program of the run; its output goes to `out.log`.
-fn agent(dir: &Path, spec: &RunSpec, secrets: &[Secret], redactor: &Redactor, output: &Arc<Output>) -> Result<(Child, Receiver<()>), String> {
+fn agent(run: &Run, secrets: &[Secret], redactor: &Redactor, output: &Arc<Output>) -> Result<(Child, Receiver<()>), String> {
+    let (dir, spec) = (run.dir, run.spec);
     let failed = |what: &str, e: io::Error| format!("{what}: {e}");
     let mut command = Command::new(program(&spec.program)?);
     command.args(&spec.args).current_dir(&spec.cwd).no_window();
@@ -560,7 +560,7 @@ fn agent(dir: &Path, spec: &RunSpec, secrets: &[Secret], redactor: &Redactor, ou
     command.die_with_parent();
     // Not tied to this thread but to this process; the command, with its ends
     // of the pipe, is gone after the start.
-    super::last::permitted(dir, spec)?;
+    super::last::launch(dir, spec, run.own)?;
     let child = canvas_sys::spawn::spawn_tied(command).map_err(|e| failed(&spec.program, e))?;
     let log = canvas_sys::fs::create_private(&dir.join(spawn::LOG)).ok();
     Ok((child, output.keep(reader, redactor.clone(), log)))
@@ -608,9 +608,7 @@ fn check_run(run: &Run, check: &Program, tree: &mut Tree, signs: &mut Signs, red
         command.stdout(writer);
         command.die_with_parent();
         // A stop can arrive while the worker exits or its output drains.
-        if stopped(dir) {
-            return Err(NO_CHECK.into());
-        }
+        super::last::launch(dir, run.spec, run.own)?;
         let child = canvas_sys::spawn::spawn_tied(command).map_err(|e| e.to_string())?;
         let output = Arc::new(Output::default());
         let ended = output.keep(reader, redactor.clone(), None);

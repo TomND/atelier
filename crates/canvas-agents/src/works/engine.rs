@@ -241,7 +241,7 @@ impl Starts {
 
     /// The records of a lost run, when its folder and this list say the same
     /// of its step, its stage and its yes.
-    fn back(&self, run: &str, whose: &Whose) -> Option<Back> {
+    pub(super) fn back(&self, run: &str, whose: &Whose) -> Option<Back> {
         let (what, spent) = self.spent.iter().find(|(_, spent)| spent.run == run)?;
         let back = spent.back.as_ref()?;
         let same = !what.is_empty() && *what == back.run.spends && *what == whose.spends && whose.role == Role::Maker && back.run.role == Role::Maker && whose.item.as_ref() == Some(&spent.item) && back.run.item == whose.item && back.run.stage == whose.stage;
