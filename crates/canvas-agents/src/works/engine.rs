@@ -905,6 +905,8 @@ impl<H: Hands> Factory<H> {
             return Err("another engine runs this factory now: stop it there".into());
         }
         let kept = self.hands.keep_stop(true);
+        // A resume held until a stray ends must not undo this later stop.
+        self.acts.retain(|act| !matches!(act.act, Act::Control(ControlAct::Resume)));
         let mut open_too = Vec::new();
         let listed = self.hands.all().map(|dirs| {
             for dir in dirs {
