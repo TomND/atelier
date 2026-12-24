@@ -2176,6 +2176,29 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_grant_cannot_raise_the_daily_limit() {
+        check_grant("world-invalid-grant", 0);
+    }
+
+    #[test]
+    fn another_window_cannot_replace_a_grant_from_the_same_proposal() {
+        check_grant("world-stale-grant", 1);
+    }
+
+    fn check_grant(name: &str, rev: u64) {
+        let t = test(name);
+        let mut list = Vec::new();
+        let action = StandingAction::Push { remote: "origin".into(), branch: "main".into() };
+        let id = standing::propose(&mut list, action, vec![], "routine", &Actor::bot(KEEPER)).unwrap();
+        t.world.trust.change(None, |approval| *approval = Some(Approval { standing: list, ..Approval::default() })).unwrap();
+        let grant = |rev, per_day| t.world.op(&Op::Standing { factory: "paint-app-1".into(), id: id.clone(), act: StandingAct::Grant { rev, until_ms: t.clock.wall_ms + 60_000, per_day } }, &Actor::human(), t.clock.wall_ms);
+        grant(1, 1).unwrap();
+        let second = grant(rev, 2);
+        assert_eq!(t.world.trust.get().unwrap().unwrap().standing[0].per_day, 1, "{second:?}");
+        assert!(second.is_err());
+    }
+
+    #[test]
     fn a_use_is_in_the_log_before_it_counts() {
         let t = test("world-log");
         let action = StandingAction::Push { remote: "origin".into(), branch: "main".into() };
