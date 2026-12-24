@@ -2410,6 +2410,20 @@ mod tests {
     }
 
     #[test]
+    fn a_delayed_resource_look_cannot_run_its_program_after_stop() {
+        let t = test("world-stop-look");
+        let folder = t.temp.join("Paint app");
+        let mut file = file::parse("name: Paint app\nresources:\n  - { id: screen, name: The screen }\n").file.unwrap();
+        let me = std::env::current_exe().unwrap().display().to_string();
+        let program = [me.as_str(), "works::small::tests::a_program_that_prints", "--exact", "--ignored"].map(String::from).to_vec();
+        file.more.resources.get_mut("screen").unwrap().ready = Some(Program { program, limit_ms: 30_000 });
+        let look = || measured(&file, &folder, t.world.dir(), &[], false, None).resources["screen"].ready;
+        assert_eq!(look(), Some(true));
+        super::super::stop::keep_now(t.world.dir(), &folder, true).unwrap();
+        assert_ne!(look(), Some(true), "the queued measurement ran after stop");
+    }
+
+    #[test]
     fn a_resource_that_nobody_looked_at_or_that_another_factory_uses_is_not_free() {
         let t = test("world-resource");
         let file = file::parse("name: Paint app\nresources:\n  - { id: screen, name: The screen }\n  - { id: phone, name: The phone }\n").file.unwrap();
