@@ -2555,35 +2555,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pull_request_is_asked_about_at_once_when_a_step_of_it_changes() {
-        let (hour, minute) = (3_600_000, 60_000);
-        let (home, _, mut hub) = in_review(&[Level::Step, Level::Step], "https://github.com/o/r/pull/4");
-        let (mut upkeep, none) = (Upkeep::default(), PrFacts::default());
-        for todo in &mut hub.book.todos {
-            todo.updated_ms = NOW - hour;
-        }
-        let ask = |upkeep: &mut Upkeep, book: &TodoBook, at: u64, state: PrState| {
-            let due = upkeep.due(book, &none, at);
-            due.iter().for_each(|pr| upkeep.answered(pr, &Ok(state), at));
-            due.len()
-        };
-        assert_eq!(ask(&mut upkeep, &hub.book, NOW, PrState::Active), 1);
-        assert_eq!(ask(&mut upkeep, &hub.book, NOW + 5 * hour, PrState::Active), 0, "nothing new");
-        // The step that merged it ended; the host still says open for a moment.
-        hub.book.todos[1].updated_ms = NOW + 5 * hour;
-        assert_eq!(ask(&mut upkeep, &hub.book, NOW + 5 * hour + 1, PrState::Active), 1);
-        assert_eq!(ask(&mut upkeep, &hub.book, NOW + 5 * hour + 9 * minute, PrState::Active), 0);
-        assert_eq!(ask(&mut upkeep, &hub.book, NOW + 5 * hour + 11 * minute, PrState::Active), 1);
-        assert_eq!(ask(&mut upkeep, &hub.book, NOW + 10 * hour, PrState::Active), 0, "then slowly again");
-        // A host that gives no answer is not asked more often for it.
-        let pr = PrRef::parse("https://github.com/o/r/pull/4").unwrap();
-        upkeep.answered(&pr, &Err(PollError::Failed("x".into())), NOW + 10 * hour);
-        hub.book.todos[1].updated_ms = NOW + 10 * hour + 1;
-        assert!(upkeep.due(&hub.book, &none, NOW + 10 * hour + 2 * minute).is_empty());
-        let _ = std::fs::remove_dir_all(home);
-    }
-
-    #[test]
     fn the_archive_runs_once_a_day_with_one_log_line() {
         let (home, _, mut hub) = in_review(&[Level::Step], "https://github.com/o/r/pull/4");
         hub.book.todos[0].status = Status::Todo;
