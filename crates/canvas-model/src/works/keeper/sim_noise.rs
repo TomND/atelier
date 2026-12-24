@@ -622,6 +622,33 @@ fn a_plan_that_is_too_long_takes_no_part_of_a_request() {
 }
 
 #[test]
+fn a_request_that_a_plan_leaves_for_the_next_one_is_no_question() {
+    let two = || {
+        let mut s = sim().stage("build", 1);
+        s.facts.file.more.planner.steps = 4;
+        s.unit("R", Level::Request);
+        s.unit("Q", Level::Request);
+        s.tick();
+        // Q needs 3 steps, and only 2 places are free: the Planner leaves it out.
+        s.plan(&[("A", "R"), ("B", "R")]);
+        s
+    };
+    let mut s = two();
+    assert!(s.asks().is_empty(), "{:?}", s.asks());
+    s.state = serde_json::from_str(&serde_json::to_string(&s.state).unwrap()).unwrap();
+    let planner = plans_again(&mut s);
+    assert!(s.state.runs[&planner].whys.contains(&PlanWhy::Request("Q".into())));
+    s.plan(&[("C", "Q"), ("D", "Q"), ("Merge", "Q")]);
+    assert_eq!((s.facts.items.iter().filter(|i| i.level == Level::Step).count(), s.asks().len()), (5, 0));
+    // A plan that had room for it, and finds nothing for anybody: one question.
+    let mut s = two();
+    plans_again(&mut s);
+    s.plan(&[]);
+    s.wait(DAY);
+    assert_eq!(s.asks(), ["Q: the Planner found no step"]);
+}
+
+#[test]
 fn what_the_book_refuses_is_not_sent_again_and_again() {
     let mut s = covered_merge();
     let item = "A".to_owned();
@@ -2754,6 +2781,25 @@ fn the_check_of_new_commits_has_an_hour_of_its_own() {
     assert_eq!((questions(&s), s.asks().len()), (1, 0), "{}", last_reason(&s));
     s.wait(15 * MIN);
     assert_eq!((questions(&s), s.asks().len()), (2, 1));
+}
+
+#[test]
+fn a_check_that_passed_before_a_start_explains_the_next_question() {
+    // Seed 100748: the approval covers the merge only briefly, while it waits.
+    let mut s = covered_merge();
+    s.facts.checks.insert("A".into(), CheckIs::Failed("failed".into()));
+    s.wait(MIN);
+    assert_eq!(s.asks(), ["Start this? A"]);
+    s.control(ControlAct::Pause);
+    check_passes(&mut s);
+    s.wait(MIN);
+    assert!(s.asks().is_empty() && s.active().is_empty());
+    s.facts.passed.clear();
+    s.facts.checks.insert("A".into(), CheckIs::Failed("failed".into()));
+    s.control(ControlAct::Resume);
+    s.wait(MIN);
+    assert_eq!((questions(&s), s.active().len()), (2, 0));
+    assert!(last_reason(&s).starts_with("Since the last question: the check passed"), "{}", last_reason(&s));
 }
 
 #[test]

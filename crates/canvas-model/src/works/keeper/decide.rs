@@ -452,10 +452,7 @@ impl<'a> Core<'a> {
                     if let Some(ask) = facts.asks.keepers(&key).filter(|ask| !super::asks::is_open(ask)) {
                         self.s.heard.insert(key.clone(), ask.rev);
                     }
-                    self.take_question_back(key.clone());
-                    if let Some(rec) = self.s.items.get_mut(id).filter(|rec| rec.asked.as_ref() == Some(&key)) {
-                        (rec.asked, rec.changed) = (None, change);
-                    }
+                    self.take_question_back(key, &change);
                 }
             }
             let used = self.yes_used(id);
@@ -526,7 +523,7 @@ impl<'a> Core<'a> {
                     self.s.asked.remove(&key);
                     self.s.outbox.retain(|e| e.key != key);
                 } else {
-                    self.take_question_back(key);
+                    self.take_question_back(key, "a run came back after the state was lost");
                 }
             }
             // The active time of the lost state is not the one of this state.
@@ -1165,7 +1162,9 @@ impl<'a> Core<'a> {
         if !known || now - rec.told_ms >= repeat {
             rec.told_ms = now;
             let what = What::Alert { fold: fold.to_owned(), kind, text: rec.text.clone() };
-            let key = format!("alert:{fold}:{}", self.s.seq);
+            // An older state can reach this number again with different news.
+            let news = serde_json::json!([kind, rec.text]).to_string();
+            let key = format!("alert:{fold}:{}-{}", self.s.seq, &super::sha(&news)[..12]);
             self.effect(&key, what);
         }
     }
@@ -1292,12 +1291,19 @@ impl<'a> Core<'a> {
         // Nobody waits for the ask of a closed item.
         let lost: Vec<String> = self.s.asked.iter().filter(|(key, a)| !matches!(a.why, AskWhy::Keep | AskWhy::Offer | AskWhy::File | AskWhy::Place) && self.s.items.get(&a.of).is_none_or(|r| r.asked.as_ref() != Some(*key) && r.finished.as_ref() != Some(*key))).map(|(k, _)| k.clone()).collect();
         for key in lost {
-            self.take_question_back(key);
+            self.take_question_back(key, "the step no longer waited for this answer");
         }
     }
 
-    pub fn take_question_back(&mut self, key: String) {
-        self.s.asked.remove(&key);
+    pub fn take_question_back(&mut self, key: String, why: &str) {
+        // Only the current start question owns this reason. An old question
+        // going away must not clear a newer one or its explanation.
+        if let Some(ask) = self.s.asked.remove(&key)
+            && ask.why == AskWhy::Start
+            && let Some(rec) = self.s.items.get_mut(&ask.of).filter(|rec| rec.asked.as_ref() == Some(&key))
+        {
+            (rec.asked, rec.changed) = (None, why.to_owned());
+        }
         if self.s.waits_for(&key) {
             self.s.outbox.retain(|e| e.key != key);
         }

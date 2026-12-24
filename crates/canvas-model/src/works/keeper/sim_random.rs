@@ -1254,8 +1254,6 @@ impl World {
         // A loop that the older state sees at work ends for it a second time:
         // the same event, which its key names, and only its time is another.
         let state = &self.s.state;
-        // (What is said of a long wait names a run, and that can be another.)
-        self.sent.retain(|key, _| !key.starts_with("alert:long:"));
         self.sent.retain(|key, _| key.strip_suffix(":loop").and_then(|id| state.runs.get(id)).is_none_or(|run| !run.active()));
         self.list_gone = if self.list_gone > 0 { 2 } else { 0 };
         self.crashed = true;
@@ -1714,6 +1712,8 @@ impl World {
             let Some(RunFact::Result(Outcome::Good, Some(report), flags)) = facts.runs.get(id) else { continue };
             if run.role == Role::Planner && report.result != Word::Failed {
                 let full = report.steps.len() >= file.more.planner.steps as usize;
+                // It has steps for others: that one has none is no answer yet.
+                let taken = super::talk::accept_plan(report, &facts.items, file).0.iter().any(|step| item_of(&step.parent).is_some());
                 let too_many = super::talk::too_many(&report.steps, file.more.planner.steps as usize);
                 let planned: BTreeSet<&str> = run.whys.iter().filter(|w| matches!(w, super::planner::PlanWhy::Request(_))).filter_map(|w| w.item()).collect();
                 let others: BTreeSet<&str> = run.whys.iter().filter_map(|w| w.item()).filter(|id| !planned.contains(id) && too_many.contains(*id)).collect();
@@ -1723,8 +1723,8 @@ impl World {
                     let none = !coming(request) && item_of(request).is_some_and(|i| i.open_steps == 0);
                     let asks = state.items.get(request).and_then(|r| r.asked.as_ref()).is_some_and(|key| key.starts_with("ask:empty:"));
                     let times = self.left_out.entry(request.to_owned()).or_default();
-                    *times = if full && (none || too_many.contains(request)) { *times + 1 } else { 0 };
-                    assert!(!full || !none || !asks || *times > 3, "{request} had no room in a full plan, and the person is asked");
+                    *times = if (full || taken) && (none || too_many.contains(request)) { *times + 1 } else { 0 };
+                    assert!(!full && !taken || !none || !asks || *times > 3, "{request} had no room in a full plan, and the person is asked");
                 }
             }
             if report.result != Word::Deferred || !flags.is_empty() {
