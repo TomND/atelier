@@ -96,7 +96,8 @@ impl Engine {
             }
         };
         let engine = Engine { locks: [mine, theirs], owner };
-        match who(&record) {
+        // Only a missing record means there is no previous owner to consult.
+        match super::spawn::read::<Owner>(&record).map_err(|e| io(&record, e))? {
             Some(last) if last.machine != engine.owner.machine && last.path == engine.owner.path && from != Some(&last) => return Err(Held::OtherMachine(Box::new(last))),
             _ => {}
         }
