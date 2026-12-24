@@ -9,7 +9,9 @@
 use std::path::Path;
 
 use canvas_model::todos::TodoBook;
-use canvas_model::works::keeper::asks::{Asks, is_open};
+use canvas_model::works::keeper::asks::{Asks, meant};
+use canvas_model::works::keeper::always::ALWAYS;
+use canvas_model::works::keeper::state::{KeeperState, STATE_VERSION};
 use serde::{Deserialize, Serialize};
 
 use super::world::{Store, trust};
@@ -31,47 +33,38 @@ pub struct LastLook {
     pub yes: Option<String>,
 }
 
-/// A look that is not older than this at the start of the program is not
-/// repeated. The claim is the moment of the start.
-const FRESH_MS: u64 = 60_000;
-
-/// When the runner looked.
-pub struct Looked {
-    at: std::time::Instant,
-    wall_ms: u64,
-}
-
-impl Looked {
-    pub fn now(now_ms: u64) -> Looked {
-        Looked { at: std::time::Instant::now(), wall_ms: now_ms }
+/// The runner needs the current decision, never the fallback copy. A question
+/// alone does not assign its answer to this run.
+pub(super) fn permitted(dir: &Path, spec: &super::spawn::RunSpec) -> Result<(), String> {
+    let Some(last) = &spec.last else { return Ok(()) };
+    let factory = dir.ancestors().nth(2).ok_or("no factory folder")?;
+    let state: KeeperState = super::store::exact(&factory.join("state.json"), STATE_VERSION).ok_or("no saved decision")?;
+    let run = state.runs.get(&spec.id).ok_or("no decision for this run")?;
+    if !run.active() || run.kill.is_some() || run.item.as_ref() != Some(&last.todo) || run.item != spec.item || run.stage != spec.stage || run.role != spec.role || run.spends != spec.spends || run.standing != last.standing {
+        return Err("the saved run is different".into());
     }
-
-    /// Directly before the program starts: a disk that hung, or a computer that
-    /// slept, can have made the look an old one.
-    pub fn again(&self, factory: &Path, last: &LastLook, now_ms: u64) -> Result<(), String> {
-        // Its end is known, so a fresh look does not make it longer.
-        if last.until_ms.is_some_and(|until| now_ms >= until) {
-            return Err("the standing approval has ended".into());
-        }
-        if self.at.elapsed().as_millis() <= u128::from(FRESH_MS) && now_ms.abs_diff(self.wall_ms) <= FRESH_MS { Ok(()) } else { stands(factory, last, now_ms) }
-    }
+    stands(factory, last, super::now_ms())
 }
 
 /// Whether all of it is as it was. `factory`: `<home>/works/<key>`.
 pub fn stands(factory: &Path, last: &LastLook, now_ms: u64) -> Result<(), String> {
     let approval = trust(factory).0.get()?.ok_or("the factory is not approved any more")?;
     if let Some(id) = &last.standing
-        && !approval.standing.iter().any(|one| one.id == *id && one.active(now_ms))
+        && (last.until_ms.is_some_and(|until| now_ms >= until) || !approval.standing.iter().any(|one| one.id == *id && one.active(now_ms)))
     {
         return Err(format!("the standing approval {id} has ended"));
     }
-    if let Some((key, rev)) = last.yes.as_deref().and_then(|yes| yes.rsplit_once('@')) {
+    if let Some(yes) = &last.yes {
+        let (key, rev) = yes.rsplit_once('@').ok_or("the yes has no revision")?;
         let (asks, older) = Store::<Asks>::open(factory.join("asks.json"));
         if let Some(why) = older {
             return Err(why);
         }
-        // An old answer leaves the list one day; then nobody took it back.
-        if asks.get()?.keepers(key).is_some_and(|ask| is_open(ask) || ask.withdrawn || ask.rev.to_string() != rev) {
+        let asks = asks.get()?;
+        let ask = asks.keepers(key).ok_or("the yes cannot be found")?;
+        if ask.withdrawn || ask.rev.to_string() != rev || ask.new.todo != last.todo || !key.starts_with(&format!("ask:start:{}:", last.todo))
+            || !ask.answer.as_ref().is_some_and(|a| !a.taken && matches!(meant(&ask.new, a.choice), Some(0 | ALWAYS)))
+        {
             return Err("the yes was taken back".into());
         }
     }
@@ -136,14 +129,12 @@ mod tests {
     fn a_yes_taken_back_between_claim_and_worker_launch_holds_immediately() {
         let temp = Temp::new("last-reopen");
         let last = start_answer(&temp, 1);
-        let looked = Looked::now(3);
         stands(&temp, &last, 3).unwrap();
         Store::<Asks>::open(temp.join("asks.json")).0.change(None, |asks| {
             let id = asks.keepers("ask:start:PNT-001:1-a").unwrap().id.clone();
             asks.reopen(&id, &Actor::human()).unwrap();
         }).unwrap();
         assert!(stands(&temp, &last, 4).is_err());
-        assert!(looked.again(&temp, &last, 4).is_err());
     }
 
     #[test]
@@ -185,22 +176,23 @@ mod tests {
         trusted.change(None, |kept| *kept = Some(Approval { standing: vec![Standing { id: "s1".into(), granted_ms: Some(1), until_ms: 100, ..Standing::default() }], ..Approval::default() })).unwrap();
         let asks = Store::<Asks>::open(temp.join("asks.json")).0;
         let ask = asks.change(None, |asks| {
-            let id = asks.add(NewAsk { kind: AskKind::Approve, title: "Start this?".into(), key: "ask:start:PNT-001:1-a".into(), choices: vec!["Not now".into(), "Start it".into()], ..NewAsk::default() }, &Actor::bot(KEEPER), &Clock { wall_ms: 1, ..Clock::default() }).unwrap();
+            let id = asks.add(NewAsk { kind: AskKind::Approve, title: "Start this?".into(), todo: book.todos[0].id.clone(), key: format!("ask:start:{}:1-a", book.todos[0].id), choices: vec!["Not now".into(), "Start it".into()], ..NewAsk::default() }, &Actor::bot(KEEPER), &Clock { wall_ms: 1, ..Clock::default() }).unwrap();
             let rev = asks.get(&id).unwrap().rev;
             asks.answer(&id, rev, Some(1), "", &you, 2).unwrap();
             (id, rev)
         }).unwrap().unwrap();
         let todo = &book.todos[0];
-        let last = LastLook { until_ms: None, book: path.display().to_string(), todo: todo.id.clone(), text: super::super::book::text_hash(todo), standing: Some("s1".into()), yes: Some(format!("ask:start:PNT-001:1-a@{}", ask.1)) };
+        let last = LastLook { until_ms: None, book: path.display().to_string(), todo: todo.id.clone(), text: super::super::book::text_hash(todo), standing: Some("s1".into()), yes: Some(format!("ask:start:{}:1-a@{}", todo.id, ask.1)) };
         stands(&temp, &last, 50).unwrap();
         assert!(stands(&temp, &last, 100).unwrap_err().contains("has ended"), "its time is over");
-        // The runner looked at 99, and the program is about to start.
-        let looked = Looked::now(99);
-        looked.again(&temp, &last, 101).unwrap();
-        assert!(looked.again(&temp, &last, 99 + FRESH_MS + 1).unwrap_err().contains("has ended"), "the look is an old one");
+        // A fresh look used to excuse an expired grant for one minute. The
+        // file can change even in the same millisecond, so it never does.
+        stands(&temp, &last, 99).unwrap();
+        assert!(stands(&temp, &last, 101).unwrap_err().contains("has ended"));
+        assert!(stands(&temp, &last, 99 + 60_001).unwrap_err().contains("has ended"));
         let known = LastLook { until_ms: Some(100), ..last.clone() };
-        looked.again(&temp, &known, 99).unwrap();
-        assert!(looked.again(&temp, &known, 100).unwrap_err().contains("has ended"), "also after a look of this second");
+        stands(&temp, &known, 99).unwrap();
+        assert!(stands(&temp, &known, 100).unwrap_err().contains("has ended"), "also after a look of this second");
         // The words change.
         let id = todo.id.clone();
         book.apply(TodoOp::Update(Box::new(TodoUpdate { id, title: Some("Merge another one".into()), ..TodoUpdate::default() })), &you, &Ctx::at(3)).unwrap();
