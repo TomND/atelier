@@ -989,6 +989,22 @@ impl<'a> Core<'a> {
         said || waits && other() || run.standing.as_ref().is_some_and(|id| self.f.standing.iter().any(|s| s.id == *id && (s.ended_ms.is_some() || waits && !s.active(self.c.wall_ms))))
     }
 
+    /// Folder preparation and runner retries bypass the queue. Until a runner
+    /// claims the work, a pause, hold or changed approval still prevents it.
+    fn retry_blocked(&self, run: &super::state::RunRec) -> bool {
+        if self.halted().is_some() {
+            return true;
+        }
+        let Some(id) = &run.item else { return false };
+        let (Some(rec), Some(item)) = (self.s.items.get(id), self.item(id)) else { return true };
+        if rec.hold.is_some() || rec.aside.is_some() || run.on.known() && !item.thing.known() {
+            return true;
+        }
+        let Some(by) = &run.standing else { return false };
+        let counted = self.f.standing.iter().find(|s| s.id == *by);
+        run.on.changed(&item.thing).is_some() || self.approval(item, rec, &[], counted).is_none()
+    }
+
     /// Which runs the Keeper ends.
     fn ends_of_runs(&mut self) {
         let all = self.ends_all();
@@ -1012,12 +1028,10 @@ impl<'a> Core<'a> {
                     Some(Why::Closed)
                 } else if self.yes_is_over(run) {
                     Some(Why::NoYes)
-                } else if run.phase == Phase::Intended && !run.seen && run.on.known()
+                } else if run.phase == Phase::Intended && !run.seen
                     && self.f.runs.get(&id) == Some(&RunFact::Unclaimed)
-                    && run.item.as_deref().and_then(|id| self.item(id)).is_some_and(|item| !item.thing.known())
+                    && self.retry_blocked(run)
                 {
-                    // Both the runner retry and pending folder preparation bypass
-                    // the queue. Retire this attempt and let the queue check again.
                     Some(Why::NotStarted)
                 } else if running && run.waits_for.is_empty() && self.now.saturating_sub(run.started_active) >= run.limit_ms {
                     Some(Why::OverTime)
