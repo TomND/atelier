@@ -696,6 +696,27 @@ fn what_the_book_refuses_is_not_sent_again_and_again() {
 }
 
 #[test]
+fn a_held_finish_by_hand_is_not_for_a_replacement_pull_request() {
+    let mut s = covered_merge();
+    s.wait(MIN);
+    s.auto = false;
+    at_the_forge(&mut s, "A", PullIs::Merged("main".into()));
+    let old = "https://github.com/octo/paint/pull/5";
+    s.item("A").links = vec![old.into()];
+    s.tick();
+    let key = s.state.items["A"].finished.clone().unwrap();
+    s.facts.refused.insert(key, "locked".into());
+    s.tick();
+    assert!(s.state.outbox.iter().any(|e| e.key.starts_with("done:A:")));
+    s.item("A").links = vec!["https://github.com/octo/paint/pull/6".into()];
+    s.item("A").thing = Thing { pulls: [("octo/paint#6".into(), "c2".into())].into(), ..thing("c1") };
+    s.item("A").forge = PullIs::Open;
+    s.auto = true;
+    s.wait(2 * MIN);
+    assert!(s.has("A"), "the old merge closed a step about another pull request");
+}
+
+#[test]
 fn a_merge_by_hand_ends_its_step_with_the_address_of_the_pull_request() {
     for links in [vec!["https://github.com/octo/paint/pull/5".to_owned()], vec![]] {
         let mut s = covered_merge();
@@ -859,6 +880,35 @@ fn an_answer_about_the_only_step_is_for_its_request_too() {
     planned(&mut s, 10 * MIN, |_| vec![]);
     assert_eq!((s.has("R"), questions(&s), judged(&s).len()), (false, 1, 0));
     assert_eq!(s.effects_with("accepted:R").len(), 1);
+}
+
+#[test]
+fn accepting_the_only_step_does_not_close_an_edited_request() {
+    let mut report = good();
+    report.hint.money = true;
+    let mut s = one_step(report);
+    assert!(last_reason(&s).contains("only step"));
+    s.item("R").text_hash = "another request".into();
+    s.answer(Some(0), "");
+    planned(&mut s, 10 * MIN, |_| vec![]);
+    assert!(s.has("R"), "the person's answer was for the earlier request");
+}
+
+#[test]
+fn a_yes_to_the_only_step_does_not_close_a_request_edited_during_the_run() {
+    let mut s = sim().stage("build", 1);
+    s.unit("R", Level::Request);
+    s.tick();
+    let id = s.active()[0].clone();
+    let step = PlannedStep { title: "Merge".into(), parent: "R".into(), hint: LaneHint { publishes: true, ..LaneHint::default() }, ..PlannedStep::default() };
+    s.end(&id, Outcome::Good, Some(Report { result: Word::Done, steps: vec![step], ..Report::default() }));
+    s.wait(MIN);
+    assert!(last_reason(&s).contains("only step"));
+    s.answer(Some(0), "");
+    s.item("R").text_hash = "another request".into();
+    s.play_report(merged());
+    planned(&mut s, 10 * MIN, |_| vec![]);
+    assert!(s.has("R"), "the person's yes was for the earlier request");
 }
 
 #[test]

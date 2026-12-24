@@ -242,6 +242,20 @@ fn a_step_closes_with_proof_only() {
 }
 
 #[test]
+fn opposite_verdicts_in_one_millisecond_are_distinct_to_the_keeper() {
+    let mut book = book();
+    add(&mut book, at(Level::Request, "R", None), &you()).unwrap();
+    let now = ctx();
+    let mut stamps = Vec::new();
+    for verdict in [VerdictKind::Good, VerdictKind::NotRight] {
+        let op = TodoOp::Verdict { id: "DEC-001".into(), verdict, comment: Some("The colour".into()), rev: None };
+        book.apply(op, &you(), &now).unwrap();
+        stamps.push(book.todo("DEC-001").unwrap().verdict.as_ref().unwrap().ms);
+    }
+    assert_ne!(stamps[0], stamps[1], "the Keeper would miss the send back");
+}
+
+#[test]
 fn a_verdict_is_the_persons() {
     let mut book = book();
     add(&mut book, at(Level::Request, "R", None), &you()).unwrap();

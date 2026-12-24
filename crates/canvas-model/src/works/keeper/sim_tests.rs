@@ -1461,6 +1461,16 @@ fn a_bad_need_goes_to_the_planner_once_for_each_change() {
 }
 
 #[test]
+fn a_long_wait_is_told_after_the_clock_moves_back() {
+    let mut s = sim().no_planner().stage("build", 1).step("A").step("B");
+    s.facts.file.more.limits.long_wait_ms = 10 * MIN;
+    s.busy(MIN);
+    s.clock.wall_ms -= 30 * DAY;
+    s.busy(12 * MIN);
+    assert!(s.alerts().iter().any(|a| a.contains("waits very long")), "{:?}", s.alerts());
+}
+
+#[test]
 fn slowness_is_one_incident() {
     let mut s = sim().stage("build", 1).step("A").step("B").step("C").step("D");
     s.facts.file.base.limits.tries = 9;
