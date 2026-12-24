@@ -97,14 +97,16 @@ pub(super) fn named(procs: &[Proc]) -> Vec<Proc> {
 }
 
 /// Whether a clean-up leaves a program of this name alone. Names compare
-/// without case and `.exe`; Linux keeps only 15 characters of a name.
+/// without case and `.exe`; Linux keeps only 15 bytes of a name.
 pub fn spared(name: &str, never_stop: &[String]) -> bool {
     let plain = |name: &str| {
         let name = name.to_lowercase();
         name.strip_suffix(".exe").unwrap_or(&name).to_owned()
     };
     let name = plain(name);
-    never_stop.iter().map(|n| plain(n)).any(|n| n == name || cfg!(target_os = "linux") && name.len() == 15 && n.starts_with(&name))
+    never_stop.iter().map(|n| plain(n)).any(|n| {
+        n == name || cfg!(target_os = "linux") && n.as_bytes().get(..15).is_some_and(|short| String::from_utf8_lossy(short) == name)
+    })
 }
 
 /// The process table once: names, and (pid, parent).
