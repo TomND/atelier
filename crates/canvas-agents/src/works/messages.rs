@@ -202,7 +202,7 @@ impl Messages {
                 Some(out) => out.next_ms.is_some_and(|at| at <= around.now_ms || at - around.now_ms > AGAIN_MS[1]),
                 None => queue.waiting.first().is_some_and(|event| around.now_ms.abs_diff(event.at_ms) >= GATHER_MS),
             };
-            if !due {
+            if !due || super::last::stopped(around.dir, around.folder) {
                 continue;
             }
             let program = super::args::small_program(around.folder, around.dir, &spec.run.program);
@@ -218,9 +218,10 @@ impl Messages {
             let Some(out) = begun else { continue };
             lock(&self.working).insert(spec.id.clone(), None);
             let (working, to, folder) = (self.working.clone(), spec.id.clone(), around.folder.to_owned());
+            let dir = around.dir.to_owned();
             let (input, limit) = (input(around.factory, &out), Duration::from_millis(spec.run.limit_ms.max(1_000)));
             let work = move || {
-                let said = match program.map(|program| small::run_known(&program, &folder, &input, limit)) {
+                let said = match program.map(|program| small::run_known(&dir, &program, &folder, &input, limit)) {
                     Err(why) => Said::Not(why),
                     Ok(Ok(_)) => Said::Sent,
                     Ok(Err(failed)) if !failed.began || failed.code == Some(NOT_SENT) => Said::Not(failed.why),

@@ -296,6 +296,17 @@ impl Core<'_> {
     fn other_answers(&mut self) {
         let facts = self.f;
         let ours = facts.asks.of_the_keeper();
+        // An answer can disappear through retention or a lost file. Do not
+        // keep sending an unprovable yes to a runner that must refuse it.
+        for (id, rec) in &mut self.s.items {
+            if rec.yes.as_deref().is_some_and(super::lanes::is_act)
+                && !self.s.runs.values().any(|run| run.active() && run.item.as_ref() == Some(id))
+                && rec.yes_id.rsplit_once('@').is_none_or(|(key, _)| facts.asks.keepers(key).is_none())
+            {
+                rec.yes = None;
+                rec.changed = "the earlier answer cannot be found".into();
+            }
+        }
         self.s.heard.retain(|key, _| ours.iter().any(|a| a.new.key == *key));
         let mut last_words = Vec::new();
         for ask in ours {
