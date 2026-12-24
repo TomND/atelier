@@ -563,11 +563,15 @@ impl World {
             Op::Standing { id, act, .. } => {
                 let done = |list: &mut Vec<Standing>| match act {
                     StandingAct::Grant { rev, until_ms, per_day } => {
-                        // The number first: a wrong one grants nothing.
+                        // Store::change saves even when the closure returns Err.
+                        // Publish the limit and the grant together or neither.
+                        let mut next = list.clone();
                         if *per_day > 0 {
-                            standing::set_per_day(list, id, *per_day, by)?;
+                            standing::set_per_day(&mut next, id, *per_day, by)?;
                         }
-                        standing::grant(list, id, *rev, *until_ms, by, now_ms)
+                        standing::grant(&mut next, id, *rev, *until_ms, by, now_ms)?;
+                        *list = next;
+                        Ok(())
                     }
                     StandingAct::End => standing::end(list, id, "a person ended it", now_ms),
                 };
