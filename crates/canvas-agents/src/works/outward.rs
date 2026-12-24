@@ -42,9 +42,9 @@ impl StatusFile {
 /// Runs the program of an alert; the text is JSON on its standard input,
 /// without paths of this computer, as in each message. The
 /// error is one line for Health. When it repeats is for the core to say.
-pub fn alert(spec: &AlertSpec, cwd: &Path, factory: &str, kind: AlertKind, text: &str) -> Result<(), String> {
+pub fn alert(dir: &Path, spec: &AlertSpec, cwd: &Path, factory: &str, kind: AlertKind, text: &str) -> Result<(), String> {
     let input = serde_json::json!({ "factory": safe(factory), "kind": kind, "text": safe(text) }).to_string();
-    super::small::run(&spec.run.program, cwd, &input, Duration::from_millis(spec.run.limit_ms.max(1_000))).map(drop)
+    super::small::run_known(dir, &spec.run.program, cwd, &input, Duration::from_millis(spec.run.limit_ms.max(1_000))).map(drop).map_err(|failed| failed.why)
 }
 
 #[cfg(test)]
@@ -87,13 +87,13 @@ mod tests {
         let script = "cat > said.txt; printf '%s\\n' \"$@\" > args.txt";
         let spec = |script: &str, limit_ms: u64| AlertSpec { run: Program { program: ["/bin/sh", "-c", script, "sh", "one"].map(str::to_owned).to_vec(), limit_ms }, ..AlertSpec::default() };
         let text = "\"; rm -rf x --flag\n$(id)";
-        alert(&spec(script, 5_000), &temp, "Paint app", AlertKind::Wrong, text).unwrap();
+        alert(&temp, &spec(script, 5_000), &temp, "Paint app", AlertKind::Wrong, text).unwrap();
         let said: serde_json::Value = serde_json::from_slice(&std::fs::read(temp.join("said.txt")).unwrap()).unwrap();
         assert_eq!((said["text"].as_str(), said["kind"].as_str(), said["factory"].as_str()), (Some(text), Some("wrong"), Some("Paint app")));
         assert_eq!(std::fs::read_to_string(temp.join("args.txt")).unwrap(), "one\n");
-        let failed = alert(&spec("echo first >&2; echo no network >&2; exit 3", 5_000), &temp, "Paint app", AlertKind::Wrong, text).unwrap_err();
+        let failed = alert(&temp, &spec("echo first >&2; echo no network >&2; exit 3", 5_000), &temp, "Paint app", AlertKind::Wrong, text).unwrap_err();
         assert!(failed.contains("no network") && failed.lines().count() == 1, "{failed}");
-        let hung = alert(&spec("sleep 30", 1_000), &temp, "Paint app", AlertKind::Wrong, text).unwrap_err();
+        let hung = alert(&temp, &spec("sleep 30", 1_000), &temp, "Paint app", AlertKind::Wrong, text).unwrap_err();
         assert!(hung.contains("did not end"), "{hung}");
     }
 }
