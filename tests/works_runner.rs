@@ -602,12 +602,26 @@ fn an_emptied_folder_ends_its_worker() {
 
 #[test]
 fn a_live_runner_can_stop_its_family_with_a_broken_child_record() {
+    stop_with_broken_record("child.json");
+}
+
+#[test]
+fn a_live_runner_can_stop_its_family_with_a_broken_tree() {
+    stop_with_broken_record("tree.json");
+}
+
+#[test]
+fn a_live_runner_can_stop_its_family_with_a_broken_beat() {
+    stop_with_broken_record("beat.json");
+}
+
+fn stop_with_broken_record(name: &str) {
     let t = Sandbox::new();
     let dir = t.prepare(family(&t));
     t.start(&dir);
     let (agent, child) = (t.process("agent.txt"), t.process("child.txt"));
-    let record = dir.join("child.json");
-    t.until("the child record", || record.is_file().then_some(()));
+    let record = dir.join(name);
+    t.until(name, || record.is_file().then_some(()));
     std::fs::write(record, "{").unwrap();
     spawn::kill(&dir).unwrap();
     assert!(!agent.runs() && !child.runs());
