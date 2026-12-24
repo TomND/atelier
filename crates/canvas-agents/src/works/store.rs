@@ -317,6 +317,29 @@ mod tests {
     }
 
     #[test]
+    fn a_downgrade_cannot_replace_a_newer_backup_when_the_main_file_is_missing() {
+        let (_dir, path) = temp();
+        let newer = TestState { version: 2, ..state(9) };
+        save(&previous(&path), &newer).unwrap();
+        let (mut store, found) = StateStore::<TestState>::open(&path, 1);
+        assert!(matches!(found, Loaded::Refused(_)));
+        assert!(matches!(store.write(&state(1)), Err(WriteError::Disk(_))));
+        assert!(!path.exists());
+        assert_eq!(load(&previous(&path), 2), Loaded::Good(newer));
+    }
+
+    #[test]
+    fn a_downgrade_cannot_rotate_over_a_newer_backup() {
+        let (_dir, path) = temp();
+        save(&path, &state(1)).unwrap();
+        let newer = TestState { version: 2, ..state(9) };
+        save(&previous(&path), &newer).unwrap();
+        assert!(save(&path, &state(2)).is_err());
+        assert_eq!(load(&path, 1), Loaded::Good(state(1)));
+        assert_eq!(load(&previous(&path), 2), Loaded::Good(newer));
+    }
+
+    #[test]
     fn both_files_broken_is_refused() {
         let (_dir, path) = temp();
         save(&path, &state(1)).unwrap();
