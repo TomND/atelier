@@ -148,7 +148,12 @@ fn merge(place: &Place, task: &Value) -> Result<Value> {
         if fixture.state == "MERGED" {
             continue;
         }
-        ensure!(approved.split(' ').any(|head| head == fixture.head), "{} is approved, and the head of {} is {}", approved, pr.short(), fixture.head);
+        // A new commit came after the approval: it says so, and changes nothing.
+        if merged == 0 && !approved.split(' ').any(|head| head == fixture.head) {
+            let line = format!("{approved} is approved, and the head of {} is {}.", pr.short(), fixture.head);
+            return Ok(json!({ "result": "failed", "nothing_outside": true, "line": line, "hint": { "publishes": true, "action": action } }));
+        }
+        ensure!(approved.split(' ').any(|head| head == fixture.head), "{approved} is approved, and the head of {} is {}, after another merge", pr.short(), fixture.head);
         ensure!(fixture.checks.iter().all(|check| check.conclusion == "SUCCESS"), "the check of {} did not pass", pr.short());
         let (store, tree) = (format!("store/{}", place.branch), tree(place, "Zusammenführen", &format!("store/{}", place.branch))?);
         git(&tree, &["reset", "-q", "--hard", &store])?;
@@ -169,5 +174,6 @@ fn merge(place: &Place, task: &Value) -> Result<Value> {
         // It is not there when the run before was cut off here.
         let _ = git(&place.repository, &["worktree", "remove", "--force", &place.trees.join(format!("Schritt {need}")).to_string_lossy()]);
     }
-    Ok(json!({ "result": "done", "line": format!("{} is merged.", needs.join(", ")), "proof": [{ "kind": "link", "target": pull(needs[0])?.url() }], "hint": { "undo": false, "visible": false, "publishes": true, "action": action } }))
+    let proof = needs.iter().map(|need| Ok(json!({ "kind": "link", "target": pull(need)?.url() }))).collect::<Result<Vec<Value>>>()?;
+    Ok(json!({ "result": "done", "line": format!("{} is merged.", needs.join(", ")), "proof": proof, "hint": { "undo": false, "visible": false, "publishes": true, "action": action } }))
 }

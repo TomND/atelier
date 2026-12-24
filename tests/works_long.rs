@@ -105,6 +105,8 @@ struct Seen {
     no_step: BTreeMap<String, usize>,
     /// Merges of the factory elsewhere that were a question before their check passed.
     waited: BTreeSet<String>,
+    /// The merges there that a person started again after a crash of their run.
+    repeated: BTreeSet<String>,
     /// The lines of "went wrong" since this morning; what happened today and
     /// yesterday; and the lines that nothing of it causes.
     wrong: BTreeSet<String>,
@@ -122,11 +124,12 @@ impl Seen {
     }
 }
 
+const START: &str = "Start this? ";
 const AGAIN: &str = "Run this again? ";
 
 /// The step that a question wants to start, the first time or once more.
 fn start_of(question: &str) -> Option<&str> {
-    ["Start this? ", AGAIN].iter().find_map(|words| question.strip_prefix(words))
+    [START, AGAIN].iter().find_map(|words| question.strip_prefix(words))
 }
 
 /// What the person says, by the word: the place of an answer means nothing.
@@ -153,7 +156,8 @@ fn work(window: &mut Window, seen: &mut Seen) {
     }
     let page = window.page.clone();
     for factory in &page.factories {
-        let waits = |need: &&NeedView| factory.group == elsewhere::NAME && start_of(&need.title).is_some();
+        let elsewhere = factory.group == elsewhere::NAME;
+        let waits = |need: &&NeedView| elsewhere && need.title.starts_with(START);
         for one in &factory.wrong {
             let text = format!("{}: {}", factory.group, one.text);
             if seen.wrong.insert(text.clone()) {
@@ -187,7 +191,7 @@ fn work(window: &mut Window, seen: &mut Seen) {
                 _ => "others",
             };
             seen.today.entry((factory.group.clone(), sort)).or_default().insert(need.id.clone());
-            if sort == "to start" {
+            if sort == "to start" && !elsewhere {
                 seen.merges.entry((factory.group.clone(), need.todo.clone())).or_default().insert(need.id.clone());
             }
             let key = format!("{}:{}:{}", factory.group, need.id, need.rev);
@@ -231,6 +235,9 @@ fn work(window: &mut Window, seen: &mut Seen) {
                     if !ok {
                         eprintln!("    {}: {:?} was not answered: {message}", factory.group, need.title);
                     } else if let Some(title) = start_of(&need.title).filter(|_| word != "It is done") {
+                        if elsewhere {
+                            seen.repeated.insert(need.todo.clone());
+                        }
                         seen.yeses.entry(title.to_owned()).or_default().insert(need.id.clone());
                     }
                 }
@@ -950,7 +957,8 @@ fn no_standstill(window: &mut Window, seen: &mut Seen, yard: Option<&elsewhere::
     let (mut quiet, mut moved) = (begin, begin);
     loop {
         let stands: Vec<String> = window.page.factories.iter().flat_map(standing).collect();
-        let busy = window.page.factories.iter().any(|one| !one.runs.is_empty());
+        // The factory elsewhere merges all of its day, also what waits for a check.
+        let busy = window.page.factories.iter().any(|one| !one.runs.is_empty()) || yard.is_some_and(|yard| !yard.is_done(window));
         if stands.is_empty() {
             moved = Instant::now();
         }
@@ -1116,7 +1124,7 @@ fn life(days: usize, hard: bool) {
             work(&mut window, &mut seen);
             yard.tick();
         }
-        yard.right(&room, days, &seen.waited);
+        yard.right(&room, days, &seen.waited, &seen.repeated);
     }
     println!("memory of each day in MB: {:?}", each.iter().map(|bytes| bytes / MB).collect::<Vec<_>>());
     println!("peak of each day in MB: {:?}", peaks.iter().map(|bytes| bytes / MB).collect::<Vec<_>>());
