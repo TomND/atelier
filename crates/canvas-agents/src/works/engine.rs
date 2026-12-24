@@ -442,6 +442,10 @@ impl<H: Hands> Factory<H> {
 
     /// For the next decision.
     pub fn act(&mut self, act: PersonAct) {
+        // A resume waiting for a stray would otherwise run after this pause.
+        if matches!(act.act, Act::Control(ControlAct::Pause)) && !self.state.acts.contains(&act.id) {
+            self.acts.retain(|old| !matches!(old.act, Act::Control(ControlAct::Resume)));
+        }
         self.acts.push(act);
     }
 
