@@ -644,10 +644,13 @@ fn open_pipe(instance: &Instance, options: &ConnOptions, session: &Arc<ClientSes
     let (pipe, legacy) = connect_endpoint(instance, Duration::from_secs(2))?;
     let token = canvas_sys::token::read_token(&instance.token_path())?;
     let conn = match establish(pipe_halves(pipe)?, &token, None, options, session, false, true, None) {
-        // A service older than protocol 8 cannot read `Hello8`: say `Hello`.
+        // An older service closes on Hello8. If our own timer closed the pipe
+        // during startup, retry Hello8: Hello would silently lose CAP_WORKS
+        // and a Sources action could succeed without its answer reaching us.
         Err(error) if error.is::<NoChallenge>() => {
+            let hello8 = error.downcast_ref::<Unheard>() == Some(&Unheard::TimedOut);
             let (pipe, _) = connect_endpoint(instance, Duration::from_secs(2))?;
-            establish(pipe_halves(pipe)?, &token, None, options, session, false, false, None)
+            establish(pipe_halves(pipe)?, &token, None, options, session, false, hello8, None)
         }
         other => other,
     };
@@ -1101,6 +1104,39 @@ pub fn spawn_service_exe(exe: &Path, instance: &Instance, env: &[(&str, &str)]) 
 mod tests {
     use super::*;
     use crate::protocol::Key;
+
+    #[test]
+    fn a_slow_local_start_does_not_cost_the_window_its_answers() {
+        let home = std::env::temp_dir().join(format!("slow-hello-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        let instance = Instance::new(Some(format!("slowhello{}", std::process::id())), Some(home.clone()), None).unwrap();
+        canvas_sys::token::write_token(&instance.token_path(), &[7; 32]).unwrap();
+        let mut server = pipe::PipeServer::bind(&instance.pipe_name()).unwrap();
+        let service = std::thread::spawn(move || {
+            // The endpoint exists before startup finishes. Hold the first hello
+            // until the client's own handshake timer closes the connection.
+            let (read, _write, _close) = pipe_halves(server.accept().unwrap()).unwrap();
+            let mut first = FrameReader::new(read);
+            assert!(matches!(first.recv::<ClientMsg>(), Ok(Some(ClientMsg::Hello8 { .. }))));
+            assert!(!matches!(first.recv::<ClientMsg>(), Ok(Some(_))));
+            let (read, write, _close) = pipe_halves(server.accept().unwrap()).unwrap();
+            let (mut reader, mut writer) = (FrameReader::new(read), FrameWriter::new(write));
+            let accepted = handshake::accept(&mut reader, &mut writer, false, "ready", |_| Some(vec![7; 32])).unwrap();
+            if accepted.protocol == 8 {
+                writer.send(&ServiceMsg::Ready8 { pid: 1, input_ack: 0 }).unwrap();
+            }
+            assert!(matches!(reader.recv::<ClientMsg>(), Ok(Some(ClientMsg::Stats))));
+            accepted.client.map(|info| info.caps).unwrap_or_default()
+        });
+        let options = ConnOptions { caps: protocol::CAP_WORKS, ..Default::default() };
+        let session = ClientSession::new();
+        let conn = open_pipe(&instance, &options, &session).unwrap();
+        conn.tx.send(ClientMsg::Stats).unwrap();
+        let caps = service.join().unwrap();
+        std::fs::remove_dir_all(home).unwrap();
+        assert_eq!(conn.protocol, 8, "a protocol-7 window can submit a Sources action but cannot receive its answer");
+        assert_ne!(caps & protocol::CAP_WORKS, 0);
+    }
 
     #[test]
     fn input_is_numbered_on_protocol8_and_downgraded_for_protocol7() {

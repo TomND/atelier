@@ -234,14 +234,18 @@ pub fn prepare(dir: &Path, spec: &RunSpec, prompt: &str) -> io::Result<()> {
     }
     super::make_dir(dir)?;
     canvas_sys::fs::write_private(&dir.join(PROMPT), prompt.as_bytes())?;
-    canvas_sys::fs::write_private(&dir.join(RUN), &serde_json::to_vec_pretty(&RunSpec { v: VERSION, ..spec.clone() })?)?;
+    super::fault::at("prompt-saved");
+    canvas_sys::fs::write_private(&dir.join(RUN), &serde_json::to_vec(&RunSpec { v: VERSION, ..spec.clone() })?)?;
     super::store::sync_dir(&dir.join(RUN));
+    super::fault::at("spec-saved");
     Ok(())
 }
 
 /// Writes the item of a run as data for programs.
 pub fn write_task<T: Serialize>(dir: &Path, item: &T) -> io::Result<()> {
-    canvas_sys::fs::write_private(&dir.join(TASK), &serde_json::to_vec_pretty(item)?)
+    canvas_sys::fs::write_private(&dir.join(TASK), &serde_json::to_vec(item)?)?;
+    super::fault::at("task-saved");
+    Ok(())
 }
 
 /// What `prepare` wrote; refused when it is of a newer version.
@@ -256,7 +260,7 @@ pub(super) fn claim(dir: &Path, claim: &Claim) -> io::Result<bool> {
 }
 
 /// Creates `path`, whole, when it is not there yet.
-fn link_new(path: &Path, claim: &Claim) -> io::Result<bool> {
+pub(super) fn link_new(path: &Path, claim: &Claim) -> io::Result<bool> {
     let temp = temp_name(path);
     let linked = canvas_sys::fs::create_private(&temp).and_then(|mut file| {
         file.write_all(&serde_json::to_vec(claim)?)?;
@@ -585,9 +589,20 @@ fn end(dir: &Path, runner: Runner) -> io::Result<Vec<Proc>> {
         }
         Err(e) => return Err(refused(RUN, e)),
     };
-    let tree: TreeFile = read(&dir.join(TREE)).map_err(|e| refused(TREE, e))?.unwrap_or_default();
-    let beat: BeatFile = read(&dir.join(BEAT)).map_err(|e| refused(BEAT, e))?.unwrap_or_default();
-    let agent = read(&dir.join(CHILD)).map_err(|e| refused(CHILD, e))?;
+    let records = || -> io::Result<(TreeFile, BeatFile, Option<Proc>)> {
+        let tree = read(&dir.join(TREE)).map_err(|e| refused(TREE, e))?.unwrap_or_default();
+        let beat = read(&dir.join(BEAT)).map_err(|e| refused(BEAT, e))?.unwrap_or_default();
+        let agent = read(&dir.join(CHILD)).map_err(|e| refused(CHILD, e))?;
+        Ok((tree, beat, agent))
+    };
+    let (tree, beat, agent) = match records() {
+        Ok(records) => records,
+        Err(e) => {
+            // The runner still knows its own tree. It writes a result only after cleanup.
+            ask_to_stop(dir, &runner);
+            return if runner.proc.gone() && finished(dir)?.is_some() { Ok(Vec::new()) } else { Err(e) };
+        }
+    };
     let mut others = tree.processes;
     others.extend(super::helpers::procs(dir).map_err(|e| refused("helpers.json", e))?);
     let outside = super::tree::outside(dir).map_err(|e| io::Error::new(e.kind(), format!("nothing was ended, because the list of the service and the other runs cannot be read: {e}")))?;

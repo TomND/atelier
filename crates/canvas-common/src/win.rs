@@ -3,7 +3,7 @@
 use std::io;
 use std::path::Path;
 
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, LocalFree};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_TIMEOUT};
 use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -15,11 +15,11 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_TERMINATE, TerminateProcess,
+    GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
 };
 
-const STILL_ACTIVE: u32 = 259;
+const SYNCHRONIZE: u32 = 0x0010_0000;
 
 struct Owned(HANDLE);
 
@@ -45,9 +45,10 @@ pub fn process_start_ms(pid: u32) -> Option<u64> {
     if pid == 0 {
         return None;
     }
-    let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
-    let mut code = 0u32;
-    if unsafe { GetExitCodeProcess(process.0, &mut code) } == 0 || code != STILL_ACTIVE {
+    // Exit code 259 is indistinguishable from STILL_ACTIVE. The process
+    // handle is signalled at exit regardless of the code.
+    let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE)?;
+    if unsafe { WaitForSingleObject(process.0, 0) } != WAIT_TIMEOUT {
         return None;
     }
     let mut created = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };

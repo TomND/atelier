@@ -655,12 +655,6 @@ impl Core<'_> {
         stage
     }
 
-    // A maker retry after a possible outside effect needs its own use, even
-    // before the last stage. The approval must cover that stage too.
-    fn uses_approval(&self, item: &WorkItem, rec: &ItemRec) -> bool {
-        rec.ran.is_some() || rec.stage == self.acts_at(item)
-    }
-
     /// The standing approval for the action of an item, if it may be used now.
     /// `has`: one whose use for this is counted already.
     pub fn approval<'b>(&self, item: &WorkItem, rec: &ItemRec, standing: &'b [Standing], has: Option<&'b Standing>) -> Option<&'b Standing> {
@@ -671,7 +665,7 @@ impl Core<'_> {
                 return None;
             }
         }
-        has.or_else(|| covers(standing, action, &self.acts_at(item), self.c)).filter(|s| rec.ran.is_none() || s.only.is_empty() || s.only.contains(&rec.stage))
+        has.or_else(|| covers(standing, action, &self.acts_at(item), self.c)).filter(|s| s.only.is_empty() || s.only.contains(&rec.stage))
     }
 
     /// The approval whose use for this step is in the log already.
@@ -825,7 +819,7 @@ impl Core<'_> {
         if checker || item.thing.known() || !matches!(item.forge, PullIs::Unknown | PullIs::Open) || !known || !is_act(&yes_for(&rec.hint, &item.text_hash)) {
             return None;
         }
-        let acts = yes || self.uses_approval(item, rec) && self.approval(item, rec, standing, self.counted(rec, standing)).is_some();
+        let acts = yes || self.approval(item, rec, standing, self.counted(rec, standing)).is_some();
         acts.then(|| Waits::Paused("its pull request cannot be read now: it waits until GitHub answers".into()))
     }
 
@@ -1007,7 +1001,9 @@ impl Core<'_> {
     fn start_item(&mut self, item: &WorkItem, rec: &ItemRec, with: Chosen, uses: Vec<String>, care: bool, standing: &[Standing]) -> bool {
         let checker = self.file().stage(&rec.stage).is_some_and(|s| s.checks.is_some());
         let (mut id, mut approval) = (None, None);
-        if !checker && self.uses_approval(item, rec) && !said_yes(item, rec) && hard_limit(&[&rec.hint], &Default::default(), None).is_some() {
+        // A revoked yes or a handover can leave no retry marker. A maker
+        // entrusted with the action needs its own use at every stage.
+        if !checker && !said_yes(item, rec) && hard_limit(&[&rec.hint], &Default::default(), None).is_some() {
             match &rec.logged {
                 Some((_, _, key)) if self.s.waits_for(key) => return false,
                 Some((by, ..)) if standing.iter().any(|s| s.id == *by && s.unsaid().is_some()) => return false,

@@ -98,6 +98,10 @@ struct Seen {
     merges: BTreeMap<(String, String), BTreeSet<String>>,
     /// The revisions actually answered, by step title.
     yeses: BTreeMap<String, BTreeSet<u64>>,
+    /// The person's successful answers, also where different factories or
+    /// steps have the same title. The only standing grant is for trunk.
+    answers: BTreeSet<(String, String, u64)>,
+    grant: Option<String>,
     /// A saved intention without a folder at the instant we killed the service.
     intended: BTreeMap<String, (String, u64)>,
     interrupted: BTreeMap<String, (String, u64)>,
@@ -115,6 +119,7 @@ struct Seen {
     wrong: BTreeSet<String>,
     events: BTreeMap<&'static str, usize>,
     slept: bool,
+    mended: Option<String>,
     unknown: BTreeSet<String>,
     paused: usize,
 }
@@ -124,6 +129,7 @@ impl Seen {
         self.wrong.clear();
         self.today.clear();
         self.slept = false;
+        self.mended = None;
         self.events.retain(|event, at| *event == "always" || *at + 1 >= day);
         self.events.insert("always", day);
     }
@@ -177,6 +183,22 @@ fn only_the_sleep_of_three_days_explains_the_long_wait() {
     assert!(!slept_through(&next.replace("it is next", "it waits for another step"), true));
 }
 
+// On day 12 of 51661628557 the test itself restored factory.yaml between
+// reading the file and preparing a worker. Waiting was the required result.
+fn during_repair(mended: Option<&str>, group: &str, text: &str) -> bool {
+    mended == Some(group) && text.strip_prefix("The run r").and_then(|s| s.strip_suffix(" waits: the factory's file changed at this moment"))
+        .is_some_and(|id| id.parse::<u64>().is_ok())
+}
+
+#[test]
+fn only_the_factory_file_we_just_restored_explains_a_changed_file() {
+    let text = "The run r1439 waits: the factory's file changed at this moment";
+    assert!(during_repair(Some("software"), "software", text));
+    assert!(!during_repair(None, "software", text));
+    assert!(!during_repair(Some("todo-bot"), "software", text));
+    assert!(!during_repair(Some("software"), "software", &format!("{text}; another fault")));
+}
+
 /// Reads what came, and answers as a person who is there.
 fn work(window: &mut Window, seen: &mut Seen) {
     while window.take() {}
@@ -194,6 +216,10 @@ fn work(window: &mut Window, seen: &mut Seen) {
         for one in &factory.wrong {
             let text = format!("{}: {}", factory.group, one.text);
             if seen.wrong.insert(text.clone()) {
+                if during_repair(seen.mended.as_deref(), &factory.group, &one.text) {
+                    println!("    wrong: {text} [the test restored factory.yaml]");
+                    continue;
+                }
                 if elsewhere && slept_through(&one.text, seen.slept) {
                     println!("    wrong: {text} [the computer slept for 72 hours]");
                     continue;
@@ -272,6 +298,8 @@ fn work(window: &mut Window, seen: &mut Seen) {
                     if !ok {
                         eprintln!("    {}: {:?} was not answered: {message}", factory.group, need.title);
                     } else if let Some(title) = start_of(&need.title).filter(|_| word != "It is done") {
+                        assert!(matches!(word, "Start it" | "Run it again"));
+                        seen.answers.insert((factory.id.clone(), need.todo.clone(), need.rev));
                         if elsewhere {
                             seen.repeated.insert(need.todo.clone());
                         }
@@ -505,6 +533,7 @@ fn merge_cut_off(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut T
     let (hold, copy) = (log.join("hold"), log.join("state-copy.json"));
     std::fs::write(&hold, "").unwrap();
     window.answer("software", &need, "Start it");
+    seen.answers.insert((room.key("software"), need.todo.clone(), need.rev));
     seen.yeses.entry(merge.clone()).or_default().insert(need.rev);
     // The last state on the disk that does not know the run.
     let (mut before, end) = (None, Instant::now() + Duration::from_secs(60));
@@ -778,6 +807,51 @@ fn run_ids(text: &str) -> BTreeSet<String> {
 fn approval(item: &str, spends: &str) -> u64 {
     let key = spends.strip_prefix(item).unwrap().strip_prefix('|').unwrap();
     key.rsplit_once('|').unwrap().0.rsplit_once('@').unwrap().1.parse().unwrap()
+}
+
+/// Compare the workers' own append-only log to what the window sent and the
+/// grant log. Do not use the current state or count successful merges as runs.
+fn check_launches(room: &Room, seen: &Seen, starts: &[factory_room::Start]) {
+    let yard = room.key(elsewhere::NAME);
+    let mut logged = BTreeSet::new();
+    if let Some(grant) = &seen.grant {
+        let text = std::fs::read_to_string(dir(&room.instance.home, &yard).join("standing.log")).unwrap();
+        for line in text.lines() {
+            let line: serde_json::Value = serde_json::from_str(line).unwrap();
+            if line["outcome"].is_null() {
+                assert_eq!(line["approval"].as_str(), Some(grant.as_str()));
+                assert_eq!(line["action"], json!({"kind":"merge_after", "target":"trunk", "check":"build"}));
+                assert!(logged.insert((line["run"].as_str().unwrap().to_owned(), line["item"].as_str().unwrap().to_owned())), "duplicate use: {line}");
+            }
+        }
+    }
+    let mut workers = BTreeSet::new();
+    let mut answers = seen.answers.clone();
+    let mut stages = BTreeMap::new();
+    for start in starts {
+        assert!(workers.insert((&start.factory, &start.run)), "two workers for one claim: {start:?}");
+        let merge = matches!(start.stage.as_str(), "merge" | "land");
+        if let Some(spend) = &start.spends {
+            assert!(!start.words && start.role == "maker", "not an acting worker: {start:?}");
+            if spend.starts_with("standing|") {
+                assert!(start.factory == yard && start.stage == "land" && *spend == format!("standing|{}", start.run));
+                assert!(logged.remove(&(start.run.clone(), start.item.clone())), "missing use: {start:?}");
+            } else {
+                let key = (start.factory.clone(), start.item.clone(), approval(&start.item, spend));
+                assert!(answers.remove(&key), "no distinct answer: {start:?}");
+            }
+        } else {
+            assert!(!merge, "unapproved merge worker: {start:?}");
+        }
+        if start.factory == yard && !merge && !start.item.is_empty() && !start.words {
+            let count = stages.entry((&start.item, start.stage.as_str())).or_insert(0);
+            *count += 1;
+            // Only the first negative review repeats both stages. The deliberate
+            // crash before a report repeats the build alone, never its review.
+            let repeat = start.title.ends_with("mit Rückfrage") || start.stage == "build" && start.title.ends_with("bricht ab");
+            assert!(*count <= 1 + usize::from(repeat), "unexpected repeat: {start:?}");
+        }
+    }
 }
 
 fn approved_once(yeses: &BTreeSet<u64>, workers: &[u64], interrupted: Option<u64>) -> bool {
@@ -1058,6 +1132,7 @@ fn life(days: usize, hard: bool) {
     let mut window = room.start(&[]);
     let (mut folders, mut up) = (Folders::new(KEEPS), Instant::now());
     let mut seen = Seen { home: room.instance.home.clone(), ..Seen::default() };
+    let mut largest_store = (0, 0, "");
     seen.morning(0);
     // Some reports do not say everything.
     std::fs::write(room.clock().with_file_name("log").join("forget"), "").unwrap();
@@ -1066,7 +1141,7 @@ fn life(days: usize, hard: bool) {
     }
     ALL.iter().for_each(|name| window.approve(name));
     if let Some(yard) = &yard {
-        yard.approve(&room, &mut window, &time);
+        seen.grant = Some(yard.approve(&room, &mut window, &time));
     }
     let (mut each, mut peaks, mut floors): (Vec<u64>, Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new(), Vec::new());
     let peak = Peak::new(&room);
@@ -1135,6 +1210,7 @@ fn life(days: usize, hard: bool) {
                 }
                 if let Some((path, old)) = mend {
                     std::thread::sleep(Duration::from_secs(3));
+                    if path.ends_with("factory.yaml") { seen.mended = Some(ALL[day % 2].to_owned()); }
                     std::fs::write(path, old).unwrap();
                 }
             }
@@ -1175,6 +1251,13 @@ fn life(days: usize, hard: bool) {
             early = memory;
         }
         let stores: Vec<u64> = ALL.iter().map(|name| size(&dir(&room.instance.home, &room.key(name))) / 1024).collect();
+        // The old ceiling was per factory, including runs and looks. Keep
+        // every day's sample, but finish measuring memory before reporting a
+        // breach: a large store must not hide growth in the last ten days.
+        for (name, &kb) in ALL.iter().zip(&stores) {
+            largest_store = largest_store.max((kb, day, *name));
+        }
+        println!("    aggregate storage {} KB across the three examples; largest factory so far {} KB ({}, day {}), old ceiling {} KB", stores.iter().sum::<u64>(), largest_store.0, largest_store.2, largest_store.1, 64 * 1024);
         let rest: Vec<u64> = ["canvas-agents", "bus", "reports"].iter().map(|name| size(&room.instance.home.join(name)) / 1024).collect();
         println!("day {day}: {} s, {} runs, memory {} MB (peak of the day {} MB), CPU {} s since its start, stores {stores:?} KB, todos, bus and reports {rest:?} KB, page {} KB, book {} KB, wrong {}", begin.elapsed().as_secs(), room.starts().len(), memory / MB, most / MB, usage.cpu_ms / 1000, window.largest.max(largest) / 1024, std::fs::metadata(room.instance.home.join("canvas-agents").join(CANVAS).join("todos").join("book.json")).map_or(0, |meta| meta.len() / 1024), seen.wrong.len());
         println!("    questions of the day: {:?}", seen.today.iter().map(|((factory, sort), ids)| format!("{factory}, {sort}: {}", ids.len())).collect::<Vec<_>>());
@@ -1221,8 +1304,12 @@ fn life(days: usize, hard: bool) {
         let mean = |days: &[u64]| days.iter().sum::<u64>() / days.len() as u64;
         let (before, last) = (mean(&floors[days - 20..days - 10]), mean(&floors[days - 10..]));
         println!("mean of the lowest memory of the last 10 days {} KB, of the 10 before {} KB", last / 1024, before / 1024);
+        let (early_end, late_end) = (mean(&each[days - 20..days - 10]), mean(&each[days - 10..]));
+        println!("mean end-of-day memory of the last 10 days {} KB, of the 10 before {} KB, change {:+} KB", late_end / 1024, early_end / 1024, (late_end as i64 - early_end as i64) / 1024);
         assert!(last <= before + 3 * MB, "the memory still grows: {} KB, and {} KB in the 10 days before", last / 1024, before / 1024);
+        assert!(late_end <= early_end + 3 * MB, "end-of-day memory still grows: {} KB, and {} KB in the 10 days before", late_end / 1024, early_end / 1024);
     }
+    assert!(largest_store.0 < 64 * 1024, "{} reached {} KB on day {}", largest_store.2, largest_store.0, largest_store.1);
     assert!(seen.unknown.is_empty(), "went wrong, and nothing that the month did causes it: {:#?}", seen.unknown);
     let again: Vec<_> = seen.questions.iter().filter(|title| title.starts_with("Merge: ") && title.ends_with("is this right?")).collect();
     assert!(again.is_empty(), "the yes to the start of a merge is asked for again: {again:?}");
@@ -1252,6 +1339,7 @@ fn life(days: usize, hard: bool) {
 
     // Each step once at each stage; the merges have their own rule.
     let starts = room.starts();
+    check_launches(&room, &seen, &starts);
     let mut once: BTreeMap<(String, String, String), usize> = BTreeMap::new();
     let words: Vec<_> = starts.iter().filter(|start| start.words).map(|start| (&start.factory, &start.item)).collect();
     println!("{} reports went back once for what they did not say", words.len());

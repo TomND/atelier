@@ -261,7 +261,8 @@ fn one_step(worker: impl Fn(&Factory) -> Value, fault: &str) -> (Factory, Conn) 
 
 #[test]
 fn a_kill_at_each_step_never_starts_a_step_twice() {
-    let points = ["folder-made", "intent-saved", "runner-started", "claim-seen", "result-seen", "end-saved", "effect-applied", "effect-saved", "resource-taken"];
+    let points = ["folder-made", "intent-saved", "runner-started", "claim-seen", "result-seen", "end-saved", "effect-applied", "effect-saved", "resource-taken",
+        "prompt-saved", "spec-saved", "task-saved", "starts-saved", "home-starts-saved"];
     let one = |point: &str| {
         let (t, conn) = one_step(|t| t.worker(300), point);
         t.dead();

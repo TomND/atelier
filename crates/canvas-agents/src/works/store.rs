@@ -133,13 +133,19 @@ fn save_with<T: Serialize>(path: &Path, value: &T, write: &Writer) -> io::Result
     let text = sealed(value)?;
     let mine = version(&text);
     let refuse = |why: String| Err(io::Error::new(io::ErrorKind::InvalidData, why));
+    // After a downgrade the backup can be the only copy from the newer program.
+    let backup = previous(path);
+    let before = read::<serde::de::IgnoredAny>(&backup, mine);
+    if let Found::Keep(why) = before {
+        return refuse(why);
+    }
     // Only a whole file becomes the one before: a broken one must not take its place.
     match read::<serde::de::IgnoredAny>(path, mine) {
-        Found::Good(_) => write(&previous(path), &std::fs::read(path)?)?,
+        Found::Good(_) => write(&backup, &std::fs::read(path)?)?,
         Found::Missing => {}
         Found::Keep(why) => return refuse(why),
         Found::Broken(why) => {
-            if !matches!(read::<serde::de::IgnoredAny>(&previous(path), mine), Found::Good(_)) {
+            if !matches!(before, Found::Good(_)) {
                 return refuse(format!("{why}, and there is none before it"));
             }
         }
@@ -314,6 +320,29 @@ mod tests {
         let (mut store, _) = StateStore::<TestState>::open(&path, 1);
         assert!(matches!(store.write(&state(2)), Err(WriteError::Disk(_))));
         assert_eq!(std::fs::read(&path).unwrap(), newer);
+    }
+
+    #[test]
+    fn a_downgrade_cannot_replace_a_newer_backup_when_the_main_file_is_missing() {
+        let (_dir, path) = temp();
+        let newer = TestState { version: 2, ..state(9) };
+        save(&previous(&path), &newer).unwrap();
+        let (mut store, found) = StateStore::<TestState>::open(&path, 1);
+        assert!(matches!(found, Loaded::Refused(_)));
+        assert!(matches!(store.write(&state(1)), Err(WriteError::Disk(_))));
+        assert!(!path.exists());
+        assert_eq!(load(&previous(&path), 2), Loaded::Good(newer));
+    }
+
+    #[test]
+    fn a_downgrade_cannot_rotate_over_a_newer_backup() {
+        let (_dir, path) = temp();
+        save(&path, &state(1)).unwrap();
+        let newer = TestState { version: 2, ..state(9) };
+        save(&previous(&path), &newer).unwrap();
+        assert!(save(&path, &state(2)).is_err());
+        assert_eq!(load(&path, 1), Loaded::Good(state(1)));
+        assert_eq!(load(&previous(&path), 2), Loaded::Good(newer));
     }
 
     #[test]

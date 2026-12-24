@@ -137,11 +137,14 @@ pub(super) fn wide(routing: &Routing, event: &Event) -> bool {
 /// that others handed off. It can hand off, ask for a look and send a
 /// follow-up under its own name.
 pub(super) fn gate(event: &Event) -> Result<(), String> {
+    use canvas_model::rights::{Right, command};
     let op = event.data["op"].as_str().unwrap_or_default();
-    if nobody(event) && matches!(op, "untrack" | "dismiss" | "retry" | "reassign") {
-        return Err(format!("a command without a session can be any program: {WINDOW}"));
+    match command("prs", op) {
+        Right::Command => Ok(()),
+        Right::Session if !nobody(event) => Ok(()),
+        Right::Session => Err(format!("a command without a session can be any program: {WINDOW}")),
+        _ => Err("unknown pull request operation".into()),
     }
-    Ok(())
 }
 
 /// Tracks a pull request a review session reviewed (review follow-ups):
@@ -221,7 +224,7 @@ pub(super) fn request(shared: &Shared, routing: &Routing, state: &mut BusState, 
     let mut out = Vec::new();
     let op = event.data["op"].as_str().unwrap_or_default().to_owned();
     let answer = handle(shared, routing, state, event, now, &mut out).unwrap_or_else(|why| Answer { ok: false, message: why, state: String::new(), data: None });
-    log(&shared.instance, &format!("pr {op} from {}: {}{}", who(routing, event), if answer.ok { "" } else { "refused: " }, answer.message));
+    super::works::log_action(shared, &format!("pr {op} from {}: {}", who(routing, event), if answer.ok { "done" } else { "refused" }));
     write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &answer);
     out
 }
@@ -790,6 +793,7 @@ mod tests {
     fn a_program_without_a_session_is_never_you() {
         let r = routing();
         let event = |source: &str, op: &str, by_person: bool| Event { kind: REQUEST.into(), source: source.into(), data: serde_json::json!({ "op": op }), by_person, ..Default::default() };
+        assert!(gate(&event("", "unknown", true)).is_err());
         assert_eq!([event("", "dispatch", false), event("", "dispatch", true), event("s1", "dispatch", false), event("w", "dispatch", false)].map(|e| who(&r, &e)), ["a program on this computer", "you", "Fix flaky test", "PR coordinator"]);
         assert_eq!([event("", "track", false), event("", "track", true), event("s1", "track", false), event("w", "track", false)].map(|e| wide(&r, &e)), [false, true, false, true]);
         for op in ["untrack", "dismiss", "retry", "reassign"] {

@@ -566,7 +566,7 @@ fn a_ticket_is_used_from_its_row() {
     let mut rig = with_book(people_book());
     run(&mut rig.app, Action::Show(View::Sources));
     rig.app.bus.sources = Some(vec![demo_source()]);
-    let ticket = |key: &str, todo: Option<&str>| Ticket { key: key.into(), title: format!("Ticket {key}"), todo: todo.map(str::to_owned), ..Default::default() };
+    let ticket = |key: &str, todo: Option<&str>| Ticket { key: key.into(), title: format!("Ticket {key}"), words: format!("seen-{key}"), todo: todo.map(str::to_owned), ..Default::default() };
     rig.app.tasks.tickets = Some(("s".into(), Tickets::Got(vec![ticket("41", Some("BRD-002")), ticket("42", None)])));
     let shown = text(&render(&mut rig.app, W, 40));
     assert!(shown.contains("→ BRD-002") && shown.contains("Ticket 42"), "{shown}");
@@ -575,7 +575,19 @@ fn a_ticket_is_used_from_its_row() {
         key(&mut rig.app, KeyCode::Down);
     }
     press(&mut rig.app, 'u');
-    assert_eq!(sent_sources(&rig)[0].1, SourceOp::Use { source: "s".into(), key: "42".into() });
+    let (request, op) = sent_sources(&rig).pop().unwrap();
+    assert_eq!(op, SourceOp::Use { source: "s".into(), key: "42".into(), words: "seen-42".into() });
+    // A body-only change cannot be seen in the refreshed row.
+    rig.app.backend = std::sync::Arc::new(OneTicket(Ticket { text: "Revised body".into(), words: "revised".into(), ..ticket("42", None) }));
+    let refusal = canvas_model::works::Msg::Answer { request, ok: false, message: canvas_model::works::sources::USE_CHANGED.into() };
+    sources::answered(&mut rig.app, &serde_json::to_string(&refusal).unwrap());
+    receive_one(&mut rig);
+    receive_one(&mut rig);
+    let shown = text(&render(&mut rig.app, W, 40));
+    assert!(shown.contains("Revised body") && !shown.contains("Take the new text"), "{shown}");
+    key(&mut rig.app, KeyCode::Tab);
+    key(&mut rig.app, KeyCode::Enter);
+    assert!(rig.app.modals.is_empty() && sent_sources(&rig).is_empty());
 }
 
 /// The demo source with write back, the request R2 linked to its ticket 41,
@@ -647,6 +659,7 @@ struct OneTicket(canvas_model::works::Ticket);
 impl crate::rpc::Backend for OneTicket {
     fn call(&self, request: crate::rpc::Request) -> anyhow::Result<crate::rpc::Response> {
         match request {
+            crate::rpc::Request::SourceTickets { .. } => Ok(crate::rpc::Response::SourceTickets(vec![self.0.clone()])),
             crate::rpc::Request::SourceTicket { source, key, .. } if source == "s" && key == self.0.key => Ok(crate::rpc::Response::SourceTicket(Some(Box::new(self.0.clone())))),
             other => Err(anyhow::anyhow!("no {}", other.name())),
         }

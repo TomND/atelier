@@ -11,7 +11,10 @@ fn stat(pid: u32) -> Option<(String, Vec<String>)> {
     if pid == 0 {
         return None;
     }
-    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The kernel can cut the name inside a UTF-8 character. The numeric
+    // fields after it still identify the process.
+    let bytes = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
     let open = text.find('(')?;
     let close = text.rfind(')')?;
     let name = text.get(open + 1..close)?.to_owned();

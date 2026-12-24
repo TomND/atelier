@@ -549,7 +549,7 @@ fn resolve_groups(routing: &Routing, op: TodoOp) -> TodoOp {
 fn actor_of(routing: &Routing, source: &str, bot: Option<&str>) -> Actor {
     if source.is_empty() {
         return match bot.map(str::trim).filter(|b| !b.is_empty()) {
-            Some(name) => Actor::bot(name),
+            Some(name) => guard::command(name),
             None => Actor::human(),
         };
     }
@@ -1049,18 +1049,22 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     let who = super::who::of(shared, client);
     let here = asked.is_none() || own.canvas == routing.canvas || value["canvas"].as_str() != Some(own.canvas.as_str()) || !crate::doc::valid_canvas_id(&own.canvas);
     let unproven = (who == super::who::Who::Unknown).then(|| guard::Factories::read(&shared.instance.home, if here { &routing.canvas } else { &own.canvas }));
-    let many = value["op"]["op"].as_str() == Some("good_many");
+    use canvas_model::rights::{Right, todo};
+    let op = serde_json::from_value::<TodoOp>(value["op"].clone()).ok();
+    let right = op.as_ref().map(todo);
     let (said, events) = if who.is_agent() {
         log(&shared.instance, &format!("todos: refused a change from a window through {}", who.words()));
         (Err("Todo change refused: only a person does this in a window; an agent uses `atelier todo`. (If you are the person: an agent started this window, so open Atelier yourself.)".to_owned()), Vec::new())
-    } else if many && who.sender().0 != crate::works::host::Via::Window {
+    } else if right == Some(Right::Person) && !who.is_person() {
         // One press judges many: only a window that is surely the person's.
         (Err(format!("Todo change refused. {}", crate::works::host::WHERE)), Vec::new())
+    } else if !matches!(right, None | Some(Right::Person | Right::Window | Right::Board)) {
+        (Err("Todo change refused: only the service does this.".into()), Vec::new())
     } else if !here {
         window_op_elsewhere(shared, &own, value, unproven.as_ref(), now_ms())
     } else {
         let live = live_sessions(shared, &routing);
-        let facts = facts_for(shared, &routing, serde_json::from_value(value["op"].clone()).ok().as_ref(), false);
+        let facts = facts_for(shared, &routing, op.as_ref(), false);
         window_answer(&mut lock(&shared.todos), &shared.instance.home, &routing, value, Some(live), (facts, unproven.as_ref()), now_ms())
     };
     let (refused, said) = match said {
@@ -1084,7 +1088,7 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     // Made and sent in turn with the bus loop's: a snapshot made before a newer one is never sent after it.
     match refused {
         Some(notice) => {
-            log(&shared.instance, &format!("todo {} from a window: {notice}", value["op"]["op"].as_str().unwrap_or("?")));
+            super::works::log_action(shared, &format!("todo {} from a window: refused", value["op"]["op"].as_str().unwrap_or("?")));
             if asked.is_none() {
                 client.send(ServiceMsg::Error { id: None, message: notice });
             }
@@ -2212,6 +2216,37 @@ mod tests {
         assert!(claimed.ok, "{}", claimed.message);
         assert_eq!(window_op(&mut hub, &home, &routing, &json!({ "op": { "op": "accept", "id": "WRK-002" } }), None, Facts::default(), NOW).0, None);
         assert_eq!(hub.book.todo("WRK-002").unwrap().status, Status::Backlog);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// A command that names the Keeper as its automation is no Keeper on a
+    /// board without a factory either: from there a session can move the todo
+    /// to a factory, which then takes its words as its own (not marked as text
+    /// from outside).
+    #[test]
+    fn a_command_that_names_the_keeper_is_never_the_keeper() {
+        let (home, mut hub, routing) = two_boards();
+        let mut event = unnamed(json!({ "op": "add", "board": "OWN", "title": "Words of a program", "level": "step", "status": "todo" }), "keeper1", Some(false));
+        event.data["bot"] = canvas_model::works::keeper::KEEPER.into();
+        let answer = serve(&mut hub, &home, &routing, &event, None, NOW).0;
+        assert!(answer.ok, "{}", answer.message);
+        let made = hub.book.todos.iter().find(|t| t.title == "Words of a program").cloned().unwrap();
+        assert_ne!(made.created_by, Actor::bot(canvas_model::works::keeper::KEEPER), "a command took the Keeper's name on a board without a factory");
+        assert_eq!(made.created_by, Actor::bot("a command"));
+        let mv = request("s1", json!({ "op": "move", "id": made.id, "board": "WRK" }), "keeper2");
+        let answer = serve(&mut hub, &home, &routing, &mv, None, NOW).0;
+        assert!(answer.ok, "{}", answer.message);
+        let moved = hub.book.todo(&made.id).unwrap();
+        assert_eq!(moved.board, hub.book.find_board("WRK").unwrap().id);
+        assert_eq!(moved.created_by, made.created_by);
+        // A bot's parentless step stays a proposal after the move. The Keeper
+        // sees only open work, so the window must accept it before we check its words.
+        assert_eq!(moved.status, Status::Proposed);
+        let accept = json!({ "op": { "op": "accept", "id": made.id } });
+        assert_eq!(window_op(&mut hub, &home, &routing, &accept, None, Facts::default(), NOW).0, None);
+        let none = BTreeMap::new();
+        let items = crate::works::book::items(&hub.book, "g1", NOW, &none, &none);
+        assert!(items.iter().any(|item| item.id == made.id && item.title == made.title && item.outside));
         let _ = std::fs::remove_dir_all(home);
     }
 

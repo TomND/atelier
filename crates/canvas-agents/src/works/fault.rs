@@ -9,9 +9,10 @@ use canvas_model::works::keeper::state::{Action, Effect, KeeperState, Phase, Run
 
 pub const ENV: &str = "ATELIER_WORKS_FAULT";
 
-pub const POINTS: [&str; 15] = [
+pub const POINTS: [&str; 23] = [
     "folder-made", "intent-saved", "runner-started", "claim-seen", "result-seen", "end-saved", "effect-applied", "effect-saved",
     "kill-saved", "loop-due-saved", "brief-saved", "ask-saved", "standing-logged", "resource-taken", "default-taken",
+    "prompt-saved", "spec-saved", "task-saved", "starts-saved", "home-starts-saved", "room-saved", "claim-saved", "record-saved",
 ];
 
 /// Ends the service here, when a test asks for it.

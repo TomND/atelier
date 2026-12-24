@@ -173,6 +173,24 @@ impl Asks {
         self.list.iter().rev().find(|a| a.new.key == key && a.by == KEEPER)
     }
 
+    /// Both the saved question and its actual answer are needed: the open
+    /// copy just before an answer has exactly the same revision.
+    pub fn permits_start(&self, item: &str, yes: &str) -> bool {
+        let Some((key, rev)) = yes.rsplit_once('@') else { return false };
+        let Some(ask) = self.keepers(key) else { return false };
+        !ask.withdrawn && ask.rev.to_string() == rev && ask.new.todo == item && key.starts_with(&format!("ask:start:{item}:"))
+            && ask.answer.as_ref().is_some_and(|a| !a.taken && matches!(meant(&ask.new, a.choice), Some(0 | super::always::ALWAYS)))
+    }
+
+    /// The decision must have heard the latest revision of every answer
+    /// for the step, including an older question that was reopened since.
+    pub fn changed_since(&self, item: &str, heard: &BTreeMap<String, u64>) -> bool {
+        self.of_the_keeper().into_iter().any(|ask| ask.new.todo == item && match heard.get(&ask.new.key) {
+            Some(rev) => *rev != ask.rev,
+            None => !ask.withdrawn && ask.answer.is_some(),
+        })
+    }
+
     /// Open questions of the Keeper that it does not know (any more).
     pub fn old_questions(&self, known: &BTreeMap<String, super::state::AskedRec>) -> Vec<&Ask> {
         self.of_the_keeper().into_iter().filter(|a| is_open(a) && !known.contains_key(&a.new.key)).collect()

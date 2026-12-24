@@ -114,6 +114,12 @@ pub struct Around<'a> {
 }
 
 impl Messages {
+    /// An alert has its own program as well as any grouped message. Spend
+    /// its effect key on disk before the sender thread can start.
+    pub(super) fn begin_alert(&self, once: &super::world::Once<'_>) -> Result<bool, String> {
+        self.store.change(Some(once), |_| ()).map(|first| first.is_some())
+    }
+
     pub fn open(dir: &Path) -> Messages {
         let (store, older) = Store::open(dir.join("messages.json"));
         let messages = Messages { store, working: Arc::default(), trouble: Mutex::default() };
@@ -202,7 +208,7 @@ impl Messages {
                 Some(out) => out.next_ms.is_some_and(|at| at <= around.now_ms || at - around.now_ms > AGAIN_MS[1]),
                 None => queue.waiting.first().is_some_and(|event| around.now_ms.abs_diff(event.at_ms) >= GATHER_MS),
             };
-            if !due {
+            if !due || super::last::stopped(around.dir, around.folder) {
                 continue;
             }
             let program = super::args::small_program(around.folder, around.dir, &spec.run.program);
@@ -218,9 +224,10 @@ impl Messages {
             let Some(out) = begun else { continue };
             lock(&self.working).insert(spec.id.clone(), None);
             let (working, to, folder) = (self.working.clone(), spec.id.clone(), around.folder.to_owned());
+            let dir = around.dir.to_owned();
             let (input, limit) = (input(around.factory, &out), Duration::from_millis(spec.run.limit_ms.max(1_000)));
             let work = move || {
-                let said = match program.map(|program| small::run_known(&program, &folder, &input, limit)) {
+                let said = match program.map(|program| small::run_known(&dir, &program, &folder, &input, limit)) {
                     Err(why) => Said::Not(why),
                     Ok(Ok(_)) => Said::Sent,
                     Ok(Err(failed)) if !failed.began || failed.code == Some(NOT_SENT) => Said::Not(failed.why),
@@ -455,6 +462,21 @@ mod tests {
             let text = std::fs::read_to_string(self.temp.join("sent.txt")).unwrap_or_default();
             text.lines().map(|line| serde_json::from_str(line).unwrap()).collect()
         }
+    }
+
+    #[test]
+    fn a_message_waiting_for_its_program_respects_an_emergency_stop() {
+        let mut b = Bench { temp: Temp::new("messages-stop"), specs: vec![spec("phone", &[About::Alert], "the_sender")], now_ms: 1_000_000_000 };
+        let messages = Messages::open(&b.temp);
+        b.add(&messages, &[]);
+        b.add(&messages, &[event("alert:1", About::Alert)]);
+        let stop = b.temp.join(crate::works::STOP);
+        std::fs::write(&stop, "stop").unwrap();
+        b.send(&messages, GATHER_MS);
+        assert!(b.sent().is_empty(), "an emergency stop was already on disk");
+        std::fs::remove_file(stop).unwrap();
+        b.send(&messages, GATHER_MS + AGAIN_MS[1]);
+        assert_eq!(b.sent().len(), 1, "a message that never started stays due");
     }
 
     #[test]

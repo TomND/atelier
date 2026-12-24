@@ -251,20 +251,28 @@ impl PipeServer {
 
     /// Blocks until a client connects.
     pub fn accept(&mut self) -> io::Result<Pipe> {
-        let handle = match self.pending.take() {
+        let mut handle = match self.pending.take() {
             Some(handle) => handle,
             None => self.instance(false)?,
         };
-        let pipe = Pipe::from_handle(handle);
-        let event = Event::new()?;
-        let raw = pipe.handle.0;
-        match pipe.overlapped(&event, |ov| unsafe { ConnectNamedPipe(raw, ov) }) {
-            Ok(_) => {}
-            Err(error) if error.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) => {}
-            Err(error) => return Err(error),
+        loop {
+            let pipe = Pipe::from_handle(handle);
+            let event = Event::new()?;
+            let raw = pipe.handle.0;
+            match pipe.overlapped(&event, |ov| unsafe { ConnectNamedPipe(raw, ov) }) {
+                Ok(_) => {}
+                Err(error) if error.raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32) => {}
+                // The client left before accept. Reserve the next instance
+                // before dropping this one so the service keeps its name.
+                Err(error) if error.raw_os_error() == Some(ERROR_NO_DATA as i32) => {
+                    handle = self.instance(false)?;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+            self.pending = Some(self.instance(false)?);
+            return Ok(pipe);
         }
-        self.pending = Some(self.instance(false)?);
-        Ok(pipe)
     }
 }
 
@@ -312,6 +320,18 @@ pub fn is_there(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_early_disconnect_keeps_the_service_pipe_reserved() {
+        let name = format!(r"\\.\pipe\atelier-test-{}", uuid::Uuid::new_v4());
+        let mut server = PipeServer::bind(&name).unwrap();
+        // A starting service has bound the pipe but may not have published its token yet.
+        drop(connect(&name, Duration::ZERO).unwrap());
+        let next = std::thread::spawn(move || connect(&name, Duration::from_secs(5)).unwrap());
+        let pipe = server.accept().unwrap();
+        let _client = next.join().unwrap();
+        assert_eq!(pipe.client_pid(), Some(std::process::id()));
+    }
 
     #[test]
     fn a_look_takes_no_connection() {

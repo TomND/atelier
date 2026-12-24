@@ -185,7 +185,7 @@ fn ops_round_trip() {
         SourceOp::SetWriteBack { source: t("s1"), on: true },
         SourceOp::SetSort { source: t("s1"), on: false },
         SourceOp::CheckNow { source: t("s1") },
-        SourceOp::Use { source: t("s1"), key: t("42") },
+        SourceOp::Use { source: t("s1"), key: t("42"), words: t("seen") },
         SourceOp::TakeText { source: t("s1"), key: t("42"), words: t("ab12") },
         SourceOp::KeepText { source: t("s1"), key: t("42"), words: t("ab12") },
         SourceOp::ProposeComment { source: t("s1"), key: t("42") },

@@ -548,7 +548,7 @@ impl Request {
     /// Requests about the service's own remote access: answered by the
     /// service itself, only to clients on its local pipe.
     pub fn is_remote_admin(&self) -> bool {
-        matches!(self, Request::PairCode { .. } | Request::RemoteClients | Request::RemoteRevoke { .. })
+        crate::rights::rpc(self) == crate::rights::Right::LocalPipe
     }
 
     /// Requests about state only the service holds (VM sessions): the

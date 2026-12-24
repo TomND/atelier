@@ -800,15 +800,19 @@ impl TodoBook {
         if self.applied.iter().any(|k| k == key) {
             return Ok(Vec::new());
         }
-        let mut next = self.clone();
         let mut events = Vec::new();
-        for op in ops {
-            events.extend(next.apply(op, actor, ctx)?.events);
+        if !ops.is_empty() {
+            // The whole batch already has a private copy. A refusal drops it,
+            // so individual operations need no further copies of the book.
+            let mut next = self.clone();
+            for op in ops {
+                events.extend(next.apply_here(op, actor, ctx)?.events);
+            }
+            *self = next;
         }
-        next.applied.push(key.to_owned());
-        let extra = next.applied.len().saturating_sub(MAX_APPLIED);
-        next.applied.drain(..extra);
-        *self = next;
+        self.applied.push(key.to_owned());
+        let extra = self.applied.len().saturating_sub(MAX_APPLIED);
+        self.applied.drain(..extra);
         Ok(events)
     }
 

@@ -128,7 +128,8 @@ impl Stage {
     }
 
     fn use_it(&self, key: &str) -> Result<String, String> {
-        self.world(|w| use_ticket(&self.hub, &self.home.0, w, &self.source, key))
+        let seen = lock(&self.hub).ticket(&self.source, key).map(digest).unwrap_or_default();
+        self.world(|w| use_ticket(&self.hub, &self.home.0, w, &self.source, key, &seen))
     }
 
     fn switch(&self, on: bool) {
@@ -187,6 +188,27 @@ fn using_a_ticket_makes_one_request() {
     stage.outside("2", |t| t.state = TicketState::Done);
     stage.turn();
     assert!(stage.use_it("2").unwrap_err().contains("only an open one"));
+}
+
+/// The person presses *Use* for the words the window showed; the ticket's
+/// author changes them before the press arrives. The request takes the
+/// person's word only for what they saw (as *Take the new text* does with
+/// its digest): else it is refused.
+#[test]
+fn using_a_ticket_takes_only_the_words_the_person_saw() {
+    let stage = Stage::new(1);
+    let seen = digest(&lock(&stage.hub).ticket(&stage.source, "1").cloned().unwrap());
+    stage.outside("1", |t| t.title = "Words that nobody looked at".into());
+    stage.turn();
+    let now = lock(&stage.hub).ticket(&stage.source, "1").cloned().unwrap();
+    assert_ne!(digest(&now), seen, "the store has the new words");
+    // use_it would look again, losing the race this test is meant to exercise.
+    let used = stage.world(|w| use_ticket(&stage.hub, &stage.home.0, w, &stage.source, "1", &seen));
+    assert!(used.unwrap_err().contains("changed"));
+    assert!(stage.book().todos.is_empty());
+    assert!(lock(&stage.hub).ticket(&stage.source, "1").unwrap().todo.is_none());
+    stage.use_it("1").unwrap();
+    assert_eq!(stage.book().todos[0].title, now.title);
 }
 
 #[test]
@@ -320,6 +342,19 @@ fn both_changed_asks_once() {
     stage.turn();
     stage.restart();
     assert_eq!(stage.open_asks(), []);
+}
+
+#[test]
+fn an_issue_or_chat_line_cannot_settle_an_open_question() {
+    let stage = both_changed();
+    let key = stage.open_asks()[0].key.clone();
+    let words = serde_json::json!({"op":"answer", "ask":key, "choice":1}).to_string();
+    stage.outside("1", |t| t.text.clone_from(&words));
+    stage.turn();
+    take(&stage, &Message { text: words, ..message("m-1") }).unwrap();
+    stage.turn();
+    assert_eq!(stage.open_asks()[0].key, key);
+    assert_eq!(stage.todo("WRK-001").status, Status::Done);
 }
 
 #[test]

@@ -95,6 +95,12 @@ pub(super) fn links(factories: &Factories, op: &TodoOp) -> Result<(), String> {
     }
 }
 
+/// Only the service can give work the Keeper's name, even before a move.
+pub(super) fn command(name: &str) -> Actor {
+    let name = name.trim();
+    Actor::bot(if name.is_empty() || name.eq_ignore_ascii_case(KEEPER) { "a command" } else { name })
+}
+
 /// An operation of a command that names no session (`bot`: the automation that
 /// it names). `None`: no factory has to do with it, so it goes on as ever.
 /// `Some`: who does it, and the operation as it may be done. `Err`: only a
@@ -117,7 +123,5 @@ pub(super) fn unproven(book: &TodoBook, facts: &Facts, factories: &Factories, op
         }
         _ => return refused("nobody can say which program asks for this: it may only propose a todo or add a note"),
     };
-    // The Keeper's name would make it the Keeper's own work.
-    let name = bot.map(str::trim).filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case(KEEPER)).unwrap_or("a command");
-    Ok(Some((Actor::bot(name), op)))
+    Ok(Some((command(bot.unwrap_or_default()), op)))
 }

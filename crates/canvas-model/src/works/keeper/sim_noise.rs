@@ -2516,6 +2516,28 @@ fn a_check_does_not_hide_that_a_run_can_be_lost() {
 }
 
 #[test]
+fn a_revoked_first_stage_needs_its_own_use_even_without_a_retry_marker() {
+    // Seed 202376: the stop cleared the yes and left no `ran` marker.
+    let action = push("origin", "main");
+    let mut s = sim().no_planner().stage("build", 1).stage("ship", 1).step("A");
+    s.state.items.entry("A".into()).or_default().hint.action = Some(action.clone());
+    s.item("A").thing = thing("c1");
+    s.wait(MIN);
+    s.answer(Some(0), "");
+    let first = s.start();
+    s.tick();
+    s.item("A").thing = thing("c2");
+    let mut s = s.approve(action);
+    s.auto = true;
+    s.wait(MIN);
+    assert!(s.killed.iter().any(|(id, why)| *id == first.id && *why == Why::NoYes));
+    let retry = s.start();
+    assert_eq!(retry.stage, "build");
+    assert_eq!(retry.spends, format!("standing|{}", retry.id));
+    assert!(s.facts.standing[0].used.iter().any(|u| u.run == retry.id));
+}
+
+#[test]
 fn a_flagged_first_stage_cannot_retry_on_an_unrecorded_approval() {
     let action = push("origin", "main");
     let mut s = sim().no_planner().stage("build", 1).stage("ship", 1).step("A");
