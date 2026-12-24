@@ -96,8 +96,11 @@ struct Seen {
     today: BTreeMap<(String, &'static str), BTreeSet<String>>,
     /// The questions before each merge, by its step.
     merges: BTreeMap<(String, String), BTreeSet<String>>,
-    /// Each yes to the start of a step, by its title: the ids of the questions.
-    yeses: BTreeMap<String, BTreeSet<String>>,
+    /// The revisions actually answered, by step title.
+    yeses: BTreeMap<String, BTreeSet<u64>>,
+    /// A saved intention without a folder at the instant we killed the service.
+    intended: BTreeMap<String, (String, u64)>,
+    interrupted: BTreeMap<String, (String, u64)>,
     /// The questions to run a step again, by its title.
     again: BTreeMap<String, BTreeSet<String>>,
     /// The titles of steps that waited for a review.
@@ -272,7 +275,13 @@ fn work(window: &mut Window, seen: &mut Seen) {
                         if elsewhere {
                             seen.repeated.insert(need.todo.clone());
                         }
-                        seen.yeses.entry(title.to_owned()).or_default().insert(need.id.clone());
+                        if !elsewhere && word == "Run it again"
+                            && let Some((run, rev)) = seen.intended.get(&need.todo)
+                            && need.reason.contains(&format!("the run {run} was interrupted at "))
+                        {
+                            assert!(seen.interrupted.insert(title.to_owned(), (need.todo.clone(), *rev)).is_none());
+                        }
+                        seen.yeses.entry(title.to_owned()).or_default().insert(need.rev);
                     }
                 }
                 _ => {}
@@ -496,7 +505,7 @@ fn merge_cut_off(room: &Room, window: &mut Window, seen: &mut Seen, time: &mut T
     let (hold, copy) = (log.join("hold"), log.join("state-copy.json"));
     std::fs::write(&hold, "").unwrap();
     window.answer("software", &need, "Start it");
-    seen.yeses.entry(merge.clone()).or_default().insert(need.id.clone());
+    seen.yeses.entry(merge.clone()).or_default().insert(need.rev);
     // The last state on the disk that does not know the run.
     let (mut before, end) = (None, Instant::now() + Duration::from_secs(60));
     loop {
@@ -766,6 +775,26 @@ fn run_ids(text: &str) -> BTreeSet<String> {
     text.split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| word.strip_prefix('r').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))).map(str::to_owned).collect()
 }
 
+fn approval(item: &str, spends: &str) -> u64 {
+    let key = spends.strip_prefix(item).unwrap().strip_prefix('|').unwrap();
+    key.rsplit_once('|').unwrap().0.rsplit_once('@').unwrap().1.parse().unwrap()
+}
+
+fn approved_once(yeses: &BTreeSet<u64>, workers: &[u64], interrupted: Option<u64>) -> bool {
+    !workers.is_empty() && workers.len() + usize::from(interrupted.is_some()) == yeses.len()
+        && workers.iter().copied().chain(interrupted).collect::<BTreeSet<_>>() == *yeses
+}
+
+#[test]
+fn power_loss_before_the_worker_needs_a_distinct_yes_for_the_retry() {
+    let yeses = BTreeSet::from([11, 12]);
+    assert!(approved_once(&yeses, &[12], Some(11)));
+    assert!(!approved_once(&yeses, &[11], Some(11)), "the interrupted yes cannot start the retry");
+    assert!(!approved_once(&yeses, &[12], None), "no evidence of an interrupted launch");
+    assert!(!approved_once(&yeses, &[12, 12], None), "two answers do not excuse reusing one");
+    assert!(!approved_once(&yeses, &[], Some(11)), "there must be a real worker");
+}
+
 /// Prints how often each merge ran, and gives its steps, one for each run. One
 /// yes is for one run: a second run needs a second yes, and is right only when
 /// the worker of the run before never came to its end. It goes by the title, so
@@ -776,20 +805,26 @@ fn one_run_for_a_yes(room: &Room, seen: &Seen) -> BTreeMap<String, Vec<String>> 
     let mut merges: BTreeMap<String, Vec<_>> = BTreeMap::new();
     for start in room.starts().into_iter().filter(|start| start.stage == "merge" && !start.words) {
         let end = finished.contains(format!("{} {}", start.factory, start.run).as_str());
-        merges.entry(start.title).or_default().push((start.run, start.item, if end { "finished" } else { "interrupted" }));
+        let rev = approval(&start.item, start.spends.as_deref().unwrap());
+        merges.entry(start.title).or_default().push((start.run, start.item, rev, if end { "finished" } else { "interrupted" }));
     }
     let yeses = |title: &String| seen.yeses.get(title).map_or(0, BTreeSet::len);
     println!("    merges until now: {} runs of {} merges, {} yeses", merges.values().map(Vec::len).sum::<usize>(), merges.len(), merges.keys().map(yeses).sum::<usize>());
     let mut wrong = Vec::new();
-    for (title, runs) in merges.iter().filter(|(title, runs)| runs.len() != 1 || yeses(title) != 1) {
-        println!("    {title:?}: {} yeses, runs {runs:?}", yeses(title));
+    for (title, runs) in &merges {
+        let workers: Vec<_> = runs.iter().map(|run| run.2).collect();
+        let interrupted = seen.interrupted.get(title).map(|(step, rev)| {
+            assert_eq!(step, &runs[0].1, "a different step cannot use the retry");
+            *rev
+        });
         let (_, before) = runs.split_last().unwrap();
-        if runs.len() != yeses(title) || before.iter().any(|(.., end)| *end == "finished") {
+        if !seen.yeses.get(title).is_some_and(|yes| approved_once(yes, &workers, interrupted)) || before.iter().any(|(.., end)| *end == "finished") {
+            println!("    {title:?}: yeses {:?}, interrupted {interrupted:?}, runs {runs:?}", seen.yeses.get(title));
             wrong.push(title);
         }
     }
     assert!(wrong.is_empty(), "not one run for each yes, or again after a whole run: {wrong:?}");
-    merges.into_iter().map(|(title, runs)| (title, runs.into_iter().map(|(_, item, _)| item).collect())).collect()
+    merges.into_iter().map(|(title, runs)| (title, runs.into_iter().map(|(_, item, ..)| item).collect())).collect()
 }
 
 /// Damages one file while no service runs, and says how to mend it.
@@ -1062,6 +1097,22 @@ fn life(days: usize, hard: bool) {
                 killed = true;
                 largest = largest.max(window.largest);
                 kill(&room);
+                // A kill can land between saving Intended and creating the folder
+                // (day 29 of 51534335739). The worker log cannot see that yes.
+                // Require the saved revision, no folder, and a fresh retry naming
+                // this interrupted run. Never count it as a worker or a merge.
+                let software = dir(&room.instance.home, &room.key("software"));
+                seen.intended.clear();
+                if let Loaded::Good(state) = store::load::<KeeperState>(&software.join("state.json"), STATE_VERSION) {
+                    for (id, run) in &state.runs {
+                        if run.stage == "merge" && run.phase == Phase::Intended && run.yes.is_some()
+                            && let Some(item) = &run.item
+                            && !software.join("runs").join(id).try_exists().unwrap()
+                        {
+                            seen.intended.insert(item.clone(), (id.clone(), approval(item, &run.spends)));
+                        }
+                    }
+                }
                 let mend = damage(&room, &mut seen, day);
                 window = room.start(&[]);
                 up = Instant::now();
@@ -1137,7 +1188,8 @@ fn life(days: usize, hard: bool) {
         }
         // More only for a merge that was interrupted.
         let steps: Vec<String> = one_run_for_a_yes(&room, &seen).into_values().flatten().collect();
-        let twice: Vec<_> = seen.merges.iter().filter(|((_, step), ids)| ids.len() > steps.iter().filter(|one| *one == step).count().max(1)).collect();
+        let attempts = steps.iter().chain(seen.interrupted.values().map(|(step, _)| step));
+        let twice: Vec<_> = seen.merges.iter().filter(|((_, step), ids)| ids.len() > attempts.clone().filter(|one| *one == step).count().max(1)).collect();
         assert!(twice.is_empty(), "more than one question before one merge, on day {day}: {twice:?}");
         each.push(memory);
         assert!(memory < early + 50 * MB || day <= 5, "the service grew from {} to {} MB", early / MB, memory / MB);

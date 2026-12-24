@@ -83,6 +83,7 @@ pub struct Start {
     pub run: String,
     pub role: String,
     pub stage: String,
+    pub spends: Option<String>,
     pub item: String,
     /// Of its todo: the same when a step was made two times.
     #[serde(default)]
