@@ -1984,6 +1984,27 @@ fn a_text_that_changes_before_the_start_ends_the_yes() {
 }
 
 #[test]
+fn a_resource_not_checked_yet_is_held_but_not_a_second_user() {
+    for (by, conflict) in [("somebody, perhaps: nobody looked yet", false), ("another factory", true)] {
+        let mut s = asked_merge().resource("rig");
+        s.stage_more("build").uses = vec!["rig".into()];
+        s.facts.resources.insert("rig".into(), super::resources::ResourceFact { outside: None, ready: Some(true) });
+        let older = s.state.clone();
+        s.answer(Some(0), "");
+        s.tick();
+        let id = s.active()[0].clone();
+        s.lose_all_but_files(older);
+        s.facts.lost_runs.get_mut(&id).unwrap().item = Some("A".into());
+        let fact = super::resources::ResourceFact { outside: Some(by.into()), ready: None };
+        assert!(matches!(super::resources::free(&Default::default(), &fact, 0), super::resources::Free::Held { .. }));
+        s.facts.resources.insert("rig".into(), fact);
+        s.tick();
+        assert_eq!(s.state.resources["rig"].run.as_ref(), Some(&id));
+        assert_eq!(s.alerts().iter().any(|text| text.contains("uses it too")), conflict, "{by}");
+    }
+}
+
+#[test]
 fn a_run_that_comes_back_has_its_things_and_its_changes_are_looked_at() {
     let mut s = asked_merge().resource("rig");
     s.stage_more("build").uses = vec!["rig".into()];
