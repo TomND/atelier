@@ -578,6 +578,9 @@ impl<H: Hands> Factory<H> {
         let mut trouble = self.play(actions, &facts, clock);
         // The factory works on without its record.
         trouble.extend(recorded.err());
+        // Decisions and recovery above see every folder. Only keep the runs
+        // still in the state and possible strays for the page and handover.
+        facts.runs.retain(|id, fact| open(fact) || self.state.runs.contains_key(id));
         self.facts = Some(Arc::new(facts));
         let report = self.report(trouble.clone());
         self.trouble = trouble;
@@ -1620,7 +1623,12 @@ mod tests {
         t.tick();
         let over = |runs: &BTreeMap<String, RunFact>| runs.values().filter(|fact| **fact == RunFact::Result(Outcome::Good, None, Vec::new())).count();
         assert!(over(&t.factory.others) >= 19, "{:?}", t.factory.others);
-        assert!(over(&t.factory.facts.as_ref().unwrap().runs) >= 19);
+        // The decision still needs all the folder numbers, but the page must
+        // not keep a second copy of a month's results after the decision.
+        assert!(over(&t.factory.runs(&t.clock).unwrap()) >= 19);
+        let shown = &t.factory.facts.as_ref().unwrap().runs;
+        assert!(shown.iter().all(|(id, fact)| t.factory.state.runs.contains_key(id) || open(fact)));
+        assert!(!shown.contains_key("r20"));
     }
 
     #[test]
