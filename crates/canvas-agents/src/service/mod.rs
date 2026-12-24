@@ -494,7 +494,7 @@ impl Agents {
             window_routing: Mutex::default(),
             works_wake: works_tx,
             todos_writer: Mutex::new(()),
-            todo_upkeep: Mutex::new(todos::upkeep::Upkeep::default()),
+            todo_upkeep: Mutex::new(todos::upkeep::Upkeep::starting(now_ms())),
             last_bus: Mutex::new(None),
             snapshots: Mutex::new(passive::Sent::default()),
             tunnel_access: Mutex::new(None),
