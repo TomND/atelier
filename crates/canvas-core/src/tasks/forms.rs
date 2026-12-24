@@ -32,7 +32,7 @@ pub enum Ask {
     /// Declines a proposal with a reason.
     Decline(String),
     /// What is not right with a result (it is needed: it goes back to work with it).
-    NotRight(String),
+    NotRight(String, u64),
     /// A line of a goal's "done when".
     AddDone(String),
     /// How you can try the result.
@@ -71,7 +71,7 @@ impl Prompt {
             Ask::AddCheck(id) => (format!("Checklist item for {id}"), "Something to tick off.".into(), String::new()),
             Ask::Note(id) => (format!("Note on {id}"), "Added to its log.".into(), String::new()),
             Ask::Decline(id) => (format!("Decline {id}"), "Why (optional): kept in its log.".into(), String::new()),
-            Ask::NotRight(id) => (format!("What is not right with {id}?"), "In your words: it goes back to work with them.".into(), String::new()),
+            Ask::NotRight(id, _) => (format!("What is not right with {id}?"), "In your words: it goes back to work with them.".into(), String::new()),
             Ask::AddDone(id) => (format!("{id} is done when…"), "One line that can be proven.".into(), String::new()),
             Ask::TryIt(id) => (format!("How to try {id}"), "One line; empty: none.".into(), todo(id)?.try_it.unwrap_or_default()),
             Ask::NewBoard { group, parent } => {
@@ -126,9 +126,9 @@ pub fn submit(app: &mut App, ask: &Ask, text: &str) -> Result<(), String> {
             TodoOp::Note { id: id.clone(), text }
         }
         Ask::Decline(id) => TodoOp::Decline { id: id.clone(), reason: Some(text).filter(|t| !t.is_empty()) },
-        Ask::NotRight(id) => {
+        Ask::NotRight(id, rev) => {
             needed("what is not right")?;
-            TodoOp::Verdict { id: id.clone(), verdict: VerdictKind::NotRight, comment: Some(text), rev: None }
+            TodoOp::Verdict { id: id.clone(), verdict: VerdictKind::NotRight, comment: Some(text), rev: Some(*rev) }
         }
         Ask::AddDone(id) => {
             needed("the line")?;
