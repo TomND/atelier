@@ -458,6 +458,21 @@ mod tests {
     }
 
     #[test]
+    fn a_message_waiting_for_its_program_respects_an_emergency_stop() {
+        let mut b = Bench { temp: Temp::new("messages-stop"), specs: vec![spec("phone", &[About::Alert], "the_sender")], now_ms: 1_000_000_000 };
+        let messages = Messages::open(&b.temp);
+        b.add(&messages, &[]);
+        b.add(&messages, &[event("alert:1", About::Alert)]);
+        let stop = b.temp.join(crate::works::STOP);
+        std::fs::write(&stop, "stop").unwrap();
+        b.send(&messages, GATHER_MS);
+        assert!(b.sent().is_empty(), "an emergency stop was already on disk");
+        std::fs::remove_file(stop).unwrap();
+        b.send(&messages, GATHER_MS + AGAIN_MS[1]);
+        assert_eq!(b.sent().len(), 1, "a message that never started stays due");
+    }
+
+    #[test]
     fn many_events_are_one_message_and_each_goes_once() {
         let mut b = Bench { temp: Temp::new("messages"), specs: vec![spec("phone", &[About::Question, About::Alert], "the_sender")], now_ms: 1_000_000_000 };
         let messages = Messages::open(&b.temp);
