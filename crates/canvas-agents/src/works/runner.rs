@@ -70,6 +70,7 @@ pub fn run(dir: &Path, contained: bool) -> i32 {
     // First the room for the result: without it the run stays free, and the
     // Keeper gives the step to nobody until there is room.
     let Ok(room) = Room::take(&dir) else { return 3 };
+    super::fault::at("room-saved");
     // The death of this process must end the worker. Not by a job when some
     // programs may live on: `tree.json` tells the next service what to end.
     if !cfg!(windows) || spec.never_stop.is_empty() {
@@ -80,13 +81,16 @@ pub fn run(dir: &Path, contained: bool) -> i32 {
     let Some(identity) = process::identity(pid) else { return 4 };
     let own = Claim { v: spawn::VERSION, void: false, late: false, pid, identity, contained, at_ms: super::now_ms() };
     match spawn::claim(&dir, &own) {
-        Ok(true) => {}
+        Ok(true) => super::fault::at("claim-saved"),
         Ok(false) => return 0,
         Err(_) => return 3,
     }
     let output = Arc::new(Output::default());
     let done = match spawn::record(&dir, &own) {
-        Ok(true) => work(&Run { dir: &dir, spec: &spec, own: &own }, &mut tree, &output),
+        Ok(true) => {
+            super::fault::at("record-saved");
+            work(&Run { dir: &dir, spec: &spec, own: &own }, &mut tree, &output)
+        }
         Ok(false) => return 0,
         // Without the record a deleted claim could start a second worker.
         Err(_) => Done::early(Outcome::Interrupted),

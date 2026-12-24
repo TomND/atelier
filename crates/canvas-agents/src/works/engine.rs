@@ -860,8 +860,10 @@ impl<H: Hands> Factory<H> {
             starts.forget_spent([&Uses::of(&before), &Uses::of(&last)]);
         }
         self.hands.keep_starts(&starts).map_err(|why| format!("The run {id} waits: {why}"))?;
+        fault::at("starts-saved");
         if may.is_ok() && agent {
             may = self.hands.home_add(id, clock.wall_ms);
+            if may.is_ok() { fault::at("home-starts-saved"); }
         }
         if let Err(text) = &may {
             let fold = format!("starts:{of}");
@@ -1791,6 +1793,17 @@ mod tests {
             save(&now);
             if last::permitted(&dir, &spec).is_ok() { missed.push(cause); }
         }
+        save(&state);
+        // The state and the order still agree if the same faulty decision
+        // left out both the yes and its spend. The hard limit is independent.
+        let mut bare = state.clone();
+        let maker = bare.runs.get_mut(&id).unwrap();
+        maker.spends.clear();
+        maker.yes = None;
+        bare.items.get_mut("A").unwrap().yes = None;
+        save(&bare);
+        let order = spawn::RunSpec { last: None, spends: String::new(), ..spec.clone() };
+        if last::permitted(&dir, &order).is_ok() { missed.push("unfunded outside action"); }
         save(&state);
         let stripped = spawn::RunSpec { last: None, ..spec.clone() };
         if last::permitted(&dir, &stripped).is_ok() { missed.push("missing last look"); }

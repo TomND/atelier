@@ -1969,6 +1969,23 @@ fn live_and_care_work_are_beside_a_pool_as_beside_a_stage() {
 }
 
 #[test]
+fn an_older_open_copy_of_the_question_cannot_sustain_a_saved_yes() {
+    let mut s = about_money();
+    let open = s.facts.asks.clone();
+    s.control(ControlAct::Pause);
+    s.answer(Some(0), "");
+    assert!(s.state.items["A"].yes.is_some());
+    // Answering closes the question without changing its revision. The
+    // previous whole file still has that revision but no answer.
+    s.facts.asks = open;
+    s.restart();
+    s.control(ControlAct::Resume);
+    s.wait(MIN);
+    assert!(s.active().is_empty(), "a revision without an answer started work");
+    assert_eq!(s.asks(), ["Start this? A"]);
+}
+
+#[test]
 fn a_missing_start_answer_while_paused_needs_a_new_question_on_resume() {
     let mut s = about_money();
     s.control(ControlAct::Pause);
