@@ -2435,6 +2435,44 @@ mod tests {
     }
 
     #[test]
+    fn ten_questions_in_any_minute_even_across_a_slow_batch_and_a_restart() {
+        let (mut book, none) = (TodoBook::default(), PrFacts::default());
+        fill_in_review(&mut book, 20);
+        let upkeep = std::sync::Mutex::new(Upkeep::default());
+        assert!(lock(&upkeep).due(&TodoBook::default(), &none, NOW).is_empty());
+        let batch = lock(&upkeep).due(&book, &none, NOW + 55_000);
+        assert_eq!(batch.len(), 10);
+        ask_hosts(&upkeep, &batch, &|_| Ok(PrState::Active), &|| NOW + 65_000);
+        let mut upkeep = upkeep.into_inner().unwrap();
+        assert!(upkeep.due(&book, &none, NOW + 65_000).is_empty(), "the minute ticked over during the batch");
+        assert!(upkeep.due(&book, &none, NOW + 116_000).is_empty(), "count the last request, not just the first");
+        assert_eq!(upkeep.due(&book, &none, NOW + 125_000).len(), 10);
+        let mut restarted = Upkeep::starting(NOW + 126_000);
+        assert!(restarted.due(&book, &none, NOW + 130_000).is_empty());
+        assert_eq!(restarted.due(&book, &none, NOW + 186_000).len(), 10);
+    }
+
+    #[test]
+    fn busy_steps_cannot_starve_an_old_manual_merge() {
+        let (mut book, none, mut upkeep) = (TodoBook::default(), PrFacts::default(), Upkeep::default());
+        fill_in_review(&mut book, 11);
+        book.todos[10].updated_ms = NOW - 48 * 3_600_000;
+        for minute in 0..=10 {
+            let at = NOW + minute * 60_000;
+            for todo in &mut book.todos[..10] {
+                todo.updated_ms = at;
+            }
+            for pr in upkeep.due(&book, &none, at) {
+                if pr.number == 11 {
+                    return;
+                }
+                upkeep.answered(&pr, &Ok(PrState::Active), at);
+            }
+        }
+        panic!("no check for the old step in ten minutes");
+    }
+
+    #[test]
     fn many_steps_in_review_are_asked_about_in_turn() {
         let mut book = TodoBook::default();
         // 25 steps in review, PR 1 to 25, applied as a person with links.
@@ -2500,6 +2538,10 @@ mod tests {
         assert!(ask(&book, NOW + 2 * minute).is_empty());
         (book.todos[3].status, book.todos[3].updated_ms) = (Status::Done, NOW + 2 * minute);
         assert_eq!(ask(&book, NOW + 2 * minute + 1), [1, 2, 3]);
+        // The intermediate step finished days ago, before the last merge.
+        (book.todos[1].status, book.todos[1].updated_ms) = (Status::Done, NOW - 48 * 60 * minute);
+        book.todos[3].updated_ms = NOW + 4 * minute;
+        assert_eq!(ask(&book, NOW + 4 * minute + 1), [1, 3]);
     }
 
     /// 30 pull requests in a day in which the host is away again and again, with some

@@ -58,7 +58,8 @@ struct Asked {
 /// step can merge more than the one that it names.
 fn touched(book: &TodoBook, now: u64) -> BTreeMap<String, u64> {
     let new = |todo: &Todo| todo.updated_ms.saturating_add(DAY) > now;
-    let by_id: HashMap<&str, &Todo> = book.todos.iter().filter(|todo| todo.status == Status::InReview || new(todo)).map(|todo| (todo.id.as_str(), todo)).collect();
+    // Even an old, finished step can connect a merge to a step still in review.
+    let by_id: HashMap<&str, &Todo> = book.todos.iter().map(|todo| (todo.id.as_str(), todo)).collect();
     let mut at: HashMap<&str, u64> = by_id.values().filter(|todo| new(todo)).map(|todo| (todo.id.as_str(), todo.updated_ms)).collect();
     let mut ended: Vec<(&Todo, u64)> = by_id.values().filter(|todo| new(todo) && matches!(todo.status, Status::InReview | Status::Done)).map(|todo| (*todo, todo.updated_ms)).collect();
     while let Some((todo, end)) = ended.pop() {
@@ -88,10 +89,10 @@ pub(in crate::service) struct Upkeep {
     next_pass: u64,
     /// By the key of the pull request.
     asked: BTreeMap<String, Asked>,
-    /// The start of the minute being counted, and what was asked in it.
-    minute: (u64, usize),
-    /// Nothing is asked until then (no `gh`, not signed in).
-    rest_until: u64,
+    /// One reservation per request in the last minute, shared by all books.
+    minute: Vec<u64>,
+    /// Nothing is asked of this server until then (no CLI, not signed in).
+    rest_until: BTreeMap<String, u64>,
     /// The last day (since 1970) the archive ran.
     archived_day: Option<u64>,
     /// A batch is being asked about right now.
@@ -105,33 +106,39 @@ pub(in crate::service) struct Upkeep {
 }
 
 impl Upkeep {
+    /// The previous service may have spent the whole minute's allowance just now.
+    pub(in crate::service) fn starting(now: u64) -> Self {
+        Self { minute: vec![now; A_MINUTE], ..Default::default() }
+    }
+
     /// The pull requests to ask about now: of steps in review, not known by the PR
-    /// monitor (`known`), those with news first, then the one that waited longest, at
+    /// monitor (`known`), regular checks before early ones, oldest first, at
     /// most 10 a minute. A change ([`touched`]) is a reason to ask at once: a step that
     /// merged it has just ended.
     pub(super) fn due(&mut self, book: &TodoBook, known: &PrFacts, now: u64) -> Vec<PrRef> {
-        if now < self.rest_until {
-            return Vec::new();
-        }
-        if now.saturating_sub(self.minute.0) >= MINUTE {
-            self.minute = (now, 0);
-        }
-        let awaited = if self.minute.1 < A_MINUTE { book.awaited_prs() } else { Vec::new() };
+        self.minute.retain(|at| now.saturating_sub(*at) < MINUTE);
+        self.rest_until.retain(|_, until| now < *until);
+        let awaited = if self.minute.len() < A_MINUTE { book.awaited_prs() } else { Vec::new() };
         let touched = if awaited.is_empty() { BTreeMap::new() } else { touched(book, now) };
         let mut found = Vec::new();
+        let mut keys = BTreeSet::new();
         for pr in awaited.iter().filter_map(|l| PrRef::parse(l).ok()) {
             let key = pr.key();
+            if self.rest_until.contains_key(&pr.server) || !keys.insert(key.clone()) {
+                continue;
+            }
             let last = self.asked.get(&key).copied().unwrap_or_default();
             let touched = touched.get(&key).copied().unwrap_or_default().max(last.touched);
             let news = touched > last.touched && now.saturating_sub(last.at) >= MINUTE;
             if known.merged.contains(&key) || known.unmerged.contains(&key) || (now < last.next && !news) {
                 continue;
             }
-            found.push((!news, last.at, pr, Asked { next: now + LOST, at: now, touched, ..last }));
+            // A constant stream of changes must not crowd out the regular checks.
+            found.push((now < last.next, last.at, pr, Asked { next: now + LOST, at: now, touched, ..last }));
         }
-        found.sort_by_key(|(old, at, ..)| (*old, *at));
-        found.truncate(A_MINUTE - self.minute.1);
-        self.minute.1 += found.len();
+        found.sort_by_key(|(early, at, ..)| (*early, *at));
+        found.truncate(A_MINUTE - self.minute.len());
+        self.minute.extend(std::iter::repeat_n(now, found.len()));
         found.into_iter().map(|(_, _, pr, asked)| {
             self.asked.insert(pr.key(), asked);
             pr
@@ -158,7 +165,7 @@ impl Upkeep {
             }
             Ok(state) => (if state.ended() { 6 * HOUR } else { WAIT }, 0),
             Err(PollError::Unavailable(_)) => {
-                self.rest_until = now + WAIT;
+                self.rest_until.insert(pr.server.clone(), now + WAIT);
                 (WAIT, missing)
             }
             Err(PollError::Failed(why)) if no_such(why) => ((WAIT << missing.min(9)).min(DAY), missing + 1),
@@ -173,15 +180,6 @@ impl Upkeep {
             }
         }
         self.asked.insert(pr.key(), Asked { next: now + wait, missing, at: now, touched });
-    }
-
-    /// These were not asked about after all: they are the next ones.
-    fn release(&mut self, prs: &[PrRef]) {
-        for pr in prs {
-            if let Some(one) = self.asked.get_mut(&pr.key()) {
-                (one.next, one.at) = (0, 0);
-            }
-        }
     }
 
     #[cfg(test)]
@@ -207,7 +205,7 @@ impl Upkeep {
     /// Whether the book is looked at in this pass; another canvas starts anew.
     fn pass(&mut self, canvas: &str, now: u64) -> bool {
         if self.canvas != canvas {
-            *self = Upkeep { canvas: canvas.to_owned(), busy: self.busy, rest_until: self.rest_until, minute: self.minute, ..Default::default() };
+            *self = Upkeep { canvas: canvas.to_owned(), busy: self.busy, rest_until: std::mem::take(&mut self.rest_until), minute: std::mem::take(&mut self.minute), ..Default::default() };
         }
         let due = now >= self.next_pass;
         if due {
@@ -364,16 +362,29 @@ fn answer(state: &Result<PrState, PollError>) -> bool {
 /// Asks about each (no lock is held meanwhile) and keeps the answers for the next pass;
 /// stops when there is no way to ask, or the host is away.
 pub(super) fn ask_hosts(upkeep: &std::sync::Mutex<Upkeep>, ask: &[PrRef], probe: &Probe, now: &dyn Fn() -> u64) {
-    let mut silent = 0;
+    let mut silent = BTreeMap::new();
     for (n, pr) in ask.iter().enumerate() {
-        let state = probe(pr);
-        silent = if answer(&state) { 0 } else { silent + 1 };
-        let mut upkeep = lock(upkeep);
-        upkeep.answered(pr, &state, now());
-        if silent >= SILENT || matches!(state, Err(PollError::Unavailable(_))) {
-            upkeep.release(&ask[n + 1..]);
-            break;
+        let count = silent.entry(&pr.server).or_insert(0);
+        if *count >= SILENT {
+            if let Some(one) = lock(upkeep).asked.get_mut(&pr.key()) {
+                (one.next, one.at) = (0, 0);
+            }
+            continue;
         }
+        let state = probe(pr);
+        *count = match &state {
+            Err(PollError::Unavailable(_)) => SILENT,
+            _ if answer(&state) => 0,
+            _ => *count + 1,
+        };
+        let mut upkeep = lock(upkeep);
+        let at = now();
+        // Only one batch runs at a time. Charge its slots through the actual calls,
+        // even when the first one took most of a minute.
+        if let Some(start) = upkeep.minute.len().checked_sub(ask.len()) {
+            upkeep.minute[start + n] = at;
+        }
+        upkeep.answered(pr, &state, at);
     }
     lock(upkeep).busy = false;
 }
@@ -381,6 +392,17 @@ pub(super) fn ask_hosts(upkeep: &std::sync::Mutex<Upkeep>, ask: &[PrRef], probe:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_azure_cli_does_not_hide_a_manual_merge_on_github() {
+        let azure = PrRef::parse("https://dev.azure.com/org/project/_git/repo/pullrequest/1").unwrap();
+        let github = PrRef::parse("https://github.com/o/r/pull/2").unwrap();
+        let upkeep = std::sync::Mutex::new(Upkeep::default());
+        ask_hosts(&upkeep, &[azure, github.clone()], &|pr| {
+            if pr.server == "github.com" { Ok(PrState::Merged) } else { Err(PollError::Unavailable("no az".into())) }
+        }, &|| 1_000);
+        assert_eq!(upkeep.into_inner().unwrap().merged, [github]);
+    }
 
     #[test]
     fn answers_wait_for_the_next_pass_and_a_missing_cli_ends_the_batch() {
@@ -393,7 +415,7 @@ mod tests {
             if pr.number == 1 { Ok(PrState::Merged) } else { Err(PollError::Unavailable("not signed in".into())) }
         }, &|| 1_000);
         let upkeep = upkeep.into_inner().unwrap();
-        assert_eq!((count.load(std::sync::atomic::Ordering::Relaxed), upkeep.busy, upkeep.merged.len(), upkeep.rest_until), (2, false, 1, 1_000 + WAIT));
+        assert_eq!((count.load(std::sync::atomic::Ordering::Relaxed), upkeep.busy, upkeep.merged.len(), upkeep.rest_until["github.com"]), (2, false, 1, 1_000 + WAIT));
     }
 
     #[test]
