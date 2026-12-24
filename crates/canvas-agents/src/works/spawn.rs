@@ -587,7 +587,14 @@ fn end(dir: &Path, runner: Runner) -> io::Result<Vec<Proc>> {
     };
     let tree: TreeFile = read(&dir.join(TREE)).map_err(|e| refused(TREE, e))?.unwrap_or_default();
     let beat: BeatFile = read(&dir.join(BEAT)).map_err(|e| refused(BEAT, e))?.unwrap_or_default();
-    let agent = read(&dir.join(CHILD)).map_err(|e| refused(CHILD, e))?;
+    let agent = match read(&dir.join(CHILD)) {
+        Ok(agent) => agent,
+        Err(e) => {
+            // The runner still knows its own tree. It writes a result only after cleanup.
+            ask_to_stop(dir, &runner);
+            return if runner.proc.gone() && finished(dir)?.is_some() { Ok(Vec::new()) } else { Err(refused(CHILD, e)) };
+        }
+    };
     let mut others = tree.processes;
     others.extend(super::helpers::procs(dir).map_err(|e| refused("helpers.json", e))?);
     let outside = super::tree::outside(dir).map_err(|e| io::Error::new(e.kind(), format!("nothing was ended, because the list of the service and the other runs cannot be read: {e}")))?;
