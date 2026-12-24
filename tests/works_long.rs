@@ -111,6 +111,7 @@ struct Seen {
     /// yesterday; and the lines that nothing of it causes.
     wrong: BTreeSet<String>,
     events: BTreeMap<&'static str, usize>,
+    slept: bool,
     unknown: BTreeSet<String>,
     paused: usize,
 }
@@ -119,6 +120,7 @@ impl Seen {
     fn morning(&mut self, day: usize) {
         self.wrong.clear();
         self.today.clear();
+        self.slept = false;
         self.events.retain(|event, at| *event == "always" || *at + 1 >= day);
         self.events.insert("always", day);
     }
@@ -147,6 +149,11 @@ fn answer_to(need: &NeedView) -> &'static str {
 // LongWait counts wall time. On day 9 we deliberately add 72 hours while
 // the merge waits. The rest of its wait must still be below the 24-hour rule.
 fn slept_through(alert: &str, slept: bool) -> bool {
+    // Core also reports the individual wait without its duration. Only
+    // accept an immediately runnable merge on the day of the jump.
+    if slept && alert.strip_prefix("\"Merge: Wände streichen, Tag 9, ").and_then(|text| text.strip_suffix("\" waits very long: it is next")).is_some_and(|title| !title.contains([';', '"'])) {
+        return true;
+    }
     slept && alert.strip_prefix("The factory is slow: Merge: Wände streichen, Tag 9, ")
         .and_then(|text| text.strip_suffix(" h"))
         .and_then(|text| text.split_once(" waits for "))
@@ -161,6 +168,10 @@ fn only_the_sleep_of_three_days_explains_the_long_wait() {
     assert!(!slept_through(&alert.replace("76 h", "96 h"), true));
     assert!(!slept_through(&alert.replace("Tag 9", "Tag 8"), true));
     assert!(!slept_through(&format!("{alert}; another cause"), true));
+    let next = "\"Merge: Wände streichen, Tag 9, gemeinsame Datei 1\" waits very long: it is next";
+    assert!(slept_through(next, true));
+    assert!(!slept_through(next, false));
+    assert!(!slept_through(&next.replace("it is next", "it waits for another step"), true));
 }
 
 /// Reads what came, and answers as a person who is there.
@@ -180,7 +191,7 @@ fn work(window: &mut Window, seen: &mut Seen) {
         for one in &factory.wrong {
             let text = format!("{}: {}", factory.group, one.text);
             if seen.wrong.insert(text.clone()) {
-                if elsewhere && slept_through(&one.text, seen.events.contains_key("three days of sleep")) {
+                if elsewhere && slept_through(&one.text, seen.slept) {
                     println!("    wrong: {text} [the computer slept for 72 hours]");
                     continue;
                 }
@@ -1057,7 +1068,7 @@ fn life(days: usize, hard: bool) {
                 window.until("the factories after a restart", |window| (window.page.factories.len() >= ALL.len()).then_some(()));
                 if day == 9 {
                     println!("    three days of sleep");
-                    seen.events.insert("three days of sleep", day);
+                    seen.slept = true;
                     time.sleep(3 * DAY);
                 }
                 if day == 14 {
