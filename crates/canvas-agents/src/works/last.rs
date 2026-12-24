@@ -239,6 +239,38 @@ mod tests {
     }
 
     #[test]
+    fn a_late_book_hold_is_seen_even_when_the_words_did_not_change() {
+        let temp = Temp::new("last-book-hold");
+        let mut last = start_answer(&temp, 1);
+        let path = temp.join("book.json");
+        let mut book = TodoBook::default();
+        book.apply(TodoOp::AddBoard { name: "Paint".into(), prefix: Some("PNT".into()), parent: None, groups: vec![], x: None, y: None }, &Actor::human(), &Ctx::at(1)).unwrap();
+        book.apply(TodoOp::Add(Box::new(NewTodo { board: "PNT".into(), title: "Publish".into(), status: Some(Status::Todo), ..Default::default() })), &Actor::human(), &Ctx::at(1)).unwrap();
+        last.book = path.display().to_string();
+        last.text = crate::works::book::text_hash(&book.todos[0]);
+        let allowed = |book: &TodoBook| {
+            std::fs::write(&path, serde_json::to_vec(book).unwrap()).unwrap();
+            stands(&temp, &last, 50).is_ok()
+        };
+        assert!(allowed(&book));
+        let mut accepted = Vec::new();
+        for why in ["later", "blocked", "claimed", "archived", "review"] {
+            let mut changed = book.clone();
+            let todo = &mut changed.todos[0];
+            match why {
+                "later" => todo.later_ms = Some(100),
+                "blocked" => todo.blocked = Some("wait".into()),
+                "claimed" => todo.claimed_by = Some(canvas_model::todos::Claim { by: Actor::human(), ..Default::default() }),
+                "archived" => todo.archived_ms = Some(49),
+                "review" => todo.status = Status::InReview,
+                _ => unreachable!(),
+            }
+            if allowed(&changed) { accepted.push(why); }
+        }
+        assert!(accepted.is_empty(), "ignored late changes: {accepted:?}");
+    }
+
+    #[test]
     fn what_ended_or_changed_before_the_start_stops_it() {
         let temp = Temp::new("last-look");
         let you = Actor::human();
