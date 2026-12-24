@@ -1271,7 +1271,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::super::prs::PollError;
-    use super::upkeep::{Upkeep, archive_pass, leave_pass};
+    use super::upkeep::{Upkeep, archive_pass, ask_hosts, leave_pass};
     use crate::todos_cli::LEFT;
     use super::*;
     use canvas_model::todos::Level;
@@ -2435,51 +2435,123 @@ mod tests {
     }
 
     #[test]
-    fn old_steps_in_review_are_asked_about_slowly() {
+    fn many_steps_in_review_are_asked_about_in_turn() {
         let mut book = TodoBook::default();
-        // 12 steps in review, PR 1 to 12, applied as a person with links.
-        fill_in_review(&mut book, 12);
+        // 25 steps in review, PR 1 to 25, applied as a person with links.
+        fill_in_review(&mut book, 25);
         let (mut upkeep, none) = (Upkeep::default(), PrFacts::default());
         let first = upkeep.due(&book, &none, NOW);
-        assert_eq!(first.len(), 5);
-        assert!(upkeep.due(&book, &none, NOW + 1_000).is_empty(), "5 a minute");
+        assert_eq!(first.len(), 10);
+        assert!(upkeep.due(&book, &none, NOW + 1_000).is_empty(), "10 a minute");
         for pr in &first {
             upkeep.answered(pr, &Ok(PrState::Active), NOW);
         }
         let second = upkeep.due(&book, &none, NOW + 60_000);
-        assert!(second.len() == 5 && second.iter().all(|pr| !first.contains(pr)));
+        assert!(second.len() == 10 && second.iter().all(|pr| !first.contains(pr)));
         upkeep.answered(&second[0], &Err(PollError::Unavailable("not signed in".into())), NOW + 60_000);
-        assert!(upkeep.due(&book, &none, NOW + 120_000).is_empty(), "no gh: an hour of rest");
-        assert_eq!(upkeep.due(&book, &none, NOW + 60_000 + 3_600_000).len(), 5);
+        assert!(upkeep.due(&book, &none, NOW + 120_000).is_empty(), "no gh: five minutes of rest");
+        assert_eq!(upkeep.due(&book, &none, NOW + 60_000 + 300_000).len(), 10);
     }
 
     #[test]
-    fn a_pull_request_is_asked_about_at_once_when_a_step_of_it_changes() {
-        let (hour, minute) = (3_600_000, 60_000);
+    fn a_pull_request_that_a_step_waits_for_is_asked_about_every_five_minutes_and_at_a_change() {
+        let minute = 60_000;
         let (home, _, mut hub) = in_review(&[Level::Step, Level::Step], "https://github.com/o/r/pull/4");
         let (mut upkeep, none) = (Upkeep::default(), PrFacts::default());
-        for todo in &mut hub.book.todos {
-            todo.updated_ms = NOW - hour;
-        }
         let ask = |upkeep: &mut Upkeep, book: &TodoBook, at: u64, state: PrState| {
             let due = upkeep.due(book, &none, at);
             due.iter().for_each(|pr| upkeep.answered(pr, &Ok(state), at));
             due.len()
         };
-        assert_eq!(ask(&mut upkeep, &hub.book, NOW, PrState::Active), 1);
-        assert_eq!(ask(&mut upkeep, &hub.book, NOW + 5 * hour, PrState::Active), 0, "nothing new");
-        // The step that merged it ended; the host still says open for a moment.
-        hub.book.todos[1].updated_ms = NOW + 5 * hour;
-        assert_eq!(ask(&mut upkeep, &hub.book, NOW + 5 * hour + 1, PrState::Active), 1);
-        assert_eq!(ask(&mut upkeep, &hub.book, NOW + 5 * hour + 9 * minute, PrState::Active), 0);
-        assert_eq!(ask(&mut upkeep, &hub.book, NOW + 5 * hour + 11 * minute, PrState::Active), 1);
-        assert_eq!(ask(&mut upkeep, &hub.book, NOW + 10 * hour, PrState::Active), 0, "then slowly again");
-        // A host that gives no answer is not asked more often for it.
-        let pr = PrRef::parse("https://github.com/o/r/pull/4").unwrap();
-        upkeep.answered(&pr, &Err(PollError::Failed("x".into())), NOW + 10 * hour);
-        hub.book.todos[1].updated_ms = NOW + 10 * hour + 1;
-        assert!(upkeep.due(&hub.book, &none, NOW + 10 * hour + 2 * minute).is_empty());
+        let asked: Vec<u64> = (0..=12).filter(|at| ask(&mut upkeep, &hub.book, NOW + at * minute, PrState::Active) == 1).collect();
+        assert_eq!(asked, [0, 5, 10]);
+        // The step that merged it ended.
+        hub.book.todos[1].updated_ms = NOW + 12 * minute;
+        assert_eq!(ask(&mut upkeep, &hub.book, NOW + 12 * minute + 1, PrState::Closed), 1);
+        assert_eq!(ask(&mut upkeep, &hub.book, NOW + 60 * minute, PrState::Closed), 0, "closed without a merge: slowly");
+        hub.book.todos[1].updated_ms = NOW + 60 * minute;
+        assert_eq!(ask(&mut upkeep, &hub.book, NOW + 60 * minute + 1, PrState::Active), 1, "but a change counts there too");
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn the_end_of_a_merge_step_asks_about_all_that_it_needs() {
+        let minute = 60_000;
+        let (mut book, none) = (TodoBook::default(), PrFacts::default());
+        fill_in_review(&mut book, 5);
+        // 4 merges 3 and 2, and 2 needs 1; its report names nothing. Nothing needs 5.
+        for (one, before) in [(3, "DEC-003"), (3, "DEC-002"), (1, "DEC-001")] {
+            book.todos[one].relations.push(todos::Relation { kind: todos::RelKind::BlockedBy, id: before.into() });
+        }
+        book.todos[3].links.clear();
+        book.todos[3].proof.clear();
+        book.todos[3].status = Status::InProgress;
+        let mut upkeep = Upkeep::default();
+        let mut ask = |book: &TodoBook, at: u64| {
+            let due = upkeep.due(book, &none, at);
+            due.iter().for_each(|pr| upkeep.answered(pr, &Ok(PrState::Active), at));
+            let mut due: Vec<_> = due.iter().map(|pr| pr.number).collect();
+            due.sort_unstable();
+            due
+        };
+        assert_eq!(ask(&book, NOW), [1, 2, 3, 5]);
+        // Work on it says nothing yet, its end does.
+        book.todos[3].updated_ms = NOW + minute;
+        assert!(ask(&book, NOW + 2 * minute).is_empty());
+        (book.todos[3].status, book.todos[3].updated_ms) = (Status::Done, NOW + 2 * minute);
+        assert_eq!(ask(&book, NOW + 2 * minute + 1), [1, 2, 3]);
+    }
+
+    /// 30 pull requests in a day in which the host is away again and again, with some
+    /// that it does not have; no report says anything.
+    #[test]
+    fn a_merged_pull_request_ends_its_step_within_ten_minutes() {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        let minute = 60_000;
+        let (mut book, none) = (TodoBook::default(), PrFacts::default());
+        fill_in_review(&mut book, 33);
+        for todo in &mut book.todos {
+            todo.updated_ms = NOW - 48 * 60 * minute;
+        }
+        // Minutes: away for 50, for 300, and for 1 in each 7 in the evening.
+        let away = |at: u64| (100..150).contains(&at) || (400..700).contains(&at) || (at > 1_000 && at.is_multiple_of(7));
+        let merged_at = |n: u64| 20 + n * 40;
+        let (clock, requests) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let (now, count) = (clock.clone(), requests.clone());
+        let probe = move |pr: &PrRef| {
+            count.fetch_add(1, Relaxed);
+            let at = now.load(Relaxed);
+            match pr.number {
+                _ if away(at) => Err(PollError::Failed("error connecting to api.github.com".into())),
+                31.. => Err(PollError::Failed("Could not resolve to a PullRequest".into())),
+                n if at >= merged_at(n) => Ok(PrState::Merged),
+                _ => Ok(PrState::Active),
+            }
+        };
+        let upkeep = std::sync::Mutex::new(Upkeep::default());
+        let (mut most, mut hour, mut before) = (0, 0, 0);
+        for at in 0..1_440 {
+            clock.store(at, Relaxed);
+            // Twelve looks a minute.
+            for look in 0..12 {
+                let now = NOW + at * minute + look * 5_000;
+                let ask = lock(&upkeep).due(&book, &none, now);
+                ask_hosts(&upkeep, &ask, &probe, &|| now);
+                for pr in lock(&upkeep).take_merged() {
+                    let n = pr.number as usize;
+                    book.todos[n - 1].status = Status::Done;
+                    let from = (merged_at(n as u64)..).find(|one| !away(*one)).unwrap();
+                    most = most.max(at - from);
+                }
+            }
+            if at % 60 == 59 {
+                let all = requests.load(Relaxed);
+                (hour, before) = (hour.max(all - before), all);
+            }
+        }
+        assert_eq!(book.todos.iter().filter(|todo| todo.status == Status::InReview).count(), 3, "those that the host does not have");
+        assert!(most <= 10, "{most} minutes after the merge, or after the host was back");
+        assert!(hour <= 400, "{hour} requests in one hour for 30 pull requests");
     }
 
     #[test]
