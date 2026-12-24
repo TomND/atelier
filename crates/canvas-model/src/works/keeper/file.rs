@@ -1311,6 +1311,11 @@ pub(crate) mod tests {
         let parsed = parse(REFERENCE);
         assert_eq!(parsed.findings, []);
         let file = parsed.file.unwrap();
+        // Parsing alone also accepts a missing section or any omitted default.
+        let docs = yaml_rust2::YamlLoader::load_from_str(REFERENCE).unwrap();
+        let keep = &docs[0]["keep"];
+        assert_eq!((keep["runs"].as_str(), keep["failed"].as_str(), keep["records"].as_str(), keep["size_gb"].as_i64()), (Some("30d"), Some("90d"), Some("7d"), Some(5)));
+        assert_eq!(file.more.keep, KeepSpec::default());
         assert_eq!((file.more.live.for_ms, file.more.live.extra, file.more.care_places), (45 * 60_000, 1, 1));
         assert_eq!(file.more.stages["build"].uses, ["screen"]);
         assert_eq!(file.more.guards.iter().map(|g| (g.id.as_str(), g.floor)).collect::<Vec<_>>(), [("disk", 10.0), ("memory", 4.0), ("media", 20.0)]);

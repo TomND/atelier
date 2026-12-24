@@ -116,6 +116,10 @@ limits: { goals: 7, archive_days: 14, findings_share: 0.25, tries: 3, long_wait:
   waiting_checks: 8,               # while more finished steps than this wait for their check, no new work of the factory; default: none
   starts_per_hour: 60, starts_per_day: 600 }   # P  new  runs with an agent program that start at most; at most 150 and 1500
 
+keep: { runs: 30d, failed: 90d, records: 7d, size_gb: 5 }   # defaults for good runs, failed runs and old records
+                                    # above size_gb, remove the oldest good runs first, then failed ones;
+                                    # keep the last 20 finished runs and any still needed
+
 brief: { at: "08:00", words: 150, send: [phone] }   # P for send: ids of `messages`; default: none
 
 messages:                           # P  new  what goes out to you; default: none. JSON on its standard input: { id, factory, text, events }
