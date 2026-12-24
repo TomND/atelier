@@ -622,6 +622,33 @@ fn a_plan_that_is_too_long_takes_no_part_of_a_request() {
 }
 
 #[test]
+fn a_request_that_a_plan_leaves_for_the_next_one_is_no_question() {
+    let two = || {
+        let mut s = sim().stage("build", 1);
+        s.facts.file.more.planner.steps = 4;
+        s.unit("R", Level::Request);
+        s.unit("Q", Level::Request);
+        s.tick();
+        // Q needs 3 steps, and only 2 places are free: the Planner leaves it out.
+        s.plan(&[("A", "R"), ("B", "R")]);
+        s
+    };
+    let mut s = two();
+    assert!(s.asks().is_empty(), "{:?}", s.asks());
+    s.state = serde_json::from_str(&serde_json::to_string(&s.state).unwrap()).unwrap();
+    let planner = plans_again(&mut s);
+    assert!(s.state.runs[&planner].whys.contains(&PlanWhy::Request("Q".into())));
+    s.plan(&[("C", "Q"), ("D", "Q"), ("Merge", "Q")]);
+    assert_eq!((s.facts.items.iter().filter(|i| i.level == Level::Step).count(), s.asks().len()), (5, 0));
+    // A plan that had room for it, and finds nothing for anybody: one question.
+    let mut s = two();
+    plans_again(&mut s);
+    s.plan(&[]);
+    s.wait(DAY);
+    assert_eq!(s.asks(), ["Q: the Planner found no step"]);
+}
+
+#[test]
 fn what_the_book_refuses_is_not_sent_again_and_again() {
     let mut s = covered_merge();
     let item = "A".to_owned();
