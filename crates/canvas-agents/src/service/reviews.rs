@@ -138,7 +138,10 @@ pub(super) fn request(shared: &Shared, routing: &Routing, state: &mut BusState, 
     let mut notes = Vec::new();
     let op = event.data["op"].as_str().unwrap_or_default().to_owned();
     let answer = handle(shared, routing, state, event, now, &mut out, &mut notes).unwrap_or_else(|why| Answer { ok: false, message: why, state: String::new(), data: None });
-    super::works::log_action(shared, &format!("review {op} from {}: {}", who(routing, event), if answer.ok { "done" } else { "refused" }));
+    // Keep the person's approval visible in the audit log without copying
+    // the recipient or the message from the reply.
+    let result = if !answer.ok { "refused" } else if op == "approve" { "Approved" } else { "done" };
+    super::works::log_action(shared, &format!("review {op} from {}: {result}", who(routing, event)));
     write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &answer);
     for note in notes {
         report(shared, routing, note, now);
