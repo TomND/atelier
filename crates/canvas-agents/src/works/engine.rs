@@ -357,7 +357,7 @@ pub struct Factory<H> {
     /// Runs that could not be prepared, and why.
     unprepared: BTreeMap<String, String>,
     /// Folders of runs that the state does not have as active.
-    others: BTreeMap<String, RunFact>,
+    others: BTreeMap<String, FolderFact>,
     /// Runs that lived without the state knowing them: an older or empty state
     /// took the place of the right one. What is told of each.
     strays: BTreeMap<String, String>,
@@ -438,7 +438,7 @@ impl<H: Hands> Factory<H> {
     /// Whether the state has each run that lives: without that, no folder of a
     /// run may be deleted.
     pub fn knows_its_runs(&self) -> bool {
-        self.repaired && !self.lost && self.refused.is_none() && !self.others.values().any(open)
+        self.repaired && !self.lost && self.refused.is_none() && !self.others.values().any(FolderFact::open)
     }
 
     /// The runs that a line for a person names, each in quotes.
@@ -598,7 +598,7 @@ impl<H: Hands> Factory<H> {
             return Err("the factory does not work now: see its Health".into());
         }
         // The state does not know these runs, so it cannot refuse for them.
-        if let Some(run) = self.others.iter().find(|(_, fact)| open(fact)).map(|(id, _)| id) {
+        if let Some(run) = self.others.iter().find(|(_, fact)| fact.open()).map(|(id, _)| id) {
             return Err(format!("the run {run} still lives: wait for its end"));
         }
         if !self.acts.is_empty() {
@@ -673,12 +673,15 @@ impl<H: Hands> Factory<H> {
                 }
                 // One that is over stays over.
                 let fact = match self.others.remove(&id) {
-                    Some(fact) if !open(&fact) => fact,
+                    Some(fact) if !fact.open() => {
+                        others.insert(id, fact);
+                        continue;
+                    }
                     _ => self.hands.lives(&dir),
                 };
                 // Nobody may start it later.
                 let fact = if fact == RunFact::Unclaimed { self.hands.void(&dir) } else { fact };
-                others.insert(id, short(fact));
+                others.insert(id, FolderFact::from(fact));
             }
             (self.others, self.others_mono_ms) = (others, Some(clock.mono_ms));
         }
@@ -695,8 +698,8 @@ impl<H: Hands> Factory<H> {
         }).collect();
         for (id, fact) in &self.others {
             facts.last_run = facts.last_run.max(run_number(id));
-            if (!self.repaired || open(fact) || self.state.runs.contains_key(id) || named.contains(id)) && !runs.contains_key(id) {
-                runs.insert(id.clone(), fact.clone());
+            if (!self.repaired || fact.open() || self.state.runs.contains_key(id) || named.contains(id)) && !runs.contains_key(id) {
+                runs.insert(id.clone(), fact.fact());
             }
         }
         facts.runs = runs;
@@ -718,9 +721,9 @@ impl<H: Hands> Factory<H> {
         for id in ids {
             let dir = self.run_dir(id);
             // With its report, which is not kept.
-            let fact = self.others.get(id).map(|kept| match (kept, matches!(kept, RunFact::Result(..)).then(|| self.hands.lives(&dir))) {
+            let fact = self.others.get(id).map(|kept| match (kept, matches!(kept, FolderFact::Result(_)).then(|| self.hands.lives(&dir))) {
                 (_, Some(whole @ RunFact::Result(..))) => whole,
-                _ => kept.clone(),
+                _ => kept.fact(),
             });
             let fact = fact.as_ref();
             let whose = self.hands.whose(&dir);
@@ -791,8 +794,8 @@ impl<H: Hands> Factory<H> {
     /// and keep their results. Whether one still lives.
     fn find_strays(&mut self, facts: &Facts, clock: &Clock) -> bool {
         let mut lives = false;
-        let stray = |(id, fact): &(&String, &RunFact)| !self.state.runs.contains_key(*id) && facts.lost_runs.get(*id).is_none_or(|lost| lost.back.is_none()) && (open(fact) || self.strays.contains_key(*id));
-        let strays: Vec<(String, RunFact)> = self.others.iter().filter(stray).map(|(id, fact)| (id.clone(), fact.clone())).collect();
+        let stray = |(id, fact): &(&String, &FolderFact)| !self.state.runs.contains_key(*id) && facts.lost_runs.get(*id).is_none_or(|lost| lost.back.is_none()) && (fact.open() || self.strays.contains_key(*id));
+        let strays: Vec<(String, RunFact)> = self.others.iter().filter(stray).map(|(id, fact)| (id.clone(), fact.fact())).collect();
         for (id, fact) in strays {
             let dir = self.run_dir(&id);
             let whose = self.hands.whose(&dir);
@@ -921,7 +924,7 @@ impl<H: Hands> Factory<H> {
 
     /// Runs that can live: those of the state, and folders that it does not know.
     fn open_runs(&self) -> Vec<PathBuf> {
-        let ids: BTreeSet<String> = self.state.runs.iter().filter(|(_, run)| run.active()).map(|(id, _)| id.clone()).chain(self.others.iter().filter(|(_, fact)| open(fact)).map(|(id, _)| id.clone())).collect();
+        let ids: BTreeSet<String> = self.state.runs.iter().filter(|(_, run)| run.active()).map(|(id, _)| id.clone()).chain(self.others.iter().filter(|(_, fact)| fact.open()).map(|(id, _)| id.clone())).collect();
         ids.iter().map(|id| self.run_dir(id)).filter(|dir| open(&self.hands.lives(dir))).collect()
     }
 
@@ -947,7 +950,7 @@ impl<H: Hands> Factory<H> {
             for dir in dirs {
                 let Some(id) = dir.file_name().map(|name| name.to_string_lossy().into_owned()) else { continue };
                 if !self.state.runs.get(&id).is_some_and(RunRec::active) {
-                    open_too.push((id, short(self.hands.lives(&dir))));
+                    open_too.push((id, FolderFact::from(self.hands.lives(&dir))));
                 }
             }
         });
@@ -1072,12 +1075,33 @@ fn open(fact: &RunFact) -> bool {
     matches!(fact, RunFact::Unclaimed | RunFact::Live(_) | RunFact::Unknown(_) | RunFact::Waits(_))
 }
 
-/// The fact of a run that is over, without its report. There is one for each run
-/// folder, thousands after a month.
-fn short(fact: RunFact) -> RunFact {
-    match fact {
-        RunFact::Result(outcome, ..) => RunFact::Result(outcome, None, Vec::new()),
-        fact => fact,
+/// `RunFact::Result(_, None, _)` still reserves an entire inline Report in
+/// each map slot. Thousands of completed folders need only the outcome.
+#[derive(Debug)]
+enum FolderFact {
+    Result(canvas_model::works::keeper::state::Outcome),
+    Other(Box<RunFact>),
+}
+
+impl From<RunFact> for FolderFact {
+    fn from(fact: RunFact) -> Self {
+        match fact {
+            RunFact::Result(outcome, ..) => Self::Result(outcome),
+            other => Self::Other(Box::new(other)),
+        }
+    }
+}
+
+impl FolderFact {
+    fn open(&self) -> bool {
+        matches!(self, Self::Other(fact) if open(fact))
+    }
+
+    fn fact(&self) -> RunFact {
+        match self {
+            Self::Result(outcome) => RunFact::Result(outcome.clone(), None, Vec::new()),
+            Self::Other(fact) => (**fact).clone(),
+        }
     }
 }
 
@@ -1700,7 +1724,8 @@ mod tests {
         t.factory.others_mono_ms = None;
         t.tick();
         let over = |runs: &BTreeMap<String, RunFact>| runs.values().filter(|fact| **fact == RunFact::Result(Outcome::Good, None, Vec::new())).count();
-        assert!(over(&t.factory.others) >= 19, "{:?}", t.factory.others);
+        assert!(std::mem::size_of::<FolderFact>() < std::mem::size_of::<RunFact>() / 2);
+        assert!(t.factory.others.values().filter(|fact| matches!(fact, FolderFact::Result(Outcome::Good))).count() >= 19, "{:?}", t.factory.others);
         // A recovery still needs the individual folder facts. Normal ticks
         // only need the largest number and anything still referenced.
         let mut facts = Facts::default();
