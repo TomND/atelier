@@ -49,12 +49,17 @@ pub(super) fn permitted(dir: &Path, spec: &RunSpec) -> Result<(), String> {
     if super::is_there(&dir.join(super::STOP)) || stopped(factory, Path::new(&spec.cwd)) {
         return Err("the factory stopped".into());
     }
-    // Standalone programs (including helpers) have no step or stage.
-    if spec.role == Role::Maker && spec.item.is_none() && spec.stage.is_empty() && spec.spends.is_empty() && spec.last.is_none() {
-        return Ok(());
-    }
     if dir.file_name().and_then(|s| s.to_str()) != Some(&spec.id) {
         return Err("the claim belongs to a different run".into());
+    }
+    if dir.parent() == Some(factory.join("helpers").as_path()) {
+        return super::keepalive::permitted(factory, dir, spec);
+    }
+    // Standalone runner tests supply no factory. A damaged order in a
+    // managed factory must never turn into a standalone program.
+    if spec.role == Role::Maker && spec.item.is_none() && spec.stage.is_empty() && spec.spends.is_empty() && spec.last.is_none()
+        && !["state.json", "state.json.prev", "starts.json", "trust.json"].iter().any(|file| super::is_there(&factory.join(file))) {
+        return Ok(());
     }
     let state: KeeperState = super::store::exact(&factory.join("state.json"), STATE_VERSION).ok_or("no saved decision")?;
     let run = state.runs.get(&spec.id).ok_or("no decision for this run")?;

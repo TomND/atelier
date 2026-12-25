@@ -114,6 +114,12 @@ pub struct Around<'a> {
 }
 
 impl Messages {
+    /// An alert has its own program as well as any grouped message. Spend
+    /// its effect key on disk before the sender thread can start.
+    pub(super) fn begin_alert(&self, once: &super::world::Once<'_>) -> Result<bool, String> {
+        self.store.change(Some(once), |_| ()).map(|first| first.is_some())
+    }
+
     pub fn open(dir: &Path) -> Messages {
         let (store, older) = Store::open(dir.join("messages.json"));
         let messages = Messages { store, working: Arc::default(), trouble: Mutex::default() };

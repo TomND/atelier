@@ -779,7 +779,7 @@ mod tests {
         let pid = std::process::id();
         let own = Claim { v: spawn::VERSION, pid, identity: process::identity(pid).unwrap(), ..Claim::default() };
         assert!(spawn::claim(&dir, &own).unwrap() && spawn::record(&dir, &own).unwrap());
-        let run = Run { dir: &dir, spec: &RunSpec::default(), own: &own };
+        let run = Run { dir: &dir, spec: &RunSpec { id: "r1".into(), ..Default::default() }, own: &own };
         let mut tree = Tree::of_this_process(&dir, &[]);
         let flags = check_run(&run, &check, &mut tree, &mut Signs::default(), &Redactor::new(&[]));
         assert!(!tree.followed_any_child());

@@ -1458,7 +1458,14 @@ impl Hands for World {
                 if let Err(why) = self.message(Event { id: key.clone(), about: About::Alert, text: format!("Alert: {text}"), ..Event::default() }) {
                     return Applied::Later(format!("the message: {why}"));
                 }
-                self.alert(*kind, text);
+                let sends = lock(&self.file).more.alerts.iter().any(|s| s.kinds.iter().any(|k| k == kind || *k == AlertKind::All));
+                if sends {
+                    match self.messages.begin_alert(once) {
+                        Ok(true) => self.alert(*kind, text),
+                        Ok(false) => {}
+                        Err(why) => return Applied::Later(why),
+                    }
+                }
                 Applied::Done
             }
             What::LoopEvent { id, result } => {

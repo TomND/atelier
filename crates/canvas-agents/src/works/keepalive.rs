@@ -125,6 +125,23 @@ fn folder(dir: &Path, n: u64) -> PathBuf {
     dir.join(FOLDERS).join(format!("h{n}"))
 }
 
+/// The launcher may have been delayed after preparation. Only the current
+/// attempt for this helper and this approved command may enter the program.
+pub(super) fn permitted(factory: &Path, path: &Path, spec: &spawn::RunSpec) -> Result<(), String> {
+    let book: Book = store::exact(&factory.join("helpers.json"), VERSION).ok_or("no current helper record")?;
+    let (id, rec) = book.records.iter().find(|(_, rec)| rec.attempt.is_some_and(|n| folder(factory, n) == path)).ok_or("the helper attempt ended")?;
+    let approval = world::trust(factory).0.get()?.filter(|a| a.fingerprint == rec.approval).ok_or("the helper approval changed")?;
+    let group = Path::new(&spec.cwd);
+    let (live, hashes, _) = world::to_approve(group)?;
+    let now = trust::effective(&live, Some(&approval), &hashes);
+    let helper = now.file.more.helpers.iter().find(|h| &h.id == id && approval.file.more.helpers.contains(h)).ok_or("the helper changed")?;
+    let words = args::small_program(group, path, &helper.program)?;
+    if rec.stopping || rec.held || rec.unknown || words.first() != Some(&spec.program) || words[1..] != spec.args || spec.never_stop != now.file.more.never_stop {
+        return Err("the helper is no longer ready".into());
+    }
+    Ok(())
+}
+
 fn check_folder(path: &Path) -> io::Result<()> {
     let meta = path.symlink_metadata()?;
     if meta.is_dir() && super::retention::plain(&meta) { Ok(()) } else { Err(io::Error::other("unknown helper folder")) }
