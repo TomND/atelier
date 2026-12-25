@@ -983,11 +983,32 @@ service made it void when it found nobody who has the run, which proves nothing.
 number that grows with each entry, and the state keeps the newest one that it
 knows: a list that is behind it, damaged or gone proves nothing, so each step
 that acts outside asks once. The same after a handover, and for a step that was
-closed and opens again (`HandItem::ran`). The runner looks last (`works/last.rs`): when the
-yes, the approval or the text is not the same any more, it makes the run void
-before it claims it. When that look is older than a minute directly before the
-program starts, it looks again and ends the run as `failed`, which is a start that
-did not happen. The run gets the approved pull requests and their commits in
+closed and opens again (`HandItem::ran`). The runner checks before the claim
+and again at each program launch (`works/last.rs::launch`), without caching
+the answer. Before the claim, a refusal makes the run void. After the claim,
+a refusal before the first program is a failed start. A refused follow-up
+check is a missing check, not evidence the worker did nothing.
+
+For an outside action the optional `order` in `starts.json` is the SHA-256
+of the prepared run specification and prompt. This binds the working folder,
+arguments, environment, commands and check to the recorded spend. An older
+entry without it can still identify a lost run, but cannot authorize a new
+launch. The runner uses the current state, not the backup. It checks the
+actual answer, other changed answers for that step, the todo and holds, or
+the grant and its specific recorded use. A missing answer requires a new
+question. Each acting maker needs its own use, including earlier stages.
+
+| Launch path | Decision and last check |
+|---|---|
+| First maker, checker, merge, next stage, retry or resumed conversation | `keeper/starts.rs::start_item` → `start`; `works/making.rs::make` prepares the order. `engine.rs::Factory::play` calls `count` before `spawn.rs::start`. `runner.rs::run` wins `claim` and `record`; `agent` calls `last::launch` immediately before spawning. |
+| Delayed preparation, late runner, service restart, handover | `engine.rs::Factory::tick`, `keeper/decide.rs::runs` and `take_back`, `keeper/repair.rs::repair`, `keeper/record.rs::Handover::into_state`. Recovery adopts or voids old runs. New starts use the same path, including the detached fallback in `spawn.rs::reap`. |
+| Planner, answers, probes and loops | `keeper/starts.rs::start_planner`, `start_answers`, `probe`, `start_loops` → `start` and the same runner. Pause exceptions include the Planner and approved program loops marked `during_pause`. |
+| Commands and post-run check | `commands.rs::run` takes `commands.claim` once and calls `last::launch` for each command. `runner.rs::check_run` uses the same live claim. |
+| Helpers | `keepalive.rs::step` saves the attempt before launching. `last::launch` checks it through `keepalive::permitted` against the current helper book and approval. Helpers may run during pause. |
+| Guard, readiness and meter programs, alerts and grouped messages | `world.rs::measured`, `World::alert` → `outward.rs::alert`, `messages.rs::Messages::send` → `small.rs::run_known` → `run_max` checks `last::stopped`. These use the approved file, not a step yes. `Messages::begin_alert` reserves the alert effect before dispatch; grouped messages record each attempt before dispatch. |
+| Built-in observations and stop | `World::look_before` and `look_after` → `changes.rs::look` → `git`; `World::passed` → `passed.rs::look` → `remotes` and `service/works.rs::Desk::pull_request`. These read Git and forge evidence. `stop.rs::emergency` → `run_program` checks the saved emergency program's files and runs it **during** stop. `watch.rs::decide` can restart the service, not a step. |
+
+The run gets the approved pull requests and their commits in
 its prompt, `ATELIER_TARGET` and `ATELIER_TARGET_HEAD` (more than one: a space
 between them, in the same order), so that the forge itself can refuse another
 commit; that refusal is `failed` with nothing changed outside. What the yes is for (`Thing`) is a part of its question: a

@@ -1581,7 +1581,9 @@ stop` it does not.
   when one of them changes, or is known only later, there is a new question.
   Right before the program starts, its runner reads the saved decision again.
   A step that acts outside needs a matching entry in the list of starts and
-  the current answer or logged use of a standing approval. Each command and
+  the current answer or logged use of a standing approval. If the answer is
+  missing, Atelier asks again. The entry also identifies the worker's program,
+  working folder, target variables and prompt. Each command and
   the final check also need the live claim and a fresh look at the controls.
   While nobody can read the pull request that a yes or an
   approval is for, the step waits and says so; after 60 minutes there is one alert for
