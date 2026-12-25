@@ -1268,7 +1268,7 @@ fn stored(done: Result<(), String>) -> Applied {
 }
 
 impl Hands for World {
-    fn prepare(&self, dir: &Path, id: &str, state: &KeeperState, facts: &Facts) -> Result<(), NotMade> {
+    fn prepare(&self, dir: &Path, id: &str, state: &KeeperState, facts: &Facts) -> Result<Option<[u8; 32]>, NotMade> {
         // A script can have changed since the facts were made.
         let approval = self.trust.get().map_err(NotMade::Later)?;
         let live = self.live_file().map_err(NotMade::Later)?;
@@ -1284,7 +1284,7 @@ impl Hands for World {
             made.spec.last = Some(LastLook { until_ms, book, todo: made.item.id.clone(), text: made.item.text_hash.clone(), standing: run.standing.clone(), yes });
         }
         if state.runs.get(id).is_none_or(|run| run.role != Role::Maker) {
-            return making::write(dir, &made);
+            return making::write(dir, &made).map(|()| None);
         }
         let before = {
             let mut looks = lock(&self.looks);
@@ -1297,15 +1297,17 @@ impl Hands for World {
             self.look_before(id, &facts.file);
             return Err(NotMade::Soon);
         };
+        let order = made.spec.last.as_ref().map(|_| super::last::order(&made.spec, made.prompt.as_bytes())).transpose().map_err(NotMade::Never)?;
         making::write(dir, &made)?;
         // Not for a run that was claimed before: its own look is there.
         let path = look_file(dir);
         if is_there(&path) {
-            return Ok(());
+            return Ok(order);
         }
         path.parent().map_or(Ok(()), super::make_dir).map_err(|e| NotMade::Later(format!("{} cannot be made: {e}", path.display())))?;
         let text = serde_json::to_vec(&before).map_err(|e| NotMade::Later(e.to_string()))?;
-        canvas_sys::fs::write_private(&path, &text).map_err(|e| NotMade::Later(format!("{} cannot be written: {e}", path.display())))
+        canvas_sys::fs::write_private(&path, &text).map_err(|e| NotMade::Later(format!("{} cannot be written: {e}", path.display())))?;
+        Ok(order)
     }
 
     fn start(&self, dir: &Path) -> io::Result<()> {

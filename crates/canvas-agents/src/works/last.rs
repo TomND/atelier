@@ -14,6 +14,7 @@ use canvas_model::works::keeper::lanes::{is_act, yes_for};
 use canvas_model::works::keeper::state::{Engine, KeeperState, Role, STATE_VERSION};
 use canvas_model::works::keeper::queue::WorkItem;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::engine::{Starts, Whose};
 use super::spawn::{self, Claim, RunSpec};
@@ -40,6 +41,13 @@ pub struct LastLook {
 pub(super) fn stopped(factory: &Path, folder: &Path) -> bool {
     factory.ancestors().take(2).any(|dir| super::is_there(&dir.join(super::STOP)))
         || super::stop::now_files(factory, folder).iter().any(|p| super::is_there(p))
+}
+
+/// Bind the exact program, arguments, working folder, target variables and
+/// prompt to the spend. The writer sets the version when saving run.json.
+pub(super) fn order(spec: &RunSpec, prompt: &[u8]) -> Result<[u8; 32], String> {
+    let bytes = serde_json::to_vec(&RunSpec { v: spawn::VERSION, ..spec.clone() }).map_err(|e| e.to_string())?;
+    Ok(Sha256::new().chain_update(bytes).chain_update(prompt).finalize().into())
 }
 
 /// The runner needs the current decision, never the fallback copy. A question
@@ -95,7 +103,12 @@ pub(super) fn permitted(dir: &Path, spec: &RunSpec) -> Result<(), String> {
     let (starts, older) = Store::<Starts>::open(factory.join("starts.json"));
     if let Some(why) = older { return Err(why); }
     let whose = Whose { role: spec.role, item: spec.item.clone(), stage: spec.stage.clone(), spends: spec.spends.clone() };
-    let back = starts.get()?.back(&spec.id, &whose).ok_or("no saved spend for this run")?;
+    let starts = starts.get()?;
+    let back = starts.back(&spec.id, &whose).ok_or("no saved spend for this run")?;
+    let prompt = std::fs::read(dir.join(spawn::PROMPT)).map_err(|e| e.to_string())?;
+    if starts.order(&spec.spends) != Some(order(spec, &prompt)?) {
+        return Err("the worker order does not match the saved spend".into());
+    }
     if back.run.on != run.on || back.run.yes != run.yes || back.run.standing != run.standing || back.item.tries != item.tries || back.item.hint != item.hint {
         return Err("the saved spend is for another try".into());
     }

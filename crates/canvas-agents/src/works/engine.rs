@@ -66,8 +66,8 @@ pub enum NotMade {
 
 /// What the engine does in the world. `dir` is the folder of a run.
 pub trait Hands {
-    /// Makes the folder of the run `id` of `state`.
-    fn prepare(&self, dir: &Path, id: &str, state: &KeeperState, facts: &Facts) -> Result<(), NotMade>;
+    /// Makes the folder and returns the fingerprint of the approved order for an outside action.
+    fn prepare(&self, dir: &Path, id: &str, state: &KeeperState, facts: &Facts) -> Result<Option<[u8; 32]>, NotMade>;
     fn start(&self, dir: &Path) -> io::Result<()>;
     /// How an active run is. A result can wait for more than the run itself.
     fn look(&self, dir: &Path) -> RunFact;
@@ -182,6 +182,8 @@ struct Spent {
     at_ms: u64,
     /// The run and its step when it started, for a state that lost them.
     back: Option<Back>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    order: Option<[u8; 32]>,
 }
 
 /// What a saved state can still use of the list: its runs, and `<step>|<key of
@@ -235,7 +237,7 @@ impl Starts {
     /// Uses it up for `run`; `Err`: another run did.
     fn spend(&mut self, what: &str, run: &str, item: &str, now_ms: u64, back: Option<Back>) -> Result<(), String> {
         self.seq += u64::from(!self.spent.contains_key(what));
-        let spent = self.spent.entry(what.to_owned()).or_insert_with(|| Spent { run: run.to_owned(), item: item.to_owned(), at_ms: now_ms, back });
+        let spent = self.spent.entry(what.to_owned()).or_insert_with(|| Spent { run: run.to_owned(), item: item.to_owned(), at_ms: now_ms, back, order: None });
         if spent.run == run { Ok(()) } else { Err(format!("The run {run} does not start: the run {} already used the yes that it has.", spent.run)) }
     }
 
@@ -246,6 +248,10 @@ impl Starts {
         let back = spent.back.as_ref()?;
         let same = !what.is_empty() && *what == back.run.spends && *what == whose.spends && whose.role == Role::Maker && back.run.role == Role::Maker && whose.item.as_ref() == Some(&spent.item) && back.run.item == whose.item && back.run.stage == whose.stage;
         same.then(|| back.clone())
+    }
+
+    pub(super) fn order(&self, key: &str) -> Option<[u8; 32]> {
+        self.spent.get(key)?.order
     }
 
     /// Forgets what no saved state can use any more.
@@ -852,7 +858,7 @@ impl<H: Hands> Factory<H> {
     }
 
     /// Counts a start that comes now.
-    fn count(&self, id: &str, facts: &Facts, clock: &Clock) -> Result<(), String> {
+    fn count(&self, id: &str, facts: &Facts, clock: &Clock, order: Option<[u8; 32]>) -> Result<(), String> {
         let run = self.state.runs.get(id).ok_or("the state does not know the run")?;
         let (of, agent) = (counted(run), !run.program.is_empty());
         let mut starts = self.hands.starts()?;
@@ -860,6 +866,11 @@ impl<H: Hands> Factory<H> {
         if may.is_ok() && !run.spends.is_empty() {
             let item = run.item.as_ref().and_then(|item| self.state.items.get(item));
             may = starts.spend(&run.spends, id, run.item.as_deref().unwrap_or_default(), clock.wall_ms, item.map(|item| Back { run: run.clone(), item: item.clone() }));
+            if may.is_ok() && let Some(spent) = starts.spent.get_mut(&run.spends) {
+                // A retry can prepare a new conversation. Only the order
+                // published before this launch may win the same run's claim.
+                spent.order = order;
+            }
         }
         // Only what neither copy of the state on the disk can use any more, as
         // they are now: a copy that somebody deleted changed which ones they are.
@@ -1016,10 +1027,10 @@ impl<H: Hands> Factory<H> {
                         continue;
                     }
                     match self.hands.prepare(&dir, &id, &self.state, facts) {
-                        Ok(()) => {
+                        Ok(order) => {
                             fault::at("folder-made");
                             // On the disk before the start.
-                            if let Err(why) = self.count(&id, facts, clock) {
+                            if let Err(why) = self.count(&id, facts, clock, order) {
                                 trouble.push(why);
                                 self.waiting.insert(id);
                             } else {
@@ -1205,7 +1216,7 @@ mod tests {
     }
 
     impl Hands for &World {
-        fn prepare(&self, dir: &Path, _: &str, _: &KeeperState, _: &Facts) -> Result<(), NotMade> {
+        fn prepare(&self, dir: &Path, _: &str, _: &KeeperState, _: &Facts) -> Result<Option<[u8; 32]>, NotMade> {
             if self.no_program.get() {
                 return Err(NotMade::Never("The program claude was not found.".into()));
             }
@@ -1214,7 +1225,7 @@ mod tests {
                 return Err(if self.not_yet.get().is_multiple_of(2) { NotMade::Soon } else { NotMade::Later("the file changes".into()) });
             }
             self.runs.borrow_mut().entry(id(dir)).or_insert(RunFact::Unclaimed);
-            Ok(())
+            Ok(None)
         }
         fn start(&self, dir: &Path) -> io::Result<()> {
             self.log.borrow_mut().push(format!("start {}", id(dir)));
@@ -1791,7 +1802,10 @@ mod tests {
         save(&state);
         let mut missed = Vec::new();
         if last::permitted(&dir, &spec).is_ok() { missed.push("missing spend"); }
-        starts.change(None, |s| *s = world.starts.borrow().clone()).unwrap();
+        starts.change(None, |s| {
+            *s = world.starts.borrow().clone();
+            s.spent.get_mut(&spec.spends).unwrap().order = Some(last::order(&spec, b"").unwrap());
+        }).unwrap();
         last::permitted(&dir, &spec).unwrap();
         // A delayed order can carry variables from another target even
         // when the task file and saved decision agree with each other.
@@ -2025,14 +2039,14 @@ mod tests {
         world.before.replace(Some(old));
         world.starts.borrow_mut().spend("A|k@1|0", "r50", "A", 0, None).unwrap();
         t.factory.state.runs.insert("r60".into(), RunRec { item: Some("A".into()), spends: "A|z@1|0".into(), ..RunRec::default() });
-        t.factory.count("r60", &t.facts, &t.clock).unwrap();
+        t.factory.count("r60", &t.facts, &t.clock, None).unwrap();
         assert!(world.starts.borrow().spent.contains_key("A|k@1|0"));
         // And nothing at all without both.
         world.before.replace(None);
-        t.factory.count("r60", &t.facts, &t.clock).unwrap();
+        t.factory.count("r60", &t.facts, &t.clock, None).unwrap();
         assert!(world.starts.borrow().spent.contains_key("A|k@1|0"));
         world.before.replace(Some(KeeperState::default()));
-        t.factory.count("r60", &t.facts, &t.clock).unwrap();
+        t.factory.count("r60", &t.facts, &t.clock, None).unwrap();
         assert!(!world.starts.borrow().spent.contains_key("A|k@1|0"));
     }
 
