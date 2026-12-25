@@ -1060,6 +1060,18 @@ fn apply_once_runs_one_time() {
 }
 
 #[test]
+fn a_once_only_batch_preserves_operation_order_revisions_and_events() {
+    let mut single = book();
+    let mut batch = single.clone();
+    let ops = vec![TodoOp::Add(Box::new(new("Decomps", "One"))), TodoOp::Note { id: "DEC-001".into(), text: "ready".into() }];
+    let expected: Vec<_> = ops.iter().cloned().flat_map(|op| single.apply(op, &you(), &ctx()).unwrap().events).collect();
+    single.apply_once("k", vec![], &you(), &ctx()).unwrap();
+    assert_eq!(batch.apply_once("k", ops.clone(), &you(), &ctx()).unwrap(), expected);
+    assert_eq!(batch.apply_once("k", ops, &you(), &ctx()), Ok(vec![]));
+    assert_eq!(batch, single);
+}
+
+#[test]
 fn apply_once_is_all_or_nothing() {
     let mut book = book();
     let before = book.clone();
