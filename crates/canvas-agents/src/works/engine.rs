@@ -477,20 +477,15 @@ impl<H: Hands> Factory<H> {
                 return self.report(vec![format!("Nothing is decided: {why}")]);
             }
         };
-        facts.runs = match self.runs(clock) {
-            Ok(runs) => runs,
+        if let Err(e) = self.scan(clock) {
             // The number of a new run could be one that is there.
-            Err(e) if !self.repaired => {
+            if !self.repaired {
                 self.end_when_stopped();
                 return self.report(vec![format!("The runs cannot be listed, and nothing starts: {e}")]);
             }
-            Err(e) => {
-                self.trouble.push(format!("The runs cannot be listed: {e}"));
-                let mut runs = self.others.clone();
-                runs.extend(self.look());
-                runs
-            }
-        };
+            self.trouble.push(format!("The runs cannot be listed: {e}"));
+        }
+        self.run_facts(&mut facts);
         if facts.runs.iter().any(|(id, fact)| matches!(fact, RunFact::Result(..)) && self.state.runs.get(id).is_some_and(RunRec::active)) {
             fault::at("result-seen");
         }
@@ -582,7 +577,7 @@ impl<H: Hands> Factory<H> {
         let mut trouble = self.play(actions, &facts, clock);
         // The factory works on without its record.
         trouble.extend(recorded.err());
-        // Decisions and recovery above see every folder. Only keep the runs
+        // Recovery above sees every folder. Only keep the runs
         // still in the state and possible strays for the page and handover.
         facts.runs.retain(|id, fact| open(fact) || self.state.runs.contains_key(id));
         self.facts = Some(Arc::new(facts));
@@ -661,9 +656,8 @@ impl<H: Hands> Factory<H> {
         Tick { health, lost: self.lost }
     }
 
-    /// The fact of each run that the state has as active, and of the folders
-    /// that it does not know.
-    fn runs(&mut self, clock: &Clock) -> io::Result<BTreeMap<String, RunFact>> {
+    /// Look for folders that the state does not know.
+    fn scan(&mut self, clock: &Clock) -> io::Result<()> {
         if self.others_mono_ms.is_none_or(|at| clock.mono_ms.saturating_sub(at) >= OTHERS_MS) {
             let mut others = BTreeMap::new();
             for dir in self.hands.all()? {
@@ -682,9 +676,24 @@ impl<H: Hands> Factory<H> {
             }
             (self.others, self.others_mono_ms) = (others, Some(clock.mono_ms));
         }
-        let mut runs = self.others.clone();
-        runs.extend(self.look());
-        Ok(runs)
+        Ok(())
+    }
+
+    /// A month's finished folders used to be copied into every tick and
+    /// again into the recorder. Keep their numbers reserved via last_run.
+    /// Recovery, live runs and references from the state still need the facts.
+    fn run_facts(&self, facts: &mut Facts) {
+        let mut runs = self.look();
+        let named: BTreeSet<&String> = self.state.items.values().flat_map(|item| {
+            item.ran.iter().chain(item.logged.iter().map(|(_, id, _)| id)).chain(item.yes_by.iter().map(|(_, id, _)| id))
+        }).collect();
+        for (id, fact) in &self.others {
+            facts.last_run = facts.last_run.max(run_number(id));
+            if (!self.repaired || open(fact) || self.state.runs.contains_key(id) || named.contains(id)) && !runs.contains_key(id) {
+                runs.insert(id.clone(), fact.clone());
+            }
+        }
+        facts.runs = runs;
     }
 
     /// The runs of steps that the state lost: at the start all that began after
@@ -1053,7 +1062,7 @@ fn open(fact: &RunFact) -> bool {
 }
 
 /// The fact of a run that is over, without its report. There is one for each run
-/// folder, thousands after a month, and each tick copies all of them.
+/// folder, thousands after a month.
 fn short(fact: RunFact) -> RunFact {
     match fact {
         RunFact::Result(outcome, ..) => RunFact::Result(outcome, None, Vec::new()),
@@ -1681,9 +1690,18 @@ mod tests {
         t.tick();
         let over = |runs: &BTreeMap<String, RunFact>| runs.values().filter(|fact| **fact == RunFact::Result(Outcome::Good, None, Vec::new())).count();
         assert!(over(&t.factory.others) >= 19, "{:?}", t.factory.others);
-        // The decision still needs all the folder numbers, but the page must
-        // not keep a second copy of a month's results after the decision.
-        assert!(over(&t.factory.runs(&t.clock).unwrap()) >= 19);
+        // A recovery still needs the individual folder facts. Normal ticks
+        // only need the largest number and anything still referenced.
+        let mut facts = Facts::default();
+        t.factory.repaired = false;
+        t.factory.run_facts(&mut facts);
+        assert!(over(&facts.runs) >= 19);
+        t.factory.repaired = true;
+        t.factory.state.items.get_mut("A").unwrap().logged = Some(("s1".into(), "r7".into(), "use".into()));
+        t.factory.run_facts(&mut facts);
+        assert_eq!(facts.last_run, 20);
+        assert!(facts.runs.contains_key("r7") && !facts.runs.contains_key("r20"));
+        assert_eq!(over(&facts.runs), 1);
         let shown = &t.factory.facts.as_ref().unwrap().runs;
         assert!(shown.iter().all(|(id, fact)| t.factory.state.runs.contains_key(id) || open(fact)));
         assert!(!shown.contains_key("r20"));
