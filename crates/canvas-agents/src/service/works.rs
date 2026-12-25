@@ -83,8 +83,23 @@ pub(super) fn run(shared: Arc<Shared>) {
     let (mut next, mut looked) = (Instant::now(), Instant::now());
     let mut back = canvas_sys::memory::GiveBack::default();
     let mut took = Vec::new();
+    let mut working = false;
     loop {
-        publish(&shared, &host);
+        let active = publish(&shared, &host);
+        // The old page, reports and batch edits are free only after publication.
+        // Reclaim them when the last worker finishes, even if a trim while
+        // busy just established a high baseline. Quiet ticks do no extra work.
+        let settled = working && !active;
+        working = active;
+        if settled || looked.elapsed() >= canvas_common::clock::wait(Duration::from_secs(60)) {
+            looked = Instant::now();
+            if let Some(time) = back.after_work(settled, 8 << 20) {
+                canvas_common::clock::note("trim", || {
+                    took.push(time.as_micros().to_string());
+                    took.join(" ")
+                });
+            }
+        }
         // Without a factory the thread sleeps.
         let job = if host.any() { jobs.recv_deadline(next) } else { jobs.recv().map_err(|_| RecvTimeoutError::Disconnected) };
         let done = catch_unwind(AssertUnwindSafe(|| match job {
@@ -96,16 +111,6 @@ pub(super) fn run(shared: Arc<Shared>) {
             Err(_) => {
                 host.tick();
                 next = Instant::now() + canvas_common::clock::wait(TICK);
-                // Each look reads the book and makes a page: large pieces, soon free again.
-                if looked.elapsed() >= canvas_common::clock::wait(Duration::from_secs(60)) {
-                    looked = Instant::now();
-                    if let Some(time) = back.over(8 << 20) {
-                        canvas_common::clock::note("trim", || {
-                            took.push(time.as_micros().to_string());
-                            took.join(" ")
-                        });
-                    }
-                }
                 canvas_common::clock::note("heap", || canvas_sys::memory::heap().map_or_else(String::new, |(held, kept)| format!("{held} {kept}\n")));
                 None
             }
@@ -124,13 +129,14 @@ pub(super) fn run(shared: Arc<Shared>) {
 }
 
 /// What the page reads, after each tick and each job.
-fn publish(shared: &Shared, host: &Host) {
+fn publish(shared: &Shared, host: &Host) -> bool {
     let new = Arc::new(host.all());
     let old = std::mem::replace(&mut *lock(&shared.works.now), new.clone());
     if !new.same(&old) {
         shared.works.version.fetch_add(1, Ordering::Relaxed);
         works_page::wake(shared);
     }
+    new.list.iter().filter_map(|view| view.keeper.as_ref()).any(|state| state.runs.values().any(|run| run.active()))
 }
 
 fn handle(shared: &Shared, host: &mut Host, job: Job) {

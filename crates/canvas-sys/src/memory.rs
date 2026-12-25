@@ -92,6 +92,13 @@ pub struct GiveBack {
 }
 
 impl GiveBack {
+    /// The last job has released its buffers. A trim while they were in use
+    /// could not return them, even if the heap has not grown since then.
+    pub fn after_work(&mut self, settled: bool, more: u64) -> Option<std::time::Duration> {
+        if settled { self.after = 0; }
+        self.over(more)
+    }
+
     #[cfg(any(windows, all(target_os = "linux", target_env = "gnu")))]
     fn due(&mut self, current: u64, more: u64) -> bool {
         // A trim during a large allocation must not set a permanent high
@@ -267,6 +274,17 @@ mod tests {
         assert!(!back.due(60, 8));
         assert!(!back.due(68, 8));
         assert!(back.due(69, 8));
+    }
+
+    #[test]
+    #[cfg(any(windows, all(target_os = "linux", target_env = "gnu")))]
+    fn finishing_a_batch_releases_pages_even_after_a_busy_trim() {
+        let mut back = super::GiveBack::default();
+        assert!(back.over(0).is_some());
+        assert!(back.after_work(false, 1 << 40).is_none());
+        back.after = u64::MAX;
+        assert!(back.after_work(true, 0).is_some());
+        assert!(back.after_work(false, 1 << 40).is_none());
     }
 
     #[test]
