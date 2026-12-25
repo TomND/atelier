@@ -1793,6 +1793,14 @@ mod tests {
         if last::permitted(&dir, &spec).is_ok() { missed.push("missing spend"); }
         starts.change(None, |s| *s = world.starts.borrow().clone()).unwrap();
         last::permitted(&dir, &spec).unwrap();
+        // A delayed order can carry variables from another target even
+        // when the task file and saved decision agree with each other.
+        let mut wrong_target = spec.clone();
+        wrong_target.env.extend(canvas_common::env::both(canvas_model::works::ENV_TARGET_HEAD, "other"));
+        if last::permitted(&dir, &wrong_target).is_ok() { missed.push("different target sent to worker"); }
+        let mut wrong_directory = spec.clone();
+        wrong_directory.cwd = temp.join("elsewhere").display().to_string();
+        if last::permitted(&dir, &wrong_directory).is_ok() { missed.push("different working folder"); }
         // Seed 1146: another device reopens an older question for this
         // same step after preparation. The latest question still says yes.
         let asks = Store::<Asks>::open(temp.join("asks.json")).0;
