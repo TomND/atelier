@@ -76,17 +76,24 @@ mod tests {
         shell.iter().map(|w| (*w).to_owned()).chain([line.to_owned()]).collect()
     }
 
+    fn mark(path: &Path) -> Vec<String> {
+        // Rust escapes quotes inside a Windows argument for a C runtime,
+        // not for cmd /c. Use the same redirection as LINES below: otherwise
+        // command one fails before it creates STOP (51693779435).
+        if cfg!(windows) { shell(&format!("echo ran> {}", path.display())) } else { shell(&format!("echo ran > \"{}\"", path.display())) }
+    }
+
     #[test]
     fn each_command_rechecks_the_stop_left_by_the_previous_one() {
         let temp = super::super::testing::Temp::new("commands-stop");
         let dir = temp.join("runs").join("r1");
-        let commands = ["STOP", "second"].map(|name| shell(&format!("echo ran > \"{}\"", dir.join(name).display()))).to_vec();
+        let commands = ["STOP", "second"].map(|name| mark(&dir.join(name))).to_vec();
         let spec = RunSpec { id: "r1".into(), commands, ..Default::default() };
         spawn::prepare(&dir, &spec, "").unwrap();
         let pid = std::process::id();
         let own = spawn::Claim { v: spawn::VERSION, pid, identity: canvas_sys::process::identity(pid).unwrap(), ..Default::default() };
         assert!(spawn::claim(&dir, &own).unwrap() && spawn::record(&dir, &own).unwrap());
-        assert!(run(&dir).is_err());
+        assert_eq!(run(&dir).unwrap_err(), "the factory stopped");
         assert!(dir.join("STOP").exists() && !dir.join("second").exists());
     }
 
@@ -94,12 +101,12 @@ mod tests {
     fn a_saved_command_list_without_a_live_claim_is_not_a_start_permission() {
         let temp = super::super::testing::Temp::new("commands-no-claim");
         let dir = temp.join("runs").join("r1");
-        let mark = temp.join("started.txt");
-        let commands = vec![shell(&format!("echo ran > \"{}\"", mark.display()))];
+        let marker = temp.join("started.txt");
+        let commands = vec![mark(&marker)];
         let spec = RunSpec { id: "r1".into(), item: Some("A".into()), stage: "publish".into(), commands, ..RunSpec::default() };
         spawn::prepare(&dir, &spec, "").unwrap();
         let result = run(&dir);
-        assert!(!mark.exists(), "ran the command without its runner: {result:?}");
+        assert!(!marker.exists(), "ran the command without its runner: {result:?}");
         assert!(result.is_err());
     }
 
