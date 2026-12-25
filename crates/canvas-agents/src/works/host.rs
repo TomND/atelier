@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use canvas_model::rights::{self, Right};
 use canvas_model::todos::{self, Actor};
 use canvas_model::works::keeper::Clock;
 use canvas_model::works::keeper::queue::{self, WorkItem};
@@ -60,14 +61,11 @@ const ONLY_WINDOW: &str = "only a person can do this, in a window of Atelier tha
 /// Whether `op` may come from there: what gives power, and what a person
 /// decides, only from a window. Less work is always allowed.
 pub fn allowed(op: &Op, via: &Via) -> Result<(), String> {
-    match (via, op) {
-        (Via::Window, _) => Ok(()),
-        (_, Op::Control { act: ControlAct::Pause | ControlAct::StopNow, .. }) => Ok(()),
-        (_, Op::Tell { .. }) => Ok(()),
-        // The core allows an agent only its own step.
-        (_, Op::Queue { act: QueueAct::Hold { .. }, .. } | Op::QueueMany { act: QueueAct::Hold { .. }, .. }) => Ok(()),
-        (Via::Network, _) => Err(WHERE.into()),
-        (_, Op::Control { act: ControlAct::Resume, .. }) => Err(format!("{ONLY_WINDOW}. The approved file can also let your account in a chat do it (`may: [resume]`)")),
+    match (rights::factory(op), via) {
+        (Right::Person, Via::Window) | (Right::Reduce | Right::Proposal, _) => Ok(()),
+        (Right::Refused, _) => Err("this version does not know that operation".into()),
+        (_, Via::Network) => Err(WHERE.into()),
+        _ if matches!(op, Op::Control { act: ControlAct::Resume, .. }) => Err(format!("{ONLY_WINDOW}. The approved file can also let your account in a chat do it (`may: [resume]`)")),
         _ => Err(ONLY_WINDOW.into()),
     }
 }
@@ -339,6 +337,11 @@ impl Host {
         if request.is_empty() {
             return no("the request has no id");
         }
+        // A saved reply belongs to an authorized retry. Refusals do not
+        // consume the person's request id or displace a previous answer.
+        if let Err(why) = allowed(op, via) {
+            return no(why);
+        }
         match self.answers.get() {
             Ok(known) => {
                 if let Some((_, reply)) = known.iter().find(|(id, _)| id == request) {
@@ -347,7 +350,7 @@ impl Host {
             }
             Err(why) => self.service.log(&format!("the answers to requests: {why}")),
         }
-        let reply = Reply::from(allowed(op, via).and_then(|()| self.done(request, op, via, by, canvas)));
+        let reply = Reply::from(self.done(request, op, via, by, canvas));
         let kept = self.answers.change(None, |known| {
             known.push((request.to_owned(), reply.clone()));
             let over = known.len().saturating_sub(MAX_ANSWERS);
@@ -580,18 +583,27 @@ impl Host {
 
     /// A command or a session (`works.<verb>`). `group`: of the session.
     pub fn request(&mut self, verb: &str, data: &Value, via: &Via, by: &Actor, canvas: &str, group: &str) -> Reply {
-        if matches!(verb, "status" | "metrics") {
-            return self.status(data, verb == "metrics");
+        let right = rights::command("works", verb);
+        let text = |field: &str| data[field].as_str().unwrap_or_default().trim().to_owned();
+        let chat = !text("account").is_empty() || !text("source").is_empty();
+        if chat && !matches!(verb, "pause" | "resume") {
+            return no("an account of a chat can only pause and resume; its requests come with `atelier intake add`");
+        }
+        match right {
+            Right::Command => return self.status(data, verb == "metrics"),
+            Right::Export if !matches!(via, Via::Terminal | Via::Window) => return no("only a person can hand a factory over"),
+            Right::Export | Right::Proposal | Right::Reduce | Right::ChatControl => {}
+            _ if verb == "import" => return no("only a person can take a factory over, in a window of Atelier: open its Factory page (Ctrl+4)"),
+            _ => return no(format!("this version does not know works.{verb}")),
         }
         let key = match self.named(data, canvas, group) {
             Ok(key) => key,
             Err(why) => return no(why),
         };
-        if matches!(verb, "export" | "import") {
-            return self.hand(verb, &key, data, via);
+        if right == Right::Export {
+            return self.hand(&key, data);
         }
-        let text = |field: &str| data[field].as_str().unwrap_or_default().trim().to_owned();
-        if !text("account").is_empty() || !text("source").is_empty() {
+        if chat {
             let may = match verb {
                 "pause" => (May::Pause, ControlAct::Pause),
                 "resume" => (May::Resume, ControlAct::Resume),
@@ -648,21 +660,16 @@ impl Host {
 
     /// The handover to another engine (`works.export`): this one stops, so a
     /// command may do it. One from another engine is [`Op::TakeOver`].
-    fn hand(&mut self, verb: &str, key: &str, data: &Value, via: &Via) -> Reply {
+    fn hand(&mut self, key: &str, data: &Value) -> Reply {
         let (clock, folder) = (self.clock(), dir(&self.home, key));
         let mut done = || -> Result<Reply, String> {
-            if !matches!(via, Via::Terminal | Via::Window) {
-                return Err("only a person can hand a factory over".into());
-            }
-            if verb == "import" {
-                return Err("only a person can take a factory over, in a window of Atelier: open its Factory page (Ctrl+4)".into());
-            }
+            let clean = super::secrets::redactor(&self.home)?;
             let open = self.runs(key)?;
             if !open.unread.is_empty() {
                 return Err(open.unread.clone());
             }
             let to = data["to"].as_str().map(str::trim).filter(|to| !to.is_empty()).unwrap_or("another engine");
-            let given = open.factory.hand_over(to, &clock)?;
+            let given = open.factory.hand_over(to, &clock, &clean)?;
             // The other engine starts its own. It can be asked again.
             keepalive::end_all(&folder, HELPERS_END)?;
             Ok(Reply { ok: true, message: "This engine starts nothing any more. Disconnect the factory here, so that the other engine can take it.".into(), data: Some(json!(given)) })
@@ -674,6 +681,10 @@ impl Host {
 
     /// `atelier ask` ([`canvas_model::works::ASK_REQUEST`]): also for a group without a factory.
     pub fn ask(&mut self, data: &Value, by: &Actor, canvas: &str, group: &str) -> Reply {
+        let verb = data["op"].as_str().unwrap_or_default();
+        if rights::command("ask", verb) != Right::Command {
+            return no(format!("this version does not know the ask operation {verb:?}"));
+        }
         // A run of a factory is no session of the canvas: it names its factory.
         let of = self.named(data, canvas, group).ok().filter(|_| data["factory"].is_string()).and_then(|key| self.factories.get(&key)).map(|(reg, _)| (reg.canvas.clone(), reg.group.clone()));
         let (canvas, group) = of.as_ref().map_or((canvas, group), |(canvas, group)| (canvas.as_str(), group.as_str()));
@@ -692,7 +703,7 @@ impl Host {
         let path = dir(&self.home, &key).join("asks.json");
         let store = || Store::<Asks>::open(path.clone()).0;
         let list = || world.map_or_else(|| store().get().map(|asks| asks.list), World::asks);
-        match data["op"].as_str().unwrap_or_default() {
+        match verb {
             "new" => {
                 let made = serde_json::from_value::<NewAsk>(data["ask"].clone()).map_err(|e| format!("the ask is not clear: {e}")).and_then(|new| match world {
                     Some(world) => world.ask(new, by, &clock),
@@ -1609,6 +1620,43 @@ mod tests {
         assert_eq!(view(&host).state, RunState::Failed, "the other program has it still");
         drop(taken);
         assert!(view(&host).keeper.is_none());
+    }
+
+    #[test]
+    fn ask_commands_check_limits_before_saving_and_never_answer() {
+        use canvas_model::works::{AskKind, MAX_ASK_TITLE, MAX_ASK_REASON, MAX_ASK_CHOICES};
+        let desks = desks("host-ask-limits");
+        let mut host = host(&desks);
+        let mut send = |data| host.ask(&data, &Actor::agent("r1", ""), "c1", "g1");
+        let ask = NewAsk { kind: AskKind::Decide, title: "é".repeat(MAX_ASK_TITLE), reason: "a".repeat(MAX_ASK_REASON), choices: (0..MAX_ASK_CHOICES).map(|n| n.to_string()).collect(), ..Default::default() };
+        let made = send(json!({"op":"new", "ask":ask}));
+        assert!(made.ok, "{made:?}");
+        for field in ["title", "reason", "choices"] {
+            let mut over = ask.clone();
+            match field {
+                "title" => over.title.push('é'),
+                "reason" => over.reason.push('a'),
+                _ => over.choices.push("more".into()),
+            }
+            assert!(!send(json!({"op":"new", "ask":over})).ok, "{field}");
+        }
+        assert!(!send(json!({"op":"answer", "id":made.data.unwrap()["id"], "choice":0})).ok);
+        let open = send(json!({"op":"list"})).data.unwrap();
+        assert_eq!(open.as_array().unwrap().len(), 1);
+        assert!(open[0]["answer"].is_null());
+    }
+
+    #[test]
+    fn a_private_handover_is_refused_before_the_engine_gives_up_ownership() {
+        let desks = desks("host-private-export");
+        let mut host = host(&desks);
+        let marker = format!("ghp_{}", "1234".repeat(8));
+        std::fs::write(desks.temp.join("g1").join(".canvas").join(FILE), format!("name: Paint {marker}\n")).unwrap();
+        connect(&mut host, &desks, "g1");
+        host.tick();
+        let reply = host.request("export", &json!({}), &Via::Terminal, &Actor::bot("command"), "c1", "g1");
+        assert!(!reply.ok && reply.message.contains("secret") && !json!(reply).to_string().contains(&marker));
+        assert!(!matches!(host.views()[0].keeper.as_ref().unwrap().engine, Course::HandedOver { .. }));
     }
 
     #[test]

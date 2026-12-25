@@ -88,13 +88,17 @@ fn own_agent<'a>(routing: &'a Routing, event: &Event) -> Option<&'a PassiveSpec>
 /// to another person, or takes it back; the agent's records are for the agent
 /// itself (and a window). A review can be handed off by every program.
 pub(super) fn gate(routing: &Routing, event: &Event) -> Result<(), String> {
-    match event.data["op"].as_str().unwrap_or_default() {
-        "approve" | "dismiss-message" if !event.by_person => Err(format!("only you decide about a message to another person: {WINDOW}")),
-        op @ ("draft" | "sent" | "needs-you" | "failed" | "checked" | "request" | "assign" | "unwatch" | "check-now") if !event.by_person && own_agent(routing, event).is_none() => {
-            Err(format!("only the review follow-up agent does {op:?}, in its own session: {WINDOW}"))
-        }
-        "done" | "dismiss" if nobody(event) => Err(format!("a command without a session can be any program: {WINDOW}")),
-        _ => Ok(()),
+    use canvas_model::rights::{Right, command};
+    let op = event.data["op"].as_str().unwrap_or_default();
+    match command("reviews", op) {
+        Right::Command => Ok(()),
+        Right::Person if event.by_person => Ok(()),
+        Right::Person => Err(format!("only you decide about a message to another person: {WINDOW}")),
+        Right::ReviewAgent if event.by_person || own_agent(routing, event).is_some() => Ok(()),
+        Right::ReviewAgent => Err(format!("only the review follow-up agent does {op:?}, in its own session: {WINDOW}")),
+        Right::Session if !nobody(event) => Ok(()),
+        Right::Session => Err(format!("a command without a session can be any program: {WINDOW}")),
+        _ => Err("unknown review operation".into()),
     }
 }
 
@@ -134,7 +138,7 @@ pub(super) fn request(shared: &Shared, routing: &Routing, state: &mut BusState, 
     let mut notes = Vec::new();
     let op = event.data["op"].as_str().unwrap_or_default().to_owned();
     let answer = handle(shared, routing, state, event, now, &mut out, &mut notes).unwrap_or_else(|why| Answer { ok: false, message: why, state: String::new(), data: None });
-    log(&shared.instance, &format!("review {op} from {}: {}{}", who(routing, event), if answer.ok { "" } else { "refused: " }, answer.message));
+    super::works::log_action(shared, &format!("review {op} from {}: {}", who(routing, event), if answer.ok { "done" } else { "refused" }));
     write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &answer);
     for note in notes {
         report(shared, routing, note, now);
@@ -554,6 +558,7 @@ mod tests {
             ..Default::default()
         };
         let may = |source: &str, op: &str, by_person: bool| gate(&routing, &Event { kind: REQUEST.into(), source: source.into(), data: serde_json::json!({ "op": op }), by_person, ..Default::default() });
+        assert!(may("", "unknown", true).is_err());
         let every = ["approve", "dismiss-message", "draft", "sent", "needs-you", "failed", "checked", "request", "assign", "unwatch", "check-now", "done", "dismiss", "handoff"];
         for op in every {
             assert!(may("", op, true).is_ok(), "a window: {op}");

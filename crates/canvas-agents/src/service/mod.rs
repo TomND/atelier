@@ -1043,8 +1043,9 @@ impl HostApp for Agents {
             ClientMsg::Bus { json } => {
                 // Inbox requests travel as bus requests (older services ignore them);
                 // todo operations are applied at once, as you.
-                let handled = serde_json::from_str::<serde_json::Value>(&json).is_ok_and(|value| inbox::action(self, &value) || todos::action(self, client, &value) || sources::action(self, client, &value) || restore::action(self, &value) || works_input::action(self, client, &value));
-                if !handled {
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else { return Ok(()) };
+                let right = canvas_model::rights::bus(value["action"].as_str().unwrap_or_default(), value["op"].as_str().unwrap_or_default());
+                if right == canvas_model::rights::Right::Client && !(inbox::action(self, &value) || todos::action(self, client, &value) || sources::action(self, client, &value) || restore::action(self, &value) || works_input::action(self, client, &value)) {
                     passive::action(self, client, &json, &self.bus_tx);
                 }
             }
@@ -1059,12 +1060,17 @@ impl HostApp for Agents {
             ClientMsg::Rpc { id, json } => {
                 // Read once here: the worker gets the request (or why it is not one).
                 let request = serde_json::from_str::<canvas_model::rpc::Request>(&json).map_err(|e| e.to_string());
-                if let Ok(request) = &request
-                    && request.is_remote_admin()
-                {
-                    let response = self.remote_admin(client, request.clone());
-                    client.send(rpc_reply(id, serde_json::to_string(&response).unwrap_or_default()));
-                    return Ok(());
+                if let Ok(request) = &request {
+                    use canvas_model::rights::{Right, rpc};
+                    let response = match rpc(request) {
+                        Right::LocalPipe => Some(self.remote_admin(client, request.clone())),
+                        Right::Client => None,
+                        _ => Some(canvas_model::rpc::Response::Error("request refused".into())),
+                    };
+                    if let Some(response) = response {
+                        client.send(rpc_reply(id, serde_json::to_string(&response).unwrap_or_default()));
+                        return Ok(());
+                    }
                 }
                 if let Ok(request) = &request
                     && request.is_service_state()

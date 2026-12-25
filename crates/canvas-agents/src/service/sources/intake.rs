@@ -297,6 +297,6 @@ pub(in crate::service) fn request(shared: &Shared, routing: &Routing, event: &Ev
         Err(why) => (false, why),
     };
     // The words of a message never reach the log.
-    log(&shared.instance, &format!("intake: {}{}", if ok { "" } else { "refused: " }, contract::clean_line(&message, 200)));
+    log(&shared.instance, if ok { "intake: accepted" } else { "intake: refused" });
     write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &Answer { ok, message, state: if ok { "applied" } else { "refused" }.into(), data: None });
 }

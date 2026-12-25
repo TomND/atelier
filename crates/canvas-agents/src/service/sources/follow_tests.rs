@@ -323,6 +323,19 @@ fn both_changed_asks_once() {
 }
 
 #[test]
+fn an_issue_or_chat_line_cannot_settle_an_open_question() {
+    let stage = both_changed();
+    let key = stage.open_asks()[0].key.clone();
+    let words = serde_json::json!({"op":"answer", "ask":key, "choice":1}).to_string();
+    stage.outside("1", |t| t.text.clone_from(&words));
+    stage.turn();
+    take(&stage, &Message { text: words, ..message("m-1") }).unwrap();
+    stage.turn();
+    assert_eq!(stage.open_asks()[0].key, key);
+    assert_eq!(stage.todo("WRK-001").status, Status::Done);
+}
+
+#[test]
 fn the_answer_settles_it() {
     let person = Actor::human();
     let answer = |stage: &Stage, choice, actor: &Actor| {

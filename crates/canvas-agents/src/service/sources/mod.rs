@@ -1051,7 +1051,7 @@ fn answer_seen(hub: &Mutex<Hub>, home: &Path, world: &link::World, ask: &str, re
 /// [`answer_seen`] for the sources of `canvas`, which is the routed one.
 pub(super) fn answer_on_page(shared: &Shared, canvas: &str, ask: &str, rev: u64, choice: u8) -> Result<String, String> {
     let result = with_world(shared, canvas, now_ms(), |world| answer_seen(&shared.sources, &shared.instance.home, world, ask, rev, choice));
-    log(&shared.instance, &format!("sources: answer from the factory page: {}", match &result { Ok(m) | Err(m) => m }));
+    log(&shared.instance, if result.is_ok() { "sources: answer from the factory page accepted" } else { "sources: answer from the factory page refused" });
     super::passive::send_snapshot_now(shared, None);
     result
 }
@@ -1098,15 +1098,25 @@ pub(super) fn window_op(shared: &Shared, op: SourceOp) -> Result<String, String>
     })
 }
 
-/// What only a person does whom the service can be sure of: what gives power
-/// or a yes, and what makes a stranger's words the person's request or hides
-/// them. The rest stops something, looks again, or only asks the person.
-fn needs_person(op: &SourceOp) -> bool {
-    match op {
-        SourceOp::Connect { .. } | SourceOp::SetOwners { .. } | SourceOp::Answer { .. } | SourceOp::Use { .. } | SourceOp::TakeText { .. } | SourceOp::KeepText { .. } => true,
-        SourceOp::SetWriteBack { on, .. } | SourceOp::SetSort { on, .. } => *on,
-        SourceOp::Remove { .. } | SourceOp::CheckNow { .. } | SourceOp::ProposeComment { .. } | SourceOp::TestMessage { .. } => false,
+fn allowed(op: &SourceOp, who: &super::who::Who) -> Result<(), String> {
+    use canvas_model::rights::{Right, source};
+    match source(op) {
+        Right::Person if who.is_person() => Ok(()),
+        Right::Window if !who.is_agent() => Ok(()),
+        _ if who.is_agent() => Err("Only a person does this, in a window of Atelier. Nothing was changed.".into()),
+        _ => Err(crate::works::host::WHERE.into()),
     }
+}
+
+#[test]
+fn a_run_cannot_answer_or_edit_the_accounts_that_count() {
+    use super::who::Who;
+    let callers = [Who::Window(1), Who::Device("phone".into()), Who::Unknown, Who::Run("r1".into(), 2), Who::Session("s1".into(), 3)];
+    let rights = |op| callers.each_ref().map(|who| allowed(&op, who).is_ok());
+    for op in [SourceOp::Answer { ask: "a".into(), choice: 0 }, SourceOp::SetOwners { source: "chat".into(), seen: "v1".into(), owners: vec![] }, SourceOp::SetSort { source: "issues".into(), on: true }] {
+        assert_eq!(rights(op), [true, true, false, false, false]);
+    }
+    assert_eq!(rights(SourceOp::SetSort { source: "issues".into(), on: false }), [true, true, true, false, false]);
 }
 
 /// A window's source action (`{"action": "sources", "request": …, "op": …}`;
@@ -1118,16 +1128,14 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     }
     let who = super::who::of(shared, client);
     let result = match serde_json::from_value::<SourceOp>(value["op"].clone()) {
-        Ok(_) if who.is_agent() => Err("Only a person does this, in a window of Atelier. Nothing was changed.".into()),
-        Ok(op) if who == super::who::Who::Unknown && needs_person(&op) => Err(crate::works::host::WHERE.into()),
-        Ok(op) => window_op(shared, op),
+        Ok(op) => allowed(&op, &who).and_then(|()| window_op(shared, op)),
         Err(_) => Err("the service does not know this: restart it after updating Atelier".into()),
     };
     let (ok, message) = match result {
         Ok(message) => (true, message),
         Err(why) => (false, why),
     };
-    log(&shared.instance, &format!("sources: {} from a window through {}: {message}", value["op"]["op"].as_str().unwrap_or("?"), who.words()));
+    super::works::log_action(shared, &format!("sources: {} from a window through {}: {}", value["op"]["op"].as_str().unwrap_or("?"), who.words(), if ok { "done" } else { "refused" }));
     let answer = canvas_model::works::Msg::Answer { request: value["request"].as_str().unwrap_or_default().to_owned(), ok, message };
     client.send(ServiceMsg::Works { json: serde_json::to_string(&answer).unwrap_or_default() });
     super::passive::send_snapshot_now(shared, None);

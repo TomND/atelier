@@ -1539,6 +1539,11 @@ stop` it does not.
   | A window or the TUI on a paired computer | everything | `atelier remote pair`, then `atelier remote add` ([Remote mode](#remote-mode)) |
   | `atelier --tui` over SSH on the computer of the service | everything | SSH |
   | The iPhone app | accept and decline proposals and accept finished todos; it has no Factory page | `atelier remote pair --qr` |
+
+  See [service entry rights](docs/BACKEND.md#service-entry-rights) for the full list.
+  Atelier removes stored secrets and recognized tokens from factory briefs and answers.
+  If a submitted report or factory export contains one, remove it and try again.
+  A refused export leaves the factory with its current engine.
   | `--remote loopback` with the common token | look, tell, hold, pause and stop | nothing: Atelier cannot see which program asks, so the page says where to decide |
 - **`.canvas/factory.yaml`** in the group's folder describes a factory. It can
   start programs, so nothing in it runs until you approve its programs, folders

@@ -353,6 +353,7 @@ impl Store {
     /// calls it: no file can say that it is one. `Err`: not written, so try
     /// again; the same report a second time changes nothing.
     pub fn publish_own(&mut self, submission: &Submission, factory: &str, now: u64) -> Result<Ingested> {
+        check_private(&self.home, submission)?;
         submission.validate()?;
         let mut done = Ingested::default();
         let mut report = stored_report(submission, &Routing::default(), &Context::default(), now);
@@ -402,6 +403,13 @@ impl Store {
                 continue;
             }
             let submission = std::fs::read(&file).map_err(anyhow::Error::from).and_then(|bytes| serde_json::from_slice::<Submission>(&bytes).context("unreadable report file"));
+            if let Ok(s) = &submission
+                && let Err(error) = check_private(&self.home, s)
+            {
+                done.rejected.push(self.reject(&stem, "", &error.to_string(), now));
+                let _ = std::fs::remove_file(&file);
+                continue;
+            }
             let checked = submission.and_then(|s| {
                 s.validate()?;
                 anyhow::ensure!(s.id == stem, "the report file's name does not match its id");
@@ -944,9 +952,19 @@ fn why_filed(report: &Report) -> String {
     }
 }
 
+/// Do not rewrite links, markup or routing fields. Check before spooling and
+/// again when the service takes a file, including one from an older client.
+fn check_private(home: &Path, submission: &Submission) -> Result<()> {
+    let clean = crate::works::secrets::redactor(home).map_err(anyhow::Error::msg)?;
+    let value = serde_json::to_value(submission)?;
+    anyhow::ensure!(clean.texts(value.clone()) == value, "the report contains a secret or token: remove it before publishing");
+    Ok(())
+}
+
 /// Writes a checked submission into the spool (a temporary file renamed),
 /// where the service's inbox thread stores it; answers the spool file.
 pub fn spool(home: &Path, submission: &Submission) -> Result<PathBuf> {
+    check_private(home, submission)?;
     let spool = spool_dir(home);
     std::fs::create_dir_all(&spool).with_context(|| format!("cannot create {}", spool.display()))?;
     let file = spool.join(format!("{}.json", submission.id));
@@ -1295,6 +1313,23 @@ mod tests {
         let mut store = Store::open(&home, 4_000);
         assert!(!store.publish_own(&real, "paint", 4_000).unwrap().changed(), "it is on the disk");
         assert_eq!(store.reports().len(), lies.len() + 1);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_report_with_a_token_is_refused_before_spooling_and_at_ingest() {
+        let home = home("private-report");
+        let mut store = Store::open(&home, 1_000);
+        let mut report = brief_of("Work", 1_000);
+        report.body = format!("result ghp_{}", "1234".repeat(8));
+        assert!(spool(&home, &report).is_err());
+        assert!(!Store::spooled(&home));
+        // A queued report may have been written by an older client.
+        std::fs::create_dir_all(spool_dir(&home)).unwrap();
+        std::fs::write(spool_dir(&home).join(format!("{}.json", report.id)), serde_json::to_vec(&report).unwrap()).unwrap();
+        let done = store.ingest(&routing(), &factory(), 1_000);
+        assert!(done.stored.is_empty() && done.rejected.len() == 1);
+        assert!(!serde_json::to_string(&done.rejected).unwrap().contains("ghp_"));
         let _ = std::fs::remove_dir_all(home);
     }
 

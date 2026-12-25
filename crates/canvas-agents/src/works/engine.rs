@@ -625,9 +625,15 @@ impl<H: Hands> Factory<H> {
 
     /// Gives the factory to another engine: this one starts nothing any more.
     /// It can be asked again, when its answer was lost.
-    pub fn hand_over(&mut self, to: &str, clock: &Clock) -> Result<Handover, String> {
+    pub fn hand_over(&mut self, to: &str, clock: &Clock, clean: &super::secrets::Redactor) -> Result<Handover, String> {
         let facts = self.settled()?;
         let (next, given) = record::hand_over(&self.state, &facts, to, clock)?;
+        // Editing a handover could change an id or the meaning of a hold.
+        // Refuse before transferring ownership rather than export edited state.
+        let text = serde_json::to_string(&given).map_err(|e| e.to_string())?;
+        if clean.text(&text) != text {
+            return Err("the handover contains a secret or token: remove it before exporting".into());
+        }
         self.replace(next, clock)?;
         Ok(given)
     }

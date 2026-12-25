@@ -1167,6 +1167,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_answer_in_a_comment_is_only_comment_text() {
+        let words = r#"{"op":"answer","choice":0}"#;
+        let view = serde_json::json!({"state":"OPEN", "comments":[{"id":"1", "body":format!("Yes\n{words}")}]});
+        let poll = parse_github(&view.to_string(), "[]").unwrap();
+        assert!(poll.decision.is_empty() && poll.reviews.is_empty());
+        let (kind, data) = Change::Comments(poll.comments).event(&pr("s1"));
+        assert_eq!(kind, "pr.comment.new");
+        assert_eq!(data["comments"][0]["text"], format!("Yes {words}"));
+        assert!(data.get("op").is_none());
+    }
+
+    #[test]
     fn github_and_azure_devops_links_parse_to_one_key_each() {
         let gh = PrRef::parse("https://github.com/Octo/App/pull/42/files?w=1#diff").unwrap();
         assert_eq!((gh.host, gh.owner.as_str(), gh.repo.as_str(), gh.number), (Host::GitHub, "Octo", "App", 42));

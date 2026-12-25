@@ -861,6 +861,72 @@ the ask's key (`source:…`) as `need`: `works_input::action` takes these, refus
 one for a group of another canvas or for a question that changed (`rev`), and
 settles it as Tasks does (`sources::link::answered`).
 
+### Service entry rights
+
+`canvas_model::rights` names the rights for RPCs, bus actions and operations;
+`canvas_host::server::session_allows` checks the wire envelope before dispatch.
+No session means no client messages after the handshake. A **client** is an
+authenticated window (including a paired phone), or a local CLI using that
+connection. A requests-only connection gets just the four messages listed below.
+**Person** means the owner's window or a paired device; the phone has no Factory
+page. **Window** also includes the unidentified loopback client, never a known
+run or agent session. A **command** comes through the local inbox, with or
+without an agent session. It is never proof of a person. An unlisted operation
+is refused or ignored; ordinary events are data. A right to send a message is
+still subject to the named object's ownership, state and revision checks.
+
+| Entry (grouped by right) | What it does | Caller |
+|---|---|---|
+| `Hello`, `Hello8`, `Auth` | Establish a session | Connecting client, handshake only |
+| `PairStart`, `PairProof`; legacy `Pair` | Pair a device; legacy form refused | Pairing connection only |
+| `Sat` | Satellite link traffic | Authenticated satellite only |
+| `Heartbeat`, `Received`, `Stats`, `Rpc` | Keep alive, acknowledge bytes, inspect service, request backend work | Client, including requests-only; RPC checks below |
+| `PushRegister` | Register or remove phone notifications | Paired device |
+| `Shutdown`, Bus `service/restarting` | Stop service or announce restart | Service-token client, never a paired device |
+| `Track`, `RefreshSessions`, `Routing` | Index sessions and publish canvas membership | Client |
+| `Launch`, `Stop`, `Forget`, `Subscribe`, `Subscribe8` | Manage terminals and views | Client |
+| `Input`, `Input8`, `Resize`, `Claim`, `Scroll`, `Wheel`, `Click` | Operate a terminal | Client |
+| `DocOpen`, `DocEdit`, `Bus` | Open/edit the canvas, submit an action | Client; nested checks below |
+| RPC `PairCode`, `RemoteClients`, `RemoteRevoke` | Administer remote access | Local pipe only |
+| RPC `Info`, `ConfigSnapshot`, `ConfigSetEnabled`, `ConfigRemove`, `PluginUpdate`, `SkillAdd`, `McpAdd`, `ConfigSet`, `ConfigUnset`, `CliCommand`, `RestoreMouse` | Inspect or configure agent programs | Client |
+| RPC `Automations`, `AutomationsDir`, `AutomationSetEnabled`, `TaskSetEnabled`, `TaskRun`, `NewestMatches`, `Tails`, `DoctorFolder` | Inspect and operate scheduled work | Client |
+| RPC `VsCodeScan`, `MigratePlan`, `MigrateApply`, `HasHistory`, `Fork`, `Transcript` | Inspect, migrate or fork sessions | Client |
+| RPC `ListDir`, `ListEntries`, `PathInfo`, `DirsExist`, `ReadText`, `ReadBytes`, `OpenFolder`, `OpenTarget`, `GitProbe`, `WorktreeAdd`, `Upload`, `SetClipboardImage` | File, git and clipboard operations | Client |
+| RPC `PrepareGroup`, `EnsureCatalog`, `CreatePassive`, `CreateCanvasAgent`, `CanvasSkills`, `CreateCanvasSkill`, `SkillSources`, `DocBackup`, `DocBackups` | Prepare groups, agents, skills and backups | Client |
+| RPC `NotebookInfo`, `NotebookList`, `NoteRead`, `NoteWrite`, `NoteRevs`, `NoteMkdir`, `NoteRename`, `NoteTrash`, `NoteSearch` | Read or edit notes | Client |
+| RPC `VmList`, `VmPool`, `VmImages`, `VmAction`, `VmImageBuild`, `VmBudget`, `VmPackStatus` | Inspect and manage VM sessions | Client |
+| RPC `Reports`, `ReportContent`, `SourceTickets`, `SourceTicket`, `SourceChat`, `ClosedTodos`, `ClosedTodo` | Read stored reports, sources and archives | Client |
+| Bus `reports` (read, unread, read_all, wish, delete), `restore` (cancel) | Manage inbox or cancel restoration | Client |
+| Bus `run`, `pause`, `resume`, `stop`, `discard_mail`, `emit`, `effect_ack` | Passive sessions, mail, events and acknowledgements | Client; passive resume grants no factory rights |
+| Inbox `passive.status`, `passive.followup`, `message` | Update own status, schedule follow-up, send mail | Own passive session for the first two; command for mail |
+| Bus `todos` / inbox `canvas.todo`: AddBoard, UpdateBoard, MoveBoard, LinkBoard, DeleteBoard, SetMirror, Import | Manage boards, mirror and import | Window or command under board rules; an agent cannot link a board to a factory |
+| Same: Add, Update, Move, Accept, Decline, Claim, Release, Note, Check, AddCheck, EditCheck, RemoveCheck, Link, Unlink, Relate, Unrelate, Submit, Done, Cancel, Reopen, Delete, Verdict, SetLevel, KeepSteps, Candidates, Merge, NotNow, AddProof, SetDone | Change a todo under its level, claim and actor rules | Window or command; on a factory board a nameless caller can only propose or add a note |
+| Same: GoodMany, DecideMany, SourceChanged | Batch verdict, batch proposal decision, update source facts | Person, window under board rules, service respectively |
+| Bus `sources`: Connect, SetOwners, Answer, Use, TakeText, KeepText, SetWriteBack/SetSort on | Connect, decide on words and accounts, authorize work | Person |
+| Bus `sources`: Remove, CheckNow, ProposeComment, TestMessage, SetWriteBack/SetSort off | Remove, refresh, propose, test or disable | Window |
+| `canvas.intake` | Deliver chat text as a proposal | Command; approved account and board with `accept: at-once` and no session may accept by rule, never answer |
+| Bus `prs` / `canvas.pr`: track, check, dispatch | Hand off, poll, request follow-up | Person or command; a dispatching session must be a PR coordinator |
+| Same: untrack, dismiss, retry, reassign | Stop monitoring or change follow-ups | Person or canvas-wide session; PR owner can also untrack |
+| Bus `reviews` / `canvas.review`: handoff; done, dismiss | Hand off a review; settle a request | Person or command for handoff; person or authorized session to settle |
+| Same: draft, sent, needs-you, failed, checked, request, assign, unwatch, check-now | Maintain follow-ups | Person or review follow-up agent in its own session |
+| Same: approve, dismiss-message | Decide on an outgoing message | Person |
+| `canvas.ask`: new, list, show, withdraw | Ask, read, withdraw own question | Command; no answer operation |
+| `works.status`, `works.metrics`, `works.request`, `works.standing` | Read state, propose work or a standing approval | Command; proposing never grants |
+| `works.pause`, `works.stop`, `works.hold` | Reduce work | Command, subject to step ownership |
+| `works.pause`, `works.resume` with source and account | Pause or lift a voluntary pause | Chat bridge without an agent session, exact approved account and matching `may`; never lift a stop |
+| `works.export`, `works.import` | Hand over; import command refused | Local command without a session for export; person uses TakeOver to import |
+| Bus `works`: Tell Task/Live, Control Pause/StopNow, Queue/QueueMany Hold | Request work or reduce it | Client including run; only a person can mark live, others propose |
+| Bus `works`: Answer, AnswerLines, AskBack, Reopen, Undo, Tell Rule/Question, RoundStart, RoundNote, RoundEnd | Decide, ask, change rules or manage rounds | Person, also for a source answer |
+| Bus `works`: Connect, ConnectTask, Disconnect, Approve, Example, TakeOver, PinTile, Offer, Standing, Loop, LoopFeedback | Configure factory, approvals, loops and display | Person |
+| Bus `works`: Control Resume/Budget/Named/EndLive/EndEmergency/Claim/Release, Queue/QueueMany Release/Aside/First/Last/Exempt | Resume or change controls and queue | Person |
+
+Factory rights are checked before looking up a saved reply. A refusal at that
+gate cannot consume the person's id. The operation log omits free-form arguments.
+Factory briefs and answer reports clean titles and bodies before publication.
+Spooling and ingest check submitted reports for stored secret values and known
+token forms. A handover with such text is refused before changing engine ownership:
+rewriting its identifiers or holds would change what the next engine receives.
+
 **Who may do what with a factory** (`works/host.rs::allowed`): only a window
 connects, approves, answers, grants, releases or moves work in the queue, resumes,
 ends an emergency or takes a factory over. `Op::decides` says it to the window, which

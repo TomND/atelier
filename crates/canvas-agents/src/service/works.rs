@@ -27,7 +27,7 @@ use crate::protocol::ServiceMsg;
 use crate::prs_cli::{Answer, write_answer};
 use crate::works::host::{Factories, Host, Reply, Service, Via};
 use crate::works::world::{BookError, Change, Outside, Said};
-use crate::works::{Registration, root, watch};
+use crate::works::{Registration, root, secrets, watch};
 
 const TICK: Duration = Duration::from_secs(1);
 const WATCH_EVERY: Duration = Duration::from_secs(300);
@@ -37,8 +37,6 @@ const BOOK_OLD: Duration = Duration::from_secs(10);
 const END_WAIT: Duration = Duration::from_secs(5);
 /// The start of the events that are requests to a factory.
 const REQUESTS: &str = "works.";
-/// Those a command can send; other `works.` events are news.
-const VERBS: [&str; 10] = ["status", "request", "pause", "resume", "stop", "hold", "standing", "export", "import", "metrics"];
 
 enum Job {
     /// From a window.
@@ -142,13 +140,13 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
             let who = super::who::of(shared, &client);
             let (via, by) = who.sender();
             let reply = match &*op {
-                Op::Example { group, id } if via == Via::Window => example(shared, &canvas, group, id).into(),
+                Op::Example { group, id } => crate::works::host::allowed(&op, &via).and_then(|()| example(shared, &canvas, group, id)).into(),
                 op => host.op(&request, op, &via, &by, &canvas),
             };
             if let (Op::Connect { group, .. }, true) = (&*op, reply.ok) {
                 board(shared, &canvas, group);
             }
-            log(&shared.instance, &format!("factories: {} from {:?} through {}: {}", word_of(&op), client.name, who.words(), if reply.ok { "done" } else { &reply.message }));
+            log_action(shared, &format!("factories: {} from {:?} through {}: {}", word_of(&op), client.name, who.words(), if reply.ok { "done" } else { "refused" }));
             answer(&client, request, reply);
             // A round or a tile is on the page and not in the view of the engine.
             works_page::wake(shared);
@@ -193,11 +191,18 @@ fn board(shared: &Shared, canvas: &str, group: &str) {
     }
 }
 
+pub(super) fn log_action(shared: &Shared, line: &str) {
+    match secrets::redactor(&shared.instance.home) {
+        Ok(clean) => log(&shared.instance, &clean.text(line)),
+        Err(_) => log(&shared.instance, "factory action: details withheld because the secret store is unavailable"),
+    }
+}
+
 /// An operation for the log: its kind, its factory and what it is about.
 fn word_of(op: &Op) -> String {
     let value = serde_json::to_value(op).unwrap_or_default();
     let text = |field: &str| value[field].as_str().unwrap_or_default().to_owned();
-    let act = value["act"].as_str().map(str::to_owned).unwrap_or_else(|| value["act"].as_object().map(|_| value["act"].to_string()).unwrap_or_default());
+    let act = value["act"].as_str().or_else(|| value["act"]["do"].as_str()).unwrap_or_default().to_owned();
     [text("op"), text("factory"), text("need"), text("id"), text("todo"), act].into_iter().filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
@@ -260,7 +265,7 @@ pub(super) fn person_op(shared: &Shared, client: &Arc<Client>, request: String, 
 }
 
 pub(super) fn is_request(event: &Event) -> bool {
-    event.kind == ASK_REQUEST || event.kind.strip_prefix(REQUESTS).is_some_and(|verb| VERBS.contains(&verb))
+    event.kind == ASK_REQUEST || event.kind.strip_prefix(REQUESTS).is_some_and(|verb| verb == "import" || canvas_model::rights::command("works", verb) != canvas_model::rights::Right::Refused)
 }
 
 /// A command's or a session's request, from the bus inbox.
@@ -433,7 +438,7 @@ impl Outside for Desk {
         let now = now_ms();
         let Some(page) = self.page(now) else { return Ok(false) };
         let key = canvas_model::works::key(&self.canvas, &self.group);
-        let report = brief(&key, &page.name, day, calm::brief_markdown(&page, now, words), now)?;
+        let report = brief(&key, &page.name, day, calm::brief_markdown(&page, now, words), now, &secrets::redactor(&self.shared.instance.home)?)?;
         // Not through the spool: every program can write there.
         let done = lock(&self.shared.reports).publish_own(&report, &key, now).map_err(|e| format!("{e:#}"))?;
         super::inbox::tell(&self.shared, &done);
@@ -442,7 +447,7 @@ impl Outside for Desk {
 
     fn report(&self, id: &str, title: &str, text: &str, now_ms: u64) -> Result<(), String> {
         let key = canvas_model::works::key(&self.canvas, &self.group);
-        let report = answer_report(&key, id, title, text, now_ms)?;
+        let report = answer_report(&key, id, title, text, now_ms, &secrets::redactor(&self.shared.instance.home)?)?;
         // As the brief: not through the spool.
         let done = lock(&self.shared.reports).publish_own(&report, &key, now_ms).map_err(|e| format!("{e:#}"))?;
         super::inbox::tell(&self.shared, &done);
@@ -466,16 +471,16 @@ impl Desk {
 
 /// The answer to a question of the person, as a report. `id`: the question and
 /// its time, so a second try is the same report.
-fn answer_report(key: &str, id: &str, title: &str, text: &str, now: u64) -> Result<Submission, String> {
+fn answer_report(key: &str, id: &str, title: &str, text: &str, now: u64, clean: &secrets::Redactor) -> Result<Submission, String> {
     let at: u64 = id.rsplit(':').next().and_then(|at| at.parse().ok()).ok_or("the question has no time")?;
     let mark: String = Sha256::digest(format!("answer\0{key}\0{id}")).iter().take(4).map(|byte| format!("{byte:02x}")).collect();
     let report = Submission {
         version: SUBMISSION_VERSION,
         id: format!("{at:013}-{mark}"),
-        title: canvas_model::reports::clean_title(&format!("Answer: {}", title.chars().take(80).collect::<String>())),
+        title: canvas_model::reports::clean_title(&format!("Answer: {}", clean.text(title).chars().take(80).collect::<String>())),
         format: Format::Markdown,
         kind: "info".into(),
-        body: text.to_owned(),
+        body: clean.text(text),
         created_ms: now,
         source_name: KEEPER.into(),
         thread: format!("answer:{key}:{id}"),
@@ -488,16 +493,16 @@ fn answer_report(key: &str, id: &str, title: &str, text: &str, now: u64) -> Resu
 
 /// The brief of one day as a report. Its id is made from the day and the
 /// factory, so a second try is the same report.
-fn brief(key: &str, name: &str, day: &str, text: String, now: u64) -> Result<Submission, String> {
+fn brief(key: &str, name: &str, day: &str, text: String, now: u64, clean: &secrets::Redactor) -> Result<Submission, String> {
     let at = canvas_common::paths::parse_rfc3339_ms(&format!("{day}T00:00:00Z")).ok_or_else(|| format!("{day:?} is no day"))?;
     let mark: String = Sha256::digest(format!("brief\0{key}")).iter().take(4).map(|byte| format!("{byte:02x}")).collect();
     let report = Submission {
         version: SUBMISSION_VERSION,
         id: format!("{at:013}-{mark}"),
-        title: canvas_model::reports::clean_title(&format!("Brief of {name}, {day}")),
+        title: canvas_model::reports::clean_title(&format!("Brief of {}, {day}", clean.text(name))),
         format: Format::Markdown,
         kind: "info".into(),
-        body: text,
+        body: clean.text(&text),
         created_ms: now,
         source_name: KEEPER.into(),
         thread: canvas_model::reports_route::brief_thread(key),
@@ -510,6 +515,35 @@ fn brief(key: &str, name: &str, day: &str, text: String, now: u64) -> Result<Sub
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_inbox_command_handler_names_a_right() {
+        use canvas_model::rights::{Right, command};
+        // Typed operations have exhaustive matches. These four dispatchers
+        // instead match strings. Check their outer arms, not inner choices.
+        let host = include_str!("../works/host.rs");
+        for (route, source, start, end, indent) in [
+            ("works", host, "let op = match verb {", "self.op(&text(\"request\"), &op", 12),
+            ("ask", host, "let list = || world.map_or_else", "fn status(", 12),
+            ("prs", include_str!("prs.rs"), "fn handle(", "fn short_interval(", 8),
+            ("reviews", include_str!("reviews.rs"), "fn handle(", "fn completed_event(", 12),
+        ] {
+            let body = source.split_once(start).unwrap().1.split_once(end).unwrap().0;
+            let mut count = 0;
+            for line in body.lines() {
+                let arm = line.trim_start();
+                if line.len() - arm.len() != indent || !(arm.starts_with('"') || arm.starts_with("op @")) {
+                    continue;
+                }
+                let Some((pattern, _)) = arm.split_once("=>") else { continue };
+                for verb in pattern.split('"').skip(1).step_by(2) {
+                    assert_ne!(command(route, verb), Right::Refused, "{route}.{verb} needs a right");
+                    count += 1;
+                }
+            }
+            assert!(count > 0, "no {route} arms checked");
+        }
+    }
 
     #[test]
     fn a_request_is_told_from_news() {
@@ -534,13 +568,24 @@ mod tests {
     }
 
     #[test]
+    fn factory_reports_clean_titles_and_bodies_before_shortening_them() {
+        let clean = crate::works::secrets::Redactor::new(&[("sample".into(), "private test value".into())]);
+        let words = format!("{}private test value", "a".repeat(75));
+        let text = format!("private test value ghp_{}", "1234".repeat(8));
+        for report in [answer_report("paint", "q:7", &words, &text, 7, &clean).unwrap(), brief("paint", &words, "2027-01-15", text, 7, &clean).unwrap()] {
+            assert!(!report.title.contains("priva"));
+            assert_eq!(report.body, "[secret sample] [token]");
+        }
+    }
+
+    #[test]
     fn a_brief_of_a_day_is_one_report() {
-        let of = |key: &str, day: &str, now: u64| brief(key, "Paint app", day, "Nothing needs you.\n".into(), now).unwrap();
+        let of = |key: &str, day: &str, now: u64| brief(key, "Paint app", day, "Nothing needs you.\n".into(), now, &secrets::Redactor::default()).unwrap();
         let first = of("paint-app-1", "2027-01-15", 5);
         assert_eq!((first.id.clone(), first.title.as_str()), (of("paint-app-1", "2027-01-15", 9).id, "Brief of Paint app, 2027-01-15"));
         assert_ne!(first.id, of("paint-app-1", "2027-01-16", 5).id);
         assert_ne!(first.id, of("todo-bot-1", "2027-01-15", 5).id);
-        assert!(brief("paint-app-1", "Paint app", "soon", "x".into(), 5).is_err());
+        assert!(brief("paint-app-1", "Paint app", "soon", "x".into(), 5, &secrets::Redactor::default()).is_err());
     }
 
     #[test]
