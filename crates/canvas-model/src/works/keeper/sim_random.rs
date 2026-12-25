@@ -772,10 +772,15 @@ impl World {
                     // independent record of answers or spends.
                     let order = &self.launches.pending[&id];
                     let withdrawn = order.item.as_ref().is_some_and(|item| {
-                        !order.spends.is_empty() && order.standing.is_none() && order.spends.split_once('|').and_then(|(_, rest)| rest.rsplit_once('|'))
-                            .is_none_or(|(yes, _)| !self.s.facts.asks.permits_start(item, yes))
+                        !order.spends.is_empty() && (self.s.facts.asks.changed_since(item, &self.s.state.heard)
+                            || order.standing.is_none() && order.spends.split_once('|').and_then(|(_, rest)| rest.rsplit_once('|'))
+                                .is_none_or(|(yes, _)| !self.s.facts.asks.permits_start(item, yes)))
                     });
-                    if withdrawn {
+                    // The saved decision can also have changed before a kill
+                    // was delivered (close and reopen, seed 652). The runner
+                    // sees the saved state; the ledger below never reads it.
+                    let stopped = order.item.as_ref().is_some_and(|item| self.s.state.runs.get(&id).is_none_or(|run| !self.s.state.step_ready(item, run)));
+                    if withdrawn || stopped {
                         self.real.insert(id.clone(), Real::Over);
                         self.s.facts.runs.insert(id, RunFact::Void);
                         continue;
@@ -912,7 +917,6 @@ impl World {
             }
             3 => self.s.queue_act(&some, QueueAct::Hold { why: "wait".into(), until_ms: Some(until) }),
             4 => {
-                self.no(&some);
                 self.s.queue_act(&some, QueueAct::Aside { why: String::new() });
             }
             66 => {
@@ -961,9 +965,6 @@ impl World {
             36 => self.s.act(Act::TryNow { program: "claude".into() }),
             37 => {
                 let good = self.dice.chance(50);
-                if !good {
-                    self.no(&some);
-                }
                 self.s.act(Act::Verdict { item: some, good, comment: "hm".into() });
             }
             38..42 => {
@@ -1413,6 +1414,17 @@ impl World {
     /// The one way for a new state into the world: each decision is judged,
     /// also one that is made outside the normal step.
     fn decided(&mut self, state: KeeperState, actions: &[Action], repaired: bool) {
+        // Unlike an answer (written immediately), a queued control only
+        // commits with the decision. Host::give acknowledges it then. In
+        // 201746 and 101843 the runner arrived before that write. Count the
+        // words from the submitted acts, not the resulting state. A failure
+        // before saving leaves those acts pending for the next decision.
+        for act in self.s.facts.acts.clone() {
+            match act.act {
+                Act::Queue { item, act: QueueAct::Aside { .. } } | Act::Verdict { item, good: false, .. } => self.no(&item),
+                _ => {}
+            }
+        }
         let wall = self.s.clock.wall_ms;
         self.lived = (wall, self.lived.1 + if self.lived.0 == 0 { 0 } else { wall.saturating_sub(self.lived.0) });
         let before = std::mem::replace(&mut self.s.state, state);

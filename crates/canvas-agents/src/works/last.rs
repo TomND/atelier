@@ -74,7 +74,7 @@ pub(super) fn permitted(dir: &Path, spec: &RunSpec) -> Result<(), String> {
         return if spec.spends.is_empty() && spec.last.is_none() && !matches!(run.role, Role::Maker | Role::Checker) { Ok(()) } else { Err("no step for this run".into()) };
     };
     let item = state.items.get(id).ok_or("the step is gone")?;
-    if item.hold.is_some() || item.aside.is_some() || item.finished.is_some() || item.stage != run.stage || run.yes.is_some() && run.yes != item.yes {
+    if !state.step_ready(id, run) {
         return Err("the step is no longer ready".into());
     }
     if run.spends.is_empty() {
@@ -108,7 +108,7 @@ pub(super) fn permitted(dir: &Path, spec: &RunSpec) -> Result<(), String> {
         || item.yes_thing.pulls != run.on.pulls || item.yes_thing.target != run.on.target {
         return Err("the yes is for another start".into());
     }
-    stands(factory, last, super::now_ms())
+    current(factory, last, super::now_ms(), Some(&state))
 }
 
 /// A worker, a command in its list and the check after it all need the same
@@ -122,19 +122,25 @@ pub(super) fn launch(dir: &Path, spec: &RunSpec, own: &Claim) -> Result<(), Stri
 }
 
 /// Whether all of it is as it was. `factory`: `<home>/works/<key>`.
-pub fn stands(factory: &Path, last: &LastLook, now_ms: u64) -> Result<(), String> {
+#[cfg(test)]
+fn stands(factory: &Path, last: &LastLook, now_ms: u64) -> Result<(), String> {
+    current(factory, last, now_ms, None)
+}
+
+fn current(factory: &Path, last: &LastLook, now_ms: u64, state: Option<&KeeperState>) -> Result<(), String> {
     let approval = trust(factory).0.get()?.ok_or("the factory is not approved any more")?;
     if let Some(id) = &last.standing
         && (last.until_ms.is_some_and(|until| now_ms >= until) || !approval.standing.iter().any(|one| one.id == *id && one.active(now_ms)))
     {
         return Err(format!("the standing approval {id} has ended"));
     }
-    if let Some(yes) = &last.yes {
+    if last.yes.is_some() || state.is_some() {
         let (asks, older) = Store::<Asks>::open(factory.join("asks.json"));
         if let Some(why) = older {
             return Err(why);
         }
-        if !asks.get()?.permits_start(&last.todo, yes) {
+        let asks = asks.get()?;
+        if last.yes.as_ref().is_some_and(|yes| !asks.permits_start(&last.todo, yes)) || state.is_some_and(|s| asks.changed_since(&last.todo, &s.heard)) {
             return Err("the yes was taken back".into());
         }
     }

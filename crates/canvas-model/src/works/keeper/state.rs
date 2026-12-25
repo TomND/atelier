@@ -592,6 +592,14 @@ impl RunRec {
 }
 
 impl KeeperState {
+    /// Saved permission still belongs to this maker or checker. A delayed
+    /// runner can arrive after the decision that closed or held its step.
+    pub fn step_ready(&self, id: &str, run: &RunRec) -> bool {
+        !self.emergency && self.engine == Engine::Running && run.active() && run.kill.is_none()
+            && self.items.get(id).is_some_and(|item| item.hold.is_none() && item.aside.is_none() && item.finished.is_none()
+                && item.stage == run.stage && (run.yes.is_none() || run.yes == item.yes))
+    }
+
     /// Atelier stops new work for a reason. A pause of a person gets the
     /// reason too: who ends that pause must see it.
     pub fn pause(&mut self, by: &str, why: String, since_ms: u64) {
