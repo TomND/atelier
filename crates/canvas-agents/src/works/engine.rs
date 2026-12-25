@@ -1775,6 +1775,20 @@ mod tests {
         if last::permitted(&dir, &spec).is_ok() { missed.push("missing spend"); }
         starts.change(None, |s| *s = world.starts.borrow().clone()).unwrap();
         last::permitted(&dir, &spec).unwrap();
+        // Seed 1146: another device reopens an older question for this
+        // same step after preparation. The latest question still says yes.
+        let asks = Store::<Asks>::open(temp.join("asks.json")).0;
+        let mut previous = t.facts.asks.list[0].clone();
+        previous.id = "q0".into();
+        previous.new.key = "ask:start:A:0-old".into();
+        let mut heard = state.clone();
+        heard.heard.insert(previous.new.key.clone(), previous.rev);
+        asks.change(None, |a| a.list.insert(0, previous)).unwrap();
+        save(&heard);
+        last::permitted(&dir, &spec).unwrap();
+        asks.change(None, |a| a.reopen("q0", &Actor::human()).unwrap()).unwrap();
+        if last::permitted(&dir, &spec).is_ok() { missed.push("another answer taken back"); }
+        asks.change(None, |a| *a = t.facts.asks.clone()).unwrap();
         for cause in ["pause", "stop", "emergency", "hold", "aside", "no", "target", "try", "revision"] {
             let mut now = state.clone();
             let item = now.items.get_mut("A").unwrap();
