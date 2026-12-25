@@ -2363,6 +2363,10 @@ mod tests {
         // No acknowledgement made it to state.json before restart.
         let (again, _) = open(&t.temp, &t.desk);
         fire(&again, "alert:fire:1");
+        // Check the durable reservation as well as the sender's output: a
+        // second sender might finish after the next, distinct alert.
+        let once = alert("alert:fire:1");
+        assert!(!again.messages.begin_alert(&Once::of(&once).unwrap()).unwrap());
         fire(&again, "alert:fire:2");
         let text = sent("alert:fire:2");
         assert_eq!(text.matches("alert:fire:1").count(), 1, "{text}");
