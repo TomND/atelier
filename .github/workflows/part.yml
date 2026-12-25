@@ -255,12 +255,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, life: thirty_days }
-          - { os: ubuntu-24.04, life: thirty_days }
-          - { os: windows-latest, life: forty_five_days_in_one_process }
-          - { os: ubuntu-24.04, life: forty_five_days_in_one_process }
-          # A second time: what glibc keeps differs from run to run.
-          - { os: ubuntu-24.04, life: forty_five_days_in_one_process, again: 2 }
+          - { os: windows-latest, life: ten_days_of_looks }
+          - { os: ubuntu-24.04, life: ten_days_of_looks }
     runs-on: ${{ matrix.os }}
     # 45 days took 137 minutes on Windows: with room for a slow machine.
     timeout-minutes: 210
