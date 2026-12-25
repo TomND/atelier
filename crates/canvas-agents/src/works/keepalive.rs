@@ -512,6 +512,27 @@ mod tests {
     }
 
     #[test]
+    fn a_delayed_helper_requires_its_own_saved_attempt_and_current_approval() {
+        let (home, reg, facts) = setup();
+        let factory = dir(&home, &reg.key);
+        let mut pending = None;
+        step(&home, &reg, &KeeperState::default(), &facts, false, |path| {
+            pending = Some((path.to_owned(), spawn::spec_of(path)?));
+            Ok(())
+        }).unwrap();
+        let (path, spec) = pending.unwrap();
+        let may = || crate::works::last::permitted(&path, &spec).is_ok();
+        assert!(may());
+        let file = factory.join("helpers.json");
+        let saved = std::fs::read(&file).unwrap();
+        std::fs::copy(store::previous(&file), &file).unwrap();
+        let lost = may();
+        std::fs::write(file, saved).unwrap();
+        world::trust(&factory).0.change(None, |a| *a = None).unwrap();
+        assert_eq!((lost, may()), (false, false), "lost helper intent or revoked approval");
+    }
+
+    #[test]
     fn it_is_no_run_and_uses_no_place() {
         let (home, reg, facts) = setup();
         let state = KeeperState::default();

@@ -2331,6 +2331,37 @@ mod tests {
     }
 
     #[test]
+    fn replay_after_an_alert_program_started_does_not_send_it_twice() {
+        let t = test("world-alert-replay");
+        let folder = t.temp.join("Paint app");
+        let me = std::env::current_exe().unwrap().display().to_string();
+        let run = Program { program: [me.as_str(), "works::messages::tests::the_sender", "--exact", "--ignored", "--nocapture"].map(String::from).to_vec(), limit_ms: 60_000 };
+        let spec = canvas_model::works::keeper::spec::AlertSpec { kinds: vec![AlertKind::All], run, repeat_ms: 0 };
+        let alert = |key: &str| effect(key, What::Alert { fold: "fire".into(), kind: AlertKind::Wrong, text: key.into() });
+        let fire = |world: &World, key: &str| {
+            lock(&world.file).more.alerts = vec![spec.clone()];
+            assert_eq!(world.apply(&alert(key)), Applied::Done);
+        };
+        let sent = |key: &str| {
+            let end = Instant::now() + Duration::from_secs(30);
+            loop {
+                let text = std::fs::read_to_string(folder.join("sent.txt")).unwrap_or_default();
+                if text.contains(key) && text.ends_with('\n') { break text; }
+                assert!(Instant::now() < end, "missing {key}: {text}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        fire(&t.world, "alert:fire:1");
+        sent("alert:fire:1");
+        // No acknowledgement made it to state.json before restart.
+        let (again, _) = open(&t.temp, &t.desk);
+        fire(&again, "alert:fire:1");
+        fire(&again, "alert:fire:2");
+        let text = sent("alert:fire:2");
+        assert_eq!(text.matches("alert:fire:1").count(), 1, "{text}");
+    }
+
+    #[test]
     fn an_alert_program_gets_no_secret() {
         let t = test("world-alert-secret");
         let me = std::env::current_exe().unwrap().display().to_string();
