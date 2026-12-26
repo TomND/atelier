@@ -1,0 +1,75 @@
+# Only on this short-lived branch: many random worlds, and each old fault put back once.
+name: part
+on:
+  push:
+    branches: ['factory-*']
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: true
+  CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: true
+jobs:
+  launch-faults:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends pkg-config libssl-dev libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libfontconfig1-dev
+      - name: Insert one bypass at a time into the actual launch sites
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          root = Path('crates/canvas-agents/src/works')
+          for name, file, line in [
+              ('worker','runner','super::last::launch(dir, spec, run.own)?;'),
+              ('check','runner','super::last::launch(dir, run.spec, run.own)?;'),
+              ('commands','commands','super::last::launch(dir, &spec, &own)?;'),
+              ('decision','last','permitted(dir, spec)?;'),
+              ('helper','last','return super::keepalive::permitted(factory, dir, spec);'),
+              ('background','small','if factory.is_some_and(|dir| super::last::stopped(dir, cwd)) {'),
+              ('alert','world','match self.messages.begin_alert(once) {'),
+          ]:
+              path = root / (file + '.rs')
+              text = path.read_text()
+              assert text.count(line) == 1, name
+              fault = 'std::env::var("GATE_FAULT").as_deref() == Ok("' + name + '")'
+              changed = 'if !(' + fault + ') { ' + line + ' }'
+              if name == 'helper': changed = 'if ' + fault + ' { return Ok(()); } ' + line
+              if name == 'background': changed = line.replace('if factory', 'if !(' + fault + ') && factory')
+              if name == 'alert': changed = 'match if ' + fault + ' { Ok(true) } else { self.messages.begin_alert(once) } {'
+              path.write_text(text.replace(line, changed))
+          PY
+          test_gate() {
+            GATE_FAULT="$1" cargo test -p canvas-agents --lib -- works::runner::tests::the_worker_launch_itself works::runner::tests::a_stop_before_the_check works::commands::tests::each_command_rechecks works::keepalive::tests::a_delayed_helper works::world::tests::a_delayed_resource_look works::world::tests::replay_after_an_alert --test-threads=1
+          }
+          test_gate none
+          for pair in worker:the_worker_launch_itself check:a_stop_before_the_check commands:each_command_rechecks decision:the_worker_launch_itself helper:a_delayed_helper background:a_delayed_resource_look alert:replay_after_an_alert; do
+            if test_gate "${pair%:*}" > gate.log 2>&1; then cat gate.log; exit 1; fi
+            grep -E "^test .*${pair#*:}.*FAILED" gate.log
+            echo "FOUND GATE FAULT ${pair%:*}"
+          done
+  faults:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    steps:
+      - uses: actions/checkout@v7
+      - run: git apply faults.patch
+      - name: each fault is found by a test
+        shell: bash
+        run: |
+          set +o pipefail  # it always ends with its list
+          FAULT_PART=${{ matrix.part }} cargo test --release -p canvas-model --lib -- each_old_fault_is_found --nocapture 2>&1 | cut -c1-1500 | tee out.txt
+          grep -q 'FAULT none: 0 red' out.txt
+          grep -q 'FAULTS THAT NO TEST FINDS: \[\]' out.txt
+      - name: what the judge of the worlds finds alone
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set +o pipefail  # it always ends with its list
+          FAULT_WORLDS=1 KEEPER_SEEDS=200 FAULT_PART=${{ matrix.part }} cargo test --release -p canvas-model --lib -- each_old_fault_is_found --nocapture 2>&1 | cut -c1-1500 | tee worlds.txt
+          grep -q 'FAULT none: 0 red' worlds.txt
