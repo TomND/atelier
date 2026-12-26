@@ -116,12 +116,13 @@ impl PrRef {
     pub fn parse(text: &str) -> Result<PrRef, String> {
         let text = text.trim().trim_start_matches(['<', '"', '\'']).trim_end_matches(['.', ',', ';', ')', '>', '"', '\'']);
         let bad = || format!("{text:?} is not a pull request link (GitHub https://github.com/OWNER/REPO/pull/N, Azure DevOps https://dev.azure.com/ORG/PROJECT/_git/REPO/pullrequest/N)");
+        // Both forms become API path segments. Dot segments are not names.
+        let name = |s: &str| !matches!(s, "" | "." | "..") && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
         if !text.contains("://") {
             // OWNER/REPO#N on github.com.
             let (path, number) = text.split_once('#').ok_or_else(bad)?;
             let (owner, repo) = path.split_once('/').ok_or_else(bad)?;
             let number: u64 = number.parse().map_err(|_| bad())?;
-            let name = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
             if !name(owner) || !name(repo) || number == 0 {
                 return Err(bad());
             }
@@ -175,7 +176,7 @@ impl PrRef {
             return Err(bad());
         }
         // GitHub (and GitHub Enterprise): OWNER/REPO/pull/N[/files…].
-        if segments.len() >= 4 && lower[2] == "pull" && let Some(n) = number(&segments[3]) {
+        if segments.len() >= 4 && lower[2] == "pull" && name(&segments[0]) && name(&segments[1]) && let Some(n) = number(&segments[3]) {
             return Ok(PrRef { host: Host::GitHub, server: host, owner: segments[0].clone(), project: String::new(), repo: segments[1].clone(), number: n });
         }
         Err(bad())
@@ -1189,10 +1190,15 @@ mod tests {
             "https://github.com/%7Bowner%7D/r/pull/1",
             "https://github.com/o/r%3Fper_page%3D1/pull/1",
             "https://github.com/o%20x/r/pull/1",
+            "https://github.com/%2e/r/pull/1",
+            "https://github.com/o/%2E%2e/pull/1",
+            "../r#1",
+            "o/.#1",
         ] {
             assert!(PrRef::parse(link).is_err(), "{link} parsed as {:?}", PrRef::parse(link));
         }
         assert_eq!(PrRef::parse("https://github.com/Octo/App/pull/42").unwrap().owner, "Octo", "a plain link still parses");
+        assert_eq!(PrRef::parse("https://github.com/Octo/App%2Eone/pull/42").unwrap().repo, "App.one");
     }
 
     #[test]
