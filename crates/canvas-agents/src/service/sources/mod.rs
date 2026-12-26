@@ -1066,7 +1066,7 @@ pub(super) fn window_op(shared: &Shared, op: SourceOp) -> Result<String, String>
     let canvas = lock(&shared.routing).canvas.clone();
     let home = &shared.instance.home;
     with_world(shared, &canvas, now_ms(), |world| match op {
-        SourceOp::Use { source, key } => link::use_ticket(&shared.sources, home, world, &source, &key),
+        SourceOp::Use { source, key, words } => link::use_ticket(&shared.sources, home, world, &source, &key, &words),
         SourceOp::TakeText { source, key, words } => link::decide_text(&shared.sources, home, world, &source, &key, &words, true),
         SourceOp::KeepText { source, key, words } => link::decide_text(&shared.sources, home, world, &source, &key, &words, false),
         SourceOp::ProposeComment { source, key } => link::propose_comment(&shared.sources, home, world, &source, &key),
@@ -1165,7 +1165,7 @@ pub(crate) fn stored_tickets(home: &Path, canvas: &str, source: &str) -> Vec<Tic
         open += usize::from(shown);
         shown || t.todo.is_some()
     });
-    found.into_iter().map(|t| Ticket { text: String::new(), comments: Vec::new(), ..t }).collect()
+    found.into_iter().map(|t| Ticket { words: link::digest(&t), text: String::new(), comments: Vec::new(), ..t }).collect()
 }
 
 /// One ticket whole, with the digest of its words.

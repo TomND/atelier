@@ -1323,7 +1323,8 @@ nothing becomes a todo until you use it.
 
 **Connect a repository**: *Tasks › 4 Sources › Connect…*, then the repository
 (`owner/name`) and the board for its requests. *Tickets* shows its issues, and
-*Use* makes a request from one. The service looks every 5 minutes, for the canvas that
+*Use* (`U`) makes a request from one. If its title or body changed since the list
+was shown, Atelier shows the new words and makes no request. The service looks every 5 minutes, for the canvas that
 a window opened last; *Check now* does it at once.
 
 ```text

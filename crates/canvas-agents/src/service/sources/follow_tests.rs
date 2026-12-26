@@ -128,7 +128,8 @@ impl Stage {
     }
 
     fn use_it(&self, key: &str) -> Result<String, String> {
-        self.world(|w| use_ticket(&self.hub, &self.home.0, w, &self.source, key))
+        let seen = lock(&self.hub).ticket(&self.source, key).map(digest).unwrap_or_default();
+        self.world(|w| use_ticket(&self.hub, &self.home.0, w, &self.source, key, &seen))
     }
 
     fn switch(&self, on: bool) {
@@ -201,10 +202,13 @@ fn using_a_ticket_takes_only_the_words_the_person_saw() {
     stage.turn();
     let now = lock(&stage.hub).ticket(&stage.source, "1").cloned().unwrap();
     assert_ne!(digest(&now), seen, "the store has the new words");
-    let used = stage.use_it("1");
-    let book = stage.book();
-    let titles: Vec<&str> = book.todos.iter().map(|t| t.title.as_str()).collect();
-    assert!(used.is_err() || titles == ["Ticket 1"], "Use made a request of the person from words they never saw: {titles:?} ({used:?})");
+    // use_it would look again, losing the race this test is meant to exercise.
+    let used = stage.world(|w| use_ticket(&stage.hub, &stage.home.0, w, &stage.source, "1", &seen));
+    assert!(used.unwrap_err().contains("changed"));
+    assert!(stage.book().todos.is_empty());
+    assert!(lock(&stage.hub).ticket(&stage.source, "1").unwrap().todo.is_none());
+    stage.use_it("1").unwrap();
+    assert_eq!(stage.book().todos[0].title, now.title);
 }
 
 #[test]

@@ -530,6 +530,8 @@ merged PR's).
   filter here also finds who asked for a todo or recorded it.
 - **Sources** sends `{"action": "sources", "request", "op": <SourceOp>}` and
   shows the service's answer; the tickets come from `Request::SourceTickets`.
+  *Use* (`U`) sends the row's digest. On a mismatch the list refreshes and the
+  full ticket opens for reading only. Making a request takes a fresh press.
   *Send back* asks first. Under a source stand its state with the fault, and
   each question with its whole text and a button for each answer (Enter opens
   it as a dialog). A ticket whose words changed has *≠ New text…* (`N`): the
