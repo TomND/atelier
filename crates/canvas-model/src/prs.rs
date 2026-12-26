@@ -1178,6 +1178,23 @@ mod tests {
         assert!(data.get("op").is_none());
     }
 
+    /// The owner and the repository of a GitHub link go into `gh api` paths
+    /// and back into the link: after decoding they are names as in the short
+    /// form `OWNER/REPO#N`, never a slash, a `..`, a gh placeholder or a query.
+    #[test]
+    fn a_github_link_with_encoded_parts_is_no_pull_request() {
+        for link in [
+            "https://github.com/a%2F..%2F..%2Fuser/r/pull/1",
+            "https://github.com/o/r%2Fpulls/pull/1",
+            "https://github.com/%7Bowner%7D/r/pull/1",
+            "https://github.com/o/r%3Fper_page%3D1/pull/1",
+            "https://github.com/o%20x/r/pull/1",
+        ] {
+            assert!(PrRef::parse(link).is_err(), "{link} parsed as {:?}", PrRef::parse(link));
+        }
+        assert_eq!(PrRef::parse("https://github.com/Octo/App/pull/42").unwrap().owner, "Octo", "a plain link still parses");
+    }
+
     #[test]
     fn github_and_azure_devops_links_parse_to_one_key_each() {
         let gh = PrRef::parse("https://github.com/Octo/App/pull/42/files?w=1#diff").unwrap();
