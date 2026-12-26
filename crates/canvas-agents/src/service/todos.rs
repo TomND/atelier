@@ -549,7 +549,7 @@ fn resolve_groups(routing: &Routing, op: TodoOp) -> TodoOp {
 fn actor_of(routing: &Routing, source: &str, bot: Option<&str>) -> Actor {
     if source.is_empty() {
         return match bot.map(str::trim).filter(|b| !b.is_empty()) {
-            Some(name) => Actor::bot(name),
+            Some(name) => guard::command(name),
             None => Actor::human(),
         };
     }
@@ -2232,6 +2232,13 @@ mod tests {
         assert!(answer.ok, "{}", answer.message);
         let made = hub.book.todos.iter().find(|t| t.title == "Words of a program").cloned().unwrap();
         assert_ne!(made.created_by, Actor::bot(canvas_model::works::keeper::KEEPER), "a command took the Keeper's name on a board without a factory");
+        assert_eq!(made.created_by, Actor::bot("a command"));
+        let mv = request("s1", json!({ "op": "move", "id": made.id, "board": "WRK" }), "keeper2");
+        let answer = serve(&mut hub, &home, &routing, &mv, None, NOW).0;
+        assert!(answer.ok, "{}", answer.message);
+        let none = BTreeMap::new();
+        let items = crate::works::book::items(&hub.book, "g1", NOW, &none, &none);
+        assert!(items.iter().any(|item| item.title == made.title && item.outside));
         let _ = std::fs::remove_dir_all(home);
     }
 
