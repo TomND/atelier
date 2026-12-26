@@ -6,8 +6,6 @@ name: ci
 
 on:
   push:
-    # Parts of a large change have their own fast check (part.yml).
-    branches-ignore: ['factory-*']
   pull_request:
 
 # A newer push to the same branch cancels the run it supersedes.
@@ -92,7 +90,27 @@ jobs:
       # Includes canvas-core's ViewModel snapshot tests (tests/view_snapshots.rs):
       # fixed inputs, so they are the same on every machine.
       - name: unit and integration tests
+        id: tests
         run: cargo test --workspace
+      # The new text of each changed screen, to read and then commit.
+      - name: changed snapshots
+        if: ${{ failure() && steps.tests.outcome == 'failure' }}
+        shell: bash
+        run: |
+          UPDATE_SNAPSHOTS=1 bash tools/named-test.sh -p canvas-core --no-fail-fast --test '*_snapshots' || true
+          git add -AN crates/canvas-core/tests/snapshots
+          git diff --binary -- crates/canvas-core/tests/snapshots > snapshots.patch
+          wc -l snapshots.patch
+      - if: ${{ failure() && steps.tests.outcome == 'failure' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: snapshots
+          path: snapshots.patch
+      # The one real entry in the scheduler, with a name of its own; the test
+      # removes it again.
+      - name: watch entry in the Task Scheduler
+        timeout-minutes: 8
+        run: target\release\atelier.exe selftest watch
       - name: alacritty-only build (no Zig)
         run: cargo build --no-default-features
       - name: golden corpus (both engines)
@@ -219,6 +237,9 @@ jobs:
       # the end) and the service started at login by a LaunchAgent.
       - name: automations self-test on launchd
         run: ATELIER_SCHEDULER=launchd target/debug/atelier selftest automations
+      - name: watch entry in launchd
+        timeout-minutes: 8
+        run: target/debug/atelier selftest watch
       - name: service install (LaunchAgent)
         run: |
           home="$(mktemp -d)"
@@ -448,13 +469,9 @@ jobs:
           name: ghostty-linux-${{ matrix.arch }}
           path: target/ghostty
 
-  # Linux (docs/MAC-LINUX-PLAN.md §7.2): the whole workspace with Ghostty on
-  # the glibc 2.35 floor (Ubuntu 22.04), on Ubuntu 24.04 and on arm64, the
-  # alacritty-only build, the corpus and the TUI self-tests. Separate from the
-  # Windows jobs so they keep their time.
-  # The three example factories in one service for 30 days of a fast clock
-  # (tests/works_long.rs), with a kill and a damaged file each day.
-  factory-month:
+  # The first day of each long run of the example factories (tests/works_long.rs);
+  # long.yml has all days.
+  factory-day:
     strategy:
       fail-fast: false
       matrix:
@@ -463,11 +480,8 @@ jobs:
           - { os: ubuntu-24.04, life: thirty_days }
           - { os: windows-latest, life: forty_five_days_in_one_process }
           - { os: ubuntu-24.04, life: forty_five_days_in_one_process }
-          # A second time: what glibc keeps differs from run to run.
-          - { os: ubuntu-24.04, life: forty_five_days_in_one_process, again: 2 }
     runs-on: ${{ matrix.os }}
-    # 45 days took 137 minutes on Windows: with room for a slow machine.
-    timeout-minutes: 210
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
@@ -480,15 +494,20 @@ jobs:
           sudo apt-get install -y -q --no-install-recommends pkg-config libssl-dev \
             libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libfontconfig1-dev
       # Without libghostty: no terminal is drawn here.
-      # Optimised a little: the work of a month, not of the debug build.
-      - name: a month
+      # Optimised a little, as in long.yml.
+      - name: a day
         env:
           ATELIER_SECRETS: file
           CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+          LONG_DAYS: "1"
           RUST_BACKTRACE: "1"
         shell: bash
         run: bash tools/named-test.sh --no-default-features --test works_long ${{ matrix.life }} -- --ignored --nocapture
 
+  # Linux (docs/MAC-LINUX-PLAN.md §7.2): the whole workspace with Ghostty on
+  # the glibc 2.35 floor (Ubuntu 22.04), on Ubuntu 24.04 and on arm64, the
+  # alacritty-only build, the corpus and the TUI self-tests. Separate from the
+  # Windows jobs so they keep their time.
   linux:
     needs: ghostty-linux
     strategy:
@@ -572,6 +591,7 @@ jobs:
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           for i in $(seq 1 40); do systemctl --user show-environment >/dev/null 2>&1 && break; sleep 0.5; done
           ATELIER_SCHEDULER=systemd target/release/atelier selftest automations
+          ATELIER_SCHEDULER=systemd target/release/atelier selftest watch
           # service install: the unit starts the service, which answers; then it goes away.
           home="$RUNNER_TEMP/service-home"
           target/release/atelier --home "$home" service install
@@ -601,6 +621,7 @@ jobs:
         run: |
           sudo systemctl start cron || sudo service cron start
           ATELIER_SCHEDULER=cron target/release/atelier selftest automations
+          ATELIER_SCHEDULER=cron target/release/atelier selftest watch
       # PLAN §9's service numbers: keystroke → screen through a real PTY
       # while 100 terminals stream, memory per terminal, the service's CPU.
       # Advisory on shared runners; the JSON is kept.

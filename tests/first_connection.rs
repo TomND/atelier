@@ -87,7 +87,7 @@ fn a_refusal_and_a_closed_connection_are_told_apart() {
 }
 
 /// Services that start together, each in a home of its own. Only the first
-/// connection of a process can fail this way, so [first] in part.yml starts
+/// connection of a process can fail this way, so long.yml starts
 /// this program many times, with nothing of it in the system's file cache.
 #[test]
 fn a_service_answers_the_first_connection() {
