@@ -2219,6 +2219,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(home);
     }
 
+    /// A command that names the Keeper as its automation is no Keeper on a
+    /// board without a factory either: from there a session can move the todo
+    /// to a factory, which then takes its words as its own (not marked as text
+    /// from outside).
+    #[test]
+    fn a_command_that_names_the_keeper_is_never_the_keeper() {
+        let (home, mut hub, routing) = two_boards();
+        let mut event = unnamed(json!({ "op": "add", "board": "OWN", "title": "Words of a program", "level": "step", "status": "todo" }), "keeper1", Some(false));
+        event.data["bot"] = canvas_model::works::keeper::KEEPER.into();
+        let answer = serve(&mut hub, &home, &routing, &event, None, NOW).0;
+        assert!(answer.ok, "{}", answer.message);
+        let made = hub.book.todos.iter().find(|t| t.title == "Words of a program").cloned().unwrap();
+        assert_ne!(made.created_by, Actor::bot(canvas_model::works::keeper::KEEPER), "a command took the Keeper's name on a board without a factory");
+        let _ = std::fs::remove_dir_all(home);
+    }
+
     #[test]
     fn a_connection_that_nobody_can_name_is_a_program_on_a_board_of_a_factory() {
         let (home, mut hub, routing) = two_boards();
