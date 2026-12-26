@@ -129,8 +129,8 @@ main file is missing. A damaged `.canvas/factory.owner.json` blocks takeover:
 restore the owner record from a good copy before trying again.
 
 The next update copies and migrates again. `atelier selftest update` does all
-of this with the real older programs on GitHub's machines (the `[update]` jobs
-of `part.yml`).
+of this with the real older programs on GitHub's machines (`update` in
+`long.yml`, started by hand).
 
 These jobs also replace the installed package while a worker runs, kill the
 service and wait until its entry in the scheduler starts it again, and stop a
@@ -199,8 +199,8 @@ environment when a manual check needs agent boxes.
 computer was awake for `awake` ms, and time goes `rate` times as fast. A test
 writes the file again to let the computer sleep. While `<file>.full` exists, no
 file can be written: the disk is full. `tests/works_long.rs` uses it for the
-three example factories, in jobs of their own in `ci.yml` (`[month]` in a commit
-message runs them for a `factory-*` branch, `[day]` only their first day): `thirty_days` has a kill and a
+three example factories. `ci.yml` runs the first day of the 30- and 45-day tests
+(`LONG_DAYS=1`), `long.yml` all days each night: `thirty_days` has a kill and a
 damaged file each day, a sleep of three days and a full disk;
 `forty_five_days_in_one_process` (Windows and Linux) has none of these and looks
 at the memory: each day prints what holds it. Both the daily minimum and the end-of-day sample may on average be at
@@ -858,8 +858,8 @@ canvas with every status, the canvas visuals) and compares each with
 - `<name>.look.png` shows old, new and difference side by side, and below the
   same in grey: a state that only a colour shows is lost there. A shot without
   a golden keeps its capture too.
-- `[pictures]` in the message of a `factory-*` commit makes the sets of all
-  three systems on CI (`part.yml`), in a copy: the artifacts `pictures-*` have
+- `gh workflow run long.yml --ref BRANCH -f what=pictures` makes the sets of all
+  three systems on CI, in a copy: the artifacts `pictures-*` have
   the new set and a sheet for each new or changed one. The Linux and macOS
   files can be committed after somebody looked at them. Those of Windows are
   only to look at: its set comes from the reference machine.
@@ -943,14 +943,12 @@ README *Performance* and docs/GUI.md §4 when they change.
 ## 4. Continuous integration
 
 `.github/workflows/ci.yml` runs on every push and pull request; a newer push
-to the same branch cancels the older run. `part.yml` is the fast check for the
-branches of one part of a large change (`factory-*`): clippy and the tests on
-Windows, and what the HEAD commit message asks for: `[mac]` and `[linux]` the same
-there, `[faults]` four more runs of `works_faults` in each test job,
-`[selftest]` a release build and `selftest` on each of these systems (on Linux
-the GUI's `--parity` on X11 too),
-`[gui]` `selftest --client gui` and its `--parity` on Windows, with `[mac]` the parity
-suite and `bench --client gui` on macOS, with `[linux]` and `[selftest]` both on X11.
+to the same branch cancels the older run. `long.yml` has what is too long for
+each push. Every night: the month of the example factories, their fault tests five
+times, and many first connections on Linux. By hand, with `gh workflow run long.yml
+--ref BRANCH -f what=NAME`: `ten` (one factory versus ten), `update` (real packages and older versions; before a
+release), `upgrade` (a window replaces an older service many times), `speed` (the GUI
+bench against main) and `pictures`. GitHub starts it only when the file is on `main`.
 
 | Job | Runner | Steps |
 |---|---|---|
