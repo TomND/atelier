@@ -2236,9 +2236,17 @@ mod tests {
         let mv = request("s1", json!({ "op": "move", "id": made.id, "board": "WRK" }), "keeper2");
         let answer = serve(&mut hub, &home, &routing, &mv, None, NOW).0;
         assert!(answer.ok, "{}", answer.message);
+        let moved = hub.book.todo(&made.id).unwrap();
+        assert_eq!(moved.board, hub.book.find_board("WRK").unwrap().id);
+        assert_eq!(moved.created_by, made.created_by);
+        // A bot's parentless step stays a proposal after the move. The Keeper
+        // sees only open work, so the window must accept it before we check its words.
+        assert_eq!(moved.status, Status::Proposed);
+        let accept = json!({ "op": { "op": "accept", "id": made.id } });
+        assert_eq!(window_op(&mut hub, &home, &routing, &accept, None, Facts::default(), NOW).0, None);
         let none = BTreeMap::new();
         let items = crate::works::book::items(&hub.book, "g1", NOW, &none, &none);
-        assert!(items.iter().any(|item| item.title == made.title && item.outside));
+        assert!(items.iter().any(|item| item.id == made.id && item.title == made.title && item.outside));
         let _ = std::fs::remove_dir_all(home);
     }
 
