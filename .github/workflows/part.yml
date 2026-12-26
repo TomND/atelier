@@ -11,6 +11,8 @@
 name: long
 
 on:
+  push:
+    branches: [factory-oc-release-long]
   schedule:
     - cron: '17 1 * * *'
   workflow_dispatch:
@@ -42,11 +44,13 @@ jobs:
   # The three example factories in one service for 30 days of a fast clock
   # (tests/works_long.rs), with a kill and a damaged file each day.
   factory-month:
-    if: github.event_name == 'schedule' || inputs.what == 'month' || inputs.what == 'night'
+    if: contains(github.event.head_commit.message, '[month]')
     strategy:
       fail-fast: false
       matrix:
         include:
+          - { os: windows-latest, life: thirty_days, days: 4 }
+          - { os: ubuntu-24.04, life: thirty_days, days: 4 }
           - { os: windows-latest, life: thirty_days }
           - { os: ubuntu-24.04, life: thirty_days }
           - { os: windows-latest, life: ten_days_of_looks }
@@ -73,6 +77,7 @@ jobs:
       # Optimised a little: the work of a month, not of the debug build.
       - name: a month
         env:
+          LONG_DAYS: ${{ matrix.days }}
           ATELIER_SECRETS: file
           CARGO_PROFILE_DEV_OPT_LEVEL: "1"
           RUST_BACKTRACE: "1"
@@ -81,7 +86,7 @@ jobs:
 
   # One service with ten factories that work, beside one with one factory.
   ten-factories:
-    if: inputs.what == 'ten'
+    if: contains(github.event.head_commit.message, '[ten]')
     strategy:
       fail-fast: false
       matrix:
@@ -109,7 +114,7 @@ jobs:
   # The fault tests of the factories, five times: a race shows only sometimes.
   # ci.yml runs them once, with all other tests.
   faults:
-    if: github.event_name == 'schedule' || inputs.what == 'faults' || inputs.what == 'night'
+    if: contains(github.event.head_commit.message, '[faults]')
     strategy:
       fail-fast: false
       matrix:
@@ -185,7 +190,7 @@ jobs:
   # The packages of this commit, a second build of them, and the programs of
   # the older versions: the newest release and the newest main of 2026-12-16.
   update:
-    if: inputs.what == 'update'
+    if: contains(github.event.head_commit.message, '[update]')
     strategy:
       fail-fast: false
       matrix:
@@ -345,7 +350,7 @@ jobs:
           "$program" --version
 
   upgrade:
-    if: inputs.what == 'upgrade'
+    if: contains(github.event.head_commit.message, '[upgrade]')
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
