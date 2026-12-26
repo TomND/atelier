@@ -1,0 +1,48 @@
+# Only on this short-lived branch: many random worlds of the decision core.
+name: part
+on:
+  push:
+    branches: ['factory-*']
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - shell: bash
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends pkg-config libssl-dev libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libfontconfig1-dev
+      - shell: bash
+        run: 'cargo test -p canvas-model --lib --no-fail-fast -- works::keeper 2>&1 | grep -v "\.\.\. ok$" | cut -c1-1200; exit ${PIPESTATUS[0]}'
+      - if: always()
+        shell: bash
+        run: 'cargo test -p canvas-agents --lib --no-fail-fast -- works:: 2>&1 | grep -v "\.\.\. ok$" | cut -c1-1200; exit ${PIPESTATUS[0]}'
+      - if: always()
+        shell: bash
+        run: 'rustup component add clippy; cargo clippy -p canvas-model -p canvas-agents --all-targets --keep-going -- -D warnings'
+  worlds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        from: [1, 100001, 200001]
+        which: [when_the_last_state_is_lost, when_everything_goes_wrong, with_messages_of_the_owner, with_all_later_keys]
+    steps:
+      - uses: actions/checkout@v7
+      - shell: bash
+        run: 'KEEPER_SEEDS=2400 KEEPER_FROM=${{ matrix.from }} bash tools/named-test.sh --release -p canvas-model --lib --no-fail-fast -- ${{ matrix.which }} --nocapture 2>&1 | tee out.txt'
+      - if: failure()
+        shell: bash
+        run: |
+          set +e +o pipefail
+          one() { KEEPER_SEED=$1 KEEPER_TRACE=$2 cargo test --release -p canvas-model --lib --no-fail-fast -- ${{ matrix.which }} --nocapture 2>&1; }
+          awk '/": \[$/ {getline; gsub(/[^0-9]/,""); print}' out.txt | sort -u | head -9 | while read s; do
+            line=$(one $s none | grep -A1 'panicked at' | grep -v 'panicked\|^--' | head -1)
+            item=$(echo "$line" | grep -oE '\b[IP][0-9]+' | head -1)
+            echo "TRACE $s $item $line" | cut -c1-600
+            [ -n "$item" ] && one $s $item | sed '/panicked at/q' | awk -v i="$item" '$2 == i":" { k=$0; sub(/^[0-9]+ /,"",k); if (k==old) next; old=k } {print}' | tail -90 | cut -c1-2600
+          done
