@@ -189,6 +189,24 @@ fn using_a_ticket_makes_one_request() {
     assert!(stage.use_it("2").unwrap_err().contains("only an open one"));
 }
 
+/// The person presses *Use* for the words the window showed; the ticket's
+/// author changes them before the press arrives. The request takes the
+/// person's word only for what they saw (as *Take the new text* does with
+/// its digest): else it is refused.
+#[test]
+fn using_a_ticket_takes_only_the_words_the_person_saw() {
+    let stage = Stage::new(1);
+    let seen = digest(&lock(&stage.hub).ticket(&stage.source, "1").cloned().unwrap());
+    stage.outside("1", |t| t.title = "Words that nobody looked at".into());
+    stage.turn();
+    let now = lock(&stage.hub).ticket(&stage.source, "1").cloned().unwrap();
+    assert_ne!(digest(&now), seen, "the store has the new words");
+    let used = stage.use_it("1");
+    let book = stage.book();
+    let titles: Vec<&str> = book.todos.iter().map(|t| t.title.as_str()).collect();
+    assert!(used.is_err() || titles == ["Ticket 1"], "Use made a request of the person from words they never saw: {titles:?} ({used:?})");
+}
+
 #[test]
 fn a_ticket_nobody_uses_makes_no_request() {
     let stage = Stage::new(50);
