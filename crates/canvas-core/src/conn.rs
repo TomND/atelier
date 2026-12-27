@@ -1278,28 +1278,39 @@ mod tests {
 
     #[test]
     fn a_large_message_slower_than_the_dead_after_time_keeps_the_connection() {
-        /// Writes 16 bytes every 2 ms (a slow link).
+        // Pace one frame over half a second without a service heartbeat. Sleeping
+        // 2 ms per 16 bytes accumulated 251 scheduling delays on busy runners:
+        // the five-second receive could expire while the sender was still writing.
         struct Slow(Box<dyn std::io::Write + Send>);
         impl std::io::Write for Slow {
             fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                std::thread::sleep(Duration::from_millis(2));
-                self.0.write(&buf[..buf.len().min(16)])
+                let start = Instant::now();
+                for (i, chunk) in buf.chunks(400).enumerate() {
+                    let due = Duration::from_millis(50 * i as u64);
+                    std::thread::sleep(due.saturating_sub(start.elapsed()));
+                    self.0.write_all(chunk)?;
+                }
+                Ok(buf.len())
             }
             fn flush(&mut self) -> std::io::Result<()> {
                 self.0.flush()
             }
         }
-        // 4 KB at 8 KB/s: half a second, with no heartbeat meanwhile.
-        let addr = fake_service(|w| Box::new(Slow(w)), |_, _reader, mut writer| {
+        let (start, ready) = bounded(1);
+        let addr = fake_service(|w| Box::new(Slow(w)), move |_, _reader, mut writer| {
+            ready.recv().unwrap();
             writer.send(&ServiceMsg::Clipboard("x".repeat(4000))).unwrap();
             std::thread::sleep(Duration::from_millis(100));
         });
         let options = ConnOptions { heartbeat: Duration::from_millis(50), dead_after: Duration::from_millis(300), ..ConnOptions::default() };
         let conn = open(&ConnTarget::Tcp { addr, remote_id: None, secret: b"secret".to_vec() }, &options, &ClientSession::new()).unwrap();
+        let started = Instant::now();
+        start.send(()).unwrap();
         match conn.rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(ServiceMsg::Clipboard(text)) => assert_eq!(text.len(), 4000),
-            other => panic!("the connection was dropped while the message arrived: {other:?}"),
+            Ok(ServiceMsg::Clipboard(text)) => assert_eq!(text, "x".repeat(4000)),
+            other => panic!("expected the slow clipboard frame after {:?}: {other:?}", started.elapsed()),
         }
+        assert!(started.elapsed() > options.dead_after, "the frame must outlast the silence timeout");
     }
 
     #[test]
