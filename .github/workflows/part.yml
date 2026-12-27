@@ -212,6 +212,8 @@ jobs:
           echo "$ZIG_SHA256_MACOS  $RUNNER_TEMP/zig.tar.xz" | shasum -a 256 -c -
           tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
           ZIG="$RUNNER_TEMP/zig-aarch64-macos-$ZIG_VERSION/zig" cargo xtask build-ghostty --target aarch64-apple-darwin
+      - name: Trace the original sender on macOS
+        run: cargo test -p canvas-core --lib a_large_message_slower -- --nocapture
       - name: clippy
         run: |
           rustup component add clippy

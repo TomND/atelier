@@ -1278,11 +1278,26 @@ mod tests {
 
     #[test]
     fn a_large_message_slower_than_the_dead_after_time_keeps_the_connection() {
+        trace_slow_link::<2>();
+    }
+
+    #[test]
+    fn coarse_timer_slow_link_probe() {
+        trace_slow_link::<22>();
+    }
+
+    fn trace_slow_link<const TICK: u64>() {
+        static NORMAL: AtomicU64 = AtomicU64::new(0);
+        static COARSE: AtomicU64 = AtomicU64::new(0);
+        fn left(tick: u64) -> &'static AtomicU64 {
+            if tick == 2 { &NORMAL } else { &COARSE }
+        }
         /// Writes 16 bytes every 2 ms (a slow link).
-        struct Slow(Box<dyn std::io::Write + Send>);
-        impl std::io::Write for Slow {
+        struct Slow<const MS: u64>(Box<dyn std::io::Write + Send>);
+        impl<const MS: u64> std::io::Write for Slow<MS> {
             fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                std::thread::sleep(Duration::from_millis(2));
+                left(MS).store(buf.len() as u64, Ordering::Release);
+                std::thread::sleep(Duration::from_millis(MS));
                 self.0.write(&buf[..buf.len().min(16)])
             }
             fn flush(&mut self) -> std::io::Result<()> {
@@ -1290,13 +1305,24 @@ mod tests {
             }
         }
         // 4 KB at 8 KB/s: half a second, with no heartbeat meanwhile.
-        let addr = fake_service(|w| Box::new(Slow(w)), |_, _reader, mut writer| {
+        let addr = fake_service(|w| Box::new(Slow::<TICK>(w)), |_, _reader, mut writer| {
+            let start = Instant::now();
             writer.send(&ServiceMsg::Clipboard("x".repeat(4000))).unwrap();
+            left(TICK).store(0, Ordering::Release);
+            eprintln!("tick {TICK} ms: writer finished at {:?}", start.elapsed());
             std::thread::sleep(Duration::from_millis(100));
         });
         let options = ConnOptions { heartbeat: Duration::from_millis(50), dead_after: Duration::from_millis(300), ..ConnOptions::default() };
         let conn = open(&ConnTarget::Tcp { addr, remote_id: None, secret: b"secret".to_vec() }, &options, &ClientSession::new()).unwrap();
-        match conn.rx.recv_timeout(Duration::from_secs(5)) {
+        let start = Instant::now();
+        let result = conn.rx.recv_timeout(Duration::from_secs(5));
+        eprintln!("tick {TICK} ms: {:?} at {:?}, {} bytes left, reader silent for {:?}", result.as_ref().map(|_| ()), start.elapsed(), left(TICK).load(Ordering::Acquire), conn.liveness.as_ref().unwrap().silence());
+        if matches!(result, Err(RecvTimeoutError::Timeout)) {
+            // Trace late delivery on the same connection; the original deadline still fails below.
+            let late = conn.rx.recv_timeout(Duration::from_secs(2));
+            eprintln!("tick {TICK} ms: late clipboard = {} at {:?}", matches!(late, Ok(ServiceMsg::Clipboard(text)) if text.len() == 4000), start.elapsed());
+        }
+        match result {
             Ok(ServiceMsg::Clipboard(text)) => assert_eq!(text.len(), 4000),
             other => panic!("the connection was dropped while the message arrived: {other:?}"),
         }
