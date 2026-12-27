@@ -516,6 +516,9 @@ jobs:
         include:
           - runner: ubuntu-24.04
             arch: x86_64
+          - runner: ubuntu-24.04
+            arch: x86_64
+            fixture: link
           - runner: ubuntu-22.04
             arch: x86_64
           - runner: ubuntu-24.04-arm
@@ -543,7 +546,20 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: unit and integration tests
-        run: cargo test --workspace
+        run: |
+          if [ '${{ matrix.fixture }}' = link ]; then export TRACE_LINK=1; fi
+          cargo test --workspace -- --show-output
+      - name: Compare the two fixtures again after the workspace build
+        if: ${{ !cancelled() && matrix.runner == 'ubuntu-24.04' }}
+        run: |
+          result=0
+          for mode in link copy link copy; do
+            unset TRACE_LINK
+            if [ "$mode" = link ]; then export TRACE_LINK=1; fi
+            df -h . /tmp
+            bash tools/named-test.sh --workspace --test sources -- --nocapture || result=1
+          done
+          exit "$result"
       # The master key in a real Secret Service: GNOME Keyring on a private
       # session bus, unlocked with a throw-away password; the test deletes
       # its items, and the bus and keyring end with the step.
@@ -633,7 +649,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
-          name: bench-terminals-${{ matrix.runner }}
+          name: bench-terminals-${{ matrix.runner }}${{ matrix.fixture }}
           path: ${{ runner.temp }}/bench-terminals.json
           if-no-files-found: ignore
       # The real agent TUIs (no sign-in, nothing submitted): a multi-line paste
@@ -655,7 +671,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: linux-logs-${{ matrix.runner }}
+          name: linux-logs-${{ matrix.runner }}${{ matrix.fixture }}
           path: |
             /tmp/atelier-*/**/*.log
             /tmp/atelier-*/**/*.json
