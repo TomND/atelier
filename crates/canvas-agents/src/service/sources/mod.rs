@@ -246,7 +246,11 @@ fn write_file(path: &Path, text: &str) -> Result<(), String> {
     let temp = path.with_extension(format!("{}.tmp", std::process::id()));
     let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::File::create(&temp)).and_then(|mut file| {
         file.write_all(text.as_bytes())?;
-        file.sync_all()
+        let home = path.ancestors().nth(4).unwrap_or(path);
+        trace(home, "before sync");
+        let result = file.sync_all();
+        trace(home, "after sync");
+        result
     });
     written.and_then(|()| std::fs::rename(&temp, path)).map_err(|e| {
         let _ = std::fs::remove_file(&temp);
@@ -1119,6 +1123,12 @@ fn a_run_cannot_answer_or_edit_the_accounts_that_count() {
     assert_eq!(rights(SourceOp::SetSort { source: "issues".into(), on: false }), [true, true, true, false, false]);
 }
 
+fn trace(home: &Path, text: &str) {
+    if std::env::var_os("ATELIER_FAKE_PRS").is_some() && let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(home.join("trace")) {
+        let _ = writeln!(out, "{} {text}", now_ms());
+    }
+}
+
 /// A window's source action (`{"action": "sources", "request": …, "op": …}`;
 /// false: `value` is none). Only windows' messages come here, never a file of
 /// the bus inbox: this is the person's word.
@@ -1126,7 +1136,9 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     if value["action"].as_str() != Some("sources") {
         return false;
     }
+    trace(&shared.instance.home, &format!("received {}", value["request"]));
     let who = super::who::of(shared, client);
+    trace(&shared.instance.home, "identified");
     let result = match serde_json::from_value::<SourceOp>(value["op"].clone()) {
         Ok(op) => allowed(&op, &who).and_then(|()| window_op(shared, op)),
         Err(_) => Err("the service does not know this: restart it after updating Atelier".into()),
@@ -1138,6 +1150,7 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     super::works::log_action(shared, &format!("sources: {} from a window through {}: {}", value["op"]["op"].as_str().unwrap_or("?"), who.words(), if ok { "done" } else { "refused" }));
     let answer = canvas_model::works::Msg::Answer { request: value["request"].as_str().unwrap_or_default().to_owned(), ok, message };
     client.send(ServiceMsg::Works { json: serde_json::to_string(&answer).unwrap_or_default() });
+    trace(&shared.instance.home, "queued");
     super::passive::send_snapshot_now(shared, None);
     super::works_page::wake(shared);
     true

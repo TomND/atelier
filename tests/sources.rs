@@ -35,12 +35,20 @@ struct Window {
 
 impl Sandbox {
     fn new() -> Self {
+        let start = Instant::now();
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let root = std::env::temp_dir().join(format!("cc-sources-e2e-{}", uuid::Uuid::new_v4()));
         for dir in [root.join("home"), root.join("copilot").join("session-state"), root.join("bin"), root.join("prs").join("issues")] {
             std::fs::create_dir_all(dir).unwrap();
         }
-        std::fs::copy(env!("CARGO_BIN_EXE_atelier"), root.join("bin").join(canvas_sys::host::exe_name("gh"))).unwrap();
+        let exe = env!("CARGO_BIN_EXE_atelier");
+        let gh = root.join("bin").join(canvas_sys::host::exe_name("gh"));
+        if std::env::var_os("TRACE_LINK").is_some() {
+            std::fs::hard_link(exe, gh).unwrap();
+        } else {
+            std::fs::copy(exe, gh).unwrap();
+        }
+        eprintln!("TRACE {} setup {} bytes in {:?}", root.display(), std::fs::metadata(exe).unwrap().len(), start.elapsed());
         let name = format!("sources{}x{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
         let instance = Instance::new(Some(name), Some(root.join("home")), Some(root.join("copilot").join("session-state"))).unwrap();
         Sandbox { root, instance }
@@ -103,6 +111,7 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
+        eprintln!("TRACE {} {:?}", self.root.display(), std::fs::read_to_string(self.root.join("home/trace")));
         if let Ok(conn) = conn::try_connect(&self.instance) {
             let _ = conn.tx.send(ClientMsg::Shutdown);
             let deadline = Instant::now() + Duration::from_secs(15);
@@ -153,14 +162,16 @@ impl Window {
     }
 
     fn ask(&mut self, op: SourceOp) -> (bool, String) {
+        let start = Instant::now();
         let request = uuid::Uuid::new_v4().to_string();
         self.conn.tx.send(ClientMsg::Bus { json: json!({ "action": "sources", "request": request, "op": op }).to_string() }).unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             if let Some((_, ok, message)) = self.answers.iter().find(|(r, _, _)| *r == request) {
+                eprintln!("TRACE {request} answered in {:?}", start.elapsed());
                 return (*ok, message.clone());
             }
-            assert!(Instant::now() < deadline, "no answer");
+            assert!(Instant::now() < deadline, "no answer to {request} {op:?}; got {:?}", self.answers);
             self.take(Duration::from_millis(200));
         }
     }

@@ -764,6 +764,22 @@ jobs:
             libxkbcommon-x11-0 libvulkan1 libegl1 libegl-mesa0 libgl1-mesa-dri libgles2 dbus dbus-x11 at-spi2-core \
             gnome-keyring cron \
             libwebkit2gtk-4.1-0 bubblewrap xdg-dbus-proxy fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji fonts-noto-cjk
+      - name: Trace Sources with the debug info of ci.yml
+        if: matrix.what == 'test'
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 2
+          CARGO_PROFILE_TEST_DEBUG: 2
+        run: |
+          cargo test --workspace --test sources --no-run
+          result=0
+          for mode in copy link copy link; do
+            unset TRACE_LINK
+            if [ "$mode" = link ]; then export TRACE_LINK=1; fi
+            date +%s%3N
+            df -h . /tmp
+            bash tools/named-test.sh --workspace --test sources -- --nocapture || result=1
+          done
+          exit "$result"
       - name: clippy
         if: matrix.what == 'clippy'
         run: cargo clippy --workspace --all-targets -- -D warnings
