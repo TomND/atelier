@@ -111,6 +111,9 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("TRACE service log {:?}", std::fs::read_to_string(self.instance.log_path()));
+        }
         eprintln!("TRACE {} {:?}", self.root.display(), std::fs::read_to_string(self.root.join("home/trace")));
         if let Ok(conn) = conn::try_connect(&self.instance) {
             let _ = conn.tx.send(ClientMsg::Shutdown);
@@ -133,11 +136,13 @@ impl Window {
         match self.conn.rx.recv_timeout(wait) {
             Ok(ServiceMsg::Bus { json }) => self.snapshot = serde_json::from_str(&json).unwrap(),
             Ok(ServiceMsg::Works { json }) => {
+                if json.contains("answer") { eprintln!("TRACE answer {json}"); }
                 if let Ok(Msg::Answer { request, ok, message }) = serde_json::from_str(&json) {
                     self.answers.push((request, ok, message));
                 }
             }
             Ok(ServiceMsg::Error { message, .. }) => panic!("the service refused: {message}"),
+            Err(error) if error.is_disconnected() => panic!("TRACE disconnected {:?} {:?}", std::time::SystemTime::now(), std::fs::read_to_string("/proc/pressure/io")),
             _ => {}
         }
     }

@@ -1149,8 +1149,8 @@ pub(super) fn action(shared: &Shared, client: &Arc<Client>, value: &serde_json::
     };
     super::works::log_action(shared, &format!("sources: {} from a window through {}: {}", value["op"]["op"].as_str().unwrap_or("?"), who.words(), if ok { "done" } else { "refused" }));
     let answer = canvas_model::works::Msg::Answer { request: value["request"].as_str().unwrap_or_default().to_owned(), ok, message };
-    client.send(ServiceMsg::Works { json: serde_json::to_string(&answer).unwrap_or_default() });
-    trace(&shared.instance.home, "queued");
+    let sent = client.send(ServiceMsg::Works { json: serde_json::to_string(&answer).unwrap_or_default() });
+    trace(&shared.instance.home, &format!("queued {sent}"));
     super::passive::send_snapshot_now(shared, None);
     super::works_page::wake(shared);
     true

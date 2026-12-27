@@ -2233,7 +2233,13 @@ fn spawn_writer(host: Weak<Host>, mut writer: FrameWriter, outbox: Arc<Outbox>, 
                             }
                             sent
                         }
-                        Outgoing::Message(message) => writer.send(&message),
+                        Outgoing::Message(message) => {
+                            let sent = writer.send(&message);
+                            if let ServiceMsg::Works { json } = &message && json.contains("answer") && std::env::var_os("ATELIER_FAKE_PRS").is_some() && let Some(host) = host.upgrade() {
+                                log(&host.instance, &format!("TRACE writer {json} {sent:?}"));
+                            }
+                            sent
+                        }
                         Outgoing::Image { term, image_id, width, height, png } => {
                             let sent = writer.send(&ImageRef { term: &term, image_id, width, height, png: &png });
                             outbox.image_written(png.len());

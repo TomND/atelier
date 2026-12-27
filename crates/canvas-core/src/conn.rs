@@ -939,6 +939,7 @@ fn establish(
             while reading.load(Ordering::Acquire) {
                 std::thread::sleep(slice);
                 if liveness.dead() {
+                    eprintln!("TRACE watchdog {:?} {:?}", std::time::SystemTime::now(), liveness.silence());
                     closer.close();
                 }
             }

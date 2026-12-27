@@ -553,11 +553,11 @@ jobs:
         if: ${{ !cancelled() && matrix.runner == 'ubuntu-24.04' }}
         run: |
           result=0
-          for mode in link copy link copy; do
+          for mode in link copy link copy link copy link copy link copy; do
             unset TRACE_LINK
             if [ "$mode" = link ]; then export TRACE_LINK=1; fi
             df -h . /tmp
-            bash tools/named-test.sh --workspace --test sources -- --nocapture || result=1
+            bash tools/named-test.sh --workspace --test sources -- --nocapture --test-threads=9 || result=1
           done
           exit "$result"
       # The master key in a real Secret Service: GNOME Keyring on a private
