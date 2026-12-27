@@ -97,6 +97,7 @@ impl Sandbox {
                 }
             }
         };
+        assert_eq!(conn.protocol, canvas_common::protocol::PROTOCOL, "the test service must negotiate the window's Sources answers");
         Window { conn, backend, snapshot: Snapshot::default(), answers: Vec::new() }
     }
 }

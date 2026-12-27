@@ -644,10 +644,13 @@ fn open_pipe(instance: &Instance, options: &ConnOptions, session: &Arc<ClientSes
     let (pipe, legacy) = connect_endpoint(instance, Duration::from_secs(2))?;
     let token = canvas_sys::token::read_token(&instance.token_path())?;
     let conn = match establish(pipe_halves(pipe)?, &token, None, options, session, false, true, None) {
-        // A service older than protocol 8 cannot read `Hello8`: say `Hello`.
+        // An older service closes on Hello8. If our own timer closed the pipe
+        // during startup, retry Hello8: Hello would silently lose CAP_WORKS
+        // and a Sources action could succeed without its answer reaching us.
         Err(error) if error.is::<NoChallenge>() => {
+            let hello8 = error.downcast_ref::<Unheard>() == Some(&Unheard::TimedOut);
             let (pipe, _) = connect_endpoint(instance, Duration::from_secs(2))?;
-            establish(pipe_halves(pipe)?, &token, None, options, session, false, false, None)
+            establish(pipe_halves(pipe)?, &token, None, options, session, false, hello8, None)
         }
         other => other,
     };
@@ -1127,8 +1130,7 @@ mod tests {
         });
         let options = ConnOptions { caps: protocol::CAP_WORKS, ..Default::default() };
         let session = ClientSession::new();
-        let connect = || open_pipe(&instance, &options, &session);
-        let conn = connect().or_else(|_| connect()).unwrap();
+        let conn = open_pipe(&instance, &options, &session).unwrap();
         conn.tx.send(ClientMsg::Stats).unwrap();
         let caps = service.join().unwrap();
         std::fs::remove_dir_all(home).unwrap();

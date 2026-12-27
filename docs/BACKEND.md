@@ -599,6 +599,11 @@ an argument or an instruction.
 | `Todo` | `origin` (source, ticket, its lasting id `uid`, the state both sides had, `offered`, `missing`, `not_sent`, `new_text`, `same_id`), `requested_by` (`via`: who handed the words over; `account`: the exact id of the sender's account, only from the intake and not from an agent; `by_rule`: a factory file accepted it), `suggestion` | leaves them out |
 | bus inbox | `{"type": "canvas.intake", "data": {"source", "id", "person", "account", "board", "link", "text", "request"}}` (`atelier intake add`), answered in `<home>/bus/answers/`. Only these fields are read | an ordinary event nobody subscribes to |
 
+If the local client's handshake timer expires before the service answers, the
+client retries `Hello8` so it can still advertise `CAP_WORKS`. A service that
+closes on `Hello8` still gets the protocol-7 fallback. Only the handshake is
+retried, never the source action.
+
 **The store** is `<home>/canvas-agents/<canvas id>/sources/`: `config.json`
 (what is connected, the switches), `<source id>.json` (tickets and how far
 they are read), `outbox.json` (what waits to be sent back) and `intake.json`
