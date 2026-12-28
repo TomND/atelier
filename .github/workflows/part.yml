@@ -85,7 +85,12 @@ jobs:
       - name: watch entry in the Task Scheduler
         if: ${{ !cancelled() && matrix.what == 'test' }}
         timeout-minutes: 8
-        run: cargo run -q --bin atelier -- selftest watch
+        shell: bash
+        run: |
+          for i in 1 2 3 4 5; do
+            echo "Windows watch $i of 5"
+            cargo run -q --bin atelier -- selftest watch || exit 1
+          done
       # The new text of each changed screen, to read and then commit.
       - name: changed snapshots
         if: ${{ failure() && matrix.what == 'test' }}
