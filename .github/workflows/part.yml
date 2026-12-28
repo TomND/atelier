@@ -51,6 +51,13 @@ jobs:
           shared-key: part-${{ matrix.what == 'faults' && 'test' || matrix.what }}
           save-if: ${{ matrix.what != 'faults' }}
           cache-on-failure: true
+      - &pin
+        uses: actions/download-artifact@v8
+        with:
+          run-id: 52167193801
+          github-token: ${{ github.token }}
+          name: ${{ runner.os == 'Windows' && 'ghostty' || runner.os == 'macOS' && 'ghostty-macos' || 'ghostty-linux-x86_64' }}
+          path: target/ghostty
       - id: cache
         uses: actions/cache@v6
         with:
@@ -111,6 +118,7 @@ jobs:
         with:
           shared-key: part-selftest
           cache-on-failure: true
+      - *pin
       - id: cache
         uses: actions/cache@v6
         with:
@@ -153,6 +161,7 @@ jobs:
         with:
           shared-key: part-selftest
           cache-on-failure: true
+      - *pin
       - id: cache
         uses: actions/cache@v6
         with:
@@ -200,6 +209,7 @@ jobs:
         with:
           shared-key: part-macos
           cache-on-failure: true
+      - *pin
       - id: cache
         uses: actions/cache@v6
         with:
@@ -390,6 +400,7 @@ jobs:
         with:
           shared-key: update-${{ matrix.os }}
           cache-on-failure: true
+      - *pin
       - id: cache
         uses: actions/cache@v6
         with:
@@ -639,6 +650,7 @@ jobs:
         with:
           shared-key: part-pictures
           cache-on-failure: true
+      - *pin
       - id: cache
         uses: actions/cache@v6
         with:
@@ -710,6 +722,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+      - *pin
       - id: cache
         uses: actions/cache@v6
         with:
