@@ -85,7 +85,7 @@ jobs:
       - name: watch entry in the Task Scheduler
         if: ${{ !cancelled() && matrix.what == 'test' }}
         timeout-minutes: 8
-        run: cargo run -q --bin atelier -- selftest watch
+        run: cargo run -q --no-default-features --bin atelier -- selftest watch
       # The new text of each changed screen, to read and then commit.
       - name: changed snapshots
         if: ${{ failure() && matrix.what == 'test' }}
