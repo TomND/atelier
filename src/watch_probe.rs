@@ -128,7 +128,11 @@ impl Probe {
         let identity = canvas_sys::process::identity(first).context("the service runs")?;
         anyhow::ensure!(canvas_sys::process::kill_if(first, &identity), "the probe's own service is killed");
         self.until("the end of the service", || (!canvas_sys::process::is(first, &identity)).then_some(()))?;
-        let done = self.entry()?;
+        let started = self.entry()?;
+        println!("first check after kill: {started:?}, answering pid: {:?}", self.pid());
+        // Reproduce a second check replacing the start in watch.json before we read it.
+        let done = watch::check(&self.instance, &Local(&self.instance));
+        println!("latest check: {done:?}, answering pid: {:?}, old pid: {first}", self.pid());
         anyhow::ensure!(done == Done::Started, "{done:?}");
         let second = self.until("the service", || self.pid())?;
         anyhow::ensure!(second != first);
