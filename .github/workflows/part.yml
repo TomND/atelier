@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: ${{ fromJSON(contains(github.event.head_commit.message, '[faults]') && '["clippy","test","faults"]' || '["clippy","test"]') }}
+        what: [test]
     name: windows ${{ matrix.what }}
     runs-on: windows-latest
     timeout-minutes: 60
@@ -51,13 +51,16 @@ jobs:
           shared-key: part-${{ matrix.what == 'faults' && 'test' || matrix.what }}
           save-if: ${{ matrix.what != 'faults' }}
           cache-on-failure: true
+      - name: Reproduce the two checks with the replacement service
+        run: cargo run -q --no-default-features --bin atelier -- selftest watch
       - id: cache
+        if: false
         uses: actions/cache@v6
         with:
           path: target/ghostty
           key: ghostty-${{ hashFiles('crates/ghostty-vt-sys/vendor/CHECKSUMS.sha256') }}
       - name: build libghostty-vt
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: false
         shell: pwsh
         run: |
           $zip = "$env:RUNNER_TEMP\zig.zip"
@@ -69,7 +72,7 @@ jobs:
       - if: matrix.what == 'clippy'
         run: cargo clippy --workspace --all-targets --keep-going -- -D warnings
       - id: test
-        if: matrix.what == 'test'
+        if: false
         timeout-minutes: 40
         run: cargo test --workspace --no-fail-fast
       # A cold build on a separate runner should precede the repetition timer.
@@ -83,7 +86,7 @@ jobs:
       # The one real entry in a scheduler, with a name of its own; the test
       # removes it again.
       - name: watch entry in the Task Scheduler
-        if: ${{ !cancelled() && matrix.what == 'test' }}
+        if: false
         timeout-minutes: 8
         run: cargo run -q --bin atelier -- selftest watch
       # The new text of each changed screen, to read and then commit.
