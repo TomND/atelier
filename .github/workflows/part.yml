@@ -550,6 +550,12 @@ jobs:
           workspaces: |
             .
             old
+      - uses: actions/download-artifact@v8
+        with:
+          run-id: 52167193801
+          github-token: ${{ github.token }}
+          name: ${{ runner.os == 'Windows' && 'ghostty' || 'ghostty-linux-x86_64' }}
+          path: target/ghostty
       - name: build libghostty-vt
         run: |
           if [ "$RUNNER_OS" = Windows ]; then
