@@ -36,7 +36,50 @@ env:
   ZIG_SHA256_LINUX: "1cbe9df9f27e6b78d14ccbca43b6703a404ef79ef1c463de901d7f088d4e2026"
 
 jobs:
+  restore-pin:
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, artifact: ghostty, key: ghostty }
+          - { os: ubuntu-24.04, artifact: ghostty-linux-x86_64, key: part-ghostty-linux }
+          - { os: macos-15, artifact: ghostty-macos, key: part-ghostty-macos }
+          - { os: ubuntu-24.04, artifact: ghostty-linux-x86_64, key: ghostty-x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, artifact: ghostty-linux-aarch64, key: ghostty-aarch64-unknown-linux-gnu }
+          - { os: macos-15, artifact: ghostty-macos, key: ghostty-apple-darwin-universal }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          run-id: 52167193801
+          github-token: ${{ github.token }}
+          name: ${{ matrix.artifact }}
+          path: target/ghostty
+      - shell: bash
+        run: |
+          rm -rf target/ghostty/src-* target/ghostty/zig-cache
+          py=$(command -v python3 || command -v python)
+          "$py" - <<'PY'
+          import hashlib, pathlib
+          builds = list(pathlib.Path('target/ghostty').rglob('BUILD-INFO.txt'))
+          assert builds
+          for info in builds:
+              fields = dict(line.split(': ', 1) for line in info.read_text().splitlines())
+              assert fields['ghostty-commit'].startswith('521cf2c5d30b') and fields['zig-version'] == '0.17.0'
+              key, = [k for k in fields if k.endswith(' sha256')]
+              assert hashlib.sha256((info.parent / 'lib' / key.split()[0]).read_bytes()).hexdigest() == fields[key]
+              print(info, fields[key])
+          PY
+      - uses: actions/cache/save@v6
+        with:
+          path: target/ghostty
+          key: ${{ matrix.key }}-${{ hashFiles('crates/ghostty-vt-sys/vendor/CHECKSUMS.sha256') }}
   windows:
+    needs: restore-pin
     strategy:
       fail-fast: false
       matrix:
