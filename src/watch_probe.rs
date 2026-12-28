@@ -104,7 +104,13 @@ impl Probe {
 
     fn scenario(&self) -> Result<()> {
         let (home, scheduler) = (&self.instance.home, self.scheduler);
-        works::set_connected(home, &[Registration { key: "paint-app-1".into(), name: "Paint app".into(), ..Registration::default() }])?;
+        let folder = self.root.join("paint app");
+        std::fs::create_dir_all(&folder)?;
+        works::set_connected(home, &[Registration { key: "paint-app-1".into(), folder: folder.display().to_string(), name: "Paint app".into(), ..Registration::default() }])?;
+        let owner = || -> Option<works::lock::Owner> {
+            let bytes = std::fs::read(works::dir(home, "paint-app-1").join("engine.owner.json")).ok()?;
+            serde_json::from_slice(&bytes).ok()
+        };
         canvas_agents::cli::install_cli(home)?;
 
         println!("  · the entry is installed, and starts a service that outlives it");
@@ -123,15 +129,21 @@ impl Probe {
         watch::sync(&self.instance, scheduler)?;
         anyhow::ensure!(self.definition().as_deref() == Some(entry.as_str()), "the same entry is not written again");
         anyhow::ensure!(self.entry()? == Done::Alive && self.pid() == Some(first), "a service that answers is left alone");
+        let engine = self.until("the first factory engine", owner)?;
 
         println!("  · a service that was killed comes back");
         let identity = canvas_sys::process::identity(first).context("the service runs")?;
         anyhow::ensure!(canvas_sys::process::kill_if(first, &identity), "the probe's own service is killed");
         self.until("the end of the service", || (!canvas_sys::process::is(first, &identity)).then_some(()))?;
         let done = self.entry()?;
-        anyhow::ensure!(done == Done::Started, "{done:?}");
+        // The five-minute trigger can race our manual run. Only the last check
+        // survives: Alive can follow Started before we read it. Require a new
+        // answering process and a new owner of the factory lock in either case.
+        anyhow::ensure!(matches!(done, Done::Started | Done::Alive), "{done:?}");
         let second = self.until("the service", || self.pid())?;
         anyhow::ensure!(second != first);
+        self.until("the replacement factory engine", || owner().filter(|next| next.id != engine.id))?;
+        println!("    {first} replaced by {second}, latest check: {done:?}");
 
         println!("  · a stop on purpose and the emergency stop hold");
         self.stop()?;
