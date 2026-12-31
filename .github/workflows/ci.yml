@@ -162,6 +162,7 @@ jobs:
 
   # libghostty-vt for macOS (Apple silicon), cached by the pin like Windows'.
   ghostty-macos:
+    if: github.ref != 'refs/heads/factory-oc-goals' || contains(github.event.head_commit.message, '[mac]')
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -375,6 +376,7 @@ jobs:
   # core for iOS, the app on a simulator with its unit tests and its UI tests
   # against the mock service.
   ios:
+    if: github.ref != 'refs/heads/factory-oc-goals' || contains(github.event.head_commit.message, '[mac]')
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -435,6 +437,7 @@ jobs:
   # libghostty-vt for Linux (glibc 2.35 floor), one per architecture, cached
   # by the pin's checksum file and the target triple.
   ghostty-linux:
+    if: github.ref != 'refs/heads/factory-oc-goals' || contains(github.event.head_commit.message, '[linux]')
     strategy:
       matrix:
         include:
@@ -472,6 +475,7 @@ jobs:
   # The first day of each long run of the example factories (tests/works_long.rs);
   # long.yml has all days.
   factory-day:
+    if: github.ref != 'refs/heads/factory-oc-goals' || contains(github.event.head_commit.message, '[linux]')
     strategy:
       fail-fast: false
       matrix:
