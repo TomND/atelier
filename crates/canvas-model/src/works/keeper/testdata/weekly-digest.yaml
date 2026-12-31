@@ -1,0 +1,23 @@
+name: Weekly digest
+labels: { round: Review, ready: Ready for you }
+board: DIG
+rules: [ai-docs/RULES.md]
+agents:                       # how to start a worker
+  writer: { program: claude, model: sonnet, args: [], cwd: . }
+stages:
+  - { id: write, name: Write, agent: writer, limit: 2 }
+  - { id: check, name: Check, agent: writer, limit: 1, checks: write }
+guards: { disk_free_gb: 10, memory_free_gb: 4 }
+budget: { reserve: 0.05, turbo_until: "2026-12-25T08:00:00" }
+limits: { goals: 7, archive_days: 14, findings_share: 0.25, tries: 3 }
+brief: { at: "08:00", words: 150, send: [] }
+loops:
+  - id: links
+    name: Broken links
+    kind: watcher             # watcher, maker, reporter
+    why: Readers found dead links.
+    every: 24h                # or cron, or event
+    grace: 6h
+    run: { agent: writer, prompt: prompts/links.md }   # or program: [exe, arg]
+tiles:
+  - { type: graph, title: Links checked, data: out/links.csv, view: working }

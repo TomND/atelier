@@ -75,7 +75,7 @@ Replaces: $old_name
 Conflicts: $old_name
 Section: devel
 Priority: optional
-Homepage: https://github.com/TomND/copilot-canvas
+Homepage: https://github.com/TomND/atelier
 Description: Infinite canvas of AI coding-agent sessions in real terminals
  Atelier lays out GitHub Copilot CLI, OpenCode and Claude Code sessions
  on an infinite canvas, each in a real terminal hosted by a background service.
@@ -94,7 +94,7 @@ Version: $version
 Release: 1
 Summary: Infinite canvas of AI coding-agent sessions in real terminals
 License: LicenseRef-proprietary
-URL: https://github.com/TomND/copilot-canvas
+URL: https://github.com/TomND/atelier
 Requires: glibc >= 2.35
 Obsoletes: $old_name < 0.4
 Recommends: libxkbcommon, libxkbcommon-x11, libwayland-client, libwayland-cursor, libwayland-egl, libX11, libX11-xcb, libXcursor, libXi, libXrandr, vulkan-loader, mesa-vulkan-drivers, mesa-libEGL, mesa-libGL, webkit2gtk4.1, xdg-utils, fontconfig, google-noto-color-emoji-fonts, bubblewrap, xdg-dbus-proxy

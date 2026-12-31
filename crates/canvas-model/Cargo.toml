@@ -23,3 +23,9 @@ windows-sys.workspace = true
 # Local time for schedules (localtime_r) on macOS, Linux and iOS.
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[dev-dependencies]
+# The order of the wire enums (rpc).
+postcard.workspace = true
+# Marks take one cell (works).
+unicode-width.workspace = true

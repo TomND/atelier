@@ -15,6 +15,9 @@ use crate::paths::{now_ms, parse_rfc3339_ms};
 use crate::protocol::{Activity, AgentStatus, AgentSummary, SessionSummary};
 
 const INITIAL_TAIL: u64 = 1024 * 1024;
+/// How much is read at once of a history that is already followed: after a
+/// long pause between two reads nothing of an ordinary turn is skipped.
+const CATCH_UP: u64 = 16 * 1024 * 1024;
 const HEAD: u64 = 64 * 1024;
 const TITLE_TAIL: u64 = 64 * 1024;
 const MAX_AGENTS: usize = 12;
@@ -495,6 +498,8 @@ struct Tail {
     identity: Option<Identity>,
     state: ClaudeState,
     truncated: bool,
+    /// When the transcript was last read (one that is replaced counts from there).
+    read_ms: u64,
 }
 
 /// A cheap identity of a transcript file: its creation time and first bytes.
@@ -544,6 +549,8 @@ pub struct ClaudeHistory {
     /// Tracked ids without a transcript (other agents' sessions), until the next full scan.
     unknown: HashSet<String>,
     last_full_scan: Option<Instant>,
+    /// Since when each tracked session is wanted ([`super::History::wanted`]).
+    pub wanted: HashMap<String, u64>,
     pub warnings: Vec<String>,
 }
 
@@ -656,7 +663,7 @@ fn parse_title_tail(path: &Path, size: u64, meta: &mut Meta) {
 
 impl ClaudeHistory {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir, live: None, entries: HashMap::new(), git_roots: HashMap::new(), unknown: HashSet::new(), last_full_scan: None, warnings: Vec::new() }
+        Self { dir, live: None, entries: HashMap::new(), git_roots: HashMap::new(), unknown: HashSet::new(), last_full_scan: None, wanted: HashMap::new(), warnings: Vec::new() }
     }
 
     /// A mirrored history (a VM session's): its live sessions as `live` says.
@@ -796,8 +803,10 @@ impl ClaudeHistory {
 
     fn refresh_tail(&mut self, id: &str) {
         let mut warnings = Vec::new();
+        let now = now_ms();
+        let since = super::window_start(&self.wanted, id, now);
         let Some(entry) = self.entries.get_mut(id) else { return };
-        let tail = entry.tail.get_or_insert_with(new_tail);
+        let tail = entry.tail.get_or_insert_with(|| new_tail(since));
         let Some(path) = entry.path.clone() else { return };
         let Ok(metadata) = std::fs::metadata(&path) else { return };
         let size = metadata.len();
@@ -809,12 +818,14 @@ impl ClaudeHistory {
                 _ => false,
             };
             if size < tail.offset || replaced {
-                *tail = new_tail();
+                *tail = new_tail(tail.state.since_ms.max(tail.read_ms.saturating_sub(5_000)));
             }
             tail.identity = identity;
+        } else {
+            tail.read_ms = now;
         }
         if size > tail.offset {
-            let start = tail.offset.max(size.saturating_sub(INITIAL_TAIL));
+            let start = tail.offset.max(size.saturating_sub(if tail.offset == 0 { INITIAL_TAIL } else { CATCH_UP }));
             let skipped = start > tail.offset;
             if skipped {
                 tail.partial.clear();
@@ -859,6 +870,7 @@ impl ClaudeHistory {
                         warnings.push(format!("claude {}: {bad} malformed transcript line(s)", super::short_id(id)));
                     }
                     tail.offset = start + buffer.len() as u64;
+                    tail.read_ms = now;
                 }
             }
         }
@@ -920,10 +932,10 @@ fn note_status(entry: &mut Entry) {
     entry.last_status.clone_from(&pid.status);
 }
 
-fn new_tail() -> Tail {
-    // Only actions from now on become events (the history is replayed for status).
-    let state = ClaudeState { since_ms: now_ms().saturating_sub(5_000), ..Default::default() };
-    Tail { offset: 0, partial: Vec::new(), skipping: false, identity: None, state, truncated: false }
+fn new_tail(since_ms: u64) -> Tail {
+    // Only actions from then on become events (the history is replayed for status).
+    let state = ClaudeState { since_ms, ..Default::default() };
+    Tail { offset: 0, partial: Vec::new(), skipping: false, identity: None, state, truncated: false, read_ms: 0 }
 }
 
 fn summarize(id: &str, entry: &Entry, tracked: bool, now: u64, git_root: String) -> SessionSummary {
@@ -1144,6 +1156,32 @@ mod tests {
         replay.apply(&tool_use("2026-10-27T10:05:00Z", "p1", "Bash", r#"{"command":"git push"}"#));
         replay.apply(&tool_result("2026-10-27T10:05:03Z", "p1", false, r#"{"stdout":"To x\n a..b  m -> m"}"#));
         assert!(replay.detected.is_empty(), "history is never re-sent");
+    }
+
+    #[test]
+    fn a_push_before_a_late_first_read_or_a_long_pause_is_not_missed() {
+        let (dir, transcript) = fixture();
+        let push = |id: &str, time: &str| {
+            tool_use(time, id, "Bash", r#"{"command":"git push"}"#) + &tool_result(time, id, false, &format!(r#"{{"stdout":"","stderr":"To https://github.com/o/r.git\n   1a2b3c4..5d6e7f8  {id} -> {id}"}}"#))
+        };
+        let branches = |history: &mut ClaudeHistory| history.take_detected().into_iter().map(|(_, _, data)| data["branch"].as_str().unwrap_or_default().to_owned()).collect::<Vec<_>>();
+        append(&transcript, &push("before", "2026-10-27T09:59:00Z"));
+        append(&transcript, &push("early", "2026-10-27T10:00:10Z"));
+        // Wanted at 10:00:00, read for the first time only now.
+        let mut history = ClaudeHistory::new(dir.clone());
+        history.wanted = [(ID.to_owned(), ms("2026-10-27T10:00:00Z"))].into_iter().collect();
+        history.poll(&tracked(), std::time::Duration::ZERO);
+        assert_eq!(branches(&mut history), ["early"]);
+        // Two megabytes came between two reads: the push at their start counts.
+        append(&transcript, &push("long", "2026-10-27T10:20:00Z"));
+        append(&transcript, &format!("{{\"type\":\"attachment\",\"text\":\"{}\"}}\n", "z".repeat(2000)).repeat(1_000));
+        history.poll(&tracked(), std::time::Duration::from_secs(60));
+        assert_eq!(branches(&mut history), ["long"]);
+        // A transcript that starts over does not send again what was read.
+        std::fs::write(&transcript, push("early", "2026-10-27T10:00:10Z")).unwrap();
+        history.poll(&tracked(), std::time::Duration::from_secs(60));
+        assert!(branches(&mut history).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

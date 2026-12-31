@@ -70,11 +70,12 @@ impl App {
                 goto.input.insert(text);
                 goto.refilter();
             }
-            Some(Modal::Notebook(_) | Modal::Tasks(_)) => {
+            Some(Modal::Notebook(_) | Modal::Tasks(_) | Modal::Works(_)) => {
                 if let Some(mut modal) = self.modals.pop() {
                     match &mut modal {
                         Modal::Notebook(dialog) => crate::notebook::dialog_text(self, dialog, text),
                         Modal::Tasks(dialog) => crate::tasks::dialog_text(self, dialog, text),
+                        Modal::Works(dialog) => crate::works::dialog_text(self, dialog, text),
                         _ => {}
                     }
                     self.modals.push(modal);
@@ -197,6 +198,7 @@ impl App {
             Modal::GoTo(goto) => crate::spaces::goto_key(self, goto, key),
             Modal::Notebook(dialog) => crate::notebook::dialog_key(self, dialog, key),
             Modal::Tasks(dialog) => crate::tasks::dialog_key(self, dialog, key),
+            Modal::Works(dialog) => crate::works::dialog_key(self, dialog, key),
             Modal::ImportCopilot(dialog) => {
                 let candidates = self.copilot_import_candidates(&dialog.filter.text);
                 let ctrl = key.modifiers.contains(Modifiers::CONTROL);
@@ -742,13 +744,14 @@ impl App {
 
     pub fn modal_mouse(&mut self, mouse: MouseEvent) {
         let (x, y) = (mouse.column, mouse.row);
-        // The Notebook's and Tasks' dialogs, the skill folders editor and the agent dialogs get every mouse event themselves.
-        if matches!(self.modals.last(), Some(Modal::Notebook(_) | Modal::Tasks(_) | Modal::SkillFolders(_) | Modal::NewAgent(_) | Modal::AgentRules(_))) {
+        // The Notebook's, Tasks' and Factory's dialogs, the skill folders editor and the agent dialogs get every mouse event themselves.
+        if matches!(self.modals.last(), Some(Modal::Notebook(_) | Modal::Tasks(_) | Modal::Works(_) | Modal::SkillFolders(_) | Modal::NewAgent(_) | Modal::AgentRules(_))) {
             let hit = self.layout.hits.iter().rev().find(|(r, _)| rect_contains(*r, x, y)).map(|(_, h)| h.clone());
             let Some(mut modal) = self.modals.pop() else { return };
             let outcome = match &mut modal {
                 Modal::Notebook(dialog) => crate::notebook::dialog_mouse(self, dialog, mouse, hit),
                 Modal::Tasks(dialog) => crate::tasks::dialog_mouse(self, dialog, mouse, hit),
+                Modal::Works(dialog) => crate::works::dialog_mouse(self, dialog, mouse, hit),
                 Modal::SkillFolders(dialog) => crate::skill_folders::mouse(self, dialog, mouse, hit),
                 Modal::NewAgent(dialog) => crate::agent_form::mouse(self, dialog, mouse, hit),
                 Modal::AgentRules(rules) => crate::agent_form::rules_mouse(self, rules, mouse, hit),

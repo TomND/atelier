@@ -1,6 +1,6 @@
 //! The self-test's steps for the spaces (docs/NOTEBOOK-TASKS.md), through
 //! the same [`Ui`] as every step (the TUI and the GUI alike): switching
-//! between the canvas, the Notebook and Tasks (toolbar tabs, Ctrl+1/2/3),
+//! between the canvas, the Notebook, Tasks and Factory (toolbar tabs, Ctrl+1/2/3/4),
 //! the navigation history (Alt+, / Alt+.), Go to (Ctrl+P), the Notebook
 //! (quick capture, typing and saving, the explorer, the Human | All | AI
 //! filter, Source / Live / Rendered), Tasks (the demo boards: accepting a
@@ -97,6 +97,7 @@ pub(super) fn steps<U: Ui>(ui: &mut U, instance: &Instance, canvas: &Path, clien
     filter_steps(ui, canvas)?;
     goto_steps(ui, instance, &note)?;
     tasks_steps(ui, instance)?;
+    works_steps(ui, instance)?;
     ui.send(&ctrl_digit(1))?;
     ui.wait("the canvas", SECS, on_canvas)?;
     super::back_to_terminal(ui)
@@ -262,6 +263,39 @@ fn tasks_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
     Ok(())
 }
 
+/// The demo's factories: every screen, the working view, an answer (it stays
+/// in the demo) and a line for the factory. Looking starts nothing.
+fn works_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
+    step("the Factory space (Ctrl+4): the calm page and the working view; its screens from the sidebar; an answer moves the question to Answered today; / takes a line for the factory; Alt+, goes back; nothing starts");
+    let before = launches(instance);
+    let here = |t: &str| t.contains("FACTORIES");
+    ui.send(&ctrl_digit(4))?;
+    ui.wait("the calm page (Ctrl+4)", SECS, |t| here(t) && t.contains("One thing needs you.") && t.contains("WENT WRONG 1"))?;
+    ui.send(b"v")?;
+    ui.wait("the working view (V)", SECS, |t| t.contains("[ Working view ]") && t.contains("LOOPS"))?;
+    ui.send(b"v")?;
+    ui.wait("the calm page again", SECS, |t| t.contains("[ Calm ]"))?;
+    for (name, text) in [("Goals", "YOUR GOALS"), ("Loops", "WATCHERS"), ("Rules & skills", "RULES"), ("Outbox", "IN YOUR INBOX"), ("Health", "System watch"), ("Needs you", "QUEUE 1")] {
+        let (x, y) = ui.locate(name, SIDEBAR)?;
+        ui.click(x + 1, y)?;
+        ui.wait(&format!("the screen {name}"), SECS, |t| here(t) && t.contains(text))?;
+    }
+    // The page came a moment ago: a press for what stood there before does not count.
+    std::thread::sleep(Duration::from_millis(900));
+    let (x, y) = ui.find_in("[1 PNG only]", 0, u16::MAX).with_context(|| format!("the first answer\n{}", ui.text()))?;
+    ui.click(x + 2, y)?;
+    ui.wait("the answer under Answered today", SECS, |t| t.contains("Export format: PNG only, or also SVG?: PNG only") || t.contains("ANSWERED TODAY 2"))?;
+    ui.send(b"/")?;
+    ui.send(b"Make the brush smaller")?;
+    ui.wait("a line for the factory", SECS, |t| t.contains("Make the brush smaller"))?;
+    ui.send(ESC_KEY)?;
+    ui.send(b"\x1b,")?;
+    ui.wait("back (Alt+,)", SECS, |t| !t.contains("ANSWERED TODAY"))?;
+    std::thread::sleep(Duration::from_millis(500));
+    anyhow::ensure!(launches(instance) == before, "the Factory space started a session");
+    Ok(())
+}
+
 /// On a canvas with an id: todos through the CLI and the sandbox service.
 pub(super) fn todo_cli_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
     step("todos through the CLI (todo board add, board link, add; a session's todo claim) reach the windows through the service: the group's ☑ chip counts them and opens the board; the session's ☑ badge opens the card; nothing starts");
@@ -293,6 +327,23 @@ pub(super) fn todo_cli_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<(
     let (x, y) = wait_for("the PR owner's ☑ STB-001 badge", 10, || ui.find_in("☑ STB-001", CANVAS.0, CANVAS.1))?;
     ui.click(x + 2, y)?;
     ui.wait("the claimed card's details", SECS, |t| in_tasks(t) && t.contains("STB-001 · chore") && t.contains("Write the selftest") && t.contains("PR owner"))?;
+    // A person's list: only a named person writes to it, and only a person closes what is there.
+    let run = |extra: &[&str], env: &[(&str, &str)]| -> Result<(bool, String)> {
+        let home = home.display().to_string();
+        let out = std::process::Command::new(std::env::current_exe()?).args(extra).args(["--home", &home]).envs(env.iter().copied()).output()?;
+        Ok((out.status.success(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))))
+    };
+    let (_, out) = run(&["todo", "add", "Ask without a name", "--type", "feature", "--board", "STB", "--level", "request"], &[])?;
+    anyhow::ensure!(out.contains("proposal"), "a request from an unnamed command: {out}");
+    let (ok, out) = run(&["todo", "add", "Selftest ask", "--type", "feature", "--board", "STB", "--level", "request", "--as-me"], &[])?;
+    anyhow::ensure!(ok && out.contains("STB-003"), "a request of yours: {out}");
+    // (With a proof: without one the command itself refuses, before the rule.)
+    let (ok, out) = run(&["todo", "done", "STB-003", "--proof", "test:selftest"], &[("AUTOMATION_NAME", "Night bot")])?;
+    anyhow::ensure!(!ok && out.contains("only the user"), "an automation closed a request: {out}");
+    let (ok, out) = run(&["todo", "done", "STB-001", "--proof", "test:selftest"], &[("ATELIER_SESSION", PR_OWNER_ID)])?;
+    anyhow::ensure!(ok, "done with a proof: {out}");
+    ui.send(b"1")?;
+    ui.wait("the request on People", SECS, |t| in_tasks(t) && t.contains("1 People") && t.contains("Selftest ask"))?;
     ui.send(&ctrl_digit(1))?;
     ui.wait("the canvas", SECS, on_canvas)?;
     anyhow::ensure!(launches(instance) == before, "the todo steps started a session");

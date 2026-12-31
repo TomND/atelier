@@ -24,7 +24,7 @@ pub fn is_local_name(name: &str) -> bool {
 }
 
 #[cfg(windows)]
-pub use canvas_common::pipe::{Pipe, PipeCloser, PipeReader, PipeServer, PipeWriter, connect};
+pub use canvas_common::pipe::{Pipe, PipeCloser, PipeReader, PipeServer, PipeWriter, connect, is_there};
 
 /// Whether a server holds the endpoint `name`, also one too busy to take a
 /// connection now (a pipe whose instances are all connected; a socket whose
@@ -44,3 +44,6 @@ pub fn is_served(name: &str) -> bool {
 mod unix;
 #[cfg(unix)]
 pub use unix::*;
+/// Whether a server has the endpoint, without a connection to it.
+#[cfg(unix)]
+pub use unix::is_served as is_there;

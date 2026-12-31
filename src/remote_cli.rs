@@ -256,6 +256,7 @@ fn setup_commands(dt: &str, tunnel: &str, port: u16) -> [(String, &'static str);
 }
 
 /// What `remote add` was given.
+#[derive(Default)]
 pub struct AddArgs {
     pub name: String,
     pub tunnel: Option<String>,

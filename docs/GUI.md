@@ -556,7 +556,7 @@ moves, resizes and hides it after each frame). Layers:
 **Keys, Esc, printing and overlap.** The view never takes the keyboard on
 its own; a click into it does. While it has it, the page keeps scrolling,
 selection and Ctrl+C, and `webpane::web_key` hands the canvas Esc, F6,
-Ctrl+], Ctrl+1/2/3, Ctrl+P, Alt+←/→ and Alt+, / Alt+., Ctrl+E, Ctrl+W,
+Ctrl+], Ctrl+1/2/3/4, Ctrl+P, Alt+←/→ and Alt+, / Alt+., Ctrl+E, Ctrl+W,
 Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+N, Ctrl+Shift+N, Ctrl+S, Ctrl+F and Alt+N
 (Ctrl with Alt is AltGr, typing, never one of these). Esc closes a report;
 from a note it gives the keyboard back to the canvas, as F6 does. *Print /
@@ -696,6 +696,7 @@ The keyboard map is the TUI's (`?` shows it). GUI specifics:
 | Action | GUI |
 |---|---|
 | Zoom | Ctrl+wheel or Alt+wheel: continuous, around the pointer (1/8 of a doubling per notch); toolbar − / + and the `-` / `+` keys step 25 % · 50 % · 100 % · 200 %; `F` fits everything (at most 100 %); `C` / Home centres the selection |
+| Levels | Near (boxes), middle (a factory is one frame, a group unused for 7 days one quiet row) and far (each group is a tile) follow the scale: below 55 % middle, below 28 % far; back from 34 % and 65 %, so a trembling pinch changes nothing, and a restart opens at the same scale and level (`ClientPrefs::scale`, `level`; a file without them opens with boxes) twice, and never during a drag. `L` or the toolbar's N / M / F locks one. The rows keep one text size at every zoom. At each level a group says what needs you (◆), an emergency stop (■), a status that is old or not known (?), what failed (✗) and what was interrupted (↯), also of a factory inside a factory's frame: in its first row, or, when the group is lower than a title and a row or holds other groups, as marks before its name. A row that is not painted takes no click; Delete and `G` name selected boxes that are not drawn and ask first |
 | Pan | drag empty canvas or middle-drag, pixel-smooth; released while moving it glides on and slows to a stop within about half a second (at most 8 columns or 4 rows, `glide.rs`, both clients; time-based, so the same at any frame rate; a key, press or wheel stops it at once; none with reduced motion or effects off, never for box, group or area drags); wheel / Shift+wheel; Ctrl+arrows |
 | Move | drag a box (its subagents follow) or a group title, pixel-smooth; the document stores whole units |
 | View / start | a click (canvas or sidebar) only views a box: its live terminal, else its details panel; a double-click, Enter, the panel's **▸ Start** / **▸ Resume** or the box menu starts it. An exited terminal stays on screen while it has the focus |
@@ -718,7 +719,7 @@ The keyboard map is the TUI's (`?` shows it). GUI specifics:
 | Hidden area | right-click a subsession or subagent box › *Hide* (*Hide N* on a selection; a deck's menu; the SUBAGENTS list's *Hide*); a click on a parent's hidden pill or a toolbar counter lists the hidden boxes with *Show* (per box, per parent, all); the sidebar marks them *hidden* |
 | Effects | a click on an effect or its box clears it (in every window) and only selects the box; *Settings › Effects*: on · reduced motion · off; *Settings › Working glow*: on · off (the dots around a working session glow in rings) |
 | Group chips | ⟲ N passive and ⟲ + passive open the group's passive panel (each session's state with Open / Run now / Pause; empty: + Create a passive session); ✎ Notes opens the Notebook at the group's folder (✎ Set folder… asks for one); ☑ 4 · 2▸ · 1◇ opens its first linked board in Tasks, gold while proposals wait (☑ + creates or links one) |
-| Spaces | the toolbar's tabs or Ctrl+1/2/3; Alt+← / Alt+→, Alt+, / Alt+. and the mouse's back / forward buttons walk the history; Ctrl+P opens Go to; Alt+N writes a quick note; each window remembers its space |
+| Spaces | the toolbar's tabs or Ctrl+1/2/3/4; Alt+← / Alt+→, Alt+, / Alt+. and the mouse's back / forward buttons walk the history; Ctrl+P opens Go to; Alt+N writes a quick note; each window remembers its space |
 | Notebook pane | a rendered note, HTML note or picture shows in the HTML view; a click into it gives it the keyboard (scrolling, selecting, Ctrl+C stay in the page; the canvas's keys above, Ctrl+E/W/S/F/N, Ctrl+Tab and F6 reach the canvas; Esc gives the keyboard back); a web link asks first, `[[links]]` and todo ids open in the app; *Print / PDF* opens the print dialog; *Scripts: off/on* (HTML notes) switches a note's own scripts |
 | Todo badge | ☑ DEC-031 on a session's box (a pill from 30 % zoom): a click opens the card in Tasks |
 | Sidebar ⟲ Passive sessions | under each group (with the count, its passive sessions beneath; or "Passive: none · + add…"): a click, Enter or right-click opens the group's passive panel; nothing starts |
@@ -761,7 +762,7 @@ The keyboard map is the TUI's (`?` shows it). GUI specifics:
   `UPDATE_SNAPSHOTS=1 cargo test -p canvas-core --test view_snapshots`
   accepts the new texts.
 - `atelier selftest --client gui [--remote loopback]` runs the TUI
-  self-test's 47 steps against the GUI in a 170 × 46 cell window. A `Ui`
+  self-test's 50 steps against the GUI in a 170 × 46 cell window. A `Ui`
   trait has two drivers: the TUI's hidden pseudoconsole and `GuiDriver`,
   which starts `atelier-gui.exe --test-hooks --size 170x46` and turns
   the terminal input the scenario sends (keys, Alt+digits, Ctrl+letters, SGR
@@ -776,9 +777,13 @@ The keyboard map is the TUI's (`?` shows it). GUI specifics:
     (tools, new subagents, permission prompts); frames while idle, while
     panning and with everything in view (also as forced full frames), the UI
     thread's round trip, CPU and memory;
-  - `bench --client gui --perf-canvas FILE|synthetic`: pans a copy of a
-    canvas file at 100, 50 and 25 % (`synthetic`: 94 sessions in 9 groups
-    with subagents and subsessions);
+  - `bench --client gui --perf-canvas FILE|synthetic|factory|folders|examples`: pans a copy
+    of a canvas file at 100, 50 and 25 % (`synthetic`: 94 sessions in 9
+    groups with subagents and subsessions; `factory`: the same with one group
+    a factory of 5,000 runs, whose frame costs at most 1.25 times
+    `synthetic` plus 1 ms; `examples`: three groups with the example
+    factories in the service, `folders`: the same groups without them), then
+    CPU and memory of the window and the service at rest;
   - `bench --client gui --burn N`: keystroke → present (real `WM_KEYDOWN`s)
     through an echo terminal while N sessions burn CPU, once with the
     service's priority manager and once with `ATELIER_NO_PRIORITY=1`.
@@ -865,7 +870,7 @@ The keyboard map is the TUI's (`?` shows it). GUI specifics:
   hooks' samples; the snapshot `working-glow` pins the model on a fixed
   clock (a working box, one fading out, an idle one); parity row 51 checks
   PNG captures against the clock.
-- The parity suite's rows V1–V6 and the `visuals` golden screenshot cover
+- The parity suite's rows V1–V7 and the `visuals` golden screenshot cover
   dust, stacks (with their transitions' end states), hidden subsessions,
   effects and the group chips; row 46 covers subagent boxes folded by
   default (the deck working while one runs, `K` to their saved places, kept
@@ -888,6 +893,7 @@ one (`"window": n`, the creation index):
 | `{"cmd":"key","key":"Enter"}`, `{"cmd":"key","char":"a","mods":["ctrl"]}` | one key |
 | `{"cmd":"keys","keys":[…]}` | a batch, as one console read |
 | `{"cmd":"text","text":"…"}`, `{"cmd":"paste","text":"…"}` | IME-style text, a paste |
+| `{"cmd":"works","page":{…}}` | A page of factories (`canvas_model::works::WorksPage`) as the service would send it, for the tests of tiles and frames |
 | `{"cmd":"ime","preedit":"…"}`, `{"cmd":"ime","commit":"…"}` | IME composition and commit |
 | `{"cmd":"mouse","kind":"down\|up\|move\|drag","button":"left","x":40.5,"y":7.5,"mods":[]}` | mouse at fractional cells |
 | `{"cmd":"wheel","dir":"up\|down\|left\|right","x":…,"y":…,"mods":["ctrl"]}` | one wheel notch |

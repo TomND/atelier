@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
 
-use crate::paths::{Instance, build_id};
+use crate::paths::{self, Instance, build_id};
 use crate::pipe;
 use crate::protocol::{self, CAP_ACK, CAP_COMPRESS, CAP_FRAME8, CAP_REQUESTS_ONLY, ClientInfo, ClientMsg, Input, PROTOCOL, PROTOCOL_MIN, SERVICE_ACKS, ServiceMsg};
 use crate::sync::Opened;
@@ -376,6 +376,11 @@ impl Conn {
 
 /// Connects to `target` as `session`.
 pub fn open(target: &ConnTarget, options: &ConnOptions, session: &Arc<ClientSession>) -> Result<Conn> {
+    // The first message names the build. A service closes a TCP connection that
+    // says nothing for 5 s, so the program is hashed before there is one.
+    if target.is_remote() {
+        build_id();
+    }
     match target {
         ConnTarget::Local(instance) => open_local(instance, options, session),
         ConnTarget::Loopback(instance) => open_loopback(instance, options, session),
@@ -630,13 +635,22 @@ pub fn service_answers(instance: &Instance) -> bool {
 }
 
 fn open_pipe(instance: &Instance, options: &ConnOptions, session: &Arc<ClientSession>) -> Result<Conn> {
+    // The same for the pipe. Without a service there is nobody who waits: its
+    // start comes first, and the program is hashed beside it.
+    // No connection asks for that: the real one would wait behind it.
+    if !paths::build_known() && std::iter::once(instance.pipe_name()).chain(instance.legacy_pipe_name()).any(|e| pipe::is_there(&e)) {
+        build_id();
+    }
     let (pipe, legacy) = connect_endpoint(instance, Duration::from_secs(2))?;
     let token = canvas_sys::token::read_token(&instance.token_path())?;
     let conn = match establish(pipe_halves(pipe)?, &token, None, options, session, false, true, None) {
-        // A service older than protocol 8 cannot read `Hello8`: say `Hello`.
+        // An older service closes on Hello8. If our own timer closed the pipe
+        // during startup, retry Hello8: Hello would silently lose CAP_WORKS
+        // and a Sources action could succeed without its answer reaching us.
         Err(error) if error.is::<NoChallenge>() => {
+            let hello8 = error.downcast_ref::<Unheard>() == Some(&Unheard::TimedOut);
             let (pipe, _) = connect_endpoint(instance, Duration::from_secs(2))?;
-            establish(pipe_halves(pipe)?, &token, None, options, session, false, false, None)
+            establish(pipe_halves(pipe)?, &token, None, options, session, false, hello8, None)
         }
         other => other,
     };
@@ -652,6 +666,7 @@ fn open_local(instance: &Instance, options: &ConnOptions, session: &Arc<ClientSe
     }
     may_start(instance, options)?;
     spawn_service(instance)?;
+    build_id();
     wait_started(instance, || open_pipe(instance, options, session))
 }
 
@@ -659,7 +674,7 @@ fn wait_started(instance: &Instance, mut attempt: impl FnMut() -> Result<Conn>) 
     let deadline = Instant::now() + START_TIMEOUT;
     let mut last = None;
     while Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(80));
+        std::thread::sleep(Duration::from_millis(20));
         match attempt() {
             Ok(conn) => return Ok(conn),
             Err(error) => last = Some(error),
@@ -1018,7 +1033,7 @@ fn service_executable(instance: &Instance) -> Result<std::path::PathBuf> {
     anyhow::ensure!(exe.is_file(), "the service executable {} is missing", exe.display());
     let dir = instance.bin_dir();
     std::fs::create_dir_all(&dir)?;
-    let name = format!("atelier-service-{}{}", build_id(), std::env::consts::EXE_SUFFIX);
+    let name = paths::service_copy(build_id());
     let target = dir.join(&name);
     if !target.is_file() {
         let temp = dir.join(format!("{name}.tmp"));
@@ -1068,7 +1083,7 @@ pub fn spawn_service_exe(exe: &Path, instance: &Instance, env: &[(&str, &str)]) 
     }
     // Linux with a user manager: a transient systemd unit of its own.
     let args: Vec<std::ffi::OsString> = command.get_args().map(|a| a.to_owned()).collect();
-    let unit = format!("atelier-{}", instance.name);
+    let unit = instance.user_unit();
     if canvas_sys::spawn::start_user_unit(&unit, exe, &args, &instance.home, env, &instance.home.join("run")).unwrap_or(false) {
         return Ok(());
     }
@@ -1089,6 +1104,39 @@ pub fn spawn_service_exe(exe: &Path, instance: &Instance, env: &[(&str, &str)]) 
 mod tests {
     use super::*;
     use crate::protocol::Key;
+
+    #[test]
+    fn a_slow_local_start_does_not_cost_the_window_its_answers() {
+        let home = std::env::temp_dir().join(format!("slow-hello-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        let instance = Instance::new(Some(format!("slowhello{}", std::process::id())), Some(home.clone()), None).unwrap();
+        canvas_sys::token::write_token(&instance.token_path(), &[7; 32]).unwrap();
+        let mut server = pipe::PipeServer::bind(&instance.pipe_name()).unwrap();
+        let service = std::thread::spawn(move || {
+            // The endpoint exists before startup finishes. Hold the first hello
+            // until the client's own handshake timer closes the connection.
+            let (read, _write, _close) = pipe_halves(server.accept().unwrap()).unwrap();
+            let mut first = FrameReader::new(read);
+            assert!(matches!(first.recv::<ClientMsg>(), Ok(Some(ClientMsg::Hello8 { .. }))));
+            assert!(!matches!(first.recv::<ClientMsg>(), Ok(Some(_))));
+            let (read, write, _close) = pipe_halves(server.accept().unwrap()).unwrap();
+            let (mut reader, mut writer) = (FrameReader::new(read), FrameWriter::new(write));
+            let accepted = handshake::accept(&mut reader, &mut writer, false, "ready", |_| Some(vec![7; 32])).unwrap();
+            if accepted.protocol == 8 {
+                writer.send(&ServiceMsg::Ready8 { pid: 1, input_ack: 0 }).unwrap();
+            }
+            assert!(matches!(reader.recv::<ClientMsg>(), Ok(Some(ClientMsg::Stats))));
+            accepted.client.map(|info| info.caps).unwrap_or_default()
+        });
+        let options = ConnOptions { caps: protocol::CAP_WORKS, ..Default::default() };
+        let session = ClientSession::new();
+        let conn = open_pipe(&instance, &options, &session).unwrap();
+        conn.tx.send(ClientMsg::Stats).unwrap();
+        let caps = service.join().unwrap();
+        std::fs::remove_dir_all(home).unwrap();
+        assert_eq!(conn.protocol, 8, "a protocol-7 window can submit a Sources action but cannot receive its answer");
+        assert_ne!(caps & protocol::CAP_WORKS, 0);
+    }
 
     #[test]
     fn input_is_numbered_on_protocol8_and_downgraded_for_protocol7() {
@@ -1230,28 +1278,39 @@ mod tests {
 
     #[test]
     fn a_large_message_slower_than_the_dead_after_time_keeps_the_connection() {
-        /// Writes 16 bytes every 2 ms (a slow link).
+        // Pace one frame over half a second without a service heartbeat. Sleeping
+        // 2 ms per 16 bytes accumulated 251 scheduling delays on busy runners:
+        // the five-second receive could expire while the sender was still writing.
         struct Slow(Box<dyn std::io::Write + Send>);
         impl std::io::Write for Slow {
             fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                std::thread::sleep(Duration::from_millis(2));
-                self.0.write(&buf[..buf.len().min(16)])
+                let start = Instant::now();
+                for (i, chunk) in buf.chunks(400).enumerate() {
+                    let due = Duration::from_millis(50 * i as u64);
+                    std::thread::sleep(due.saturating_sub(start.elapsed()));
+                    self.0.write_all(chunk)?;
+                }
+                Ok(buf.len())
             }
             fn flush(&mut self) -> std::io::Result<()> {
                 self.0.flush()
             }
         }
-        // 4 KB at 8 KB/s: half a second, with no heartbeat meanwhile.
-        let addr = fake_service(|w| Box::new(Slow(w)), |_, _reader, mut writer| {
+        let (start, ready) = bounded(1);
+        let addr = fake_service(|w| Box::new(Slow(w)), move |_, _reader, mut writer| {
+            ready.recv().unwrap();
             writer.send(&ServiceMsg::Clipboard("x".repeat(4000))).unwrap();
             std::thread::sleep(Duration::from_millis(100));
         });
         let options = ConnOptions { heartbeat: Duration::from_millis(50), dead_after: Duration::from_millis(300), ..ConnOptions::default() };
         let conn = open(&ConnTarget::Tcp { addr, remote_id: None, secret: b"secret".to_vec() }, &options, &ClientSession::new()).unwrap();
+        let started = Instant::now();
+        start.send(()).unwrap();
         match conn.rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(ServiceMsg::Clipboard(text)) => assert_eq!(text.len(), 4000),
-            other => panic!("the connection was dropped while the message arrived: {other:?}"),
+            Ok(ServiceMsg::Clipboard(text)) => assert_eq!(text, "x".repeat(4000)),
+            other => panic!("expected the slow clipboard frame after {:?}: {other:?}", started.elapsed()),
         }
+        assert!(started.elapsed() > options.dead_after, "the frame must outlast the silence timeout");
     }
 
     #[test]

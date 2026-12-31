@@ -223,7 +223,8 @@ impl App {
         } else {
             snapshot.todos = crate::tasks::receive(self, snapshot.todos.take());
         }
-        self.bus = snapshot;
+        let before = std::mem::replace(&mut self.bus, snapshot);
+        crate::tasks::sources_came(self, before.sources.as_deref().unwrap_or_default());
         self.needs_draw = true;
         self.check_restore_cancels(true);
         // A chat asked for during a run opens once the run has ended.

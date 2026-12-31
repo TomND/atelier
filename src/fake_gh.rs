@@ -6,7 +6,8 @@
 //! the stand-in answers the canvas's read-only commands from it in the real
 //! CLIs' JSON shapes and appends every call to `calls.log`. Anything else (a
 //! comment, a vote, a merge) is refused and logged as `REFUSED`, so a test
-//! notices a mutation. It never touches a network.
+//! notices a mutation. Issues of the ticket source: `fake_issues.rs`. It never
+//! touches a network.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -45,6 +46,9 @@ pub struct Fixture {
     pub title: String,
     pub author: String,
     pub head: String,
+    /// The branch it goes to; empty: `main`.
+    #[serde(default)]
+    pub base: String,
     #[serde(default)]
     pub comments: Vec<FakeComment>,
     /// (reviewer, `APPROVED` | `CHANGES_REQUESTED`).
@@ -123,6 +127,11 @@ pub fn run(cli: &str, args: &[String]) -> i32 {
         }
     };
     let line = format!("{cli} {}", args.join(" "));
+    // The forge cannot be asked for some time.
+    if dir.join("down").exists() {
+        eprintln!("error connecting to api.github.com");
+        return 1;
+    }
     let result = if cli == "gh" { gh(&dir, args) } else { az(&dir, args) };
     match result {
         Ok(out) => {
@@ -164,10 +173,17 @@ fn gh(dir: &Path, args: &[String]) -> Result<String> {
                 })
                 .collect();
             Ok(json!({
-                "number": pr.number, "url": pr.url(), "title": f.title, "state": f.state, "isDraft": false, "headRefOid": f.head,
+                "number": pr.number, "url": pr.url(), "title": f.title, "state": f.state, "isDraft": false, "headRefOid": f.head, "baseRefName": if f.base.is_empty() { "main" } else { &f.base },
                 "reviewDecision": "", "author": { "login": f.author }, "comments": comments, "reviews": reviews, "statusCheckRollup": checks,
             })
             .to_string())
+        }
+        ["api", "--include", "--method", method, path, rest @ ..] => {
+            let mut body = String::new();
+            if rest.ends_with(&["--input", "-"]) {
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut body)?;
+            }
+            crate::fake_issues::answer(dir, method, path, &body)
         }
         ["api", rest @ ..] if rest.iter().any(|a| a.contains("/pulls/") && a.contains("/comments")) => {
             let path = rest.iter().find(|a| a.contains("/pulls/")).expect("checked");

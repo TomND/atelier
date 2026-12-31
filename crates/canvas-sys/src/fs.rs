@@ -23,6 +23,7 @@ mod unix {
     /// (`NAME.<random>.tmp` next to it) renamed over it.
     pub fn write_private(path: &Path, contents: &[u8]) -> io::Result<()> {
         use std::io::Write;
+        canvas_common::clock::room()?;
         let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?.to_string_lossy().into_owned();
         let temp = path.with_file_name(format!("{name}.{}.tmp", canvas_common::paths::hex(&canvas_common::protocol::nonce()[..8])));
         let written = create_private(&temp).and_then(|mut file| {
@@ -270,6 +271,9 @@ pub fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
 
 /// The file system holding `path`: (bytes free for this user, bytes in all).
 pub fn space(path: &std::path::Path) -> std::io::Result<(u64, u64)> {
+    if canvas_common::clock::room().is_err() {
+        return Ok((0, 1 << 40));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;

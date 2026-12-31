@@ -16,6 +16,8 @@ use crate::dialogs::{Action, Confirm, Modal};
 use crate::doc::Node;
 use crate::input::{KeyCode, KeyEvent, Modifiers};
 use crate::protocol::ClientMsg;
+use canvas_model::reports_route::{self, Wish};
+
 use crate::reports_model::{Content, Format, Report, Snapshot};
 use crate::richtext::{self, Line};
 
@@ -43,6 +45,11 @@ pub enum ReportAction {
     /// A link inside a note (the notebook's reader, rendered or HTML): asks
     /// before opening it, as [`ReportAction::Link`] does for reports.
     NoteLink(String),
+    /// A link in a tile of the factory page: asks first, as the others.
+    TileLink(String),
+    /// What the person wants of a factory's loop, goal or source: less of
+    /// it, always, or (`None`) as the rules say.
+    Wish { key: String, wish: Option<Wish> },
 }
 
 /// How the GUI's HTML view is doing (the core says so in the viewer).
@@ -108,6 +115,11 @@ pub enum ViewerOutcome {
     CloseAndRun(Action),
 }
 
+fn lower_first(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|c| c.to_lowercase().collect::<String>() + chars.as_str()).unwrap_or_default()
+}
+
 /// The age of a report as shown ("5m", "2h", "3d") at `now`.
 pub fn age(ms: u64, now: u64) -> String {
     crate::paths::format_age(ms, now)
@@ -144,8 +156,22 @@ impl ReportsState {
 
     /// The inbox's rows: reports grouped by thread, the newest thread first.
     pub fn threads(&self) -> Vec<Thread> {
+        Self::grouped(self.reports().into_iter().filter(Report::in_inbox))
+    }
+
+    /// What a factory wrote that did not go to the inbox: stored as read.
+    pub fn filed(&self, factory: &str) -> Vec<Thread> {
+        Self::grouped(self.reports().into_iter().filter(|r| r.filed && r.factory == factory))
+    }
+
+    /// What left the inbox because nobody read it for a week.
+    pub fn archived(&self, factory: &str) -> Vec<Thread> {
+        Self::grouped(self.reports().into_iter().filter(|r| r.archived_ms > 0 && r.factory == factory))
+    }
+
+    fn grouped(reports: impl Iterator<Item = Report>) -> Vec<Thread> {
         let mut threads: Vec<Thread> = Vec::new();
-        for report in self.reports() {
+        for report in reports {
             let unread = usize::from(report.unread());
             match threads.iter_mut().find(|t| !report.thread.is_empty() && t.latest.thread == report.thread) {
                 Some(thread) => {
@@ -174,7 +200,7 @@ impl App {
         state.unread_here.retain(|id| snapshot.reports.iter().any(|r| &r.id == id && r.read_ms != 0));
         state.deleted_here.retain(|id| snapshot.reports.iter().any(|r| &r.id == id));
         let primed = state.inbox.is_some();
-        let fresh: Vec<Report> = snapshot.reports.iter().filter(|r| r.unread() && !state.seen.contains(&r.id)).cloned().collect();
+        let fresh: Vec<Report> = snapshot.reports.iter().filter(|r| r.unread() && r.in_inbox() && !state.seen.contains(&r.id)).cloned().collect();
         state.seen.extend(snapshot.reports.iter().map(|r| r.id.clone()));
         state.inbox = Some(snapshot);
         self.side_rows_key = 0;
@@ -279,6 +305,16 @@ impl App {
             }
             ReportAction::Link(url) => self.confirm_link("Open this link from a report?", url),
             ReportAction::NoteLink(url) => self.confirm_link("Open this link from a note?", url),
+            ReportAction::TileLink(url) => self.confirm_link("Open this link from a tile?", url),
+            ReportAction::Wish { key, wish } => {
+                self.send(ClientMsg::Bus { json: serde_json::json!({ "action": "reports", "op": "wish", "key": key, "wish": wish }).to_string() });
+                let text = match wish {
+                    Some(Wish::Less) => "Sent: less of this. It counts from the next report on.",
+                    Some(Wish::Always) => "Sent: always show this. It counts from the next report on.",
+                    _ => "Sent: this follows the normal rules again.",
+                };
+                self.notify(text, false);
+            }
             ReportAction::OpenUrl(url) => {
                 if canvas_model::reports::check_url(&url).is_err() {
                     return self.notify("Only http(s) and mailto links open from reports.", true);
@@ -395,6 +431,20 @@ impl App {
             }
             if !report.pr.is_empty() {
                 buttons.push(("↗ Pull request".into(), Action::Report(ReportAction::OpenUrl(report.pr.clone()))));
+            }
+            // Only a factory's reports have rules to change.
+            if !report.factory.is_empty() {
+                let key = reports_route::wish_key(report);
+                let now = self.reports.inbox.as_ref().and_then(|i| i.rules.get(&key).copied());
+                let less = if reports_route::is_alert(report) { "Less often" } else { "Less of this" };
+                for (wish, label) in [(Wish::Less, less), (Wish::Always, "Always show this")] {
+                    let on = now == Some(wish);
+                    let label = if on { format!("Stop: {}", lower_first(label)) } else { label.to_owned() };
+                    // An alert is always shown.
+                    if wish == Wish::Less || on || !reports_route::is_alert(report) {
+                        buttons.push((label, Action::Report(ReportAction::Wish { key: key.clone(), wish: (!on).then_some(wish) })));
+                    }
+                }
             }
         }
         let at = viewer.thread.iter().position(|i| *i == viewer.id).unwrap_or(0);
@@ -540,11 +590,54 @@ mod tests {
 
     fn inbox(reports: Vec<Report>) -> String {
         let unread = reports.iter().filter(|r| r.unread()).count() as u32;
-        serde_json::to_string(&Snapshot { version: 1, total: reports.len() as u32, unread, reports, rejected: vec![] }).unwrap()
+        serde_json::to_string(&Snapshot { version: 1, total: reports.len() as u32, unread, reports, ..Snapshot::default() }).unwrap()
     }
 
     fn bus(sent: &Receiver<ClientMsg>) -> Vec<serde_json::Value> {
         sent.try_iter().filter_map(|m| if let ClientMsg::Bus { json } = m { serde_json::from_str(&json).ok() } else { None }).collect()
+    }
+
+    #[test]
+    fn filed_and_archived_reports_are_not_in_the_inbox() {
+        let (mut app, _sent) = fixture();
+        app.on_reports(&inbox(vec![]));
+        let of = |id: &str, filed: bool, archived_ms: u64| Report { factory: "paint".into(), filed, archived_ms, read_ms: u64::from(filed), ..report(id, id, "", false) };
+        app.on_reports(&inbox(vec![of("3-a", false, 0), of("2-a", true, 0), of("1-a", false, 9)]));
+        let ids = |threads: Vec<Thread>| threads.into_iter().map(|t| t.latest.id).collect::<Vec<_>>();
+        assert_eq!(ids(app.reports.threads()), ["3-a"]);
+        assert_eq!((ids(app.reports.filed("paint")), ids(app.reports.archived("paint"))), (vec!["2-a".to_owned()], vec!["1-a".to_owned()]));
+        assert!(app.reports.filed("todo").is_empty());
+        assert_eq!(app.reports.unread_rows(), 1);
+        assert!(app.notice.as_ref().is_some_and(|n| n.text.contains("3-a") && !n.text.contains("more")), "only the inbox is announced");
+    }
+
+    #[test]
+    fn less_and_always_are_in_the_viewer() {
+        let (mut app, sent) = fixture();
+        let plain = Report { factory: "paint".into(), ..report("1-a", "Plain", "", true) };
+        let alert = Report { factory: "paint".into(), kind: "alert".into(), ..report("2-a", "Disk full", "", true) };
+        let key = reports_route::wish_key(&plain);
+        let mut snapshot = Snapshot { reports: vec![alert, plain, report("3-a", "Outside", "", true)], ..Snapshot::default() };
+        let labels = |app: &mut App, id: &str| -> Vec<(String, Action)> {
+            app.open_report(id);
+            let Some(Modal::Report(viewer)) = app.modals.pop() else { panic!("the viewer") };
+            app.report_buttons(&viewer).into_iter().filter(|(_, a)| matches!(a, Action::Report(ReportAction::Wish { .. }))).collect()
+        };
+        let names = |b: &[(String, Action)]| b.iter().map(|(l, _)| l.clone()).collect::<Vec<_>>();
+        app.on_reports(&serde_json::to_string(&snapshot).unwrap());
+        assert!(labels(&mut app, "3-a").is_empty(), "only a factory's reports follow rules");
+        assert_eq!(names(&labels(&mut app, "2-a")), ["Less often"]);
+        let buttons = labels(&mut app, "1-a");
+        assert_eq!(names(&buttons), ["Less of this", "Always show this"]);
+        bus(&sent);
+        app.run(buttons[0].1.clone());
+        assert_eq!(bus(&sent), [serde_json::json!({ "action": "reports", "op": "wish", "key": key, "wish": "less" })]);
+        snapshot.rules.insert(key, Wish::Less);
+        app.on_reports(&serde_json::to_string(&snapshot).unwrap());
+        let buttons = labels(&mut app, "1-a");
+        assert_eq!(names(&buttons), ["Stop: less of this", "Always show this"]);
+        app.run(buttons[0].1.clone());
+        assert_eq!(bus(&sent)[0]["wish"], serde_json::Value::Null);
     }
 
     #[test]

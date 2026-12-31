@@ -10,8 +10,8 @@
 //! - never while a service (of either build) runs for the old home: that
 //!   start keeps using the old home, `doctor` says so, and `atelier migrate`
 //!   finishes the move;
-//! - the folder is renamed (nothing is copied or deleted), then absolute
-//!   paths into it are rewritten in its settings, canvases, stores and
+//! - its stores are copied (`update_copy`), the folder is renamed (nothing is
+//!   deleted), then absolute paths into it are rewritten in its settings, canvases, stores and
 //!   registries, and each window's preferences follow their canvas's new
 //!   key. A marker in the folder makes an interrupted move finish on the next
 //!   start; running it again changes nothing.
@@ -28,8 +28,8 @@ pub const MARKER: &str = ".atelier-moving";
 pub use canvas_common::paths::{MOVED_FROM, moved_from};
 
 /// Folders of a home whose files are never rewritten: programs and the
-/// plugin (written again by the service), and the user's own content.
-const SKIP_DIRS: [&str; 10] = ["bin", "cli", "plugin", "run", "uploads", "notebook", "reports", "recordings", "group-skills", "spool"];
+/// plugin (written again by the service), copies, and the user's own content.
+const SKIP_DIRS: [&str; 11] = ["backups", "bin", "cli", "plugin", "run", "uploads", "notebook", "reports", "recordings", "group-skills", "spool"];
 
 /// Files whose text may hold paths into the home.
 const TEXT_EXTENSIONS: [&str; 6] = ["json", "yaml", "yml", "toml", "plist", "jsonl"];
@@ -92,10 +92,18 @@ pub fn move_home(user: &Path, in_use: &dyn Fn(&Path) -> Option<String>) -> Moved
     if let Some(why) = in_use(&old) {
         return Moved::Deferred { old, why };
     }
+    let copy = match crate::update_copy::before_the_move(&old, canvas_common::paths::now_ms()) {
+        Ok(copy) => copy,
+        Err(error) => return Moved::Failed { old, error: format!("its files must be copied first, and {error:#}") },
+    };
+    // The next try makes a new one.
+    let no_copy = || copy.as_ref().map(std::fs::remove_dir_all);
     if let Err(error) = std::fs::write(old.join(MARKER), old.display().to_string()) {
+        no_copy();
         return Moved::Failed { old, error: error.to_string() };
     }
     if let Err(error) = std::fs::rename(&old, &new) {
+        no_copy();
         let _ = std::fs::remove_file(old.join(MARKER));
         return Moved::Failed { old, error: error.to_string() };
     }
@@ -301,6 +309,9 @@ mod tests {
         assert_eq!(moved_from(&new), Some(old.clone()));
         assert!(!new.join(MARKER).exists());
         assert!(status_in(&user, &new, &|_| None).unwrap().starts_with("moved from"), "doctor says where it came from");
+        // The files as the old version wrote them, for the way back to it.
+        let copy = std::fs::read_dir(new.join("backups")).unwrap().next().unwrap().unwrap().path();
+        assert!(std::fs::read_to_string(copy.join("canvas.json")).unwrap().contains(legacy::HOME_DIR));
         // Again: nothing to do.
         assert_eq!(move_home(&user, &|_| None), Moved::Nothing);
         std::fs::remove_dir_all(user).unwrap();

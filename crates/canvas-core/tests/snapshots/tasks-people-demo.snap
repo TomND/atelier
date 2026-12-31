@@ -1,0 +1,45 @@
+# tasks-people-demo (150x40 cells)
+## cells (the TUI screen)
+ ◆ Atelier   ◫  ✎  ☑  ◈   DEMO · native shells   + New   ▢ Single   ?   ⏻ Quit                                                          3 sessions
+    ☑ TASKS                      │▌1 People 3  2  3  4                                │┌─────────────────────────────────────────────────────────────┐
+▌☑  / filter        all types ▾  │                                                    ││ ▦ Canvas App · WI   ≡                                       │
+                                 │  ◎ The canvas feels light            0 of 2 proven ││ 1 of 6 done · ⚑ 1 blocked                                   │
+ ◷  NEEDS YOU 3                  │    ◐ Let me see the work of every group in one pl… ││ Groups   Canvas project                                     │
+     ◇ WI-006 Show tod… proposed │                                                    ││ Agents   add todos directly                                 │
+ ⧉   ◇ DEC-007 Cache d… proposed │  No goal                                           ││ Proposed 1                                                  │
+     ◎ WI-003 Todo bo… in review │    ○ Read save files of the old release            ││ Backlog  1                                                  │
+ ⌁                               │      Sam · chat                                    ││ Todo     2                                                  │
+    READY 3                      │                                                    ││ In prog… 1/2                                                │
+ ✦   ✱ DEC-003 Crash when a… !!! │   New request   New goal                           ││ In revi… 1                                                  │
+     ✚ DEC-005 Parse the com… !! │                                                    ││ Done     1                                                  │
+ ◈   ¶ WI-004 Docs for the Ta… ! │                                                    ││  + New todo   + New board                                   │
+                                 │                                                    ││                                                             │
+ ⇄  CLAIMED BY SESSIONS 2        │                                                    ││ KEYS                                                        │
+     ◫ Build session canvas      │                                                    ││ 1 2 3 4             People · Agents · Intake · Sources      │
+ ≡     ✚ WI-002 Gen… In progress │                                                    ││ Up · Down · Enter   select · details here                   │
+     ◫ Review implementation     │                                                    ││ A · X               accept as done · not right              │
+ ✉     ✚ WI-003 Todo … In review │                                                    ││ N · G               new request · new goal                  │
+                                 │                                                    ││ Shift+Up · Down     move a goal                             │
+    BOARDS 2                     │                                                    ││ E · R · Del         edit body · rename · cancel             │
+     ▦ Canvas App · WI         7 │                                                    ││ / · right-click     filter · menus                          │
+     ▦ Decomps · DEC           4 │                                                    ││                                                             │
+       └ Parser                2 │                                                    ││                                                             │
+     + New board                 │                                                    ││                                                             │
+                                 │                                                    ││                                                             │
+                                 │                                                    ││                                                             │
+                                 │                                                    ││                                                             │
+                                 │                                                    ││                                                             │
+                                 │                                                    ││                                                             │
+                                 │                                                    ││                                                             │
+                                 │                                                    ││                                                             │
+                                 │                                                    ││                                                             │
+                                 │                                                    ││                                                             │
+                                 │                                                    ││                                                             │
+                                 │                                                    ││                                                             │
+                                 │                                                    ││                                                             │
+                                 │                                                    ││                                                             │
+                                 │                                                    │└─────────────────────────────────────────────────────────────┘
+ Ctrl+1 Canvas · Ctrl+2 Notebook · Ctrl+3 Tasks · Ctrl+4 Factory · Alt+, back · Alt+. forward · Ctrl+P go to · F6 focus · Alt+1…9 views · ? help
+## gpu view model
+view cursor=none modal=none banner=None
+canvas none

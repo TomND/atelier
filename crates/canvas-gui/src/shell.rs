@@ -141,6 +141,15 @@ pub struct Options {
 /// Opens the app of window `index` (connection, document, preferences).
 pub type Opener = Arc<dyn Fn(usize) -> anyhow::Result<crate::Opened> + Send + Sync>;
 
+/// How far the tiles and frames of groups have faded in (0 to 1); at once
+/// when motion is reduced or the clock stands still.
+fn cards_shown(model: &canvas_core::view::CanvasModel, since: Option<Instant>) -> f32 {
+    match since {
+        Some(since) if model.motion == canvas_core::view::Motion::On && !model.frozen => (since.elapsed().as_secs_f32() * 1000.0 / crate::group_cards::FADE_MS).min(1.0),
+        _ => 1.0,
+    }
+}
+
 /// The image shown after pasting one into a terminal.
 struct Preview {
     item: ImageItem,
@@ -208,6 +217,10 @@ struct Win {
     last_draw: Instant,
     /// When the loop layer was last drawn, and the clock it was drawn at.
     loop_drawn: Instant,
+    /// Since when tiles and frames of groups show (they fade in).
+    cards_since: Option<Instant>,
+    /// How far they had faded in at the last frame.
+    cards_shown: f32,
     scene_clock: u64,
     /// How often the loop layer is redrawn while its dots move (from the arcs' size).
     loop_interval: Duration,
@@ -743,6 +756,8 @@ impl Win {
             cursor_icon: None,
             next_tick: Instant::now(),
             last_draw: Instant::now().checked_sub(Duration::from_secs(1)).unwrap_or_else(Instant::now),
+            cards_since: None,
+            cards_shown: 1.0,
             loop_drawn: Instant::now().checked_sub(Duration::from_secs(1)).unwrap_or_else(Instant::now),
             scene_clock: 0,
             loop_interval: LOOP_FRAME,
@@ -899,6 +914,7 @@ impl Win {
             self.recenter = None;
         }
         self.app.on_input(events);
+        self.app.input_waited(now.elapsed());
         self.input_waiting = true;
         self.after_events(proxy);
     }
@@ -1076,6 +1092,7 @@ impl Win {
         let result = (!minimized).then(|| gpu.present(surface, &self.window, &scene, &dirty, &self.cache, fonts));
         self.cache.end_frame();
         let now = Instant::now();
+        self.app.input_waited(now - started);
         self.last_draw = now;
         self.input_waiting = false;
         match result {
@@ -1265,7 +1282,13 @@ impl Win {
         self.scene_glow = 0;
         if let Some(model) = &self.view.canvas {
             self.scene_clock = model.anim_clock();
-            self.scene_glow = crate::canvas::paint(&mut p, &grid, model, self.scene_clock);
+            if model.cards.is_empty() {
+                self.cards_since = None;
+            } else {
+                self.cards_since.get_or_insert_with(Instant::now);
+            }
+            self.cards_shown = cards_shown(model, self.cards_since);
+            self.scene_glow = crate::canvas::paint(&mut p, &grid, model, self.scene_clock, self.cards_shown);
             self.loop_drawn = Instant::now();
             self.loop_interval = crate::canvas::loop_interval(&grid, model);
         }
@@ -1464,6 +1487,16 @@ impl Win {
                 }
                 json!({ "ok": true })
             }
+            // A page of factories as the service would send it (invented, for tests).
+            "works" => match serde_json::from_value(command["page"].clone()) {
+                Ok(page) => {
+                    self.app.works.page = Some(page);
+                    self.app.works.arrived = Some(Instant::now());
+                    self.app.needs_draw = true;
+                    json!({ "ok": true })
+                }
+                Err(error) => json!({ "ok": false, "error": error.to_string() }),
+            },
             "text" => {
                 self.raw_input(vec![InputEvent::Text(command["text"].as_str().unwrap_or_default().to_owned())]);
                 json!({ "ok": true })
@@ -1544,11 +1577,12 @@ impl Win {
                 tree["html"] = json!(self.view.html.as_ref().map(|h| json!({ "id": h.id, "rect": [h.rect.x, h.rect.y, h.rect.width, h.rect.height] })));
                 tree["space"] = json!(self.app.space.key());
                 // Where the Notebook's and Tasks' views stand (trackpad checks).
-                let (notebook, tasks, layout) = (&self.app.notebook, &self.app.tasks, &self.app.layout);
+                let (notebook, tasks, works, layout) = (&self.app.notebook, &self.app.tasks, &self.app.works, &self.app.layout);
                 let r = |r: Rect| json!([r.x, r.y, r.width, r.height]);
                 tree["spaces"] = json!({
                     "notebook": { "scroll": notebook.scroll, "info_scroll": notebook.info_scroll, "tab_scroll": notebook.tab().map(|t| t.scroll), "first_line": notebook.tab().map(|t| t.editor.first_visible_line()) },
-                    "tasks": { "pan": [tasks.pan.0, tasks.pan.1], "zoom": tasks.zoom, "side_scroll": tasks.side_scroll, "detail_scroll": tasks.detail_scroll },
+                    "tasks": { "view": tasks.view.label().to_lowercase(), "pan": [tasks.pan.0, tasks.pan.1], "zoom": tasks.zoom, "side_scroll": tasks.side_scroll, "detail_scroll": tasks.detail_scroll },
+                    "works": { "factory": works.factory, "screen": format!("{:?}", works.screen).to_lowercase(), "working": works.working, "selected": works.selected.get(&works.screen), "scroll": works.scroll.get(&works.screen) },
                     "sidebar": r(layout.sidebar), "main": r(layout.canvas), "panel": r(layout.terms),
                 });
                 json!({ "ok": true, "tree": tree })
@@ -1913,6 +1947,10 @@ impl Win {
         }
         // Stack and hide transitions draw at the display's rate until they end.
         if self.app.visual.animating() {
+            self.app.needs_draw = true;
+        }
+        // The tiles and frames of groups that just appeared fade in.
+        if self.cards_shown < 1.0 {
             self.app.needs_draw = true;
         }
         // A glide after a pan moves the view every frame, as does a smart zoom.

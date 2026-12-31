@@ -5,13 +5,20 @@
 
 mod docs;
 mod factory_watch;
+mod gh;
 mod inbox;
 mod passive;
 mod prs;
 mod reviews;
 mod push;
 pub mod restore;
+pub(crate) mod sources;
 mod todos;
+pub(crate) use todos::closed as closed_todos;
+mod works;
+mod who;
+mod works_input;
+pub(crate) mod works_page;
 pub use canvas_host::{keys, term};
 
 use std::collections::{HashMap, HashSet};
@@ -312,6 +319,8 @@ pub struct Agents {
     input_at: Mutex<HashMap<String, u64>>,
     /// Sessions each client wants indexed (its canvas members).
     tracked: Mutex<HashMap<u64, HashSet<String>>>,
+    /// Since when (ms) the sessions in `tracked` are wanted; locked before it.
+    tracked_since: Mutex<HashMap<String, u64>>,
     /// What clients that went away tracked, until then (ms): a reconnect
     /// (a tunnel blip) finds their tails still read (S4-15, S5-12).
     lingering: Mutex<Vec<(u64, HashSet<String>)>>,
@@ -344,13 +353,23 @@ pub struct Agents {
     reports: Mutex<crate::reports::Store>,
     /// The routed canvas's tracked pull requests (`prs.rs`).
     prs: Mutex<prs::Hub>,
+    /// The routed canvas's outside boards (`sources/`). Never held while the todo book changes.
+    sources: Mutex<sources::Hub>,
     /// The routed canvas's review follow-ups (`reviews.rs`).
     reviews: Mutex<reviews::Hub>,
     /// The routed canvas's todo boards (`todos.rs`).
     todos: Mutex<todos::Hub>,
+    /// The factory page as it was sent last.
+    works_pages: Mutex<works_page::Pages>,
+    /// What each window told of its canvas last (by connection): the page
+    /// is of the window's own canvas, whichever one was opened last.
+    window_routing: Mutex<HashMap<u64, crate::bus::Routing>>,
+    works_wake: Sender<()>,
     /// Held while the book's files are written (after the book's lock is
     /// released): one writer at a time, in the order of the changes.
     todos_writer: Mutex<()>,
+    /// What the todo boards' upkeep asked and did (`todos/upkeep.rs`).
+    todo_upkeep: Mutex<todos::upkeep::Upkeep>,
     /// The last bus snapshot every client got (`ServiceMsg::Bus`), held
     /// while it is broadcast: a connecting client gets it without waiting
     /// for a pass or any store's lock, and never after a newer one (R2-C-02, R2-C-07).
@@ -369,6 +388,8 @@ pub struct Agents {
     vm_links: Arc<crate::vm::link::Links>,
     /// The running set, resumed after a restart (`restore.rs`).
     restore: restore::Restore,
+    /// The connected factories (`works.rs`).
+    works: works::Works,
     /// Sessions a typed message is being submitted to (its Enter follows the
     /// paste and is pressed again until the agent takes it): nothing else is
     /// typed into them meanwhile.
@@ -402,6 +423,13 @@ pub fn run(instance: Instance) -> Result<()> {
     }
     #[cfg(windows)]
     let _ = files;
+    // It hashes the whole program, and the first window waits for that: now,
+    // beside the rest of the start.
+    crate::paths::build_ahead();
+    // The variables of the client that started this service in a unit
+    // (canvas_sys::spawn::start_user_unit): read by now, and a client that
+    // ended at once did not delete them.
+    let _ = std::fs::remove_file(instance.home.join("run").join(format!("{}.env", instance.user_unit())));
     // Copilot keeps its sessions under `COPILOT_HOME` when that is set (after
     // the login environment, which may set it): the history, statuses and
     // the live guard look there too (S5-10).
@@ -416,6 +444,13 @@ pub fn run(instance: Instance) -> Result<()> {
 impl Agents {
     fn start(host: Arc<Host>) -> Arc<dyn HostApp> {
         let instance = host.instance.clone();
+        // Before anything is read into memory or written: the way back.
+        let copied = crate::update_copy::before_first_write(&instance.home, now_ms());
+        match &copied {
+            Ok(Some(copy)) => log(&instance, &format!("another build ran here last: its files are copied to {}", copy.display())),
+            Ok(None) => {}
+            Err(error) => log(&instance, &format!("the files of the build that ran here last could not be copied: {error:#}")),
+        }
         crate::agents::copilot::set_sessions_dir(instance.sessions_dir.clone());
         let (index_tx, index_rx) = bounded::<()>(1);
         let (bus_tx, bus_rx) = unbounded::<crate::bus::Event>();
@@ -423,6 +458,7 @@ impl Agents {
         let (bulky_tx, bulky_rx) = unbounded::<RpcJob>();
         let (quick_tx, quick_rx) = unbounded::<RpcJob>();
         let (tunnel_tx, tunnel_rx) = bounded::<()>(1);
+        let (works_tx, works_rx) = bounded::<()>(1);
         let agents = Arc::new(Agents {
             host,
             sessions: Mutex::new(HashMap::new()),
@@ -436,6 +472,7 @@ impl Agents {
             bus_tx,
             input_at: Mutex::new(HashMap::new()),
             tracked: Mutex::new(HashMap::new()),
+            tracked_since: Mutex::new(HashMap::new()),
             lingering: Mutex::new(Vec::new()),
             agent_terms: Mutex::new(HashMap::new()),
             pending_sessions: Mutex::new(HashMap::new()),
@@ -450,9 +487,14 @@ impl Agents {
             remote: crate::remote::Registry::new(&instance.home),
             reports: Mutex::new(crate::reports::Store::open(&instance.home, now_ms())),
             prs: Mutex::new(prs::Hub::default()),
+            sources: Mutex::new(sources::Hub::default()),
             reviews: Mutex::new(reviews::Hub::default()),
             todos: Mutex::new(todos::Hub::default()),
+            works_pages: Mutex::default(),
+            window_routing: Mutex::default(),
+            works_wake: works_tx,
             todos_writer: Mutex::new(()),
+            todo_upkeep: Mutex::new(todos::upkeep::Upkeep::starting(now_ms())),
             last_bus: Mutex::new(None),
             snapshots: Mutex::new(passive::Sent::default()),
             tunnel_access: Mutex::new(None),
@@ -463,6 +505,7 @@ impl Agents {
                 Arc::new(move |line: String| log(&instance, &line))
             }),
             restore: restore::Restore::new(&instance.home, &instance.name),
+            works: works::Works::default(),
             submitting: Mutex::new(HashSet::new()),
         });
         // Sessions found inside VM boxes' terminals in their guests: subsessions, as local ones (`subsession_loop`).
@@ -488,7 +531,7 @@ impl Agents {
         server::spawn_named("docs", { let a = agents.clone(); move || docs_loop(a) });
         for (count, jobs) in [(RPC_WORKERS, &rpc_rx), (BULKY_RPC_WORKERS, &bulky_rx), (QUICK_RPC_WORKERS, &quick_rx)] {
             for _ in 0..count {
-                let (ctx, jobs, owner) = (Ctx::new(&instance), jobs.clone(), instance.clone());
+                let (ctx, jobs, owner) = (Ctx::new(&instance), jobs.clone(), agents.clone());
                 server::spawn_named("rpc", move || rpc_worker(ctx, jobs, owner));
             }
         }
@@ -499,14 +542,25 @@ impl Agents {
         if let Err(error) = crate::cli::install_cli(&instance.home) {
             log(&instance, &format!("cannot install the atelier command: {error:#}"));
         }
+        // Not after a failed copy: the next start tries again.
+        if copied.is_ok()
+            && let Err(error) = crate::update_copy::remember(&instance.home)
+        {
+            log(&instance, &format!("cannot write which build ran here: {error:#}"));
+        }
         // This service's copies of group skill folders: none of its terminals runs yet
         // (other instances sharing the home keep theirs).
         let _ = std::fs::remove_dir_all(canvas_model::skills::group_plugins_dir(&instance.home, &instance.name));
         server::spawn_named("bus", { let a = agents.clone(); move || passive::bus_loop(a, bus_rx) });
         server::spawn_named("reports", { let a = agents.clone(); move || inbox::run(a) });
+        server::spawn_named("works-page", { let a = agents.clone(); move || works_page::run(a, works_rx) });
         server::spawn_named("prs", { let a = agents.clone(); move || prs::run(a) });
+        server::spawn_named("sources", { let a = agents.clone(); move || sources::run(a) });
         // What ran before a restart starts again (no client needed); then the running set is kept.
         server::spawn_named("restore", { let a = agents.clone(); move || restore::run(a) });
+        // The factories, and the entry that starts this service again for them.
+        server::spawn_named("works", { let a = agents.clone(); move || works::run(a) });
+        server::spawn_named("works-watch", { let a = agents.clone(); move || works::watch_entry(a) });
         // VM sessions: launches, the manager, the satellites' terminals and the thin lane (idle without a VM pack).
         server::spawn_named("vm", {
             let (home, log_instance, wake) = (instance.home.clone(), instance.clone(), agents.index_wake.clone());
@@ -920,6 +974,11 @@ impl HostApp for Agents {
         passive::send_last_snapshot(self, client.as_ref());
         // Only clients that show the inbox get it (`CAP_REPORTS`).
         client.send(inbox::message(self));
+        // The factory page, for those that show it. Its own thread makes it: the
+        // window's canvas does not wait for that.
+        if client.caps() & canvas_common::protocol::CAP_WORKS != 0 {
+            works_page::wake(self);
+        }
         if client.caps() & CAP_TUNNEL_ACCESS != 0 {
             let now = now_ms();
             let access = lock(&self.tunnel_access).clone();
@@ -933,6 +992,7 @@ impl HostApp for Agents {
     }
 
     fn client_disconnected(&self, client: u64) {
+        lock(&self.window_routing).remove(&client);
         let gone = lock(&self.tracked).remove(&client);
         if let Some(ids) = gone.filter(|ids| !ids.is_empty()) {
             lock(&self.lingering).push((now_ms() + TRACK_GRACE_MS, ids));
@@ -946,7 +1006,14 @@ impl HostApp for Agents {
         match message {
             ClientMsg::PushRegister { token, environment, bundle, label } => push::register(self, client, &token, &environment, &bundle, &label)?,
             ClientMsg::Track { ids } => {
-                lock(&self.tracked).insert(client.id, ids.into_iter().filter(|id| crate::agents::ALL.iter().any(|k| k.provider().is_session_id(id))).collect());
+                let ids: HashSet<String> = ids.into_iter().filter(|id| crate::agents::ALL.iter().any(|k| k.provider().is_session_id(id))).collect();
+                let now = now_ms();
+                let mut since = lock(&self.tracked_since);
+                for id in &ids {
+                    since.entry(id.clone()).or_insert(now);
+                }
+                lock(&self.tracked).insert(client.id, ids);
+                drop(since);
                 let _ = self.index_wake.try_send(());
             }
             // A full refresh (the host sent the terminals): what changed since comes as usual.
@@ -956,6 +1023,7 @@ impl HostApp for Agents {
             }
             ClientMsg::Routing { json } => {
                 let routing: crate::bus::Routing = serde_json::from_str(&json).context("invalid routing")?;
+                let before = lock(&self.window_routing).insert(client.id, routing.clone());
                 let changed = {
                     let mut current = lock(&self.routing);
                     (*current != routing).then(|| {
@@ -967,13 +1035,18 @@ impl HostApp for Agents {
                 if let Some(version) = changed {
                     routing_changed(self, version, &routing);
                 }
+                // Another canvas in this window: its page at once.
+                if before.is_none_or(|b| b.canvas != routing.canvas) && client.caps() & canvas_common::protocol::CAP_WORKS != 0 {
+                    works_page::wake(self);
+                }
             }
             ClientMsg::Bus { json } => {
                 // Inbox requests travel as bus requests (older services ignore them);
                 // todo operations are applied at once, as you.
-                let handled = serde_json::from_str::<serde_json::Value>(&json).is_ok_and(|value| inbox::action(self, &value) || todos::action(self, client, &value) || restore::action(self, &value));
-                if !handled {
-                    passive::action(self, &json, &self.bus_tx);
+                let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) else { return Ok(()) };
+                let right = canvas_model::rights::bus(value["action"].as_str().unwrap_or_default(), value["op"].as_str().unwrap_or_default());
+                if right == canvas_model::rights::Right::Client && !(inbox::action(self, &value) || todos::action(self, client, &value) || sources::action(self, client, &value) || restore::action(self, &value) || works_input::action(self, client, &value)) {
+                    passive::action(self, client, &json, &self.bus_tx);
                 }
             }
             ClientMsg::DocOpen { path, demo, cwd } => self.docs.open(&self.instance.home, path.as_deref(), demo, &cwd, client.id, |key, version, reply| {
@@ -987,12 +1060,17 @@ impl HostApp for Agents {
             ClientMsg::Rpc { id, json } => {
                 // Read once here: the worker gets the request (or why it is not one).
                 let request = serde_json::from_str::<canvas_model::rpc::Request>(&json).map_err(|e| e.to_string());
-                if let Ok(request) = &request
-                    && request.is_remote_admin()
-                {
-                    let response = self.remote_admin(client, request.clone());
-                    client.send(rpc_reply(id, serde_json::to_string(&response).unwrap_or_default()));
-                    return Ok(());
+                if let Ok(request) = &request {
+                    use canvas_model::rights::{Right, rpc};
+                    let response = match rpc(request) {
+                        Right::LocalPipe => Some(self.remote_admin(client, request.clone())),
+                        Right::Client => None,
+                        _ => Some(canvas_model::rpc::Response::Error("request refused".into())),
+                    };
+                    if let Some(response) = response {
+                        client.send(rpc_reply(id, serde_json::to_string(&response).unwrap_or_default()));
+                        return Ok(());
+                    }
                 }
                 if let Ok(request) = &request
                     && request.is_service_state()
@@ -1083,7 +1161,7 @@ impl HostApp for Agents {
     }
 
     fn has_work(&self) -> bool {
-        passive::has_work(self) || crate::vm::has_work(&self.instance.home)
+        passive::has_work(self) || works::has_work(self) || crate::vm::has_work(&self.instance.home)
     }
 
     fn remote_credential(&self, id: &str) -> canvas_common::handshake::Credential {
@@ -1115,6 +1193,7 @@ impl HostApp for Agents {
     }
 
     fn shutdown(&self) {
+        works::shutdown(self);
         // A todo change still waiting to be written (a retry) is not lost at exit (R3-B-03).
         for error in todos::flush(self) {
             log(&self.instance, &format!("todos at exit: {error}"));
@@ -1358,7 +1437,8 @@ fn docs_loop(shared: Arc<Agents>) {
 }
 
 /// Answers backend requests (the same handler as the in-process backend).
-fn rpc_worker(ctx: Ctx, jobs: Receiver<RpcJob>, instance: Instance) {
+fn rpc_worker(ctx: Ctx, jobs: Receiver<RpcJob>, shared: Arc<Shared>) {
+    let instance = shared.instance.clone();
     use canvas_model::rpc::{Request, Response, unsupported};
     for job in jobs {
         // Its client is gone (a reconnect asks again): nobody waits for the
@@ -1373,8 +1453,17 @@ fn rpc_worker(ctx: Ctx, jobs: Receiver<RpcJob>, instance: Instance) {
                 if let Request::OpenFolder { path } | Request::OpenTarget { target: path } = &request {
                     log(&instance, &format!("{name} for a client: {path}"));
                 }
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::backend::handle(&ctx, request)))
-                    .unwrap_or_else(|_| Response::Error(format!("the service failed answering {name}")))
+                let note = if let Request::NoteWrite { path, .. } = &request { Some(PathBuf::from(path)) } else { None };
+                let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::backend::handle(&ctx, request)))
+                    .unwrap_or_else(|_| Response::Error(format!("the service failed answering {name}")));
+                // The factories know that a file was changed by the owner.
+                if let (Some(path), Response::NoteSaved { rev }) = (&note, &response)
+                    && works::has_work(&shared)
+                    && matches!(who::of(&shared, &job.client), who::Who::Window(_) | who::Who::Device(_))
+                {
+                    crate::works::wrote::owner_saved(path, rev);
+                }
+                response
             }
             Err(error) => unsupported(&error),
         };
@@ -1864,15 +1953,31 @@ fn event_source(agent_sessions: &HashMap<String, String>, session: &str) -> Stri
     terminals.first().map(|id| (*id).clone()).unwrap_or_else(|| session.to_owned())
 }
 
+/// Every session to follow, and since when (ms): the ones that windows show
+/// since they first asked (`asked`, which forgets what nobody shows any more),
+/// the ones that `terminals` run since the terminal started, whichever is earlier.
+fn wanted_since(asked: &mut HashMap<String, u64>, shown: HashSet<String>, terminals: impl Iterator<Item = (String, u64)>, now: u64) -> HashMap<String, u64> {
+    asked.retain(|id, _| shown.contains(id));
+    let mut since: HashMap<String, u64> = shown.into_iter().map(|id| (id.clone(), asked.get(&id).copied().unwrap_or(now))).collect();
+    for (id, started) in terminals {
+        since.entry(id).and_modify(|at| *at = started.min(*at)).or_insert(started);
+    }
+    since
+}
+
 fn index_loop(shared: Arc<Agents>, wake: Receiver<()>) {
     let mut histories: Vec<(AgentKind, Box<dyn crate::agents::History>)> = crate::agents::ALL.iter().map(|kind| (*kind, kind.provider().history())).collect();
     let mut mirrors: HashMap<PathBuf, crate::index::Index> = HashMap::new();
     let mut claude_mirrors: HashMap<PathBuf, crate::agents::claude_history::ClaudeHistory> = HashMap::new();
+    // Where a history that had to start over continues.
+    let mut restarted: HashMap<AgentKind, u64> = HashMap::new();
+    let mut polled_ms = now_ms();
     loop {
-        let natives: Vec<String> = {
+        let natives: Vec<(String, u64)> = {
             let terms = lock(&shared.terms);
             let sessions = lock(&shared.agent_sessions);
-            sessions.iter().filter(|(id, _)| terms.get(*id).is_some_and(|t| t.alive.load(Ordering::Acquire))).map(|(_, native)| native.clone()).collect()
+            // Also of terminals that ended: their last actions may not be read yet.
+            sessions.iter().filter_map(|(id, native)| Some((native.clone(), terms.get(id)?.started_ms))).collect()
         };
         let lingering: Vec<String> = {
             let mut lingering = lock(&shared.lingering);
@@ -1880,13 +1985,13 @@ fn index_loop(shared: Arc<Agents>, wake: Receiver<()>) {
             lingering.retain(|(until, _)| *until > now);
             lingering.iter().flat_map(|(_, ids)| ids.iter().cloned()).collect()
         };
-        let tracked: HashSet<String> = lock(&shared.tracked)
-            .values()
-            .flat_map(|ids| ids.iter().cloned())
-            .chain(lingering)
-            .chain(lock(&shared.terms).values().filter(|t| t.copilot).map(|t| t.id.clone()))
-            .chain(natives)
-            .collect();
+        let boxes: Vec<(String, u64)> = lock(&shared.terms).values().filter(|t| t.copilot).map(|t| (t.id.clone(), t.started_ms)).collect();
+        let since = {
+            let mut asked = lock(&shared.tracked_since);
+            let shown: HashSet<String> = lock(&shared.tracked).values().flat_map(|ids| ids.iter().cloned()).chain(lingering).collect();
+            wanted_since(&mut asked, shown, boxes.into_iter().chain(natives), now_ms())
+        };
+        let tracked: HashSet<String> = since.keys().cloned().collect();
         let (mut changed, mut removed) = (Vec::new(), Vec::new());
         // VM sessions' history, mirrored from their guests (the thin lane):
         // one more Copilot index per mirror (none without VM sessions).
@@ -1915,7 +2020,10 @@ fn index_loop(shared: Arc<Agents>, wake: Receiver<()>) {
             let (c, _) = history.poll(&tracked, Duration::from_secs(15));
             changed.extend(c);
         }
+        let polling_ms = now_ms();
         for (kind, history) in histories.iter_mut() {
+            let from = restarted.get(kind).copied().unwrap_or(0);
+            history.wanted(since.iter().map(|(id, at)| (id.clone(), (*at).max(from))).collect());
             // One agent's broken store must not stop status updates for the others.
             let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let result = history.poll(&tracked, Duration::from_secs(15));
@@ -1927,6 +2035,7 @@ fn index_loop(shared: Arc<Agents>, wake: Receiver<()>) {
                     let message = panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_default();
                     log(&shared.instance, &format!("{} history panicked ({message}); starting it over", kind.label()));
                     *history = kind.provider().history();
+                    restarted.insert(*kind, polled_ms);
                     continue;
                 }
             };
@@ -1943,6 +2052,7 @@ fn index_loop(shared: Arc<Agents>, wake: Receiver<()>) {
                 log(&shared.instance, &warning);
             }
         }
+        polled_ms = polling_ms;
         if !changed.is_empty() || !removed.is_empty() {
             // Broadcast under the lock a full list is sent under (`send_sessions`): never a stale list after an update.
             let mut sessions = lock(&shared.sessions);
@@ -1980,6 +2090,16 @@ mod tests {
         assert_eq!(vm_idle_verdict(VmState::Suspended, "", min30, false, true, false, 0), Some(VmOp::Resume));
         assert_eq!(vm_idle_verdict(VmState::Suspended, "", min30, true, false, false, 0), None, "seeing it does not resume it (viewing never starts anything)");
         assert_eq!(vm_idle_verdict(VmState::Suspended, "resume", min30, false, true, false, 0), None);
+    }
+
+    #[test]
+    fn a_session_is_wanted_since_its_terminal_started_or_a_window_asked() {
+        let mut asked: HashMap<String, u64> = [("shown".to_owned(), 500), ("late".to_owned(), 900), ("closed".to_owned(), 100)].into_iter().collect();
+        let shown: HashSet<String> = ["shown", "late"].map(str::to_owned).into_iter().collect();
+        // "late" got its id 700 ms after the start of its terminal at 200.
+        let since = wanted_since(&mut asked, shown, [("late".to_owned(), 200), ("unseen".to_owned(), 300)].into_iter(), 1_000);
+        assert_eq!(since, [("shown".to_owned(), 500), ("late".to_owned(), 200), ("unseen".to_owned(), 300)].into_iter().collect());
+        assert!(!asked.contains_key("closed"), "asked again later, it counts from then");
     }
 
     #[test]

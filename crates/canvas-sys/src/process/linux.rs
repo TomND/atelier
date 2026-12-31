@@ -11,14 +11,17 @@ fn stat(pid: u32) -> Option<(String, Vec<String>)> {
     if pid == 0 {
         return None;
     }
-    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The kernel can cut the name inside a UTF-8 character. The numeric
+    // fields after it still identify the process.
+    let bytes = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
     let open = text.find('(')?;
     let close = text.rfind(')')?;
     let name = text.get(open + 1..close)?.to_owned();
     Some((name, text[close + 1..].split_whitespace().map(str::to_owned).collect()))
 }
 
-fn ticks_per_second() -> u64 {
+pub fn ticks_per_second() -> u64 {
     static TICKS: OnceLock<u64> = OnceLock::new();
     // SAFETY: sysconf has no preconditions.
     *TICKS.get_or_init(|| match unsafe { libc::sysconf(libc::_SC_CLK_TCK) } {
@@ -50,6 +53,30 @@ pub fn process_start_ms(pid: u32) -> Option<u64> {
     Some(boot_ms() + ticks * 1000 / ticks_per_second())
 }
 
+fn boot_id() -> &'static str {
+    static BOOT: OnceLock<String> = OnceLock::new();
+    BOOT.get_or_init(|| std::fs::read_to_string("/proc/sys/kernel/random/boot_id").map(|id| id.trim().to_owned()).unwrap_or_default())
+}
+
+/// [`boot_and_ticks`] of a process that would start now.
+pub fn boot_and_now() -> Option<String> {
+    let text = std::fs::read_to_string("/proc/uptime").ok()?;
+    let seconds: f64 = text.split_whitespace().next()?.parse().ok()?;
+    let boot = boot_id();
+    (!boot.is_empty()).then(|| format!("{boot}:{}", (seconds * ticks_per_second() as f64) as u64))
+}
+
+/// `<boot id>:<start in ticks since that boot>` of a running `pid` (not a
+/// zombie): nothing of it moves when the wall clock is set.
+pub fn boot_and_ticks(pid: u32) -> Option<String> {
+    let boot = boot_id();
+    let (_, fields) = stat(pid)?;
+    if boot.is_empty() || matches!(fields.first().map(String::as_str), Some("Z" | "X" | "x")) {
+        return None;
+    }
+    Some(format!("{boot}:{}", fields.get(19)?))
+}
+
 /// (pid, parent pid, lowercase executable name) of every process.
 pub fn process_entries() -> Vec<(u32, u32, String)> {
     let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
@@ -70,6 +97,17 @@ pub fn process_argv(pid: u32) -> Option<Vec<String>> {
     }
     let bytes = bytes.strip_suffix(&[0]).unwrap_or(&bytes);
     Some(bytes.split(|&b| b == 0).map(|arg| String::from_utf8_lossy(arg).into_owned()).collect())
+}
+
+/// It ended, and its parent has not reaped it.
+pub fn zombie(pid: u32) -> bool {
+    stat(pid).is_some_and(|(_, fields)| matches!(fields.first().map(String::as_str), Some("Z" | "X" | "x")))
+}
+
+/// `NAME=value` lines that `pid` started with.
+pub fn environment(pid: u32) -> Option<Vec<String>> {
+    let bytes = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    Some(bytes.split(|&b| b == 0).map(|line| String::from_utf8_lossy(line).into_owned()).collect())
 }
 
 pub fn usage(pid: u32) -> super::Usage {

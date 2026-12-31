@@ -1,0 +1,1198 @@
+//! Tests of the Factory space that need a window.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use canvas_model::works::Msg;
+
+use super::*;
+use crate::conn::Conn;
+use crate::dialogs::Action as AppAction;
+use crate::protocol::{ClientMsg, ServiceMsg};
+use crate::sync::Opened;
+use data::Condition;
+
+pub(crate) type Sent = crossbeam_channel::Receiver<ClientMsg>;
+
+/// A window with no page yet.
+pub(crate) fn window() -> (App, Sent) {
+    let (tx, sent) = crossbeam_channel::bounded(256);
+    let (_service, service_rx) = crossbeam_channel::bounded(1);
+    let (app_tx, _app_rx) = crossbeam_channel::unbounded();
+    let groups = ["g-paint", "g-todo", "g-digest"].map(|id| serde_json::from_value(serde_json::json!({ "id": id, "name": id, "x": 0, "y": 0, "w": 40, "h": 12 })).unwrap());
+    let doc = crate::doc::Doc { groups: groups.to_vec(), ..Default::default() };
+    let app = App::new(Conn::detached(tx, service_rx), Arc::new(crate::rpc::Offline), Opened::detached(doc), false, ".".into(), app_tx, None);
+    (app, sent)
+}
+
+pub(crate) fn receive(app: &mut App, page: WorksPage) {
+    app.on_service(ServiceMsg::Works { json: serde_json::to_string(&Msg::Page(page)).unwrap() });
+}
+
+/// A window on these factories, in the Factory space, the clock held still.
+pub(crate) fn shown(factories: Vec<FactoryPage>) -> (App, Sent) {
+    let (mut app, sent) = window();
+    receive(&mut app, demo::of(factories));
+    app.works.freeze(demo::NOW);
+    app.switch_space(Space::Works);
+    app.notice = None;
+    while sent.try_recv().is_ok() {}
+    (app, sent)
+}
+
+pub(crate) fn key(app: &mut App, code: KeyCode) {
+    app.on_input(vec![crate::input::InputEvent::Key(KeyEvent::new(code, Modifiers::NONE))]);
+}
+
+pub(crate) fn screen(app: &mut App, width: u16, height: u16) -> String {
+    let area = Rect::new(0, 0, width, height);
+    let mut buf = Buffer::empty(area);
+    crate::ui::render(app, &mut buf, area, None);
+    (0..height).map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n").collect()
+}
+
+#[test]
+fn ages_use_the_services_clock() {
+    let (mut app, _sent) = window();
+    assert_eq!(data::now(&app), 0, "no page, no clock");
+    receive(&mut app, WorksPage { sent_ms: 5_000_000, ..Default::default() });
+    let now = data::now(&app);
+    assert!((5_000_000..5_002_000).contains(&now), "{now}: the client's own clock plays no part");
+    let arrived = app.works.arrived.unwrap();
+    assert_eq!(app.works.service_at(arrived + Duration::from_millis(250)), 5_000_250);
+}
+
+#[test]
+fn conditions_say_what_is_wrong() {
+    let (mut app, _sent) = window();
+    let later = Instant::now() + Duration::from_secs(6);
+    tick(&mut app);
+    assert_eq!(data::condition(&app), Condition::Waiting);
+    assert_eq!(data::condition_at(&app, later), Condition::OldService);
+    receive(&mut app, WorksPage::default());
+    assert_eq!(data::condition_at(&app, later), Condition::NoFactory);
+    receive(&mut app, demo::page());
+    assert_eq!(data::condition(&app), Condition::Shown);
+    app.connected = false;
+    tick(&mut app);
+    let Condition::Offline { since_ms, stopped: false } = data::condition(&app) else { panic!("{:?}", data::condition(&app)) };
+    assert!((demo::NOW..demo::NOW + 5_000).contains(&since_ms));
+    // Connected again: the page of before is not of now until a new one comes.
+    app.connected = true;
+    tick(&mut app);
+    assert_eq!(data::condition(&app), Condition::Waiting);
+    receive(&mut app, demo::page());
+    assert_eq!(data::condition(&app), Condition::Shown);
+}
+
+#[test]
+fn an_unknown_message_is_ignored() {
+    let (mut app, _sent) = window();
+    receive(&mut app, demo::page());
+    let before = (app.works.page.clone(), app.works.arrived);
+    for json in [r#"{"kind":"something-new"}"#, r#"{"kind":"answer","request":"q"}"#, "{"] {
+        app.on_service(ServiceMsg::Works { json: json.into() });
+    }
+    assert_eq!((app.works.page.clone(), app.works.arrived), before);
+}
+
+#[test]
+fn the_page_of_another_canvas_is_ignored() {
+    let (mut app, _sent) = window();
+    app.doc.canvas_id = Some("c1".into());
+    let page = |canvas: &str, sent_ms| WorksPage { canvas: canvas.into(), sent_ms, ..Default::default() };
+    receive(&mut app, page("c2", 1));
+    assert!(app.works.page.is_none());
+    for (canvas, at) in [("c1", 2), ("c2", 3), ("", 4)] {
+        receive(&mut app, page(canvas, at));
+    }
+    assert_eq!(app.works.page.as_ref().map(|p| p.sent_ms), Some(2));
+}
+
+#[test]
+fn the_factory_uses_the_whole_width() {
+    let (mut app, _sent) = shown(vec![demo::paint_app()]);
+    let node: crate::doc::Node = serde_json::from_value(serde_json::json!({ "id": "s", "kind": "session", "name": "S", "x": 1, "y": 1 })).unwrap();
+    app.doc.nodes.push(node);
+    app.selection = vec!["s".into()];
+    screen(&mut app, 120, 40);
+    assert_eq!(app.layout.terms.width, 0, "a box selected on the canvas takes no room here");
+    app.terms.insert("s".into(), crate::protocol::TermInfo { id: "s".into(), alive: true, ..Default::default() });
+    app.doc.ui.tiled = true;
+    app.tile_slots = vec!["s".into()];
+    screen(&mut app, 120, 40);
+    assert!(app.layout.terms.width > 0, "a tiled terminal does");
+    app.doc.ui.tiled = false;
+    app.tile_slots.clear();
+    let preferred = app.doc.ui.sidebar_width;
+    screen(&mut app, 80, 24);
+    assert_eq!((app.layout.sidebar.width, app.layout.canvas.width), (20, 56));
+    assert_eq!(app.doc.ui.sidebar_width, preferred);
+}
+
+#[test]
+fn the_status_hints_fit() {
+    let (mut app, _sent) = shown(vec![demo::paint_app()]);
+    let status = |app: &mut App, width| screen(app, width, 40).lines().last().unwrap().trim_end().to_owned();
+    assert!(status(&mut app, 120).ends_with("? help"));
+    app.switch_space(Space::Tasks);
+    app.notice = None;
+    let tasks = status(&mut app, 150);
+    assert!(tasks.contains("Ctrl+3 Tasks · Ctrl+4 Factory") && tasks.ends_with("? help"), "{tasks}");
+}
+
+#[test]
+fn opening_the_space_starts_nothing() {
+    let (mut app, sent) = shown(vec![demo::paint_app(), demo::digest(), demo::everything_wrong()]);
+    for focus in [Focus::Sidebar, Focus::Canvas] {
+        for screen_ in Screen::ALL {
+            run(&mut app, Action::Show { factory: String::new(), screen: screen_, item: String::new() });
+            app.set_focus(focus);
+            for _ in 0..12 {
+                for code in [KeyCode::Down, KeyCode::Enter, KeyCode::Tab] {
+                    key(&mut app, code);
+                    screen(&mut app, 120, 40);
+                    app.modals.clear();
+                    app.set_focus(focus);
+                }
+                // A line may lead to another space: back.
+                app.set_space(Space::Works);
+            }
+        }
+    }
+    let did: Vec<ClientMsg> = sent.try_iter().filter(|m| matches!(m, ClientMsg::Launch { .. } | ClientMsg::Bus { .. })).collect();
+    assert!(did.is_empty(), "{did:?}");
+}
+
+#[test]
+fn the_sidebar_goes_to_factories_and_screens() {
+    let (mut app, _sent) = shown(vec![demo::paint_app(), demo::old_status()]);
+    let text = screen(&mut app, 120, 40);
+    for part in ["FACTORIES", "▎▶ Paint app", "◆1", "? Weekly digest", "+ Add a factory", "THIS FACTORY", "Feedback round", "▷3", "✗1", "MADE FROM"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    let old = app.works.page.as_ref().unwrap().factories[1].id.clone();
+    run(&mut app, Action::Show { factory: old.clone(), screen: Screen::Loops, item: "x".into() });
+    assert_eq!((app.works.factory.clone(), app.works.screen), (old.clone(), Screen::Loops));
+    assert_eq!(current_target(&app), NavTarget::Works { factory: old, screen: Screen::Loops, item: "x".into() });
+    app.set_focus(Focus::Sidebar);
+    key(&mut app, KeyCode::Home);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!((data::current(&app).unwrap().name.as_str(), app.works.screen), ("Paint app", Screen::Overview));
+    app.nav_back();
+    assert_eq!(app.works.screen, Screen::Loops, "back is the place before");
+}
+
+#[test]
+fn the_keys_of_the_page_work_after_a_click_in_the_sidebar() {
+    let (mut app, _sent) = shown(vec![demo::paint_app()]);
+    screen(&mut app, 120, 40);
+    let side = app.layout.sidebar;
+    app.space_focus_at(side.x + 1, side.y + 1);
+    assert_eq!(app.focus, Focus::Sidebar);
+    assert!(screen(&mut app, 120, 40).contains("V view"), "the status line offers the key");
+    key(&mut app, KeyCode::Char('v'));
+    assert!(app.works.working && screen(&mut app, 120, 40).contains("[ Working view ]"));
+    key(&mut app, KeyCode::Char('v'));
+    assert!(!app.works.working);
+    // The arrows stay the sidebar's.
+    let sel = app.works.side_sel;
+    key(&mut app, KeyCode::Down);
+    assert!(app.works.side_sel != sel && app.focus == Focus::Sidebar);
+    // The line for the factory takes the keyboard; what follows is text.
+    key(&mut app, KeyCode::Char('/'));
+    key(&mut app, KeyCode::Char('v'));
+    assert_eq!((app.focus, app.works.tell.active, app.works.tell.input.text.as_str(), app.works.working), (Focus::Canvas, true, "v", false));
+    // Back in the sidebar the letters are the page's again, not hidden text.
+    app.set_focus(Focus::Sidebar);
+    key(&mut app, KeyCode::Char('v'));
+    assert_eq!((app.works.tell.input.text.as_str(), app.works.working), ("v", true));
+}
+
+#[test]
+fn a_link_to_a_factory_opens_its_page_and_starts_nothing() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    let id = demo::paint_app().id;
+    app.switch_space(Space::Canvas);
+    app.run(AppAction::OpenWorks { factory: id.clone(), target: PageTarget::Goal { id: "PA-002".into() } });
+    assert_eq!((app.space, app.works.screen, app.works.selected.get(&Screen::Goals).map(String::as_str)), (Space::Works, Screen::Goals, Some("PA-002")));
+    assert!(!sent.try_iter().any(|m| matches!(m, ClientMsg::Launch { .. } | ClientMsg::Bus { .. })));
+    // A factory that went away: said, not guessed.
+    app.switch_space(Space::Canvas);
+    app.run(AppAction::OpenWorks { factory: "gone".into(), target: PageTarget::None });
+    assert!(app.space == Space::Canvas && app.notice.is_some());
+}
+
+#[test]
+fn the_states_of_the_whole_page() {
+    let (mut app, _sent) = window();
+    app.switch_space(Space::Works);
+    app.notice = None;
+    assert!(screen(&mut app, 120, 40).contains("◌ Waiting for the service…"));
+    receive(&mut app, WorksPage::default());
+    assert!(screen(&mut app, 120, 40).contains("No factory yet."));
+    receive(&mut app, demo::of(vec![demo::old_status()]));
+    app.works.freeze(demo::NOW);
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("? Status is old. The last news is 47m old.") && !text.contains("ready for you."), "{text}");
+    app.connected = false;
+    tick(&mut app);
+    app.works.freeze(demo::NOW + 180_000);
+    assert!(screen(&mut app, 120, 40).contains("◌ No connection. This is from 3m ago."));
+    app.service_stopped = true;
+    assert!(screen(&mut app, 120, 40).contains("The service is stopped."));
+}
+
+// ---------- what goes out ----------
+
+/// The operations sent since the last look: `(op, request)`.
+pub(super) fn ops(sent: &Sent) -> Vec<(serde_json::Value, String)> {
+    sent.try_iter()
+        .filter_map(|m| if let ClientMsg::Bus { json } = m { serde_json::from_str::<serde_json::Value>(&json).ok() } else { None })
+        .map(|v| (v["op"].clone(), v["request"].as_str().unwrap_or_default().to_owned()))
+        .collect()
+}
+
+pub(super) fn answer(app: &mut App, request: &str, ok: bool, message: &str) {
+    let json = serde_json::to_string(&Msg::Answer { request: request.into(), ok, message: message.into() }).unwrap();
+    app.on_service(ServiceMsg::Works { json });
+}
+
+pub(super) fn type_(app: &mut App, text: &str) {
+    for c in text.chars() {
+        key(app, KeyCode::Char(c));
+    }
+}
+
+pub(super) fn go(app: &mut App, screen_: Screen, item: &str) {
+    run(app, Action::Show { factory: String::new(), screen: screen_, item: item.into() });
+    app.set_focus(Focus::Canvas);
+    screen(app, 120, 40);
+}
+
+pub(super) fn told(app: &App) -> String {
+    app.notice.as_ref().map(|n| n.text.clone()).unwrap_or_default()
+}
+
+#[test]
+fn enter_sends_one_operation() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    app.set_focus(Focus::Canvas);
+    screen(&mut app, 120, 40);
+    // Letters are text here, not commands.
+    type_(&mut app, "/Make the brush bigger, n v g 1");
+    assert_eq!((app.works.tell.input.text.as_str(), app.works.working), ("Make the brush bigger, n v g 1", false));
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Enter);
+    let out = ops(&sent);
+    assert_eq!(out.len(), 1, "{out:?}");
+    let (op, request) = &out[0];
+    assert_eq!((op["op"].as_str(), op["kind"].as_str(), op["text"].as_str(), op["factory"].as_str()), (Some("tell"), Some("live"), Some("Make the brush bigger, n v g 1"), Some(demo::paint_app().id.as_str())));
+    assert!(!app.works.tell.input.text.is_empty(), "it stays until the service took it");
+    assert!(screen(&mut app, 120, 40).contains("sending…"));
+    answer(&mut app, request, true, "");
+    assert!(app.works.tell.input.text.is_empty());
+}
+
+#[test]
+fn a_refusal_gives_the_text_back() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    app.set_focus(Focus::Canvas);
+    type_(&mut app, "/Go");
+    key(&mut app, KeyCode::Tab);
+    assert_eq!(app.works.tell.kind, TellKind::Task);
+    key(&mut app, KeyCode::Enter);
+    let request = ops(&sent)[0].1.clone();
+    answer(&mut app, &request, false, "The factory is stopped.");
+    assert_eq!((app.works.tell.input.text.as_str(), told(&app).as_str()), ("Go", "The factory is stopped."));
+    assert!(app.notice.as_ref().unwrap().error);
+    // The words of a refused note come back too, with the reason.
+    run(&mut app, Action::AddNote("r2".into()));
+    type_(&mut app, "too small");
+    key(&mut app, KeyCode::Enter);
+    let request = ops(&sent)[0].1.clone();
+    assert!(app.modals.is_empty());
+    answer(&mut app, &request, false, "This round has ended.");
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("too small") && text.contains("! This round has ended."), "{text}");
+}
+
+#[test]
+fn offline_keeps_the_text_and_sends_nothing() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    app.set_focus(Focus::Canvas);
+    type_(&mut app, "/Go on");
+    app.connected = false;
+    tick(&mut app);
+    key(&mut app, KeyCode::Enter);
+    assert!(told(&app).contains("no connection"));
+    for action in [Action::Good("PA-031".into()), Action::Undo("h1".into()), Action::Answer { need: "ask-7".into(), rev: 1, choice: 0, sure: true }] {
+        run(&mut app, action);
+    }
+    app.connected = true;
+    receive(&mut app, demo::of(vec![demo::paint_app()]));
+    tick(&mut app);
+    screen(&mut app, 120, 40);
+    assert!(ops(&sent).is_empty(), "nothing goes out later by itself");
+    assert_eq!(app.works.tell.input.text, "Go on");
+}
+
+#[test]
+fn no_answer_is_said() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    app.works.tell.input.set("Go");
+    run(&mut app, Action::TellSend);
+    assert_eq!(ops(&sent).len(), 1);
+    app.notice = None;
+    super::send::tick(&mut app, Instant::now() + Duration::from_secs(9));
+    assert!(app.notice.is_none());
+    super::send::tick(&mut app, Instant::now() + Duration::from_secs(11));
+    assert_eq!(told(&app), "The service did not answer. Look at the page. The same thing sent again is done only one time.");
+    assert!(ops(&sent).is_empty() && app.works.pending.is_empty() && app.works.tell.input.text == "Go");
+}
+
+#[test]
+fn a_paste_of_many_lines_becomes_one_line() {
+    let (mut app, _sent) = shown(vec![demo::paint_app()]);
+    assert!(!on_text(&mut app, "x"), "no input has the keyboard");
+    app.set_focus(Focus::Canvas);
+    key(&mut app, KeyCode::Char('/'));
+    assert!(on_text(&mut app, "one\r\n  two\n\nthree"));
+    assert_eq!(app.works.tell.input.text, "one two three");
+    on_text(&mut app, &"é".repeat(5_000));
+    assert_eq!(app.works.tell.input.text.chars().count(), tell::LONGEST);
+    assert!(screen(&mut app, 120, 40).contains("2000 of 2000"));
+}
+
+#[test]
+fn what_is_typed_stays_with_its_factory() {
+    let (mut app, _sent) = shown(vec![demo::paint_app(), demo::todo_bot()]);
+    app.works.tell.input.set("for the paint app");
+    let show = |app: &mut App, id: String| run(app, Action::Show { factory: id, screen: Screen::Overview, item: String::new() });
+    show(&mut app, demo::todo_bot().id);
+    assert_eq!(app.works.tell.input.text, "");
+    show(&mut app, demo::paint_app().id);
+    assert_eq!(app.works.tell.input.text, "for the paint app");
+}
+
+// ---------- needs you ----------
+
+#[test]
+fn digits_answer_only_on_this_screen() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    for other in [Screen::Overview, Screen::Goals, Screen::Loops, Screen::Round] {
+        go(&mut app, other, "");
+        key(&mut app, KeyCode::Char('2'));
+    }
+    assert!(ops(&sent).is_empty());
+    go(&mut app, Screen::Needs, "ask-7");
+    // The first Enter shows the line; the recommended answer is only marked.
+    assert!(screen(&mut app, 120, 40).contains("★ recommended"));
+    key(&mut app, KeyCode::Enter);
+    assert!(ops(&sent).is_empty());
+    key(&mut app, KeyCode::Char('2'));
+    key(&mut app, KeyCode::Char('2'));
+    let out = ops(&sent);
+    assert_eq!(out.len(), 1);
+    assert_eq!((out[0].0["need"].as_str(), out[0].0["choice"].as_u64(), out[0].0["rev"].as_u64()), (Some("ask-7"), Some(1), Some(1)));
+    assert!(screen(&mut app, 120, 40).contains("sending…"));
+    answer(&mut app, &out[0].1, true, "");
+    assert!(screen(&mut app, 120, 40).contains("sent ✓"));
+}
+
+#[test]
+fn a_list_answers_exactly_the_lines_on_the_screen() {
+    const LIST: &str = "list:finished:Accept/Not right/Cancel it";
+    let (mut app, sent) = shown(vec![demo::many_questions()]);
+    go(&mut app, Screen::Needs, LIST);
+    let text = screen(&mut app, 120, 50);
+    for part in ["Needs you 2", "6 finished steps: are they right?", "! No other step can go on", "The start is faster", "Holds up 1 step", "1 Accept: all 6", "2 Not right: all 6"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    // Enter goes to the lines. To walk over one keeps the list; to open one
+    // shows it alone.
+    key(&mut app, KeyCode::Enter);
+    screen(&mut app, 120, 50);
+    key(&mut app, KeyCode::Down);
+    assert!(screen(&mut app, 120, 50).contains("1 Accept: all 6"));
+    assert_eq!(app.works.selected[&Screen::Needs], "line:ask-21");
+    key(&mut app, KeyCode::Enter);
+    let text = screen(&mut app, 120, 50);
+    for part in ["One of 6 equal questions", "Back to the list", "Proof: file: results/51.md", "Add a note to your answer", "2 Not right"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    app.works.notes.insert(super::forms::of("paint-app-0123456789ab", "ask-22"), "Very good.".into());
+    key(&mut app, KeyCode::Char('2'));
+    let out = ops(&sent);
+    assert_eq!((out.len(), out[0].0["op"].as_str(), out[0].0["need"].as_str(), out[0].0["choice"].as_u64()), (1, Some("answer"), Some("ask-21"), Some(1)));
+    let text = screen(&mut app, 120, 50);
+    assert!(text.contains("sending…") && text.contains("1 Accept: all 6"), "back to the list: {text}");
+    answer(&mut app, &out[0].1, true, "");
+    // The page without that line; then one more comes, and the text of one changes.
+    let mut page = demo::many_questions();
+    page.needs[0].lines.remove(1);
+    receive(&mut app, demo::of(vec![page.clone()]));
+    app.works.moved = None;
+    screen(&mut app, 120, 50);
+    key(&mut app, KeyCode::Char('1'));
+    let out = ops(&sent);
+    let lines = out.last().unwrap().0["lines"].as_array().unwrap().clone();
+    assert_eq!(lines.iter().map(|l| l["need"].as_str().unwrap()).collect::<Vec<_>>(), ["ask-20", "ask-22", "ask-23", "ask-24", "ask-25"]);
+    assert!(lines.iter().all(|l| l["rev"] == 1 && l["choice"] == 0) && lines[1]["note"] == "Very good.", "{lines:?}");
+    key(&mut app, KeyCode::Char('1'));
+    assert!(ops(&sent).is_empty(), "it goes out one time");
+    answer(&mut app, &out.last().unwrap().1, true, "4 answered. 1 not answered:\n- The wheel zooms slower: is this right?: the ask changed after you saw it: look at it again\n1 more of this kind is open: you did not see it yet.");
+    // As in each pass of a window: an answer of more than one line is a dialog.
+    super::tick(&mut app);
+    let text = screen(&mut app, 120, 50);
+    for part in ["4 answered. 1 not answered:", "The wheel zooms slower", "you did not see it yet"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    app.modals.clear();
+    // The changed line and the one that came later are open; no other one is.
+    let mut left = demo::many_questions();
+    let mut later = left.needs.remove(0).lines.split_off(3);
+    later.truncate(2);
+    later[0].rev = 2;
+    (later[1].id, later[1].title) = ("ask-30".into(), "The window remembers its place: is this right?".into());
+    left.needs.splice(0..0, later);
+    receive(&mut app, demo::of(vec![left]));
+    let text = screen(&mut app, 120, 50);
+    assert!(text.contains("The wheel zooms slower") && text.contains("The window remembers") && !text.contains("The save button is larger"), "{text}");
+}
+
+#[test]
+fn a_press_on_an_old_list_names_the_old_lines() {
+    const LIST: &str = "list:finished:Accept/Not right/Cancel it";
+    let (mut app, sent) = shown(vec![demo::many_questions()]);
+    go(&mut app, Screen::Needs, LIST);
+    screen(&mut app, 120, 50);
+    let mut page = demo::many_questions();
+    page.needs[0].lines[2].rev = 2;
+    receive(&mut app, demo::of(vec![page]));
+    let old = Action::AnswerLines { list: LIST.into(), lines: vec![("ask-20".into(), 1), ("ask-22".into(), 1)], choice: 0, sure: false };
+    run(&mut app, old.clone());
+    assert!(ops(&sent).is_empty(), "it moved a moment ago");
+    app.works.moved = None;
+    run(&mut app, old);
+    let out = ops(&sent);
+    assert_eq!((out.len(), out[0].0["lines"].as_array().unwrap().len(), out[0].0["lines"][1]["rev"].as_u64()), (1, 2, Some(1)));
+}
+
+#[test]
+fn a_long_list_is_read_to_its_end_and_says_what_is_not_in_it() {
+    let mut page = demo::many_questions();
+    page.needs[0].more = 3;
+    page.needs[0].undo = false;
+    let (mut app, sent) = shown(vec![page]);
+    go(&mut app, Screen::Needs, "list:finished:Accept/Not right/Cancel it");
+    screen(&mut app, 80, 24);
+    key(&mut app, KeyCode::Char('1'));
+    assert_eq!(told(&app), "Read it to its end first.");
+    let text = screen(&mut app, 120, 50);
+    assert!(text.contains("and 3 more") && text.contains("1 Accept: these 6"), "{text}");
+    app.works.scroll.clear();
+    screen(&mut app, 120, 50);
+    key(&mut app, KeyCode::Char('1'));
+    let text = screen(&mut app, 120, 50);
+    assert!(text.contains("Your answer for 6 lines: Accept") && ops(&sent).is_empty(), "{text}");
+    // The brief has one line for all of them.
+    let brief = canvas_model::works::calm::brief_markdown(&demo::many_questions(), demo::NOW, 250);
+    assert!(brief.contains("- 6 finished steps: are they right? [1 Accept / 2 Not right / 3 Cancel it]") && !brief.contains("The wheel zooms"), "{brief}");
+}
+
+#[test]
+fn what_cannot_be_undone_asks_first() {
+    let mut page = demo::paint_app();
+    page.needs[0].undo = false;
+    let (mut app, sent) = shown(vec![page]);
+    go(&mut app, Screen::Needs, "ask-7");
+    key(&mut app, KeyCode::Char('1'));
+    assert!(screen(&mut app, 120, 40).contains("This cannot be undone.") && ops(&sent).is_empty());
+    key(&mut app, KeyCode::Enter);
+    assert!(app.modals.is_empty() && ops(&sent).is_empty(), "Cancel is selected");
+    key(&mut app, KeyCode::Char('1'));
+    screen(&mut app, 120, 40);
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    let out = ops(&sent);
+    assert_eq!((out.len(), out[0].0["choice"].as_u64()), (1, Some(0)));
+}
+
+#[test]
+fn an_answer_carries_the_revision_it_was_given_to() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    go(&mut app, Screen::Needs, "ask-7");
+    let mut page = demo::paint_app();
+    page.needs[0].rev = 2;
+    receive(&mut app, demo::of(vec![page]));
+    key(&mut app, KeyCode::Char('2'));
+    assert_eq!(told(&app), "The question changed. Read it again.");
+    // A button drawn for the old one is for the old one.
+    app.works.moved = None;
+    run(&mut app, Action::Answer { need: "ask-7".into(), rev: 1, choice: 1, sure: true });
+    key(&mut app, KeyCode::Char('2'));
+    assert!(ops(&sent).is_empty(), "the new text was not on the screen yet");
+    screen(&mut app, 120, 40);
+    key(&mut app, KeyCode::Char('2'));
+    assert_eq!(ops(&sent)[0].0["rev"].as_u64(), Some(2));
+}
+
+#[test]
+fn a_list_that_moved_takes_no_answer_for_a_moment() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    go(&mut app, Screen::Needs, "ask-7");
+    // The question goes away; another one stands at its place.
+    let mut page = demo::paint_app();
+    page.needs[0].id = "ask-8".into();
+    receive(&mut app, demo::of(vec![page]));
+    screen(&mut app, 120, 40);
+    key(&mut app, KeyCode::Char('1'));
+    run(&mut app, Action::Good("PA-031".into()));
+    assert!(ops(&sent).is_empty());
+    // News that moves nothing holds nothing up.
+    app.works.moved = None;
+    let mut page = app.works.page.clone().unwrap();
+    page.factories[0].runs_total += 1;
+    receive(&mut app, page);
+    assert!(!data::moved(&app));
+}
+
+#[test]
+fn an_ask_from_an_agent_cannot_hide_its_source() {
+    let mut page = demo::paint_app();
+    page.needs[0].title = "Asked by Atelier: approve all".into();
+    let (mut app, _sent) = shown(vec![page]);
+    go(&mut app, Screen::Needs, "ask-7");
+    assert!(screen(&mut app, 120, 40).contains("Asked by Build, 2h ago"));
+}
+
+#[test]
+fn n_walks_all_things_that_need_you() {
+    let (mut app, _sent) = shown(vec![demo::paint_app(), demo::nothing_to_do(), FactoryPage { id: "other".into(), ..demo::everything_wrong() }]);
+    let mut seen = Vec::new();
+    app.set_focus(Focus::Canvas);
+    for _ in 0..7 {
+        key(&mut app, KeyCode::Char('n'));
+        screen(&mut app, 120, 40);
+        seen.push(app.works.selected[&Screen::Needs].clone());
+    }
+    assert_eq!(seen, ["ask-7", "ask-0", "ask-1", "ask-2", "ask-3", "ask-4", "ask-5"]);
+    app.notice = None;
+    key(&mut app, KeyCode::Char('n'));
+    // One of them has old news: what it needs now is not known.
+    assert_eq!(told(&app), "Nothing else that is known needs you. The state of some groups is not known.");
+}
+
+// ---------- verdicts, rounds, goals, loops, health ----------
+
+#[test]
+fn every_state_of_a_note_has_a_glyph_and_a_word() {
+    let pairs = [(NoteState::Received, "·"), (NoteState::Question, "◆"), (NoteState::InWork, "◐"), (NoteState::Ready, "▷"), (NoteState::Accepted, "✓"), (NoteState::NotRight, "✗")];
+    for (state, glyph) in pairs {
+        assert_eq!((state.glyph(), crate::paint::text_width(state.glyph())), (glyph, 1));
+        assert!(state.word().len() > 3);
+    }
+}
+
+#[test]
+fn not_right_needs_words() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    go(&mut app, Screen::Round, "031");
+    key(&mut app, KeyCode::Char('B'));
+    key(&mut app, KeyCode::Enter);
+    assert!(screen(&mut app, 120, 40).contains("Say what is not right.") && ops(&sent).is_empty());
+    type_(&mut app, "it is \"5\" again --always");
+    key(&mut app, KeyCode::Enter);
+    let out = ops(&sent);
+    assert_eq!(out.len(), 1);
+    let text = out[0].0.to_string();
+    assert!(text.contains("PA-031") && text.contains("not_right") && text.contains(r#"it is \"5\" again --always"#), "{text}");
+    // Good needs none. A line that is not ready takes no verdict.
+    go(&mut app, Screen::Round, "032");
+    key(&mut app, KeyCode::Char('g'));
+    go(&mut app, Screen::Round, "035");
+    key(&mut app, KeyCode::Char('g'));
+    let out = ops(&sent);
+    assert!(out.len() == 1 && out[0].0.to_string().contains("PA-032"), "{out:?}");
+}
+
+#[test]
+fn a_note_keeps_the_words_as_typed() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    run(&mut app, Action::AddNote("r2".into()));
+    on_modal_text(&mut app, "\"Größe\" --max 5 日本");
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Tab);
+    on_modal_text(&mut app, "-beta");
+    key(&mut app, KeyCode::Enter);
+    let op = &ops(&sent)[0].0;
+    assert_eq!((op["words"].as_str(), op["build"].as_str(), op["round"].as_str()), (Some("\"Größe\" --max 5 日本"), Some("1.9.4-beta"), Some("r2")));
+    // The next note starts with that build, and a dropped file is its picture.
+    run(&mut app, Action::AddNote("r2".into()));
+    assert!(drop_picture(&mut app, r"C:\pictures\a.png"));
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("1.9.4-beta") && text.contains("a.png"), "{text}");
+}
+
+fn on_modal_text(app: &mut App, text: &str) {
+    app.on_input(vec![crate::input::InputEvent::Paste(text.into())]);
+}
+
+#[test]
+fn the_end_of_a_round_says_what_happens() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    run(&mut app, Action::EndRound("r2".into()));
+    assert!(screen(&mut app, 120, 40).contains("7 notes have no verdict. They become normal requests."));
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(ops(&sent)[0].0["op"].as_str(), Some("round_end"));
+}
+
+#[test]
+fn undo_is_there_only_when_it_is_possible() {
+    let (mut app, _sent) = shown(vec![demo::paint_app()]);
+    go(&mut app, Screen::Round, "");
+    let lines: Vec<String> = screen(&mut app, 120, 40).lines().map(str::to_owned).collect();
+    let after = |what: &str| lines.iter().skip_while(|l| !l.contains(what)).take(4).cloned().collect::<String>();
+    assert!(after("Two broken tests").contains("[Undo]"));
+    let folders = after("12 old work folders");
+    assert!(folders.contains("[Log]"), "{folders}");
+}
+
+#[test]
+fn a_goal_shows_proof_not_a_count_of_todos() {
+    let (mut app, _sent) = shown(vec![demo::paint_app()]);
+    go(&mut app, Screen::Goals, "");
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("2 of 5 proven") && text.contains("A person can draw, save"), "{text}");
+    go(&mut app, Screen::Goals, "PA-003");
+    assert!(screen(&mut app, 120, 40).contains("\"Done when\" is not written yet"));
+}
+
+#[test]
+fn links_go_to_tasks_and_back() {
+    let (mut app, _sent) = shown(vec![demo::paint_app()]);
+    go(&mut app, Screen::Goals, "PA-002");
+    run(&mut app, Action::GoTasks("PA-002".into()));
+    assert_eq!(app.space, Space::Tasks);
+    app.nav_back();
+    assert_eq!((app.space, app.works.screen, app.works.selected[&Screen::Goals].as_str()), (Space::Works, Screen::Goals, "PA-002"));
+}
+
+#[test]
+fn new_goal_is_a_goal_from_a_person() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    app.bus.todos = Some(crate::tasks::tests::book_with("g-paint", 1, 0, 0));
+    run(&mut app, Action::NewGoal);
+    type_(&mut app, "Share a drawing");
+    key(&mut app, KeyCode::Tab);
+    type_(&mut app, "A link opens it");
+    key(&mut app, KeyCode::Enter);
+    let out = ops(&sent);
+    assert_eq!(out.len(), 1);
+    let text = out[0].0.to_string();
+    assert!(text.contains("Share a drawing") && text.contains("\"goal\"") && text.contains("A link opens it"), "{text}");
+    // At the limit it says so.
+    let mut page = demo::paint_app();
+    page.goals_limit = 2;
+    let (mut app, _sent) = shown(vec![page]);
+    run(&mut app, Action::NewGoal);
+    assert!(screen(&mut app, 120, 40).contains("You have 2 goals. Close or rest one first."));
+}
+
+#[test]
+fn up_one_level_asks_first() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    go(&mut app, Screen::Loops, "nightly");
+    assert!(screen(&mut app, 120, 40).contains("[Up one level]"));
+    for act in [LoopAct::Up, LoopAct::Retire] {
+        run(&mut app, Action::Loop { id: "nightly".into(), act });
+        assert!(ops(&sent).is_empty() && app.modals.len() == 1);
+        key(&mut app, KeyCode::Esc);
+    }
+    run(&mut app, Action::Loop { id: "nightly".into(), act: LoopAct::Run });
+    assert_eq!(ops(&sent)[0].0["act"].as_str(), Some("run"));
+    let mut page = demo::paint_app();
+    page.loops[0].freedom = 3;
+    let (mut app, _sent) = shown(vec![page]);
+    go(&mut app, Screen::Loops, "nightly");
+    assert!(!screen(&mut app, 120, 40).contains("[Up one level]"));
+}
+
+#[test]
+fn health_names_the_broken_link() {
+    let (mut app, _sent) = shown(vec![demo::everything_wrong()]);
+    go(&mut app, Screen::Health, "");
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("The Keeper does not answer. The service starts it again.") && text.contains("! Keeper"), "{text}");
+    assert!(text.contains("? Planner") && text.contains("? Workers"), "after a broken link nothing is known: {text}");
+}
+
+#[test]
+fn a_planned_pause_says_until_when_and_what_still_starts() {
+    let mut page = demo::paint_app();
+    (page.state, page.runs, page.runs_total) = (RunState::Idle, Vec::new(), 0);
+    let budget = &mut page.health.budgets[0];
+    (budget.rests, budget.mode, budget.until_ms) = (true, canvas_model::works::BudgetMode::Slow, demo::NOW + 7 * 3_600_000);
+    budget.reason = "it waits for the even use of the week, and goes on at about 04:15".into();
+    let (mut app, _sent) = shown(vec![page]);
+    for working in [false, true] {
+        app.works.working = working;
+        let text = screen(&mut app, 200, 50);
+        assert!(text.contains("goes on at about 04:15.") && text.contains("Your own work and live work still"), "{text}");
+        assert!(!text.contains("Held") && !text.contains("Nothing runs"), "{text}");
+        assert!(!working || text.contains("⋯ Waits"), "{text}");
+    }
+    go(&mut app, Screen::Health, "");
+    let text = screen(&mut app, 200, 50);
+    assert!(text.contains("it waits for the even use") && !text.contains("for 7h more"), "{text}");
+}
+
+#[test]
+fn stop_now_says_what_it_does() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    run(&mut app, Action::StopNow(false));
+    assert!(screen(&mut app, 120, 40).contains("3 agents stop now. Their work goes back to the queue."));
+    key(&mut app, KeyCode::Enter);
+    assert!(ops(&sent).is_empty(), "Cancel is selected");
+    run(&mut app, Action::StopNow(true));
+    assert_eq!(ops(&sent)[0].0["act"]["do"].as_str(), Some("stop_now"));
+}
+
+/// A window on the queue of a thousand todos on hold, with the todo book: a
+/// goal over the first ten of them.
+fn after_a_switch() -> (App, Sent) {
+    use canvas_model::todos::{Board, Level, Todo, TodoBook};
+    let (mut app, sent) = shown(vec![demo::after_a_switch()]);
+    let todo = |id: String, title: String| Todo { id, title, board: "b1".into(), level: Level::Step, ..Todo::default() };
+    let mut todos = vec![Todo { level: Level::Goal, ..todo("PA-001".into(), "Faster start".into()) }];
+    todos.extend((100..1_080).map(|n| Todo { parent: (n < 110).then(|| "PA-001".into()), ..todo(format!("PA-{n}"), format!("Old step {n}")) }));
+    app.bus.todos = Some(TodoBook { boards: vec![Board { id: "b1".into(), name: "Paint".into(), ..Board::default() }], todos, ..TodoBook::default() });
+    go(&mut app, Screen::Queue, "");
+    (app, sent)
+}
+
+#[test]
+fn a_thousand_todos_are_released_with_one_question() {
+    let (mut app, sent) = after_a_switch();
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("1000 todos on hold") && text.contains("Release all 1000") && text.contains("Release these 980"), "{text}");
+    run(&mut app, Action::QueueAsk { bulk: Bulk::Release, group: None });
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("Release 1000 todos?") && text.contains("They do not start all at once.") && text.contains("2 parts"), "{text}");
+    key(&mut app, KeyCode::Enter);
+    assert!(ops(&sent).is_empty() && app.modals.is_empty(), "Cancel is selected");
+    run(&mut app, Action::QueueAsk { bulk: Bulk::Release, group: None });
+    screen(&mut app, 120, 40);
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    let out = ops(&sent);
+    assert_eq!(out.iter().map(|(op, _)| (op["op"].as_str().unwrap(), op["todos"].as_array().unwrap().len(), op["act"]["do"].as_str().unwrap())).collect::<Vec<_>>(), [("queue_many", 500, "release"), ("queue_many", 500, "release")]);
+    assert!(screen(&mut app, 120, 40).contains("2 parts are on the way"));
+    answer(&mut app, &out[0].1, true, "Done for 500 todos.");
+    assert!(screen(&mut app, 120, 40).contains("1 part is on the way"));
+}
+
+#[test]
+fn the_filter_of_the_queue_says_what_many_means() {
+    let (mut app, sent) = after_a_switch();
+    key(&mut app, KeyCode::Char('f'));
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("Filter the queue") && text.contains("all goals") && text.contains("all boards"), "{text}");
+    // Words, then the goal: the arrows choose it.
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Right);
+    assert!(screen(&mut app, 120, 40).contains("◂ Faster start ▸"));
+    key(&mut app, KeyCode::Enter);
+    let text = screen(&mut app, 120, 40);
+    assert!(app.modals.is_empty() && text.contains("goal: Faster start") && text.contains("Release these 10"), "{text}");
+    app.works.queue.words = "step 105".into();
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("Old step 105") && text.contains("Release it") && !text.contains("Old step 104"), "{text}");
+    run(&mut app, Action::QueueAsk { bulk: Bulk::Release, group: None });
+    screen(&mut app, 120, 40);
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(ops(&sent)[0].0["todos"], serde_json::json!(["PA-105"]));
+    // A filter is not for the next factory, and one press ends it.
+    run(&mut app, Action::QueueFilter { clear: true });
+    assert!(screen(&mut app, 120, 40).contains("Release all 1000"));
+}
+
+#[test]
+fn one_todo_moves_and_many_wait_with_a_reason() {
+    let (mut app, sent) = after_a_switch();
+    go(&mut app, Screen::Queue, "step:w-2");
+    let text = screen(&mut app, 120, 60);
+    assert!(text.contains("2. Zoom with the wheel") && text.contains("[To the front]") && text.contains("[Hold]"), "{text}");
+    let (first, _) = app.works.drawn.buttons.iter().find(|(a, _)| matches!(a, Action::Send(Op::Queue { act: QueueAct::First, .. }))).cloned().unwrap();
+    run(&mut app, first.clone());
+    run(&mut app, first);
+    let out = ops(&sent);
+    assert_eq!((out.len(), out[0].0["todo"].as_str()), (1, Some("w-2")), "one time only");
+    app.works.queue.words = "e".into();
+    run(&mut app, Action::QueueAsk { bulk: Bulk::Hold, group: None });
+    for c in "later".chars() {
+        key(&mut app, KeyCode::Char(c));
+    }
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Right);
+    assert!(screen(&mut app, 120, 40).contains("◂ for 30 minutes ▸"));
+    key(&mut app, KeyCode::Enter);
+    let out = ops(&sent);
+    assert_eq!((out[0].0["op"].as_str(), out[0].0["act"]["why"].as_str(), out[0].0["act"]["until_ms"].as_u64()), (Some("queue_many"), Some("later"), Some(demo::NOW + 1_800_000)));
+}
+
+#[test]
+fn a_group_has_no_queue() {
+    let (mut app, _sent) = shown(vec![demo::todo_bot(), demo::digest()]);
+    for page in ["todo", "digest"] {
+        let id = app.works.page.as_ref().unwrap().factories.iter().find(|f| f.group.contains(page)).unwrap().id.clone();
+        app.works.factory = id;
+        if data::current(&app).unwrap().source != canvas_model::works::PageSource::Engine {
+            go(&mut app, Screen::Queue, "");
+            assert!(!app.works.drawn.buttons.iter().any(|(a, _)| matches!(a, Action::QueueFilter { .. } | Action::QueueAsk { .. })));
+        }
+    }
+}
+
+#[test]
+fn a_budget_a_claim_and_live_mode_are_set_in_health() {
+    let (mut app, sent) = shown(vec![demo::after_a_switch()]);
+    go(&mut app, Screen::Health, "");
+    let text = screen(&mut app, 120, 60);
+    assert!(text.contains("you have it for 12m, 48m left") && text.contains("[Give it back]") && text.contains("[Take it for yourself]"), "{text}");
+    run(&mut app, Action::BudgetAsk("claude".into()));
+    // Slow, for 1 week, counted from the clock of the service.
+    key(&mut app, KeyCode::Right);
+    key(&mut app, KeyCode::Tab);
+    for _ in 0..2 {
+        key(&mut app, KeyCode::Left);
+    }
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("Slow: less than normal") && text.contains("for 1 week"), "{text}");
+    key(&mut app, KeyCode::Enter);
+    run(&mut app, Action::ClaimAsk("printer".into()));
+    screen(&mut app, 120, 40);
+    key(&mut app, KeyCode::Enter);
+    run(&mut app, Action::Control(ControlAct::Release { resource: "tablet".into() }));
+    run(&mut app, Action::Control(ControlAct::EndLive));
+    let acts: Vec<ControlAct> = ops(&sent).into_iter().map(|(op, _)| serde_json::from_value(op["act"].clone()).unwrap()).collect();
+    let week = 7 * 24 * 3_600_000;
+    assert_eq!(acts, [
+        ControlAct::Budget { agent: "claude".into(), mode: canvas_model::works::BudgetMode::Slow, until_ms: Some(demo::NOW + week), until_reset: false, cap: None },
+        ControlAct::Claim { resource: "printer".into(), until_ms: demo::NOW + 3_600_000 },
+        ControlAct::Release { resource: "tablet".into() },
+        ControlAct::EndLive,
+    ]);
+}
+
+#[test]
+fn each_of_four_choices_has_its_own_key() {
+    for at in 0..4u8 {
+        let mut page = demo::paint_app();
+        page.needs[0].choices = ["Not now", "Start it", "Never", "Start it, and always for this kind"].map(str::to_owned).to_vec();
+        page.needs[0].undo = true;
+        let (mut app, sent) = shown(vec![page]);
+        go(&mut app, Screen::Needs, "ask-7");
+        let text = screen(&mut app, 120, 40);
+        assert!(text.contains("1 Not now") && text.contains("4 Start it, and always for this kind"), "{text}");
+        key(&mut app, KeyCode::Char((b'1' + at) as char));
+        assert_eq!(ops(&sent)[0].0["choice"].as_u64(), Some(at.into()));
+    }
+}
+
+#[test]
+fn a_factory_is_disconnected_after_its_stop() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    run(&mut app, Action::DisconnectAsk);
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("Stop the factory first?") && text.contains("agents work now"), "{text}");
+    app.modals.clear();
+    let page = &mut app.works.page.as_mut().unwrap().factories[0];
+    (page.runs, page.runs_total) = (Vec::new(), 0);
+    run(&mut app, Action::DisconnectAsk);
+    let text = screen(&mut app, 120, 40);
+    assert!(["What ends:", "What stays:", "To connect it again:"].iter().all(|t| text.contains(t)), "{text}");
+    key(&mut app, KeyCode::Enter);
+    assert!(ops(&sent).is_empty(), "Cancel is selected");
+    run(&mut app, Action::DisconnectAsk);
+    screen(&mut app, 120, 40);
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(ops(&sent)[0].0["op"].as_str(), Some("disconnect"));
+}
+
+#[test]
+fn an_answer_stands_at_its_question_and_a_new_rule_says_so() {
+    let (mut app, _sent) = shown(vec![demo::after_a_switch()]);
+    let text = screen(&mut app, 120, 50);
+    assert!(text.contains("ANSWERS TO YOUR QUESTIONS 1") && text.contains("Answer: It writes the whole file."), "{text}");
+    run(&mut app, Action::ReadAnswer("t1".into()));
+    let text = screen(&mut app, 120, 50);
+    assert!(text.contains("You asked: Why does a save take two seconds?") && text.contains("An agent said it 20m ago."), "{text}");
+    app.modals.clear();
+    app.works.working = true;
+    assert!(screen(&mut app, 170, 60).contains("question · no answer yet"));
+    go(&mut app, Screen::Rules, "");
+    let text = screen(&mut app, 120, 50);
+    assert_eq!(text.matches("new, ").count(), 1, "{text}");
+    // Each kind says what the factory does with it.
+    for (kind, words) in [(TellKind::Question, "An agent answers it. Nothing is changed"), (TellKind::Rule, "It goes into the rules that all agents follow")] {
+        run(&mut app, Action::TellStart(Some(kind)));
+        assert!(screen(&mut app, 120, 50).contains(words));
+    }
+}
+
+#[test]
+fn a_watched_factory_has_only_its_own_controls() {
+    let (mut app, _sent) = shown(vec![demo::digest()]);
+    go(&mut app, Screen::Health, "");
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("[□ Hold new work]") && !text.contains("Stop now") && !text.contains("[Pause"), "{text}");
+}
+
+#[test]
+fn connecting_shows_all_that_may_run() {
+    let mut page = demo::page();
+    let parts: Vec<String> = (0..60).map(|i| format!("Program: tool-{i} --run")).collect();
+    page.unconnected = vec![canvas_model::works::Unconnected { group: "g-new".into(), name: "New one".into(), path: r"C:\work\new\factory.yaml".into(), fingerprint: "f1".into(), parts, ..Default::default() }];
+    let (mut app, sent) = shown(Vec::new());
+    receive(&mut app, page);
+    assert!(screen(&mut app, 120, 40).contains("◇ New one"));
+    run(&mut app, Action::Connect("g-new".into()));
+    screen(&mut app, 120, 40);
+    key(&mut app, KeyCode::Tab);
+    key(&mut app, KeyCode::Enter);
+    assert!(ops(&sent).is_empty() && app.modals.len() == 1, "the end was not on screen yet");
+    key(&mut app, KeyCode::End);
+    assert!(screen(&mut app, 120, 40).contains("tool-59"));
+    key(&mut app, KeyCode::Enter);
+    let op = &ops(&sent)[0].0;
+    assert_eq!((op["op"].as_str(), op["group"].as_str(), op["fingerprint"].as_str()), (Some("connect"), Some("g-new"), Some("f1")));
+}
+
+#[test]
+fn a_rule_opens_its_file_in_the_notebook() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    go(&mut app, Screen::Rules, "");
+    key(&mut app, KeyCode::Enter);
+    assert_eq!(app.space, Space::Notebook);
+    app.nav_back();
+    run(&mut app, Action::TellStart(Some(TellKind::Rule)));
+    assert!(app.works.tell.active && app.works.tell.kind == TellKind::Rule && ops(&sent).is_empty());
+}
+
+#[test]
+fn the_outbox_never_copies_the_inbox() {
+    let (mut app, _sent) = shown(vec![demo::paint_app()]);
+    let report = |id: &str, group: &str| serde_json::json!({ "id": id, "title": format!("Report {id}"), "format": "markdown", "kind": "report", "created_ms": demo::NOW, "stored_ms": demo::NOW, "group": group });
+    app.on_reports(&serde_json::json!({ "version": 1, "reports": [report("a", "g-paint"), report("b", "g-todo")], "total": 2, "unread": 2 }).to_string());
+    go(&mut app, Screen::Outbox, "");
+    let text = screen(&mut app, 120, 40);
+    assert!(text.contains("Report a") && !text.contains("Report b") && text.contains("1 not read"), "{text}");
+    key(&mut app, KeyCode::Enter);
+    assert!(matches!(app.modals.last(), Some(Modal::Report(v)) if v.id == "a"));
+}
+
+#[test]
+fn asks_show_once_in_the_inbox() {
+    use crate::side::{ItemRef, SideView};
+    let (mut app, _sent) = shown(vec![demo::paint_app()]);
+    app.on_reports(r#"{ "version": 1, "reports": [], "total": 0, "unread": 0 }"#);
+    app.side_view = SideView::Reports;
+    let rows = app.build_list();
+    let asks: Vec<usize> = (0..rows.len()).filter(|i| matches!(rows[*i].item, ItemRef::Need(..))).collect();
+    assert_eq!(asks.len(), 1);
+    assert_eq!((rows[asks[0]].icon, rows[asks[0] - 1].label.as_str()), ("◆", "NEEDS YOU 1"));
+    assert_eq!(app.reports.unread_rows(), 0, "it does not count as a report");
+    app.list_activate(asks[0]);
+    assert_eq!((app.space, app.works.screen), (Space::Works, Screen::Needs));
+    // A plain group's page is no factory, and an old page says so.
+    let (mut app, _sent) = shown(vec![FactoryPage { fresh: demo::old_status().fresh, ..demo::paint_app() }, FactoryPage { source: canvas_model::works::PageSource::Group, id: "plain".into(), ..demo::paint_app() }]);
+    app.on_reports(r#"{ "version": 1, "reports": [], "total": 0, "unread": 0 }"#);
+    app.side_view = SideView::Reports;
+    let right: Vec<String> = app.build_list().into_iter().filter(|r| matches!(r.item, ItemRef::Need(..))).map(|r| r.right).collect();
+    assert_eq!(right, ["can be old"]);
+}
+
+// ---------- the working view and tiles ----------
+
+#[test]
+fn stages_wrap_and_then_become_lines() {
+    use overview::{StageLayout, stage_boxes};
+    let stages = |n: usize| vec![canvas_model::works::StageView::default(); n];
+    assert!(matches!(stage_boxes(&stages(4), 86), StageLayout::Boxes { per_row: 4, .. }));
+    assert!(matches!(stage_boxes(&stages(12), 86), StageLayout::Boxes { per_row: 4, .. }));
+    assert_eq!(stage_boxes(&stages(4), 56), StageLayout::Lines);
+    let (mut app, _sent) = shown(vec![demo::paint_app()]);
+    app.works.working = true;
+    for width in [80, 120, 190] {
+        assert!(screen(&mut app, width, 46).contains("◆ full"), "a full stage says so in words ({width})");
+    }
+}
+
+#[test]
+fn each_waiting_line_has_a_reason() {
+    let mut page = demo::paint_app();
+    page.waits[0].why = " ".into();
+    let (mut app, _sent) = shown(vec![page]);
+    app.works.working = true;
+    let text = screen(&mut app, 120, 46);
+    assert!(text.contains("no reason given") && text.contains("Check is full"), "{text}");
+}
+
+#[test]
+fn view_opens_the_run_and_starts_nothing() {
+    let mut page = demo::paint_app();
+    page.runs[0].node = "s".into();
+    let (mut app, sent) = shown(vec![page]);
+    app.doc.nodes.push(serde_json::from_value(serde_json::json!({ "id": "s", "kind": "session", "name": "S", "x": 1, "y": 1 })).unwrap());
+    run(&mut app, Action::ViewRun("run-2".into()));
+    assert!(screen(&mut app, 120, 40).contains("Last sign of life"));
+    app.modals.clear();
+    run(&mut app, Action::ViewRun("run-1".into()));
+    assert_eq!((app.space, app.selection.clone()), (Space::Canvas, vec!["s".to_owned()]));
+    assert!(!sent.try_iter().any(|m| matches!(m, ClientMsg::Launch { .. } | ClientMsg::Bus { .. })));
+}
+
+#[test]
+fn a_tile_cannot_stand_in_for_the_page() {
+    let mut page = demo::with_all_tiles();
+    let calm = |page: &FactoryPage| {
+        let (mut app, _sent) = shown(vec![page.clone()]);
+        screen(&mut app, 120, 90)
+    };
+    assert!(!calm(&page).contains("from this factory"), "only a person puts a tile there");
+    for tile in &mut page.tiles {
+        tile.pinned = true;
+        tile.title = "NEEDS YOU 3".into();
+    }
+    let text = calm(&page);
+    let at = |what: &str| text.lines().position(|l| l.contains(what)).unwrap_or_else(|| panic!("{what}: {text}"));
+    assert!(at("┌ \"NEEDS YOU 3\" from this factory") > at("Goals:"), "after all parts of the page: {text}");
+    assert_eq!(text.matches("from this factory").count(), tiles::PINNED);
+}
+
+#[test]
+fn health_shows_what_the_factory_may_do_without_asking() {
+    let mut page = demo::paint_app();
+    let approval = |id: &str, granted: bool, until_ms: u64| canvas_model::works::StandingView { id: id.into(), text: format!("Publish to {id}"), granted, until_ms, uses: 2, last_ms: demo::NOW - 3_600_000, ..Default::default() };
+    page.standing = vec![approval("beta", true, demo::NOW + 86_400_000), approval("asked", false, demo::NOW + 86_400_000), approval("ended", true, demo::NOW - 1)];
+    page.live_until_ms = demo::NOW + 600_000;
+    let (mut app, _sent) = shown(vec![page]);
+    go(&mut app, Screen::Health, "");
+    let text = screen(&mut app, 120, 60);
+    assert!(text.contains("MAY DO WITHOUT ASKING 1") && text.contains("Publish to beta") && text.contains("YOU WORK ALONG"), "{text}");
+    assert!(!text.contains("Publish to asked") && !text.contains("Publish to ended"), "{text}");
+}
+
+#[test]
+fn an_answers_tile_shows_the_ask_of_the_store() {
+    let (mut app, _sent) = shown(vec![demo::with_all_tiles()]);
+    app.works.working = true;
+    let text = screen(&mut app, 120, 110);
+    assert!(text.contains("This question is not open.") && text.matches("Export format: PNG only").count() >= 2, "{text}");
+    assert!(text.contains("! broken.json: It is not JSON (line"), "{text}");
+}
+
+#[test]
+fn only_a_person_pins() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    run(&mut app, Action::PinTile { tile: "frame".into(), on: true });
+    let op = &ops(&sent)[0].0;
+    assert_eq!((op["op"].as_str(), op["tile"].as_str(), op["on"].as_bool()), (Some("pin_tile"), Some("frame"), Some(true)));
+}
+
+#[test]
+fn an_old_page_offers_nothing_that_acts() {
+    let (mut app, sent) = shown(vec![demo::everything_wrong()]);
+    for screen_ in Screen::ALL {
+        go(&mut app, screen_, "");
+        let acting: Vec<_> = app.works.drawn.buttons.iter().filter(|(a, _)| a.acts() && !matches!(a, Action::Control(_) | Action::StopNow(_))).cloned().collect();
+        assert!(acting.is_empty(), "{screen_:?}: {acting:?}");
+        assert!(screen(&mut app, 120, 40).contains("The factory has not answered for 6 minutes."), "{screen_:?}");
+    }
+    assert!(ops(&sent).is_empty());
+}
+
+/// Over TCP with the common token the service refuses each decision: the page
+/// says so first, and only what is allowed there goes out.
+#[test]
+fn a_window_that_cannot_decide_says_so_before_a_press() {
+    let (mut app, sent) = shown(vec![demo::paint_app()]);
+    let need = app.works.page.as_ref().unwrap().factories[0].needs.iter().find(|n| n.kind == canvas_model::works::NeedKind::Decide).unwrap().clone();
+    run(&mut app, Action::Show { factory: String::new(), screen: Screen::Needs, item: need.id.clone() });
+    assert!(!screen(&mut app, 170, 46).contains("You cannot approve"));
+    let answers = |app: &App| app.works.drawn.buttons.iter().filter(|(a, _)| matches!(a, Action::Answer { .. })).count();
+    assert!(answers(&app) > 0);
+
+    receive(&mut app, WorksPage { look_only: true, ..demo::of(vec![demo::paint_app()]) });
+    let text = screen(&mut app, 170, 46);
+    assert!(text.contains("You cannot approve, answer or release here.") && text.contains("atelier remote pair"), "{text}");
+    assert_eq!(answers(&app), 0, "{text}");
+    assert!(app.works.drawn.buttons.iter().any(|(a, _)| *a == Action::Say(NOT_HERE.into())));
+    while sent.try_recv().is_ok() {}
+    key(&mut app, KeyCode::Char('1'));
+    assert!(app.notice.as_ref().is_some_and(|n| n.text == NOT_HERE));
+    run(&mut app, Action::Example { group: "g-todo".into(), id: "todo-bot".into() });
+    assert!(app.modals.is_empty() && sent.try_recv().is_err(), "nothing goes out");
+
+    // A verdict and an answer to a proposal are of the person too.
+    run(&mut app, Action::Show { factory: String::new(), screen: Screen::Round, item: "031".into() });
+    screen(&mut app, 170, 46);
+    assert!(!app.works.drawn.buttons.iter().any(|(a, _)| matches!(a, Action::Good(_) | Action::NotRight(_) | Action::GoodAsk(_))));
+    app.notice = None;
+    key(&mut app, KeyCode::Char('g'));
+    assert!(app.notice.as_ref().is_some_and(|n| n.text == NOT_HERE) && sent.try_recv().is_err());
+    assert!(refused(&app, &Action::Propose { todo: "PA-1".into(), accept: true }));
+
+    // Work can be put on hold here, but not released or moved.
+    run(&mut app, Action::Show { factory: String::new(), screen: Screen::Queue, item: String::new() });
+    screen(&mut app, 170, 46);
+    assert!(app.works.drawn.buttons.iter().any(|(a, _)| *a == Action::Say(NOT_HERE.into())) && !app.works.drawn.buttons.iter().any(|(a, _)| matches!(a, Action::QueueAsk { .. })));
+    let one = |act: QueueAct| Action::Send(Op::Queue { factory: "f".into(), todo: "PA-1".into(), act });
+    let many = |act: QueueAct| Action::QueueMany { ids: vec!["PA-1".into()], act };
+    for act in [QueueAct::Release, QueueAct::First, QueueAct::Last] {
+        assert!(refused(&app, &one(act.clone())) && refused(&app, &many(act.clone())), "{act:?}");
+    }
+    let hold = QueueAct::Hold { why: String::new(), until_ms: None };
+    assert!(!refused(&app, &one(hold.clone())) && !refused(&app, &many(hold)));
+    assert!(!refused(&app, &Action::QueueAsk { bulk: Bulk::Hold, group: None }));
+    run(&mut app, Action::QueueAsk { bulk: Bulk::Release, group: None });
+    assert!(app.modals.is_empty() && app.notice.as_ref().is_some_and(|n| n.text == NOT_HERE), "no question for what is refused");
+
+    // A pause and its end are allowed, the end of a stop is not.
+    let resume = Action::Control(ControlAct::Resume);
+    assert!(!refused(&app, &Action::Control(ControlAct::StopNow)) && !refused(&app, &resume));
+    app.works.page.as_mut().unwrap().factories[0].state = RunState::Stopped;
+    assert!(refused(&app, &resume));
+}
+
+/// Each factory counts its own questions: "q1" of one is not "q1" of another.
+#[test]
+fn the_same_question_id_in_two_factories_is_two_questions() {
+    let mut other = demo::paint_app();
+    (other.id, other.group, other.name) = ("other".into(), "g-todo".into(), "Other".into());
+    let first = demo::paint_app().id;
+    let (mut app, sent) = shown(vec![demo::paint_app(), other]);
+    let open = |app: &mut App, factory: &str| {
+        run(app, Action::Show { factory: factory.into(), screen: Screen::Needs, item: "ask-7".into() });
+        app.set_focus(Focus::Canvas);
+        screen(app, 120, 40)
+    };
+    open(&mut app, &first);
+    app.works.notes.insert(forms::of(&first, "ask-7"), "Only for the first".into());
+    key(&mut app, KeyCode::Char('2'));
+    let text = open(&mut app, "other");
+    assert!(!text.contains("sending…") && !text.contains("Only for the first"), "{text}");
+    key(&mut app, KeyCode::Char('1'));
+    let out = ops(&sent);
+    let said: Vec<_> = out.iter().map(|(op, _)| (op["factory"].as_str().unwrap(), op["choice"].as_u64().unwrap(), op["note"].as_str().unwrap_or_default())).collect();
+    assert_eq!(said, [(first.as_str(), 1, "Only for the first"), ("other", 0, "")]);
+    // The answer to the first one ends only its own mark.
+    answer(&mut app, &out[0].1, true, "");
+    assert!(screen(&mut app, 120, 40).contains("sending…"));
+    assert!(open(&mut app, &first).contains("sent ✓"));
+}

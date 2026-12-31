@@ -6,6 +6,7 @@
 //! move, a frame repaints only that layer. So does the working glow's layer
 //! ([`paint_glow`]): the lit dots around working sessions, over the grid.
 
+use canvas_core::group_cards::CardKind;
 use canvas_core::loops;
 use canvas_core::paint;
 use canvas_core::view::{Border, BoxKind, CanvasModel, EdgeKind, LoopModel, Motion, WRect};
@@ -66,8 +67,9 @@ pub(crate) fn rgb(c: Color) -> [u8; 3] {
 }
 
 /// The canvas of a frame; animations (loop dots, the working glow) at
-/// `clock_ms`. Returns the glow layer's fingerprint ([`glow_print`]).
-pub fn paint(p: &mut Painter, grid: &Grid, model: &CanvasModel, clock_ms: u64) -> u64 {
+/// `clock_ms`, the groups' tiles and frames `cards` (0 to 1) of the way faded
+/// in. Returns the glow layer's fingerprint ([`glow_print`]).
+pub fn paint(p: &mut Painter, grid: &Grid, model: &CanvasModel, clock_ms: u64, cards: f32) -> u64 {
     let area = model.area;
     let clip = [area.x as f32 * grid.cell_w, area.y as f32 * grid.cell_h, area.right() as f32 * grid.cell_w, area.bottom() as f32 * grid.cell_h];
     let cx = Ctx { model, grid, clip, dpi: grid.scale };
@@ -90,15 +92,27 @@ pub fn paint(p: &mut Painter, grid: &Grid, model: &CanvasModel, clock_ms: u64) -
         let radius = (0.6 * uy).clamp(3.0 * cx.dpi, 14.0 * cx.dpi);
         // A selected group is unmistakable: a heavier outline and a stronger tint.
         let (fill, border, width) = if group.selected { (0.12, 1.0, 3.0) } else if group.drop_target { (0.09, 1.0, 2.0) } else { (0.045, 0.55, 1.0) };
-        p.under(layer, Quad::rounded(r[0], r[1], r[2], r[3], radius, theme::rgba(color, fill), theme::rgba(color, border), width * cx.dpi, clip));
+        let card = model.cards.iter().find(|c| c.group == group.id);
+        let area = crate::group_cards::group_fill(card, (color, fill), cards);
+        p.under(layer, Quad::rounded(r[0], r[1], r[2], r[3], radius, area, theme::rgba(color, border), width * cx.dpi, clip));
+        if area[3] > fill {
+            // Its title row keeps the group's tint.
+            let line = (width * cx.dpi).ceil();
+            p.under(layer, Quad::rounded(r[0] + line, r[1] + line, (r[2] - 2.0 * line).max(0.0), (grid.cell_h - line).max(0.0), 3.0 * cx.dpi, theme::rgba(color, fill), [0.0; 4], 0.0, clip));
+        }
         // Title in the top row (the row that drags the group), up to its chips.
         let size = label_px.max(9.0 * cx.dpi).min(uy.max(9.0 * cx.dpi) * 0.9);
         let title = format!("{} {} · {}", group.icon, group.name, group.members);
-        let left = r[0] + (0.9 * ux).max(6.0 * cx.dpi);
+        let mut left = r[0] + (0.9 * ux).max(6.0 * cx.dpi);
+        let top = r[1] + ((uy.max(size * 1.3) - size * 1.3) / 2.0).max(2.0 * cx.dpi);
+        if let Some(card) = card.filter(|c| !c.badge.is_empty()) {
+            // Never cut: on the smallest groups it reaches past the edge.
+            let start = left.min(r[0] + 0.2 * r[2]);
+            left = crate::group_cards::paint_badge(p, card, size, (start, top), clip) + 0.5 * size;
+        }
         let chips_left = group.chips.first().map(|c| cx.rect(c.rect)[0]).unwrap_or(r[0] + r[2]);
         let room = chips_left.min(r[0] + r[2]) - left - 6.0 * cx.dpi;
         if room > 20.0 * cx.dpi {
-            let top = r[1] + ((uy.max(size * 1.3) - size * 1.3) / 2.0).max(2.0 * cx.dpi);
             p.text(layer, Spec::ui(&title, size).bold(true).fit(room), left, top, color, clip);
         }
         for chip in &group.chips {
@@ -119,7 +133,11 @@ pub fn paint(p: &mut Painter, grid: &Grid, model: &CanvasModel, clock_ms: u64) -
                 p.text(layer, Spec::ui(family, label_px * 0.9).italic(true).fit(width), x, y + (uy - label_px * 1.2) / 2.0, rgb(paint::MUTED), clip);
             }
         }
-        if model.scale >= 0.35 {
+        if let Some(card) = card {
+            crate::group_cards::paint(p, &cx, card, cards);
+        }
+        let far = card.is_some_and(|c| matches!(c.kind, CardKind::Tile | CardKind::Outline));
+        if model.scale >= 0.35 && !far {
             // The resize corner.
             let s = (0.9 * ux.min(uy)).clamp(5.0 * cx.dpi, 12.0 * cx.dpi);
             let (x1, y1) = (r[0] + r[2] - 3.0 * cx.dpi, r[1] + r[3] - 3.0 * cx.dpi);
@@ -941,6 +959,32 @@ pub(crate) fn box_levels(boxes: &[canvas_core::view::BoxModel]) -> Vec<usize> {
     levels
 }
 
+/// A canvas of 120 x 40 cells with nothing on it.
+#[cfg(test)]
+pub(crate) fn empty_model(scale: f32) -> CanvasModel {
+    CanvasModel {
+        area: ratatui::layout::Rect::new(0, 0, 120, 40),
+        origin: (0.0, 0.0),
+        scale,
+        grid: true,
+        groups: Vec::new(),
+        cards: Vec::new(),
+        edges: Vec::new(),
+        boxes: Vec::new(),
+        loops: Vec::new(),
+        pulses: Vec::new(),
+        halo: None,
+        rubber: None,
+        empty: false,
+        tick: 0,
+        effects: Vec::new(),
+        motion: Motion::Reduced,
+        clock_ms: 0,
+        frozen: false,
+        glow: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -993,24 +1037,9 @@ mod tests {
 
     fn loop_model(motion: Motion, scale: f32) -> CanvasModel {
         CanvasModel {
-            area: ratatui::layout::Rect::new(0, 0, 120, 40),
-            origin: (0.0, 0.0),
-            scale,
-            grid: true,
-            groups: Vec::new(),
-            edges: Vec::new(),
-            boxes: Vec::new(),
             loops: vec![LoopModel { id: "s".into(), rect: WRect::new(2.0, 2.0, 30.0, 4.0), halo: false, changed_ms: None, ending: false, seed: loops::seed("s"), interrupted: false }],
-            pulses: Vec::new(),
-            halo: None,
-            rubber: None,
-            empty: false,
-            tick: 0,
-            effects: Vec::new(),
             motion,
-            clock_ms: 0,
-            frozen: false,
-            glow: None,
+            ..empty_model(scale)
         }
     }
 

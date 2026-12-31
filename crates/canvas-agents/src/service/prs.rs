@@ -6,6 +6,7 @@
 //! works, typed in when it is idle (the existing mailbox, never mid-turn),
 //! blocked while it cannot get them, each change reported in the inbox.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -69,7 +70,13 @@ fn interval_ms(routing: &Routing) -> u64 {
     coordinators(routing).iter().filter_map(|p| p.prs.as_ref().map(|s| s.poll_minutes.max(1))).min().unwrap_or(prs::DEFAULT_POLL_MINUTES) as u64 * 60_000
 }
 
-/// What a follow-up may ask for: its coordinator's permissions (yours: the first coordinator's).
+/// What a follow-up may permit: what its coordinator may, and nothing when a
+/// program without a session sent it.
+fn allowed(routing: &Routing, d: &Dispatch) -> Vec<String> {
+    if d.from_key.is_empty() && d.from == PROGRAM { Vec::new() } else { allow_of(routing, &d.from_key) }
+}
+
+/// The permissions of a coordinator (none named: the first one's).
 fn allow_of(routing: &Routing, from_key: &str) -> Vec<String> {
     let spec = routing.passive.iter().find(|p| p.key == from_key && p.prs.is_some()).or_else(|| coordinators(routing).into_iter().next());
     spec.and_then(|p| p.prs.as_ref()).map(|s| s.allow.clone()).unwrap_or_default()
@@ -101,17 +108,43 @@ pub(super) fn elsewhere(shared: &Shared, id: &str) -> bool {
     lock(&shared.sessions).get(&native).is_some_and(|s| s.live)
 }
 
-/// The name a request comes from: a session's or agent's, else `you`.
-pub(super) fn who(routing: &Routing, source: &str) -> String {
+/// Where a person decides what a command cannot.
+pub(super) const WINDOW: &str = "decide this in a window of Atelier";
+/// The name of a request without a session: it can be any program.
+const PROGRAM: &str = "a program on this computer";
+
+/// Whether nobody can say who sent it: no session, and not a person in a window.
+pub(super) fn nobody(event: &Event) -> bool {
+    event.source.is_empty() && !event.by_person
+}
+
+/// The name a request comes from: a session's or agent's, `you` for a person
+/// in a window, else a program.
+pub(super) fn who(routing: &Routing, event: &Event) -> String {
+    let source = event.source.as_str();
     if source.is_empty() {
-        return "you".into();
+        return if event.by_person { "you" } else { PROGRAM }.into();
     }
     routing.passive_by_session(source).map(|p| p.name.clone()).or_else(|| routing.names.get(source).cloned()).unwrap_or_else(|| source.chars().take(8).collect())
 }
 
-/// A canvas-wide agent (or you, no source).
-pub(super) fn wide(routing: &Routing, source: &str) -> bool {
-    source.is_empty() || routing.passive_by_session(source).is_some_and(|p| p.canvas_wide)
+/// A canvas-wide agent, or you in a window.
+pub(super) fn wide(routing: &Routing, event: &Event) -> bool {
+    event.by_person || (!event.source.is_empty() && routing.passive_by_session(&event.source).is_some_and(|p| p.canvas_wide))
+}
+
+/// What a program that names no session cannot do: change or end the work
+/// that others handed off. It can hand off, ask for a look and send a
+/// follow-up under its own name.
+pub(super) fn gate(event: &Event) -> Result<(), String> {
+    use canvas_model::rights::{Right, command};
+    let op = event.data["op"].as_str().unwrap_or_default();
+    match command("prs", op) {
+        Right::Command => Ok(()),
+        Right::Session if !nobody(event) => Ok(()),
+        Right::Session => Err(format!("a command without a session can be any program: {WINDOW}")),
+        _ => Err("unknown pull request operation".into()),
+    }
 }
 
 /// Tracks a pull request a review session reviewed (review follow-ups):
@@ -141,13 +174,57 @@ pub(super) fn ended(shared: &Shared, routing: &Routing) -> Vec<String> {
     hub.registry.prs.iter().filter(|p| p.state.ended()).map(|p| p.key.clone()).collect()
 }
 
+/// A poll older than this says nothing about a pull request that was open
+/// or closed (it may have been merged or opened again since).
+const FRESH_MS: u64 = 60_000;
+
+/// Keys of pull requests by what is known about them; in none of the sets:
+/// nobody knows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct PrFacts {
+    pub merged: BTreeSet<String>,
+    /// Open, or closed without a merge.
+    pub unmerged: BTreeSet<String>,
+    /// Those of them that are closed.
+    pub closed: BTreeSet<String>,
+}
+
+/// What the monitor knows about the routed canvas's pull requests now.
+pub(super) fn facts(shared: &Shared, routing: &Routing, now: u64) -> PrFacts {
+    if !crate::doc::valid_canvas_id(&routing.canvas) {
+        return PrFacts::default();
+    }
+    let mut hub = lock(&shared.prs);
+    hub.open(&shared.instance.home, &routing.canvas);
+    facts_of(&hub.registry.prs, now)
+}
+
+/// A merge is for good; everything else only from a poll that just worked.
+fn facts_of(prs: &[TrackedPr], now: u64) -> PrFacts {
+    let mut out = PrFacts::default();
+    for pr in prs {
+        let fresh = pr.monitor.polls > 0 && pr.monitor.failures == 0 && now.saturating_sub(pr.monitor.last_ms) <= FRESH_MS;
+        match pr.state {
+            PrState::Merged => _ = out.merged.insert(pr.key.clone()),
+            _ if !fresh => {}
+            state => {
+                out.unmerged.insert(pr.key.clone());
+                if state.ended() {
+                    out.closed.insert(pr.key.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Handles a request (`atelier pr …`, or a window's button); answers
 /// it for a waiting command. Returns events to route (`pr.tracked`).
 pub(super) fn request(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Event, now: u64) -> Vec<Event> {
     let mut out = Vec::new();
     let op = event.data["op"].as_str().unwrap_or_default().to_owned();
     let answer = handle(shared, routing, state, event, now, &mut out).unwrap_or_else(|why| Answer { ok: false, message: why, state: String::new(), data: None });
-    log(&shared.instance, &format!("pr {op} from {}: {}{}", who(routing, &event.source), if answer.ok { "" } else { "refused: " }, answer.message));
+    super::works::log_action(shared, &format!("pr {op} from {}: {}", who(routing, event), if answer.ok { "done" } else { "refused" }));
     write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &answer);
     out
 }
@@ -160,6 +237,7 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
     if !source.is_empty() && !routing.names.contains_key(source) && routing.passive_by_session(source).is_none() {
         return Err("this session is not on the canvas Atelier has open (open its canvas first)".into());
     }
+    gate(event)?;
     let home = &shared.instance.home;
     let data = &event.data;
     let text = |key: &str| data[key].as_str().unwrap_or_default().trim().to_owned();
@@ -188,10 +266,10 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
                 return Err("name the session that owns the pull request with --session \"<name or id>\"".into());
             };
             let owner_name = routing.names.get(&owner).cloned().unwrap_or_default();
-            let by = if source.is_empty() { "you".to_owned() } else if source == owner { "handed off by the session".to_owned() } else { format!("handed off by {}", who(routing, source)) };
+            let by = if event.by_person { "you".to_owned() } else if source == owner { "handed off by the session".to_owned() } else { format!("handed off by {}", who(routing, event)) };
             let mut tracked = TrackedPr::new(pr.clone(), Role::Owned, &owner, &owner_name, &routing.members.get(&owner).cloned().unwrap_or_default(), &by, now);
             tracked.title = prs::excerpt(&text("title"), 200);
-            let outcome = hub.registry.track(tracked, wide(routing, source))?;
+            let outcome = hub.registry.track(tracked, wide(routing, event))?;
             if outcome != Tracked::Same {
                 if let Some(t) = hub.registry.get_mut(&pr.key()) {
                     t.monitor.next_ms = 0;
@@ -210,7 +288,7 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
             let pr = pr_of(true)?.expect("required");
             let key = pr.key();
             let owner = hub.registry.get(&key).map(|p| p.owner.clone()).ok_or_else(|| format!("{} is not tracked on this canvas", pr.short()))?;
-            if !wide(routing, source) && owner != source {
+            if !wide(routing, event) && owner != source {
                 return Err(format!("{} belongs to another session: only its owner, a canvas-wide agent or you untrack it", pr.short()));
             }
             let removed = hub.registry.untrack(&key).expect("present");
@@ -240,7 +318,7 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
                 return Err("only a canvas-wide agent with PR coordination (or you) dispatches follow-ups; a session hands its pull request off with atelier pr track".into());
             }
             let pr = pr_of(true)?.expect("required");
-            let request = DispatchRequest { key: text("key"), event: text("event"), text: data["text"].as_str().unwrap_or_default().to_owned(), from: who(routing, source), from_key: agent.map(|a| a.key.clone()).unwrap_or_default() };
+            let request = DispatchRequest { key: text("key"), event: text("event"), text: data["text"].as_str().unwrap_or_default().to_owned(), from: who(routing, event), from_key: agent.map(|a| a.key.clone()).unwrap_or_default() };
             match hub.registry.dispatch(&pr.key(), request, now)? {
                 Dispatched::Duplicate(id, st) => Answer { ok: true, message: format!("Already dispatched for this key ({id}, {}); nothing new was sent.", st.word()), state: st.word().into(), data: None },
                 Dispatched::New(id) => {
@@ -258,7 +336,7 @@ fn handle(shared: &Shared, routing: &Routing, state: &mut BusState, event: &Even
             }
         }
         op @ ("dismiss" | "retry" | "reassign") => {
-            if !wide(routing, source) {
+            if !wide(routing, event) {
                 return Err("only you (the canvas) and canvas-wide agents change follow-ups".into());
             }
             let id = text("dispatch");
@@ -322,7 +400,7 @@ pub(super) fn observe(shared: &Shared, routing: &Routing, event: &Event, now: u6
     }
     let url = event.data["url"].as_str().unwrap_or_default();
     let Ok(pr) = PrRef::parse(url) else {
-        log(&shared.instance, &format!("pr.created from {} has no pull request link ({url:?}): the session hands it off with atelier pr track", who(routing, &event.source)));
+        log(&shared.instance, &format!("pr.created from {} has no pull request link ({url:?}): the session hands it off with atelier pr track", who(routing, event)));
         return None;
     };
     let mut hub = lock(&shared.prs);
@@ -355,7 +433,7 @@ fn route(shared: &Shared, routing: &Routing, state: &mut BusState, hub: &mut Hub
                 (DispatchState::Queued, Ok(())) if queued => continue,
                 (DispatchState::Queued, Ok(())) => (DispatchState::Failed, if now.saturating_sub(d.created_ms) >= 86_000_000 { "not delivered within a day".to_owned() } else { "its queued message was discarded".to_owned() }),
                 (DispatchState::Intended | DispatchState::Blocked, Ok(())) => {
-                    let allow = allow_of(routing, &d.from_key);
+                    let allow = allowed(routing, d);
                     state.mailbox.retain(|m| m.id != d.id);
                     state.mailbox.push(Mail { id: d.id.clone(), to: d.to.clone(), from: if d.from.is_empty() { "PR coordinator".into() } else { d.from.clone() }, text: prs::dispatch_text(&snapshot, d, &allow), ms: now });
                     (DispatchState::Queued, String::new())
@@ -515,7 +593,12 @@ pub(super) enum PollError {
     Failed(String),
 }
 
-/// A CLI: `env` names it, else the first of `names` on PATH.
+/// The Azure CLI's file names on this system (on Windows it is a script).
+fn az_names() -> &'static [&'static str] {
+    if cfg!(windows) { &["az.cmd", "az.exe", "az.bat"] } else { &["az"] }
+}
+
+/// The Azure CLI: `env` names it, else the first of `names` on PATH.
 fn program(env: &str, names: &[&str]) -> Option<PathBuf> {
     canvas_common::env::var_os(env).map(PathBuf::from).filter(|p| p.is_file()).or_else(|| names.iter().find_map(|n| super::find_on_path(n)))
 }
@@ -537,18 +620,43 @@ pub(super) fn classify(cli: &str, error: &str) -> PollError {
 fn run_cli(cli: &str, program: &Path, args: &[&str]) -> Result<String, PollError> {
     // Read-only commands; no prompts, no update checks, no extension installs.
     let env: &[(&str, &str)] = if cli == "gh" {
-        &[("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1"), ("NO_COLOR", "1")]
+        super::gh::ENV
     } else {
         &[("AZURE_CORE_ONLY_SHOW_ERRORS", "1"), ("AZURE_CORE_NO_COLOR", "1"), ("AZURE_EXTENSION_USE_DYNAMIC_INSTALL", "no")]
     };
     crate::agents::config::run(&program.display().to_string(), args, env, CLI_TIMEOUT).map_err(|e| classify(cli, &format!("{e:#}")))
 }
 
+/// Some fields of a pull request on GitHub, as `gh` gives them (read-only).
+pub(super) fn fields(pr: &PrRef, names: &str) -> Result<String, String> {
+    let said = |e: PollError| match e {
+        PollError::Unavailable(why) | PollError::Failed(why) => why,
+    };
+    run_cli("gh", &super::gh::program()?, &["pr", "view", &pr.url(), "--json", names]).map_err(said)
+}
+
+/// Only whether a pull request is open, merged or closed: one request (read-only).
+pub(super) fn state(pr: &PrRef) -> Result<PrState, PollError> {
+    let poll = match pr.host {
+        prs::Host::GitHub => {
+            let gh = super::gh::program().map_err(PollError::Unavailable)?;
+            prs::parse_github(&run_cli("gh", &gh, &["pr", "view", &pr.url(), "--json", "number,url,state"])?, "[]")
+        }
+        prs::Host::Ado => prs::parse_ado(pr, &run_cli("az", &az()?, &["repos", "pr", "show", "--id", &pr.number.to_string(), "--org", &pr.server, "--output", "json", "--only-show-errors"])?, "{}", "[]"),
+    };
+    poll.map(|poll| poll.state).map_err(PollError::Failed)
+}
+
+/// The Azure CLI, which reads pull requests on Azure DevOps.
+fn az() -> Result<PathBuf, PollError> {
+    program("ATELIER_AZ", az_names()).ok_or_else(|| PollError::Unavailable("az (Azure CLI with the azure-devops extension) is not installed on the service's machine".into()))
+}
+
 /// Reads a pull request with its host's CLI (read-only).
 pub(super) fn poll(pr: &PrRef) -> Result<Poll, PollError> {
     match pr.host {
         prs::Host::GitHub => {
-            let gh = program("ATELIER_GH", &["gh.exe"]).ok_or_else(|| PollError::Unavailable("gh (GitHub CLI) is not installed on the service's machine".into()))?;
+            let gh = super::gh::program().map_err(PollError::Unavailable)?;
             let url = pr.url();
             let view = run_cli("gh", &gh, &["pr", "view", &url, "--json", "number,url,title,state,isDraft,headRefOid,reviewDecision,author,comments,reviews,statusCheckRollup"])?;
             let path = format!("repos/{}/{}/pulls/{}/comments?per_page=100", pr.owner, pr.repo, pr.number);
@@ -560,7 +668,7 @@ pub(super) fn poll(pr: &PrRef) -> Result<Poll, PollError> {
             prs::parse_github(&view, &inline).map_err(PollError::Failed)
         }
         prs::Host::Ado => {
-            let az = program("ATELIER_AZ", &["az.cmd", "az.exe", "az.bat"]).ok_or_else(|| PollError::Unavailable("az (Azure CLI with the azure-devops extension) is not installed on the service's machine".into()))?;
+            let az = az()?;
             let id = pr.number.to_string();
             let common = ["--org", pr.server.as_str(), "--output", "json", "--only-show-errors"];
             let show = run_cli("az", &az, &[&["repos", "pr", "show", "--id", &id][..], &common[..]].concat())?;
@@ -653,7 +761,7 @@ pub(super) fn run(shared: Arc<Shared>) {
             }
             let result = poll(&pr.pr);
             for event in apply(&shared, &routing, &pr.key, result, interval, now_ms()) {
-                let _ = shared.bus_tx.send(event);
+                let _ = shared.bus_tx.send(Event { from_forge: true, ..event });
             }
         }
     }
@@ -682,6 +790,53 @@ mod tests {
     }
 
     #[test]
+    fn a_program_without_a_session_is_never_you() {
+        let r = routing();
+        let event = |source: &str, op: &str, by_person: bool| Event { kind: REQUEST.into(), source: source.into(), data: serde_json::json!({ "op": op }), by_person, ..Default::default() };
+        assert!(gate(&event("", "unknown", true)).is_err());
+        assert_eq!([event("", "dispatch", false), event("", "dispatch", true), event("s1", "dispatch", false), event("w", "dispatch", false)].map(|e| who(&r, &e)), ["a program on this computer", "you", "Fix flaky test", "PR coordinator"]);
+        assert_eq!([event("", "track", false), event("", "track", true), event("s1", "track", false), event("w", "track", false)].map(|e| wide(&r, &e)), [false, true, false, true]);
+        for op in ["untrack", "dismiss", "retry", "reassign"] {
+            assert!(gate(&event("", op, false)).unwrap_err().contains("decide this in a window of Atelier"), "{op}");
+            assert!(gate(&event("", op, true)).is_ok() && gate(&event("s1", op, false)).is_ok(), "{op}: the rules for sessions follow");
+        }
+        for op in ["track", "check", "dispatch"] {
+            assert!(gate(&event("", op, false)).is_ok(), "{op}");
+        }
+        // No file says that a person did it.
+        let file = serde_json::json!({ "type": REQUEST, "source_name": "you", "by_person": true, "data": { "op": "untrack" } });
+        assert!(nobody(&serde_json::from_value(file).unwrap()));
+        // The permissions of the coordinator are not for a program.
+        let mut r = r;
+        r.passive[0].prs.as_mut().unwrap().allow = vec!["push".into()];
+        let sent = |from: &str, from_key: &str| allowed(&r, &Dispatch { from: from.into(), from_key: from_key.into(), ..Default::default() });
+        assert_eq!([sent(PROGRAM, ""), sent("PR coordinator", "kw"), sent("you", "")], [vec![], vec!["push".to_owned()], vec!["push".to_owned()]]);
+    }
+
+    #[test]
+    fn only_a_fresh_poll_says_that_a_pull_request_is_not_merged() {
+        let pr = |n: u32, state, polls, failures, last_ms| {
+            let mut pr = TrackedPr::new(PrRef::parse(&format!("https://github.com/o/r/pull/{n}")).unwrap(), Role::Owned, "s1", "", "", "you", 0);
+            pr.state = state;
+            (pr.monitor.polls, pr.monitor.failures, pr.monitor.last_ms) = (polls, failures, last_ms);
+            pr
+        };
+        let now = 10_000_000;
+        let prs = [
+            pr(1, PrState::Merged, 1, 0, 0),
+            pr(2, PrState::Active, 1, 0, now),
+            pr(3, PrState::Closed, 1, 0, now),
+            pr(4, PrState::Active, 1, 0, now - FRESH_MS - 1),
+            // Closed long ago: it may be open again, and nobody polls it.
+            pr(5, PrState::Closed, 1, 0, 0),
+            pr(6, PrState::Active, 0, 0, now),
+            pr(7, PrState::Active, 4, 1, now),
+        ];
+        let keys = |ns: &[u32]| ns.iter().map(|n| format!("github.com/o/r#{n}")).collect::<BTreeSet<_>>();
+        assert_eq!(facts_of(&prs, now), PrFacts { merged: keys(&[1]), unmerged: keys(&[2, 3]), closed: keys(&[3]) });
+    }
+
+    #[test]
     fn follow_ups_reach_running_sessions_and_say_why_others_are_blocked() {
         let r = routing();
         assert_eq!(reach(&r, "s1", true, false), Ok(()));
@@ -705,6 +860,7 @@ mod tests {
         assert!(matches!(classify("gh", "Alternatively, populate the GH_TOKEN environment variable"), PollError::Unavailable(why) if why.contains("gh auth login")));
         assert!(matches!(classify("az", "ERROR: Please run 'az login' to setup account."), PollError::Unavailable(why) if why.contains("az login")));
         assert!(matches!(classify("az", "ERROR: 'repos' is misspelled or not recognized by the system."), PollError::Unavailable(why) if why.contains("azure-devops")));
+        assert_eq!(az_names()[0], if cfg!(windows) { "az.cmd" } else { "az" }, "the name of az is this system's");
         assert!(matches!(classify("gh", "GraphQL: Could not resolve to a PullRequest"), PollError::Failed(_)));
         assert_eq!(allow_of(&routing(), "kw"), Vec::<String>::new(), "read-only by default");
     }

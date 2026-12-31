@@ -550,6 +550,10 @@ impl Provider for OpenCode {
 }
 
 impl History for OpenCodeHistory {
+    fn wanted(&mut self, since: std::collections::HashMap<String, u64>) {
+        self.wanted = since;
+    }
+
     fn poll(&mut self, tracked: &HashSet<String>, full_every: Duration) -> (Vec<SessionSummary>, Vec<String>) {
         OpenCodeHistory::poll(self, tracked, full_every)
     }

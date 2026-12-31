@@ -1,6 +1,6 @@
 # group-defaults-run-on (124x34 cells)
 ## cells (the TUI screen)
- ◆ Atelier   ◫  ✎  ☑    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ☁ VMs   ▢ Single   Show all nodes   −   +   ?   ⏻ Quit
+ ◆ Atelier   ◫  ✎  ☑  ◈    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ☁ VMs   ▢ Single   Show all nodes   −   +   ?   ⏻ Quit
     SETTINGS · Canvas project ⠋  │                                        │┌───────────────────────────────────────────────┐
  ▤  Enter edit · A agent         │  ┌╌ ▣ Canvas project · 4 ╌╌╌╌╌╌╌╌ ⟲ + p││ Build session canvas                          │
                                  │  ╎                                     ││ ■ stopped                                     │

@@ -11,6 +11,7 @@ use crate::dialogs::{
 };
 use crate::doc::{GRID_X, Node, NodeKind};
 use crate::git;
+use crate::levels::Level;
 use crate::paths::now_ms;
 use crate::protocol::ClientMsg;
 use crate::rpc::Backend;
@@ -196,6 +197,13 @@ impl App {
             item("Help", "?", Action::Help, true),
         ];
         items.splice(items.len() - 3..items.len() - 3, self.visual_canvas_items());
+        let lock = self.level_lock();
+        let levels = [Level::Near, Level::Middle, Level::Far].map(|l| {
+            let key = if lock.is_none() && l == self.canvas_level() { "L" } else { "" };
+            item(&format!("Lock {}", l.word()), key, Action::LockLevel(Some(l)), lock != Some(l))
+        });
+        let follow = item("Level follows zoom", if lock.is_some() { "L" } else { "" }, Action::LockLevel(None), lock.is_some());
+        items.splice(items.len() - 3..items.len() - 3, levels.into_iter().chain([follow]));
         ("Canvas".into(), items)
     }
 
@@ -641,24 +649,31 @@ impl App {
         self.send(ClientMsg::Bus { json: crate::conn::RESTART_ACTION.to_owned() });
         self.send(ClientMsg::Shutdown);
         let (tx, backend) = (self.app_tx.clone(), self.backend.clone());
+        // This window's connection has asked, and stays until the service ends.
+        let alive = self.terms.values().filter(|t| t.alive).count() as u32;
+        let options = crate::conn::ConnOptions { start: true, respect_stop: None, ..self.conn_options.clone() };
+        let target = self.target.clone().unwrap_or_else(|| crate::conn::ConnTarget::Local(instance.clone()));
+        let session = self.conn.session.clone();
         std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while Instant::now() < deadline && crate::conn::try_connect(&instance).is_ok() {
-                std::thread::sleep(Duration::from_millis(300));
-            }
-            let mouse = !demo && copilot && backend.restore_mouse().unwrap_or(false);
-            let result = crate::conn::connect(&instance, true).map_err(|e| format!("{e:#}"));
-            let _ = tx.send(AppEvent::ServiceRestarted { result, mouse });
+            let mut mouse = None;
+            let result = crate::replace::replace(&instance, None, alive, || {
+                // The old service is gone: what it forced on Copilot goes, before a session resumes.
+                mouse.get_or_insert_with(|| !demo && copilot && backend.restore_mouse().unwrap_or(false));
+                crate::conn::open(&target, &options, &session)
+            });
+            let _ = tx.send(AppEvent::ServiceRestarted { result: result.map_err(|e| format!("{e:#}")), mouse: mouse.unwrap_or(false) });
         });
     }
 
-    fn on_service_restarted(&mut self, result: Result<crate::conn::Conn, String>, mouse: bool) {
+    fn on_service_restarted(&mut self, result: Result<crate::replace::Replaced, String>, mouse: bool) {
         let resume = self.restarting.take().unwrap_or_default();
-        let conn = match result {
-            Ok(conn) => conn,
+        let crate::replace::Replaced { conn, kept } = match result {
+            Ok(replaced) => replaced,
             Err(error) => {
-                self.connected = false;
-                self.notify(format!("The terminal service did not come back: {error}. Restart Atelier."), true);
+                // It goes on trying, and the sessions resume then.
+                self.resume_later = resume;
+                self.connection_lost();
+                self.notify(format!("The terminal service did not come back yet: {error}. Atelier keeps trying."), true);
                 return;
             }
         };
@@ -676,7 +691,10 @@ impl App {
         self.request_doc();
         let count = self.resume_terminals(&resume);
         let mouse = if mouse { " Copilot's mouse setting was off (forced by the old service); it is on again, so the wheel scrolls smoothly." } else { "" };
-        self.notify(format!("Terminal service updated; resumed {count} session(s).{mouse}"), false);
+        match kept {
+            Some(why) => self.notify(crate::replace::Replaced::notice(&why), true),
+            None => self.notify(format!("Terminal service updated; resumed {count} session(s).{mouse}"), false),
+        }
     }
 
     /// Restarts terminals that a replaced service was running (Copilot resumes
@@ -729,6 +747,7 @@ impl App {
             Action::Inspect(id) => self.inspect(&id),
             Action::ResumeChild(id) => self.resume_child(&id),
             Action::OpenGroup(id) => self.open_group(&id),
+            Action::OpenWorks { factory, target } => crate::works::open_target(self, &factory, &target),
             Action::NewSession { at, parent } => self.open_new_session(at, parent),
             Action::Rename(target) => {
                 let current = match &target {
@@ -745,6 +764,9 @@ impl App {
                 if ids.is_empty() {
                     return self.notify("Select sessions first (Shift-drag or right-drag to select several).", false);
                 }
+                if self.unseen(&ids).is_empty() { self.run(Action::GroupBoxes(ids)) } else { self.confirm_group(ids) }
+            }
+            Action::GroupBoxes(ids) => {
                 if let Some(id) = self.doc.group_around(&ids, "New group") {
                     self.mark_dirty();
                     self.select_group(&id);
@@ -852,6 +874,7 @@ impl App {
                 let c = self.layout.canvas;
                 self.zoom_at((c.x + c.width / 2) as i32, (c.y + c.height / 2) as i32, delta);
             }
+            Action::LockLevel(lock) => self.lock_level(lock),
             Action::ToggleTiled => {
                 self.doc.ui.tiled = !self.doc.ui.tiled;
                 if self.doc.ui.tiled && self.tile_slots.is_empty() {
@@ -1002,6 +1025,7 @@ impl App {
             Action::Space(space) => self.switch_space(space),
             Action::Notebook(action) => crate::notebook::run(self, action),
             Action::Tasks(action) => crate::tasks::run(self, action),
+            Action::Works(action) => crate::works::run(self, action),
             Action::Skills(action) => self.run_skills(action),
             Action::OpenOtherClient => {
                 let args = self.other_client_args();

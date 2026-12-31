@@ -1,0 +1,21 @@
+name: Todo bot                      # The name on the Factory page.
+
+agents:                             # How to start a worker. You approve this part.
+  worker:
+    program: claude                 # An agent program: claude, copilot or opencode.
+    model: sonnet                   # One of its models.
+
+stages:                             # The way of a request: here only one stage.
+  - id: do
+    name: Do
+    agent: worker
+    limit: 1                        # One after the other.
+    prompt: .canvas/prompts/do.md
+
+loops:                              # Work that comes back.
+  - id: next
+    name: Next request
+    kind: watcher                   # A watcher looks and tells. It changes nothing.
+    why: Lines in requests.md wait until somebody looks.   # Each loop needs a reason.
+    every: 30m
+    run: { agent: worker, prompt: .canvas/prompts/next.md }

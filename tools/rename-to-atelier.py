@@ -17,8 +17,7 @@ What stays (on purpose):
   `github-copilot/...` model ids): no rule matches them;
 - the iPhone app's bundle id `com.thomashorga.copilotcanvas` and the
   `ccanvas://` pairing scheme (no rule matches them);
-- the names in KEEP below (the repository URL until the repository is
-  renamed, cryptographic context strings that old and new builds must share,
+- the names in KEEP below (cryptographic context strings that old and new builds must share,
   the owner's Dev Tunnel ids and mock state folders, checkout paths);
 - every line holding `rename:keep`, and every line between a line that is
   only `rename:keep-begin` and one that is only `rename:keep-end` (in a
@@ -49,8 +48,6 @@ SKIP = {
 # Text kept as it is wherever it appears (longest first is not needed: they
 # are masked before any rule runs and restored after).
 KEEP = [
-    # The repository until the owner renames it on GitHub.
-    "TomND/copilot-canvas",
     # Contexts of keys and MACs: old and new builds pair with each other and
     # open secrets sealed before the rename.
     "copilot-canvas pairing v2",

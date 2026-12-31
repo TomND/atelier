@@ -9,6 +9,8 @@
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::todos::WorkRefs;
+
 /// Largest body (Markdown or HTML, images inline as `data:` URIs included).
 pub const MAX_BODY: usize = 2 << 20;
 /// Longest short message (characters).
@@ -113,6 +115,16 @@ pub struct Submission {
     /// Reports with the same thread key show as one inbox row (`--thread`).
     #[serde(default)]
     pub thread: String,
+    /// The goal, round and loop it belongs to.
+    #[serde(flatten, default)]
+    pub work: WorkRefs,
+    /// The request of a person that it answers (`--asked`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub asked: String,
+    /// The factory's key, from a worker of it that is no box of the canvas (of
+    /// a session's report the group says it). Without a session it says nothing.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub factory: String,
 }
 
 /// A stored report (`meta.json`) with its read state.
@@ -156,9 +168,34 @@ pub struct Report {
     /// When it was read (0: unread).
     #[serde(default)]
     pub read_ms: u64,
+    /// The goal, round and loop it belongs to.
+    #[serde(flatten, default)]
+    pub work: WorkRefs,
+    /// The request of a person that it answers.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub asked: String,
+    /// The connected factory it is from (its key; empty: none, and the rules
+    /// of `reports_route` do not apply).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub factory: String,
+    /// Not in the inbox: stored as read with its goal, round or loop.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub filed: bool,
+    /// When it left the inbox because nobody read it (0: it did not).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub archived_ms: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Report {
+    /// It stands in the inbox.
+    pub fn in_inbox(&self) -> bool {
+        !self.filed && self.archived_ms == 0
+    }
+
     pub fn unread(&self) -> bool {
         self.read_ms == 0
     }
@@ -186,6 +223,9 @@ pub struct Snapshot {
     pub unread: u32,
     #[serde(default)]
     pub rejected: Vec<Rejected>,
+    /// The person's "less of this" and "always show this" (`reports_route::wish_key`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub rules: crate::reports_route::Wishes,
 }
 
 /// One report's body (`Request::ReportContent`).
@@ -208,6 +248,34 @@ pub fn clean_line(text: &str, max: usize) -> String {
     } else {
         line
     }
+}
+
+/// Whether a person cannot see it, or takes it for something else: controls,
+/// marks of direction, characters without a width, blanks that are not a space.
+fn is_hidden(c: char) -> bool {
+    let plain = matches!(c, ' ' | '\n' | '\r' | '\t');
+    let empty = matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}');
+    !plain && (c.is_control() || c.is_whitespace() || empty)
+}
+
+/// `text` with each character that a person does not see as `\u{…}`: for a
+/// text that a person decides on.
+pub fn show_hidden(text: &str) -> String {
+    text.chars().fold(String::with_capacity(text.len()), |mut out, c| {
+        if is_hidden(c) { out.extend(c.escape_unicode()) } else { out.push(c) }
+        out
+    })
+}
+
+/// As [`show_hidden`], for a text that counts to the last character (a
+/// command): also line ends, and each space after a space.
+pub fn show_exact(text: &str) -> String {
+    let mut before = ' ';
+    text.chars().fold(String::with_capacity(text.len()), |mut out, c| {
+        if is_hidden(c) || matches!(c, '\n' | '\r' | '\t') || c == ' ' && before == ' ' { out.extend(c.escape_unicode()) } else { out.push(c) }
+        before = c;
+        out
+    })
 }
 
 /// A title as shown and stored.
@@ -299,6 +367,7 @@ impl Submission {
                 }
             }
         }
+        self.work.validate().map_err(|e| anyhow::anyhow!(e))?;
         if self.links.len() > MAX_LINKS {
             bail!("a report carries at most {MAX_LINKS} links ({} given)", self.links.len());
         }
@@ -538,7 +607,7 @@ mod tests {
     #[test]
     fn snapshots_and_contents_travel_as_json() {
         let report = Report { id: new_id(9), title: "T".into(), format: Format::Html, kind: "queued".into(), links: vec![Link { title: "a".into(), url: "https://a".into() }], ..Default::default() };
-        let snapshot = Snapshot { version: 3, reports: vec![report], total: 1, unread: 1, rejected: vec![] };
+        let snapshot = Snapshot { version: 3, reports: vec![report], total: 1, unread: 1, rejected: vec![], ..Default::default() };
         let json = serde_json::to_string(&snapshot).unwrap();
         assert!(json.contains("\"format\":\"html\""));
         assert_eq!(serde_json::from_str::<Snapshot>(&json).unwrap(), snapshot);

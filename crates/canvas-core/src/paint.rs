@@ -79,7 +79,11 @@ pub fn bold(color: Color) -> Style {
 }
 
 pub fn text_width(text: &str) -> usize {
-    text.chars().map(|c| c.width().unwrap_or(0)).sum()
+    // Most text is plain: each byte is one cell.
+    if text.bytes().all(|b| (0x20..0x7f).contains(&b)) {
+        return text.len();
+    }
+    text.chars().map(|c| if matches!(c, ' '..='~') { 1 } else { c.width().unwrap_or(0) }).sum()
 }
 
 /// Truncates to `width` display cells, ending with `…` when shortened.

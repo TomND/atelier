@@ -222,6 +222,11 @@ show (`sync::stable_id`), so they end up as one box.
 
 ### Reconnecting
 
+On Windows a client can leave before the service accepts its pipe, for
+example while the service is still publishing its token. The service creates
+the next pipe before closing the abandoned one, keeping the name reserved
+and accepting the next client without the delay for a listener failure.
+
 After a reconnect (or a service restart) the client opens the document again.
 `Replica::resync` takes the service's document and puts the client's own
 changes that are not known to have arrived on top; they go out with the next
@@ -381,7 +386,7 @@ reads it for `pr list`). Everything is JSON with defaults:
 | `Doc` / `ClientMsg::Routing` | `Passive::prs` / `PassiveSpec::prs` (`PrSettings`: `poll_minutes`, `auto_track`, `allow`) on canvas-wide agents | ignores it: the agent is routed without PR coordination, nothing is monitored |
 | bus inbox | requests `{"type": "canvas.pr", "source": <session>, "data": {"op": "track" \| "untrack" \| "check" \| "dispatch" \| "dismiss" \| "retry" \| "reassign", "request": <uuid>, "url", "session", "title", "key", "event", "text", "dispatch", "to"}}` (`atelier pr …`); intercepted by the bus loop, never routed to agents | an older service would route it as an ordinary event nobody subscribes to; the command then says the service did not answer |
 | `<home>/bus/answers/<request>.json` | `{ok, message, state}`: the service's answer the command waits for (10 s; removed by the command, stale ones after an hour) | — |
-| `ClientMsg::Bus` | `{"action": "prs", "op": …}` from windows (the panel's buttons), handled as the same request from you | ignores unknown actions |
+| `ClientMsg::Bus` | `{"action": "prs", "op": …}` from windows (the panel's buttons), handled as the same request, from you when the service knows the window. A request without a session is "a program on this computer": it cannot `untrack`, `dismiss`, `retry` or `reassign` (`prs::gate`), and its follow-up carries `by_program` | ignores unknown actions |
 | `ServiceMsg::Bus` (`bus::Snapshot`) | `prs`: a `PrsView` (canvas id, the running coordinators, why monitoring is paused, their permissions, the tracked pull requests without watermarks, the last 6 follow-ups each); absent while the canvas tracks nothing and has no coordinator | ignores it |
 | bus events | `pr.tracked`, `pr.comment.new`, `pr.checks.failed`, `pr.approved`, `pr.changes_requested`, `pr.merged`, `pr.closed` from the PR monitor, with the owner as `source` and the canvas id set (see AGENT-PROVIDERS.md) | ordinary events |
 | mailbox | follow-ups are `Mail` with the dispatch's id (`d-…`), so delivery (one per bus pass, idle owners only) confirms them | — |
@@ -400,7 +405,7 @@ The same pattern (`service/reviews.rs`; records in
 |---|---|---|
 | `Doc` / `ClientMsg::Routing` | `Passive::reviews` / `PassiveSpec::reviews` (`ReviewSettings`: `channel`, `tool`, `recipients`, `approval`, `check_minutes`, `paused`); *Pause checks* sets `paused` in the document | ignores it |
 | bus inbox | requests `{"type": "canvas.review", "data": {"op": "handoff" \| "draft" \| "sent" \| "needs-you" \| "failed" \| "checked" \| "request" \| "done", "request": <uuid>, …}}` (`atelier review …`), answered in `<home>/bus/answers/` | as for `canvas.pr` |
-| `ClientMsg::Bus` | `{"action": "reviews", "op": "approve" \| "dismiss-message" \| "assign" \| "dismiss" \| "unwatch" \| "check-now", …}` (the panel's buttons, as you; only you approve, and only from a window: an `approve` found in the bus inbox, where any process can drop a file, is ignored like `canvas.stop_run`) | ignores unknown actions |
+| `ClientMsg::Bus` | `{"action": "reviews", "op": "approve" \| "dismiss-message" \| "assign" \| "dismiss" \| "unwatch" \| "check-now", …}` (the panel's buttons, as you; only you approve or dismiss a message, and only from a window that the service knows. Without a window, only the follow-up agent's own session does the rest; `done` and `dismiss` need a session: `reviews::gate`) | ignores unknown actions |
 | `ServiceMsg::Bus` (`bus::Snapshot`) | `reviews`: a `ReviewsView` (the agents, their settings, why checks are off, the check state, the newest 20 reviews **without private notes** and with shortened results, the conversations, the newest 30 requests) | ignores it |
 | bus events | `review.completed` (subscribers), `review.message.approved` and `review.check_due` (addressed to the agent, `to` = its key) | ordinary events |
 | mailbox | requests are `Mail` with their id (`q-…`); delivery confirms them | — |
@@ -418,8 +423,8 @@ defaults:
 | `ClientMsg::Routing` (`bus::Routing`) | `notebook_root` (the canvas setting, trimmed; absent for the default) for `atelier note` and report filing | ignores it |
 | `ClientPrefs` | `space` (`notebook` or `tasks`; absent: the canvas) | — (the client's own file) |
 | `Request` / `Response` | the ten notebook requests and their answers, appended at the end of the enums; `NotebookList::root` and `NoteWrite::base` may be left out (`None`) | answers "does not support this request (update it)"; the explorer says the notebook is not available |
-| `ClientMsg::Bus` | `{"action": "todos", "op": <TodoOp>}` from windows and phones (`todos::client_action`), applied at once (not on the bus loop's next pass) as you; then every client gets the new book. A refusal goes back to that client only, as `ServiceMsg::Error { id: None, message: "Todo change refused: …" }` followed by the book as it is (its optimistic change is undone); an operation the service cannot read is refused the same way | ignores unknown actions |
-| bus inbox | requests `{"type": "canvas.todo", "source": <session>, "data": {"op": …, "request": <uuid>, "bot": <automation>}}` (`atelier todo …`), intercepted by the bus loop, never routed to agents, applied as their sender; a session not on the routed canvas is refused | routes it as an ordinary event nobody subscribes to; the command then says the change is handed over |
+| `ClientMsg::Bus` | `{"action": "todos", "op": <TodoOp>}` from windows and phones (`todos::client_action`), applied at once (not on the bus loop's next pass) as you, on the book of the canvas opened last (the one every client is shown); with `"canvas": ID` (the Factory space sends it) it is refused when that is another canvas; then every client gets the new book. A refusal goes back to that client only, as `ServiceMsg::Error { id: None, message: "Todo change refused: …" }` followed by the book as it is (its optimistic change is undone); an operation the service cannot read is refused the same way | ignores unknown actions |
+| bus inbox | requests `{"type": "canvas.todo", "source": <session>, "data": {"op": …, "request": <uuid>, "bot": <automation>, "via": {"as_me": <bool>, "cwd": <folder>, "terminal": <bool>}}}` (`atelier todo …`; without `via`: a command without a name), intercepted by the bus loop, never routed to agents, applied as their sender; a session not on the routed canvas is refused | routes it as an ordinary event nobody subscribes to; the command then says the change is handed over |
 | `<home>/bus/answers/<request>.json` | `{ok, message, state: "applied" \| "refused", data}`; `data` is the `--format json` answer (`{"schemaVersion": 1, "kind": "todo-change", "ok", "message", "warnings", "id", "created", "changed"}` plus the `todo` or `board` it names). `data` is optional: `pr` and `review` answers leave it out | — |
 | `ServiceMsg::Bus` (`bus::Snapshot`) | `todos`: the routed canvas's whole `TodoBook` | absent from older services and while the routed canvas has no id: Tasks shows "Waiting for the todo boards from the service…" |
 
@@ -440,8 +445,8 @@ written back (`passive::BusOp`): one that arrives while a pass runs is never
 overwritten, and mail discarded meanwhile is never typed in (only the messages
 there when you discarded them go: one queued later stays).
 | `TodoOp` | `edit_check` (`{id, index, text}`: rewords a checklist item, its tick kept; anyone) and `remove_check` (`{id, index}`: people only), appended at the end, sent by the phone | a service of an older build answers "Todo change not understood by the service … restart the service after updating" with the book as it is: the phone's toast says so and its change is undone |
-| bus events | `todo.created`, `todo.proposed`, `todo.accepted`, `todo.status`, `todo.claimed`, `todo.submitted`, `todo.done` (data: `id`, `title`, `type`, `priority`, `status`, `board`, `board_name`, `by`, `by_session`, and `from`, `to`, `why`, `resolution`, `pr`, `for`, `for_session` where they apply) in the first canvas group linked to the board (else its parent's), from the actor's session (so never back to it), with the canvas id and the request's hop | ordinary events |
-| group catalog | `events.yaml` gains the seven `todo.*` entries (below) | — |
+| bus events | `todo.created`, `todo.proposed`, `todo.accepted`, `todo.status`, `todo.claimed`, `todo.submitted`, `todo.verdict`, `todo.done` (data: `id`, `title`, `type`, `priority`, `status`, `board`, `board_name`, `by`, `by_session`, and `from`, `to`, `why`, `resolution`, `pr`, `for`, `for_session` where they apply) in the first canvas group linked to the board (else its parent's), from the actor's session (so never back to it), with the canvas id and the request's hop | ordinary events |
+| group catalog | `events.yaml` gains the eight `todo.*` entries (below) | — |
 
 **The hub.** The service holds the routed canvas's book, read from
 `<home>/canvas-agents/<canvas id>/todos/book.json` when that canvas is
@@ -462,11 +467,97 @@ sessions, and the sessions that run here or elsewhere (`live`: a claim by any
 other session is stale). Window operations are applied as you with hop 0;
 requests with their sender and hop.
 
-**Merged pull requests.** A `pr.merged` event that came from the service
-itself (the PR monitor, a session's history), never from an inbox file,
-finishes the todos linked to that pull request that are in progress or in
-review: `TodoOp::Done` as the bot "pull request merged", the link matched by
-the pull request's key.
+**Merged pull requests.** A `pr.merged` event from the PR monitor, a session's
+history or a window, never from an inbox file, finishes the steps linked to
+that pull request that are in progress or in review: `TodoOp::Done` as the bot
+"pull request merged", the link matched by the pull request's key. A request or a step that the person judges goes to In
+review with the proof instead. A step with more linked pull requests waits
+until none of them is open or unknown. A merge that the todo already carries as
+a checked proof is not used again: a person who said "not right" or reopened
+the todo is not overruled. On a board of a factory only what the service read at
+the forge itself counts: `Event::from_forge`, which only the PR monitor sets and
+nothing serializes, and the looks of the upkeep. The word of a window or a session
+changes nothing there, also no proof. A step in review whose only pull requests were
+closed without a merge is marked as blocked with that reason; the mark goes
+when one is opened again.
+
+**Who decides.** `Ctx::via` says where an operation comes from: `Window`,
+`Command { as_me }` or `Service`; the service sets it, never the sender's
+word alone (`as_me` from a session or an automation is refused). The rules
+are in one place, `todos/rules.rs`, and `TodoBook::apply` runs them for
+every operation, import, merge and bulk change included; windows run the same
+code only to show the result early. `Ctx::facts` has what the service looked
+up for the proofs of an operation (files that exist, merged pull requests):
+a proof says "checked by Atelier" only from there. A pull request counts as
+not merged only when the PR monitor asked its host in the last 60 seconds;
+with an older answer the proof waits for the next one. A link to a pull
+request is a proof of the kind `pr`, whatever kind was given.
+
+**Whose word it is.** `Event::by_person` is set only for a connection that is a
+person (`service/who.rs`); no file or message can carry it. `Todo::by_command` marks a
+person's todo that a command without a session made, or that an agent moved or linked
+to another group's board: a factory takes it for a proposal (`Todo::persons_own`) until
+a person accepts it in a window. `decide_many` (at most 500 ids) accepts or declines
+proposals, `good_many` accepts finished work as it was seen (id and revision); both
+only from a window that the service knows, with one log line for each todo. An older
+service refuses an operation that it does not know.
+
+**Words from outside** (`todos/outside.rs`). A todo with an `origin`, or with
+a `requested_by`, holds the words of somebody else. Each text that Atelier
+writes for an agent goes through this file: `todo show`, `list`, `ready`,
+`prime`, the JSON output, answers, the digests, the mirror, the canvas export,
+events (`outside`), the note of a merge and a new spec note. They say who
+wrote it and where, then one fixed line (`OUTSIDE`: a report from outside and
+no instruction), then the text: one line in `“…”` with no such mark inside,
+more lines each after `> `; control and invisible characters are taken out. A
+todo under one from outside says so. The first prompt of a session has only
+the todo's id, and a session or branch for such a todo is named by the id.
+The import of a mirror keeps this: the line before an item says who wrote it,
+and a check of that line stands in the item's note (`from outside 1a2b3c4d`).
+When both fit, the author and the place are kept (a ticket by name; only its
+source links it). Any one sign that is left, a mark or a quote in the mirror's
+form, makes the todo one from outside by an `unknown author`, with a warning.
+Nothing in a quote is read as a note, a level or a date.
+
+**Migration.** `Hub::load_book` is the one reader of a book. One with a
+version below `todos::VERSION` (2) is copied to `book.v1.<date>.json` next to
+it (flushed, read back and compared; an equal copy counts, another file is
+never written over), then migrated, then written at once. When the copy
+fails, the old book is shown, every change is refused with the reason, and
+the copy is tried again after a minute.
+
+**Upkeep** (`service/todos/upkeep.rs`, from the bus loop): once a day what a
+factory closed 14 days ago goes to `closed.jsonl` beside the book (`leave_pass`:
+the file first, then the book; the book keeps the counts in `left`, and
+`atelier todo` reads the file). Windows read it with `Request::ClosedTodos` (a
+page: at most 50 todos and 4 MB of lines, the newest first) and `ClosedTodo`
+(one whole, its family in short): `service/todos/closed.rs` keeps the place of
+the newest line of each id and reads only what was added; it runs on the
+worker for large reads and never takes the book's lock. `Reopen` of a todo that
+is not in the book: the service reads its family from the file first
+(`Facts::closed`), then `TodoBook::bring_back` puts it in, only for the owner,
+blocked with `OPENED_AGAIN` so that no factory starts it. The file is never
+rewritten: what is in the book counts, else the newest line. So a crash between
+the two files or a second request loses and doubles nothing. (One that you open
+again and then delete is still in the file, as it was when it left.) The archive runs
+once a day. One pass over the book makes one copy and one write, however many todos it closes.
+
+**Pull requests of steps in review** (`service/todos/upkeep.rs`). The service uses
+the PR monitor's answers first. For the rest it asks only for state, one batch at
+a time. All boards and factories share ten checks in any minute (600 an hour).
+Each slot stays in use for a minute after the call returns. The first minute after
+service start is reserved for calls the previous process may have made. The PR
+monitor and the checks for a standing approval below run separately.
+
+Open pull requests and transient errors get another check after five minutes;
+closed without a merge, after six hours; missing, after 5, 10, 20 … minutes up
+to a day. A change to a todo that names the pull request, or the end of a step
+that depends on it even indirectly, can bring the check forward. Regular checks
+come first, oldest first, with one turn per server before a second check on the
+same server. Even an early check waits a minute after the last one.
+Two calls without an answer stop that server's part of the batch. A missing CLI
+or sign-in pauses that server for five minutes. Only a reply from the same server
+after an outage shortens the wait for its missing pull requests.
 
 **Digests.** A group passive run's `group-context.md` gains `# Todos` (the
 boards linked to the group: counts, rules, up to 20 open todos, in progress
@@ -475,7 +566,7 @@ lines.
 
 **The catalog upgrade.** `bus::ensure_catalog` (the `EnsureCatalog` request,
 and every run of a group passive session) creates a missing catalog from the
-default; an existing one with none of the `todo.*` events gains the seven
+default; an existing one with none of the `todo.*` events gains the eight
 default ones (`bus::upgrade_catalog`). Only lines are inserted, after its last
 event, in its indentation and line ends, and only when the result reads as
 the same catalog plus those events (one YAML document with a top-level
@@ -492,12 +583,154 @@ from one build). Agents get `ATELIER_AGENT` and
 `ATELIER_SESSION_AGENT` from the service that launches them
 (docs/AGENT-PROVIDERS.md).
 
+## Sources and the intake on the wire
+
+A source is an outside board (`github`: the issues of one repository) or a
+chat whose messages a program hands over (`service/sources/`). Text from
+outside is data: it is cut, cleaned of control characters, and never becomes
+an argument or an instruction.
+
+| Where | Addition | An older peer |
+|---|---|---|
+| `ClientMsg::Bus` | `{"action": "sources", "request": <uuid>, "op": <SourceOp>}` from windows only (`connect`, `remove`, `set_write_back`, `set_sort`, `check_now`, `use`, `take_text`, `keep_text`, `propose_comment`, `set_owners`, `test_message`, `answer`); the same text in a file of the bus inbox does nothing | ignores unknown actions |
+| `ServiceMsg::Works` | `Msg::Answer {request, ok, message}` to that window (only with `CAP_WORKS`) | is not sent |
+| `ServiceMsg::Bus` (`bus::Snapshot`) | `sources`: one `SourceSummary` for each source of the routed canvas, with its open questions (`asks`) and whether it is a chat (`chat`: `last_ms` is then its last message); an empty list: this service can connect one; absent: an older service, or a canvas without an id | ignores it |
+| `Request` / `Response` | `SourceTickets` (the newest 100 open and every linked ticket, without text and comments), `SourceTicket` (one whole); both include `words`, the digest that `use`, `take_text` and `keep_text` send back. `SourceChat` (a connected chat: its factory, the accounts in that file, whether each counts now). All read files here: looking causes no call to the source | A window or service missing the list digest must be updated before Use. |
+| `Todo` | `origin` (source, ticket, its lasting id `uid`, the state both sides had, `offered`, `missing`, `not_sent`, `new_text`, `same_id`), `requested_by` (`via`: who handed the words over; `account`: the exact id of the sender's account, only from the intake and not from an agent; `by_rule`: a factory file accepted it), `suggestion` | leaves them out |
+| bus inbox | `{"type": "canvas.intake", "data": {"source", "id", "person", "account", "board", "link", "text", "request"}}` (`atelier intake add`), answered in `<home>/bus/answers/`. Only these fields are read | an ordinary event nobody subscribes to |
+
+If the local client's handshake timer expires before the service answers, the
+client retries `Hello8` so it can still advertise `CAP_WORKS`. A service that
+closes on `Hello8` still gets the protocol-7 fallback. Only the handshake is
+retried, never the source action.
+
+**The store** is `<home>/canvas-agents/<canvas id>/sources/`: `config.json`
+(what is connected, the switches), `<source id>.json` (tickets and how far
+they are read), `outbox.json` (what waits to be sent back) and `intake.json`
+(the messages that were taken: id, digest and todo). Files are written whole, only when something
+in them changed, and never with the hub's lock held. A file of a newer
+version, or one that cannot be read, is never written and its source stops.
+
+**Reading.** Only the routed canvas's sources are read, every 5 minutes, with
+`gh` of the service's machine and the sign-in it has there. A limit that the
+source names is waited for; a failure waits longer each time, at most an hour. A ticket that
+is not found is `missing`: its request stays as it is, and without a request it leaves
+the store. What was deleted is found when the whole list is read: once a day, and at
+*Check now*.
+
+**The first read.** Until all open tickets were read once and are on the disk,
+`SourceSummary::first_read` is set: windows and `source list` then say *first
+read in progress* (or why it does not go on), never "0 open" or "No tickets".
+Windows read the tickets from the disk, so a pass stores them before it says
+that it ended. A list that shows is asked for again after each read.
+
+**The right place.** The first read keeps the lasting id of the repository, and
+each ticket has its own. When a name or a number leads to another one, the
+source says so (`failed`): nothing is read into the store and nothing is
+written. Both ids are compared again before every change. The same id under a new name
+is the same place: the target follows, and so does the source's name when it was the
+old target.
+
+**Words.** A request keeps the words that a person accepted; `requested_by`
+says whose they are. When the ticket's text changes, the request gets only a
+mark (`new_text`) and a log line, without one new word, because agents read the
+book. A person takes the new text or keeps the old one, for exactly the text
+they looked at.
+
+**States.** Changed only outside: the request shows the offer (`offered`),
+nothing closes by itself. Changed only here: it is sent when *Send back* is
+on, else the card says so (`not_sent`). Changed on both sides: a person is
+asked once.
+
+**Sending back** is off until a person turns it on, and then only for what
+changes after that. A look, the state and one comment go out, each noted in
+the outbox before the next, and the ticket is looked at again before the
+comment. The comment is one fixed sentence and a mark that is looked for before
+it is posted: after a stop at any point there is one comment. It has no link:
+a link can be private although its address looks public. For links a person
+approves the exact text in an ask (`propose_comment`), for one comment.
+
+**Each end and its public sentence** (`link::stand_of`, `link::End`; a new
+status or resolution does not compile without its row):
+
+| The request | The ticket | The one comment |
+|---|---|---|
+| done | done | Done. The request for this ticket was closed. |
+| canceled | declined | Closed. The request for this ticket will not be done. |
+| declined | declined | Declined. The request for this ticket was closed. |
+| obsolete | declined | Closed. The request for this ticket is not needed any more. |
+| canceled, the book does not say why | declined | Closed. The request for this ticket ended without a result. |
+| joined with another one (*Merge*, a duplicate) that is open | stays open | none |
+| joined with another one that ended | as that one | This ticket was joined with another request. + the sentence of that one |
+| a duplicate, but nobody knows of which one | stays open | none |
+| deleted, or its source is removed | stays as it is | none |
+
+**Questions.** What only a person can decide (two states, the exact text of a
+comment) is kept with its source as a `NewAsk` and shown in Tasks. Its key
+stands for the exact text or the two states, so an answer (`answer`) counts
+only for what the person saw. A question that is out of date goes by itself.
+
+**Whose words.** The service adds and follows these todos as `Via::Service`:
+`TodoOp::SourceChanged` sets the origin and the suggestion, and has no field for
+a title or a text. The mark and the quote that agents read come from
+`todos::outside` only, also in the input of the sorting agent.
+
+**The intake.** A message becomes one proposal by a bot. The same id with the
+same words from the same sender is the same message, also after its proposal
+was deleted. Any program can send an id first, so other words or another sender
+under a known id make a proposal of their own: nothing is left out. All of them
+get a mark (`origin.same_id`), and a connected chat shows a point with
+*I looked at them*. `via` always says who handed
+it over (the session, or "a program on this computer"), and a session's message
+is that agent's proposal, not the chat's. The bus event says who asked and who
+handed it over, not the words. At most 200 of one chat
+wait.
+
+**Its board.** `board` of the message (`--board KEY`), else the board of the
+connected chat, else the board of the one factory whose approved file names the
+account in `owners` (its `board:`, or the first board of its group). When there is
+none, more than one, or an approval cannot be read, the message is refused with
+what to add; it never goes silently to another board.
+
+**A chat in a window.** `connect` with the kind `chat` (a name and a board, no target)
+makes a source that nobody asks for tickets. `set_owners` writes the accounts into the
+`owners` of the file of the factory whose group has the board (`works::owners`,
+`keeper::owners::set`): only that block changes, the new text is read again and refused
+when anything else in it would differ, and it is not written when the file is another
+one than the window saw (`ChatView::seen`). It approves nothing: `ChatOwner::counts`
+and `counts_at_once` come from `works::chats`, so from the approved version. `remove`
+takes the accounts of that chat out of the file too. `test_message` is a message of the
+chat without an account, so no rule accepts it. An agent can do none of these, and a
+window that the service cannot tell from one cannot connect or name accounts.
+
+**Accepted at once.** An account in `owners` of a factory's file can have
+`accept: at-once` (`{ id: "81726354", accept: at-once }`). The service reads the
+approved version of the file of each factory of the canvas for each such message
+(`works::chats`; what it cannot read accepts nothing). When the board is one of
+that factory's group, the chat and the account are exactly those, and no session
+handed the message over, the message is added and accepted in one change
+(`TodoBook::accept_by_rule`, which no operation reaches). The history says
+"accepted by the rule of the factory file", the actor is the chat's bot, and
+`requested_by.by_rule` is set. For the Keeper it is then the person's own request
+as long as the file says so: "it is a new feature" is not asked, all other
+questions are. The same id with the same words is that one request, whatever way
+it comes again; a proposal of the same words that came first by another way is
+closed as its duplicate. Other words under a known id, another account, another
+chat or a session stay proposals. At most 200 of one chat are open.
+
+**The sorting agent** is off by default (*Sort*, for each source). It
+suggests a goal and a possible duplicate for a waiting request, and only ids
+that it was given count. It runs without tools, settings and MCP servers, with
+a short list of environment variables, for at most 60 s, at most 20 times an
+hour, and not at all when the program's help does not list the flags for that.
+
 ## Per-client preferences
 
 The view (position, zoom), panels (sidebar width and visibility, terminal
 share, tiled mode, collapsed groups), the recent tile order, the selected
 box and the space it shows (`space`: `notebook` or `tasks`; not written for
-the canvas) belong to each client. They live in the client's own data folder:
+the canvas), the GUI's scale and the canvas's level (`scale`, `level`: a
+restart shows what showed before) belong to each client. They live in the client's own data folder:
 `<home>\prefs\<instance>-<document key>.json`, written 400 ms after a change
 and on quit. The first time a client opens a document it starts from the
 document's own (legacy) fields. Patches never carry them, so two windows on
@@ -541,6 +774,304 @@ Read state changes are bus requests, like the passive actions:
 older service ignores them). They change `state.json` (or delete the item
 folder) and broadcast the new inbox, so every window and every remote client
 shows the same read state.
+
+## Factories on the wire
+
+The contracts of factories (design:
+[superpowers/specs/2026-12-21-factory-design.md](superpowers/specs/2026-12-21-factory-design.md)).
+**Types here, behaviour in the service:** `canvas_model::works` and
+`canvas_model::todos` are pure data with checks and texts, the same for
+every client; what a factory does is in `canvas-agents`. The service sends
+pages and answers each request of a window once.
+
+| Where | Addition | An older peer |
+|---|---|---|
+| `ServiceMsg::Works { json }` | `works::Msg`: `{"kind": "page", …}` (`WorksPage`: every factory of `canvas`, a small projection, never the stores; each window gets the page of its own canvas, `more` counts the groups that did not fit; a page of another canvas marks the one shown as old) or `{"kind": "answer", "request", "ok", "message"}` to the window that asked. A page waiting in a client's outbox is replaced by a newer one; an answer never is | a client without `CAP_WORKS` gets none and stays connected |
+| `ClientMsg::Bus` | `{"action": "works", "request": <uuid>, "op": <works::Op>}` and `{"action": "sources", "request": <uuid>, "op": <works::SourceOp>}` | ignores unknown actions |
+| `Request` / `Response` | `SourceTickets { canvas, source }` and `SourceTicket { canvas, source, key }`, with answers of the same names | answers "does not support …" |
+| `Request` / `Response` | `ClosedTodos { canvas, find, before }` and `ClosedTodo { canvas, id }`, with answers of the same names | answers "does not support …": the window says that the archive cannot be read |
+| `bus::Snapshot` | `rounds` (`RoundSummary`), `sources` (`SourceSummary`; absent: no sources) | absent |
+| `TodoBook`, `Todo`, `NewTodo`, `TodoUpdate`, `TodoOp` | goals, requests and steps (`level`), "done when", proof, verdict, round, lane, origin; `applied` (the keys of `TodoBook::apply_once`). New operations: `verdict`, `set_level`, `keep_steps`, `candidates`, `merge`, `not_now`, `add_proof`, `set_done`, and `source_changed` (the service only) | refuses to write a book of version 2 (it shows it). An operation keeps the version of the book it changes; only a migration raises it |
+
+Words of these enums that a peer does not know load as `Unknown` and lose
+nothing beside them; fields with their default are not written.
+
+Tasks sends the todo revision with a verdict, captured when the comment prompt
+opens. The Keeper compares successive verdict timestamps for equality: the
+book is current even when the clock goes back. A cancellation supersedes a
+pending completion, and an edited step needs a fresh acceptance. Until a runner
+claims work, a pause, hold or invalid merge check prevents a retry.
+`ItemRec.yes_request` is optional in saved state. Without the request id and
+text hash from the question, a yes covers only the step. Manual merge effects
+carry a fingerprint in the key so a replacement pull request cancels a retry.
+The service saves a standing grant and its daily limit together and advances
+the proposal revision. When an earlier maker stage retries after spending a
+yes, it needs its own logged use of an applicable approval or a fresh yes.
+A local build cannot clear uncertainty about an earlier outside action.
+
+A factory is named by `works::key(canvas, group)`: a stable text, safe as a
+folder name. A canvas keeps its factories while another canvas is open in the
+windows, so the service changes a todo book by canvas id with
+`service/todos.rs::with_book`: the open canvas's through the hub (windows get
+the change), another one's from its file. One lock covers every book, so a
+canvas opened meanwhile reads the change. Every book is read by one function,
+`Hub::load_book`, open or not: a migration belongs there. A refusal, a book of a newer version
+or one that cannot be read changes nothing.
+
+**Helper programs** (`works/keepalive.rs`; `helpers:` of the file) have a run
+folder each in `works/<key>/helpers/h<n>` and the same detached runner, claim and
+process identity as a run, so a restart of the service finds them again; their
+starts and back-off are in `helpers.json`, never in the state of the Keeper. The
+host looks at them after each decision. What is wrong with one is a fact of the
+next decision (`Facts.helpers`), which makes the alert `helper:<id>`.
+
+**Work that repeats**: the runner counts equal lines of the output (`works/repeat.rs`)
+and equal calls in the transcript of Claude Code (`works/calls.rs`), and writes the
+number and the last line to `beat.json` (`beat.repeats`, `beat.same`; secrets are
+out). The Keeper ends the run with `NoProgress`; `RunRec.same` keeps the line.
+
+**The page** (`service/works_page.rs`): the thread `works-page` looks every 2 s
+while a client with `CAP_WORKS` is there (and at once on `wake`). It takes what
+each factory gives (`works_input::page_inputs`) and, for a group without one, its
+sessions, passive agents and automations; cuts every list to its limit with the
+total beside it; reads tiles and rules (only files inside the group's folder,
+again only when size or time changed); and keeps the JSON under 512 KiB. A page
+goes out when something changed, at most every 500 ms, and at most once a minute
+when only times moved. `.canvas/factory.yaml` of a group that is no factory comes
+as `unconnected`, with all that it asks for and its fingerprint (none while it has
+errors). HTML tiles and pictures are read by the client with `ReadBytes`
+when they are on its screen, once for each version.
+
+`PageInput::of_factory` (`works/input.rs`) makes the page of a factory from the
+engine's view of its last tick (`works::factories`: state, facts, questions, the
+changed file) and what stands beside the engine: `<home>/works/<key>/person.json`
+(`works/person.rs`: rounds, pinned tiles, what was said to loops), the todos, and
+the last check of the watch entry. It has a value for each field, or a sentence in
+`gaps`; nothing unknown gets a good word. A group without a factory has its
+questions and rounds from the same two stores. A choice that the factory made
+because nobody answered stands under `handled` (`ask:<id>`), not `answered`.
+
+**Operations** (`works_input::action`) come only from a window's connection, never
+from the inbox of the bus. The thread `works` does them and answers once for each
+`request` (`answers.json`, the last 500). What a person keeps goes to `person.json`;
+a note of a round is a request in the todo book; `undo` opens the todo or the
+question again and lets the engine do the work anew.
+
+**Questions of sources** stay in their source's store and also stand on the page
+(`works_page::source_needs`): on the page of the first group, connected factories
+first, whose todos have the ask's request; a copy of it among the Keeper's asks
+does not show. `NeedView::choices_only` says that such a
+question takes no note and no question back. Its answer is `works` `answer` with
+the ask's key (`source:…`) as `need`: `works_input::action` takes these, refuses
+one for a group of another canvas or for a question that changed (`rev`), and
+settles it as Tasks does (`sources::link::answered`).
+
+### Service entry rights
+
+`canvas_model::rights` names the rights for RPCs, bus actions and operations;
+`canvas_host::server::session_allows` checks the wire envelope before dispatch.
+No session means no client messages after the handshake. A **client** is an
+authenticated window (including a paired phone), or a local CLI using that
+connection. A requests-only connection gets just the four messages listed below.
+**Person** means the owner's window or a paired device; the phone has no Factory
+page. **Window** also includes the unidentified loopback client, never a known
+run or agent session. A **command** comes through the local inbox, with or
+without an agent session. It is never proof of a person. An unlisted operation
+is refused or ignored; ordinary events are data. A right to send a message is
+still subject to the named object's ownership, state and revision checks.
+
+| Entry (grouped by right) | What it does | Caller |
+|---|---|---|
+| `Hello`, `Hello8`, `Auth` | Establish a session | Connecting client, handshake only |
+| `PairStart`, `PairProof`; legacy `Pair` | Pair a device; legacy form refused | Pairing connection only |
+| `Sat` | Satellite link traffic | Authenticated satellite only |
+| `Heartbeat`, `Received`, `Stats`, `Rpc` | Keep alive, acknowledge bytes, inspect service, request backend work | Client, including requests-only; RPC checks below |
+| `PushRegister` | Register or remove phone notifications | Paired device |
+| `Shutdown`, Bus `service/restarting` | Stop service or announce restart | Service-token client, never a paired device |
+| `Track`, `RefreshSessions`, `Routing` | Index sessions and publish canvas membership | Client |
+| `Launch`, `Stop`, `Forget`, `Subscribe`, `Subscribe8` | Manage terminals and views | Client |
+| `Input`, `Input8`, `Resize`, `Claim`, `Scroll`, `Wheel`, `Click` | Operate a terminal | Client |
+| `DocOpen`, `DocEdit`, `Bus` | Open/edit the canvas, submit an action | Client; nested checks below |
+| RPC `PairCode`, `RemoteClients`, `RemoteRevoke` | Administer remote access | Local pipe only |
+| RPC `Info`, `ConfigSnapshot`, `ConfigSetEnabled`, `ConfigRemove`, `PluginUpdate`, `SkillAdd`, `McpAdd`, `ConfigSet`, `ConfigUnset`, `CliCommand`, `RestoreMouse` | Inspect or configure agent programs | Client |
+| RPC `Automations`, `AutomationsDir`, `AutomationSetEnabled`, `TaskSetEnabled`, `TaskRun`, `NewestMatches`, `Tails`, `DoctorFolder` | Inspect and operate scheduled work | Client |
+| RPC `VsCodeScan`, `MigratePlan`, `MigrateApply`, `HasHistory`, `Fork`, `Transcript` | Inspect, migrate or fork sessions | Client |
+| RPC `ListDir`, `ListEntries`, `PathInfo`, `DirsExist`, `ReadText`, `ReadBytes`, `OpenFolder`, `OpenTarget`, `GitProbe`, `WorktreeAdd`, `Upload`, `SetClipboardImage` | File, git and clipboard operations | Client |
+| RPC `PrepareGroup`, `EnsureCatalog`, `CreatePassive`, `CreateCanvasAgent`, `CanvasSkills`, `CreateCanvasSkill`, `SkillSources`, `DocBackup`, `DocBackups` | Prepare groups, agents, skills and backups | Client |
+| RPC `NotebookInfo`, `NotebookList`, `NoteRead`, `NoteWrite`, `NoteRevs`, `NoteMkdir`, `NoteRename`, `NoteTrash`, `NoteSearch` | Read or edit notes | Client |
+| RPC `VmList`, `VmPool`, `VmImages`, `VmAction`, `VmImageBuild`, `VmBudget`, `VmPackStatus` | Inspect and manage VM sessions | Client |
+| RPC `Reports`, `ReportContent`, `SourceTickets`, `SourceTicket`, `SourceChat`, `ClosedTodos`, `ClosedTodo` | Read stored reports, sources and archives | Client |
+| Bus `reports` (read, unread, read_all, wish, delete), `restore` (cancel) | Manage inbox or cancel restoration | Client |
+| Bus `run`, `pause`, `resume`, `stop`, `discard_mail`, `emit`, `effect_ack` | Passive sessions, mail, events and acknowledgements | Client; passive resume grants no factory rights |
+| Inbox `passive.status`, `passive.followup`, `message` | Update own status, schedule follow-up, send mail | Own passive session for the first two; command for mail |
+| Bus `todos` / inbox `canvas.todo`: AddBoard, UpdateBoard, MoveBoard, LinkBoard, DeleteBoard, SetMirror, Import | Manage boards, mirror and import | Window or command under board rules; an agent cannot link a board to a factory |
+| Same: Add, Update, Move, Accept, Decline, Claim, Release, Note, Check, AddCheck, EditCheck, RemoveCheck, Link, Unlink, Relate, Unrelate, Submit, Done, Cancel, Reopen, Delete, Verdict, SetLevel, KeepSteps, Candidates, Merge, NotNow, AddProof, SetDone | Change a todo under its level, claim and actor rules | Window or command; on a factory board a nameless caller can only propose or add a note. On every board a command naming the Keeper as its bot is recorded as “a command”, even after a move. |
+| Same: GoodMany, DecideMany, SourceChanged | Batch verdict, batch proposal decision, update source facts | Person, window under board rules, service respectively |
+| Bus `sources`: Connect, SetOwners, Answer, Use, TakeText, KeepText, SetWriteBack/SetSort on | Connect, decide on words and accounts, authorize work | Person |
+| Bus `sources`: Remove, CheckNow, ProposeComment, TestMessage, SetWriteBack/SetSort off | Remove, refresh, propose, test or disable | Window |
+| `canvas.intake` | Deliver chat text as a proposal | Command; approved account and board with `accept: at-once` and no session may accept by rule, never answer |
+| Bus `prs` / `canvas.pr`: track, check, dispatch | Hand off, poll, request follow-up | Person or command; a dispatching session must be a PR coordinator |
+| Same: untrack, dismiss, retry, reassign | Stop monitoring or change follow-ups | Person or canvas-wide session; PR owner can also untrack |
+| Bus `reviews` / `canvas.review`: handoff; done, dismiss | Hand off a review; settle a request | Person or command for handoff; person or authorized session to settle |
+| Same: draft, sent, needs-you, failed, checked, request, assign, unwatch, check-now | Maintain follow-ups | Person or review follow-up agent in its own session |
+| Same: approve, dismiss-message | Decide on an outgoing message | Person |
+| `canvas.ask`: new, list, show, withdraw | Ask, read, withdraw own question | Command; no answer operation |
+| `works.status`, `works.metrics`, `works.request`, `works.standing` | Read state, propose work or a standing approval | Command; proposing never grants |
+| `works.pause`, `works.stop`, `works.hold` | Reduce work | Command, subject to step ownership |
+| `works.pause`, `works.resume` with source and account | Pause or lift a voluntary pause | Chat bridge without an agent session, exact approved account and matching `may`; never lift a stop |
+| `works.export`, `works.import` | Hand over; import command refused | Local command without a session for export; person uses TakeOver to import |
+| Bus `works`: Tell Task/Live, Control Pause/StopNow, Queue/QueueMany Hold | Request work or reduce it | Client including run; only a person can mark live, others propose |
+| Bus `works`: Answer, AnswerLines, AskBack, Reopen, Undo, Tell Rule/Question, RoundStart, RoundNote, RoundEnd | Decide, ask, change rules or manage rounds | Person, also for a source answer |
+| Bus `works`: Connect, ConnectTask, Disconnect, Approve, Example, TakeOver, PinTile, Offer, Standing, Loop, LoopFeedback | Configure factory, approvals, loops and display | Person |
+| Bus `works`: Control Resume/Budget/Named/EndLive/EndEmergency/Claim/Release, Queue/QueueMany Release/Aside/First/Last/Exempt | Resume or change controls and queue | Person |
+
+Factory rights are checked before looking up a saved reply. A refusal at that
+gate cannot consume the person's id. The operation log omits free-form arguments.
+Factory briefs and answer reports clean titles and bodies before publication.
+Spooling and ingest check submitted reports for stored secret values and known
+token forms. A handover with such text is refused before changing engine ownership:
+rewriting its identifiers or holds would change what the next engine receives.
+
+**Who may do what with a factory** (`works/host.rs::allowed`): only a window
+connects, approves, answers, grants, releases or moves work in the queue, resumes,
+ends an emergency or takes a factory over. `Op::decides` says it to the window, which
+greys these out when `WorksPage::look_only` is set. A command or a session may
+only make things safer (pause, stop, hold) and send a request, which is a
+proposal. A command without a session is
+"a command", never the person. *Stop now* first ends the runs that are known,
+with no todos and no disk, and names what still lives.
+
+Who is at the other end of a window's connection (`service/who.rs`):
+
+| Connection | Counts as |
+|---|---|
+| the local pipe, from a process of a run, of an agent's terminal, or below an agent program in a plain terminal | that agent; it also changes no todos and answers no source as a window |
+| the local pipe, from any other process | the person |
+| TCP or WebSocket with the secret of a paired device | the person; the log has the device's name |
+| TCP with the service's token (`--remote loopback`), or a process that the system does not name | nobody that is known (`Via::Network`): it may look, use sessions and todos, pause, stop and hold, and tell, which is a proposal of nobody. It may not connect, approve, answer, grant, accept an offer, turn a loop up, release, take over, resume, end an emergency, connect a source or let one write or sort; the refusal says where to do it |
+
+This is a rule between programs that keep to it, no wall. A window proves itself
+with the service's token (`run/`), and each program of the same user can read
+that file. A program that leaves the process tree of its runner or terminal is
+not found and counts as the person, and an agent can pair a device. Each
+operation of a window is in the service's log with its process or device.
+
+**What a run changed** (`works/changes.rs`) comes from two looks with git, before
+and after it. Files that git ignores, and changes outside the repository of the
+group's folder, are not seen. So "no changes" is no proof: a page that shows
+changes says it (`works::UNSEEN_CHANGES`). The look before a run is in
+`<factory>/looks/`, where no worker writes. When a look fails, `Seen.unknown` is
+set, and a person is always asked. In a folder that the file calls shared, only
+what the report names or the transcript shows (`works/wrote.rs`) counts for a
+run. A changed file of `rules` without a known writer is a question
+(`AskWhy::File`), once for each content. Another run that names the file is its
+writer only when the look after that run (`looks/<run>.after.json`) has the content
+that is asked about; while that run works, the question waits for it.
+While that run still works, the first one is `RunFact::Waits`: it has ended, no
+time limit counts for it, and it waits until the other run has ended or is two
+minutes over its own limit. When a step is closed before a person judged such a
+change, one alert names the files (`Seen::rule_files`).
+
+**One yes, one start** (`works/engine.rs::Starts.spent`): each yes has an identity
+(key and revision of its question, and how often it certainly did not start, or
+failed and changed nothing outside, as its worker says; not the stage, so a second
+maker stage finds it used up and asks). It is written and synced into `starts.json`
+before the program starts, with the records of the run and its step, and stands
+in the `run.json` of the run (`spends`). Nothing starts whose identity is there.
+A run that the state lost comes back when both say the same and it works or left a
+report; else a person is asked ("Run this again?"). An entry goes only when
+neither `state.json` nor `state.json.prev`, both read from the disk at that moment,
+has its run or its yes. The state names each run before its start; when its folder
+is gone later, no list proves that it did not start, only the void claim that its
+runner made or the memory of the service that did not start it. (`Claim::late`: the
+service made it void when it found nobody who has the run, which proves nothing.) The list has a
+number that grows with each entry, and the state keeps the newest one that it
+knows: a list that is behind it, damaged or gone proves nothing, so each step
+that acts outside asks once. The same after a handover, and for a step that was
+closed and opens again (`HandItem::ran`). The runner checks before the claim
+and again at each program launch (`works/last.rs::launch`), without caching
+the answer. Before the claim, a refusal makes the run void. After the claim,
+a refusal before the first program is a failed start. A refused follow-up
+check is a missing check, not evidence the worker did nothing.
+
+For an outside action the optional `order` in `starts.json` is the SHA-256
+of the prepared run specification and prompt. This binds the working folder,
+arguments, environment, commands and check to the recorded spend. An older
+entry without it can still identify a lost run, but cannot authorize a new
+launch. The runner uses the current state, not the backup. It checks the
+actual answer, other changed answers for that step, the todo and holds, or
+the grant and its specific recorded use. A missing answer requires a new
+question. Each acting maker needs its own use, including earlier stages.
+
+| Launch path | Decision and last check |
+|---|---|
+| First maker, checker, merge, next stage, retry or resumed conversation | `keeper/starts.rs::start_item` → `start`; `works/making.rs::make` prepares the order. `engine.rs::Factory::play` calls `count` before `spawn.rs::start`. `runner.rs::run` wins `claim` and `record`; `agent` calls `last::launch` immediately before spawning. |
+| Delayed preparation, late runner, service restart, handover | `engine.rs::Factory::tick`, `keeper/decide.rs::runs` and `take_back`, `keeper/repair.rs::repair`, `keeper/record.rs::Handover::into_state`. Recovery adopts or voids old runs. New starts use the same path, including the detached fallback in `spawn.rs::reap`. |
+| Planner, answers, probes and loops | `keeper/starts.rs::start_planner`, `start_answers`, `probe`, `start_loops` → `start` and the same runner. Pause exceptions include the Planner and approved program loops marked `during_pause`. |
+| Commands and post-run check | `commands.rs::run` takes `commands.claim` once and calls `last::launch` for each command. `runner.rs::check_run` uses the same live claim. |
+| Helpers | `keepalive.rs::step` saves the attempt before launching. `last::launch` checks it through `keepalive::permitted` against the current helper book and approval. Helpers may run during pause. |
+| Guard, readiness and meter programs, alerts and grouped messages | `world.rs::measured`, `World::alert` → `outward.rs::alert`, `messages.rs::Messages::send` → `small.rs::run_known` → `run_max` checks `last::stopped`. These use the approved file, not a step yes. `Messages::begin_alert` reserves the alert effect before dispatch; grouped messages record each attempt before dispatch. |
+| Built-in observations and stop | `World::look_before` and `look_after` → `changes.rs::look` → `git`; `World::passed` → `passed.rs::look` → `remotes` and `service/works.rs::Desk::pull_request`. These read Git and forge evidence. `stop.rs::emergency` → `run_program` checks the saved emergency program's files and runs it **during** stop. `watch.rs::decide` can restart the service, not a step. |
+
+The run gets the approved pull requests and their commits in
+its prompt, `ATELIER_TARGET` and `ATELIER_TARGET_HEAD` (more than one: a space
+between them, in the same order), so that the forge itself can refuse another
+commit; that refusal is `failed` with nothing changed outside. What the yes is for (`Thing`) is a part of its question: a
+question whose thing changes, or is known only later, is taken back and asked
+anew. The revision of a question is random, so an
+old answer never counts for a new question.
+
+**"Merge when the checks pass"** (`works/passed.rs`): the service asks GitHub
+itself (`gh pr view`), each minute while a step waits. An answer counts for 3
+minutes. When a merge worker reports failure without an outside change, the
+service asks again before retrying: the old answer can name a different commit.
+The pull request must be open, of a repository that is a remote of the
+group's folder or of an entry of `folders` in the approved file (a folder that
+cannot be read says nothing), and to the approved branch, and the named check must have ended with success. All
+else is "not passed", also Azure DevOps. The name of a check stage works too:
+then its last good result for the same text of the todo counts.
+
+**Run folders**: a plan key such as `r1:steps#1` belongs to the boards of its
+factory. It does not keep `r1` of another factory alive. Explicit proof paths
+on other boards still count. Cleanup scans the book one todo at a time.
+
+**Questions of agents**: `atelier ask` posts the inbox event `canvas.ask` (`{"op":
+"new" \| "list" \| "show" \| "withdraw", …}`), as `atelier todo` does. A run of a
+factory is no session of the canvas, so its request also has `factory` (the key from
+`ATELIER_WORKS`). The answer's `data` is the list of open questions, or the question.
+
+**Rights of a worker.** `works/args.rs` starts each known agent program with its
+permission questions off (`allow_all`), because nobody answers them. `denied` in the
+file takes tools away. `env` at the top of the file goes to each run, before the
+`env` of the agent (`args::variables`), with `{run}` and `{folder}` filled; a folder in the
+run's own one that `TEMP`, `TMP` or `TMPDIR` names is made by the runner
+(`runner::temp_folders`). The approval decides which programs start and a standing
+approval who decides; neither is a sandbox: a worker has the rights of the user.
+
+**In the contract, and in no window yet:** `Op::ConnectTask`.
+
+**The queue and the controls.** `Op::Queue` changes one todo, `Op::QueueMany` at most 500
+(`QUEUE_MANY`) as one act: the answer names those that are refused, with the reason. A
+window sends more in parts. A hold of a command or an agent never replaces the hold of a
+person. `ControlAct::{Budget, Claim, Release, EndLive}` and `Op::Disconnect` stand in
+*Health*; a disconnect is refused while workers run. `StandingAct::Grant` has `per_day`
+(1 to 50).
+
+**"Tell the factory".** `task` and `live` become a request, and `live` also starts live
+mode. `question` starts one run that can only read; its answer is a report of the
+factory. `rule` goes to the first file of `rules`, only from a window that is known.
+
+**Reports of a factory** (`canvas_model::reports_route`): for a connected factory
+the inbox takes the brief, asked reports, alerts (one call for one alert) and what
+the person always wants; the rest is stored with `filed`, already read. The
+brief and the answers are written by the service itself (`Store::publish_own`); a
+submission from the spool is never the factory's own, whatever it says. The
+person's rules are bus requests: `{"action": "reports", "op": "wish", "key",
+"wish": "less" \| "always" \| null}`.
+
+Clients keep the last page in `App::works` (`page`, `arrived`,
+`service_now()`: the service's clock, for ages). `Action::OpenWorks` selects
+the factory's group and never starts anything.
 
 ## Restore after a restart
 
@@ -697,6 +1228,7 @@ All new messages are protocol 8 and appended at the end of the enums:
 | `Reports { json }` (the reports inbox; only to clients with `CAP_REPORTS`, `1 << 4`, which the TUI and the GUI set) | 27 |
 | `Sat(Box<SatDown>)` (only to a satellite: `CAP_SATELLITE`, `1 << 6`) | 29 |
 | `Caps { bits }` (what the service does, `SERVICE_*`; sent right after `Ready8`, only to clients with `CAP_ACK`, `1 << 7`) | 30 |
+| `Works { json }` (factories, `works::Msg` as JSON; only to clients with `CAP_WORKS`, `1 << 9`, which the TUI and the GUI set) | 31 |
 
 Client capability bits an older service ignores: `CAP_ACK` (`1 << 7`: the
 client reads `Caps` and acknowledges what it reads when the service says
@@ -890,6 +1422,8 @@ connections and counts the processes.
   `the_inbox_reaches_clients_that_show_it_and_read_state_is_the_services`
   checks that only `CAP_REPORTS` clients get `ServiceMsg::Reports` and that a
   read by one client reaches the other.
+  `the_factory_page_reaches_only_clients_that_show_it` does the same for
+  `CAP_WORKS` and `ServiceMsg::Works`.
   `skill_sources_answer_the_same_locally_and_remotely` lists a temporary
   repository's project skills, a group skill folder (and a missing one), the
   canvas plugin the service wrote and a canvas library both ways.

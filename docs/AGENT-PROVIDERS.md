@@ -16,7 +16,7 @@ todos](#notes-and-todos)) and the `atelier` command on
 `PATH` (events, messages, passive status, reports, pull requests, review
 follow-ups, notes, todos), plus the canvas skills (`canvas-events`,
 `canvas-passive`, `canvas-reports`, `canvas-prs`, `canvas-review-followup`,
-`canvas-todos`, `canvas-notes`; plugin 1.5.0).
+`canvas-todos`, `canvas-notes`, `canvas-factory`; plugin 1.6.0).
 
 ## At a glance
 
@@ -504,7 +504,7 @@ routed canvas while an enabled, unpaused coordinator exists, every
 60 s each, with no window, no prompts (`GH_PROMPT_DISABLED`), no update
 notices and no extension installs (`AZURE_EXTENSION_USE_DYNAMIC_INSTALL=no`):
 
-| | GitHub (`ATELIER_GH`, else `gh.exe` on PATH) | Azure DevOps (`ATELIER_AZ`, else `az.cmd`) |
+| | GitHub (`ATELIER_GH`, else `gh` on PATH or, on macOS and Linux, in the package managers' folders) | Azure DevOps (`ATELIER_AZ`, else `az.cmd`) |
 |---|---|---|
 | State, title, head, author | `gh pr view URL --json number,url,title,state,isDraft,headRefOid,reviewDecision,author,comments,reviews,statusCheckRollup` | `az repos pr show --id N --org ORG --output json` |
 | Comments | the `comments` and non-empty `COMMENTED` reviews, plus `gh api --paginate repos/O/R/pulls/N/comments?per_page=100` (inline) | `az devops invoke --area git --resource pullRequestThreads --route-parameters project=… repositoryId=… pullRequestId=N --api-version 7.1 --http-method GET` (system and deleted comments left out) |
@@ -592,7 +592,7 @@ in, and a canvas started inside that session does not take it as a choice;
 set by you (without the marker, or to another agent than the marker's), it
 chooses as before.
 
-**The skills** (plugin 1.5.0, beside the others; `canvas-events` points to
+**The skills** (plugin 1.6.0, beside the others; `canvas-events` points to
 both, `canvas-reports` to the notes, `canvas-passive` to the todos):
 
 | | `canvas-notes` | `canvas-todos` |

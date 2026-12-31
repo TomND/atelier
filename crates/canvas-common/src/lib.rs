@@ -8,6 +8,7 @@
 #[cfg(windows)]
 pub mod auth;
 pub mod clipimage;
+pub mod clock;
 pub mod env;
 #[cfg(windows)]
 pub mod dpapi;

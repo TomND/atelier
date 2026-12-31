@@ -336,7 +336,7 @@ As built for main's spaces (Notebook, Tasks; 2026-11-02, c4fbce9):
 
 | Windows | macOS | What |
 |---|---|---|
-| Ctrl+1 / 2 / 3 | ⌘1 / ⌘2 / ⌘3 | the Canvas, Notebook and Tasks spaces |
+| Ctrl+1 / 2 / 3 / 4 | ⌘1 / ⌘2 / ⌘3 / ⌘4 | the Canvas, Notebook, Tasks and Factory spaces |
 | Ctrl+P | ⌘P | Go to |
 | Alt+← / Alt+→ | ⌘[ / ⌘] | back and forward |
 | Ctrl+Shift+Tab / Ctrl+Tab | ⇧⌘[ / ⇧⌘] | the previous and next note tab |

@@ -4,7 +4,7 @@
 //! its session history lives and how to read status from it, and how to list
 //! and change its configuration. Everything agent-specific goes through here.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -157,6 +157,20 @@ pub trait History: Send {
     /// (session, event kind, data).
     fn take_detected(&mut self) -> Vec<(String, String, serde_json::Value)>;
     fn take_warnings(&mut self) -> Vec<String>;
+    /// Since when (ms) each tracked session is wanted: actions from then on
+    /// become events, also when the first read of the session comes late (a
+    /// slow computer, a session id learned after its first turn).
+    fn wanted(&mut self, since: HashMap<String, u64>);
+}
+
+/// Clocks and stores disagree a little: an action this long (ms) before a
+/// session was wanted still counts.
+const WINDOW_SLACK_MS: u64 = 5_000;
+
+/// The time from which a session's actions become events: since it was wanted
+/// (`now` when nobody said), never the time of a late first read.
+pub(crate) fn window_start(wanted: &HashMap<String, u64>, id: &str, now: u64) -> u64 {
+    wanted.get(id).copied().unwrap_or(now).min(now).saturating_sub(WINDOW_SLACK_MS)
 }
 
 /// One agent CLI.

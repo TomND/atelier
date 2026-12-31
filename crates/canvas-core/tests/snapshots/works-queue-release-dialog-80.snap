@@ -1,0 +1,25 @@
+ ◆ Atelier   ◫  ✎  ☑  ◈   + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   ?
+    FACTORIES          │▌Queue                                         [Filter]
+▌▤ ▎▶ Paint app     ◆1 │ 1000 todos on hold · 3 waiting to start
+    ○ Todo bot         │
+ ◷╭─ Release 1000 todos? ────────────────────────────────────────────────────╮
+  │                                                                          │
+ ⧉│  1000 todos can start again.                                             │
+  │  They do not start all at once. Each one waits for a free place and for  │u
+ ⌁│  the budget, and it asks you first where it must.                        │
+  │                                                                          │
+ ✦│  PA-100                                                                  │
+  │  PA-101                                                                  │
+ ◈│  PA-102                                                                  │
+  │  and 997 more                                                            │
+ ⇄│                                                                          │
+  │  They go out in 2 parts, with at most 500 in each.                       │
+ ≡│                                                                          │
+  │                                                                          │
+ ✉│   Release    Cancel                                                      │
+  ╰──────────────────────────────────────────────────────────────────────────╯u
+                       │   [Release these 19]
+                       │   · PA-50
+                       │─ ▼ below: WAITING, IN THIS ORDER 3 ────────────────────
+                       │ / Tell the factory…                Do it now ▾  [Send]
+ N next that needs you · 1-4 answer · / tell the factory · V view · Alt+, back…

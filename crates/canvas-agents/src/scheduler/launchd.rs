@@ -690,13 +690,26 @@ impl Scheduler for Launchd {
         true
     }
 
-    fn importable(&self, _task: &TaskInfo) -> bool {
-        true
+    fn importable(&self, task: &TaskInfo) -> bool {
+        !crate::works::watch::is_entry(&task.name)
     }
 
-    fn launched_by(&self, _task: &TaskInfo, _d: &Defaults) -> bool {
-        true
+    fn launched_by(&self, task: &TaskInfo, _d: &Defaults) -> bool {
+        !crate::works::watch::is_entry(&task.name)
     }
+}
+
+/// The watch entry of the factories (`works::watch`): `argv` when the job is
+/// loaded (at login) and every `seconds`. What it starts outlives it.
+pub fn watch_text(name: &str, argv: &[String], home: &Path, seconds: u64) -> String {
+    let mut out = String::from(PLIST_HEAD);
+    out.push_str(&format!("<!-- {NAME}{} -->\n<plist version=\"1.0\">\n<dict>\n", to_comment(name)));
+    out.push_str(&format!("\t<key>Label</key>\n\t<string>{}</string>\n", xml(&label(name))));
+    push_argv(&mut out, argv);
+    out.push_str(&format!("\t<key>StartInterval</key>\n\t<integer>{seconds}</integer>\n"));
+    out.push_str("\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>AbandonProcessGroup</key>\n\t<true/>\n");
+    out.push_str(&format!("\t<key>WorkingDirectory</key>\n\t<string>{}</string>\n</dict>\n</plist>\n", xml(&home.display().to_string())));
+    out
 }
 
 /// The service at login (`atelier service install`, MAC-LINUX-PLAN

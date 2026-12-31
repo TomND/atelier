@@ -12,7 +12,7 @@
     running when the window closes. Passive sessions, an event bus, automations, a reports
     inbox and remote mode over Dev Tunnels are built in.</p>
   </description>
-  <url type="homepage">https://github.com/TomND/copilot-canvas</url>
+  <url type="homepage">https://github.com/TomND/atelier</url>
   <provides>
     <binary>atelier</binary>
     <binary>atelier-gui</binary>

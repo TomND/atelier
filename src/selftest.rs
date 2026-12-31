@@ -1494,6 +1494,10 @@ pub(crate) const SIDEBAR: (u16, u16) = (3, 33);
 #[path = "selftest_spaces.rs"]
 mod spaces;
 
+#[path = "selftest_controls.rs"]
+mod controls;
+#[path = "selftest_factory.rs"]
+mod factory;
 #[path = "selftest_vm.rs"]
 mod vm;
 
@@ -1623,12 +1627,17 @@ pub(crate) fn stop_test_service(instance: &Instance) -> Result<()> {
             let _ = conn.tx.send(crate::protocol::ClientMsg::Shutdown);
             let deadline = Instant::now() + Duration::from_secs(20);
             // The connection stays open until the service closes it, so the request is sent.
-            while Instant::now() < deadline && conn.rx.recv_timeout(Duration::from_millis(200)).is_ok() {}
+            while Instant::now() < deadline && !conn.rx.recv_timeout(Duration::from_millis(200)).is_err_and(|e| e.is_disconnected()) {}
             drop(conn);
             while Instant::now() < deadline && crate::client::conn::service_answers(instance) {
                 std::thread::sleep(Duration::from_millis(200));
             }
-            anyhow::ensure!(!crate::client::conn::service_answers(instance), "the test service of {} did not stop within 20 s", instance.name);
+            anyhow::ensure!(
+                !crate::client::conn::service_answers(instance),
+                "the test service of {} did not stop within 20 s; its log:\n{}",
+                instance.name,
+                std::fs::read_to_string(instance.log_path()).unwrap_or_default()
+            );
         }
         let watch = Instant::now() + Duration::from_secs(3);
         let mut back = false;
@@ -1677,7 +1686,8 @@ pub fn run(remote: Option<&str>, client: Client) -> Result<()> {
     // Always stop the isolated test service and its shells, and make sure it stays stopped.
     let stopped = stop_test_service(&instance);
     let result = result.and(stopped);
-    if let Some(text) = saved_clipboard {
+    // Only when the steps changed it: a write as text loses its other formats.
+    if let Some(text) = saved_clipboard.filter(|text| crate::client::clipboard::get_text().ok().as_ref() != Some(text)) {
         let _ = crate::client::clipboard::set_text(&text);
     }
     match &result {
@@ -1694,7 +1704,44 @@ pub fn run(remote: Option<&str>, client: Client) -> Result<()> {
     result
 }
 
-/// The 47 steps (the last six on canvases of their own; the upgrade from the
+/// Only the upgrade from the build before the rename, `times` times, each in a
+/// home of its own; how often it failed, and what the old service wrote.
+/// `busy`: all processors have other work.
+pub fn upgrades(client: Client, times: usize, busy: bool) -> Result<()> {
+    let on = Arc::new(std::sync::atomic::AtomicBool::new(busy));
+    for _ in 0..if busy { std::thread::available_parallelism().map_or(4, |n| n.get()) * 3 } else { 0 } {
+        let on = on.clone();
+        std::thread::spawn(move || while on.load(std::sync::atomic::Ordering::Relaxed) { std::hint::spin_loop() });
+    }
+    let mut failed = 0;
+    for n in 1..=times {
+        let root = std::env::temp_dir().join(format!("atelier-upgrade-{}", uuid::Uuid::new_v4()));
+        let (sessions, work) = (root.join("sessions"), root.join("work"));
+        std::fs::create_dir_all(&sessions)?;
+        std::fs::create_dir_all(&work)?;
+        let instance = Instance::new(Some(format!("upgrade{}", std::process::id())), Some(root.join("home")), Some(sessions))?;
+        let copilot_home = root.join("copilot-home");
+        std::fs::create_dir_all(&copilot_home)?;
+        let env = [("COPILOT_HOME", copilot_home.as_path()), ("ATELIER_SELFTEST", Path::new("1")), (crate::fake_copilot::ENV, Path::new("1"))];
+        let began = Instant::now();
+        let result = match client {
+            Client::Tui => legacy_service_steps(&instance, &work, &env, &|args, env| Console::start_with_env(&std::env::current_exe()?, args, env, 170, 46)),
+            Client::Gui => legacy_service_steps(&instance, &work, &env, &|args, env| GuiDriver::start(args, env, (170, 46), &root.join("gui-stderr.log"))),
+        };
+        println!("{n}: {} in {:.1} s", if result.is_ok() { "good" } else { "FAILED" }, began.elapsed().as_secs_f64());
+        if let Err(why) = result {
+            failed += 1;
+            println!("{}", format!("{why:#}").lines().take(30).collect::<Vec<_>>().join("\n"));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    on.store(false, std::sync::atomic::Ordering::Relaxed);
+    println!("{failed} of {times} upgrades failed ({client:?}, busy computer: {busy})");
+    anyhow::ensure!(failed == 0, "{failed} of {times} upgrades failed");
+    Ok(())
+}
+
+/// The 50 steps (the last eight on canvases of their own; the upgrade from the
 /// build before the rename only without `--remote`; the last, a box on a VM,
 /// on the VM lane's local sandboxes, skipped without git), against any front
 /// end (client: its name in the service log; start: launches it with the
@@ -1754,6 +1801,13 @@ fn scenario<U: Ui>(instance: &Instance, work: &Path, remote: Option<&str>, clien
     // CANVAS_SELFTEST_ONLY=vm: only the VM step (while working on it).
     if std::env::var("CANVAS_SELFTEST_ONLY").is_ok_and(|only| only == "vm") {
         return vm::vm_steps(instance, &args, &env, &start);
+    }
+    // The same for the first factory.
+    if std::env::var("CANVAS_SELFTEST_ONLY").is_ok_and(|only| only == "factory") {
+        return factory::first_factory_steps(instance, work, &args, &env, &start);
+    }
+    if std::env::var("CANVAS_SELFTEST_ONLY").is_ok_and(|only| only == "controls") {
+        return controls::control_steps(instance, work, &env, &start);
     }
     let started = Instant::now();
     let mut ui = start(&args, &env)?;
@@ -1839,13 +1893,12 @@ fn scenario<U: Ui>(instance: &Instance, work: &Path, remote: Option<&str>, clien
     ui.screenshot("context-menu")?;
     ui.send(b"\x1b")?;
     ui.wait("menu closed", Duration::from_secs(5), |t| !t.contains("Remove from canvas"))?;
-    let (zx, zy) = ui.locate(" − ", (60, 120))?;
-    ui.click(zx + 1, zy)?;
+    let (zx, zy) = zoom_button(&ui, "−")?;
+    ui.click(zx, zy)?;
     ui.wait("zoomed out", Duration::from_secs(5), |t| t.contains("zoom 50%"))?;
     ui.screenshot("zoom-50")?;
-    // The zoom-in button follows zoom-out (" + " alone also matches "+ New").
-    let (zx, zy) = ui.locate(" −   + ", (60, 140))?;
-    ui.click(zx + 5, zy)?;
+    let (zx, zy) = zoom_button(&ui, "+")?;
+    ui.click(zx, zy)?;
     ui.wait("zoomed in", Duration::from_secs(5), |t| t.contains("zoom 100%"))?;
 
     step("new session dialog: folder prefilled, its model shown (a choice is remembered), Enter creates and launches");
@@ -1946,14 +1999,21 @@ fn scenario<U: Ui>(instance: &Instance, work: &Path, remote: Option<&str>, clien
     ui.send(b"\x1b1")?;
     ui.wait("loop markers in the sidebar", Duration::from_secs(10), |t| t.contains("↻ Morning triage") && t.contains("↻ Watch builds"))?;
     anyhow::ensure!(!ui.text().contains("↻ Cron job"), "a disabled automation does not loop");
-    anyhow::ensure!(ui.text().contains("↻"), "zoomed out: the ↻ icon marks looping boxes");
+    // From far the group's tile stands for its boxes: it counts the two that loop (not the disabled one).
+    ui.send(b"f")?;
+    zoom_to(&mut ui, 25)?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ui.find_in("↻ 2", CANVAS.0, CANVAS.1).is_none() {
+        anyhow::ensure!(Instant::now() < deadline, "zoomed out: no ↻ on the canvas marks the looping boxes\n--- screen ---\n{}", ui.text());
+        std::thread::sleep(Duration::from_millis(100));
+    }
     // Zoom in until 100 % (the TUI steps 25 → 50 → 100 %; the GUI from wherever fitting left it).
     for _ in 0..4 {
         if ui.text().contains("zoom 100%") {
             break;
         }
-        let (zx, zy) = ui.find(" −   +   ?").context("zoom buttons")?;
-        ui.click(zx + 5, zy)?;
+        let (zx, zy) = zoom_button(&ui, "+")?;
+        ui.click(zx, zy)?;
         std::thread::sleep(Duration::from_millis(150));
     }
     ui.wait("zoom 100%", Duration::from_secs(5), |t| t.contains("zoom 100%"))?;
@@ -2170,6 +2230,11 @@ fn scenario<U: Ui>(instance: &Instance, work: &Path, remote: Option<&str>, clien
     if remote.is_none() {
         legacy_service_steps(instance, work, &env, &start)?;
     }
+    factory::first_factory_steps(instance, work, &args, &env, &start)?;
+    // A window that the service does not know cannot press these.
+    if remote.is_none() {
+        controls::control_steps(instance, work, &env, &start)?;
+    }
     vm::vm_steps(instance, &args, &env, &start)?;
     println!(
         "PASS in {:.1}s (first paint incl. service start: {} ms)",
@@ -2254,8 +2319,9 @@ fn canvas_agent_steps<U: Ui>(instance: &Instance, work: &Path, args: &[String], 
     let (x, y) = ui.find("Stop run").context("Stop run")?;
     ui.click(x + 1, y)?;
     ui.wait("its chat ended", Duration::from_secs(15), |t| t.contains("◎ Selftest agent") && !t.contains("Stop run"))?;
-    pr_steps(&mut ui, instance)?;
-    review_steps(&mut ui, instance)?;
+    let remote = args.iter().any(|arg| arg == "--remote");
+    pr_steps(&mut ui, instance, remote)?;
+    review_steps(&mut ui, instance, remote)?;
     spaces::todo_cli_steps(&mut ui, instance)?;
     ui.send(b"q")?;
     std::thread::sleep(Duration::from_millis(300));
@@ -2339,6 +2405,9 @@ fn legacy_service_steps<U: Ui>(instance: &Instance, work: &Path, env: &[(&str, &
         anyhow::ensure!(code == 0, "client exited with {code}");
         Ok(())
     })();
+    if result.is_err() {
+        println!("the log of the service:\n{}", std::fs::read_to_string(legacy.log_path()).unwrap_or_default());
+    }
     let stopped = stop_test_service(&legacy);
     result.and(stopped)
 }
@@ -2348,10 +2417,44 @@ const PR_OWNER_ID: &str = "5e1f7e57-0000-4000-8000-0000000000a1";
 
 /// `atelier ARGS` in this instance's home, as you (no canvas session).
 fn canvas_cli(home: &Path, args: &[&str]) -> Result<String> {
-    let output = std::process::Command::new(std::env::current_exe()?).args(args).args(["--home", &home.display().to_string()]).env_remove("ATELIER_SESSION").output()?;
+    canvas_cli_as(home, "", args)
+}
+
+/// [`canvas_cli`] in the session `session` (empty: in none).
+fn canvas_cli_as(home: &Path, session: &str, args: &[&str]) -> Result<String> {
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command.args(args).args(["--home", &home.display().to_string()]).env_remove("ATELIER_SESSION");
+    if !session.is_empty() {
+        command.env("ATELIER_SESSION", session);
+    }
+    let output = command.output()?;
     let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     anyhow::ensure!(output.status.success(), "atelier {} failed: {text}", args.join(" "));
     Ok(text)
+}
+
+/// Presses a button that only the person has. Over TCP with the common token
+/// (`remote`) nobody can say who presses it: the service refuses it, and a
+/// window of this computer asks for the same.
+fn press_own<U: Ui>(ui: &mut U, instance: &Instance, remote: bool, button: &str, asks: serde_json::Value) -> Result<()> {
+    let refusal = format!("{} {} from a window refused", asks["action"].as_str().unwrap_or_default(), asks["op"].as_str().unwrap_or_default());
+    let refused = || std::fs::read_to_string(instance.log_path()).unwrap_or_default().matches(&refusal).count();
+    let before = refused();
+    let (x, y) = ui.find(button).with_context(|| button.to_owned())?;
+    ui.click(x + 1, y)?;
+    if !remote {
+        return Ok(());
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while refused() == before {
+        anyhow::ensure!(Instant::now() < deadline, "{button}: the service took it from a connection that nobody can name");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let conn = crate::client::conn::try_connect(instance)?;
+    conn.tx.send(crate::protocol::ClientMsg::Bus { json: asks.to_string() })?;
+    // The connection stays until the service has read it.
+    std::thread::sleep(Duration::from_millis(500));
+    Ok(())
 }
 
 /// Pull request coordination without any agent run (WI-014): PR
@@ -2361,7 +2464,7 @@ fn canvas_cli(home: &Path, args: &[&str]) -> Result<String> {
 /// follow-up for the owner, which is not running, is blocked with what to do
 /// (Resume owner, Reassign, Dismiss) and reported; Dismiss works; a merged
 /// pull request is never polled again; nothing starts.
-fn pr_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
+fn pr_steps<U: Ui>(ui: &mut U, instance: &Instance, remote: bool) -> Result<()> {
     use canvas_agents::prs::{DispatchState, MonitorStatus, PrRef, PrState, Registry};
     step("pull requests: a hand-off is tracked and polled (stand-in gh); new comments become an event; a follow-up for a stopped owner is blocked (Resume owner, Reassign, Dismiss) and reported; merged stops polling; nothing starts");
     let home = &instance.home;
@@ -2423,8 +2526,8 @@ fn pr_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
     let (x, y) = ui.find("Tracked pull requests").context("its link")?;
     ui.click(x + 1, y)?;
     ui.wait("the pull requests panel", Duration::from_secs(10), |t| t.contains("selftest/app#7") && t.contains("blocked") && t.contains("Resume owner") && t.contains("Dismiss"))?;
-    let (x, y) = ui.find("Dismiss").context("Dismiss")?;
-    ui.click(x + 1, y)?;
+    let dispatch = wait_registry("its follow-up", &|r| r.get(&key).is_some_and(|p| !p.dispatches.is_empty()))?.get(&key).map(|p| p.dispatches[0].id.clone()).unwrap_or_default();
+    press_own(ui, instance, remote, "Dismiss", serde_json::json!({ "action": "prs", "op": "dismiss", "dispatch": dispatch }))?;
     wait_registry("the follow-up dismissed", &|r| r.get(&key).is_some_and(|p| p.dispatches.iter().all(|d| d.state == DispatchState::Dismissed)))?;
     let thread = canvas_agents::prs::thread_key(&key);
     let reported = std::fs::read_dir(home.join("reports").join("items")).into_iter().flatten().flatten().filter_map(|e| std::fs::read_to_string(e.path().join("meta.json")).ok()).any(|m| m.contains(&format!("\"thread\": \"{thread}\"")) && m.contains("\"kind\": \"warn\""));
@@ -2446,14 +2549,14 @@ fn pr_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
 
 /// Review follow-ups (WI-016), with the stand-in agent: its Follow-ups…
 /// prompt sets the `outbox` channel (a folder); a review of "PR owner" is
-/// handed off (as you, with private notes); a draft quoting the notes is
+/// handed off (by a command, with private notes); a draft quoting the notes is
 /// refused, a proper one waits for your approval (Reports says so);
 /// *Approve & send* in the panel makes the agent send it into the outbox and
 /// record it (the author's conversation is watched); the author's reply
 /// asks for a re-review: *Check now* has the agent read it, the request is
 /// recorded once, tied to the pull request and routed to the review session
 /// (stopped: blocked); a second check adds nothing; *Pause checks*.
-fn review_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
+fn review_steps<U: Ui>(ui: &mut U, instance: &Instance, remote: bool) -> Result<()> {
     use canvas_agents::reviews::{Book, MessageState, RequestState};
     step("review follow-ups: a hand-off; a draft quoting private notes is refused, one waits for approval; Approve & send → the agent sends it through the outbox; a re-review request is read on Check now, recorded once and routed to the review session (stopped: blocked); Pause checks");
     let home = &instance.home;
@@ -2471,10 +2574,10 @@ fn review_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
     ui.send(format!("\x15outbox {} approval every 60m\r", outbox.display()).as_bytes())?;
     ui.wait("its follow-ups", Duration::from_secs(10), |t| t.contains("Follow-ups") && t.contains("you approve messages"))?;
     let deadline = Instant::now() + Duration::from_secs(10);
-    let canvas = loop {
+    let (canvas, agent) = loop {
         let routing = canvas_agents::cli::routing(home);
-        if routing.passive.iter().any(|p| p.reviews.as_ref().is_some_and(|r| r.channel == "outbox")) {
-            break routing.canvas;
+        if let Some(agent) = routing.passive.iter().find(|p| p.reviews.as_ref().is_some_and(|r| r.channel == "outbox")).map(|p| p.session_id.clone()) {
+            break (routing.canvas, agent);
         }
         anyhow::ensure!(Instant::now() < deadline, "review follow-ups never reached the service");
         std::thread::sleep(Duration::from_millis(200));
@@ -2500,11 +2603,14 @@ fn review_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
     // A draft that quotes the private notes is refused; a proper one waits for you.
     let leaking = home.join("draft-leak.md");
     std::fs::write(&leaking, format!("Hi Ana, {URL}: Ben thinks this repeats the March outage."))?;
-    let refused = std::process::Command::new(std::env::current_exe()?).args(["review", "message", &review, "--draft", &leaking.display().to_string(), "--home", &home.display().to_string()]).env_remove("ATELIER_SESSION").output()?;
-    anyhow::ensure!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("private review notes"), "a draft with private notes was taken: {}", String::from_utf8_lossy(&refused.stdout));
+    let refused = canvas_cli_as(home, &agent, &["review", "message", &review, "--draft", &leaking.display().to_string()]).err().map(|e| e.to_string()).unwrap_or_default();
+    anyhow::ensure!(refused.contains("private review notes"), "a draft with private notes was taken: {refused}");
     let draft = home.join("draft.md");
     std::fs::write(&draft, format!("Hi Ana, I reviewed {URL}: changes requested. The retry loop never stops; a test for the 429 path is missing."))?;
-    let out = canvas_cli(home, &["review", "message", &review, "--draft", &draft.display().to_string()])?;
+    // Only the agent records a draft: a command without a session is any program.
+    let refused = canvas_cli(home, &["review", "message", &review, "--draft", &draft.display().to_string()]).err().map(|e| e.to_string()).unwrap_or_default();
+    anyhow::ensure!(refused.contains("decide this in a window of Atelier"), "a draft without a session was taken: {refused}");
+    let out = canvas_cli_as(home, &agent, &["review", "message", &review, "--draft", &draft.display().to_string()])?;
     anyhow::ensure!(out.contains("awaiting the user's approval"), "{out}");
     // ◎ Agents › Review follow-ups: Approve & send.
     let (x, y) = ui.find("◎ Agents").context("the top bar's ◎ Agents")?;
@@ -2513,8 +2619,7 @@ fn review_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
     let (x, y) = ui.find("Review follow-ups:").context("its link")?;
     ui.click(x + 1, y)?;
     ui.wait("the draft awaiting approval", Duration::from_secs(10), |t| t.contains("awaiting your approval") && t.contains("Approve & send"))?;
-    let (x, y) = ui.find("Approve & send").context("Approve & send")?;
-    ui.click(x + 1, y)?;
+    press_own(ui, instance, remote, "Approve & send", serde_json::json!({ "action": "reviews", "op": "approve", "review": review }))?;
     // The agent (the stand-in) sends it through the outbox and records it.
     let book = wait_book("the message sent", 60, &|b| b.reviews[0].message.state == MessageState::Sent)?;
     let conversation = book.reviews[0].message.conversation.clone();
@@ -2524,16 +2629,14 @@ fn review_steps<U: Ui>(ui: &mut U, instance: &Instance) -> Result<()> {
     // The author asks for a re-review; Check now has the agent read it.
     std::fs::write(outbox.join("outbox-ana.in.jsonl"), "{\"id\":\"m1\",\"text\":\"Thanks! I pushed fixes, could you re-review?\"}\n")?;
     ui.wait("watched, with a next check", Duration::from_secs(10), |t| t.contains("WATCHED CONVERSATIONS") && t.contains("Check now"))?;
-    let (x, y) = ui.find("Check now").context("Check now")?;
-    ui.click(x + 1, y)?;
+    press_own(ui, instance, remote, "Check now", serde_json::json!({ "action": "reviews", "op": "check-now" }))?;
     let book = wait_book("the request routed", 60, &|b| b.requests.len() == 1 && b.requests[0].state == RequestState::Blocked && b.checks.last_ms > 0)?;
     let request = &book.requests[0];
     anyhow::ensure!(request.review == review && request.to == PR_OWNER_ID && request.kind == "re-review" && request.reason.contains("not running"), "{request:?}");
     ui.wait("the blocked request with Resume reviewer", Duration::from_secs(10), |t| t.contains("blocked") && t.contains("Resume reviewer"))?;
     // A second check: the same message is never a second request.
     let checked = book.checks.last_ms;
-    let (x, y) = ui.find("Check now").context("Check now")?;
-    ui.click(x + 1, y)?;
+    press_own(ui, instance, remote, "Check now", serde_json::json!({ "action": "reviews", "op": "check-now" }))?;
     let book = wait_book("a second check", 60, &|b| b.checks.last_ms > checked)?;
     anyhow::ensure!(book.requests.len() == 1, "one request: {:?}", book.requests);
     // Pause checks: the agent's setting.
@@ -2730,6 +2833,17 @@ fn geometry(doc: &Doc) -> Geometry {
     nodes.sort();
     groups.sort();
     (nodes, groups)
+}
+
+/// The middle of the toolbar's ` − ` or ` + `, whatever stands beside it (the
+/// toolbar is the first row; ` + New ` also has a plus).
+fn zoom_button<U: Ui>(ui: &U, sign: &str) -> Result<(u16, u16)> {
+    let text = ui.text();
+    let bar = text.lines().next().unwrap_or_default();
+    let label = format!(" {sign} ");
+    let found = bar.match_indices(&label).map(|(at, _)| at).find(|at| !bar[at + label.len()..].starts_with("New"));
+    let at = found.with_context(|| format!("no {label:?} button in the toolbar\n{text}"))?;
+    Ok((crate::client::paint::text_width(&bar[..at]) as u16 + 1, 0))
 }
 
 /// Steps the canvas zoom with `+` / `-` until the status bar shows `pct` %.

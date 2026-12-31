@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::rules::{self, Ask, Entry, Facts, may, only_people};
 use super::*;
 
 /// Where and for whom an operation runs.
@@ -27,6 +28,13 @@ pub struct Ctx {
     /// bots assign todos) must name one of them when there are any (else one
     /// of `live` when that is known).
     pub sessions: BTreeMap<String, String>,
+    /// Where the operation comes from.
+    pub via: Via,
+    /// What the service looked up for the operation's proofs.
+    pub facts: Facts,
+    /// It comes over a connection that does not say which program it is
+    /// ([`Todo::by_command`]).
+    pub nameless: bool,
 }
 
 impl Ctx {
@@ -96,6 +104,26 @@ pub struct NewTodo {
     pub blocked: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub blocker: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<Level>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_by: Option<RequestedBy>,
+    /// Goals: the lines of "done when".
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub done_when: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lane: Option<Lane>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub try_it: Option<String>,
+    /// A step's stage in the factory of its board; an update with an empty
+    /// text or `none`: the factory decides again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    /// The ticket of a source it is made from (only the service says so).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
 }
 
 /// Field changes (`TodoOp::Update`); `None` keeps a field.
@@ -129,6 +157,19 @@ pub struct TodoUpdate {
     /// The spec note's path; empty: none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Replaces the lines of "done when".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub done_when: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lane: Option<Lane>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub try_it: Option<String>,
+    /// A step's stage in the factory of its board; an update with an empty
+    /// text or `none`: the factory decides again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
 }
 
 /// Every change to a todo book (JSON: `{"op": "claim", "id": "DEC-031", …}`).
@@ -279,11 +320,17 @@ pub enum TodoOp {
         pr: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         summary: Option<String>,
+        /// What shows the result: who judges it looks at that.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        proof: Vec<Proof>,
     },
     Done {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
+        /// What shows that it is done.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        proof: Vec<Proof>,
     },
     Cancel {
         id: String,
@@ -323,7 +370,90 @@ pub enum TodoOp {
         id: String,
         index: usize,
     },
+    /// A person's judgement of a goal or request.
+    Verdict {
+        id: String,
+        verdict: VerdictKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        comment: Option<String>,
+        /// The todo as the person saw it: another one is refused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<u64>,
+    },
+    SetLevel {
+        id: String,
+        level: Level,
+    },
+    /// Of the migration's candidates, these stay steps.
+    KeepSteps {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ids: Vec<String>,
+    },
+    /// Chooses the migration's candidates by labels.
+    Candidates {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        labels: Vec<String>,
+    },
+    /// The same ask as `into`: joins it.
+    Merge {
+        id: String,
+        into: String,
+    },
+    /// It comes back at `until_ms`.
+    NotNow {
+        id: String,
+        until_ms: u64,
+    },
+    AddProof {
+        id: String,
+        proof: Proof,
+    },
+    /// Line `index` (0-based) of a goal's "done when".
+    SetDone {
+        id: String,
+        index: usize,
+        state: DoneState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proof: Option<Proof>,
+    },
+    /// What the service knows about the ticket of a request (only the
+    /// service). It has no place for the ticket's words: a person takes new
+    /// ones ([`TodoOp::Update`]), and until then agents read the accepted ones.
+    SourceChanged {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<Origin>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suggestion: Option<Suggestion>,
+    },
+    /// *Good* for many finished todos ([`GOOD_MANY`] at most), as one act of a
+    /// person in a window. Each one is judged alone and only as the person saw
+    /// it; the message names those that stay. All its verdicts have the same
+    /// time (`Verdict::ms`): so they are known as one answer.
+    GoodMany {
+        todos: Vec<Seen>,
+    },
+    /// Accepts (as they are, into backlog) or declines many proposals with one
+    /// yes, only in a window: [`DECIDE_MANY`] at most. Each todo has its own
+    /// entry in its history. One that was answered meanwhile is left alone.
+    DecideMany {
+        ids: Vec<String>,
+        accept: bool,
+    },
 }
+
+/// So many todos in one [`TodoOp::GoodMany`].
+pub const GOOD_MANY: usize = 500;
+
+/// A todo as somebody saw it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Seen {
+    pub id: String,
+    pub rev: u64,
+}
+
+/// So many proposals in one [`TodoOp::DecideMany`].
+pub const DECIDE_MANY: usize = 500;
 
 fn yes() -> bool {
     true
@@ -352,7 +482,14 @@ impl TodoOp {
             | TodoOp::Done { id, .. }
             | TodoOp::Cancel { id, .. }
             | TodoOp::Reopen { id }
-            | TodoOp::Delete { id } => Some(id),
+            | TodoOp::Delete { id }
+            | TodoOp::Verdict { id, .. }
+            | TodoOp::SetLevel { id, .. }
+            | TodoOp::Merge { id, .. }
+            | TodoOp::NotNow { id, .. }
+            | TodoOp::AddProof { id, .. }
+            | TodoOp::SetDone { id, .. }
+            | TodoOp::SourceChanged { id, .. } => Some(id),
             _ => None,
         }
     }
@@ -362,10 +499,6 @@ impl TodoOp {
         serde_json::to_value(self).ok().and_then(|v| v["op"].as_str().map(str::to_owned)).unwrap_or_default()
     }
 }
-fn only_people(actor: &Actor, what: &str) -> Result<(), String> {
-    if actor.is_agent() { Err(format!("agents may not {what}: that is the user's (ask them)")) } else { Ok(()) }
-}
-
 /// Who a claim is for: the actor, or the session people and bots name
 /// (one of the canvas's when `ctx` knows them); agents claim only for themselves.
 fn claimant(actor: &Actor, session: Option<&str>, ctx: &Ctx) -> Result<Actor, String> {
@@ -384,7 +517,7 @@ fn claimant(actor: &Actor, session: Option<&str>, ctx: &Ctx) -> Result<Actor, St
 }
 
 /// A title: one line, spaces collapsed, at most [`MAX_TITLE`] characters.
-fn clean_title(text: &str) -> Result<String, String> {
+pub(super) fn clean_title(text: &str) -> Result<String, String> {
     let title = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if title.is_empty() {
         return Err("a todo needs a title".into());
@@ -396,7 +529,7 @@ fn clean_title(text: &str) -> Result<String, String> {
 }
 
 /// One line of text (names, reasons, checklist items, paths).
-fn clean_line(text: &str, what: &str, max: usize) -> Result<String, String> {
+pub(super) fn clean_line(text: &str, what: &str, max: usize) -> Result<String, String> {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.is_empty() {
         return Err(format!("the {what} is empty"));
@@ -408,7 +541,7 @@ fn clean_line(text: &str, what: &str, max: usize) -> Result<String, String> {
 }
 
 /// Text of several lines (notes, summaries): `\r\n` as `\n`, at most [`MAX_TEXT`] characters.
-fn clean_text(text: &str, what: &str) -> Result<String, String> {
+pub(super) fn clean_text(text: &str, what: &str) -> Result<String, String> {
     let text = text.replace("\r\n", "\n").trim().to_owned();
     if text.is_empty() {
         return Err(format!("the {what} is empty"));
@@ -419,7 +552,7 @@ fn clean_text(text: &str, what: &str) -> Result<String, String> {
     Ok(text)
 }
 
-fn clean_body(text: &str) -> Result<String, String> {
+pub(super) fn clean_body(text: &str) -> Result<String, String> {
     let body = text.trim_start_matches('\u{feff}').replace("\r\n", "\n").trim_end().to_owned();
     if body.len() > MAX_BODY {
         return Err(format!("the body is larger than {} KB: put the details in a note and link it", MAX_BODY / 1024));
@@ -428,7 +561,7 @@ fn clean_body(text: &str) -> Result<String, String> {
 }
 
 /// Labels: lowercase words joined by `-`, at most 40 characters, no duplicates.
-fn clean_labels(labels: &[String]) -> Result<Vec<String>, String> {
+pub(super) fn clean_labels(labels: &[String]) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
     for label in labels {
         let label = label.split_whitespace().collect::<Vec<_>>().join("-").to_lowercase();
@@ -471,12 +604,17 @@ fn clean_link(kind: LinkKind, target: &str) -> Result<(String, String), String> 
     }
 }
 
+/// Why a step is not put in review: nobody would look at it there.
+fn nothing_to_review(id: &str) -> String {
+    format!("{id} is a step without a pending pull request: nobody would look at it in review. Close it with proof: atelier todo done {id} --proof KIND:TARGET, or give its open pull request: atelier todo submit {id} --pr URL")
+}
+
 /// A pull request's key (`github.com/o/r#12`) from its link, for matching.
 pub(super) fn pr_key(text: &str) -> Option<String> {
     crate::prs::PrRef::parse(text).ok().map(|p| p.key())
 }
 
-fn record(todo: &mut Todo, by: &Actor, now: u64, kind: LogKind, text: String) {
+pub(super) fn record(todo: &mut Todo, by: &Actor, now: u64, kind: LogKind, text: String) {
     todo.log.push(LogEntry { ms: now, by: by.clone(), kind, text });
     trim_log(&mut todo.log);
 }
@@ -497,8 +635,14 @@ pub(super) fn trim_log(log: &mut Vec<LogEntry>) {
 }
 
 /// `2026-10-31` of a time.
-pub(super) fn date(ms: u64) -> String {
+pub fn date(ms: u64) -> String {
     crate::paths::format_rfc3339_ms(ms).chars().take(10).collect()
+}
+
+/// In a column of a board, or (`goal`) one of its goals: they have one order
+/// whatever their status.
+fn in_column(todo: &Todo, board: &str, status: Status, goal: bool) -> bool {
+    todo.board == board && if goal { todo.level == Level::Goal } else { todo.level != Level::Goal && todo.status == status }
 }
 
 impl TodoBook {
@@ -512,45 +656,184 @@ impl TodoBook {
     /// [`TodoBook::apply`], and `check` must accept the changed book before
     /// it is kept (the service's size budget); its refusal changes nothing.
     pub fn apply_checked(&mut self, op: TodoOp, actor: &Actor, ctx: &Ctx, check: impl FnOnce(&TodoBook) -> Result<(), String>) -> Result<Applied, String> {
+        let (next, applied) = self.applied(op, actor, ctx, check)?;
+        *self = next;
+        Ok(applied)
+    }
+
+    /// The changed book of [`TodoBook::apply_checked`]: this one stays, so
+    /// others can read it at the same time.
+    pub fn applied(&self, op: TodoOp, actor: &Actor, ctx: &Ctx, check: impl FnOnce(&TodoBook) -> Result<(), String>) -> Result<(TodoBook, Applied), String> {
         let mut next = self.clone();
-        let mut applied = next.run(op, actor, ctx)?;
+        let applied = next.apply_here(op, actor, ctx)?;
+        check(&next)?;
+        Ok((next, applied))
+    }
+
+    /// Applies groups of operations on one copy of the book: a change of many
+    /// todos costs one copy and one `check`, not one for each. Each group is
+    /// all or nothing; a refused one says why and the others stay. When
+    /// `check` refuses the book, nothing changes.
+    pub fn apply_groups(&mut self, groups: Vec<Vec<TodoOp>>, actor: &Actor, ctx: &Ctx, check: impl FnOnce(&TodoBook) -> Result<(), String>) -> Result<Vec<Result<Vec<Applied>, String>>, String> {
+        let (next, results) = self.applied_groups(groups, actor, ctx, check)?;
+        if let Some(next) = next {
+            *self = next;
+        }
+        Ok(results)
+    }
+
+    /// The changed book of [`TodoBook::apply_groups`] (`None`: every group was
+    /// refused); this one stays.
+    #[allow(clippy::type_complexity)]
+    pub fn applied_groups(&self, groups: Vec<Vec<TodoOp>>, actor: &Actor, ctx: &Ctx, check: impl FnOnce(&TodoBook) -> Result<(), String>) -> Result<(Option<TodoBook>, Vec<Result<Vec<Applied>, String>>), String> {
+        let mut next = self.clone();
+        let mut kept: Vec<&Vec<TodoOp>> = Vec::new();
+        let mut results = Vec::new();
+        for group in &groups {
+            let result: Result<Vec<Applied>, String> = group.iter().map(|op| next.apply_here(op.clone(), actor, ctx)).collect();
+            if result.is_ok() {
+                kept.push(group);
+            } else {
+                // Half of it may be in the copy: the kept ones again on a new one.
+                next = self.clone();
+                for op in kept.iter().flat_map(|g| g.iter()) {
+                    next.apply_here(op.clone(), actor, ctx)?;
+                }
+            }
+            results.push(result);
+        }
+        if kept.is_empty() {
+            return Ok((None, results));
+        }
+        check(&next)?;
+        Ok((Some(next), results))
+    }
+
+    /// One operation on this very book (a refusal may leave half of it: only for a copy).
+    fn apply_here(&mut self, op: TodoOp, actor: &Actor, ctx: &Ctx) -> Result<Applied, String> {
+        // Any program can write a command, and say --as-me.
+        let program = actor.is_person() && (ctx.nameless || matches!(ctx.via, Via::Command { .. }));
+        let before: BTreeMap<String, (Todo, bool)> = if program { self.todos.iter().map(|t| (t.id.clone(), (words_of(t), t.status.open()))).collect() } else { BTreeMap::new() };
+        let yes = !program && actor.is_person() && ctx.via == Via::Window;
+        let accepts = matches!(&op, TodoOp::Accept { .. } | TodoOp::DecideMany { accept: true, .. });
+        // An agent can bring the person's words to work they were not said for.
+        let brings = ctx.via != Via::Service && (program || !actor.is_person()) && matches!(&op, TodoOp::Move { board: Some(_), .. } | TodoOp::LinkBoard { unlink: false, .. });
+        let groups: BTreeMap<String, BTreeSet<String>> = if brings { self.todos.iter().map(|t| (t.id.clone(), self.groups_of(&t.board))).collect() } else { BTreeMap::new() };
+        let mut applied = self.run(op, actor, ctx)?;
+        if brings {
+            let brought: BTreeSet<String> = self.todos.iter().filter(|t| (t.created_by.is_person() || t.origin.is_some()) && groups.get(&t.id).is_some_and(|before| !self.groups_of(&t.board).is_subset(before))).map(|t| t.id.clone()).collect();
+            for todo in self.todos.iter_mut().filter(|t| brought.contains(&t.id)) {
+                todo.by_command = true;
+            }
+        }
+        for todo in self.todos.iter_mut().filter(|t| applied.changed.contains(&t.id)) {
+            if program {
+                // How the work goes is no word of the person: its words, and a start, are.
+                todo.by_command |= before.get(&todo.id).is_none_or(|(words, open)| *words != words_of(todo) || (!open && todo.status.open()));
+            } else if yes && accepts {
+                // Only what it accepted is among the changed ones.
+                todo.by_command = false;
+            }
+        }
+        self.touched(&mut applied, ctx.now);
+        Ok(applied)
+    }
+
+    /// The canvas groups whose work is on a board: its own, and those of the board that it is a swimlane of.
+    fn groups_of(&self, board: &str) -> BTreeSet<String> {
+        self.board(board).into_iter().chain(self.root(board)).flat_map(|b| b.canvas_groups.iter().cloned()).collect()
+    }
+
+    /// See [`TodoOp::DecideMany`].
+    fn decide_many(&mut self, ids: &[String], accept: bool, actor: &Actor, ctx: &Ctx, out: &mut Applied) -> Result<(), String> {
+        if !actor.is_person() || ctx.via != Via::Window || ctx.nameless {
+            return Err("one answer for many proposals is the person's: decide this in a window of Atelier".into());
+        }
+        if ids.len() > DECIDE_MANY {
+            return Err(format!("{} proposals are too many for one answer (at most {DECIDE_MANY})", ids.len()));
+        }
+        let (mut done, mut left) = (0, 0);
+        for id in ids {
+            if self.todo(id).is_none_or(|t| t.status != Status::Proposed) {
+                left += 1;
+                continue;
+            }
+            let op = if accept { TodoOp::Accept { id: id.clone(), status: None } } else { TodoOp::Decline { id: id.clone(), reason: None } };
+            self.run_todo(op, actor, ctx, out)?;
+            done += 1;
+        }
+        if done == 0 {
+            return Err("none of these waits for an answer any more".into());
+        }
+        out.message = format!("{} {done} proposal{}.{}", if accept { "Accepted" } else { "Declined" }, if done == 1 { "" } else { "s" }, if left > 0 { format!(" {left} had an answer already.") } else { String::new() });
+        Ok(())
+    }
+
+    /// What each change of the book ends with: the new `rev` of what it changed.
+    pub(super) fn touched(&mut self, applied: &mut Applied, now: u64) {
+        let next = self;
         // Columns whose ranks grew long are spread again.
         let changed: BTreeSet<&str> = applied.changed.iter().map(String::as_str).collect();
-        let columns: BTreeSet<(String, Status)> = next.todos.iter().filter(|t| changed.contains(t.id.as_str())).map(|t| (t.board.clone(), t.status)).collect();
-        for (board, status) in columns {
-            next.tidy_ranks(&board, status, &mut applied);
+        let columns: BTreeSet<(String, Status, bool)> = next.todos.iter().filter(|t| changed.contains(t.id.as_str())).map(|t| (t.board.clone(), t.status, t.level == Level::Goal)).collect();
+        for (board, status, goal) in columns {
+            next.tidy_ranks(&board, status, goal);
         }
-        next.version = VERSION;
         next.rev += 1;
         let mut seen = BTreeSet::new();
         applied.changed.retain(|id| seen.insert(id.clone()));
         let rev = next.rev;
         for todo in next.todos.iter_mut().filter(|t| seen.contains(&t.id)) {
             todo.rev = rev;
-            todo.updated_ms = ctx.now;
+            todo.updated_ms = now;
+            todo.archived_ms = None;
         }
-        check(&next)?;
-        *self = next;
-        Ok(applied)
     }
 
-    /// The todos a merged pull request finishes: in progress or in review with a link to it.
+    /// Applies `ops` in order, all or nothing, and at most once per `key`: a
+    /// key it knows changes nothing and answers no events, so whoever cannot
+    /// tell whether its last try arrived just tries again (the last
+    /// [`MAX_APPLIED`] keys are known). A refusal does not use the key.
+    pub fn apply_once(&mut self, key: &str, ops: Vec<TodoOp>, actor: &Actor, ctx: &Ctx) -> Result<Vec<TodoEvent>, String> {
+        if key.is_empty() {
+            return Err("a change made once needs a key".into());
+        }
+        if self.applied.iter().any(|k| k == key) {
+            return Ok(Vec::new());
+        }
+        let mut events = Vec::new();
+        if !ops.is_empty() {
+            // The whole batch already has a private copy. A refusal drops it,
+            // so individual operations need no further copies of the book.
+            let mut next = self.clone();
+            for op in ops {
+                events.extend(next.apply_here(op, actor, ctx)?.events);
+            }
+            *self = next;
+        }
+        self.applied.push(key.to_owned());
+        let extra = self.applied.len().saturating_sub(MAX_APPLIED);
+        self.applied.drain(..extra);
+        Ok(events)
+    }
+
+    /// The todos a merged pull request finishes: in progress or in review
+    /// with a link to it, or with it as their proof.
     pub fn todos_for_pr(&self, pr: &str) -> Vec<String> {
         let key = pr_key(pr).unwrap_or_else(|| pr.trim().to_lowercase());
         self.todos
             .iter()
             .filter(|t| matches!(t.status, Status::InProgress | Status::InReview))
-            .filter(|t| t.prs().any(|l| pr_key(&l.target).unwrap_or_else(|| l.target.to_lowercase()) == key))
+            .filter(|t| t.prs().map(|l| &l.target).chain(t.proof.iter().filter(|p| p.kind == "pr").map(|p| &p.target)).any(|l| pr_key(l).unwrap_or_else(|| l.to_lowercase()) == key))
             .map(|t| t.id.clone())
             .collect()
     }
 
-    fn index(&self, id: &str) -> Result<usize, String> {
+    pub(super) fn index(&self, id: &str) -> Result<usize, String> {
         let found = self.todo(id).map(|t| t.id.clone()).ok_or_else(|| format!("no todo {} on this canvas", id.trim()))?;
         Ok(self.todos.iter().position(|t| t.id == found).unwrap_or_default())
     }
 
-    fn todo_id(&self, id: &str) -> Result<String, String> {
+    pub(super) fn todo_id(&self, id: &str) -> Result<String, String> {
         self.index(id).map(|i| self.todos[i].id.clone())
     }
 
@@ -570,15 +853,18 @@ impl TodoBook {
         self.root(board).map(|b| b.policy).unwrap_or_default()
     }
 
-    /// The rank after the last todo of a column (`except`: the one moving).
-    fn end_rank(&self, board: &str, status: Status, except: &str) -> String {
-        let last = self.todos.iter().filter(|t| t.board == board && t.status == status && t.id != except).map(|t| t.rank.as_str()).filter(|r| valid_rank(r)).max();
+    /// The rank after the last todo of a column, or of a board's goals
+    /// (`except`: the one moving).
+    pub(super) fn end_rank(&self, board: &str, status: Status, goal: bool, except: &str) -> String {
+        let last = self.todos.iter().filter(|t| in_column(t, board, status, goal) && t.id != except).map(|t| t.rank.as_str()).filter(|r| valid_rank(r)).max();
         rank_between(last, None)
     }
 
-    /// Spreads a column's ranks evenly again once one grew long.
-    fn tidy_ranks(&mut self, board: &str, status: Status, out: &mut Applied) {
-        let mut column: Vec<&Todo> = self.todos.iter().filter(|t| t.board == board && t.status == status).collect();
+    /// Spreads a column's ranks evenly again once one grew long; the archived
+    /// ones too: new todos come after them. That is no change of the todos:
+    /// their time and their place in the archive stay.
+    fn tidy_ranks(&mut self, board: &str, status: Status, goal: bool) {
+        let mut column: Vec<&Todo> = self.todos.iter().filter(|t| in_column(t, board, status, goal)).collect();
         if !column.iter().any(|t| t.rank.len() > 24 || !valid_rank(&t.rank)) {
             return;
         }
@@ -590,20 +876,22 @@ impl TodoBook {
                 todo.rank = rank.clone();
             }
         }
-        out.changed.extend(ids.iter().cloned());
     }
 
     /// Moves todo `i` to `to` at the end of its column; the done time,
     /// resolution and claim follow. Answers the old status.
-    fn set_status(&mut self, i: usize, to: Status, resolution: Option<Resolution>, by: &Actor, now: u64) -> Status {
+    pub(super) fn set_status(&mut self, i: usize, to: Status, resolution: Option<Resolution>, by: &Actor, now: u64) -> Status {
         let from = self.todos[i].status;
         if from == to {
             return from;
         }
-        let rank = self.end_rank(&self.todos[i].board, to, &self.todos[i].id);
+        // A goal keeps its place: the person ordered them, whatever their status.
+        if self.todos[i].level != Level::Goal {
+            self.todos[i].rank = self.end_rank(&self.todos[i].board, to, false, &self.todos[i].id);
+        }
         let todo = &mut self.todos[i];
         todo.status = to;
-        todo.rank = rank;
+        todo.later_ms = None;
         if to.closed() {
             todo.resolution = Some(resolution.unwrap_or(if to == Status::Done { Resolution::Done } else { Resolution::WontDo }));
             todo.done_ms = Some(now);
@@ -616,11 +904,11 @@ impl TodoBook {
         from
     }
 
-    fn event(&self, kind: &str, i: usize, by: &Actor, extra: serde_json::Value) -> TodoEvent {
+    pub(super) fn event(&self, kind: &str, i: usize, by: &Actor, extra: serde_json::Value) -> TodoEvent {
         let todo = &self.todos[i];
         let mut data = serde_json::json!({
             "id": todo.id,
-            "title": todo.title,
+            "title": todo.title_for_agents(),
             "type": todo.kind.word(),
             "priority": todo.priority.word(),
             "status": todo.status.word(),
@@ -632,11 +920,17 @@ impl TodoBook {
         if let (Some(data), serde_json::Value::Object(extra)) = (data.as_object_mut(), extra) {
             data.extend(extra);
         }
+        if self.outside_of(todo).is_some() {
+            data["outside"] = super::outside::OUTSIDE.into();
+            if let Some(why) = data["why"].as_str().map(|w| todo.text_for_agents(w)) {
+                data["why"] = why.into();
+            }
+        }
         TodoEvent { kind: kind.into(), board: todo.board.clone(), data }
     }
 
     /// `todo.done` for done, else `todo.status`, with `from` and `to`.
-    fn status_event(&self, i: usize, from: Status, by: &Actor) -> TodoEvent {
+    pub(super) fn status_event(&self, i: usize, from: Status, by: &Actor) -> TodoEvent {
         let to = self.todos[i].status;
         let kind = if to == Status::Done { "todo.done" } else { "todo.status" };
         self.event(kind, i, by, serde_json::json!({ "from": from.word(), "to": to.word() }))
@@ -650,26 +944,9 @@ impl TodoBook {
         (count > limit as usize).then(|| format!("{} has {count} todos in progress, over its WIP limit of {limit}", root.name))
     }
 
-    /// Agents move todos between backlog, todo, in progress and in review;
-    /// closing and reopening only where the board lets them, never a
-    /// proposal, and never the status of a todo another live session claimed.
-    fn agent_may_move(&self, i: usize, to: Status, actor: &Actor, ctx: &Ctx) -> Result<(), String> {
-        let todo = &self.todos[i];
-        if todo.status == Status::Proposed {
-            return Err(format!("{} is a proposal: the user accepts or declines it", todo.id));
-        }
-        if (to.closed() || todo.status.closed()) && !self.policy(&todo.board).agents_may_close {
-            return Err(format!(
-                "closing and reopening todos is the user's (or a merged pull request's): when {id} is finished, run atelier todo submit {id} --pr URL",
-                id = todo.id
-            ));
-        }
-        self.not_held_by_another(i, actor, ctx)
-    }
-
     /// Refuses an agent's change of a todo another live session claimed
     /// (people and bots may; a claim of a session that is gone is stale).
-    fn not_held_by_another(&self, i: usize, actor: &Actor, ctx: &Ctx) -> Result<(), String> {
+    pub(super) fn not_held_by_another(&self, i: usize, actor: &Actor, ctx: &Ctx) -> Result<(), String> {
         let todo = &self.todos[i];
         match todo.claimed_by.as_ref().filter(|c| actor.is_agent() && !c.by.same(actor)) {
             Some(claim) if claim.by.session.as_deref().is_none_or(|s| ctx.live.as_ref().is_none_or(|live| live.contains(s))) => {
@@ -680,7 +957,7 @@ impl TodoBook {
     }
 
     /// `id` waits for `target`, directly or through other todos.
-    fn waits_for(&self, id: &str, target: &str) -> bool {
+    pub(super) fn waits_for(&self, id: &str, target: &str) -> bool {
         let (mut stack, mut seen) = (vec![id.to_owned()], BTreeSet::new());
         while let Some(current) = stack.pop() {
             if same_id(&current, target) {
@@ -696,7 +973,7 @@ impl TodoBook {
     }
 
     /// `id` is `ancestor` or one of its descendants (parents).
-    fn descends_from(&self, id: &str, ancestor: &str) -> bool {
+    pub(super) fn descends_from(&self, id: &str, ancestor: &str) -> bool {
         let (mut current, mut seen) = (Some(id.to_owned()), BTreeSet::new());
         while let Some(at) = current {
             if same_id(&at, ancestor) {
@@ -752,8 +1029,8 @@ impl TodoBook {
                         if self.board(&id).is_some_and(|b| b.parent.is_some()) {
                             return Err(format!("{text:?} is a sub-board: sub-boards are swimlanes of a top-level board"));
                         }
-                        // Agents add swimlanes only to boards of their own group.
-                        if actor.is_agent() && !ctx.group.as_ref().is_some_and(|g| self.board(&id).is_some_and(|b| b.canvas_groups.contains(g))) {
+                        // Everybody but people adds swimlanes only to boards of their own group.
+                        if !actor.is_person() && !ctx.group.as_ref().is_some_and(|g| self.board(&id).is_some_and(|b| b.canvas_groups.contains(g))) {
                             return Err(format!("{text:?} is not linked to your canvas group: ask the user to add the swimlane"));
                         }
                         Some(id)
@@ -784,7 +1061,7 @@ impl TodoBook {
                     (None, None) => self.suggest_prefix(&name),
                 };
                 // An agent's board belongs to its own group.
-                let groups = if actor.is_agent() { ctx.group.iter().cloned().collect() } else { self.check_groups(ctx, &groups)? };
+                let groups = if !actor.is_person() { ctx.group.iter().cloned().collect() } else { self.check_groups(ctx, &groups)? };
                 let sub = parent.is_some();
                 let right = self.boards.iter().filter(|b| b.parent.is_none()).map(|b| b.x.saturating_add(b.w).saturating_add(4)).max().unwrap_or(0);
                 let id = self.new_board_id(&name, parent.as_deref());
@@ -876,7 +1153,7 @@ impl TodoBook {
                 if group.is_empty() || (!stale && !ctx.groups.is_empty() && !ctx.groups.contains_key(&group)) {
                     return Err(format!("no canvas group {group:?} on this canvas"));
                 }
-                if actor.is_agent() && (unlink || ctx.group.as_deref() != Some(group.as_str())) {
+                if !actor.is_person() && (unlink || ctx.group.as_deref() != Some(group.as_str())) {
                     return Err("agents link boards to their own canvas group only (and never unlink them): ask the user".into());
                 }
                 let name = ctx.groups.get(&group).cloned().unwrap_or_else(|| group.clone());
@@ -901,6 +1178,9 @@ impl TodoBook {
                 let id = self.board_id(&board)?;
                 let lanes = self.lane_ids(&id);
                 let name = self.board(&id).map(|b| b.name.clone()).unwrap_or_default();
+                for todo in self.todos.iter().filter(|t| lanes.contains(&t.board)) {
+                    may(todo, actor, ctx, Ask::Delete)?;
+                }
                 let gone: Vec<String> = self.todos.iter().filter(|t| lanes.contains(&t.board)).map(|t| t.id.clone()).collect();
                 if !gone.is_empty() && !with_todos {
                     return Err(format!("{name:?} has {} todo(s): move or delete them first (or delete the board with its todos)", gone.len()));
@@ -911,8 +1191,19 @@ impl TodoBook {
                 out.changed.extend(lanes);
             }
             TodoOp::Add(new) => self.add(*new, actor, ctx, &mut out)?,
-            TodoOp::Update(update) => self.update(*update, actor, now, &mut out)?,
+            TodoOp::Update(update) => self.update(*update, actor, ctx, &mut out)?,
             TodoOp::Move { id, status, board, after, before, rank } => self.move_todo(MoveTo { id, status, board, after, before, rank }, actor, ctx, &mut out)?,
+            TodoOp::DecideMany { ids, accept } => self.decide_many(&ids, accept, actor, ctx, &mut out)?,
+            op @ (TodoOp::Verdict { .. }
+            | TodoOp::SetLevel { .. }
+            | TodoOp::KeepSteps { .. }
+            | TodoOp::Candidates { .. }
+            | TodoOp::Merge { .. }
+            | TodoOp::NotNow { .. }
+            | TodoOp::AddProof { .. }
+            | TodoOp::SetDone { .. }
+            | TodoOp::SourceChanged { .. }
+            | TodoOp::GoodMany { .. }) => return people::run(self, op, actor, ctx),
             other => self.run_todo(other, actor, ctx, &mut out)?,
         }
         Ok(out)
@@ -945,19 +1236,51 @@ impl TodoBook {
         } else {
             self.board_id(&new.board)?
         };
+        let parent = new.parent.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(|p| self.todo_id(p)).transpose()?;
+        let parent_level = parent.as_deref().and_then(|p| self.todo(p)).map(|p| p.level);
+        let level = new.level.unwrap_or_else(|| default_level(actor, ctx.via, parent_level));
+        if level == Level::Unknown {
+            return Err("a todo is a goal, a request or a step".into());
+        }
+        if !new.done_when.is_empty() && level != Level::Goal {
+            return Err(format!("only a goal has lines of \"done when\", not a {}", level.word()));
+        }
+        if let Some(parent) = parent.as_deref() {
+            self.check_parent("", level, parent)?;
+            if let Some(closed) = self.todo(parent).filter(|p| p.status.closed()) {
+                return Err(format!("{} is {}: a new {} needs an open parent", closed.id, closed.status.label().to_lowercase(), level.word()));
+            }
+        }
+        let entry = rules::entry(&new, level, parent.as_deref().and_then(|p| self.todo(p)), actor, ctx)?;
+        let requested_by = new.requested_by.as_ref().map(|asked| rules::clean_asked(asked, ctx)).transpose()?;
+        let stage = new.stage.as_deref().filter(|s| !s.trim().is_empty()).map(|stage| rules::clean_stage(self, &board, level, new.kind.word(), stage, ctx)).transpose()?;
+        let line = |text: &Option<String>, what: &str, max: usize| text.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(|t| clean_line(t, what, max)).transpose();
+        let (round, try_it) = (line(&new.round, "round", 120)?, line(&new.try_it, "\"try it\" line", 500)?);
+        if new.lane == Some(Lane::Unknown) {
+            return Err("a lane is do, show or ask".into());
+        }
+        let done_when = rules::clean_done(&new.done_when, &[])?;
         let policy = self.policy(&board);
         let why = new.why.as_deref().map(|w| clean_text(w, "reason")).transpose()?;
+        // Not asked for as a proposal: the answer says why it is one.
+        let mut because = String::new();
         let (status, proposal) = if new.propose || new.status == Some(Status::Proposed) {
-            if actor.is_agent() && why.is_none() {
+            if !actor.is_person() && why.is_none() && requested_by.is_none() {
                 return Err("a proposal needs a reason: say why it is worth doing (--why)".into());
             }
             (Status::Proposed, Some(Proposal { why: why.unwrap_or_default(), ms: now }))
-        } else if actor.is_agent() && policy.agent_adds == AddPolicy::Proposed {
+        } else if let Entry::Proposal(reason) = entry {
+            because = format!(" It is a proposal because {reason}.");
+            if level == Level::Step && parent.is_none() {
+                because.push_str(" To add a step to work on now, give its goal, request or step: --parent ID.");
+            }
+            (Status::Proposed, Some(Proposal { why: why.unwrap_or(reason), ms: now }))
+        } else if !actor.is_person() && policy.agent_adds == AddPolicy::Proposed {
             let why = why.unwrap_or_else(|| "added by an agent (this board makes agents' todos proposals)".into());
             (Status::Proposed, Some(Proposal { why, ms: now }))
         } else {
             let status = new.status.unwrap_or(Status::Backlog);
-            if actor.is_agent() && !matches!(status, Status::Backlog | Status::Todo) {
+            if !actor.is_person() && !matches!(status, Status::Backlog | Status::Todo) {
                 return Err(format!("agents add todos to backlog or todo, not {} (the default is backlog)", status.word()));
             }
             if status.closed() {
@@ -965,7 +1288,6 @@ impl TodoBook {
             }
             (status, None)
         };
-        let parent = new.parent.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(|p| self.todo_id(p)).transpose()?;
         let mut relations = Vec::new();
         if let Some(from) = new.discovered_from.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
             relations.push(Relation { kind: RelKind::DiscoveredFrom, id: self.todo_id(from)? });
@@ -985,9 +1307,17 @@ impl TodoBook {
             priority: new.priority.unwrap_or_default(),
             blocked,
             blocker: new.blocker,
-            rank: self.end_rank(&board, status, ""),
+            rank: self.end_rank(&board, status, level == Level::Goal, ""),
             board: board.clone(),
             parent,
+            level,
+            requested_by,
+            done_when,
+            round,
+            lane: new.lane,
+            try_it,
+            stage,
+            origin: new.origin,
             body: clean_body(&new.body)?,
             labels: clean_labels(&new.labels)?,
             checklist,
@@ -1005,10 +1335,14 @@ impl TodoBook {
         if status == Status::Proposed {
             let why = self.todos[i].proposal.as_ref().map(|p| p.why.clone()).unwrap_or_default();
             out.events.push(self.event("todo.proposed", i, actor, serde_json::json!({ "why": why })));
-            out.message = format!("Proposed {id} “{}” on {board_name:?}: the user accepts or declines it.", self.todos[i].title);
+            out.message = format!("Proposed {id} {} on {board_name:?}: the user accepts or declines it.{because}", self.todos[i].said());
         } else {
+            if let (false, Some(asked)) = (actor.is_person(), &self.todos[i].requested_by) {
+                let text = format!("recorded for {}: {}", asked.person, asked.link);
+                record(&mut self.todos[i], actor, now, LogKind::History, text);
+            }
             out.events.push(self.event("todo.created", i, actor, serde_json::json!({})));
-            out.message = format!("Created {id} “{}” on {board_name:?} ({}).", self.todos[i].title, status.label());
+            out.message = format!("Created {id} {} on {board_name:?} ({}).", self.todos[i].said(), status.label());
         }
         if status == Status::InProgress {
             out.warnings.extend(self.wip_warning(&board));
@@ -1018,6 +1352,31 @@ impl TodoBook {
         Ok(())
     }
 }
+/// What a worker takes as said by whoever wrote the todo.
+fn words_of(todo: &Todo) -> Todo {
+    Todo {
+        title: todo.title.clone(),
+        body: todo.body.clone(),
+        done_when: todo.done_when.iter().map(|line| DoneLine { text: line.text.clone(), ..Default::default() }).collect(),
+        checklist: todo.checklist.iter().map(|item| CheckItem { text: item.text.clone(), done: false }).collect(),
+        level: todo.level,
+        parent: todo.parent.clone(),
+        requested_by: todo.requested_by.clone(),
+        verdict: todo.verdict.clone(),
+        lane: todo.lane,
+        stage: todo.stage.clone(),
+        round: todo.round.clone(),
+        live: todo.live,
+        ..Default::default()
+    }
+}
+
+/// Words that `actor` writes are not the person's. The factory itself only
+/// moves its own steps.
+fn rewords(actor: &Actor) -> bool {
+    !actor.is_person() && *actor != Actor::bot(crate::works::keeper::KEEPER)
+}
+
 /// Where `TodoOp::Move` takes a todo.
 struct MoveTo {
     id: String,
@@ -1029,9 +1388,18 @@ struct MoveTo {
 }
 
 impl TodoBook {
-    fn update(&mut self, u: TodoUpdate, actor: &Actor, now: u64, out: &mut Applied) -> Result<(), String> {
+    fn update(&mut self, u: TodoUpdate, actor: &Actor, ctx: &Ctx, out: &mut Applied) -> Result<(), String> {
+        let now = ctx.now;
         let i = self.index(&u.id)?;
         let id = self.todos[i].id.clone();
+        // How the work goes is for whoever does it; everything else is the todo's words.
+        let work = TodoUpdate { id: u.id.clone(), blocked: u.blocked.clone(), blocker: u.blocker, note: u.note.clone(), try_it: u.try_it.clone(), ..Default::default() };
+        if u != work {
+            may(&self.todos[i], actor, ctx, Ask::Edit)?;
+        }
+        if let Some(lane) = u.lane {
+            rules::may_set_lane(&self.todos[i], lane, actor, ctx)?;
+        }
         // Everything is checked before anything changes.
         let title = u.title.as_deref().map(clean_title).transpose()?;
         let none = |text: &str| text.is_empty() || text.eq_ignore_ascii_case("none");
@@ -1039,16 +1407,34 @@ impl TodoBook {
         let body = u.body.as_deref().map(clean_body).transpose()?;
         let parent = match u.parent.as_deref().map(str::trim) {
             None => None,
-            Some(p) if none(p) => Some(None),
+            Some(p) if none(p) => {
+                if !actor.is_person() && self.todos[i].parent.is_some() && self.todos[i].status != Status::Proposed {
+                    return Err(format!("{id} needs a parent: give it another one"));
+                }
+                Some(None)
+            }
             Some(p) => {
                 let parent = self.todo_id(p)?;
                 if self.descends_from(&parent, &id) {
                     return Err(format!("{parent} cannot be the parent of {id}: it is {id} or one of its children"));
                 }
+                self.check_parent(&id, self.todos[i].level, &parent)?;
                 Some(Some(parent))
             }
         };
         let note = u.note.as_deref().map(str::trim).map(|n| if none(n) { Ok(None) } else { clean_line(n, "note path", 1_000).map(Some) }).transpose()?;
+        let line = |text: &Option<String>, what: &str, max: usize| text.as_deref().map(str::trim).map(|t| if none(t) { Ok(None) } else { clean_line(t, what, max).map(Some) }).transpose();
+        let (round, try_it) = (line(&u.round, "round", 120)?, line(&u.try_it, "\"try it\" line", 500)?);
+        let stage = match u.stage.as_deref().map(str::trim) {
+            None => None,
+            Some(s) if none(s) => Some(None),
+            Some(s) => Some(Some(rules::clean_stage(self, &self.todos[i].board, self.todos[i].level, u.kind.unwrap_or(self.todos[i].kind).word(), s, ctx)?)),
+        };
+        let done_when = match &u.done_when {
+            Some(_) if self.todos[i].level != Level::Goal => return Err(format!("{id} is a {}: only a goal has lines of \"done when\"", self.todos[i].level.word())),
+            Some(lines) => Some(rules::clean_done(lines, &self.todos[i].done_when)?),
+            None => None,
+        };
         let mut labels = match &u.labels {
             Some(list) => clean_labels(list)?,
             None => self.todos[i].labels.clone(),
@@ -1095,10 +1481,31 @@ impl TodoBook {
             todo.note = note;
             what.push("note");
         }
+        if let Some(done_when) = done_when.filter(|d| *d != todo.done_when) {
+            todo.done_when = done_when;
+            what.push("done when");
+        }
+        if let Some(round) = round.filter(|r| *r != todo.round) {
+            todo.round = round;
+            what.push("round");
+        }
+        if let Some(lane) = u.lane.filter(|l| Some(*l) != todo.lane) {
+            todo.lane = Some(lane);
+            what.push("lane");
+        }
+        if let Some(try_it) = try_it.filter(|t| *t != todo.try_it) {
+            todo.try_it = try_it;
+            what.push("try it");
+        }
+        if let Some(stage) = stage.filter(|s| *s != todo.stage) {
+            todo.stage = stage;
+            what.push("stage");
+        }
         if what.is_empty() {
             out.message = format!("Nothing changed on {id}.");
             return Ok(());
         }
+        todo.reworded |= rewords(actor) && ["title", "body", "parent", "done when", "stage"].iter().any(|word| what.contains(word));
         record(todo, actor, now, LogKind::History, format!("changed {}", what.join(", ")));
         out.message = format!("Updated {id}: {}.", what.join(", "));
         out.changed.push(id);
@@ -1114,9 +1521,17 @@ impl TodoBook {
         if status == Status::Proposed && from != Status::Proposed {
             return Err(format!("only agents' new ideas are proposals: move {id} to backlog instead"));
         }
-        if actor.is_agent() && status != from {
-            self.agent_may_move(i, status, actor, ctx)?;
+        if status != from {
+            may(&self.todos[i], actor, ctx, Ask::Move(status))?;
+            self.not_held_by_another(i, actor, ctx)?;
+            if status == Status::InReview && !actor.is_person() && !self.judged(&self.todos[i]) && self.todos[i].pending_prs().is_empty() {
+                return Err(nothing_to_review(&id));
+            }
         }
+        if to.board.is_some() || to.after.is_some() || to.before.is_some() || to.rank.is_some() {
+            may(&self.todos[i], actor, ctx, Ask::Edit)?;
+        }
+        let goal = self.todos[i].level == Level::Goal;
         let board = match to.board.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
             Some(text) => self.board_id(text)?,
             None => self.todos[i].board.clone(),
@@ -1134,15 +1549,19 @@ impl TodoBook {
             record(todo, actor, now, LogKind::History, format!("moved to the board {board_name:?}"));
         }
         if status != from {
+            if status == Status::Done {
+                self.see_merged(i, actor, ctx)?;
+            }
             // A proposal dropped on Canceled is declined.
             let resolution = (from == Status::Proposed && status == Status::Canceled).then_some(Resolution::Declined);
             self.set_status(i, status, resolution, actor, now);
-        } else if moved_board {
-            self.todos[i].rank = self.end_rank(&board, status, &id);
+        }
+        if moved_board && (goal || status == from) {
+            self.todos[i].rank = self.end_rank(&board, status, goal, &id);
         }
         if to.rank.is_some() || after.is_some() || before.is_some() {
             let rank_of = |other: &Option<String>| other.as_deref().and_then(|o| self.todo(o)).map(|t| t.rank.clone()).filter(|r| valid_rank(r));
-            let mut column: Vec<&Todo> = self.todos.iter().filter(|t| t.board == board && t.status == status && t.id != id).collect();
+            let mut column: Vec<&Todo> = self.todos.iter().filter(|t| in_column(t, &board, status, goal) && t.id != id).collect();
             column.sort_by(super::by_rank);
             let ranks: Vec<&str> = column.iter().map(|t| t.rank.as_str()).collect();
             let rank = match (to.rank.filter(|r| valid_rank(r)), rank_of(&after), rank_of(&before)) {
@@ -1150,11 +1569,11 @@ impl TodoBook {
                 (None, Some(a), Some(b)) => rank_between(Some(a.as_str()), Some(b.as_str())),
                 (None, Some(a), None) => rank_between(Some(a.as_str()), ranks.iter().copied().find(|r| *r > a.as_str())),
                 (None, None, Some(b)) => rank_between(ranks.iter().copied().rev().find(|r| *r < b.as_str()), Some(b.as_str())),
-                (None, None, None) => self.end_rank(&board, status, &id),
+                (None, None, None) => self.end_rank(&board, status, goal, &id),
             };
             self.todos[i].rank = rank;
         }
-        self.tidy_ranks(&board, status, out);
+        self.tidy_ranks(&board, status, goal);
         if status != from {
             if from == Status::Proposed && status.open() {
                 out.events.push(self.event("todo.accepted", i, actor, serde_json::json!({ "from": from.word(), "to": status.word() })));
@@ -1163,6 +1582,9 @@ impl TodoBook {
             }
             if status == Status::InProgress {
                 out.warnings.extend(self.wip_warning(&board));
+            }
+            if status == Status::Done && self.todos[i].level.peoples() && actor.is_person() {
+                self.keep_verdict(i, VerdictKind::Good, None, actor, now, out);
             }
         }
         let column = self.root(&board).map(|b| b.status_name(status)).unwrap_or_else(|| status.label().to_owned());
@@ -1185,19 +1607,27 @@ impl TodoBook {
             TodoOp::Import { board, prefix, text } => return self.import(board, prefix.as_deref(), text, actor, ctx, out),
             other => other.todo_id().map(str::to_owned).ok_or_else(|| format!("{} is not a todo operation", other.word()))?,
         };
+        // It left the book: it comes back with everything that left with it.
+        let mut back = Vec::new();
+        if matches!(op, TodoOp::Reopen { .. }) && self.todo(&id).is_none() && ctx.facts.closed.iter().any(|t| super::same_id(&t.id, &id)) {
+            rules::only_owner(actor, ctx, "open a todo of the archive again")?;
+            back = self.bring_back(&ctx.facts.closed)?;
+        }
         let i = self.index(&id)?;
         let id = self.todos[i].id.clone();
-        let title = self.todos[i].title.clone();
+        let title = self.todos[i].said();
         let board = self.todos[i].board.clone();
-        let policy = self.policy(&board);
         let status = self.todos[i].status;
-        let optional = |text: Option<&str>, what: &str| text.map(str::trim).filter(|t| !t.is_empty()).map(|t| clean_text(t, what)).transpose();
+        let optional = rules::optional;
         match op {
             TodoOp::Accept { status: to, .. } => {
-                only_people(actor, "accept proposals")?;
-                if status != Status::Proposed {
+                may(&self.todos[i], actor, ctx, Ask::Decide)?;
+                // A command wrote it: this makes it the person's own.
+                let of_command = self.todos[i].by_command && status.open() && ctx.via == Via::Window && !ctx.nameless;
+                if status != Status::Proposed && !of_command {
                     return Err(format!("{id} is not a proposal (it is {})", status.label().to_lowercase()));
                 }
+                let to = if of_command { Some(to.unwrap_or(status)) } else { to };
                 let to = to.unwrap_or(Status::Backlog);
                 if !to.open() {
                     return Err("an accepted todo goes to backlog, todo, in progress or in review".into());
@@ -1207,10 +1637,10 @@ impl TodoBook {
                     out.warnings.extend(self.wip_warning(&board));
                 }
                 out.events.push(self.event("todo.accepted", i, actor, json!({ "from": status.word(), "to": to.word() })));
-                out.message = format!("Accepted {id} “{title}” ({}).", to.label());
+                out.message = format!("Accepted {id} {title} ({}).", to.label());
             }
             TodoOp::Decline { reason, .. } => {
-                only_people(actor, "decline proposals")?;
+                may(&self.todos[i], actor, ctx, Ask::Decide)?;
                 if status != Status::Proposed {
                     return Err(format!("{id} is not a proposal (cancel it instead)"));
                 }
@@ -1222,7 +1652,7 @@ impl TodoBook {
                 let mut event = self.status_event(i, status, actor);
                 event.data["resolution"] = "declined".into();
                 out.events.push(event);
-                out.message = format!("Declined {id} “{title}”.");
+                out.message = format!("Declined {id} {title}.");
             }
             TodoOp::Claim { force, session, .. } => {
                 if status == Status::Proposed {
@@ -1268,9 +1698,9 @@ impl TodoBook {
                 }
                 out.events.push(self.event("todo.claimed", i, actor, extra));
                 out.message = if mine {
-                    format!("Claimed {id} “{title}”: it is yours and {}. Note progress with todo note / todo check; when it is finished: todo submit {id} --pr URL.", to.label().to_lowercase())
+                    format!("Claimed {id} {title}: it is yours and {}. Note progress with todo note / todo check; when it is finished: todo submit {id} --pr URL.", to.label().to_lowercase())
                 } else {
-                    format!("Claimed {id} “{title}” for {}: it is {} (that session works on it; tell it so if it does not know yet).", claimant.label(), to.label().to_lowercase())
+                    format!("Claimed {id} {title} for {}: it is {} (that session works on it; tell it so if it does not know yet).", claimant.label(), to.label().to_lowercase())
                 };
             }
             TodoOp::Release { .. } => {
@@ -1311,10 +1741,12 @@ impl TodoBook {
                     return Err(format!("a checklist has at most {MAX_CHECKLIST} items"));
                 }
                 self.todos[i].checklist.push(CheckItem { text: text.clone(), done: false });
+                self.todos[i].reworded |= rewords(actor);
                 record(&mut self.todos[i], actor, now, LogKind::History, format!("added checklist item “{text}”"));
                 out.message = format!("Added checklist item {} to {id}.", self.todos[i].checklist.len());
             }
             TodoOp::EditCheck { index, text, .. } => {
+                may(&self.todos[i], actor, ctx, Ask::Edit)?;
                 let text = clean_line(&text, "checklist item", MAX_TEXT)?;
                 let count = self.todos[i].checklist.len();
                 let item = self.todos[i].checklist.get_mut(index).ok_or_else(|| format!("{id} has {count} checklist item(s): pick 1 to {count}"))?;
@@ -1323,11 +1755,13 @@ impl TodoBook {
                     return Ok(());
                 }
                 let old = std::mem::replace(&mut item.text, text.clone());
+                self.todos[i].reworded |= rewords(actor);
                 record(&mut self.todos[i], actor, now, LogKind::History, format!("reworded checklist item “{old}” as “{text}”"));
                 out.message = format!("Changed checklist item {} of {id}.", index + 1);
             }
             TodoOp::RemoveCheck { index, .. } => {
                 only_people(actor, "remove checklist items")?;
+                may(&self.todos[i], actor, ctx, Ask::Edit)?;
                 let count = self.todos[i].checklist.len();
                 if index >= count {
                     return Err(format!("{id} has {count} checklist item(s): pick 1 to {count}"));
@@ -1401,21 +1835,32 @@ impl TodoBook {
                 record(todo, actor, now, LogKind::History, format!("no longer related to {other}"));
                 out.message = format!("{id} is no longer related to {other}.");
             }
-            TodoOp::Submit { pr, summary, .. } => {
+            TodoOp::Submit { pr, summary, proof, .. } => {
                 if status == Status::Proposed {
                     return Err(format!("{id} is a proposal: the user accepts it first"));
                 }
                 if status.closed() {
                     return Err(format!("{id} is {}: it needs reopening first", status.label().to_lowercase()));
                 }
-                if actor.is_agent()
+                if !actor.is_person()
+                    && ctx.via != Via::Service
                     && let Some(claim) = self.todos[i].claimed_by.as_ref().filter(|c| !c.by.same(actor))
                     && claim.by.session.as_deref().is_none_or(|s| ctx.live.as_ref().is_none_or(|live| live.contains(s)))
                 {
                     return Err(format!("{id} is claimed by {}: only that session (or the user) submits it", claim.by.label()));
                 }
                 let pr = pr.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(|p| clean_link(LinkKind::Pr, p)).transpose()?;
+                let judged = self.judged(&self.todos[i]);
+                if !judged {
+                    let seen = |url: &str| self.todos[i].pull_requests().iter().any(|(known, checked)| *checked && Some(known.key()) == pr_key(url));
+                    let given = pr.as_ref().is_some_and(|(url, _)| !seen(url));
+                    if !given && self.todos[i].pending_prs().is_empty() {
+                        return Err(nothing_to_review(&id));
+                    }
+                }
                 let summary = optional(summary.as_deref(), "summary")?;
+                let (proofs, _) = rules::check_all(proof, actor, ctx)?;
+                self.keep_proofs(i, proofs, actor, now)?;
                 let todo = &mut self.todos[i];
                 if let Some((url, short)) = &pr
                     && !todo.links.iter().any(|l| l.kind == LinkKind::Pr && l.target == *url)
@@ -1425,44 +1870,68 @@ impl TodoBook {
                     }
                     todo.links.push(Link { kind: LinkKind::Pr, target: url.clone(), title: short.clone() });
                 }
+                if pr.is_some() && todo.closed_pr() {
+                    todo.blocked = None;
+                }
                 if let Some(summary) = summary {
                     record(todo, actor, now, LogKind::Note, format!("submitted: {summary}"));
                 }
                 self.set_status(i, Status::InReview, None, actor, now);
                 let url = pr.as_ref().map(|(url, _)| url.clone()).unwrap_or_default();
                 out.events.push(self.event("todo.submitted", i, actor, json!({ "from": status.word(), "to": "in_review", "pr": url })));
-                out.message = format!("{id} is in review{}: the user marks it done (or its merged pull request does).", pr.map(|(_, short)| format!(" with {short}")).unwrap_or_default());
+                out.message = format!("{id} is in review{}: {}.", pr.map(|(_, short)| format!(" with {short}")).unwrap_or_default(), if judged { "the user judges it" } else { "it closes when its pull request is merged" });
             }
-            TodoOp::Done { note, .. } => {
-                if actor.is_agent() && !policy.agents_may_close {
-                    return Err(format!("marking todos done is the user's (or a merged pull request's): when {id} is finished, run atelier todo submit {id} --pr URL"));
-                }
-                if actor.is_agent() && status == Status::Proposed {
-                    return Err(format!("{id} is a proposal: the user accepts or declines it"));
-                }
+            TodoOp::Done { note, proof, .. } => {
+                may(&self.todos[i], actor, ctx, Ask::Close)?;
                 if status == Status::Done {
                     out.message = format!("{id} is done already.");
                     return Ok(());
                 }
-                self.not_held_by_another(i, actor, ctx)?;
-                let note = optional(note.as_deref(), "note")?;
-                if let Some(note) = note {
-                    record(&mut self.todos[i], actor, now, LogKind::Note, note);
+                let person = actor.is_person();
+                if !person && status == Status::Canceled {
+                    return Err(format!("{id} is canceled: only the user reopens it"));
                 }
-                self.set_status(i, Status::Done, Some(Resolution::Done), actor, now);
-                out.events.push(self.status_event(i, status, actor));
-                out.message = format!("Done: {id} “{title}”.");
+                self.not_held_by_another(i, actor, ctx)?;
+                if !person && proof.is_empty() {
+                    return Err(format!("{id} closes with proof: atelier todo done {id} --proof KIND:TARGET (pr, test, report, file, link)"));
+                }
+                let (proofs, waits) = rules::check_all(proof, actor, ctx)?;
+                self.keep_proofs(i, proofs, actor, now)?;
+                self.see_merged(i, actor, ctx)?;
+                let note = optional(note.as_deref(), "note")?;
+                if let Some(note) = &note {
+                    record(&mut self.todos[i], actor, now, LogKind::Note, note.clone());
+                }
+                let shown = self.todos[i].lane == Some(Lane::Show);
+                if !person && (waits || shown) {
+                    // The merge check closes it later, or the person judges it.
+                    if self.set_status(i, Status::InReview, None, actor, now) != Status::InReview {
+                        out.events.push(self.event("todo.submitted", i, actor, json!({ "from": status.word(), "to": "in_review", "pr": "" })));
+                    }
+                    out.message = format!("{id} is in review: {}.", if shown { "the user judges it" } else { "it closes once Atelier sees its pull request merged" });
+                } else {
+                    self.set_status(i, Status::Done, Some(Resolution::Done), actor, now);
+                    out.events.push(self.status_event(i, status, actor));
+                    if self.todos[i].level.peoples() {
+                        self.keep_verdict(i, VerdictKind::Good, None, actor, now, out);
+                    }
+                    out.message = format!("Done: {id} {title}.");
+                }
             }
             TodoOp::Cancel { reason, resolution, .. } => {
-                if actor.is_agent() && (status == Status::Proposed || !policy.agents_may_close) {
-                    return Err(format!("canceling todos is the user's: say why {id} should go with atelier todo note {id} \"…\""));
-                }
+                may(&self.todos[i], actor, ctx, Ask::Cancel)?;
                 if status == Status::Canceled {
                     out.message = format!("{id} is canceled already.");
                     return Ok(());
                 }
+                if !actor.is_person() && status == Status::Done {
+                    return Err(format!("{id} is done: only the user reopens or cancels it"));
+                }
                 self.not_held_by_another(i, actor, ctx)?;
                 let reason = optional(reason.as_deref(), "reason")?;
+                if !actor.is_person() && reason.is_none() {
+                    return Err(format!("{id} is canceled with a reason: atelier todo cancel {id} --reason TEXT"));
+                }
                 let resolution = resolution.unwrap_or(if status == Status::Proposed { Resolution::Declined } else { Resolution::WontDo });
                 if let Some(reason) = reason {
                     record(&mut self.todos[i], actor, now, LogKind::Note, format!("canceled: {reason}"));
@@ -1471,33 +1940,44 @@ impl TodoBook {
                 let mut event = self.status_event(i, status, actor);
                 event.data["resolution"] = resolution.word().into();
                 out.events.push(event);
-                out.message = format!("Canceled {id} “{title}” ({}).", resolution.word().replace('_', " "));
+                out.message = format!("Canceled {id} {title} ({}).", resolution.word().replace('_', " "));
             }
             TodoOp::Reopen { .. } => {
-                if actor.is_agent() && !policy.agents_may_close {
-                    return Err("reopening todos is the user's: ask them".into());
-                }
+                may(&self.todos[i], actor, ctx, Ask::Reopen)?;
                 if !status.closed() {
                     return Err(format!("{id} is not done or canceled"));
                 }
                 let declined = self.todos[i].resolution == Some(Resolution::Declined);
-                if actor.is_agent() && declined {
-                    return Err(format!("{id} is a declined proposal: only the user reopens it (propose it again with a new reason if it matters now)"));
-                }
                 let to = if declined { Status::Proposed } else { Status::Todo };
                 self.set_status(i, to, None, actor, now);
+                // It is open again: "good" is no longer true.
+                self.todos[i].verdict.take_if(|v| v.kind == VerdictKind::Good);
+                out.message = format!("Reopened {id} {title} ({}).", to.label());
+                if !back.is_empty() {
+                    let with = match back.len() - 1 {
+                        0 => String::new(),
+                        1 => " with 1 todo of its family".to_owned(),
+                        n => format!(" with {n} todos of its family"),
+                    };
+                    record(&mut self.todos[i], actor, now, LogKind::History, format!("opened again from the archive{with}"));
+                    self.todos[i].live = false;
+                    if to != Status::Proposed {
+                        self.todos[i].blocked.get_or_insert_with(|| super::OPENED_AGAIN.to_owned());
+                    }
+                    out.message = format!("Opened {id} {title} again from the archive{with} ({}). No work starts on it until you end its block.", to.label());
+                }
                 out.events.push(self.status_event(i, status, actor));
-                out.message = format!("Reopened {id} “{title}” ({}).", to.label());
             }
             TodoOp::Delete { .. } => {
-                only_people(actor, "delete todos")?;
+                may(&self.todos[i], actor, ctx, Ask::Delete)?;
                 self.remove_todos(std::slice::from_ref(&id), out);
-                out.message = format!("Deleted {id} “{title}” (its id is never used again).");
+                out.message = format!("Deleted {id} {title} (its id is never used again).");
                 return Ok(());
             }
             other => return Err(format!("{} is not a todo operation", other.word())),
         }
         out.changed.push(id);
+        out.changed.extend(back);
         Ok(())
     }
 
@@ -1533,6 +2013,9 @@ impl TodoBook {
         if imported.todos.is_empty() {
             return Err("found no todo items (`- [ ] …` lines) to import".into());
         }
+        if imported.todos.iter().any(|t| t.level.peoples()) {
+            rules::only_owner(actor, ctx, "import goals and requests")?;
+        }
         let board = match self.find_board(name) {
             Some(found) => found.id.clone(),
             None => {
@@ -1547,7 +2030,7 @@ impl TodoBook {
         // Ids as `same_id` compares them, and each column's last rank: no scan of the book per item.
         let key = |id: &str| parse_id(id).map_or_else(|| id.trim().to_ascii_uppercase(), |(p, n)| format!("{p}-{n}"));
         let mut known: BTreeSet<String> = self.todos.iter().map(|t| key(&t.id)).collect();
-        let mut ends: BTreeMap<Status, String> = BTreeMap::new();
+        let mut ends: BTreeMap<(Status, bool), String> = BTreeMap::new();
         for mut todo in imported.todos {
             if !todo.id.is_empty() && known.contains(&key(&todo.id)) {
                 // Already on the canvas, or a second item with the same id in the file.
@@ -1565,11 +2048,13 @@ impl TodoBook {
             self.note_ids(&ids);
             known.insert(key(&todo.id));
             todo.board = board.clone();
-            let rank = match ends.get(&todo.status) {
+            let goal = todo.level == Level::Goal;
+            let column = (if goal { Status::Backlog } else { todo.status }, goal);
+            let rank = match ends.get(&column) {
                 Some(last) => rank_between(Some(last), None),
-                None => self.end_rank(&board, todo.status, ""),
+                None => self.end_rank(&board, todo.status, goal, ""),
             };
-            ends.insert(todo.status, rank.clone());
+            ends.insert(column, rank.clone());
             todo.rank = rank;
             todo.created_by = actor.clone();
             if todo.created_ms == 0 {
@@ -1577,12 +2062,22 @@ impl TodoBook {
             }
             todo.updated_ms = now;
             record(&mut todo, actor, now, LogKind::History, "imported".into());
-            statuses.insert(todo.status);
+            statuses.insert((todo.status, goal));
             added.insert(todo.id.clone());
             self.todos.push(todo);
         }
-        for status in statuses {
-            self.tidy_ranks(&board, status, out);
+        // Work for something from outside stays under it, when that is what the id names here.
+        for id in &added {
+            let Some(todo) = self.todo(id) else { continue };
+            let Some(above) = todo.parent.clone() else { continue };
+            let fits = self.todo(&above).is_some_and(|p| p.from_outside() && super::levels::parent_allowed(todo.level, p.level)) && self.chain(&above).iter().all(|t| t.id != *id);
+            if !fits && let Some(todo) = self.todos.iter_mut().find(|t| t.id == *id) {
+                todo.parent = None;
+                out.warnings.push(format!("{id} was for {above}, which is not here as something from outside: it has no parent now"));
+            }
+        }
+        for (status, goal) in statuses {
+            self.tidy_ranks(&board, status, goal);
         }
         let count = |test: &dyn Fn(Status) -> bool| self.todos.iter().filter(|t| added.contains(&t.id) && test(t.status)).count();
         let board_name = self.board(&board).map(|b| b.name.clone()).unwrap_or_default();

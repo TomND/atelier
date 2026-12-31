@@ -10,7 +10,7 @@
 <!-- rename:keep-end -->
 
 <p align="center">
-  <a href="https://github.com/TomND/copilot-canvas/releases"><strong>🚀 Grab the preview</strong></a>
+  <a href="https://github.com/TomND/atelier/releases"><strong>🚀 Grab the preview</strong></a>
   &nbsp;&middot;&nbsp;
   <a href="#quick-start">Get started</a>
   &nbsp;&middot;&nbsp;
@@ -22,8 +22,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TomND/copilot-canvas/actions/workflows/ci.yml">
-    <img src="https://github.com/TomND/copilot-canvas/actions/workflows/ci.yml/badge.svg" alt="Windows CI">
+  <a href="https://github.com/TomND/atelier/actions/workflows/ci.yml">
+    <img src="https://github.com/TomND/atelier/actions/workflows/ci.yml/badge.svg" alt="Windows CI">
   </a>
 </p>
 
@@ -117,9 +117,15 @@ PC to the same canvas and live terminals.
 
 ## Quick start
 
+### What's new in 0.4.0
+
+- [Factories](#factories) let a group plan, run and review work while the window is closed. Open **Factory** (`Ctrl+4`) to see progress and answer questions. A yes to start a step can start it only once.
+- [Tasks](#todos) shows who is working on each step. Try the [example factories](examples/factories) in an empty folder.
+- Before a new build writes to your stores, it saves a copy for [going back to an older version](docs/DEVELOPMENT.md#back-to-an-older-version).
+
 ### Download the Windows preview
 
-Get the ZIP from [Releases](https://github.com/TomND/copilot-canvas/releases)
+Get `atelier-<version>-<commit>-windows-x64.zip` from [Releases](https://github.com/TomND/atelier/releases)
 and extract it. Keep **`atelier.exe` and `atelier-gui.exe` together**.
 No Rust or Zig installation is needed to run the prebuilt programs.
 
@@ -143,7 +149,7 @@ the Windows SDK. The default terminal engine also needs **Zig 0.17.0**;
 see the [Ghostty build guide](docs/GHOSTTY.md).
 
 ```powershell
-git clone https://github.com/TomND/copilot-canvas.git atelier
+git clone https://github.com/TomND/atelier.git atelier
 cd atelier
 cargo xtask build-ghostty                 # once per pinned engine version
 cargo build --release                    # builds both executables
@@ -165,11 +171,11 @@ builds four packages per architecture (the `linux-packages-x86_64` and
 
 ```sh
 sudo apt install ./atelier_<version>_amd64.deb     # Debian, Ubuntu (arm64 alike)
-sudo dnf install ./atelier-<version>.x86_64.rpm     # Fedora and relatives
+sudo dnf install ./atelier-<version>-1.x86_64.rpm   # Fedora and relatives
 chmod +x Atelier-<version>-x86_64.AppImage          # any distribution, nothing installed:
 ./Atelier-<version>-x86_64.AppImage --demo          #   the GUI; `… cli ARGS` runs the CLI
 tar -xzf atelier-<version>-linux-x86_64.tar.gz      # or the tarball, into ~/.local
-./atelier-<version>/install.sh                      #   (PREFIX=… elsewhere; --uninstall)
+./atelier-<version>-linux-x86_64/install.sh         #   (PREFIX=… elsewhere; --uninstall)
 atelier --gui --demo                                # or Atelier in the app menu
 ```
 
@@ -184,7 +190,7 @@ Automations and `atelier service install` use systemd's user manager
 ```sh
 sudo apt install build-essential pkg-config libssl-dev libfontconfig1-dev libvulkan-dev \
   libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev
-git clone https://github.com/TomND/copilot-canvas.git atelier && cd atelier
+git clone https://github.com/TomND/atelier.git atelier && cd atelier
 cargo xtask build-ghostty --target x86_64-unknown-linux-gnu   # Zig 0.17.0: ZIG=…, ~/.local/zig-0.17.0 or PATH
 cargo build --release
 ./target/release/atelier --gui --demo
@@ -195,8 +201,8 @@ packaging/linux/build.sh --arch x86_64 --bin target/release --out dist   # optio
 
 Atelier runs on macOS 13 Ventura or newer, on Apple silicon and Intel
 (one universal app). CI builds `Atelier-<version>-macos-universal.dmg`
-(the `macos-package` artifact of a CI run): open it and drag **Copilot
-Canvas** to Applications. The app carries the command line too:
+(the `macos-package` artifact of a CI run): open it and drag **Atelier**
+to Applications. The app carries the command line too:
 
 ```sh
 "/Applications/Atelier.app/Contents/MacOS/atelier" --gui --demo
@@ -232,7 +238,7 @@ in `~/Library/LaunchAgents`). To build from source (Xcode's command line
 tools, Rust, Zig 0.17.0):
 
 ```sh
-git clone https://github.com/TomND/copilot-canvas.git atelier && cd atelier
+git clone https://github.com/TomND/atelier.git atelier && cd atelier
 cargo xtask build-ghostty --target aarch64-apple-darwin   # Zig 0.17.0: ZIG=…, ~/.local/zig-0.17.0 or PATH
 cargo build --release
 ./target/release/atelier --gui --demo
@@ -408,9 +414,10 @@ behaviour, shortcuts, and agent-specific details.
 | **Subsessions** | `S` or menu → a new Copilot session linked to its parent (dotted connector, nested in the sidebar). By default it **forks the parent's conversation** (as Copilot's `/fork` and VS Code do: history and checkpoints are copied, the running parent is untouched); choose *Start fresh* for an empty one. Sessions an agent starts itself from inside a canvas session (`copilot -p …`, `copilot --resume …`) are detected from the process tree and added as linked subsessions automatically (a window that connects later gets them too; one whose box you removed is not added again) |
 | **Stacks and hidden subsessions** | Right-click a session › *Stack subsessions* (or `K`) gathers all its subsessions (recursively, with their subagents) into a deck beneath it: offset cards, the newest on top, a **+N** badge, and the stack's most important status (needs you, failed, done · review, working) on the top card, so stacking never hides activity; effects on a stacked session show on the deck. **One deck per session**: a stacked session's folded subagent boxes are in the same deck. `K` on a session (or on a box in its deck) unfolds everything it has folded (its subagent boxes and its subsessions), else folds both; where a session has both, its menu offers them separately (*Show/Stack subagents*, *Unstack/Stack subsessions*) and together (*Unfold all* / *Stack all*, `K`). A click on a stack shows its top card (it never starts anything); dragging a deck moves the session with it; a double-click, `K` or the deck's menu unfolds it: the boxes go back exactly where they were (their positions stay in the canvas, so this survives restarts and every window sees it). `H` (the canvas menu's *Hide/Show subsessions*) hides every subsession box with what is under it (its subagent boxes and subsessions); `J` (*Hide/Show subagents*) hides every subagent box, folded ones too. They are two switches of this window, kept with its view (other windows keep theirs), on their own or together. Each parent shows what is hidden under it by kind (**⋯ N hidden** for subsessions, **◇ N hidden** for subagent boxes, or **⋯ N · ◇ M hidden**), in the colour of the most important hidden state (a hidden box that needs you or fails shows there, so hiding never hides attention), and the toolbar counts each kind (**↳ N hidden**, **◇ N hidden**; a click opens the list of hidden boxes, below). A deck shows what is not hidden: with `H` a deck holding a stack and folded subagent boxes becomes the slim card of those subagent boxes, with `J` a session's deck of folded subagent boxes goes (a stack stays). Hiding moves nothing: boxes come back exactly in place. The GUI animates both (about 300 ms, eased, reversible mid-way, then idle); the TUI and reduced motion switch at once |
 | **Hidden area** | Right-click a subsession or a subagent box › **Hide** (on a box of a multi-selection: **Hide N**, its subsessions and subagent boxes) puts it into the canvas's hidden area: it is kept in the canvas (`Node::hidden`), so every window and remote client sees it, also after a restart; it is no longer drawn, clicked or taken by an area selection, everything under a hidden subsession hides with it, and it moves with the box it is counted on (dragging the parent, or its group, carries it). Its parent's marker counts it by kind (**⋯ N hidden**, **◇ N hidden**) in the colour of the most important hidden state, so a hidden box that needs you or fails still shows. A subagent box folded into a deck hides from the deck's menu (**Hide ◇ name**) or from its session's SUBAGENTS list in the details panel (**Hide** per row). **Showing them again**: a click on a parent's marker (or its menu's **Show hidden (N)…**) lists the boxes hidden into it, with **Show** per box and **Show all**; the toolbar's **↳ N hidden** and **◇ N hidden** list the whole canvas's, grouped by parent, with the `H` / `J` switches at the top. The sidebar still lists hidden boxes (dimmed, marked *hidden*): a click views one (its details, with **Show on canvas**; nothing starts) and its menu offers **Show**. Showing puts a box back exactly where it was. A hidden box keeps running (its terminal and its tile stay); hiding and showing are toggles, not undo steps, and never start or stop anything. Hidden boxes take no room: new boxes, *Show all nodes*, *Fit to members* and new groups leave their places out. An older service keeps the field out of the canvas (the box shows again) |
-| **Looping sessions** | A session that repeats on a schedule gets a loopback arc on its right side with a lit dot running around it (bluish green), `↻ every 15m` in its status line and `↻` in the sidebar. The dot's place comes from the clock, not from frames, so it never jumps or restarts and keeps gliding while you pan, zoom or drag the box. GUI: a comet with a fading tail that leaves the box quickly, eases round the far bend and sends a soft ring through the arrowhead after each lap; a loop that starts grows its arc in, one that stops fades it out; only loops in view move, redrawing their own layer at about 30 frames/s (fewer when zoomed out). TUI: the dot steps cell by cell at one speed with a two-cell trail, redrawn only when it changes cell. A loop whose session was interrupted (its program went away) keeps its arc broken and still, marked **↯**, with no dot, and its status line says **↯ interrupted · ↻ every 15m**. With reduced motion (*Settings › Effects*, or Windows' *Show animations* off) the arc, its lit arrowhead and a `↻` badge stand still and loops switch at once. Detected from Copilot's schedule events (`/every`, the `manage_schedule` tool: created → looping, cancelled or session ended → not; the next status update shows it, and the saved schedules are read again then), Copilot's saved session schedules, and enabled repeating automations. Zoomed out, a breathing `↻` |
+| **Looping sessions** | A session that repeats on a schedule gets a loopback arc on its right side with a lit dot running around it (bluish green), `↻ every 15m` in its status line and `↻` in the sidebar. The dot's place comes from the clock, not from frames, so it never jumps or restarts and keeps gliding while you pan, zoom or drag the box. GUI: a comet with a fading tail that leaves the box quickly, eases round the far bend and sends a soft ring through the arrowhead after each lap; a loop that starts grows its arc in, one that stops fades it out; only loops in view move, redrawing their own layer at about 30 frames/s (fewer when zoomed out). TUI: the dot steps cell by cell at one speed with a two-cell trail, redrawn only when it changes cell. A loop whose session was interrupted (its program went away) keeps its arc broken and still, marked **↯**, with no dot, and its status line says **↯ interrupted · ↻ every 15m**. With reduced motion (*Settings › Effects*, or Windows' *Show animations* off) the arc, its lit arrowhead and a `↻` badge stand still and loops switch at once. Detected from Copilot's schedule events (`/every`, the `manage_schedule` tool: created → looping, cancelled or session ended → not; the next status update shows it, and the saved schedules are read again then), Copilot's saved session schedules, and enabled repeating automations. Zoomed out, a breathing `↻`; from far the group's tile counts them (`↻ 2 looping`) |
 | **MCP servers per session** | The new-session dialog has an *MCP servers* row: a checklist of your servers with presets (*All*, *None*, and your own: `Ctrl+S` saves the current choice, `←/→` switches, `Del` deletes). The last choice is the default next time; each session remembers its own choice for every resume (`--disable-mcp-server`). Change it later from the session's menu → *MCP servers…*. Every server is several processes in every session, so trimming them is the biggest saving in memory and CPU |
 | **Groups** | Shift-drag or right-drag to select (from anywhere, on a box too: a Shift-drag never moves a box), then `G` (or menu) draws a group box around them; a click on a group's empty background or its border (a few pixels around the outline in the GUI) selects it (the innermost of nested groups; a drag there still pans); drag the title to move everything inside (what is inside when the drag starts, with the stacks, folded and hidden boxes of its sessions, and its nested groups; boxes and groups it passes over stay where they are; arrow keys on a selected group move what it held when the burst began), drag `◢` to resize; nested groups work; membership is geometric, like Obsidian canvas: after a drop, a box whose centre ends up inside a group belongs to it (as when you drop a box into a group) |
+| **Levels** | From near the canvas shows the boxes. From the middle distance (50 %) a factory is one frame: its stages, a lane for each goal at work, loops, sessions and finished work; a group that nobody used for 7 days is one quiet row, and a box in it that needs you still shows. From far (25 %) each group is a tile that says what needs you first. A double-click on a tile goes in, a click on a row shows what it names, and nothing starts; Enter and Del never act on a box you cannot see. `L` locks the level that shows. All of it is only a view: no box moves and the canvas file does not change |
 | **Area selection** | The band takes every box it touches as drawn, at every zoom: sessions, subsessions and subagent boxes alike, so a parent and its children can be selected together (and moved, grouped or removed together: each box moves once, also a child whose selected parent drags it along). Boxes in a deck (stacked subsessions, folded subagent boxes) or hidden (`H`, `J`, or one by one) are left out; automation boxes stay with their group. Shift- or Ctrl-click toggles one box; a right-click without dragging opens the menu of what is under it. Nothing is ever started or dragged by a selection |
 | **Sidebar** | On the canvas: groups → their folder row (◧) → sessions → subsessions → subagents (all of a selected session's, the running ones of the others; folded ones too: a click views that subagent's details and flies to its deck without unfolding it) → the group's passive sessions (⟲, a click opens their panel); stacked and hidden boxes are listed dimmed (hidden ones marked *hidden*), unused sessions with their age; `/` filters; click any row to fly the canvas to it, highlight it and view it (its live terminal, or its details); double-click or Enter starts it; group rows tile the group's running terminals (never starting stopped ones) |
 | **Recent sessions** | A **RECENT** section tops the Sessions panel: the sessions you used last (viewed, started or typed into), newest first, up to 8 (fewer in a short window), each with its status, agent and how long ago; a click on its header folds it. It is kept in the canvas document, so every window and client of the canvas (the home GUI and the Cloud PC alike) shows the same list, and removed boxes leave it. A click views a row, a double-click or Enter starts it (as elsewhere). **Ctrl+F6** / **Ctrl+Shift+F6** (anywhere, also while a terminal has the keyboard) and **`]`** / **`[`** (on the canvas and in the sidebar) step to the next older or newer recent session and only view it (its live terminal, or its details panel with Start / Resume); repeated presses walk the list without reordering it, and a second after the last one (or at any other key or click) the session you stopped on becomes the most recent, as with Alt+Tab |
@@ -430,16 +437,17 @@ behaviour, shortcuts, and agent-specific details.
 | **Dusty sessions** | Sessions you have not used for a while (started, typed into, or agent activity; looking at one does not count) gather dust: the TUI dims them, the GUI drains their colour and adds specks and a cobweb that grow with age (from *Settings › Dust unused sessions after*: off / 1 / 3 (default) / 7 / 14 days; medium from 14 days, heavy from 60), and the status line and the sidebar show **unused 12d**. Anything important (working, needs you, done · review, failed, open elsewhere, looping, passive sessions, an effect) is never dusty. The canvas menu's *Select unused sessions* selects them for a cleanup; nothing is ever removed automatically |
 | **Effects** | Passive sessions (and sessions) can put an effect on a box of their group until you click it: **fireworks** (an approved pull request), **attention** (a pulsing beacon: review requested, changes requested, comments), **sparkle** (a short success), **alert** (`atelier effect`, below). The service keeps them, so every window and the TUI show them, also after a restart. A click on the effect (or its box) clears it everywhere and only selects the box. GUI: fireworks bursts and rings at 12.5 frames/s, only while in view; *Settings › Effects*: on, reduced motion (still rings and badges) or off (badges only); the default follows Windows' *Show animations*. TUI: a badge (✦ ◉ ✧ ▲) on the box |
 | **Group chips, folders and badges** | Each group has a folder (asked when you create the group; suggested `<notebook>/Groups/<group name>`, the notebook being `~/.atelier/notebook` on the service's machine unless *Settings › Notebook folder* names another; folders chosen before stay where they are) with `ai-docs/` and `human-outputs/`. The group's title row has its chips: **⟲ N passive** (see [Passive sessions](#passive-sessions-and-events)), **✎ Notes** (opens the Notebook at the group's folder; **✎ Set folder…** before one is chosen) and **☑ 4 · 2▸ · 1◇** (the boards linked to the group: open · in progress · proposed, in gold while proposals wait; **☑ +** when no board is linked, which offers to create or link one). When the row is narrow the least important chip goes compact first (**✎**, **☑4**, **☑+**, **⟲ 1**), then chips that only offer to set something up give way, then the title is shortened; the chips stay clickable at every zoom while the title shows. The group menu has *Open notes*, *Open todo board*, *Link notes folder…*, *Link todo boards…*, *Open AI docs folder* and *Open human outputs folder*; the group's details panel has NOTES (*Open notes*, the folder, AI docs, human outputs, *Change folder…*), TODOS (*Open todo board* with its counts and *Link todo boards…*, or *Create or link a todo board…*) and SKILLS (its skill folders and their skills, a click opens the Skills view there; *Edit skill folders…*); the sidebar's **◧** row under the group keeps its menu (AI docs, outputs, the group folder, `GOALS.md`, change folder). A session that claimed a todo shows **☑ DEC-031** on its box (the TUI on its bottom border, at 50 % at the end of its last row, none on one-line boxes; the GUI as a pill on its bottom edge from 30 % zoom; decks show none); a click opens the card in Tasks. In remote mode (any `--remote`, `loopback` included) folders open in VS Code through the server's tunnel or in the canvas's **folder browser** (subfolders and files; Enter or a click opens a file in the read-only viewer, Backspace goes up, *Copy path*), never in Explorer on the service's machine. Sessions launched in the group may use both folders (`--add-dir`; OpenCode: `external_directory`) and get the group instructions (see [Notebook](#notebook)) |
-| **Spaces** | A window shows one of three spaces: the session canvas, the **Notebook** and **Tasks**. The toolbar's tabs **◫ Canvas · ✎ Notebook · ☑ Tasks** (compact **◫ ✎ ☑** when the toolbar is narrow) or **Ctrl+1/2/3** switch; each window remembers its space in its own preferences. The frame stays: toolbar, activity bar (slot 1 is the space's sidebar), sidebar, main area, right pane (the space's own panel; a terminal only while you are in it), status bar; *Show all nodes* and the toolbar's − + are the canvas's. Every jump between spaces (chips, badges, links between notes and todos, Go to) is recorded: **Alt+←** / **Alt+→**, or **Alt+,** / **Alt+.** (Windows Terminal keeps Alt+arrows for its panes), and the GUI's mouse back and forward buttons (also while a terminal has the keyboard) go back and forward (100 places per window, in memory). **Ctrl+P** opens **Go to**: one fuzzy search over groups, sessions, the notes this window has listed or opened, boards and todos; Enter goes there. These keys work outside terminals and dialogs (in a terminal they reach the agent); `?` shows the keys of the space you are in. No space ever starts a session by viewing |
+| **Spaces** | A window shows one of four spaces: the session canvas, the **Notebook**, **Tasks** and **Factory**. The toolbar's tabs **◫ Canvas · ✎ Notebook · ☑ Tasks · ◈ Factory** (compact **◫ ✎ ☑ ◈** when the toolbar is narrow) or **Ctrl+1/2/3/4** switch; each window remembers its space in its own preferences. The frame stays: toolbar, activity bar (slot 1 is the space's sidebar), sidebar, main area, right pane (the space's own panel; a terminal only while you are in it), status bar; *Show all nodes* and the toolbar's − + are the canvas's. Every jump between spaces (chips, badges, links between notes and todos, Go to) is recorded: **Alt+←** / **Alt+→**, or **Alt+,** / **Alt+.** (Windows Terminal keeps Alt+arrows for its panes), and the GUI's mouse back and forward buttons (also while a terminal has the keyboard) go back and forward (100 places per window, in memory). **Ctrl+P** opens **Go to**: one fuzzy search over groups, sessions, the notes this window has listed or opened, boards and todos; Enter goes there. These keys work outside terminals and dialogs (in a terminal they reach the agent); `?` shows the keys of the space you are in. No space ever starts a session by viewing |
+| **Factory** | A group whose agents work without you gets a page (**◈ Factory**, `Ctrl+4`). The calm view says in one sentence how it is, then what is ready for you, what needs you, what went wrong (always there, also when it is nothing) and how much was handled without you; `V` shows the working view with stages, runs, waits and tiles. When the news is old, or there is no connection, the page says so first, dims the rest and takes no answers. Looking never starts anything. See [Factories](#factories) |
 | **Notebook** | Notes on the service's machine, under one root folder per canvas (`~/.atelier/notebook` by default, with `Groups/`, `Inbox/` and `Todos/`; *Settings › Notebook folder*). The explorer (the sidebar, ✎ EXPLORER) shows it as a tree listed as you open folders, with each group folder outside it (**◫ group**), **Canvas (canvas-wide)** (the canvas-wide agents' folder), extra folders (*Settings › Notebook mounts…*: mounted, never moved) and **Reports** (the inbox; a report opens in the report viewer). A folder that is a group's shows **◫** (and **☑** when that group has a linked board). Notes are marked **●** for you or **◇** for agents, the agents' dimmed and italic; **Human \| All \| AI** (click a segment, or **Alt+H**; All to start with) hides the other audience and says how many it hides (**3 AI hidden**), and folders holding only hidden notes go too; `/` filters names; *Show internal files* shows the canvas's own files (`.canvas`, `events.yaml`, the instructions file, names starting with `.`, `.trash`). **+ Capture**, **+ Note** (Ctrl+N: a note in the selected folder; `.md` is added unless the name ends in a Markdown, HTML or text extension), **⟳** lists the open folders again (they are also listed again every 5 s while the Notebook shows); F2 renames, Del moves a note or folder to its root's `.trash` (asks first); right-click: *New note…*, *New folder…*, *Rename…*, *Move to…*, *Delete*, *Copy path*, *Open externally* (remote: VS Code through the tunnel, or the viewer), *Mark reviewed*, *Show group on canvas* |
 | **Note provenance** | Every note says whom it is for (`audience`: `human` or `ai`; `you`, `user` and `agent` are read too) and who wrote it (`author`: `human`, `ai` or `mixed`), plus `agent`, `source_session`, `created`, `reviewed` and `title`: Markdown in front matter (flat `key: value` lines between `---` lines at the very start), HTML as `<meta name="canvas-audience" content="human">`. Without an `audience` it is inferred: in a folder named `ai-docs` or `.canvas` (the deepest one decides) or the canvas-wide folder, for agents; in `human-outputs` or Reports, for you; HTML files, and everything else, for you. The author is inferred the same way (an agent in those folders, else you). The info panel says *(inferred)*. Editing an agent's note writes `author: mixed` (with your first change; undoing that change takes the line back too); *Mark reviewed* writes `reviewed: true` (HTML notes get the meta tag); unknown keys and their order are kept |
 | **Reading notes** | Notes open in tabs (at most 20; Ctrl+Tab / Ctrl+Shift+Tab or Ctrl+PgDn / Ctrl+PgUp, Ctrl+W or a middle-click closes). The header has the breadcrumb, the **Rendered \| Source \| Live** switch (Live for Markdown; text files are Source only and read only), the provenance pill (*● For you · ◇ written by OpenCode · session Fix flaky test · 2h ago · ✓ reviewed (inferred)*) and buttons: *View session* (views its box, never starts it), *Mark reviewed*, *Print / PDF* (GUI), *Open externally*, *Ask agent to revise…* (sends the note's path and what to change to a session of the note's group, typed in when it is idle, like `atelier send`) and, for HTML notes in the GUI, *Scripts: off* / *on*. Rendered Markdown has tables, task lists, strikethrough and footnotes; `[[Note]]` opens that note (a missing one offers to create it), a todo id such as `DEC-031` opens the todo in Tasks, a web link asks before the browser. The GUI renders in its locked-down WebView2 view: Markdown in the notebook's reading look; an HTML note served from the notebook's folders with the pictures and styles it links relatively in its folder and below (a whole page keeps its author's look, a fragment gets the reading look), its scripts only when you allowed them for that file (see [Safety](#safety)); pictures (up to 1.4 MB) as a page. The TUI, and the GUI without WebView2, show formatted text |
 | **Editing notes** | A multi-line editor drawn in cells (TUI, GUI, remote): soft wrap, undo and redo (Ctrl+Z; Ctrl+Y or Ctrl+Shift+Z; typing is one step until the caret moves), Ctrl+←/→ by words, Ctrl+Backspace / Ctrl+Del delete words, Home/End, PgUp/PgDn, Ctrl+Home/End, Shift selects, Ctrl+A, Ctrl+C / Ctrl+X / Ctrl+V, Tab / Shift+Tab indent by two spaces, Enter continues list items and quotes, find (Ctrl+F; F3 / Shift+F3 or Enter / Shift+Enter; every match lit). Source styles the Markdown; **Live** shows every line but the caret's (and the selected ones) formatted with its syntax hidden. `[[` completes note names (↑↓, Tab or Enter); Ctrl+click follows a `[[link]]`, todo id or web address (which asks first). **Ctrl+E** switches Rendered ⇄ Source, **Ctrl+S** saves, and a note saves itself 1 s after you stop typing. Open notes are checked every 2 s: a clean one reloads; one with unsaved changes shows *⚠ This note changed on disk while you edited it.* with **Compare** (a line diff), **Keep mine** and **Take theirs**. Every write is based on the revision it read, so it never overwrites a change it did not see; a note whose file went (moved or deleted elsewhere) says so, and its next save writes it again; quitting writes what was typed in the last second, and a note that cannot be written then (a conflict you did not settle) is kept beside it as `<name> (unsaved <date> <time>).md` |
 | **Quick capture and the info panel** | **Alt+N** in every space (not in a terminal or dialog) or **+ Capture** writes `<notebook>/Inbox/<yyyy-mm-dd HHMM>.md` (for you, by you; `-2`, `-3` within the same minute) and opens it in Source (the GUI keeps Ctrl+Shift+N for a new window). The right pane shows the open note's NOTE INFO: OUTLINE (a click goes to the heading), LINKED (its group, the group's board counts, the todo ids and `[[notes]]` in it), BACKLINKS (notes that link to it with `[[…]]`), PROPERTIES (its front matter) and PROVENANCE (audience and where that came from, the session with *View session*, created, reviewed) |
-| **Tasks** | Todo boards, one book per canvas kept by the service (every window and remote client sees the same). The main area is a todo canvas: each board a frame at its own place (drag its title to move it, `◢` to resize; drag the background, the wheel, Shift+wheel or Ctrl+arrows pan; `+` `-`, Alt+wheel or Ctrl+wheel zoom; `F` or *Fit* shows every board). Columns: **Proposed** (while the board has proposals, or makes agents' todos proposals), **Backlog**, **Todo**, **In progress** (`n/wip` in gold over the board's soft WIP limit), **In review**, **Done** (collapsed to a count); canceled todos are a count on the title row. A board's sub-boards are **swimlanes** with its columns and id prefix. At 100 % full cards, at 50 % id and title, at 25 % a summary per board (counts per column, a progress bar, blocked and canceled). Title chips: **◫ group** (**◫ +** links one) and **✎ notes** (**✎ +** chooses a folder). The sidebar (☑ TASKS): **NEEDS YOU** (proposals, todos in review, claims of sessions that are gone or stopped; gold while anything waits), **READY** (status Todo, not blocked, not claimed; on the boards of the group you looked at last on the canvas, else every board), **CLAIMED BY SESSIONS** (⟳ while the session works), **BOARDS** (a tree, **+ New board**); `/` filters by id, title or label and `t` (or the type button) by type, on the cards too |
-| **Todo cards** | Type glyph and coloured edge (✱ bug, ✚ feature, ▲ improvement, » optimization, ∷ chore, ¶ docs, ? research), the id, `‼` for a blocker, priority marks (`!!!` urgent, `!!` high, `!` medium), the title on two lines, then badges: `☑ 2/5` (checklist), `⚑ blocked` (a reason, or an open todo it waits for), `blocks 2`, `◇` (an agent created it), `⟳ <session>` while the claiming session works, `↗ #42 <state>` (a pull request). A click selects it (details on the right), arrows move the selection (on to the next board), Enter shows the details, Space a quick look, `N` a new todo in the selected column (title, type, priority), `A` / `D` accept / decline a proposal, `E` edits the body (the notes' editor; Ctrl+S saves), `R` renames, Del cancels (asks; *Reopen* brings it back). Drag a card to another column, swimlane, board or place in its column. Its menu adds *Decline with a reason…*, *Start a session on this…*, *Open spec note*, *Claim for…*, *Release*, *Done*, type, priority, status and *Add a note…*; a board's menu: new todo, rename, prefix, WIP limit, agents' todos as proposals or added directly, whether agents may close todos, *Link canvas groups…*, *Link notes folder…*, *New swimlane…*, *Mirror file…*, *Export JSON Canvas…*, *Delete board* (empty boards only) |
-| **Todo details** | The right pane: status, priority and type (pickers), board, claim (⟳ working, ⚠ gone or stopped), blocked (a reason, or what it waits for), blocker, who created it, labels, a proposal's reason, the checklist (a click ticks; *+ add*), the body (*edit*), links (a note opens in the Notebook, a session is viewed on the canvas, a pull request or web link asks before the browser), relations (blocked by, related to, discovered from, duplicate of, and what it blocks) and the log. Buttons: *Accept* / *Decline* (proposals), *Start a session on this…* (the new-session dialog in the board's group, named after the todo, with the first prompt "Work on DEC-031 (title). Run `atelier todo show DEC-031`, then `atelier todo claim DEC-031`."; the dialog is the explicit start), *Open spec note* (the linked note, else `<notebook>/Todos/<ID> - <title>.md`, created with the body, linked and opened), *Claim for…* (you, or a session of the canvas), *Release*, *Done*, *Cancel*, *Reopen*. Your changes show at once and go to the service (books it sends before it has them keep them); a refusal comes back as a notice with the board as it is. Demo mode has a demo book of its own (no spec notes or exports) |
-| **Proposals and claims** | Agents `todo add` what you asked for and `todo propose` their own ideas (with a reason); a proposal waits under NEEDS YOU and in the Proposed column until you accept it (into Backlog) or decline it, and a board can make every todo an agent adds a proposal. A session claims a todo before it works on it (Backlog and Todo move to In progress), and its box shows the badge; another session's live claim is never taken (you can force it or assign a todo with *Claim for…*), a claim of a session that is gone or stopped can be taken over. Agents submit finished work (In review, with its pull request); Done is yours, or the merged pull request's. See [Todos](#todos) |
+| **Tasks** | One todo book per canvas, kept by the service (every window and remote client sees the same), in four views; the tab bar and the keys `1` to `4` switch. **1 People** (Tasks opens here): the open rounds, the goals in your order with their "done when" lines (`2 of 5 proven`) and what was asked for under each, requests without a goal, and what is done; each request says where it is (`○ asked`, `◐ in work 2/5`, `◆ look at it`, `✓ done`), who asked and who recorded it. `A` accepts a result as done, `X` says what is not right (it goes back to work with your words), `N` a new request, `G` a new goal, Shift+↑/↓ moves a goal. **2 Agents**: the board of steps, below; *N steps have no parent · Show* finds work that no goal or request explains. **3 Intake**: proposals and asks from outside: `A` accept (a step asks what it is for), `L` not now (7 days), `M` merge into a request or goal, `D` decline. **4 Sources**: the connected ticket lists, with *Connect…*, *Tickets*, *Check now*, *Use* (makes a request from a ticket), *Send back* (asks first: others can read it) and *Sort*. The Agents view is a todo canvas: each board a frame at its own place (drag its title to move it, `◢` to resize; drag the background, the wheel, Shift+wheel or Ctrl+arrows pan; `+` `-`, Alt+wheel or Ctrl+wheel zoom; `F` or *Fit* shows every board). Columns: **Proposed** (while the board has proposals, or makes agents' todos proposals), **Backlog**, **Todo**, **In progress** (`n/wip` in gold over the board's soft WIP limit), **In review**, **Done** (collapsed to a count); canceled todos are a count on the title row. A board's sub-boards are **swimlanes** with its columns and id prefix. At 100 % full cards, at 50 % id and title, at 25 % a summary per board (counts per column, a progress bar, blocked and canceled). Title chips: **◫ group** (**◫ +** links one) and **✎ notes** (**✎ +** chooses a folder). The sidebar (☑ TASKS): **NEEDS YOU** (proposals, todos in review, claims of sessions that are gone or stopped; gold while anything waits), **READY** (status Todo, not blocked, not claimed; on the boards of the group you looked at last on the canvas, else every board), **CLAIMED BY SESSIONS** (⟳ while the session works), **BOARDS** (a tree, **+ New board**); `/` filters by id, title or label and `t` (or the type button) by type, on the cards too |
+| **Todo cards** | Type glyph and coloured edge (✱ bug, ✚ feature, ▲ improvement, » optimization, ∷ chore, ¶ docs, ? research), the id, `‼` for a blocker, priority marks (`!!!` urgent, `!!` high, `!` medium), the title on two lines, then badges: `☑ 2/5` (checklist), `⚑ blocked` (a reason, or an open todo it waits for), `blocks 2`, `◇` (an agent created it), `⟳ <session>` while the claiming session works, `↗ #42 <state>` (a pull request). A click selects it (details on the right), arrows move the selection (on to the next board), Enter shows the details, Space a quick look, `N` a new todo in the selected column (title, type, priority), `A` / `D` accept / decline a proposal, `E` edits the body (the notes' editor; Ctrl+S saves), `R` renames, Del cancels (asks; *Reopen* brings it back). Drag a card to another column, swimlane, board or place in its column. Its menu adds *Decline with a reason…*, *Start a session on this…*, *Open spec note*, *Claim for…*, *Release*, *Done*, *Lift to request*, *Change parent…*, type, priority, status and *Add a note…*; a board's menu: new todo, rename, prefix, WIP limit, agents' todos as proposals or added directly, *Link canvas groups…*, *Link notes folder…*, *New swimlane…*, *Mirror file…*, *Export JSON Canvas…*, *Delete board* (empty boards only) |
+| **Todo details** | The right pane: status, priority and type (pickers), board, claim (⟳ working, ⚠ gone or stopped), blocked (a reason, or what it waits for), blocker, who created it, labels, a proposal's reason, the checklist (a click ticks; *+ add*), the body (*edit*), links (a note opens in the Notebook, a session is viewed on the canvas, a pull request or web link asks before the browser), relations (blocked by, related to, discovered from, duplicate of, and what it blocks) and the log. A goal or request also shows the original words with their link, *Try it*, its goal, the last verdict, "done when", its requests and steps with counts, and each proof with `checked by Atelier` or `not checked by Atelier`. Buttons: *Accept as done*, *Not right…* and *Change goal…* (goals and requests), *Accept*, *Accept as request* / *as step*, *Not now*, *Merge…* and *Decline…* (proposals), *Start a session on this…* (the new-session dialog in the board's group, named after the todo, with the first prompt "Work on DEC-031 (title). Run `atelier todo show DEC-031`, then `atelier todo claim DEC-031`."; the dialog is the explicit start), *Open spec note* (the linked note, else `<notebook>/Todos/<ID> - <title>.md`, created with the body, linked and opened), *Claim for…* (you, or a session of the canvas), *Release*, *Done*, *Cancel*, *Reopen*. Your changes show at once and go to the service (books it sends before it has them keep them); a refusal comes back as a notice with the board as it is. Demo mode has a demo book of its own (no spec notes or exports) |
+| **Proposals and claims** | Agents `todo add` what you asked for and `todo propose` their own ideas (with a reason); a proposal waits under NEEDS YOU and in the Proposed column until you accept it (into Backlog) or decline it, and a board can make every todo an agent adds a proposal. A session claims a todo before it works on it (Backlog and Todo move to In progress), and its box shows the badge; another session's live claim is never taken (you can force it or assign a todo with *Claim for…*), a claim of a session that is gone or stopped can be taken over. Agents close steps with a proof, or submit finished work (In review, with its pull request); a merged pull request closes its step. Goals and requests are yours alone: nobody else creates, accepts, judges or closes them. See [Todos](#todos) |
 | **Working glow** | Every session box that is working (a session whose subagents still run counts; a deck beneath a session is covered by its session; not for needs-you or failed, which have their own styling) releases energy into the canvas's dot grid around it: rings of brighter dots leave the box's outline every 1.4 s and travel outward (10 cells a second, measured from the box's rectangle so they read as coming from the box, fading out within about 16 cells), over a soft steady glow on the dots closest to it. A dot at a passing ring near the box gets up to about 2.75 times as bright, toward a light working blue (110, 178, 255), and in the GUI up to 1.5 times as large; several working boxes combine by the brightest, never adding up. Distances are in world units, so it looks the same at every zoom; boxes just off screen still light the visible dots near them. It follows the animation clock (never restarts while you pan or zoom), fades in over 0.7 s when a box starts working and out when it stops (its last ring travels on and fades), and always stays behind boxes, connectors and text. GUI: the lit dots have a layer of their own, the only one repainted for the rings (30 frames a second, only the dots within reach of a working box are computed; about 2 % of one core with one working box, 3–4 % with five); nothing when nothing works or the window is minimized. TUI: the dots near a working box step through three lighter colours in rings on the frames its spinners draw anyway, and return at once when it stops. Reduced motion: a still, soft glow around working boxes, no rings. Off with effects off (*Settings › Effects*, or Windows' *Show animations* off), or on its own with *Settings › Working glow: off* (this machine, beside Effects); works the same in remote mode |
 | **Canvas-wide agents** | Sessions that manage the whole canvas: **+ New canvas agent** (◎ Agents, the *Canvas agents* frame, the canvas menu) opens a dialog like the new-session dialog: name, agent and model, instructions (its rules.md), what wakes it (nothing by default: only when you talk to it; events of any group, an interval, a daily time), the groups it watches, canvas skills, a first message and an optional template (*Start from…*); **Create & start** opens its chat at once. Its dashed **◎** box behaves like a session's: a click shows its details and settings (rows a click edits), a double-click, Enter or **Chat** opens or resumes its conversation (the one its runs continue; never beside a run in progress), **Message…** talks to it without opening it. The top bar's **◎ Agents** lists them with their state, what wakes them, and Chat, Pause / Resume and Settings. See [Canvas-wide passive agents and skills](#canvas-wide-passive-agents-and-skills) |
 | **Pull request coordination** | A session that publishes a pull request hands it to the canvas (`atelier pr track URL`, taught by the `canvas-prs` skill); the canvas checks it read-only with your own `gh` / `az` for new review comments, failing checks and its end, and the canvas-wide **PR coordinator** turns what is new into one follow-up for the owning session, typed in when that session is idle; queued, delivered, blocked and failed show in ◎ Agents › Pull requests and in Reports. See [Pull request coordination](#pull-request-coordination) |
@@ -478,6 +486,7 @@ behaviour, shortcuts, and agent-specific details.
 | Move | drag box (or group title) | arrows (Shift = faster); Ctrl+Z undoes |
 | Pan | drag empty space, middle-drag, wheel | Ctrl+arrows |
 | Zoom / recover the canvas | Alt+wheel, toolbar − +; **Show all nodes** fits visible boxes, stacks and groups with padding | `+` `-`, `F` show all nodes, `C`/Home center selection |
+| Lock the canvas's level (near, middle or far; it follows the zoom by default) | toolbar **N** / **M** / **F** (locked: **N=**); canvas menu **Lock near** / **middle** / **far**, **Level follows zoom** | `L` |
 | Select several (sessions, subsessions, subagent boxes; not those in a deck or hidden) | Shift-drag or right-drag, starting anywhere (on a box too); Shift/Ctrl+click toggles a box | Tab cycles sessions |
 | Group selection | context menu | `G` |
 | Select a group | click its empty background or its border (or its title, its sidebar row) | arrows move it, Del deletes the group box, `R` renames |
@@ -508,7 +517,7 @@ behaviour, shortcuts, and agent-specific details.
 | VM sessions (only with a VM pack) | the new-session dialog's **Run on** (a click switches This machine / ☁ VM); top bar **☁ VMs** (its panel); a VM box's menu **☁ VM details…**, **Suspend VM** / **Resume VM**; in its details **Update from main**, **Delete VM…**; *Settings › Run new sessions on* | on *Run on*: Space, Enter or ←→ switch; typing into a suspended VM box resumes it |
 | Talk to a canvas agent (its chat; never beside a run in progress) | double-click its ◎ box or sidebar row; **Chat**; **Message…** | Enter |
 | Select unused (dusty) sessions | canvas menu › *Select unused sessions* | then Del removes them from the canvas |
-| Switch space: canvas, Notebook, Tasks | toolbar tabs **◫ Canvas** · **✎ Notebook** · **☑ Tasks** | **Ctrl+1** · **Ctrl+2** · **Ctrl+3** |
+| Switch space: canvas, Notebook, Tasks, Factory | toolbar tabs **◫ Canvas** · **✎ Notebook** · **☑ Tasks** · **◈ Factory** | **Ctrl+1** · **Ctrl+2** · **Ctrl+3** · **Ctrl+4** |
 | Back / forward between places (spaces, notes, todos, boxes) | the mouse's back and forward buttons (GUI) | **Alt+←** / **Alt+→**, or **Alt+,** / **Alt+.** |
 | Go to a group, session, note, board or todo (never starts anything) | — | **Ctrl+P**, type, Enter |
 | Quick note into the notebook's Inbox | Notebook explorer **+ Capture** | **Alt+N** (every space) |
@@ -517,19 +526,25 @@ behaviour, shortcuts, and agent-specific details.
 | Rendered ⇄ Source · save a note · find | header's **Rendered \| Source \| Live** | **Ctrl+E** · **Ctrl+S** (it also saves 1 s after typing) · Ctrl+F, F3 / Shift+F3 |
 | Next / previous / close a note tab | click a tab; middle-click closes | Ctrl+Tab / Ctrl+Shift+Tab or Ctrl+PgDn / Ctrl+PgUp · Ctrl+W |
 | Follow a link in a note | click it (rendered), Ctrl+click (Source, Live) | `[[` completes note names |
+| Tasks: People, Agents, Intake, Sources | the tab bar | `1` `2` `3` `4` |
+| People: accept as done · not right · new request · new goal · move a goal | the details' buttons | `A` · `X` · `N` · `G` · Shift+↑/↓ |
+| Intake: accept · not now · merge · decline | the details' buttons | `A` · `L` · `M` · `D` |
+| Intake: accept or decline all that show (asks first) | **Accept these N…** · **Decline these N…** | `T` · `X` |
 | New todo · accept / decline · edit body · rename · cancel | right-click a card; the details' buttons | `N` · `A` / `D` · `E` · `R` · Del (asks) |
 | Move a todo (status, swimlane, board, order) | drag the card | arrows select, Enter details, Space peeks |
 | Todo canvas: pan, zoom, every board | drag the background, wheel; Alt+wheel; corner **− + Fit** | Ctrl+arrows; `+` `-`; `F` |
+| Factory: next question · answer · Good / Not right · calm or working view · tell the factory | the buttons on the page | `N` · `1`-`4` · `G` / `B` · `V` · `/` |
+| Factory: filter the queue or the finished results | **Filter** | `F` |
 | Help | toolbar `?` | `?` |
 
 While a terminal has focus, every key goes to Copilot (including Ctrl+G,
 Ctrl+Q and Ctrl+Z). Only **Ctrl+]** and **F6** are reserved, plus **Ctrl+F6** /
 **Ctrl+Shift+F6** (recent sessions; the agents do not use them, and Windows
 Terminal and the console host pass them on), Ctrl+C while text is selected
-and Ctrl+V (paste), as in Windows Terminal. The space keys (Ctrl+1/2/3,
+and Ctrl+V (paste), as in Windows Terminal. The space keys (Ctrl+1/2/3/4,
 Alt+←/→, Alt+, / Alt+., Ctrl+P, Alt+N) reach the agent there too; leave the
 terminal first (the GUI's mouse back and forward buttons work anyway). The
-TUI on macOS and Linux gets Ctrl+1/2/3 from terminals that speak the kitty
+TUI on macOS and Linux gets Ctrl+1/2/3/4 from terminals that speak the kitty
 keyboard protocol (Ghostty, kitty, WezTerm, foot, iTerm2), which it asks
 for; elsewhere the toolbar's tabs and Go to switch spaces.
 
@@ -588,14 +603,14 @@ folder).
   and alert after 3.
 - **Events**: sessions launched from the canvas get the `canvas-events`,
   `canvas-passive`, `canvas-reports`, `canvas-prs`, `canvas-review-followup`,
-  `canvas-todos` and `canvas-notes` skills (`--plugin-dir
-  ~/.atelier/plugin`, plugin 1.5.0) and the `atelier` CLI on `PATH` (the
+  `canvas-todos`, `canvas-notes` and `canvas-factory` skills (`--plugin-dir
+  ~/.atelier/plugin`, plugin 1.6.0) and the `atelier` CLI on `PATH` (the
   demo's shells get the command too). `git push`, PR creation/update/merge/comments
   (git, `gh`, `az repos`, ADO MCP tools) are also **detected from session
   history** automatically. You can send one by hand from a group's menu
   (*Send event…*). Events pulse on the canvas. The todo boards send `todo.*`
   events to the first group linked to a board (see [Todos](#todos)); a
-  group's catalog that has no `todo.*` event yet gains the seven default ones
+  group's catalog that has no `todo.*` event yet gains the eight default ones
   (only lines are inserted) when a passive session of the group runs or the
   catalog is opened with *Edit events…*.
 - **Effects**: `atelier effect fireworks|attention|sparkle|alert --on NAME
@@ -646,7 +661,7 @@ atelier todo prime                                              the group's todo
 ```
 
 The bus lives in `~/.atelier/bus/` (`inbox/`, `routing.json`,
-`state.json`, `log.jsonl`). The service keeps running while passive sessions
+`state.json`, `log.jsonl`, moved to `log.jsonl.old` beyond 5 MB). The service keeps running while passive sessions
 have schedules or pending work.
 
 ## Canvas-wide passive agents and skills
@@ -876,7 +891,7 @@ and remote client shows the same list.
 ```text
 atelier pr track URL [--session NAME|ID] [--title TEXT]   hand a pull request off (this session's,
                                                                or --session: you and canvas-wide agents)
-atelier pr untrack URL                                  stop tracking (owner, agents, you)
+atelier pr untrack URL                                  stop tracking (the owner or an agent; you: in the panel)
 atelier pr check [URL]                                  check now
 atelier pr dispatch URL --key KEY [--event TYPE] TEXT   a follow-up for the owner (PR coordinators, you)
 atelier pr list [--format json]                          tracked pull requests and their follow-ups
@@ -885,7 +900,9 @@ atelier pr list [--format json]                          tracked pull requests a
 Each command checks its input, hands the request to the service through
 the bus inbox and waits for its answer while the service runs (with no
 service it says the request waits: a dispatch is then *intended*, not
-queued).
+queued). A command that names no session can be any program, so it is never
+you: its follow-up says "a program on this computer", and it cannot untrack,
+dismiss, retry or reassign. You do that in the panel.
 
 ## Review follow-ups
 
@@ -946,13 +963,15 @@ message, sent, needs you, a request queued and delivered or blocked, a
 request needing clarification, a failed check. The records live on the
 service's machine in `<home>/canvas-agents/<canvas id>/reviews/book.json`
 (the service is their only writer), so they survive restarts and every
-window and remote client shows the same panel.
+window and remote client shows the same panel. Only you, in a window, approve or
+dismiss a message to another person. `message`, `checked` and `request` work only in
+the agent's own session, `done` in any session, `handoff` and `list` everywhere.
 
 ```text
 atelier review handoff --pr URL --author NAME [--author-id ID] --results FILE|- [--notes FILE]
                [--outcome approved|changes-requested|commented] [--link TITLE=URL]… [--session NAME|ID]
 atelier review message REVIEW --draft FILE|- | --sent --conversation ID [--recipient NAME]
-               | --needs-you WHY | --failed WHY                              (the follow-up agent, you)
+               | --needs-you WHY | --failed WHY                              (the follow-up agent)
 atelier review checked [--conversation ID] [--mark TOKEN] [--failed WHY]
 atelier review request --conversation ID --message-id ID --kind re-review|another-review|follow-up --text TEXT [--pr URL]
 atelier review done REQUEST · review list [--format json]
@@ -1132,29 +1151,91 @@ get the book with the service's bus snapshot.
   not claimed (most urgent first). A todo also has labels, a checklist, a
   body (at most 64 KB), links (sessions, pull requests, notes, reports, files,
   web pages), relations and a log.
-- **Who may do what** (the book checks every change, from a command or a
-  window):
+- **Goals, requests and steps**: every todo has a level. A *goal* has "done
+  when" lines; a *request* is what a person asked for, and may have a goal; a
+  *step* is work on a goal, a request or another step. People see goals and
+  requests, agents work on steps. A todo made in a window is a request, one
+  made by a command is a step.
+- **Who may do what** (the service checks every change, whatever client or
+  command it comes from):
 
-  | | You (a window, or the command outside a canvas session) and a bot (`AUTOMATION_NAME`, such as the TODO bot) | Agents (sessions, passive sessions, canvas-wide agents) |
-  |---|---|---|
-  | Add | in any open status | `todo add` into backlog (default) or todo; on a board whose agents' todos are proposals, a proposal |
-  | Propose | — | `todo propose … --why TEXT`: Proposed, waiting for you |
-  | Accept, decline, delete | yes | never |
-  | Claim | for yourself, or for a session (`--session`, *Claim for…*); `--force` takes over a live claim | only for themselves, never a todo another live session claimed |
-  | Work on it | everything | update fields, note, check, link, relate, move between backlog, todo, in progress and in review (not a todo another live session claimed), release their own claim, submit (in review) |
-  | Done, cancel, reopen | yes | only where the board lets agents close todos (never a proposal, a declined one or another live session's claim) |
-  | Boards | add, rename, prefix, WIP, policy, link and unlink groups, move, delete (an empty board, or `--with-todos`), mirror, import | add one, or a swimlane to a board of their group (linked to their own group), link one to their own group |
+  | | You: a window, the phone, or a command with `--as-me` | A command without a name | Agents and automations (sessions, passive sessions, `AUTOMATION_NAME`) |
+  |---|---|---|---|
+  | Goals and requests: create, accept, judge, close, lift, merge | yes | never; `todo add --level request` becomes a proposal | never; a proposal, or a person's own words with a web link (`--requested-by`, `--link`), marked *recorded by* |
+  | Proposals: accept, decline, merge, not now | yes | never | never |
+  | Steps: add, change, note, check, link, claim | yes | yes | yes, not one that another live session claimed; a step keeps its parent |
+  | Steps: close | yes | yes | with a proof (`--proof KIND:TARGET`), or by a merged pull request; a step with the lane `show` goes to In review, for you |
+  | Reopen, delete, cancel what is not theirs | yes | steps | never |
+  | Boards | everything | everything but deleting one that holds goals or requests | add one, or a swimlane to a board of their group; link one to their own group |
 
+  **On the boards of a group with a factory** a command that names no session is a
+  program and never you, because a worker can delete the variable that names its
+  session. It may add a todo, which is always a proposal, and a note. All else,
+  and everything with `--as-me`, is refused: *decide this in a window of Atelier*.
+  This is also so for an automation (`AUTOMATION_NAME`), for a change that links
+  another board to that group, and for a todo above or below one of those boards.
+  What was open before the factory was connected stays as it is.
+  A todo that a command made on another board, or that an agent moves or links to a
+  board of a factory, is there also only a proposal. *Accept as mine* in its details
+  makes it yours. An agent cannot link a board to a group with a factory.
+
+  On other boards `--as-me` is a declaration, not a lock: it says in the log that a person is
+  at the keyboard. A command from a session or an automation is refused with
+  it. A proof is any `KIND:TARGET` (`pr`, `test`, `report`, `file`, `link`);
+  Atelier checks files and pull requests itself and says so.
+- **Many proposals at once**: in *Intake*, *Accept these N…* (`T`) and *Decline these
+  N…* (`X`) answer all proposals that the filter shows, at most 500. One question comes
+  first, with the number, the first three titles and *Cancel* selected. Each todo has
+  its own line in its history. Work that needs a *Start this?* still asks for it.
+- **Steps in review** wait for a pull request. A step without one is not
+  submitted: `todo done ID --proof …` closes it. Steps that wait for nobody
+  (no pull request, or one closed without a merge) are in one list: *Show* in
+  the Agents view, `todo list --stuck` and `todo prime`.
+- **The archive**: a step in backlog or todo that nobody touched for 14 days,
+  and that no open todo waits for, leaves the lists. It stays in the book and in the search, and any change
+  brings it back; `todo list --archived` shows them.
+- **What a factory closed** goes to an archive file 14 days after its last
+  change, only from the boards of a group with a factory: a factory closes
+  hundreds of steps, and every window gets the whole book. Nothing is deleted:
+  `todo show ID`, `todo list --archived` and `todo list --find TEXT` read it
+  with every word, all counts include it, and an id is never used again. A
+  request goes with all its steps. Goals, todos linked to a ticket, and what
+  something open waits for stay in the book. The 14 days are fixed.
+- **To read the archive in a window**: the sidebar's *▣ ARCHIVE* looks in it for
+  the text of the filter, only when you ask, the newest first and a page at a
+  time. A todo of it opens with every word, link and log line, marked
+  *▣ Archived · only to read*.
+- **Open again** (that button, or `O` on its row in the sidebar; no command, as it is
+  on a board of a factory) brings it back with all that left with it: the same ids, relations
+  and counts, and a line in its log. Only you can do it. No work starts by
+  itself: it is blocked until you press *Let work start*. The archive file keeps its lines.
+- **An older book** (from before goals and requests) is migrated when the
+  service first reads it: first a copy, `book.v1.<date>.json` next to
+  `book.json`, read back and compared, and only then the change. Without a
+  copy nothing changes and the board refuses changes until the copy works.
+  Every todo becomes a step; Intake asks once which labels mark your own asks,
+  so that you can lift those todos to requests. To go back, stop the service,
+  put the copy in the place of `book.json` and start the older version. An
+  older service or window never writes a migrated book.
 - A claim moves backlog and todo to in progress; releasing a todo in progress
   moves it back to todo. A claim of a session that is gone or stopped is
   stale: anyone may take it over (with a warning). Over a WIP limit a change
   is made with a warning, never refused.
 - **A merged pull request** (`pr.merged` from the PR monitor or a session's
-  history, never from an inbox file) moves the todos linked to it that are in
-  progress or in review to done, as the bot "pull request merged".
+  history, never from an inbox file) moves the steps linked to it that are in
+  progress or in review to done, as the bot "pull request merged"; a request
+  goes to In review with it, for you. With another pull request that is not
+  merged the todo waits for that one too. A merge you judged already ("not
+  right", reopened) never closes the todo again. On a board of a factory only a
+  merge that Atelier read at GitHub or Azure DevOps itself counts, not the word of a
+  session or of a window. For steps in review the service checks open pull requests
+  about every five minutes, whoever merges them. These background checks share ten
+  requests a minute across all boards and factories, so a long queue can take longer.
+  A pull request closed without a merge is checked again after six hours. A change to
+  the step can bring the check forward.
 - **Events**: applied changes send `todo.created`, `todo.proposed`,
   `todo.accepted`, `todo.status` (`from`, `to`; also releases, cancels,
-  declines and reopens), `todo.claimed`, `todo.submitted` and `todo.done` to
+  declines and reopens), `todo.claimed`, `todo.submitted`, `todo.verdict` and `todo.done` to
   the first canvas group linked to the board (else its parent's), never back
   to the session that made the change. The digests passive runs read gain a
   `# Todos` section: `group-context.md` the boards linked to the group (counts,
@@ -1172,24 +1253,35 @@ get the book with the service's bus snapshot.
 atelier todo prime             the boards linked to this session's group, its claims, what is
                                       ready, the rules and the commands (agents: run it first)
 atelier todo boards [--tree] [--format json]
-atelier todo list [--board B] [--status S] [--type T] [--mine] [--all] [--format json]
-                                      open todos of this group's boards (--all: every board, done too)
+atelier todo list [--board B] [--status S] [--type T] [--level goal|request|step] [--find TEXT]
+               [--mine] [--all] [--archived] [--stuck] [--format json]
+                                      open todos of this group's boards (--all: every board, done too;
+                                      --archived: the steps nobody touched for 14 days, and the archive)
 atelier todo show ID [--format json] · todo ready [--board B] [--format json]
-atelier todo add TITLE --type T [--board B] [--priority P] [--status backlog|todo] [--body FILE|-]
-               [--parent ID] [--label L]… [--check TEXT]…     a todo the user asked for
-atelier todo propose TITLE --type T --why TEXT [--board B] [--discovered-from ID] [--priority P]
-               [--body FILE|-]                                 your own idea: the user accepts or declines it
+atelier todo add TITLE --type T [--level goal|request|step] [--parent ID] [--board B] [--priority P]
+               [--status backlog|todo] [--body FILE|-] [--label L]… [--check TEXT]… [--discovered-from ID]
+               [--done-when TEXT]… [--round ID] [--lane do|show|ask] [--try-it TEXT] [--as-me]
+               [--requested-by NAME --source KIND --link URL --words TEXT]
+                                      a step needs a parent (a goal, a request or a step); goals and
+                                      requests are yours: --requested-by records what a person asked
+               [--stage NAME]                                  a step: the one stage of its factory that does it
+atelier todo propose TITLE --type T --why TEXT [--level L] [--parent ID] [--board B] [--discovered-from ID]
+               [--priority P] [--body FILE|-]                  your own idea: the user accepts or declines it
 atelier todo update ID [--title T] [--type T] [--priority P] [--blocked WHY|none] [--blocker yes|no]
-               [--body FILE|-] [--label L|-L]…
+               [--body FILE|-] [--label L|-L]… [--parent ID|none] [--lane L] [--try-it TEXT|none]
+               [--stage NAME|none] [--round ID|none] [--done-when TEXT]…
 atelier todo move ID --status S [--board B]
 atelier todo claim ID [--session NAME|ID] [--force] · todo release ID · todo note ID TEXT
                                       (--session: you assign it to a session of the canvas)
 atelier todo check ID N [--undo] · todo check ID --add TEXT
 atelier todo link ID (--pr URL | --note PATH | --session ID | --url URL | --file PATH)
 atelier todo relate ID (--blocked-by ID | --related ID | --duplicate-of ID)
-atelier todo submit ID [--pr URL] [--summary FILE|-]    finished: in review until done
-atelier todo accept ID · decline ID [--reason TEXT] · done ID · cancel ID [--reason TEXT]
-               · reopen ID · delete ID                         (you; agents never close todos)
+atelier todo submit ID [--pr URL] [--summary FILE|-]    in review: a step needs a pull request, its merge closes it
+atelier todo done ID [--proof KIND:TARGET]… [--note TEXT] · proof ID KIND:TARGET · cancel ID [--reason TEXT]
+atelier todo line ID N open|partly|proven [--proof KIND:TARGET]     line N of "done when" of a goal
+atelier todo verdict ID good|not-right [--comment TEXT] · level ID goal|request|step · merge ID --into ID
+               · later ID [--days N] · accept ID [--status S] · decline ID [--reason TEXT]
+               · reopen ID · delete ID                         (yours: outside the window with --as-me)
 atelier todo board add NAME [--prefix P] [--parent B] · todo board link B [--group NAME|ID]
 atelier todo board unlink B --group NAME|ID · todo board delete B [--with-todos]   (you; --with-todos: its todos too)
 atelier todo import FILE [--board B] [--prefix P]       the TODOs.md format (keeps the ids)
@@ -1214,13 +1306,462 @@ atelier todo mirror [--out FILE | --set FILE|off]       that format (--set: rewr
   command asks for `--board` (a board's id, name, `Parent/Child` or prefix).
 - **The `canvas-todos` skill**: run `todo prime` first; `todo ready` →
   `todo show ID` → `todo claim ID` (never one another session claimed) →
-  `todo note` and `todo check` as you go → `todo submit ID --pr URL`; never
-  `todo done` (Done is the user's or a merged pull request's); `todo add` when
-  the user asked, `todo propose --why` for your own ideas, `--discovered-from
-  ID` for work found while doing another todo; `--blocked "why"` or `relate
-  --blocked-by`; release with a note when stopping; never edit the book's
-  files or a TODOs.md mirror. Passive sessions are told to propose what they
-  find and never close todos.
+  `todo note` and `todo check` as you go → `todo done ID --proof KIND:TARGET`, or
+  `todo submit ID --pr URL` when a pull request must be merged first; `todo add
+  --parent ID` for a step, `todo propose --why` for your own ideas,
+  `--discovered-from ID` for work found while doing another todo; `--blocked
+  "why"` or `relate --blocked-by`; release with a note when stopping; never edit
+  the book's files or a TODOs.md mirror. Goals and requests are the user's:
+  agents only submit them. Passive sessions are told to propose what they find
+  and never close todos.
+
+### Requests from outside
+
+A canvas can follow the issues of a GitHub repository, and take messages of a
+chat. The service reads issues with `gh` and the sign-in this computer has;
+nothing becomes a todo until you use it.
+
+**Connect a repository**: *Tasks › 4 Sources › Connect…*, then the repository
+(`owner/name`) and the board for its requests. *Tickets* shows its issues, and
+*Use* (`U`) makes a request from one. If its title or body changed since the list
+was shown, Atelier shows the new words and makes no request. The service looks every 5 minutes, for the canvas that
+a window opened last; *Check now* does it at once.
+
+```text
+atelier source list [--format json]     the connected sources, their state and switches
+atelier intake add --source NAME --id MESSAGE-ID --person NAME [--account ID] [--board KEY] --link URL (--text TEXT | --stdin)
+                                        a chat message becomes one proposal in the intake
+```
+
+`atelier factory status --format json` also says for each factory how its file
+stands to the approval: `approval` (`approved`, `changed`, `error`, `never` or
+`unknown`), `changed_ms` (the last change after the approval) and `approved_ms`
+(when the version that still counts was approved; `null`: none counts).
+
+**Connect a chat**: *Tasks › 4 Sources › Connect a chat…*, then its name and the
+board for its requests. Atelier signs in to no chat: a program of yours reads it
+and hands each message over with `atelier intake add`. The chat's window shows that
+command, when the last message came and how many wait for you, makes a *Test message*
+(it always waits in the intake; decline it) and disconnects the chat. There you also
+name *your accounts* in the chat, when the board belongs to a factory. *Save accounts*
+writes them into that factory's file, and nothing else in it changes. A new account or
+mark counts after you approve the file on the Factory page (`◆ after your approval`,
+then `✓ counts`); what you take away counts no more at once.
+
+A program that reads a chat gives the exact id of the sender's account with
+`--account`. In a factory's file, `owners: { NAME: ["ID"] }` names the accounts
+of the chat NAME that are you (default: nobody; you approve a change of it). A
+request from one of them, when you accepted it, has the order and the place of
+your own requests. It never answers a question or a "Start this?", and its words
+stay marked as text from outside. A display name never counts.
+
+`--board KEY` names the board for the request. Without it, the message goes to
+the board of the chat when it is connected, else to the board of the one factory
+whose approved file names the account. When there is none, or more than one, the
+command says so and nothing is made.
+
+To accept the messages of an account without a click, choose *accept at once* for it
+in the chat's window, or write
+`owners: { NAME: [{ id: "ID", accept: at-once }] }` and approve the file. Money,
+publishing, deletion, rights, rules and changed decisions still ask you. Large
+work asks too. A finished new feature asks you at its end, or stands in the
+feedback round if the file says so (`features: round`). The limit: a program on
+this computer with your rights can pretend to be this account.
+
+What else you may do from a chat is `may` at the same entry (default: nothing):
+`{ id: "ID", may: [pause, resume, live] }`. The program of the chat then runs
+`atelier factory pause` or `resume` with `--source NAME --account ID`, or adds
+`--live` to `atelier intake add` when you wait for the result. The history names
+the account. `resume` never lifts a pause that Atelier made itself, a stop or an
+emergency stop: that is only in a window.
+
+Two switches for each source are off until you turn them on: *Send back*
+(your closed request closes the issue, with one fixed comment) and *Sort* (an agent
+without tools suggests a goal or a duplicate; its runs use your agent program).
+Connecting, using and the switches are yours, in a window; no command does them.
+
+Limits: GitHub issues are the only ticket list. The list shows the newest 100 open
+tickets (it says when there are more) and every ticket that a request uses, each with
+its first labels. A ticket that was deleted there leaves the list at *Check now*, else
+within a day; one that a request uses stays, as missing. A new name of the repository
+is taken over. The state of a chat says when the last message came, not whether the
+program that reads it runs.
+
+## Factories
+
+A **factory** is a canvas group whose work goes on without you. You write what
+you want. Agents plan it, do it and check it, one step after the other, also
+when no window is open. The **Factory** space (`Ctrl+4`) is where you read what
+they did and answer what only you can decide. It can make software, but also notes,
+research or anything else that agents do with files; it needs no git.
+
+### Start your first factory
+
+You need one agent program that is installed and signed in on the computer of the
+service: Claude Code, Copilot CLI or OpenCode. The examples name Claude Code.
+
+1. Make a group on the canvas and give it a folder. For a first look, take an
+   empty folder.
+2. Open the Factory space (`Ctrl+4`) and choose the group. Under *Or start with an
+   example* press *Todo bot* and say yes. Its files are now in the folder.
+3. Press *Make it a factory*. Read the list to its end: it names each program that
+   can start, its arguments and its folders. Then press *Approve*. Until now nothing
+   ran.
+4. Press `/`, write a small task and press Enter. An agent does it, and the result
+   comes under *Ready for you*: `G` for good, `B` for not right.
+
+This example also has a loop: every 30 minutes an agent looks for a new line in
+`requests.md`, and each look is a run. Press *Pause* on the *Loops* screen when you do
+not need it.
+
+You can also tell an agent of the group: "Make this group a factory." The skill
+`canvas-factory` teaches it how. [examples/factories](examples/factories)
+explains the three examples; before you approve a file, `atelier factory check
+FOLDER` finds its mistakes and `atelier factory preview FOLDER` shows its page. Both
+only read.
+
+### Stop it
+
+| What you want | How |
+|---|---|
+| Nothing new starts, and what runs may finish | *Pause new work*, or `atelier factory pause` |
+| Everything stops now | *Health › Stop now*, or `atelier factory stop`. The work goes back to the queue |
+| Everything stops, also when the service does not answer | `atelier factory stop --emergency`. It ends the workers of all factories (or of the one you name), says what it could not end, and nothing starts, also not after a restart, before you end the emergency stop on the page |
+| It goes on | *Start new work again*, on the page. No command does this |
+
+A stop also prevents a pending check from starting. If the worker's process
+records are damaged, Atelier asks its runner to stop the worker and its children.
+If it cannot confirm cleanup, it reports the problem.
+
+To close the window stops nothing: the service goes on. While a factory is connected,
+an entry in the system's scheduler (`Atelier-Watch`) looks every 5 minutes and at
+sign-in whether the service is there, and starts it again. After `atelier service
+stop` it does not.
+
+### What it may do without asking you
+
+- **An agent of a factory runs without permission questions**, because nobody
+  is there to answer them: it can use every tool of its program and has the rights
+  of your account. Your approval of the file says *which* programs may start. It is
+  no cage around them. Name tools that an agent must not have in `denied:` (for
+  Claude Code also a folder that its Write and Edit tools must not change:
+  `Edit(//home/me/old/**)`, on Windows `Edit(C:/Work/old/**)`; one `/` alone means
+  the project, and a shell command still reaches the folder), give a
+  factory a folder of its own, and use an account or a computer with fewer rights
+  when the work is not harmless.
+- **You are asked first** when a step is about money, publishing, deletion, rights or
+  rules, when it changes an earlier decision, is large, or is a new feature. Atelier
+  knows this from what the planner and the workers say, and from a look at the files
+  after each run (deleted files, changed rules and, with git, more than 600 changed
+  lines and files outside the folder). The look comes after the work, and it does not
+  see what git ignores.
+- **All else is done**, and you find it on the page: what you should judge under
+  *Ready for you*, small and proven things as a count under *Handled without you*.
+- You can allow one exact action for a time (a push to one branch, a merge after a
+  named check, publishing to one place, a deletion with a copy). It ends by itself,
+  and *Health* lists it with *End it*. Money, rights and rules cannot be allowed so.
+
+### What it costs
+
+- Each run is a run of your agent program and uses its subscription or its credit, as
+  when you start it yourself. The checks and the loops cost something too, and so do the
+  short runs of the planner: after a new request or a result, and from time to time
+  while a goal or request is open (at the latest every 2 hours). With nothing open and
+  no loop, nothing runs.
+- Atelier never buys use. When the program says that its limit is reached, the
+  factory waits for the reset and then tries one small run.
+- By default at most 60 runs start in an hour and 600 in a day. For a start, write less
+  in the file: `limits: { starts_per_hour: 10, starts_per_day: 40 }`. The `limit` of a
+  stage says how many work at the same time.
+- Atelier does not know how much of your subscription is used unless the file names a
+  program that measures it (`budget: programs: … meter:`). Without one, the page says
+  "use not known", and the share that is kept for you (`reserve`, 5 %) cannot be kept.
+
+### The page and the file
+
+- **The page** has a calm view (a few lines) and a working view (`V`). The
+  sidebar has its other screens: the open round, *Needs you*, *Queue*, *Goals*, *Loops*,
+  *Rules & skills*, *Outbox* and *Health*. Each state has a sign or a word, never
+  only a colour. A group with no factory has the page too, made from its
+  sessions, passive agents and automations.
+- **Answers** go out once. The line shows *sending…*, then *sent ✓*, or says why
+  not; the page never sends one again by itself. An answer that cannot be taken
+  back asks first.
+- **Many finished results**: *All of these N are good* accepts what shows in *Needs
+  you* or in a round, after one question with the number and the first titles. A
+  filter (`F`) says which ones show. A result that changed after you saw it stays
+  open, and so does one about which a question came meanwhile. *Not right* is for
+  one at a time. In Tasks, *Accept as done* and *Not right* also apply only to
+  the version you saw. *Start it anyway* skips only the dependency named in
+  the question. Work of which only the worker says that a user sees nothing is one
+  closed line, *Nothing visible, says the worker*, with its own *All of these N are
+  good*. *Needs you* does not count it.
+- **Tell the factory** (`/`, the last line): *Do it now* goes before all other work;
+  Tab changes that to *Task*, which waits its turn, *Question* or *Rule*. One run
+  that can only read answers a question; the answer comes to its line and into the
+  Outbox. A rule is written, word for word and with the date, at the end of the
+  first file in `rules:`.
+- **You work along** (live mode): *Do it now* starts it. For 45 minutes long work
+  waits, and your steps get one place more. *Health › I am away: end this now* ends it
+  before its time.
+- **The queue** (*Queue*) shows what is on hold, by reason, and what waits, in its
+  order. Send todos to the front or to the back, hold them for a time or until you
+  release them, and release them. This works for one todo, or for all that the filter
+  (`F`) shows, after one question. They do not start all at once.
+- **Budget** (*Health*): each agent program is *normal*, *slow*, *turbo* (all that is
+  left) or *on hold*, for a time, until its limit starts again, or until you change it.
+  Work that runs goes on.
+- **One at a time** (*Health*): a program, a device or a folder that only one can use
+  at once. *Take it for yourself* makes the agents wait until you give it back or the
+  time is over. An agent that has it now keeps it to the end of its run.
+- **Standing approval**: *Allow this without asking?* shows exactly what is allowed.
+  You choose how long and how often in 24 hours (1 to 50; 10 is chosen first). *Health ›
+  May do without asking* shows how often it was used, with *Change it* and *End it*.
+  After two equal yeses to one merge or push, the next question offers it.
+- **Disconnect** (*Health › Disconnect this factory*) takes a group off again. Agents
+  must stop first. Nothing starts there any more; the todos, the notes, the history and
+  the file stay. To connect it again, approve its file.
+- **An example**: the page of a group with a folder and no factory
+  offers three (*Software*, *Todo bot*, *Notes digest*;
+  [examples/factories](examples/factories)). A press and a yes copy its files
+  into the folder. No file that is there is changed, and nothing starts before
+  you approve the file. A group without a todo board gets one when you connect
+  its factory: requests and steps are kept there.
+- **Only you decide.** Atelier refuses an answer, an approval or a todo's
+  verdict that comes from a program an agent started, also when an agent opened
+  a whole Atelier window: open Atelier yourself. This guards against mistakes; it is
+  not a wall against a hostile program. A program that detaches itself from the agent
+  that started it looks like you, and so does one that uses the secret of a paired
+  device. Atelier's log says which program or device did each thing.
+- **Decide from another device**:
+
+  | From | What you can do | Set up once |
+  |---|---|---|
+  | A window or the TUI on a paired computer | everything | `atelier remote pair`, then `atelier remote add` ([Remote mode](#remote-mode)) |
+  | `atelier --tui` over SSH on the computer of the service | everything | SSH |
+  | The iPhone app | accept and decline proposals and accept finished todos; it has no Factory page | `atelier remote pair --qr` |
+
+  See [service entry rights](docs/BACKEND.md#service-entry-rights) for the full list.
+  Atelier removes stored secrets and recognized tokens from factory briefs and answers.
+  If a submitted report or factory export contains one, remove it and try again.
+  A refused export leaves the factory with its current engine.
+  | `--remote loopback` with the common token | look, tell, hold, pause and stop | nothing: Atelier cannot see which program asks, so the page says where to decide |
+- **`.canvas/factory.yaml`** in the group's folder describes a factory. It can
+  start programs, so nothing in it runs until you approve its programs, folders
+  and controls on the page.
+- **One yes, at most one start**: a yes to a step that acts outside (merge,
+  publish, money, deletion, rights) starts it once. When the saved state was
+  damaged and the files of the run are whole, the run counts as always, with its
+  report. When it was interrupted, or nobody can say what it did, Atelier asks
+  "Run this again?" and names the run and what is known of it; you can say
+  *It is done*. The first answer of a question never starts anything. With a standing
+  approval it does not ask: the next run is another use, and it is told to look
+  first if the work is done; but when the files of that run are lost, you are asked. Steps that do not act outside simply run again.
+  Known limits: after a damaged state, loops and the Planner run again without a
+  question; a run whose claim cannot be read counts as alive until you look; of
+  two lost runs of one step only the newest is named. While a merge waits for approval
+  or checks, Atelier asks GitHub each minute, so only the forge itself can refuse a commit that
+  comes in the seconds before a merge: the worker hears the approved commit in
+  its prompt and in `ATELIER_TARGET_HEAD` (`ATELIER_TARGET` has the pull request),
+  and a merge names it, with GitHub `gh pr merge 5 --match-head-commit <commit>`; what you decided after the
+  last good state (put aside, *Not right*) can be lost, so the factory waits for
+  your *Resume*. Exactly: one yes, one start; again without a question only when the start is
+  proven not to have happened (the program that starts the worker says so itself, or this
+  Atelier knows that it did not start it; a run that Atelier marked as void later, because
+  it found nobody, proves nothing), or the worker says that it failed and changed
+  nothing outside (`"result": "failed", "nothing_outside": true`; at most the
+  usual tries). After every other end the yes is used up. A yes is for one start
+  of the step, also when several stages make something: the first stage uses it, and
+  the next one asks. A later *No* cancels an earlier *Yes*. Give a kind of work its one stage with `roles`
+  (`roles: { merge: release }`), and there is one question. A crash in the moment
+  before a start can ask once too often. A second start is possible only when several
+  files are lost together: the state, the list of starts and the folder of the run, and
+  then the state again; or the claim and the result of a run in its first seconds; or when
+  the whole folder of the factory goes back to an earlier time. A yes is for the text
+  of the step and the pull request with its commit that the question was about:
+  when one of them changes, or is known only later, there is a new question.
+  Right before the program starts, its runner reads the saved decision again.
+  A step that acts outside needs a matching entry in the list of starts and
+  the current answer or logged use of a standing approval. If the answer is
+  missing, Atelier asks again. The entry also identifies the worker's program,
+  working folder, target variables and prompt. Each command and
+  the final check also need the live claim and a fresh look at the controls.
+  While nobody can read the pull request that a yes or an
+  approval is for, the step waits and says so; after 60 minutes there is one alert for
+  all these steps, "GitHub cannot be read since …". When somebody merged it by hand into
+  the branch that the step names, the step is done, without a question. When somebody
+  closed it, there is one question: end the step, or build it again? An earlier yes is over.
+- **A pull request as the result**: such a step is closed only when its pull request is
+  merged. The step that merges it does not wait for that: it starts when the work and its
+  review are over. A step in between, which that merge comes after, starts too, and its
+  worker is told to begin from the branch of the pull request. All other steps wait for
+  the merged code. The merge itself needs the same yes or approval as always. "Good", or
+  yes to the finished work, means that the work is right, and not that it is merged: the
+  step stays open until the merge. To end it without the merge, cancel or close it: then
+  nothing merges it, and a step that needs its work asks first. When the forge refuses a
+  merge because somebody pushed, that is no failure: the new commit needs its own check,
+  and without a standing approval your new yes.
+- **Work that stands still**: when open work waits only for other waiting work, and no
+  run, answer, time or thing from outside can end that, "What went wrong" says so
+  one time after 10 minutes, with the names: "Work stands still, and nothing here ends
+  that: …". A pause, a hold and the limit of an account are no such case.
+- **A change that the todo book refuses** (the todo is locked, or the proof is no
+  address): the factory waits 1 minute, then 4, 16 and so on up to 6 hours, and tries
+  at once when the todo changed. "What went wrong" has one line with the reason.
+- **A plan with too many steps** (`planner: { steps: 12 }`): a request that loses a step
+  over the limit, or needs one of those, gets none of its steps, so no work goes on
+  without the step that finishes it. The Planner hears the number and the request at its
+  next call; after three such plans you are asked. A new request that a plan leaves
+  out while it has steps for others waits for the next plan in the same way.
+- **"It was something else"**, or words without a choice, about where a run acted ends an
+  earlier yes to the next start of that step, too: there is a new question.
+- **A late check**: a merge with a standing approval waits for the check that the
+  approval names, at most 60 minutes from the moment that the step is ready. Then, or at
+  once when the check failed, there is one question that names the check. When the check
+  passes while the question is open, the question goes and the approval counts; an answer
+  that you gave before that counts first. If the approval stops covering the step before
+  it starts, the next question explains why the first one went away. New commits have a
+  new check, and their own 60 minutes.
+- **New features**: with `features: round` a finished new feature that you asked
+  for yourself is no question at its end, also when it is large. It stands with
+  the work to look at as "New, please look", where you can say *Not right*.
+  Features that agents, loops or strangers want still ask, and so do merges,
+  money, rights and rules.
+- **Messages to you**: `messages: [{ id: phone, about: [question, done, alert],
+  program: [python, tools/send.py] }]` runs a program that you approve when a
+  question waits, a request of yours is finished or an alert comes. It reads JSON
+  (`id`, `factory`, `text`, `events`) on its standard input. What comes in two
+  minutes is one message. `brief: { send: [phone] }` sends the brief there, too.
+  Each event goes out at most once: when nobody can know if a message arrived, it
+  is shown in Health and not sent again. Only a program that ends with the exit
+  code 75 says that it certainly sent nothing: it gets three tries. Every other
+  error counts as "perhaps sent". Full paths become `[path]` (without quotes with
+  the rest of the line, because a name can have spaces), and `@everyone`,
+  `@here` and other mentions call nobody; the programs under `alerts` get the same
+  text. A new commit changes an open question to start a merge, and sends no
+  second message: the window shows the new state.
+- **Helper programs**: `helpers: [{ id: relay, program: [python, tools/relay.py] }]`
+  are programs that you approve and that run as long as the factory does, also in
+  a pause. They are no runs and use no place. When one ends, it starts again after
+  10 seconds, then 1 minute, then 10 minutes; after three starts in one hour
+  (`restart: 3`) it stays off and is under "Went wrong": pause and resume the
+  factory to start it again. *Stop now*, the emergency stop, a disconnect, a
+  handover and the loss of the approval end it. A restart of Atelier does not.
+- **Work that is silent**: a run that shows no sign of life for `quiet` (at a stage;
+  30 minutes is the standard) ends as "no progress". Signs are its output, what its
+  agent adds to the history of its conversation, and the processor time of all
+  programs that it started. A program outside the run is not seen, such as an editor
+  that was open before or a build on a server: where an agent waits for one, set
+  `quiet` longer than the longest wait (`quiet: 2h`).
+- **Variables of each run**: `env:` at the top of the file is for all runs (agents,
+  the programs of loops, the `commands` of a stage); an agent's own `env:` wins for the
+  same name. It is part of your approval and is no place for a secret. With it a
+  factory can also give git a setting: `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0` and
+  `GIT_CONFIG_VALUE_0`. Guards, meters and `helpers` are no runs and do not get it.
+  `{run}` in a value is the folder of the run, and `{folder}` the folder of the group.
+  So each run can have its own folder for temporary files:
+  `env: { TEMP: "{run}/tmp", TMP: "{run}/tmp", TMPDIR: "{run}/tmp" }`. Atelier makes it
+  before the start, and it goes with the folder of the run (`keep`), not at the end
+  of the run. Its size counts for `keep.size_gb`. The path is longer than the usual
+  one: a program with a limit for paths can need a short one. `/tmp` in Git Bash on
+  Windows does not follow these variables; `$TMPDIR` and `mktemp` do.
+- **Work that repeats**: a run that makes the same call with the same result 12
+  times in a row (also a cycle of 2 to 4 calls), and goes on with it for a minute,
+  ends as "no progress" with that line, and its step is tried again.
+  `repeat_limit: 0` at a stage turns this off, for example for an agent that
+  waits for something with equal calls. The calls are known for Claude Code; for
+  other programs only their output counts.
+- **What stays on the disk**: `keep: { runs: 30d, failed: 90d, records: 7d, size_gb: 5 }`
+  says how long the folders of good and failed runs and the old record stay. These
+  numbers are the standard: they count for a file without `keep`, too. Over `size_gb`
+  the oldest good runs go first, then the failed ones. The last 20 finished runs always
+  stay, and so does a run that works, or that a question, an open todo or a merge without
+  a known result still needs. Against a runaway, a factory never keeps more than 10,000
+  folders of finished runs that nothing needs. A good run of a loop with a program that led
+  to nothing (no todo, question, note or proof) stays only 24 hours, and is none of these 20
+  or 10,000. It cleans up after each hour that the computer was awake (a sleep in between is
+  fine): 50 folders at a time (500 of those quiet runs), and the next ones after 5 minutes.
+  *Health* also shows the load, the free disk and
+  the free memory of the computer; `atelier factory metrics` prints numbers for a
+  monitoring program, without titles and paths.
+- **Archive**: a step that nobody touched for `limits: { archive_days: 14 }` days
+  (default 14) goes to the archive. It stays in search.
+- **The order of the work** (all of it optional): `fast: { stage: build, limit: 30m }`
+  starts a small *Do it now* at once, without a plan. `mix: { repair: 0.3, feature: 0.7 }`
+  shares the starts between kinds of work. `limits: { waiting_checks: 8 }` starts no new
+  work while more finished steps than that wait for their check. `limits: { put_back: 3 }`
+  says how often in a row a worker may put its step off.
+- **Work without an agent**: a stage with `commands: [[cargo, test]]` in place of an agent
+  runs programs that you approve, in order, up to the first that fails.
+  `checklist: ai-docs/TODO.md` makes each open line of that file a proposal, one time.
+  You accept it before it starts: your approval of the factory file covers the
+  path of the list, not its lines.
+- **Shared folders**: `folders: [{ path: ../notes, shared: true }]` (or `path: .`)
+  marks a folder where others write, too. There a change counts for a run only
+  when its report names the file, or the transcript of its Claude session shows
+  that it wrote it. Other changes are a line in the history. A file that must
+  stay as it is (`rules`) and that changed without a known writer is a question:
+  one for each new content, and at most one open for each file. No question comes
+  when you saved it in the Notebook of a window, or when another run names it.
+- **Tiles** show a small data file (at most 1 MiB) in a frame that names the
+  factory, below the page's own parts. An agent adds tiles; only you put one on
+  the calm view (two at most).
+
+  | Tile | Data |
+  |---|---|
+  | `number` | `{"value": 25.4, "unit": "ms", "limit": 28, "text": "…"}` |
+  | `graph` | CSV, the last column that is a number; or `{"values": […], "unit", "limit"}` |
+  | `table` | CSV with a header line; or a list of objects |
+  | `list` | one line each; or `[{"state": "ok\|late\|bad\|open", "text", "right"}]` |
+  | `progress` | `{"done": 3, "of": 5, "text": "…"}` |
+  | `text` | Markdown |
+  | `gallery` | `[{"path", "title"}]`, paths in the group's folder |
+  | `compare` | `{"before": {"path" or "text"}, "after": {…}}` |
+  | `answers` | `{"ask": "<ask id>"}`: shows that question |
+  | `html` | an HTML file: no script runs, nothing loads from the network |
+
+- **Questions from agents**: `atelier ask` (below). Only a person answers, on the
+  page; there is no command for it.
+- **Reports**: of a connected factory only the brief, reports you asked for,
+  alerts and what you said you always want come to the inbox. Everything else is
+  filed with its goal, loop or round (*Outbox* lists it). Groups that are no
+  factory work as before.
+
+The skill `canvas-factory` teaches agents all this.
+
+### Commands
+
+```text
+atelier factory check [DIR] [--format json]             every mistake in .canvas/factory.yaml and in the files it names
+atelier factory preview [DIR] [--screen S] [--working] [--size 120x40]     the page as text, without live data
+atelier factory status [--format json]                  every connected factory and what is wrong
+atelier factory metrics                                 numbers for a monitoring program (text)
+atelier factory request TEXT                            a new request; you accept it in Tasks › Intake
+atelier factory pause | stop                            pause: runs finish; stop: runs end too
+atelier factory hold TODO WHY                           this todo does not start; you release it on the page
+atelier factory stop --emergency [FACTORY]              ends every worker now, also with no service
+atelier factory export FILE                             gives the factory to another engine (this one starts nothing more)
+atelier factory replay FILE [SECONDS]                   decides again on a record (docs/FACTORY-RECORD.md)
+atelier factory secret set NAME                         stores a secret for `secrets:` (the value on standard input)
+```
+
+`--factory NAME` picks one when there are more. `check`, `preview`, `replay` and the
+emergency stop need no service.
+
+### What it does not do yet
+
+- The iPhone app has no Factory page. There you cannot answer *Start this?*, say *Not
+  right* or release what is on hold.
+- Atelier believes the session id that a command names, and `accept: at-once` in a
+  factory's file believes the account that a program names.
+- `repeat_limit` sees the calls of Claude Code only. For other agent programs it sees
+  what they print.
+- "Merge when the checks pass" knows only pull requests on GitHub. When the agents work in
+  a repository outside the group's folder, name its folder in `folders`, or each merge asks you.
+- On Windows and macOS, a run whose helper program was named before the computer's clock
+  was set back can lose that helper: it is refused, not counted as a sign of life.
+- The engine was tested with a stand-in agent, over simulated weeks. It has not done real
+  work with Claude Code, Copilot CLI or OpenCode yet. Begin with something small.
 
 ## Automations (scheduled tasks from manifests)
 
@@ -1427,7 +1968,7 @@ UI load tests `cargo test --release stress_probe -- --ignored --nocapture`
 --release perf_probe -- --ignored --nocapture` (panning a real canvas).
 `atelier --perf` shows the same numbers live in the status bar.
 The GPU client has the same probes (`bench --client gui --stress`,
-`--perf-canvas FILE`, `--burn N`; `--effects`, `--loops` and `--pulse` (the working glow) for
+`--perf-canvas FILE` (or `synthetic`, `factory`), `--burn N`; `--effects`, `--loops` and `--pulse` (the working glow) for
 its animations), `selftest --client gui --hardening`, golden
 screenshots with a tolerant image diff (`selftest --client gui --golden`) and a
 long-run remote soak (`selftest --remote soak`); numbers in `docs/GUI.md` §4
@@ -1605,14 +2146,20 @@ atelier service restart [--yes]
                                       (Windows: the Atelier-Service task; macOS: its LaunchAgent; Linux:
                                       its systemd unit; else as `service start`); --yes while sessions run
 atelier note path|new|list …   notes with their provenance in the canvas notebook (Notebook, above)
+atelier factory check|preview|status|request|pause|stop|hold|export|replay|secret …
+                                      the factories (Factories, above); stop --emergency needs no service
+atelier ask TITLE --why TEXT --no-answer TEXT [--kind decide|approve|do] [--choice TEXT]…
+               [--recommend N] [--no-undo] [--goal ID] [--step ID] [--round ID]
+atelier ask list [--format json] | show ID | withdraw ID     (questions to you, on the Factory page)
 atelier todo prime|boards|list|show|ready|add|propose|update|move|claim|release|note|check|link|
-               relate|submit|accept|decline|done|cancel|reopen|delete|board|import|mirror|export …
+               relate|submit|accept|decline|done|cancel|proof|line|verdict|level|merge|later|
+               reopen|delete|board|import|mirror|export …
                                       the canvas's todo boards (Todos, above; atelier --help)
 atelier bench [--terminals N] [--seconds S] [--json FILE]
 atelier bench --client gui     the GPU client's latency, frame cost, idle CPU, memory, first paint
 atelier selftest               end-to-end UI test in a hidden console (demo shells only; its
                                       last step, a box on a VM, uses local sandboxes, never a cloud)
-atelier selftest --client gui  the same 47 steps against the GPU client (over its test hooks)
+atelier selftest --client gui  the same 50 steps against the GPU client (over its test hooks)
 atelier selftest --client gui --parity
                                       one GUI check per row of the parity matrix (docs/PARITY.md)
 atelier kitty-demo             print a small test image (iTerm2 inline image; the GPU client shows it)
@@ -1695,6 +2242,12 @@ automations apply --yes` (renames the `CopilotCanvas-Tunnel` task) and pair
 again only if `doctor` says so. On a Mac: replace *Copilot Canvas.app* with
 *Atelier.app*, open it, then `atelier automations apply --yes` and, if the
 service starts at login, `atelier service install`.
+
+Programs that still name `~/.copilot-canvas` work too: the folder keeps the
+deprecated command in `cli`, and as a home (`--home`, the variable) it means
+`~/.atelier`. Before each update the new version copies its files to
+`~/.atelier/backups`; the way back to an older version is in
+docs/DEVELOPMENT.md (*Back to an older version*).
 <!-- rename:keep-end -->
 
 ## Limitations
@@ -1834,5 +2387,5 @@ service starts at login, `atelier service install`.
   &nbsp;&middot;&nbsp;
   <a href="#documentation">Documentation</a>
   &nbsp;&middot;&nbsp;
-  <a href="https://github.com/TomND/copilot-canvas/issues">Issues &amp; ideas</a>
+  <a href="https://github.com/TomND/atelier/issues">Issues &amp; ideas</a>
 </p>

@@ -1,0 +1,604 @@
+//! The service's side of factories: the thread that runs them, what windows,
+//! commands and sessions ask of them, and what the page is made from.
+//!
+//! One thread owns the factories. Windows and the bus loop only leave a job
+//! for it, so no disk or process work of a factory holds them up.
+
+use std::collections::{BTreeSet, HashMap};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
+
+use canvas_host::server::Client;
+use canvas_model::todos::{Actor, Ctx, TodoBook, TodoEvent, TodoOp};
+use canvas_model::reports::{Format, SUBMISSION_VERSION, Submission};
+use canvas_model::works::keeper::KEEPER;
+use canvas_model::works::{ASK_REQUEST, FactoryPage, Msg, Op, calm};
+use serde_json::json;
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, bounded, unbounded};
+use sha2::{Digest, Sha256};
+
+use super::{Shared, lock, log, todos, works_page};
+use crate::bus::{Event, Routing};
+use crate::paths::now_ms;
+use crate::protocol::ServiceMsg;
+use crate::prs_cli::{Answer, write_answer};
+use crate::works::host::{Factories, Host, Reply, Service, Via};
+use crate::works::world::{BookError, Change, Outside, Said};
+use crate::works::{Registration, root, secrets, watch};
+
+const TICK: Duration = Duration::from_secs(1);
+const WATCH_EVERY: Duration = Duration::from_secs(300);
+/// A book whose file did not change is read again after this time.
+const BOOK_OLD: Duration = Duration::from_secs(10);
+/// How long the end of the service waits for the end of a tick.
+const END_WAIT: Duration = Duration::from_secs(5);
+/// The start of the events that are requests to a factory.
+const REQUESTS: &str = "works.";
+
+enum Job {
+    /// From a window.
+    Op { client: Arc<Client>, request: String, op: Box<Op>, canvas: String },
+    /// From a command or a session, answered through a file.
+    Request { event: Box<Event>, name: String, canvas: String, group: String },
+    Event { canvas: String, group: String, kind: String },
+    /// What is wrong with the watch entry.
+    Watch(String),
+    End(Sender<()>),
+}
+
+/// A book, when it was read, and of which file.
+type ReadBook = (Instant, Stamp, Arc<TodoBook>);
+
+/// The service's hold on the thread.
+pub(super) struct Works {
+    jobs: Sender<Job>,
+    waiting: Mutex<Option<Receiver<Job>>>,
+    busy: OnceLock<Arc<AtomicBool>>,
+    now: Mutex<Arc<Factories>>,
+    /// Rises when more than times changed in `now`.
+    version: AtomicU64,
+    /// The book of each canvas as it was read last, one for all its factories.
+    books: Mutex<HashMap<String, ReadBook>>,
+    /// Wakes the thread of the watch entry.
+    watch: (Sender<()>, Receiver<()>),
+}
+
+impl Default for Works {
+    fn default() -> Works {
+        let (jobs, waiting) = unbounded();
+        Works { jobs, waiting: Mutex::new(Some(waiting)), busy: OnceLock::new(), now: Mutex::new(Arc::new(Factories { unread: "the factories are not read yet".into(), ..Factories::default() })), version: AtomicU64::new(0), books: Mutex::default(), watch: bounded(1) }
+    }
+}
+
+/// The thread `works`.
+pub(super) fn run(shared: Arc<Shared>) {
+    let Some(jobs) = lock(&shared.works.waiting).take() else { return };
+    let home = shared.instance.home.clone();
+    let exe = home.join("cli").join(canvas_sys::host::exe_name("atelier"));
+    let mut host = Host::new(&home, &exe, &shared.instance.name, Arc::new(Desks(shared.clone())));
+    let _ = shared.works.busy.set(host.busy.clone());
+    let (mut next, mut looked) = (Instant::now(), Instant::now());
+    let mut back = canvas_sys::memory::GiveBack::default();
+    let mut took = Vec::new();
+    let mut working = false;
+    loop {
+        let active = publish(&shared, &host);
+        // The old page, reports and batch edits are free only after publication.
+        // Reclaim them when the last worker finishes, even if a trim while
+        // busy just established a high baseline. Quiet ticks do no extra work.
+        let settled = working && !active;
+        working = active;
+        if settled || looked.elapsed() >= canvas_common::clock::wait(Duration::from_secs(60)) {
+            looked = Instant::now();
+            if let Some(time) = back.after_work(settled, 8 << 20) {
+                canvas_common::clock::note("trim", || {
+                    took.push(time.as_micros().to_string());
+                    took.join(" ")
+                });
+            }
+        }
+        // Without a factory the thread sleeps.
+        let job = if host.any() { jobs.recv_deadline(next) } else { jobs.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+        let done = catch_unwind(AssertUnwindSafe(|| match job {
+            Ok(Job::End(ended)) => Some(ended),
+            Ok(job) => {
+                handle(&shared, &mut host, job);
+                None
+            }
+            Err(_) => {
+                host.tick();
+                next = Instant::now() + canvas_common::clock::wait(TICK);
+                canvas_common::clock::note("heap", || canvas_sys::memory::heap().map_or_else(String::new, |(held, kept)| format!("{held} {kept}\n")));
+                None
+            }
+        }));
+        match done {
+            Ok(None) => {}
+            Ok(Some(ended)) => {
+                // Gives the locks back; the workers go on.
+                drop(host);
+                let _ = ended.send(());
+                return;
+            }
+            Err(_) => log(&shared.instance, "factories: an error in Atelier ended one job"),
+        }
+    }
+}
+
+/// What the page reads, after each tick and each job.
+fn publish(shared: &Shared, host: &Host) -> bool {
+    let new = Arc::new(host.all());
+    let old = std::mem::replace(&mut *lock(&shared.works.now), new.clone());
+    if !new.same(&old) {
+        shared.works.version.fetch_add(1, Ordering::Relaxed);
+        works_page::wake(shared);
+    }
+    new.list.iter().filter_map(|view| view.keeper.as_ref()).any(|state| state.runs.values().any(|run| run.active()))
+}
+
+fn handle(shared: &Shared, host: &mut Host, job: Job) {
+    match job {
+        Job::Op { client, request, op, canvas } => {
+            // Any program of this user can open this connection; an agent is no person.
+            let who = super::who::of(shared, &client);
+            let (via, by) = who.sender();
+            let reply = match &*op {
+                Op::Example { group, id } => crate::works::host::allowed(&op, &via).and_then(|()| example(shared, &canvas, group, id)).into(),
+                op => host.op(&request, op, &via, &by, &canvas),
+            };
+            if let (Op::Connect { group, .. }, true) = (&*op, reply.ok) {
+                board(shared, &canvas, group);
+            }
+            log_action(shared, &format!("factories: {} from {:?} through {}: {}", word_of(&op), client.name, who.words(), if reply.ok { "done" } else { "refused" }));
+            answer(&client, request, reply);
+            // A round or a tile is on the page and not in the view of the engine.
+            works_page::wake(shared);
+        }
+        Job::Request { event, name, canvas, group } => {
+            let (via, by) = sender(&event.source, &name);
+            let reply = if event.kind == ASK_REQUEST { host.ask(&event.data, &by, &canvas, &group) } else { host.request(event.kind.trim_start_matches(REQUESTS), &event.data, &via, &by, &canvas, &group) };
+            let answer = Answer { ok: reply.ok, message: reply.message, state: String::new(), data: reply.data };
+            write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &answer);
+        }
+        Job::Event { canvas, group, kind } => host.event(&canvas, &group, &kind),
+        Job::Watch(why) => host.watch = why,
+        Job::End(_) => {}
+    }
+}
+
+/// Who gave a command. Without a session nobody can say it: a worker can
+/// delete the variable that names its session. So it is never a person.
+fn sender(source: &str, name: &str) -> (Via, Actor) {
+    if source.is_empty() { (Via::Terminal, Actor::bot("a command")) } else { (Via::Agent(source.to_owned()), Actor::agent(source, name)) }
+}
+
+/// Copies an example into the folder of a group.
+fn example(shared: &Shared, canvas: &str, group: &str, id: &str) -> Result<String, String> {
+    let (folder, _) = folder_of(shared, canvas, group).ok_or("the group has no folder: give it one on the canvas first")?;
+    crate::works_examples::copy(&folder, id)
+}
+
+/// A factory keeps its requests and steps on the todo board of its group: a
+/// group without one gets one when it is connected.
+fn board(shared: &Shared, canvas: &str, group: &str) {
+    let name = works_page::routing_for(shared, canvas).and_then(|routing| Some(routing.group(group)?.name.clone())).unwrap_or_default();
+    let made = todos::with_book(shared, canvas, |book| {
+        if book.default_board(Some(group)).is_some() {
+            return Ok(());
+        }
+        let add = TodoOp::AddBoard { name: name.clone(), prefix: None, parent: None, groups: vec![group.to_owned()], x: None, y: None };
+        book.apply(add, &Actor::human(), &Ctx::at(now_ms())).map(drop)
+    });
+    if let Err(why) = made {
+        log(&shared.instance, &format!("factories: the group {group:?} gets no todo board: {why}"));
+    }
+}
+
+pub(super) fn log_action(shared: &Shared, line: &str) {
+    match secrets::redactor(&shared.instance.home) {
+        Ok(clean) => log(&shared.instance, &clean.text(line)),
+        Err(_) => log(&shared.instance, "factory action: details withheld because the secret store is unavailable"),
+    }
+}
+
+/// An operation for the log: its kind, its factory and what it is about.
+fn word_of(op: &Op) -> String {
+    let value = serde_json::to_value(op).unwrap_or_default();
+    let text = |field: &str| value[field].as_str().unwrap_or_default().to_owned();
+    let act = value["act"].as_str().or_else(|| value["act"]["do"].as_str()).unwrap_or_default().to_owned();
+    [text("op"), text("factory"), text("need"), text("id"), text("todo"), act].into_iter().filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+fn answer(client: &Client, request: String, reply: Reply) {
+    let msg = Msg::Answer { request, ok: reply.ok, message: reply.message };
+    client.send(ServiceMsg::Works { json: serde_json::to_string(&msg).unwrap_or_default() });
+}
+
+/// The thread `works-watch`: installs the entry that starts Atelier again
+/// while a factory is connected. It asks the scheduler, which can be slow.
+pub(super) fn watch_entry(shared: Arc<Shared>) {
+    let (mut told, mut before) = (String::new(), false);
+    loop {
+        // Nobody ever connected a factory: no question to the scheduler.
+        let there = crate::works::is_there(&root(&shared.instance.home).join("factories.json"));
+        if there || before {
+            let scheduler = watch::system();
+            let why = match watch::sync(&shared.instance, scheduler) {
+                Ok(()) => watch::health(&shared.instance, scheduler, now_ms()).note,
+                Err(e) => format!("The watch entry: {e:#}"),
+            };
+            if why != told {
+                if !why.is_empty() {
+                    log(&shared.instance, &why);
+                }
+                told.clone_from(&why);
+                let _ = shared.works.jobs.send(Job::Watch(why));
+            }
+        }
+        before = there;
+        let _ = shared.works.watch.1.recv_timeout(WATCH_EVERY);
+    }
+}
+
+/// All factories as they were after the last tick or operation. It never waits
+/// for a factory.
+pub(super) fn factories(shared: &Shared) -> Arc<Factories> {
+    lock(&shared.works.now).clone()
+}
+
+/// The todos of this canvas that a question to the person is open about: of
+/// its factories, and of its groups without one.
+pub(super) fn asked(shared: &Shared, routing: &Routing) -> BTreeSet<String> {
+    let all = factories(shared);
+    let of_factories = all.list.iter().filter(|view| view.reg.canvas == routing.canvas).filter_map(|view| view.asks.clone().ok());
+    let plain = routing.groups.iter().map(|group| canvas_model::works::key(&routing.canvas, &group.id)).filter(|key| !all.list.iter().any(|view| view.reg.key == *key));
+    let plain = plain.filter_map(|key| crate::works::person::asks(&shared.instance.home, &key).ok());
+    let open = of_factories.chain(plain).flatten().filter(|ask| ask.answer.is_none() && !ask.withdrawn);
+    open.map(|ask| ask.new.todo).filter(|todo| !todo.is_empty()).collect()
+}
+
+/// A person's operation, from a window. That window gets the answer
+/// ([`Msg::Answer`]), one for each `request`.
+pub(super) fn person_op(shared: &Shared, client: &Arc<Client>, request: String, op: Op) {
+    // The canvas that this window shows, not the one opened last.
+    let canvas = works_page::routing_of(shared, client.id).canvas;
+    if shared.works.jobs.send(Job::Op { client: client.clone(), request: request.clone(), op: Box::new(op), canvas }).is_err() {
+        answer(client, request, Reply { ok: false, message: "the service ends now: try again".into(), data: None });
+    }
+}
+
+pub(super) fn is_request(event: &Event) -> bool {
+    event.kind == ASK_REQUEST || event.kind.strip_prefix(REQUESTS).is_some_and(|verb| verb == "import" || canvas_model::rights::command("works", verb) != canvas_model::rights::Right::Refused)
+}
+
+/// A command's or a session's request, from the bus inbox.
+pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event) {
+    let passive = routing.passive_by_session(&event.source);
+    let name = passive.map(|p| p.name.clone()).or_else(|| routing.names.get(&event.source).cloned()).unwrap_or_default();
+    let _ = shared.works.jobs.send(Job::Request { event: Box::new(event.clone()), name, canvas: routing.canvas.clone(), group: group_of(routing, event) });
+}
+
+fn group_of(routing: &Routing, event: &Event) -> String {
+    let own = || routing.members.get(&event.source).cloned().or_else(|| routing.passive_by_session(&event.source).map(|p| p.group.clone()));
+    Some(event.group.clone()).filter(|group| !group.is_empty()).or_else(own).unwrap_or_default()
+}
+
+/// An event on the bus: a loop of its group can wait for it.
+pub(super) fn heard(shared: &Shared, routing: &Routing, event: &Event) {
+    let group = group_of(routing, event);
+    // The factory does not start itself.
+    if group.is_empty() || event.kind.starts_with(REQUESTS) || !has_work(shared) {
+        return;
+    }
+    let canvas = if event.canvas.is_empty() { routing.canvas.clone() } else { event.canvas.clone() };
+    let _ = shared.works.jobs.send(Job::Event { canvas, group, kind: event.kind.clone() });
+}
+
+/// A connected factory that is not stopped keeps the service.
+pub(super) fn has_work(shared: &Shared) -> bool {
+    shared.works.busy.get().is_some_and(|busy| busy.load(Ordering::Relaxed))
+}
+
+/// Ends the thread after its tick: the state is on the disk, the workers live on.
+pub(super) fn shutdown(shared: &Shared) {
+    let (ended, wait) = bounded(1);
+    if shared.works.busy.get().is_some() && shared.works.jobs.send(Job::End(ended)).is_ok() && wait.recv_timeout(END_WAIT) == Err(RecvTimeoutError::Timeout) {
+        log(&shared.instance, "factories: the last tick did not end in time; the state on the disk is the one before it");
+    }
+}
+
+/// The service, for the host.
+struct Desks(Arc<Shared>);
+
+/// The folder and the name of a group of a canvas that a window shows.
+fn folder_of(shared: &Shared, canvas: &str, group: &str) -> Option<(PathBuf, String)> {
+    let routing = works_page::routing_for(shared, canvas)?;
+    let found = routing.group(group)?;
+    Some((PathBuf::from(found.folder.clone()?), found.name.clone()))
+}
+
+impl Service for Desks {
+    fn outside(&self, reg: &Registration) -> Arc<dyn Outside> {
+        Arc::new(Desk { shared: self.0.clone(), canvas: reg.canvas.clone(), group: reg.group.clone(), untold: Mutex::default() })
+    }
+
+    fn group(&self, canvas: &str, group: &str) -> Option<(PathBuf, String)> {
+        folder_of(&self.0, canvas, group)
+    }
+
+    fn registration(&self, canvas: &str, key: &str) -> Option<Registration> {
+        let routing = works_page::routing_for(&self.0, canvas)?;
+        let group = routing.groups.iter().find(|group| canvas_model::works::key(canvas, &group.id) == key)?;
+        Some(Registration { key: key.to_owned(), folder: group.folder.clone().unwrap_or_default(), canvas: canvas.to_owned(), group: group.id.clone(), name: group.name.clone(), connected_ms: 0 })
+    }
+
+    fn connected(&self) {
+        let _ = self.0.works.watch.0.try_send(());
+    }
+
+    fn log(&self, line: &str) {
+        log(&self.0.instance, line);
+    }
+}
+
+/// The time and the size of a file.
+type Stamp = (SystemTime, u64);
+
+/// The todos of one factory. Its canvas does not have to be the open one.
+struct Desk {
+    shared: Arc<Shared>,
+    canvas: String,
+    group: String,
+    /// What is told once the book is on the disk.
+    untold: Mutex<Untold>,
+}
+
+#[derive(Default)]
+struct Untold {
+    events: Vec<Event>,
+    lines: Vec<serde_json::Value>,
+}
+
+impl Outside for Desk {
+    fn book(&self) -> Result<Arc<TodoBook>, String> {
+        let path = crate::todos_cli::book_path(&self.shared.instance.home, &self.canvas);
+        // A book that is gone is not a book without todos.
+        let stamp = std::fs::metadata(&path).and_then(|meta| Ok((meta.modified()?, meta.len()))).map_err(|e| format!("the todo book of the canvas cannot be read: {e}"))?;
+        let mut read = lock(&self.shared.works.books);
+        if let Some((at, of, book)) = read.get(&self.canvas)
+            && *of == stamp
+            && at.elapsed() < BOOK_OLD
+        {
+            return Ok(book.clone());
+        }
+        let book = todos::read_book(&self.shared, &self.canvas)?.shared();
+        read.insert(self.canvas.clone(), (Instant::now(), stamp, book.clone()));
+        Ok(book)
+    }
+
+    fn book_file(&self) -> Option<std::path::PathBuf> {
+        Some(crate::todos_cli::book_path(&self.shared.instance.home, &self.canvas))
+    }
+
+    fn change(&self, change: &mut Change) -> Result<(), BookError> {
+        self.change_as(change, &Said::default())
+    }
+
+    fn change_as(&self, change: &mut Change, said: &Said) -> Result<(), BookError> {
+        let routing = lock(&self.shared.routing).clone();
+        let mut refused = false;
+        // One at a time: what is untold belongs to the book that is written.
+        let mut untold = lock(&self.untold);
+        let line = |message: &str, ok: bool| said.ops.iter().map(|op| json!({ "ms": now_ms(), "actor": said.by, "via": { "factory": self.group }, "key": said.key, "op": op, "ok": ok, "message": message })).collect::<Vec<_>>();
+        let done = todos::with_book_on_disk(&self.shared, &self.canvas, |book| {
+            let known = !said.key.is_empty() && crate::works::book::knows(book, &self.group, &said.key);
+            let made: Vec<TodoEvent> = change(book).inspect_err(|_| refused = true)?;
+            let events: Vec<Event> = made.iter().map(|event| Event { canvas: self.canvas.clone(), ..todos::bus_event(book, &routing, &Actor::bot(KEEPER), event, 0) }).collect();
+            // A step that a loop found again is not in the book a second time: the log says so.
+            let again: Vec<bool> = said.ops.iter().enumerate().map(|(n, op)| matches!(op["op"].as_str(), Some("propose" | "add")) && op["from"].is_string() && !crate::works::book::made(book, &format!("{}#{}", said.key, n + 1))).collect();
+            Ok((known, events, again))
+        });
+        lock(&self.shared.works.books).remove(&self.canvas);
+        let ((known, events, again), open) = match done {
+            Ok(done) => done,
+            Err(why) if refused => {
+                todos::log_lines_of(&self.shared, &self.canvas, line(&why, false));
+                return Err(BookError::Refused(why));
+            }
+            Err(why) => return Err(BookError::Now(why)),
+        };
+        untold.events.extend(events);
+        if !known {
+            untold.lines.extend(line("", true).into_iter().zip(again).map(|(mut line, again)| {
+                if again {
+                    line["message"] = "not made: the book has it already, or a person said no to it".into();
+                }
+                line
+            }));
+        }
+        if let Some(why) = open {
+            return Err(BookError::Now(format!("the change waits for the disk and is written with the next try: {why}")));
+        }
+        let Untold { events, lines } = std::mem::take(&mut *untold);
+        if !lines.is_empty() {
+            todos::log_lines_of(&self.shared, &self.canvas, lines);
+        }
+        for event in events {
+            let _ = self.shared.bus_tx.send(event);
+        }
+        Ok(())
+    }
+
+    fn pull_request(&self, pr: &canvas_model::prs::PrRef) -> Result<String, String> {
+        super::prs::fields(pr, crate::works::passed::FIELDS)
+    }
+
+    fn event(&self, kind: &str, data: serde_json::Value) {
+        let _ = self.shared.bus_tx.send(Event { kind: kind.to_owned(), group: self.group.clone(), source_name: KEEPER.to_owned(), canvas: self.canvas.clone(), data, ..Event::default() });
+    }
+
+    fn brief(&self, day: &str, words: u32) -> Result<bool, String> {
+        let now = now_ms();
+        let Some(page) = self.page(now) else { return Ok(false) };
+        let key = canvas_model::works::key(&self.canvas, &self.group);
+        let report = brief(&key, &page.name, day, calm::brief_markdown(&page, now, words), now, &secrets::redactor(&self.shared.instance.home)?)?;
+        // Not through the spool: every program can write there.
+        let done = lock(&self.shared.reports).publish_own(&report, &key, now).map_err(|e| format!("{e:#}"))?;
+        super::inbox::tell(&self.shared, &done);
+        Ok(true)
+    }
+
+    fn report(&self, id: &str, title: &str, text: &str, now_ms: u64) -> Result<(), String> {
+        let key = canvas_model::works::key(&self.canvas, &self.group);
+        let report = answer_report(&key, id, title, text, now_ms, &secrets::redactor(&self.shared.instance.home)?)?;
+        // As the brief: not through the spool.
+        let done = lock(&self.shared.reports).publish_own(&report, &key, now_ms).map_err(|e| format!("{e:#}"))?;
+        super::inbox::tell(&self.shared, &done);
+        Ok(())
+    }
+
+    fn brief_words(&self, words: u32) -> Option<String> {
+        let now = now_ms();
+        self.page(now).map(|page| calm::brief_markdown(&page, now, words))
+    }
+}
+
+impl Desk {
+    /// The factory page of this group for its brief (`None`: not everything
+    /// can be read now).
+    fn page(&self, now: u64) -> Option<FactoryPage> {
+        let key = canvas_model::works::key(&self.canvas, &self.group);
+        works_page::for_brief(&self.shared, &self.canvas, &key, &*self.book().ok()?, now)
+    }
+}
+
+/// The answer to a question of the person, as a report. `id`: the question and
+/// its time, so a second try is the same report.
+fn answer_report(key: &str, id: &str, title: &str, text: &str, now: u64, clean: &secrets::Redactor) -> Result<Submission, String> {
+    let at: u64 = id.rsplit(':').next().and_then(|at| at.parse().ok()).ok_or("the question has no time")?;
+    let mark: String = Sha256::digest(format!("answer\0{key}\0{id}")).iter().take(4).map(|byte| format!("{byte:02x}")).collect();
+    let report = Submission {
+        version: SUBMISSION_VERSION,
+        id: format!("{at:013}-{mark}"),
+        title: canvas_model::reports::clean_title(&format!("Answer: {}", clean.text(title).chars().take(80).collect::<String>())),
+        format: Format::Markdown,
+        kind: "info".into(),
+        body: clean.text(text),
+        created_ms: now,
+        source_name: KEEPER.into(),
+        thread: format!("answer:{key}:{id}"),
+        factory: key.into(),
+        ..Submission::default()
+    };
+    report.validate().map_err(|e| format!("{e:#}"))?;
+    Ok(report)
+}
+
+/// The brief of one day as a report. Its id is made from the day and the
+/// factory, so a second try is the same report.
+fn brief(key: &str, name: &str, day: &str, text: String, now: u64, clean: &secrets::Redactor) -> Result<Submission, String> {
+    let at = canvas_common::paths::parse_rfc3339_ms(&format!("{day}T00:00:00Z")).ok_or_else(|| format!("{day:?} is no day"))?;
+    let mark: String = Sha256::digest(format!("brief\0{key}")).iter().take(4).map(|byte| format!("{byte:02x}")).collect();
+    let report = Submission {
+        version: SUBMISSION_VERSION,
+        id: format!("{at:013}-{mark}"),
+        title: canvas_model::reports::clean_title(&format!("Brief of {}, {day}", clean.text(name))),
+        format: Format::Markdown,
+        kind: "info".into(),
+        body: clean.text(&text),
+        created_ms: now,
+        source_name: KEEPER.into(),
+        thread: canvas_model::reports_route::brief_thread(key),
+        ..Submission::default()
+    };
+    report.validate().map_err(|e| format!("{e:#}"))?;
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_inbox_command_handler_names_a_right() {
+        use canvas_model::rights::{Right, command};
+        // Typed operations have exhaustive matches. These four dispatchers
+        // instead match strings. Check their outer arms, not inner choices.
+        let host = include_str!("../works/host.rs");
+        for (route, source, start, end, indent) in [
+            ("works", host, "let op = match verb {", "self.op(&text(\"request\"), &op", 12),
+            ("ask", host, "let list = || world.map_or_else", "fn status(", 12),
+            ("prs", include_str!("prs.rs"), "fn handle(", "fn short_interval(", 8),
+            ("reviews", include_str!("reviews.rs"), "fn handle(", "fn completed_event(", 12),
+        ] {
+            let body = source.split_once(start).unwrap().1.split_once(end).unwrap().0;
+            let mut count = 0;
+            for line in body.lines() {
+                let arm = line.trim_start();
+                if line.len() - arm.len() != indent || !(arm.starts_with('"') || arm.starts_with("op @")) {
+                    continue;
+                }
+                let Some((pattern, _)) = arm.split_once("=>") else { continue };
+                for verb in pattern.split('"').skip(1).step_by(2) {
+                    assert_ne!(command(route, verb), Right::Refused, "{route}.{verb} needs a right");
+                    count += 1;
+                }
+            }
+            assert!(count > 0, "no {route} arms checked");
+        }
+    }
+
+    #[test]
+    fn a_request_is_told_from_news() {
+        let event = |kind: &str| Event { kind: kind.into(), ..Event::default() };
+        assert!(["works.pause", "works.request", "works.metrics", "canvas.ask"].iter().all(|kind| is_request(&event(kind))));
+        assert!(["works.answer", "works.loop", "pr.merged", "works."].iter().all(|kind| !is_request(&event(kind))));
+    }
+
+    #[test]
+    fn a_command_without_a_session_is_no_person() {
+        let (via, by) = sender("", "");
+        assert_eq!((via, by.kind), (Via::Terminal, canvas_model::todos::ActorKind::Bot));
+        assert_eq!(sender("s1", "One"), (Via::Agent("s1".into()), Actor::agent("s1", "One")));
+        assert_eq!(word_of(&Op::Approve { factory: "paint-app-1".into(), fingerprint: "x".into() }), "approve paint-app-1");
+    }
+
+    #[test]
+    fn the_operation_log_names_the_action_without_its_private_words() {
+        let act = canvas_model::works::QueueAct::Hold { why: "private test value".into(), until_ms: None };
+        let line = word_of(&Op::Queue { factory: "paint".into(), todo: "P-1".into(), act });
+        assert!(line.contains("hold") && !line.contains("private test value"));
+    }
+
+    #[test]
+    fn factory_reports_clean_titles_and_bodies_before_shortening_them() {
+        let clean = crate::works::secrets::Redactor::new(&[("sample".into(), "private test value".into())]);
+        let words = format!("{}private test value", "a".repeat(75));
+        let text = format!("private test value ghp_{}", "1234".repeat(8));
+        for report in [answer_report("paint", "q:7", &words, &text, 7, &clean).unwrap(), brief("paint", &words, "2027-01-15", text, 7, &clean).unwrap()] {
+            assert!(!report.title.contains("priva"));
+            assert_eq!(report.body, "[secret sample] [token]");
+        }
+    }
+
+    #[test]
+    fn a_brief_of_a_day_is_one_report() {
+        let of = |key: &str, day: &str, now: u64| brief(key, "Paint app", day, "Nothing needs you.\n".into(), now, &secrets::Redactor::default()).unwrap();
+        let first = of("paint-app-1", "2027-01-15", 5);
+        assert_eq!((first.id.clone(), first.title.as_str()), (of("paint-app-1", "2027-01-15", 9).id, "Brief of Paint app, 2027-01-15"));
+        assert_ne!(first.id, of("paint-app-1", "2027-01-16", 5).id);
+        assert_ne!(first.id, of("todo-bot-1", "2027-01-15", 5).id);
+        assert!(brief("paint-app-1", "Paint app", "soon", "x".into(), 5, &secrets::Redactor::default()).is_err());
+    }
+
+    #[test]
+    fn an_event_belongs_to_the_group_of_its_session() {
+        let mut routing = Routing::default();
+        routing.members.insert("s1".into(), "g1".into());
+        let event = |group: &str, source: &str| Event { group: group.into(), source: source.into(), ..Event::default() };
+        assert_eq!([group_of(&routing, &event("g2", "s1")), group_of(&routing, &event("", "s1")), group_of(&routing, &event("", "s9"))], ["g2", "g1", ""]);
+    }
+}

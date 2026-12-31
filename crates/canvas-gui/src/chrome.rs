@@ -31,6 +31,12 @@ fn blank(cell: &Cell) -> bool {
     cell.symbol() == " " && cell.bg == Color::Reset && !cell.modifier.contains(Modifier::REVERSED)
 }
 
+/// How much smaller a symbol is drawn: a colour picture more than twice as
+/// wide as its cells (✉ and ☑ on Windows) would cover the number beside it.
+fn shrink(width: f32, span: f32) -> f32 {
+    if width > span * 2.0 { span * 1.25 / width } else { 1.0 }
+}
+
 /// Resolved colours and font of a cell.
 #[derive(Clone, Copy, PartialEq)]
 struct Look {
@@ -188,7 +194,8 @@ pub fn paint(p: &mut Painter, grid: &Grid, chrome: &Buffer, overlay: Option<&Buf
                 let (key, width) = p.shape(Spec::mono(symbol, grid.font_px).bold(lk.bold).italic(lk.italic));
                 let span = cells as f32 * cw;
                 let clip = [left - cw * 0.5, top, left + span + cw * 0.5, top + ch];
-                p.place(layer, key, left + ((span - width) / 2.0).max(-cw * 0.25), top, 1.0, lk.fg, clip);
+                let scale = shrink(width, span);
+                p.place(layer, key, left + ((span - width * scale) / 2.0).max(-cw * 0.25), top + ch * (1.0 - scale) / 2.0, scale, lk.fg, clip);
             }
             x += cells;
         }
@@ -201,6 +208,13 @@ mod tests {
     use super::*;
     use crate::scene::Scene;
     use ratatui::style::Style;
+
+    #[test]
+    fn a_picture_wider_than_two_cells_leaves_its_neighbour_free() {
+        // Cells of 8 px: Segoe UI Emoji draws ✉ 18.8 px wide, Segoe UI Symbol ⋯ 12.9 px.
+        assert_eq!([shrink(12.9, 8.0), shrink(8.0, 8.0), shrink(18.8, 16.0)], [1.0; 3]);
+        assert!((shrink(18.8, 8.0) * 18.8 - 10.0).abs() < 0.01);
+    }
 
     #[test]
     fn regions_decide_where_cells_go() {

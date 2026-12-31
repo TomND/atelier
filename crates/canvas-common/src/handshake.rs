@@ -36,14 +36,16 @@ impl std::fmt::Display for AuthError {
 }
 impl std::error::Error for AuthError {}
 
-/// The connection closed before the challenge: an older service that cannot
-/// read `Hello8`, or a service that refused this client.
+/// The connection closed before the challenge, without a reason: an older
+/// service that cannot read `Hello8`, one with too many handshakes at work, or
+/// one that did not hear from this client in time. (A service that refuses a
+/// client says so: [`Refused`].)
 #[derive(Debug)]
 pub struct NoChallenge;
 
 impl std::fmt::Display for NoChallenge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the service closed the connection during the handshake (unknown client or wrong credentials)")
+        write!(f, "the service did not answer the handshake and gave no reason; it may be busy, or of another version")
     }
 }
 impl std::error::Error for NoChallenge {}
@@ -481,7 +483,11 @@ mod tests {
         assert!(!refused.verified && !refused.message.contains("stranger"), "{refused}");
         let (accepted, greeting) = run(true, b"token", None);
         assert!(accepted.unwrap_err().to_string().contains("protocol 8"));
-        assert!(greeting.unwrap_err().is::<NoChallenge>());
+        // Closed without a word: nothing says that a credential is wrong.
+        let closed = greeting.unwrap_err();
+        assert!(closed.is::<NoChallenge>());
+        let text = closed.to_string();
+        assert!(text.contains("gave no reason") && text.contains("busy") && !text.contains("credential") && !text.contains("unknown"), "{text}");
     }
 
     #[test]

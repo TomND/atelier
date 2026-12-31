@@ -94,7 +94,57 @@ same instance name. What a home holds:
 | `bus/` | `inbox/` (event and request files), `answers/`, `routing.json`, `state.json` |
 | `canvas-agents/<canvas id>/` | canvas-wide agents, `prs/registry.json`, `reviews/book.json`, `todos/book.json` |
 | `reports/` | the reports inbox and its `spool/` (`canvas-agents/src/reports.rs`) |
+| `backups/` | copies of the stores before an update (*Back to an older version*), backups of the canvas |
 | `notebook/`, `uploads/`, `crash.log` | the default notebook root, remote uploads, the GUI's crash log |
+
+### Back to an older version
+
+Before a service writes in a home where another build ran last, it copies the
+stores to `<home>/backups/update-<date>-<ms>/` (`canvas-agents/src/update_copy.rs`):
+the canvas, the settings, the windows' preferences, the todo books, the
+registers of pull requests and reviews, the state of the reports and of the
+bus, and the automations. The first copy and the newest five stay. The move
+of the home from before the rename makes `backups/rename-<date>-<ms>/`. Not
+copied: reports, notes and uploads (no version writes over them), the runs of
+factories, a canvas outside the home, and `remote/` and `vm/` (secrets).
+
+An older version opens the canvas, the settings, the notes and the reports as
+they are now. It shows the todos and refuses to change them, because it does
+not know all that is in the book: "the todo book was written by a newer
+atelier". It does not run factories. The state of the reports loses what only
+the newer version knows (what is archived, and "less of this"). To work with
+the older version as before the update:
+
+1. Stop each factory (*Stop now*, or `atelier factory stop`), then `atelier service stop`.
+2. Copy the content of the copy over the home. What was added to the canvas
+   and to the todo boards after the update is then not there; keep a copy of
+   the home if you want it back.
+3. Only for a version from before the rename: rename `~/.atelier` to the old
+   folder name, and use the `rename-…` copy.
+4. Install the older version and start it.
+
+When moving between versions that run factories, keep each factory store and
+its `.prev` together. A newer or unreadable `.prev` blocks a save even if the
+main file is missing. A damaged `.canvas/factory.owner.json` blocks takeover:
+restore the owner record from a good copy before trying again.
+
+The next update copies and migrates again. `atelier selftest update` does all
+of this with the real older programs on GitHub's machines (`update` in
+`long.yml`, started by hand).
+
+These jobs also replace the installed package while a worker runs, kill the
+service and wait until its entry in the scheduler starts it again, and stop a
+systemd unit while a worker runs (the worker lives on). A unit that is stopped
+with `systemctl` is no stop on purpose: with a connected factory, the watch
+entry starts the service again in 5 minutes. Use `atelier service stop`.
+
+What they do not show, for a person to check on a real computer: a sign-out
+and a restart of the computer while a worker runs, and the service that comes
+back at the next sign-in; a real agent as the worker (theirs is a stand-in); an
+update between two versions with other code (theirs differ in the version
+number); the window that offers to restart the older service; the Homebrew,
+.deb and .rpm updates; and the older version on macOS and Linux from before
+the rename (only Windows has its program).
 
 ### The demo
 
@@ -142,6 +192,37 @@ The automated sandboxes go further (`src/selftest.rs:run`,
 `atelier.exe` that act as a stand-in agent while
 `ATELIER_FAKE_COPILOT=1` is set (`src/fake_copilot.rs`). Copy that
 environment when a manual check needs agent boxes.
+
+**A fast clock**, only together with `ATELIER_FAKE_COPILOT=1`:
+`ATELIER_TEST_CLOCK` names a file with four numbers, `real wall awake rate`
+(`canvas-common/src/clock.rs`): at the real time `real` it was `wall`, the
+computer was awake for `awake` ms, and time goes `rate` times as fast. A test
+writes the file again to let the computer sleep. While `<file>.full` exists, no
+file can be written: the disk is full. `tests/works_long.rs` uses it for the
+three example factories. `ci.yml` runs the first day of the 30- and 45-day tests
+(`LONG_DAYS=1`), `long.yml` all days each night: `thirty_days` has a kill and a
+damaged file each day, a sleep of three days and a full disk;
+`forty_five_days_in_one_process` (Windows and Linux) has none of these and looks
+at the memory: each day prints what holds it. Both the daily minimum and the end-of-day sample may on average be at
+most 3 MB higher in the last ten days than in the ten before (on Linux it runs two times, because what glibc keeps differs from run to
+run). The limits are for the end of a day; the peak beside it shows bursts. Each day also prints the runs of each merge
+beside the yeses of the person, and is red when one yes had two runs, or a whole run was repeated.
+There the todo bot keeps its run folders 7 days (14 after a bad end) and the others the usual
+30 and 90. The month is red when a folder goes too early or stays more than 3 days too long (6 after the long sleep),
+when something open on the page names a folder that is gone, and when all
+other files of a factory have more than 24 MB. The original 64 MB ceiling also applies to each
+example factory's total at the end of every day, including its run folders and looks.
+`thirty_days` also has a factory whose group folder has no git (`tests/elsewhere/mod.rs`):
+its pull requests have conflicts, red checks and reviews that send work back, one goes on from the branch
+of another, and a person merges one by hand. Each day is red when work stands still for 200 seconds
+while no question is about it.
+`ten_days_of_looks` has programs that look about 1,100 times a day and mostly find nothing:
+those run folders go after a day, and those of all other runs stay their full time. A fault
+that is known and not corrected yet stands in `FAULTS` there, with its sequence
+and owner; the month is a proof only while that list is empty. `LONG_DAYS=2 cargo
+test --test works_long thirty_days -- --ignored --nocapture` is a short look.
+After the days, `tests/new_rules/mod.rs` has one event for each rule that only the
+example `project-care` uses (`each_new_rule` runs these alone).
 
 ## 2. Code map by task
 
@@ -304,7 +385,7 @@ OpenCode; docs/AGENT-PROVIDERS.md).
 
 1. The text: constants in `crates/canvas-agents/src/cli.rs` (`EVENTS_SKILL`,
    `PASSIVE_SKILL`, `REPORTS_SKILL`, `PRS_SKILL`, `REVIEW_SKILL`) and
-   `todos_cli::SKILL`, `notes_cli::SKILL`. Front matter: `name` and a
+   `todos_cli::SKILL`, `notes_cli::SKILL`, `works_skill::SKILL`. Front matter: `name` and a
    one-line `description` that says "Use when …", with no double quotes and
    no `: ` inside it (a plain YAML value; the tests check it for two skills).
 2. A new skill: one more entry in `cli.rs:write_plugin`'s `files` array
@@ -312,8 +393,8 @@ OpenCode; docs/AGENT-PROVIDERS.md).
 3. The plugin version: the same string in `write_plugin`'s `plugin.json` and
    in `CLAUDE_PLUGIN`, and where the docs name it (README *Passive sessions
    and events*, docs/AGENT-PROVIDERS.md). It went to 1.2.0 with `canvas-prs`,
-   to 1.3.0 with `canvas-todos` and `canvas-notes`, to 1.4.0 with the rename to Atelier, and to
-   1.5.0 with the lines on VM sessions.
+   to 1.3.0 with `canvas-todos` and `canvas-notes`, to 1.4.0 with the rename to Atelier, to
+   1.5.0 with the lines on VM sessions, and to 1.6.0 with `canvas-factory`.
 4. Tests: `cli.rs` test `effects_are_checked_and_posted_for_the_service`
    writes the plugin and checks each skill's contract (the commands and rules
    it must mention, and which skills point at which). Add the new skill's
@@ -459,10 +540,10 @@ buttons never start a session except an explicit Start / Resume.
 | 1 | an open dialog (`modal_key`) | every key |
 | 2 | recent sessions (`recent_key`) | Ctrl+F6, Ctrl+Shift+F6 (also from a terminal), `]` `[` |
 | 3 | a terminal with the keyboard (`terminal_key`) | everything: F6 and Ctrl+] leave it; Ctrl+C copies a selection, Ctrl+V pastes, Shift+PgUp/PgDn scroll; the rest goes to the program |
-| 4 | spaces (`spaces.rs:space_key`) | Ctrl+1/2/3, Alt+← / Alt+→, Alt+, / Alt+., Ctrl+P |
+| 4 | spaces (`spaces.rs:space_key`) | Ctrl+1/2/3/4, Alt+← / Alt+→, Alt+, / Alt+., Ctrl+P |
 | 5 | quick capture | Alt+N |
 | 6 | activity bar | Alt+1 … Alt+9 |
-| 7 | the Notebook or Tasks module (`space_has_keys`) | its main area and sidebar |
+| 7 | the Notebook, Tasks or Factory module (`space_has_keys`) | its main area and sidebar |
 | 8 | a list view of the sidebar | arrows, Enter, Space, Del, A, Esc, Tab |
 | 9 | Ctrl+Q, the sidebar filter, then single keys | q, F6, ?, /, b, n, s, i, v, a, Ctrl+Z/Y, t, o, f, g, k, h, j, r, x, + -, Del, Esc |
 | 10 | the Sessions sidebar, then the canvas | arrows, Enter (the explicit start), Tab, Home / c |
@@ -481,7 +562,7 @@ canvas it branches on `app.render_mode`:
 - `RenderMode::Cells` (the TUI): `ui_canvas.rs:draw_canvas` draws characters.
 - `RenderMode::Gpu` (the GUI): `ui_canvas.rs:canvas_model` returns a
   `view::CanvasModel` in world units (boxes, decks, edges, groups with chips,
-  loops, effects, the working glow, the halo), which
+  cards, loops, effects, the working glow, the halo), which
   `canvas-gui/src/canvas.rs:paint` draws at any scale (with its own layers:
   `paint_glow`, `paint_loops`).
 
@@ -495,6 +576,16 @@ property is therefore: a field on the model in `view.rs`, filled in
 (`canvas-gui/src/hooks.rs:tree`) when a parity row must see it. The chrome
 around the canvas (sidebar, panels, dialogs) is cells in both clients; the
 GUI draws those cells crisply (`canvas-gui/src/chrome.rs`).
+
+What stands for a group's boxes from the middle and from far is in two files:
+`levels.rs` (which level shows, `level_conceals`: the boxes a tile or frame
+stands for) and `group_cards.rs` (`App::cards`: the rows of each tile, frame
+and resting group, from `works::FactoryPage` and the boxes' states). Both
+clients draw the same `GroupCard`s: `group_cards.rs:draw_cells` in the TUI,
+`canvas-gui/src/group_cards.rs:paint` in the GUI. A new line of a tile is a
+builder in `Facts` and its place in `tile_rows` or `frame_rows`; its action
+may only view. Rows are made for the size on screen, so 5,000 runs cost what
+50 do (`tests/canvas_levels.rs`).
 
 ### Add a group chip or a group menu item
 
@@ -512,9 +603,9 @@ GUI draws those cells crisply (`canvas-gui/src/chrome.rs`).
   helper (`src/parity.rs`), which right-clicks a free cell of the title row:
   a new chip moves what is free.
 
-### The Notebook and Tasks spaces
+### The Notebook, Tasks and Factory spaces
 
-`spaces.rs`: `Space { Canvas, Notebook, Tasks }`, the navigation `History`,
+`spaces.rs`: `Space { Canvas, Notebook, Tasks, Works }` (`Works` is the Factory space), the navigation `History`,
 `App::navigate` (the one way to jump between places), Go to (`GoTo`,
 `goto_items`) and `space_key`. The two modules, `notebook/` and `tasks/`,
 expose the same hooks from their `mod.rs`: `run(app, Action)` (from
@@ -528,6 +619,14 @@ canvas model there); `events.rs` hands them keys and mouse while
 `space_has_keys`. The notebook's files go through the backend requests
 (`Note*`), the todo book through the service's hub (above). Design and
 behaviour: docs/NOTEBOOK-TASKS.md.
+
+`works/` (the Factory space) has the same hooks. It draws from the last page
+of the service (`works/data.rs`: its age, the connection) and never from
+stores. Each screen makes `Rows` (`rows.rs`: lines, items, buttons that wrap,
+frames), so its text can be printed without a window (`works::text`).
+`send.rs` sends each request once and marks its line; `pages.rs` has the web view
+of an HTML tile, inside the tile's frame. `demo.rs` has the example pages of the
+demo, the tests and the snapshots `works-*`.
 
 ### The GPU client
 
@@ -756,7 +855,15 @@ canvas with every status, the canvas visuals) and compares each with
 - A failure writes `<name>.actual.png` and `<name>.diff.png` (red pixels,
   yellow blocks, blue masks) next to the golden (ignored by Git);
   `CANVAS_GOLDEN_DIR` puts the goldens elsewhere.
-- `--update` rewrites every golden. Open each changed PNG (and its old
+- `<name>.look.png` shows old, new and difference side by side, and below the
+  same in grey: a state that only a colour shows is lost there. A shot without
+  a golden keeps its capture too.
+- `gh workflow run long.yml --ref BRANCH -f what=pictures` makes the sets of all
+  three systems on CI, in a copy: the artifacts `pictures-*` have
+  the new set and a sheet for each new or changed one. The Linux and macOS
+  files can be committed after somebody looked at them. Those of Windows are
+  only to look at: its set comes from the reference machine.
+- `--update` rewrites every golden and says which are new or changed. Open each changed PNG (and its old
   version) and look at it before committing; re-bless only changes you
   intended, and say which in the commit message.
 - The goldens belong to the reference machine (RTX 3070, 125 % DPI, its
@@ -836,7 +943,12 @@ README *Performance* and docs/GUI.md §4 when they change.
 ## 4. Continuous integration
 
 `.github/workflows/ci.yml` runs on every push and pull request; a newer push
-to the same branch cancels the older run.
+to the same branch cancels the older run. `long.yml` has what is too long for
+each push. Every night: the month of the example factories, their fault tests five
+times, and many first connections on Linux. By hand, with `gh workflow run long.yml
+--ref BRANCH -f what=NAME`: `ten` (one factory versus ten), `update` (real packages and older versions; before a
+release), `upgrade` (a window replaces an older service many times), `speed` (the GUI
+bench against main) and `pictures`. GitHub starts it only when the file is on `main`.
 
 | Job | Runner | Steps |
 |---|---|---|
@@ -992,9 +1104,10 @@ variables, `~/.atelier`). The workspace crates keep their `canvas-*` names
 and "the canvas" stays the name of the session canvas. What belongs to
 GitHub Copilot the agent keeps its names (`AgentKind::Copilot`,
 `copilot_cfg`, `~/.copilot`, `COPILOT_*` variables, "GitHub Copilot CLI",
-`github-copilot/...` model ids), and so do the iPhone app's bundle id
-`com.thomashorga.copilotcanvas` and the repository URL (until the owner
-renames the repository).
+`github-copilot/...` model ids), and so does the iPhone app's bundle id
+`com.thomashorga.copilotcanvas`. The repository is `TomND/atelier`:
+`tools/check-names.py` (in CI) finds links to its old address, and with
+`--words FILE` the words of a private list (kept outside the repository).
 
 **The script.** `tools/rename-to-atelier.py` is the mechanical part: it
 renames tracked files and folders whose path names the old product (`git
@@ -1002,8 +1115,7 @@ mv`), then rewrites text (`Copilot Canvas` → `Atelier`, `copilot-canvas` →
 `atelier`, `COPILOT_CANVAS_` → `ATELIER_`, `com.copilot-canvas.` →
 `com.thomashorga.atelier.`, …; in Rust, `std::env::var("ATELIER_…")`
 becomes `canvas_common::env::var`, which falls back to the old name). It is
-idempotent: what must keep an old name is in its `KEEP` list (the repository
-URL, cryptographic context strings old and new builds share, the owner's Dev
+idempotent: what must keep an old name is in its `KEEP` list (cryptographic context strings old and new builds share, the owner's Dev
 Tunnel ids), in `crates/canvas-common/src/legacy.rs` (never rewritten), or on
 a line holding `rename:keep` (or between `rename:keep-begin` and
 `rename:keep-end`, in Markdown inside `<!-- -->`). View snapshots are not

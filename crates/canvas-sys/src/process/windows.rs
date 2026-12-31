@@ -247,6 +247,30 @@ pub fn terminate_started(pid: u32, started: u64) -> bool {
     kill_started(pid, started)
 }
 
+/// Whether no process of this number runs, and the system says so; `false`
+/// also when it does not tell.
+pub fn ended(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    // SAFETY: plain Win32 calls with a handle closed right after.
+    unsafe {
+        let process = OpenProcess(SYNCHRONIZE, 0, pid);
+        if process.is_null() {
+            return GetLastError() == ERROR_INVALID_PARAMETER;
+        }
+        // The process is signalled even when its exit code was STILL_ACTIVE.
+        let ended = WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
+        CloseHandle(process);
+        ended
+    }
+}
+
+/// The start environment of `pid` is not read on Windows.
+pub fn started_with(_pid: u32, _name: &str) -> Option<String> {
+    None
+}
+
 /// The command line of `pid` is not read on Windows (process names suffice there).
 pub fn process_argv(_pid: u32) -> Option<Vec<String>> {
     None

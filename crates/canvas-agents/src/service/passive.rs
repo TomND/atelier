@@ -74,9 +74,13 @@ pub fn save_routing(home: &Path, routing: &Routing) {
     }
 }
 
+/// The log of the bus is renamed to `log.jsonl.old` beyond this size, over the
+/// one before: the bus never holds more than about two times this.
+const MAX_LOG: u64 = 5 * 1024 * 1024;
+
 fn append_log(home: &Path, event: &Event) {
     let path = bus_dir(home).join("log.jsonl");
-    if std::fs::metadata(&path).map(|m| m.len() > 5 * 1024 * 1024).unwrap_or(false) {
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_LOG) {
         let _ = std::fs::rename(&path, path.with_extension("jsonl.old"));
     }
     if let (Ok(mut file), Ok(line)) = (std::fs::OpenOptions::new().create(true).append(true).open(&path), serde_json::to_string(event)) {
@@ -956,8 +960,6 @@ pub(super) fn bus_loop(shared: Arc<Shared>, incoming: Receiver<Event>) {
             if let Ok(bytes) = std::fs::read(&file) {
                 match serde_json::from_slice::<Event>(&bytes) {
                     Ok(event) if event.kind == STOP_RUN => log(&shared.instance, &format!("ignored {} from the inbox (only windows stop runs)", file.display())),
-                    // Approving a message to an author is yours, in a window: never a file anyone can drop.
-                    Ok(event) if super::reviews::window_only(&event) => log(&shared.instance, &format!("ignored {} from the inbox (only you approve review messages, in a window)", file.display())),
                     Ok(event) => events.push(event),
                     Err(error) => log(&shared.instance, &format!("unreadable event {}: {error}", file.display())),
                 }
@@ -1006,6 +1008,11 @@ pub(super) fn bus_loop(shared: Arc<Shared>, incoming: Receiver<Event>) {
                 }
                 continue;
             }
+            // Requests to a factory, and asks: its thread answers.
+            if super::works::is_request(&event) {
+                super::works::request(&shared, &routing, &event);
+                continue;
+            }
             // Todo requests (atelier todo …): the same; windows' are applied when they arrive.
             if super::todos::is_request(&event) {
                 for follow in super::todos::request(&shared, &routing, &event, now) {
@@ -1013,8 +1020,14 @@ pub(super) fn bus_loop(shared: Arc<Shared>, incoming: Receiver<Event>) {
                 }
                 continue;
             }
+            // A chat's message (atelier intake add): the same.
+            if super::sources::intake::is_request(&event) {
+                super::sources::intake::request(&shared, &routing, &event, now);
+                continue;
+            }
             // A merged pull request finishes its todos (never on an inbox file's word).
             let finished = if index < from_channel { super::todos::merged(&shared, &routing, &event, now) } else { Vec::new() };
+            super::works::heard(&shared, &routing, &event);
             let tracked = super::prs::observe(&shared, &routing, &event, now);
             handle_event(&shared, &routing, &mut state, event, now);
             if let Some(tracked) = tracked {
@@ -1060,6 +1073,10 @@ pub(super) fn bus_loop(shared: Arc<Shared>, incoming: Receiver<Event>) {
         super::prs::tick(&shared, &routing, &mut state, now);
         // Review requests move along; the hourly check of the authors' conversations.
         for event in super::reviews::tick(&shared, &routing, &mut state, now) {
+            handle_event(&shared, &routing, &mut state, event, now);
+        }
+        // Steps in review whose pull request nobody watches, and the archive.
+        for event in super::todos::upkeep::tick(&shared, &routing, now) {
             handle_event(&shared, &routing, &mut state, event, now);
         }
         // Forget state of removed passive sessions; mail for gone sessions stays a day.
@@ -1204,6 +1221,7 @@ fn light_view(shared: &Shared, routing: &Routing, state: &BusState, now: u64) ->
     let mut view = state.snapshot(routing, now);
     view.prs = super::prs::view(shared, routing);
     view.reviews = super::reviews::view(shared, routing);
+    view.sources = super::sources::view(shared, routing);
     view.vm = crate::vm::view(&shared.instance.home);
     view.restore = shared.restore.view();
     (view, super::todos::stamp(shared, routing))
@@ -1211,9 +1229,22 @@ fn light_view(shared: &Shared, routing: &Routing, state: &BusState, now: u64) ->
 
 /// The whole snapshot as clients read it (every client gets the book in each:
 /// older ones take a snapshot without it as "no book").
-fn whole(shared: &Shared, routing: &Routing, mut view: bus::Snapshot) -> String {
-    view.todos = super::todos::view(shared, routing);
-    serde_json::to_string(&view).unwrap_or_default()
+fn whole(shared: &Shared, routing: &Routing, view: bus::Snapshot) -> String {
+    with_todos(view, super::todos::view(shared, routing).as_deref())
+}
+
+/// `view` with the book, which is read where it is: a copy can be some MB.
+fn with_todos(mut view: bus::Snapshot, todos: Option<&canvas_model::todos::TodoBook>) -> String {
+    #[derive(serde::Serialize)]
+    struct Whole<'a> {
+        #[serde(flatten)]
+        view: &'a bus::Snapshot,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        todos: Option<&'a canvas_model::todos::TodoBook>,
+    }
+    // Else the name is there two times, and no client can read the message.
+    view.todos = None;
+    serde_json::to_string(&Whole { view: &view, todos }).unwrap_or_default()
 }
 
 /// Broadcasts the bus snapshot when it changed since the last one every client got.
@@ -1270,7 +1301,7 @@ pub(super) fn send_snapshot_now(shared: &Shared, to: Option<&Client>) {
 }
 
 /// Client requests: run now, resume after done, discard mail, emit from the UI.
-pub(super) fn action(shared: &Shared, json: &str, incoming: &crossbeam_channel::Sender<Event>) {
+pub(super) fn action(shared: &Shared, client: &Client, json: &str, incoming: &crossbeam_channel::Sender<Event>) {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else { return };
     let key = value["key"].as_str().unwrap_or_default().to_owned();
     let now = now_ms();
@@ -1321,14 +1352,20 @@ pub(super) fn action(shared: &Shared, json: &str, incoming: &crossbeam_channel::
             let event = Event { kind: STOP_RUN.into(), data: serde_json::json!({ "key": key }), ms: now, ..Default::default() };
             let _ = incoming.try_send(event);
         }
-        "prs" => {
-            // A window's pull request buttons (untrack, check, dismiss, retry, reassign): as you.
-            let event = Event { kind: crate::prs_cli::REQUEST.into(), source_name: "you".into(), data: value.clone(), ms: now, ..Default::default() };
-            let _ = incoming.try_send(event);
-        }
-        "reviews" => {
-            // A window's review follow-up buttons (approve, dismiss, assign, unwatch, check now): as you.
-            let event = Event { kind: crate::reviews_cli::REQUEST.into(), source_name: "you".into(), data: value.clone(), ms: now, ..Default::default() };
+        // A window's buttons for pull requests (untrack, check, dismiss, retry,
+        // reassign) and review follow-ups (approve, dismiss, assign, unwatch,
+        // check now): as you, when a person is at the other end.
+        what @ ("prs" | "reviews") => {
+            let who = super::who::of(shared, client);
+            let kind = if what == "prs" { crate::prs_cli::REQUEST } else { crate::reviews_cli::REQUEST };
+            let event = Event { kind: kind.into(), data: value.clone(), ms: now, by_person: who.is_person(), ..Default::default() };
+            let routing = lock(&shared.routing).clone();
+            let allowed = if what == "prs" { super::prs::gate(&event) } else { super::reviews::gate(&routing, &event) };
+            if let Err(why) = allowed {
+                log(&shared.instance, &format!("{what} {} from a window refused: {why} ({})", value["op"].as_str().unwrap_or("?"), who.words()));
+                client.send(ServiceMsg::Error { id: None, message: format!("Refused: {why}") });
+                return;
+            }
             let _ = incoming.try_send(event);
         }
         _ => {}
@@ -1378,6 +1415,52 @@ mod tests {
 
     fn effect(source: &str, group: &str, data: serde_json::Value) -> Event {
         Event { kind: effects::EVENT.into(), source: source.into(), source_name: "Rollout".into(), group: group.into(), data, ..Default::default() }
+    }
+
+    #[test]
+    fn the_message_with_a_shared_book_says_what_a_snapshot_says() {
+        use canvas_model::todos::{Actor, Ctx, NewTodo, TodoBook, TodoOp};
+        let mut large = TodoBook::default();
+        large.apply(TodoOp::AddBoard { name: "Decomps".into(), prefix: None, parent: None, groups: vec![], x: None, y: None }, &Actor::human(), &Ctx::at(1)).unwrap();
+        for n in 0..300 {
+            large.apply(TodoOp::Add(Box::new(NewTodo { board: "Decomps".into(), title: format!("Todo {n}"), body: "x".repeat(900), ..Default::default() })), &Actor::human(), &Ctx::at(1)).unwrap();
+        }
+        let light = bus::Snapshot {
+            mailbox: [("s1".to_owned(), 2)].into(),
+            recent: vec![effect("p1", "g1", serde_json::json!({}))],
+            prs: Some(Default::default()),
+            reviews: Some(Default::default()),
+            vm: Some(Default::default()),
+            restore: Some(Default::default()),
+            rounds: vec![Default::default()],
+            sources: Some(vec![Default::default()]),
+            ..Default::default()
+        };
+        for book in [None, Some(TodoBook::default()), Some(large)] {
+            let old = serde_json::to_string(&bus::Snapshot { todos: book.clone(), ..light.clone() }).unwrap();
+            // Also from a view that has a book already.
+            for view in [light.clone(), bus::Snapshot { todos: Some(TodoBook::default()), ..light.clone() }] {
+                let new = with_todos(view, book.as_ref());
+                assert_eq!(new.len(), old.len());
+                assert_eq!(serde_json::from_str::<bus::Snapshot>(&new).unwrap(), serde_json::from_str(&old).unwrap());
+                assert_eq!(serde_json::from_str::<serde_json::Value>(&new).unwrap(), serde_json::from_str::<serde_json::Value>(&old).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn the_log_of_the_bus_has_an_end() {
+        let home = std::env::temp_dir().join(format!("cc-bus-log-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(bus_dir(&home)).unwrap();
+        let event = Event { kind: "task.done".into(), data: serde_json::json!("x".repeat(1 << 20)), ..Default::default() };
+        let size = || std::fs::read_dir(bus_dir(&home)).unwrap().map(|file| file.unwrap().metadata().unwrap().len()).sum::<u64>();
+        for _ in 0..40 {
+            append_log(&home, &event);
+            // Each of the two files is at most the limit and one event more.
+            assert!(size() < 2 * (MAX_LOG + (2 << 20)), "{}", size());
+        }
+        assert!(size() > MAX_LOG, "the file before stays");
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

@@ -1,0 +1,16 @@
+name: Notes digest                  # The name on the Factory page.
+
+agents:                             # How to start a worker. You approve this part.
+  reader:
+    program: claude                 # An agent program: claude, copilot or opencode.
+    model: sonnet                   # One of its models.
+    denied: [WebFetch, WebSearch]   # Tools that it cannot use: your notes stay here.
+
+loops:                              # Work that comes back. This factory has nothing else.
+  - id: digest
+    name: Morning digest
+    kind: reporter                  # It writes for a person.
+    why: Notes that nobody reads again are lost.   # Each loop needs a reason.
+    cron: "0 7 * * *"               # Minute, hour, day, month, day of the week: each day at 7:00.
+    grace: 3h                       # The page shows it as late after this time.
+    run: { agent: reader, prompt: .canvas/prompts/digest.md }

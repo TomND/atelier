@@ -946,7 +946,7 @@ fn apply(shared: &Mutex<Shared>, pipe: &Pipe, value: &Value) {
 }
 
 /// What a key pressed in the page does for the canvas (`webpane::web_key`:
-/// Esc, F6, Ctrl+], Ctrl+1/2/3, Alt+←/→, …), from winit's key as Windows'
+/// Esc, F6, Ctrl+], Ctrl+1 to Ctrl+4, Alt+←/→, …), from winit's key as Windows'
 /// virtual key and the character it gives unmodified.
 fn web_key_of(key: &winit::keyboard::Key, mods: winit::keyboard::ModifiersState) -> Option<WebKey> {
     use winit::keyboard::{Key, NamedKey};
@@ -1049,6 +1049,7 @@ mod tests {
             (Key::Named(NamedKey::F6), none),
             (Key::Character("]".into()), ctrl),
             (Key::Character("2".into()), ctrl),
+            (Key::Character("4".into()), ctrl),
             (Key::Character("p".into()), ctrl),
             (Key::Character("N".into()), ctrl | ModifiersState::SHIFT),
             (Key::Named(NamedKey::ArrowLeft), alt),
@@ -1060,7 +1061,7 @@ mod tests {
             assert!(matches!(web_key_of(&key, mods), Some(WebKey::Forward(_))), "{key:?} {mods:?}");
         }
         // The page keeps its own keys: copy, select all, find in page, arrows, typing, AltGr.
-        for (key, mods) in [(Key::Character("c".into()), ctrl), (Key::Character("a".into()), ctrl), (Key::Named(NamedKey::ArrowLeft), none), (Key::Character("x".into()), none), (Key::Character("4".into()), ctrl), (Key::Character("]".into()), ctrl | alt)] {
+        for (key, mods) in [(Key::Character("c".into()), ctrl), (Key::Character("a".into()), ctrl), (Key::Named(NamedKey::ArrowLeft), none), (Key::Character("x".into()), none), (Key::Character("5".into()), ctrl), (Key::Character("]".into()), ctrl | alt)] {
             assert!(web_key_of(&key, mods).is_none(), "{key:?} {mods:?}");
         }
     }

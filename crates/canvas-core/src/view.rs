@@ -330,6 +330,9 @@ pub struct CanvasModel {
     pub grid: bool,
     /// Largest group first (drawn first).
     pub groups: Vec<GroupModel>,
+    /// What the tiles and frames of groups say (none when near), over their
+    /// group's area and under the boxes.
+    pub cards: Vec<crate::group_cards::GroupCard>,
     pub edges: Vec<EdgeModel>,
     /// Selected boxes last (drawn on top).
     pub boxes: Vec<BoxModel>,
@@ -455,6 +458,7 @@ impl HtmlPane {
         match self.origin {
             HtmlOrigin::Report => crate::reports::ReportAction::Link(url),
             HtmlOrigin::Note => crate::reports::ReportAction::NoteLink(url),
+            HtmlOrigin::Tile => crate::reports::ReportAction::TileLink(url),
         }
     }
 }
@@ -467,6 +471,8 @@ pub enum HtmlOrigin {
     Report,
     /// The notebook's reader (rendered Markdown, an HTML note, an image).
     Note,
+    /// A tile of the factory page.
+    Tile,
 }
 
 /// Where an HTML pane's page comes from.
@@ -603,6 +609,11 @@ impl CanvasModel {
         }
         for e in &self.edges {
             out.push(format!("edge {:?} color={} from={} to={} path={}", e.kind, color_name(e.color), wrect(e.from), wrect(e.to), path(&e.path)));
+        }
+        for card in &self.cards {
+            let badge = if card.badge.is_empty() { String::new() } else { format!(" badge={:?}", card.badge_text()) };
+            out.push(format!("card {} {:?} rect={}{badge}", card.group, card.kind, wrect(card.rect)));
+            out.extend(card.rows.iter().map(|r| format!("  row {:?} action={:?}", r.text(), r.action)));
         }
         for b in &self.boxes {
             out.push(format!("box {} {:?} rect={} prefix={:?} name={:?}", b.id, b.kind, wrect(b.rect), b.prefix, b.name));

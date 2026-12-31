@@ -318,9 +318,9 @@ fn todo_boards_and_the_notebook_reach_phones_and_changes_reach_every_phone() {
     wait_until("the accepted todo on the other phone", || other.todos().todos.iter().any(|t| t.id == "WI-006" && t.status == TodoStatus::Todo));
     assert!(client.accept_todo("WI-006".into(), None).is_err(), "not a proposal any more: refused here");
     let draft = TodoDraft { board: "Decomps".into(), title: "Fuzz the parser".into(), kind: TodoKind::Research, priority: TodoPriority::Low, status: None, body: String::new(), blocker: false };
-    assert_eq!(client.add_todo(draft).unwrap().id, "DEC-009");
+    assert_eq!(client.add_todo(draft).unwrap().id, "DEC-010");
     client.done_todo("WI-004".into()).unwrap();
-    let both = |phone: &Client| phone.todo("DEC-009".into()).is_some() && phone.todo("WI-004".into()).is_some_and(|t| t.item.status == TodoStatus::Done);
+    let both = |phone: &Client| phone.todo("DEC-010".into()).is_some() && phone.todo("WI-004".into()).is_some_and(|t| t.item.status == TodoStatus::Done);
     assert!(both(&client) && client.todo("WI-006".into()).is_some_and(|t| t.item.status == TodoStatus::Todo), "here at once, the accepted todo still accepted");
     wait_until("the new and finished todos on the other phone", || both(&other));
 

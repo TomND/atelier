@@ -164,6 +164,7 @@ enum Latest {
     TunnelAccess,
     Bus,
     Reports,
+    Works,
 }
 
 /// A place in a lane.
@@ -439,7 +440,7 @@ pub fn weight(message: &ServiceMsg) -> usize {
     64 + match message {
         ServiceMsg::Frame8(frame) => runs8(&frame.changed) + frame.links.iter().map(String::len).sum::<usize>(),
         ServiceMsg::Frame(frame) => frame.changed.iter().map(|(_, row)| 4 + row.iter().map(|r| 16 + r.text.len()).sum::<usize>()).sum(),
-        ServiceMsg::Bus { json } | ServiceMsg::BusEvent { json } | ServiceMsg::Reports { json } | ServiceMsg::Doc { json, .. } | ServiceMsg::RpcReply { json, .. } => json.len(),
+        ServiceMsg::Bus { json } | ServiceMsg::BusEvent { json } | ServiceMsg::Reports { json } | ServiceMsg::Works { json } | ServiceMsg::Doc { json, .. } | ServiceMsg::RpcReply { json, .. } => json.len(),
         ServiceMsg::DocPatch { ops_json, .. } => ops_json.len(),
         ServiceMsg::Clipboard(text) => text.len(),
         ServiceMsg::Error { message, .. } => message.len(),
@@ -508,6 +509,8 @@ impl Lanes {
             message @ ServiceMsg::TunnelAccess { .. } => self.latest(Latest::TunnelAccess, message, false),
             message @ ServiceMsg::Bus { .. } => self.latest(Latest::Bus, message, true),
             message @ ServiceMsg::Reports { .. } => self.latest(Latest::Reports, message, true),
+            // A page replaces the one still waiting; an answer to a window's request is never dropped.
+            ServiceMsg::Works { json } if json.starts_with(crate::protocol::WORKS_PAGE) => self.latest(Latest::Works, ServiceMsg::Works { json }, true),
             message => {
                 let weight = weight(&message);
                 let bulk = weight > SMALL
@@ -1143,6 +1146,18 @@ mod tests {
         outbox.push(ServiceMsg::Doc { key: "k".into(), version: 1, json: "{}".into() });
         outbox.push(ServiceMsg::Bus { json: "2".into() });
         assert_eq!(kinds(&outbox), ["bus 2", "doc k"]);
+    }
+
+    #[test]
+    fn a_newer_factory_page_replaces_one_still_waiting_but_never_an_answer() {
+        let outbox = Outbox::new();
+        let page = |n: u32| format!("{}\"sent_ms\":{n}}}", crate::protocol::WORKS_PAGE.to_owned() + ",");
+        for json in [page(1), "{\"kind\":\"answer\",\"request\":\"a\"}".into(), page(2), "{\"kind\":\"answer\",\"request\":\"b\"}".into()] {
+            outbox.push(ServiceMsg::Works { json });
+        }
+        let sent: Vec<String> = drain(&outbox).into_iter().map(|m| if let ServiceMsg::Works { json } = m { json } else { panic!("{m:?}") }).collect();
+        assert_eq!(sent.iter().filter(|j| j.contains("answer")).count(), 2, "{sent:?}");
+        assert_eq!(sent.iter().filter(|j| j.contains("page")).collect::<Vec<_>>(), [&page(2)]);
     }
 
     #[test]

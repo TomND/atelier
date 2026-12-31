@@ -7,8 +7,10 @@
 //! - `--stress [--sessions N --agents M]`: N live sessions from synthetic
 //!   histories (M subagents each; 30 busy ones append events every 50 ms,
 //!   spawn subagents and ask permission) while the GUI idles, pans and fits;
-//! - `--perf-canvas FILE`: panning a copy of a canvas file at 100, 50 and 25 %
-//!   (`synthetic` writes a realistic 94-session canvas first);
+//! - `--perf-canvas FILE` (or `synthetic`, or `factory`: with 5,000 runs): panning a copy of a canvas file at 100, 50 and 25 %
+//!   (`synthetic` writes a realistic 94-session canvas first; `folders` gives
+//!   three of its groups a folder, and `examples` makes these three the example
+//!   factories, connected in the service);
 //! - `--burn N`: keystroke → present while N CPU-burning background sessions
 //!   run, with and without the service's priority manager.
 
@@ -27,6 +29,9 @@ use crate::client::doc::{Doc, GRID_X, GRID_Y, Group, Node, NodeKind, Store};
 use crate::paths::Instance;
 use crate::protocol::{ClientMsg, LaunchKind, ServiceMsg};
 use crate::selftest::{GuiDriver, Ui};
+
+#[path = "gui_bench_examples.rs"]
+mod examples;
 
 /// Which measurement to run.
 pub enum Probe {
@@ -55,6 +60,10 @@ pub struct Options {
 }
 
 const ECHO: &str = "bench-echo";
+/// The four terminals' size: no taller than their tiles (25 rows). A terminal
+/// keeps the size of the client that started it until a click, and a taller
+/// one shows its last rows: at 26 rows "echo ready" was above the tile.
+const BENCH_SIZE: (u16, u16) = (98, 24);
 
 pub fn run(options: Options) -> Result<()> {
     let root = std::env::temp_dir().join(format!("atelier-guibench-{}", uuid::Uuid::new_v4()));
@@ -64,6 +73,8 @@ pub fn run(options: Options) -> Result<()> {
     let result = match &options.probe {
         Probe::Standard => measure(&instance, &root, &options),
         Probe::Stress { sessions, agents } => stress(&instance, &root, &options, *sessions, *agents),
+        // Only the starts at the top of the standard probe: many rounds in little time.
+        Probe::PerfCanvas(file) if file == "start" => measure(&instance, &root, &options),
         Probe::PerfCanvas(file) => perf_canvas(&instance, &root, &options, file),
         Probe::Burn(burners) => burn(&instance, &root, &options, *burners),
         Probe::Effects => effects(&instance, &root, &options),
@@ -174,6 +185,15 @@ fn measure(instance: &Instance, root: &Path, options: &Options) -> Result<Value>
     let log = root.join("gui-stderr.log");
     let size = (200, 56);
 
+    // The first start of a build in a home copies its stores and installs the
+    // command: one time. What is measured is the start of each day after it.
+    let first = Instant::now();
+    drop(conn::open(&ConnTarget::Local(instance.clone()), &ConnOptions { start: true, name: "bench".into(), ..Default::default() }, &ClientSession::new())?);
+    let first = first.elapsed();
+    stop_service(instance);
+    // A window does not start a service that was stopped on purpose.
+    let _ = canvas_common::stopped::clear(instance);
+
     eprintln!("first paint: the GUI starts the service…");
     let started = Instant::now();
     let ui = GuiDriver::start(&args(instance, root, &[&["--demo"], remote].concat()), &[], size, &log)?;
@@ -187,6 +207,15 @@ fn measure(instance: &Instance, root: &Path, options: &Options) -> Result<Value>
     if std::env::var_os("CANVAS_GUI_TRACE").is_some() {
         eprintln!("{}", std::fs::read_to_string(&log).unwrap_or_default());
     }
+    let starts = json!({
+        "first_start_of_a_build_ms": first.as_millis() as u64,
+        "cold_service_start_ms": cold["first_paint_ms"],
+        "cold_canvas_text_visible_ms": shown.as_millis() as u64,
+        "cold_service_connected_ms": connected.as_millis() as u64,
+    });
+    if matches!(&options.probe, Probe::PerfCanvas(_)) {
+        return Ok(json!({ "client": "gui", "probe": "start", "first_paint": starts }));
+    }
 
     eprintln!("launching an echo and three streaming terminals…");
     let target = if options.remote { ConnTarget::Loopback(instance.clone()) } else { ConnTarget::Local(instance.clone()) };
@@ -194,7 +223,7 @@ fn measure(instance: &Instance, root: &Path, options: &Options) -> Result<Value>
     let tiles: Vec<String> = std::iter::once(ECHO.to_owned()).chain((0..3).map(|i| format!("bench-noise-{i}"))).collect();
     let cwd = root.join("work").to_string_lossy().into_owned();
     let launch = |id: &str, args: Vec<String>| -> Result<()> {
-        conn.tx.send(ClientMsg::Launch { id: id.into(), kind: LaunchKind::Command { program: exe.clone(), args }, cwd: cwd.clone(), cols: 98, rows: 26 })?;
+        conn.tx.send(ClientMsg::Launch { id: id.into(), kind: LaunchKind::Command { program: exe.clone(), args }, cwd: cwd.clone(), cols: BENCH_SIZE.0, rows: BENCH_SIZE.1 })?;
         Ok(())
     };
     launch(ECHO, vec!["echo".into()])?;
@@ -274,6 +303,7 @@ fn measure(instance: &Instance, root: &Path, options: &Options) -> Result<Value>
     let after = perf(&ui, false)?;
     let cpu = after["cpu_ms"].as_u64().unwrap_or(0).saturating_sub(before["cpu_ms"].as_u64().unwrap_or(0));
     let idle_cpu = cpu as f64 / idle_for.as_millis() as f64 * 100.0;
+    let service_mb = service_mb(instance);
     ui.request(json!({ "cmd": "quit" }))?;
     let _ = ui.wait_exit(Duration::from_secs(10));
     for i in 0..9 {
@@ -289,6 +319,7 @@ fn measure(instance: &Instance, root: &Path, options: &Options) -> Result<Value>
         "present_mode": gpu["present_mode"],
         "dpi_scale": gpu["scale"],
         "first_paint": {
+            "first_start_of_a_build_ms": first.as_millis() as u64,
             "cold_service_start_ms": cold["first_paint_ms"],
             "cold_canvas_text_visible_ms": shown.as_millis() as u64,
             "cold_service_connected_ms": connected.as_millis() as u64,
@@ -303,6 +334,7 @@ fn measure(instance: &Instance, root: &Path, options: &Options) -> Result<Value>
         "input_to_present_ms": p(&typing, "input_ms"),
         "idle_10_live_sessions": { "cpu_percent_of_one_core": (idle_cpu * 100.0).round() / 100.0, "seconds": idle_for.as_secs(), "frames": after["perf"]["presented"].as_u64().unwrap_or(0).saturating_sub(before["perf"]["presented"].as_u64().unwrap_or(0)) },
         "private_mb_4_tiles_1300_boxes": private_mb,
+        "at_rest": { "window_mb": after["private_mb"], "service_mb": service_mb },
         "service_rtt_ms": p(&typing, "rtt_ms"),
     }))
 }
@@ -402,6 +434,13 @@ fn pan(ui: &GuiDriver, duration: Duration) -> Result<Value> {
     }
     ui.request(json!({ "cmd": "mouse", "kind": "up", "button": "middle", "x": cx, "y": cy }))?;
     perf(ui, false)
+}
+
+/// Private memory of the service.
+fn service_mb(instance: &Instance) -> Option<f64> {
+    let info: Value = serde_json::from_slice(&std::fs::read(instance.home.join("reports").join("service.json")).ok()?).ok()?;
+    let usage = canvas_sys::process::process_usage(Some(info["pid"].as_u64()? as u32));
+    (usage.private > 0).then_some((usage.private as f64 / 1_048_576.0 * 10.0).round() / 10.0)
 }
 
 fn boxes(ui: &GuiDriver) -> usize {
@@ -583,12 +622,80 @@ fn synthetic_canvas() -> Doc {
     doc
 }
 
+/// Twelve small groups that a window of the bench shows all at 50 %, each
+/// with ten sessions that lie over one another.
+fn small_groups() -> Doc {
+    let mut doc = Doc { subagents_shown: true, ..Doc::default() };
+    for g in 0..12 {
+        // Around the middle of what the window shows at 100 %.
+        let (gx, gy) = ((g % 4) * 62 - 44, (g / 4) * 30 - 19);
+        for k in 0..10 {
+            let i = g * 10 + k;
+            doc.nodes.push(bare_node(&format!("s{i:03}"), &format!("Session {i:03} · refactor the parser and fix the build"), gx + 2 + (k % 2) * 12, gy + 3 + (k / 2) * 3, r"C:\src\repo"));
+        }
+        doc.groups.push(Group { id: format!("g{g}"), name: format!("Project {g}"), x: gx, y: gy, w: 60, h: 28, color: g as u8, folder: None, source: None, defaults: None });
+    }
+    doc
+}
+
+/// The page for `--perf-canvas factory`: the synthetic canvas's first group is
+/// a factory with 5,000 runs at work, many more than the service sends.
+fn synthetic_page() -> Value {
+    let goals: Vec<Value> = (0..40).map(|i| json!({ "id": format!("G-{i}"), "title": format!("Goal {i}: a faster start") })).collect();
+    let runs: Vec<Value> = (0..5_000).map(|i| json!({ "id": format!("r{i}"), "title": format!("Run {i}: measure and fix"), "goal": format!("G-{}", i % 41), "since_ms": 1 + i })).collect();
+    let factory = json!({
+        "id": "bench", "group": "g0", "name": "Bench factory", "source": "engine", "needs_total": 3,
+        "stages": [{ "id": "write", "name": "Write", "running": 2, "limit": 2 }],
+        "goals": goals, "runs": runs, "runs_total": 5_000, "finished_total": 38,
+        "loops": [{ "id": "nightly", "name": "Nightly", "state": "on_time" }],
+    });
+    json!({ "sent_ms": 3_600_000, "factories": [factory] })
+}
+
+/// The page for `--perf-canvas factories:N`: the first N groups are factories
+/// at work, each about as large as one of the examples.
+fn synthetic_factories(count: usize) -> Value {
+    let one = |i: usize| {
+        let runs: Vec<Value> = (0..2).map(|r| json!({ "id": format!("r{r}"), "title": format!("Run {r}: measure and fix"), "goal": format!("G-{r}"), "since_ms": 1 + r })).collect();
+        json!({
+            "id": format!("bench-{i}"), "group": format!("g{i}"), "name": format!("Factory {i}"), "source": "engine", "needs_total": 1,
+            "stages": [{ "id": "write", "name": "Write", "running": 2, "limit": 2 }, { "id": "check", "name": "Check", "limit": 1 }],
+            "goals": [{ "id": "G-0", "title": "A faster start" }, { "id": "G-1", "title": "Fewer questions" }],
+            "runs": runs, "runs_total": 2, "finished_total": 38,
+            "loops": [{ "id": "nightly", "name": "Nightly", "state": "on_time" }],
+        })
+    };
+    json!({ "sent_ms": 3_600_000, "factories": (0..count).map(one).collect::<Vec<_>>() })
+}
+
 /// `--perf-canvas FILE`: pans a copy of a canvas at 100, 50 and 25 %.
 fn perf_canvas(instance: &Instance, root: &Path, options: &Options, file: &str) -> Result<Value> {
     let canvas = root.join("perf-canvas.json");
+    let factories: Option<usize> = file.strip_prefix("factories:").map(str::parse).transpose().context("factories:N takes a number")?;
     let source = if file == "synthetic" {
         Store::open(&canvas)?.save(&synthetic_canvas())?;
         "synthetic: 94 sessions, 9 groups, subagents and subsessions".to_owned()
+    } else if file == "factory" {
+        Store::open(&canvas)?.save(&synthetic_canvas())?;
+        "synthetic, its first group a factory with 5,000 runs".to_owned()
+    } else if factories.is_some() {
+        Store::open(&canvas)?.save(&small_groups())?;
+        format!("12 small groups, {} of them factories", factories.unwrap_or_default())
+    } else if file == "folders" || file == "examples" {
+        let mut doc = synthetic_canvas();
+        doc.canvas_id = Some("c0000000-0000-0000-0000-00000000bec4".into());
+        for (group, name) in doc.groups.iter_mut().zip(["software", "todo-bot", "notes-digest"]) {
+            let folder = root.join("factories").join(name);
+            std::fs::create_dir_all(&folder)?;
+            group.folder = Some(folder.to_string_lossy().into_owned());
+        }
+        Store::open(&canvas)?.save(&doc)?;
+        if file == "examples" {
+            examples::connect(instance, root, &doc)?;
+            "synthetic, three groups with the example factories at work".to_owned()
+        } else {
+            "synthetic, three groups with a folder".to_owned()
+        }
     } else {
         std::fs::copy(file, &canvas).with_context(|| format!("cannot copy {file}"))?;
         file.to_owned()
@@ -604,6 +711,10 @@ fn perf_canvas(instance: &Instance, root: &Path, options: &Options, file: &str) 
         anyhow::ensure!(Instant::now() < deadline, "the canvas did not show any box");
         std::thread::sleep(Duration::from_millis(200));
     }
+    if file == "examples" || file == "folders" {
+        // The window tells the service its groups, and the page comes back.
+        std::thread::sleep(Duration::from_secs(5));
+    }
     std::thread::sleep(Duration::from_secs(1));
     let seconds = Duration::from_secs(options.seconds.max(3));
     let scale = |ui: &GuiDriver| ui.request(json!({ "cmd": "tree" })).ok().and_then(|t| t["tree"]["canvas"]["scale"].as_f64()).unwrap_or(1.0);
@@ -617,14 +728,42 @@ fn perf_canvas(instance: &Instance, root: &Path, options: &Options, file: &str) 
             ui.send(if now > target { b"-" } else { b"+" })?;
             std::thread::sleep(Duration::from_millis(150));
         }
+        if file == "factory" || factories.is_some_and(|n| n > 0) {
+            // Each time: the service's own page, without a factory, replaces it.
+            let page = factories.map_or_else(synthetic_page, synthetic_factories);
+            let answer = ui.request(json!({ "cmd": "works", "page": page }))?;
+            anyhow::ensure!(answer["ok"] == true, "the page of the factory: {answer}");
+        }
         eprintln!("panning at {label} %…");
         let panned = pan(&ui, seconds)?;
         let mut summary = frames(&panned);
         summary["scale"] = json!(scale(&ui));
         summary["boxes_in_model"] = json!(boxes(&ui));
+        // What stands for a group's boxes (none before there were tiles).
+        let tree = ui.request(json!({ "cmd": "tree" }))?;
+        let cards = tree["tree"]["canvas"]["cards"].as_array().cloned().unwrap_or_default();
+        let frames = cards.iter().filter(|card| card["kind"] == "Frame").count();
+        let at_work = file == "examples" || factories.is_some_and(|n| n > 0);
+        anyhow::ensure!(!at_work || label != "50" || frames > 0, "no factory in the window: {cards:?}");
+        if let Some(told) = factories.filter(|_| label != "100") {
+            // Each invented factory says that one thing needs you; a plain group does not.
+            let says = |card: &&Value| card["badge"].as_str().into_iter().chain(card["rows"].as_array().into_iter().flatten().filter_map(Value::as_str)).any(|text| text.replace(' ', "").contains("◆1"));
+            let shown = cards.iter().filter(says).count();
+            anyhow::ensure!(shown == told, "{shown} of {told} factories in the window at {label} %: {cards:?}");
+            summary["factories_shown"] = json!(shown);
+        }
+        summary["cards"] = json!(cards.len());
+        summary["factory_frames"] = json!(frames);
         zooms.insert(format!("zoom_{label}"), summary);
         ui.screenshot(&format!("perf-canvas-{label}"))?;
     }
+    eprintln!("at rest…");
+    std::thread::sleep(Duration::from_secs(3));
+    let before = perf(&ui, true)?;
+    let rested = Instant::now();
+    std::thread::sleep(Duration::from_secs(10));
+    let after = perf(&ui, false)?;
+    let rest = json!({ "window_mb": after["private_mb"], "service_mb": service_mb(instance), "frames": after["perf"]["presented"], "cpu_percent_of_one_core": cpu_percent(&before, &after, rested.elapsed()) });
     ui.request(json!({ "cmd": "quit" }))?;
     let _ = ui.wait_exit(Duration::from_secs(10));
     Ok(json!({
@@ -636,6 +775,7 @@ fn perf_canvas(instance: &Instance, root: &Path, options: &Options, file: &str) 
         "groups": doc.groups.len(),
         "window_cells": format!("{}x{}", size.0, size.1),
         "panning": zooms,
+        "at_rest": rest,
     }))
 }
 

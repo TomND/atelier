@@ -7,6 +7,7 @@ pub use canvas_sys::ipc as pipe;
 pub use canvas_model::{bus, canvas_wide, doc, effects, prs, reviews};
 
 pub mod agents;
+pub mod asks_cli;
 pub mod automations;
 pub mod backend;
 pub mod cli;
@@ -26,12 +27,19 @@ pub mod remote;
 pub mod reports;
 pub mod reviews_cli;
 pub mod service;
+pub mod sources_cli;
 // Task Scheduler's COM API (Windows); every platform's backend is behind
 // `scheduler::Scheduler` (MAC-LINUX-PLAN D7).
 pub mod scheduler;
 #[cfg(windows)]
 pub mod taskschd;
 pub mod todos_cli;
+pub mod work_context;
 pub mod tunnel_access;
+pub mod update_copy;
 pub mod vm;
 pub mod vscode;
+pub mod works;
+pub mod works_check;
+pub mod works_examples;
+pub mod works_skill;

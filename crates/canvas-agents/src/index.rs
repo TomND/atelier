@@ -15,6 +15,9 @@ use crate::paths::{now_ms, parse_rfc3339_ms};
 use crate::protocol::{Activity, AgentStatus, AgentSummary, SessionSummary};
 
 const INITIAL_TAIL: u64 = 1024 * 1024;
+/// How much is read at once of a history that is already followed: after a
+/// long pause between two reads nothing of an ordinary turn is skipped.
+const CATCH_UP: u64 = 16 * 1024 * 1024;
 const MAX_AGENTS: usize = 12;
 /// Silence after a turn ends before the session counts as finished.
 const SETTLE_MS: u64 = 4_000;
@@ -336,6 +339,8 @@ struct Tail {
     state: ActivityState,
     truncated: bool,
     modified: Option<SystemTime>,
+    /// When the history was last read (a history that starts over counts from there).
+    read_ms: u64,
 }
 
 struct Entry {
@@ -350,6 +355,8 @@ pub struct Index {
     root: PathBuf,
     entries: HashMap<String, Entry>,
     last_full_scan: Option<std::time::Instant>,
+    /// Since when each tracked session is wanted ([`crate::agents::History::wanted`]).
+    pub wanted: HashMap<String, u64>,
     pub warnings: Vec<String>,
     /// Whether a session is live, when this root's lock files cannot say (a
     /// VM session's mirror: its guest's satellite reports it).
@@ -390,7 +397,7 @@ fn parse_meta(text: &str) -> Option<Meta> {
 
 impl Index {
     pub fn new(root: PathBuf) -> Self {
-        Self { root, entries: HashMap::new(), last_full_scan: None, warnings: Vec::new(), liveness: None }
+        Self { root, entries: HashMap::new(), last_full_scan: None, wanted: HashMap::new(), warnings: Vec::new(), liveness: None }
     }
 
     /// An index whose sessions' liveness `live` says (a mirror's lock files never count).
@@ -526,26 +533,29 @@ impl Index {
     fn refresh_tail(&mut self, id: &str) {
         let path = self.root.join(id).join("events.jsonl");
         let mut warnings = Vec::new();
+        let now = now_ms();
+        let since = crate::agents::window_start(&self.wanted, id, now);
         let Some(entry) = self.entries.get_mut(id) else { return };
         let metadata = match std::fs::metadata(&path) {
             Ok(m) => m,
             Err(_) => {
-                entry.tail.get_or_insert_with(new_tail);
+                entry.tail.get_or_insert_with(|| new_tail(since));
                 return;
             }
         };
         let size = metadata.len();
         let modified = metadata.modified().ok();
-        let tail = entry.tail.get_or_insert_with(new_tail);
+        let tail = entry.tail.get_or_insert_with(|| new_tail(since));
         if size < tail.offset {
             // Truncated or replaced history: start over.
-            *tail = new_tail();
+            *tail = new_tail(tail.state.since_ms.max(tail.read_ms.saturating_sub(5_000)));
         }
         if size == tail.offset {
             tail.modified = modified;
+            tail.read_ms = now;
             return;
         }
-        let start = tail.offset.max(size.saturating_sub(INITIAL_TAIL));
+        let start = tail.offset.max(size.saturating_sub(if tail.offset == 0 { INITIAL_TAIL } else { CATCH_UP }));
         let skipped = start > tail.offset;
         if skipped {
             tail.partial.clear();
@@ -590,6 +600,7 @@ impl Index {
             }
             tail.partial = slice[complete..].to_vec();
             tail.offset = start + buffer.len() as u64;
+            tail.read_ms = now;
             tail.modified = modified;
         }
         for warning in warnings {
@@ -604,10 +615,10 @@ impl Index {
     }
 }
 
-fn new_tail() -> Tail {
-    // Only actions from now on become events (the history is replayed for status).
-    let state = ActivityState { since_ms: now_ms().saturating_sub(5_000), ..Default::default() };
-    Tail { offset: 0, partial: Vec::new(), state, truncated: false, modified: None }
+fn new_tail(since_ms: u64) -> Tail {
+    // Only actions from then on become events (the history is replayed for status).
+    let state = ActivityState { since_ms, ..Default::default() };
+    Tail { offset: 0, partial: Vec::new(), state, truncated: false, modified: None, read_ms: 0 }
 }
 
 fn summarize(id: &str, entry: &Entry, tracked: bool, now: u64) -> SessionSummary {
@@ -795,6 +806,33 @@ mod tests {
         assert_eq!(changed[0].activity, Activity::Idle);
         let (changed, _) = index.poll(&tracked(), std::time::Duration::from_secs(60));
         assert!(changed.is_empty(), "unchanged sessions are not resent");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_push_before_a_late_first_read_or_a_long_pause_is_not_missed() {
+        let (root, dir) = fixture();
+        let events = dir.join("events.jsonl");
+        let ms = |text: &str| parse_rfc3339_ms(text).unwrap();
+        let push = |id: &str, time: &str| {
+            format!("{{\"type\":\"tool.execution_start\",\"timestamp\":\"{time}\",\"data\":{{\"toolCallId\":\"{id}\",\"toolName\":\"powershell\",\"arguments\":{{\"command\":\"git push\"}}}}}}\n{{\"type\":\"tool.execution_complete\",\"timestamp\":\"{time}\",\"data\":{{\"toolCallId\":\"{id}\",\"success\":true,\"result\":\"To https://github.com/o/r\\n   1a2b3c4..5d6e7f8  {id} -> {id}\"}}}}\n")
+        };
+        let branches = |index: &mut Index| index.take_detected().into_iter().map(|(_, _, data)| data["branch"].as_str().unwrap_or_default().to_owned()).collect::<Vec<_>>();
+        std::fs::write(&events, push("before", "2026-10-27T09:59:00Z") + &push("early", "2026-10-27T10:00:10Z")).unwrap();
+        // Wanted at 10:00:00, read for the first time only now.
+        let mut index = Index::new(root.clone());
+        index.wanted = [(ID.to_owned(), ms("2026-10-27T10:00:00Z"))].into_iter().collect();
+        index.poll(&tracked(), std::time::Duration::ZERO);
+        assert_eq!(branches(&mut index), ["early"]);
+        // Two megabytes came between two reads: the push at their start counts.
+        let noise = format!("{{\"type\":\"assistant.message\",\"data\":{{\"content\":\"{}\"}}}}\n", "x".repeat(2000)).repeat(1_000);
+        std::fs::OpenOptions::new().append(true).open(&events).unwrap().write_all((push("long", "2026-10-27T10:20:00Z") + &noise).as_bytes()).unwrap();
+        index.poll(&tracked(), std::time::Duration::from_secs(60));
+        assert_eq!(branches(&mut index), ["long"]);
+        // A history that starts over does not send again what was read.
+        std::fs::write(&events, push("early", "2026-10-27T10:00:10Z")).unwrap();
+        index.poll(&tracked(), std::time::Duration::from_secs(60));
+        assert!(branches(&mut index).is_empty());
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -22,6 +22,9 @@ impl App {
         if paths.is_empty() {
             return;
         }
+        if crate::works::wants_picture(self) {
+            return self.drop_note_picture(&paths[0]);
+        }
         let (x, y) = (at.0.max(0.0) as u16, at.1.max(0.0) as u16);
         let inside = |r: &ratatui::layout::Rect| x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
         let tile = self.layout.tiles.iter().find(|(_, outer, _)| inside(outer)).map(|(id, _, _)| id.clone());
@@ -49,6 +52,30 @@ impl App {
             return;
         }
         self.notify("Drop files on a terminal to paste their paths.", false);
+    }
+
+    /// A picture for a note of a round: its path on the service's machine
+    /// (a remote one gets the file first).
+    fn drop_note_picture(&mut self, path: &str) {
+        if !self.target.as_ref().is_some_and(|t| t.is_remote()) {
+            crate::works::drop_picture(self, path);
+            return;
+        }
+        self.notify("Uploading the picture…", false);
+        let (bulk, fallback_max, path) = (self.upload_target(), self.upload_fallback_max(), path.to_owned());
+        self.in_background(
+            move |backend| {
+                let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                over_upload_connection(backend, bulk, size, fallback_max, |backend| upload_file(backend, Path::new(&path)))
+            },
+            |sent| {
+                AppEvent::Run(Box::new(move |app: &mut App| match sent {
+                    Ok(path) if crate::works::drop_picture(app, &path) => app.notify("The picture is uploaded.", false),
+                    Ok(_) => app.notify("The picture is uploaded, but its note is closed.", true),
+                    Err(error) => app.notify(format!("The picture is not uploaded: {error:#}"), true),
+                }))
+            },
+        );
     }
 
     /// Pastes paths into a terminal, quoted when they contain spaces.

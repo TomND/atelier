@@ -615,7 +615,7 @@ impl State {
 
     /// The todo boards (the service's book with this phone's changes it does not have yet on top).
     pub fn todos_overview(&self, now: u64) -> TodosOverview {
-        crate::todos::overview(self.bus.todos.as_ref(), &self.todo_canvas(now))
+        crate::todos::overview(self.bus.todos.as_ref(), &self.todo_canvas(now), now)
     }
 
     pub fn todo_detail(&self, id: &str, now: u64) -> Option<TodoDetail> {
@@ -1079,7 +1079,7 @@ mod tests {
         use canvas_model::reports::{Report, Snapshot};
         let mut state = online();
         let report = |id: &str, title: &str| Report { id: id.into(), title: title.into(), kind: "info".into(), source: "a".into(), source_name: "old name".into(), ..Default::default() };
-        let inbox = |reports: Vec<Report>| ServiceMsg::Reports { json: serde_json::to_string(&Snapshot { version: 1, total: reports.len() as u32, unread: 0, reports, rejected: Vec::new() }).unwrap() };
+        let inbox = |reports: Vec<Report>| ServiceMsg::Reports { json: serde_json::to_string(&Snapshot { version: 1, total: reports.len() as u32, unread: 0, reports, rejected: Vec::new(), rules: Default::default() }).unwrap() };
         let effects = state.on_service(inbox(vec![report("1", "Brief")]), 0);
         assert_eq!(effects, [Effect::Emit(CoreEvent::Reports)], "the first inbox is not news");
         assert_eq!(state.reports_overview().threads[0].latest.source_name, "Fix flaky test", "named by its box on this canvas");
@@ -1115,7 +1115,7 @@ mod tests {
         use crate::model::{TodoDraft, TodoKind, TodoNeed, TodoPriority, TodoStatus};
         let mut state = online();
         assert!(!state.todos_overview(0).loaded, "no book yet");
-        assert!(state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None }, 0).unwrap_err().contains("not loaded"));
+        assert!(state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None, proof: vec![] }, 0).unwrap_err().contains("not loaded"));
         // The book comes in the bus snapshot; the session working on WI-002 is on this canvas.
         state.doc.nodes.push(node("demo-main", "Momentum work", 80));
         state.on_service(ServiceMsg::Terminals(vec![TermInfo { id: "demo-main".into(), alive: true, ..Default::default() }]), 0);
@@ -1144,22 +1144,47 @@ mod tests {
         assert!(sent(&effects).iter().any(|m| matches!(m, ClientMsg::Bus { json } if json.contains("\"op\":\"move\"") && json.contains("\"in_progress\""))));
         let (change, _) = state.todo_op(TodoOp::Move { id: "WI-005".into(), status: Some(TodoStatus::InProgress.into()), board: None, after: None, before: None, rank: None }, 6).unwrap();
         assert!(change.message.contains('⚠'), "over the WIP limit of 2: a warning, not a refusal: {}", change.message);
-        state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None }, 7).unwrap();
+        state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None, proof: vec![] }, 7).unwrap();
         assert_eq!(status(&state, "WI-004"), Some(TodoStatus::Done));
         let draft = TodoDraft { board: "Canvas App".into(), title: "Todos on the phone".into(), kind: TodoKind::Feature, priority: TodoPriority::High, status: None, body: "From the train.".into(), blocker: false };
         let (change, effects) = state.todo_op(crate::todos::add_op(draft), 8).unwrap();
-        assert_eq!(change.id, "WI-008");
+        assert_eq!(change.id, "WI-010");
         assert!(matches!(sent(&effects)[0], ClientMsg::Bus { json } if json.contains("\"op\":\"add\"") && json.contains("Todos on the phone")));
-        assert_eq!(state.todo_detail("WI-008", 8).map(|d| (d.item.status, d.body)), Some((TodoStatus::Backlog, "From the train.".to_owned())));
-        assert!(state.todo_op(TodoOp::Done { id: "NOPE-001".into(), note: None }, 9).is_err());
+        assert_eq!(state.todo_detail("WI-010", 8).map(|d| (d.item.status, d.body)), Some((TodoStatus::Backlog, "From the train.".to_owned())));
+        assert!(state.todo_op(TodoOp::Done { id: "NOPE-001".into(), note: None, proof: vec![] }, 9).is_err());
         // A book the service sent before it had them keeps them on top; once
         // they have been out for `PENDING_MS` without coming back, its book stands.
         state.on_service(ServiceMsg::Bus { json: snapshot.clone() }, 10);
-        assert_eq!((status(&state, &proposal), status(&state, "WI-008")), (Some(TodoStatus::Backlog), Some(TodoStatus::Backlog)));
+        assert_eq!((status(&state, &proposal), status(&state, "WI-010")), (Some(TodoStatus::Backlog), Some(TodoStatus::Backlog)));
         state.on_service(ServiceMsg::Bus { json: snapshot }, 8 + crate::todos::PENDING_MS);
-        assert_eq!((status(&state, &proposal), status(&state, "WI-008")), (Some(TodoStatus::Proposed), None));
+        assert_eq!((status(&state, &proposal), status(&state, "WI-010")), (Some(TodoStatus::Proposed), None));
         state.on_disconnected(ConnState::Offline, String::new());
-        assert!(state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None }, 11).unwrap_err().contains("Offline"));
+        assert!(state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None, proof: vec![] }, 11).unwrap_err().contains("Offline"));
+    }
+
+    /// The phone has no screen for tickets: their fields change nothing for it.
+    #[test]
+    fn a_request_with_a_ticket_opens_and_ends_like_any_other() {
+        use crate::model::TodoStatus;
+        use canvas_model::todos::{Origin, RequestedBy, Suggestion, TicketState};
+        use canvas_model::works::{ask::NewAsk, sources::SourceSummary};
+        let mut state = online();
+        let mut book = canvas_model::todos::demo_book();
+        let plain = book.clone();
+        let todo = book.todos.iter_mut().find(|t| t.id == "WI-009").unwrap();
+        todo.requested_by = Some(RequestedBy { person: "Sam".into(), source: "github".into(), link: "https://example.org/41".into(), words: "Words".into(), via: "session Fixer (s1)".into(), ..Default::default() });
+        todo.origin = Some(Origin { source: "paint-1".into(), key: "41".into(), base: TicketState::Open, offered: Some(TicketState::Declined), missing: true, not_sent: true, uid: "9".into(), new_text: true, same_id: true });
+        todo.suggestion = Some(Suggestion { goal: Some("WI-008".into()), duplicate_of: Some("WI-001".into()) });
+        let source = SourceSummary { id: "paint-1".into(), asks: vec![NewAsk { key: "source:same:paint-1:x".into(), title: "?".into(), todo: "WI-009".into(), ..Default::default() }], ..Default::default() };
+        let mut other = online();
+        other.on_service(book_message(&plain), 0);
+        state.on_service(ServiceMsg::Bus { json: serde_json::to_string(&bus::Snapshot { todos: Some(book), sources: Some(vec![source]), ..Default::default() }).unwrap() }, 0);
+        assert!(state.todos_overview(0).loaded);
+        assert_eq!(state.todos_overview(0), other.todos_overview(0));
+        assert_eq!(state.todo_detail("WI-009", 0), other.todo_detail("WI-009", 0));
+        let (_, effects) = state.todo_op(TodoOp::Done { id: "WI-009".into(), note: None, proof: vec![] }, 1).unwrap();
+        assert!(matches!(sent(&effects)[0], ClientMsg::Bus { json } if json.contains("WI-009") && !json.contains("origin")));
+        assert_eq!(state.todo_detail("WI-009", 1).map(|d| d.item.status), Some(TodoStatus::Done));
     }
 
     /// A bus snapshot from the service with its todo book.
@@ -1224,9 +1249,9 @@ mod tests {
         let first = canvas_model::todos::demo_book();
         state.on_service(book_message(&first), 0);
         let status = |state: &State, id: &str| state.todo_detail(id, 0).map(|t| t.item.status);
-        state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None }, 1).unwrap();
+        state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None, proof: vec![] }, 1).unwrap();
         state.todo_op(TodoOp::Reopen { id: "WI-004".into() }, 2).unwrap();
-        state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None }, 3).unwrap();
+        state.todo_op(TodoOp::Done { id: "WI-004".into(), note: None, proof: vec![] }, 3).unwrap();
         // Another error leaves the changes alone.
         state.on_service(ServiceMsg::Error { id: None, message: "The canvas could not be saved".into() }, 4);
         assert_eq!(status(&state, "WI-004"), Some(TodoStatus::Done));

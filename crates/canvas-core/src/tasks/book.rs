@@ -49,6 +49,7 @@ pub(crate) struct Pending {
 /// moment. Changes it refuses come with an error first ([`refused`]).
 pub fn receive(app: &mut App, served: Option<TodoBook>) -> Option<TodoBook> {
     app.tasks.book_gen += 1;
+    super::archive::came(app, served.as_ref());
     expire(app);
     if app.tasks.pending.is_empty() || served.is_none() {
         app.tasks.pending.clear();
@@ -76,6 +77,7 @@ fn rebase(app: &mut App, mut book: TodoBook) -> TodoBook {
 /// book as it is): the pending changes go and the window shows the
 /// service's last book at once.
 pub fn refused(app: &mut App) {
+    super::archive::refused(app);
     app.tasks.pending.clear();
     if let Some(served) = app.tasks.served.take() {
         app.bus.todos = Some(served);
@@ -147,7 +149,7 @@ pub fn ctx(app: &App) -> Ctx {
     let sessions = app.doc.nodes.iter().filter(|n| n.kind == NodeKind::Session);
     let live: BTreeSet<String> = sessions.clone().filter(|n| !session_gone(app, &n.id)).map(|n| n.id.clone()).collect();
     let names: BTreeMap<String, String> = sessions.map(|n| (n.id.clone(), n.name.clone())).collect();
-    Ctx { now: crate::paths::now_ms(), group: None, groups: group_names(app), live: Some(live), sessions: names }
+    Ctx { now: crate::paths::now_ms(), group: None, groups: group_names(app), live: Some(live), sessions: names, ..Default::default() }
 }
 
 /// Applies an operation as you: on the window's book at once, then sent to
@@ -279,7 +281,7 @@ pub fn goto_items(app: &App) -> Vec<GoItem> {
     let Some(book) = book(app) else { return Vec::new() };
     let mut items = Vec::new();
     for board in &book.boards {
-        let open = book.todos.iter().filter(|t| t.board == board.id && t.status.open()).count();
+        let open = book.todos.iter().filter(|t| t.board == board.id && t.status.open() && t.archived_ms.is_none()).count();
         let place = match board.parent.as_deref().and_then(|p| book.board(p)) {
             Some(parent) => format!("swimlane of {}", parent.name),
             None => format!("board · {}", board.prefix),

@@ -88,6 +88,10 @@ impl Provider for Copilot {
 }
 
 impl History for Index {
+    fn wanted(&mut self, since: std::collections::HashMap<String, u64>) {
+        self.wanted = since;
+    }
+
     fn poll(&mut self, tracked: &std::collections::HashSet<String>, full_every: std::time::Duration) -> (Vec<SessionSummary>, Vec<String>) {
         Index::poll(self, tracked, full_every)
     }

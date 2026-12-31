@@ -1,0 +1,65 @@
+# tasks-people-ticket (180x60 cells)
+## cells (the TUI screen)
+ ◆ Atelier   ◫ Canvas  ✎ Notebook  ☑ Tasks  ◈ Factory    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   ?   ⏻ Quit                                              3 sessions
+    ☑ TASKS                      │▌1 People 3 · 2 Agents 10 · 3 Intake 2 · 4 Sources 1             │┌──────────────────────────────────────────────────────────────────────────────┐
+▌☑  / filter        all types ▾  │                                                                 ││ ✚ WI-009 · feature · request                                         ≡   ✕   │
+                                 │  ◎ The canvas feels light                         0 of 2 proven ││ Let me see the work of every group in one place                              │
+ ◷  NEEDS YOU 3                  │▸   ◐ in work 0/3   Let me see the work of every group in one p… ││                                                                              │
+     ◇ WI-006 Show tod… proposed │                    ◆ a question for you · ≠ new text            ││ “The door is still grey”                                                     │
+ ⧉   ◇ DEC-007 Cache d… proposed │                    Sam · github · handed over by session Fixer… ││ Sam · github ↗ https://github.com/example/paint/issues/41                    │
+     ◎ WI-003 Todo bo… in review │                                                                 ││ handed over by session Fixer (s1)                                            │
+ ⌁                               │  No goal                                                        ││ ticket 41 of “Paint” · the source says it is declined                        │
+    READY 3                      │    ○ asked         Read save files of the old release           ││ ≠ The ticket has a new text. This request keeps the one that you accepted.   │
+ ✦   ✱ DEC-003 Crash when a… !!! │                    Sam · chat                                   ││  Look at the new text…                                                       │
+     ✚ DEC-005 Parse the com… !! │                                                                 ││                                                                              │
+ ◈   ¶ WI-004 Docs for the Ta… ! │   New request   New goal                                        ││ ◆ Post these links in “Paint” when WI-009 is done?                           │
+                                 │                                                                 ││ Done. Result: https://github.com/example/paint/pull/7                        │
+ ⇄  CLAIMED BY SESSIONS 2        │                                                                 ││ https://example.org/long/long/long/long/long/long/long/long/long/long/long/l │
+     ◫ Build session canvas      │                                                                 ││ ong/long/long/long/long/long/long/long/long/long/long/long/long/long/long/lo │
+ ≡     ✚ WI-002 Gen… In progress │                                                                 ││ ng/long/long/long/long/long/long/long/long/long/long/long/long/long/         │
+     ◫ Review implementation     │                                                                 ││ No answer: The comment has no link.                                          │
+ ✉     ✚ WI-003 Todo … In review │                                                                 ││  Post this text   No links                                                   │
+                                 │                                                                 ││                                                                              │
+    BOARDS 2                     │                                                                 ││ ◆ “Let me see the work of every group in one place” has two states           │
+     ▦ Canvas App · WI         7 │                                                                 ││ WI-009 is done here and declined in “Paint”.                                 │
+     ▦ Decomps · DEC           4 │                                                                 ││ No answer: Both sides stay as they are.                                      │
+       └ Parser                2 │                                                                 ││  Keep ours   Take theirs                                                     │
+     + New board                 │                                                                 ││                                                                              │
+                                 │                                                                 ││ Try it: Press Ctrl+3                                                         │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││ Status   In progress ▾                                                       │
+                                 │                                                                 ││ Priority none ▾                                                              │
+                                 │                                                                 ││ Type     ✚ feature ▾                                                         │
+                                 │                                                                 ││ Board    Canvas App                                                          │
+                                 │                                                                 ││ Goal     WI-008 The canvas feels light  change…                              │
+                                 │                                                                 ││ Blocked  no  set…                                                            │
+                                 │                                                                 ││ Blocker  no  mark                                                            │
+                                 │                                                                 ││ Created  you · 2026-10-30 19:00                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││  Accept as done   Not right…   Change goal…   Start a session on this…       │
+                                 │                                                                 ││  Open spec note   Claim for…   Cancel                                        │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││ STEPS 0/3                                                                    │
+                                 │                                                                 ││ ◆ WI-003 Todo boards in the Tasks space · look at it                         │
+                                 │                                                                 ││ ○ WI-004 Docs for the Tasks space · asked                                    │
+                                 │                                                                 ││ ○ WI-007 Keyboard shortcuts cheat sheet · asked                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││ CHECKLIST 0/0   + add                                                        │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││ BODY   edit                                                                  │
+                                 │                                                                 ││ (empty)                                                                      │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││ LOG                                                                          │
+                                 │                                                                 ││ 10-30 19:00 you: created in In progress                                      │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 ││                                                                              │
+                                 │                                                                 │└──────────────────────────────────────────────────────────────────────────────┘
+ Ctrl+1 Canvas · Ctrl+2 Notebook · Ctrl+3 Tasks · Ctrl+4 Factory · Alt+, back · Alt+. forward · Ctrl+P go to · F6 focus · Alt+1…9 views · ? help
+## gpu view model
+view cursor=none modal=none banner=None
+canvas none

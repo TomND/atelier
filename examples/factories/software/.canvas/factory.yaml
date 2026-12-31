@@ -1,0 +1,49 @@
+name: Software                      # The name on the Factory page.
+rules: [.canvas/RULES.md]           # Each worker gets this text.
+
+agents:                             # How to start a worker. You approve this part.
+  builder:
+    program: claude                 # An agent program: claude, copilot or opencode.
+    model: sonnet                   # One of its models.
+  reviewer:
+    program: claude
+    model: opus
+
+planner:                            # A short run that makes steps of your goals and requests.
+  agent: builder
+  prompt: .canvas/prompts/plan.md
+
+stages:                             # The way of a step, from top to bottom.
+  - id: build
+    name: Build
+    agent: builder
+    limit: 2                        # At most two builds at a time.
+    prompt: .canvas/prompts/build.md
+  - id: review
+    name: Review
+    agent: reviewer
+    limit: 2
+    checks: build                   # It checks the work of "build". A "no" sends the step back.
+    uses: [test-port]               # It waits until the test port is free.
+    prompt: .canvas/prompts/review.md
+  - id: merge
+    name: Merge
+    agent: builder
+    limit: 1
+    uses: [test-port]
+    prompt: .canvas/prompts/merge.md
+
+pools:                              # One limit for several stages together.
+  - id: workers
+    name: Workers
+    limit: 3                        # Builds and reviews together: at most three.
+    stages: [build, review]
+
+roles: { merge: merge }             # Only the stage "merge" does steps of the kind "merge".
+
+resources:                          # Things that only one run can use at a time.
+  - id: test-port
+    name: The test port
+
+guards: { disk_free_gb: 5 }         # Below 5 GB of free disk, nothing new starts.
+limits: { goals: 3, tries: 3 }      # Three open goals. After three failed tries, you are asked.

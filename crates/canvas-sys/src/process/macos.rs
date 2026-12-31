@@ -63,9 +63,19 @@ pub fn process_entries() -> Vec<(u32, u32, String)> {
         .collect()
 }
 
-/// The command line of `pid` (`KERN_PROCARGS2`: argc, the executable path,
-/// padding, then the arguments), when this user may read it.
-pub fn process_argv(pid: u32) -> Option<Vec<String>> {
+/// It ended, and its parent has not reaped it: `proc_pidinfo` does not know
+/// a zombie, or gives it with that status.
+pub fn zombie(pid: u32) -> bool {
+    match bsd_info(pid) {
+        Some(info) => info.pbi_status == libc::SZOMB,
+        None => io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH),
+    }
+}
+
+/// The arguments and the environment of `pid` (`KERN_PROCARGS2`: argc, the
+/// executable path, padding, the arguments, then the environment), when this
+/// user may read them.
+fn start_texts(pid: u32) -> Option<(Vec<String>, Vec<String>)> {
     if pid == 0 || pid > i32::MAX as u32 {
         return None;
     }
@@ -89,8 +99,19 @@ pub fn process_argv(pid: u32) -> Option<Vec<String>> {
     while rest.get(at) == Some(&0) {
         at += 1;
     }
-    let args: Vec<String> = rest[at..].split(|&b| b == 0).take(argc).map(|arg| String::from_utf8_lossy(arg).into_owned()).collect();
-    (args.len() == argc).then_some(args)
+    let mut texts = rest[at..].split(|&b| b == 0).map(|text| String::from_utf8_lossy(text).into_owned());
+    let args: Vec<String> = texts.by_ref().take(argc).collect();
+    (args.len() == argc).then(|| (args, texts.collect()))
+}
+
+/// The command line of `pid`, when this user may read it.
+pub fn process_argv(pid: u32) -> Option<Vec<String>> {
+    start_texts(pid).map(|(args, _)| args)
+}
+
+/// `NAME=value` lines that `pid` started with.
+pub fn environment(pid: u32) -> Option<Vec<String>> {
+    start_texts(pid).map(|(_, env)| env)
 }
 
 /// Nanoseconds per Mach absolute time unit (1 on Intel, 125/3 on Apple silicon).

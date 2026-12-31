@@ -245,6 +245,10 @@ pub struct Review {
     pub created_ms: u64,
     #[serde(default)]
     pub message: Message,
+    /// A program without a session handed it off: its message always waits
+    /// for your approval, whatever the agent's settings say.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_program: bool,
 }
 
 /// A conversation with an author the canvas watches for requests.
@@ -409,6 +413,8 @@ pub struct Handoff {
     pub links: Vec<Link>,
     pub reviewer: String,
     pub reviewer_name: String,
+    /// See [`Review::by_program`].
+    pub by_program: bool,
 }
 
 /// What a request did.
@@ -464,7 +470,7 @@ impl Book {
         if let Some(existing) = self.reviews.iter().find(|r| r.pr == key && r.reviewer == h.reviewer && fnv(&r.results) == hash) {
             return Ok((existing.id.clone(), false));
         }
-        let id = new_id("rv", now, &format!("{key}{}", h.reviewer));
+        let id = new_id("rv", now, &format!("{key}{}{hash}", h.reviewer));
         for request in self.requests.iter_mut().filter(|q| q.pr == key && (q.state.active() || q.state == RequestState::Waiting)) {
             request.state = RequestState::Done;
             request.reason = "reviewed again (a new review was handed off)".into();
@@ -486,6 +492,7 @@ impl Book {
             reviewer_name: h.reviewer_name,
             created_ms: now,
             message: Message { updated_ms: now, ..Default::default() },
+            by_program: h.by_program,
         });
         let excess = self.reviews.len().saturating_sub(MAX_REVIEWS);
         self.reviews.drain(..excess);
@@ -520,7 +527,7 @@ impl Book {
         review.message.draft = text.to_owned();
         review.message.agent = agent.to_owned();
         review.message.reason.clear();
-        review.message.state = if approval { MessageState::AwaitingApproval } else { MessageState::Approved };
+        review.message.state = if approval || review.by_program { MessageState::AwaitingApproval } else { MessageState::Approved };
         review.message.updated_ms = now;
         Ok(review.message.state)
     }
@@ -858,6 +865,20 @@ mod tests {
             links: vec![Link { title: "comment".into(), url: "https://github.com/o/r/pull/7#discussion_r1".into() }],
             reviewer: "rev".into(),
             reviewer_name: "Reviewer".into(),
+            by_program: false,
+        }
+    }
+
+    #[test]
+    fn a_review_that_a_program_handed_off_waits_for_your_yes() {
+        let mut book = Book::default();
+        let text = format!("Hi Ana, about {URL}: two comments.");
+        for (by_program, state) in [(false, MessageState::Approved), (true, MessageState::AwaitingApproval)] {
+            let (id, _) = book.handoff(Handoff { by_program, ..handoff(URL, &format!("Two comments ({by_program}).")) }, 10).unwrap();
+            assert_eq!(book.draft(&id, &text, "k", false, 11).unwrap(), state);
+            // Also after the book was written and read.
+            let mut book: Book = serde_json::from_str(&serde_json::to_string(&book).unwrap()).unwrap();
+            assert_eq!(book.draft(&id, &text, "k", false, 12).unwrap(), state);
         }
     }
 

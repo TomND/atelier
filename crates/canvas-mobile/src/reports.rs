@@ -264,7 +264,7 @@ mod tests {
 
     fn snapshot(version: u64, reports: Vec<Report>) -> Snapshot {
         let unread = reports.iter().filter(|r| r.unread()).count() as u32;
-        Snapshot { version, total: reports.len() as u32, unread, reports, rejected: Vec::new() }
+        Snapshot { version, total: reports.len() as u32, unread, reports, rejected: Vec::new(), rules: Default::default() }
     }
 
     #[test]

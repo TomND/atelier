@@ -1,22 +1,22 @@
 # reports-inbox (150x40 cells)
 ## cells (the TUI screen)
- ◆ Atelier   ◫  ✎  ☑   DEMO · native shells   + New   ▢ Single   Show all nodes   −   +   ?   ⏻ Quit                                    4 sessions
+ ◆ Atelier   ◫  ✎  ☑  ◈   DEMO · native shells   + New   ▢ Single   Show all nodes   −   +   N   ?   ⏻ Quit                             4 sessions
     REPORTS                                      │                                            │┌─────────────────────────────────────────────────────┐
  ▤  Enter open · Space read/unread · Del delete  │  ┌╌ ▣ Canvas project · 4 ╌╌╌╌╌╌╌╌╌╌╌╌ ✎ Set││ Build session canvas                                │
                                                  │  ╎                                         ││ ■ stopped                                           │
- ◷  2 unread · 4 reports                         │  ╎ ┏ Build session canvas ━━━━━━┓    ╭ Revi││                                                     │
-   ▎ ✓ Mark all read                             │  ╎ ┃ ■ stopped                  ┃    │ ■ st││ Agent      none (runs its command)                  │
- ⧉   ✗ Refused: Weekly digest                 1h │  ╎ ┃ canvas                     ┃    │ canv││ Folder     C:\work\canvas                           │
-       the report is 2.4 MiB; at most 2 MiB      │  ╎ ┗━ ☑ WI-002 ━━━━━━━━━━━━━━━━━┛    ╰─ ☑ W││                                                     │
- ⌁   ● Morning brief · day 100                4m │  ╎   ─────   ·     ·     ·     ·     · ┊   ││ Start runs its command in a new canvas terminal.    │
-       Fix flaky test · warn · Morning brief Ne… │  ╎     ┌ ◇ 1 subagent ────────┐        ┊   ││ Double-click the box or press Enter to start it.    │
- ✦   ● PR 12: the owning session got the 12… 30m │  ╎     │ ✓ just finished      │        ┊   ││ S subsession · R rename · G group · X stop          │
-       Fix flaky test · delivered · 2 updates    │  ╎     └──────────────────────┘·     ╭ ↳ Wr││                                                     │
- ◈   ◇ Daily triage                          10h │  ╎                                   │ ■ st││ SUBAGENTS 1 (stacked · K shows them)                │
-       Daily triage · 4 new bugs, 2 assigned     │  ╎                                   │ canv││ ✓ Explore terminal APIs · just finished  Hide       │
- ⇄                                               │  ╎     ·     ·     ·     ·     ·     ╰─────││                                                     │
-                                                 │  ╎                                         ││                                                     │
- ≡                                               │  └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌││                                                     │
+ ◷  NEEDS YOU 1                                  │  ╎ ┏ Build session canvas ━━━━━━┓    ╭ Revi││                                                     │
+   ▎ ◆ Export format: PNG only, or also SVG?  2h │  ╎ ┃ ■ stopped                  ┃    │ ■ st││ Agent      none (runs its command)                  │
+ ⧉     Paint app                                 │  ╎ ┃ canvas                     ┃    │ canv││ Folder     C:\work\canvas                           │
+    2 unread · 4 reports                         │  ╎ ┗━ ☑ WI-002 ━━━━━━━━━━━━━━━━━┛    ╰─ ☑ W││                                                     │
+ ⌁   ✓ Mark all read                             │  ╎   ─────   ·     ·     ·     ·     · ┊   ││ Start runs its command in a new canvas terminal.    │
+     ✗ Refused: Weekly digest                 1h │  ╎     ┌ ◇ 1 subagent ────────┐        ┊   ││ Double-click the box or press Enter to start it.    │
+ ✦     the report is 2.4 MiB; at most 2 MiB      │  ╎     │ ✓ just finished      │        ┊   ││ S subsession · R rename · G group · X stop          │
+     ● Morning brief · day 100                4m │  ╎     └──────────────────────┘·     ╭ ↳ Wr││                                                     │
+ ◈     Fix flaky test · warn · Morning brief Ne… │  ╎                                   │ ■ st││ SUBAGENTS 1 (stacked · K shows them)                │
+     ● PR 12: the owning session got the 12… 30m │  ╎                                   │ canv││ ✓ Explore terminal APIs · just finished  Hide       │
+ ⇄     Fix flaky test · delivered · 2 updates    │  ╎     ·     ·     ·     ·     ·     ╰─────││                                                     │
+     ◇ Daily triage                          10h │  ╎                                         ││                                                     │
+ ≡     Daily triage · 4 new bugs, 2 assigned     │  └╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌││                                                     │
                                                  │  ·     ·     ·     ·     ·     ·     ·     ││                                                     │
 ▌✉2                                              │                                            ││                                                     │
                                                  │                                            ││                                                     │
@@ -45,7 +45,7 @@ view cursor=none modal=none banner=None
 canvas area=50,1 44x38 origin=-2,-1 scale=1 grid=true tick=0 empty=false
 group g-demo "Canvas project" icon=▣ members=4 rect=0,0 70x15 color=#56b4e9 style=[fg #56b4e9 +DIM] selected=false drop_target=false automations=false folder=false
   chip " ✎ Set folder… " action=Notebook(LinkFolder("g-demo")) rect=36,0 15x1 fixed=false lit=false
-  chip " ☑ 5 · 1▸ · 1◇ " action=Tasks(OpenGroup("g-demo")) rect=52,0 15x1 fixed=false lit=true attention=true
+  chip " ☑ 7 · 3▸ · 1◇ " action=Tasks(OpenGroup("g-demo")) rect=52,0 15x1 fixed=false lit=true attention=true
 edge Subsession color=#58a6ff from=36,2 30x4 to=36,9 30x4 path=(38.5,6) (38.5,7.5) (38.5,7.5) (38.5,9)
 edge Subagent color=#6e7681 from=2,2 30x4 to=6,7 24x3 path=(4.5,6) (4.5,6.5) (8.5,6.5) (8.5,7)
 box demo-review Session rect=36,2 30x4 prefix="" name="Review implementation"

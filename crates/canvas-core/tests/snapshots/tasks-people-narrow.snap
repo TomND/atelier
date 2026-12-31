@@ -1,0 +1,25 @@
+# tasks-people-narrow (60x20 cells)
+## cells (the TUI screen)
+ ◆ Atelier   ◫  ✎  ☑  ◈  DEMO · native shells   + New   ▢ Si
+    ☑ TASKS                      │▌1 People 3  2  3  │
+▌☑  / filter        all types ▾  │                   │
+                                 │  ◎ The canvas fe… │
+ ◷  NEEDS YOU 3                  │    ◐ Let me see … │
+     ◇ WI-006 Show tod… proposed │                   │
+ ⧉   ◇ DEC-007 Cache d… proposed │  No goal          │
+     ◎ WI-003 Todo bo… in review │    ○ Read save f… │
+ ⌁                               │      Sam · chat   │
+    READY 3                      │                   │
+ ✦   ✱ DEC-003 Crash when a… !!! │   New request   … │
+     ✚ DEC-005 Parse the com… !! │                   │
+ ◈   ¶ WI-004 Docs for the Ta… ! │                   │
+                                 │                   │
+ ⇄  CLAIMED BY SESSIONS 2        │                   │
+     ◫ Build session canvas      │                   │
+ ≡     ✚ WI-002 Gen… In progress │                   │
+     ◫ Review implementation     │                   │
+ ✉     ✚ WI-003 Todo … In review │                   │
+ Ctrl+1 Canvas · Ctrl+2 Notebook · Ctrl+3 Tasks · Ctrl+4 F…
+## gpu view model
+view cursor=none modal=none banner=None
+canvas none

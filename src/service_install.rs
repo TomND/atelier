@@ -127,9 +127,8 @@ pub fn restart(instance: &Instance, yes: bool) -> Result<()> {
                 );
             }
             // A restart, not a stop on purpose: open windows may start it again (R3-B-01).
-            conn.tx.send(crate::protocol::ClientMsg::Bus { json: canvas_common::stopped::RESTART_ACTION.into() })?;
-            conn.tx.send(crate::protocol::ClientMsg::Shutdown)?;
-            drop(conn);
+            // The connection stays open until the service ends: a question goes with its connection.
+            canvas_core::conn::shutdown_for_restart(&conn.tx)?;
             println!("Stopping the service (pid {}); sessions get up to {} s to exit gracefully…", stats.pid, canvas_host::term::STOP_GRACE.as_secs());
             let deadline = Instant::now() + canvas_host::term::STOP_GRACE + Duration::from_secs(15);
             while canvas_sys::process::alive(stats.pid) {

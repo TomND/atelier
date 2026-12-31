@@ -171,6 +171,20 @@ fn parse_definition(text: &str) -> (bool, Vec<(String, String)>) {
     (enabled, files)
 }
 
+/// The watch entry of the factories (`works::watch`): a service that runs
+/// `argv` and ends, and its timer (after the user manager starts, then every
+/// `seconds`). What it starts outlives it.
+pub fn watch_text(name: &str, argv: &[String], home: &std::path::Path, seconds: u64) -> String {
+    let stem = unit_stem(name);
+    let service = format!(
+        "[Unit]\nDescription=Atelier: starts the service again when it is gone\nX-Atelier-Name={name}\n\n[Service]\nType=oneshot\nExecStart={}\nWorkingDirectory={}\nKillMode=process\nTimeoutStartSec={seconds}\n",
+        argv.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" "),
+        plain(&home.display().to_string())
+    );
+    let timer = format!("[Unit]\nDescription=Schedule of {name}\nX-Atelier-Name={name}\n\n[Timer]\nOnStartupSec=30\nOnUnitActiveSec={seconds}\nAccuracySec=10s\n\n[Install]\nWantedBy=timers.target\n");
+    definition(true, &[(format!("{stem}.service"), service), (format!("{stem}.timer"), timer)])
+}
+
 /// The values of `key=` lines of a unit text.
 fn values<'a>(text: &'a str, key: &str) -> Vec<&'a str> {
     text.lines().filter_map(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix('='))).collect()
@@ -438,12 +452,12 @@ impl Scheduler for Systemd {
         true
     }
 
-    fn importable(&self, _task: &TaskInfo) -> bool {
-        true
+    fn importable(&self, task: &TaskInfo) -> bool {
+        !crate::works::watch::is_entry(&task.name)
     }
 
-    fn launched_by(&self, _task: &TaskInfo, _d: &Defaults) -> bool {
-        true
+    fn launched_by(&self, task: &TaskInfo, _d: &Defaults) -> bool {
+        !crate::works::watch::is_entry(&task.name)
     }
 }
 

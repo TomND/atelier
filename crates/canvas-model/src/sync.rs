@@ -554,6 +554,13 @@ pub struct ClientPrefs {
     /// The space the window shows (`notebook`, `tasks`; none: the canvas).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
+    /// The GUI's scale (`view.zoom` is only the nearest of three steps).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f32>,
+    /// The canvas's level as it showed (`near`, `middle`, `far`; none: an
+    /// older version wrote the file).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
 }
 
 impl Default for ClientPrefs {
@@ -565,7 +572,7 @@ impl Default for ClientPrefs {
 impl ClientPrefs {
     /// The per-client fields of a document (the seed for a new client).
     pub fn of(doc: &Doc) -> Self {
-        Self { view: doc.view.clone(), ui: doc.ui.clone(), tiles: doc.tiles.clone(), selected: doc.selected.clone(), space: None }
+        Self { view: doc.view.clone(), ui: doc.ui.clone(), tiles: doc.tiles.clone(), selected: doc.selected.clone(), space: None, scale: None, level: None }
     }
 
     pub fn apply(&self, doc: &mut Doc) {

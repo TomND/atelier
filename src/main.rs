@@ -3,8 +3,13 @@
 mod agent_prompt;
 mod automations_probe;
 mod bench;
+mod factory_preview;
 mod fake_copilot;
 mod fake_gh;
+mod fake_issues;
+mod fake_part;
+mod fake_yard;
+mod fake_worker;
 mod golden;
 mod gui_bench;
 mod hardening;
@@ -21,9 +26,11 @@ mod standin;
 mod test_shell;
 mod vm_cli;
 mod vm_lane;
+mod update_probe;
 mod vm_probe;
 mod vm_real;
 mod vm_soak;
+mod watch_probe;
 #[cfg(windows)]
 mod uia;
 #[cfg(target_os = "linux")]
@@ -33,7 +40,7 @@ mod uia;
 #[path = "uia_none.rs"]
 mod uia;
 
-use canvas_agents::{automations, cli, factory_cli, index, prs_cli, reports, reviews_cli, scheduler, service, vscode};
+use canvas_agents::{automations, cli, factory_cli, index, prs_cli, reports, reviews_cli, scheduler, service, sources_cli, vscode};
 #[cfg(test)]
 use canvas_agents::{bus, copilot_cfg};
 use canvas_common::{paths, protocol};
@@ -88,8 +95,10 @@ USAGE
                                         panning, keystroke to present, idle CPU and memory (over its test hooks)
   atelier bench --client gui --stress [--sessions N --agents M]
                                         N live sessions from busy synthetic histories (M subagents each)
-  atelier bench --client gui --perf-canvas FILE|synthetic
-                                        panning a copy of a canvas file at 100, 50 and 25 %
+  atelier bench --client gui --perf-canvas FILE|synthetic|factory|folders|examples|factories:N|start
+                                        panning a copy of a canvas file at 100, 50 and 25 % (factory: the
+                                        synthetic one with a factory of 5,000 runs; examples: with the three
+                                        example factories, folders: the same groups without them)
   atelier bench --client gui --effects   CPU and frame rate with effects in view, out of view, cleared
   atelier bench --client gui --loops     CPU and frame rate with looping sessions in view, panning, out of view, reduced motion
   atelier bench --client gui --pulse     CPU and frame rate of the working glow: nothing working, one and five sessions
@@ -120,6 +129,10 @@ USAGE
                                         stand-in; no cloud, no model)
   atelier selftest automations  apply, run, a scheduled run, report, enable, drift, import and
                                         remove of a probe task on this machine's scheduler (not Windows)
+  atelier selftest watch                the watch entry of the factories on the real scheduler (GitHub machines only)
+  atelier selftest upgrade [--times N] [--busy] [--client tui|gui]
+                                        only the step in which a window replaces an older service, N times
+  atelier selftest update --part files|names|package    an update from an older version and the way back (GitHub machines only)
   atelier selftest --remote paired
                                         pairing, a Dev Tunnel stand-in, the canvas through it, drops,
                                         a killed tunnel child, revocation, wrong secrets
@@ -198,13 +211,30 @@ REPORTS (the canvas inbox, Reports in the activity bar; see the canvas-reports s
   atelier report publish (--markdown FILE|- | --html FILE|- | --message TEXT) [--title TITLE]
                  [--kind info|ok|warn|alert|queued|delivered|failed] [--pr URL] [--link TITLE=URL]…
                  [--session NAME|ID] [--thread KEY] [--source NAME]
+                 [--goal ID|none] [--round ID|none] [--loop ID|none] [--asked REQUEST]
                                         publish a report or a short message (at most 2 MiB; links are
                                         http(s) or mailto). Inside a canvas session it comes from that
                                         session; elsewhere name the producer with --source. Prints
                                         whether it was stored or queued (the service is not running);
-                                        exits non-zero with the reason when it is refused
+                                        exits non-zero with the reason when it is refused. A report from a
+                                        factory goes to the inbox only when it is an alert or answers a
+                                        request of yours (--asked); else it is filed with its goal or loop
   atelier report list [--unread] [--limit N]
                                         stored, queued and refused reports
+
+ASKS (a question to you from an agent of a factory; you answer on the Factory page)
+  atelier ask TITLE --why TEXT --no-answer TEXT [--kind decide|approve|do] [--choice TEXT]…
+                 [--recommend N] [--no-undo] [--goal ID] [--step ID] [--round ID]
+                                        ask one thing only a person can settle: 2 to 4 choices, why it
+                                        matters and what happens while nobody answers
+  atelier ask list [--format json] · ask show ID · ask withdraw ID
+
+FACTORIES (a group whose agents work without you; see the canvas-factory skill)
+  atelier factory check [DIR] [--format json]
+                                        every mistake in .canvas/factory.yaml and in the files it names
+                                        (exit code 1 with an error); starts nothing
+  atelier factory preview [DIR] [--screen S] [--working] [--size 120x40]
+                                        the factory's page as text, without live data
 
 NOTES (the canvas notebook; see the canvas-notes skill)
   atelier note path [--audience ai|human]
@@ -212,9 +242,9 @@ NOTES (the canvas notebook; see the canvas-notes skill)
                                         agents, the default) or human-outputs (for you); a session in no
                                         group with a folder: the notebook's Inbox
   atelier note new --title TITLE (--md FILE|- | --html FILE|-) [--audience ai|human]
-                 [--folder REL] [--name FILE]
+                 [--folder REL] [--name FILE] [--goal ID|none] [--round ID|none] [--loop ID|none]
                                         write a note there with its provenance (author ai, agent, session,
-                                        created; audience ai unless the option or the note says human);
+                                        created, and the goal, round and loop of the step being worked on; audience ai unless the option or the note says human);
                                         never overwrites (adds -2, -3); prints its path
   atelier note list [--audience ai|human] [--internal] [--format json]
                                         the notes of this session's group, newest first (--internal: also
@@ -224,24 +254,38 @@ TODOS (the canvas's todo boards, the Tasks space; see the canvas-todos skill)
   atelier todo prime             the boards linked to this session's group, its claims, what is
                                         ready, the rules and the commands (agents: run it first)
   atelier todo boards [--tree] [--format json]
-  atelier todo list [--board B] [--status S] [--type T] [--mine] [--all] [--format json]
-                                        open todos of this group's boards (--all: every board, done too)
+  atelier todo list [--board B] [--status S] [--type T] [--level goal|request|step]
+                 [--find TEXT] [--mine] [--all] [--archived] [--stuck] [--format json]
+                                        open todos of this group's boards (--all: every board, done too;
+                                        --archived: the steps nobody touched for 14 days)
   atelier todo show ID [--format json] · todo ready [--board B] [--format json]
-  atelier todo add TITLE --type T [--board B] [--priority P] [--status backlog|todo] [--body FILE|-]
-                 [--parent ID] [--label L]… [--check TEXT]…     a todo the user asked for
-  atelier todo propose TITLE --type T --why TEXT [--board B] [--discovered-from ID] [--priority P]
-                 [--body FILE|-]                                 your own idea: the user accepts or declines it
+  atelier todo add TITLE --type T [--level goal|request|step] [--parent ID] [--board B] [--priority P]
+                 [--status backlog|todo] [--body FILE|-] [--label L]… [--check TEXT]… [--discovered-from ID]
+                 [--done-when TEXT]… [--round ID] [--lane do|show|ask] [--try-it TEXT] [--as-me]
+                 [--stage NAME] [--requested-by NAME --source KIND --link URL --words TEXT]
+                                        a step needs a parent (a goal, a request or a step); goals and
+                                        requests are yours: --requested-by records what a person asked
+  atelier todo propose TITLE --type T --why TEXT [--level L] [--parent ID] [--board B] [--discovered-from ID]
+                 [--priority P] [--body FILE|-]                  your own idea: the user accepts or declines it
   atelier todo update ID [--title T] [--type T] [--priority P] [--blocked WHY|none] [--blocker yes|no]
-                 [--body FILE|-] [--label L|-L]…
+                 [--body FILE|-] [--label L|-L]… [--parent ID|none] [--lane L] [--try-it TEXT|none]
+                 [--stage NAME|none] [--round ID|none] [--done-when TEXT]…
   atelier todo move ID --status S [--board B]
   atelier todo claim ID [--session NAME|ID] [--force] · todo release ID · todo note ID TEXT
                                         (--session: you assign it to a session of the canvas)
   atelier todo check ID N [--undo] · todo check ID --add TEXT
   atelier todo link ID (--pr URL | --note PATH | --session ID | --url URL | --file PATH)
   atelier todo relate ID (--blocked-by ID | --related ID | --duplicate-of ID)
-  atelier todo submit ID [--pr URL] [--summary FILE|-]    finished: in review until done
-  atelier todo accept ID [--status backlog|todo|in_progress|in_review] · decline ID [--reason TEXT]
-                 · done ID · cancel ID [--reason TEXT] · reopen ID · delete ID   (you; agents never close todos)
+  atelier todo submit ID [--pr URL] [--summary FILE|-]    in review: a step needs a pull request, its merge closes it
+  atelier todo done ID [--proof KIND:TARGET]… [--note TEXT] · proof ID KIND:TARGET · cancel ID [--reason TEXT]
+                                        agents close steps with proof (test:…, file:…, report:…, a merged
+                                        pull request's link) and cancel them with a reason
+  atelier todo line ID N open|partly|proven [--proof KIND:TARGET]   line N of done-when of a goal
+  atelier todo verdict ID good|not-right [--comment TEXT] · level ID goal|request|step · merge ID --into ID
+                 · later ID [--days N] · accept ID [--status backlog|todo|in_progress|in_review]
+                 · decline ID [--reason TEXT] · reopen ID · delete ID
+                                        yours: outside the window say so with --as-me
+                                        (not on a board of a factory: there only a window decides)
   atelier todo board add NAME [--prefix P] [--parent B] · todo board link B [--group NAME|ID]
   atelier todo board unlink B --group NAME|ID · todo board delete B [--with-todos]
                                         (you; a board goes with its swimlanes; one holding todos only with
@@ -266,6 +310,13 @@ PULL REQUESTS (a canvas-wide PR coordinator follows them; see the canvas-prs ski
   atelier pr list [--format json]
                                         tracked pull requests, their monitor and follow-ups
 
+SOURCES (outside boards and chats; a person connects, uses and removes them in a window)
+  atelier source list [--format json]   the connected sources, their state and switches
+  atelier intake add --source NAME --id MESSAGE-ID --person NAME [--account ID] [--board KEY] --link URL (--text TEXT | --stdin)
+                                        a message of a chat becomes one proposal in the intake: the same
+                                        id is the same message; a person accepts or declines it. KEY: the board
+                                        (else the one of the factory whose file names the account)
+
 REVIEW FOLLOW-UPS (a canvas-wide agent messages the authors of PRs you reviewed; canvas-review-followup skill)
   atelier review handoff --pr URL --author NAME [--author-id ID] --results FILE|- [--notes FILE]
                  [--outcome approved|changes-requested|commented] [--title T] [--link TITLE=URL]… [--session NAME|ID]
@@ -280,6 +331,20 @@ REVIEW FOLLOW-UPS (a canvas-wide agent messages the authors of PRs you reviewed;
   atelier review done REQUEST    the review session finished a request without a new hand-off
   atelier review list [--format json]
                                         reviews, their messages, watched conversations and requests
+
+FACTORIES (a group's work done by agents, from its .canvas/factory.yaml)
+  atelier factory status         every connected factory: its state and what is wrong (--format json;
+                                        `factory list` is the same)
+  atelier factory request TEXT   a new request for the factory: a person accepts it
+  atelier factory pause|stop     pause: runs finish; stop: runs end too (a person starts it
+                                        again, on the Factory page)
+  atelier factory hold TODO WHY  a step waits (no window can release it yet)
+  atelier factory export FILE    gives the factory to another engine (this one starts nothing more)
+  atelier factory replay FILE    decides again on a record of a factory and names each difference; it
+                                        starts and writes nothing (docs/FACTORY-RECORD.md)
+  atelier factory stop --emergency [FACTORY]
+                                        ends every worker now, also with no service
+                                        (--factory NAME picks one when there are more)
 
 AUTOMATIONS (scheduled tasks defined by manifests; folder: --dir, ATELIER_AUTOMATIONS,
              the canvas setting, or <home>/automations)
@@ -364,7 +429,7 @@ fn parse() -> Result<Args> {
             "--canvas" => args.canvas = Some(PathBuf::from(value("--canvas")?)),
             "--cwd" => args.cwd = Some(PathBuf::from(value("--cwd")?)),
             "--remote" => args.remote = Some(value("--remote")?),
-            "--yes" | "--force" | "--parity" | "--stress" | "--hardening" | "--prompt" | "--golden" | "--update" | "--paste" | "--plain" | "--kitty" | "--keys" | "--raw" | "--effects" | "--loops" | "--pulse" | "--unread" | "--sent" | "--qr" | "--mine" | "--tree" | "--all" | "--internal" | "--undo" | "--with-todos" | "--detach" | "--lite" | "--self-check" | "--keep" | "--clone" | "--prepare" | "--start" | "--discard" | "--real" | "--dry-run" | "--soak" => {
+            "--yes" | "--force" | "--parity" | "--stress" | "--hardening" | "--prompt" | "--golden" | "--update" | "--paste" | "--plain" | "--kitty" | "--keys" | "--raw" | "--effects" | "--loops" | "--pulse" | "--unread" | "--sent" | "--qr" | "--mine" | "--as-me" | "--archived" | "--stuck" | "--tree" | "--all" | "--internal" | "--undo" | "--with-todos" | "--detach" | "--lite" | "--self-check" | "--keep" | "--clone" | "--prepare" | "--start" | "--discard" | "--real" | "--dry-run" | "--soak" | "--stdin" | "--no-undo" | "--working" | "--busy" | "--emergency" => {
                 args.flags.push(arg.trim_start_matches("--").to_owned())
             }
             "--" => {
@@ -522,8 +587,7 @@ fn migrate_home(yes: bool) -> Result<()> {
             );
             println!("Stopping the terminal service of {} (instance {}, {alive} live session(s))…", old.display(), instance.name);
             // Moved, then started again: not a stop on purpose (R3-B-01).
-            conn.tx.send(protocol::ClientMsg::Bus { json: canvas_common::stopped::RESTART_ACTION.into() })?;
-            conn.tx.send(protocol::ClientMsg::Shutdown)?;
+            client::replace::ask_to_end(&conn, true, std::time::Duration::from_secs(20))?;
             drop(conn);
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
             while std::time::Instant::now() < deadline && client::conn::service_answers(&instance) {
@@ -585,7 +649,22 @@ fn real_main() -> Result<()> {
         let code = canvas_agents::launcher::launch(Path::new(file), args.flags.iter().any(|f| f == "detach"))?;
         std::process::exit(code);
     }
-    // So does the paste probe.
+    // The process above one worker of a factory reads only its run folder.
+    if let [first, dir, rest @ ..] = args.command.as_slice()
+        && first == "works-run"
+    {
+        std::process::exit(canvas_agents::works::runner::run(Path::new(dir), rest.first().is_some_and(|word| word == "contained")));
+    }
+    // The watch entry: a data home that is gone (or on a disk that is away) is not made again.
+    if args.command.first().is_some_and(|word| word == "works-watch") {
+        let home = args.home.clone().context("works-watch needs --home")?;
+        anyhow::ensure!(home.is_dir(), "the data home {} is not there", home.display());
+        let instance = paths::Instance::new(args.instance.clone(), Some(home), args.sessions_dir.clone())?;
+        let done = canvas_agents::works::watch::check(&instance, &watch_probe::Local(&instance));
+        println!("{done}");
+        std::process::exit(i32::from(matches!(done, canvas_agents::works::watch::Done::Failed(_))));
+    }
+    // The paste probe touches no data folder either.
     if args.command.first().map(String::as_str) == Some("paste-probe") {
         let flag = |name: &str| args.flags.iter().any(|f| f == name);
         let flags: Vec<&str> = ["plain", "kitty", "keys", "raw"].into_iter().filter(|f| flag(f)).collect();
@@ -629,7 +708,9 @@ fn real_main() -> Result<()> {
             canvas_agents::vm::lite::Here::Normal => {}
         }
     }
-    match args.command.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+    let words = args.command.iter().map(String::as_str).collect::<Vec<_>>();
+    canvas_agents::works::spawn::note_made(std::env::var_os(canvas_agents::works::args::ENV_RUN_DIR).as_deref().map(Path::new), &words);
+    match words.as_slice() {
         [] => {
             let cwd = args.cwd.clone().map(Ok).unwrap_or_else(std::env::current_dir)?;
             let local_backend = std::sync::Arc::new(canvas_agents::backend::LocalBackend::new(canvas_agents::backend::Ctx::new(&instance)));
@@ -663,10 +744,21 @@ fn real_main() -> Result<()> {
         ["service", "install"] => service_install::install(&instance),
         ["service", "uninstall"] => service_install::uninstall(&instance),
         ["service", "stop"] => {
-            let conn = client::conn::connect(&instance, false).context("no service is running")?;
-            conn.tx.send(protocol::ClientMsg::Shutdown)?;
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            // The service records the stop as one on purpose: open windows do not start it again on their own.
+            // Recorded here too: a service that crashed cannot do it, and open
+            // windows and the watch entry must not start it again on their own.
+            let runs = canvas_agents::works::stop::service_stopped(&instance).context("the stop cannot be recorded, so something can start the service again");
+            let conn = client::conn::connect(&instance, false);
+            if let Ok(conn) = &conn {
+                client::replace::ask_to_end(conn, false, std::time::Duration::from_secs(3))?;
+            }
+            let runs = runs?;
+            if !runs.is_empty() {
+                println!("Workers of factories live on without the service (`atelier factory stop --emergency` ends them):\n{}", runs.join("\n"));
+            }
+            if conn.is_err() {
+                println!("No service answered. Nothing starts it again on its own; `atelier service start` (or a window's Start) does.");
+                return Ok(());
+            }
             println!("Stop requested; Copilot sessions get a few seconds to exit gracefully. Open windows will not start the service again on their own; `atelier service start` (or a window's Start) does, and resumes what it ran.");
             Ok(())
         }
@@ -691,6 +783,10 @@ fn real_main() -> Result<()> {
                 session: option("session"),
                 thread: option("thread"),
                 source: option("source"),
+                goal: option("goal"),
+                loop_id: option("loop"),
+                round: option("round"),
+                asked: option("asked"),
             };
             let outcome = reports::publish(&instance.home, args, &reports::Identity::from_env(), std::time::Duration::from_secs(10))?;
             println!("{}", outcome.describe());
@@ -702,11 +798,23 @@ fn real_main() -> Result<()> {
             Ok(())
         }
         ["report", ..] => bail!("usage: atelier report publish (--markdown FILE | --html FILE | --message TEXT) [--title T] [options] · report list (see atelier --help)"),
+        ["factory", "check", dir @ ..] if dir.len() < 2 => {
+            if !canvas_agents::works_check::run(&instance.home, dir.first().copied(), args.rest.iter().any(|(k, v)| k == "format" && v == "json"))? {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
+        ["factory", "preview", dir @ ..] if dir.len() < 2 => {
+            let option = |name: &str| args.rest.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+            factory_preview::run(&instance.home, dir.first().copied(), option("screen"), args.flags.iter().any(|f| f == "working"), option("size"))
+        }
+        ["ask", words @ ..] => canvas_agents::asks_cli::run(&instance.home, words, &args.rest, &args.flags),
         ["todo", words @ ..] => {
             // The global --canvas FILE is `todo export`'s output; other verbs leave it to the client.
             let options = canvas_agents::todos_cli::options_with_canvas(words, &args.rest, args.canvas.as_deref());
             canvas_agents::todos_cli::run(&instance.home, words, &options, &args.flags)
         }
+        ["factory", words @ ..] => canvas_agents::works::cli::run(&instance.home, words, &args.flags, option("factory"), (option("source"), option("account")), option("format").is_some_and(|f| f.eq_ignore_ascii_case("json"))),
         ["note", words @ ..] => canvas_agents::notes_cli::run(&instance.home, words, &args.rest, &args.flags),
         ["pr", "track", url] => prs_cli::track(&instance.home, url, option("session"), option("title")),
         ["pr", "untrack", url] => prs_cli::untrack(&instance.home, url),
@@ -718,6 +826,26 @@ fn real_main() -> Result<()> {
             Ok(())
         }
         ["pr", ..] => bail!("usage: atelier pr track URL [--session NAME|ID] [--title T] · pr untrack URL · pr check [URL] · pr dispatch URL --key KEY [--event TYPE] TEXT · pr list [--format json] (see atelier --help)"),
+        ["intake", "add"] => {
+            let text = if flag("stdin") {
+                use std::io::Read;
+                // No more than could be a message.
+                let mut bytes = Vec::new();
+                std::io::stdin().take(1 << 20).read_to_end(&mut bytes)?;
+                String::from_utf8_lossy(&bytes).into_owned()
+            } else {
+                option("text").unwrap_or_default()
+            };
+            let message = sources_cli::Message { source: option("source").unwrap_or_default(), id: option("id").unwrap_or_default(), person: option("person").unwrap_or_default(), link: option("link").unwrap_or_default(), text, account: option("account").unwrap_or_default(), board: option("board").unwrap_or_default(), live: flag("live") };
+            println!("{}", sources_cli::add(&instance.home, &message)?);
+            Ok(())
+        }
+        ["intake", ..] => bail!("usage: atelier intake add --source NAME --id MESSAGE-ID --person NAME [--account ID [--live]] [--board KEY] --link URL (--text TEXT | --stdin)"),
+        ["source"] | ["source", "list"] => {
+            println!("{}", sources_cli::list(&instance.home, option("format").is_some_and(|f| f.eq_ignore_ascii_case("json")))?);
+            Ok(())
+        }
+        ["source", ..] => bail!("usage: atelier source list [--format json] (a person connects, uses and removes sources in a window)"),
         ["review", "handoff"] => reviews_cli::handoff(
             &instance.home,
             reviews_cli::HandoffArgs {
@@ -909,6 +1037,12 @@ fn real_main() -> Result<()> {
             })
         }
         ["selftest", "automations"] => automations_probe::run(),
+        ["selftest", "upgrade"] => {
+            let client = if option("client").as_deref() == Some("gui") { selftest::Client::Gui } else { selftest::Client::Tui };
+            selftest::upgrades(client, option("times").map(|v| v.parse()).transpose().context("--times takes a number")?.unwrap_or(1), flag("busy"))
+        }
+        ["selftest", "watch"] => watch_probe::run(),
+        ["selftest", "update"] => update_probe::run(&option("part").context("--part files, names or package")?, option("old").map(PathBuf::from), option("app").map(PathBuf::from), option("install").map(PathBuf::from)),
         ["selftest", "vm"] if flag("soak") => vm_soak::run(option("minutes").as_deref().map(str::parse).transpose().context("--minutes takes a number")?.unwrap_or(20)),
         ["selftest", "vm"] if flag("real") => vm_real::run(&instance, flag("dry-run"), option("agent").as_deref().unwrap_or("copilot"), option("json").as_deref().map(Path::new)),
         ["selftest", "vm"] => vm_probe::run(&std::env::current_exe()?),

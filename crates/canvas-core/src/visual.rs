@@ -179,12 +179,14 @@ pub enum Conceal {
     Stack(String),
     /// Hidden into this visible ancestor (`H`, `J`).
     Hidden(String),
+    /// Shown by this group's tile or frame at the canvas's level (`crate::levels`).
+    Group(String),
 }
 
 impl Conceal {
     pub fn root(&self) -> &str {
         match self {
-            Conceal::Stack(root) | Conceal::Hidden(root) => root,
+            Conceal::Stack(root) | Conceal::Hidden(root) | Conceal::Group(root) => root,
         }
     }
 }
@@ -381,10 +383,11 @@ impl App {
         })
     }
 
-    /// The dusty session boxes that are drawn (for Select unused sessions).
-    pub fn dusty_sessions(&mut self) -> Vec<String> {
-        let frame = self.visual_frame();
-        self.doc.nodes.iter().filter(|n| !frame.concealed.contains_key(&n.id) && self.dust_of(n, self.node_status(n)).is_some()).map(|n| n.id.clone()).collect()
+    /// The dusty session boxes that are not in a deck or hidden (for Select
+    /// unused sessions; the same ones at every level).
+    pub fn dusty_sessions(&self) -> Vec<String> {
+        let (under, hidden) = self.conceal_maps();
+        self.doc.nodes.iter().filter(|n| !under.contains_key(&n.id) && !hidden.contains_key(&n.id) && self.dust_of(n, self.node_status(n)).is_some()).map(|n| n.id.clone()).collect()
     }
 
     /// Records when sessions were last used: started, typed into, terminal
@@ -460,6 +463,7 @@ impl App {
     fn sync_transitions(&mut self) -> (HashMap<String, String>, HashMap<String, String>) {
         let animate = self.render_mode == RenderMode::Gpu && self.motion() == Motion::On;
         let now = Instant::now();
+        let was_moving = self.visual.animating();
         let stacked: HashSet<String> = self.doc.nodes.iter().filter(|n| n.stacked).map(|n| n.id.clone()).collect();
         if animate && let Some(known) = &self.visual.known_stacks {
             let changes: Vec<(String, bool)> = stacked.difference(known).map(|id| (id.clone(), true)).chain(known.difference(&stacked).filter(|id| self.doc.node(id).is_some()).map(|id| (id.clone(), false))).collect();
@@ -506,21 +510,60 @@ impl App {
             self.visual.known_ids = self.doc.nodes.iter().map(|n| n.id.clone()).collect();
         }
         self.visual.hides.retain(|id, (t, _)| !t.done_at(now) && self.doc.node(id).is_some());
+        // The last one ended here, maybe in a tick and not in a frame: what is
+        // on the screen is a picture from the middle of it.
+        if was_moving && !self.visual.animating() {
+            self.needs_draw = true;
+        }
         (under, hidden)
     }
 
-    /// Boxes in a deck or hidden right now (no transitions): clicks and
-    /// rubber bands pass them by.
+    /// Boxes in a deck, hidden or shown by a group's tile right now (no
+    /// transitions): clicks and rubber bands pass them by.
     pub fn concealed_now(&self) -> HashMap<String, Conceal> {
         let (under, hidden) = self.conceal_maps();
         let mut out: HashMap<String, Conceal> = under.into_iter().map(|(id, root)| (id, Conceal::Stack(root))).collect();
         out.extend(hidden.into_iter().map(|(id, top)| (id, Conceal::Hidden(top))));
+        self.conceal_in_groups(&mut out);
         out
     }
 
-    /// Where a box in a deck or hidden shows: its deck or its visible
-    /// ancestor (`None`: it shows itself).
+    /// Adds the boxes a tile or frame stands for (`App::level_conceals`),
+    /// which wins over a deck or a hidden marker. A box in a deck or hidden
+    /// goes with the box that shows it, wherever its own place is: into the
+    /// tile with its session, or drawn with it.
+    fn conceal_in_groups(&self, concealed: &mut HashMap<String, Conceal>) {
+        let shown_by = self.shown_by();
+        if shown_by.is_empty() {
+            return;
+        }
+        // Few boxes are in a deck or hidden: only those ask for the box that shows them.
+        let places: HashMap<&str, usize> = if concealed.is_empty() { HashMap::new() } else { self.doc.nodes.iter().enumerate().map(|(i, n)| (n.id.as_str(), i)).collect() };
+        for (i, node) in self.doc.nodes.iter().enumerate() {
+            let at = match concealed.get(&node.id) {
+                Some(by) if !places.is_empty() => places.get(by.root()).copied(),
+                _ => Some(i),
+            };
+            if let Some(group) = at.and_then(|at| shown_by[at]) {
+                concealed.insert(node.id.clone(), Conceal::Group(group.to_owned()));
+            }
+        }
+    }
+
+    /// The group whose tile or frame shows a box now (`None`: no tile does).
+    pub fn tile_of(&self, id: &str) -> Option<String> {
+        match self.concealed_now().remove(id) {
+            Some(Conceal::Group(group)) => Some(group),
+            _ => None,
+        }
+    }
+
+    /// Where a box in a deck, hidden or in a group's tile shows: its deck,
+    /// its visible ancestor or the group (`None`: it shows itself).
     pub fn shown_center(&self, id: &str) -> Option<(i32, i32)> {
+        if let Some(group) = self.tile_of(id) {
+            return Some(self.doc.group(&group)?.rect().center());
+        }
         let (under, hidden) = self.conceal_maps();
         if let Some(top) = hidden.get(id) {
             return Some(self.doc.node(top)?.rect().center());
@@ -534,17 +577,21 @@ impl App {
     pub fn visual_frame(&mut self) -> VisualFrame {
         let (under, hidden) = self.sync_transitions();
         let mut frame = VisualFrame::default();
+        for (id, root) in &under {
+            frame.concealed.insert(id.clone(), Conceal::Stack(root.clone()));
+        }
+        for (id, top) in &hidden {
+            frame.concealed.insert(id.clone(), Conceal::Hidden(top.clone()));
+        }
+        self.conceal_in_groups(&mut frame.concealed);
         let moving = !self.visual.stacks.is_empty() || !self.visual.folds.is_empty();
         if under.is_empty() && hidden.is_empty() && !moving && self.visual.hides.is_empty() {
             return frame;
         }
+        let tiled: HashSet<String> = frame.concealed.iter().filter(|(_, c)| matches!(c, Conceal::Group(_))).map(|(id, _)| id.clone()).collect();
         let now = Instant::now();
-        for (id, root) in &under {
-            frame.concealed.insert(id.clone(), Conceal::Stack(root.clone()));
-        }
-        for node in self.doc.nodes.iter().filter(|n| hidden.contains_key(&n.id)) {
+        for node in self.doc.nodes.iter().filter(|n| hidden.contains_key(&n.id) && !tiled.contains(&n.id)) {
             let top = &hidden[&node.id];
-            frame.concealed.insert(node.id.clone(), Conceal::Hidden(top.clone()));
             frame.hidden.entry(top.clone()).or_default().push(node.id.clone());
         }
         // Decks: sessions with something folded (and those still folding or
@@ -566,7 +613,7 @@ impl App {
         let mut held: HashMap<String, vm::DeckContents> = vm::decks_of(&self.doc, &under).into_iter().map(|d| (d.root.clone(), d)).collect();
         let shown = |ids: Vec<String>| -> Vec<String> { ids.into_iter().filter(|id| !hidden.contains_key(id)).collect() };
         for root_id in roots {
-            if under.contains_key(&root_id) || hidden.contains_key(&root_id) {
+            if under.contains_key(&root_id) || hidden.contains_key(&root_id) || tiled.contains(&root_id) {
                 continue;
             }
             let Some(root) = by_id.get(root_id.as_str()).copied() else { continue };
@@ -622,6 +669,11 @@ impl App {
             let (cx, cy) = (anchor.x + anchor.w / 2.0, anchor.y + anchor.h / 2.0);
             let small = WRect::new(cx - home.w * 0.2, cy - home.h * 0.2, home.w * 0.4, home.h * 0.4);
             frame.moving.insert(id.clone(), (lerp(home, small, value), 1.0 - value));
+        }
+        // What a tile shows neither flies nor carries a marker: a level switches at once.
+        if !tiled.is_empty() {
+            frame.moving.retain(|id, _| !tiled.contains(id));
+            frame.hidden_badges.retain(|top, _| !tiled.contains(top));
         }
         frame
     }
@@ -827,10 +879,11 @@ impl App {
     }
 
     /// The boxes of `ids` a drag or an arrow key moves: those drawn on their
-    /// own (a box in a deck or hidden follows its session).
+    /// own (a box in a deck or hidden follows its session; one in a group's
+    /// tile stays).
     pub(crate) fn movable(&self, ids: &[String]) -> Vec<String> {
-        let (under, hidden) = self.conceal_maps();
-        ids.iter().filter(|id| !under.contains_key(*id) && !hidden.contains_key(*id)).cloned().collect()
+        let concealed = self.concealed_now();
+        ids.iter().filter(|id| !concealed.contains_key(*id)).cloned().collect()
     }
 
     /// H: hides or shows subsessions (with their subagent boxes) on this window's canvas.
@@ -915,7 +968,7 @@ impl App {
                 text.push_str(&format!(" {still} still hidden by a switch (H subsessions, J subagents)."));
             }
             if let [id] = ids.as_slice() {
-                self.flash = Some((id.clone(), Instant::now()));
+                self.flash_node(id);
             }
             self.notify(text, false);
         }
@@ -1062,8 +1115,8 @@ impl App {
         self.active_effects().into_iter().filter(|e| ids.contains(&e.target)).map(|e| e.id.clone()).collect()
     }
 
-    /// The world rect an effect is drawn on: its box (or the stack or
-    /// visible ancestor that holds it), or its group.
+    /// The world rect an effect is drawn on: its box (or the stack, visible
+    /// ancestor or group's tile that shows it), or its group (`true`).
     pub fn effect_anchor(&self, effect: &Effect, frame: &VisualFrame, rect_of: &dyn Fn(&Node) -> WRect) -> Option<(WRect, bool)> {
         if effect.target.is_empty() {
             let group = self.doc.group(&effect.group)?;
@@ -1073,6 +1126,7 @@ impl App {
         match frame.concealed.get(&node.id) {
             Some(Conceal::Stack(root)) => frame.deck_of(root).map(|d| (d.rect, false)).or_else(|| self.doc.node(root).map(|r| (rect_of(r), false))),
             Some(Conceal::Hidden(top)) => self.doc.node(top).map(|t| (rect_of(t), false)),
+            Some(Conceal::Group(group)) => self.doc.group(group).map(|g| (WRect::from(g.rect()), true)),
             None => Some((frame.moving.get(&node.id).map(|(r, _)| *r).unwrap_or_else(|| rect_of(node)), false)),
         }
     }
@@ -1104,8 +1158,8 @@ impl App {
         out
     }
 
-    /// An effect is in view (the GUI animates it): on its box, or on the deck
-    /// or visible ancestor that holds the box.
+    /// An effect is in view (the GUI animates it): on its box, or on the deck,
+    /// visible ancestor or group's tile that shows the box.
     fn effects_in_view(&self) -> bool {
         let c = self.layout.canvas;
         let effects = self.active_effects();
@@ -1120,6 +1174,7 @@ impl App {
                 _ if e.target.is_empty() => self.doc.group(&e.group).map(|g| g.rect()),
                 Some(Conceal::Stack(root)) => self.doc.node(root).map(|r| vm::deck_rect(&self.doc, r, r.stacked)),
                 Some(Conceal::Hidden(top)) => self.doc.node(top).map(|n| n.rect()),
+                Some(Conceal::Group(group)) => self.doc.group(group).map(|g| g.rect()),
                 None => self.doc.node(&e.target).map(|n| n.rect()),
             };
             rect.is_some_and(|r| (r.x as f32) < x1 + 8.0 && (r.x + r.w) as f32 > x0 - 8.0 && (r.y as f32) < y1 + 6.0 && (r.y + r.h) as f32 > y0 - 6.0)
@@ -1878,6 +1933,27 @@ mod tests {
         std::thread::sleep(Duration::from_millis(320));
         let frame = app.visual_frame();
         assert!(!app.visual.animating() && frame.moving.is_empty() && frame.decks.is_empty(), "idle again: no continuous redraw");
+    }
+
+    #[test]
+    fn a_transition_that_ends_in_a_tick_gets_its_last_frame() {
+        let mut doc = Doc::default();
+        doc.nodes.push(session("p", None, 0, 0));
+        doc.nodes.push(session("a", Some("p"), 40, 0));
+        doc.node_mut("p").unwrap().stacked = true;
+        let mut app = app(doc);
+        app.render_mode = RenderMode::Gpu;
+        app.visual_frame();
+        app.doc.node_mut("p").unwrap().stacked = false;
+        assert!(app.visual_frame().moving.contains_key("a"), "drawn on its way");
+        app.needs_draw = false;
+        // The next frame would be late: a tick comes first, after the end.
+        std::thread::sleep(Duration::from_millis(320));
+        app.visual_tick();
+        assert!(!app.visual.animating() && app.needs_draw, "the end is drawn too");
+        app.needs_draw = false;
+        app.visual_tick();
+        assert!(!app.needs_draw, "one time");
     }
 
     #[test]
