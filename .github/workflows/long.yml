@@ -11,6 +11,11 @@
 name: long
 
 on:
+  workflow_call:
+    inputs:
+      what:
+        required: true
+        type: string
   schedule:
     - cron: '17 1 * * *'
   workflow_dispatch:
