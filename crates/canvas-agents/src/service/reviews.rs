@@ -84,16 +84,15 @@ fn own_agent<'a>(routing: &'a Routing, event: &Event) -> Option<&'a PassiveSpec>
     routing.passive_by_session(&event.source).filter(|p| p.canvas_wide && p.reviews.is_some())
 }
 
-/// Who may ask for what. Only a person in a window gives the yes to a message
-/// to another person, or takes it back; the agent's records are for the agent
+/// A window or a named session decides on a message; the agent's records are for the agent
 /// itself (and a window). A review can be handed off by every program.
 pub(super) fn gate(routing: &Routing, event: &Event) -> Result<(), String> {
     use canvas_model::rights::{Right, command};
     let op = event.data["op"].as_str().unwrap_or_default();
     match command("reviews", op) {
         Right::Command => Ok(()),
-        Right::Person if event.by_person => Ok(()),
-        Right::Person => Err(format!("only you decide about a message to another person: {WINDOW}")),
+        Right::Person if event.by_person || (!event.source.is_empty() && (routing.names.contains_key(&event.source) || routing.passive_by_session(&event.source).is_some())) => Ok(()),
+        Right::Person => Err(format!("{WINDOW} or from a named session")),
         Right::ReviewAgent if event.by_person || own_agent(routing, event).is_some() => Ok(()),
         Right::ReviewAgent => Err(format!("only the review follow-up agent does {op:?}, in its own session: {WINDOW}")),
         Right::Session if !nobody(event) => Ok(()),
@@ -141,7 +140,9 @@ pub(super) fn request(shared: &Shared, routing: &Routing, state: &mut BusState, 
     // Keep the person's approval visible in the audit log without copying
     // the recipient or the message from the reply.
     let result = if !answer.ok { "refused" } else if op == "approve" { "Approved" } else { "done" };
-    super::works::log_action(shared, &format!("review {op} from {}: {result}", who(routing, event)));
+    let actor = who(routing, event);
+    let by = if answer.ok && !event.source.is_empty() && matches!(op.as_str(), "approve" | "dismiss-message") { format!("done by {actor} for the owner ({})", event.source) } else { actor };
+    super::works::log_action(shared, &format!("review {op} from {by}: {result}"));
     write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &answer);
     for note in notes {
         report(shared, routing, note, now);
@@ -552,7 +553,7 @@ mod tests {
     }
 
     #[test]
-    fn a_message_to_another_person_needs_a_window() {
+    fn a_message_to_another_person_needs_a_window_or_a_known_session() {
         let agent = |key: &str, session: &str, reviews| PassiveSpec { key: key.into(), session_id: session.into(), name: key.into(), canvas_wide: true, reviews, ..Default::default() };
         let routing = Routing {
             canvas: "c1".into(),
@@ -567,7 +568,11 @@ mod tests {
             assert!(may("", op, true).is_ok(), "a window: {op}");
             // [a program, the reviewer, another canvas-wide agent, the agent for it]
             let expected = match op {
-                "approve" | "dismiss-message" => [false; 4],
+                // Owner decision 2026-12-31: a session may decide on a draft.
+                "approve" | "dismiss-message" => {
+                    assert!(may("unknown", op, false).is_err());
+                    [false, true, true, true]
+                }
                 // Whose request it is, is looked at when it is known.
                 "done" | "dismiss" => [false, true, true, true],
                 "handoff" => [true; 4],

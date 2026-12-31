@@ -347,7 +347,8 @@ fn only_a_known_person_gives_power() {
         }
         let said = std::fs::read_to_string(&file).unwrap();
         // Owner decision 2026-12-31: both terminals can act for the owner.
-        assert!(!said.contains("only a person can do this"), "{name}: {said}");
+        let answer: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(answer["ok"], true, "{name}: {said}");
     }
 }
 

@@ -330,6 +330,7 @@ REVIEW FOLLOW-UPS (a canvas-wide agent messages the authors of PRs you reviewed;
   atelier review request --conversation ID --message-id ID --kind re-review|another-review|follow-up
                  --text TEXT [--pr URL]   an author's request: recorded once, routed to the review session
   atelier review done REQUEST    the review session finished a request without a new hand-off
+  atelier review approve REVIEW · review dismiss-message REVIEW
   atelier review list [--format json]
                                         reviews, their messages, watched conversations and requests
 
@@ -871,6 +872,8 @@ fn real_main() -> Result<()> {
         ["review", "checked"] => reviews_cli::checked(&instance.home, option("conversation"), option("mark"), option("failed")),
         ["review", "request"] => reviews_cli::request(&instance.home, option("conversation"), option("message-id"), option("kind"), option("text"), option("pr")),
         ["review", "done", request] => reviews_cli::done(&instance.home, request),
+        ["review", "approve", review] => reviews_cli::decide(&instance.home, review, true),
+        ["review", "dismiss-message", review] => reviews_cli::decide(&instance.home, review, false),
         ["review", "list"] => {
             println!("{}", reviews_cli::list(&instance.home, option("format").is_some_and(|f| f.eq_ignore_ascii_case("json")))?);
             Ok(())

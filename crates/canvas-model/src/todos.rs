@@ -408,6 +408,11 @@ impl Actor {
         by
     }
 
+    /// After authorization, carry the session label into an owner-only engine operation.
+    pub fn owner_decision(&self) -> Actor {
+        if self.is_agent() { Actor { name: self.for_owner().name, ..Actor::human() } } else { self.clone() }
+    }
+
     /// A person. Every other actor (a session, a bot, an automation) obeys
     /// the same rules (`rules.rs`).
     pub fn is_person(&self) -> bool {

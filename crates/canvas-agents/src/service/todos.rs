@@ -1528,7 +1528,7 @@ mod tests {
             move || {
                 let (mut hub, mut served) = (Hub::default(), 0);
                 let deadline = Instant::now() + Duration::from_secs(30);
-                while served < 3 && Instant::now() < deadline {
+                while served < 4 && Instant::now() < deadline {
                     let mut files: Vec<PathBuf> = std::fs::read_dir(crate::bus::inbox_dir(&home)).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect()).unwrap_or_default();
                     files.sort();
                     for file in files {
@@ -1549,10 +1549,17 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!((value["ok"].as_bool(), value["todo"]["id"].as_str(), value["todo"]["title"].as_str()), (Some(true), Some("DEC-001"), Some("Crash on load")));
         let agent = crate::todos_cli::Caller { session: "s1".into(), bot: String::new() };
-        let error = crate::todos_cli::execute(&home, &["delete", "DEC-1"], &[], &[], &agent, &mut std::io::empty()).unwrap_err().to_string();
-        assert!(error.starts_with("Atelier refused: agents may not delete todos"), "{error}");
+        // Owner decision 2026-12-31: a session can delete, but cannot delete the same todo twice.
+        let delete = || crate::todos_cli::execute(&home, &["delete", "DEC-001"], &[], &[], &agent, &mut std::io::empty());
+        assert!(delete().unwrap().starts_with("Deleted DEC-001"));
+        let error = delete().unwrap_err().to_string();
+        assert!(error.starts_with("Atelier refused: no todo DEC-001"), "{error}");
         server.join().unwrap();
-        assert!(crate::todos_cli::execute(&home, &["list"], &[], &[], &you, &mut std::io::empty()).unwrap().contains("DEC-001  backlog · bug  Crash on load"));
+        let lines = log_lines(&home);
+        assert_eq!(lines[2]["actor"]["session"], "s1");
+        assert_eq!(lines[2]["actor"]["name"], "done by Fix flaky test for the owner");
+        assert_eq!((lines[2]["ok"].as_bool(), lines[3]["ok"].as_bool()), (Some(true), Some(false)));
+        assert!(crate::todos_cli::load(&home, "c1").todo("DEC-001").is_none());
         let _ = std::fs::remove_dir_all(home);
     }
 

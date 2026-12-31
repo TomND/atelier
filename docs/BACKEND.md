@@ -405,7 +405,7 @@ The same pattern (`service/reviews.rs`; records in
 |---|---|---|
 | `Doc` / `ClientMsg::Routing` | `Passive::reviews` / `PassiveSpec::reviews` (`ReviewSettings`: `channel`, `tool`, `recipients`, `approval`, `check_minutes`, `paused`); *Pause checks* sets `paused` in the document | ignores it |
 | bus inbox | requests `{"type": "canvas.review", "data": {"op": "handoff" \| "draft" \| "sent" \| "needs-you" \| "failed" \| "checked" \| "request" \| "done", "request": <uuid>, …}}` (`atelier review …`), answered in `<home>/bus/answers/` | as for `canvas.pr` |
-| `ClientMsg::Bus` | `{"action": "reviews", "op": "approve" \| "dismiss-message" \| "assign" \| "dismiss" \| "unwatch" \| "check-now", …}` (the panel's buttons, as you; only you approve or dismiss a message, and only from a window that the service knows. Without a window, only the follow-up agent's own session does the rest; `done` and `dismiss` need a session: `reviews::gate`) | ignores unknown actions |
+| `ClientMsg::Bus` | `{"action": "reviews", "op": "approve" \| "dismiss-message" \| "assign" \| "dismiss" \| "unwatch" \| "check-now", …}` (the panel's buttons; you or a named session approve or dismiss a message. Without a window, only the follow-up agent's own session does the rest; `done` and `dismiss` need a session: `reviews::gate`) | ignores unknown actions |
 | `ServiceMsg::Bus` (`bus::Snapshot`) | `reviews`: a `ReviewsView` (the agents, their settings, why checks are off, the check state, the newest 20 reviews **without private notes** and with shortened results, the conversations, the newest 30 requests) | ignores it |
 | bus events | `review.completed` (subscribers), `review.message.approved` and `review.check_due` (addressed to the agent, `to` = its key) | ordinary events |
 | mailbox | requests are `Mail` with their id (`q-…`); delivery confirms them | — |
@@ -483,7 +483,7 @@ when one is opened again.
 
 **Who decides.** `Ctx::via` says where an operation comes from: `Window`,
 `Command { as_me }` or `Service`; the service sets it, never the sender's
-word alone (`as_me` from a session or an automation is refused). The rules
+word alone (`as_me` is optional in a session and does not replace its id). The rules
 are in one place, `todos/rules.rs`, and `TodoBook::apply` runs them for
 every operation, import, merge and bulk change included; windows run the same
 code only to show the result early. `Ctx::facts` has what the service looked
@@ -499,7 +499,7 @@ person's todo that a command without a session made, or that an agent moved or l
 to another group's board: a factory takes it for a proposal (`Todo::persons_own`) until
 a person accepts it in a window. `decide_many` (at most 500 ids) accepts or declines
 proposals, `good_many` accepts finished work as it was seen (id and revision); both
-only from a window that the service knows, with one log line for each todo. An older
+from a known window or named session, with a record of the acting caller. An older
 service refuses an operation that it does not know.
 
 **Words from outside** (`todos/outside.rs`). A todo with an `origin`, or with
@@ -914,7 +914,7 @@ still subject to the named object's ownership, state and revision checks.
 | Same: untrack, dismiss, retry, reassign | Stop monitoring or change follow-ups | Person or canvas-wide session; PR owner can also untrack |
 | Bus `reviews` / `canvas.review`: handoff; done, dismiss | Hand off a review; settle a request | Person or command for handoff; person or authorized session to settle |
 | Same: draft, sent, needs-you, failed, checked, request, assign, unwatch, check-now | Maintain follow-ups | Person or review follow-up agent in its own session |
-| Same: approve, dismiss-message | Decide on an outgoing message | Person |
+| Same: approve, dismiss-message | Decide on an outgoing message | Person or named session |
 | `canvas.ask`: new, list, show, withdraw; answer | Ask, read, withdraw own question; answer a revision | Command; named session for answers |
 | `works.status`, `works.metrics`, `works.request`, `works.standing` | Read state, propose work or a standing approval | Command; proposing never grants |
 | `works.pause`, `works.stop`, `works.hold` | Reduce work | Command, subject to step ownership |

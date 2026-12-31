@@ -158,7 +158,7 @@ fn shown(ask: &Ask) -> String {
         Some(answer) => {
             let choice = answer.choice.and_then(|c| ask.new.choices.get(usize::from(c)).cloned()).unwrap_or_default();
             let words = [choice, answer.text.clone()].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(": ");
-            if answer.taken { format!("Taken without a person: {words}") } else { format!("Answer: {words}") }
+            if answer.taken { format!("Taken without a person: {words}") } else { format!("Answer: {words} ({})", answer.by) }
         }
     });
     out.join("\n")

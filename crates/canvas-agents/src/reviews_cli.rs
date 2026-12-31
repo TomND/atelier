@@ -122,6 +122,13 @@ pub fn message(home: &Path, review: &str, args: MessageArgs) -> Result<()> {
     answered(ask(home, REQUEST, data)?, "Handed to Atelier; the service is not running (or busy): it is recorded when the service takes it.")
 }
 
+/// Decide on a stored draft; the service checks the session and the draft state.
+pub fn decide(home: &Path, review: &str, approve: bool) -> Result<()> {
+    let op = if approve { "approve" } else { "dismiss-message" };
+    let data = serde_json::json!({ "op": op, "review": review });
+    answered(ask(home, REQUEST, data)?, "Decision queued. Check review list before retrying.")
+}
+
 /// `review checked [--conversation ID] [--mark TOKEN] [--failed WHY]`.
 pub fn checked(home: &Path, conversation: Option<String>, mark: Option<String>, failed: Option<String>) -> Result<()> {
     let data = serde_json::json!({ "op": "checked", "conversation": conversation.unwrap_or_default(), "mark": mark.unwrap_or_default(), "failed": failed.unwrap_or_default() });

@@ -166,7 +166,7 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
                     if !by.is_agent() || !data["note"].as_str().unwrap_or_default().is_empty() { return Err("a source answer needs a session and takes no note".to_owned()); }
                     let rev = data["rev"].as_u64().ok_or("missing revision")?;
                     let choice = data["choice"].as_u64().and_then(|n| u8::try_from(n).ok()).ok_or("missing choice")?;
-                    super::sources::answer_on_page(shared, &canvas, data["id"].as_str().unwrap_or_default(), rev, choice)
+                    super::sources::answer_on_page(shared, &canvas, data["id"].as_str().unwrap_or_default(), rev, choice, &by)
                 };
                 answer().into()
             } else if event.kind == ASK_REQUEST { host.ask(data, &by, &canvas, &group) } else { host.request(verb, data, &via, &by, &canvas, &group) };

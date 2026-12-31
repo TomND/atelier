@@ -350,7 +350,7 @@ impl Host {
             if !by.is_agent() || by.session.as_ref() != Some(id) || id.trim().is_empty() {
                 return no("the session does not match this operation");
             }
-            delegate = Actor { name: by.for_owner().name, ..Actor::human() };
+            delegate = by.owner_decision();
             &delegate
         } else { by };
         match self.answers.get() {
@@ -1669,6 +1669,33 @@ mod tests {
         assert_eq!(view(&host).state, RunState::Failed, "the other program has it still");
         drop(taken);
         assert!(view(&host).keeper.is_none());
+    }
+
+    #[test]
+    fn a_sessions_answer_survives_a_restart_without_a_second_event() {
+        // Owner decision 2026-12-31: the exact revision and the request id still count.
+        let desks = desks("host-session-answer");
+        let mut first = host(&desks);
+        connect(&mut first, &desks, "g1");
+        first.tick();
+        let send = |host: &mut Host, data| host.ask(&data, &Actor::agent("s1", "Writer"), "c1", "g1");
+        let ask = NewAsk { kind: canvas_model::works::AskKind::Decide, title: "Which format?".into(), reason: "Export".into(), choices: vec!["PNG".into(), "SVG".into()], ..Default::default() };
+        let made = send(&mut first, json!({"op":"new", "ask":ask}));
+        let id = made.data.unwrap()["id"].clone();
+        let show = json!({"op":"show", "id":id});
+        let rev = send(&mut first, show.clone()).data.unwrap()["rev"].as_u64().unwrap();
+        let answer = |request: &str, rev: u64| json!({"op":"answer", "request":request, "id":id, "rev":rev, "choice":1});
+        assert!(!send(&mut first, answer("old", rev ^ 1)).ok);
+        let yes = send(&mut first, answer("yes", rev));
+        assert!(yes.ok, "{yes:?}");
+        drop(first);
+        let mut again = host(&desks);
+        again.tick();
+        assert_eq!(send(&mut again, answer("yes", rev)), yes);
+        assert!(!send(&mut again, answer("second", rev)).ok);
+        let saved = send(&mut again, show).data.unwrap();
+        assert_eq!(saved["answer"]["by"], "done by Writer for the owner");
+        assert_eq!(desks.desks["g1"].events.lock().unwrap().iter().filter(|s| *s == "works.answer").count(), 1);
     }
 
     #[test]
