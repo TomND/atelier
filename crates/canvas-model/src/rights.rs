@@ -104,11 +104,12 @@ pub fn source(op: &SourceOp) -> Right {
 /// The inbox also recognizes `import` to explain why it is refused.
 pub fn command(route: &str, verb: &str) -> Right {
     match (route, verb) {
-        ("works", "status" | "metrics") | ("ask", "new" | "list" | "show" | "withdraw")
+        ("works", "status" | "metrics" | "inspect") | ("ask", "new" | "list" | "show" | "withdraw")
         | ("prs", "track" | "check" | "dispatch") | ("reviews", "handoff") => Command,
         ("works", "request" | "standing") => Proposal,
         ("works", "pause" | "hold" | "stop") => Reduce,
         ("works", "resume") => ChatControl,
+        ("works", "approve" | "connect" | "import" | "end-emergency" | "pin" | "unpin" | "loop-up" | "loop-down" | "loop-keep" | "decide") | ("ask", "answer") => Person,
         ("works", "export") => Export,
         ("prs", "untrack" | "dismiss" | "retry" | "reassign") | ("reviews", "done" | "dismiss") => Session,
         ("reviews", "approve" | "dismiss-message") => Person,
@@ -128,8 +129,9 @@ mod tests {
         for route in ["works", "ask", "prs", "reviews"] {
             assert_eq!(command(route, "unknown"), Refused);
         }
-        assert_eq!(command("ask", "answer"), Refused);
-        assert_eq!(command("works", "approve"), Refused);
+        // Owner decision 2026-12-31: explicit delegated decisions, not general commands.
+        assert_eq!(command("ask", "answer"), Person);
+        assert_eq!(command("works", "approve"), Person);
         assert_eq!(factory(&Op::Loop { factory: "f".into(), id: "l".into(), act: LoopAct::Unknown }), Refused);
     }
 }

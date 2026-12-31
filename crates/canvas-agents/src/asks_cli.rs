@@ -1,6 +1,4 @@
-//! `atelier ask`: an agent asks the person something only a person can
-//! settle. The question stands under "Needs you" on the Factory page until
-//! it is answered, there and nowhere else: this command cannot answer.
+//! `atelier ask`: ask or answer the revision shown on the Factory page.
 //!
 //! It checks what it can, posts one request for the service (the bus inbox,
 //! as `atelier todo` does) and waits for its answer while the service runs:
@@ -21,7 +19,7 @@ use crate::reports::Identity;
 const USAGE: &str = "usage: atelier ask TITLE --why TEXT --no-answer TEXT [--kind decide|approve|do]
                    [--choice TEXT]… [--recommend N] [--no-undo]
                    [--goal ID] [--step ID] [--round ID]
-       atelier ask list [--format json] · ask show ID · ask withdraw ID";
+       atelier ask list [--format json] · ask show ID · ask answer ID REV CHOICE [NOTE] · ask withdraw ID";
 
 const EXAMPLE: &str = "atelier ask \"Export format: PNG only, or also SVG?\" --why \"The export step needs the format.\" --choice \"PNG only\" --choice \"PNG and SVG\" --recommend 1 --no-answer \"The export waits; other work goes on.\"";
 
@@ -42,7 +40,13 @@ pub fn execute(home: &Path, words: &[&str], options: &[(String, String)], flags:
     };
     match words {
         [] => bail!("{USAGE}"),
-        ["answer", ..] => bail!("Only a person answers, on the Factory page."),
+        ["answer", id, rev, choice, note @ ..] => {
+            let rev = rev.parse::<u64>().context("REV must be the revision shown by ask show")?;
+            let choice = choice.parse::<u8>().ok().and_then(|n| n.checked_sub(1)).context("choices start at 1")?;
+            answered(post(json!({ "op": "answer", "id": id, "rev": rev, "choice": choice, "note": note.join(" ") }))?)?;
+            Ok(format!("Answered {id}."))
+        }
+        ["answer", ..] => bail!("{USAGE}"),
         ["list"] => {
             let data = answered(post(json!({ "op": "list" }))?)?;
             let asks: Vec<Ask> = read(data)?;
@@ -140,7 +144,7 @@ fn line(ask: &Ask) -> String {
 }
 
 fn shown(ask: &Ask) -> String {
-    let mut out = vec![line(ask), format!("Why: {}", ask.new.reason)];
+    let mut out = vec![line(ask), format!("Revision: {}", ask.rev), format!("Why: {}", ask.new.reason)];
     for (i, choice) in ask.new.choices.iter().enumerate() {
         let mark = if ask.new.recommended == Some(i as u8) { " (recommended)" } else { "" };
         out.push(format!("  {} {choice}{mark}", i + 1));
@@ -240,10 +244,11 @@ mod tests {
     }
 
     #[test]
-    fn there_is_no_command_to_answer() {
+    fn an_answer_needs_the_revision_that_was_read() {
+        // Owner decision 2026-12-31: a session may answer the exact question shown.
         let home = home("answer");
         let error = execute(&home, &["answer", "X", "1"], &[], &[], &Identity::default()).unwrap_err().to_string();
-        assert_eq!(error, "Only a person answers, on the Factory page.");
+        assert!(error.contains("REV"), "{error}");
         assert!(!home.join("bus").exists());
         let _ = std::fs::remove_dir_all(home);
     }

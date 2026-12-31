@@ -746,7 +746,7 @@ impl TodoBook {
 
     /// See [`TodoOp::DecideMany`].
     fn decide_many(&mut self, ids: &[String], accept: bool, actor: &Actor, ctx: &Ctx, out: &mut Applied) -> Result<(), String> {
-        if !actor.is_person() || ctx.via != Via::Window || ctx.nameless {
+        if !rules::delegated(actor, ctx) && (!actor.is_person() || ctx.via != Via::Window || ctx.nameless) {
             return Err("one answer for many proposals is the person's: decide this in a window of Atelier".into());
         }
         if ids.len() > DECIDE_MANY {
@@ -1275,12 +1275,12 @@ impl TodoBook {
                 because.push_str(" To add a step to work on now, give its goal, request or step: --parent ID.");
             }
             (Status::Proposed, Some(Proposal { why: why.unwrap_or(reason), ms: now }))
-        } else if !actor.is_person() && policy.agent_adds == AddPolicy::Proposed {
+        } else if !actor.is_person() && policy.agent_adds == AddPolicy::Proposed && !(level.peoples() && rules::delegated(actor, ctx)) {
             let why = why.unwrap_or_else(|| "added by an agent (this board makes agents' todos proposals)".into());
             (Status::Proposed, Some(Proposal { why, ms: now }))
         } else {
             let status = new.status.unwrap_or(Status::Backlog);
-            if !actor.is_person() && !matches!(status, Status::Backlog | Status::Todo) {
+            if !actor.is_person() && !rules::delegated(actor, ctx) && !matches!(status, Status::Backlog | Status::Todo) {
                 return Err(format!("agents add todos to backlog or todo, not {} (the default is backlog)", status.word()));
             }
             if status.closed() {
@@ -1970,6 +1970,7 @@ impl TodoBook {
             }
             TodoOp::Delete { .. } => {
                 may(&self.todos[i], actor, ctx, Ask::Delete)?;
+                self.not_held_by_another(i, actor, ctx)?;
                 self.remove_todos(std::slice::from_ref(&id), out);
                 out.message = format!("Deleted {id} {title} (its id is never used again).");
                 return Ok(());

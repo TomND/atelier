@@ -1101,22 +1101,22 @@ pub(super) fn window_op(shared: &Shared, op: SourceOp) -> Result<String, String>
 fn allowed(op: &SourceOp, who: &super::who::Who) -> Result<(), String> {
     use canvas_model::rights::{Right, source};
     match source(op) {
-        Right::Person if who.is_person() => Ok(()),
-        Right::Window if !who.is_agent() => Ok(()),
-        _ if who.is_agent() => Err("Only a person does this, in a window of Atelier. Nothing was changed.".into()),
+        Right::Person if who.is_person() || who.is_agent() => Ok(()),
+        Right::Window => Ok(()),
         _ => Err(crate::works::host::WHERE.into()),
     }
 }
 
 #[test]
-fn a_run_cannot_answer_or_edit_the_accounts_that_count() {
+fn a_named_session_can_decide_but_an_unknown_client_cannot() {
+    // Owner decision 2026-12-31: delegate these explicit actions, never incoming chat text.
     use super::who::Who;
     let callers = [Who::Window(1), Who::Device("phone".into()), Who::Unknown, Who::Run("r1".into(), 2), Who::Session("s1".into(), 3)];
     let rights = |op| callers.each_ref().map(|who| allowed(&op, who).is_ok());
     for op in [SourceOp::Answer { ask: "a".into(), choice: 0 }, SourceOp::SetOwners { source: "chat".into(), seen: "v1".into(), owners: vec![] }, SourceOp::SetSort { source: "issues".into(), on: true }] {
-        assert_eq!(rights(op), [true, true, false, false, false]);
+        assert_eq!(rights(op), [true, true, false, true, true]);
     }
-    assert_eq!(rights(SourceOp::SetSort { source: "issues".into(), on: false }), [true, true, true, false, false]);
+    assert_eq!(rights(SourceOp::SetSort { source: "issues".into(), on: false }), [true; 5]);
 }
 
 /// A window's source action (`{"action": "sources", "request": …, "op": …}`;

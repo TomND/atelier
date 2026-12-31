@@ -159,7 +159,24 @@ fn handle(shared: &Shared, host: &mut Host, job: Job) {
         }
         Job::Request { event, name, canvas, group } => {
             let (via, by) = sender(&event.source, &name);
-            let reply = if event.kind == ASK_REQUEST { host.ask(&event.data, &by, &canvas, &group) } else { host.request(event.kind.trim_start_matches(REQUESTS), &event.data, &via, &by, &canvas, &group) };
+            let data = &event.data;
+            let verb = if event.kind == ASK_REQUEST { data["op"].as_str().unwrap_or_default() } else { event.kind.trim_start_matches(REQUESTS) };
+            let reply = if event.kind == ASK_REQUEST && verb == "answer" && data["id"].as_str().is_some_and(|id| id.starts_with("source:")) {
+                let answer = || {
+                    if !by.is_agent() || !data["note"].as_str().unwrap_or_default().is_empty() { return Err("a source answer needs a session and takes no note".to_owned()); }
+                    let rev = data["rev"].as_u64().ok_or("missing revision")?;
+                    let choice = data["choice"].as_u64().and_then(|n| u8::try_from(n).ok()).ok_or("missing choice")?;
+                    super::sources::answer_on_page(shared, &canvas, data["id"].as_str().unwrap_or_default(), rev, choice)
+                };
+                answer().into()
+            } else if event.kind == ASK_REQUEST { host.ask(data, &by, &canvas, &group) } else { host.request(verb, data, &via, &by, &canvas, &group) };
+            if reply.ok && event.kind == "works.connect" {
+                board(shared, &canvas, data["group"].as_str().unwrap_or_default());
+            }
+            if by.is_agent() && !matches!(verb, "list" | "show" | "metrics" | "status") {
+                log_action(shared, &format!("{} {verb}: {} ({})", event.kind, if reply.ok { by.for_owner().label() } else { format!("refused for {}", by.label()) }, event.source));
+                works_page::wake(shared);
+            }
             let answer = Answer { ok: reply.ok, message: reply.message, state: String::new(), data: reply.data };
             write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &answer);
         }
@@ -271,12 +288,23 @@ pub(super) fn person_op(shared: &Shared, client: &Arc<Client>, request: String, 
 }
 
 pub(super) fn is_request(event: &Event) -> bool {
-    event.kind == ASK_REQUEST || event.kind.strip_prefix(REQUESTS).is_some_and(|verb| verb == "import" || canvas_model::rights::command("works", verb) != canvas_model::rights::Right::Refused)
+    event.kind == ASK_REQUEST || event.kind.strip_prefix(REQUESTS).is_some_and(|verb| canvas_model::rights::command("works", verb) != canvas_model::rights::Right::Refused)
 }
 
 /// A command's or a session's request, from the bus inbox.
 pub(super) fn request(shared: &Shared, routing: &Routing, event: &Event) {
     let passive = routing.passive_by_session(&event.source);
+    let decision = if event.kind == ASK_REQUEST { event.data["op"] == "answer" } else {
+        use canvas_model::rights::{Right, command};
+        matches!(command("works", event.kind.trim_start_matches(REQUESTS)), Right::Person | Right::ChatControl | Right::Export | Right::Proposal)
+    };
+    if decision && !event.source.is_empty() && passive.is_none() && !routing.names.contains_key(&event.source)
+        && !factories(shared).list.iter().any(|view| view.reg.canvas == routing.canvas && view.keeper.as_ref().is_some_and(|state| state.runs.get(&event.source).is_some_and(|run| run.active())))
+    {
+        let refused = Answer { ok: false, message: "the session is not on this canvas".into(), state: "refused".into(), data: None };
+        write_answer(&shared.instance.home, event.data["request"].as_str().unwrap_or_default(), &refused);
+        return;
+    }
     let name = passive.map(|p| p.name.clone()).or_else(|| routing.names.get(&event.source).cloned()).unwrap_or_default();
     let _ = shared.works.jobs.send(Job::Request { event: Box::new(event.clone()), name, canvas: routing.canvas.clone(), group: group_of(routing, event) });
 }

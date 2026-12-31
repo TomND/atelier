@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::{commands, helpers, secrets, stop};
 use crate::prs_cli;
 
-const USAGE: &str = "usage: atelier factory status (--format json) · factory metrics · factory request TEXT · factory pause | resume | stop (from a chat: pause | resume --source CHAT --account ID; else a window resumes) · factory hold TODO WHY (each with --factory NAME when there is more than one) · factory stop --emergency [FACTORY] · factory export FILE · factory replay FILE [PAIR_SECONDS] (--format json) · factory helper PID · factory secret set NAME (the value on standard input)";
+const USAGE: &str = "usage: atelier factory status (--format json) · factory metrics · factory request TEXT · factory pause | resume | stop | end-emergency · factory hold TODO WHY (each with --factory NAME when there is more than one) · factory stop --emergency [FACTORY] · factory inspect GROUP · factory connect GROUP FINGERPRINT · factory approve FINGERPRINT · factory export FILE · factory take-over FILE · factory pin|unpin TILE · factory loop-up|loop-down|loop-keep ID · factory decide JSON · factory replay FILE [PAIR_SECONDS] (--format json) · factory helper PID · factory secret set NAME (standard input)";
 
 /// `chat`: the name of a chat and the id of an account there.
 pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String>, chat: (Option<String>, Option<String>), json: bool) -> Result<()> {
@@ -44,6 +44,7 @@ pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String
         }
         // It must be there before the factory is given away; nothing is written over.
         ["export", file] => {
+            anyhow::ensure!(chat == (None, None), "a chat cannot hand a factory over");
             // A request that waits would give it away later, and nobody would get the answer.
             anyhow::ensure!(crate::reports::service_alive(home), "the service does not run: start it first");
             let mut out = std::fs::File::options().write(true).create_new(true).open(file).with_context(|| format!("{file} cannot be made"))?;
@@ -78,7 +79,8 @@ pub fn run(home: &Path, words: &[&str], flags: &[String], factory: Option<String
             println!("{}", if json { done.json_lines() } else { done.to_string() });
             Ok(())
         }
-        ["import", file] => {
+        ["import" | "take-over", file] => {
+            anyhow::ensure!(chat == (None, None), "a chat cannot take a factory over");
             let text = std::fs::read_to_string(file).with_context(|| format!("{file} cannot be read"))?;
             let given: Value = serde_json::from_str(&text).with_context(|| format!("{file} is not a handover"))?;
             say(prs_cli::ask(home, "works.import", json!({ "factory": of(factory), "handover": given }))?)
@@ -125,7 +127,13 @@ fn of(factory: Option<String>) -> String {
 /// The request to the service: its kind and its data.
 fn request(words: &[&str], factory: Option<String>) -> Option<(String, Value)> {
     let mut data = match words {
-        ["list" | "status" | "metrics" | "pause" | "resume" | "stop"] => json!({}),
+        ["list" | "status" | "metrics" | "pause" | "resume" | "stop" | "end-emergency"] => json!({}),
+        ["approve", fingerprint] => json!({ "fingerprint": fingerprint }),
+        ["inspect", group] => json!({ "group": group }),
+        ["connect", group, fingerprint] => json!({ "group": group, "fingerprint": fingerprint }),
+        ["pin" | "unpin", tile] => json!({ "tile": tile }),
+        ["loop-up" | "loop-down" | "loop-keep", id] => json!({ "id": id }),
+        ["decide", op] => json!({ "decision": serde_json::from_str::<Value>(op).ok()? }),
         ["request", text @ ..] if !text.is_empty() => json!({ "text": text.join(" ") }),
         ["hold", todo, why @ ..] if !why.is_empty() => json!({ "todo": todo, "why": why.join(" ") }),
         _ => return None,
