@@ -428,7 +428,7 @@ impl ReportWeb {
         // The page's CSS pixels follow the window's scale (cells are 18.2 px at 100 %).
         let zoom = ((cell_h / (18.2 * zoom)) * 4.0).round().max(4.0) / 4.0 * zoom;
         if self.rect.map(|o| (o[2], o[3])) != Some((rect[2], rect[3])) || self.zoom != zoom {
-            self.send(json!({ "cmd": "size", "w": rect[2].round(), "h": rect[3].round(), "zoom": zoom }));
+            self.send(json!({ "cmd": "size", "w": rect[2].round() as u32, "h": rect[3].round() as u32, "zoom": zoom }));
         }
         (self.rect, self.zoom) = (Some(rect), zoom);
         let serving = match &page {
@@ -446,6 +446,7 @@ impl ReportWeb {
                 let slot = s.slot(role);
                 // The view serves the new note (or nothing) before its load starts.
                 (slot.serving, slot.shown, slot.loading) = (serving, Some(shown), Some(load));
+                slot.frame = None;
                 if role == Role::Scripts && slot.phase == Phase::Idle {
                     slot.phase = Phase::Ready;
                 }
@@ -883,6 +884,9 @@ fn apply(shared: &Mutex<Shared>, pipe: &Pipe, value: &Value) {
             (slot.title, slot.source) = (text("title"), text("source"));
             if slot.loading == Some(load) {
                 slot.loading = None;
+                // The helper schedules a paint after this event. A frame of
+                // the previous document cannot stand in for the new one.
+                slot.frame = None;
             }
         }
         "request" => request(shared, pipe, value["id"].as_u64().unwrap_or(0), role, &text("uri"), &text("method")),
