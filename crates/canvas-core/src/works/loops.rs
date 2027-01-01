@@ -137,6 +137,10 @@ pub(super) fn freedom(level: u8) -> String {
 
 fn detail(app: &App, page: &FactoryPage, l: &LoopView, rows: &mut Rows) {
     let now = data::now(app);
+    if page.reading.is_some() {
+        let proof = (!l.report.is_empty()).then(|| ("Latest report", Action::OpenReport(l.report.clone())));
+        super::reading::detail(rows, &canvas_model::works::reading::Reading::recurring(l), &l.why, &l.last, &l.schedule, proof);
+    }
     rows.text(&format!("{}  {} {}", clean(&l.name), l.state.glyph(), state(l, now)), bold(TEXT));
     match l.why.trim() {
         "" => rows.text("! Nobody wrote why this loop exists.", bold(ATTENTION)),

@@ -64,6 +64,10 @@ pub struct PageInput {
     pub failed: Vec<RunView>,
     /// How many runs are finished (`FactoryPage::finished_total`).
     pub finished_total: u32,
+    pub offset_min: i32,
+    /// Capacity waits are candidates, not blocked work.
+    pub candidates: BTreeSet<String>,
+    pub live_readings: BTreeMap<String, canvas_model::works::reading::Reading>,
     pub waits: Vec<WaitView>,
     pub loops: Vec<LoopView>,
     pub controls: Vec<ControlView>,
@@ -184,6 +188,9 @@ impl PageInput {
         let name = Some(base.name.clone()).filter(|name| !name.trim().is_empty()).unwrap_or_else(|| view.reg.name.clone());
         PageInput {
             key: view.reg.key.clone(),
+            offset_min: view.clock.offset_min,
+            candidates: engine.into_iter().flat_map(|seen| seen.waits.iter()).filter(|(_, w)| matches!(w, Waits::Ready | Waits::StageFull | Waits::PoolFull(_) | Waits::Share | Waits::PlaceForGoals)).map(|(id, _)| id.clone()).collect(),
+            live_readings: engine.into_iter().flat_map(|seen| seen.active()).filter(|(_, r)| !chat_run(r) && !r.reading.summary.is_empty()).map(|(id, r)| (id.to_owned(), r.reading.clone())).collect(),
             group: view.reg.group.clone(),
             name: name.clone(),
             folder: view.reg.folder.clone(),
@@ -1069,6 +1076,9 @@ mod tests {
             runs,
             failed,
             finished_total,
+            offset_min,
+            candidates,
+            live_readings,
             waits,
             loops,
             controls,
@@ -1118,6 +1128,9 @@ mod tests {
             ("runs", !runs.is_empty()),
             ("failed", !failed.is_empty()),
             ("finished_total", *finished_total > 0),
+            ("offset_min", (-1440..=1440).contains(offset_min)),
+            ("candidates", candidates.iter().all(|id| waits.iter().any(|w| w.id == *id))),
+            ("live_readings", live_readings.keys().all(|id| runs.iter().any(|run| run.id == *id))),
             ("waits", !waits.is_empty()),
             ("loops", !loops.is_empty()),
             ("controls", !controls.is_empty()),

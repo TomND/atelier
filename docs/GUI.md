@@ -437,6 +437,12 @@ inbox (README, Reports) gets the same treatment: a toast with its title and
 publisher and a flashing button while the window is in the background
 (`Platform::report_arrived`).
 
+**Reading Factory work.** Goals, requests, steps, runs and loops use Summary,
+Status, Why, What was done, Evidence and Next. Expand a request to inspect its
+steps. Markdown supplies prose, never controls: HTML is escaped and embedded
+URLs and images lose their targets. Named actions point to existing records,
+reports and worker views. Long briefs have an excerpt and a folded source.
+
 **Factory dashboard.** The GUI lays a script-free document over the Factory
 rows, inside the native sidebar and above the composer. `H` toggles the text
 grid. The document uses escaped spans, CSS columns, stage cards and SVG trends.

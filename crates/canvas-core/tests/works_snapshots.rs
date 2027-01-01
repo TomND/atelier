@@ -94,6 +94,14 @@ fn check_at(name: &str, app: &mut App, size: (u16, u16)) {
 }
 
 #[test]
+fn a_shift_handover() {
+    let mut app = on(demo::handover());
+    check("handover", &mut app);
+    show(&mut app, Screen::Goals, "PA-001");
+    check("reading-goal", &mut app);
+}
+
+#[test]
 fn a_normal_morning() {
     check("calm", &mut on(demo::paint_app()));
 }

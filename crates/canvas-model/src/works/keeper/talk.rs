@@ -296,7 +296,7 @@ fn contract(ctx: &PromptCtx) -> String {
     } else {
         String::new()
     };
-    format!("At the end write the file `{run}/report.json`. Without it the run counts as a crash.\n\n{what}{outside}{before}{target}{shared}")
+    format!("At the end write the file `{run}/report.json`. Without it the run counts as a crash.\n\n{}\n\n{what}{outside}{before}{target}{shared}", crate::works::reading::WRITING)
 }
 
 /// Reads `report.json`. No file, or a broken one, is a crash, whatever the
@@ -518,6 +518,14 @@ mod tests {
         assert!(!prompt(&ctx(&item, Role::Maker)).unwrap().contains("Others write"));
         let read = report(Role::Maker, Some(r#"{"result":"done","files":["a.md"," ",7],"proof":[{"kind":"file","target":"b.md"},{"kind":"test","target":"ok"}]}"#)).unwrap();
         assert_eq!(read.files(), ["a.md", "b.md"]);
+    }
+
+    #[test]
+    fn every_author_gets_the_same_reading_rules() {
+        let item = item();
+        for role in [Role::Maker, Role::Checker, Role::Loop, Role::Planner] {
+            assert!(prompt(&ctx(&item, role)).unwrap().contains("15 words"));
+        }
     }
 
     #[test]

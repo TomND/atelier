@@ -197,6 +197,13 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let now = data::now(app);
     let book = Book::new(app, page);
     let filtered = app.works.queue != Filter::default();
+    if let Some(id) = app.works.selected.get(&Screen::Queue).and_then(|s| s.strip_prefix("step:")) {
+        if let Some(group) = page.held.iter().find(|h| h.ids.iter().any(|key| key == id)) {
+            super::reading::step(app, &mut rows, id, &format!("On hold: {}", group.why));
+        } else if page.queue.iter().any(|key| key == id) {
+            super::reading::step(app, &mut rows, id, page.waits.iter().find(|w| w.id == id).map_or("Queued", |w| &w.why));
+        }
+    }
     let most = if filtered { FOUND } else { LINES };
     let ask = |label: String, bulk: Bulk, group: Option<String>| Button::new(&label, Action::QueueAsk { bulk, group });
 

@@ -57,6 +57,7 @@ pub mod loops;
 pub mod layout;
 pub mod ops;
 pub mod page;
+pub mod reading;
 pub mod round;
 pub mod sources;
 #[cfg(test)]

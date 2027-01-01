@@ -777,6 +777,14 @@ shows the same read state.
 
 ## Factories on the wire
 
+`FactoryPage.reading` is an optional handover. The service counts completed
+todos before cutting the activity list, uses its own offset for calendar days,
+and groups only explicit `nothing` results from retained loop history. The
+keeper snapshots the intent and current action in `RunRec.reading` and updates
+the status from the result. Question replies stay private. Both additions
+default when absent; older readers ignore them. The title, brief and worker
+report remain authoritative. Writing warnings never affect scheduling.
+
 `FactoryPage.chat` is optional JSON. Only when the service advertises an
 approved agent does the client offer `TellKind::Chat`. Nameless connections
 get no chat history. The factory's `asks.json` keeps turns and the provider

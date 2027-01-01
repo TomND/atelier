@@ -246,6 +246,8 @@ data! {
     }
 
     pub struct RunRec {
+        /// Presentation only. Never used to decide, approve or retry work.
+        pub reading: crate::works::reading::Reading,
         pub phase: Phase,
         pub item: Option<String>,
         pub loop_id: Option<String>,

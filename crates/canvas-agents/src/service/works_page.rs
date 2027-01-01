@@ -540,7 +540,7 @@ fn page(canvas: &str, inputs: &[PageInput], files: &mut Files, now: u64) -> Work
 /// Cuts a page that is too large: first what tiles show, then what was
 /// handled, then the runs. The totals still count everything.
 fn fit(page: &mut WorksPage) {
-    let steps: [fn(&mut FactoryPage); 5] = [
+    let steps: [fn(&mut FactoryPage); 6] = [
         |f| {
             if f.chat.turns.len() > 1 { f.chat.turns.drain(..f.chat.turns.len() - 1); }
             for panel in &mut f.layout.panels {
@@ -552,6 +552,7 @@ fn fit(page: &mut WorksPage) {
                 tile.error = "Not shown: the page is too large.".into();
             }
         },
+        |f| f.reading = None,
         |f| f.handled.clear(),
         |f| {
             f.runs.clear();
@@ -574,6 +575,45 @@ fn fit(page: &mut WorksPage) {
 /// The first `max` of a list, and how many there are.
 fn cut<T: Clone>(all: &[T], max: usize) -> (Vec<T>, u32) {
     (all.iter().take(max).cloned().collect(), all.len() as u32)
+}
+
+/// Compute counts before cutting the page. An attempt is not a result.
+fn handover(input: &PageInput, now: u64, by_id: &HashMap<&str, &Todo>) -> canvas_model::works::reading::Digest {
+    use canvas_model::works::reading::{Digest, Reading, plain};
+    let mut feed = Digest { offset_min: input.offset_min, ..Default::default() };
+    for run in input.runs.iter().take(MAX_LONG) {
+        if let Some(reading) = input.live_readings.get(&run.id) { feed.live.insert(run.id.clone(), reading.clone()); }
+    }
+    let today = feed.minute(now).div_euclid(1440);
+    let aside: HashSet<_> = input.held.iter().filter(|h| h.aside).flat_map(|h| &h.ids).collect();
+    let current = |t: &Todo| t.archived_ms.is_none() && t.origin.is_none() && !aside.contains(&t.id);
+    let mut done = Vec::new();
+    let mut blocked = HashSet::new();
+    for t in input.todos.iter().filter(|t| current(t)) {
+        if t.status == Status::Done && let Some(at) = t.done_ms.filter(|at| *at <= now) {
+            feed.done += u32::from(feed.minute(at).div_euclid(1440) == today);
+            done.push((at, t));
+        } else if !t.status.closed() && let Some(reason) = &t.blocked {
+            blocked.insert(t.id.as_str());
+            if feed.blocked.len() < 2 { feed.blocked.push(format!("{}: {}", plain(&t.title, "Step"), plain(reason, "No reason given"))); }
+        }
+    }
+    for wait in &input.waits {
+        if input.candidates.contains(&wait.id) || aside.contains(&wait.id) || by_id.get(wait.id.as_str()).is_some_and(|t| !current(t)) || !blocked.insert(wait.id.as_str()) { continue; }
+        if feed.blocked.len() < 2 { feed.blocked.push(format!("{}: {}", plain(&wait.title, "Step"), plain(&wait.why, "No reason given"))); }
+    }
+    feed.blocked_total = blocked.len() as u32;
+    feed.next = input.queue.iter().filter(|id| !blocked.contains(id.as_str())).filter_map(|id| by_id.get(id.as_str()))
+        .filter(|t| current(t) && !t.status.closed()).take(2).map(|t| plain(&t.title, "Queued step")).collect();
+    done.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    for (at, t) in done.into_iter().take(MAX_SHORT) {
+        let r = Reading::todo(t);
+        feed.event(at, format!("{}: {}", r.summary, r.status), false, t.id.clone());
+    }
+    for l in &input.loops { feed.checks(&l.name, &l.history); }
+    feed.activity.sort_by_key(|e| (e.quiet, std::cmp::Reverse(e.at_ms)));
+    feed.activity.truncate(30);
+    feed
 }
 
 /// A factory's page without its files (tiles and rules: [`Files::fill`]).
@@ -750,7 +790,9 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         })
         .chain(input.questions.iter().cloned())
         .collect();
-    requests.sort_by_key(|r| std::cmp::Reverse(r.at_ms));
+    let aside: HashSet<_> = input.held.iter().filter(|h| h.aside).flat_map(|h| &h.ids).collect();
+    let background = |id: &str| by_id.get(id).is_some_and(|t| t.origin.is_some() || aside.contains(&t.id));
+    requests.sort_by_key(|r| (background(&r.id), std::cmp::Reverse(r.at_ms)));
 
     let goals = places
         .iter()
@@ -811,7 +853,8 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
     let (requests, requests_total) = cut(&requests, MAX_LONG);
     let (runs, runs_total) = cut(&input.runs, MAX_LONG);
     let (failed, failed_total) = cut(&input.failed, MAX_SHORT);
-    let (waits, waits_total) = cut(&input.waits, MAX_LONG);
+    let waits_total = input.waits.len() as u32;
+    let waits = input.waits.iter().filter(|w| !background(&w.id)).chain(input.waits.iter().filter(|w| background(&w.id))).take(MAX_LONG).cloned().collect();
     let mut health = input.health.clone();
     health.repairs.truncate(MAX_SHORT);
     if input.source == PageSource::Engine && !health.links.iter().any(|l| l.name == "keeper") {
@@ -862,6 +905,12 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
         tiles: Vec::new(),
         layout: input.layout.clone(),
         chat: input.chat.clone(),
+        reading: (input.source == PageSource::Engine).then(|| {
+            let mut digest = handover(input, now, &by_id);
+            digest.background = input.todos.iter().filter(|t| matches!(t.level, Level::Goal | Level::Request) && !t.status.closed() && t.archived_ms.is_none() && background(&t.id)).map(|t| t.id.clone())
+                .chain(input.waits.iter().filter(|w| background(&w.id)).take(MAX_LONG).map(|w| w.id.clone())).collect();
+            digest
+        }),
         controls: input.controls.clone(),
         health,
         findings: input.findings.clone(),
@@ -1265,6 +1314,16 @@ mod tests {
 
     fn whole(input: PageInput) -> WorksPage {
         page("c1", &[input], &mut Files::default(), 1_000)
+    }
+
+    #[test]
+    fn the_handover_counts_results_before_cutting_the_feed() {
+        let todos = (0..2450).map(|i| Todo { done_ms: Some(90_000_000 + i), archived_ms: (i < 2165).then_some(91_000_000), ..todo(&i.to_string(), Level::Step, Status::Done) }).collect();
+        let page = project(&PageInput { todos, ..input() }, 92_000_000);
+        let digest = page.reading.unwrap();
+        assert_eq!(digest.done, 285);
+        assert!(digest.activity.len() <= 30);
+        assert_eq!(digest.activity[0].at_ms, 90_002_449);
     }
 
     #[test]

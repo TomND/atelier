@@ -66,6 +66,7 @@ pub fn calm(app: &App, page: &FactoryPage, width: u16) -> Rows {
         rows.gap();
     }
     super::examples::rows(app, page, &mut rows);
+    super::reading::handover(page, &mut rows);
     for round in &calm.rounds {
         rows.heading(&round.title.to_uppercase(), None, Some((&format!("open all {}", round.total), show(Screen::Round, ""))));
         for note in &round.ready {
@@ -159,6 +160,7 @@ pub fn calm(app: &App, page: &FactoryPage, width: u16) -> Rows {
     }
     space(&mut rows);
     rows.links(&format!("Goals: {}", calm.goals), vec![("Goals", show(Screen::Goals, "")), ("Health", show(Screen::Health, ""))]);
+    super::reading::activity(app, page, &mut rows);
     // What a person put here, last: a tile never stands before the page's own parts.
     for tile in page.tiles.iter().filter(|t| t.pinned).take(tiles::PINNED) {
         rows.gap();
@@ -358,7 +360,7 @@ pub(crate) fn run_line(app: &App, run: &canvas_model::works::RunView, narrow: bo
         id: format!("run:{}", run.id),
         glyph: state.glyph(),
         tone: if state == RunState::Running { Tone::Good } else { Tone::Needs },
-        text: run.title.clone(),
+        text: canvas_model::works::reading::Reading::run(run).summary,
         right: format!("{stage} · {age}"),
         link: if narrow { "" } else { "view" },
         open: Some(Action::ViewRun(run.id.clone())),
@@ -386,7 +388,7 @@ pub(super) fn request_line(request: &canvas_model::works::RequestView, now: u64)
     let place = if request.state == NoteState::InWork && !request.stage.is_empty() { format!("in {}", clean(&request.stage)) } else { request.state.word().to_owned() };
     let steps = if request.of > 0 { format!(" · {} of {}", request.done, request.of) } else { String::new() };
     Item {
-        id: format!("request:{}", request.id), glyph: request.state.glyph(), text: request.title.clone(), right: format!("{place}{steps}"),
+        id: format!("request:{}", request.id), glyph: request.state.glyph(), text: canvas_model::works::reading::Reading::request(request).summary, right: format!("{place}{steps}"),
         open: Some(Action::GoTasks(request.id.clone())), ..Item::default()
     }
 }
@@ -397,6 +399,7 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let now = data::now(app);
     let mut rows = Rows::new(width);
     let layout = &page.layout;
+    super::reading::handover(page, &mut rows);
     let label = |key: &str, fallback: &'static str| layout.labels.get(key).filter(|_| layout.version == 1).map_or(fallback, String::as_str);
     let running = |w: u16| {
         let mut out = Rows::new(w);
@@ -413,14 +416,17 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
     };
     let waiting = |w: u16| {
         let mut out = Rows::new(w);
+        let visible = |id: &str| app.works.show_history || !(super::reading::background(page, id) || page.held.iter().any(|h| h.aside && h.ids.iter().any(|key| key == id)));
         let total = page.waits_total.max(page.waits.len() as u32);
         out.heading(label("waits", "WAITING, AND WHY"), Some(total), (page.source == PageSource::Engine).then(|| ("open", show(Screen::Queue, ""))));
-        for wait in page.waits.iter().take(LINES) {
-            let why = clean(&wait.why);
+        let mut shown = 0;
+        for wait in page.waits.iter().filter(|w| visible(&w.id)).take(LINES) {
+            shown += 1;
+            let why = canvas_model::works::reading::plain(&wait.why, "");
             let tone = if why.is_empty() { Tone::Wrong } else { Tone::Plain };
-            out.item(Item { id: format!("wait:{}", wait.id), glyph: "⋯", tone, text: wait.title.clone(), right: if why.is_empty() { "no reason given".into() } else { why }, ..Item::default() });
+            out.item(Item { id: format!("wait:{}", wait.id), glyph: "⋯", tone, text: canvas_model::works::reading::plain(&wait.title, "Step"), right: if why.is_empty() { "no reason given".into() } else { why }, ..Item::default() });
         }
-        let left = total - page.waits.len().min(LINES) as u32;
+        let left = total - shown;
         if left > 0 {
             out.text(&format!("and {left} more"), fg(MUTED));
         }
@@ -450,13 +456,20 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
         let mut out = Rows::new(w);
         let total = page.requests_total.max(page.requests.len() as u32);
         out.heading(label("requests", "YOUR REQUESTS"), Some(total), None);
-        for request in page.requests.iter().take(LINES) {
+        let mut list: Vec<_> = page.requests.iter().filter(|r| app.works.show_history || !(super::reading::background(page, &r.id) || super::reading::background(page, &r.goal))).collect();
+        let shown = if app.works.show_history { list.len() } else { list.len().min(LINES) };
+        list.truncate(shown);
+        if page.reading.is_some() { list.sort_by_key(|r| page.goals.iter().position(|g| g.id == r.goal).unwrap_or(usize::MAX)); }
+        let mut last = None;
+        for request in list {
+            if last != Some(&request.goal) && page.reading.is_some() {
+                super::reading::goal_link(&mut out, page, &request.goal);
+                last = Some(&request.goal);
+            }
             out.item(request_line(request, now));
         }
-        let left = total - page.requests.len().min(LINES) as u32;
-        if left > 0 {
-            out.text(&format!("and {left} more"), fg(MUTED));
-        }
+        super::reading::history_link(&mut out, app, page.requests.len() - shown);
+        if total > page.requests.len() as u32 { out.text(&format!("{} more in Tasks", total - page.requests.len() as u32), fg(MUTED)); }
         if total == 0 {
             out.text(if page.todos_unknown { "? not known" } else { "none" }, fg(MUTED));
         }
@@ -524,10 +537,10 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
                 rows.gap();
                 rows.heading(label("goals", "GOALS"), None, Some(("open", show(Screen::Goals, ""))));
                 if page.todos_unknown { rows.text("? not known", bold(ATTENTION)); }
-                for g in &page.goals {
+                for g in page.goals.iter().filter(|g| app.works.show_history || !super::reading::background(page, &g.id)).take(LINES) {
                     let proof: String = g.done_when.iter().map(|line| calm::done_glyph(line.state)).collect();
                     let counts = format!("{} in work · {} blocked", g.steps_in_work, g.steps_blocked);
-                    rows.item(Item { id: format!("goal:{}", g.id), glyph: if g.rests { "○" } else { "▶" }, text: g.title.clone(), right: super::goals::state(g),
+                    rows.item(Item { id: format!("goal:{}", g.id), glyph: if g.rests { "○" } else { "▶" }, text: canvas_model::works::reading::Reading::goal(g).summary, right: super::goals::state(g),
                         detail: format!("{proof}  {counts}"), open: Some(show(Screen::Goals, &g.id)), ..Item::default() });
                 }
             }
@@ -555,5 +568,6 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
             }
         }
     }
+    super::reading::activity(app, page, &mut rows);
     rows
 }

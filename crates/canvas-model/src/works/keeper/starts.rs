@@ -111,7 +111,18 @@ impl Core<'_> {
                 }
             }
         }
-        self.s.runs.insert(id.clone(), RunRec { phase: Phase::Intended, started_ms: self.c.wall_ms, started_active: self.now, asked_active: self.now, beat_active_ms: self.now, ..run });
+        use crate::works::reading::Reading;
+        let reading = match run.role {
+            Role::Maker | Role::Checker => {
+                let item = run.item.as_ref().and_then(|key| self.f.items.iter().find(|i| i.id == *key));
+                let status = if run.role == Role::Checker { "Checking the result" } else { item.and_then(|i| i.text.lines().next()).unwrap_or("Working on the step") };
+                Reading::new(item.map_or("Factory step", |i| &i.title), status)
+            }
+            Role::Loop => Reading::new(run.loop_id.as_deref().and_then(|key| self.f.file.loop_spec(key)).map_or("Recurring check", |l| &l.name), "Checking for changes"),
+            Role::Planner => Reading::new("Plan the next steps", "Reviewing requests"),
+            Role::Probe => Reading::new("Check agent availability", "Testing the connection"),
+        };
+        self.s.runs.insert(id.clone(), RunRec { reading, phase: Phase::Intended, started_ms: self.c.wall_ms, started_active: self.now, asked_active: self.now, beat_active_ms: self.now, ..run });
         self.starts.push(id.clone());
         id
     }

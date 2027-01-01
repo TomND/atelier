@@ -196,6 +196,8 @@ struct Line {
     soft: bool,
     /// Start columns of section labels, including side-by-side sections.
     labels: Vec<u16>,
+    /// Native reading lines replaced by one semantic HTML detail.
+    reading: Vec<(u16, bool)>,
 }
 
 /// Where an item is.
@@ -226,6 +228,10 @@ pub struct Rows {
 }
 
 impl Rows {
+    pub(super) fn reading_since(&mut self, start: usize) {
+        for (i, line) in self.lines[start..].iter_mut().enumerate() { line.reading.push((1, i == 0)); }
+    }
+
     pub fn new(width: u16) -> Rows {
         Rows { width, ..Rows::default() }
     }
@@ -664,6 +670,7 @@ pub fn columns(left: Rows, right: Rows, gap: u16) -> Rows {
         let other = r.next().unwrap_or_default();
         line.soft = false;
         line.labels.extend(other.labels.into_iter().map(|x| x + shift));
+        line.reading.extend(other.reading.into_iter().map(|(x, first)| (x + shift, first)));
         line.spans.extend(other.spans.into_iter().map(|s| Span { x: s.x + shift, ..s }));
         line.targets.extend(other.targets.into_iter().map(|t| Target { x: t.x + shift, ..t }));
         out.lines.push(line);

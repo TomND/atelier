@@ -248,6 +248,10 @@ fixed-size chips) have these checks, on a separate canvas of the sandbox
 
 ## Last run
 
+Factory row 66: the shared handover and activity feed have text and GUI
+coverage. The HTML view adds nested disclosures and Markdown. The first
+factory self-test checks the handover. Windows verification pending.
+
 The shared Factory working view and canvas use the same live state and
 transcript viewer. `working_view_uses_the_canvas_state_and_transcript_for_a_boxless_worker`
 checks a held worker, the factory key and run id, and that viewing starts nothing.

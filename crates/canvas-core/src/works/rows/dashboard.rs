@@ -7,6 +7,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use canvas_model::works::{FactoryPage, TileBody};
+use canvas_model::works::reading::{Reading, markdown, plain};
+use canvas_model::todos::{Level, LogKind, Status, Todo};
 use super::{Action, Rows, Span, clean};
 use crate::app::{App, Focus};
 use crate::paint::{ACCENT, ATTENTION, GRAY, MUTED, NEGATIVE, POSITIVE, TEXT};
@@ -209,6 +211,10 @@ impl Writer<'_> {
 
     fn line(&mut self, rows: &Rows, y: usize, range: Range<u16>) {
         let line = &rows.lines[y];
+        if let Some((_, first)) = line.reading.iter().find(|(x, _)| range.contains(x)) {
+            if *first { self.selected_detail(); }
+            return;
+        }
         let mut spans: Vec<_> = line.spans.iter().filter(|s| range.contains(&s.x) && !s.text.trim().is_empty()).collect();
         if spans.is_empty() { return; }
         spans.sort_by_key(|s| s.x);
@@ -242,15 +248,113 @@ impl Writer<'_> {
         if group { self.frame.body.push_str("</span>"); }
         let _ = write!(self.frame.body, "</{tag}>");
         if let (Some(id), Some(page)) = (place.and_then(|p| p.id.strip_prefix("request:")), self.page)
-            && let Some(r) = page.requests.iter().find(|r| r.id == id && r.of > 0)
+            && let Some(r) = page.requests.iter().find(|r| !r.question && r.id == id)
         {
-            let _ = write!(self.frame.body, "<progress aria-label='Steps completed' value='{}' max='{}'></progress>", r.done, r.of);
+            if r.of > 0 { let _ = write!(self.frame.body, "<progress aria-label='Steps completed' value='{}' max='{}'></progress>", r.done, r.of); }
+            if page.reading.is_some() {
+                self.frame.body.push_str("<details class='read'><summary>Request and steps</summary>");
+                let book = crate::tasks::book(self.app);
+                let todo = book.and_then(|b| b.todos.iter().find(|t| t.id == id));
+                let body = todo.filter(|t| !t.body.is_empty()).map_or(r.words.as_str(), |t| t.body.as_str());
+                let done = if r.of > 0 { format!("{} of {} steps done", r.done, r.of) } else { String::new() };
+                self.card(Reading::request(r), body, &done, &r.stage, Some(("Request record", Action::GoTasks(id.into()))));
+                let mut steps: Vec<_> = book.into_iter().flat_map(|b| &b.todos).filter(|t| t.level == Level::Step && t.parent.as_deref() == Some(id) && t.archived_ms.is_none() && t.status != Status::Canceled)
+                    .filter(|t| self.app.works.show_history || t.origin.is_none() && !page.held.iter().any(|h| h.aside && h.ids.contains(&t.id))).collect();
+                steps.sort_by_key(|t| (t.status != Status::InProgress, t.status.closed(), std::cmp::Reverse(t.updated_ms)));
+                let count = steps.len();
+                for step in steps.into_iter().take(6) {
+                    let _ = write!(self.frame.body, "<details><summary>{} · {}</summary>", escape(&Reading::todo(step).summary), step.status.label());
+                    self.todo_card(step, "");
+                    self.frame.body.push_str("</details>");
+                }
+                if count > 6 {
+                    let href = self.link(&Action::GoTasks(id.into()));
+                    let _ = write!(self.frame.body, "<a{href}>Show all {count} steps in Tasks</a>");
+                }
+                self.frame.body.push_str("</details>");
+            }
+        }
+        if let (Some(id), Some(page)) = (place.and_then(|p| p.id.strip_prefix("run:")), self.page)
+            && let Some(digest) = &page.reading && let Some(run) = page.runs.iter().chain(&page.failed).find(|r| r.id == id)
+        {
+            let why = page.goals.iter().find(|g| g.id == run.goal).map_or("", |g| g.title.as_str());
+            self.frame.body.push_str("<details class='read'><summary>Run details</summary>");
+            let mut reading = digest.live.get(id).cloned().unwrap_or_else(|| Reading::run(run));
+            if run.live_state() != canvas_model::works::RunState::Running { reading.status = Reading::run(run).status; }
+            self.card(reading, why, &run.error, "", Some(("View worker", Action::ViewRun(id.into()))));
+            self.frame.body.push_str("</details>");
         }
         if heading && self.frame.screen == Screen::Loops && line.spans.iter().any(|s| range.contains(&s.x) && s.text == "MEASURES")
             && let Some(l) = self.page.and_then(|p| loops::selected(self.app, p))
         {
             chart(&mut self.frame.body, &l.numbers, l.limit);
         }
+    }
+
+    fn selected_detail(&mut self) {
+        let Some(page) = self.page else { return };
+        match self.frame.screen {
+            Screen::Goals => if let Some(goal) = crate::works::goals::selected(self.app, page) {
+                let body = crate::tasks::book(self.app).and_then(|b| b.todos.iter().find(|t| t.id == goal.id && !t.body.is_empty())).map_or(&goal.text, |t| &t.body);
+                let next = goal.done_when.iter().find(|l| l.state != canvas_model::works::DoneState::Proven).map_or("", |l| l.text.as_str());
+                self.card(Reading::goal(goal), body, &crate::works::goals::proven(goal), next, Some(("Goal record", Action::GoTasks(goal.id.clone()))));
+            },
+            Screen::Loops => if let Some(l) = loops::selected(self.app, page) {
+                let report = (!l.report.is_empty()).then(|| ("Latest report", Action::OpenReport(l.report.clone())));
+                let mut reading = Reading::recurring(l);
+                reading.status = l.state.word().into();
+                self.card(reading, &l.why, &l.last, &l.schedule, report);
+            },
+            Screen::Queue => if let Some(id) = self.app.works.selected.get(&Screen::Queue).and_then(|s| s.strip_prefix("step:"))
+                && let Some(t) = crate::tasks::book(self.app).and_then(|b| b.todos.iter().find(|t| t.id == id))
+            {
+                let state = page.held.iter().find(|h| h.ids.iter().any(|s| s == id)).map(|h| format!("On hold: {}", h.why))
+                    .or_else(|| page.waits.iter().find(|w| w.id == id).map(|w| w.why.clone())).unwrap_or_else(|| "Queued".into());
+                self.todo_card(t, &state);
+            },
+            _ => {}
+        }
+    }
+
+    fn todo_card(&mut self, t: &Todo, state: &str) {
+        let mut reading = Reading::todo(t);
+        if !state.is_empty() { reading.status = plain(state, "Waiting"); }
+        let done = t.log.iter().rev().find(|l| l.kind == LogKind::Note).map_or("", |l| l.text.strip_prefix("submitted: ").unwrap_or(&l.text));
+        self.card(reading, &t.body, done, t.try_it.as_deref().unwrap_or_default(), Some(("Task record and proof", Action::GoTasks(t.id.clone()))));
+    }
+
+    fn card(&mut self, reading: Reading, body: &str, done: &str, next: &str, evidence: Option<(&str, Action)>) {
+        let evidence = evidence.map(|(name, action)| format!("<a{}>{}</a>", self.link(&action), escape(name))).unwrap_or_else(|| "None recorded".into());
+        let limit = if self.frame.body.len() < 480_000 { 4000 } else { 240 };
+        let source = |text: &str| {
+            let mut s: String = text.chars().take(limit).collect();
+            if s.len() < text.len() { s.push_str("… (excerpt)"); }
+            canvas_model::reports::show_hidden(&s)
+        };
+        let (body, done) = (source(body), source(done));
+        let mut parts = [String::new(), String::new(), String::new(), String::new()];
+        let mut index = 0;
+        for line in body.lines() {
+            let heading = line.trim().trim_start_matches('#').trim().trim_end_matches(':').to_ascii_lowercase();
+            if let Some(i) = ["why", "what was done", "evidence", "next"].iter().position(|name| *name == heading) {
+                index = i;
+            } else {
+                parts[index].push_str(line);
+                parts[index].push('\n');
+            }
+        }
+        let prose = |text: &str, fallback: &str| {
+            if text.trim().is_empty() { return escape(fallback); }
+            let html = markdown(text);
+            if text.chars().count() <= 320 && text.lines().count() <= 5 { return html; }
+            format!("{}<details><summary>Read more</summary>{html}</details>", escape(&plain(text, "Long brief")))
+        };
+        let out = &mut self.frame.body;
+        let _ = write!(out, "<div class='record'><dl><dt>Summary</dt><dd>{}</dd><dt>Status</dt><dd>{}</dd><dt>Why</dt><dd>{}</dd><dt>What was done</dt><dd>{}</dd><dt>Evidence</dt><dd>{evidence}{}</dd><dt>Next</dt><dd>{}</dd></dl>",
+            escape(&clean(&reading.summary)), escape(&clean(&reading.status)), prose(&parts[0], "No reason recorded"), prose(if done.is_empty() { &parts[1] } else { &done }, "No result yet"), prose(&parts[2], ""), prose(&parts[3], &plain(next, "Not specified")));
+        let _ = write!(out, "<details><summary>Raw text</summary><pre>{}\n{}</pre>", escape(&body), escape(&done));
+        if !reading.warning.is_empty() { let _ = write!(out, "<small>Writing: {}</small>", escape(&reading.warning)); }
+        out.push_str("</details></div>");
     }
 
     fn tile(&mut self, rows: &Rows, p: &super::Place) {
@@ -305,8 +409,8 @@ impl Writer<'_> {
                     let _ = write!(self.frame.body, "<p>{} <a{href}>{}</a> · {}</p>", r.live_state().glyph(), escape(&clean(&r.title)), escape(&clean(&r.agent)));
                     found = true;
                 }
-                for request in page.requests.iter().filter(|r| here(&r.stage)) {
-                    let _ = write!(self.frame.body, "<p>{} {}</p>", request.state.glyph(), escape(&clean(&request.title)));
+                for request in page.requests.iter().filter(|r| here(&r.stage) && (self.app.works.show_history || !crate::works::reading::background(page, &r.id))) {
+                    let _ = write!(self.frame.body, "<p>{} {}</p>", request.state.glyph(), escape(&clean(&Reading::request(request).summary)));
                     found = true;
                 }
                 if !found { self.frame.body.push_str("<p>No individual runs or requests listed.</p>"); }

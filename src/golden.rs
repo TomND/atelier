@@ -447,7 +447,7 @@ fn steady(ui: &GuiDriver, dir: &Path, name: &str, masks: &[PxRect]) -> Result<Im
 /// of this document at the pane's actual size before comparing pixels.
 fn dashboard_capture(ui: &GuiDriver, dir: &Path, class: &str) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(30);
-    let eval = format!("String(!!document.querySelector('main.{class}') && document.scripts.length === 0 && document.readyState === 'complete')");
+    let eval = format!("String(!!document.querySelector('main.{class}') && document.body.innerText.includes('Done today:') && document.body.innerText.includes('ACTIVITY') && document.scripts.length === 0 && document.readyState === 'complete')");
     loop {
         let state = ui.request(json!({"cmd":"webview"}))?;
         if state["visible"] == true && state["report"].as_str().is_some_and(|id| id.starts_with("dashboard/"))
@@ -472,6 +472,22 @@ fn dashboard_capture(ui: &GuiDriver, dir: &Path, class: &str) -> Result<()> {
         anyhow::ensure!(Instant::now() < deadline, "the {class} dashboard did not load: {state}");
         std::thread::sleep(Duration::from_millis(150));
     }
+}
+
+fn factory_reference(ui: &GuiDriver, captures: &Path, goldens: &Path, view: &str) -> Result<()> {
+    let original = ui.request(json!({"cmd":"size"}))?;
+    ui.request(json!({"cmd":"dpi", "scale":1.25}))?;
+    settle(ui)?;
+    let size = ui.request(json!({"cmd":"size"}))?;
+    let cell = (size["cell_w"].as_f64().context("cell width")?, size["cell_h"].as_f64().context("cell height")?);
+    let masks = [mask_px(&status_figures(), cell)];
+    let name = format!("factory-{view}-reference");
+    let mut reference = steady(ui, captures, &name, &masks)?;
+    blank(&mut reference, &masks);
+    reference.write(&goldens.join(format!("{name}.look.png")))?;
+    ui.request(json!({"cmd":"dpi"}))?;
+    wait_tree(ui, "original grid", 10, |tree| tree["cell"][0] == original["cell_w"] && tree["cell"][1] == original["cell_h"])?;
+    Ok(())
 }
 
 fn tree(ui: &GuiDriver) -> Result<Value> {
@@ -800,30 +816,18 @@ fn demo_shots(shots: &mut Shots) -> Result<()> {
     click(&ui, "left", (x as f64 + 0.5, y as f64 + 0.5))?;
     wait_tree(&ui, "the demo boards", 10, |t| t["spaces"]["tasks"]["view"] == "agents")?;
     shots.shot(&ui, "tasks-board", &|_: &GuiDriver| vec![status_figures()]);
-    // The demo's factories (their clock stands).
+    // The demo's factories (their clock stands). Retain both reference grids
+    // for review; comparisons below still use the actual display DPI.
     ui.send(&crate::selftest::ctrl_digit(4))?;
     ui.wait("the calm factory page", Duration::from_secs(10), |t| t.contains("FACTORIES") && t.contains("WENT WRONG"))?;
     dashboard_capture(&ui, &shots.goldens, "brief")?;
     shots.shot(&ui, "factory-calm", &|_: &GuiDriver| vec![status_figures()]);
+    if cfg!(windows) { factory_reference(&ui, &shots.captures, &shots.goldens, "calm")?; }
     ui.send(b"v")?;
     ui.wait("its working view", Duration::from_secs(10), |t| t.contains("[ Working view ]"))?;
     dashboard_capture(&ui, &shots.goldens, "working")?;
     shots.shot(&ui, "factory-working", &|_: &GuiDriver| vec![status_figures()]);
-    // Keep a second WARP capture at the reference grid for visual review.
-    // The regular golden comparison above always uses the actual display DPI.
-    if cfg!(windows) {
-        let original = ui.request(json!({"cmd":"size"}))?;
-        ui.request(json!({"cmd":"dpi", "scale":1.25}))?;
-        settle(&ui)?;
-        let size = ui.request(json!({"cmd":"size"}))?;
-        let cell = (size["cell_w"].as_f64().context("cell width")?, size["cell_h"].as_f64().context("cell height")?);
-        let masks = [mask_px(&status_figures(), cell)];
-        let mut reference = steady(&ui, &shots.captures, "factory-working-reference", &masks)?;
-        blank(&mut reference, &masks);
-        reference.write(&shots.goldens.join("factory-working-reference.look.png"))?;
-        ui.request(json!({"cmd":"dpi"}))?;
-        wait_tree(&ui, "original grid", 10, |tree| tree["cell"][0] == original["cell_w"] && tree["cell"][1] == original["cell_h"])?;
-    }
+    if cfg!(windows) { factory_reference(&ui, &shots.captures, &shots.goldens, "working")?; }
     let root = sb.instance.home.join("notebook");
     std::fs::create_dir_all(&root)?;
     std::fs::write(root.join("Golden note.md"), "# Golden note\n\n- [[Plan]] for **today**, see WI-003\n- [ ] a task\n\n> A quote.\n")?;

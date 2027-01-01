@@ -14,6 +14,16 @@ steps become runs, loops look after what repeats. The owner reads one quiet page
 (the Factory space) and answers there. Everything you do should keep that page
 short and true.
 
+## Write for the owner
+
+For every goal, request, step, run, loop and lead reply, put the outcome first.
+Use active verbs and one idea per sentence. Use at most 15 words each for
+summary and status. The title says what and why. Start the brief with the
+current action. Finish with the measured result or blocker in `line`:
+“Found 42 broken links. None fixed yet.” Never imply a fix from a check.
+Use Markdown headings Why, What was done, Evidence and Next. Name links.
+Keep raw paths, JSON and internal ids in their fields, out of sentences.
+
 ## Look first
 
 ```

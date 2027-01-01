@@ -58,6 +58,8 @@ data! {
         pub round_label: String,
         pub layout: super::layout::Layout,
         pub chat: OverviewChat,
+        /// None on older services. The service computes calendar days.
+        pub reading: Option<super::reading::Digest>,
         /// The group's folder on the service's machine.
         pub folder: String,
         pub state: RunState,

@@ -1039,6 +1039,39 @@ fn chat_and_queued_requests_are_separate_explicit_sends() {
 }
 
 #[test]
+fn current_requests_have_a_goal_and_history_is_explicit() {
+    let mut page = demo::paint_app();
+    page.requests[0].goal = page.goals[0].id.clone();
+    page.requests[1].title = "Imported backlog".into();
+    page.reading = Some(canvas_model::works::reading::Digest { background: vec![page.requests[1].id.clone()], ..Default::default() });
+    let (mut app, sent) = shown(vec![page]);
+    app.works.working = true;
+    let current = preview_html(&app);
+    assert!(current.contains("Request and steps") && current.contains("Show all") && !current.contains("Imported backlog"));
+    run(&mut app, Action::ShowHistory(true));
+    assert!(preview_html(&app).contains("Imported backlog"));
+    assert!(ops(&sent).is_empty());
+}
+
+#[test]
+fn the_handover_is_shared_and_the_goal_has_safe_folded_source() {
+    let mut page = demo::paint_app();
+    page.reading = Some(canvas_model::works::reading::Digest { done: 4, ..Default::default() });
+    page.goals[0].text = "**Keep** drawings. <script>break()</script>".into();
+    let (mut app, sent) = shown(vec![page]);
+    for view in [preview_html(&app), text(&app, 152).join("\n")] {
+        for label in ["Now:", "Next:", "Blocked:", "Done today: 4", "Needs you:", "ACTIVITY"] {
+            assert!(view.contains(label), "{label}: {view}");
+        }
+    }
+    app.works.screen = Screen::Goals;
+    let html = preview_html(&app);
+    assert!(html.contains("<strong>Keep</strong>") && !html.contains("<script>"));
+    for label in ["Summary", "Status", "Why", "What was done", "Evidence", "Next", "<summary>Raw text</summary>"] { assert!(html.contains(label), "{label}"); }
+    assert!(sent.try_iter().all(|m| !matches!(m, ClientMsg::Launch { .. } | ClientMsg::Bus { .. })));
+}
+
+#[test]
 fn the_dashboard_escapes_data_and_keeps_work_out_of_the_brief() {
     let mut page = demo::paint_app();
     page.name = "Weekly <script> & digest".into();

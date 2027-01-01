@@ -1,6 +1,9 @@
 :root{color-scheme:dark;--bg:#0d1117;--panel:#161b22;--raised:#21262d;--line:#30363d;--muted:#9ba6b2;--white:#f0f6fc;--blue:#58a6ff;--amber:#ffb000;--mono:'Cascadia Mono',Consolas,monospace}
 *{box-sizing:border-box}
 .part{display:contents}
+.record{border-left:3px solid var(--blue);background:var(--panel);padding:10px 16px;margin:8px 0 16px;max-width:76ch;font-size:15px;line-height:1.55}
+.record dl{margin:0}.record dt{font-weight:600;color:var(--muted);font-size:13px}.record dd{margin:0 0 10px;color:var(--white)}.record dd:first-of-type{font-size:18px;font-weight:600}
+.record pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:22em;overflow:auto}.record p{margin:0 0 6px}.record summary,.read summary{color:var(--blue);font-size:14px}.read{padding:4px 8px 8px}.read details{padding-left:10px}
 .viewport{height:45vh;overflow:auto;contain:strict;background:var(--panel)}
 .viewport>a[href]{display:block;width:100%;padding:6px 10px;height:36px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-bottom:1px solid var(--line)}
 .viewport a:focus-visible{outline-offset:-3px}

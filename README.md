@@ -1394,6 +1394,17 @@ program that reads it runs.
 
 ## Factories
 
+**Reading the Factory.** On a managed factory, Overview shows **Now**, **Next**
+(queue candidates, not promises), **Blocked** with a reason, **Done today**
+(completed work on the service's calendar day) and **Needs you**. Activity
+previews three recent outcomes. **Show all** expands the recent feed; checks
+that found nothing share a line per loop and day, after findings and failures.
+In Working view, requests sit under their goals. **Show all** includes older
+and imported requests. In the GUI expand **Request and steps** for the brief,
+evidence and next action. **Raw text** shows source and writing warnings.
+Open the task record for the full text of an excerpt. `H` switches to the
+text version, which also shows the handover and activity.
+
 **Factory chat.** On an approved, managed factory's Overview, click **Chat**
 beside the input or press `C`. Opening it only reads. Send a message to discuss
 the current factory with its first declared agent, or select one with

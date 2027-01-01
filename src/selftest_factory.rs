@@ -159,6 +159,7 @@ fn run<U: Ui>(instance: &Instance, folder: &Path, canvas: &Path, words: &[String
     ui.send(b"\x1b[D")?;
     ui.send(b"\r")?;
     ui.wait("the factory", WORK, |t| t.contains("Todo bot") && t.contains("factory.yaml") && !t.contains("not a factory yet"))?;
+    ui.wait("the shift handover", WORK, |t| t.contains("Now:") && t.contains("Done today:"))?;
 
     ui.send(b"/")?;
     enter(&mut ui, "List the birthdays", "List the birthdays")?;

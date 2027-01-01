@@ -128,6 +128,16 @@ impl<'a> Core<'a> {
             _ => outcome,
         };
         let started = run.phase == Phase::Running;
+        // Question replies (including private chat) belong only in their own store.
+        if !run.whys.iter().any(|why| matches!(why, PlanWhy::Question(_))) {
+            let status = match &outcome {
+                Outcome::Good => report.map_or("Finished without a report", |r| &r.line),
+                Outcome::Stopped => "Stopped",
+                Outcome::Failed(reason) | Outcome::Crashed(reason) => reason,
+                _ => "Did not finish",
+            };
+            run.reading = crate::works::reading::Reading::new(&run.reading.summary, status);
+        }
         run.phase = Phase::Ended(outcome.clone());
         let run = run.clone();
         resources::give_back(&mut self.s.resources, id);

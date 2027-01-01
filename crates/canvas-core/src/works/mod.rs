@@ -42,6 +42,7 @@ mod outbox;
 mod overview;
 mod pages;
 mod queue;
+mod reading;
 #[cfg(test)]
 mod review;
 mod round;
@@ -131,6 +132,8 @@ pub struct State {
     /// The working view instead of the calm one (this window's, off when it opens).
     pub working: bool,
     custom_view: String,
+    show_activity: bool,
+    show_history: bool,
     chat_open: bool,
     chat_drafts: forms::Texts,
     /// The selected line of each screen (its id).
@@ -239,6 +242,8 @@ pub enum Action {
     ViewRun(String),
     ViewNode(String),
     GoTasks(String),
+    ShowActivity(bool),
+    ShowHistory(bool),
     /// A file in the notebook.
     OpenNote(String),
     /// A file or an address that shows a result: opened, never executed.
@@ -460,6 +465,8 @@ pub fn run(app: &mut App, action: Action) {
         Action::ViewNode(node) if app.doc.node(&node).is_some() => app.navigate(Space::Canvas, NavTarget::Node(node)),
         Action::ViewNode(_) => app.notify("Its box is no longer on this canvas.", false),
         Action::GoTasks(id) => app.navigate(Space::Tasks, NavTarget::Todo(id)),
+        Action::ShowActivity(all) => app.works.show_activity = all,
+        Action::ShowHistory(all) => app.works.show_history = all,
         Action::OpenNote(path) => app.navigate(Space::Notebook, NavTarget::Note(path)),
         Action::OpenProof(target) => app.open_link(&target),
         Action::OpenReport(id) => app.report_action(ReportAction::Open(id)),
@@ -811,6 +818,8 @@ pub fn open(app: &mut App, target: NavTarget) {
                 // and what was typed for it stays with it.
                 app.works.selected.clear();
                 app.works.custom_view.clear();
+                app.works.show_history = false;
+                app.works.show_activity = false;
                 app.works.sel_at.clear();
                 app.works.chosen.clear();
                 app.works.scroll.clear();

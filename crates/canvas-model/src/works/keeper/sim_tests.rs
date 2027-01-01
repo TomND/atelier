@@ -23,6 +23,22 @@ fn limit() -> Outcome {
 // ----- order, tries and time
 
 #[test]
+fn a_run_keeps_the_intent_and_replaces_progress_with_the_result() {
+    let mut s = sim().stage("build", 1).step("A");
+    s.item("A").title = "Repair links so readers can open guides".into();
+    s.item("A").text = "Checking destinations\n\nA long brief".into();
+    let run = s.start();
+    let start = &s.state.runs[&run.id].reading;
+    assert_eq!(start.status, "Checking destinations");
+    assert_eq!(start.summary, "Repair links so readers can open guides");
+    s.end(&run.id, Outcome::Good, Some(Report { line: "Repaired three links".into(), ..good() }));
+    s.tick();
+    assert_eq!(s.state.runs[&run.id].reading.status, "Repaired three links");
+    let old: RunRec = serde_json::from_str("{}").unwrap();
+    assert!(serde_json::to_value(old).unwrap().get("reading").is_none());
+}
+
+#[test]
 fn a_start_is_an_intent_first() {
     let mut s = sim().stage("build", 1).step("A");
     let actions = s.tick();

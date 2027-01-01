@@ -2,6 +2,7 @@
 //! it. A goal is judged by its proofs, never by a count of todos.
 
 use canvas_model::works::{DoneState, FactoryPage, GoalView, LoopState, calm};
+use canvas_model::works::reading::Reading;
 
 use super::overview::{NORMAL, run_line, show};
 use super::rows::{Button, Item, Rows, Tone, columns};
@@ -37,7 +38,7 @@ pub(crate) fn selected<'a>(app: &App, page: &'a FactoryPage) -> Option<&'a GoalV
         return None;
     }
     let id = super::chosen(app, page, Screen::Goals);
-    page.goals.iter().find(|g| Some(&g.id) == id.as_ref()).or_else(|| page.goals.first())
+    page.goals.iter().find(|g| Some(&g.id) == id.as_ref()).or_else(|| page.goals.iter().find(|g| app.works.show_history || !super::reading::background(page, &g.id)))
 }
 
 pub fn head(_app: &App, _page: &FactoryPage, width: u16) -> Rows {
@@ -62,22 +63,27 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let left_w = if two { width * 2 / 5 } else { width };
     let mut left = Rows::new(left_w);
     left.heading("YOUR GOALS", Some(open(page) as u32), None);
+    let selected = selected(app, page);
+    let mut shown = 0;
     for (i, goal) in page.goals.iter().enumerate() {
+        if !app.works.show_history && (shown >= 12 || super::reading::background(page, &goal.id)) && selected.is_none_or(|s| s.id != goal.id) { continue; }
+        shown += 1;
         left.item(Item {
             id: goal.id.clone(),
             tone: if goal.rests { Tone::Dim } else { Tone::Plain },
             glyph: ["1", "2", "3", "4", "5", "6", "7", "8", "9"].get(i).copied().unwrap_or("·"),
-            text: goal.title.clone(),
+            text: Reading::goal(goal).summary,
             detail: state(goal),
             open: Some(show(Screen::Goals, &goal.id)),
             ..Item::default()
         });
     }
+    super::reading::history_link(&mut left, app, page.goals.len() - shown);
     if page.goals_limit > 0 {
         left.text(&format!("At most {} at one time.", page.goals_limit), fg(MUTED));
     }
     let mut right = Rows::new(if two { width - left_w - 2 } else { width });
-    if let Some(goal) = selected(app, page) {
+    if let Some(goal) = selected {
         detail(app, page, goal, &mut right);
     }
     if two {
@@ -89,8 +95,10 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
 }
 
 fn detail(app: &App, page: &FactoryPage, goal: &GoalView, rows: &mut Rows) {
-    rows.whole(&goal.title, bold(TEXT));
-    if !goal.text.is_empty() {
+    if page.reading.is_some() {
+        super::reading::detail(rows, &Reading::goal(goal), &goal.text, &proven(goal), "Check the remaining conditions", Some(("Goal record", Action::GoTasks(goal.id.clone()))));
+    } else {
+        rows.whole(&goal.title, bold(TEXT));
         rows.quote(&goal.text, fg(GRAY));
     }
     rows.gap();
@@ -114,9 +122,14 @@ fn detail(app: &App, page: &FactoryPage, goal: &GoalView, rows: &mut Rows) {
     let requests = goal.open + goal.in_work + goal.ready;
     rows.heading("REQUESTS", Some(requests), None);
     rows.links(&if requests == 0 { "none".into() } else { some(&[(goal.in_work, "◐", "in work"), (goal.ready, "▷", "ready"), (goal.open, "○", "not started")]) }, tasks());
-    for request in page.requests.iter().filter(|r| !r.goal.is_empty() && r.goal == goal.id) {
+    let list: Vec<_> = page.requests.iter().filter(|r| !r.goal.is_empty() && r.goal == goal.id).collect();
+    let mut shown = 0;
+    for request in &list {
+        if !app.works.show_history && (shown >= 6 || super::reading::background(page, &request.id)) { continue; }
         rows.item(super::overview::request_line(request, super::data::now(app)));
+        shown += 1;
     }
+    if shown < list.len() { super::reading::history_link(rows, app, list.len() - shown); }
     if goal.steps > 0 {
         rows.heading("STEPS OF THE AGENTS", Some(goal.steps), None);
         let counts = some(&[(goal.steps_in_work, "◐", "in work"), (goal.steps_blocked, "⚑", "blocked")]);

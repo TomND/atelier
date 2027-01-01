@@ -13,7 +13,21 @@ pub const NOW: u64 = 1_798_000_000_000;
 /// The canvas of the demo: "Paint app" on a normal morning, "Todo bot" just
 /// made, "Weekly digest" run by a program of its own.
 pub fn page() -> WorksPage {
-    of(vec![paint_app(), todo_bot(), digest()])
+    of(vec![handover(), todo_bot(), digest()])
+}
+
+/// A managed page, with the same subject and results as the older example.
+pub fn handover() -> FactoryPage {
+    let mut page = paint_app();
+    for request in &mut page.requests { request.goal = page.goals[0].id.clone(); }
+    let mut digest = reading::Digest {
+        done: 3, next: vec!["Zoom with the wheel".into(), "Measure startup time".into()],
+        blocked: vec!["SVG export needs your format choice".into()], blocked_total: 1, ..Default::default()
+    };
+    for result in &page.handled { digest.event(result.at_ms, result.text.clone(), false, String::new()); }
+    digest.event(ago(5 * HOUR), "Link audit: 2 checks found nothing new".into(), true, String::new());
+    page.reading = Some(digest);
+    page
 }
 
 /// A page with these factories.
