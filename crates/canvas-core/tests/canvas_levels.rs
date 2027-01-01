@@ -271,6 +271,52 @@ fn without_knowledge_nothing_is_calm() {
 }
 
 #[test]
+fn worker_review_loop_and_session_have_independent_live_targets_at_every_level() {
+    use canvas_core::dialogs::{Action, Modal};
+    for gpu in [false, true] {
+        for level in LEVELS {
+            let mut canvas = doc();
+            canvas.groups.truncate(1);
+            (canvas.groups[0].w, canvas.groups[0].h) = (360, 100);
+            canvas.nodes.truncate(1);
+            let mut page = factory(4);
+            for (run, stage) in page.runs.iter_mut().zip(["Write", "Review", "Loop", "Chat"]) {
+                run.stage = stage.into();
+                run.agent = "helper".into();
+            }
+            page.runs[0].todo = "P-12".into();
+            page.runs[3].node = "p".into();
+            let (mut app, sent) = open(canvas, gpu, Some(page));
+            at(&mut app, level);
+            let before = serde_json::to_string(&app.doc).unwrap();
+            says(&mut app, gpu, &["▶ Running", "P-12", "Write", "Review", "Loop", "Chat", "helper", "Run 0", "Run 3"]);
+            let rows = model(&mut app).live_runs;
+            assert_eq!(rows.len(), 4);
+            for (i, row) in rows.iter().enumerate() {
+                let action = app.layout.hits.iter().find(|(r, _)| *r == row.rect).unwrap();
+                let canvas_core::dialogs::Hit::Toolbar(action) = &action.1 else { panic!() };
+                if i == 3 {
+                    assert_eq!(action, &Action::Open("p".into()));
+                } else {
+                    assert_eq!(action, &Action::FactoryLog { factory: "f".into(), run: format!("r{i}") });
+                }
+            }
+            app.run(rows[1].action.clone());
+            assert!(matches!(app.modals.last(), Some(Modal::Viewer(v)) if v.path.contains("r1")));
+            app.modals.clear();
+            let page = &mut app.works.page.as_mut().unwrap().factories[0];
+            page.runs.remove(1);
+            page.runs_total -= 1;
+            assert_eq!(model(&mut app).live_runs.len(), 3);
+            app.works.page.as_mut().unwrap().factories[0].fresh = Fresh::Unknown;
+            assert!(model(&mut app).live_runs.is_empty());
+            assert_eq!(before, serde_json::to_string(&app.doc).unwrap());
+            assert!(sent.try_recv().is_err());
+        }
+    }
+}
+
+#[test]
 fn near_has_no_cards() {
     for gpu in [false, true] {
         for level in LEVELS {

@@ -62,14 +62,18 @@ pub enum ViewerKey {
 
 fn printable(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
+    let mut column = 0;
     for c in line.chars() {
         match c {
             '\t' => {
-                let pad = TAB - out.chars().count() % TAB;
+                let pad = TAB - column % TAB;
                 out.extend(std::iter::repeat_n(' ', pad));
+                column += pad;
             }
-            c if c.is_control() => out.push('·'),
-            c => out.push(c),
+            c => {
+                out.push(if c.is_control() { '·' } else { c });
+                column += 1;
+            }
         }
     }
     out
@@ -247,6 +251,7 @@ mod tests {
 
     #[test]
     fn text_is_made_printable_and_scrolls_within_bounds() {
+        assert_eq!(printable(&"é\t".repeat(32_768)), "é   ".repeat(32_768));
         let mut viewer = Viewer::new(r"C:\x\log.txt".into(), false, Some(40), None);
         let text: String = (1..=100).map(|n| format!("line {n}\tend\x1b\n")).collect();
         viewer.set_text(&text, true);

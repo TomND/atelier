@@ -150,7 +150,7 @@ impl App {
         }
         let name = self.doc.group(id).map(|g| g.name.clone()).unwrap_or_default();
         let boards = crate::tasks::group_counts(self, id).is_some();
-        (
+        let mut menu = (
             name,
             vec![
                 item("Show running terminals", "Enter", Action::OpenGroup(id.to_owned()), true),
@@ -172,7 +172,11 @@ impl App {
                 item("Change color", "", Action::CycleGroupColor(id.to_owned()), true),
                 item("Delete group (keep sessions)", "Del", Action::DeleteGroup(id.to_owned()), true),
             ],
-        )
+        );
+        if let Some(page) = self.factory_of(id) {
+            menu.1.insert(1, item("Live runs", "", Action::FactoryRuns { factory: page.id.clone(), offset: 0 }, true));
+        }
+        menu
     }
 
     fn group_slot(&self, id: &str) -> Option<(i32, i32)> {
@@ -744,6 +748,8 @@ impl App {
                 self.view_node(&id);
             }
             Action::Start(id) => self.start_node(&id),
+            Action::FactoryLog { factory, run } => self.factory_output(factory, Some(run), 0),
+            Action::FactoryRuns { factory, offset } => self.factory_output(factory, None, offset),
             Action::Inspect(id) => self.inspect(&id),
             Action::ResumeChild(id) => self.resume_child(&id),
             Action::OpenGroup(id) => self.open_group(&id),

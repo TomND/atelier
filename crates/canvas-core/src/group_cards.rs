@@ -21,6 +21,9 @@ use crate::status::Status;
 use crate::view::{RenderMode, WRect};
 use crate::works::data::{Condition, condition};
 
+mod live;
+pub use live::LiveRow;
+
 /// A page that came longer ago than this, with no service since, is not the
 /// state of now.
 pub const OLD_AFTER_MS: u64 = 15 * 60_000;
@@ -742,6 +745,10 @@ fn with_more(mut row: CardRow, more: usize, cols: usize) -> CardRow {
 /// loops, sessions, the shelf. Each part gets one row first; what is left
 /// goes to the goals, then to the sessions.
 pub fn frame_rows(facts: &Facts, cols: u16, rows: u16) -> Vec<CardRow> {
+    frame_with_runs(facts, cols, rows, false)
+}
+
+fn frame_with_runs(facts: &Facts, cols: u16, rows: u16, separate: bool) -> Vec<CardRow> {
     if cols == 0 || rows == 0 {
         return Vec::new();
     }
@@ -750,7 +757,12 @@ pub fn frame_rows(facts: &Facts, cols: u16, rows: u16) -> Vec<CardRow> {
     let fresh = news == News::Fresh;
     let head: Vec<CardRow> = facts.head_row(&news, cols).into_iter().collect();
     let lanes = if fresh { facts.lanes() } else { Vec::new() };
-    let mut goals: Vec<CardRow> = lanes.iter().take(budget).map(|l| facts.lane_row(l, wide)).collect();
+    let mut goals: Vec<CardRow> = lanes.iter().take(budget).map(|l| {
+        if !separate { return facts.lane_row(l, wide); }
+        let action = facts.open(l.goal.map_or(PageTarget::None, |id| PageTarget::Goal { id: id.into() }));
+        let parts = fit(vec![(l.title.clone(), bold(TEXT)), (format!("  ▶ {}", count(l.count, "run")), fg(ACCENT))], wide);
+        CardRow { parts, action }
+    }).collect();
     let mut goals_all = lanes.len();
     if fresh && goals.is_empty() && facts.page.is_some_and(|p| !p.goals.is_empty()) {
         let n = facts.page.map_or(0, |p| p.goals.len());
@@ -1010,11 +1022,17 @@ impl App {
             // (Two rows high there is no inside: one row stands on the bottom edge.)
             let (cols, rows) = ((w - 2 * pad(w)).max(0) as u16, (h - 2).max(1) as u16);
             let scale = self.scale_f();
+            // Reserve space for individual targets without losing the attention
+            // row, stage, goal, loop or shelf summaries in a small group.
+            let keep = if rows <= 5 { 1 } else if kind == CardKind::Tile { 4 } else { 5 };
+            let live = facts.pages().filter(|p| facts.news_of(p) == News::Fresh).map(|p| p.runs.len().max(p.runs_total as usize)).sum::<usize>();
+            let reserve = live.min(rows.saturating_sub(keep) as usize) as u16;
+            let budget = rows - reserve;
             let rows = match kind {
                 CardKind::Outline => Vec::new(),
                 _ if gpu && !row_fits(rect.w * scale, rect.h * scale) => Vec::new(),
-                CardKind::Tile => tile_rows(&facts, cols, rows),
-                CardKind::Frame => frame_rows(&facts, cols, rows),
+                CardKind::Tile => tile_rows(&facts, cols, budget),
+                CardKind::Frame => frame_with_runs(&facts, cols, budget, reserve > 0),
                 CardKind::Resting => resting_rows(&facts, cols, rows),
             };
             let mut card = GroupCard { group: group.id.clone(), kind, rect: if dragged.contains(&group.id) { rect.offset(offset) } else { rect }, rows, badge: Vec::new() };

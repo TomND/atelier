@@ -282,6 +282,14 @@ pub fn paint(p: &mut Painter, grid: &Grid, model: &CanvasModel, clock_ms: u64, c
         }
     }
 
+    for row in &model.live_runs {
+        let x = row.rect.x as f32 * grid.cell_w;
+        let y = row.rect.y as f32 * grid.cell_h;
+        let w = row.rect.width as f32 * grid.cell_w;
+        let color = if row.attention { paint::ATTENTION } else { paint::TEXT };
+        p.under(scene::CANVAS_TOP, Quad::rounded(x, y, w, grid.cell_h, 3.0 * cx.dpi, theme::color(paint::PANEL, 1.0), [0.0; 4], 0.0, clip));
+        p.text(scene::CANVAS_TOP, Spec::mono(&row.text, grid.font_px).bold(true), x, y, rgb(color), clip);
+    }
     if let Some((x0, y0, x1, y1)) = model.rubber {
         let (x0, y0, x1, y1) = (x0 * grid.cell_w, y0 * grid.cell_h, x1 * grid.cell_w, y1 * grid.cell_h);
         let select = rgb(paint::SELECT);
@@ -969,6 +977,7 @@ pub(crate) fn empty_model(scale: f32) -> CanvasModel {
         grid: true,
         groups: Vec::new(),
         cards: Vec::new(),
+        live_runs: Vec::new(),
         edges: Vec::new(),
         boxes: Vec::new(),
         loops: Vec::new(),
