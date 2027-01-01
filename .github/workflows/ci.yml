@@ -21,26 +21,6 @@ env:
   ZIG_SHA256_MACOS: "b607e9b9234790a008116ae5bdb71c6243b84b9fb42a53a9e70fde41c06c536a"
 
 jobs:
-  arm-frame-proof:
-    if: github.ref == 'refs/heads/factory-oc-audit' && contains(github.event.head_commit.message, '[arm-frame]')
-    runs-on: ubuntu-24.04-arm
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-      - name: Linux dependencies
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends pkg-config libssl-dev libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev libfontconfig1-dev
-      - name: Thirty separate runs of the exact canvas timing test
-        shell: bash
-        run: |
-          set -euo pipefail
-          uname -m
-          for i in {1..30}; do
-            echo "ARM frame proof $i/30"
-            bash tools/named-test.sh -p canvas-core --test canvas_levels five_thousand_runs_keep_the_frame_time -- --exact --nocapture
-          done
-
   audit-proof:
     if: github.ref == 'refs/heads/factory-oc-audit' && contains(github.event.head_commit.message, '[faults]') && contains(github.event.head_commit.message, '[update]') && contains(github.event.head_commit.message, '[upgrade]')
     permissions:
