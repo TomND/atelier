@@ -189,6 +189,9 @@ data! {
         pub long_told_ms: Option<u64>,
         /// The one new plan after its tries was made.
         pub replanned: bool,
+        /// Last three errors for diagnosis, independent of the storm time window.
+        pub errors: Vec<String>,
+        pub diagnosis: String,
         /// The text (its hash) that the Planner planned.
         pub planned: Option<String>,
         /// Requests: it had steps, so without open ones it is finished.

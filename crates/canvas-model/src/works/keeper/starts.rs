@@ -890,7 +890,13 @@ impl Core<'_> {
                 PullIs::Merged(_) if item.needs.iter().any(|(id, is)| *is != NeedState::Done && !rec.waived.contains(id) && !passes.contains(&(item.id.clone(), id.clone()))) => continue,
                 PullIs::Merged(to) => {
                     let to = if to.is_empty() { &rec.thing.target } else { to };
-                    if matches!(&rec.hint.action, Some(StandingAction::MergeAfter { target, .. }) if target == to) {
+                    // Older engines tracked the branch but did not declare a merge action.
+                    let matched = match &rec.hint.action {
+                        Some(StandingAction::MergeAfter { target, .. }) => target == to,
+                        None | Some(StandingAction::Unknown) => rec.thing.target.is_empty() || rec.thing.target == *to,
+                        _ => false,
+                    };
+                    if matched {
                         self.merged_by_hand(item, &rec, format!("Merged by hand: {what} is in {to}."));
                         continue;
                     }

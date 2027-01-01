@@ -3134,6 +3134,16 @@ fn at_the_forge(s: &mut Sim, id: &str, is: PullIs) {
 }
 
 #[test]
+fn an_unnamed_merge_into_the_tracked_branch_is_already_done() {
+    let mut s = asked_merge();
+    let before = questions(&s);
+    at_the_forge(&mut s, "A", PullIs::Merged("main".into()));
+    s.wait(HOUR);
+    assert_eq!((s.has("A"), questions(&s), s.state.runs.len(), s.asks().len()), (false, before, 0, 0));
+    assert_eq!(s.effects_with("done:A").len(), 1);
+}
+
+#[test]
 fn a_merge_by_hand_ends_the_step_without_a_question() {
     for with_yes in [false, true] {
         let mut s = covered_merge();

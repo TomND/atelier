@@ -16,7 +16,7 @@ use canvas_model::works::keeper::planner::{PlanWhy, looks_again_ms};
 use canvas_model::works::keeper::queue::{Until, Waits, order};
 use canvas_model::works::keeper::resources::{Free, free};
 use canvas_model::works::keeper::rounds::shown;
-use canvas_model::works::keeper::spec::{EngineFile, GuardSpec, Watch};
+use canvas_model::works::keeper::spec::{AlertKind, EngineFile, GuardSpec, Watch};
 use canvas_model::works::keeper::state::{Engine, Facts, KeeperState, Outcome, Phase, Role, RunRec, Stop};
 use canvas_model::works::keeper::trust::{parts, readable};
 use canvas_model::works::keeper::when::{local_minute, slot};
@@ -383,6 +383,8 @@ fn wrong(view: &View, loops: &[LoopView]) -> Vec<WrongView> {
     }
     // A loop has its own line.
     for (fold, alert) in view.keeper.iter().flat_map(|state| &state.alerts).filter(|(fold, alert)| alert.on && !fold.starts_with("loop:")) {
+        // The live guard reading and the waiting row already explain these.
+        if matches!(alert.kind, AlertKind::Guard | AlertKind::LongWait) { continue; }
         let mut text = alert.text.clone();
         if let Some(first) = text.get(..1).map(str::to_uppercase) {
             text.replace_range(..1, &first);
@@ -1203,6 +1205,17 @@ mod tests {
         let yaml = "name: Paint app\nstatus: out/status.json\ncontrols:\n  - { id: pause, name: Pause, file: out/PAUSE, does: create }\n";
         let file = file::parse(yaml).file.unwrap();
         View { state: RunState::Running, summary: "It works.".into(), keeper: None, facts: None, watched: Some(Arc::new(WatchedStatus { at_ms: NOW, ..WatchedStatus::default() })), file: Some(Arc::new(file)), ..view(KeeperState::default(), Facts::default()) }
+    }
+
+    #[test]
+    fn resource_waits_are_not_failures() {
+        let mut state = KeeperState::default();
+        for (id, kind) in [("guard:room", AlertKind::Guard), ("long:A", AlertKind::LongWait), ("login:tool", AlertKind::Login)] {
+            state.alerts.insert(id.into(), AlertRec { kind, on: true, text: id.into(), ..Default::default() });
+        }
+        let input = plain(&view(state, Facts::default()));
+        assert_eq!(input.wrong.iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["alert:login:tool"]);
+        assert!(input.asks.is_empty());
     }
 
     #[test]

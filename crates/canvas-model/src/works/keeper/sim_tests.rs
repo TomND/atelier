@@ -72,6 +72,9 @@ fn three_tries_a_new_plan_then_an_ask() {
         s.play(failed());
     }
     assert_eq!(s.asks(), ["A failed 3 times, also after a new plan"]);
+    let ask = &s.facts.asks.list.last().unwrap().new;
+    assert!(ask.reason.contains("1. ") && ask.reason.contains("2. ") && ask.reason.contains("3. "), "{}", ask.reason);
+    assert_eq!(ask.choices, ["Put aside", "Try again", "Cancel it"]);
     assert_eq!(s.tick(), []);
     assert_eq!(s.waits("A"), "it waits for your answer");
     s.answer(Some(0), "");

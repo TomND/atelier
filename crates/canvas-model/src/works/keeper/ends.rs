@@ -384,6 +384,9 @@ impl<'a> Core<'a> {
         rec.tries = rec.tries.saturating_add(1).min(limit);
         (rec.partial, rec.partial_all) = (0, 0);
         self.s.failures.push(Failure { active_ms: self.now, item: item.to_owned(), text: why.words() });
+        if rec.tries == 1 { rec.errors.clear(); }
+        rec.errors.push(super::cut(&why.words(), 120));
+        if rec.errors.len() > 3 { rec.errors.remove(0); }
         rec.last = Some(why);
         if rec.tries < limit {
             return;
@@ -394,7 +397,14 @@ impl<'a> Core<'a> {
             planner::add(&mut self.s.planner, PlanWhy::Again(item.to_owned()));
             return;
         }
-        let (tries, replanned, last) = (rec.tries, rec.replanned, rec.last.as_ref().map(Again::words).unwrap_or_default());
+        let (tries, replanned) = (rec.tries, rec.replanned);
+        let summary = if !planner { "No planner is configured to diagnose this step.".to_owned() }
+            else if rec.diagnosis.is_empty() { "The new plan did not fix the failure.".to_owned() }
+            else { format!("The new plan failed. Planner: {}", rec.diagnosis) };
+        let mut last = summary;
+        for (index, error) in rec.errors.iter().enumerate() {
+            last.push_str(&format!("\n{}. {error}", index + 1));
+        }
         let title = self.item(item).map(|i| super::cut(&i.title, 80)).unwrap_or_default();
         let new = NewAsk { kind: AskKind::Decide, title: format!("{title} failed {tries} times{}", if replanned { ", also after a new plan" } else { "" }), reason: last, choices: vec!["Put aside".into(), "Try again".into(), "Cancel it".into()], recommended: Some(1), no_answer: "It waits.".into(), undo: true, todo: item.to_owned(), ..NewAsk::default() };
         self.ask_item(AskWhy::Failed, item, new);
@@ -997,7 +1007,11 @@ impl<'a> Core<'a> {
                 continue;
             }
             match why {
-                PlanWhy::Again(_) | PlanWhy::Blocked(_) | PlanWhy::BadNeed(_) => rec.planning = false,
+                PlanWhy::Again(_) => {
+                    rec.planning = false;
+                    rec.diagnosis = super::cut(&report.line, 150);
+                }
+                PlanWhy::Blocked(_) | PlanWhy::BadNeed(_) => rec.planning = false,
                 PlanWhy::Request(_) => {
                     let quiet = mine || item.open_steps > 0 || rec.finished.is_some() || item.in_review;
                     // The book knows it too, when the state was lost.
