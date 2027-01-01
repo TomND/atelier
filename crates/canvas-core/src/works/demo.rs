@@ -21,7 +21,7 @@ pub fn handover() -> FactoryPage {
     let mut page = paint_app();
     for request in &mut page.requests { request.goal = page.goals[0].id.clone(); }
     let mut digest = reading::Digest {
-        done: 3, next: vec!["Zoom with the wheel".into(), "Measure startup time".into()],
+        done: 1, next: vec!["Zoom with the wheel".into(), "Measure startup time".into()],
         blocked: vec!["SVG export needs your format choice".into()], blocked_total: 1, ..Default::default()
     };
     for result in &page.handled { digest.event(result.at_ms, result.text.clone(), false, String::new()); }

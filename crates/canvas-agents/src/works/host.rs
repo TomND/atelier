@@ -988,7 +988,7 @@ fn same_state(a: &KeeperState, b: &KeeperState) -> bool {
 fn same_run(a: &RunRec, b: &RunRec) -> bool {
     equal!(
         RunRec, a, b,
-        [phase item loop_id role stage agent program model effort folder limit_ms uses care goal finding started_ms started_active asked_active asked_again standing yes spends on kill kill_active resume again whys due seen unknown_since unknown waits_for same],
+        [reading phase item loop_id role stage agent program model effort folder limit_ms uses care goal finding started_ms started_active asked_active asked_again standing yes spends on kill kill_active resume again whys due seen unknown_since unknown waits_for same],
         not [beat beat_active_ms cpu_from same_since]
     )
 }
@@ -1568,6 +1568,9 @@ mod tests {
         };
         assert!(same_state(&state(1, 1, "build"), &state(2, 2, "build")));
         assert!(!same_state(&state(1, 1, "build"), &state(1, 1, "check")));
+        let mut updated = state(1, 1, "build");
+        updated.runs.get_mut("r1").unwrap().reading.status = "Checking the published guide".into();
+        assert!(!same_state(&state(1, 1, "build"), &updated));
     }
 
     #[test]

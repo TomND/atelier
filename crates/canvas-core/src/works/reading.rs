@@ -13,7 +13,8 @@ pub(super) fn handover(page: &FactoryPage, rows: &mut Rows) {
     let count = if page.runs_total as usize > page.runs.len() { format!("at least {n}") } else { n.to_string() };
     let noun = if n == 1 { "agent" } else { "agents" };
     let more = if n > 3 { format!(" and {} more", n - 3) } else { String::new() };
-    rows.text(&format!("Now: {count} {noun}  {names}{more}"), bold(TEXT));
+    let topics = if names.is_empty() { String::new() } else { format!(" · {names}{more}") };
+    rows.text(&format!("Now: {count} {noun}{topics}"), bold(TEXT));
     let known = |s: String| if page.todos_unknown { "unknown".to_owned() } else { s };
     let next = if feed.next.is_empty() { "nothing ready".into() } else { feed.next.iter().map(|s| truncate(s, 48)).collect::<Vec<_>>().join(", ") };
     rows.text(&format!("Next: {}", known(next)), fg(GRAY));

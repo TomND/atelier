@@ -1,0 +1,40 @@
+ ◆ Atelier   ◫  ✎  ☑  ◈    + New   ⇩ Import   ⟳ VS Code   ◎ Agents   ▢ Single   ?   ⏻ Quit                0 sessions
+    FACTORIES                    │▌Goals                                                                   [+ New goal]
+▌▤ ▎▶ Paint app               ◆1 │
+    ○ Todo bot                   │ YOUR GOALS 2                      │ Summary: Paint app 2.0
+ ◷  ▶ Weekly digest              │▎1 Paint app 2.0                   │ Status: Steps active: 2 · Blocked: 1 · Requests
+    + Add a factory              │▎  2 of 5 proven · 5 requests      │ ready: 1
+ ⧉                               │ 2 Faster start                    │ Why: A person can draw, save and share without
+    THIS FACTORY                 │   0 of 1 proven · 1 request       │ help.
+ ⌁  Overview                     │ 3 Help pages                      │ What was done: 2 of 5 proven
+    Feedback round            ▷3 │   rests                           │ Evidence:                            Goal record
+ ✦  Needs you                 ◆1 │ At most 7 at one time.            │ Next: Check the remaining conditions
+   ▎Goals                        │                                   │
+ ◈  Queue              4 on hold │                                   │ DONE WHEN, WITH PROOF
+    Loops                     ✗1 │                                   │ ✓ A drawing survives a restart    a test, 1d ago
+ ⇄  Rules & skills               │                                   │ ✓ Undo works everywhere           a test, 2d ago
+    Outbox                       │                                   │ ◐ Export opens in two other programs  one of two
+ ≡  Health                       │                                   │ ○ A new user finds the brush size   no proof yet
+                                 │                                   │ ○ The help page is written          no proof yet
+ ✉  MADE FROM                    │                                   │
+     factory.yaml                │                                   │ REQUESTS 5
+                                 │                                   │ ◐ 3 in work · ▷ 1 ready · ○ 1 not started
+                                 │                                   │ open in Tasks
+                                 │                                   │ ▷ Undo works after a save  ready to try · 4 of 4
+                                 │                                   │ ◐ The dark theme hides the grid
+                                 │                                   │   in Build · 1 of 4
+                                 │                                   │ STEPS OF THE AGENTS 41
+                                 │                                   │ ◐ 2 in work · ⚑ 1 blocked
+                                 │                                   │
+                                 │                                   │ LIVE NOW 2
+                                 │                                   │ ▶ The dark theme hides the grid       Build · 9m
+                                 │                                   │ ▶ The color picker closes too early  Check · 12m
+                                 │                                   │
+                                 │                                   │ LOOPS 1
+                                 │                                   │ ✗ Nightly check                           missed
+                                 │
+                                 │
+                                 │
+                                 │──────────────────────────────────────────────────────────────────────────────────────
+                                 │ / Tell the factory: a task, a question or a rule                 Do it now ▾  [Send]
+ N next that needs you · 1-4 answer · / tell the factory · V view · Alt+, back · Alt+. forward · ? help

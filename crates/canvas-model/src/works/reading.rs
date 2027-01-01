@@ -70,7 +70,7 @@ impl Reading {
     }
 
     pub fn goal(goal: &GoalView) -> Self {
-        let status = format!("{} steps in work, {} blocked, {} requests ready", goal.steps_in_work, goal.steps_blocked, goal.ready);
+        let status = format!("Steps active: {} · Blocked: {} · Requests ready: {}", goal.steps_in_work, goal.steps_blocked, goal.ready);
         Self::new(&goal.title, &status)
     }
 
