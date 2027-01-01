@@ -45,6 +45,8 @@ data! {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Started {
     pub id: String,
+    /// The old round can leave history during this same operation.
+    pub ended: Option<String>,
     /// Todo ids: no notes of an open round any more, but requests.
     pub moved: Vec<String>,
 }
@@ -59,20 +61,25 @@ impl Rounds {
         if !is_person(by) {
             return Err("only a person starts a round".into());
         }
-        self.next += 1;
-        let id = format!("round{}", self.next);
+        let next = self.next.checked_add(1).ok_or("no round ids left: check the rounds store")?;
+        let id = format!("round{next}");
+        if self.list.iter().any(|round| round.id == id) { return Err("round id already in use: check the rounds store".into()); }
+        self.next = next;
         self.list.push(Round { id: id.clone(), title: cut(title, 120), build: cut(build, 120), started_ms: now_ms, ..Round::default() });
         let mut moved = Vec::new();
+        let mut ended = None;
         while self.list.iter().filter(|r| r.ended_ms.is_none()).count() > MAX_OPEN {
             if let Some(oldest) = self.list.iter_mut().find(|r| r.ended_ms.is_none()) {
                 oldest.ended_ms = Some(now_ms);
+                ended = Some(oldest.id.clone());
                 moved.extend(oldest.notes.iter().map(|n| n.todo.clone()));
             }
         }
         while self.list.len() > MAX_ROUNDS {
-            self.list.remove(0);
+            let Some(old) = self.list.iter().position(|r| r.ended_ms.is_some()) else { break };
+            self.list.remove(old);
         }
-        Ok(Started { id, moved })
+        Ok(Started { id, moved, ended })
     }
 
     /// Adds a note whose request `todo` exists already.
@@ -84,11 +91,11 @@ impl Rounds {
             return Err("a note needs its request".into());
         }
         let round = self.open(round)?;
-        if round.notes.len() >= MAX_NOTES {
-            return Err(format!("a round has at most {MAX_NOTES} notes"));
-        }
         if let Some(old) = round.notes.iter().find(|n| n.todo == todo) {
             return Ok(old.id.clone());
+        }
+        if round.notes.len() >= MAX_NOTES {
+            return Err(format!("a round has at most {MAX_NOTES} notes"));
         }
         let id = format!("n{}", round.notes.len() + 1);
         let build = if build.is_empty() { round.build.clone() } else { cut(build, 120) };
@@ -139,6 +146,23 @@ mod tests {
 
     fn you() -> Actor {
         Actor::human()
+    }
+
+    #[test]
+    fn history_pruning_preserves_an_open_round_and_a_full_round_recognizes_a_retry() {
+        let mut rounds = Rounds::default();
+        let first = rounds.start("First", "", &you(), 1).unwrap().id;
+        for i in 0..MAX_ROUNDS {
+            let other = rounds.start("Other", "", &you(), i as u64 + 2).unwrap().id;
+            rounds.end(&other, &you(), i as u64 + 2).unwrap();
+        }
+        for i in 0..MAX_NOTES {
+            rounds.note(&first, "Check", "", "", &format!("P-{i}")).unwrap();
+        }
+        assert_eq!(rounds.note(&first, "Check", "", "", "P-0").unwrap(), "n1");
+        assert!(rounds.note(&first, "Check", "", "", "extra").is_err());
+        rounds.next = u64::MAX;
+        assert!(rounds.start("New", "", &you(), 99).is_err());
     }
 
     #[test]
