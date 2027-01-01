@@ -726,10 +726,11 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
     let mut requests: Vec<RequestView> = places
         .iter()
         .filter(|(t, ..)| t.level == Level::Request && !t.status.closed() && t.status != Status::Proposed)
-        .map(|(t, ..)| {
+        .map(|(t, _, goal)| {
             let (done, of) = steps.get(t.id.as_str()).copied().unwrap_or_default();
             RequestView {
                 id: t.id.clone(),
+                goal: goal.clone(),
                 title: t.title.clone(),
                 words: t.requested_by.as_ref().map(|r| r.words.clone()).unwrap_or_default(),
                 state: request_state(t, asked(&t.id)),
@@ -763,11 +764,12 @@ pub fn project(input: &PageInput, now: u64) -> FactoryPage {
             };
             for (todo, ..) in places.iter().filter(|(t, _, g)| *g == goal.id && t.id != goal.id && !t.status.closed()) {
                 match todo.level {
-                    Level::Request => {
-                        view.open += 1;
-                        view.in_work += u32::from(todo.status == Status::InProgress);
-                        view.ready += u32::from(todo.status == Status::InReview);
-                    }
+                    Level::Request => match todo.status {
+                        Status::InProgress => view.in_work += 1,
+                        Status::InReview => view.ready += 1,
+                        Status::Proposed => {}
+                        _ => view.open += 1,
+                    },
                     Level::Step => {
                         view.steps += 1;
                         view.steps_in_work += u32::from(todo.status == Status::InProgress);
@@ -1230,6 +1232,18 @@ mod tests {
 
     fn whole(input: PageInput) -> WorksPage {
         page("c1", &[input], &mut Files::default(), 1_000)
+    }
+
+    #[test]
+    fn the_goal_lists_each_active_request_once() {
+        let mut todos = vec![todo("digest", Level::Goal, Status::InProgress)];
+        for (id, status) in [("write", Status::InProgress), ("check", Status::InReview), ("later", Status::Proposed)] {
+            todos.push(Todo { parent: Some("digest".into()), ..todo(id, Level::Request, status) });
+        }
+        let page = project(&PageInput { todos, ..input() }, 1_000);
+        let g = &page.goals[0];
+        assert_eq!((g.open, g.in_work, g.ready), (0, 1, 1));
+        assert_eq!(page.requests.iter().filter(|r| r.goal == g.id).count(), 2);
     }
 
     #[test]

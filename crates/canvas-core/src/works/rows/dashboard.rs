@@ -1,0 +1,312 @@
+//! The window's version of the Factory rows. Only application markup goes in
+//! this document. A link indexes the exact actions of one frame; its text,
+//! the URL and the documents of tiles never supply commands.
+
+use std::fmt::Write;
+use std::ops::Range;
+use std::sync::Arc;
+
+use canvas_model::works::{FactoryPage, TileBody};
+use super::{Action, Rows, Span, clean};
+use crate::app::{App, Focus};
+use crate::paint::{ACCENT, ATTENTION, GRAY, MUTED, NEGATIVE, POSITIVE, TEXT};
+use crate::spaces::Space;
+use crate::view::{HtmlOrigin, HtmlPane, HtmlSource};
+use crate::works::{Screen, data, health, loops, overview, page_rows, pages};
+
+const URL: &str = "https://factory.canvas.invalid/";
+
+#[derive(Clone, Debug, PartialEq)]
+struct Frame {
+    factory: String,
+    screen: Screen,
+    body: String,
+    actions: Vec<Action>,
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::works) struct Dashboard {
+    token: String,
+    frame: Frame,
+    html: Arc<String>,
+}
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// Offline, deliberately without active links.
+pub fn preview_html(app: &App) -> String {
+    render(app, None).document()
+}
+
+fn available(app: &App) -> bool {
+    app.space == Space::Works && pages::web(app) && app.modals.is_empty() && !app.works.native
+        && app.layout.canvas.height >= 8 && app.layout.canvas.width >= 32 && app.layout.html_pane.is_none()
+        && data::current(app).is_some() && data::condition(app) != data::Condition::NoFactory
+}
+
+/// Called by the GUI after the cell fallback is ready. Keep the same document
+/// (including its scroll position) across repaints and unchanged service ticks.
+pub fn dashboard_pane(app: &mut App) -> Option<HtmlPane> {
+    if !available(app) {
+        app.works.dashboard = None;
+        return None;
+    }
+    let mut rect = app.layout.canvas;
+    rect.height -= 2; // native composer
+    let token = app.works.dashboard.as_ref().map(|d| d.token.clone()).unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let frame = render(app, Some(&token));
+    if app.works.dashboard.as_ref().is_none_or(|d| d.frame != frame) {
+        let (token, frame) = if app.works.dashboard.is_some() {
+            let token = uuid::Uuid::new_v4().to_string();
+            let frame = render(app, Some(&token));
+            (token, frame)
+        } else { (token, frame) };
+        let html = Arc::new(frame.document());
+        if html.len() > 960_000 {
+            app.works.dashboard = None;
+            return None;
+        }
+        app.works.dashboard = Some(Dashboard { token, frame, html });
+    }
+    let d = app.works.dashboard.as_ref()?;
+    Some(HtmlPane { rect, id: format!("dashboard/{}", d.token), origin: HtmlOrigin::Dashboard, source: HtmlSource::Document(d.html.clone()) })
+}
+
+/// Consume a frame before dispatch. A delayed second click cannot act on a
+/// replacement question, even between a service update and the next paint.
+pub fn dashboard_link(app: &mut App, url: &str) {
+    if !available(app) { return; }
+    let Some(d) = app.works.dashboard.as_ref() else { return };
+    let Some((token, index)) = url.strip_prefix(URL).and_then(|s| s.split_once('/')) else { return };
+    if token != d.token || render(app, Some(token)) != d.frame { return; }
+    let Some(action) = index.parse::<usize>().ok().and_then(|i| d.frame.actions.get(i)).cloned() else { return };
+    app.works.dashboard = None;
+    app.works.button = None;
+    app.works.tell.active = false;
+    app.set_focus(Focus::Canvas);
+    let tile = matches!(&action, Action::Show { screen: Screen::Overview, item, .. } if item.starts_with("tile:"));
+    crate::works::run(app, action);
+    if tile {
+        app.works.native = true;
+    }
+}
+
+struct Writer<'a> {
+    app: &'a App,
+    page: Option<&'a FactoryPage>,
+    token: Option<&'a str>,
+    frame: Frame,
+}
+
+impl Frame {
+    fn document(&self) -> String {
+        format!(r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{}"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Factory</title><style>{}</style></head><body>{}</body></html>"#,
+            canvas_model::report_html::CSP, include_str!("dashboard.css"), self.body)
+    }
+}
+
+fn render(app: &App, token: Option<&str>) -> Frame {
+    let page = data::current(app).filter(|_| data::condition(app) != data::Condition::NoFactory);
+    let screen = app.works.screen;
+    let calm = screen == Screen::Overview && !app.works.working;
+    let class = if calm { "brief" } else if screen == Screen::Overview { "working" } else { "detail" };
+    let frame = Frame { factory: page.map(|p| p.id.clone()).unwrap_or_default(), screen, body: format!("<main class='{class}'>"), actions: Vec::new() };
+    let mut w = Writer { app, page, token, frame };
+    if token.is_none() { w.frame.body.push_str("<small>Preview: no live data</small>"); }
+    // Width is a typesetting budget. CSS stacks the columns on small screens.
+    let rows = page_rows(app, if calm { 120 } else { 216 });
+    let mut y = 0;
+    while y < rows.len() {
+        if let Some(strip) = rows.strip.as_ref().filter(|r| r.start == y) {
+            w.strip();
+            y = strip.end;
+            continue;
+        }
+        let mut edges: Vec<_> = rows.rule_at.iter().filter(|(_, start, end)| *start == y && *end > y).collect();
+        if !edges.is_empty() {
+            edges.sort_by_key(|r| r.0);
+            let end = edges.iter().map(|r| r.2).max().unwrap_or(y + 1);
+            w.frame.body.push_str("<div class='grid'>");
+            let mut x = 0;
+            for edge in edges.iter().map(|r| r.0).chain([rows.width]) {
+                w.frame.body.push_str("<section>");
+                for i in y..end { w.line(&rows, i, x..edge); }
+                w.frame.body.push_str("</section>");
+                x = edge;
+            }
+            w.frame.body.push_str("</div>");
+            y = end;
+            continue;
+        }
+        if screen == Screen::Overview && rows.places.iter().any(|p| p.top == y && p.id.starts_with("tile:")) {
+            let mut end = y;
+            w.frame.body.push_str("<div class='tiles'>");
+            for p in rows.places.iter().filter(|p| p.top >= y && p.id.starts_with("tile:")) {
+                w.tile(&rows, p);
+                end = end.max(p.bottom);
+            }
+            w.frame.body.push_str("</div>");
+            y = end.max(y + 1);
+            continue;
+        }
+        w.line(&rows, y, 0..rows.width);
+        y += 1;
+    }
+    w.frame.body.push_str("</main>");
+    w.frame
+}
+
+impl Writer<'_> {
+    fn line(&mut self, rows: &Rows, y: usize, range: Range<u16>) {
+        let line = &rows.lines[y];
+        let mut spans: Vec<_> = line.spans.iter().filter(|s| range.contains(&s.x) && !s.text.trim().is_empty()).collect();
+        if spans.is_empty() { return; }
+        spans.sort_by_key(|s| s.x);
+        let heading = line.labels.iter().any(|x| range.contains(x));
+        let place = rows.places.iter().find(|p| p.top == y && range.contains(&p.x));
+        let selected = self.app.works.selected.get(&self.frame.screen);
+        let class = if y == 0 { "top" } else if heading { "label" }
+            else if place.is_some_and(|p| Some(&p.id) == selected) { "item chosen" }
+            else if place.is_some() { "item" }
+            else if y == 2 && self.frame.screen == Screen::Overview && !self.app.works.working { "headline" }
+            else { "row" };
+        let tag = if heading { "h2" } else if y == 0 { "header" } else { "div" };
+        let _ = write!(self.frame.body, "<{tag} class='{class}'>");
+        let mut end = range.start;
+        for s in spans {
+            let target = line.targets.iter().find(|t| s.x >= t.x && s.x - t.x < t.w);
+            let button = target.is_some_and(|t| t.button || matches!(t.action, Action::View { .. }));
+            let href = target.map(|t| self.link(&t.action)).unwrap_or_default();
+            let node = if target.is_some() { "a" } else { "span" };
+            let right = if s.x > end + 4 && end > range.start { " right" } else { "" };
+            let style = if button { if s.style.fg == Some(ACCENT) { "btn primary" } else { "btn" } } else { tone(s) };
+            let text = if button { s.text.strip_prefix('[').and_then(|s| s.strip_suffix(']')).unwrap_or(&s.text).trim() } else { &s.text };
+            let _ = write!(self.frame.body, "<{node} class='{style}{right}'{href}>{}</{node}>", escape(text));
+            end = s.x + super::text_width(&s.text) as u16;
+        }
+        let _ = write!(self.frame.body, "</{tag}>");
+        if let (Some(id), Some(page)) = (place.and_then(|p| p.id.strip_prefix("request:")), self.page)
+            && let Some(r) = page.requests.iter().find(|r| r.id == id && r.of > 0)
+        {
+            let _ = write!(self.frame.body, "<progress aria-label='Steps completed' value='{}' max='{}'></progress>", r.done, r.of);
+        }
+        if heading && self.frame.screen == Screen::Loops && line.spans.iter().any(|s| range.contains(&s.x) && s.text == "MEASURES")
+            && let Some(l) = self.page.and_then(|p| loops::selected(self.app, p))
+        {
+            chart(&mut self.frame.body, &l.numbers, l.limit);
+        }
+    }
+
+    fn tile(&mut self, rows: &Rows, p: &super::Place) {
+        let Some(tile) = self.page.and_then(|page| page.tiles.iter().find(|t| p.id.strip_prefix("tile:") == Some(&t.id))) else { return };
+        let _ = write!(self.frame.body, "<article><small>FROM THIS FACTORY</small><h3>{}</h3>", escape(&clean(&tile.title)));
+        if tile.error.is_empty() {
+            match &tile.body {
+                TileBody::Graph { values, limit, .. } => chart(&mut self.frame.body, values, *limit),
+                TileBody::Progress { done, of, .. } if of.is_finite() && *of > 0.0 && done.is_finite() => {
+                    let _ = write!(self.frame.body, "<progress aria-label='Progress' value='{done}' max='{of}'></progress>");
+                }
+                TileBody::Page | TileBody::Pictures { .. } => {
+                    let href = self.link(&crate::works::overview::show(Screen::Overview, &p.id));
+                    let _ = write!(self.frame.body, "<a class='btn'{href}>Open in its frame</a>");
+                }
+                _ => {}
+            }
+        }
+        for y in p.top + 1..p.bottom - 1 {
+            self.line(rows, y, p.x + 2..p.x + p.w - 2);
+        }
+        if let Some(foot) = rows.lines[p.bottom - 1].spans.iter().find(|s| s.x == p.x + 1) {
+            let _ = write!(self.frame.body, "<small>{}</small>", escape(foot.text.trim_matches(['└', '┘', '─', ' '])));
+        }
+        self.frame.body.push_str("</article>");
+    }
+
+    fn link(&mut self, action: &Action) -> String {
+        let Some(token) = self.token else { return String::new() };
+        let i = self.frame.actions.len();
+        self.frame.actions.push(action.clone());
+        format!(" href='{URL}{token}/{i}'")
+    }
+
+    fn strip(&mut self) {
+        let Some(page) = self.page else { return };
+        self.frame.body.push_str("<div class='strip'>");
+        if self.frame.screen == Screen::Health {
+            for (name, state, note) in health::chain(page, data::now(self.app)) {
+                let (glyph, word) = health::mark(state);
+                let _ = write!(self.frame.body, "<div><b>{}</b><strong>{glyph} {word}</strong><small>{}</small></div>", escape(&name), escape(&note));
+            }
+        } else {
+            for (index, s) in page.stages.iter().enumerate() {
+                let href = self.link(&Action::Stage(index));
+                let (run, rest) = overview::stage_counts(s);
+                let (class, mark) = if s.full { ("hot", " ◆ full") } else { ("", "") };
+                let _ = write!(self.frame.body, "<a class='{class}'{href}><b>{}{mark}</b><strong>{}</strong><small>{rest}</small></a>", escape(&clean(&s.name)), if run.is_empty() { "0 run" } else { &run });
+            }
+        }
+        self.frame.body.push_str("</div>");
+    }
+}
+
+fn tone(span: &Span) -> &'static str {
+    match span.style.fg {
+        Some(ATTENTION) => "attention",
+        Some(NEGATIVE) => "bad",
+        Some(POSITIVE) => "good",
+        Some(ACCENT) => "accent",
+        Some(GRAY | MUTED) => "muted",
+        Some(TEXT) if span.style.add_modifier.contains(super::Modifier::BOLD) => "strong",
+        _ => "plain",
+    }
+}
+
+fn chart(out: &mut String, values: &[f64], limit: Option<f64>) {
+    let values: Vec<_> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    if values.is_empty() { return; }
+    let limit = limit.filter(|l| l.is_finite());
+    let (lo, hi) = values.iter().copied().chain(limit).fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
+    let y = |v: f64| if hi > lo && (hi - lo).is_finite() { 74.0 - (v - lo) / (hi - lo) * 68.0 } else { 40.0 };
+    out.push_str("<svg viewBox='0 0 320 80' role='img' aria-label='Measurements, newest at right'>");
+    if let Some(limit) = limit {
+        let _ = write!(out, "<path d='M0 {:.2}h320' stroke='#ffb000' stroke-dasharray='5 4'/>", y(limit));
+    }
+    out.push_str("<polyline fill='none' stroke='#56b4e9' stroke-width='2.5' points='");
+    for (i, v) in values.iter().enumerate() {
+        let _ = write!(out, "{:.2},{:.2} ", 4.0 + 312.0 * i as f64 / (values.len() - 1).max(1) as f64, y(*v));
+    }
+    let _ = write!(out, "'/></svg><small>Range {} – {}</small>", loops::number(lo), loops::number(hi));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::works::{demo, tests::{screen, shown}};
+
+    #[test]
+    fn a_link_is_for_one_document_and_one_press_only() {
+        let (mut app, _sent) = shown(vec![demo::paint_app()]);
+        app.render_mode = crate::view::RenderMode::Gpu;
+        screen(&mut app, 120, 40);
+        let pane = dashboard_pane(&mut app).unwrap();
+        assert_eq!(dashboard_pane(&mut app).unwrap().id, pane.id);
+        let d = app.works.dashboard.as_ref().unwrap();
+        let i = d.frame.actions.iter().position(|a| matches!(a, Action::View { working: true })).unwrap();
+        let link = format!("{URL}{}/{i}", d.token);
+        dashboard_link(&mut app, &format!("{URL}fake/{i}"));
+        assert!(!app.works.working);
+        dashboard_link(&mut app, &link);
+        assert!(app.works.working);
+        app.works.working = false;
+        dashboard_pane(&mut app).unwrap();
+        dashboard_link(&mut app, &link);
+        assert!(!app.works.working);
+        let d = app.works.dashboard.as_ref().unwrap();
+        let link = format!("{URL}{}/{i}", d.token);
+        app.works.page.as_mut().unwrap().factories[0].name = "Replacement".into();
+        dashboard_link(&mut app, &link);
+        assert!(!app.works.working);
+    }
+}

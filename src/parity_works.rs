@@ -339,7 +339,9 @@ fn html_tile(sb: &Sandbox, gui: &mut Gui) -> Result<String> {
     gui.key("Esc", &[])?;
     web_state(gui, &page, "the view back", |s| is_tile(s) && s["visible"] == true)?;
     gui.chord('v', &[])?;
-    web_state(gui, &page, "no view on the calm view", |s| s["visible"] == false)?;
+    web_state(gui, &page, "the calm dashboard replaces the tile", |s| s["visible"] == true && s["report"].as_str().is_some_and(|id| id.starts_with("dashboard/")) && s["views"][0]["loading"] == false)?;
+    let calm = gui.req(json!({"cmd":"webview", "eval":"!!document.querySelector('main.brief') && document.body.innerText.includes('WENT WRONG') && !document.body.innerText.includes('Parity tile') && !document.scripts.length"}))?;
+    anyhow::ensure!(calm["result"] == true, "the brief must not expose the working tile: {calm}");
     match listener.accept() {
         Err(e) if e.kind() == ErrorKind::WouldBlock => {}
         Ok((_, from)) => anyhow::bail!("the tile reached the network ({from})"),

@@ -56,6 +56,7 @@ pub(crate) mod tests;
 
 pub use forms::{drop_picture, wants_picture};
 pub use queue::Bulk;
+pub use rows::dashboard::{dashboard_link, dashboard_pane, preview_html};
 pub(crate) use send::todo_refused;
 
 /// The screens of a factory.
@@ -172,6 +173,9 @@ pub struct State {
     /// Where the selected line of each screen was.
     pub(crate) sel_at: HashMap<Screen, usize>,
     pub(crate) drawn: rows::Drawn,
+    dashboard: Option<rows::dashboard::Dashboard>,
+    /// Keyboard navigation uses the native grid and its exact scroll positions.
+    native: bool,
     /// The pages of tiles, by factory and tile.
     pub(crate) documents: HashMap<String, pages::Document>,
     /// The service's clock, held still (demo mode, tests).
@@ -223,6 +227,7 @@ pub enum Action {
     /// Views a screen of a factory (empty: the one shown), at a line. A jump
     /// (back returns).
     Show { factory: String, screen: Screen, item: String },
+    Stage(usize),
     /// Views a place that a line leads to.
     Link(PageTarget),
     /// The box of a run on the canvas, else what is known of it.
@@ -418,6 +423,21 @@ pub fn run(app: &mut App, action: Action) {
             app.navigate(Space::Works, NavTarget::Works { factory, screen, item });
         }
         Action::Link(target) => open_target(app, &factory, &target),
+        Action::Stage(index) => {
+            let Some(page) = data::current(app) else { return };
+            let Some(stage) = page.stages.get(index) else { return };
+            let name = rows::clean(&stage.name);
+            let (run, rest) = overview::stage_counts(stage);
+            let mut lines = vec![run, rest];
+            let here = |s: &str| !s.is_empty() && (s == stage.id || s == stage.name);
+            for r in page.runs.iter().filter(|r| here(&r.stage)) {
+                lines.push(format!("▶ {} · {}", rows::clean(&r.title), rows::clean(&r.agent)));
+            }
+            for r in page.requests.iter().filter(|r| here(&r.stage)) {
+                lines.push(format!("{} {}", r.state.glyph(), rows::clean(&r.title)));
+            }
+            info(app, &name, lines);
+        }
         Action::ViewRun(id) => {
             let run = data::current(app).and_then(|p| p.runs.iter().chain(&p.failed).find(|r| r.id == id)).cloned();
             match run {
@@ -448,6 +468,12 @@ pub fn run(app: &mut App, action: Action) {
         Action::Connect(group) => app.modals.push(Modal::Works(Box::new(Dialog::Connect(forms::Connect { group, top: 0, read: String::new(), sel: 1 })))),
         Action::View { working } => {
             app.works.working = working;
+            app.works.native = false;
+            if app.works.target.as_ref().is_some_and(|(s, _)| *s == Screen::Overview) {
+                app.works.target = None;
+            }
+            app.works.scroll.insert(Screen::Overview, 0);
+            app.works.selected.remove(&Screen::Overview);
             app.works.button = None;
         }
         Action::NextNeed => needs::next(app),
@@ -774,6 +800,7 @@ pub fn open(app: &mut App, target: NavTarget) {
                 app.works.factory = factory;
             }
             app.works.screen = screen;
+            app.works.native = false;
             app.works.button = None;
             app.works.target = (!item.is_empty()).then(|| (screen, item.clone()));
             if !item.is_empty() {
@@ -950,6 +977,7 @@ fn page_key(app: &mut App, key: &KeyEvent) -> bool {
     let page = app.works.drawn.height.saturating_sub(1) as i32;
     let judges = matches!(screen, Screen::Round | Screen::Needs);
     match key.code {
+        KeyCode::Char('h' | 'H') => app.works.native = !app.works.native,
         KeyCode::Up => step(app, -1),
         KeyCode::Down => step(app, 1),
         KeyCode::PageUp => scroll_by(app, -page),
@@ -989,6 +1017,9 @@ fn page_key(app: &mut App, key: &KeyEvent) -> bool {
         KeyCode::Esc if app.works.button.is_some() => app.works.button = None,
         KeyCode::Esc if screen != Screen::Overview => run(app, Action::Show { factory: String::new(), screen: Screen::Overview, item: String::new() }),
         _ => return false,
+    }
+    if matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End | KeyCode::Tab | KeyCode::BackTab) {
+        app.works.native = true;
     }
     true
 }

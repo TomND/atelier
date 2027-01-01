@@ -21,7 +21,7 @@ pub(crate) fn proven(goal: &GoalView) -> String {
     format!("{} of {} proven", goal.done_when.iter().filter(|l| l.state == DoneState::Proven).count(), goal.done_when.len())
 }
 
-fn state(goal: &GoalView) -> String {
+pub(super) fn state(goal: &GoalView) -> String {
     if goal.rests {
         return "rests".into();
     }
@@ -114,6 +114,9 @@ fn detail(app: &App, page: &FactoryPage, goal: &GoalView, rows: &mut Rows) {
     let requests = goal.open + goal.in_work + goal.ready;
     rows.heading("REQUESTS", Some(requests), None);
     rows.links(&if requests == 0 { "none".into() } else { some(&[(goal.in_work, "◐", "in work"), (goal.ready, "▷", "ready"), (goal.open, "○", "not started")]) }, tasks());
+    for request in page.requests.iter().filter(|r| !r.goal.is_empty() && r.goal == goal.id) {
+        rows.item(super::overview::request_line(request, super::data::now(app)));
+    }
     if goal.steps > 0 {
         rows.heading("STEPS OF THE AGENTS", Some(goal.steps), None);
         let counts = some(&[(goal.steps_in_work, "◐", "in work"), (goal.steps_blocked, "⚑", "blocked")]);

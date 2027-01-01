@@ -437,6 +437,13 @@ inbox (README, Reports) gets the same treatment: a toast with its title and
 publisher and a flashing button while the window is in the background
 (`Platform::report_arrived`).
 
+**Factory dashboard.** The GUI lays a script-free document over the Factory
+rows, inside the native sidebar and above the composer. `H` toggles the text
+grid. The document uses escaped spans, CSS columns, stage cards and SVG trends.
+Each clicked link indexes one rendered frame's actions. The core rechecks that
+frame and consumes it before dispatch. A media tile opens separately inside its
+own frame. The terminal and a window without a web view use the text grid.
+
 **Reports, notes and the HTML view (`webview.rs`, `webpane.rs`; canvas-core `reports.rs`,
 `notebook/reader.rs`, `richtext.rs`; canvas-model `report_html.rs` and
 `report_html/notes.rs`, shared with the iPhone app).** The inbox and the viewer are core cell

@@ -188,7 +188,7 @@ pub fn stage_boxes(stages: &[StageView], width: u16) -> StageLayout {
     StageLayout::Boxes { per_row, w: w as u16 }
 }
 
-fn stage_counts(stage: &StageView) -> (String, String) {
+pub(super) fn stage_counts(stage: &StageView) -> (String, String) {
     let run = if stage.limit > 0 {
         format!("{} of {} run", stage.running, stage.limit)
     } else if stage.running > 0 {
@@ -204,6 +204,9 @@ fn stage_counts(stage: &StageView) -> (String, String) {
     }
     if stage.failed > 0 {
         rest.push(format!("{} failed", stage.failed));
+    }
+    if stage.today > 0 && (stage.limit > 0 || stage.running > 0) {
+        rest.push(format!("{} today", stage.today));
     }
     (run, rest.join(", "))
 }
@@ -364,6 +367,18 @@ pub(crate) fn loop_counts(page: &FactoryPage) -> Vec<String> {
     if parts.is_empty() { vec!["no loops yet".into()] } else { parts }
 }
 
+pub(super) fn request_line(request: &canvas_model::works::RequestView, now: u64) -> Item {
+    if request.question {
+        return question(request, now);
+    }
+    let place = if request.state == NoteState::InWork && !request.stage.is_empty() { format!("in {}", clean(&request.stage)) } else { request.state.word().to_owned() };
+    let steps = if request.of > 0 { format!(" · {} of {}", request.done, request.of) } else { String::new() };
+    Item {
+        id: format!("request:{}", request.id), glyph: request.state.glyph(), text: request.title.clone(), right: format!("{place}{steps}"),
+        open: Some(Action::GoTasks(request.id.clone())), ..Item::default()
+    }
+}
+
 /// The working view below its first lines.
 pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
     const LINES: usize = 6;
@@ -371,6 +386,7 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
     let mut rows = Rows::new(width);
     if !page.stages.is_empty() {
         stages(&mut rows, page);
+        rows.strip = Some(0..rows.len());
     }
     rows.part_links("LOOPS", &loop_counts(page), vec![("open", show(Screen::Loops, ""))]);
     rows.gap();
@@ -410,10 +426,15 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
         let total = page.needs_total.max(page.needs.len() as u32);
         out.heading_in(if total > 0 { Tone::Needs } else { Tone::Plain }, "NEEDS YOU", Some(total), Some(("open", show(Screen::Needs, ""))));
         for need in page.needs.iter().take(calm::LINES) {
-            out.item(Item { buttons: Vec::new(), ..super::needs::line(app, need, w) });
+            out.item(super::needs::line(app, need, w));
         }
-        if total == 0 && (page.todos_unknown || page.needs_unknown) {
-            out.text("? not known", bold(ATTENTION));
+        more(&mut out, total - page.needs.len().min(calm::LINES) as u32, Screen::Needs);
+        if total == 0 {
+            if page.todos_unknown || page.needs_unknown {
+                out.text("? not known", bold(ATTENTION));
+            } else {
+                out.text("Nothing waits for you.", fg(MUTED));
+            }
         }
         out
     };
@@ -422,24 +443,33 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
         let total = page.requests_total.max(page.requests.len() as u32);
         out.heading("YOUR REQUESTS", Some(total), None);
         for request in page.requests.iter().take(LINES) {
-            let place = if request.state == NoteState::InWork && !request.stage.is_empty() { format!("in {}", clean(&request.stage)) } else { request.state.word().to_owned() };
-            let steps = if request.of > 0 { format!(" · {} of {}", request.done, request.of) } else { String::new() };
-            if request.question {
-                out.item(question(request, now));
-                continue;
-            }
-            out.item(Item {
-                id: format!("request:{}", request.id),
-                glyph: request.state.glyph(),
-                text: request.title.clone(),
-                right: format!("{place}{steps}"),
-                open: Some(Action::GoTasks(request.id.clone())),
-                ..Item::default()
-            });
+            out.item(request_line(request, now));
+        }
+        let left = total - page.requests.len().min(LINES) as u32;
+        if left > 0 {
+            out.text(&format!("and {left} more"), fg(MUTED));
         }
         if total == 0 {
             out.text(if page.todos_unknown { "? not known" } else { "none" }, fg(MUTED));
         }
+        out
+    };
+    let reports = |w: u16| {
+        let mut out = Rows::new(w);
+        let threads = super::outbox::threads(app, page);
+        let unread = threads.iter().filter(|t| t.unread > 0).count();
+        out.heading("OUTBOX", app.reports.inbox.as_ref().map(|_| unread as u32), Some(("open", show(Screen::Outbox, ""))));
+        if app.reports.inbox.is_none() {
+            out.text("The inbox has not come yet.", fg(MUTED));
+        } else if unread == 0 {
+            out.text("Nothing unread.", fg(MUTED));
+        }
+        for t in threads.iter().filter(|t| t.unread > 0).take(calm::LINES) {
+            let mut item = super::outbox::line(app, &t.latest, t.ids.len(), true);
+            item.id.insert_str(0, "report:");
+            out.item(item);
+        }
+        more(&mut out, unread.saturating_sub(calm::LINES) as u32, Screen::Outbox);
         out
     };
     let pair = |mut a: Rows, b: Rows| {
@@ -449,13 +479,28 @@ pub fn working(app: &App, page: &FactoryPage, width: u16) -> Rows {
     };
     if width >= WIDE {
         let w = (width - 4) / 3;
-        rows.append(columns(columns(pair(needs(w), requests(w)), running(w), 2), waiting(width - 4 - 2 * w), 2));
+        let right = width - 4 - 2 * w;
+        rows.append(columns(columns(needs(w), pair(running(w), waiting(w)), 2), pair(requests(right), reports(right)), 2));
     } else if width >= NORMAL {
         let w = (width - 2) / 2;
-        rows.append(columns(pair(running(w), needs(w)), pair(waiting(width - 2 - w), requests(width - 2 - w)), 2));
+        let right = width - 2 - w;
+        rows.append(columns(pair(pair(running(w), needs(w)), reports(w)), pair(waiting(right), requests(right)), 2));
     } else {
-        for part in [running(width), waiting(width), needs(width), requests(width)] {
+        for part in [running(width), waiting(width), needs(width), requests(width), reports(width)] {
             rows.append(part);
+        }
+    }
+    if !page.goals.is_empty() || page.todos_unknown {
+        rows.gap();
+        rows.heading("GOALS", None, Some(("open", show(Screen::Goals, ""))));
+        if page.todos_unknown {
+            rows.text("? not known", bold(ATTENTION));
+        }
+        for g in &page.goals {
+            let proof: String = g.done_when.iter().map(|line| calm::done_glyph(line.state)).collect();
+            let counts = format!("{} in work · {} blocked", g.steps_in_work, g.steps_blocked);
+            rows.item(Item { id: format!("goal:{}", g.id), glyph: if g.rests { "○" } else { "▶" }, text: g.title.clone(), right: super::goals::state(g),
+                detail: format!("{proof}  {counts}"), open: Some(show(Screen::Goals, &g.id)), ..Item::default() });
         }
     }
     if !page.resources.is_empty() {

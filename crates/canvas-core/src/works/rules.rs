@@ -56,7 +56,12 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         left.item(Item {
             id: format!("rule:{i}"),
             text: format!("{}  {}", i + 1, rule.text),
-            right: if rule.since_ms > 0 && now.saturating_sub(rule.since_ms) < NEW_MS { format!("new, {} ago", format_age(rule.since_ms, now)) } else { String::new() },
+            detail: rule.heading.clone(),
+            right: match rule.since_ms {
+                0 => String::new(),
+                at if now.saturating_sub(at) < NEW_MS => format!("new, {} ago", format_age(at, now)),
+                at => format!("file updated {} ago", format_age(at, now)),
+            },
             open: (!path.is_empty()).then(|| note(path)),
             ..Item::default()
         });

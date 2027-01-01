@@ -108,7 +108,7 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
                 LoopState::Paused => Tone::Dim,
                 _ => Tone::Plain,
             };
-            let marks = strip(&l.history, if l.state == LoopState::Missed { l.missed.max(1) } else { 0 }, 5);
+            let marks = strip(&l.history, if l.state == LoopState::Missed { l.missed.max(1) } else { 0 }, if left_w >= 65 { 14 } else { 5 });
             left.item(Item { id: l.id.clone(), glyph: l.state.glyph(), tone, text: l.name.clone(), right: format!("{}  {marks:<5}  {:<9}", clean(&l.schedule), state(l, now)), open: Some(show(Screen::Loops, &l.id)), ..Item::default() });
         }
     }
@@ -124,6 +124,15 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
     left.rule();
     left.append(right);
     left
+}
+
+pub(super) fn freedom(level: u8) -> String {
+    match level {
+        1 => "1 · proposes only".into(),
+        2 => "2 · works with a checker".into(),
+        3 => "3 · works alone".into(),
+        _ => "? not known".into(),
+    }
 }
 
 fn detail(app: &App, page: &FactoryPage, l: &LoopView, rows: &mut Rows) {

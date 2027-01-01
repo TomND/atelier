@@ -1020,6 +1020,27 @@ fn asks_show_once_in_the_inbox() {
 // ---------- the working view and tiles ----------
 
 #[test]
+fn the_dashboard_escapes_data_and_keeps_work_out_of_the_brief() {
+    let mut page = demo::paint_app();
+    page.name = "Weekly <script> & digest".into();
+    page.requests[0].goal = page.goals[0].id.clone();
+    let (mut app, sent) = shown(vec![page]);
+    let calm = preview_html(&app);
+    assert!(calm.contains("Weekly &lt;script&gt; &amp; digest") && !calm.contains("<script>"));
+    assert!(calm.contains("script-src 'none'") && calm.contains("WENT WRONG") && !calm.contains("RUNNING NOW"));
+    app.works.working = true;
+    let full = preview_html(&app);
+    assert!(!full.contains("href="), "offline preview is inert");
+    assert!(full.contains("◆ full") && full.contains("<progress") && full.contains("<svg"));
+    for title in ["RUNNING NOW", "WAITING, AND WHY", "NEEDS YOU", "YOUR REQUESTS", "GOALS", "OUTBOX", "TILES OF THIS FACTORY"] {
+        assert!(full.contains(title) && text(&app, 152).join("\n").contains(title), "{title}");
+    }
+    app.works.screen = Screen::Goals;
+    assert!(preview_html(&app).contains("Undo works after a save"));
+    assert!(sent.try_iter().all(|m| !matches!(m, ClientMsg::Launch { .. } | ClientMsg::Bus { .. })));
+}
+
+#[test]
 fn stages_wrap_and_then_become_lines() {
     use overview::{StageLayout, stage_boxes};
     let stages = |n: usize| vec![canvas_model::works::StageView::default(); n];

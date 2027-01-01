@@ -18,7 +18,7 @@ fn state(link: &LinkView, now: u64) -> LinkState {
     }
 }
 
-fn mark(state: LinkState) -> (&'static str, &'static str) {
+pub(super) fn mark(state: LinkState) -> (&'static str, &'static str) {
     match state {
         LinkState::Ok => ("✓", "ok"),
         LinkState::Late => ("△", "late"),
@@ -144,6 +144,9 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
             rows.item(Item { id: format!("link:{name}"), glyph: mark(*s).0, tone: if bad { Tone::Wrong } else { Tone::Plain }, text: name.clone(), right: words, ..Item::default() });
         }
     }
+    if !chain.is_empty() {
+        rows.strip = Some(0..rows.len());
+    }
     rows.gap();
     wrong(page, &mut rows);
     let two = width >= NORMAL;
@@ -212,6 +215,14 @@ pub fn rows(app: &App, page: &FactoryPage, width: u16) -> Rows {
         }
     }
     right.gap();
+    if !page.loops.is_empty() {
+        right.heading("HOW FREE IS EACH LOOP?", None, None);
+        for l in &page.loops {
+            right.item(Item { id: format!("freedom:{}", l.id), text: l.name.clone(), right: super::loops::freedom(l.freedom),
+                open: Some(super::overview::show(super::Screen::Loops, &l.id)), ..Item::default() });
+        }
+        right.gap();
+    }
     right.heading("GUARDS", None, None);
     if page.health.guards.is_empty() {
         right.text("none", fg(MUTED));

@@ -12,6 +12,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 
 use super::{Action, Hit};
+pub(super) mod dashboard;
 use crate::app::{App, Focus};
 use crate::paint::{ACCENT, ATTENTION, FAINT, GRAY, MUTED, NEGATIVE, PANEL_HI, POSITIVE, TEXT, bold, fg, fill, put, text_width, truncate};
 
@@ -193,6 +194,8 @@ struct Line {
     targets: Vec<Target>,
     /// An empty line that goes first when there is little room.
     soft: bool,
+    /// Start columns of section labels, including side-by-side sections.
+    labels: Vec<u16>,
 }
 
 /// Where an item is.
@@ -217,6 +220,8 @@ pub struct Rows {
     headings: Vec<(usize, String)>,
     /// A column on the right starts there (a rule is drawn before it).
     rule_at: Vec<(u16, usize, usize)>,
+    /// Full-width status strip (stages or health links) in the web view.
+    pub(super) strip: Option<std::ops::Range<usize>>,
 }
 
 impl Rows {
@@ -363,6 +368,7 @@ impl Rows {
             line.targets.push(Target { x, w, action, button: false });
         }
         self.headings.push((self.lines.len(), title));
+        line.labels.push(1);
         self.lines.push(line);
     }
 
@@ -555,6 +561,9 @@ impl Rows {
     /// Everything of `other` below this.
     pub fn append(&mut self, other: Rows) {
         let by = self.lines.len();
+        if let Some(range) = other.strip {
+            self.strip = Some(range.start + by..range.end + by);
+        }
         self.places.extend(other.places.into_iter().map(|p| Place { top: p.top + by, bottom: p.bottom + by, ..p }));
         self.headings.extend(other.headings.into_iter().map(|(l, t)| (l + by, t)));
         self.rule_at.extend(other.rule_at.into_iter().map(|(x, a, b)| (x, a + by, b + by)));
@@ -652,6 +661,7 @@ pub fn columns(left: Rows, right: Rows, gap: u16) -> Rows {
         let mut line = l.next().unwrap_or_default();
         let other = r.next().unwrap_or_default();
         line.soft = false;
+        line.labels.extend(other.labels.into_iter().map(|x| x + shift));
         line.spans.extend(other.spans.into_iter().map(|s| Span { x: s.x + shift, ..s }));
         line.targets.extend(other.targets.into_iter().map(|t| Target { x: t.x + shift, ..t }));
         out.lines.push(line);

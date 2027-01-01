@@ -12,11 +12,16 @@ use crate::client::protocol::ServiceMsg;
 use crate::client::spaces::Space;
 use crate::client::works::{self, Screen};
 
-pub fn run(home: &Path, dir: Option<&str>, screen: Option<&str>, working: bool, size: Option<&str>) -> Result<()> {
+pub fn run(home: &Path, dir: Option<&str>, screen: Option<&str>, working: bool, size: Option<&str>, format: Option<&str>) -> Result<()> {
     let folder = canvas_agents::works_check::folder(home, dir)?;
     let page = canvas_agents::works_check::page_of(&folder, crate::paths::now_ms())?;
     let width = parse_size(size.unwrap_or("120x40"))?;
-    println!("{}", text(page, parse_screen(screen)?, working, width).join("\n"));
+    let app = preview(page, parse_screen(screen)?, working);
+    match format.unwrap_or("text") {
+        "html" => println!("{}", works::preview_html(&app)),
+        "text" => println!("{}", text(&app, width).join("\n")),
+        _ => bail!("--format text or html"),
+    }
     Ok(())
 }
 
@@ -37,7 +42,7 @@ fn parse_screen(name: Option<&str>) -> Result<Screen> {
 }
 
 /// The page's lines on a screen of `width` columns (the sidebar takes its part).
-fn text(page: WorksPage, screen: Screen, working: bool, width: u16) -> Vec<String> {
+fn preview(page: WorksPage, screen: Screen, working: bool) -> App {
     let now = page.sent_ms;
     let (tx, _rx) = crossbeam_channel::unbounded();
     let (_service, service_rx) = crossbeam_channel::bounded(1);
@@ -49,9 +54,13 @@ fn text(page: WorksPage, screen: Screen, working: bool, width: u16) -> Vec<Strin
     app.switch_space(Space::Works);
     app.works.screen = screen;
     app.works.working = working;
+    app
+}
+
+fn text(app: &App, width: u16) -> Vec<String> {
     let side: u16 = if width < 100 { 24 } else { 34 };
     let mut lines = vec!["Preview: no live data".to_owned(), String::new()];
-    lines.extend(works::text(&app, width - side.min(width / 2)));
+    lines.extend(works::text(app, width - side.min(width / 2)));
     lines
 }
 
@@ -66,8 +75,11 @@ mod tests {
         std::fs::write(dir.join(".canvas/factory.yaml"), "name: Weekly digest\ntiles:\n  - { type: graph, title: Links checked, data: links.csv, view: working }\n").unwrap();
         std::fs::write(dir.join("links.csv"), "day,links\n1,4\n2,417\n").unwrap();
         let page = canvas_agents::works_check::page_of(&dir, 1_798_000_000_000).unwrap();
+        let app = preview(page, Screen::Overview, true);
+        let html = works::preview_html(&app);
+        assert!(html.contains("Links checked") && html.contains("<svg") && html.contains("417") && !html.contains("href="));
         for width in [120u16, 80] {
-            let lines = text(page.clone(), Screen::Overview, true, width);
+            let lines = text(&app, width);
             let all = lines.join("\n");
             assert!(lines[0] == "Preview: no live data" && all.contains("Links checked") && all.contains("417"), "{all}");
             assert!(lines.iter().all(|l| crate::client::paint::text_width(l) <= usize::from(width)));

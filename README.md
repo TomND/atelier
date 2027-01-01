@@ -535,6 +535,7 @@ behaviour, shortcuts, and agent-specific details.
 | Todo canvas: pan, zoom, every board | drag the background, wheel; Alt+wheel; corner **− + Fit** | Ctrl+arrows; `+` `-`; `F` |
 | Factory: next question · answer · Good / Not right · calm or working view · tell the factory | the buttons on the page | `N` · `1`-`4` · `G` / `B` · `V` · `/` |
 | Factory: filter the queue or the finished results | **Filter** | `F` |
+| Factory: switch the GUI between the HTML dashboard and text | The working view includes stage details, decision buttons, request progress, unread threads and goal evidence. Arrows and paging in the app use the text grid. | `H` |
 | Help | toolbar `?` | `?` |
 
 While a terminal has focus, every key goes to Copilot (including Ctrl+G,
@@ -1734,7 +1735,7 @@ The skill `canvas-factory` teaches agents all this.
 
 ```text
 atelier factory check [DIR] [--format json]             every mistake in .canvas/factory.yaml and in the files it names
-atelier factory preview [DIR] [--screen S] [--working] [--size 120x40]     the page as text, without live data
+atelier factory preview [DIR] [--screen S] [--working] [--size 120x40] [--format text|html]   offline preview, without live data or active links
 atelier factory status [--format json]                  every connected factory and what is wrong
 atelier factory metrics                                 numbers for a monitoring program (text)
 atelier factory request TEXT                            a new request; you accept it in Tasks › Intake

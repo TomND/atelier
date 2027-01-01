@@ -777,6 +777,10 @@ shows the same read state.
 
 ## Factories on the wire
 
+The page's JSON `RequestView.goal` names its parent goal. An older client ignores
+it; an older service omits it, so Goals shows just totals. The request counts
+for not started, in progress and ready are disjoint.
+
 The contracts of factories (design:
 [superpowers/specs/2026-12-21-factory-design.md](superpowers/specs/2026-12-21-factory-design.md)).
 **Types here, behaviour in the service:** `canvas_model::works` and

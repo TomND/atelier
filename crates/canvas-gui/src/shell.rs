@@ -1270,6 +1270,9 @@ impl Win {
             self.overlay.reset();
         }
         self.view = canvas_core::ui::render(&mut self.app, &mut self.chrome, area, Some(&mut self.overlay));
+        if let Some(pane) = canvas_core::works::dashboard_pane(&mut self.app) {
+            self.view.html = Some(pane);
+        }
         self.app.needs_draw = false;
         self.redraw = false;
     }
@@ -1761,6 +1764,10 @@ impl Win {
             match event {
                 crate::os::webview::WebEvent::Ready => self.app.reports.web = WebState::Ready,
                 crate::os::webview::WebEvent::Failed(why) => self.app.reports.web = WebState::Failed(why),
+                crate::os::webview::WebEvent::Link(url) if self.view.html.as_ref().is_some_and(|p| p.origin == canvas_core::view::HtmlOrigin::Dashboard) => {
+                    self.web.blur();
+                    canvas_core::works::dashboard_link(&mut self.app, &url);
+                }
                 crate::os::webview::WebEvent::Link(url) => {
                     // A report's link or a note's: the core asks in words that say which.
                     let action = match self.view.html.as_ref().or(self.web_probe.as_ref()) {

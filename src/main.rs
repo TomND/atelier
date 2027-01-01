@@ -234,7 +234,7 @@ FACTORIES (a group whose agents work without you; see the canvas-factory skill)
   atelier factory check [DIR] [--format json]
                                         every mistake in .canvas/factory.yaml and in the files it names
                                         (exit code 1 with an error); starts nothing
-  atelier factory preview [DIR] [--screen S] [--working] [--size 120x40]
+  atelier factory preview [DIR] [--screen S] [--working] [--size 120x40] [--format text|html]
                                         the factory's page as text, without live data
 
 NOTES (the canvas notebook; see the canvas-notes skill)
@@ -810,7 +810,7 @@ fn real_main() -> Result<()> {
         }
         ["factory", "preview", dir @ ..] if dir.len() < 2 => {
             let option = |name: &str| args.rest.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
-            factory_preview::run(&instance.home, dir.first().copied(), option("screen"), args.flags.iter().any(|f| f == "working"), option("size"))
+            factory_preview::run(&instance.home, dir.first().copied(), option("screen"), flag("working"), option("size"), option("format"))
         }
         ["ask", words @ ..] => canvas_agents::asks_cli::run(&instance.home, words, &args.rest, &args.flags),
         ["todo", words @ ..] => {

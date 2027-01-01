@@ -443,6 +443,25 @@ fn steady(ui: &GuiDriver, dir: &Path, name: &str, masks: &[PxRect]) -> Result<Im
     bail!("the frame does not settle: captures 250 ms apart keep differing")
 }
 
+/// The native web pane is not part of the offscreen GPU picture.
+fn dashboard_capture(ui: &GuiDriver, dir: &Path, class: &str) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let eval = format!("!!document.querySelector('main.{class}') && document.scripts.length === 0 && document.readyState === 'complete'");
+    loop {
+        let state = ui.request(json!({"cmd":"webview"}))?;
+        if state["visible"] == true && state["report"].as_str().is_some_and(|id| id.starts_with("dashboard/"))
+            && ui.request(json!({"cmd":"webview", "eval":eval}))?["result"] == true
+        {
+            let path = dir.join(format!("factory-{class}-html.look.png"));
+            let result = ui.request(json!({"cmd":"webview", "capture":path}))?;
+            anyhow::ensure!(result["ok"] == true, "dashboard capture: {result}");
+            return Ok(());
+        }
+        anyhow::ensure!(Instant::now() < deadline, "the {class} dashboard did not load: {state}");
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
 fn tree(ui: &GuiDriver) -> Result<Value> {
     Ok(ui.request(json!({ "cmd": "tree" }))?["tree"].clone())
 }
@@ -773,9 +792,11 @@ fn demo_shots(shots: &mut Shots) -> Result<()> {
     ui.send(&crate::selftest::ctrl_digit(4))?;
     ui.wait("the calm factory page", Duration::from_secs(10), |t| t.contains("FACTORIES") && t.contains("WENT WRONG"))?;
     shots.shot(&ui, "factory-calm", &|_: &GuiDriver| vec![status_figures()]);
+    dashboard_capture(&ui, &shots.goldens, "brief")?;
     ui.send(b"v")?;
     ui.wait("its working view", Duration::from_secs(10), |t| t.contains("[ Working view ]"))?;
     shots.shot(&ui, "factory-working", &|_: &GuiDriver| vec![status_figures()]);
+    dashboard_capture(&ui, &shots.goldens, "working")?;
     let root = sb.instance.home.join("notebook");
     std::fs::create_dir_all(&root)?;
     std::fs::write(root.join("Golden note.md"), "# Golden note\n\n- [[Plan]] for **today**, see WI-003\n- [ ] a task\n\n> A quote.\n")?;

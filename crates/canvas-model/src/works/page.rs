@@ -5,6 +5,16 @@
 
 use serde::{Deserialize, Serialize};
 
+#[test]
+fn requests_without_a_goal_keep_the_old_json() {
+    let old: RequestView = serde_json::from_str(r#"{"id":"weekly"}"#).unwrap();
+    assert!(old.goal.is_empty());
+    assert!(serde_json::to_value(&old).unwrap().get("goal").is_none());
+    let linked = RequestView { goal: "digest".into(), ..old };
+    let back: RequestView = serde_json::from_value(serde_json::to_value(&linked).unwrap()).unwrap();
+    assert_eq!(back.goal, "digest");
+}
+
 use super::{BudgetMode, DoneState, Finding, LoopAct, LoopKind, LoopResult, LoopSource, LoopState, NoteState, Stake};
 
 data! {
@@ -303,6 +313,8 @@ data! {
 
     pub struct RequestView {
         pub id: String,
+        /// Parent goal, when known. Older services send only goal totals.
+        pub goal: String,
         pub title: String,
         /// The person's own words.
         pub words: String,

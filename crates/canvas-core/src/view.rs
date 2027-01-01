@@ -458,7 +458,7 @@ impl HtmlPane {
         match self.origin {
             HtmlOrigin::Report => crate::reports::ReportAction::Link(url),
             HtmlOrigin::Note => crate::reports::ReportAction::NoteLink(url),
-            HtmlOrigin::Tile => crate::reports::ReportAction::TileLink(url),
+            HtmlOrigin::Tile | HtmlOrigin::Dashboard => crate::reports::ReportAction::TileLink(url),
         }
     }
 }
@@ -473,6 +473,8 @@ pub enum HtmlOrigin {
     Note,
     /// A tile of the factory page.
     Tile,
+    /// First-party Factory interface, never a tile document.
+    Dashboard,
 }
 
 /// Where an HTML pane's page comes from.
